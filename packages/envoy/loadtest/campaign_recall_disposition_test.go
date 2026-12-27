@@ -270,7 +270,7 @@ func (f *dispositionFixture) writeInventory(collection *campaignRecallReceipt) {
 	for _, name := range []string{
 		"source/meaning-recall-check.md", "source/meaning-recall-check.sh", "source/api__meaning_recall_check_test.go", "source/meaning_recall_contract_test.go.txt",
 		"executable/meaning-recall.test", "executable/recall-head.txt", "executable/recall-main.txt", "executable/recall-version.txt", "executable/recall-binary.sha256",
-		"outcome/stdout", "outcome/stderr", "outcome/exit", "outcome/started", "outcome/ended", "outcome/ready.log", "outcome/signal", "outcome/free_bytes", "output/evidence.jsonl",
+		"outcome/stdout", "outcome/stderr", "outcome/exit", "outcome/started", "outcome/ended", "outcome/ready.log", "outcome/signal", "outcome/free_bytes", "output/evidence.jsonl", "outcome/monitor.json",
 	} {
 		status := "absent"
 		if present[name] {
@@ -792,7 +792,7 @@ func TestRecallDispositionIncludesFailedAndEarlyAbsentAttempts(t *testing.T) {
 				for _, name := range []string{
 					"source/meaning-recall-check.md", "source/meaning-recall-check.sh", "source/api__meaning_recall_check_test.go", "source/meaning_recall_contract_test.go.txt",
 					"executable/meaning-recall.test", "executable/recall-head.txt", "executable/recall-main.txt", "executable/recall-version.txt", "executable/recall-binary.sha256",
-					"outcome/stdout", "outcome/stderr", "outcome/exit", "outcome/started", "outcome/ended", "outcome/ready.log", "outcome/signal", "outcome/free_bytes", "output/evidence.jsonl",
+					"outcome/stdout", "outcome/stderr", "outcome/exit", "outcome/started", "outcome/ended", "outcome/ready.log", "outcome/signal", "outcome/free_bytes", "output/evidence.jsonl", "outcome/monitor.json",
 				} {
 					f.att.ArtifactInventory[name] = "absent"
 				}

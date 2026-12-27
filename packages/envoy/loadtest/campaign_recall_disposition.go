@@ -152,7 +152,7 @@ var recallDispositionArtifacts = []string{
 	"executable/meaning-recall.test", "executable/recall-head.txt", "executable/recall-main.txt",
 	"executable/recall-version.txt", "executable/recall-binary.sha256",
 	"outcome/stdout", "outcome/stderr", "outcome/exit", "outcome/started", "outcome/ended",
-	"outcome/ready.log", "outcome/signal", "outcome/free_bytes", "output/evidence.jsonl",
+	"outcome/ready.log", "outcome/signal", "outcome/free_bytes", "output/evidence.jsonl", "outcome/monitor.json",
 }
 
 func runRecallDispose(args []string) error {

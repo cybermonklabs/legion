@@ -367,9 +367,9 @@ recall_outcome() {
        else [$want | to_entries[] | select(.value != $m[.key]) | "\(.key) \($m[.key]) where \(.value) was given"]
          | if length == 0 then null else "its M line is not the run the check was given: " + join(", ") end end) as $m_off
     | [$readings[] | select(differs($depths)) | "\(.kind) \(.case) \(.form) at L \(.l), D \(.d)"] as $d_off
-    | (if $limit != null then "the check reached its limit of \($limit.seconds) s and was sent SIGINT: "
+    | (if $limit != null then "the check reached its limit of \($limit.seconds) s and was sent SIGTERM: "
          + (if $limit.stopped then "it stopped \($limit.stop_elapsed) s later"
-            else "it had not stopped \($limit.stop_elapsed) s later, at its \($limit.stop_seconds) s stop reserve, and was sent TERM" end)
+            else "it had not stopped \($limit.stop_elapsed) s later, past its \($limit.stop_seconds) s bound, and was sent SIGKILL" end)
          + ", \($limit.elapsed) s from its start, with \($limit.units) completed units"
        elif $unready != null then "not ready after \($ready_max)"
        elif $x == null then "the Job was cut at its deadline"

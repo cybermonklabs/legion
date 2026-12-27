@@ -89,6 +89,13 @@ printf '{"kind":"identity","value":{"head":"%s","main":"%s","version":"%s","hash
 printf 'PRIVATE_CANARY_STDOUT\n'
 printf 'PRIVATE_CANARY_STDERR\n' >&2
 if [ "$SCENARIO" = readiness-stop ]; then echo 'STOPPED|not_ready|meaning_vectors_fill'; exit 4; fi
+if [ "$SCENARIO" = sessions ]; then
+  printf '%s\n' "$CB_RECALL_COPY_DSN" >"$CB_RECALL_OUT/dsn"
+  cp "${CB_RECALL_OUT%/output}/outcome/monitor.json" "$CB_RECALL_OUT/monitor-before" 2>/dev/null
+  printf 'M|head|%s|main|%s|multiple|1|version|%s\nV|pass\nE|wall_seconds|1|exit|0|version|%s\n' "$CB_RECALL_HEAD_SHA" "$CB_RECALL_MAIN_SHA" "$VERSION" "$VERSION"
+  date +%s.%N >"$CB_RECALL_OUT/check-ended"
+  exit 0
+fi
 if [ "$SCENARIO" = cancel ] || [ "$SCENARIO" = deadline ]; then
   [ "$SCENARIO" != deadline ] || trap '' TERM
   printf '%s\n' "$$" >"$CB_RECALL_OUT/pid"
@@ -101,9 +108,9 @@ if [ "$SCENARIO" = limit ] || [ "$SCENARIO" = limit-not-stopped ]; then
   printf 'M|head|%s|main|%s|multiple|1|version|%s\n' "$CB_RECALL_HEAD_SHA" "$CB_RECALL_MAIN_SHA" "$VERSION"
   for unit in 1 2 3; do printf 'U|issue|case_%s|every|1.0|0.5|0.0\n' "$unit"; done
   if [ "$SCENARIO" = limit ]; then
-    trap 'date +%s.%N >"$CB_RECALL_OUT/interrupted"; (sleep 1; printf "U|issue|case_4|every|1.0|0.5|0.0\nE|wall_seconds|3|exit|5|version|%s\n" "$VERSION"; echo PRIVATE_CANARY_CLEANUP >&2) & exit 5' INT
+    trap 'date +%s.%N >"$CB_RECALL_OUT/interrupted"; sleep 1; printf "U|issue|case_4|every|1.0|0.5|0.0\n"; for unit in connections setup issue_none_every_1; do printf "O|unit|%s|setup|rank|0|state|completed|seconds|1.000000|reason|\n" "$unit"; done; printf "O|unit|issue_none_every_2|search|rank|0|state|incomplete|seconds|1.000000|reason|canceled\nO|unit|report|report|rank|0|state|unstarted|seconds|0.000000|reason|\nO|summary|incomplete|measurement_only|version|%s\nE|wall_seconds|3|exit|5|version|%s\n" "$VERSION" "$VERSION"; echo PRIVATE_CANARY_CLEANUP >&2; exit 5' TERM
   else
-    trap 'date +%s.%N >"$CB_RECALL_OUT/interrupted"' INT
+    trap 'date +%s.%N >"$CB_RECALL_OUT/interrupted"' TERM
   fi
   while [ "$SECONDS" -lt 15 ]; do sleep 0.1; done
   printf 'V|pass\nE|wall_seconds|15|exit|0|version|%s\n' "$VERSION"
@@ -119,10 +126,14 @@ printf 'V|%s\nE|wall_seconds|1|exit|0|version|%s\n' "$verdict" "$VERSION"
 type testRecallPod struct {
 	cmd     *exec.Cmd
 	output  *bytes.Buffer
+	root    string
+	control string
 	private string
 	env     string
 	version string
 }
+
+const testRecallApplication = "a56-run:de63bfecbe9e3822"
 
 func startTestRecallPod(t *testing.T, scenario, limit string) testRecallPod {
 	t.Helper()
@@ -158,11 +169,18 @@ func startTestRecallPod(t *testing.T, scenario, limit string) testRecallPod {
 	if limit != "" {
 		testRecallWrite(t, filepath.Join(control, "recall.limit"), []byte(limit+"\n"), 0o600)
 	}
+	testRecallWrite(t, filepath.Join(control, "recall.sessions"), []byte(`{"schema":"recall-sessions-request-v1","attempt":"lt-prepared-rc1","application":"`+testRecallApplication+
+		`","target":{"instance":"prepared-instance","address":"192.0.2.1","production_address":"192.0.2.9","instance_prefix":"prepared-","neighbour_prefix":"nbr_"},"seconds":30}`+"\n"), 0o600)
+	loadgen := filepath.Join(root, "loadgen")
+	testRecallWrite(t, loadgen, []byte(`#!/bin/bash
+printf '%s PGHOST=%s PGUSER=%s PGDATABASE=%s %s\n' "$(date +%s.%N)" "$PGHOST" "$PGUSER" "$PGDATABASE" "$*" >>"`+filepath.Join(root, "loadgen.calls")+`"
+printf '{"schema":"fake-confirmation"}\n' >"`+filepath.Join(private, "outcome", "monitor.json")+`"
+`), 0o700)
 	if scenario != "pod-loss" && scenario != "prestart-cancel" {
 		testRecallWrite(t, filepath.Join(check, "ready"), nil, 0o600)
 	}
 	cmd := exec.Command("bash", "-c", string(script))
-	cmd.Env = append(os.Environ(), "RECALL_STAGE="+stage, "RECALL_SOURCE="+source, "RECALL_PRIVATE="+private, "RECALL_CONTROL="+control, "RECALL_CHECK="+check, "DSN_HOST=192.0.2.1", "DSN_PORT=5432", "DSN_USER=copy", "DSN_PASSWORD=synthetic")
+	cmd.Env = append(os.Environ(), "RECALL_STAGE="+stage, "RECALL_SOURCE="+source, "RECALL_PRIVATE="+private, "RECALL_CONTROL="+control, "RECALL_CHECK="+check, "RECALL_LOADGEN="+loadgen, "DSN_HOST=192.0.2.1", "DSN_PORT=5432", "DSN_USER=copy", "DSN_PASSWORD=synthetic")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	output := &bytes.Buffer{}
 	cmd.Stdout, cmd.Stderr = output, output
@@ -177,7 +195,7 @@ func startTestRecallPod(t *testing.T, scenario, limit string) testRecallPod {
 			}
 		}
 	})
-	return testRecallPod{cmd: cmd, output: output, private: private, env: env, version: version}
+	return testRecallPod{cmd: cmd, output: output, root: root, control: control, private: private, env: env, version: version}
 }
 
 func TestRecallPreparedPodLifecycle(t *testing.T) {
@@ -317,8 +335,8 @@ func TestRecallPreparedCheckLimit(t *testing.T) {
 		exit            int
 		want            testRecallLimit
 	}{
-		{scenario: "limit", limit: "2 5", exit: 5, want: testRecallLimit{Seconds: 2, StopSeconds: 5, Stopped: true, Units: 4}},
-		{scenario: "limit-not-stopped", limit: "2 2", exit: 143, want: testRecallLimit{Seconds: 2, StopSeconds: 2, Units: 3}},
+		{scenario: "limit", limit: "2 5", exit: 5, want: testRecallLimit{Seconds: 2, StopSeconds: 5, Stopped: true, Units: 3}},
+		{scenario: "limit-not-stopped", limit: "2 2", exit: 137, want: testRecallLimit{Seconds: 2, StopSeconds: 2, Units: 0}},
 		{scenario: "success", limit: "30 5"},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
@@ -397,31 +415,35 @@ func TestRecallPreparedCheckLimit(t *testing.T) {
 			if got.Seconds != tc.want.Seconds || got.StopSeconds != tc.want.StopSeconds || got.Stopped != tc.want.Stopped || got.Units != tc.want.Units {
 				t.Errorf("the LIMIT line is %q, want limit %d s, stop reserve %d s, stopped %t and %d completed units", limits[0], tc.want.Seconds, tc.want.StopSeconds, tc.want.Stopped, tc.want.Units)
 			}
-			if got.StopElapsed < 1 || got.StopElapsed > tc.want.StopSeconds+1 || got.Elapsed < 3 || got.Elapsed > got.Seconds+got.StopElapsed+2 {
-				t.Errorf("the LIMIT line %q records a stop wait of %d s and a check of %d s, want the wait within its %d s reserve and the check's limit plus that wait", limits[0], got.StopElapsed, got.Elapsed, tc.want.StopSeconds)
+			if got.StopElapsed < 1 || got.StopElapsed > tc.want.StopSeconds+2 || got.Elapsed < 3 || got.Elapsed > got.Seconds+got.StopElapsed+2 {
+				t.Errorf("the LIMIT line %q records a stop wait of %d s and a check of %d s, want the wait within its %d s bound and the check's limit plus that wait", limits[0], got.StopElapsed, got.Elapsed, tc.want.StopSeconds)
 			}
 			if took > 12*time.Second {
-				t.Errorf("the writer took %s, past its limit and stop reserve", took)
+				t.Errorf("the writer took %s, past its limit and the bound before SIGKILL", took)
+			}
+			interrupted := testRecallSeconds(t, filepath.Join(pod.private, "output", "interrupted"))
+			if killedAfter := float64(began.Add(took).UnixNano())/1e9 - interrupted; !tc.want.Stopped && killedAfter < float64(tc.want.StopSeconds) {
+				t.Errorf("the writer ended %.2f s after the check's SIGTERM, so its SIGKILL came before the %d s bound", killedAfter, tc.want.StopSeconds)
 			}
 			signal := read("outcome/signal")
-			if !strings.Contains(signal, "INT\n") || !strings.Contains(signal, limits[0]+"\n") || !strings.Contains(read("outcome/artifacts"), "present outcome/signal") {
-				t.Errorf("the private limit record is %q, want the INT it sent and the LIMIT line, listed in the inventory", signal)
+			if !strings.Contains(signal, "TERM\n") || strings.Contains(signal, "INT\n") || !strings.Contains(signal, limits[0]+"\n") || !strings.Contains(read("outcome/artifacts"), "present outcome/signal") {
+				t.Errorf("the private limit record is %q, want the TERM it sent and the LIMIT line, listed in the inventory", signal)
 			}
 			if tc.want.Stopped {
 				cleanup := []string{"U|issue|case_4|every|1.0|0.5|0.0", "E|wall_seconds|3|exit|5|version|" + pod.version}
 				for _, line := range cleanup {
 					if !strings.Contains(public, line+"\n") || !strings.Contains(read("outcome/stdout"), line+"\n") {
-						t.Errorf("the record %q that the check printed while it stopped was lost: the writer did not wait for its process group", line)
+						t.Errorf("the record %q that the check printed while it stopped was lost: the writer did not wait for the check", line)
 					}
 				}
 				if !strings.Contains(read("outcome/stderr"), "PRIVATE_CANARY_CLEANUP") {
 					t.Error("the stopping check's raw stderr was not retained")
 				}
-				if strings.Contains(signal, "TERM") {
-					t.Error("a check that stopped within its reserve was sent TERM")
+				if strings.Contains(signal, "KILL") {
+					t.Error("a check that stopped within its bound was sent SIGKILL")
 				}
-			} else if !strings.Contains(signal, "TERM\n") {
-				t.Errorf("the private limit record is %q, want the TERM sent once the stop reserve ran out", signal)
+			} else if !strings.Contains(signal, "KILL\n") {
+				t.Errorf("the private limit record is %q, want the SIGKILL sent once the bound ran out", signal)
 			}
 			if strings.Contains(public, "V|") {
 				t.Error("a check cancelled at its limit printed a verdict")
@@ -435,6 +457,42 @@ func TestRecallPreparedCheckLimit(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRecallPreparedTagsTheCheckSessionsAndConfirmsThemAfterItEnds(t *testing.T) {
+	pod := startTestRecallPod(t, "sessions", "")
+	if err := pod.cmd.Wait(); err != nil {
+		t.Fatalf("the writer of a passing check failed: %v: %s", err, pod.output)
+	}
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if dsn := read(filepath.Join(pod.private, "output", "dsn")); !strings.Contains(dsn, "application_name='"+testRecallApplication+"'") {
+		t.Errorf("the check connected with %q, want its attempt's application_name %s", strings.ReplaceAll(dsn, "synthetic", "<password>"), testRecallApplication)
+	}
+	if before := read(filepath.Join(pod.private, "output", "monitor-before")); !strings.Contains(before, testRecallApplication) {
+		t.Errorf("the claim held %q when the check started, want the attempt's tag %s recorded before it", before, testRecallApplication)
+	}
+	calls := strings.Split(strings.TrimSpace(read(filepath.Join(pod.root, "loadgen.calls"))), "\n")
+	want := fmt.Sprintf("PGHOST=192.0.2.1 PGUSER=copy PGDATABASE=dispatch recall-sessions -request %s -private %s", filepath.Join(pod.control, "recall.sessions"), pod.private)
+	if len(calls) != 1 || !strings.HasSuffix(calls[0], " "+want) {
+		t.Fatalf("the writer confirmed the check's sessions with %q, want one %q through the scratch login", calls, want)
+	}
+	at, err := strconv.ParseFloat(strings.Fields(calls[0])[0], 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ended := testRecallSeconds(t, filepath.Join(pod.private, "output", "check-ended")); at < ended {
+		t.Errorf("the writer confirmed the check's sessions at %.3f, before the check ended at %.3f", at, ended)
+	}
+	if !strings.Contains(read(filepath.Join(pod.private, "outcome", "artifacts")), "present outcome/monitor.json") {
+		t.Error("the session receipt is missing from the claim's inventory")
 	}
 }
 

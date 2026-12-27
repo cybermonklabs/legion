@@ -161,9 +161,16 @@ body: |-
   is `-issue` itself, a last-use reference that is neither a comment on the root that is not
   deleted nor an ask on it that a person answered, and any failed read; a resume after the delete
   was sent confirms and publishes without it.
-  A dry run's prepared recall check is cancelled with SIGINT at its `-recall-time` from its
-  start, given a 10-minute stop reserve that its Job, schedule and fit hold, and recorded as
-  `incomplete_at_limit` with its elapsed time and completed units; no rerun starts for it.
+  A dry run's prepared recall check is sent SIGTERM at its `-recall-time` from its start and
+  SIGKILL no sooner than 60 s later, in a writer pod whose termination grace is 90 s; every
+  prepared attempt's Job holds a 5-minute session bound (and a dry run's those 60 s), its fit and
+  schedule also hold the private collection, and the run records each one's elapsed time. A check that ends without a `V` line
+  is recorded as incomplete with each unit's state from its `O|unit` lines and `evidence.jsonl`
+  unit records, never from a `counted` record alone; at its limit it is `incomplete_at_limit`
+  with its elapsed time and units, and no rerun starts for it. Each prepared check connects with
+  an `application_name` tag of its attempt, and its writer then confirms on the server, with the
+  observation writer's exact-backend code and scratch login, that the tagged sessions ended; a
+  session still running or unreadable holds the host and the copy.
   `loadgen recall-observe` adds a separately typed measurement-only path on an existing frozen
   ten-times n4-48 shape-A copy, with finite interval records, same-attempt recovery and O-only
   public protocol. Only the existing writer confirms exact backend identities with its scratch

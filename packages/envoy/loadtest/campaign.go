@@ -2977,9 +2977,10 @@ func (c *campaign) checkValues(d *campaignDump) map[string]int64 {
 }
 
 const (
-	campaignRecallMargin = 30 * time.Minute
-	campaignRecallStart  = 15 * time.Minute
-	campaignRecallStop   = 10 * time.Minute
+	campaignRecallMargin   = 30 * time.Minute
+	campaignRecallStart    = 15 * time.Minute
+	campaignRecallKill     = 60 * time.Second
+	campaignRecallSessions = 5 * time.Minute
 )
 
 func (c *campaign) recallBound() time.Duration {
@@ -2994,18 +2995,28 @@ func (c *campaign) readyMax() time.Duration {
 }
 
 func (c *campaign) recallStop() time.Duration {
-	if c.st.Config.DryRun && c.st.Config.RecallLauncher {
-		return campaignRecallStop
+	if !c.st.Config.RecallLauncher {
+		return 0
 	}
-	return 0
+	if c.st.Config.DryRun {
+		return campaignRecallKill + campaignRecallSessions
+	}
+	return campaignRecallSessions
+}
+
+func (c *campaign) recallCollection() time.Duration {
+	if !c.st.Config.RecallLauncher {
+		return 0
+	}
+	return recallCollectBound + recallCollectCleanup
 }
 
 func (c *campaign) refuseUnfitTime(flag string, t campaignDuration) error {
-	need := 2*(time.Duration(t)+campaignRecallMargin+c.readyMax()+c.recallStop()) + campaignRecallStart
+	need := 2*(time.Duration(t)+campaignRecallMargin+c.readyMax()+c.recallStop()+c.recallCollection()) + campaignRecallStart
 	for _, s := range c.table.Shapes {
 		if life := c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}); life < need {
-			return fmt.Errorf("the recall check's given time %s %s does not fit: an attempt and its rerun, each the given time, %s, the %s wait for the copy to be ready and the %s stop after its limit, and %s to start them, take %s, more than the %s %s's first run's instance leaves its check (its %s life less %s, its clone, warm-up, window and later steps)",
-				flag, time.Duration(t), campaignRecallMargin, c.readyMax(), c.recallStop(), campaignRecallStart, need, life, s.Name, campaignDeleteAfter, campaignLifeMargin)
+			return fmt.Errorf("the recall check's given time %s %s does not fit: an attempt and its rerun, each the given time, %s, the %s wait for the copy to be ready, the %s to stop the check and confirm its sessions ended and the %s private collection, and %s to start them, take %s, more than the %s %s's first run's instance leaves its check (its %s life less %s, its clone, warm-up, window and later steps)",
+				flag, time.Duration(t), campaignRecallMargin, c.readyMax(), c.recallStop(), c.recallCollection(), campaignRecallStart, need, life, s.Name, campaignDeleteAfter, campaignLifeMargin)
 		}
 	}
 	return nil
@@ -3494,6 +3505,13 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 		record = jobRecord
 		if err := writeIndentedJSON(record, rec); err != nil {
 			return nil, err
+		}
+	}
+	if argAfterFlag(j.Args, "--check-claim") != "" {
+		if receipt, err := recallEvidenceFromJob(j.Dir); err == nil && receipt.Sessions != nil && !receipt.Sessions.Confirmed {
+			c.say("dump %d: the copy %s's recall check on %s left its database sessions unconfirmed (%s): its host %s stays paused, the copy takes no other check or run, and its claim %s stays retained; post its record (post in %s) for the architect",
+				j.Dump, cp.Key, a.Instance, receipt.Sessions.Reason, a.Host, a.Claim, record)
+			return nil, fmt.Errorf("the recall check of the copy %s on %s (Job %s) left its database sessions unconfirmed (%s): its host and copy stay held", cp.Key, a.Instance, j.Name, receipt.Sessions.Reason)
 		}
 	}
 	if c.st.Config.DryRun {
@@ -5906,7 +5924,7 @@ func (c *campaign) plan(ctx context.Context, out string, snapshot, ready time.Ti
 	places := c.places(runs)
 	args = append(args, "-wave", strings.Join(names, ","))
 	if len(copies) > 0 {
-		args = append(args, "-recall-time", (time.Duration(cfg.RecallTime) + c.recallStop()).String())
+		args = append(args, "-recall-time", (time.Duration(cfg.RecallTime) + c.recallStop() + c.recallCollection()).String())
 		for _, key := range copies {
 			args = append(args, "-recall-copy", key+"="+strings.Join(recalls[key], ","))
 		}

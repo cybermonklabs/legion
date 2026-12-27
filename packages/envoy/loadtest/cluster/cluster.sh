@@ -1426,9 +1426,16 @@
 #       --recover reads that attempt's existing Job and claim metadata without running the check again.
 #       --reconstruct-from PRIVATE_DIR --reconstruct-out RECORD_DIR filters collected output locally
 #       and rewrites recall.json and recall.log; it calls no kubectl.
-#       --check-limit L --check-stop S, given together: L after the check's start the writer sends
-#       the check's process group SIGINT, waits at most S for the group to end, then sends TERM;
+#       --check-limit L --check-stop S, given together, S at least 60s: L after the check's start
+#       the writer sends SIGTERM to the launched meaning-recall-check.sh run process, which execs
+#       the check, and sends its process group SIGKILL once more than S have passed with it running;
 #       it appends LIMIT|... to outcome/signal and recall.json's outcome is incomplete_at_limit.
+#       The writer passes the pod's own SIGTERM to that process; the pod's grace period is 90 s.
+#       --check-sessions B, required for a prepared writer: the check connects with the
+#       application_name a56-run:<the first 16 hex digits of RUN's SHA-256>, and once it has ended
+#       the writer confirms within B, by loadgen recall-sessions through its scratch login, that
+#       no backend of that tag, database and user still runs, cancelling then terminating any that
+#       does; its private receipt replaces outcome/monitor.json, which held the tag before the check.
 #       Private collection is a separate bounded tokenless read-only pod; local staging permits no
 #       upload or claim deletion before approved durable retention is verified.
 #   cluster.sh run-job --name RUN --namespace dispatch-scratch --image REF@sha256:DIGEST

@@ -23,7 +23,7 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       restartPolicy: Never
-      terminationGracePeriodSeconds: 5
+      terminationGracePeriodSeconds: 90
       securityContext:
         fsGroup: 1000
       containers:

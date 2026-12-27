@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -23,6 +24,21 @@ const recallRetentionRow = "PRIVATE_CANARY_RETAINED_ROW"
 const recallRetentionVector = "PRIVATE_CANARY_RETAINED_VECTOR"
 const recallRetentionStdout = "PRIVATE_CANARY_RETAINED_STDOUT"
 const recallRetentionStderr = "PRIVATE_CANARY_RETAINED_STDERR"
+const recallRetentionApplication = "a56-run:9c03baa0baa164dc"
+
+func recallRetentionSessions(application, state string, unknown int) []byte {
+	terminal, backends := 0, ""
+	if state != "" {
+		backends = `{"backend":{"attempt":"c-retain-rc1","role":"","instance":"example-scratch-host","database":"dispatch","address":"192.0.2.10","pid":42,` +
+			`"backend_start":"2026-12-20T07:00:00Z","application":"` + application + `","user":"scratch"},"state":"` + state + `","cancel":true,"terminate":false}`
+		if state == "terminal" {
+			terminal = 1
+		}
+	}
+	return []byte(fmt.Sprintf(`{"schema":"recall-run-monitor-v1","attempt":"c-retain-rc1","claim_uid":"","application":%q,"backends":[%s],`+
+		`"summary":{"schema":"recall-run-monitor-v1","attempt":"c-retain-rc1","terminal":%d,"unknown":%d,"confirmed_at":"2026-12-20T07:00:13Z"},`+
+		`"started_at":"2026-12-20T07:00:01Z","ended_at":"2026-12-20T07:00:13Z","limit_seconds":300}`+"\n", application, backends, terminal, unknown))
+}
 
 type recallRetentionCluster struct {
 	*hookedCampaignCluster
@@ -142,6 +158,7 @@ func newRecallRetentionFixture(t *testing.T) *recallRetentionFixture {
 		"outcome/exit":                    "0\n",
 		"outcome/started":                 "2026-12-20T07:00:00Z\n",
 		"outcome/ended":                   "2026-12-20T07:00:01Z\n",
+		"outcome/monitor.json":            string(recallRetentionSessions(recallRetentionApplication, "terminal", 0)),
 	} {
 		f.files[name] = []byte(data)
 	}
@@ -679,12 +696,12 @@ func recallLimitStage(t *testing.T, f *recallRetentionFixture) {
 
 func TestCampaignGivesOnlyADryRunsPreparedAttemptItsCheckLimit(t *testing.T) {
 	for _, tc := range []struct {
-		name                  string
-		dryRun                bool
-		limit, stop, deadline string
+		name                            string
+		dryRun                          bool
+		limit, stop, sessions, deadline string
 	}{
-		{name: "dry-run", dryRun: true, limit: "60s", stop: "600s", deadline: "2460s"},
-		{name: "counted", deadline: "1860s"},
+		{name: "dry-run", dryRun: true, limit: "60s", stop: "60s", sessions: "300s", deadline: "2220s"},
+		{name: "counted", sessions: "300s", deadline: "2160s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRecallRetentionFixture(t)
@@ -700,9 +717,9 @@ func TestCampaignGivesOnlyADryRunsPreparedAttemptItsCheckLimit(t *testing.T) {
 			if slices.Contains(j.Args, "--check-limit") != tc.dryRun || slices.Contains(j.Args, "--check-stop") != tc.dryRun {
 				t.Fatalf("the attempt's arguments %q give a limit %t, want one only for a dry run (%t)", j.Args, slices.Contains(j.Args, "--check-limit"), tc.dryRun)
 			}
-			if limit, stop, deadline := argAfterFlag(j.Args, "--check-limit"), argAfterFlag(j.Args, "--check-stop"), argAfterFlag(j.Args, "--deadline"); limit != tc.limit || stop != tc.stop || deadline != tc.deadline {
-				t.Errorf("the attempt takes the limit %q, stop reserve %q and Job deadline %q; want %q (the 1 minute recall time), %q and %q (the recall time, its 30 minute margin for the copy wait and the end, and the stop reserve)",
-					limit, stop, deadline, tc.limit, tc.stop, tc.deadline)
+			if limit, stop, sessions, deadline := argAfterFlag(j.Args, "--check-limit"), argAfterFlag(j.Args, "--check-stop"), argAfterFlag(j.Args, "--check-sessions"), argAfterFlag(j.Args, "--deadline"); limit != tc.limit || stop != tc.stop || sessions != tc.sessions || deadline != tc.deadline {
+				t.Errorf("the attempt takes the limit %q, SIGKILL bound %q, session bound %q and Job deadline %q; want %q (the 1 minute recall time), %q, %q and %q (the recall time, its 30 minute margin for the copy wait and the end, the 5 minute session bound, and on a dry run the 60 s before SIGKILL)",
+					limit, stop, sessions, deadline, tc.limit, tc.stop, tc.sessions, tc.deadline)
 			}
 		})
 	}
@@ -718,15 +735,14 @@ func (r *recallPlanTools) Loadgen(_ context.Context, args []string) (int, error)
 	return 2, nil
 }
 
-func TestCampaignReservesTheStopAfterADryRunsLimitInItsScheduleAndFit(t *testing.T) {
+func TestCampaignReservesEachLauncherAttemptsStopAndCollectionInItsScheduleAndFit(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		dryRun     bool
 		recallTime string
-		fits       bool
 	}{
-		{name: "dry-run", dryRun: true, recallTime: "1h10m0s"},
-		{name: "counted", recallTime: "1h0m0s", fits: true},
+		{name: "dry-run", dryRun: true, recallTime: "1h21m30s"},
+		{name: "counted", recallTime: "1h20m30s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRecallRetentionFixture(t)
@@ -745,10 +761,10 @@ func TestCampaignReservesTheStopAfterADryRunsLimitInItsScheduleAndFit(t *testing
 			for _, s := range c.table.Shapes {
 				life = min(life, c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}))
 			}
-			edge := (life-15*time.Minute)/2 - 30*time.Minute - 5*time.Minute
+			edge := (life-15*time.Minute)/2 - 30*time.Minute - 7*time.Minute
 			err := c.refuseUnfitTime("-recall-time", campaignDuration(edge))
-			if (err == nil) != tc.fits || (err != nil && !strings.Contains(err.Error(), "stop")) {
-				t.Errorf("a recall time of %s, whose attempt and rerun fit the instance's %s with 10 minutes to spare without the stop reserve, was refused with %v; want it refused naming the stop reserve only on a dry run",
+			if err == nil || !strings.Contains(err.Error(), "session") || !strings.Contains(err.Error(), "collection") {
+				t.Errorf("a recall time of %s, whose attempt and rerun fit the instance's %s with 14 minutes to spare but not with the 5 minute session bound and the 15m30s collection each, was refused with %v; want it refused naming the session bound and the collection",
 					edge, life, err)
 			}
 		})
@@ -759,14 +775,14 @@ func TestCampaignRecordsADryRunCheckIncompleteAtItsLimitWithoutARerun(t *testing
 	f := newRecallRetentionFixture(t)
 	c := f.campaign
 	c.st.Config.DryRun = true
-	limit := "LIMIT|seconds|60|elapsed|75|stop_seconds|600|stop_elapsed|15|stopped|1|units|3"
+	limit := "LIMIT|seconds|60|elapsed|75|stop_seconds|60|stop_elapsed|15|stopped|1|units|3"
 	f.files["outcome/stdout"] = []byte(recallRetentionStdout + "\nU|issue|none|every|1.0|0.5|0.0\n")
 	f.files["outcome/exit"] = []byte("5\n")
-	f.files["outcome/signal"] = []byte("INT\n" + limit + "\n")
+	f.files["outcome/signal"] = []byte("TERM\n" + limit + "\n")
 	f.record = fakeRecallRecord("pass", f.attempt.Args)
 	f.record["exit_status"], f.record["verdict"], f.record["outcome"] = 5, nil, "incomplete_at_limit"
 	f.record["reason"] = "the check reached its limit of 60 s"
-	f.record["limit"] = map[string]any{"seconds": 60, "elapsed": 75, "stop_seconds": 600, "stop_elapsed": 15, "stopped": true, "units": 3}
+	f.record["limit"] = map[string]any{"seconds": 60, "elapsed": 75, "stop_seconds": 60, "stop_elapsed": 15, "stopped": true, "units": 3}
 	f.record["post"] = []string{"E|wall_seconds|75|exit|5", limit}
 	f.writeClaim(t)
 	f.installKubectl(t, "success")
@@ -797,8 +813,20 @@ func TestCampaignRecordsADryRunCheckIncompleteAtItsLimitWithoutARerun(t *testing
 	var kept recallLimit
 	_ = json.Unmarshal(record["outcome"], &outcome)
 	_ = json.Unmarshal(record["limit"], &kept)
-	if want := (recallLimit{Seconds: 60, Elapsed: 75, StopSeconds: 600, StopElapsed: 15, Stopped: true, Units: 3}); outcome != "incomplete_at_limit" || kept != want {
+	if want := (recallLimit{Seconds: 60, Elapsed: 75, StopSeconds: 60, StopElapsed: 15, Stopped: true, Units: 3}); outcome != "incomplete_at_limit" || kept != want {
 		t.Errorf("the dry run's recall record holds the outcome %q and limit %+v, want incomplete_at_limit with its limit %+v", outcome, kept, want)
+	}
+	var elapsed struct {
+		Collection *float64 `json:"collection_seconds"`
+		Sessions   *struct {
+			Seconds      float64 `json:"seconds"`
+			LimitSeconds float64 `json:"limit_seconds"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(record["evidence"], &elapsed); err != nil || elapsed.Collection == nil || *elapsed.Collection < 0 || elapsed.Sessions == nil ||
+		elapsed.Sessions.Seconds != 12 || elapsed.Sessions.LimitSeconds != 300 {
+		t.Errorf("the dry run's recall record holds the collection's elapsed time %v and the sessions' %+v (%v), want each one's elapsed seconds, the sessions' 12 s of their 300 s bound",
+			elapsed.Collection, elapsed.Sessions, err)
 	}
 	proof, _, err := readStepFile[campaignCheckProof](c.path(campaignDryRunCheckFile), "dry-run check", "a dry run's dry-run-check.json", false)
 	if err != nil {
@@ -812,5 +840,137 @@ func TestCampaignRecordsADryRunCheckIncompleteAtItsLimitWithoutARerun(t *testing
 	}
 	if post := filepath.Join(f.attempt.Dir, "recall-record.json"); !strings.Contains(f.log.String(), "post in "+post) {
 		t.Errorf("the campaign did not post the incomplete check's record %s for the check's owner; it printed:\n%s", post, f.log)
+	}
+}
+
+func TestCampaignRecordsEachUnitStateOfARecallCheckThatEndedWithoutAVerdict(t *testing.T) {
+	unitLine := func(id, phase, state string) string {
+		return fmt.Sprintf("O|unit|%s|%s|rank|0|state|%s|seconds|1.000000|reason|\n", id, phase, state)
+	}
+	unitRecord := func(id, phase, state string) string {
+		return fmt.Sprintf(`{"kind":"unit","value":{"id":%q,"phase":%q,"rank":0,"state":%q,"seconds":1,"counts":{"rows":null}}}`+"\n", id, phase, state)
+	}
+	for _, tc := range []struct {
+		name, exit, stdout, records string
+		states                      map[string]string
+		counts                      map[string]int
+		missing                     int
+	}{
+		{
+			name: "stopped", exit: "5",
+			stdout: unitLine("connections", "setup", "completed") + "O|count|connections|rows|unknown\n" + unitLine("setup", "setup", "completed") +
+				unitLine("issue_none_every_1", "search", "incomplete") + unitLine("issue_none_every_2", "search", "completed") +
+				unitLine("exact_references", "reference", "refused") + unitLine("report", "report", "unstarted") + "O|summary|incomplete|measurement_only|version|%s\n" +
+				"E|wall_seconds|30|exit|5|version|%s\n",
+			records: `{"kind":"counted","value":{"unit":"issue_none_every_1","row":"` + recallRetentionRow + `"}}` + "\n" +
+				unitRecord("connections", "setup", "completed") + unitRecord("setup", "setup", "completed") + unitRecord("issue_none_every_1", "search", "incomplete") +
+				unitRecord("exact_references", "reference", "refused") + unitRecord("report", "report", "unstarted") +
+				`{"kind":"manifest","value":{"mode":"measurement_only","outcome":"incomplete","version":"%s","units":[` +
+				`{"id":"connections","phase":"setup","rank":0,"state":"completed","seconds":1,"counts":{}},{"id":"setup","phase":"setup","rank":0,"state":"completed","seconds":1,"counts":{}},` +
+				`{"id":"issue_none_every_1","phase":"search","rank":0,"state":"incomplete","seconds":1,"counts":{}},{"id":"issue_none_every_2","phase":"search","rank":0,"state":"completed","seconds":1,"counts":{}},` +
+				`{"id":"exact_references","phase":"reference","rank":0,"state":"refused","seconds":1,"counts":{}},{"id":"report","phase":"report","rank":0,"state":"unstarted","seconds":1,"counts":{}}]}}` + "\n",
+			states: map[string]string{"connections": "completed", "setup": "completed", "issue_none_every_1": "incomplete", "issue_none_every_2": "incomplete",
+				"exact_references": "refused", "report": "unstarted"},
+			counts:  map[string]int{"completed": 2, "incomplete": 2, "refused": 1, "unstarted": 1},
+			missing: 1,
+		},
+		{name: "killed", exit: "137", states: map[string]string{}, counts: map[string]int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRecallRetentionFixture(t)
+			c := f.campaign
+			version := c.version().ContentVersion
+			f.files["outcome/stdout"] = []byte(recallRetentionStdout + "\n" + strings.ReplaceAll(tc.stdout, "%s", version))
+			f.files["outcome/exit"] = []byte(tc.exit + "\n")
+			f.files["output/evidence.jsonl"] = append(recallRetentionEvidence(t, f.identity, ""), strings.ReplaceAll(tc.records, "%s", version)...)
+			f.record = fakeRecallRecord("pass", f.attempt.Args)
+			exit, _ := strconv.Atoi(tc.exit)
+			f.record["exit_status"], f.record["verdict"], f.record["outcome"], f.record["reason"] = exit, nil, "no_result", "the check exited "+tc.exit
+			f.writeClaim(t)
+			f.installKubectl(t, "success")
+			_ = finishRecallRetention(t, c)
+			record, _, err := readStepFile[map[string]json.RawMessage](filepath.Join(f.attempt.Dir, "recall-record.json"), "recall check", "a recall record", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var evidence struct {
+				Units *struct {
+					Check   string            `json:"check"`
+					States  map[string]string `json:"states"`
+					Counts  map[string]int    `json:"counts"`
+					Missing int               `json:"missing_records"`
+				} `json:"units"`
+			}
+			if err := json.Unmarshal(record["evidence"], &evidence); err != nil {
+				t.Fatal(err)
+			}
+			u := evidence.Units
+			if u == nil || u.Check != "incomplete" || !maps.Equal(u.States, tc.states) || !maps.Equal(u.Counts, tc.counts) || u.Missing != tc.missing {
+				t.Fatalf("the check that exited %s with no V line is recorded with units %+v, want it incomplete with the states %v, counts %v and %d units missing a record",
+					tc.exit, u, tc.states, tc.counts, tc.missing)
+			}
+			if bytes.Contains(record["evidence"], []byte(recallRetentionRow)) {
+				t.Error("a private row reached the public record of the units")
+			}
+		})
+	}
+}
+
+func TestCampaignHoldsARecallChecksHostAndCopyUntilItsSessionsAreConfirmedEnded(t *testing.T) {
+	request := []byte(`{"schema":"recall-sessions-request-v1","attempt":"c-retain-rc1","application":"` + recallRetentionApplication + `","seconds":300,` +
+		`"target":{"instance":"example-scratch-host","address":"192.0.2.10","production_address":"192.0.2.9","instance_prefix":"example-scratch-","neighbour_prefix":"nbr_"}}` + "\n")
+	for _, tc := range []struct {
+		name    string
+		monitor []byte
+		held    bool
+	}{
+		{name: "confirmed", monitor: recallRetentionSessions(recallRetentionApplication, "terminal", 0)},
+		{name: "running", monitor: recallRetentionSessions(recallRetentionApplication, "unknown", 1), held: true},
+		{name: "unreadable", monitor: recallRetentionSessions(recallRetentionApplication, "", 1), held: true},
+		{name: "writer-lost", monitor: request, held: true},
+		{name: "other-tag", monitor: recallRetentionSessions("a56-run:4e65d3fbe8ad6535", "terminal", 0), held: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRecallRetentionFixture(t)
+			c := f.campaign
+			f.files["outcome/monitor.json"] = tc.monitor
+			f.writeClaim(t)
+			f.installKubectl(t, "success")
+			for pass := range 2 {
+				err := finishRecallRetention(t, c)
+				if tc.held != (err != nil) || (err != nil && !strings.Contains(err.Error(), "session")) {
+					t.Fatalf("pass %d: the check whose session receipt is %s ended the campaign's step with %v, want it held (%t) naming the sessions; it printed:\n%s", pass, tc.name, err, tc.held, f.log)
+				}
+				if !tc.held {
+					break
+				}
+			}
+			rc := c.st.Dumps[0].Copies[0].Recall
+			if tc.held && (len(rc.Attempts) != 1 || rc.Attempts[0].Failure != "" || rc.File != "" || rc.Passed != nil || !slices.Equal(f.cluster.creates, []string{f.attempt.Name})) {
+				t.Errorf("the check with unconfirmed sessions left attempts %+v, record %q, passed %v and creates %v; want its one attempt still pending, with no result and no other check on the copy",
+					rc.Attempts, rc.File, rc.Passed, f.cluster.creates)
+			}
+			if !tc.held && (rc.Passed == nil || !*rc.Passed) {
+				t.Errorf("the check whose sessions were confirmed ended left passed %v, want its pass", rc.Passed)
+			}
+			record, _, err := readStepFile[map[string]json.RawMessage](filepath.Join(f.attempt.Dir, "recall-record.json"), "recall check", "a recall record", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var evidence struct {
+				Sessions *struct {
+					Application string  `json:"application"`
+					Confirmed   bool    `json:"confirmed"`
+					Terminal    int     `json:"terminal"`
+					Seconds     float64 `json:"seconds"`
+				} `json:"sessions"`
+			}
+			if err := json.Unmarshal(record["evidence"], &evidence); err != nil {
+				t.Fatal(err)
+			}
+			if s := evidence.Sessions; s == nil || s.Application != recallRetentionApplication || s.Confirmed == tc.held || (!tc.held && (s.Terminal != 1 || s.Seconds != 12)) {
+				t.Errorf("the recall record holds the sessions %+v, want the tag %s confirmed (%t), with one terminal backend in 12 s when confirmed", s, recallRetentionApplication, !tc.held)
+			}
+		})
 	}
 }

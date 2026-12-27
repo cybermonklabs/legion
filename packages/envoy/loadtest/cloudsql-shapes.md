@@ -146,14 +146,28 @@ The claim survives every Job exit and ordinary `down` deletion and wait/list sel
 An explicit claim or namespace deletion can still reach the storage class's reclaim policy; no automatic claim deletion or upload is implemented.
 The explicit `loadgen recall-dispose` command below is separate from campaign execution, collection and ordinary teardown.
 
-A dry run's prepared attempt takes its `-recall-time` as the check's limit from the check's start (`cluster.sh recall --check-limit`) and a 10-minute stop reserve after it (`--check-stop`); a counted attempt takes neither.
-The Job's deadline and the instance-life fit hold the stop reserve beside the recall time and its 30-minute margin, and `campaign-plan` holds the recall time and the stop reserve for the check.
-The writer reads both values from its ConfigMap's `recall.limit` key, outside the check's environment.
-At the limit it sends the check's process group `SIGINT`, the check's own cancellation path, and waits at most the stop reserve for no process of that group to remain.
-A group still running then is recorded as not stopped and sent `SIGTERM`, and the writer waits for the check's process to end; the Job's deadline bounds a check that ignores both.
-The writer keeps the raw output and receipts as for any attempt, appends `LIMIT|seconds|<limit>|elapsed|<check seconds>|stop_seconds|<reserve>|stop_elapsed|<seconds after SIGINT>|stopped|<1 or 0>|units|<completed U lines>` to `outcome/signal`, and prints that line to the public log; a check that ends before its limit is unchanged and has no such line.
+A dry run's prepared attempt takes its `-recall-time` as the check's limit from the check's start (`cluster.sh recall --check-limit`) and 60 s from `SIGTERM` to `SIGKILL` after it (`--check-stop`, refused under 60 s); a counted attempt takes neither.
+Every prepared attempt takes a 5-minute bound for the confirmation of its check's database sessions (`--check-sessions`).
+Every prepared attempt's Job deadline holds the 5-minute session bound beside the recall time and its 30-minute margin, and on a dry run the 60 s before `SIGKILL` as well.
+The instance-life fit and `campaign-plan`'s `-recall-time` also hold the private collection's 15 minutes and its 30 s of cleanup for every prepared attempt, so a counted attempt's host is reserved for the recall time, 5 minutes and 15m30s, and a dry run's for the 60 s as well.
+The session bound is 5 minutes because the check's own stop ends its connections within 25 s, and the confirmation then reads, cancels, rechecks and terminates each of the check's sessions (its snapshot holder, its five queue connections and up to 16 exact-reference sessions) with guarded statements of at most 5 s and a 1 s pause after each signal; a session left when the bound runs out stays unknown.
+The writer reads the limit and the 60 s from its ConfigMap's `recall.limit` key, and the session tag, scratch target and bound from `recall.sessions`, outside the check's environment.
+At the limit it sends `SIGTERM` to the launched `meaning-recall-check.sh run` process, which `exec`s the check, and once more than 60 s have passed with the check still running it sends the check's process group `SIGKILL`.
+It also passes the pod's own `SIGTERM` to that process, and the pod's termination grace period is 90 s, so a Job cut at its deadline gives the check its stop before Kubernetes' `SIGKILL`.
+The writer keeps the raw output and receipts as for any attempt, appends `LIMIT|seconds|<limit>|elapsed|<check seconds>|stop_seconds|<60>|stop_elapsed|<seconds after SIGTERM>|stopped|<1, or 0 after SIGKILL>|units|<O|unit lines in state completed>` to `outcome/signal`, and prints that line to the public log; a check that ends before its limit is unchanged and has no such line.
 Its outcome is `incomplete_at_limit` with a `limit` object of those numbers, ahead of any exit or verdict reason, and local reconstruction reads the line from the collected `outcome/signal`.
+A check that ends without a `V` line, or with a non-zero exit, is incomplete: the collection receipt's `units` holds `check: incomplete`, each unit's state (`completed`, `incomplete`, `unstarted` or `refused`) where its `O|unit` line and its `unit` record in `evidence.jsonl` agree, and `incomplete` where either is missing, they differ, or the `manifest` record names the unit with neither.
+`missing_records` counts those units, `counts` counts each state, a `counted` record alone completes no unit, and a check that `SIGKILL` ended before it wrote any unit record has none.
 The dry run records that check as incomplete, neither a pass nor a failure: its recall record keeps the outcome, `dry-run-check.json` holds `incomplete_at_limit`, which no campaign starts from, no rerun starts, and the dry run stops with the record posted for the check's owner as a finding.
+
+In `run` mode the check sets no `application_name` and records no backend identity, so the writer puts `application_name='a56-run:<the first 16 hexadecimal digits of the attempt name's SHA-256>'` into `CB_RECALL_COPY_DSN` and copies `recall.sessions`, which names that tag, to `outcome/monitor.json` before the check starts.
+Once the check's process has ended, the writer runs `loadgen recall-sessions` through its scratch login, with the observation writer's guarded exact-backend code.
+It reads `pg_stat_activity` on the guarded instance for the backends of database `dispatch`, the login's own user and exactly that tag, and no other selector.
+It cancels, then terminates, each one still running, and rechecks its PID, `backend_start` and tag in the guarded statement before each signal.
+It replaces `outcome/monitor.json` with its private per-backend receipt, which the collector reads with the attempt's other files.
+The collection receipt's `sessions` gives the tag, the matched, terminal and unknown counts and the confirmation's elapsed and bound seconds, and its `collection_seconds` gives the private collection's elapsed time.
+A backend still running, an unreadable `pg_stat_activity`, or a receipt that is still the tag's request because the writer was lost before it confirmed leaves the sessions unconfirmed; a claim with no `outcome/monitor.json` is an attempt whose check never started.
+The campaign then stops on unconfirmed sessions and names them: the attempt stays pending, its host stays paused, the copy takes no other check or run, and the claim stays retained.
 
 The default unmeasured allowance is 20 GiB for evidence and 1 GiB for source, executable and outcome bytes, with 30% free, rounded up to a 30 GiB claim.
 Storage cost for the claim comes from the campaign's supplied pricing or the issue's evidence, not from this harness.
@@ -207,7 +221,7 @@ The strict attestation object has these fields:
 - `stopped_before_last_use`: `false`.
 - `worker_verified_authorization`, `worker_read_root_record`, `worker_verified_public_records`, `worker_verified_no_future_mounts`: all `true`, after the existing worker performs those checks.
   No JSON boolean authenticates that worker, proves root authority or proves publication.
-- `artifact_inventory`: exactly the 18 retained artifact names below, each mapped to `present` or `absent`.
+- `artifact_inventory`: exactly the 19 retained artifact names below, each mapped to `present` or `absent`.
   The command checks this inventory against the collected file list and the digest-verified retained `outcome/artifacts` manifest in `-state/recall-private/<attempt>`.
   A completed or evidence-producing attempt requires every source and executable identity artifact; a completed attempt also requires its stdout, stderr, exit, start, end and free-space artifacts.
 - `public_records`: exactly four source records and one each for `identities`, `outcome`, `collection` and `digests`.
@@ -264,6 +278,7 @@ outcome/ready.log
 outcome/signal
 outcome/free_bytes
 output/evidence.jsonl
+outcome/monitor.json
 ```
 
 The collector's file list also includes `outcome/artifacts` itself where produced.
