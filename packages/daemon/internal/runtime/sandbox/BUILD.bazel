@@ -283,6 +283,7 @@ go_test(
     },  # keep
     shards = 4,  # keep
     tags = [
+        "cpu:4",
         "resources:memory:2100",
         "x86_64",
     ],  # keep
