@@ -1,13 +1,11 @@
 package refs
 
-import "github.com/sjawhar/envoy/internal/dispatch/store"
-
 func commentEvidenceWalk(start string) string {
-	own := commentOwnScopeOf(`case when k.block_artifact_id is null and ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + ` is not null
-		and ` + reservedNode("ask", `k.id::text`) + ` then null::uuid else ` + askScope + ` end`)
+	own := commentOwnScopeOf(`case when ` + askAddsNothing(reservedNode("ask", `k.id::text`), `k.issue_key`, askSelectsOnlyItsSpec("k")) + `
+		then null::uuid else ` + askScope + ` end`)
 	joins := commentOwnScopeJoin + ` ` + commentSpecJoin + `
 		left join artifacts own on own.id = ` + own
-	return commentScopeWalkUsing(start, nil, joins, own, `c.reply_to`, `cs.id`, "", "")
+	return commentScopeWalkUsing(start, nil, joins, own, `c.reply_to`, `cs.id`, "")
 }
 
 func commentAskReserved(id string) string {
@@ -50,9 +48,10 @@ func sourceEvidence(kind string) string {
 // id, moves: the rows its scope is read from and, for each comment, ask, message and document
 // among them, the store's evidence of who may see it, whether or not any reader's answer names it
 // today. A comment's evidence holds the ask it answers, with that ask's visibility and selected
-// document; where that ask is reserved for its author, holds no block and is anchored to a
-// document, it also holds the comment's own issue's spec and the chain past the ask, which a reader
-// the ask is reserved from resolves from. It is null for a kind ScopeOf answers no document for,
+// document; where that ask is reserved for its author, unless it is on the comment's own issue and
+// holds no block, valid anchor or owner, it also holds the comment's own issue's spec and the chain
+// past the ask, which a reader the ask is reserved from resolves from. It is null for a kind ScopeOf
+// answers no document for,
 // and a text for every source of a kind it does, a source no row holds among them. It names no
 // reader: a key built from it carries the reader beside it (VisibilityArg), since what the source
 // resolves against depends on who reads it (ScopeOf).

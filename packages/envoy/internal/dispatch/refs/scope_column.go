@@ -57,17 +57,17 @@ func commentOwnScopeFor(visible scopeVisibility, relations scopeRelations) strin
 	if visible == nil {
 		return commentOwnScope
 	}
-	return commentOwnScopeOf(`case when ` + askReservedFromUsing(visible, relations) + ` then null::uuid else ` + askScope + ` end`)
+	hidden := askHidden(visible("ask", `k.id::text`), visible, relations)
+	return commentOwnScopeOf(`case when ` + askAddsNothing(hidden, `k.issue_key`, askSelectsOnlyItsSpec("k")) + ` then null::uuid else ` + askScope + ` end`)
 }
 
-func askReservedFrom(visible scopeVisibility) string {
-	return askReservedFromUsing(visible, scopeRelations{})
+func askHidden(readable string, visible scopeVisibility, relations scopeRelations) string {
+	return `(k.id is not null and not (` + readable + `)
+		and ` + visible.of("artifact", `(select scope_ask_document.ref_key from `+relations.documentFrom("scope_ask_document", askScope)+`)`) + `)`
 }
 
-func askReservedFromUsing(visible scopeVisibility, relations scopeRelations) string {
-	return `(k.id is not null and k.block_artifact_id is null and not ` + visible("ask", `k.id::text`) + `
-		and exists (select 1 from ` + relations.documentFrom("scope_anchor", store.CastableUUID(`k.anchor->>'artifact_id'`)) + `
-			and ` + visible("artifact", `scope_anchor.ref_key`) + `))`
+func askAddsNothing(hidden, askIssue, onlySpec string) string {
+	return `(` + hidden + ` and not (` + askIssue + ` = c.issue_key and ` + onlySpec + `))`
 }
 
 func commentStepJoins(visible scopeVisibility, relations scopeRelations) string {
@@ -80,20 +80,13 @@ func commentStepTests(visible scopeVisibility) (own, spec, comment string) {
 }
 
 func commentScopeWalk(start string, visible scopeVisibility, relations scopeRelations) string {
-	return commentScopeWalkUsing(start, visible, commentStepJoins(visible, relations), commentOwnScopeFor(visible, relations), `c.reply_to`, `cs.id`, "", "")
+	return commentScopeWalkUsing(start, visible, commentStepJoins(visible, relations), commentOwnScopeFor(visible, relations), `c.reply_to`, `cs.id`, "")
 }
 
-func commentScopeWalkUsing(start string, visible scopeVisibility, joins, own, reply, spec, blocked, readable string) string {
+func commentScopeWalkUsing(start string, visible scopeVisibility, joins, own, reply, spec, readable string) string {
 	ownVisible, specVisible, commentVisible := commentStepTests(visible)
-	blockColumn, blockValue, blockFollow, blockResult := "", "", "", ""
-	if blocked != "" {
-		blockColumn, blockValue = ", blocked", ", "+blocked
-		blockFollow = ` and not w.blocked`
-		blockResult = `
-			         when e.blocked then null::uuid`
-	}
-	step := own + `, ` + ownVisible + `, ` + reply + `, ` + spec + `, case when ` + reply + ` is null and own.id is null then ` + specVisible + ` end` + blockValue
-	return `walk (root_id, depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible` + blockColumn + `, path) as (
+	step := own + `, ` + ownVisible + `, ` + reply + `, ` + spec + `, case when ` + reply + ` is null and own.id is null then ` + specVisible + ` end`
+	return `walk (root_id, depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible, path) as (
 			select c.id, 1, c.id, ` + step + `, array[c.id]
 			from comments c ` + joins + `
 			where c.id = ` + start + commentVisible + readable + `
@@ -103,15 +96,15 @@ func commentScopeWalkUsing(start string, visible scopeVisibility, joins, own, re
 			join comments c on c.id = w.reply_to ` + joins + `
 			where w.own_doc is null
 			  and w.reply_to is not null
-			  and not (w.reply_to = any(w.path))` + blockFollow + commentVisible + readable + `
+			  and not (w.reply_to = any(w.path))` + commentVisible + readable + `
 		),
 		ending as (
-			select distinct on (root_id) root_id, own_doc, own_visible, reply_to, spec_doc, spec_visible` + blockColumn + `
+			select distinct on (root_id) root_id, own_doc, own_visible, reply_to, spec_doc, spec_visible
 			from walk
 			order by root_id, depth desc
 		),
 		resolved as (
-			select e.root_id as source_id, case` + blockResult + `
+			select e.root_id as source_id, case
 			         when e.own_doc is not null then case when e.own_visible then e.own_doc end
 			         when e.reply_to is not null then null::uuid
 			         when e.spec_doc is not null then case when e.spec_visible then e.spec_doc end
@@ -182,12 +175,8 @@ func (scope loaderScopeAccess) document(id string) string {
 }
 
 func (scope loaderScopeAccess) commentWalk(start string, visible scopeVisibility) string {
-	askReadable := scope.readable("ask", `k.id`)
-	askVisible := visible.of("ask", `k.id::text`)
-	askDocumentVisible := visible.of("artifact", `(select scope_ask_document.ref_key from `+scope.relations.documentFrom("scope_ask_document", askScope)+`)`)
-	anchorReadable := `exists (select 1 from ` + scope.relations.documentFrom("scope_anchor", store.CastableUUID(`k.anchor->>'artifact_id'`)) + `
-		and ` + visible.of("artifact", `scope_anchor.ref_key`) + ` and ` + scope.readable("artifact", `scope_anchor.id`) + `)`
-	askOnlySpec := `k.issue_key = c.issue_key and ks.id is not null and coalesce(` + askDocuments("k") + `) is null`
+	hidden := askHidden(visible.of("ask", `k.id::text`)+` and `+scope.readable("ask", `k.id`), visible, scope.relations)
+	addsNothing := askAddsNothing(`scope_ask.hidden`, `k.issue_key`, askSelectsOnlyItsSpec("k"))
 	replyDocument := `coalesce(` + commentOwnScope + `, case when c.reply_to is null then cs.id end)`
 	replyDocumentVisible := visible.of("artifact", `(select scope_reply_document.ref_key from `+scope.relations.documentFrom("scope_reply_document", replyDocument)+`)`)
 	replyAuthorVisible := `coalesce((select ` + replyDocumentVisible + ` from comments c ` + scope.relations.commentOwnJoin() + ` ` + scope.relations.specJoin("left join", "cs", "c") + `
@@ -198,19 +187,16 @@ func (scope loaderScopeAccess) commentWalk(start string, visible scopeVisibility
 		or not exists (select 1 from comments scope_reply where scope_reply.id = c.reply_to)
 		then c.reply_to end`
 	joins := scope.relations.commentOwnJoin() + ` ` + scope.relations.specJoin("left join", "cs", "c") + `
-		cross join lateral (select ` + commentOwnScopeOf(`null::uuid`) + ` as doc offset 0) scope_direct
+		cross join lateral (select ` + hidden + ` as hidden offset 0) scope_ask
 		cross join lateral (
-			select coalesce(scope_direct.doc, case when (` + askVisible + ` and ` + askReadable + `) or (` + askOnlySpec + `) then ` + askScope + ` end) as own_doc,
-			       ` + reply + ` as reply_to, ` + scope.document(`cs.id`) + ` as spec_doc,
-			       scope_direct.doc is null and k.id is not null
-			         and (not ` + askVisible + ` or not ` + askReadable + ` and not ` + askDocumentVisible + `)
-			         and not (k.block_artifact_id is null and not ` + askVisible + ` and ` + anchorReadable + `)
-			         and not (` + askOnlySpec + `) as blocked
+			select ` + commentOwnScopeOf(`case when `+addsNothing+` then null::uuid else `+askScope+` end`) + ` as own_doc,
+			       case when scope_ask.hidden and not ` + addsNothing + ` then null::uuid else ` + reply + ` end as reply_to,
+			       ` + scope.document(`cs.id`) + ` as spec_doc
 			offset 0
 		) scope_step
 		` + scope.relations.documentJoin("left join", "own", `scope_step.own_doc`, scope.readable("artifact", `own.id`))
 	return commentScopeWalkUsing(start, visible, joins, `scope_step.own_doc`, `scope_step.reply_to`, `scope_step.spec_doc`,
-		`scope_step.blocked`, ` and `+scope.readable("comment", `c.id`))
+		` and `+scope.readable("comment", `c.id`))
 }
 
 func (scope loaderScopeAccess) source(kind string) string {
@@ -279,9 +265,12 @@ func loaderScopeColumn(kind, id, seen string, viewer func() string) string {
 //
 // An ask, a comment or a message the reader may not see has none, as one no row holds has none,
 // and so has one whose walk passes through a comment the reader may not see or ends at a
-// document the reader may not see. A comment's ask reserved for its author that holds no block and
-// is anchored to a document the reader may see adds nothing for a reader it is reserved from: the
-// comment resolves from its own remaining inputs. A selected document that no row of artifacts
+// document the reader may not see. A comment's ask reserved for its author adds nothing for a
+// reader it is reserved from, whichever document it selects: the comment resolves from its own
+// remaining inputs, its reply chain and then its own issue's spec. Two such asks are not passed:
+// one on the comment's own issue holding no block, valid anchor or owner still selects that issue's
+// spec, and one that selects a document reserved from the reader leaves the comment with none. A
+// selected document that no row of artifacts
 // holds gives none too, and the choice never falls to a lower-precedence document. An anchor whose
 // artifact_id is no uuid names no document (store.CastableUUID), so one such row does not fail the
 // statement of the whole list.
