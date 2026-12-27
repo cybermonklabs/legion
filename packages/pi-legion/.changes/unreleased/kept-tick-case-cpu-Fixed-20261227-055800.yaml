@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    The skill-scenario rig's kept-tick test reserves four CPUs in Bazel, so fewer
+    tests run beside it during its 60 seconds.
+time: 2026-12-27T05:58:00Z
+custom:
+    Issue: INFRA-7828
