@@ -699,13 +699,12 @@ Migration 20261217064910 dropped `search_items_bm25_counts`, the per-chunk vecto
 The paged lists rely on derived values that equal the live reads at each source transaction's commit, including commits from an older serving build.
 The release passes fill source rows written before their triggers were installed and finish before the new server serves.
 A fill's persisted keyset cursor advances only with the complete committed batch; a later attempt resumes that cursor.
-The activity and unread fills also visit already-kept keys, and the anchor fill visits already-kept comment IDs, so a rebuild removes rows whose source disappeared.
+The activity and unread fills also visit already-kept keys, so a rebuild removes rows whose source disappeared.
 
 `agent_roster_keep` uses `work_mem = '64MB'` because the default spills to disk at 22,890 sessions: the measured store took 115 ms with the default and 70 ms with 64 MB.
-`comment_anchor_artifacts` is a table because PostgreSQL 18 cannot use an index-only scan of an index expression, while adding a stored column would lock `comments`.
 
-All deferred kept-value settlement uses one lock order: priority membership, unread-identity guards, comment-dependency guards, sorted activity and unread rows, then comment hydration facts and sorted list marks.
-Each advisory namespace has 256 stripes; a collision adds serialization, not another lock or a global exclusive lock.
+All deferred kept-value settlement uses one lock order: priority membership, unread-identity guards, then sorted activity and unread rows.
+The guards have 256 stripes; a collision adds serialization, not another lock or a global exclusive lock.
 Discovery runs again from a fresh `READ COMMITTED` snapshot after the ordered guards are held.
 If its required stripes or modes grow, a subtransaction releases that attempt's guards and takes the complete larger set again.
 The guards take no source-row locks.
@@ -716,39 +715,20 @@ An unresolved reply-read UUID is still a synchronization identity.
 Reply publication guards that UUID too, so publication and a read or deletion of a surviving read cannot both settle while missing each other's source changes.
 Old-view ancestry rebuilding reuses the result for a resolved component, including cycles and missing ends; every cycle keeps its least UUID as representative.
 
-The reference layer defines comment hydration's selected structural document, accumulated comment-author condition, consulted dependency identities and row-local quote facts.
-Missing parents and documentless asks remain dependencies because their later publication or ownership change can change that selection.
-Read-only dependency guards are shared; changed identities and affected output facts take exclusive guards.
-Current document visibility stays a keyed read, and a hidden selected document never falls through to a farther ancestor.
-Paged reads use those facts without walking off-page comments or ancestry asks; quoted words and removal state come from the existing block index.
-Legacy SQL-written message pointers can select three different messages: a reply sharing the comment's UUID, the post that reply's block names, and the source named by the comment's original pointer.
-Displayed fields and admission follow the reply and displayed post; final scope follows the original source.
-Their dependency identities include an absent coincident reply and the exact indexed block node, so later publication, pointer changes and block-only writes invalidate kept answers without changing the comment itself.
-
-Source triggers collect invalidation identities and old owners before deferred settlement, without taking watermarks or kept-row locks.
-The existing `comment_list_mark` SQL entrypoint records exact transaction-local debt, so block-index writes by an older server follow the same deferred order.
-Settlement discovers every affected owner and comment before taking the first watermark, then raises marks in one owner-kind/key/comment-ID order.
-A mark without a fact change retains its recorded owner and rediscovers the comment's current owner under a shared identity guard, even when that comment ID has no row.
-Its temporary debt and flags roll back with savepoints.
-A connection keeps the ten temporary tables of that debt for its life, and no commit empties them: the first use in a transaction does (`kept_values_begin`), so nothing may read them before it.
+A connection keeps the four temporary tables of a transaction's debt for its life, and no commit empties them: the first use in a transaction does (`kept_values_begin`), so nothing may read them before it.
 Nothing may touch them between a write's begin and its owner's lock, since that gives the transaction its id and the readers of events wait for the oldest id.
 So the pool makes them ahead, in a transaction of its own, before the first transaction that `Pool.Begin` or `Pool.BeginTx` opens to write on a connection (`setUpForWrites`).
+The debt and its flags roll back with savepoints.
 Explicit immediate constraints settle each statement's debt; a later arbitrary SQL statement can still require a whole-transaction retry after a native conflict.
-
-The comment-source fill takes the whole source batch with `FOR SHARE NOWAIT`.
-A conflicting source row rolls back the batch, including acquired locks, derived writes and cursor movement.
-The release retries that same batch after a cancellable bounded pause under its existing deadline; it neither skips busy rows nor retries unrelated SQL errors.
 
 ### Rebuild after writes that skipped triggers
 
-Activity, unread, anchor and roster triggers are ordinary triggers, so `session_replication_role = replica` skips them during a bulk load.
-Comment-hydration collectors fire in that mode too.
+Activity, unread and roster triggers are ordinary triggers, so `session_replication_role = replica` skips them during a bulk load.
 After a load that skipped triggers, an explicit `ALTER TABLE ... DISABLE TRIGGER`, or a manual migration rollback, restore the required schema and triggers before rebuilding.
-Restore comment-hydration collectors with `ALTER TABLE ... ENABLE ALWAYS TRIGGER`; plain `ENABLE TRIGGER` does not restore their replica-role behavior.
 The data must not be served by a process that reads these derived tables until rebuilding finishes.
 
 Run the following statements at `READ COMMITTED`, in this order.
-Delete obsolete facts, dependencies and roster rows before resetting the cursors: a cleanup that runs after the fill can delete a newly inserted comment's fact without another fill to replace it.
+The roster fill skips a stored roster that the kept state is as new as, so its rows go first.
 Each cursor statement resets an existing cursor or inserts a missing one.
 
 ```sql

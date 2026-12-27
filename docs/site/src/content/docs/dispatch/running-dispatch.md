@@ -507,8 +507,7 @@ order:
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
   `pass issue-last-event-fill`, `pass version-counts-fill`, `pass task-run-starts-fill`,
-  `pass agent-projection-fill`, `pass user-agent-unread-fill`,
-  `pass comment-anchor-artifacts-fill`, `pass comment-scope-facts-fill` and
+  `pass agent-projection-fill`, `pass user-agent-unread-fill` and
   `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
@@ -1389,9 +1388,8 @@ files and configuration that its servers will use:
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
    the readable task-run starts fill, the agents projection fill (`agent_activity` and
-   `agent_roster`), the `user_agent_unread` fill, the `comment_anchor_artifacts` fill, the
-   `comment_scope_facts` fill, the decisions step's first phase, the parent status repair
-   (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the
+   `agent_roster`), the `user_agent_unread` fill, the decisions step's first phase, the parent
+   status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the
    dashboard assets' publication and pruning. It logs how many asks are outside the anchor
    artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
@@ -1473,9 +1471,8 @@ What the release passes leave, and how each one fails:
   the first version of its current run in `artifact_version_forms.task_run_starts`.
   It defers unreadable versions and records a `task-run-starts-fill` receipt in
   `release_pass_receipts` for this build, including when nothing was owed.
-- The agents projection, `user_agent_unread`, `comment_anchor_artifacts` and `comment_scope_facts`
-  fills fill the kept values the agent, mark and comment lists read, in committed batches, for what was stored before
-  their triggers. Running one again writes nothing new. Each records a receipt in
+- The agents projection and `user_agent_unread` fills fill the kept values the agent and mark lists
+  read, in committed batches, for what was stored before their triggers. Running one again writes nothing new. Each records a receipt in
   `release_pass_receipts` for this build, which readiness reads.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.

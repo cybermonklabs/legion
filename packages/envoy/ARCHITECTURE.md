@@ -87,17 +87,14 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
-- The agent, mark and comment lists read values maintained in the source transaction, including writes from an older server during a rolling release.
+- The agent and mark lists read values maintained in the source transaction, including writes from an older server during a rolling release.
   Release passes fill earlier source rows before the new process serves; readers never depend on a background repair for those values.
-  Comment hydration keeps structural scope and row-local quote facts, not a reader's permission or a source body.
-  Document visibility is evaluated for the current reader.
-  A stored legacy message pointer can select different messages for displayed fields and final scope; dependency tracking preserves both, including an absent reply sharing the comment's UUID.
-  All deferred settlement takes priority locks, at most 256 unread-identity stripes, at most 256 comment-dependency stripes, then sorted kept rows and comment-list marks.
-  Source-time invalidation collects transaction-local debt without taking those derived-state locks, so an older build's block reindex cannot reverse the deferred lock order.
-  A connection keeps that debt's temporary tables for its life: the first use in a transaction empties them, and nothing touches them between a write's begin and its owner's lock, which a write awaits with no transaction id.
+  A page of comments keeps no such value: it reads the comments that its own answer or quote as every other comment list does, so a list's length changes neither.
+  All deferred settlement takes priority locks, at most 256 unread-identity stripes, then sorted activity and unread rows.
+  A connection keeps the settlement's temporary tables for its life: the first use in a transaction empties them, and nothing touches them between a write's begin and its owner's lock, which a write awaits with no transaction id.
   Writes that owe these stored values require `READ COMMITTED`; a fixed transaction snapshot could miss a change committed while waiting for a guard.
-  Activity, unread, anchor and roster triggers are skipped by replica-role bulk loads.
-  Before serving again, clear the stored roster rows, reset the activity, unread, anchor and comment-scope fill cursors, and rebuild the values as `internal/dispatch/store/README.md`, "Rebuild after writes that skipped triggers", describes.
+  Activity, unread and roster triggers are skipped by replica-role bulk loads.
+  Before serving again, clear the stored roster rows, reset the activity and unread fill cursors, and rebuild the values as `internal/dispatch/store/README.md`, "Rebuild after writes that skipped triggers", describes.
 
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   Historical candidate bounds apply the item's owner rule before limiting rows; a stored keyword version's project label does not establish ownership of a conversation file.
