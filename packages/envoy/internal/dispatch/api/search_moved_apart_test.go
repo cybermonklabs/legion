@@ -274,8 +274,9 @@ func apartAnswer(answer displaymodel.SearchResponse) string {
 // Its seeded cone, sizes, queries and scan settings preserve the shallow-walk comparison;
 // direct comment seeding and a bulk meaning-vector projection avoid exercising the mirror
 // and its per-row projections, whose correctness has separate tests.
+//
+//nolint:paralleltest // it keeps many processors busy, so beside a shard's other heavy tests it can pass its case's time limit.
 func TestTheMovedPostsArmReadsEachProjectApart(t *testing.T) {
-	t.Parallel()
 	phaseStart := time.Now()
 	phase := func(name string) {
 		t.Logf("phase %s: %s", name, time.Since(phaseStart).Round(time.Millisecond))

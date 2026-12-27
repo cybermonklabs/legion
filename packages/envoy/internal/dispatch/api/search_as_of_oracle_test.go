@@ -318,53 +318,54 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
 // lock until its 100 ms share ends it, and requires cutRoutedPageCheck to report meaning_timeout.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it keeps many processors busy, so beside a shard's other heavy tests it can pass its case's time limit.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChanges(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, false, cutReadsCasesOf(0)...)
 }
 
+//nolint:paralleltest // it keeps many processors busy, so beside a shard's other heavy tests it can pass its case's time limit.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChanges(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, false, cutReadsCase{every: 20})
 }
 
+//nolint:paralleltest // it keeps many processors busy, so beside a shard's other heavy tests it can pass its case's time limit.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChangesForAReaderOfFew(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, false, cutReadsCase{every: 20, few: true})
 }
 
+//nolint:paralleltest // it keeps many processors busy, so beside a shard's other heavy tests it can pass its case's time limit.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChanges(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, false, cutReadsCase{every: 2})
 }
 
+//nolint:paralleltest // it keeps many processors busy, so beside a shard's other heavy tests it can pass its case's time limit.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChangesForAReaderOfFew(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, false, cutReadsCase{every: 2, few: true})
 }
 
+//nolint:paralleltest // it keeps many processors busy, so beside a shard's other heavy tests it can pass its case's time limit.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCap(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, true, cutReadsCasesOf(0)...)
 }
 
+//nolint:paralleltest // it keeps many processors busy, so beside a shard's other heavy tests it can pass its case's time limit.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChanges(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, true, cutReadsCase{every: 20})
 }
 
+//nolint:paralleltest // it keeps many processors busy, so beside a shard's other heavy tests it can pass its case's time limit.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChangesForAReaderOfFew(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, true, cutReadsCase{every: 20, few: true})
 }
 
+//nolint:paralleltest // it keeps many processors busy, so beside a shard's other heavy tests it can pass its case's time limit.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChanges(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, true, cutReadsCase{every: 2})
 }
 
+//nolint:paralleltest // it keeps many processors busy, so beside a shard's other heavy tests it can pass its case's time limit.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChangesForAReaderOfFew(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, true, cutReadsCase{every: 2, few: true})
 }
 
