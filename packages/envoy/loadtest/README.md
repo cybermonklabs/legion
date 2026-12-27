@@ -214,7 +214,7 @@ The default fixture is:
 | `-unread-heads` | `694` | Rows whose `ci_read_sha` differs from `head_sha`; seeded with a null stamp |
 | `-stamped-heads` | `1053` | Rows whose stamp equals `head_sha`; unread plus stamped must equal open |
 | `-held-heads-reference-min`, `-held-heads-reference-max` | `469`, `719` | Two separate samples of reconcile `heads_held` in production pass lines, not one simultaneous census: 719 on the old process at 2026-12-06T06:49:04Z and 06:57:56Z, 469 on the new process at 2026-12-06T08:23:13.887215094Z; a reported reference only |
-| `-verify-heads-per-hour` | `3780` | A stress workload of 63 new heads a minute, above what a verify loop that answers one head at a time serves and below what the loop that answers up to 8 at once serves (Judgment, below); **not** a measured production arrival rate |
+| `-verify-heads-per-hour` | `3780` | Chosen stress workload of 63 new heads a minute; the base and head runs determine actual capacity and margin (Judgment, below); **not** a measured production arrival rate |
 | `-min-distinct-verify-heads-per-hour` | `3615` | Require this many distinct actual listener verify-request heads in **each** measured hour, not pushed events or retry lines |
 | `-read-heads-per-hour` | `12` | Fixture choice, not a measured read rate: one withheld-completion head every five minutes |
 | `-github-latency` | `688ms` | Upper end of six measured check-run proxy samples; applied to every check-run, check-suite, status and workflow-run answer, including 304 |
@@ -616,7 +616,7 @@ The pull-request number is not part of a measured head, so one commit requested 
 Request, record and settlement correlation keep the number, since cistore keeps one record per pull request.
 Repeated puts, listener retry episodes and repeated log lines do not create additional distinct heads.
 The target, 63 new verify-request heads a minute with at least 3,615 distinct in each warm hour, is a stress workload, not a measured production arrival rate.
-It lies above what a verify loop that answers one head at a time serves and below what the loop that answers up to 8 heads at once serves.
+The base and head runs determine whether each loop keeps up with that workload.
 One head at a time, about 2.75 s a head for four requests at the 688 ms latency, nominally serves about 22 heads a minute.
 The loop that answers up to 8 heads at once starts at most five REST requests for heads a second, nominally 75 heads a minute at four reads a head, before pauses between passes.
 Those capacities are arithmetic, not measurements; the baseline and fixed runs decide them.
