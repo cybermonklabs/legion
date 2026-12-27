@@ -3,7 +3,7 @@ set -euo pipefail
 
 refuse() {
   echo "cross-build-run: $1" >&2
-  echo 'usage: cross-build-run.sh [--grep <title-regex>] [--grep-invert <title-regex>] [--list|--list-all [--reporter=json]]' >&2
+  echo 'usage: cross-build-run.sh (--grep <title-regex> | --grep-invert <title-regex> | both) [--list|--list-all [--reporter=json]]' >&2
   exit 2
 }
 
