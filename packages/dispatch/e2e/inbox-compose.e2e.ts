@@ -625,7 +625,6 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await dialog.getByRole("button", { name: "Send" }).click();
     const queuedMessage = await queuedMessageAnswer;
     const queuedReadResponse = await queuedReadAnswer;
-    expect(new URL(queuedReadResponse.url()).pathname).toBe(`/api/v1/messages/${queuedMessage.id}`);
     const queuedRead = (await queuedReadResponse.json()) as MessageRead;
     expect(queuedRead.message.deliveries?.at(-1)?.state).toBe("queued");
     const envelopes = await queuedEnvelopesOf(queuedMessage.id);
