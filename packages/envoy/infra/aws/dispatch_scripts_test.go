@@ -186,15 +186,20 @@ func TestTheStartCommandStartsOnlyAStoppedDispatchWithNothingHoldingIt(t *testin
 	}
 }
 
-func TestDispatchRunsAsItsComponentNamesMachine(t *testing.T) {
+func TestDispatchGetsItsMachineIDOnlyWithItsOwnReplyInbox(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"dispatch", "example-dispatch"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			m := newDispatchMocks(t, "oracle/dispatch.values.json")
-			require.NoError(t, runDispatchNamed(t, name, m, dispatchArgsFromValues(t, "oracle/dispatch.values.json"), true))
-			env := renderedContainerOf(t, componentChildrenNamed(t, name, m), name+"-task", name).env()
-			require.Equal(t, name, env["ENVOY_MACHINE_ID"], "the component runs as the machine of its own name")
+			env := func(on bool) map[string]string {
+				m := newDispatchMocks(t, "oracle/dispatch.values.json")
+				args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+				args.OwnReplyInbox = on
+				require.NoError(t, runDispatchNamed(t, name, m, args, true))
+				return renderedContainerOf(t, componentChildrenNamed(t, name, m), name+"-task", name).env()
+			}
+			require.NotContains(t, env(false), "ENVOY_MACHINE_ID")
+			require.Equal(t, name, env(true)["ENVOY_MACHINE_ID"], "the component runs as the machine of its own name")
 		})
 	}
 }
