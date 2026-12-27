@@ -862,6 +862,11 @@ func runDispatchCLI(t *testing.T, url string, args ...string) cliRun {
 
 func runDispatchCLIAs(t *testing.T, url, session string, args ...string) cliRun {
 	t.Helper()
+	return runDispatchCLIWithToken(t, url, session, "agent-token", args...)
+}
+
+func runDispatchCLIWithToken(t *testing.T, url, session, token string, args ...string) cliRun {
+	t.Helper()
 	bun, err := exec.LookPath("bun")
 	if err != nil {
 		t.Fatalf("this case runs the dispatch command under bun, which is not on PATH: %v", err)
@@ -879,7 +884,7 @@ func runDispatchCLIAs(t *testing.T, url, session string, args ...string) cliRun 
 		"DISPATCH_HOST=omp",
 		"DISPATCH_SESSION_ID=" + session,
 		"DISPATCH_URL=" + url,
-		"DISPATCH_TOKEN=agent-token",
+		"DISPATCH_TOKEN=" + token,
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

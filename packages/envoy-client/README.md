@@ -2992,7 +2992,18 @@ the PATCH. The two flags go with `--status` alone, with `--reason` beside `done`
 `--expected-sequence` beside any other status, which the status change route reads as the PATCH
 does. The schema refuses them beside any other field, and `--include-children` beside
 `--unlink-children`, before anything is sent (exit 2).
-A close with one of them first asks the route's dry run of the same status change
+
+Use `dispatch issue-update --issue <KEY> --status done --reason "Work completed."` to close an issue.
+Add `--include-children` to close its open descendants too.
+The command sends the session actor on both routes and on the status change preview.
+A personal bearer token proves its owner, not a session, even with the `person` scope.
+If you call the HTTP route directly, supply `actor` with `kind: "session"` and your nonblank session `id`.
+Omitting it or naming a user returns `400 ACTOR_KIND`.
+Dispatch records the session as unproved and takes the owner from the token.
+If the credential itself proves a session, you may omit the actor or name that same session.
+Naming another writer returns `403 ACTOR_SESSION_MISMATCH`.
+
+A close with `--include-children` or `--unlink-children` first asks the route's dry run of the same status change
 (`DispatchClient.dryRunStatusChange`) and posts the reason only once that dry run passed, so a
 close the dry run refuses leaves no reason on the issue. The dry run's `409 PARENT_STATUS_CONFLICT`,
 which Dispatch answers whatever its setting, does not stop it. A close whose dry run passed, or
@@ -3002,8 +3013,8 @@ command's refusal says the reason landed.
 The status-change endpoint accepts `include_parent` from older HTTP clients but ignores it.
 Reopening an issue moves its closed ancestors in listed projects to `in_progress` without that field.
 `--include-children` with `--status done` closes the open issues under the issue together with
-it, from any credential that may write the project. A Dispatch from before that refuses it to a
-token (`403 BROWSER_SIGN_IN_REQUIRED`) and refuses its dry run the same way, so the command exits
+it if the caller may change each issue's status. Older servers refuse this option to a
+token (`403 BROWSER_SIGN_IN_REQUIRED`) and refuse its dry run the same way, so the command exits
 1 and posts no reason. The answer names each issue
 the call changed with its status after the call, so the command reads before it writes: the
 issue's own read names its children, and with `--include-children` it reads the project's issues

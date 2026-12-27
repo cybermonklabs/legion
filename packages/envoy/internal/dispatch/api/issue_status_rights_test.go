@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -693,9 +694,12 @@ func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
 		before := childStatusSnapshotOf(t, rig, child)
 		for _, body := range []map[string]any{
 			{"status": "done", "actor": nil},
+			{"status": "done", "actor": map[string]any{"kind": "session", "id": " "}},
 			{"status": "done", "actor": map[string]any{"kind": "user", "id": brokerTestPerson}},
 		} {
-			requireRefused(t, asPerson.send(t, http.MethodPost, path, body), http.StatusBadRequest, "ACTOR_KIND")
+			response := asPerson.send(t, http.MethodPost, path, body)
+			requireRefused(t, response, http.StatusBadRequest, "ACTOR_KIND")
+			t.Logf("supplied actor %v: %d %s", body["actor"], response.Code, response.Body.String())
 			requireChildStatusUnchanged(t, rig, before, child)
 		}
 
@@ -708,8 +712,9 @@ func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
 			},
 		}
 		withoutScope := rig.credential(t, "a personal token holding no scope")
-		requireChildStatusRefusal(t, withoutScope.send(t, http.MethodPost, path, body),
-			"STATUS_WRITE_NOT_PERMITTED", "done")
+		refused := withoutScope.send(t, http.MethodPost, path, body)
+		requireChildStatusRefusal(t, refused, "STATUS_WRITE_NOT_PERMITTED", "done")
+		t.Logf("no scope: %d %s", refused.Code, refused.Body.String())
 		requireChildStatusUnchanged(t, rig, before, child)
 
 		requireTaken(t, "the authorized bearer closes the child",
@@ -717,8 +722,7 @@ func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
 		(ruleRig{database: rig.database}).requireIssue(t, child, "done", root)
 		actor := latestEventActor(t, rig.database, child, "issue.closed")
 		if actor.Kind != "session" || actor.ID != session || actor.Owner == nil ||
-			*actor.Owner != brokerTestPerson || actor.Proven ||
-			(actor.Act != nil && (actor.Act.SessionProven || actor.Act.Session != session)) {
+			*actor.Owner != brokerTestPerson || actor.Proven || actor.Act != nil {
 			t.Errorf("status event actor = %s, want unproven session %s for the token owner", asJSON(t, actor), session)
 		}
 		t.Logf("authorized personal bearer: status=%d actor=%s", http.StatusOK, asJSON(t, actor))
@@ -735,6 +739,7 @@ func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
 			response := rig.serve(caller.presenting(t, http.MethodPost, path, "person-token",
 				map[string]any{"status": "done", "actor": actor}))
 			requireRefused(t, response, http.StatusForbidden, "ACTOR_SESSION_MISMATCH")
+			t.Logf("signed token naming %v: %d %s", actor, response.Code, response.Body.String())
 			requireChildStatusUnchanged(t, rig, before, child)
 		}
 
@@ -761,8 +766,9 @@ func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
 		unowned := rig.provenSession(t, "ses-unowned-status-role")
 		before := childStatusSnapshotOf(t, rig, child)
 		for _, credential := range []legionCredential{foreign, unowned} {
-			requireChildStatusRefusal(t, credential.send(t, http.MethodPost, path,
-				map[string]any{"status": "backlog"}), "STATUS_WRITE_NOT_PERMITTED", "backlog")
+			response := credential.send(t, http.MethodPost, path, map[string]any{"status": "backlog"})
+			requireChildStatusRefusal(t, response, "STATUS_WRITE_NOT_PERMITTED", "backlog")
+			t.Logf("%s: %d %s", credential.name, response.Code, response.Body.String())
 			requireChildStatusUnchanged(t, rig, before, child)
 		}
 		controller := rig.provenSession(t, childStatusController)
@@ -770,4 +776,51 @@ func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
 			controller.send(t, http.MethodPost, path, map[string]any{"status": "backlog"}), http.StatusOK)
 		(ruleRig{database: rig.database}).requireIssue(t, child, "backlog", root)
 	})
+}
+
+func TestIssueUpdateClosesAsThePersonalTokenOwnersSession(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	server := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, server.Close)
+	token := personalTokenHolding(t, rig.database, model.ScopePerson)
+	response := rig.serve(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+token, ""))
+	requireTaken(t, "identify the personal token", response, http.StatusOK)
+	caller := decodeBody[whoamiAnswer](t, response)
+	if caller.Owner == nil || *caller.Owner != brokerTestPerson || caller.Session != nil {
+		t.Fatalf("whoami: %s, want the owner but no proved session", asJSON(t, caller))
+	}
+	t.Logf("personal bearer: %s", asJSON(t, caller))
+
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	child := rig.issue(t, nil, root, "in_progress")
+	leaf := rig.issue(t, nil, child, "todo")
+	before := childStatusSnapshotOf(t, rig, child, leaf)
+	unnamed := rig.serve(brokerRequest(t, http.MethodPost, legionStatusChangePath(child),
+		map[string]any{"status": "done", "include_children": true}, "Bearer "+token, ""))
+	requireRefused(t, unnamed, http.StatusBadRequest, "ACTOR_KIND")
+	requireChildStatusUnchanged(t, rig, before, child, leaf)
+	t.Logf("omitted actor: %d %s", unnamed.Code, unnamed.Body.String())
+
+	const session = "ses-issue-update"
+	closeIssue := func(key string, options ...string) {
+		t.Helper()
+		args := []string{"issue-update", "--issue", key, "--status", "done", "--reason", "Work completed."}
+		result := runDispatchCLIWithToken(t, server.URL, session, token, append(args, options...)...)
+		if result.code != 0 {
+			t.Fatalf("issue-update %s %v: %s", key, options, result)
+		}
+	}
+	closeIssue(child, "--include-children")
+	sibling := rig.issue(t, nil, root, "in_progress")
+	closeIssue(sibling)
+	for key, parent := range map[string]string{child: root, leaf: child, sibling: root} {
+		(ruleRig{database: rig.database}).requireIssue(t, key, "done", parent)
+		actor := latestEventActor(t, rig.database, key, "issue.closed")
+		if actor.Kind != "session" || actor.ID != session || actor.Owner == nil ||
+			*actor.Owner != *caller.Owner || actor.Proven || actor.Act != nil {
+			t.Errorf("%s closed by %s, want the caller's unproved session %s", key, asJSON(t, actor), session)
+		}
+		t.Logf("%s issue.closed: %s", key, asJSON(t, actor))
+	}
 }
