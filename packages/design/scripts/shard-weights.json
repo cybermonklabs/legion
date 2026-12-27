@@ -1,8 +1,4 @@
 {
-  "source": {
-    "run": "20261227T133150Z-9db03b86f68d-2918",
-    "read": "2026-12-27T13:33:49Z"
-  },
   "seconds": {
     "chromium › card-header.e2e.ts › a clipped title without a link is read in full exactly once": 0.152,
     "chromium › card-header.e2e.ts › a status change moves no place or first action at 1024 px": 0.527,

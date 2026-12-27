@@ -43,11 +43,14 @@ export default class RowLists implements Reporter {
     const { seconds } = JSON.parse(
       readFileSync(new URL("./shard-weights.json", import.meta.url), "utf8")
     ) as { readonly seconds: RowSeconds };
-    const placed = placeRows(
-      tests.map((test) => test.titlePath().slice(1).join(" › ")),
-      seconds,
-      shard.total
-    );
+    const rows = tests.map((test) => test.titlePath().slice(1).join(" › "));
+    const unmeasured = rows.filter((row) => seconds[row] === undefined);
+    if (unmeasured.length > 0) {
+      process.stderr.write(
+        `scripts/shard-weights.json has no time for ${unmeasured.length} of ${rows.length} rows, each placed as the median row: ${unmeasured.join("; ")}\n`
+      );
+    }
+    const placed = placeRows(rows, seconds, shard.total);
     tests.forEach((test, index) => {
       if (placed[index] !== shard.current) testRun.exclude(test);
     });
@@ -58,12 +61,13 @@ export default class RowLists implements Reporter {
   }
 }
 
-// Rows are placed one by one, which would part the rows of a serial suite between shards.
 function refuseOrderedSuite(test: TestCase): void {
   for (let suite: Suite | undefined = test.parent; suite; suite = suite.parent) {
     const mode = "_parallelMode" in suite ? suite._parallelMode : undefined;
     if (mode !== "none" && mode !== "parallel") {
-      throw new Error(`scripts/row-lists.ts cannot shard "${suite.title}": its mode is ${mode}`);
+      throw new Error(
+        `scripts/row-lists.ts places rows one by one and would part those of "${suite.title}": its mode is ${mode}`
+      );
     }
   }
 }

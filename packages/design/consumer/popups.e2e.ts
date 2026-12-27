@@ -402,6 +402,7 @@ for (const width of [1440, 390]) {
           ["combobox", "Search labels", page.getByRole("listbox")],
           ["combobox", "Search assignee", page.getByRole("listbox")],
         ]);
+        expect(await seriousAxeFindings(page), "after the listboxes").toEqual([]);
       });
 
       test(`no serious or critical axe finding in ${scheme}: popover and dialogs`, async ({

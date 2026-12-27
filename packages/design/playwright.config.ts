@@ -22,7 +22,7 @@ export default defineConfig({
   webServer: {
     command:
       built === undefined
-        ? `bun x vite build --config consumer/vite.config.ts --emptyOutDir --outDir ${out} && ${preview} --config consumer/vite.config.ts --outDir ${out}`
+        ? `bun x vite build --config consumer/vite.config.ts --emptyOutDir --outDir ${out} && ${preview} --outDir ${out}`
         : `${preview} --outDir ${built}`,
     wait: {
       stdout: /\bLocal: +(?<PLAYWRIGHT_TEST_BASE_URL>http:\/\/127\.0\.0\.1:[1-9]\d*\/)/,

@@ -57,7 +57,6 @@ bun_test(
         "package.json",
         "scripts/instrument-builds.ts",
         "scripts/row-lists.ts",
-        "scripts/shard-weights.json",
         "tsconfig.json",
         ":dist",
     ],
@@ -110,21 +109,13 @@ bun_build(
     out_dir = "consumer_page",
 )
 
-# Each target runs one shard of one project. Its CPUs are the 90th percentile of the cores
-# it used alone, read once a second.
 _CONSUMER_SHARDS = [
-    ("chromium", "1/4", 7),
-    ("chromium", "2/4", 7),
-    ("chromium", "3/4", 7),
-    ("chromium", "4/4", 7),
-    ("webkit", "1/8", 8),
-    ("webkit", "2/8", 8),
-    ("webkit", "3/8", 8),
-    ("webkit", "4/8", 8),
-    ("webkit", "5/8", 8),
-    ("webkit", "6/8", 8),
-    ("webkit", "7/8", 8),
-    ("webkit", "8/8", 8),
+    (project, "%d/%d" % (shard, total), cpus)
+    for project, total, cpus in [
+        ("chromium", 4, 7),
+        ("webkit", 8, 8),
+    ]
+    for shard in range(1, total + 1)
 ]
 
 [
