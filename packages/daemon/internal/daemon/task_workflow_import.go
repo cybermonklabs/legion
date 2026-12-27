@@ -400,6 +400,10 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 		}
 	}
 	for i, row := range converted {
+		attempt := &input.Attempts[i]
+		if attempt.Current && attempt.Report == nil && row.run.Generation == stage.Generation {
+			source.keepCompletedPlanner(issue, plan.Version, row, attempt, bindings)
+		}
 		input.Attempts[i].Inputs = source.inputs(i, row, converted, input.Attempts)
 		if row.run.Kind == "merge" && row.run.State == "open" && input.Attempts[i].Current {
 			for p := range input.Plan.Tasks {
@@ -542,6 +546,87 @@ func (s legacyTaskWorkflow) partialGroupReport(issue string, run store.LegacyTas
 		}
 	}
 	return nil, ""
+}
+
+func (s legacyTaskWorkflow) keepCompletedPlanner(issue string, version *int, row importedTaskRun, attempt *dispatch.TaskImportAttempt, bindings []store.LegacyTaskBinding) {
+	run, task := row.run, row.task
+	if run.Kind != "step" || run.State != "ended" || run.Role != string(claim.RolePlanner) ||
+		task.Role != run.Role || task.Generation != run.Generation || version == nil ||
+		run.PlanVersion == nil || *version <= 0 || *run.PlanVersion != *version ||
+		run.Task == "" || run.Place <= 0 || run.Claim == "" || run.Entry <= 0 ||
+		run.StartedAt == nil || run.StartedAt.IsZero() || run.EndCommit != "" ||
+		run.Record.EndCommit != "" || run.Record.Result != "" || run.Record.ReturnTo != nil {
+		return
+	}
+	var handoff *legacyTaskPhaseReport
+	for i := range s.Phases {
+		p := &s.Phases[i]
+		if p.Task != run.Task || p.Place != run.Place || p.Role != run.Role || p.Claim != run.Claim ||
+			(p.Entry != 0 && p.Entry != run.Entry) || p.CompletedAt == nil || p.CompletedAt.Before(*run.StartedAt) {
+			continue
+		}
+		if handoff != nil {
+			return
+		}
+		handoff = p
+	}
+	if handoff == nil || handoff.Version <= 0 || handoff.Commit != "" || handoff.Verdict != "" ||
+		handoff.Session == "" || strings.TrimSpace(handoff.Summary) == "" || report.ValidateBody(handoff.Body) != nil ||
+		run.Record.Session != "" && run.Record.Session != handoff.Session ||
+		run.Record.Report != "" && run.Record.Report != handoff.Handoff {
+		return
+	}
+	handoffID, err := uuid.Parse(handoff.Handoff)
+	if err != nil || handoffID == uuid.Nil {
+		return
+	}
+	if slices.ContainsFunc(s.Runs, func(other store.LegacyTaskRun) bool {
+		if other.Starts <= 0 || other.Generation != run.Generation || other.Task != run.Task ||
+			other.Kind != run.Kind || other.Place != run.Place || other.ID(issue) == attempt.ID {
+			return false
+		}
+		if other.Starts >= run.Starts {
+			return true
+		}
+		return other.Role == run.Role && other.Claim == run.Claim &&
+			(other.StartedAt == nil || !other.StartedAt.After(*handoff.CompletedAt)) &&
+			(handoff.Entry == 0 || other.Entry == handoff.Entry)
+	}) {
+		return
+	}
+	var launch uint64
+	for _, held := range attempt.Launches {
+		if held.Session != handoff.Session || !held.Retired {
+			continue
+		}
+		if launch != 0 {
+			return
+		}
+		launch = held.Number
+	}
+	for _, b := range bindings {
+		if b.Run == attempt.ID && (launch == 0 || b.Number > launch) {
+			return
+		}
+	}
+	if launch == 0 {
+		if len(attempt.Launches) != 0 {
+			return
+		}
+		launch = 1
+		attempt.Launches = append(attempt.Launches, dispatch.TaskImportLaunch{
+			BindingID: importUUID(attempt.ID, "legacy report"),
+			WorkflowLaunch: dispatch.WorkflowLaunch{
+				Number: launch, Session: handoff.Session, Retired: true, Agent: run.Claim, Placement: s.placement(issue, task, run),
+			},
+		})
+	}
+	attempt.Report = &report.Receipt{
+		ID: importUUID(attempt.ID, "settled report"), Issue: issue, Run: attempt.ID, Launch: launch,
+		Session: handoff.Session, HandoffID: handoff.Handoff, HandoffVersion: handoff.Version, Status: report.Applied,
+		Facts: report.Facts{Summary: handoff.Summary, Body: handoff.Body},
+	}
+	attempt.Decision = "pass"
 }
 
 func (s legacyTaskWorkflow) keepApprovedReview(issue string, task legacyTaskDefinition, run store.LegacyTaskRun, attempt *dispatch.TaskImportAttempt) {

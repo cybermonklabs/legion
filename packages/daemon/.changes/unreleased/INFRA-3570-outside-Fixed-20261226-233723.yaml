@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  The executing team can recover a release after a lost response without letting the previous worker start after the release. Upgrades retain the completed planner report when its handoff proves the exact run.
+time: 2026-12-26T23:37:23Z
+custom:
+  Issue: INFRA-3570
