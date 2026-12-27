@@ -162,7 +162,7 @@ func withGithubBodyCopy(items []Envelope, item Envelope, input GithubEnvelopeInp
 	}
 	owner, repo := githubRepo(input.Body)
 	item.Topic = GithubSubject(owner, repo, GithubBodyKind)
-	return append(items, item)
+	return append([]Envelope{item}, items...)
 }
 
 func githubDefaultBranchWorkflowEvent(body map[string]any) string {
