@@ -291,13 +291,20 @@ export default function legionExtension(pi: PiApi, recordSocket = RECORD_SOCKET)
     options: { readonly turnEnd: boolean; readonly finalSave?: ActivityInput["finalSave"] }
   ): Promise<void> => {
     if (!options.turnEnd && betweenTurnsOpen) return;
-    const claim = claimSession.capability(context.sessionManager.getSessionId());
+    const sessionID = context.sessionManager.getSessionId();
+    const claim = claimSession.capability(sessionID);
     if (claim === undefined) {
+      const registered = claimSession.registered();
       if (options.finalSave !== undefined) {
         logger.warn("legion: an unclaimed session's final workspace save did not record", {
-          session: context.sessionManager.getSessionId(),
+          session: sessionID,
           ...options.finalSave,
         });
+      } else if (options.turnEnd && registered !== undefined) {
+        logger.warn(
+          "legion: skipped this session's activity report because the claim is registered to a different session",
+          { issue: registered.issue, session: sessionID, claimSession: registered.sessionID }
+        );
       }
       return;
     }

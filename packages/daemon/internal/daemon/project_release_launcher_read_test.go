@@ -24,7 +24,7 @@ func launcherReadRelease(t *testing.T, pods *releasePods, dryRun bool) api.Relea
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-		Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateRetired}, ""); err != nil {
+		Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
 	pods.sandboxes = []runtime.ProjectSandbox{{Name: launcherReadPod, Kind: runtime.ProjectSandboxIssue, Issue: "LEGION-208",
@@ -103,6 +103,8 @@ func (p *projectSavePods) IssuePod(issue string) (string, bool) {
 	if p.unknownPod {
 		return "", false
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for _, pod := range p.sandboxes {
 		if pod.Issue == issue {
 			return pod.PodUID, true
@@ -117,11 +119,16 @@ func (p *projectSavePods) PodWorkspaceSaveStatus(_ context.Context, issue, pod s
 
 func TestProjectReleaseWaitsForTheFinalWorkspaceSave(t *testing.T) {
 	t.Parallel()
-	t.Run("stored then recorded", func(t *testing.T) {
-		testProjectReleaseFinalWorkspaceSave(t, "stored", nil, 2)
-	})
+	for _, state := range []string{"local", "stored", "superseded"} {
+		t.Run(state+" then recorded", func(t *testing.T) {
+			testProjectReleaseFinalWorkspaceSave(t, state, nil, 2, false)
+		})
+	}
 	t.Run("unsupported", func(t *testing.T) {
-		testProjectReleaseFinalWorkspaceSave(t, "", errors.New("launcher cannot report final saves"), 1)
+		testProjectReleaseFinalWorkspaceSave(t, "", errors.New("launcher cannot report final saves"), 1, false)
+	})
+	t.Run("the pod changes after save confirmation", func(t *testing.T) {
+		testProjectReleaseFinalWorkspaceSave(t, "stored", nil, 2, true)
 	})
 	t.Run("no identified pod", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
@@ -141,15 +148,34 @@ func TestProjectReleaseWaitsForTheFinalWorkspaceSave(t *testing.T) {
 		})
 	})
 	t.Run("stored at the stop deadline", testProjectReleaseSaveStopDeadline)
+	t.Run("cancellation stops a pending wait", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			pods := &projectSavePods{
+				releasePods: &releasePods{sandboxes: []runtime.ProjectSandbox{{Issue: "LEGION-208", PodUID: "uid-208"}}},
+				probe: func(string, string) (string, string, error) {
+					cancel()
+					return "uid-208", "stored", nil
+				},
+			}
+			release := &projectReleaser{reread: time.Hour}
+			start := time.Now()
+			reason := release.waitForWorkspaceSave(ctx, pods, "LEGION-208", "uid-208", start.Add(time.Hour))
+			if elapsed := time.Since(start); elapsed != 0 || reason != "" {
+				t.Fatalf("cancelled release waited %s for a pending save: %q", elapsed, reason)
+			}
+		})
+	})
 }
 
-func testProjectReleaseFinalWorkspaceSave(t *testing.T, firstState string, firstErr error, wantProbes int) {
+func testProjectReleaseFinalWorkspaceSave(t *testing.T, firstState string, firstErr error, wantProbes int, replace bool) {
 	t.Helper()
 	const issue, uid = "LEGION-208", "uid-208"
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	token := mustClaimToken(t, issue, claim.RoleImplementer)
 	if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: issue,
-		Issue: issue, Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateRetired}, ""); err != nil {
+		Issue: issue, Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
 	pods := &releasePods{
@@ -171,6 +197,9 @@ func testProjectReleaseFinalWorkspaceSave(t *testing.T, firstState string, first
 		if probes == 1 {
 			return uid, firstState, firstErr
 		}
+		if replace {
+			pods.sandboxes = []runtime.ProjectSandbox{{Issue: issue, PodUID: "replacement-pod"}}
+		}
 		return uid, "recorded", nil
 	}
 	records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
@@ -179,6 +208,13 @@ func testProjectReleaseFinalWorkspaceSave(t *testing.T, firstState string, first
 		r.reread = r.poll
 	})
 	line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, launcherReadPod)
+	if replace {
+		if line.Outcome != api.ReleaseLeft || probes != wantProbes || len(pods.deleted) != 0 {
+			t.Fatalf("release outcome = %s, save probes = %d, deleted = %v, want the replacement pod left alone after %d probes",
+				line.Outcome, probes, pods.deleted, wantProbes)
+		}
+		return
+	}
 	if line.Outcome != api.ReleaseDeletedClean || probes != wantProbes || !slices.Equal(pods.deleted, []string{issue}) {
 		t.Fatalf("release outcome = %s, save probes = %d, deleted = %v, want clean deletion after %d probes",
 			line.Outcome, probes, pods.deleted, wantProbes)

@@ -1,8 +1,9 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files", "go_binary", "go_case_cap")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+load("//scripts/e2e/lib:plugin_pack.bzl", "plugin_pack")
 load(":scripts/skill-scenarios/daemon-pane.bzl", "daemon_pane_programs")
 load(":scripts/skill-scenarios/served-parsers.bzl", "repository_parsers", "served_parsers")
 
@@ -42,7 +43,7 @@ _PLUGIN_FIXTURES = glob(
 _SCENARIO_DATA = glob(
     ["scripts/skill-scenarios/**"],
     exclude = ["**/*.test.ts"],
-)
+) + ["//packages/pi-legion/scripts/skill-scenarios/run-names:srcs"]
 
 _PACK_DATA = _PLUGIN_SOURCES + [
     "//packages/contracts:daemon_api_fixtures",
@@ -130,6 +131,18 @@ _GO_DATA = _RIG_DATA + _SUITE_GO + ["//:go_work"]
 
 _GO_TOOLS = ["go"] + _PLUGIN_TOOLS
 
+_CONTROLLER_P0_DATA = _RIG_DATA + [
+    "//:go_work",
+    "//packages/daemon/internal/prompts:markdown",
+    "//packages/daemon/internal/api:test_files",
+    "//packages/daemon/internal/daemon:test_files",
+    "//packages/daemon/internal/workflow:all_files",
+    "//packages/envoy/internal/testnats:go_files",
+    "//packages/pi-envoy:package.json",
+]
+
+plugin_pack(name = "rig_plugins")
+
 _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_TEXTS": "//packages/daemon:rig_test_binaries",
     "SKILL_SCENARIOS_PREBUILT_LISTENER": "//packages/envoy/cmd/listener:listener",
@@ -137,6 +150,7 @@ _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets",
     "SKILL_SCENARIOS_PREBUILT_CONNECTIONS": "//packages/envoy/internal/dispatch/store/cmd/connections:connections",
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST": "//packages/envoy/internal/testnats/cmd/loopbackhost:loopbackhost",
+    "SKILL_SCENARIOS_PREBUILT_PLUGINS": ":rig_plugins",
 }
 
 _RIG_ENV = dict(
@@ -175,24 +189,27 @@ go_binary(
     srcs = ["scripts/skill-scenarios/label-features.go"],
 )
 
-_PARSER_SRCS = glob(["scripts/skill-scenarios/dispatch-blocks*.go"]) + [
-    "scripts/skill-scenarios/ask-oracle.ts",
-    "scripts/skill-scenarios/block-schema.ts",
-    "scripts/skill-scenarios/case-patch.ts",
+_SCENARIO_CONTRACTS = [
     "scripts/skill-scenarios/deployment-roles.ts",
-    "scripts/skill-scenarios/dispatch-blocks.ts",
-    "scripts/skill-scenarios/dispatch-blocks-environment.ts",
-    "scripts/skill-scenarios/dispatch-blocks-glue.ts",
-    "scripts/skill-scenarios/go-overlay.ts",
     "scripts/skill-scenarios/json-text.ts",
     "scripts/skill-scenarios/label-features-contracts.ts",
     "scripts/skill-scenarios/owner-cases-contracts.ts",
     "scripts/skill-scenarios/plan-refusal.ts",
     "scripts/skill-scenarios/plan-tasks.ts",
-    "scripts/skill-scenarios/production-dispatch.ts",
     "scripts/skill-scenarios/record-values.ts",
     "scripts/skill-scenarios/scored-runs-contracts.ts",
     "scripts/skill-scenarios/scored-scenarios.ts",
+]
+
+_PARSER_SRCS = glob(["scripts/skill-scenarios/dispatch-blocks*.go"]) + _SCENARIO_CONTRACTS + [
+    "scripts/skill-scenarios/ask-oracle.ts",
+    "scripts/skill-scenarios/block-schema.ts",
+    "scripts/skill-scenarios/case-patch.ts",
+    "scripts/skill-scenarios/dispatch-blocks.ts",
+    "scripts/skill-scenarios/dispatch-blocks-environment.ts",
+    "scripts/skill-scenarios/dispatch-blocks-glue.ts",
+    "scripts/skill-scenarios/go-overlay.ts",
+    "scripts/skill-scenarios/production-dispatch.ts",
     "scripts/skill-scenarios/served-checkout.ts",
     "scripts/skill-scenarios/served-parsers.ts",
     "scripts/skill-scenarios/test-limit.ts",
@@ -216,8 +233,10 @@ served_parsers(
 
 repository_parsers(
     name = "repository_parsers",
-    srcs = _PARSER_SRCS + ["//:go_work"],
-    deps = ["//packages/envoy/cmd/dispatch"],
+    srcs = _PARSER_SRCS + [
+        "//:go_work",
+        "//packages/envoy:pi_legion_parser_go_srcs",
+    ],
 )
 
 filegroup(
@@ -238,19 +257,37 @@ _ROW_PROGRAMS_ENV = dict(
     ) for key, label in _ROW_PROGRAMS.items()],
 )
 
+bun_output(
+    name = "omp_test_cache",
+    testonly = True,
+    srcs = _PACK_DATA + [
+        "test/prewarm-omp.ts",
+        "//packages/pi-envoy:tree",
+        "//packages/pi-shared:test_support",
+    ],
+    command = [
+        "bun",
+        "packages/pi-legion/test/prewarm-omp.ts",
+    ],
+    tools = ["//bazel/tools:omp"],
+)
+
 bun_test(
     name = "bun_test_plugin",
     size = "medium",
     srcs = _PLUGIN_TESTS,
-    before = _LANES_BEFORE + "\nbun packages/pi-legion/test/prewarm-omp.ts\n",
     bun_args = ["--update-timings"],
     case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_plugin.tsv",
     data = _PLUGIN_DATA + [
         "scripts/skill-scenarios/production-dispatch.ts",
+        ":omp_test_cache",
         "//packages/daemon/internal/prompts:markdown",
     ],
     deadline = 300,
-    git_index = "objects",
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
+        "LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
+    },
     output_files = ["test-timings.json"],
     script = "test:main",
     services = [
@@ -305,25 +342,35 @@ bun_test(
     tools = _GO_TOOLS,
 )
 
-bun_test(
-    name = "bun_test_controller_p0",
-    size = "small",
-    srcs = _CONTROLLER_P0_TESTS,
-    before = _LANES_BEFORE + "\n",
-    bun_args = _CONTROLLER_P0_TESTS,
-    data = _GO_DATA + _RIG_BINARIES.values(),
-    deadline = 60,
-    env = _RIG_ENV,
-    git_index = "objects",
-    overlay = API_GENERATED,
-    script = None,
-    services = [
-        "nats_jetstream",
-        "postgres_bun",
-    ],
-    tags = ["x86_64"],
-    tools = _GO_TOOLS + ["postgresql"],
-)
+[
+    bun_test(
+        name = "bun_test_controller_p0_" + case,
+        size = "small",
+        srcs = _CONTROLLER_P0_TESTS,
+        before = _LANES_BEFORE + "\n",
+        bun_args = [
+            "--timeout=60000",
+            "--test-name-pattern=^controller-p0.%s:" % case.upper(),
+        ] + _CONTROLLER_P0_TESTS,
+        data = _CONTROLLER_P0_DATA + _RIG_BINARIES.values(),
+        deadline = 60,
+        env = _RIG_ENV,
+        git_index = "objects",
+        overlay = API_GENERATED,
+        script = None,
+        services = [
+            "nats_jetstream",
+            "postgres_bun",
+        ],
+        tags = ["x86_64"],
+        tools = _GO_TOOLS + ["postgresql"],
+    )
+    for case in [
+        "t36",
+        "t37",
+        "texts",
+    ]
+]
 
 bun_test(
     name = "bun_test_replay",
@@ -398,6 +445,7 @@ bun_script_test(
         "test/**/*.ts",
     ]) + [
         "//packages/envoy-client:srcs",
+        "//packages/pi-legion/scripts/skill-scenarios/run-names:all_files",
         "//packages/pi-shared:srcs",
     ],
     overlay = API_GENERATED,
@@ -427,6 +475,20 @@ filegroup(
         "test/prebuilt.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "reads_run_names",
+    srcs = _SCENARIO_CONTRACTS + [
+        ".env.test",
+        "bunfig.toml",
+        "scripts/skill-scenarios/test-limit.ts",
+        "scripts/skill-scenarios/testdata/owner-cases.json",
+        "test-timeout-preload.ts",
+        "test/omp-logs.ts",
+        "tsconfig.json",
+    ],
+    visibility = ["//packages/pi-legion/scripts/skill-scenarios/run-names:__pkg__"],
 )
 
 filegroup(
@@ -500,6 +562,30 @@ with_tools_test(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_build(
+    name = "forward_count_proof_bundle",
+    srcs = [
+        "package.json",
+        "scripts/forward-count/forward-count.ts",
+        "scripts/forward-count/planted.jsonl",
+        "scripts/skill-scenarios/production-dispatch.ts",
+        "//packages/envoy-client:srcs",
+    ],
+    command = [
+        "bash",
+        "-ec",
+        "bun build packages/pi-legion/scripts/forward-count/forward-count.ts --target=bun --outfile=bundle/forward-count.js && cp packages/pi-legion/scripts/forward-count/planted.jsonl bundle/",
+    ],
+    directory = ".",
+    out_dir = "bundle",
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    ["scripts/forward-count/control-readings.jsonl"],
+    visibility = ["//scripts:__pkg__"],
+)
 
 exports_files(
     ["ARCHITECTURE.md"],

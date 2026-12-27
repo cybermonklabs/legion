@@ -203,14 +203,14 @@ func TestFinalWorkspaceSaveCanReportWhileItsClaimStops(t *testing.T) {
 		t.Fatal("claim has no machine")
 	}
 	stopping, finish := make(chan struct{}), make(chan struct{})
-	h.runtime.HoldSuspend(func(runtime.Locator) {
+	h.runtime.HoldStop(func(runtime.Locator) {
 		close(stopping)
 		<-finish
 	})
 	stopped := make(chan error, 1)
 	var reported chan struct{}
 	go func() {
-		stopped <- m.Handle(h.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator})
+		stopped <- m.Handle(h.ctx, supervise.RequestEnd{Claim: token, ProjectRelease: true, CutsTurn: true})
 	}()
 	t.Cleanup(func() {
 		close(finish)
@@ -224,7 +224,7 @@ func TestFinalWorkspaceSaveCanReportWhileItsClaimStops(t *testing.T) {
 	select {
 	case <-stopping:
 	case <-time.After(2 * time.Second):
-		t.Fatal("suspending the claim did not reach its runtime")
+		t.Fatal("ending the claim did not reach its runtime")
 	}
 	reply := make(chan int, 1)
 	reported = make(chan struct{})
@@ -258,17 +258,20 @@ func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	if err := m.Handle(h.ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
 		t.Fatalf("close claim: %v", err)
 	}
-	if got := h.stored(token); got.State != supervise.StateRetired || len(got.CapabilityHash) != 0 {
-		t.Fatalf("claim after close = %+v, want retired without a capability", got)
+	if got := h.stored(token); got.State != supervise.StateQueued || len(got.CapabilityHash) != 0 {
+		t.Fatalf("claim after close = %+v, want queued without a capability", got)
 	}
 	report := claim.ActivityRequest{
 		ClaimToken: token, SessionID: "ses_implementer", Secret: registered.Secret,
 		Activity: claim.SessionActivity{At: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)},
 	}
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/activity", report, nil)
-	refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED")
-	if lines := h.serverLog.lines("activity", string(token), "retired"); len(lines) != 1 {
-		t.Errorf("retired activity log = %q, want one line naming the claim and retirement", lines)
+	const ended = "the claim's session has ended; the report was not recorded"
+	if got := refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED"); got != ended {
+		t.Errorf("activity refusal = %q, want %q", got, ended)
+	}
+	if lines := h.serverLog.lines("refused a session activity report", string(token), report.SessionID, ended); len(lines) != 1 {
+		t.Errorf("ended session's activity log = %q, want one line naming the claim, session and reason", lines)
 	}
 	wrong := report
 	wrong.Secret = "wrong secret"
@@ -277,9 +280,11 @@ func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	delete(h.supervisor.machines, token)
 	h.supervisor.mu.Unlock()
 	recorder = h.request(http.MethodPost, "/legion/v1/claims/activity", report, nil)
-	refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED")
+	if got := refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED"); got != ended {
+		t.Errorf("activity refusal without a machine = %q, want %q", got, ended)
+	}
 	if got := readActivity(t, h, token); !got.at.IsZero() {
-		t.Fatalf("retired claim recorded activity: %+v", got)
+		t.Fatalf("the ended session recorded activity: %+v", got)
 	}
 }
 
@@ -299,10 +304,10 @@ func TestClaimActivityWhenRetirementIsOwedNamesTheRetiredClaim(t *testing.T) {
 	}
 	if _, err := h.store.Pool().Exec(h.ctx, `update claims set state = $2, capability_hash = $3 where token = $1`,
 		string(token), string(before.State), before.CapabilityHash); err != nil {
-		t.Fatalf("restore the row's pre-retirement state: %v", err)
+		t.Fatalf("restore the row's state before the session ended: %v", err)
 	}
-	if got := m.Claim(); got.State != supervise.StateRetired || len(got.CapabilityHash) != 0 {
-		t.Fatalf("machine = %+v, want retired without a capability", got)
+	if got := m.Claim(); got.State != supervise.StateQueued || len(got.CapabilityHash) != 0 {
+		t.Fatalf("machine = %+v, want queued without a capability", got)
 	}
 	if got := h.stored(token); got.State != before.State {
 		t.Fatalf("row = %s, want the earlier state %s", got.State, before.State)

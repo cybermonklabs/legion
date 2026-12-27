@@ -1,0 +1,5 @@
+--- a/bazel/controltest/fixture/testdata/value.txt
++++ b/bazel/controltest/fixture/testdata/value.txt
+@@ -1 +1 @@
+-42
++41

@@ -105,7 +105,7 @@ type conflictingInterestKV struct {
 }
 
 func (kv *conflictingInterestKV) race(key string) {
-	_, _ = kv.KeyValue.Put(key, []byte(`{"session_id":"`+key+`","machine_id":"box-b","topics":["notifications.team.racer"]}`))
+	_, _ = kv.KeyValue.Put(key, []byte(`{"session_id":"`+key+`","machine_id":"box-b","topics":["notifications.team.racer"],"updated_at":`+liveRowUpdatedAt+`}`))
 }
 
 func (kv *conflictingInterestKV) Create(key string, value []byte) (uint64, error) {
@@ -130,12 +130,43 @@ func TestAnInterestWriteThatLosesEveryRaceIsAConflict(t *testing.T) {
 	}
 	racing := &conflictingInterestKV{KeyValue: a.interests().Legacy()}
 	useKV(t, a, racing)
-	_, err := a.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{"notifications.team.more"})
+	_, err := a.mergeStoredRow(context.Background(), Interest{SessionID: sessionID, MachineID: "box-a"}, []string{contracts.RoleTopicPrefix + "raced"}, nil)
 	if !errors.Is(err, ErrInterestTopicsNotMerged) {
-		t.Fatalf("Upsert while every write races = %v, want ErrInterestTopicsNotMerged", err)
+		t.Fatalf("the claim's merge while every write races = %v, want ErrInterestTopicsNotMerged", err)
 	}
 	if racing.writes != interestWriteAttempts {
-		t.Fatalf("Upsert made %d write attempts, want %d", racing.writes, interestWriteAttempts)
+		t.Fatalf("the claim's merge made %d write attempts, want %d", racing.writes, interestWriteAttempts)
+	}
+}
+
+var errLeaderUnread = errors.New("the stream's leader did not answer the read")
+
+type leaderUnreadKV struct {
+	*conflictingInterestKV
+}
+
+func (leaderUnreadKV) NewestFromLeader(context.Context, string) (natsgo.KeyValueEntry, error) {
+	return nil, errLeaderUnread
+}
+
+// An Upsert whose write the bucket refused, and whose plan made again from the stream's leader
+// (PlanInterestAfterConflict) cannot read the row, fails with that read's error after its one
+// write, rather than writing again on a plan it never made.
+func TestAnUpsertWhoseLeaderReadAfterAConflictFailsWritesNoMore(t *testing.T) {
+	t.Parallel()
+	a, _ := podRegistries(t)
+	const sessionID = "ses_replan_unread"
+	if _, err := a.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{"notifications.agent." + sessionID}); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	racing := &conflictingInterestKV{KeyValue: a.interests().Legacy()}
+	useKV(t, a, leaderUnreadKV{racing})
+	_, err := a.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{"notifications.team.more"})
+	if !errors.Is(err, errLeaderUnread) {
+		t.Fatalf("the Upsert whose leader read fails after a conflict = %v, want errLeaderUnread", err)
+	}
+	if racing.writes != 1 {
+		t.Fatalf("the Upsert made %d write attempts, want 1", racing.writes)
 	}
 }
 

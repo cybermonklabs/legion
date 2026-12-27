@@ -298,6 +298,7 @@ func deploymentCollationStore(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatalf("open %s: %v", name, err)
 	}
+	storetest.WithTestDeadline(t, database)
 	testcleanup.Add(t, func() {
 		testwait.Returns(t, "every connection of the en_US database's pool to come back, so the pool closes", database.Pool.Close)
 	})

@@ -102,11 +102,18 @@ vwsd serves two unix sockets, mode 0666, framed as `lattice.vws.v1` (`packages/d
   A program a role's jj or git configuration names, which the launcher's read can run, so reaches no admin socket either.
   vwsd makes `/vws/run/admin` once and makes only the socket again when it restarts, so the cover holds across a restart; a cover over the socket file would go with the file.
 
-- `/vws/run/record.sock` answers `changes`, which jj's `vws` working copy reads a workspace's upper layer through, and stays reachable from every role.
+- `/vws/run/record.sock` stays reachable from every role.
+  It answers `changes`, which jj's `vws` working copy uses to read the workspace's upper layer, and answers `save` when the sidecar has a save service.
 
 Each call names the session that makes it.
 The shim tells the agent the session id it starts Oh My Pi with as `LEGION_SESSION_ID`: the id of `--session-id` or `--resume`, or the id a resumed session file's name holds.
 Where the launch names no session, the shim of a virtual-mode pod chooses one and starts Oh My Pi with `--session-id <id>`; the image probe holds a virtual deployment's Oh My Pi to that flag (`legion probe-image --virtual-workspace`).
+
+After a tool call that can write, Oh My Pi asks the sidecar to save without waiting for the save to finish.
+The tool result warns while that write may still be only on the pod.
+On shutdown the harness asks for one final save.
+Project release waits within its existing stop deadline if the identified pod reports that the final save is pending.
+A launcher or sidecar that cannot report save status adds no wait.
 
 ## When vwsd cannot mount
 
@@ -176,7 +183,7 @@ The daemon takes a ready warm pod's launch turn and:
 The launcher refuses an adoption of another issue, writing nothing.
 The daemon sends the adoption again whenever it rewrites one of those Secrets: at a role's launch and at the minute refresh of the GitHub tokens.
 
-From its adoption on, the warm pod is the issue's pod: every launch of the issue's roles, the update round, the idle release and the close find it through its issue label.
+From its adoption on, the warm pod is the issue's pod: every launch of the issue's roles, the update round and the close find it through its issue label.
 The release deletes it as it deletes an issue's own Sandbox, so it never returns to the pool.
 A launch that cannot complete an adoption replaces the pod with an issue pod of its own shape in the same Sandbox.
 

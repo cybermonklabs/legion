@@ -24,6 +24,7 @@ go_library(
         "facts.go",
         "fixed_names.go",
         "giveup.go",
+        "goal_check.go",
         "handoff.go",
         "kept.go",
         "label_setter.go",
@@ -343,6 +344,7 @@ exports_files(
         "testdata/dispatch/server-started.json",
     ],
     visibility = [
+        "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/dispatch/startup:__pkg__",
     ],
 )

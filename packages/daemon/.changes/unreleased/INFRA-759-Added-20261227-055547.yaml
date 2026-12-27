@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    The daemon records a virtual workspace's unconfirmed shutdown save against its claim generation. Project release waits within its existing stop deadline when the identified pod reports a pending save. Pods that cannot report save status follow the ordinary release path.
+time: 2026-12-27T05:55:47Z
+custom:
+    Issue: INFRA-759
