@@ -215,7 +215,9 @@ func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 		}
 		t.Run(target, func(t *testing.T) {
 			t.Parallel()
-			cmd := exec.Command("go", "list", "-deps", "-json", ".")
+			// Only the fields this test reads: a bare -json also has go plan a build of every
+			// package, hashing its files, to report whether it is stale.
+			cmd := exec.Command("go", "list", "-deps", "-json=ImportPath,Imports,Module", ".")
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
 			stdout, err := cmd.StdoutPipe()
