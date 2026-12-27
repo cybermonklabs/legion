@@ -24,7 +24,7 @@ import (
 // answers nil. The test holds repairMu as the retry's attempt would, until its cleanup, after
 // Rewatch has answered: a Rewatch that waits for the lock never answers, and the wait for its
 // answer fails naming it at the test binary's deadline. Nothing moves the store's clock, so a
-// Rewatch that sleeps on it never answers either.
+// Rewatch that sleeps on it, in a sleep that its run's end does not stop, never answers either.
 //
 // Each case runs twice. In the first the run is over before Rewatch is called: its context is
 // cancelled, so for a store whose watcher is open the move's answer is context.Canceled, which

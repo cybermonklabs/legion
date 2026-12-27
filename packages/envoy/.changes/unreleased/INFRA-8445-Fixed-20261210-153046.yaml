@@ -1,10 +1,11 @@
 kind: Fixed
 body: |-
   The session registry's connection-loss delete tests and its late-write test now set their
-  bucket request waits to the span left to the test's give-up, under `go test -timeout 0` too:
-  the connection-loss tests' reads from the bucket stream's leader, and every delete-marker read,
-  write and delete acknowledgement and registry read these tests make, no longer end at the 10 s
-  defaults. The connection-loss tests' registry no longer expires its records after a minute. The
+  bucket request waits to the span left to the test's give-up, or to no limit under
+  `go test -timeout 0`: the connection-loss tests' reads from the bucket stream's leader, and every
+  delete-marker read, write and delete acknowledgement and registry read these tests make, no
+  longer end at the 10 s defaults. The connection-loss tests' registry no longer expires its
+  records after a minute. The
   late-write test keeps its cancelled caller and its 500 ms window. The package's NATS test
   fixture (`setupNATS`) takes bus connect options for this. The late-write test now waits until
   each goroutine that wrote the abandoned registration has returned before it counts that
