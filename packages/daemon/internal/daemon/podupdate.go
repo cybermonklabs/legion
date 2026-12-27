@@ -182,11 +182,19 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		return nil
 	}
 	holds := s.reviewRolePods.held(issue, pod)
+	began := waitBegan(s.runtime, issue, pod, group, waiting, drift.plans, holds)
+	awaited := !began.IsZero() || len(roundPodWaiters(group, round)) > 0
+	if open == "" && !awaited && !slices.Contains(drift.reasons.Kinds(), runtime.DriftRepository) {
+		if !drift.recordUnread && drift.plans.err() == nil {
+			delete(s.podOpeningHolds, issue)
+		}
+		return nil
+	}
 	if open == "" && !drift.reasons.Breaks() {
 		if drift.plans.err() != nil {
 			return nil
 		}
-		declined, stands, err := s.podKeepStands(ctx, issue, pod, group, waitBegan(s.runtime, issue, pod, group, waiting, drift.plans, holds), clock.now)
+		declined, stands, err := s.podKeepStands(ctx, issue, pod, group, began, clock.now)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Error("supervise: read whether a decline of this issue's pod stands; no round opens over it this sweep for the starts and claims that wait on it",
@@ -223,8 +231,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			}
 			return nil
 		}
-		holder := podWaitHeld{pod: pod, holder: "the replacement repository read", at: clock.now,
-			since: waitBegan(s.runtime, issue, pod, group, waiting, drift.plans, holds)}
+		holder := podWaitHeld{pod: pod, holder: "the replacement repository read", at: clock.now, since: began}
 		s.tellWaitOnce(ctx, issue, pod, holder, waiters,
 			func(waiters []podWaiter) string {
 				return podWaitLead(issue, pod, waiters) +
@@ -236,8 +243,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		if drift.reasons.Breaks() {
 			s.tellPodOpeningHeld(ctx, issue, pod, drift.reasons, openingNeedsCache, step.cacheWait, clock)
 		}
-		holder := podWaitHeld{pod: pod, holder: "the replacement repository cache", at: clock.now,
-			since: waitBegan(s.runtime, issue, pod, group, waiting, drift.plans, holds)}
+		holder := podWaitHeld{pod: pod, holder: "the replacement repository cache", at: clock.now, since: began}
 		s.tellWaitOnce(ctx, issue, pod, holder, s.waitingRoles(issue, pod, group, waiting, drift.plans, holds),
 			func(waiters []podWaiter) string {
 				return podWaitLead(issue, pod, waiters) +
@@ -252,7 +258,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	return nil
 }
 
-const roundOpensLine = "supervise: an update round opens over this issue's pod for drift that breaks it or that a start waits on"
+const roundOpensLine = "supervise: an update round opens over this issue's pod, which a role waits for or whose repository the issue has left"
 
 const roundEndsOverDrainingDriftLine = "supervise: the update round open at the daemon's boot is over drift its pod's roles keep working under; it ends with no replacement and the pod keeps working"
 

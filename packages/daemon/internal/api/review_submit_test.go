@@ -237,6 +237,10 @@ func reviewerDecision(t *testing.T, h *harness) *record.ReviewDecision {
 	return row.Decision
 }
 
+func reviewFooter(session, head string, entry int64) string {
+	return fmt.Sprintf(`<!-- legion: {"session":%q,"phase":"review","head":%q,"entry":"%d"} -->`, session, head, entry)
+}
+
 func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
 	t.Parallel()
 	h, _, github := newReviewHarness(t)
@@ -248,11 +252,8 @@ func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
 		t.Fatalf("the submission answered %+v, want a review id and head %s", answer, headSHA)
 	}
 	creates := github.creates()
-	if len(creates) != 1 || creates[0]["commit_id"] != headSHA || creates[0]["event"] != "APPROVE" || creates[0]["body"] != "Ship it." {
-		t.Fatalf("GitHub was asked to create %+v, want one APPROVE of %s with the body as sent", creates, headSHA)
-	}
-	if body := fmt.Sprint(creates[0]["body"]); strings.Contains(body, "legion:") {
-		t.Fatalf("the review posted carries a footer: %q", body)
+	if len(creates) != 1 || creates[0]["commit_id"] != headSHA || creates[0]["event"] != "APPROVE" {
+		t.Fatalf("GitHub was asked to create %+v, want one APPROVE of %s", creates, headSHA)
 	}
 	decision := reviewerDecision(t, h)
 	if decision == nil || decision.State != "approved" || decision.Head != headSHA {
@@ -262,6 +263,37 @@ func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
 		got[0].Session != reviewer.session || got[0].Head != headSHA || got[0].Entry != roleEntry(t, h, "LEGION-208", claim.RoleReviewer) {
 		t.Fatalf("the daemon recorded %+v, want review %d of the reviewer's claim %s and session %s at %s and its entry", got, answer.ReviewID,
 			reviewer.token, reviewer.session, headSHA)
+	}
+}
+
+func TestASubmittedReviewEndsWithAFooterNamingItsSessionAndHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, event, body string
+	}{
+		{name: "an approval", event: "approve", body: "Ship it."},
+		{name: "an approval with no body", event: "approve"},
+		{name: "a request for changes", event: "request_changes", body: "The empty list is not covered."},
+		{name: "a comment", event: "comment", body: "A note."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, _, github := newReviewHarness(t)
+			reviewer := inReview(t, h)
+			footer := reviewFooter(reviewer.session, headSHA, roleEntry(t, h, "LEGION-208", claim.RoleReviewer))
+			request := map[string]any{"grantId": reviewer.grant(t), "event": tc.event}
+			want := footer
+			if tc.body != "" {
+				request["body"] = tc.body
+				want = tc.body + "\n\n" + footer
+			}
+
+			submitted(t, submitReview(h, request))
+
+			if creates := github.creates(); len(creates) != 1 || creates[0]["body"] != want {
+				t.Fatalf("GitHub was asked to create %+v, want one review whose body is %q", creates, want)
+			}
+		})
 	}
 }
 
@@ -280,8 +312,7 @@ func TestAFooterWithNoRecordDecidesNothing(t *testing.T) {
 	t.Parallel()
 	h, engine := newOwedHarness(t)
 	reviewer := inReview(t, h)
-	footer := fmt.Sprintf(`<!-- legion: {"session":%q,"phase":"review","head":%q,"entry":"%d"} -->`,
-		reviewer.session, headSHA, roleEntry(t, h, "LEGION-208", claim.RoleReviewer))
+	footer := reviewFooter(reviewer.session, headSHA, roleEntry(t, h, "LEGION-208", claim.RoleReviewer))
 
 	applyEntryFact(t, h, engine, "review-with-a-footer", intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 77, SubmittedAt: time.Now(),
 		State: "changes_requested", CommitID: headSHA, HeadSHA: headSHA, Author: owedReviewApp, Body: "The empty list is not covered.\n\n" + footer})
@@ -603,8 +634,8 @@ func TestAReviewSubmissionNeverAdoptsAPreexistingReview(t *testing.T) {
 			h, _, github := newReviewHarness(t)
 			reviewer := inReview(t, h)
 			existing, err := json.Marshal(map[string]any{"id": 4100, "user": map[string]string{"login": tc.author},
-				"body": "Please cover this.", "state": "COMMENTED", "commit_id": tc.head,
-				"submitted_at": time.Now().UTC().Format(time.RFC3339)})
+				"body":  "Please cover this.\n\n" + reviewFooter(reviewer.session, headSHA, roleEntry(t, h, "LEGION-208", claim.RoleReviewer)),
+				"state": "COMMENTED", "commit_id": tc.head, "submitted_at": time.Now().UTC().Format(time.RFC3339)})
 			if err != nil {
 				t.Fatal(err)
 			}
