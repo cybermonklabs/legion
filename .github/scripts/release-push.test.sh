@@ -557,7 +557,7 @@ find "$TMPDIR" -type f -name key -print >> "$PIN_GIT_KEYS"
 case $1 in
   ls-remote)
     for arg in "$@"; do
-      if [ "$arg" = origin ]; then
+      if [[ $arg == origin && $* == *refs/tags/* ]]; then
         printf 'lookup\n' >> "$PIN_LOOKUPS"
         case ${PIN_LOOKUP_MODE:-} in
           fail)
@@ -577,6 +577,7 @@ case $1 in
     for arg in "$@"; do
       if [ "$arg" = origin ]; then
         find "$TMPDIR" -type f -name key -print >> "$PIN_FETCH_KEYS"
+        [[ $* == *:refs/tags/* ]] || continue
         printf 'fetch\n' >> "$PIN_FETCHES"
         if [ -n "${PIN_FETCH_FAIL:-}" ]; then
           printf 'fetch-output-marker\n'
@@ -789,8 +790,8 @@ for later_tag in legion-envoy-v9.9.10 legion-envoy-v9.9.25; do
     "$(is "$rc|$(contains "$out" "^::notice::release-pin already pins $after, ")|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|true||0|$after_pin")"
   check "$later_tag: verifies the exact remote tag object without changing remote tags or acquiring unrelated tags" \
     "$(is "$(git -C "$tagless" show-ref --verify --hash "refs/tags/$later_tag")|$(git -C "$pp/origin.git" for-each-ref --format='%(objectname) %(refname)' refs/tags/)|$(git -C "$tagless" tag --list --no-contains "$after")" "$(git -C "$pp/origin.git" show-ref --verify --hash "refs/tags/$later_tag")|$remote_tags|legion-envoy-v9.9.9")"
-  check "$later_tag: the Git observer still sees the key" \
-    "$(contains "$git_keys" '/key$')"
+  check "$later_tag: a rerun that pushes nothing writes no key" \
+    "$(is "$git_keys" '')"
 done
 for failure in lookup empty peeled-only fetch source malformed head; do
   case $failure in
