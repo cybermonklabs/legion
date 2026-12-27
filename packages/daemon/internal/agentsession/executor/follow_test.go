@@ -45,8 +45,8 @@ func (r *rig) panicOnResults(panics int32) {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(func() { _ = e.Close() })
-	inc, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Executor{
-		ID: cfg.ID, URL: "http://127.0.0.1:1", Token: "test",
+	inc, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Registration{
+		Executor: sessionlog.Executor{ID: cfg.ID, URL: "http://127.0.0.1:1", Token: "test"},
 	})
 	if err != nil {
 		r.t.Fatal(err)
