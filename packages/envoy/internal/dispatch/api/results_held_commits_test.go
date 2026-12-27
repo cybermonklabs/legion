@@ -180,9 +180,10 @@ func TestAHeadWrittenAtAHeldCommitMakesTheNextReadAskOnce(t *testing.T) {
 		rig := newHeldRig(t, "HEDC", true)
 		writeHead(t, rig.database, "acme/widgets", 97, newHeadCommit, "open", rig.issue.Key)
 		writeHead(t, rig.database, "acme/widgets", 99, headCommit, "open", rig.issue.Key)
-		now := rig.stamps.Now()
-		if err := delivery.RecordCommitPullAnswered(t.Context(), rig.database.Pool, "acme/widgets", headCommit,
-			delivery.CommitPullHeldUntil(headCommit, now), now, false); err != nil {
+		if _, err := rig.database.Pool.Exec(t.Context(),
+			`insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
+			on conflict (repo, sha) do update set not_before = excluded.not_before, answered = true`,
+			"acme/widgets", headCommit, delivery.CommitPullHeldUntil(headCommit, rig.stamps.Now())); err != nil {
 			t.Fatal(err)
 		}
 		standsAt(t, rig.requireAsks(t, rig.handler, "the read of a commit held after its head was written", 0),

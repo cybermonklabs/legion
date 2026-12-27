@@ -178,9 +178,9 @@ func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, 
 		var pulls []delivery.MergedPullRequest
 		var err error
 		if linked {
-			pulls, err = c.server.deps.Attributor.MergeIn(ctx, c.server.deps.Store.Pool, issueKey, repo, c.answers)
+			pulls, err = c.server.deps.Attributor.MergeIn(ctx, c.server.deps.Store.Pool, issueKey, repo, c.viewAnswers())
 		} else {
-			pulls, err = c.server.deps.Attributor.MergeOfIssue(ctx, c.server.deps.Store.Pool, issueKey, c.answers)
+			pulls, err = c.server.deps.Attributor.MergeOfIssue(ctx, c.server.deps.Store.Pool, issueKey, c.viewAnswers())
 		}
 		if err != nil {
 			c.log.Warn("dispatch: read the merges of a result's issue", "issue", issueKey, "repo", repo, "error", err)
@@ -424,7 +424,7 @@ func (c *comparisonReader) landingsFrom(ctx context.Context, repo, branch string
 	}
 	var set mergeSet
 	set.causes = c.capture(func() {
-		pulls, err := delivery.LandingOf(ctx, c.server.deps.Store.Pool, repo, branch, c.answers)
+		pulls, err := delivery.LandingOf(ctx, c.server.deps.Store.Pool, repo, branch, c.viewAnswers())
 		if err != nil {
 			c.log.Warn("dispatch: read the landing of a branch", "repo", repo, "branch", branch, "error", err)
 			c.met(readCause{key: causeKey{dependency: dependencyLanding, repo: repo, branch: branch}, err: err})

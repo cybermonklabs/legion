@@ -44,14 +44,9 @@ const mergedColumns = `repo, number, base_ref, head_sha, merge_commit_sha, merge
 // event's updated_at, which an edit of a pull request that merged earlier moves past a later merge.
 const NewestMergeFirst = `merged_at desc nulls last, number desc, repo`
 
-func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what, writerSQL, answeredSQL string, args ...any) ([]MergedPullRequest, error) {
-	var rows pgx.Rows
-	var err error
-	if answers.empty() {
-		rows, err = q.Query(ctx, writerSQL, args...)
-	} else {
-		rows, err = q.Query(ctx, answeredSQL, append(args, answers.args()...)...)
-	}
+func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what, writerSQL, answeredSQL, ownedSQL string, args ...any) ([]MergedPullRequest, error) {
+	statement, args := answers.statement(writerSQL, answeredSQL, ownedSQL, args...)
+	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", what, err)
 	}
@@ -74,9 +69,9 @@ func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what,
 // MergeOfIssue is every merged pull request attributed to issueKey, newest merge first
 // (NewestMergeFirst): the merges of the issue's work in the repository it resolves to, each on
 // the branch it merged into. The rows are read through pull_request_heads_issue_head's leading
-// column.
+// column. answers' own rows are laid on (HeadAnswers.WithOwn), as HeadsAttributedTo lays them.
 func (a *Attributor) MergeOfIssue(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers) ([]MergedPullRequest, error) {
-	return readMerged(ctx, q, answers, "the merged pull requests of "+issueKey, mergeOfIssueWriterRead, mergeOfIssueAnsweredRead, issueKey)
+	return readMerged(ctx, q, answers, "the merged pull requests of "+issueKey, mergeOfIssueWriterRead, mergeOfIssueAnsweredRead, mergeOfIssueOwnedRead, issueKey)
 }
 
 const mergeOfIssueQuery = `
@@ -88,18 +83,21 @@ const mergeOfIssueWriterRead = storedHeadsWith + mergeOfIssueQuery
 
 var mergeOfIssueAnsweredRead = "with recursive " + answeredHeadsRelation(2, "") + "\n" + mergeOfIssueQuery
 
+var mergeOfIssueOwnedRead = "with recursive " + ownedHeadsRelation(2, "") + "\n" + mergeOfIssueQuery
+
 // MergeIn is MergeOfIssue for repoFull, a repository issueKey does not resolve to: every merged
 // pull request the issue's external links name there (linkedPullRequestTerms), newest merge
 // first. A repository the issue resolves to answers none. A pull request two links name is listed
-// once.
+// once. answers' own rows are laid on, as MergeOfIssue lays them.
 func (a *Attributor) MergeIn(ctx context.Context, q store.Queryer, issueKey, repoFull string, answers HeadAnswers) ([]MergedPullRequest, error) {
 	return readMerged(ctx, q, answers, fmt.Sprintf("the merged pull requests %s links in %s", issueKey, repoFull),
-		mergeInWriterRead, mergeInAnsweredRead, issueKey, repoFull)
+		mergeInWriterRead, mergeInAnsweredRead, mergeInOwnedRead, issueKey, repoFull)
 }
 
 var (
 	mergeInWriterRead   = "with recursive " + linkedPullRequestTerms() + ",\n\t" + storedHeadsRelation + "\n" + mergeInQuery
 	mergeInAnsweredRead = "with recursive " + linkedPullRequestTerms() + ",\n\t" + answeredHeadsRelation(3, "") + "\n" + mergeInQuery
+	mergeInOwnedRead    = "with recursive " + linkedPullRequestTerms() + ",\n\t" + ownedHeadsRelation(3, "") + "\n" + mergeInQuery
 )
 
 // LandingOf is every merged pull request of repo whose head was branch, newest merge first: the
@@ -109,9 +107,10 @@ var (
 // compared without case, as HeadStoredAt compares it, since a row an envelope wrote carries
 // GitHub's spelling; the branch is compared as it is, since a git branch name is case-sensitive.
 // The read is one lookup on pull_request_heads_merged_head_ref (migration 20261125125702).
+// answers' own rows are laid on, as MergeOfIssue lays them.
 func LandingOf(ctx context.Context, q store.Queryer, repo, branch string, answers HeadAnswers) ([]MergedPullRequest, error) {
 	return readMerged(ctx, q, answers, fmt.Sprintf("the merged pull requests of %s from %s", repo, branch),
-		landingWriterRead, landingAnsweredRead, repo, branch)
+		landingWriterRead, landingAnsweredRead, landingOwnedRead, repo, branch)
 }
 
 const landingQuery = `
@@ -123,6 +122,8 @@ const landingWriterRead = storedHeadsWith + landingQuery
 
 var landingAnsweredRead = "with recursive " + answeredHeadsRelation(3, "") + "\n" + landingQuery
 
+var landingOwnedRead = "with recursive " + ownedHeadsRelation(3, "") + "\n" + landingQuery
+
 // MergedPullRequestOf is pull request number of repo as pull_request_heads stores it where it
 // merged, and false where no merged row of it is stored: the read a results read makes of a row
 // it has just refreshed (Attributor.RefreshPullRequestHead, which answers only whether the
@@ -131,7 +132,7 @@ var landingAnsweredRead = "with recursive " + answeredHeadsRelation(3, "") + "\n
 // without case, as LandingOf compares it.
 func MergedPullRequestOf(ctx context.Context, q store.Queryer, repo string, number int, answers HeadAnswers) (MergedPullRequest, bool, error) {
 	merged, err := readMerged(ctx, q, answers, fmt.Sprintf("the merged pull request %s#%d", repo, number),
-		mergedPullRequestWriterRead, mergedPullRequestAnsweredRead, repo, number)
+		mergedPullRequestWriterRead, mergedPullRequestAnsweredRead, "", repo, number)
 	if err != nil || len(merged) == 0 {
 		return MergedPullRequest{}, false, err
 	}

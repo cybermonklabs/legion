@@ -28,25 +28,20 @@ func (s *server) resultsNow() time.Time {
 }
 
 type comparisonReader struct {
+	*headComparisons
 	server            *server
 	words             checkWordsMemo
 	readOnly          bool
 	at                string
 	repos             map[string]repositoryAnswer
 	defaults          map[string]defaultBranchAnswer
-	bases             map[comparisonKey]comparison
-	issueHeads        map[string][]delivery.AttributedHead
 	docs              map[string]checkapply.Doc
 	applying          map[applyKey][]string
 	gateHeads         *gateOpenHeads
 	headGeneration    uint64
-	linkedBases       map[[3]string]linkedComparison
-	linkedMerges      map[string]linkedMergesAnswer
-	mergeSets         map[[2]string]mergeSet
-	afterMerges       map[[2]string]afterMergeSelection
-	landingSets       map[[2]string]mergeSet
-	merges            map[[3]string]mergeAnswer
-	mergeCauses       map[[3]string][]readCause
+	views             map[string]*headComparisons
+	view              []string
+	ownCut            map[string]ownCutRead
 	holdAnswers       map[[3]string]heldAnswer[delivery.HoldAnswer]
 	readThroughs      map[[3]string]struct{}
 	commits           map[[3]string]comparedBranchCommit
@@ -67,10 +62,55 @@ type comparisonReader struct {
 	log               *slog.Logger
 	causes            readCauses
 	failedCauses      map[string]map[string][]readCause
-	baseCauses        map[comparisonKey][]readCause
 	pairCauses        map[[2]string][]readCause
 	led               []ledFlight
 	ciCauses          map[string][]readCause
+}
+
+type headComparisons struct {
+	bases        map[comparisonKey]comparison
+	baseCauses   map[comparisonKey][]readCause
+	issueHeads   map[string][]delivery.AttributedHead
+	linkedBases  map[[3]string]linkedComparison
+	linkedMerges map[string]linkedMergesAnswer
+	mergeSets    map[[2]string]mergeSet
+	afterMerges  map[[2]string]afterMergeSelection
+	landingSets  map[[2]string]mergeSet
+	merges       map[[3]string]mergeAnswer
+	mergeCauses  map[[3]string][]readCause
+}
+
+func newHeadComparisons() *headComparisons {
+	return &headComparisons{
+		bases:        map[comparisonKey]comparison{},
+		baseCauses:   map[comparisonKey][]readCause{},
+		issueHeads:   map[string][]delivery.AttributedHead{},
+		linkedBases:  map[[3]string]linkedComparison{},
+		linkedMerges: map[string]linkedMergesAnswer{},
+		mergeSets:    map[[2]string]mergeSet{},
+		afterMerges:  map[[2]string]afterMergeSelection{},
+		landingSets:  map[[2]string]mergeSet{},
+		merges:       map[[3]string]mergeAnswer{},
+		mergeCauses:  map[[3]string][]readCause{},
+	}
+}
+
+func (h *headComparisons) clear() {
+	clear(h.bases)
+	clear(h.baseCauses)
+	clear(h.issueHeads)
+	clear(h.linkedBases)
+	clear(h.linkedMerges)
+	clear(h.mergeSets)
+	clear(h.afterMerges)
+	clear(h.landingSets)
+	clear(h.merges)
+	clear(h.mergeCauses)
+}
+
+type ownCutRead struct {
+	pulls  delivery.CommitPulls
+	causes []readCause
 }
 
 type ledFlight struct {
@@ -151,21 +191,16 @@ func newComparisonReader(s *server, at string, readOnly bool, repos map[string]r
 	if log == nil {
 		log = s.log()
 	}
+	view := newHeadComparisons()
 	reader := &comparisonReader{
-		server: s, readOnly: readOnly,
+		headComparisons: view,
+		server:          s, readOnly: readOnly,
 		at: at, repos: repos,
 		defaults:       map[string]defaultBranchAnswer{},
-		bases:          map[comparisonKey]comparison{},
-		issueHeads:     map[string][]delivery.AttributedHead{},
 		docs:           map[string]checkapply.Doc{},
 		applying:       map[applyKey][]string{},
-		linkedBases:    map[[3]string]linkedComparison{},
-		linkedMerges:   map[string]linkedMergesAnswer{},
-		mergeSets:      map[[2]string]mergeSet{},
-		afterMerges:    map[[2]string]afterMergeSelection{},
-		landingSets:    map[[2]string]mergeSet{},
-		merges:         map[[3]string]mergeAnswer{},
-		mergeCauses:    map[[3]string][]readCause{},
+		views:          map[string]*headComparisons{"": view},
+		ownCut:         map[string]ownCutRead{},
 		holdAnswers:    map[[3]string]heldAnswer[delivery.HoldAnswer]{},
 		readThroughs:   map[[3]string]struct{}{},
 		commits:        map[[3]string]comparedBranchCommit{},
@@ -174,7 +209,6 @@ func newComparisonReader(s *server, at string, readOnly bool, repos map[string]r
 		spellings:      map[string]string{},
 		completionMark: s.commitPulls.Completions(),
 		log:            log,
-		baseCauses:     map[comparisonKey][]readCause{},
 		pairCauses:     map[[2]string][]readCause{},
 	}
 	reader.fills.readOnly, reader.fills.answers, reader.fills.messages, reader.fills.log = reader.readOnly, &reader.answers, &reader.messages, log
@@ -196,6 +230,7 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 
 func (c *comparisonReader) answerCheck(ctx context.Context, check *displaymodel.CheckBlock) error {
 	c.met(c.ciCauses[check.BlockID]...)
+	defer c.useView(c.ownCommitsOf(*check))()
 	if repo, answered := c.repositoryOf(ctx, check.IssueKey); answered && repo != nil {
 		check.Repo = *repo
 	}
@@ -289,6 +324,28 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.
 	if c.at != noCommitNamed {
 		return comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: c.at}}}
 	}
+	own := c.ownCommitsOf(check)
+	if causes := c.ownReadsDisagree(own); len(causes) > 0 {
+		c.met(causes...)
+		return notKnownComparison()
+	}
+	defer c.useView(own)()
+	for {
+		generation := c.fills.generation
+		compared := c.viewComparison(ctx, check)
+		changed := c.ownRowsChange(ctx, check, own, compared)
+		if generation != c.fills.generation {
+			continue
+		}
+		if len(changed) > 0 {
+			c.met(changed...)
+			return notKnownComparison()
+		}
+		return compared
+	}
+}
+
+func (c *comparisonReader) viewComparison(ctx context.Context, check displaymodel.CheckBlock) comparison {
 	scope := ciRepoScope(check)
 	key := comparisonKeyFor(check, scope)
 	for {
@@ -319,17 +376,100 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.
 	}
 }
 
+func notKnownComparison() comparison {
+	compared := noBases(model.ReasonReadFailed)
+	compared.unread = model.ReasonReadFailed
+	return compared
+}
+
+func (c *comparisonReader) ownCommitsOf(check displaymodel.CheckBlock) []string {
+	if len(c.ownCut) == 0 {
+		return nil
+	}
+	var own []string
+	for _, result := range check.Results {
+		if _, cut := c.ownCut[result.CommitSHA]; cut && !slices.Contains(own, result.CommitSHA) {
+			own = append(own, result.CommitSHA)
+		}
+	}
+	slices.Sort(own)
+	return own
+}
+
+func (c *comparisonReader) ownReadsDisagree(own []string) []readCause {
+	for index, first := range own {
+		for _, second := range own[index+1:] {
+			if c.ownCut[first].pulls.Ledger().DisagreesWith(c.ownCut[second].pulls.Ledger()) {
+				return slices.Concat(c.ownCut[first].causes, c.ownCut[second].causes)
+			}
+		}
+	}
+	return nil
+}
+
+func (c *comparisonReader) ownRowsChange(ctx context.Context, check displaymodel.CheckBlock, own []string, compared comparison) []readCause {
+	var changed []readCause
+	for _, sha := range slices.Sorted(maps.Keys(c.ownCut)) {
+		if slices.Contains(own, sha) {
+			continue
+		}
+		frames := c.causes.frames
+		c.causes.frames = nil
+		restore := c.useView(slices.Sorted(slices.Values(append(slices.Clone(own), sha))))
+		laid := c.viewComparison(ctx, check)
+		restore()
+		c.causes.frames = frames
+		if !sameSelection(compared, laid) {
+			changed = append(changed, c.ownCut[sha].causes...)
+		}
+	}
+	return changed
+}
+
+func sameSelection(a, b comparison) bool {
+	return slices.EqualFunc(a.served(), b.served(), sameBasis) && a.branchMerge == b.branchMerge &&
+		a.reason == b.reason && a.unread == b.unread && a.mergeUnread == b.mergeUnread
+}
+
+func sameBasis(a, b model.CheckBasis) bool {
+	return a.Kind == b.Kind && a.Repo == b.Repo && a.HeadRepo == b.HeadRepo && a.Commit == b.Commit &&
+		a.Branch == b.Branch && a.MergeCommit == b.MergeCommit && a.Merged == b.Merged &&
+		(a.PullRequest == nil) == (b.PullRequest == nil) && (a.PullRequest == nil || *a.PullRequest == *b.PullRequest)
+}
+
+func (c *comparisonReader) useView(own []string) func() {
+	held, heldOwn := c.headComparisons, c.view
+	key := strings.Join(own, " ")
+	view, found := c.views[key]
+	if !found {
+		view = newHeadComparisons()
+		c.views[key] = view
+	}
+	c.headComparisons, c.view = view, own
+	return func() { c.headComparisons, c.view = held, heldOwn }
+}
+
+func (c *comparisonReader) viewAnswers() delivery.HeadAnswers {
+	return c.answersAt(c.view...)
+}
+
+func (c *comparisonReader) answersAt(shas ...string) delivery.HeadAnswers {
+	var reads []delivery.CommitPulls
+	for _, sha := range shas {
+		if own, cut := c.ownCut[sha]; cut {
+			reads = append(reads, own.pulls)
+		}
+	}
+	if len(reads) == 0 {
+		return c.answers
+	}
+	return c.answers.WithOwn(reads...)
+}
+
 func (c *comparisonReader) clearHeadComparisons() {
-	clear(c.bases)
-	clear(c.issueHeads)
-	clear(c.linkedBases)
-	clear(c.linkedMerges)
-	clear(c.mergeSets)
-	clear(c.afterMerges)
-	clear(c.landingSets)
-	clear(c.merges)
-	clear(c.mergeCauses)
-	clear(c.baseCauses)
+	for _, view := range c.views {
+		view.clear()
+	}
 	c.headGeneration = c.fills.generation
 }
 
@@ -662,7 +802,7 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 				continue
 			}
 			stored, unattributed, err := delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, result.CommitSHA),
-				c.server.deps.Store.Pool, repo, result.CommitSHA, result.CheckIssueKey, c.answers)
+				c.server.deps.Store.Pool, repo, result.CommitSHA, result.CheckIssueKey, c.answersAt(result.CommitSHA))
 			if err == nil && (!stored || unattributed) {
 				reads = append(reads, commitPullRead{repo: repo, sha: result.CommitSHA, issue: result.CheckIssueKey, order: len(reads)})
 			}
@@ -693,7 +833,7 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 		read.pulls, read.err = c.server.deps.Attributor.ReadCommitPulls(
 			fetchCtx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), &c.messages, read.repo, read.sha, c.server.resultsNow())
 		read.fetched = true
-		read.whole = fetchCtx.Err() == nil && !read.pulls.CutByDeadline(fetchCtx, read.err)
+		read.whole = fetchCtx.Err() == nil && !read.pulls.Ledger().Cut()
 		if read.leads {
 			c.server.commitPullFlights.land(fetchCtx, flightKeyOf(read.repo, read.sha), read.flight, started, read.pulls, read.err, read.whole)
 			read.landed = true
@@ -1013,7 +1153,7 @@ func (c *comparisonReader) storedIncomplete(repo, sha string, causes []readCause
 	return []readCause{{key: causeKey{dependency: dependencyStoredHeads, repo: repo, commit: sha}, err: errStoredHeadIncomplete}}
 }
 
-func (c *comparisonReader) discoveryCauses(repo, sha string, pulls delivery.CommitPulls, readErr error, read commitPullRead) []readCause {
+func (c *comparisonReader) discoveryCauses(repo, sha string, pulls delivery.CommitPulls, read commitPullRead) []readCause {
 	earlier := func(err error) error {
 		if read.joined == (delivery.EarlierRead{}) {
 			return err
@@ -1021,14 +1161,15 @@ func (c *comparisonReader) discoveryCauses(repo, sha string, pulls delivery.Comm
 		return &delivery.EarlierReadError{Err: err, Read: read.joined.Failing(err)}
 	}
 	var causes []readCause
-	if readErr != nil {
-		causes = append(causes, readCause{key: causeKey{dependency: dependencyCommitPulls, repo: repo, commit: sha}, err: earlier(readErr)})
-	}
-	for _, failure := range pulls.Failures {
-		causes = append(causes, readCause{
-			key: causeKey{dependency: dependencyHistory, repo: failure.Repo, number: failure.Number, commit: failure.Head},
-			err: earlier(failure.Err),
-		})
+	for _, entry := range pulls.Ledger().Entries() {
+		if entry.Outcome == delivery.ReadWhole {
+			continue
+		}
+		key := causeKey{dependency: dependencyCommitPulls, repo: repo, commit: sha}
+		if entry.History && entry.Pull != nil {
+			key = causeKey{dependency: dependencyHistory, repo: entry.Pull.Repo, number: entry.Pull.Number, commit: entry.Head}
+		}
+		causes = append(causes, readCause{key: key, err: earlier(entry.Err)})
 	}
 	return causes
 }
@@ -1037,7 +1178,7 @@ func (c *comparisonReader) ownCauses(repo, sha string, read commitPullRead) []re
 	if !read.fetched || read.joined != (delivery.EarlierRead{}) {
 		return nil
 	}
-	return c.discoveryCauses(repo, sha, read.pulls, read.err, read)
+	return c.discoveryCauses(repo, sha, read.pulls, read)
 }
 
 func (c *comparisonReader) failedRead(ctx context.Context, claimed time.Time, failing error, read commitPullRead) delivery.EarlierRead {
@@ -1092,23 +1233,25 @@ func (c *comparisonReader) pullsOf(ctx context.Context, repo, sha string, now ti
 
 func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha, issue string, claimed time.Time, read commitPullRead) commitDiscovery {
 	claims := &c.server.commitPulls
-	pulls, readErr := c.pullsOf(ctx, repo, sha, claimed, read)
+	pulls, _ := c.pullsOf(ctx, repo, sha, claimed, read)
 	if ctx.Err() != nil {
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{cancelled: true}
 	}
-	verdict := judgeCommitPulls(ctx, sha, issue, pulls, readErr)
-	causes := c.discoveryCauses(repo, sha, pulls, readErr, read)
-	if verdict.cut {
+	failing := pulls.Ledger().Failing(issue)
+	causes := c.discoveryCauses(repo, sha, pulls, read)
+	storable, whole := pulls.Storable()
+	if !whole {
 		c.answers.Add(pulls)
-		if verdict.failed && !verdict.deadlineFailed {
-			claims.Fail(repo, sha, claimed, c.failedRead(ctx, claimed, verdict.failing, read))
+		c.endAnsweredHold(ctx, recordOn, repo, sha)
+		if failing != nil {
+			claims.Fail(repo, sha, claimed, c.failedRead(ctx, claimed, failing, read))
 		} else {
 			claims.Release(repo, sha, claimed)
 		}
-		return commitDiscovery{learned: len(pulls.Heads) > 0, failed: verdict.failed, recheck: !verdict.failed && unattributedAt(pulls, sha), causes: causes}
+		return c.cutDiscovery(sha, pulls, failing, causes)
 	}
-	written, storeErr := delivery.StoreCommitPulls(ctx, c.server.deps.Store.Pool, c.server.deps.Events, pulls)
+	written, storeErr := delivery.StoreCommitPulls(ctx, c.server.deps.Store.Pool, c.server.deps.Events, storable)
 	if storeErr != nil && ctx.Err() != nil {
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{cancelled: true}
@@ -1121,27 +1264,27 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		slog.Warn("dispatch: store the pull requests GitHub named for a result's commit",
 			"repo", repo, "commit", sha, "error", storeErr)
 		c.answers.Add(pulls)
-		if verdict.failed {
-			claims.Fail(repo, sha, claimed, c.failedRead(ctx, claimed, verdict.failing, read))
+		if failing != nil {
+			claims.Fail(repo, sha, claimed, c.failedRead(ctx, claimed, failing, read))
 			causes = append(causes, readCause{key: causeKey{dependency: dependencyStore, repo: repo, commit: sha}, err: storeErr})
 			return commitDiscovery{learned: true, failed: true, causes: causes}
 		}
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{learned: true, recheck: unattributedAt(pulls, sha), causes: causes}
-	case verdict.failed:
-		claims.Fail(repo, sha, claimed, c.failedRead(ctx, claimed, verdict.failing, read))
+	case failing != nil:
+		claims.Fail(repo, sha, claimed, c.failedRead(ctx, claimed, failing, read))
 		return commitDiscovery{learned: written > 0, failed: true, causes: causes}
 	case !pulls.AtHead && c.holdsUntilHeadMoves(ctx, repo, pulls):
 		if _, accepted := claims.Complete(repo, sha, claimed); accepted {
-			c.recordAnswered(ctx, recordOn, repo, sha, delivery.CommitPullHeldUntil(sha, claimed))
+			c.recordAnswered(ctx, recordOn, storable, repo, sha, delivery.CommitPullHeldUntil(sha, claimed))
 		}
 	case written > 0 && !pulls.AtHead:
 		if until, accepted := claims.Settle(repo, sha, claimed); accepted {
-			c.recordAnswered(ctx, recordOn, repo, sha, until)
+			c.recordAnswered(ctx, recordOn, storable, repo, sha, until)
 		}
 	default:
 		if until, accepted := claims.Complete(repo, sha, claimed); accepted {
-			c.recordAnswered(ctx, recordOn, repo, sha, until)
+			c.recordAnswered(ctx, recordOn, storable, repo, sha, until)
 		}
 	}
 	return commitDiscovery{learned: written > 0, recheck: unattributedAt(pulls, sha), causes: causes}
@@ -1169,42 +1312,65 @@ func (c *comparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string,
 
 const recordAnsweredBound = 5 * time.Second
 
-func (c *comparisonReader) recordAnswered(ctx, recordOn context.Context, repo, sha string, notBefore time.Time) {
+func (c *comparisonReader) recordAnswered(ctx, recordOn context.Context, answered delivery.Storable, repo, sha string, notBefore time.Time) {
 	if recordOn == nil {
 		var cancel context.CancelFunc
 		recordOn, cancel = c.server.clock().WithTimeout(context.WithoutCancel(ctx), recordAnsweredBound)
 		defer cancel()
 	}
 	renamed := c.server.branches.RepositoryFacts(c.branchCarry(), repo).Renamed
-	if err := delivery.RecordCommitPullAnswered(recordOn, c.server.deps.Store.Pool, repo, sha, notBefore, c.server.resultsNow(), renamed); err != nil {
+	if err := delivery.RecordCommitPullAnswered(recordOn, c.server.deps.Store.Pool, answered, repo, sha, notBefore, c.server.resultsNow(), renamed); err != nil {
 		slog.Warn("dispatch: record for every process that a result commit's pull requests are stored",
 			"repo", repo, "commit", sha, "error", err)
 	}
 }
 
+func (c *comparisonReader) endAnsweredHold(ctx, recordOn context.Context, repo, sha string) {
+	if recordOn == nil {
+		var cancel context.CancelFunc
+		recordOn, cancel = c.server.clock().WithTimeout(context.WithoutCancel(ctx), recordAnsweredBound)
+		defer cancel()
+	}
+	if err := delivery.EndCommitPullReads(recordOn, c.server.deps.Store.Pool, repo, sha); err != nil {
+		slog.Warn("dispatch: end the answered holds of a commit whose read the GitHub deadline cut",
+			"repo", repo, "commit", sha, "error", err)
+	}
+}
+
 func (c *comparisonReader) answerAlone(ctx context.Context, repo, sha, issue string, now time.Time, read commitPullRead) commitDiscovery {
-	pulls, readErr := c.pullsOf(ctx, repo, sha, now, read)
+	pulls, _ := c.pullsOf(ctx, repo, sha, now, read)
 	if ctx.Err() != nil {
 		return commitDiscovery{cancelled: true}
 	}
 	c.answers.Add(pulls)
+	failing := pulls.Ledger().Failing(issue)
+	causes := c.discoveryCauses(repo, sha, pulls, read)
+	if pulls.Ledger().Cut() {
+		if !c.readOnly {
+			c.endAnsweredHold(ctx, nil, repo, sha)
+		}
+		return c.cutDiscovery(sha, pulls, failing, causes)
+	}
 	learned := len(pulls.Heads) > 0
-	causes := c.discoveryCauses(repo, sha, pulls, readErr, read)
-	if judgeCommitPulls(ctx, sha, issue, pulls, readErr).failed {
+	if failing != nil {
 		return commitDiscovery{learned: learned, failed: true, causes: causes}
 	}
 	return commitDiscovery{learned: learned, recheck: unattributedAt(pulls, sha), causes: causes}
+}
+
+func (c *comparisonReader) cutDiscovery(sha string, pulls delivery.CommitPulls, failing error, causes []readCause) commitDiscovery {
+	if failing != nil || !pulls.Ledger().CutHeadsClosedUnmerged() {
+		return commitDiscovery{failed: true, causes: causes}
+	}
+	c.ownCut[sha] = ownCutRead{pulls: pulls, causes: causes}
+	c.clearHeadComparisons()
+	return commitDiscovery{learned: len(pulls.Heads) > 0, recheck: unattributedAt(pulls, sha), causes: causes}
 }
 
 func unattributedAt(pulls delivery.CommitPulls, sha string) bool {
 	return slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
 		return (head.State == "open" || head.State == "merged") && head.HeadSHA == sha && !head.AttributionComplete
 	})
-}
-
-func unattributedPastHead(head delivery.PullRequestHead, sha, issueKey string) bool {
-	return (head.State == "open" || head.State == "merged") && head.HeadSHA != sha &&
-		!head.AttributionComplete && (head.IssueKey == nil || *head.IssueKey != issueKey)
 }
 
 func (c *comparisonReader) discoveryFailed(issueKey, repo string, causes ...readCause) {
@@ -1251,7 +1417,7 @@ func (c *comparisonReader) readThroughRepository(ctx context.Context, result dis
 }
 
 func (c *comparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey string) (stored, unattributed bool, err error) {
-	stored, unattributed, err = delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, sha), c.server.deps.Store.Pool, repo, sha, issueKey, c.answers)
+	stored, unattributed, err = delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, sha), c.server.deps.Store.Pool, repo, sha, issueKey, c.answersAt(sha))
 	if err != nil {
 		slog.Warn("dispatch: read the stored pull request heads of a commit",
 			"repo", repo, "commit", sha, "error", err)
