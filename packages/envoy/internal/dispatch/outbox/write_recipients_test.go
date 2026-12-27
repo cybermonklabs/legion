@@ -1,10 +1,12 @@
 package outbox
 
 import (
+	"context"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 func TestWriteRecipientSelectionDoesNotSettleOrKeepMentions(t *testing.T) {
@@ -76,5 +78,58 @@ func TestWriteRecipientSelectionKeepsAgentAnswerPartiesWithoutNotify(t *testing.
 	}
 	if len(selected.list) != 3 {
 		t.Fatalf("destinations = %#v, want owner, session and role", selected.list)
+	}
+}
+
+type architectScopeReader struct {
+	heldRoles
+	read func(context.Context, string) (session.SessionEntry, error)
+}
+
+func (r architectScopeReader) Holder(ctx context.Context, id string) (session.SessionEntry, error) {
+	return r.read(ctx, id)
+}
+
+func TestWriteRecipientSelectionReadsArchitectScopeOncePerPass(t *testing.T) {
+	ctx := t.Context()
+	first := childArchitectScope{"PUB-1", "PRIV"}
+	second := childArchitectScope{"PUB-2", "PRIV"}
+	scopes := map[childArchitectScope]struct{}{first: {}, second: {}}
+	look := &lookups{
+		privateArchitectProjects: map[string]bool{"PRIV": true},
+		architects: map[string]architectRoute{
+			first.issue: {session: "holder"}, second.issue: {session: "holder"},
+		},
+	}
+	for _, tc := range []struct {
+		name    string
+		stamp   int64
+		err     error
+		pending bool
+	}{
+		{name: "unreadable", stamp: 2, err: context.DeadlineExceeded, pending: true},
+		{name: "registered service", stamp: 2},
+		{name: "stale service", stamp: 1, pending: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			deps := Deps{Sessions: architectScopeReader{read: func(gotCtx context.Context, id string) (session.SessionEntry, error) {
+				if gotCtx != ctx || id != "holder" {
+					t.Fatalf("scope lookup selected %q with original context = %t", id, gotCtx == ctx)
+				}
+				reads++
+				return session.SessionEntry{UpdatedAt: 2, CredentialAt: tc.stamp}, tc.err
+			}}}
+			look.checkChildArchitectScopes(ctx, deps.readArchitectScope, scopes)
+			for scope := range scopes {
+				route, err := look.issueArchitect(scope.issue, scope.childProject)
+				if err != nil || route.scopePending != tc.pending {
+					t.Errorf("%s scope pending = %t, error = %v, want pending = %t", scope.issue, route.scopePending, err, tc.pending)
+				}
+			}
+			if reads != 1 {
+				t.Errorf("read holder registration %d times for two facts, want 1", reads)
+			}
+		})
 	}
 }

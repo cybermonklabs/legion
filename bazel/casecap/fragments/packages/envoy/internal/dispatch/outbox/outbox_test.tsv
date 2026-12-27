@@ -304,3 +304,4 @@
 ["TestTwoUnpinnedRoleMentionsHoldTheirCopiesAsBefore"]	300
 ["TestWriteRecipientSelectionDoesNotSettleOrKeepMentions"]	300
 ["TestWriteRecipientSelectionKeepsAgentAnswerPartiesWithoutNotify"]	300
+["TestWriteRecipientSelectionReadsArchitectScopeOncePerPass"]	300
