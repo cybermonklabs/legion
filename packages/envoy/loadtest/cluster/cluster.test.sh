@@ -683,6 +683,8 @@ case $verb in
       *"get service stub-identity -o jsonpath={.spec.clusterIP}") printf '%s' "${FAKE_STUB_IDENTITY_IP-10.96.0.77}" ;;
       # file_store_place's read of Service storage's cluster IP: 10.96.0.78.
       *"get service storage -o jsonpath={.spec.clusterIP}") printf '10.96.0.78' ;;
+      # runner_ended's read of the runner pod: FAKE_RUNNER_ENDED, or a pod that runs.
+      *"get pod "*"-o jsonpath={.status.phase} {.status.containerStatuses[*].state.terminated.reason}") printf '%s' "${FAKE_RUNNER_ENDED-Running }" ;;
       # stub_embed_place's read of Service stub-embed's cluster IP: 10.96.0.79.
       *"stub-embed -o jsonpath={.spec.clusterIP}") printf '10.96.0.79' ;;
       # copy_load_state's read of Service postgres's run label: FAKE_PG_SERVICE_RUN, or the lock's
@@ -4626,6 +4628,10 @@ kill_tries() { grep -c -- 'kill -KILL' "$fake/kubectl.log" || true; }
   export FAKE_RUNNER_EXEC_FAIL=$unreach_fail
   rm -f -- "$fake/runner-stops" "$fake/runner-kills"
   : >"$unreach_fail"
+  rc=0
+  (FAKE_RUNNER_ENDED="Failed OOMKilled" runner_wait step-dead 7200 "$RUN_DIR/logs" >"$unreach_print" 2>"$unreach_out") || rc=$?
+  { ((rc != 0)) && [ ! -s "$unreach_print" ] && grep -qF 'has ended (Failed OOMKilled)' "$unreach_out" && [ "$(grep -c '^wait step-dead poll' "$tmp/timer-unreach")" = 0 ]; } ||
+    fail "a wait of 2 hours on a runner pod killed for its memory did not end at its first poll, naming why (exit $rc): $(cat "$unreach_out")"
   (
     rc=0
     runner_wait step-unreach 0 "$RUN_DIR/logs" "$self" "$self_start" >"$unreach_print" 2>"$unreach_out" || rc=$?
@@ -9109,7 +9115,7 @@ seed_prepare "$parts" FAKE_SEED_OLD_IDS=1
 in_order "fixture=$(kline "-- replay fixture preparation $sha")" "move=$(kline 'alter table loadtest.replay_ids set schema public')" \
   "migrate=$(awk '$1 == "create" && $2 == "migrate-dispatch" { print $3; exit }' "$fake/job-events.log")"
 started=$(grep -oE '^(stub-embed-seed|prepare-seed-vectors|prepare-m1-seed-finish|copy-multiply) ' "$fake/runner-starts" | tr -d '\n')
-[[ $started == "stub-embed-seed prepare-seed-vectors "* ]] && grep -A8 -- '^prepare-seed-vectors ' "$fake/runner-starts" | grep -qF 'loadgen seed-finish -pg-file "$f" -only vectors' ||
+[[ $started == "stub-embed-seed prepare-seed-vectors "* ]] && grep -A8 -- '^prepare-seed-vectors ' "$fake/runner-starts" | grep -qF 'loadgen seed-finish -pg-file "$f" -only vectors -unindexed-documents 4 ' ||
   fail "prepare on a seed, which holds no vector, did not start the stand-in embedder and wait for each window's vector before the graphs are dropped and built: $started"
 awk '/^---$/ { fill = 0 } /name: dispatch-fill$/ { fill = 1 } fill && /stub-embed\.[a-z0-9-]+\.svc:8443/ { found = 1 } END { exit !found }' "$fake/applied.yaml" ||
   fail "dispatch-fill, which fills the seed's vectors, was applied without the stand-in embedder"

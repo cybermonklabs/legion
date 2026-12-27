@@ -241,9 +241,6 @@ func TestSeedFinishOnlyMeaningVectorsReturnsOnceTheirWorkSettlesWhileEventsStayU
 	}
 }
 
-// On Postgres, a meaning vector fill paused for a backup reads as settled, and the server builds no
-// graph until an operator resumes it, so `loadgen seed-finish -only meaning_vectors` exits 1 at
-// once naming the paused fill, rather than end with nothing built.
 func TestSeedFinishOnlyVectorsWaitsUntilEachWindowHasItsVector(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -274,6 +271,37 @@ func TestSeedFinishOnlyVectorsWaitsUntilEachWindowHasItsVector(t *testing.T) {
 	}
 }
 
+// The wait for the block index ends at the count of documents that the server can never index, and
+// one more than that count is still a document owed.
+func TestSeedFinishOnlyVectorsLeavesTheDocumentsNoServerIndexes(t *testing.T) {
+	t.Parallel()
+	work, _ := bootWorkNamed("block_index_documents")
+	for _, c := range []struct {
+		reads []int64
+		polls int
+		err   string
+	}{
+		{reads: []int64{6, 5, 4}, polls: 2},
+		{reads: []int64{5}, polls: 5, err: "Dispatch still owes block_index_documents (5)"},
+	} {
+		db := newOneWorkDB(work)
+		db.reads = c.reads
+		f, clock := fakeFinisher(10*time.Second, &logtest.Buffer{})
+		f.only, f.unindexed = seedFinishVectors, 4
+		start := *clock
+		err := f.finish(context.Background(), db)
+		if (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
+			t.Errorf("%v documents owed: %v, want %q", c.reads, err, c.err)
+		}
+		if waited := clock.Sub(start); waited != time.Duration(c.polls)*seedFinishPoll {
+			t.Errorf("%v documents owed: ended after %s, want %d polls", c.reads, waited, c.polls)
+		}
+	}
+}
+
+// On Postgres, a meaning vector fill paused for a backup reads as settled, and the server builds no
+// graph until an operator resumes it, so `loadgen seed-finish -only meaning_vectors` exits 1 at
+// once naming the paused fill, rather than end with nothing built.
 func TestSeedFinishOnlyMeaningVectorsRefusesAPausedFill(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

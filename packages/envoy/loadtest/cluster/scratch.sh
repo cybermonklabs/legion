@@ -819,6 +819,10 @@ prepare_seed_embedder() {
   stub_embed_up seed prepare "$COPY_DIR"
 }
 
+# The immutable seed holds this many documents whose stored state no server since renders to their
+# latest version's text, so each stays owed a block index for good.
+SEED_UNINDEXED_DOCUMENTS=4
+
 prepare_seed_vectors() {
   local started
   started=$(utc_ms)
@@ -826,7 +830,7 @@ prepare_seed_vectors() {
   note "prepare: waiting until every search window of the seed has its vector (loadgen seed-finish -only vectors)"
   # shellcheck disable=SC2016
   copy_detached prepare-seed-vectors $((PREPARE_FILL_SECONDS + 600)) "loadgen seed-finish -only vectors" \
-    "$(printf '# prepare-seed-vectors\n%s\n/work/loadgen seed-finish -pg-file "$f" -only vectors -timeout %ss\n' "$COPY_DSN_ENV_PREFIX" "$PREPARE_FILL_SECONDS")"
+    "$(printf '# prepare-seed-vectors\n%s\n/work/loadgen seed-finish -pg-file "$f" -only vectors -unindexed-documents %s -timeout %ss\n' "$COPY_DSN_ENV_PREFIX" "$SEED_UNINDEXED_DOCUMENTS" "$PREPARE_FILL_SECONDS")"
   scratch_step seed-vectors "$started"
 }
 

@@ -77,6 +77,7 @@ type seedFinisher struct {
 	coverage                coverageReader
 	embedProgress           string
 	only                    string
+	unindexed               int64
 	now                     func() time.Time
 	sleep                   func(context.Context, time.Duration) bool
 	lg                      *log.Logger
@@ -90,6 +91,7 @@ type seedFinishFlags struct {
 	timeout, embedTimeout time.Duration
 	embedProgress         string
 	only                  string
+	unindexed             int64
 }
 
 func (f *seedFinishFlags) register(fs *flag.FlagSet) {
@@ -101,6 +103,7 @@ func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	f.tokenGiven.register(fs, "token", "-token-file")
 	fs.DurationVar(&f.embedTimeout, "embed-timeout", seedEmbedTimeout, "how long the wait for meaning search may take before it fails")
 	fs.StringVar(&f.embedProgress, "embed-progress", "", "where that wait's poll record is written (default $LOADTEST_ROOT/seedfinish.embed.json)")
+	fs.Int64Var(&f.unindexed, "unindexed-documents", 0, "with -only vectors, how many documents of the seed the server can never index, since what it renders of their stored state is not their latest version's text: the wait for the block index ends at that count")
 	fs.StringVar(&f.only, "only", "", "wait, bounded by -timeout, for this one boot work entry alone and do nothing else: meaning_vectors, the meaning-vector fill, partitions and graphs; or vectors, the block index, the search windows and each window's vector")
 }
 
@@ -129,6 +132,10 @@ func (f *seedFinishFlags) resolve(fs *flag.FlagSet) error {
 	case f.only != "" && !onlyKnown:
 		return fmt.Errorf("-only %q names no boot work seed-finish waits on alone; it takes %s",
 			f.only, strings.Join(slices.Sorted(maps.Keys(seedFinishOnly)), ", "))
+	case f.unindexed < 0:
+		return fmt.Errorf("-unindexed-documents must be 0 or more, not %d", f.unindexed)
+	case f.unindexed > 0 && f.only != seedFinishVectors:
+		return fmt.Errorf("-unindexed-documents goes with -only %s alone", seedFinishVectors)
 	case len(besideOnly) > 0:
 		return fmt.Errorf("%s with -only: -only waits on no deployment, so it takes neither -url nor -embed-*", strings.Join(besideOnly, " and "))
 	case f.timeout <= 0:
@@ -192,7 +199,7 @@ func runSeedFinish(args []string) error {
 	fin := seedFinisher{
 		timeout: f.timeout, poll: seedFinishPoll,
 		embedTimeout: f.embedTimeout, embedPoll: seedEmbedPoll, embedProgress: f.embedProgress,
-		only:  f.only,
+		only: f.only, unindexed: f.unindexed,
 		now:   time.Now,
 		sleep: func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) },
 		lg:    newLogger("seed-finish"),
@@ -313,8 +320,16 @@ func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 }
 
 func (f seedFinisher) waitWork(ctx context.Context, db pgSession, work bootwork.Work) error {
-	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) { return work.Owed(ctx, db) }, func(n int64) string {
-		return fmt.Sprintf("Dispatch still owes %s, %s", bootwork.Debt{Name: work.Name, Count: n}, work.What)
+	return f.waitWorkPast(ctx, db, work, 0)
+}
+
+// waitWorkPast waits until work owes no more than past.
+func (f seedFinisher) waitWorkPast(ctx context.Context, db pgSession, work bootwork.Work, past int64) error {
+	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) {
+		n, err := work.Owed(ctx, db)
+		return max(0, n-past), err
+	}, func(n int64) string {
+		return fmt.Sprintf("Dispatch still owes %s, %s", bootwork.Debt{Name: work.Name, Count: n + past}, work.What)
 	})
 }
 
@@ -336,8 +351,13 @@ func (f seedFinisher) waitVectors(ctx context.Context, db pgSession) error {
 		if !ok {
 			return fmt.Errorf("-only %s: no Work of the boot work has the name %s", seedFinishVectors, name)
 		}
+		var past int64
+		if name == seedFinishVectorWorks[0] && f.unindexed > 0 {
+			past = f.unindexed
+			f.lg.Printf("%s: %d documents are never indexed (-unindexed-documents), so the wait ends at %d", name, past, past)
+		}
 		f.lg.Printf("waiting for Dispatch's %s: %s", work.Name, work.What)
-		if err := f.waitWork(ctx, db, work); err != nil {
+		if err := f.waitWorkPast(ctx, db, work, past); err != nil {
 			return err
 		}
 	}
