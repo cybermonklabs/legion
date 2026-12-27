@@ -581,11 +581,14 @@ GOMAXPROCS=2 go test -count=1 -p=1 -parallel=1 -run '^TestTheGeneratorRefusesARe
 
 Use the same flags with each name below.
 No test writes a corpus.
+A subtest of a refusal test generates from the provisional mix's direct pairs of its planted file: those recorded in that file, not those derived from it.
+Every run also loads `check_run/completed`.
+Two subtests, one for each route, run the whole mix instead, so that one refused payload among thirty still stops the run.
 Whole-package suites run in CI, not an issue pod.
 
 | Test | Behavior |
 | --- | --- |
-| `TestTheGeneratorRefusesNoScrubbedPayload` | Read and scan every payload of the provisional mix, refuse none of them, and stop at an output directory that holds a file. |
+| `TestTheGeneratorRefusesNoScrubbedPayload` | Read and scan every payload of the provisional mix and the generated Slack mention, refuse none of them, and stop at an output directory that holds a file. |
 | `TestTheGeneratorNamesEveryRefusedPayloadOfTheMix` | Plant a login, an email's host, a URL's userinfo and a Slack host in four recorded files of the whole provisional mix at once, and want each file's own finding, a finding of the payload derived from one of them, and no manifest. The output directory holds a file, so the findings show that the generator scans before it looks at the directory. |
 | `TestTheGeneratorRefusesARealHost` | Refuse a host other than `example.invalid`, naming it as the refusal prints it: a URL's, an email's, a bot noreply email's and a text's host; a URL's host as the scan reads its authority: with an `_`, a `%2E`, a leading `-` or `.` or a comma in it, a longer name that starts with `example.invalid`, an IPv4 or IPv6 address, in parentheses, before a sentence's period or a backtick, before a space and another host, or with text after its colon or port; a URL's `example.invalid` that a backtick, a `]`, a `\.`, a `\|` or a `"` joins to another name, naming the whole run and the other name; a host right after a bare `@`; a bare host under a country code (`mycompany.de`, `www.evil.de` after a URL, a scheme-relative URL's, one after a URL and a newline), under `.internal` and under `.local`; a file name the exemption list does not hold as written (`notes.md`, `docs.md`, `README.MD`), also in a URL's path (the `notes.md` of `https://example.invalid/o/r/blob/main/notes.md`); a bare host written in Unicode, named as the text writes it (`evil.рф`, `пример.рф`, `evil.中国`, `evil。de`, `evil．de`, and `bücher.de` whole, not as `cher.de`); and a name IDNA cannot convert, named whole (`ab--cd.zz`, whose label has `--` in its third and fourth places). |
 | `TestTheGeneratorRefusesATokenShapedString` | Refuse credentials without printing them. |

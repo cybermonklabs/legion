@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -74,7 +75,7 @@ func (p plant) in(t *testing.T, github, slack string) {
 	}
 }
 
-func mixLoading(t *testing.T, file string, slack bool) string {
+func mixWith(t *testing.T, change func(*mixFile)) string {
 	t.Helper()
 	provisional, err := os.ReadFile(provisionalMix)
 	if err != nil {
@@ -84,20 +85,7 @@ func mixLoading(t *testing.T, file string, slack bool) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var pairs []mixPair
-	for _, p := range mix.Pairs {
-		if slack && p.Route == "slack" && slackBodies[p.Event] == file ||
-			!slack && p.Route == "github" && recordedName(p.Event, p.Action) == file {
-			pairs = append(pairs, p)
-		}
-	}
-	if len(pairs) == 0 {
-		t.Fatalf("no pair of %s loads %s", provisionalMix, file)
-	}
-	for i := range pairs {
-		pairs[i].Share = 1 / float64(len(pairs))
-	}
-	mix.Pairs = pairs
+	change(mix)
 	b, err := json.Marshal(mix)
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +95,24 @@ func mixLoading(t *testing.T, file string, slack bool) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func directPairsOf(t *testing.T, file string, slack bool) string {
+	t.Helper()
+	return mixWith(t, func(mix *mixFile) {
+		mix.Pairs = slices.DeleteFunc(mix.Pairs, func(p mixPair) bool {
+			if slack {
+				return p.Route != "slack" || slackBodies[p.Event] != file
+			}
+			return p.Route != "github" || recordedName(p.Event, p.Action) != file
+		})
+		if len(mix.Pairs) == 0 {
+			t.Fatalf("no pair of %s is recorded in %s", provisionalMix, file)
+		}
+		for i := range mix.Pairs {
+			mix.Pairs[i].Share = 1 / float64(len(mix.Pairs))
+		}
+	})
 }
 
 func requireNoManifest(t *testing.T, out string) {
@@ -125,7 +131,7 @@ func refuses(t *testing.T, rows []plant) {
 			row.in(t, github, slack)
 			mix := provisionalMix
 			if !row.wholeMix {
-				mix = mixLoading(t, row.file, row.slack)
+				mix = directPairsOf(t, row.file, row.slack)
 			}
 			out := filepath.Join(t.TempDir(), "corpus")
 			code, stderr := generate("-mix", mix, "-seed", "1", "-out", out, "-payloads", github, "-slack", slack)
@@ -158,9 +164,12 @@ func fullDirectory(t *testing.T) string {
 
 func TestTheGeneratorRefusesNoScrubbedPayload(t *testing.T) {
 	t.Parallel()
+	mix := mixWith(t, func(mix *mixFile) {
+		mix.Pairs = append(mix.Pairs, mixPair{Route: "slack", Event: "mention", Action: "none"})
+	})
 	out := fullDirectory(t)
 	want := "webhook-corpus: " + out + " holds files already: a corpus is written into a new or empty directory\n"
-	if code, stderr := generate("-mix", provisionalMix, "-seed", "1", "-out", out); code != 1 || stderr != want {
+	if code, stderr := generate("-mix", mix, "-seed", "1", "-out", out); code != 1 || stderr != want {
 		t.Fatalf("exit %d, stderr:\n%s\nwant exit 1 for the directory alone, after every scrubbed payload passed:\n%s", code, stderr, want)
 	}
 }
