@@ -526,7 +526,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["access_plan"]),
+        anchored(["TestTheProjectAccessTestsKeepEachStatementsPlan"]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_access_plan_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -541,7 +541,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["access_cases"]),
+        anchored(["TestTheAccessCaseMarksIgnoreOnlySessionAnswerCursorTimestamps", "TestTheAccessCaseMarksTellOneSeededRowFromAnother", "TestTheAccessCasesReadAsTheLedgerSays", "TestTheWaitingCountReadingTellsARefusalFromAMissingProject"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
@@ -557,7 +557,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["dispatch_cli"]),
+        anchored(["TestAReadingIsAChildNodeOfTheDecisionItReads", "TestNodeReadDescendantPlanIntegration", "TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
@@ -584,7 +584,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["architecture_notes"]),
+        anchored(["TestTheHeadsNotesImportWithTheirKinds"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = ["//:dispatch_architecture"],
@@ -601,7 +601,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["board_telemetry"]),
+        anchored(["TestALimitedMembersBoardShowsNoNumberOfAHiddenProject"]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_board_telemetry_containers_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -649,7 +649,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["issue_list_filters"]),
+        anchored(["TestEachV2IssueFilterReadsOnlyItsOwnRows"]),
     ],
     check = "//packages/envoy/scripts:required_cases_check",
     deadline = 60,
@@ -738,7 +738,7 @@ go_test_part(
     of = "api_issue_list_filters_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["issue_list_gathering"]),
+        anchored(["TestTheV2PageAnswersWhatTheGatheringTextAnswered"]),
     ],
     check = "//packages/envoy/scripts:required_cases_check",
     deadline = 60,
@@ -757,7 +757,7 @@ go_test_part(
     of = "api_issue_list_filters_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["issue_list_gathering_in_one_project"]),
+        anchored(["TestTheV2PageAnswersWhatTheGatheringTextAnsweredInOneProject"]),
     ],
     check = "//packages/envoy/scripts:required_cases_check",
     deadline = 60,
@@ -776,7 +776,7 @@ go_test_part(
     of = "api_issue_list_filters_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["issue_list_totals"]),
+        anchored(["TestEveryV2FormsTotalIsTheCountOfItsReadableIssues", "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnAccessTreeFilled"]),
     ],
     check = "//packages/envoy/scripts:required_cases_check",
     deadline = 60,
@@ -795,7 +795,7 @@ go_test_part(
     of = "api_issue_list_filters_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["issue_list_reads"]),
+        anchored(["TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps", "TestAShortFirstV2PageCountsItsItemsAndAQPageCountsOnItsWalk", "TestTheCutRootsReadTheCrossParentsIndex", "TestTheV2PageReadsItsKeysThroughTheListOrderIndex"]),
     ],
     check = "//packages/envoy/scripts:required_cases_check",
     deadline = 60,
@@ -814,7 +814,7 @@ go_test_part(
     of = "api_issue_list_filters_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["issue_list_statements"]),
+        anchored(["TestNoV2PageStatementReadsAnIssueOutsideItsPage"]),
     ],
     check = "//packages/envoy/scripts:required_cases_check",
     deadline = 60,
@@ -833,7 +833,7 @@ go_test_part(
     of = "api_issue_list_filters_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["issue_list_statements_filled"]),
+        anchored(["TestNoV2PageStatementReadsAnIssueOutsideItsPageFilled"]),
     ],
     check = "//packages/envoy/scripts:required_cases_check",
     deadline = 60,
@@ -852,7 +852,7 @@ go_test_part(
     of = "api_issue_list_filters_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["issue_list_key_sets"]),
+        anchored(["TestPriorityAndAdvancesReadEachKeySetOnceOnAccessTree"]),
     ],
     check = "//packages/envoy/scripts:required_cases_check",
     deadline = 60,
@@ -918,7 +918,7 @@ go_test_part(
     of = "api_issue_list_filters_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["pg_stat"]),
+        anchored(["TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill", "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns", "TestThePrioritiesReadKeepsItsPlansWithAProjectNamed", "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus"]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_pg_stat_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
@@ -941,7 +941,7 @@ go_test_part(
     of = "api_issue_list_filters_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["norace_counted"]),
+        anchored(["TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms", "TestTheWalksOfTheListGrowInProportionToWhatTheyRead"]),
     ],
     data = [":api_counted_walk_binary"],
     deadline = 60,
@@ -978,7 +978,7 @@ go_test_part(
     of = "api_issue_list_filters_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["source_guards"]),
+        anchored(["TestAnIssueListsRequestLineNamesEachParameterItsRouteDeclares", "TestTheLockFunctionsAreTheLockWaitsAnalyzersList"]),
     ],
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     deadline = 60,
