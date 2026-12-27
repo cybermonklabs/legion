@@ -2015,12 +2015,17 @@ export class DispatchClient {
     return this.#write("PATCH", ["api", "v1", "asks", id], WRITE_ROWS.editAsk, input);
   }
 
-  async comment(issue: string, input: CreateCommentInput): Promise<Advised<CommentWriteResponse>> {
+  async comment(
+    issue: string,
+    input: CreateCommentInput,
+    key?: string
+  ): Promise<Advised<CommentWriteResponse>> {
     return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "comments"],
       WRITE_ROWS.comment,
-      input
+      input,
+      { key }
     );
   }
 

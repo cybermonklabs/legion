@@ -15,7 +15,13 @@ import {
 } from "./dispatch-command";
 import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
-import { askOnceWithinDryRun, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
+import {
+  askOnceWithinDryRun,
+  DRY_RUN_DEADLINE_MS,
+  deadlineAtRefusal,
+  defined,
+  withinDeadline,
+} from "./dispatch-commands/context";
 import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
@@ -404,6 +410,16 @@ export async function runDispatchCli(
     );
     return refuse(messageFor(refusal), REFUSED, tool);
   }
+  const { deadlineAt, idempotencyKey } = parsed;
+  if (deadlineAt !== undefined) {
+    const late = job
+      ? {
+          text: `dispatch ${commandName(parsed.tool)} was not called: --deadline-at does not reach a result of --project, which keeps its own bound.`,
+          code: USAGE,
+        }
+      : deadlineAtRefusal(commandName(parsed.tool), deadlineAt, Date.now());
+    if (late !== undefined) return refuse(late.text, late.code, parsed.tool);
+  }
   const askProblem =
     parsed.tool === "dispatch_ask"
       ? askInputProblem(parsed.args.question, "question")
@@ -463,9 +479,12 @@ export async function runDispatchCli(
     if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
     const { url, credential } = resolved.config;
     try {
-      const client = new DispatchClient(url, credential, dispatchFetch(credential), {
-        userAgent: io.userAgent,
-      });
+      const client = new DispatchClient(
+        url,
+        credential,
+        dispatchFetch(credential),
+        withinDeadline(deadlineAt, { userAgent: io.userAgent })
+      );
       const result = await sendApiCall(args, client);
       for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
       if (result.body === undefined) print(result.text);
@@ -529,11 +548,16 @@ export async function runDispatchCli(
           for (const warning of resolved.warnings) io.stderr(`${warning}\n`);
           if ("off" in resolved) throw new Error(resolved.off);
           const { url, credential } = resolved.config;
-          return new DispatchClient(url, credential, dispatchFetch(credential), {
-            signal: deadline,
-            ...askOnceWithinDryRun(deadlineMs),
-            userAgent: io.userAgent,
-          });
+          return new DispatchClient(
+            url,
+            credential,
+            dispatchFetch(credential),
+            withinDeadline(deadlineAt, {
+              signal: deadline,
+              ...askOnceWithinDryRun(deadlineMs),
+              userAgent: io.userAgent,
+            })
+          );
         },
       });
       if (verdict.kind === "refused") {
@@ -563,7 +587,16 @@ export async function runDispatchCli(
   const fetchImpl = dispatchFetch(config.credential);
   const callFields = (): Pick<
     ExecuteDispatchToolInput,
-    "cwd" | "host" | "sessionId" | "sessionTitle" | "config" | "env" | "fetchImpl" | "userAgent"
+    | "cwd"
+    | "host"
+    | "sessionId"
+    | "sessionTitle"
+    | "config"
+    | "env"
+    | "fetchImpl"
+    | "userAgent"
+    | "deadlineAt"
+    | "idempotencyKey"
   > => ({
     cwd: io.cwd,
     host,
@@ -574,6 +607,8 @@ export async function runDispatchCli(
     env,
     fetchImpl,
     ...(io.userAgent === undefined ? {} : { userAgent: io.userAgent }),
+    ...(deadlineAt === undefined ? {} : { deadlineAt }),
+    ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
   });
 
   if (parsed.dryRun) {
@@ -597,8 +632,13 @@ export async function runDispatchCli(
   }
 
   let topics: Promise<readonly string[] | null> | undefined;
+  const subscriptionsMs = (): number =>
+    Math.min(
+      SUBSCRIPTIONS_TIMEOUT_MS,
+      deadlineAt === undefined ? Number.POSITIVE_INFINITY : deadlineAt - Date.now()
+    );
   const readTopics = async (): Promise<readonly string[] | null> => {
-    if (session.file === undefined) return null;
+    if (session.file === undefined || subscriptionsMs() < 1) return null;
     try {
       const envoy = await sessionEnvoySettings(session.file, env, {
         cwd: io.cwd,
@@ -606,11 +646,13 @@ export async function runDispatchCli(
         session: session.sessionId,
       });
       if (!envoy.enabled) return null;
+      const timeoutMs = subscriptionsMs();
+      if (timeoutMs < 1) return null;
       const listener = createEnvoyClient({
         baseUrl: envoy.url,
         fetch: io.fetchImpl ?? fetch,
         credential: envoy.credential,
-        timeoutMs: SUBSCRIPTIONS_TIMEOUT_MS,
+        timeoutMs,
         retry: false,
       });
       return (await listener.getInterest(session.sessionId)).topics;

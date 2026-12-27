@@ -2,6 +2,10 @@ import {
   type DispatchToolSpec,
   dispatchToolSchema,
   dispatchToolSpecs,
+  IDEMPOTENCY_KEY_MAX,
+  IDEMPOTENCY_KEY_PATTERN,
+  IDEMPOTENCY_KEY_REUSED,
+  IDEMPOTENCY_KEY_TTL_MS,
   zodSchemaApi,
 } from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
@@ -19,6 +23,7 @@ import type {
   Kind,
   PositionalSurface,
 } from "./dispatch-command-types";
+import { DEADLINE_PASSED } from "./dispatch-commands/exit-codes";
 import {
   ENVOY_CREDENTIAL_COMMAND,
   ENVOY_CREDENTIAL_SENTENCE,
@@ -98,6 +103,8 @@ export type ParsedCommand =
       readonly tool: string;
       readonly args: Record<string, unknown>;
       readonly dryRun: boolean;
+      readonly deadlineAt?: number;
+      readonly idempotencyKey?: string;
     }
   | { readonly kind: "help"; readonly tool?: string }
   | {
@@ -352,6 +359,32 @@ function placeholder(info: FieldInfo): string {
 export const DRY_RUN_HELP =
   "Checks the arguments as the call would, then prints them as JSON and sends nothing.";
 
+const DEADLINE_AT_HELP =
+  "Ends the call at this time, in milliseconds since the Unix epoch by this machine's clock: " +
+  "each request to Dispatch, each pause between its attempts and each wait for a token from the " +
+  "secrets broker stops by then, and a write it stops may or may not have taken effect. A time " +
+  "already past, or less than 1 ms away, is refused before anything is sent, its dry run too, " +
+  `and the command exits ${DEADLINE_PASSED}.`;
+
+const IDEMPOTENCY_KEY_TOOL = "dispatch_comment";
+
+const IDEMPOTENCY_KEY_HELP =
+  "Sends the comment under this Idempotency-Key on every attempt, in place of a key the " +
+  `command makes: 1 to ${IDEMPOTENCY_KEY_MAX} of the characters A-Z a-z 0-9 . _ : -. While ` +
+  `Dispatch keeps the key (${IDEMPOTENCY_KEY_TTL_MS / 3_600_000} h), the same command run ` +
+  "again under it, from the same directory, machine and session, gets the first call's " +
+  "outcome and posts nothing new; a request that differs in anything, the comment or where it " +
+  `is written from, is refused (${IDEMPOTENCY_KEY_REUSED}). Dispatch keeps a key for the login ` +
+  "that sent it. It does not go with --image, or with a comment on a project's document.";
+
+const UNIX_MS = /^[1-9][0-9]*$/;
+
+function deadlineAtOf(value: string): number | undefined {
+  if (!UNIX_MS.test(value)) return undefined;
+  const at = Number(value);
+  return Number.isSafeInteger(at) && !Number.isNaN(new Date(at).getTime()) ? at : undefined;
+}
+
 function flagTable(
   spec: DispatchToolSpec,
   fields: ReadonlyMap<string, FieldInfo>,
@@ -438,11 +471,19 @@ function flagTable(
       add(`--clear-${name}`, { field, action: "clear", text: `Sends ${field} as ${sent}.` });
     }
   }
+  if (spec.name === IDEMPOTENCY_KEY_TOOL) {
+    add("--idempotency-key", {
+      action: "idempotency-key",
+      value: "<key>",
+      text: IDEMPOTENCY_KEY_HELP,
+    });
+  }
   add("--help", { action: "help", text: "Prints this help." });
   add("--dry-run", {
     action: "dry-run",
     text: spec.dryRunHelp ?? DRY_RUN_HELP,
   });
+  add("--deadline-at", { action: "deadline-at", value: "<unix-ms>", text: DEADLINE_AT_HELP });
   return flags;
 }
 
@@ -517,6 +558,8 @@ export function parseCommand(
   const bareDashes = new Set<string>();
   let help = false;
   let dryRun = false;
+  let deadlineAt: number | undefined;
+  let idempotencyKey: string | undefined;
   let stdinReader: string | undefined;
   let unstorable: { readonly field: string; readonly bytes: Uint8Array } | undefined;
 
@@ -640,6 +683,35 @@ export function parseCommand(
       else if (field !== undefined && claim(field, flag, false)) args[field] = action === "true";
       continue;
     }
+    if (action === "deadline-at" || action === "idempotency-key") {
+      const value = inline ?? given[index + 1];
+      if (value === undefined || (inline === undefined && value.startsWith("--"))) {
+        problems.push(`${flag} needs a value`);
+        continue;
+      }
+      if (inline === undefined) index++;
+      if (action === "deadline-at") {
+        const at = deadlineAtOf(value);
+        if (deadlineAt !== undefined) {
+          problems.push(`${flag} is given twice`);
+        } else if (at === undefined) {
+          problems.push(
+            `${flag} takes a time in milliseconds since the Unix epoch, a whole number above 0, not ${JSON.stringify(value)}`
+          );
+        } else {
+          deadlineAt = at;
+        }
+      } else if (idempotencyKey !== undefined) {
+        problems.push(`${flag} is given twice`);
+      } else if (!IDEMPOTENCY_KEY_PATTERN.test(value)) {
+        problems.push(
+          `${flag} takes 1 to ${IDEMPOTENCY_KEY_MAX} of the characters A-Z a-z 0-9 . _ : -, not ${JSON.stringify(value)}`
+        );
+      } else {
+        idempotencyKey = value;
+      }
+      continue;
+    }
     if (field === undefined) continue;
     const info = surface.fields.get(field) as FieldInfo;
     if (action === "clear") {
@@ -742,7 +814,14 @@ export function parseCommand(
       : { kind: "refused", tool, problems };
   }
   if (unstorable !== undefined) return { kind: "unstorable", tool, ...unstorable };
-  return { kind: "call", tool, args, dryRun };
+  return {
+    kind: "call",
+    tool,
+    args,
+    dryRun,
+    ...(deadlineAt === undefined ? {} : { deadlineAt }),
+    ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+  };
 }
 
 function appendedItem(

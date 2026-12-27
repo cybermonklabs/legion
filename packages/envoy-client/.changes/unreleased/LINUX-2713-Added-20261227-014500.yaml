@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  Every `dispatch` command but `proxy`, `login` and `envoy-credential` takes
+  `--deadline-at <unix-ms>`, one absolute deadline in milliseconds since the Unix epoch. Each
+  Dispatch client the command makes gets only the time left and a signal that ends at that time,
+  so its requests, the pauses between write attempts, its no-route retries and its wait for a
+  broker token stop by then, and a write it stops is reported as one that may or may not have
+  taken effect. A deadline already past, or less than 1 ms away, is refused before anything is
+  sent, its dry run too, and the command exits 4 (`DEADLINE_PASSED`); one more than
+  2147483647 ms away is a usage error, and `dispatch result --project`, which keeps its own bound,
+  refuses the flag. `dispatch comment` takes `--idempotency-key <key>`, sent as the write's
+  `Idempotency-Key` on every attempt: the same command run again under that key from the same
+  directory, machine and session while Dispatch keeps it (24 h) gets the first call's outcome
+  and posts nothing new. A request that differs in anything is refused (`KEY_REUSED`).
+  The key is refused with `--image` and on a project's document.
+  `DispatchClient.comment` takes the key as its third argument.
+time: 2026-12-27T01:45:00Z
+custom:
+    Issue: LINUX-2713

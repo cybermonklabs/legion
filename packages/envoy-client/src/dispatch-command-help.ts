@@ -1,5 +1,6 @@
 import { dispatchToolSpecs } from "@legion/contracts";
 import type { CommandSurface, FieldInfo } from "./dispatch-command-types";
+import { DEADLINE_PASSED } from "./dispatch-commands/exit-codes";
 
 export interface CommandFlagRow {
   readonly flag: string;
@@ -74,6 +75,8 @@ export function renderCommandsHelp(
     ...rows.map(({ name, sentence }) => `  ${name.padEnd(width)}  ${sentence}`),
     "",
     "Run dispatch <command> --help for its flags and an example. Every command but dispatch login and dispatch envoy-credential takes --dry-run, which checks its arguments as the call would and prints them as given. It stores nothing. A command whose dry run asks Dispatch something past that check (dispatch artifact: how Dispatch would store its text; dispatch result: the result line the record would print) says so in its --help. dispatch proxy's dry run also checks its environment and prints the Dispatch server, the session and the socket it would use, and starts nothing.",
+    "",
+    `Every command but dispatch proxy, dispatch login and dispatch envoy-credential takes --deadline-at <unix-ms>, which ends the call at that time, in milliseconds since the Unix epoch; dispatch result --project, which keeps its own bound, refuses it. A time already past is refused before anything is sent, and the command exits ${DEADLINE_PASSED}.`,
     "",
     "dispatch login --device is no Dispatch call: it needs no host or session.",
     "",

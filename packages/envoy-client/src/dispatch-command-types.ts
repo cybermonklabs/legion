@@ -28,7 +28,9 @@ export type FlagAction =
   | "true"
   | "false"
   | "help"
-  | "dry-run";
+  | "dry-run"
+  | "deadline-at"
+  | "idempotency-key";
 
 export interface FlagEntry {
   readonly field?: string;
