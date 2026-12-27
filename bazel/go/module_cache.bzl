@@ -101,9 +101,12 @@ LC_ALL=C sort -u -o "$work/kept.txt" "$work/kept.txt"
 xargs -r -d '\\n' cp --parents -p -t "$cache" <"$work/kept.txt"
 cd "$OLDPWD"
 
-# The kept tree, read-only and with no proxy, answers each listing as the full cache did.
+# The kept tree, read-only and with no proxy, answers each listing as the full cache did. A new
+# build cache: go keeps an index of each module directory there, and would answer from the full
+# cache's index instead of reading the kept files.
 rm -rf "$work/full"
 chmod -R a-w "$cache"
+export GOCACHE="$work/kept-cache"
 for platform in "$@"; do
   list off "$platform" -json >"$work/kept.json"
   cmp -s "$work/full-${platform/\\//-}.json" "$work/kept.json" || {
