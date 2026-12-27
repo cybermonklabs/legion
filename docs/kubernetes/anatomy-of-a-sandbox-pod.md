@@ -113,7 +113,7 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
    2) is reported with that exit as it is.
    Where the setup failed once the role's namespace was built, readying the workspace or starting the shim, role-init first ends every process of the role, as after a shim's exit, and writes the line that counts them before its reason, so its reason stays the last line (`endFailedSetup`, `internal/launcher/roleinit_linux.go`).
 
-   - In a microVM pod, a generation counts as ended only when its role-init or the launcher has seen that no process of the role is left:
+   - In a microVM pod, a generation counts as ended only when its role-init or the launcher has looked for the role's processes and found none:
 
      - Role-init exits 0 when it has seen that, and 1 (`launcher.RoleLeftExit`) when it could not look or could not end what it found.
 

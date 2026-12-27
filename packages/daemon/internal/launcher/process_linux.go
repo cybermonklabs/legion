@@ -154,16 +154,13 @@ func killDescendants(self int) error {
 }
 
 func endUnheldRoleInit(roleInit int) error {
-	var ended error
+	var ended, unread error
 	if err := syscall.Kill(roleInit, syscall.SIGSTOP); err != nil {
 		ended = fmt.Errorf("stop role-init %d: %w", roleInit, err)
 	}
 	for ended == nil {
-		listed, err := roleDescendants(roleInit)
-		if err != nil {
-			ended = err
-			break
-		}
+		var listed []descendant
+		listed, unread = roleDescendants(roleInit)
 		live := false
 		for _, process := range listed {
 			if !process.live {
@@ -180,6 +177,7 @@ func endUnheldRoleInit(roleInit int) error {
 		}
 		time.Sleep(namespaceReapPoll)
 	}
+	ended = cmp.Or(ended, unread)
 	if err := syscall.Kill(roleInit, syscall.SIGKILL); err != nil {
 		return errors.Join(ended, fmt.Errorf("kill role-init %d: %w", roleInit, err))
 	}

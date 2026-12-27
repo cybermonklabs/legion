@@ -1278,13 +1278,16 @@ func TestUnreadableProcessHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer watch.close()
-	stat := fmt.Sprintf("/proc/%d/stat", pids["unreadable"])
-	if err := unix.Mount("/proc/self/mem", stat, "", unix.MS_BIND, ""); err != nil {
-		t.Fatal(err)
+	makeUnreadable := func(pid int) {
+		stat := fmt.Sprintf("/proc/%d/stat", pid)
+		if err := unix.Mount("/proc/self/mem", stat, "", unix.MS_BIND, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.ReadFile(stat); !errors.Is(err, unix.EIO) {
+			t.Fatalf("read %s: %v, want EIO: the case needs a process that cannot be read", stat, err)
+		}
 	}
-	if _, err := os.ReadFile(stat); !errors.Is(err, unix.EIO) {
-		t.Fatalf("read %s: %v, want EIO: the case needs a process that cannot be read", stat, err)
-	}
+	makeUnreadable(pids["unreadable"])
 	if err := signalDescendants(os.Getpid(), syscall.SIGTERM); err == nil {
 		t.Error("the signal to the role's processes reported no error, though one of them cannot be read")
 	}
@@ -1294,5 +1297,28 @@ func TestUnreadableProcessHelper(t *testing.T) {
 	}
 	if left := watch.running(); !slices.Equal(left, []string{"unreadable"}) {
 		t.Errorf("still running: %v, want the process that cannot be read: the case needs it", left)
+	}
+
+	unheld := exec.Command("/bin/sh", "-c", "/bin/sleep 600 & /bin/sleep 600 & wait")
+	if err := unheld.Start(); err != nil {
+		t.Fatal(err)
+	}
+	started := testwait.Until(t, "the unheld role-init to start two processes", func() ([]descendant, bool) {
+		listed, _ := roleDescendants(unheld.Process.Pid)
+		return listed, len(listed) == 2
+	})
+	children, err := watchProcesses(map[string]int{"unreadable": started[0].pid, "readable": started[1].pid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer children.close()
+	defer func() { _ = syscall.Kill(started[0].pid, syscall.SIGKILL) }()
+	makeUnreadable(started[0].pid)
+	if err := endUnheldRoleInit(unheld.Process.Pid); err == nil {
+		t.Error("the end of an unheld role-init reported no error, though one of its processes cannot be read")
+	}
+	_ = unheld.Wait()
+	if left := children.running(); !slices.Equal(left, []string{"unreadable"}) {
+		t.Errorf("still running after the end of an unheld role-init: %v, want only the process that cannot be read", left)
 	}
 }
