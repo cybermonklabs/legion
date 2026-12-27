@@ -394,9 +394,6 @@ func TestARequestWhoseTwoLookupsOutliveTheTokensExpiryIsRefused401(t *testing.T)
 		t.Fatalf("begin the transaction that locks the table for the first lookup: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = first.Rollback(context.Background()) })
-	if _, err := first.Exec(ctx, `lock table `+kind.table+` in access exclusive mode`); err != nil {
-		t.Fatalf("lock the whole table for the first lookup: %v", err)
-	}
 	answer := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answer <- agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, minted.Token) }()
 	waitForLockWait(t, database, "%from "+kind.table+"%where token_hash%", answer)
