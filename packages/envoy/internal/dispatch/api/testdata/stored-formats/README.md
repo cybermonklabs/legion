@@ -95,6 +95,7 @@ Each line gives the fixture, the tag, the tag's commit, the (manifest, renderer)
 `<fixture>/answers.json` holds the answers of that fixture's base commit to its document, and `TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase` (`stored_formats_test.go`) holds this build's answers to them.
 Every fixture, `f01` to `f29`, uses main at `5e9d58cdce4a7531eb99b9232204b6616491b93f`.
 The test stores the three rows over the versions a server of its own writes, reads them through each read that serves or parses a stored version, and writes each id and time the server makes as a placeholder; it compares every other member of each answer whole.
+For each ask entry of `f03` to `f29`, the expected answer also holds `question_document`, the document that the reader resolves the ask's text against.
 The answers are recorded in `git archive 5e9d58cdce4a7531eb99b9232204b6616491b93f packages/envoy`, which already holds every fixture's `rows.jsonl` and both test files the capture uses (`stored_formats_test.go` and `version_text_delta_test.go`), from its `packages/envoy`, with `DISPATCH_TEST_DATABASE_URL` naming a database of its own: `go test -count=1 -run '^TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase$/^f[0-9]+$' ./internal/dispatch/api/ -update-stored-formats`.
 Every `<fixture>/answers.json` from that run is then copied back here.
 They are recorded at that one comparison base because an answer of the base belongs in the base's recorded answers rather than in a list of members the test leaves out.
