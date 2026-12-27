@@ -359,7 +359,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 func (w *Watcher) consume(sub *subscription, generation uint64, read Read, started time.Time, idle chan struct{}, since time.Time) {
 	var scan KeyScan
 	scanning := true
-	var settle uint64
+	got := newDeliveries()
 	last := since
 	updates := sub.watcher.Updates()
 	for {
@@ -375,10 +375,10 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			switch {
 			case scanning && w.idleExpired(generation, last, idle):
 				scanning = false
-				settle = w.endScan(generation, read, scan, started, true, idle)
-			case settle != 0 && w.idleExpired(generation, last, idle):
-				w.expireWait(generation, read, settle)
-				settle = 0
+				got.await(w.endScan(generation, read, scan, started, true, idle))
+			case got.awaiting() && w.idleExpired(generation, last, idle):
+				w.expireWait(generation, read, got)
+				got.end()
 				w.readEnded(generation)
 			}
 			continue
@@ -387,7 +387,7 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			if scanning {
 				scanning = false
 				last = w.now()
-				settle = w.endScan(generation, read, scan, started, false, idle)
+				got.await(w.endScan(generation, read, scan, started, false, idle))
 			}
 			continue
 		}
@@ -400,13 +400,20 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			last = w.now()
 		}
 		w.applyCurrent(entry, generation, read)
-		if settle != 0 {
-			last = w.now()
-			if entry.Revision >= settle {
-				settle = 0
-				w.finishWaitedRead(generation, read)
-				w.readEnded(generation)
-			}
+		got.take(entry)
+		if !got.awaiting() {
+			continue
+		}
+		last = w.now()
+		switch {
+		case got.complete():
+			w.finishWaitedRead(generation, read)
+			got.end()
+		case got.passed():
+			w.awaitOwed(generation, read, idle, got)
+		}
+		if !got.awaiting() {
+			w.readEnded(generation)
 		}
 	}
 }

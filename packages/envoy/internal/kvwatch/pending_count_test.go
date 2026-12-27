@@ -180,9 +180,13 @@ func newPausedWatch(t *testing.T, streams jetstream.JetStream) *pausedWatch {
 
 func (p *pausedWatch) step() watchStep {
 	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
-		watcher, err := kv.WatchAll(ctx)
+		before, err := p.consumers(ctx)
+		var watcher jetstream.KeyWatcher
 		if err == nil {
-			err = p.pause(ctx)
+			watcher, err = kv.WatchAll(ctx)
+		}
+		if err == nil {
+			err = p.pause(ctx, before)
 		}
 		close(p.held.created)
 		<-p.held.release
@@ -190,28 +194,40 @@ func (p *pausedWatch) step() watchStep {
 	}
 }
 
-func (p *pausedWatch) pause(ctx context.Context) error {
+func (p *pausedWatch) bounded(ctx context.Context) (context.Context, context.CancelFunc) {
 	if end, bounded := p.ctx.Deadline(); bounded {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, end)
-		defer cancel()
+		return context.WithDeadline(ctx, end)
 	}
+	return ctx, func() {}
+}
+
+func (p *pausedWatch) consumers(ctx context.Context) ([]string, error) {
+	ctx, cancel := p.bounded(ctx)
+	defer cancel()
 	stream, err := p.streams.Stream(ctx, "KV_"+testBucketName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var names []string
 	lister := stream.ConsumerNames(ctx)
 	for name := range lister.Name() {
 		names = append(names, name)
 	}
-	if err := lister.Err(); err != nil {
+	return names, lister.Err()
+}
+
+func (p *pausedWatch) pause(ctx context.Context, before []string) error {
+	ctx, cancel := p.bounded(ctx)
+	defer cancel()
+	names, err := p.consumers(ctx)
+	if err != nil {
 		return err
 	}
+	names = slices.DeleteFunc(names, func(name string) bool { return slices.Contains(before, name) })
 	if len(names) != 1 {
 		return &unexpectedConsumers{names: names}
 	}
-	if _, err := stream.PauseConsumer(ctx, names[0], time.Now().Add(time.Hour)); err != nil {
+	if _, err := p.streams.PauseConsumer(ctx, "KV_"+testBucketName, names[0], time.Now().Add(time.Hour)); err != nil {
 		return err
 	}
 	p.mu.Lock()
@@ -234,5 +250,5 @@ func (p *pausedWatch) resume(t *testing.T) {
 type unexpectedConsumers struct{ names []string }
 
 func (e *unexpectedConsumers) Error() string {
-	return "the bucket's stream has consumers " + strings.Join(e.names, ", ") + ", want only the read's"
+	return "the watch added the consumers " + strings.Join(e.names, ", ") + " to the bucket's stream, want only the read's"
 }

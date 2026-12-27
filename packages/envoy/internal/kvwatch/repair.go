@@ -23,6 +23,7 @@ const (
 	unconfirmedCause  = "a read whose stream could not be confirmed"
 	unsettledCause    = "a read that did not reach the records stored while it scanned"
 	newestUnreadCause = "a read that could not read the newest record of its keys"
+	heldUnreadCause   = "a read that could not list the keys its bucket holds"
 	scheduledCause    = "a scheduled read"
 )
 

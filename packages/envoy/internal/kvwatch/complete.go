@@ -60,7 +60,7 @@ func (w *Watcher) finishWaitedRead(generation uint64, read Read) {
 	w.finishRead(generation, read)
 }
 
-func (w *Watcher) expireWait(generation uint64, read Read, settle uint64) {
+func (w *Watcher) expireWait(generation uint64, read Read, got *deliveries) {
 	w.mu.RLock()
 	completes := w.completes(generation)
 	w.mu.RUnlock()
@@ -75,9 +75,14 @@ func (w *Watcher) expireWait(generation uint64, read Read, settle uint64) {
 		return
 	case streamUnread:
 		cause = unconfirmedCause
+	case streamSame:
+		if got.owed != nil {
+			w.expireOwed(generation, read, got)
+			return
+		}
 	}
 	w.readIncomplete(generation, cause, fmt.Errorf("its consumer delivered no record at or past sequence %d, the newest of its keys when its scan ended, within %s",
-		settle, w.scanIdle))
+		got.settle, w.scanIdle))
 }
 
 func (w *Watcher) endWait(generation uint64) {
