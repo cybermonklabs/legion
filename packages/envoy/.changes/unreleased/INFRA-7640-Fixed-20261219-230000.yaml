@@ -5,6 +5,8 @@ body: |-
   rule about what the row holds. This covers a row of a project that the caller does not read. It
   also covers a row of no project (a direct message, or a comment or an ask on an agent's
   conversation file) when the caller may not read its conversation.
+  A refusal of the credential or of the request's own values still comes first, with the same answer
+  for a hidden row and an id that no row has.
 
   Before, the answer could tell such a caller about the row. `403 NOT_AUTHOR` named a post's author,
   `409 NOT_AN_ISSUE_MESSAGE` said that a message was a direct one, and `403 RETRACTION_FORBIDDEN`

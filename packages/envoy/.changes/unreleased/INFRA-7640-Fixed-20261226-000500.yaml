@@ -3,10 +3,6 @@ body: |-
   Deploys-only tokens may now call the caller-introspection routes, which tell a caller what its own
   credential may do. Before, `GET /api/v2/openapi` refused them with `403 DEPLOYS_ONLY_TOKEN`. They
   gain no write permission.
-
-  `POST /api/v2/me/capability-checks` uses the write routes' own checks for carrying a result to
-  another commit, for the stored conditions of a close, and for the repositories and programs that a
-  deploy token may record. It applies the read restrictions of the caller's credential.
 time: 2026-12-26T00:05:00Z
 custom:
     Issue: INFRA-7640

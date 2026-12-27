@@ -12,8 +12,8 @@ body: |-
   - `denied`, with the code that the request would be refused with
   - `at-call`, with a reason, where the check leaves the answer to the call
 
-  Every class of credential gets an answer, including read-only and other limited tokens. The route
-  takes no `Idempotency-Key`.
+  Read-only and other limited caller tokens can ask too. The judge's and publisher's service tokens
+  keep their existing named-read limits. The route takes no `Idempotency-Key`.
 
   The `403 READ_ONLY_TOKEN` message now names the reads that refuse a read-only token. It also names
   the caller-introspection routes, which tell a caller what its own credential may do. The messages
