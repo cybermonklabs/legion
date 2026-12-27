@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    A controller's launch answer contains its system prompt, pane environment, and kept notices,
+    without a startup task.
+    `daemon_step_models_chain_plugins` packs the plugins through
+    `scripts/e2e/lib/plugin_pack.bzl`, which pi-legion's `rig_plugins` shares. The NATS fixture's
+    `StartContainer` is `StartRelease` now, since it starts a release's nats-server as a process.
+time: 2026-12-27T03:10:00Z
+custom:
+    Issue: INFRA-8094
