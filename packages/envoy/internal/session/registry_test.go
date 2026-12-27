@@ -725,8 +725,6 @@ func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 	}
 }
 
-// The history read fails for one session and answers for the other. After a failed read the delete
-// removes the row itself; after an answered one only the marker in the history removes it.
 // If this test fails because it is brittle, delete it.
 func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 	t.Parallel()
@@ -759,21 +757,47 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 	if _, err := reg.Get(sessionID); err == nil {
 		t.Fatal("Get returned a session restored by a stale watcher update")
 	}
+}
 
-	const answered = "ses_delete_answered"
-	if err := reg.Put(answered, item); err != nil {
-		t.Fatalf("Put %s: %v", answered, err)
+// A delete whose read of the key's history answers takes the row out by the marker that it read. The
+// watcher's own delivery of that marker is held, so nothing else takes the row out. Another record
+// between the two writes keeps the marker's revision apart from the one a delete assumes when its
+// history read fails.
+func TestSessionRegistryDeleteWhoseHistoryAnswersSuppressesStaleWatcherUpdate(t *testing.T) {
+	t.Parallel()
+	reg := givenUpRegistry(t, setupNATS(t))
+	waitFollowing(t, reg)
+
+	const sessionID = "ses_delete_answered"
+	item := SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}
+	for _, id := range []string{sessionID, "ses_between"} {
+		if err := reg.Put(id, item); err != nil {
+			t.Fatalf("Put %s: %v", id, err)
+		}
 	}
-	stored, err := reg.watch().KV().Get(answered)
+	kv := reg.watch().KV()
+	entry, err := kv.Get(sessionID)
 	if err != nil {
-		t.Fatalf("Get seeded entry of %s: %v", answered, err)
+		t.Fatalf("Get seeded entry: %v", err)
 	}
-	if err := reg.Delete(context.Background(), answered); err != nil {
-		t.Fatalf("Delete %s: %v", answered, err)
+	held := &holdingCache{Cache: sessionCache{reg}}
+	rebuildWatcher(t, reg, kv, held)
+	held.holdApply(t, sessionID)
+	if err := reg.Delete(context.Background(), sessionID); err != nil {
+		t.Fatalf("Delete: %v", err)
 	}
-	sessionCache{reg}.Apply(kvwatch.LegacyEntry(stored), kvwatch.Read{})
-	if _, err := reg.Get(answered); err == nil {
-		t.Fatal("Get returned a session after a delete whose history read answered, and a stale watcher update")
+	history, err := kv.Legacy().History(sessionID)
+	if err != nil {
+		t.Fatalf("read the key's history: %v", err)
+	}
+	marker := history[len(history)-1].Revision()
+	if _, got, err := reg.GetRevision(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) || got != marker {
+		t.Fatalf("after the delete the copy answers revision %d and %v, want the marker's revision %d and no session", got, err, marker)
+	}
+
+	sessionCache{reg}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})
+	if _, err := reg.Get(sessionID); err == nil {
+		t.Fatal("Get returned a session restored by a stale watcher update")
 	}
 }
 
