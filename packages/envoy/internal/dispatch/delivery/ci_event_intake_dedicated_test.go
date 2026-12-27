@@ -188,6 +188,60 @@ func TestAnUnchangedExpiredCopyPrefixDoesNotExtendTheGapTime(t *testing.T) {
 	}
 }
 
+func TestAPrefixTheOperatorPurgedIsOneGapCountedOnce(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		// The operator's purge row, written before the intake reads the stream again; a zero
+		// epoch writes none.
+		purgeEpoch            int64
+		purgeFirst, purgeLast int64
+		wantRows, wantCounted int
+	}{
+		{name: "the purge covers the prefix", purgeEpoch: 101, purgeFirst: 11, purgeLast: 13, wantRows: 1, wantCounted: 1},
+		{name: "no purge row", wantRows: 1, wantCounted: 1},
+		{name: "the purge covers the prefix's start only", purgeEpoch: 101, purgeFirst: 11, purgeLast: 12, wantRows: 2, wantCounted: 2},
+		{name: "the purge covers the prefix's end only", purgeEpoch: 101, purgeFirst: 12, purgeLast: 13, wantRows: 2, wantCounted: 2},
+		{name: "the purge is of another epoch", purgeEpoch: 100, purgeFirst: 11, purgeLast: 13, wantRows: 2, wantCounted: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true,
+				firstSeq: 1, lastSeq: 10, ackFloor: 10, now: now}
+			counted := 0
+			watch := func() {
+				t.Helper()
+				_, fresh, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+					return reading, nil
+				}, reading.now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				counted += len(fresh)
+			}
+			watch()
+			if c.purgeEpoch != 0 {
+				if _, err := pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge)
+					values ($1, $2, $3, $4, $5, $5, true)`, c.purgeEpoch, c.purgeFirst, c.purgeLast, now, now.Add(time.Second)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reading.firstSeq, reading.lastSeq = 14, 13
+			for i := range 3 {
+				reading.now = now.Add(time.Duration(i+1) * time.Minute)
+				watch()
+			}
+			var rows int
+			if err := pool.QueryRow(ctx, `select count(*) from ci_event_gaps`).Scan(&rows); err != nil || rows != c.wantRows || counted != c.wantCounted {
+				t.Fatalf("gap rows=%d, counted=%d, err=%v; want %d rows counted %d times over three readings of the prefix 11..13",
+					rows, counted, err, c.wantRows, c.wantCounted)
+			}
+		})
+	}
+}
+
 func TestOnlyTheCopyLaneRecordsCIGaps(t *testing.T) {
 	t.Parallel()
 	for _, lane := range []struct {
