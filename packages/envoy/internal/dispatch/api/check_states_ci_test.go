@@ -15,14 +15,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -34,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -452,19 +451,16 @@ func wantCISuccess(t *testing.T, what string, events []checkStatesEvent, head st
 type checkStatesIntakeRig struct {
 	*checkStatesRig
 	uri       string
-	publisher *bus.Client
+	publisher *envoybus.Publisher
+	stream    *publishertest.Stream
 }
 
 func newCheckStatesIntakeRig(t *testing.T, verification string) *checkStatesIntakeRig {
 	t.Helper()
 	rig := newCheckStatesRig(t, verification)
 	_, uri := testnats.Start(t)
-	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("listener-publisher"))
-	if err != nil {
-		t.Fatalf("connect the listener's publisher: %v", err)
-	}
-	testcleanup.Add(t, publisher.Close)
-	return &checkStatesIntakeRig{checkStatesRig: rig, uri: uri, publisher: publisher}
+	publisher, stream := publishertest.ConnectOwningStream(t, []string{uri}, "listener-publisher")
+	return &checkStatesIntakeRig{checkStatesRig: rig, uri: uri, publisher: publisher, stream: stream}
 }
 
 func (r *checkStatesIntakeRig) startIntake(t *testing.T, holder string) {
@@ -493,8 +489,8 @@ func (r *checkStatesIntakeRig) runIntake(t *testing.T) {
 		t.Fatalf("reserve the intakes' callers of the lease pool: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{r.uri}, bus.WithName(name))
+	stop, err := delivery.StartIntakes(ctx, func(name string) (*envoybus.Publisher, error) {
+		return envoybus.ConnectCommand(name, []string{r.uri}, os.LookupEnv, "")
 	}, r.database.Pool, leases, r.served.deps.GitHub, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil, nil)
 	if err != nil {
 		cancel()
@@ -509,7 +505,7 @@ func (r *checkStatesIntakeRig) runIntake(t *testing.T) {
 func (r *checkStatesIntakeRig) awaitAcked(t *testing.T, last uint64, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (bool, bool) {
-		info, err := r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := r.stream.ReadConsumer(envoybus.Stream, envoybus.DispatchDeliveryDurable)
 		return true, err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0
 	})
 }
@@ -540,27 +536,7 @@ func (r *checkStatesIntakeRig) pushed(t *testing.T, number int, before, head, is
 
 func (r *checkStatesIntakeRig) holderBefore(t *testing.T) (letGo func()) {
 	t.Helper()
-	inbox := natsgo.NewInbox()
-	before, err := r.publisher.Conn.Subscribe(inbox, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	if err != nil {
-		t.Fatalf("subscribe the holder before: %v", err)
-	}
-	if _, err := r.publisher.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
-		Durable: bus.DispatchDeliveryDurable, DeliverSubject: inbox, FilterSubject: "notifications.github.>",
-		AckPolicy: natsgo.AckExplicitPolicy,
-	}); err != nil {
-		t.Fatalf("create the durable the holder before delivers from: %v", err)
-	}
-	return func() {
-		t.Helper()
-		if err := before.Unsubscribe(); err != nil {
-			t.Fatalf("the holder before letting go: %v", err)
-		}
-		testwait.Until(t, "the holder before letting the durable go", func() (bool, bool) {
-			info, err := r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-			return true, err == nil && !info.PushBound
-		})
-	}
+	return r.stream.HoldDeliveryDurable(t)
 }
 
 func (r *checkStatesIntakeRig) formerHeads(t *testing.T, number int) []string {
@@ -1389,7 +1365,8 @@ func newLegacyCheckStatesRig(t *testing.T, verification string, currentHeadExpir
 	t.Helper()
 	rig := newCheckStatesRig(t, verification)
 	_, uri := testnats.Start(t)
-	conn := bustest.Fixture(testnats.Connect(t, uri))
+	conn := testnats.Connect(t, uri)
+	publishertest.MarkFixture(conn)
 	testcleanup.Add(t, conn.Close)
 	ctx := testnats.Context(t)
 	listener, err := cistore.Open(ctx, conn, logging.New("listener"), cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
@@ -1412,11 +1389,11 @@ func newLegacyCheckStatesRig(t *testing.T, verification string, currentHeadExpir
 	if err != nil {
 		t.Fatalf("bind the legacy CI fixture's JetStream: %v", err)
 	}
-	bucket, err := kv.KeyValue(ctx, bus.CIStateBucket)
+	bucket, err := kv.KeyValue(ctx, envoybus.CIStateBucket)
 	if err != nil {
 		t.Fatalf("bind the legacy CI bucket: %v", err)
 	}
-	stream, err := kv.Stream(ctx, "KV_"+bus.CIStateBucket)
+	stream, err := kv.Stream(ctx, "KV_"+envoybus.CIStateBucket)
 	if err != nil {
 		t.Fatalf("bind the legacy CI bucket's stream: %v", err)
 	}
@@ -1443,7 +1420,7 @@ func (r *legacyCheckStatesRig) legacySuccess(t *testing.T, repository, sha, job 
 	if err != nil {
 		t.Fatalf("read the legacy key %s: %v", key, err)
 	}
-	return key, entry.Created().Add(bus.CIStateBucketMaxAge)
+	return key, entry.Created().Add(envoybus.CIStateBucketMaxAge)
 }
 
 func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
@@ -1469,8 +1446,8 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 	}
 	rig.exec(t, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
 		select $2, 0, stream_epoch, stream_seq, now(), now() from ci_lane_controls where generation = $1
-		on conflict (durable, worker) do update set stream_epoch = excluded.stream_epoch`, generation, bus.DispatchCIDurable)
-	if err := cievents.RecordFullBackfill(ctx, pool, generation, bus.DispatchCIDurable); err != nil {
+		on conflict (durable, worker) do update set stream_epoch = excluded.stream_epoch`, generation, envoybus.DispatchCIDurable)
+	if err := cievents.RecordFullBackfill(ctx, pool, generation, envoybus.DispatchCIDurable); err != nil {
 		t.Fatalf("seed the backfill against the legacy cursor: %v", err)
 	}
 	if err := cievents.SetServing(ctx, pool, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
@@ -1481,8 +1458,8 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 		rig.exec(t, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
 			select $2, 0, stream_epoch, stream_seq, now(), now() from ci_lane_controls where generation = $1
 			on conflict (durable, worker) do update set stream_epoch = excluded.stream_epoch, last_applied_seq = excluded.last_applied_seq,
-				last_applied_published_at = excluded.last_applied_published_at, last_commit_at = excluded.last_commit_at`, next, bus.DispatchCINotificationsDurable)
-		if err := cievents.RecordFullBackfill(ctx, pool, next, bus.DispatchCINotificationsDurable); err != nil {
+				last_applied_published_at = excluded.last_applied_published_at, last_commit_at = excluded.last_commit_at`, next, envoybus.DispatchCINotificationsDurable)
+		if err := cievents.RecordFullBackfill(ctx, pool, next, envoybus.DispatchCINotificationsDurable); err != nil {
 			t.Fatalf("record the completed backfill for generation %d: %v", next, err)
 		}
 		if err := cievents.SetServing(ctx, pool, next, true); err != nil {
@@ -1551,7 +1528,7 @@ func TestCheckStatesLegacyExpiryUsesEachSpellingAndKeepsTheFormerHead(t *testing
 			wantExpiryMark(first)
 			expire := func(key string) {
 				t.Helper()
-				if err := rig.stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject("$KV."+bus.CIStateBucket+"."+key)); err != nil {
+				if err := rig.stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject("$KV."+envoybus.CIStateBucket+"."+key)); err != nil {
 					t.Fatalf("expire legacy key %s: %v", key, err)
 				}
 				rig.exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.issue)

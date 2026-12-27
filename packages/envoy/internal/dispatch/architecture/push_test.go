@@ -16,14 +16,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -422,7 +422,7 @@ func TestAPushDuringAWorkersLastLookIsNotLost(t *testing.T) {
 const pushFixture = "../../../scripts/fixtures/github/push.json"
 
 type pushBus struct {
-	publisher *bus.Client
+	publisher *envoybus.Publisher
 	sent      int
 	stop      func()
 }
@@ -430,8 +430,8 @@ type pushBus struct {
 func startPushBus(t *testing.T, importer *Importer, database *store.Store) *pushBus {
 	t.Helper()
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	publisher, err := bus.Connect([]string{natsURL})
+	publishertest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	publisher, err := envoybus.ConnectCommand(t.Name(), []string{natsURL}, os.LookupEnv, "")
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -445,8 +445,8 @@ func startPushBus(t *testing.T, importer *Importer, database *store.Store) *push
 		t.Fatalf("reserve the intakes' callers of the lease pool: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
+	stop, err := delivery.StartIntakes(ctx, func(name string) (*envoybus.Publisher, error) {
+		return envoybus.ConnectCommand(name, []string{natsURL}, os.LookupEnv, "")
 	}, database.Pool, leases, importer.github, events.NewBroker(), nil, importer, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
@@ -458,8 +458,9 @@ func startPushBus(t *testing.T, importer *Importer, database *store.Store) *push
 	}
 	t.Cleanup(stopIntakes)
 	pushes := &pushBus{publisher: publisher, stop: stopIntakes}
+	wait := testwait.Context(t)
 	testwait.UntilPolling(t, 50*time.Millisecond, "the delivery intake to bind its durable", func() (string, bool) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.DeliveryConsumer().Info(wait)
 		return pushes.durable(), err == nil && info.PushBound
 	})
 	return pushes
@@ -497,19 +498,22 @@ func (b *pushBus) push(t *testing.T, owner, name, ref string) {
 
 func (b *pushBus) awaitHandedOver(t *testing.T) {
 	t.Helper()
-	stream, err := b.publisher.JS().StreamInfo(bus.Stream)
+	wait := testwait.Context(t)
+	stream, err := b.publisher.NotificationStreamInfo(wait)
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
-	last := stream.State.LastSeq
+	last := stream.LastSeq
 	testwait.UntilPolling(t, 50*time.Millisecond, fmt.Sprintf("the delivery intake to acknowledge through stream sequence %d", last), func() (string, bool) {
-		info, err := b.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := b.publisher.DeliveryConsumer().Info(wait)
 		return b.durable(), err == nil && info.NumPending == 0 && info.NumAckPending == 0 && info.AckFloor.Stream >= last
 	})
 }
 
 func (b *pushBus) durable() string {
-	info, err := b.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	ctx, cancel := context.WithTimeout(context.Background(), envoybus.RequestTimeout)
+	defer cancel()
+	info, err := b.publisher.DeliveryConsumer().Info(ctx)
 	if err != nil {
 		return err.Error()
 	}

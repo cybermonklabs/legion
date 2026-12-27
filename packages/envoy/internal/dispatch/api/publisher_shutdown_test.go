@@ -5,15 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,19 +36,16 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, url := testnats.Start(t)
-			bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+			publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 			hold := testnats.StartHandshakeHold(t, url)
-			publisher, err := bus.Connect([]string{hold.URL()}, bus.WithConnectInBackground(),
-				bus.WithSilentCutDetection(), bus.WithPublishAcknowledgementClock(clocktest.Held()))
+			publisher, err := envoybus.ConnectPublisher(t.Name(), []string{hold.URL()}, os.LookupEnv, "",
+				envoybus.PublisherClocks{Acknowledgement: clocktest.Held()})
 			if err != nil {
 				t.Fatalf("connect the publisher: %v", err)
 			}
 			testcleanup.Add(t, publisher.Close)
-			testwait.Eventually(t, "the publisher to connect and read the deployed subjects", func() bool {
-				return publisher.HookedConnectionEvents() != 0
-			})
-			conn := publisher.Connection()
-			hold.HoldStalledWrite(t, conn)
+			publishertest.AwaitConnectionWork(t, publisher)
+			stalled := publishertest.StallWrite(t, publisher, hold)
 			if t.Failed() {
 				return
 			}
@@ -127,7 +125,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				got.outcome.failure != "" || !errors.Is(got.cutoff, errQueuedPublishWaitAtExit) {
 				t.Fatalf("cutoff recorded %+v, cutoff %v; want a recoverable unconfirmed publish with no envelope ID", got.outcome, got.cutoff)
 			}
-			testnats.RequireLockHeld(t, conn)
+			stalled.RequireLockHeld(t)
 			if row.detached {
 				select {
 				case <-continued:

@@ -11,18 +11,17 @@ import (
 	"sync/atomic"
 	"testing"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type countedCIStamps struct {
-	reader *cistore.Reader
+	reader delivery.CIRecords
 	calls  atomic.Int64
 }
 
@@ -37,28 +36,23 @@ func (records *countedCIStamps) Stamp(ctx context.Context, owner, repo, number, 
 
 type ciVerificationRig struct {
 	*privateProjectRig
-	client *bus.Client
-	bucket bus.KeyValue
-	reader *countedCIStamps
-	issue  string
+	publisher *envoybus.Publisher
+	stream    *publishertest.Stream
+	bucket    *publishertest.CIRecordBucket
+	reader    *countedCIStamps
+	issue     string
 }
 
 func newCIVerificationRig(t *testing.T, serving testServerOptions) *ciVerificationRig {
 	t.Helper()
 	uri := testnats.URL(t)
-	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
-	client := bustest.HeldClient(t, uri, bus.WithEnvironment(func(string) (string, bool) { return "", false }))
-	bucket := bustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{
-		Bucket: bus.CIStateBucket, Storage: natsgo.MemoryStorage, History: 1,
-	})
-	reader, err := cistore.OpenReader(client.Connection(), client.JS())
-	if err != nil {
-		t.Fatalf("open the CI head reader: %v", err)
-	}
-	counted := &countedCIStamps{reader: reader}
+	publishertest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	publisher, stream := publishertest.OpenHeld(t, uri, func(string) (string, bool) { return "", false })
+	bucket := publishertest.OpenCIRecordBucket(t, publisher)
+	counted := &countedCIStamps{reader: delivery.NewHubCIRecords(publisher, false, nil)}
 	serving.ciStamps = counted
 	rig := &ciVerificationRig{
-		privateProjectRig: newPrivateProjectRig(t, serving), client: client, bucket: bucket, reader: counted,
+		privateProjectRig: newPrivateProjectRig(t, serving), publisher: publisher, stream: stream, bucket: bucket, reader: counted,
 	}
 	rig.broker.Says(ciVerificationReadToken, readOnlyToken(rig.caller.jkt))
 	setDefaultRepository(t, rig.handler, brokerTestProject, "acme/widgets")
@@ -98,7 +92,7 @@ func (rig *ciVerificationRig) put(t *testing.T, head cistore.State) {
 
 func (rig *ciVerificationRig) putRaw(t *testing.T, key string, value []byte) {
 	t.Helper()
-	if _, err := rig.bucket.PutWithin(testwait.Context(t), key, value); err != nil {
+	if err := rig.bucket.Put(testwait.Context(t), key, value); err != nil {
 		t.Fatalf("seed CI key %s: %v", key, err)
 	}
 }
@@ -283,7 +277,7 @@ func TestCIVerificationDistinguishesMissingAndFailedReads(t *testing.T) {
 	}
 	rig.put(t, head)
 	requireCIStamp(t, rig.read(t, "v1", rig.issue, head), "18446744073709551615", "9007199254740993")
-	bustest.Close(t, rig.client)
+	testwait.Returns(t, "the NATS client to close and its stream keeper to end", rig.publisher.Close)
 	for _, version := range []string{"v1", "v2"} {
 		requireNoCIStamp(t, version+" a closed bus", rig.read(t, version, rig.issue, head), http.StatusInternalServerError, "INTERNAL")
 	}
@@ -342,9 +336,6 @@ func TestCIVerificationRejectsMutationsWithoutChangingCI(t *testing.T) {
 
 func (rig *ciVerificationRig) ciState(t *testing.T) string {
 	t.Helper()
-	info, err := rig.client.JS().StreamInfo("KV_"+bus.CIStateBucket, natsgo.Context(testwait.Context(t)))
-	if err != nil {
-		t.Fatalf("read the CI bucket's state: %v", err)
-	}
-	return fmt.Sprintf("messages=%d last=%d bytes=%d consumers=%d", info.State.Msgs, info.State.LastSeq, info.State.Bytes, info.State.Consumers)
+	state := rig.stream.StateOf(t, "KV_"+envoybus.CIStateBucket)
+	return fmt.Sprintf("messages=%d last=%d bytes=%d consumers=%d", state.Messages, state.LastSeq, state.Bytes, state.Consumers)
 }

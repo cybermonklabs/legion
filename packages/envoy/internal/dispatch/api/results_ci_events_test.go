@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -20,9 +21,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -66,31 +67,22 @@ const ciLaneFedSecret = "ci-lane-fed-webhook-secret"
 const ciLaneFedListenerApp = "901"
 
 type ciLaneFedRig struct {
-	t         *testing.T
-	pool      *store.Pool
-	publisher *bus.Client
-	route     http.Handler
+	t      *testing.T
+	pool   *store.Pool
+	stream *publishertest.Stream
+	route  http.Handler
 }
 
 func newCILaneFedRig(t *testing.T, pool *store.Pool) *ciLaneFedRig {
 	t.Helper()
 	cieventstest.ActivateLongAgo(t, pool)
 	_, uri := testnats.Start(t)
-	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("listener-publisher"))
-	if err != nil {
-		t.Fatalf("connect the listener's publisher: %v", err)
-	}
-	testcleanup.Add(t, publisher.Close)
-	if err := bustest.ProvisionCIEvidence(publisher.JS(), 1); err != nil {
-		t.Fatal(err)
-	}
-	copyInfo, err := publisher.JS().StreamInfo(cievidence.CopiesStream)
-	if err != nil {
-		t.Fatal(err)
-	}
+	publisher, stream := publishertest.ConnectOwningStream(t, []string{uri}, "listener-publisher")
+	publishertest.ProvisionCIEvidence(t, uri)
+	copyState := stream.StateOf(t, cievidence.CopiesStream)
 	ctx, cancel := context.WithCancel(context.Background())
-	stop, err := delivery.StartDedicatedCIIntake(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{uri}, bus.WithName(name))
+	stop, err := delivery.StartDedicatedCIIntake(ctx, func(name string) (*envoybus.Publisher, error) {
+		return envoybus.ConnectCommand(name, []string{uri}, os.LookupEnv, "")
 	}, pool, storetest.RawLeases(t, pool), nil, delivery.CIWindow{})
 	if err != nil {
 		cancel()
@@ -100,15 +92,15 @@ func newCILaneFedRig(t *testing.T, pool *store.Pool) *ciLaneFedRig {
 		cancel()
 		stop()
 	})
-	testwait.Until(t, "the CI intake to make its durable "+bus.DispatchCIDurable, func() (string, bool) {
-		_, err := publisher.JS().ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+	testwait.Until(t, "the CI intake to make its durable "+envoybus.DispatchCIDurable, func() (string, bool) {
+		_, err := stream.ReadConsumer(cievidence.CopiesStream, envoybus.DispatchCIDurable)
 		return fmt.Sprint(err), err == nil
 	})
-	route := webhook.GitHubHandler(ciLaneFedSecret, "@legion", "", publisher, ciLaneFedNoListenerRecord{},
+	route := webhook.GitHubHandler(ciLaneFedSecret, "@legion", "", publishertest.WebhookCopies(t, publisher), ciLaneFedNoListenerRecord{},
 		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-		webhook.WithCICopies(true, func() int64 { return bus.StreamEpoch(copyInfo.Created) }, func(context.Context) {}),
+		webhook.WithCICopies(true, func() int64 { return envoybus.StreamEpoch(copyState.Created) }, func(context.Context) {}),
 		webhook.WithStatusApp(ciLaneFedListenerApp))
-	return &ciLaneFedRig{t: t, pool: pool, publisher: publisher, route: route}
+	return &ciLaneFedRig{t: t, pool: pool, stream: stream, route: route}
 }
 
 func (r *ciLaneFedRig) deliver(event string, body map[string]any) {
@@ -144,7 +136,7 @@ func postSignedDelivery(t *testing.T, route http.Handler, secret, event, id stri
 func (r *ciLaneFedRig) settle(what string) {
 	r.t.Helper()
 	testwait.Until(r.t, "the CI intake to apply "+what, func() (string, bool) {
-		info, err := r.publisher.JS().ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+		info, err := r.stream.ReadConsumer(cievidence.CopiesStream, envoybus.DispatchCIDurable)
 		if err != nil {
 			return err.Error(), false
 		}

@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -10,17 +9,16 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func splitReceipt(t *testing.T, id int64, delivery string, epoch int64, rawSeq, receiptSeq uint64, receiptEpoch int64) Raw {
@@ -60,7 +58,7 @@ func TestDedicatedReceiptKeepsCopyCoordinates(t *testing.T) {
 			t.Errorf("receipt with missing stream identity: %+v, want receipt refusal", r)
 		}
 	}
-	raw.Stream = bus.Stream
+	raw.Stream = envoybus.Stream
 	if r := applyCommitted(t, pool, NewRegistry(), raw)[0]; r.Refused != RefusedSubject {
 		t.Errorf("dedicated receipt on notification transport: %+v, want subject refusal", r)
 	}
@@ -71,36 +69,22 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
 	_, url := testnats.Start(t)
-	client := bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")))...)
-	js, err := client.Connection().JetStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
-		t.Fatal(err)
-	}
-	cfg := bus.StreamConfig()
-	cfg.Replicas, cfg.MaxBytes = 1, 1<<20
-	if _, err := js.AddStream(&cfg); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := js.AddConsumer(cievidence.ReceiptsStream, &natsgo.ConsumerConfig{
-		Durable: cievidence.ReceiptsDurable, FilterSubject: cievidence.ReceiptsSubjects, AckPolicy: natsgo.AckExplicitPolicy,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	publishertest.ProvisionCIEvidence(t, url)
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{Replicas: 1, MaxBytes: 1 << 20, Environment: testnats.SeedOnly("")})
+	hub, stream := publishertest.OpenAnswered(t, url, testnats.SeedOnly(""))
+	stream.EnsureReceiptConsumer(t)
 	copyTopic := cievidence.CopiesSubjectPrefix + "octo-org.octo-repo.check_run.completed"
-	copyInfo, err := client.CIStreamInfo(ctx, cievidence.CopiesStream)
+	copyInfo, err := hub.CIStreamInfo(ctx, cievidence.CopiesStream)
 	if err != nil {
 		t.Fatal(err)
 	}
-	receiptInfo, err := client.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+	receiptInfo, err := hub.CIStreamInfo(ctx, cievidence.ReceiptsStream)
 	if err != nil || receiptInfo.Epoch == copyInfo.Epoch {
 		t.Fatalf("independent receipt stream state: %+v (copy epoch=%d), %v", receiptInfo, copyInfo.Epoch, err)
 	}
 	for seq := uint64(1); seq <= 9; seq++ {
-		if ack, err := js.Publish(copyTopic, []byte("copy")); err != nil || ack.Sequence != seq {
-			t.Fatalf("store copy %d: %v, %v", seq, ack, err)
+		if gotSeq, err := stream.StoreRaw(copyTopic, []byte("copy")); err != nil || gotSeq != seq {
+			t.Fatalf("store copy %d: seq=%d, %v", seq, gotSeq, err)
 		}
 	}
 	var raws []Raw
@@ -112,8 +96,8 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	}{{91, "lost-first", copyInfo.Epoch, 5}, {91, "lost-same-object", copyInfo.Epoch, 6},
 		{92, "old-incarnation", copyInfo.Epoch - 1, 7}, {93, "still-present", copyInfo.Epoch, 9}} {
 		raw := splitReceipt(t, row.id, row.guid, row.epoch, row.seq, uint64(len(raws)+1), receiptInfo.Epoch)
-		if ack, err := js.Publish(raw.Subject, raw.Data); err != nil || ack.Sequence != raw.StreamSeq {
-			t.Fatalf("store receipt %s: %v, %v", row.guid, ack, err)
+		if gotSeq, err := stream.StoreRaw(raw.Subject, raw.Data); err != nil || gotSeq != raw.StreamSeq {
+			t.Fatalf("store receipt %s: seq=%d, %v", row.guid, gotSeq, err)
 		}
 		raws = append(raws, raw)
 	}
@@ -156,40 +140,25 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 		}
 	}
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
-		values ($1,0,$2,4,now(),now())`, bus.DispatchCIDurable, copyInfo.Epoch); err != nil {
+		values ($1,0,$2,4,now(),now())`, envoybus.DispatchCIDurable, copyInfo.Epoch); err != nil {
 		t.Fatal(err)
 	}
 	pass(0) // Receipt debt alone does not prove a raw loss.
-	if err := js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 8}); err != nil {
-		t.Fatal(err)
-	}
-	stream, err := client.CIStreamInfo(ctx, cievidence.CopiesStream)
-	if err != nil || stream.FirstSeq != 8 {
-		t.Fatalf("purge left copy state %+v, %v; want first sequence 8", stream, err)
+	stream.PurgeStreamBefore(t, cievidence.CopiesStream, 8)
+	copyState, err := hub.CIStreamInfo(ctx, cievidence.CopiesStream)
+	if err != nil || copyState.FirstSeq != 8 {
+		t.Fatalf("purge left copy state %+v, %v; want first sequence 8", copyState, err)
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		_, err := CaptureCILoss(ctx, tx, bus.DispatchCIDurable, copyInfo.Epoch, 4, receiptInfo.Now, envoybus.NotificationStreamState(stream))
+		_, err := CaptureCILoss(ctx, tx, envoybus.DispatchCIDurable, copyInfo.Epoch, 4, receiptInfo.Now, copyState)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 	pass(0) // Raw loss is known, but the receipt durable and checkpoint are behind.
-	sub, err := js.PullSubscribe(cievidence.ReceiptsSubjects, "", natsgo.Bind(cievidence.ReceiptsStream, cievidence.ReceiptsDurable))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sub.Unsubscribe()
-	batch, err := sub.Fetch(len(raws), natsgo.Context(ctx))
-	if err != nil || len(batch) != len(raws) {
-		t.Fatalf("fetch dedicated receipts: %d messages, %v", len(batch), err)
-	}
-	for _, msg := range batch {
-		if err := msg.AckSync(natsgo.Context(ctx)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	stream.AcknowledgeNext(t, ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsSubjects, len(raws))
 	pass(0) // The broker has caught up, but the durable receipt checkpoint has not.
-	consumer, err := client.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	consumer, err := hub.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
 	if err != nil || consumer.AckFloorStreamSeq != 4 {
 		t.Fatalf("receipt durable before recording checkpoint: %+v, %v", consumer, err)
 	}
@@ -199,13 +168,13 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	}
 	pass(0) // A notification checkpoint cannot authorize a dedicated copy repair, even at the same epoch and sequence.
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
-		values ($1,0,$2,4,now(),now())`, bus.DispatchCICopiesPosition, copyInfo.Epoch); err != nil {
+		values ($1,0,$2,4,now(),now())`, envoybus.DispatchCICopiesPosition, copyInfo.Epoch); err != nil {
 		t.Fatal(err)
 	}
 	pass(1)
 	pass(1)
 	var data []byte
-	answer, err := js.GetMsg(bus.Stream, 1)
+	answer, err := stream.MessageAt(1)
 	if err == nil {
 		data = answer.Data
 	}
@@ -218,7 +187,7 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 		t.Fatalf("repair answer has %+v, %v; want copy boundary epoch %d, sequence 9", r, err, copyInfo.Epoch)
 	}
 	msg := envelopeRaw(t, envelope, copyInfo.Epoch+100, 1)
-	msg.Stream = bus.Stream
+	msg.Stream = envoybus.Stream
 	decoded, err := Decode(msg)
 	if err != nil {
 		t.Fatal(err)

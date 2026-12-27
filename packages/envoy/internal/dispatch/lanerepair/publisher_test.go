@@ -11,16 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,7 +32,7 @@ const (
 // repairRig is a Publisher over a test hub's notification stream and a GitHub stand-in.
 type repairRig struct {
 	publisher  *Publisher
-	js         nats.JetStreamContext
+	stream     *publishertest.Stream
 	mu         sync.Mutex
 	runs       map[int64]string
 	reads      []string
@@ -43,22 +40,12 @@ type repairRig struct {
 	duringRead func()
 }
 
-func newRepairRig(t *testing.T, change func(*nats.StreamConfig)) *repairRig {
+func newRepairRig(t *testing.T, maxMessages int64) *repairRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the bus: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
-	rig := &repairRig{js: client.JS(), runs: map[int64]string{}}
-	config := ciEventsConfig(t)
-	if change != nil {
-		change(&config)
-	}
-	if _, err := rig.js.UpdateStream(&config, testnats.MaxWait(t)); err != nil {
-		t.Fatalf("configure %s: %v", config.Name, err)
-	}
+	_, stream := publishertest.ConnectOwningStream(t, []string{url}, "")
+	rig := &repairRig{stream: stream, runs: map[int64]string{}}
+	rig.stream.SetLimits(t, 1<<20, maxMessages)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"id":1,"app_slug":"lanerepair-test","permissions":{"checks":"read","metadata":"read"}}`))
@@ -106,14 +93,6 @@ func newRepairRig(t *testing.T, change func(*nats.StreamConfig)) *repairRig {
 	return rig
 }
 
-// ciEventsConfig gives the notification stream a test-sized byte limit.
-func ciEventsConfig(t *testing.T) nats.StreamConfig {
-	t.Helper()
-	config := bus.StreamConfig()
-	config.Replicas, config.MaxBytes = 1, 1<<20
-	return config
-}
-
 // stored is the message the notification stream holds at seq: its subject, its message id and its
 // payload decoded as a JSON object.
 type stored struct {
@@ -124,44 +103,33 @@ type stored struct {
 // messages are the messages the notification stream holds, oldest first, from the sequence from on.
 func (r *repairRig) messages(t *testing.T, from uint64) []stored {
 	t.Helper()
-	info, err := r.js.StreamInfo(bus.Stream, testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
 	var held []stored
-	for seq := max(from, info.State.FirstSeq); seq <= info.State.LastSeq && info.State.Msgs > 0; seq++ {
-		msg, err := r.js.GetMsg(bus.Stream, seq, testnats.MaxWait(t))
-		if err != nil {
-			t.Fatalf("read the message at %d: %v", seq, err)
-		}
+	for _, msg := range r.stream.MessagesFrom(t, from) {
 		var item contracts.Envelope
 		if err := json.Unmarshal(msg.Data, &item); err != nil {
-			t.Fatalf("decode the envelope at %d: %v", seq, err)
+			t.Fatalf("decode the envelope at %d: %v", msg.Sequence, err)
 		}
 		payload := map[string]json.RawMessage{}
 		if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil {
-			t.Fatalf("decode the payload at %d: %v", seq, err)
+			t.Fatalf("decode the payload at %d: %v", msg.Sequence, err)
 		}
-		held = append(held, stored{subject: msg.Subject, id: msg.Header.Get(nats.MsgIdHdr), payload: payload})
+		held = append(held, stored{subject: msg.Subject, id: msg.MsgID, payload: payload})
 	}
 	return held
 }
 
-// state is the notification stream's last sequence and its epoch (microseconds, bus.StreamEpoch).
+// state is the notification stream's last sequence and its epoch (microseconds, envoybus.StreamEpoch).
 func (r *repairRig) state(t *testing.T) (uint64, int64) {
 	t.Helper()
-	info, err := r.js.StreamInfo(bus.Stream, testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return info.State.LastSeq, bus.StreamEpoch(info.Created)
+	info := r.stream.StateOf(t, envoybus.Stream)
+	return info.LastSeq, envoybus.StreamEpoch(info.Created)
 }
 
 // seed stores n messages on octo-org/octo-repo's workflow_job subject, so a boundary is no zero.
 func (r *repairRig) seed(t *testing.T, n int) {
 	t.Helper()
 	for i := range n {
-		if _, err := r.js.Publish("notifications.github.octo-org.octo-repo.ci.workflow_job.completed", []byte(`{"seed":`+strconv.Itoa(i)+`}`)); err != nil {
+		if _, err := r.stream.StoreRaw("notifications.github.octo-org.octo-repo.ci.workflow_job.completed", []byte(`{"seed":`+strconv.Itoa(i)+`}`)); err != nil {
 			t.Fatalf("seed the stream: %v", err)
 		}
 	}
@@ -196,7 +164,7 @@ func checkRunAnswer(id int64) string {
 // one message with status 404, reason read_failed and no body. A reader that answers three
 // answers publishes three messages.
 func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
-	rig := newRepairRig(t, nil)
+	rig := newRepairRig(t, -1)
 	rig.runs[7001] = checkRunAnswer(7001)
 	rig.seed(t, 3)
 	ctx := testwait.Context(t)
@@ -204,7 +172,7 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 	fields := Fields{Reason: contracts.RepairOverdue, Need: "1"}
 	// The stand-in stores one message on the lane while it answers each read of a check run.
 	rig.duringRead = func() {
-		if _, err := rig.js.Publish("notifications.github.octo-org.octo-repo.ci.workflow_job.completed", []byte(`{"during":"the read"}`)); err != nil {
+		if _, err := rig.stream.StoreRaw("notifications.github.octo-org.octo-repo.ci.workflow_job.completed", []byte(`{"during":"the read"}`)); err != nil {
 			t.Errorf("store a message during the read: %v", err)
 		}
 	}
@@ -296,7 +264,7 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 // message and the boundary's epoch, and only the last message carries listing_last true and the
 // listing's outcome.
 func TestPublishReadSetsNeedOnEachAnswerAndTheListingOutcomeOnTheLast(t *testing.T) {
-	rig := newRepairRig(t, nil)
+	rig := newRepairRig(t, -1)
 	rig.seed(t, 2)
 	rig.publisher.Readers[SuiteRuns] = func(_ context.Context, _ *githubapp.Client, _ string, o Object) ([]Answer, error) {
 		var answers []Answer
@@ -354,7 +322,7 @@ func listing(n int) Read {
 // backfill made itself, handed to Publish as it stands, is stored without the text and with the
 // rest of GitHub's answer, and the read the caller holds is left as it was.
 func TestEveryPublishedCheckRunLeavesOutItsOutputText(t *testing.T) {
-	rig := newRepairRig(t, nil)
+	rig := newRepairRig(t, -1)
 	read := listing(1)
 	read.Answers[0].Body = json.RawMessage(checkRunAnswer(1))
 	acks, err := rig.publisher.Publish(testwait.Context(t), repairSubject, read, Fields{Reason: contracts.RepairColdStart, Need: "10"})
@@ -383,7 +351,7 @@ func TestEveryPublishedCheckRunLeavesOutItsOutputText(t *testing.T) {
 // after the three more tries, 1, 2 and 4 s apart.
 func TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs(t *testing.T) {
 	t.Run("the bus fails after 50 of 120 answers", func(t *testing.T) {
-		rig := newRepairRig(t, func(config *nats.StreamConfig) { config.MaxMsgs, config.Discard = 50, nats.DiscardNew })
+		rig := newRepairRig(t, 50)
 		read := listing(120)
 		type result struct {
 			acks []envoybus.StoredAck
@@ -400,11 +368,7 @@ func TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs(t *testing.T) {
 		})
 		// The 51st publish is refused at once; the publisher's next try is a second after it.
 		testwait.Span(t, 300*time.Millisecond, "the publisher's refused try leaves no state on the stream to wait for; the limit must lift between that try and the next")
-		config := ciEventsConfig(t)
-		config.MaxMsgs, config.Discard = -1, nats.DiscardNew
-		if _, err := rig.js.UpdateStream(&config, testnats.MaxWait(t)); err != nil {
-			t.Fatalf("lift the stream's message limit: %v", err)
-		}
+		rig.stream.SetLimits(t, 1<<20, -1)
 		got := testwait.Receive(t, "PublishRead's answer", done)
 		if got.err != nil || len(got.acks) != 120 {
 			t.Fatalf("PublishRead = %d acknowledgements, %v; want 120 and no error", len(got.acks), got.err)
@@ -420,7 +384,7 @@ func TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs(t *testing.T) {
 		}
 	})
 	t.Run("the bus fails every publish", func(t *testing.T) {
-		rig := newRepairRig(t, func(config *nats.StreamConfig) { config.MaxMsgs, config.Discard = 1, nats.DiscardNew })
+		rig := newRepairRig(t, 1)
 		rig.seed(t, 1)
 		start := time.Now()
 		acks, err := rig.publisher.PublishRead(testwait.Context(t), listing(3), Fields{Reason: contracts.RepairSuiteShort, Need: "3"})

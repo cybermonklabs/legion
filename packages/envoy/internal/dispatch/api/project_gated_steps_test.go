@@ -11,11 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -331,15 +332,17 @@ func TestTheV2ProjectListAnswersAStoredListWithoutTheDecisionsStep(t *testing.T)
 	}
 }
 
+type envoyOutboxPublisher struct{ *envoybus.Publisher }
+
+func (p envoyOutboxPublisher) WindowUntil(deadline func() time.Time) outbox.Sender {
+	return p.Publisher.WindowUntil(deadline)
+}
+
 func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	broker, err := bus.ConnectOwningStream([]string{uri})
-	if err != nil {
-		t.Fatalf("connect the project event publisher: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, broker) })
-	handler, database, _ := newTestServer(t, testServerOptions{relay: true, outboxPublisher: broker})
+	broker, stream := publishertest.ConnectOwningStream(t, []string{uri}, "")
+	handler, database, _ := newTestServer(t, testServerOptions{relay: true, outboxPublisher: envoyOutboxPublisher{broker}})
 	for _, row := range []struct{ path, key string }{
 		{"/api/v1/projects", "RANK"},
 		{"/api/v2/projects", "BARE"},
@@ -452,7 +455,7 @@ func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	eventID := fmt.Sprintf("dispatch-%d", updatedID)
 	ctx := testwait.Context(t)
 	envelope := testwait.Until(t, "the stored "+eventID+" envelope on "+subject, func() (contracts.Envelope, bool) {
-		message, err := broker.LastStoredMessage(ctx, subject)
+		message, err := stream.LastStored(t, ctx, subject)
 		if err != nil {
 			return contracts.Envelope{}, false
 		}
