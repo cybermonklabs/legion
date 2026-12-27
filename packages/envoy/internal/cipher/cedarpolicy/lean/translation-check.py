@@ -198,23 +198,58 @@ def model_embeds(embeds: dict[str, str], package: Path, models: Path, directory:
     return f"\n[model]\ndir = {json.dumps(directory)}\nreplaces = {json.dumps(list(embeds))}\n"
 
 
-def generate(lock: dict, trees: dict[str, Path], work: Path, tools: dict[str, str]) -> Path:
+def added_file(lock_path: Path, spec: dict) -> Path:
+    file = lock_path.resolve().with_name(spec["adds"])
+    if not file.is_file():
+        raise Unknown(f"no file at {file.name}")
+    return file
+
+
+def check_added(file: Path, spec: dict, tree: Path, path: str) -> list[str]:
+    """The translation reads this file as part of the package, and the program does not have it. So it may
+    only import, and only what the package depends on without it: then it adds no declaration and no
+    package, and what is translated is the package that ships."""
+    found = compare(f"added file {file.name}", spec.get("adds_sha256", "no digest"), sha256(file))
+    lines = [line for line in file.read_text().splitlines() if line.strip() and not line.startswith("// ") and line != "//"]
+    imports = [m[1] for line in lines[1:] if (m := re.fullmatch(r'import _ "([^"]+)"', line))]
+    if not lines or not re.fullmatch(r"package \w+", lines[0]) or not imports or len(imports) != len(lines) - 1:
+        return found + [f"added file {file.name}: holds more than a package clause and blank imports"]
+    closure = set(output(["go", "list", "-deps", path], cwd=tree).split())
+    return found + [f"added file {file.name}: imports {name}, which {path} does not depend on"
+                    for name in imports if name not in closure]
+
+
+def generate(lock: dict, lock_path: Path, trees: dict[str, Path], work: Path, tools: dict[str, str]) -> Path:
     out = Path(tempfile.mkdtemp(prefix="generated-", dir=work))
     for tree, packages in get(lock, "generators", "packages").items():
         config, models = out / f"config-{tree}", out / f"models-{tree}"
         models.mkdir()
+        added: dict[str, str] = {}
         for path, spec in packages.items():
             name = lean_path((spec["module"] + path.removeprefix(".")).lstrip("/"))
             target = config / (name + ".toml")
             target.parent.mkdir(parents=True, exist_ok=True)
             # TOML and JSON write a list of strings and a boolean the same way.
-            text = "".join(f"{k} = {json.dumps(v)}\n" for k, v in spec.items() if k not in {"module", "embeds"})
+            text = "".join(f"{k} = {json.dumps(v)}\n" for k, v in spec.items()
+                           if k not in {"module", "embeds", "adds", "adds_sha256"})
             if "embeds" in spec:
                 text += model_embeds(spec["embeds"], trees[tree] / path, models, f"model-{len(list(models.iterdir()))}")
+            if "adds" in spec:
+                # As `go build -overlay` adds a file. A [model] would not do: Goose drops a model file that
+                # declares nothing, and says nothing.
+                # Goose runs a package's imports in the order of its files. The added file has to come first:
+                # policyrev then initialises errors, encoding/json/jsontext and encoding/json in the order
+                # the program does, and with the file last it would start with jsontext.
+                at = trees[tree].resolve() / path / "a_translation_imports.go"
+                if any(p.name <= at.name for p in at.parent.glob("*.go")):
+                    raise Unknown(f"{path} has a file that does not come after {at.name}")
+                added[str(at)] = str(added_file(lock_path, spec))
             target.write_text(text)
+        overlay = out / f"overlay-{tree}.json"
+        overlay.write_text(json.dumps({"Replace": added}))
         for tool, directory in KINDS.items():
             argv = [tools[tool], "-out", str(out / "Perennial" / directory), "-configdir", str(config),
-                    "-model-root", str(models), "-dir", str(trees[tree])]
+                    "-model-root", str(models), "-overlay", str(overlay), "-dir", str(trees[tree])]
             done = subprocess.run([*argv, *packages], cwd=trees[tree], capture_output=True, text=True)
             if done.returncode != 0:
                 raise Unknown(f"{tool} on {tree} exited {done.returncode}: {(done.stdout + done.stderr).strip()[-600:]}")
@@ -350,13 +385,17 @@ def run(args: argparse.Namespace) -> list[str]:
     library = Path(output(["go", "env", "GOROOT"]).strip()) / "src"
     trees = {"cedargo": cedargo, "envoy": args.module, "library": library}
     tools, found = patched_generators(lock, args.lock, args.perennial.resolve(), args.work.resolve())
+    for tree, packages in get(lock, "generators", "packages").items():
+        for path, spec in packages.items():
+            if "adds" in spec:
+                found += check_added(added_file(args.lock, spec), spec, trees[tree], path)
     if found:
         return found
-    out = generate(lock, trees, args.work, tools)
+    out = generate(lock, args.lock, trees, args.work, tools)
     found = check_generated("generated", lock, out, fresh=True)
     if not found:
         # Goose as it is, from PATH: it must differ in the recorded files and in no other.
-        plain = generate(lock, trees, args.work, {tool: tool for tool in KINDS})
+        plain = generate(lock, args.lock, trees, args.work, {tool: tool for tool in KINDS})
         found = check_generated("unpatched", lock, plain, fresh=True, patched=False)
     if not found and args.install:
         shutil.copytree(out / "Perennial", args.install / ".lake/packages/perennial/Perennial", dirs_exist_ok=True)

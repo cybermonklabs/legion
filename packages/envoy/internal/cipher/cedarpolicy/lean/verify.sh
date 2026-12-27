@@ -188,7 +188,8 @@ phase build-code bash -c 'cd "$1" && lake build Perennial.Code.github_com.sjawha
 phase build-proofs bash -c 'cd "$1" && lake build CipherProof.Proof.Subset CipherProof.Controls.Instances \
   CipherProof.Statements.Compile CipherProof.Proof.RowViews CipherProof.Proof.Contents CipherProof.Proof.Small \
   CipherProof.Proof.Scoped CipherProof.Proof.Init CipherProof.Proof.Keys CipherProof.Proof.ErrorfRows \
-  CipherProof.Proof.Initialised CipherProof.Controls.SliceRange CipherProof.Controls.ViewBodyInCompile \
+  CipherProof.Proof.Initialised CipherProof.Proof.RowSteps CipherProof.Controls.ProfileRow \
+  CipherProof.Controls.SliceRange CipherProof.Controls.ViewBodyInCompile \
   CipherProof.Controls.CredentialBodyInCompile CipherProof.Controls.ProfileBodyInCompile' _ "$P"
 wrote built-proof "$P/.lake/build/lib/lean/CipherProof/Proof/RowViews.olean"
 

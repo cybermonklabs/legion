@@ -72,6 +72,19 @@ translate = ["!*"]
 translate_types = true
 imports = ["!*"]
 
+# The types alone, for policyrev's ProfileRow. Their initialisers have no body here.
+[generators.packages.library."./encoding/json"]
+module = ""
+translate = ["!*"]
+translate_types = true
+imports = ["encoding/json/jsontext"]
+
+[generators.packages.library."./encoding/json/jsontext"]
+module = ""
+translate = ["!*"]
+translate_types = true
+imports = ["!*"]
+
 [generators.packages.cedargo."."]
 module = "github.com/cedar-policy/cedar-go"
 translate = ["Policy.AST"]
@@ -140,11 +153,15 @@ translate_types = true
 imports = ["github.com/cedar-policy/cedar-go/types", "github.com/cedar-policy/cedar-go/x/exp/ast", "github.com/cedar-policy/cedar-go/x/exp/schema/resolved", "github.com/cedar-policy/cedar-go/x/exp/schema/validate", "github.com/cedar-policy/cedar-go", "github.com/sjawhar/envoy/internal/cipher/policyrev", "github.com/sjawhar/envoy/internal/cipher/policy", "github.com/sjawhar/envoy/internal/cipher/record", "cmp", "fmt", "regexp", "slices", "sync", "time"]
 embeds = { schemaText = "schema.cedarschema" }
 
+# `adds` names a Go file beside this one that the translation reads as part of the package, and that the
+# program does not have. It only imports, and only what the package depends on already.
 [generators.packages.envoy."./internal/cipher/policyrev"]
 module = "github.com/sjawhar/envoy"
 translate = ["Err*"]
 translate_types = true
-imports = ["errors"]
+imports = ["errors", "encoding/json", "encoding/json/jsontext"]
+adds = "policyrev-imports.go.txt"
+adds_sha256 = "2ded05f52272fc2c9a677a80800eb43b9126d7e24651b2b762319b0e91b14e13"
 
 [generators.packages.envoy."./internal/cipher/policy"]
 module = "github.com/sjawhar/envoy"
@@ -232,6 +249,14 @@ sha256 = "4a4621f9b033549241a42a1449f188fc6dce1ae0f82431da68ea56dbc32dbe33"
 # regexp's among them. A theorem that uses one rests on sorryAx, and AxiomCheckBridge.lean refuses it.
 
 
+[generated."Perennial/Code/encoding/json.lean"]
+sha256 = "40cc9e7e03128e5905ca7f2b03cb8f4f4a8430c557305d2a7de921bd7ce39aaa"
+sorry = 0
+
+[generated."Perennial/Code/encoding/json/jsontext.lean"]
+sha256 = "b11f1e8036af5505620c38ddbc2281c480b85ff304e484b40e9e25aaa60856f5"
+sorry = 0
+
 [generated."Perennial/Code/fmt.lean"]
 sha256 = "9d5dfcdaf06aa78a077bcfa05c74bca08ad0c9c285a949711288d0b89d026094"
 sorry = 0
@@ -285,7 +310,7 @@ sha256 = "aa650adeda730cbbe77cafaf8a61695d1b09bb8590daf359e47a98bb1e7c5c49"
 sorry = 0
 
 [generated."Perennial/Code/github_com/sjawhar/envoy/internal/cipher/policyrev.lean"]
-sha256 = "7a1aca08c2cd8975db0f860877b0e7ab25f931753276664667d394f33ca8bf20"
+sha256 = "e196ddbb30058233c962c94b710d538672fe6cb794520e1493ac4246298c2539"
 sorry = 0
 
 [generated."Perennial/Code/github_com/sjawhar/envoy/internal/cipher/record.lean"]
@@ -303,6 +328,14 @@ sorry = 0
 [generated."Perennial/Code/strconv.lean"]
 sha256 = "ffb3736929fc6f6494610c643dcbe18902a91b5afec7855ce74bb0dce9aaae2e"
 sorry = 0
+
+[generated."Perennial/GeneratedProof/encoding/json.lean"]
+sha256 = "5ac9cdd3e872dec7b6275a83c286c18f137c5ed94394d6a95c6663cb6b5616c3"
+sorry = 16
+
+[generated."Perennial/GeneratedProof/encoding/json/jsontext.lean"]
+sha256 = "52e0ee20e689116e8444b0c1f81a98e8dd2d9ab2244dd211f6a978c2804ffbcb"
+sorry = 8
 
 [generated."Perennial/GeneratedProof/fmt.lean"]
 sha256 = "3a5d751770ff11e4c5f80d9a3e4d42ef2d2b4480e2b7ff899fdde9d1d1562dc1"
@@ -357,8 +390,8 @@ sha256 = "be24bc162404bb1108bf0bc30cc670c7cdf173a07e541e45d12407cad1d5bba7"
 sorry = 36
 
 [generated."Perennial/GeneratedProof/github_com/sjawhar/envoy/internal/cipher/policyrev.lean"]
-sha256 = "7f9399f1f77d89b7cdc4ce13c682082e60f65f3d866b30f66ecc597c1e40f58d"
-sorry = 6
+sha256 = "21cb343880194dbe8f6375264103d7f149377e165e8424727e8c8bfa36b079c0"
+sorry = 4
 
 [generated."Perennial/GeneratedProof/github_com/sjawhar/envoy/internal/cipher/record.lean"]
 sha256 = "4ab1174c12703101d23bd92f64eccec21e13dc1a581b838a16548c1e9c0fc213"

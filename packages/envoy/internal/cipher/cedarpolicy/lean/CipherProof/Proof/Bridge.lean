@@ -132,6 +132,21 @@ instance policy_get_isPkgInit_wf_inst :
     GetIsPkgInitWf (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.policy :=
   build_get_is_pkg_init_wf
 
+/-- A debt. `jsontext` has package-level variables, and this says nothing of them. Only its types are
+translated, so its initialiser has no body here and cannot be proved to establish more. -/
+instance jsontext_isPkgInit_inst : IsPkgInit (IProp GF) pkg_id.encoding.json.jsontext :=
+  define_is_pkg_init iprop(True)
+
+instance jsontext_get_isPkgInit_wf_inst : GetIsPkgInitWf (IProp GF) pkg_id.encoding.json.jsontext :=
+  build_get_is_pkg_init_wf
+
+/-- A debt, as `jsontext`'s is. -/
+instance json_isPkgInit_inst : IsPkgInit (IProp GF) pkg_id.encoding.json :=
+  define_is_pkg_init iprop(True)
+
+instance json_get_isPkgInit_wf_inst : GetIsPkgInitWf (IProp GF) pkg_id.encoding.json :=
+  build_get_is_pkg_init_wf
+
 instance policyrev_isPkgInit_inst :
     IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.policyrev :=
   define_is_pkg_init policyrevState

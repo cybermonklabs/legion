@@ -1,0 +1,8 @@
+// For the Lean translation alone: this file is not in the package and not in the program.
+//
+// ProfileRow has two json.RawMessage fields, and in Go 1.27.3 that is an alias of jsontext.Value. Goose
+// translates a struct only when its package's own source imports the package of every type its fields
+// name, the target of an alias included. Without this import ProfileRow has no fields in Lean.
+package policyrev
+
+import _ "encoding/json/jsontext"

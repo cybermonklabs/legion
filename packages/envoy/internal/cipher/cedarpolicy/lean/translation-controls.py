@@ -120,9 +120,10 @@ def main() -> int:
     source = next(iter(lock["source"]["sha256"]))
     failed = 0
 
-    # The checker reads each patch beside the lock it is given.
-    for table in (*lock["perennial_patch"].values(), lock["goose_patch"]):
-        shutil.copy(HERE / table["file"], args.work)
+    # The checker reads each patch, and the file that the translation adds, beside the lock it is given.
+    added = lock["generators"]["packages"]["envoy"]["./internal/cipher/policyrev"]
+    for file in (*(table["file"] for table in (*lock["perennial_patch"].values(), lock["goose_patch"])), added["adds"]):
+        shutil.copy(HERE / file, args.work)
 
     def arm(name: str, code: int, lines: list[str], lock_text: str = text, module: Path | None = None,
             project: Path | None = None, gomodcache: Path | None = None, patch: bool = False) -> None:
@@ -174,6 +175,28 @@ def main() -> int:
     # Without it Goose gives schemaText no initial value and says nothing.
     arm("embed-not-named", 1, ["DIFFERS generated Perennial/Code/github_com/sjawhar/envoy/internal/cipher/cedarpolicy.lean: recorded"],
         substitute(text, r"^embeds = [^\n]*\n", ""))
+
+    # The file that the translation adds to policyrev. Without it, or without its import, Goose gives
+    # ProfileRow no fields. It may import only what the package depends on, and declare nothing.
+    ours = (HERE / added["adds"]).read_text()
+    named = r"^adds = [^\n]*\nadds_sha256 = [^\n]*\n"
+    opaque = [f"DIFFERS generated Perennial/{kind}/github_com/sjawhar/envoy/internal/cipher/policyrev.lean: recorded"
+              for kind in ("Code", "GeneratedProof")]
+
+    def added_arm(name: str, code: int, lines: list[str], body: str | None, record: bool = True) -> None:
+        file = f"{name}.go.txt"
+        if body is not None:
+            (args.work / file).write_text(body)
+        digest = hashlib.sha256((body or "").encode()).hexdigest() if record else added["adds_sha256"]
+        arm(name, code, lines, substitute(text, named, f'adds = "{file}"\nadds_sha256 = "{digest}"\n'))
+
+    arm("added-file-not-named", 1, opaque, substitute(text, named, ""))
+    added_arm("added-file-missing", 2, ["UNKNOWN Unknown: no file at added-file-missing.go.txt"], None)
+    added_arm("added-file-altered", 1, ["DIFFERS added file added-file-altered.go.txt: recorded"], ours + "//\n", record=False)
+    added_arm("added-file-altered-and-recorded", 1, opaque, ours.replace('"encoding/json/jsontext"', '"errors"'))
+    added_arm("added-file-new-dependency", 1, ["DIFFERS added file added-file-new-dependency.go.txt: imports net/http, which"],
+              ours + 'import _ "net/http"\n')
+    added_arm("added-file-declares", 1, ["DIFFERS added file added-file-declares.go.txt: holds more than"], ours + "\nvar added = 1\n")
 
     # cedar-go: the version, the checksum, a replacement, and the bytes on disk, one arm each.
     arm("cedar-go-version-changed", 1, ["DIFFERS cedar-go version: recorded v0.0.1"],

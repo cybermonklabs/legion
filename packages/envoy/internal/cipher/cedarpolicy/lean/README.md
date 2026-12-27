@@ -106,11 +106,19 @@ files in the Lake project, and its Lean toolchain and Perennial revision from th
 so the files Lean read are the recorded ones. A difference prints one line for each; a missing
 input, a failed generator or a missing table answers unknown, which is not a pass.
 
-Three things in the lock change what a generator would do by itself.
+Four things in the lock change what a generator would do by itself.
 
 - `embeds` names a variable that `//go:embed` fills. Goose has no model of the directive: it gives
   the variable no value and says nothing. The checker writes the file's bytes into a Go declaration
   that only the translation reads. That the built program holds the same bytes is not checked here.
+- `adds` names a Go file that only the translation reads as part of a package. `ProfileRow` has two
+  `json.RawMessage` fields, which in Go 1.27.3 is an alias of `jsontext.Value`, and Goose translates a
+  struct only when its package's own source imports the package of every type its fields name. So
+  `policyrev-imports.go.txt` imports `encoding/json/jsontext`. The checker refuses the file if it
+  declares anything, or imports a package that `policyrev` does not depend on without it. The file comes
+  first in the package, so that the translation initialises `errors`, `jsontext` and `encoding/json` in
+  the order the program does. A `cipherd` built by `go build` with the file in place was, byte for byte,
+  the one built without it (measured on 2026-12-27; `verify.sh` does not build the program).
 - `perennial-time.patch` gives Perennial's `time` a body for `Date`, which cedar-go calls in an
   initialiser, and proves that `UTC` is not nil. The checker applies it to a checkout of the pinned
   revision, generates `time` again with the Go that Perennial uses, and compares every file.
@@ -200,11 +208,12 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
 - That every package `compile` reaches is initialised. The initialisers of `fmt` and of cedar-go's
   `internal`, `types` and `x/exp/ast` are proved with no premise about another package
   (`CipherProof/Proof/Initialised.lean`). The facts that `CipherProof/Proof/Bridge.lean` gives for
-  `record` and `policy` say nothing of those packages' variables, and the one for `regexp` leaves out
+  `record`, `policy`, `encoding/json` and `jsontext` say nothing of those packages' variables, and only
+  the types of the last two are translated, so their initialisers have no body. The one for `regexp` leaves out
   its pools. Perennial's proofs of `errors`, `reflect` and `time` assume its models of reflection and of
   the clock, which these theorems name as instances.
 - That every library package is the binary's Go. `fmt` and `strconv` are. The others are Perennial's
-  translation of Go 1.26.11. Translated from 1.27.3 with the same filters, 16 of them came out byte for
+  translation of Go 1.26.11. Translated from 1.27.3 with the same filters, 17 of them came out byte for
   byte the same, `errors`, `io`, `iter`, `cmp`, `math/bits`, `sync/atomic` and `unicode/utf8` among
   them (measured on 2026-12-27). `slices` and `io/fs` differed in comments and line numbers.
   `internal/abi`, `internal/poll` and `internal/stringslite` differed in declarations, and `sync`,
