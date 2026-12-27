@@ -1203,8 +1203,8 @@ test("a surface's Retry whose request cannot be built leaves the stopped write o
   }
 });
 
-async function stoppedAndTooOld(buildable: () => boolean = () => true) {
-  const answerAsk = answerAskAnswers().mockRejectedValue(refusal);
+function listedAnswer(buildable: () => boolean = () => true) {
+  const answerAsk = answerAskAnswers();
   const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { gcTime: Infinity, retry: false } },
   });
@@ -1224,24 +1224,47 @@ async function stoppedAndTooOld(buildable: () => boolean = () => true) {
     { wrapper: providerOf(client) }
   );
   const writes = writesOf(client);
+  const listRetry = async () => {
+    act(() => writes.retry(writes.rows()[0]?.id ?? 0));
+    await tick(0);
+  };
+  const retry = async () => {
+    act(() => hook.result.current.retry());
+    await tick(0);
+  };
+  return { answerAsk, client, hook, listRetry, retry, writes };
+}
+
+async function stoppedAndTooOld(buildable?: () => boolean) {
+  const page = listedAnswer(buildable);
+  const { answerAsk, client, hook, retry, writes } = page;
+  answerAsk.mockRejectedValue(refusal);
   act(() => hook.result.current.mutate("Ship"));
   await stopTheLateWrite(client);
   const oldKey = writes.rows()[0]?.key ?? "";
   const tries = answerAsk.mock.calls.length;
 
   await jump(IDEMPOTENCY_KEY_TTL_MS);
-  act(() => hook.result.current.retry());
-  await tick(0);
+  await retry();
   expect(hook.result.current.error).toBeInstanceOf(SendExpiredError);
   expect(answerAsk, "a key too old went out").toHaveBeenCalledTimes(tries);
   expect(writes.rows()).toMatchObject([{ key: oldKey, status: "refused" }]);
 
   answerAsk.mockResolvedValue({ id: "ask-1" } as never);
-  const retry = async () => {
-    act(() => hook.result.current.retry());
-    await tick(0);
-  };
-  return { answerAsk, client, hook, oldKey, retry, tries, writes };
+  return { ...page, oldKey, tries };
+}
+
+async function refusedAnswer(buildable?: () => boolean) {
+  const page = listedAnswer(buildable);
+  const { answerAsk, hook, writes } = page;
+  answerAsk.mockRejectedValue(verdict);
+  act(() => hook.result.current.mutate("Ship"));
+  await tick(0);
+  expect(hook.result.current.error).toBe(verdict);
+  expect(writes.rows()).toMatchObject([{ refusal: verdict, status: "refused" }]);
+
+  answerAsk.mockResolvedValue({ id: "ask-1" } as never);
+  return { ...page, tries: answerAsk.mock.calls.length };
 }
 
 // If this test fails because it is brittle, delete it.
@@ -1294,11 +1317,11 @@ test("a too old write's row stays while its Retry cannot be built, and goes with
 // If this test fails because it is brittle, delete it.
 test("a too old write that the list's Retry sent and nobody answered leaves no row once the page's Retry saves it", async () => {
   jest.useFakeTimers();
-  const { answerAsk, client, hook, oldKey, retry, writes } = await stoppedAndTooOld();
+  const { answerAsk, client, hook, listRetry, oldKey, retry, writes } = await stoppedAndTooOld();
 
   try {
     answerAsk.mockRejectedValue(refusal);
-    act(() => writes.retry(writes.rows()[0]?.id ?? 0));
+    await listRetry();
     await stopTheLateWrite(client);
     const [stopped, ...more] = writes.rows();
     expect(stopped?.status).toBe("refused");
@@ -1309,6 +1332,75 @@ test("a too old write that the list's Retry sent and nobody answered leaves no r
     await retry();
     expect(hook.result.current.isSuccess).toBe(true);
     expect(writes.rows(), "the list's row stayed, with a Retry of its own").toEqual([]);
+  } finally {
+    hook.unmount();
+    writes.clear();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+for (const [ended, press] of [
+  ["a too old write", stoppedAndTooOld],
+  ["a write Dispatch refused", refusedAnswer],
+] as const) {
+  // If this test fails because it is brittle, delete it.
+  test(`${ended} that the list's Retry saves is offered no more by the page that pressed it`, async () => {
+    jest.useFakeTimers();
+    const { answerAsk, hook, listRetry, retry, tries, writes } = await press();
+
+    try {
+      await listRetry();
+      expect(answerAsk).toHaveBeenCalledTimes(tries + 1);
+      expect(writes.rows()).toEqual([]);
+      expect(hook.result.current.error, "the page still offers the saved change").toBeNull();
+
+      await retry();
+      expect(answerAsk, "the page saved the change once more").toHaveBeenCalledTimes(tries + 1);
+    } finally {
+      hook.unmount();
+      writes.clear();
+      answerAsk.mockRestore();
+      realClock();
+    }
+  });
+}
+
+// If this test fails because it is brittle, delete it.
+test("a write Dispatch refused leaves no row once the page's Retry saves it", async () => {
+  jest.useFakeTimers();
+  const { answerAsk, hook, retry, tries, writes } = await refusedAnswer();
+
+  try {
+    await retry();
+    expect(hook.result.current.isSuccess).toBe(true);
+    expect(answerAsk).toHaveBeenCalledTimes(tries + 1);
+    expect(writes.rows(), "the refused row stayed, with a Retry of its own").toEqual([]);
+  } finally {
+    hook.unmount();
+    writes.clear();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
+test("a refused write's row stays while its Retry cannot be built, and the page offers it no more once the list saves it", async () => {
+  jest.useFakeTimers();
+  let buildable = true;
+  const { answerAsk, hook, listRetry, retry, tries, writes } = await refusedAnswer(() => buildable);
+
+  try {
+    buildable = false;
+    await retry();
+    expect(hook.result.current.error?.message).toBe("request could not be built");
+    expect(writes.rows()).toMatchObject([{ refusal: verdict, status: "refused" }]);
+
+    buildable = true;
+    await listRetry();
+    expect(answerAsk).toHaveBeenCalledTimes(tries + 1);
+    expect(writes.rows()).toEqual([]);
+    expect(hook.result.current.error, "the page still offers the saved change").toBeNull();
   } finally {
     hook.unmount();
     writes.clear();
