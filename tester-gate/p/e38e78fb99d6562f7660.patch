@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/settings.go	2026-12-22 05:34:39.837130801 +0000
++++ b/packages/envoy/internal/catchup/settings.go	2026-12-22 05:34:39.839130799 +0000
+@@ -322,7 +322,7 @@
+ 		return fmt.Errorf("%s (%s) + 2 × the clock-skew bound (%s) + %s (%s) + %s passes the longest Go duration, %s: no response threshold is above it",
+ 			MaxQueueAgeSetting, v.MaxQueueAge, contracts.ClockSkewBound, ReadBoundSetting, v.ReadBound, answerMinute, time.Duration(math.MaxInt64))
+ 	}
+-	if age >= v.ResponseThreshold {
++	if false && age >= v.ResponseThreshold {
+ 		return fmt.Errorf("%s (%s) + 2 × the clock-skew bound (%s) + %s (%s) + %s is %s, which is not below %s (%s): an answer within those bounds could come after the session export's response threshold",
+ 			MaxQueueAgeSetting, v.MaxQueueAge, contracts.ClockSkewBound, ReadBoundSetting, v.ReadBound, answerMinute, age, ResponseThresholdSetting, v.ResponseThreshold)
+ 	}

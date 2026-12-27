@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/senderbudget/budget.go
++++ b/packages/envoy/internal/senderbudget/budget.go
+@@ -223,7 +223,7 @@
+ // budget read as fresh refills its sender.
+ func (b *Budget) read(ctx context.Context, sender string, now time.Time) (record, uint64, bool, error) {
+ 	fresh := record{balance: uint64(b.limit.Burst), refilledAt: now}
+-	msg, err := b.client.LastBySubject(ctx, budgetStream, keyPrefix+sender)
++	msg, err := b.client.LastBySubject(ctx, budgetStream, keyPrefix+"direct-"+sender)
+ 	if errors.Is(err, bus.ErrNoMessage) {
+ 		return fresh, 0, true, nil
+ 	}
+@@ -267,7 +267,7 @@
+ 	if err != nil {
+ 		return false, fmt.Errorf("senderbudget: encode the budget record of %s: %w", sender, err)
+ 	}
+-	msg := bus.SubjectWrite{Subject: keyPrefix + sender, Header: map[string][]string{native.HeaderNatsTTL: {b.refill.String()}}, Data: data}
++	msg := bus.SubjectWrite{Subject: keyPrefix + "direct-" + sender, Header: map[string][]string{native.HeaderNatsTTL: {b.refill.String()}}, Data: data}
+ 	sent, failedAtOnce := false, false
+ 	send := func(ctx context.Context, expected uint64) (uint64, error) {
+ 		sent = true

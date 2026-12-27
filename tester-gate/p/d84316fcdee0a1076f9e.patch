@@ -1,0 +1,24 @@
+diff --git a/packages/envoy/internal/catchup/start.go b/packages/envoy/internal/catchup/start.go
+--- a/packages/envoy/internal/catchup/start.go
++++ b/packages/envoy/internal/catchup/start.go
+@@ -163,19 +163,7 @@
+ 	if err != nil || isServedMarker(served) {
+ 		return "", err
+ 	}
+-	bucket, err := conn.StreamStatus(ctx, contextRecordsStream, "")
+-	if err != nil {
+-		return "", err
+-	}
+-	chain, err := listenerwire.DecodeRecoveryChain(contextRecordsStream, bucket.ID, bucket.Metadata)
+-	if err != nil {
+-		return "", err
+-	}
+-	record, held := heldOldFormRecord(chain)
+-	if !held {
+-		return "", nil
+-	}
+-	return listenerwire.CatchupRecoveryMetadataPrefix + record.To, nil
++	return "", nil
+ }
+ 
+ // waitAtStart goes on with the start in the background, on a goroutine of its own that the stop

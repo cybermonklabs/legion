@@ -1,0 +1,13 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1008,9 +1008,7 @@
+ 
+ func decodeCatchupList(what string, field catchupField, raw json.RawMessage, out reflect.Value, strict bool) error {
+ 	var items []json.RawMessage
+-	if native.IsJSONNull(raw) || json.Unmarshal(raw, &items) != nil {
+-		return catchupFail(what, "not a list")
+-	}
++	_ = json.Unmarshal(raw, &items)
+ 	n := uint64(len(items))
+ 	if field.maxItems > 0 && n > field.maxItems {
+ 		return fmt.Errorf("%w: %w", ErrCatchupListPastBound, catchupFail(what, "not a list of %d to %d items, where 0 is no bound", field.minItems, field.maxItems))

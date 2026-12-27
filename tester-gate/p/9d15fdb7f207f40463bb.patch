@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/catchup/collect.go b/packages/envoy/internal/catchup/collect.go
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -488,9 +488,6 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
+ 				return nil, ctx.Err()
+ 			}
+ 			s.logger.Warn("catch-up's collection pass could not read a context's keys; the next pass meets it again", "session", h.sid, "context", h.cid, "error", err)
+-			if ckey, err := native.ContextCkey(h.sid, h.cid); err == nil {
+-				p.meetAgain[ckey] = h
+-			}
+ 			continue
+ 		}
+ 		p.contexts = append(p.contexts, a)

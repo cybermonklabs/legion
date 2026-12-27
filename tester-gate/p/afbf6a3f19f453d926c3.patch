@@ -1,0 +1,46 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -129,31 +129,39 @@
+ // catchupNativePieces is each piece a native shape may be, by the name its table gives it.
+ var catchupNativePieces = map[string]catchupNativePiece{
+ 	"progress_report": {
+-		decode: func(raw []byte) (any, error) { return native.DecodeProgressReport(raw) },
++		decode: func(raw []byte) (any, error) { return plainCatchupJSON[native.ProgressReport](raw) },
+ 		encode: func(v reflect.Value) ([]byte, error) {
+ 			return native.EncodeProgressReport(nativeValue[native.ProgressReport](v))
+ 		},
+ 	},
+ 	"predecessor_mail": {
+-		decode: func(raw []byte) (any, error) { return native.DecodePredecessorMail(raw) },
++		decode: func(raw []byte) (any, error) { return plainCatchupJSON[native.PredecessorMail](raw) },
+ 		encode: func(v reflect.Value) ([]byte, error) {
+ 			return native.EncodePredecessorMail(nativeValue[native.PredecessorMail](v)), nil
+ 		},
+ 	},
+ 	"inherited_request": {
+-		decode: func(raw []byte) (any, error) { return native.DecodeInheritedReadRequest(raw) },
++		decode: func(raw []byte) (any, error) { return plainCatchupJSON[native.InheritedReadRequest](raw) },
+ 		encode: func(v reflect.Value) ([]byte, error) {
+ 			return native.EncodeInheritedReadRequest(nativeValue[native.InheritedReadRequest](v))
+ 		},
+ 	},
+ 	"inherited_answer": {
+-		decode: func(raw []byte) (any, error) { return native.DecodeInheritedReadAnswer(raw) },
++		decode: func(raw []byte) (any, error) { return plainCatchupJSON[native.InheritedReadAnswer](raw) },
+ 		encode: func(v reflect.Value) ([]byte, error) {
+ 			return native.EncodeInheritedReadAnswer(nativeValue[native.InheritedReadAnswer](v))
+ 		},
+ 	},
+ }
+ 
++// plainCatchupJSON is the CONTROL's decoder: raw read with plain encoding/json, in place of
++// native's strict decoder of the piece.
++func plainCatchupJSON[T any](raw []byte) (any, error) {
++	var piece T
++	err := json.Unmarshal(raw, &piece)
++	return piece, err
++}
++
+ // nativeValue is v, a value of a native shape's type, as the native piece's type T it is defined
+ // on.
+ func nativeValue[T any](v reflect.Value) T {

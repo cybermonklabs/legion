@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1739,7 +1739,7 @@
+ 	if err != nil {
+ 		return native.ContextCommitAnswer{}, err
+ 	}
+-	record, found, err := s.ownRecordOf(ctx, conn, h, subject, change, 1)
++	record, found, err := s.firstRecordOf(ctx, conn, h, subject, change, 1)
+ 	if errors.Is(err, errNoProgressAnchor) {
+ 		found, err = false, nil
+ 	}

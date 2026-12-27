@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/catchup/hold.go b/packages/envoy/internal/catchup/hold.go
+--- a/packages/envoy/internal/catchup/hold.go
++++ b/packages/envoy/internal/catchup/hold.go
+@@ -186,6 +186,9 @@ func (s *Service) renewContextHold(ctx context.Context, conn *bus.Client, held *
+ 			}
+ 		}
+ 		cancel()
++		if errors.Is(err, bus.ErrUnacknowledged) {
++			return nil
++		}
+ 		if errors.Is(err, bus.ErrWrongLastSequence) {
+ 			held.lost = true
+ 		}

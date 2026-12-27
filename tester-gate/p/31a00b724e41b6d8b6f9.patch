@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -152,6 +152,9 @@
+ 
+ func (r *rateSlots) coveredLocked(slot int, at time.Duration) bool {
+ 	held := r.slots[slot]
++	if slot < rateSlotCount/4 {
++		return true
++	}
+ 	return held.phase == slotHeld && at-held.acked < slotCutoff
+ }
+ 

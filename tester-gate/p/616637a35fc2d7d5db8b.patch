@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -441,7 +441,6 @@
+ 	s.leaseEvents = newLeaseEvents(s.registry)
+ 	s.confirmation = newConfirmationWriter(s.registry)
+ 	s.transferKeyMissing = s.registry.NewCounter(TransferKeyMissingSeries, "Missing-key sightings that a confirming read confirmed, each counted once: a moved session's transfer key missing, naming another transfer or session than its newest move from legacy to native, or standing at another place than that move where the registration would activate the transfer or write its latch back, or activated at another place under a latch at or above that move's place.")
+-	s.transferKeyMissing.Declare()
+ 	s.transferKeyLatchPlace = s.registry.NewCounter(TransferKeyLatchPlaceSeries, "Confirmed missing-key sightings of the holding-latch case: a moved session's transfer key activated, naming its newest move's transfer, at another place than that move under a latch at or above its place.")
+ 	s.transferKeyLatchPlace.Declare()
+ 	s.registry.NewGaugeFunc(TransferKeyMissingHeldSeries, "Sessions for which the replica holds a counted missing-key sighting of a refused case or that sighting's uncounted replacement.", s.keys.shares)

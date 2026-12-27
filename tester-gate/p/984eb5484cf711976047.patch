@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -569,10 +569,6 @@
+ 	}
+ 	// A predecessor's own agent input is its direct mail; the successor must receive it only to
+ 	// refuse and dead-letter it, never as ordinary mail.
+-	input := native.ParseAgentInputSubject(item.OriginSubject)
+-	if !directTo(item.OriginSubject, pred) && (input.Class != native.AgentInputInFamily || input.Input.Session != pred) {
+-		return false, nil
+-	}
+ 	floor, err := s.floor(ctx, floors, frame.MailboxContext)
+ 	return err == nil && frame.Sequence > floor, err
+ }

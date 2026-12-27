@@ -1,0 +1,9 @@
+--- a/packages/envoy/cmd/catchup/main.go
++++ b/packages/envoy/cmd/catchup/main.go
+@@ -120,5 +120,5 @@
+ 	// The drain: the service stops and answers the requests in flight, then the health server,
+ 	// which reports the stop until it closes.
+-	if err := serviceboot.Run(ctx, values.DrainLimit, func(ctx context.Context) error {
++	if err := serviceboot.Run(ctx, 3*values.DrainLimit, func(ctx context.Context) error {
+ 		return errors.Join(service.Stop(ctx), health.Shutdown(ctx))
+ 	}); err != nil {

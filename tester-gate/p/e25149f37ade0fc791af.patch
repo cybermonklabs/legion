@@ -1,0 +1,33 @@
+diff -ru a/packages/contracts/src/envoy-catchup.ts b/packages/contracts/src/envoy-catchup.ts
+--- a/packages/contracts/src/envoy-catchup.ts	2026-12-25 11:11:55.116574158 +0000
++++ b/packages/contracts/src/envoy-catchup.ts	2026-12-25 11:11:56.188571447 +0000
+@@ -437,7 +437,7 @@
+  * encodings are 18,041 and 17,923 bytes.
+  */
+ export const CATCHUP_TAIL_CHALLENGE_MAX_BYTES =
+-  ENVOY_CONTEXT_CHALLENGE_MAX_BYTES + 24 + 54 + 37 + 104 + 29 + 17165 + 16;
++  ENVOY_CONTEXT_CHALLENGE_MAX_BYTES + 24 + 54 + 37 + 104 + 29 + 17165 + 16 - 21;
+ 
+ /** A texts read resolves at most 64 topics, keeping even JSON-escaped maximum-length texts below
+  * one NATS message. */
+diff -ru a/packages/envoy/listenerwire/catchup_generated.go b/packages/envoy/listenerwire/catchup_generated.go
+--- a/packages/envoy/listenerwire/catchup_generated.go	2026-12-25 11:11:55.131574120 +0000
++++ b/packages/envoy/listenerwire/catchup_generated.go	2026-12-25 11:11:56.196571427 +0000
+@@ -390,7 +390,7 @@
+ // CatchupTailRegistrationSetMaxBytes bounds a tail registration including its requested set and
+ // session activation latch. CatchupTextsDigestsMax bounds one texts request and answer.
+ const CatchupTailRegistrationSetMaxBytes = 35045
+-const CatchupTailChallengeMaxBytes = 18061
++const CatchupTailChallengeMaxBytes = 18040
+ const CatchupTextsDigestsMax = 64
+ 
+ // CatchupRequestMaxBytes is the encoding of a registration whose topics are at their bounds,
+@@ -2135,7 +2135,7 @@
+ 		{json: "challenge", goName: "Challenge", kind: catchupObject, shape: "CatchupTailChallenge", optional: true},
+ 		{json: "refusal", goName: "Refusal", kind: catchupObject, shape: "CatchupRefusal", optional: true},
+ 	}},
+-	"CatchupTailChallenge": {kind: catchupBody, base: "context_challenge", maxBytes: 18061, fields: []catchupField{
++	"CatchupTailChallenge": {kind: catchupBody, base: "context_challenge", maxBytes: 18040, fields: []catchupField{
+ 		{json: "registration_set", goName: "RegistrationSet", kind: catchupBool, optional: true},
+ 		{json: "session_transfer", goName: "SessionTransfer", kind: catchupRandomID, optional: true},
+ 		{json: "session_place", goName: "SessionPlace", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},

@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -588,6 +588,12 @@
+ 			}
+ 			continue
+ 		case found && c.class.Kind == ClassRegistered:
++			// Mutant: a found registration sent again with acknowledges is not answered from its
++			// committed change; it runs step 1 and commits again.
++			if request.Acknowledges != nil {
++				replacing = true
++				break
++			}
+ 			resolved := c.class.Pair
+ 			if reg.ID != h.value.Registration.ID {
+ 				resolved, err = s.foundPair(ctx, conn, h, reg)

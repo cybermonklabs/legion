@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/start.go
++++ b/packages/envoy/internal/catchup/start.go
+@@ -71,6 +71,9 @@
+ 	}
+ 	response, err := d.client.Do(request)
+ 	if err != nil {
++		if ctx.Err() != nil {
++			return true, ""
++		}
+ 		return false, fmt.Sprintf("Dispatch's /healthz at %s did not answer: %v", DispatchHealthURLSetting, err)
+ 	}
+ 	defer func() { _ = response.Body.Close() }()

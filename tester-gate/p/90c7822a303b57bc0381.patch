@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -734,7 +734,12 @@
+ 			}
+ 		}
+ 		s.hooks.recordWrites(ctx, subject)
+-		revision, err := s.commitWithSlot(ctx, conn, h, value, next, slotRevision, writtenBack)
++		var revision uint64
++		if slices.ContainsFunc(slots.Slots, func(slot listenerwire.CatchupSlot) bool { return slot.Context == cid }) {
++			revision, err = s.writeHead(ctx, conn, h, value, writeOrdinary)
++		} else {
++			revision, err = s.commitWithSlot(ctx, conn, h, value, next, slotRevision, writtenBack)
++		}
+ 		if errors.Is(err, errHeadMoved) {
+ 			continue
+ 		}

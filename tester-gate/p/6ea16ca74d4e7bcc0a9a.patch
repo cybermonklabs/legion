@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/own_mailbox.go
++++ b/packages/envoy/internal/catchup/own_mailbox.go
+@@ -40,7 +40,7 @@
+ 	if err != nil {
+ 		return copyWait, "", err
+ 	}
+-	if allowed {
++	if allowed || view.Seq != 0 {
+ 		return copySend, "", nil
+ 	}
+ 	return copyWithhold, "", nil

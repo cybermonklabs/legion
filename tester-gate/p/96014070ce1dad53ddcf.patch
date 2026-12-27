@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -351,7 +351,7 @@
+ 		clockSkew:         clockSkew,
+ 		pinnedRenewBefore: pinnedRenewBefore,
+ 		passEvery:         cmp.Or(cfg.hooks.collectionAges.Every, collectionEvery),
+-		readers:           make(chan struct{}, topology.CatchupReadersPerReplica),
++		readers:           make(chan struct{}, 1024),
+ 		recordIndex:       newRecordIndex(),
+ 		health:            listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
+ 		holdReplica:       nonce64(),

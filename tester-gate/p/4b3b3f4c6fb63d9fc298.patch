@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/catchup/contextbudget.go b/packages/envoy/internal/catchup/contextbudget.go
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -687,6 +687,7 @@
+ 			s.endContextRefund(refund, "refunded")
+ 			return
+ 		case errors.Is(err, bus.ErrUnacknowledged):
++			continue
+ 			readErr := error(nil)
+ 			if !conn.Connected() {
+ 				conn, readErr = s.nextBudgetConnection(ctx, conn)

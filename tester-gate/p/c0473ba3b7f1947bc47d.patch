@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -736,7 +736,7 @@
+ 		if keyLatch != nil && !latchHolds(slots.Latch, gate.place) {
+ 			next.Latch = keyLatch
+ 			writtenBack = func(answer error) {
+-				if batchRefused(answer) {
++				if batchRefused(answer) || errors.Is(answer, context.DeadlineExceeded) {
+ 					return
+ 				}
+ 				s.transferLatchWrittenBack.Inc()

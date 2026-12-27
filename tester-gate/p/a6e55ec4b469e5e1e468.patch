@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -160,5 +160,8 @@
+ 			return s.unchangedEpoch(ctx, wait, conn, epoch, landed)
+ 		}
++		if _, err := s.sharedSync(ctx, conn); err != nil {
++			return landing{}, err
++		}
+ 		select {
+ 		case <-time.After(landingPoll):
+ 		case <-wait.Done():

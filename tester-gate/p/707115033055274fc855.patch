@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -555,6 +555,11 @@
+ 				return listenerwire.CatchupRegisterResult{}, err
+ 			}
+ 			if activated, keyLatch, err = s.transferGate(ctx, conn, sid, gate, slots); err != nil {
++				if h, rerr := s.readHead(ctx, conn, sid, cid); rerr == nil && h.revision == 0 {
++					if created, cerr := s.createHead(ctx, conn, h); cerr == nil {
++						_ = s.storeTexts(ctx, conn, sid, cid, request.Topics, created.revision, false)
++					}
++				}
+ 				return listenerwire.CatchupRegisterResult{}, err
+ 			}
+ 		}

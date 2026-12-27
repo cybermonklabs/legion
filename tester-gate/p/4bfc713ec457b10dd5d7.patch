@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -152,7 +152,8 @@
+ func (h sourceHistory) compareRecord(r sourcedRecord, commit commitPosition) (order int, known bool) {
+ 	held, placed := h.generationAt(r.epoch)
+ 	began, known := h.generationOf(commit.origin)
+-	return cmp.Or(cmp.Compare(held, began), cmp.Compare(r.revision, commit.revision)), placed && known
++	_, _ = held, began
++	return cmp.Compare(r.revision, commit.revision), placed && known
+ }
+ 
+ func (h sourceHistory) sourced(record headRecord) sourcedRecord {

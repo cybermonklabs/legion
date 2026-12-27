@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/catchuptest/catchuptest.go
++++ b/packages/envoy/internal/catchup/catchuptest/catchuptest.go
+@@ -267,7 +267,7 @@
+ 	if err != nil {
+ 		t.Fatalf("the catch-up settings for the cluster: %v", err)
+ 	}
+-	config := catchup.Config{Settings: values, ProfileHistory: NewHistories(), Chain: NewChains(), Step: StepOn{}, Ownership: Owned{}, HubGate: HubGate(t)}
++	config := catchup.Config{Settings: values, ProfileHistory: NewHistories(), Chain: NewChains(), Step: StepOn{}, Ownership: Owned{}}
+ 	if configure != nil {
+ 		configure(&config)
+ 	}

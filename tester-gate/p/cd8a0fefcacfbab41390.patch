@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -573,6 +573,9 @@
+ 	if !directTo(item.OriginSubject, pred) && (input.Class != native.AgentInputInFamily || input.Input.Session != pred) {
+ 		return false, nil
+ 	}
++	if session, lane := laneSession(item.OriginSubject); lane && session == pred {
++		return true, nil
++	}
+ 	floor, err := s.floor(ctx, floors, frame.MailboxContext)
+ 	return err == nil && frame.Sequence > floor, err
+ }

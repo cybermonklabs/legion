@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1559,7 +1559,7 @@
+ 	if c.class.Kind == ClassUnavailable {
+ 		return step2{answered: true}, s.withheld(ctx, conn, c, change)
+ 	}
+-	if c.class.Confirms() {
++	if c.class.Confirms() && retirement {
+ 		if err := s.settle(ctx, conn, c); err != nil && !errors.Is(err, errHeadMoved) {
+ 			return step2{}, err
+ 		}

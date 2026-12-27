@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/inherited.go
++++ b/packages/envoy/internal/catchup/inherited.go
+@@ -139,10 +139,7 @@
+ 			s.logCopyWait(sid, cid, "inherited", err)
+ 			return native.InheritedReadAnswer{}, err
+ 		}
+-		changed, err := s.identityChanged(ctx, taken.identity)
+-		if err != nil {
+-			return native.InheritedReadAnswer{}, err
+-		}
++		changed, _ := s.identityChanged(ctx, taken.identity)
+ 		if changed {
+ 			continue
+ 		}

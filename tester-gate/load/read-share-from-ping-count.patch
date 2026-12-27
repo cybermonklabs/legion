@@ -1,0 +1,26 @@
+--- a/packages/envoy/internal/catchup/read_admission.go
++++ b/packages/envoy/internal/catchup/read_admission.go
+@@ -45,7 +45,10 @@
+ 				next = cutoff
+ 			}
+ 		}
+-		held := int64(a.s.slots.heldLocked(a.at))
++		held := int64(0)
++		if replicas := len(a.s.slots.ids); replicas > 0 {
++			held = int64(rateSlotCount / replicas)
++		}
+ 		elapsed := int64(next - a.at)
+ 		a.session = min(a.session+elapsed*held*sessionShare, max(readToken, held*sessionShare*int64(time.Second)))
+ 		a.daemon = min(a.daemon+elapsed*held*daemonShare, daemonShare*readToken)
+@@ -58,7 +61,10 @@
+ // clampLocked drops what the session bucket holds above one second's refill at the slots covered
+ // at now, and at least one read.
+ func (a *readAdmission) clampLocked(now time.Duration) {
+-	held := int64(a.s.slots.heldLocked(max(now, a.at)))
++	held := int64(0)
++	if replicas := len(a.s.slots.ids); replicas > 0 {
++		held = int64(rateSlotCount / replicas)
++	}
+ 	a.session = min(a.session, max(readToken, held*sessionShare*int64(time.Second)))
+ }
+ 

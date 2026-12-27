@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -484,7 +484,8 @@
+ 		case err == nil:
+ 			return stored, nil
+ 		case errors.As(err, &found):
+-			return found.Seq, nil
++			revision = found.Seq
++			continue
+ 		case errors.Is(err, bus.ErrUnacknowledged) && sent < 2 && ctx.Err() == nil:
+ 			continue
+ 		case errors.Is(err, bus.ErrCreateUnknown):

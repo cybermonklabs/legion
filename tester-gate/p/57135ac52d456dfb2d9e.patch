@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -85,6 +85,7 @@
+ func (s *Service) badDeadLetter(req *bus.ServiceRequest, reason error) {
+ 	sid, cid, _ := sessionContext(req.Subject(), listenerwire.CatchupVerbDeadLetter)
+ 	s.deadLetterRefusals.Inc(deadLetterRefusalLabel(listenerwire.CatchupRefusalBadRequest))
++	s.logger.Error("catch-up refused a dead letter bad_request, so the refused copy has no dead letter and its sender no notice", "session", sid, "context", cid, "reason", reason)
+ 	s.logger.Error("catch-up refused a dead letter bad_request, so the refused copy has no dead letter and its sender no notice", "session", sid, "context", cid, "reason", reason)
+ }
+ 

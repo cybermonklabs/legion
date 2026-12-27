@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/catchup/start.go b/packages/envoy/internal/catchup/start.go
+--- a/packages/envoy/internal/catchup/start.go
++++ b/packages/envoy/internal/catchup/start.go
+@@ -160,7 +160,8 @@
+ 	ctx, cancel := context.WithTimeout(ctx, requestWait)
+ 	defer cancel()
+ 	served, err := conn.ReadKeyFromLeader(ctx, native.ContextRecordsBucket, listenerwire.CatchupServedKey)
+-	if err != nil || isServedMarker(served) {
++	_ = served
++	if err != nil {
+ 		return "", err
+ 	}
+ 	bucket, err := conn.StreamStatus(ctx, contextRecordsStream, "")

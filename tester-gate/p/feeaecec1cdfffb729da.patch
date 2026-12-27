@@ -1,0 +1,39 @@
+--- a/packages/envoy/internal/catchup/context_endpoint.go
++++ b/packages/envoy/internal/catchup/context_endpoint.go
+@@ -201,6 +201,20 @@
+ 			if err != nil {
+ 				return err
+ 			}
++			if refused != nil && refused.refusal.RetirementSeq != nil {
++				var fields map[string]json.RawMessage
++				if err = json.Unmarshal(body, &fields); err != nil {
++					return err
++				}
++				fields["retirement_seq"], err = json.Marshal(*refused.refusal.RetirementSeq)
++				if err != nil {
++					return err
++				}
++				body, err = json.Marshal(fields)
++				if err != nil {
++					return err
++				}
++			}
+ 		}
+ 		budgetRequest.finish(time.Now())
+ 		return s.answerRequest(ctx, req, body, nil)
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1872,6 +1872,13 @@
+ 			return err
+ 		}
+ 	}
++	if h.retiredHead() {
++		position, err := s.changePosition(ctx, conn, h)
++		if err != nil {
++			return err
++		}
++		return retired(position)
++	}
+ 	return h.unregisteredRefusal()
+ }
+ 

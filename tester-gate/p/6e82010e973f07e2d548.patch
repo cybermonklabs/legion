@@ -1,0 +1,10 @@
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -126,6 +126,7 @@
+ 			native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "." + listenerwire.CatchupDaemonReadKind + ".*",
+ 			native.CatchupPrefix + listenerwire.CatchupReplayVerb + "." + listenerwire.CatchupOperatorKind + ".*",
+ 			listenerwire.CatchupDispatchUnfollowPattern,
++			native.CatchupPrefix + string(listenerwire.CatchupVerbFollow) + ".dispatch.*",
+ 			listenerwire.CatchupDispatchFollowsPattern,
+ 			catchupPing,
+ 			catchupPing + ".*",

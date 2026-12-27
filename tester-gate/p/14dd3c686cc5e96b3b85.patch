@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/catchup/heads.go
++++ b/packages/envoy/internal/catchup/heads.go
+@@ -279,13 +279,10 @@
+ func (s *Service) ownRecordOf(ctx context.Context, conn *bus.Client, h head, subject, change string, from uint64) (headRecord, bool, error) {
+ 	for {
+ 		r, found, err := s.firstRecordOf(ctx, conn, h, subject, change, from)
+-		if err != nil || !found {
++		if err != nil || !found || !contextstate.OwnRecord(r.value, r.revision) {
+ 			return headRecord{}, false, err
+ 		}
+-		if contextstate.OwnRecord(r.value, r.revision) {
+-			return r, true, nil
+-		}
+-		from = r.seq + 1
++		return r, true, nil
+ 	}
+ }
+ 

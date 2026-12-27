@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/hold.go
++++ b/packages/envoy/internal/catchup/hold.go
+@@ -290,6 +290,8 @@
+ 		return "hold_lost"
+ 	case err == nil:
+ 		return "landed"
++	case down:
++		outcome = "connection_ended"
+ 	case cause == nil:
+ 		if down || errors.Is(err, bus.ErrConnectionEnded) {
+ 			outcome = "connection_ended"

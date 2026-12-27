@@ -1,0 +1,14 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -964,8 +964,9 @@
+ /** Refuses a mailbox subject that is not a session mailbox: the recipient's own, or a
+  *  predecessor's whose copy an inherited read sent the recipient. */
+ function sessionMailbox(what: string, subject: string): void {
+-  const [sid = "", ctx = "", ...rest] = subject.startsWith(ENVOY_SESSION_MAILBOX_PREFIX)
+-    ? subject.slice(ENVOY_SESSION_MAILBOX_PREFIX.length).split(".")
++  const family = ENVOY_SESSION_MAILBOX_PREFIX.slice(0, -"session.".length);
++  const [sid = "", ctx = "", ...rest] = subject.startsWith(family)
++    ? subject.slice(family.length).split(".").slice(1)
+     : [];
+   if (rest.length > 0 || !isNativeSessionId(sid) || !isContextId(ctx)) {
+     fail(what, "mailbox_subject is not a session mailbox");

@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -169,6 +169,11 @@
+ 		s.logger.Error("catch-up dropped a queued request it cannot read", "subject", msg.Subject, "error", err)
+ 		return bus.Poison("not a catch-up queued request")
+ 	}
++	if delivery.Count == 1 {
++		if status, err := s.store.StreamStatus(ctx, topology.CatchupRequestsStream, ""); err == nil && status.LastSequence > msg.Sequence {
++			return bus.Retry(200 * time.Millisecond)
++		}
++	}
+ 	var frames *listenerwire.CatchupFramesResult
+ 	var inherited *listenerwire.CatchupInheritedResult
+ 	var refusal *listenerwire.CatchupRefusal

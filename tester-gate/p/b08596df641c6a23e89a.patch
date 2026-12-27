@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/cipher/natscallout/metrics.go b/packages/envoy/internal/cipher/natscallout/metrics.go
+--- a/packages/envoy/internal/cipher/natscallout/metrics.go
++++ b/packages/envoy/internal/cipher/natscallout/metrics.go
+@@ -36,7 +36,6 @@
+ 				"with its server: the hub's clock, which caps a catch-up sending connection at iat plus L, or this one has drifted."),
+ 	}
+ 	// A rate over a series that appears only at its first count reads no change at that count.
+-	m.iatOffset.Declare()
+ 	return m
+ }
+ 

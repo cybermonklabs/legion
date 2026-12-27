@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/retirement_decision.go b/packages/envoy/internal/catchup/retirement_decision.go
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -100,7 +100,7 @@
+ 			newest = restore.StartedAt
+ 		}
+ 	}
+-	h.trimmed = newest.Sub(oldest) > trimAge
++	h.trimmed = false
+ 	return h
+ }
+ 

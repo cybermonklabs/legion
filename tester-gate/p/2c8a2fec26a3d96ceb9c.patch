@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -523,6 +523,8 @@
+ 			return true, nil
+ 		case err == nil:
+ 			return s.noticeAt(ctx, ack.Sequence, letter)
++		case errors.Is(err, bus.ErrSubjectExists), errors.Is(err, bus.ErrCreateUnknown):
++			return true, nil
+ 		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists):
+ 			continue
+ 		case errors.Is(err, errStoresHeld):

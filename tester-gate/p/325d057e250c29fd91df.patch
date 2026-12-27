@@ -1,0 +1,35 @@
+--- a/packages/envoy/internal/catchup/heads.go
++++ b/packages/envoy/internal/catchup/heads.go
+@@ -504,17 +504,19 @@
+ 	}
+ 	s.hooks.headsListTaken(ctx, sid)
+ 	heads := make([]head, 0, len(listing.Subjects))
++	var failed error
+ 	for key := range listing.Subjects {
+ 		h, err := s.readHeadKey(ctx, conn, head{sid: sid, cid: key[strings.LastIndexByte(key, '.')+1:]}, key, ReadMissEnumeration, true)
+ 		if err != nil {
+-			return nil, fmt.Errorf("read the heads of session %s: %w", sid, err)
++			failed = fmt.Errorf("read the heads of session %s: %w", sid, err)
++			continue
+ 		}
+ 		heads = append(heads, h)
+ 	}
+ 	slices.SortFunc(heads, func(a, b head) int {
+ 		return cmp.Or(cmp.Compare(a.revision, b.revision), strings.Compare(a.cid, b.cid))
+ 	})
+-	return heads, nil
++	return heads, failed
+ }
+ 
+ // bucketGeneration is the last sequence of the bucket's stream and the stream's identity, the
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -193,7 +193,7 @@
+ func (s *Service) dispatchContexts(ctx context.Context, conn *bus.Client, request listenerwire.CatchupDispatchUnfollowRequest, named map[string]string, anchor uint64) ([]dispatchContext, error) {
+ 	heads, err := s.sessionContexts(ctx, conn, request.SessionID, anchor)
+ 	if err != nil {
+-		return nil, err
++		s.logger.Warn("catch-up goes on with Dispatch's removal from the contexts it read", "session", request.SessionID, "read", len(heads), "error", err)
+ 	}
+ 	contexts := make([]dispatchContext, 0, len(heads))
+ 	for _, h := range heads {

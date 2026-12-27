@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -855,7 +855,7 @@
+ 		return min(state.last, index.LastSequence), nil
+ 	}
+ 	earliest := r.start.since.Add(-2 * contracts.ClockSkewBound)
+-	if newest.Time.Before(earliest) {
++	if newest.Time.Before(r.start.since) {
+ 		return newest.Sequence, nil
+ 	}
+ 	low, high := max(state.first, 1), newest.Sequence

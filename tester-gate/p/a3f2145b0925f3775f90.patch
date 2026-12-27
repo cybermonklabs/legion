@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/contextstate/reduce.go
++++ b/packages/envoy/internal/contextstate/reduce.go
+@@ -28,9 +28,6 @@
+ 	if record.Corrupt || record.Head == nil || record.Head.Collect != nil || record.Head.Lost != "" && !OwnRecord(record.Head, record.Revision) {
+ 		return false
+ 	}
+-	if r.current.Head != nil && sameIdentity(record.Head.Change.Identity, record.Revision, r.current.Head.Change.Identity, r.current.Revision) {
+-		return false
+-	}
+ 	r.current = record
+ 	return true
+ }

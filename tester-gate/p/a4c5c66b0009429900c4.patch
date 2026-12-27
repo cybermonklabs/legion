@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -865,7 +865,7 @@
+ 		if err != nil {
+ 			return 0, s.pageReadError(r, err)
+ 		}
+-		if msg.Time.Before(earliest) {
++		if msg.Time.Before(r.start.since) {
+ 			low = msg.Sequence + 1
+ 		} else {
+ 			high = mid

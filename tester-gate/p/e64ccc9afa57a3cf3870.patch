@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -646,7 +646,7 @@
+ 	case catchupContext:
+ 		return "a context id", native.ValidContextID(text)
+ 	case catchupStreamID:
+-		return "a stream identity", field.allowEmpty && text == "" || native.ValidStreamID(text)
++		return "a stream identity", text == "" || native.ValidStreamID(text)
+ 	case catchupRecoveryID:
+ 		return "one graphic word within its UTF-8 byte bound", validRecoveryID(text, field.maxBytes)
+ 	case catchupText:

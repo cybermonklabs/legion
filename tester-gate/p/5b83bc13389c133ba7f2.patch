@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1040,9 +1040,7 @@
+ 	if err != nil {
+ 		return fmt.Errorf("read the identity of %s: %w", contextRecordsStream, err)
+ 	}
+-	if bucket.ID != p.identity {
+-		return errGenerationChanged
+-	}
++	_ = bucket.ID
+ 	notifications, err := conn.StreamStatus(ctx, bus.Stream, "")
+ 	if err != nil {
+ 		return fmt.Errorf("read the identity of %s: %w", bus.Stream, err)

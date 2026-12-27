@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -380,7 +380,14 @@
+ 	if !s.checkHub(ctx) {
+ 		return nil
+ 	}
+-	record := read.record(before.identity, s.now(), life, margin)
++	s.mu.Lock()
++	storage := s.store
++	s.mu.Unlock()
++	notifications, err := storage.StreamStatus(ctx, bus.Stream, "")
++	if err != nil {
++		return err
++	}
++	record := read.record(notifications.ID, s.now(), life, margin)
+ 	if hook := s.hooks.holdRecordPublish; hook != nil {
+ 		hook(ctx, record)
+ 	}

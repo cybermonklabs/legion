@@ -1,0 +1,12 @@
+diff -r a/packages/envoy/internal/catchup/landing.go b/packages/envoy/internal/catchup/landing.go
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -581,7 +581,7 @@
+ 			pair = *resolved.Pair
+ 		}
+ 		first = false
+-		if !h.registered() {
++		if h.value == nil || h.value.Status != listenerwire.CatchupStatusRegistered {
+ 			return errNoRegistrationInForce
+ 		}
+ 		value := h.kept()

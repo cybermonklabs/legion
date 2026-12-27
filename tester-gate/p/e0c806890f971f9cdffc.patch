@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/listenerwire.go
++++ b/packages/envoy/listenerwire/listenerwire.go
+@@ -527,7 +527,7 @@
+ 	// FanoutReadinessActive is the one owner phase in which a slot counts as owned (fan-out's
+ 	// FanoutPhase active).
+ 	FanoutReadinessActive = "active"
+-	fanoutLongestPhase    = "acquiring"
++	fanoutLongestPhase    = "active"
+ )
+ 
+ // FanoutOwnerPhase is one slot of a readiness body's OwnerPhases: the slot's token, the partition

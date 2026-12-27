@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -204,7 +204,11 @@
+ 
+ // steps runs the second to the fifth step, and answers why each left context was left.
+ func (p *collectionPass) steps(ctx context.Context) error {
+-	return errors.Join(p.prove(ctx), p.fallback(ctx), p.collect(ctx), p.deleteHeads(ctx))
++	proved, fallback := p.prove(ctx), p.fallback(ctx)
++	if p.timedOut {
++		return errors.Join(proved, fallback)
++	}
++	return errors.Join(proved, fallback, p.collect(ctx), p.deleteHeads(ctx))
+ }
+ 
+ // leave leaves a to the next pass, logs why, and answers it.

@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -118,14 +118,17 @@
+ 	}
+ }
+ 
++var neverLowered = map[string]bool{}
++
+ func (k *keySightings) shares() int64 {
+ 	k.mu.Lock()
+ 	defer k.mu.Unlock()
+-	var sum int64
+-	for _, sg := range k.held {
+-		sum += sg.share
++	for sid, sg := range k.held {
++		if sg.share > 0 {
++			neverLowered[sid] = true
++		}
+ 	}
+-	return sum
++	return int64(len(neverLowered))
+ }
+ 
+ func (s *Service) sightKey(sid string, gate profileGate, seen keySeen, mismatch bool) {

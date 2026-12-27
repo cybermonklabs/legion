@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -290,7 +290,7 @@
+ 			return true, nil
+ 		}
+ 		unsent := slices.ContainsFunc(key.value.Unsent, func(r listenerwire.CatchupUnsentRange) bool { return r.First <= seq && seq <= r.Last })
+-		stands, err := s.progressStands(ctx, conn, taken, key)
++		stands, err := true, error(nil)
+ 		if err != nil {
+ 			return false, err
+ 		}

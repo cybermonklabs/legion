@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -127,14 +127,8 @@
+ }
+ 
+ func (s *Service) readProgress(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string) (progressKey, error) {
+-	name, err := native.PredecessorProgressKey(sid, cid, pred)
+-	if err != nil {
+-		return progressKey{}, err
+-	}
+-	subject, err := native.PredecessorProgressKeySubject(sid, cid, pred)
+-	if err != nil {
+-		return progressKey{}, err
+-	}
++	name := native.PredecessorProgressKeyToken + "." + sid + "." + cid + "." + pred
++	subject := "$KV." + native.PositionsBucket + "." + name
+ 	msg, read, err := s.readKey(ctx, conn, positionsStream, subject, ReadMissKey)
+ 	if err != nil {
+ 		return progressKey{}, fmt.Errorf("read the predecessor progress %s: %w", subject, err)

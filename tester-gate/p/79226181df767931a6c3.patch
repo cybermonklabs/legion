@@ -1,0 +1,14 @@
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -56,7 +56,10 @@
+ 		topology.CatchupRequestsStream, kvStream + native.TransfersBucket, kvStream + native.PositionsBucket,
+ 		kvStream + topology.SenderBudgetBucket,
+ 	} {
+-		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.MSG.GET."+stream)
++		publish = append(publish, jsAPI+"STREAM.INFO."+stream)
++		if stream != topology.CatchupRequestsStream {
++			publish = append(publish, jsAPI+"STREAM.MSG.GET."+stream)
++		}
+ 	}
+ 	for _, durable := range []struct{ stream, name string }{
+ 		{topology.CatchupRequestsStream, topology.CatchupRequestsDurable},

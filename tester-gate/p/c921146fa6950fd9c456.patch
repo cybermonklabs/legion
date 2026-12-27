@@ -1,0 +1,27 @@
+--- a/packages/envoy/internal/catchup/own_mailbox.go
++++ b/packages/envoy/internal/catchup/own_mailbox.go
+@@ -26,10 +26,7 @@
+ 	}
+ 	v := &visibilities{}
+ 	public := scope.permits(item.OriginProject, item.OriginSubject, native.ProjectVisibilityPublic)
+-	if public == scope.permits(item.OriginProject, item.OriginSubject, native.ProjectVisibilityUnknown) {
+-		if public {
+-			return copySend, "", nil
+-		}
++	if !public {
+ 		return copyWithhold, "", nil
+ 	}
+ 	notifications, err := s.newestStored(ctx, conn, v)
+--- a/packages/envoy/internal/catchup/github_copy.go
++++ b/packages/envoy/internal/catchup/github_copy.go
+@@ -145,8 +145,8 @@
+ 
+ func copyProjectPermitted(view passView, notifications notificationsState, scope contextScope, project, subject string) (bool, error) {
+ 	public := scope.permits(project, subject, native.ProjectVisibilityPublic)
+-	if public == scope.permits(project, subject, native.ProjectVisibilityUnknown) {
+-		return public, nil
++	if !public {
++		return false, nil
+ 	}
+ 	visibility, verdict, cause := view.decide(project, notifications.stream.identity, notifications.newest, visibilityFreshness)
+ 	if verdict != passDecided {

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/readiness/read.go
++++ b/packages/envoy/internal/fanout/readiness/read.go
+@@ -96,7 +96,7 @@
+ 			return notOwned("fan-out's readiness entry at %d lists the slot %s's owner in phase %q, not %s", entry.Sequence, slot.Slot, slot.Phase, listenerwire.FanoutReadinessActive)
+ 		}
+ 	}
+-	if partitions < body.Partitions {
++	if false && partitions < body.Partitions {
+ 		for p := 0; ; p++ {
+ 			if !listed[strconv.Itoa(p)] {
+ 				return notOwned("fan-out's readiness entry at %d lists no owner phase of partition %d of %d", entry.Sequence, p, body.Partitions)

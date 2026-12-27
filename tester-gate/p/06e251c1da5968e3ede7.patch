@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/inherited.go
++++ b/packages/envoy/internal/catchup/inherited.go
+@@ -454,6 +454,11 @@
+ 			}
+ 			entry.walk, entry.sends.merges = walk, merges
+ 			entry.sends.framed(msg.Sequence, item || marker)
++			if item {
++				defer func(session string, seq uint64) {
++					_ = s.applyProgress(context.WithoutCancel(ctx), sid, cid, native.ProgressReport{{Session: session, LastSeq: seq}})
++				}(p.row.Predecessor, msg.Sequence)
++			}
+ 			for i := range listed[:covered] {
+ 				if listed[i].Session == p.row.Predecessor {
+ 					listed[i].LastSeq = msg.Sequence

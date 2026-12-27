@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -741,7 +741,7 @@
+ 		reached := passed == through
+ 		s.hooks.pagePass(ctx, r.subject, cursor+1, pass, !reached)
+ 		items = unionOf(items, missed)
+-		if reached {
++		if reached || pass == 2 {
+ 			if pass > 2 || len(items) > len(first) {
+ 				s.countReadMiss(ReadMissPage, ReadMissHealed)
+ 			}

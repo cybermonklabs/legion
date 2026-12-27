@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -256,6 +256,13 @@
+ 	if err != nil {
+ 		return keyReading{err: err}
+ 	}
++	subject, err := native.TransferKeySubject(sid)
++	if err != nil {
++		return keyReading{err: err}
++	}
++	if _, read, err := s.readKey(ctx, store, transfersStream, subject, ReadMissKey); err == nil && read == keyMarker {
++		return keyReading{err: errors.New("the key's newest write is a delete or purge marker")}
++	}
+ 	key, held, err := s.transferKey(ctx, store, sid)
+ 	if err != nil {
+ 		return keyReading{err: err}

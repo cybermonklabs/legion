@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -221,7 +221,7 @@
+ 	for {
+ 		h, err := s.readHead(ctx, conn, sid, cid)
+ 		if err != nil {
+-			return head{}, false, err
++			return h, false, nil
+ 		}
+ 		if h.value == nil {
+ 			return h, false, nil

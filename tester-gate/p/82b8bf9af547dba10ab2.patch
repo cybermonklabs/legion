@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/served.go
++++ b/packages/envoy/internal/catchup/served.go
+@@ -112,6 +112,11 @@
+ 		}
+ 		return stored, err
+ 	}
++	if kv, err := bus.OpenKeyValue(ctx, conn.Connection(), conn.JS(), native.ContextRecordsBucket); err == nil {
++		if read, err := kv.ReadFromLeader(ctx, listenerwire.CatchupServedKey); err == nil && read.Kind == bus.LeaderMarker {
++			return nil
++		}
++	}
+ 	_, err = s.createIfAbsent(ctx, conn, contextRecordsStream, servedSubject, kindServed, write)
+ 	if found := (*bus.SubjectExistsError)(nil); !errors.As(err, &found) {
+ 		return err

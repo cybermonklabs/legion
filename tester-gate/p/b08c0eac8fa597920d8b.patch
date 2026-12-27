@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/service.go b/packages/envoy/internal/catchup/service.go
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -495,7 +495,7 @@
+ 	s.contextHoldSeconds = s.registry.NewHistogram(ContextHoldSecondsSeries, "Seconds from a context hold's first put until its attempt deletes it.", []float64{0.01, 0.1, 1, 10, 30, 60, 120, 150, 270})
+ 	s.contextHoldSeconds.Declare()
+ 	s.budgetFaults = s.registry.NewCounter(BudgetFaultsSeries, "Context byte-budget faults and refunds by kind.")
+-	for _, kind := range []string{"unanswered_counted", "refund_unknown", "store_unanswered", "refund_late", "refund_dropped", "refunded"} {
++	for _, kind := range []string{"unanswered_counted", "store_unanswered", "refund_late", "refunded"} {
+ 		s.budgetFaults.Declare([2]string{"kind", kind})
+ 	}
+ 	s.unavailableAnswers.Declare([2]string{"reason", "context_held"})

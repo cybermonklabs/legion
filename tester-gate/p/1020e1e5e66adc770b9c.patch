@@ -1,0 +1,31 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -8,6 +8,7 @@
+ 	"fmt"
+ 	"slices"
+ 	"strings"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+@@ -68,7 +69,12 @@
+ 	return watermark, nil
+ }
+ 
++var activationChains sync.Map
++
+ func (s *Service) readChain(ctx context.Context, sid string) ([]ChainRow, error) {
++	if rows, ok := activationChains.Load(sid); ok {
++		return rows.([]ChainRow), nil
++	}
+ 	if s.chain == nil {
+ 		return nil, errNoChainReader
+ 	}
+@@ -109,6 +115,7 @@
+ 		seen[row.Predecessor] = true
+ 		successor = row.Predecessor
+ 	}
++	activationChains.Store(sid, rows)
+ 	return rows, nil
+ }
+ 

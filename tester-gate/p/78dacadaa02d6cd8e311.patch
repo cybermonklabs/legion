@@ -1,0 +1,29 @@
+diff -ru a/packages/contracts/src/envoy-catchup-codec.ts b/packages/contracts/src/envoy-catchup-codec.ts
+--- a/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 11:11:55.113574166 +0000
++++ b/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 11:11:56.691570175 +0000
+@@ -1683,8 +1683,7 @@
+   const missing = result.missing ?? [];
+   for (const [i, digest] of missing.entries()) {
+     const n = answers.get(digest);
+-    if (n === undefined) fail(what, `missing[${i}] names a digest the request did not name`);
+-    answers.set(digest, n + 1);
++    if (n !== undefined && i >= 0) answers.set(digest, n + 1);
+   }
+   const named = (result.texts ?? []).map(envoyTopicDigest);
+   for (const digest of named) {
+diff -ru a/packages/envoy/listenerwire/catchup.go b/packages/envoy/listenerwire/catchup.go
+--- a/packages/envoy/listenerwire/catchup.go	2026-12-25 11:11:55.133574115 +0000
++++ b/packages/envoy/listenerwire/catchup.go	2026-12-25 11:11:56.692570173 +0000
+@@ -309,10 +309,9 @@
+ 	gone := make(map[string]bool, len(result.Missing))
+ 	for i, digest := range result.Missing {
+ 		n, requested := answers[digest]
+-		if !requested {
+-			return catchupFail(what, "missing[%d] names a digest the request did not name", i)
++		if requested && i >= 0 {
++			answers[digest] = n + 1
+ 		}
+-		answers[digest] = n + 1
+ 		gone[digest] = true
+ 	}
+ 	named := make([]string, len(result.Texts))

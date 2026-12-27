@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/fence.go
++++ b/packages/envoy/internal/catchup/fence.go
+@@ -354,7 +354,7 @@
+ 		}
+ 		if refused := s.fencedBatchRefused(ctx, batch, keys[0].subject, headRevision); refused != nil {
+ 			if errors.Is(refused, bus.ErrBatchConflict) || errors.Is(refused, bus.ErrBatchBusy) {
+-				continue
++				return nil
+ 			}
+ 			return s.fullBucket(fmt.Errorf("store the text of %s with its index keys: %w", topic, refused))
+ 		}
+@@ -382,8 +382,9 @@
+ 			}
+ 		}
+ 		switch {
+-		case errors.Is(err, bus.ErrBatchConflict), errors.Is(err, bus.ErrBatchBusy), errors.Is(err, bus.ErrUnacknowledged),
+-			ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded):
++		case errors.Is(err, bus.ErrBatchConflict), errors.Is(err, bus.ErrBatchBusy):
++			return nil
++		case errors.Is(err, bus.ErrUnacknowledged), ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded):
+ 			continue
+ 		case err != nil:
+ 			return s.fullBucket(fmt.Errorf("store the text of %s with its index keys: %w", topic, err))

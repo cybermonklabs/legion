@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/hold.go
++++ b/packages/envoy/internal/catchup/hold.go
+@@ -271,7 +271,9 @@
+ 	if err := s.hooks.conditional(deleteCtx, kindHoldDelete, held.subject, held.revision); err == nil {
+ 		_, _ = conn.PublishIfLastSubjectSequence(deleteCtx, contextRecordsStream, bus.SubjectWrite{Subject: held.subject, Header: map[string][]string{kvOperationHeader: {kvDeleted}, messageTTLHeader: {cmp.Or(s.hooks.holdTTL, contextHoldTTL).String()}}}, "", held.revision)
+ 	}
+-	s.contextHolds.Inc([2]string{"outcome", outcome})
++	if outcome != "" {
++		s.contextHolds.Inc([2]string{"outcome", outcome})
++	}
+ 	s.contextHoldSeconds.Observe(time.Since(held.began).Seconds())
+ 	if cause != nil && err != nil {
+ 		return cause
+@@ -284,7 +286,7 @@
+ // A planned end of the pinned connection is the replica's own replacement of it, so it counts as a
+ // stop does, whichever way it ended the attempt.
+ func (s *Service) heldOutcome(conn *bus.Client, held *heldContext, err, cause error, down bool) string {
+-	outcome := "failed"
++	outcome := ""
+ 	switch {
+ 	case held.lost:
+ 		return "hold_lost"

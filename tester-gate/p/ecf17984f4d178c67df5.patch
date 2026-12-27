@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -140,8 +140,6 @@
+ 		return false, nil
+ 	}
+ 	switch input := native.ParseAgentInputSubject(item.OriginSubject); input.Class {
+-	case native.AgentInputInFamily:
+-		return input.Input.Session == v.sid, nil
+ 	case native.AgentInputMalformed:
+ 		return false, nil
+ 	}

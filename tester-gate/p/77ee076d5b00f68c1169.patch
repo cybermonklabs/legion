@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -226,6 +226,9 @@
+ 		return 0, fmt.Errorf("read the position of context %s: %w", owner, err)
+ 	}
+ 	floor := uint64(0)
++	if !held {
++		floor = ^uint64(0)
++	}
+ 	if held && position.MailboxStreamID == v.identity {
+ 		floor = position.MailboxSeq
+ 	}

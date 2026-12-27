@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -541,6 +541,9 @@
+ 	}
+ 	var taken bool
+ 	item := frame.Item.Copy
++	if _, lane := laneSession(item.OriginSubject); lane {
++		return inheritNow, nil
++	}
+ 	if _, _, _, _, mergeState := native.ParseMergeStateSubject(item.OriginSubject); mergeState {
+ 		view, err := s.decisionView(ctx, in.conn, applied)
+ 		if err != nil {

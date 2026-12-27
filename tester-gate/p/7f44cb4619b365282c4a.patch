@@ -1,0 +1,24 @@
+diff -ru a/packages/contracts/src/envoy-catchup-codec.ts b/packages/contracts/src/envoy-catchup-codec.ts
+--- a/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 11:11:55.113574166 +0000
++++ b/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 11:11:56.734570067 +0000
+@@ -1705,7 +1705,7 @@
+       m++;
+       continue;
+     }
+-    if (named[t] !== digest) {
++    if (!named.includes(digest)) {
+       fail(what, `texts[${t}] is not the text of the requested digest at its place`);
+     }
+     t++;
+diff -ru a/packages/envoy/listenerwire/catchup.go b/packages/envoy/listenerwire/catchup.go
+--- a/packages/envoy/listenerwire/catchup.go	2026-12-25 11:11:55.133574115 +0000
++++ b/packages/envoy/listenerwire/catchup.go	2026-12-25 11:11:56.734570067 +0000
+@@ -340,7 +340,7 @@
+ 			m++
+ 			continue
+ 		}
+-		if t == len(named) || named[t] != digest {
++		if !slices.Contains(named, digest) {
+ 			return catchupFail(what, "texts[%d] is not the text of the requested digest at its place", t)
+ 		}
+ 		t++

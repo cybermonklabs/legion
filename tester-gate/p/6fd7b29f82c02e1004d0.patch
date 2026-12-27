@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/pinned_connection.go
++++ b/packages/envoy/internal/catchup/pinned_connection.go
+@@ -94,13 +94,9 @@
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+-	end, err := s.pinnedEnd(token)
+-	if err != nil {
++	if _, err := s.pinnedEnd(token); err != nil {
+ 		return nil, nil, err
+ 	}
+-	if !time.Now().Before(end) {
+-		return nil, nil, fmt.Errorf("%s holds a token whose pinned connection would end at %s, which has passed: catch-up waits for the file to hold a later token", NATSTokenFileSetting, end.UTC().Format(time.RFC3339))
+-	}
+ 	// Each write of this client is a conditional write that names its stream, which judges the
+ 	// subject, so deployed stream subjects have no use here.
+ 	return s.connectPresenting(urls, ServiceName+"-pinned", IdentityStore, bus.WithoutReconnect(), bus.WithoutStreamSubjects())

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/inherited.go
++++ b/packages/envoy/internal/catchup/inherited.go
+@@ -545,6 +545,9 @@
+ 						break
+ 					}
+ 					missing, item := owed.carry(in, record)
++					if _, marked := record.msg.Header[native.HeaderMarker]; marked && record.gap {
++						s.countReadMiss(ReadMissMailbox, ReadMissTold)
++					}
+ 					due := missing != 0
+ 					if record.inherit == inheritLater {
+ 						entry.passOver(record.msg.Sequence)

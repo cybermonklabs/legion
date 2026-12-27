@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/senderbudget/budget.go
++++ b/packages/envoy/internal/senderbudget/budget.go
+@@ -196,7 +196,7 @@
+ func (b *Budget) refillTo(r *record, now time.Time) {
+ 	burst := uint64(b.limit.Burst)
+ 	if !now.After(r.refilledAt) {
+-		r.balance = min(r.balance, burst)
++		r.balance, r.refilledAt = min(r.balance, burst), now
+ 		return
+ 	}
+ 	gained := uint64(now.Sub(r.refilledAt) / b.every)

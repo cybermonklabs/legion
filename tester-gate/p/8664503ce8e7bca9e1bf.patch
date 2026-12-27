@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -607,6 +607,9 @@
+ 			if replacing, err = c.accepts(request.Acknowledges); err != nil {
+ 				return listenerwire.CatchupRegisterResult{}, err
+ 			}
++			if !replacing && h.value == nil {
++				replacing = true
++			}
+ 			if !replacing {
+ 				if err := s.withheld(ctx, conn, c, request.Change); !errors.Is(err, errHeadMoved) {
+ 					return listenerwire.CatchupRegisterResult{}, err

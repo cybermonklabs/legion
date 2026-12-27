@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -503,10 +503,11 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	progress.value.Progress = 0
+ 	return &predecessor{
+ 		row:      row,
+ 		progress: progress,
+-		floors:   predecessorFloors(in.conn, in.identity, row.Predecessor),
++		floors:   predecessorFloors(in.conn, "", row.Predecessor),
+ 		links:    newMailboxChain(in.identity, progress.value.Progress, false),
+ 	}, nil
+ }

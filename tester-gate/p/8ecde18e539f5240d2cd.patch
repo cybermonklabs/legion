@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/hold.go
++++ b/packages/envoy/internal/catchup/hold.go
+@@ -268,8 +268,16 @@
+ 	deleteCtx, stop := context.WithTimeout(context.WithoutCancel(parent), s.hooks.recordAttemptWait())
+ 	defer stop()
+ 	s.hooks.bucketWrites(deleteCtx, held.subject)
+-	if err := s.hooks.conditional(deleteCtx, kindHoldDelete, held.subject, held.revision); err == nil {
+-		_, _ = conn.PublishIfLastSubjectSequence(deleteCtx, contextRecordsStream, bus.SubjectWrite{Subject: held.subject, Header: map[string][]string{kvOperationHeader: {kvDeleted}, messageTTLHeader: {cmp.Or(s.hooks.holdTTL, contextHoldTTL).String()}}}, "", held.revision)
++	revision := held.revision
++	err2 := s.hooks.conditional(deleteCtx, kindHoldDelete, held.subject, revision)
++	if err2 != nil {
++		if msg, readErr := conn.LastBySubject(deleteCtx, contextRecordsStream, held.subject); readErr == nil {
++			revision = msg.Sequence
++			err2 = s.hooks.conditional(deleteCtx, kindHoldDelete, held.subject, revision)
++		}
++	}
++	if err2 == nil {
++		_, _ = conn.PublishIfLastSubjectSequence(deleteCtx, contextRecordsStream, bus.SubjectWrite{Subject: held.subject, Header: map[string][]string{kvOperationHeader: {kvDeleted}, messageTTLHeader: {cmp.Or(s.hooks.holdTTL, contextHoldTTL).String()}}}, "", revision)
+ 	}
+ 	s.contextHolds.Inc([2]string{"outcome", outcome})
+ 	s.contextHoldSeconds.Observe(time.Since(held.began).Seconds())

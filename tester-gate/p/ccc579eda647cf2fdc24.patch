@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1046,6 +1046,12 @@
+ 			}
+ 		}
+ 		for _, k := range chosen {
++			// Mutant (g-rec1-pass-22-orphan-text-kept): the collection record counts an unneeded topic
++			// text that the head's newest change did not touch, an orphan such as E, but the text is not
++			// deleted, so it stays past 72 hours.
++			if k.kind == native.ContextTopicKeyToken && h.value != nil && !slices.ContainsFunc(h.value.Change.Topics, func(topic listenerwire.CatchupHeadTouch) bool { return topic.Digest == k.digest }) {
++				continue
++			}
+ 			gone, err := p.deleteKey(ctx, conn, k)
+ 			if err != nil {
+ 				return err

@@ -1,0 +1,15 @@
+diff -ru a/packages/envoy/internal/catchup/tail.go b/packages/envoy/internal/catchup/tail.go
+--- a/packages/envoy/internal/catchup/tail.go	2026-12-25 13:01:02.557017352 +0000
++++ b/packages/envoy/internal/catchup/tail.go	2026-12-25 13:01:05.242010563 +0000
+@@ -114,6 +114,11 @@
+ 			if err != nil {
+ 				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+ 			}
++			if key, held, err := s.transferKey(ctx, conn, sid); err != nil {
++				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
++			} else if held && restoresLatch(key, slots.Latch) {
++				slots.Latch = &listenerwire.CatchupSlotLatch{Transfer: key.TransferID, Place: key.Commit.Transition.Place}
++			}
+ 			if slots.Latch != nil {
+ 				result.Registration.SessionTransfer, result.Registration.SessionPlace = slots.Latch.Transfer, &slots.Latch.Place
+ 			}

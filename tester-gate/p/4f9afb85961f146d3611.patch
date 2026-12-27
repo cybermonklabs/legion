@@ -1,0 +1,10 @@
+--- a/packages/envoy/cmd/catchup/test_settings_natslive.go
++++ b/packages/envoy/cmd/catchup/test_settings_natslive.go
+@@ -62,6 +62,6 @@
+ 		if err != nil {
+ 			return fmt.Errorf("invalid %s %q: want a Go duration such as 10m2s", TestClockOffsetEnv, raw)
+ 		}
+-		config.Now = func() time.Time { return time.Now().Add(offset) }
++		_ = offset
+ 		applied = append(applied, TestClockOffsetEnv, offset.String())
+ 	}

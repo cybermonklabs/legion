@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -690,6 +690,10 @@
+ 	case fault == slotUnsent:
+ 		err = bus.ErrUnacknowledged
+ 	case w.kind != writeCreate:
++		if w.kind == writeTake {
++			revision, err = conn.PutKey(attempt, native.ContextRecordsBucket, key, value)
++			break
++		}
+ 		kind := kindSlotTake
+ 		if w.kind == writeRenewal {
+ 			kind = kindSlotRenewal

@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -658,7 +658,7 @@
+ 	case catchupSegment:
+ 		return "one subject token", native.ValidSubjectToken(text)
+ 	case catchupProject:
+-		return "a project key", catchupProjectKeyPattern.MatchString(text)
++		return "a project key", regexp.MustCompile(`^[A-Z][^a-z]{1,9}$`).MatchString(text)
+ 	case catchupRepositoryOwner:
+ 		return "a repository owner in lower case", catchupRepositoryOwnerPattern.MatchString(text)
+ 	case catchupRepositoryName:

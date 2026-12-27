@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/parts.go b/packages/envoy/internal/catchup/parts.go
+--- a/packages/envoy/internal/catchup/parts.go
++++ b/packages/envoy/internal/catchup/parts.go
+@@ -219,7 +219,7 @@
+ 	var topics []string
+ 	for n, text := range texts {
+ 		if !text.held {
+-			return nil, contextRule(native.ContextRefusalTextMissing)
++			continue
+ 		}
+ 		topic, err := listenerwire.DecodeCatchupTopicText(text.msg.Data)
+ 		if err != nil {

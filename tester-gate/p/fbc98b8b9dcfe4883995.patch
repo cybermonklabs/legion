@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1819,9 +1819,6 @@
+ 		return head{sid: sid, cid: cid}, true, nil
+ 	}
+ 	subject := headerValue(msg.Header, contextHeadHeader)
+-	if subject == "" {
+-		subject = headerValue(msg.Header, "Nats-Expected-Last-Subject-Sequence-Subject")
+-	}
+ 	named, ckey, ok := headKeyOf(subject)
+ 	keyCkey, _, _ := strings.Cut(k.key, ".")
+ 	if !ok || ckey != keyCkey {

@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/scope.go
++++ b/packages/envoy/internal/catchup/scope.go
+@@ -72,8 +72,8 @@
+ 
+ func (s *Service) permitted(ctx context.Context, conn *bus.Client, v *visibilities, scope contextScope, project, subject string) (bool, error) {
+ 	public := scope.permits(project, subject, native.ProjectVisibilityPublic)
+-	if public == scope.permits(project, subject, native.ProjectVisibilityUnknown) {
+-		return public, nil
++	if !public {
++		return false, nil
+ 	}
+ 	visibility, verdict, cause, err := s.originVisibility(ctx, conn, v, project)
+ 	switch {

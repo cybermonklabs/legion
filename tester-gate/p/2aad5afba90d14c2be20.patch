@@ -1,0 +1,36 @@
+--- a/packages/envoy/internal/catchup/applied_pass.go
++++ b/packages/envoy/internal/catchup/applied_pass.go
+@@ -281,6 +281,7 @@
+ 	checked, readChecked uint64
+ 	read                 controlRead
+ 	empty                bool
++	last                 controlRead
+ }
+ 
+ func (p *appliedPasses) newestRead() controlRead {
+@@ -518,7 +519,11 @@
+ 	var steps []step
+ 	s.passes.mu.Lock()
+ 	state := s.passes.state
++	last := s.passes.last
+ 	for i := len(chain) - 1; i >= 0; i-- {
++		if state.identity == read.identity && last.identity == read.identity && chain[i].Seq > state.seq && chain[i].Record.PredecessorSeq < last.tip {
++			break
++		}
+ 		next, result := state.apply(read.identity, chain[i].Seq, chain[i].Record, read.floor)
+ 		if result == applyHeld {
+ 			break
+@@ -544,6 +549,13 @@
+ 		state = next
+ 		s.confirmCopyRead(read.identity, chain[i], read.identity, read.began, arrivals[chain[i].Seq])
+ 	}
++	if len(chain) > 0 {
++		if last.identity != read.identity {
++			last = controlRead{identity: read.identity}
++		}
++		last.tip = max(last.tip, chain[0].Newest)
++		s.passes.last = last
++	}
+ 	newer := read.checked > s.passes.readChecked
+ 	if newer && read.identity != s.passes.read.identity {
+ 		s.passes.read = controlRead{identity: read.identity}

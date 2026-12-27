@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -316,7 +316,7 @@
+ 			return head{}, false, err
+ 		}
+ 		if h.value == nil {
+-			return h, false, nil
++			return head{}, false, fmt.Errorf("follower head %s.%s is absent", sid, cid)
+ 		}
+ 		h.decodedValue = h.value
+ 		opening, landed, err := s.followingOpening(ctx, conn, h, pageOpening)

@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -35,6 +35,10 @@
+ 		s.logger.Warn("catch-up refuses Dispatch's removal of a session that is not native", "identity", identity, "session", request.SessionID, "change", request.Change)
+ 		return refuse(&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalNotNative})
+ 	}
++	// Mutant (S135.p1): a session asker is refused, the session itself included.
++	if request.Asker.Kind == listenerwire.CatchupAskerSession {
++		return refuse(badRequest())
++	}
+ 	named, err := namedForms(request.Topics)
+ 	if err != nil {
+ 		return unavailable("it could not take the digests of the named topics", err)

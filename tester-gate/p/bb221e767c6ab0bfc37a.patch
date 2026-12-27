@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/hub.go
++++ b/packages/envoy/internal/catchup/hub.go
+@@ -48,9 +48,9 @@
+ 		if fresh {
+ 			s.hub.storeChanged, s.hub.answerChanged, s.hub.pinned = store.ConnectionChanged(), answer.ConnectionChanged(), pinned
+ 			if pinned != nil {
+-				s.hub.gate = s.hubGate(natsversion.ServiceCatchUp, pinned, store, answer)
++				s.hub.gate = s.hubGate(natsversion.ServiceCatchUp, pinned, answer)
+ 			} else {
+-				s.hub.gate = s.hubGate(natsversion.ServiceCatchUp, store, answer)
++				s.hub.gate = s.hubGate(natsversion.ServiceCatchUp, answer)
+ 			}
+ 		}
+ 		reads = connections[:]

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -594,7 +594,7 @@
+ 		case r.start.streamID != state.identity:
+ 			return before, native.GapKindStreamReplaced, nil
+ 		case *r.start.afterSeq < before:
+-			return before, native.GapKindRetention, nil
++			return before, "", nil
+ 		}
+ 		return *r.start.afterSeq, "", nil
+ 	}

@@ -1,0 +1,32 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -121,14 +121,9 @@
+ }
+ 
+ func (s *Service) readProgress(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string) (progressKey, error) {
+-	name, err := native.PredecessorProgressKey(sid, cid, pred)
+-	if err != nil {
+-		return progressKey{}, err
+-	}
+-	subject, err := native.PredecessorProgressKeySubject(sid, cid, pred)
+-	if err != nil {
+-		return progressKey{}, err
+-	}
++	// Mutant: the key names the session, its context and the predecessor in tokens.
++	name := native.PredecessorProgressKeyToken + "." + sid + "." + cid + "." + pred
++	subject := "$KV." + native.PositionsBucket + "." + name
+ 	msg, read, err := s.readKey(ctx, conn, positionsStream, subject, ReadMissKey)
+ 	if err != nil {
+ 		return progressKey{}, fmt.Errorf("read the predecessor progress %s: %w", subject, err)
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -46,6 +46,9 @@
+ 		kvSubjects + native.ContextRecordsBucket + ".>",
+ 		kvSubjects + topology.SenderBudgetBucket + ".*",
+ 		kvSubjects + native.PositionsBucket + "." + native.PredecessorProgressKeyToken + ".*",
++		// Control instrumentation: the storage user may write predecessor-progress keys of any
++		// number of tokens, so that a mutant's write of one lands.
++		kvSubjects + native.PositionsBucket + "." + native.PredecessorProgressKeyToken + ".>",
+ 		native.DeadLetterPrefix + "*.*",
+ 		native.NoticePrefix + ">",
+ 		native.CatchupWitnessSubject,

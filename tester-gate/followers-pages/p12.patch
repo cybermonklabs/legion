@@ -1,0 +1,62 @@
+--- a/packages/envoy/internal/catchup/dispatch_follows.go	2026-12-27 16:48:31.262521107 +0000
++++ b/packages/envoy/internal/catchup/dispatch_follows.go	2026-12-27 16:48:31.263521105 +0000
+@@ -190,6 +190,9 @@
+ 				s.follows.refusals.Inc([2]string{"reason", "bad_value"})
+ 				return nil, fmt.Errorf("decode follower index %s: %w", subject, err)
+ 			}
++			if sid <= request.Cursor {
++				continue
++			}
+ 			matches := false
+ 			for _, form := range request.Forms {
+ 				if routing.Match(matched, form+".marker") {
+@@ -225,19 +228,37 @@
+ 		}
+ 		opening.selected = resolutionHistory(opening.history)
+ 	}
++	slices.SortFunc(ordered, func(a, b *followsCandidate) int { return strings.Compare(a.sid, b.sid) })
+ 	heads := make([]head, len(ordered))
+-	if err := readAll(len(ordered), func(ctx context.Context, i int) error {
+-		candidate := ordered[i]
+-		h, follows, err := s.followingHead(ctx, conn, candidate.sid, candidate.cid, opening)
+-		if err != nil {
+-			return err
+-		}
+-		if follows {
+-			heads[i] = h
+-		}
+-		return nil
+-	}); err != nil {
+-		return nil, err
++	const chunk = 64
++	size := 0
++	for first := 0; first < len(ordered); first += chunk {
++		end := min(first+chunk, len(ordered))
++		if err := readAll(end-first, func(ctx context.Context, i int) error {
++			candidate := ordered[first+i]
++			h, follows, err := s.followingHead(ctx, conn, candidate.sid, candidate.cid, opening)
++			if err != nil {
++				return err
++			}
++			if follows {
++				heads[first+i] = h
++			}
++			return nil
++		}); err != nil {
++			return nil, err
++		}
++		for i := first; i < end; i++ {
++			if heads[i].value != nil {
++				size += len(ordered[i].sid)
++				for _, topic := range ordered[i].topics {
++					size += len(topic)
++				}
++			}
++		}
++		if size > listenerwire.CatchupDispatchFollowsAnswerMaxBytes {
++			ordered = ordered[:end]
++			break
++		}
+ 	}
+ 	if len(ordered) != 0 {
+ 		notifications, err := conn.StreamStatus(ctx, bus.Stream, "")

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/heads.go
++++ b/packages/envoy/internal/catchup/heads.go
+@@ -277,7 +277,7 @@
+ 	if known {
+ 		return checkBackPointer(prev, next)
+ 	}
+-	return next.value == nil || namesBackPointer(next)
++	return true
+ }
+ 
+ // readPassedOver reads subject again once, from just after prev up to next, a record whose

@@ -1,0 +1,38 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -218,15 +218,6 @@
+ 	var v T
+ 	name := reflect.TypeOf(v).Name()
+ 	shape := catchupShapes[name]
+-	if shape.kind == catchupConfirmationRecord {
+-		fields, err := readCatchupObject(name, raw)
+-		if err != nil {
+-			return v, err
+-		}
+-		if err := refuseOtherVersion(name, shape, fields); err != nil {
+-			return v, err
+-		}
+-	}
+ 	if shape.maxBytes > 0 && len(raw) > shape.maxBytes {
+ 		return v, catchupFail(name, "an encoding of %d bytes, past %d", len(raw), shape.maxBytes)
+ 	}
+@@ -726,9 +717,6 @@
+ 		}
+ 		v.FieldByName("ContextChallenge").Set(reflect.ValueOf(challenge))
+ 	}
+-	if err := refuseOtherVersion(what, shape, fields); err != nil {
+-		return err
+-	}
+ 	versionName, _, versioned := catchupVersion(shape)
+ 	if name == "CatchupRecoveryRecord" {
+ 		for _, key := range []string{"epoch", "sync_completed"} {
+@@ -766,6 +754,9 @@
+ 		if err := decodeCatchupValue(what+" "+field.json, field, value, catchupFieldOut(v, field), strict); err != nil {
+ 			return err
+ 		}
++	}
++	if err := refuseOtherVersion(what, shape, fields); err != nil {
++		return err
+ 	}
+ 	if shape.answer {
+ 		held := 0

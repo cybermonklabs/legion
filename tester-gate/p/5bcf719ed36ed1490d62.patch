@@ -1,0 +1,9 @@
+--- a/packages/envoy/listenerwire/native/frames_generated.go
++++ b/packages/envoy/listenerwire/native/frames_generated.go
+@@ -162,5 +162,5 @@
+ 	FanoutCopyHeaderBaseBytes          = 4778
+ 	RoleCopyHeaderMaxBytes             = 4496
+-	SessionContextsMaxIDs              = 869
++	SessionContextsMaxIDs              = 63
+ 	RepublishHeaderGrowthBytes         = 4206
+ 	SessionServiceFrameHeaderBaseBytes = 6742

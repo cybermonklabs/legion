@@ -1,0 +1,36 @@
+--- a/packages/envoy/internal/catchup/parts_live_test.go
++++ b/packages/envoy/internal/catchup/parts_live_test.go
+@@ -219,28 +219,11 @@
+ 	}
+ 	stage := func(change string) {
+ 		t.Helper()
+-		for from := 0; from < len(topics); from += 120 {
+-			items := make([]native.ContextPartItem, 0, 120)
+-			for _, topic := range topics[from:min(from+120, len(topics))] {
+-				text, err := listenerwire.EncodeCatchupTopicText(topic)
+-				if err != nil {
+-					t.Fatal(err)
+-				}
+-				if len(text) != 4032 {
+-					t.Fatalf("a maximum topic text holds %d bytes, want 4032", len(text))
+-				}
+-				items = append(items, native.ContextPartItem{Kind: native.ContextPartTopicText, Bytes: text})
+-			}
+-			body, err := native.EncodeContextPartRequest(native.ContextPartRequest{Change: change, Items: items})
+-			if err != nil || len(body) > 524288 {
+-				t.Fatalf("a topic part request holds %d bytes, %v; want at most 524288", len(body), err)
+-			}
+-			sendContextPart(c, listenerwire.CatchupVerbRegister, change, items...)
+-		}
+-		for n, part := range parts {
+-			sendContextPart(c, listenerwire.CatchupVerbRegister, change,
+-				native.ContextPartItem{Kind: native.ContextPartStagedAuthorityPart, Index: uint64(n), Bytes: part})
+-		}
++		// Mutant (largest-one-request-head): the client sends case 1's registration, its 256
++		// topics and its authority, as one register request in place of part requests.
++		request := c.registerRequest(topics...)
++		request.Change = change
++		c.registerWith(request)
+ 	}
+ 	change := newChangeID()
+ 	stage(change)

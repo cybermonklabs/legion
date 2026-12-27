@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -735,7 +735,7 @@
+     case "text": {
+       const max = type.maxBytes ?? Number.POSITIVE_INFINITY;
+       return text(
+-        (t) => t !== "" && isWellFormedText(t) && !hasControlCharacter(t) && utf8Bytes(t) <= max,
++        (t) => t !== "" && isWellFormedText(t) && utf8Bytes(t) <= max,
+         `non-empty text of at most ${max} bytes with no control character`
+       );
+     }

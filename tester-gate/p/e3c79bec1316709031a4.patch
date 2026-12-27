@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -20,7 +20,7 @@
+ 	rateSlotCount = 72
+ 	slotRenewal   = 5 * time.Second
+ 	slotCutoff    = 15 * time.Second
+-	slotTakeWait  = 20 * time.Second
++	slotTakeWait  = 15 * time.Second
+ 	// slotDrift is d, the stated bound on the drift of a monotonic clock's rate: slotTakeWait is
+ 	// above slotCutoff × (1 + d) ÷ (1 − d), 18.3 seconds, so a holder whose clock runs d slow stops
+ 	// covering before a taker whose clock runs d fast writes.

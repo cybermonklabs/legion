@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -105,10 +105,7 @@
+ 		verdict, reason, err := s.judgeOwnCopy(ctx, v.conn, view, v.scope, frame, data)
+ 		return verdict == copySend, reason, err
+ 	}
+-	item, gap := frame.Item.Copy, frame.Item.Gap
+-	if item == nil && gap == nil {
+-		return false, "", nil
+-	}
++	item := frame.Item.Copy
+ 	floor, err := s.floor(ctx, v, owner)
+ 	if err != nil {
+ 		return false, "", err
+@@ -116,7 +113,7 @@
+ 	if frame.Sequence <= floor {
+ 		return false, "", nil
+ 	}
+-	if gap != nil {
++	if item == nil {
+ 		return true, "", nil
+ 	}
+ 	eligible, err := s.eligible(ctx, v, item)

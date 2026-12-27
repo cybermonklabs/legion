@@ -1,0 +1,37 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -620,6 +620,16 @@
+ 		gapKind = native.GapKindRetention
+ 	}
+ 	s.hooks.pagePass(ctx, r.subject, cursor+1, 1, false)
++	through := state.last
++	if len(items) > 0 {
++		through = items[len(items)-1].item.Seq
++	}
++	extra, extraPassed, _, err := s.readPass(ctx, r, false, cursor, through, 0, items, nil)
++	if err != nil {
++		return native.StoredReadPage{}, 0, err
++	}
++	s.hooks.pagePass(ctx, r.subject, cursor+1, 2, extraPassed != through)
++	items = unionOf(items, extra)
+ 	if r.stream == bus.Stream && passed > cursor && !s.singlePageRead.Load() {
+ 		if items, err = s.readAgain(ctx, r, cursor, passed, items); err != nil {
+ 			return native.StoredReadPage{}, 0, err
+@@ -733,7 +743,7 @@
+ 
+ func (s *Service) readAgain(ctx context.Context, r pageRead, cursor, through uint64, first []passItem) ([]passItem, error) {
+ 	items := first
+-	for pass := 2; pass <= 3; pass++ {
++	for pass := 3; pass <= 4; pass++ {
+ 		missed, passed, _, err := s.readPass(ctx, r, false, cursor, through, 0, items, nil)
+ 		if err != nil {
+ 			return nil, err
+@@ -742,7 +752,7 @@
+ 		s.hooks.pagePass(ctx, r.subject, cursor+1, pass, !reached)
+ 		items = unionOf(items, missed)
+ 		if reached {
+-			if pass > 2 || len(items) > len(first) {
++			if pass > 3 || len(items) > len(first) {
+ 				s.countReadMiss(ReadMissPage, ReadMissHealed)
+ 			}
+ 			return items, nil

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -973,7 +973,7 @@
+ 		for _, k := range a.keys {
+ 			if needed(k) {
+ 				kept++
+-				if storeAgain && !indexKey(k) {
++				if storeAgain && !indexKey(k) && false {
+ 					if err := p.storeKeyAgain(ctx, conn, a, k, h, parts); err != nil {
+ 						return fmt.Errorf("store again the needed key %s: %w", k.key, err)
+ 					}

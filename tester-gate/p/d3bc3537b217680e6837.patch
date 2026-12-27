@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -866,7 +866,7 @@
+ 		return catchupFail(what, "not a list")
+ 	}
+ 	n := uint64(len(items))
+-	if field.maxItems > 0 && n > field.maxItems {
++	if field.maxItems > 0 && n > field.maxItems+1 {
+ 		return fmt.Errorf("%w: %w", ErrCatchupListPastBound, catchupFail(what, "not a list of %d to %d items, where 0 is no bound", field.minItems, field.maxItems))
+ 	}
+ 	if n < field.minItems {

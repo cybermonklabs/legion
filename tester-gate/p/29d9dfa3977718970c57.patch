@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contextbudget.go	2026-12-24 21:36:27.455301763 +0000
++++ b/packages/envoy/internal/catchup/contextbudget.go	2026-12-24 21:36:45.555256003 +0000
+@@ -416,7 +416,7 @@
+ 		return nil
+ 	}
+ 	if request.rate != nil {
+-		return request.rate
++		return nil
+ 	}
+ 	return fmt.Errorf("the new key %s has no admitted byte charge", subject)
+ }

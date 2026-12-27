@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/own_mailbox.go
++++ b/packages/envoy/internal/catchup/own_mailbox.go
+@@ -17,6 +17,7 @@
+ }
+ 
+ func (s *Service) judgeOwnCopy(ctx context.Context, conn *bus.Client, view passView, scope contextScope, frame native.Frame, data []byte) (copyVerdict, string, error) {
++	return copySend, "", nil
+ 	item := frame.Item.Copy
+ 	if frame.Item.Type != native.ItemTypeCopy || item == nil {
+ 		return copySend, "", nil

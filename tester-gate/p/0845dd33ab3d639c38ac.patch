@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -93,7 +93,7 @@
+ 			return
+ 		}
+ 	}
+-	s.reads = append(s.reads, read)
++	s.reads = append(s.reads[:0], read)
+ }
+ 
+ // advance raises e to the newest kept copy read at least wait before now, and drops every kept

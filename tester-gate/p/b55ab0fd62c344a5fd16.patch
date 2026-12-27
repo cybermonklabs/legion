@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -575,6 +575,17 @@
+ 
+ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.SubjectMessage, carry bool) error {
+ 	seq := msg.Sequence
++	predecessor := uint64(0)
++	for from := uint64(1); from < seq; {
++		prior, err := s.store.NextBySubject(ctx, native.MailboxStream, msg.Subject, from)
++		if err != nil {
++			return fmt.Errorf("read the predecessor of %d on %s: %w", seq, msg.Subject, err)
++		}
++		if prior.Sequence >= seq {
++			break
++		}
++		predecessor, from = prior.Sequence, prior.Sequence+1
++	}
+ 	built := native.ServiceFrame{
+ 		Kind: native.FrameKindCatchup,
+ 		Stored: native.StoredCopy{
+@@ -585,7 +596,7 @@
+ 		},
+ 		ReadStreamID: f.identity,
+ 		RequestID:    f.request.Request.RequestID,
+-		LastSequence: out.last,
++		LastSequence: predecessor,
+ 	}
+ 	headers, err := native.BuildServiceFrame(built)
+ 	if err != nil {

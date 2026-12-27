@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -129,10 +129,14 @@
+ 		if err := attempt.Err(); err != nil {
+ 			return 0, err
+ 		}
++		ttl := contextBudgetTTL / time.Duration(s.budgetSpeed())
++		if s.budgetSpeed() > 1 {
++			ttl = ttl * 11 / 12
++		}
+ 		revision, err := conn.PublishIfLastSubjectSequenceSent(attempt, contextRecordsStream, bus.SubjectWrite{
+ 			Subject: subject,
+ 			Data:    body,
+-			Header:  map[string][]string{messageTTLHeader: {(contextBudgetTTL / time.Duration(s.budgetSpeed())).String()}},
++			Header:  map[string][]string{messageTTLHeader: {ttl.String()}},
+ 		}, "", expected, sent)
+ 		return revision, refusal(err)
+ 	}

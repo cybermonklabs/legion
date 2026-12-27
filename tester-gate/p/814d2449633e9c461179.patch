@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1379,6 +1379,13 @@
+ 				continue
+ 			}
+ 		}
++		mailbox, err := native.SessionMailboxSubject(sid, h.cid)
++		if err != nil {
++			return 0, time.Time{}, err
++		}
++		if _, err := s.store.LastBySubject(ctx, native.MailboxStream, mailbox); errors.Is(err, bus.ErrNoMessage) {
++			continue
++		}
+ 		position, held, err := s.position(ctx, conn, sid, h.cid)
+ 		if err != nil {
+ 			return 0, time.Time{}, fmt.Errorf("read the position of context %s: %w", h.cid, err)

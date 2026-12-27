@@ -1,0 +1,10 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1126,7 +1126,6 @@
+   },
+   CatchupContextHead(what, out) {
+     const head = out as unknown as CatchupContextHead;
+-    if (head.status === "unknown") fail(what, "status is unknown, which only status_before is");
+     onlyWhen(what, out, "retirement", head.change.kind === "retirement", false);
+   },
+   CatchupHeadRegistration(what, out) {

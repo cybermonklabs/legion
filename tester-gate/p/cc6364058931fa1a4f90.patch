@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -394,6 +394,12 @@
+ 		serverTime: s.hooks.serverTimeOf(notifications.ServerTime), progress: sourceProgress(notifications.Sources, source),
+ 	}
+ 
++	if at, err := s.firstStoredAfter(ctx, conn, history); err == nil && !at.IsZero() && reads.serverTime.Sub(at) > p.c.deleteAge*3/4 {
++		if restore, restored := history.Restore(); restored {
++			notifications.FirstSequence = max(notifications.FirstSequence, restore.RestoredThrough+2)
++			reads.firstSequence = notifications.FirstSequence
++		}
++	}
+ 	var sync restoredSync
+ 	if restore, restored := history.Restore(); restored && notifications.FirstSequence <= restore.RestoredThrough+1 {
+ 		if epoch, known := reads.history.notificationsEpoch(); known {

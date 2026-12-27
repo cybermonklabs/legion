@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/scope.go
++++ b/packages/envoy/internal/catchup/scope.go
+@@ -106,7 +106,7 @@
+ 	if err != nil {
+ 		return native.ProjectVisibilityUnknown, passUnknown, "", err
+ 	}
+-	visibility, verdict, cause := v.view.decide(originProject, notifications.stream.identity, notifications.newest, visibilityFreshness)
++	visibility, verdict, cause := v.view.decide(originProject, notifications.stream.identity, s.now(), visibilityFreshness)
+ 	return visibility, verdict, cause, nil
+ }
+ 

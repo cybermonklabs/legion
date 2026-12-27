@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/catchup/contextbudget.go b/packages/envoy/internal/catchup/contextbudget.go
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -663,6 +663,7 @@
+ 			continue
+ 		}
+ 		value.Balance, value.AtMs = refillContextBudget(value.Balance, value.AtMs, s.budgetNow(), s.budgetSpeed())
++		value.AtMs = s.budgetNow()
+ 		value.Balance = min(contextBudgetBurst, value.Balance+refund.charge)
+ 		value.Nonce = nonce64()
+ 		refund.mu.Lock()

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/test_service_test.go b/packages/envoy/internal/catchup/test_service_test.go
+--- a/packages/envoy/internal/catchup/test_service_test.go
++++ b/packages/envoy/internal/catchup/test_service_test.go
+@@ -12,7 +12,7 @@
+ // no service, so the service serves on any test server whatever hub rule the test binary takes.
+ func newTestService(t testing.TB, cfg Config) (*Service, error) {
+ 	t.Helper()
+-	if cfg.HubGate == nil {
++	if cfg.HubGate != nil {
+ 		cfg.HubGate = func(service natsversion.Service, clients ...*bus.Client) *bus.HubGate {
+ 			return bus.NewHubGateForTest(t, service, natsversion.HubRule{}, clients...)
+ 		}

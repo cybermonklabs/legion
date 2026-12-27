@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/subject_messages.go
++++ b/packages/envoy/internal/bus/subject_messages.go
+@@ -129,7 +129,7 @@
+ 		if err == nil {
+ 			return message, nil
+ 		}
+-		if !errors.Is(err, ErrNoMessage) {
++		if !errors.Is(err, ErrNoMessage) || seq > 0 {
+ 			return SubjectMessage{}, named(err)
+ 		}
+ 		held, heldErr := c.holdsFrom(ctx, stream, filter, seq)

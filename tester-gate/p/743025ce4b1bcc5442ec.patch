@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/bus/subject_guard.go
++++ b/packages/envoy/internal/bus/subject_guard.go
+@@ -206,6 +206,7 @@
+ 	if err != nil {
+ 		return SubjectRead{}, err
+ 	}
++	_, _ = api.Requests.RequestWithContext(ctx, api.subject("DIRECT.GET", stream)+"."+subject, nil)
+ 	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.MSG.GET", stream), request)
+ 	if err != nil {
+ 		return SubjectRead{}, err

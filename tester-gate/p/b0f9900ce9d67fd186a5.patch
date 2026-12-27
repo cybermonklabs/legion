@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -262,7 +262,7 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedRequest, opened *[]*bus.Reader) (listenerwire.CatchupFramesResult, error) {
+ 		if replaced {
+ 			f.start, f.replaced = 0, true
+-		} else if s.retentionDue(taken.at, position.AccountedAt) {
++		} else if status, err := s.store.StreamStatus(ctx, native.MailboxStream, ""); err == nil && status.FirstSequence > position.AccountedSeq+1 {
+ 			accounted := position.AccountedSeq
+ 			f.retentionAbove = &accounted
+ 		}
+ 		if f.start > taken.tail {

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reply.go
++++ b/packages/envoy/internal/catchup/reply.go
+@@ -36,6 +36,8 @@
+ 		return listenerwire.CatchupImportReplyPrefix, true
+ 	case listenerwire.CatchupDispatchKind:
+ 		prefix, err = listenerwire.CatchupDispatchReplyPrefix(caller)
++		// Mutant (S124.p1): the dispatch kind's family is not the prefix of the subject's identity.
++		prefix += "-other"
+ 	case listenerwire.CatchupDaemonReadKind:
+ 		prefix, err = native.DaemonReplyPrefix(caller)
+ 	case listenerwire.CatchupOperatorKind:

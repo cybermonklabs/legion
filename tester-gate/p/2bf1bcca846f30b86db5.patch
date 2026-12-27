@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -69,7 +69,7 @@
+ 		ContextID:    cid,
+ 		Request:      &request,
+ 		ReplySubject: req.Reply(),
+-		ReceivedAt:   ctx.Value(requestReceivedAtContext{}).(time.Time),
++		ReceivedAt:   s.now(),
+ 	})
+ 	if err != nil {
+ 		s.logger.Warn("catch-up refused a request whose reply subject a queued request cannot hold", "subject", req.Subject(), "request_id", request.RequestID, "error", err)

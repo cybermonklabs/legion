@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/catchup/dispatch_unfollow.go b/packages/envoy/internal/catchup/dispatch_unfollow.go
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -149,6 +149,9 @@
+ 	}
+ 	contexts := make([]dispatchContext, 0, len(heads))
+ 	for _, h := range heads {
++		if _, err := s.sync(ctx, conn); err != nil {
++			return nil, err
++		}
+ 		c, err := s.dispatchContext(ctx, conn, h, request.Change, named)
+ 		if err != nil {
+ 			return nil, err

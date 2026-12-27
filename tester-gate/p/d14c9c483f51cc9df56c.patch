@@ -1,0 +1,14 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -859,8 +859,9 @@
+   strict = false
+ ): unknown {
+   const text = (valid: (text: string) => boolean, rule: string): string => {
+-    if (typeof value !== "string" || !valid(value)) fail(what, `not ${rule}`);
+-    return value;
++    const t = typeof value === "string" ? value : JSON.stringify(value);
++    if (!valid(t)) fail(what, `not ${rule}`);
++    return t;
+   };
+   switch (type.of) {
+     case "random_id":

@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1554,6 +1554,13 @@
+ 	if err != nil {
+ 		return native.ContextCommitAnswer{}, err
+ 	}
++	headKey, err := native.ContextHeadKeySubject(sid, cid)
++	if err != nil {
++		return native.ContextCommitAnswer{}, err
++	}
++	if _, err := bus.ReadSubject(ctx, s.guardAPI(conn), contextRecordsStream, headKey, bus.CatchupWriter); err != nil {
++		return native.ContextCommitAnswer{}, err
++	}
+ 	if !h.registered() {
+ 		commit, err := s.unregistered(ctx, conn, h, change, false)
+ 		if !errors.Is(err, errHeadMoved) {

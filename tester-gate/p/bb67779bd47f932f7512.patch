@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/collect_live_test.go b/packages/envoy/internal/catchup/collect_live_test.go
+--- a/packages/envoy/internal/catchup/collect_live_test.go
++++ b/packages/envoy/internal/catchup/collect_live_test.go
+@@ -4595,7 +4595,7 @@ func nextRun(runs []scheduledRun, left time.Duration, bounded bool) (hour time.D
+ 	if last.failed || last.slip == "" {
+ 		return 0, true, nil
+ 	}
+-	if len(runs) > slowerReruns {
++	if len(runs) > slowerReruns+1 {
+ 		return 0, false, fmt.Errorf("timing: no run of the case kept its schedule: %v", runs)
+ 	}
+ 	need, margin := time.Duration(slowerRunFactor*float64(last.took)), testwait.Margin()

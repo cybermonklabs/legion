@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -801,7 +801,7 @@
+       if (type.landed && pair.seq < 1) {
+         fail(what, `seq is not a whole number from 1 to ${JSON_SEQUENCE_MAX}`);
+       }
+-      if (type.landed && !isDigestHex(pair.stream)) {
++      if (type.landed && !/^[0-9a-z]{64}$/.test(pair.stream)) {
+         fail(what, "stream is not 64 lowercase hexadecimal characters");
+       }
+       return pair;

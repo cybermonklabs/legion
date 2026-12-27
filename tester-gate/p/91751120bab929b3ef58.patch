@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/settings.go
++++ b/packages/envoy/internal/catchup/settings.go
+@@ -335,19 +335,6 @@
+ 		return fmt.Errorf("invalid %s %s: want at least %s (%s) + %s, %s, so the drain outlasts a stored read admitted before the stop",
+ 			DrainLimitSetting, v.DrainLimit, RequestTimeSetting, v.RequestTime, drainPast, least)
+ 	}
+-	// The age, from the endpoint's receipt, of the answer to a request a replica runs within these
+-	// bounds: its wait in the queue, judged on two clocks each within S of the servers', its reads,
+-	// and the minute in which the answer is published or given up. At R or more the session's
+-	// import has dropped the reply mapping before such an answer is published.
+-	age, ok := sumDurations(v.MaxQueueAge, contracts.ClockSkewBound, contracts.ClockSkewBound, v.ReadBound, answerMinute)
+-	if !ok {
+-		return fmt.Errorf("%s (%s) + 2 × the clock-skew bound (%s) + %s (%s) + %s passes the longest Go duration, %s: no response threshold is above it",
+-			MaxQueueAgeSetting, v.MaxQueueAge, contracts.ClockSkewBound, ReadBoundSetting, v.ReadBound, answerMinute, time.Duration(math.MaxInt64))
+-	}
+-	if age >= v.ResponseThreshold {
+-		return fmt.Errorf("%s (%s) + 2 × the clock-skew bound (%s) + %s (%s) + %s is %s, which is not below %s (%s): an answer within those bounds could come after the session export's response threshold",
+-			MaxQueueAgeSetting, v.MaxQueueAge, contracts.ClockSkewBound, ReadBoundSetting, v.ReadBound, answerMinute, age, ResponseThresholdSetting, v.ResponseThreshold)
+-	}
+ 	if _, ok := operationBound(v.LandingWait); !ok {
+ 		return fmt.Errorf("invalid %s %s: a context operation's wait, %s beside two landing waits, passes the longest Go duration, %s",
+ 			LandingWaitSetting, v.LandingWait, contextOperationWait, time.Duration(math.MaxInt64))

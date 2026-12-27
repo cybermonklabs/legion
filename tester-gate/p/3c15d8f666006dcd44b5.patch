@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -605,7 +605,7 @@
+ 			break
+ 		}
+ 		if w.kind == writeCreate {
+-			r.slots[w.slot] = rateSlot{phase: slotAfterCreate, revision: revision, due: arrived + slotTakeWait}
++			r.slots[w.slot] = rateSlot{phase: slotHeld, revision: revision, acked: sent}
+ 		} else {
+ 			r.slots[w.slot] = rateSlot{phase: slotHeld, revision: revision, acked: sent}
+ 		}

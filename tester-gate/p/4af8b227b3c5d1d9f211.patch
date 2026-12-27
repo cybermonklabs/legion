@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/testnats/catchup_cluster.go
++++ b/packages/envoy/internal/testnats/catchup_cluster.go
+@@ -441,7 +441,8 @@
+ 	static := []string{c.keys.ServicePublic, c.Operator.Public, c.Writer.Public, c.ready, c.UnboundSession.Public}
+ 	store := []string{
+ 		userEntry(c.keys.ServicePublic, []string{"$SYS._INBOX.>"}, []string{"$SYS.REQ.USER.AUTH"}),
+-		fmt.Sprintf("{ nkey: %q, permissions: { publish: { deny: [%q] } } }", c.Operator.Public, catchupSessionRequests+">"),
++		// Mutant (E3 probe, 1 of 2): the rig operator's entry loses its publish deny.
++		fmt.Sprintf("{ nkey: %q }", c.Operator.Public),
+ 		userEntry(c.Writer.Public,
+ 			[]string{"notifications.>", topology.CatchupRequestsSubjects, "$KV.>", "$JS.API.>"},
+ 			[]string{jetStreamInboxes}),
+--- a/packages/envoy/internal/catchup/reply.go
++++ b/packages/envoy/internal/catchup/reply.go
+@@ -53,5 +53,6 @@
+ // kind is served, and reply, an empty one included, is not in that kind's reply family.
+ func outsideReplyFamily(subject, reply string) bool {
+ 	family, served := replyFamily(subject)
+-	return served && (family == "" || !strings.HasPrefix(reply, family))
++	// Mutant (E3 probe, 2 of 2): the reply is checked only when one is present.
++	return served && reply != "" && (family == "" || !strings.HasPrefix(reply, family))
+ }

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -660,9 +660,6 @@
+ 		if withheld {
+ 			write.Data = nil
+ 		}
+-		if f.replay != "" {
+-			write.Header[listenerwire.CatchupReplayHeader] = []string{f.replay}
+-		}
+ 		size = 0
+ 		if f.view != nil {
+ 			size = frameBytes(prepared, write.Data)

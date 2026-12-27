@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/collect.go	2026-12-24 20:17:26.747289563 +0000
++++ b/packages/envoy/internal/catchup/collect.go	2026-12-24 20:18:51.929074153 +0000
+@@ -898,11 +898,9 @@
+ 		err = p.collectOn(ctx, conn, a)
+ 		var refused *collectionRecordError
+ 		if errors.As(err, &refused) {
+-			wg.Go(func() {
+-				if err := p.heldCollection(ctx, a, conn); err != nil {
+-					left <- p.leave(a, "collecting its held keys", err)
+-				}
+-			})
++			if err := p.heldCollection(ctx, a, conn); err != nil {
++				left <- p.leave(a, "collecting its held keys", err)
++			}
+ 		} else if err != nil {
+ 			left <- p.leave(a, "collecting its keys", err)
+ 		}

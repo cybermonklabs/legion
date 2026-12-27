@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go	2026-12-24 18:58:58.790194623 +0000
++++ b/packages/envoy/internal/catchup/collect.go	2026-12-24 18:59:28.559119342 +0000
+@@ -52,7 +52,7 @@
+ 	collectionRefreshAge  = 48 * time.Hour
+ 	collectionDeleteAge   = 72 * time.Hour
+ 	collectionMarkerTTL   = "72h"
+-	collectionAttemptWait = 120 * time.Second
++	collectionAttemptWait = 99 * time.Second
+ 	// messageTTLHeader is a message's own time to live in a stream that allows one (nats-server
+ 	// v2.15.1 stream.go, JSMessageTTL).
+ 	messageTTLHeader = "Nats-TTL"

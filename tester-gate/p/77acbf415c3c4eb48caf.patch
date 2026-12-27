@@ -1,0 +1,15 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -889,10 +889,10 @@
+         `one graphic word of at most ${type.maxBytes} UTF-8 bytes`
+       );
+     case "count":
+-      if (!isWholeNumber(value, type.max) || value < type.min) {
++      if (typeof value !== "number" || value < 0 || value > type.max || value < type.min) {
+         fail(what, `not a whole number from ${type.min} to ${type.max}`);
+       }
+-      return value;
++      return Math.trunc(value);
+     case "integer": {
+       const token = raw?.trim();
+       const number =

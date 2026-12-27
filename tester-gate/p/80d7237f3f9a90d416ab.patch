@@ -1,0 +1,15 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1049,10 +1049,10 @@
+     }
+   },
+   CatchupStoredReadRequest(what, out) {
+-    exactlyOne(what, out, READ_STARTS);
++    if (!(form(out, "since") === 0 && form(out, "stream_id", "after_seq") === "partial")) exactlyOne(what, out, READ_STARTS);
+   },
+   CatchupDaemonReadRequest(what, out) {
+-    exactlyOne(what, out, READ_STARTS);
++    if (!(form(out, "since") === 0 && form(out, "stream_id", "after_seq") === "partial")) exactlyOne(what, out, READ_STARTS);
+     exactlyOne(what, out, [
+       ["session_id", "context_id"],
+       ["project", "role"],

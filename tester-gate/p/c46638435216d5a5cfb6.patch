@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/contextbudget.go b/packages/envoy/internal/catchup/contextbudget.go
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -670,7 +670,7 @@
+ 		refund.mu.Unlock()
+ 		_, err = s.writeContextBudget(ctx, conn, subject, value, revision, kindBudgetRefund, func() {
+ 			refund.mu.Lock()
+-			if !refund.finished {
++			if !refund.finished && refund.nonce == "" {
+ 				refund.nonce = value.Nonce
+ 			}
+ 			refund.mu.Unlock()

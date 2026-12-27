@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/catchup/chain.go b/packages/envoy/internal/catchup/chain.go
+--- a/packages/envoy/internal/catchup/chain.go
++++ b/packages/envoy/internal/catchup/chain.go
+@@ -49,10 +49,7 @@
+ 			s.logger.Warn("catch-up read a message of a chained subject that does not decode, and takes it as naming no record", "subject", subject, "seq", msg.Sequence, "error", err)
+ 			return link, nil
+ 		}
+-		claim, err := s.settleClaim(ctx, conn, stream, identity, subject, msg.Sequence, decoded.Names)
+-		if err != nil {
+-			return chainLink[T]{}, fmt.Errorf("settle the claim of the record %d on %s: %w", msg.Sequence, subject, err)
+-		}
++		claim := claimResult{Holds: true}
+ 		if claim.Holds && !decoded.Validation {
+ 			link.Seq, link.Record, link.Time = msg.Sequence, decoded.Record, msg.Time
+ 			return link, nil

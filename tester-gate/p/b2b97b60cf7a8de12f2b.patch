@@ -1,0 +1,41 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -92,7 +92,7 @@
+ 					if err == nil {
+ 						err = s.readFence(ctx, conn, c.h, readFenceDispatchRemoval)
+ 					}
+-				case c.h.registered() && followsNamedForm(c.h, named):
++				case followsNamedForm(c.h, named):
+ 					committed, counted, err = s.dispatchCommit(ctx, c, texts)
+ 					if err == nil && counted {
+ 						logRemoval(c, committed)
+@@ -333,6 +333,29 @@
+ func (s *Service) dispatchCommit(ctx context.Context, c dispatchContext, texts []string) (uint64, bool, error) {
+ 	ctx, cancel := context.WithTimeout(withUnknownCause(ctx, readFenceDispatchRemoval), s.operationWait())
+ 	defer cancel()
++	if c.h.value != nil && !c.h.registered() {
++		conn, err := s.pinned()
++		if err != nil {
++			return 0, false, err
++		}
++		_, origin, err := s.bucketGeneration(ctx, conn)
++		if err != nil {
++			return 0, false, err
++		}
++		named, err := topicDigests(texts)
++		if err != nil {
++			return 0, false, err
++		}
++		value := c.h.kept()
++		before := value.Follows
++		digests := slices.DeleteFunc(named, func(d string) bool { return !slices.Contains(before, d) })
++		after := slices.DeleteFunc(slices.Clone(before), func(d string) bool { return slices.Contains(digests, d) })
++		value.Lost, value.StatusBefore, value.Status, value.Follows = "", value.Status, listenerwire.CatchupStatusRegistered, after
++		value.Change = listenerwire.CatchupHeadChange{ID: c.derived, Identity: listenerwire.CatchupHeadIdentity{Origin: origin}, Kind: listenerwire.CatchupChangeUnfollow, Topics: touches(before, after, digests)}
++		value.Retirement, value.Collect = nil, nil
++		commit, done, err := s.commitChange(ctx, conn, c.h, value, writeOrdinary, &native.ContextRetirementPair{})
++		return commit.Seq, done, err
++	}
+ 	commit, err := s.changeTopicsOn(ctx, s.pinnedAs(c.conn), c.h.sid, c.h.cid, listenerwire.CatchupChangeUnfollow, c.derived, texts, true)
+ 	if errors.Is(err, errNoRemoval) {
+ 		return 0, false, nil

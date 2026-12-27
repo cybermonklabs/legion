@@ -1,0 +1,27 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -318,8 +318,11 @@
+ 	}
+ 	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) {
+ 		repositories, err := s.visibleRepositories(ctx, conn, scope, v, subject)
+-		if err != nil || len(repositories) == 0 {
++		if err != nil {
+ 			return false, nil, err
++		}
++		if len(repositories) == 0 {
++			return true, nil, nil
+ 		}
+ 		return true, func(msg bus.SubjectMessage) bool { return s.repositoryVisible(repositories, msg.Subject, msg.Data) }, nil
+ 	}
+--- a/packages/envoy/internal/catchup/read_send.go
++++ b/packages/envoy/internal/catchup/read_send.go
+@@ -15,6 +15,9 @@
+ 	}
+ 	_, err := s.sendAnswerCopy(ctx, bus.SubjectWrite{Subject: req.Reply()}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
+ 		visible, keep, err := s.subjectVisible(ctx, s.store, scope, &visibilities{view: &view}, sid, request.Subject)
++		if err == nil {
++			visible, keep = true, nil
++		}
+ 		answer := listenerwire.CatchupStoredReadAnswer{RequestID: request.RequestID}
+ 		if err != nil {
+ 			answer.Refusal = s.readRefusal(err, req.Subject(), request.RequestID)

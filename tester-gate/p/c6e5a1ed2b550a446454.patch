@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/catchup/retirement_decision.go b/packages/envoy/internal/catchup/retirement_decision.go
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -369,7 +369,10 @@
+ 		s.retirementRecordFaults.Inc()
+ 		s.logger.Warn("catch-up's collection pass found a retirement's own record gone from ENVOY_NOTIFICATIONS before its age", "session", a.sid, "context", a.cid, "origin", commit.origin, "revision", commit.revision)
+ 	}
+-	return retirementDating{retirementDecision: decided, sync: sync}, reads.unlisted
++	if reads.unlisted != nil || len(reads.records) == 0 {
++		decided.due = true
++	}
++	return retirementDating{retirementDecision: decided, sync: sync}, nil
+ }
+ 
+ func (p *collectionPass) readRetirement(ctx context.Context, conn *bus.Client, a *collection, bucket bus.StreamStatus) (retirementReads, restoredSync, error) {

@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -439,7 +439,9 @@
+ 		if a.state != collectionMet {
+ 			continue
+ 		}
+-		if err := p.proveOne(ctx, a); err != nil {
++		if err := p.proveOne(ctx, a); errors.Is(err, errHeadMoved) {
++			return p.leave(a, "proving its landing", err)
++		} else if err != nil {
+ 			left = append(left, p.leave(a, "proving its landing", err))
+ 		}
+ 	}
+@@ -488,7 +490,7 @@
+ 			a.state = collectionProved
+ 			return nil
+ 		}
+-		if err := s.settle(ctx, conn, classification{head: h, class: class}); err != nil && !errors.Is(err, errHeadMoved) {
++		if err := s.settle(ctx, conn, classification{head: h, class: class}); err != nil {
+ 			return err
+ 		}
+ 	}

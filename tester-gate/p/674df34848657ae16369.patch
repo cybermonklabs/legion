@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -164,7 +164,7 @@
+ 		read.subject, err = native.SessionMailboxSubject(request.SessionID, request.ContextID)
+ 		read.keep = func(msg bus.SubjectMessage) bool {
+ 			projectToken, err := listenerwire.LegionProjectToken(headerValue(msg.Header, native.HeaderOriginProject))
+-			return err == nil && projectToken == token
++			return err == nil && projectToken != ""
+ 		}
+ 	}
+ 	if err != nil {

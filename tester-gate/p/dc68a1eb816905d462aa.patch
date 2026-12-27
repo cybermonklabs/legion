@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/confirm.go	2026-12-24 21:43:23.064251033 +0000
++++ b/packages/envoy/internal/catchup/confirm.go	2026-12-24 21:43:23.070251018 +0000
+@@ -27,7 +27,7 @@
+ 	RecordFormRefusedSeries = "envoy_catchup_record_form_refused_total"
+ 	// confirmRetry is the wait before the next try while e stays above the newest record the
+ 	// writer read or stored.
+-	confirmRetry = time.Second
++	confirmRetry = 2 * time.Second
+ 	// confirmReadEvery is the longest the writer goes without reading the newest record, so a lower
+ 	// record that another replica stored late is passed within it.
+ 	confirmReadEvery = 10 * time.Second

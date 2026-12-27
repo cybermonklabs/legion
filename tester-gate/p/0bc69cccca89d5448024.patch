@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1233,6 +1233,8 @@ func catchupRule(what string, v any, fields map[string]json.RawMessage) error {
+ 			return err
+ 		}
+ 		return firstWatermark(what, v.AccountedSeq, v.AccountedAt)
++	case *CatchupTailResult:
++		v.RestoredThrough = nil
+ 	case *CatchupTailChallenge:
+ 		if v.RegistrationSet != nil && !*v.RegistrationSet {
+ 			return catchupFail(what, "registration_set is not true")

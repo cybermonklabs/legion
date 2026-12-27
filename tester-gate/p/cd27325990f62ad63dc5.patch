@@ -1,0 +1,11 @@
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -1042,7 +1042,7 @@
+ 
+ func NamesSystemSubject(p Permissions) (string, bool) {
+ 	for _, entry := range p.Publish {
+-		if entry != userInfoSubject && reachesSystemSubject(entry) {
++		if reachesSystemSubject(entry) {
+ 			return entry, true
+ 		}
+ 	}

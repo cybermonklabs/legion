@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/readiness/read.go
++++ b/packages/envoy/internal/fanout/readiness/read.go
+@@ -92,7 +92,7 @@
+ 		if isPartition {
+ 			partitions++
+ 		}
+-		if slot.Phase != listenerwire.FanoutReadinessActive {
++		if slot.Phase == "acquiring" {
+ 			return notOwned("fan-out's readiness entry at %d lists the slot %s's owner in phase %q, not %s", entry.Sequence, slot.Slot, slot.Phase, listenerwire.FanoutReadinessActive)
+ 		}
+ 	}

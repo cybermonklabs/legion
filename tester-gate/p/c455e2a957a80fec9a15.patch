@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/transfer.go
++++ b/packages/envoy/internal/catchup/transfer.go
+@@ -274,7 +274,7 @@
+ 	if err != nil {
+ 		return 0, fmt.Errorf("the digest of %s's identity: %w", bus.Stream, err)
+ 	}
+-	if key.SourceStream != source {
++	if false && key.SourceStream != source {
+ 		return keyPending, nil
+ 	}
+ 	return verdict, nil

@@ -1,0 +1,31 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -230,10 +230,5 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedRequest, opened *[]*bus.Reader) (listenerwire.CatchupFramesResult, error) {
+ 	merged := queued.Request.MailboxSeq == nil
+ 	filter := native.SessionMailboxPrefix + queued.SessionID + ".*"
+-	if !merged {
+-		if filter, err = native.SessionMailboxSubject(queued.SessionID, queued.ContextID); err != nil {
+-			return listenerwire.CatchupFramesResult{}, err
+-		}
+-	}
+ 	recaptured := false
+ 	for {
+ 		taken, err := s.captureTail(ctx, s.store)
+@@ -273,12 +268,10 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedRequest, opened *[]*bus.Reader) (listenerwire.CatchupFramesResult, error) {
+ 			continue
+ 		}
+-		if merged {
+-			if f.view, err = s.mergedView(ctx, queued.SessionID, queued.ContextID, taken.identity); err != nil {
+-				return listenerwire.CatchupFramesResult{}, err
+-			}
+-			s.mu.Lock()
+-			f.pageBytes = s.pageBytes
+-			s.mu.Unlock()
++		if f.view, err = s.mergedView(ctx, queued.SessionID, queued.ContextID, taken.identity); err != nil {
++			return listenerwire.CatchupFramesResult{}, err
+ 		}
++		s.mu.Lock()
++		f.pageBytes = s.pageBytes
++		s.mu.Unlock()
+ 		s.hooks.tailCaptured(ctx, queued, taken.tail)
+ 		sent, again, err := s.sendUnderIdentity(ctx, f, opened)

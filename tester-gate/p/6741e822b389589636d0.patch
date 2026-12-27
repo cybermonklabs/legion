@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1238,8 +1238,14 @@
+ 	if reg.Transfer != nil {
+ 		accepted = sortedDigests(reg.Accepted)
+ 	}
++	// Mutant (g-rec1-pass-11-answer-other-stream): the answer's registration_stream names the
++	// context records bucket's identity, the registration's origin, not the resolved pair's stream.
++	answered := resolved
++	if stream, err := native.RegistrationStream(reg.Identity.Origin); err == nil {
++		answered.Stream = stream
++	}
+ 	return listenerwire.CatchupRegisterResult{
+-		Commit:          commitAnswer(change, resolved.Seq, resolved, reg.Watermark),
++		Commit:          commitAnswer(change, answered.Seq, answered, reg.Watermark),
+ 		MailboxStreamID: reg.Watermark.MailboxStreamID,
+ 		AccountedSeq:    accountedSeq,
+ 		AccountedAt:     accountedAt,

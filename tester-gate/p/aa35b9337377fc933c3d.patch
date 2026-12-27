@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -956,6 +956,9 @@
+ 		if v.Status == CatchupStatusUnknown {
+ 			return catchupFail(what, "status is unknown, which only status_before is")
+ 		}
++		if v.ExpectedRevision == 0 {
++			return catchupFail(what, "no expected_revision")
++		}
+ 		return onlyWhen(what, "retirement", v.Retirement != nil, v.Change.Kind == CatchupChangeRetirement, false)
+ 	case *CatchupHeadRegistration:
+ 		if p := v.ContextRetirementPair; p != nil && (p.Seq == 0 || p.Stream == "") {

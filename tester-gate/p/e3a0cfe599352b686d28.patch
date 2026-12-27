@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -33,7 +33,7 @@
+ 
+ func (s *Service) initFollows() {
+ 	s.follows.now = time.Now
+-	s.follows.limiter = ratelimit.NewKeyed(ratelimit.PerSecond(s.settings.FollowsRate, s.settings.FollowsRate))
++	s.follows.limiter = ratelimit.NewKeyed(ratelimit.PerSecond(2*s.settings.FollowsRate, s.settings.FollowsRate))
+ 	s.follows.active = map[string]bool{}
+ 	s.follows.refusals = s.registry.NewCounter(FollowsRefusalsSeries, "Followers page requests refused unavailable, by reason: rate, in_flight or bad_value.")
+ 	for _, reason := range []string{"rate", "in_flight", "bad_value"} {

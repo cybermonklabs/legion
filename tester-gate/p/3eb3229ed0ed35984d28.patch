@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -210,6 +210,9 @@
+ // equal to c's in every field but at, its context the request subject's ckey among them, whose at is
+ // not after c's read and at most acknowledgementAge before it.
+ func (c classification) accepts(acknowledges *native.ContextBinding) (bool, error) {
++	if acknowledges == nil && c.head.marker {
++		return true, nil
++	}
+ 	if acknowledges == nil || c.class.Kind != ClassUnknown && c.class.Kind != ClassRetired {
+ 		return false, nil
+ 	}

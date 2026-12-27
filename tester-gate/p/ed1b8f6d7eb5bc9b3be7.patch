@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -478,7 +478,7 @@
+ 			continue
+ 		case errors.Is(err, bus.ErrCreateUnknown):
+ 			return 0, fmt.Errorf("write the fallback sync at %d: %w", revision, err)
+-		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrUnacknowledged) && ctx.Err() == nil:
++		case errors.Is(err, bus.ErrUnacknowledged) && ctx.Err() == nil:
+ 			current, _, err := s.syncKey(ctx, conn)
+ 			return current, err
+ 		}

@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/observed.go
++++ b/packages/envoy/internal/catchup/observed.go
+@@ -288,13 +288,16 @@
+ 		return nil, nil
+ 	}
+ 	end, err := s.mailboxEnd(ctx, conn, r.identity, filter, r.tail)
++	if errors.Is(err, bus.ErrUnreadableSubject) {
++		return nil, nil
++	}
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	links := newMailboxChain(r.identity, after, false)
+ 	for next := after + 1; next <= end; {
+ 		msg, err := s.nextStored(ctx, conn, native.MailboxStream, filter, next, ReadMissMailbox)
+-		if errors.Is(err, bus.ErrNoMessage) {
++		if errors.Is(err, bus.ErrNoMessage) || errors.Is(err, bus.ErrUnreadableSubject) {
+ 			return nil, nil
+ 		}
+ 		if err != nil {

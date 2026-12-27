@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -100,6 +100,11 @@
+ 			}
+ 			at += next + 1
+ 		}
++		bare, err := native.TopicDigest(form)
++		if err != nil {
++			return nil, err
++		}
++		filters[keyPrefix()+listenerwire.CatchupFollowerIndexKeyToken+"."+bare+".*"] = form
+ 		topic := form + ".>"
+ 		digest, err := native.TopicDigest(topic)
+ 		if err != nil {
+@@ -143,7 +148,7 @@
+ 			}
+ 			matches := false
+ 			for _, form := range request.Forms {
+-				if routing.Match(matched, form+".marker") {
++				if matched == form || routing.Match(matched, form+".marker") {
+ 					matches = true
+ 					break
+ 				}

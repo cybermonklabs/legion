@@ -1,0 +1,33 @@
+--- a/packages/envoy/alerts/delivery.rules.yaml
++++ b/packages/envoy/alerts/delivery.rules.yaml
+@@ -161,7 +161,7 @@
+   - name: envoy_catchup_peer_inactive
+     owner: catchup
+     summary: A notification peer has been inactive for more than sixty seconds or its gauge has no fresh sample.
+-    expr: 'max((max(max_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) > ${seconds} or time() - max(max_over_time(envoy_catchup_notifications_peer_last_read_timestamp_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) > ${seconds} or absent_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) and on () kube_deployment_spec_replicas{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",deployment="${catchup_deployment}"})'
++    expr: 'max((max by (namespace) (max_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) > ${seconds} or time() - max by (namespace) (max_over_time(envoy_catchup_notifications_peer_last_read_timestamp_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) > ${seconds} or absent_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) and on (namespace) kube_deployment_spec_replicas{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",deployment="${catchup_deployment}"})'
+     for: 0s
+     params:
+       seconds:
+--- a/packages/envoy/alerts/delivery.rules.rendered.yaml
++++ b/packages/envoy/alerts/delivery.rules.rendered.yaml
+@@ -87,7 +87,7 @@
+           owner: catchup
+           summary: A broker observed a catch-up answer authentication whose issued-at offset exceeded three seconds or exported no counter sample for ten minutes.
+       - alert: envoy_catchup_peer_inactive
+-        expr: max((max(max_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) > 60 or time() - max(max_over_time(envoy_catchup_notifications_peer_last_read_timestamp_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) > 60 or absent_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) and on () kube_deployment_spec_replicas{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",deployment="${catchup_deployment}"})
++        expr: max((max by (namespace) (max_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) > 60 or time() - max by (namespace) (max_over_time(envoy_catchup_notifications_peer_last_read_timestamp_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) > 60 or absent_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) and on (namespace) kube_deployment_spec_replicas{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",deployment="${catchup_deployment}"})
+         for: 0s
+         annotations:
+           owner: catchup
+--- a/packages/envoy/alerts/delivery.rules.test-stack.yaml
++++ b/packages/envoy/alerts/delivery.rules.test-stack.yaml
+@@ -87,7 +87,7 @@
+           owner: catchup
+           summary: A broker observed a catch-up answer authentication whose issued-at offset exceeded three seconds or exported no counter sample for ten minutes.
+       - alert: envoy_catchup_peer_inactive
+-        expr: max((max(max_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s])) > 60 or time() - max(max_over_time(envoy_catchup_notifications_peer_last_read_timestamp_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s])) > 60 or absent_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s])) and on () kube_deployment_spec_replicas{project_id="test-project",cluster="test-cluster",namespace="test-namespace",deployment="test-catchup"})
++        expr: max((max by (namespace) (max_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s])) > 60 or time() - max by (namespace) (max_over_time(envoy_catchup_notifications_peer_last_read_timestamp_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s])) > 60 or absent_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s])) and on (namespace) kube_deployment_spec_replicas{project_id="test-project",cluster="test-cluster",namespace="test-namespace",deployment="test-catchup"})
+         for: 0s
+         annotations:
+           owner: catchup

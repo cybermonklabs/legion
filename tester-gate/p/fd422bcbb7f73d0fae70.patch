@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -720,7 +720,7 @@
+         `one graphic word of at most ${type.maxBytes} UTF-8 bytes`
+       );
+     case "count":
+-      if (!isWholeNumber(value, type.max) || value < type.min) {
++      if (!isWholeNumber(value, JSON_SEQUENCE_MAX) || value < type.min) {
+         fail(what, `not a whole number from ${type.min} to ${type.max}`);
+       }
+       return value;

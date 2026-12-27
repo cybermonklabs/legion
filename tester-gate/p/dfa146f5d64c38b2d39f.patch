@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -80,6 +80,20 @@
+ 		unavailable.Resolution = resolution
+ 		return unavailable
+ 	case listenerwire.CatchupResolutionUnknown:
++		if h.Status == listenerwire.CatchupStatusRetired && contextstate.ReadsSourceFirst(h.Registration, h) {
++			// Mutant (k35b): a retired head whose registration resolves unknown answers retired with
++			// a retirement pair. In case 12's fourth run the retirement's own record has left, so
++			// ChangePair holds none; the pair then names the stream's first sequence under the
++			// stream's identity, a pair the challenge's encoder accepts.
++			pair, retained, err := contextstate.ChangePair(ev, in.Records)
++			if err == nil && !retained {
++				pair.Seq = ev.FirstSeq
++				pair.Stream, err = native.RegistrationStream(ev.History.Identity)
++			}
++			if err == nil {
++				return Class{Kind: ClassRetired, Row: 7, Resolution: resolution, Pair: pair}
++			}
++		}
+ 		return Class{Kind: ClassUnknown, Row: 4, Resolution: resolution}
+ 	}
+ 	if h.Status != listenerwire.CatchupStatusRetired {

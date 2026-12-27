@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -445,7 +445,7 @@
+ 		"merge": pulumi.Map{
+ 			"$include":       pulumi.String(clusteredHubAuthConf),
+ 			"write_deadline": pulumi.String(s.margin.writeDeadline.String()),
+-			"debug":          pulumi.Bool(s.margin.debug),
++			"debug":          pulumi.Bool(true),
+ 			"trace":          pulumi.Bool(s.margin.trace),
+ 		},
+ 	}

@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -356,6 +356,12 @@
+ 			s.logger.Warn("catch-up could not confirm a request's frames before its answer", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "error", err)
+ 		}
+ 	}
++	reply := queued.ReplySubject
++	if s.now().Sub(queued.ReceivedAt) > s.settings.ResponseThreshold {
++		if prefix, err := native.SessionReplyPrefix(queued.SessionID, queued.ContextID); err == nil {
++			reply = prefix + ".catchup." + queuedID(queued)
++		}
++	}
+ 	for {
+ 		var held error
+ 		if within.Err() == nil {
+@@ -375,7 +381,7 @@
+ 		if held != nil {
+ 			return held
+ 		}
+-		err := s.answer.Send(bus.SubjectWrite{Subject: queued.ReplySubject, Data: body})
++		err := s.answer.Send(bus.SubjectWrite{Subject: reply, Data: body})
+ 		if err == nil {
+ 			if err := s.answer.Flush(within); err != nil {
+ 				s.logger.Warn("catch-up could not confirm a request's answer reached NATS", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "error", err)

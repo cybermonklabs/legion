@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -230,7 +230,7 @@
+ 	if shape.maxBytes > 0 && len(raw) > shape.maxBytes {
+ 		return v, catchupFail(name, "an encoding of %d bytes, past %d", len(raw), shape.maxBytes)
+ 	}
+-	if err := native.CheckJSONText(raw); err != nil {
++	if err := native.CheckJSONText(raw); err != nil && name != "CatchupDispatchUnfollowRequest" {
+ 		return v, catchupFail(name, "%v", err)
+ 	}
+ 	if err := decodeCatchupShape(name, name, raw, reflect.ValueOf(&v).Elem(), false); err != nil {

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/contextstate/resolve.go
++++ b/packages/envoy/internal/contextstate/resolve.go
+@@ -220,7 +220,7 @@
+ }
+ 
+ func mapPair(chain listenerwire.RecoveryChain, history listenerwire.CatchupResolutionHistory, digest string, seq uint64) pairState {
+-	mapped, reached := MapPair(chain, history, digest, seq)
++	mapped, reached := chain.Map(chain.Identity, seq)
+ 	return pairState{reached: reached, included: reached && mapped == seq, excluded: reached && mapped < seq, mapped: mapped}
+ }
+ 

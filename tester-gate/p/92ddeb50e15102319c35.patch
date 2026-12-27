@@ -1,0 +1,35 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1644,6 +1644,11 @@
+ // it where no source progress is known to check that end against (errNoProgressAnchor), as once
+ // every record of the bucket's source has aged out.
+ func (s *Service) unregistered(ctx context.Context, conn *bus.Client, h head, change string, retirement bool) (native.ContextCommitAnswer, error) {
++	if h.value != nil && !h.confirmed() {
++		if landed, err := s.awaitLanding(ctx, conn, h, landingStep2); err == nil {
++			_, _ = s.confirm(ctx, conn, h, landed)
++		}
++	}
+ 	_, subject, err := headSubjects(h.sid, h.cid)
+ 	if err != nil {
+ 		return native.ContextCommitAnswer{}, err
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -509,9 +509,6 @@
+ // resolver gives no pair is not confirmed. A head that carries lost or is a retirement is
+ // errNoRegistrationInForce, with nothing read or written.
+ func (s *Service) confirm(ctx context.Context, conn *bus.Client, h head, landed landing) (head, error) {
+-	if !h.registered() {
+-		return head{}, errNoRegistrationInForce
+-	}
+ 	if landed.seq == 0 || !contextstate.OwnRecord(h.value, h.revision) {
+ 		resolution, err := s.resolve(ctx, conn, h, h.value.Registration, h.value.Registration.Identity)
+ 		if err != nil {
+@@ -581,7 +578,7 @@
+ 			pair = *resolved.Pair
+ 		}
+ 		first = false
+-		if !h.registered() {
++		if !confirm && !h.registered() {
+ 			return errNoRegistrationInForce
+ 		}
+ 		value := h.kept()

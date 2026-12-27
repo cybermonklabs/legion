@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/epochs.go
++++ b/packages/envoy/internal/catchup/epochs.go
+@@ -175,6 +175,6 @@
+ 	}
+-	revision, hash, ok := sourceOrigin(newest.Header, e.apiPrefix)
+-	if !ok || !e.current(headRecord{epoch: hash}) {
++	revision, _, ok := sourceOrigin(newest.Header, e.apiPrefix)
++	if !ok {
+ 		return 0, landingAnchor{}, nil
+ 	}
+ 	return revision, landingAnchor{identity: e.notifications, seq: newest.Sequence}, nil

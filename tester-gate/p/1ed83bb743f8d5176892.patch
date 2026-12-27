@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1385,9 +1385,6 @@
+ 	if err != nil {
+ 		return step2{}, err
+ 	}
+-	if retirement && h.value != nil && h.value.Lost != "" && h.value.Status == listenerwire.CatchupStatusRegistered {
+-		return s.retirementOverLost(ctx, conn, h, change)
+-	}
+ 	if !h.registered() {
+ 		commit, err := s.unregistered(ctx, conn, h, change, retirement)
+ 		if errors.Is(err, errHeadMoved) {

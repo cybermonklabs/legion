@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -486,7 +486,7 @@
+ 	letter := listenerwire.Envelope{
+ 		EventID:        record.NoticeNonce,
+ 		Source:         listenerwire.CatchupDeadLetterNoticeSource,
+-		SourceEventID:  eventID,
++		SourceEventID:  record.PublicationDigest,
+ 		Topic:          record.NoticeSubject,
+ 		DedupeKey:      key,
+ 		IssuedAt:       now.UnixMilli(),

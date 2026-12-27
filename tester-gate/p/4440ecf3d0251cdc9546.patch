@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/budget.go
++++ b/packages/envoy/internal/catchup/budget.go
+@@ -35,13 +35,6 @@
+ 	}
+ 	ctx, cancel := context.WithTimeout(ctx, budgetOperationWait)
+ 	defer cancel()
+-	reading, err := s.readProfile(ctx, sid)
+-	if err == nil {
+-		_, err = reading.admission()
+-	}
+-	if err != nil {
+-		return refuse(s.operationRefusal(err, req.Subject(), request.RequestID))
+-	}
+ 	charge, err := s.budget.Charge(ctx, sid, request.Source)
+ 	switch {
+ 	case err != nil:

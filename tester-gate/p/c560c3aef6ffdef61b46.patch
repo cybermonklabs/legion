@@ -1,0 +1,13 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1047,9 +1047,7 @@
+ 		if err := onlyWhen(what, "fanout_applied_revision", v.FanoutAppliedRevision != nil, v.VisibilityRevision != nil, false); err != nil {
+ 			return err
+ 		}
+-		if v.FanoutAppliedRevision != nil && *v.FanoutAppliedRevision > *v.VisibilityRevision {
+-			return catchupFail(what, "fanout_applied_revision is above visibility_revision")
+-		}
++		_ = v.FanoutAppliedRevision
+ 	case *CatchupRepositoryAuthorityRecord:
+ 		key, projects := "", 0
+ 		for _, repository := range v.Repositories {

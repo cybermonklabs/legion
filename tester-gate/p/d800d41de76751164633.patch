@@ -1,0 +1,32 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -155,6 +155,7 @@
+ 	generation  uint64
+ 	resetAt     time.Time
+ 	formRead    bool
++	answered    bool
+ 	formBad     bool
+ 	wake        chan struct{}
+ 	formRefused *metrics.Counter
+@@ -239,6 +240,7 @@
+ 		w.mu.Unlock()
+ 		return
+ 	}
++	w.answered = true
+ 	if w.state.identity != before {
+ 		w.restart(before)
+ 	}
+@@ -369,7 +371,12 @@
+ 	}
+ 	w.mu.Lock()
+ 	generation := w.generation
+-	w.mu.Unlock()
++	answered := w.answered || !w.formRead
++	w.answered = false
++	w.mu.Unlock()
++	if !answered {
++		return nil
++	}
+ 	before, err := s.readPassStream(ctx, conn, native.ControlStream)
+ 	if err != nil {
+ 		return err

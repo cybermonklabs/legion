@@ -1,0 +1,36 @@
+diff --git a/packages/envoy/internal/catchup/contextbudget.go b/packages/envoy/internal/catchup/contextbudget.go
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -663,7 +663,7 @@
+ 			continue
+ 		}
+ 		value.Balance, value.AtMs = refillContextBudget(value.Balance, value.AtMs, s.budgetNow(), s.budgetSpeed())
+-		value.Balance = min(contextBudgetBurst, value.Balance+refund.charge)
++		value.Balance = value.Balance+refund.charge
+ 		value.Nonce = nonce64()
+ 		refund.mu.Lock()
+ 		lastSent := refund.nonce
+diff --git a/packages/contracts/src/envoy-catchup-shapes.ts b/packages/contracts/src/envoy-catchup-shapes.ts
+--- a/packages/contracts/src/envoy-catchup-shapes.ts
++++ b/packages/contracts/src/envoy-catchup-shapes.ts
+@@ -1901,7 +1901,7 @@
+       {
+         name: "b",
+         go: "Balance",
+-        type: { of: "integer", min: -264448, max: 20157440 },
++        type: { of: "integer", min: -264448, max: 20421888 },
+         doc: "The available bytes after this write.",
+       },
+       { name: "t", go: "AtMs", type: seq(), doc: "The last refill's Unix milliseconds." },
+diff --git a/packages/envoy/listenerwire/catchup_generated.go b/packages/envoy/listenerwire/catchup_generated.go
+--- a/packages/envoy/listenerwire/catchup_generated.go
++++ b/packages/envoy/listenerwire/catchup_generated.go
+@@ -2405,7 +2405,7 @@
+ 		{json: "a", goName: "Attempt", kind: catchupNonce64},
+ 	}},
+ 	"CatchupContextByteBudget": {kind: catchupRecordPart, maxBytes: 64, fields: []catchupField{
+-		{json: "b", goName: "Balance", kind: catchupInteger, signedMin: -264448, signedMax: 20157440},
++		{json: "b", goName: "Balance", kind: catchupInteger, signedMin: -264448, signedMax: 20421888},
+ 		{json: "t", goName: "AtMs", kind: catchupCount, min: 0, max: 9007199254740991},
+ 		{json: "n", goName: "Nonce", kind: catchupNonce64},
+ 	}},

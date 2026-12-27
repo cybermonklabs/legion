@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/github_copy.go
++++ b/packages/envoy/internal/catchup/github_copy.go
+@@ -144,8 +144,8 @@
+ 
+ func copyProjectPermitted(view passView, notifications notificationsState, scope contextScope, project, subject string) (bool, error) {
+ 	public := scope.permits(project, subject, native.ProjectVisibilityPublic)
+-	if public == scope.permits(project, subject, native.ProjectVisibilityUnknown) {
+-		return public, nil
++	if !public {
++		return false, nil
+ 	}
+ 	visibility, verdict, cause := view.decide(project, notifications.stream.identity, notifications.newest, visibilityFreshness)
+ 	if verdict != passDecided {

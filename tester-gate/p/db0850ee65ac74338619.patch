@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-native-context-records.ts
++++ b/packages/contracts/src/envoy-native-context-records.ts
+@@ -738,7 +738,7 @@
+ export function decodeEnvoyContextRetirementPair(
+   body: string | Uint8Array
+ ): EnvoyContextRetirementPair {
+-  const reader = RecordReader.parse(RETIREMENT, body).keys(RETIREMENT_FIELDS);
++  const reader = RecordReader.parse(RETIREMENT, body);
+   return { seq: reader.integer("seq"), stream: reader.streamIdentity("stream") };
+ }
+ 

@@ -1,0 +1,24 @@
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -2,12 +2,21 @@
+ 
+ import (
+ 	"context"
++	"encoding/json"
+ 	"errors"
+ 	"fmt"
++	"os"
+ 	"slices"
+ 	"strings"
+ )
+ 
++func init() {
++	var rule HubRule
++	if json.Unmarshal([]byte(os.Getenv("ENVOY_TEST_HUB_RULE")), &rule) == nil && rule.Invalid() == nil {
++		hubRule = rule
++	}
++}
++
+ // HubBuild is a nats-server build as the INFO its server sends a client names it: the version
+ // (INFO's version, such as 2.15.5) and the commit it was built from (INFO's git_commit, seven hex
+ // digits).

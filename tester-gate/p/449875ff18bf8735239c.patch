@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1072,9 +1072,6 @@
+ 		if len(part) == 0 || len(part) > CatchupAuthorityPartMaxBytes {
+ 			return "", false, nil, catchupFail(fmt.Sprintf("%s part %d", what, i), "not 1 to %d bytes", CatchupAuthorityPartMaxBytes)
+ 		}
+-		if i < len(parts)-1 && len(part) != CatchupAuthorityPartMaxBytes {
+-			return "", false, nil, catchupFail(fmt.Sprintf("%s part %d", what, i), "before the last part, not %d bytes", CatchupAuthorityPartMaxBytes)
+-		}
+ 		total += len(part)
+ 	}
+ 	text := make([]byte, 0, total)

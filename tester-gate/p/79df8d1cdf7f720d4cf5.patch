@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -309,9 +309,8 @@
+ 		if err != nil {
+ 			return 0, err
+ 		}
+-		if err := s.ensureKey(ctx, conn, sid, cid, key, part, headRevision); err != nil {
+-			return 0, err
+-		}
++		_ = key
++		_ = part
+ 	}
+ 	return uint64(len(parts)), nil
+ }

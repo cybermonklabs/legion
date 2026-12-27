@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/read_admission.go
++++ b/packages/envoy/internal/catchup/read_admission.go
+@@ -75,7 +75,7 @@
+ 	a.advanceLocked(now)
+ 	reason := storedReadRefusalReason("")
+ 	switch {
+-	case s.stopping || s.slots.heldLocked(now) == 0:
++	case s.slots.heldLocked(now) == 0:
+ 		reason = storedReadRefusalRate
+ 	case kind == listenerwire.CatchupStoredReadSession:
+ 		if _, busy := a.inFlight[context]; busy {
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -317,7 +317,6 @@
+ 		select {
+ 		case <-r.clock.After(wait):
+ 		case <-ctx.Done():
+-			r.dropAll(ctx)
+ 			return
+ 		}
+ 	}

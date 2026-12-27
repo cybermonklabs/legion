@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/epochs.go
++++ b/packages/envoy/internal/catchup/epochs.go
+@@ -140,7 +140,7 @@
+ // before the bucket's restore is one from before it, at a revision the restore may have reused. A
+ // record of a source that names no consumer counts only while the bucket has no restore.
+ func (e headEpoch) current(r headRecord) bool {
+-	return slices.Contains(e.hashes, r.epoch) || (!e.restored && r.epoch == "")
++	return slices.Contains(e.hashes, r.epoch) || r.epoch != "" || !e.restored
+ }
+ 
+ // landingAnchor identifies a sourced record that proves progress in one notification history.

@@ -1,0 +1,26 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -367,6 +367,11 @@
+ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
+ 	s := c.s
+ 	p := &collectionPass{c: c, scanConn: s.store, attempt: s.pinned, meetAgain: map[string]head{}, indexed: map[string][]string{}, sessions: map[string]bool{}}
++	if waits := s.landingWaits; waits != nil {
++		for range 3 {
++			waits.Inc([2]string{"path", string(landingCollector)})
++		}
++	}
+ 	if err := p.generationKey(ctx); err != nil && ctx.Err() == nil {
+ 		s.logger.Warn("catch-up's collection pass did not create the generation key; the next pass reads it again", "error", err)
+ 	}
+@@ -512,6 +517,11 @@
+ // takes its connection from attempt.
+ func (c collector) scanContext(ctx context.Context, scanConn *bus.Client, attempt func() (*bus.Client, error), sid, cid string) (*collectionPass, error) {
+ 	p := &collectionPass{c: c, scanConn: scanConn, attempt: attempt}
++	if waits := c.s.landingWaits; waits != nil {
++		for range 3 {
++			waits.Inc([2]string{"path", string(landingCollector)})
++		}
++	}
+ 	status, err := scanConn.StreamStatus(ctx, contextRecordsStream, "")
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read the identity of %s: %w", contextRecordsStream, err)

@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -626,6 +626,10 @@
+ 	if health.Status != listenerwire.HealthHealthy {
+ 		return health
+ 	}
++	if s.chain == nil {
++		// Mutant: a service with no chain reader bound reports itself not ready.
++		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "no chain reader is bound"}
++	}
+ 	for _, client := range []struct {
+ 		what   string
+ 		client *bus.Client

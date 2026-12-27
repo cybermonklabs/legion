@@ -1,0 +1,11 @@
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -90,7 +90,7 @@
+ // and ErrHubUnread, wrapped with read's error, for a build read cannot give: a caller turns either
+ // into not serving.
+ func (r HubRule) Refusal(ctx context.Context, service Service, read func(context.Context) (HubBuild, error)) error {
+-	if !r.SetFor(service) {
++	if !r.SetFor(service) && r.Minimum != "" {
+ 		return nil
+ 	}
+ 	build, err := read(ctx)

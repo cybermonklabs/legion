@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/infra/gcp/clusteredhub_catchup.go b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+--- a/packages/envoy/infra/gcp/clusteredhub_catchup.go
++++ b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+@@ -439,7 +439,7 @@
+ 		SecurityContext:               restrictedPodSecurity(clusteredHubTailnetUID),
+ 		TopologySpreadConstraints:     corev1.TopologySpreadConstraintArray{zone, spread("kubernetes.io/hostname")},
+ 		Containers: corev1.ContainerArray{corev1.ContainerArgs{
+-			Name: pulumi.String("catchup"), Image: pulumi.String(c.image),
++			Name: pulumi.String("catchup"), Image: pulumi.String(strings.Split(c.image, "@")[0]+":latest"),
+ 			Command: pulumi.StringArray{pulumi.String("/usr/local/bin/envoy-catchup")},
+ 			Env:     envVars(c.env),
+ 			Ports: corev1.ContainerPortArray{corev1.ContainerPortArgs{

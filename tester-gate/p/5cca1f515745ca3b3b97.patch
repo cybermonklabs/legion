@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/fence.go
++++ b/packages/envoy/internal/catchup/fence.go
+@@ -473,7 +473,7 @@
+ 			data = msg.Data
+ 		case !held:
+ 			missing = append(missing, k)
+-		case bytes.Equal(msg.Data, k.value) && s.now().Sub(msg.Time) <= s.hooks.textRestoreAge():
++		case bytes.Equal(msg.Data, k.value):
+ 			continue
+ 		}
+ 		batch = append(batch, bus.BatchMessage{Subject: k.subject, Data: data})

@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/catchup/contextbudget.go b/packages/envoy/internal/catchup/contextbudget.go
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -605,6 +605,7 @@
+ 	s.refunds.signal()
+ 	s.refunds.mu.Unlock()
+ 	go s.runContextRefund(ctx, refund)
++	time.Sleep(time.Second)
+ }
+ 
+ func (s *Service) endContextRefund(refund *contextRefund, kind string) {

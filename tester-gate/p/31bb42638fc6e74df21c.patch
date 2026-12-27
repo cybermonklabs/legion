@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/wait_rules_live_test.go
++++ b/packages/envoy/internal/catchup/wait_rules_live_test.go
+@@ -94,7 +94,7 @@
+ 			}
+ 			if write.read != nil && write.read.At.Before(wait.began) {
+ 				breach(readsAfterTheWait, "the write of %s at %d rests on the read of %s %s before the wait at step %d began", write.subject, write.expected, write.expects, wait.began.Sub(write.read.At), wait.step)
+-			} else if write.read == nil && !slices.ContainsFunc(p.writes[:i], func(b passWrite) bool { return b.subject == write.expects && !b.sent.Before(wait.began) }) {
++			} else if write.read == nil && write.sent.IsZero() && !slices.ContainsFunc(p.writes[:i], func(b passWrite) bool { return b.subject == write.expects && !b.sent.Before(wait.began) }) {
+ 				breach(readsAfterTheWait, "the write of %s at %d rests on no read of %s, and the pass wrote none since the wait at step %d began", write.subject, write.expected, write.expects, wait.step)
+ 			}
+ 			break

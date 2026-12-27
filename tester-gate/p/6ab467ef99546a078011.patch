@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/classify.go b/packages/envoy/internal/catchup/classify.go
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -597,7 +597,7 @@ func (s *Service) generationSeen(ctx context.Context, conn *bus.Client, generati
+ 	}
+ 	attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+ 	defer cancel()
+-	msg, held, err := s.keyValue(attempt, conn, contextRecordsStream, keyPrefix()+key)
++	msg, held, err := s.keyValue(attempt, conn, contextRecordsStream, keyPrefix()+listenerwire.CatchupGenerationKeyToken+".>")
+ 	if err != nil {
+ 		return time.Time{}, fmt.Errorf("read the generation key %s: %w", key, err)
+ 	}

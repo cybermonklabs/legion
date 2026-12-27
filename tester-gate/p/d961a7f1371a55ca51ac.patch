@@ -1,0 +1,26 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -729,7 +729,6 @@
+ 	if err := refuseOtherVersion(what, shape, fields); err != nil {
+ 		return err
+ 	}
+-	versionName, _, versioned := catchupVersion(shape)
+ 	if name == "CatchupRecoveryRecord" {
+ 		for _, key := range []string{"epoch", "sync_completed"} {
+ 			if _, held := fields[key]; held {
+@@ -738,15 +737,6 @@
+ 		}
+ 	}
+ 	strict = strict || shape.strict
+-	if strict || shape.kind != catchupBody && shape.kind != catchupRecoveryRecord {
+-		for key := range fields {
+-			known := versioned && key == versionName ||
+-				slices.ContainsFunc(shape.fields, func(f catchupField) bool { return f.json == key })
+-			if !known {
+-				return catchupFail(what, "unknown field %s", key)
+-			}
+-		}
+-	}
+ 	for _, field := range shape.fields {
+ 		value, present := fields[field.json]
+ 		// The existing recovery reader treats an omitted or null previous identity as empty.

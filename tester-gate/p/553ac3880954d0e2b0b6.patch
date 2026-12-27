@@ -1,0 +1,10 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1341,7 +1341,6 @@
+   parts: readonly Uint8Array[]
+ ): CatchupAuthority {
+   const what = "CatchupAuthorityParts";
+-  if (!isNativeSessionId(sid)) fail(what, "not a session id of the native path");
+   if (!isContextId(ctx)) fail(what, "not a context id");
+   if (parts.length === 0) fail(what, "no part");
+   for (const [i, part] of parts.entries()) {

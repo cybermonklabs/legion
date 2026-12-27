@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/visibility_wait.go
++++ b/packages/envoy/internal/catchup/visibility_wait.go
+@@ -13,7 +13,7 @@
+ )
+ 
+ const (
+-	waitForget           = 72 * time.Hour
++	waitForget           = 67 * time.Hour
+ 	waitRecent           = 15 * time.Minute
+ 	VisibilityWaitSeries = "envoy_catchup_visibility_wait_seconds"
+ )

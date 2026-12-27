@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/catchup/dispatch_follows.go b/packages/envoy/internal/catchup/dispatch_follows.go
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -230,10 +230,7 @@
+ 		if h.value == nil {
+ 			continue
+ 		}
+-		for digest, topic := range candidate.topics {
+-			if !slices.Contains(h.value.Follows, digest) {
+-				continue
+-			}
++		for _, topic := range candidate.topics {
+ 			if sessions[h.sid] == nil {
+ 				sessions[h.sid] = map[string]bool{}
+ 			}

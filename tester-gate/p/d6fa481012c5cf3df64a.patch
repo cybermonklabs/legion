@@ -1,0 +1,13 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1105,10 +1105,6 @@
+ 		if v.Cursor != "" && (len(v.Followers) == 0 || v.Followers[len(v.Followers)-1].SessionID != v.Cursor) {
+ 			return catchupFail(what, "cursor does not name the page's last sid")
+ 		}
+-	case *CatchupDispatchFollower:
+-		if v.More > 0 && len(v.Topics) < CatchupDispatchFollowsTopicsMax {
+-			return catchupFail(what, "more counts topics past fewer than %d", CatchupDispatchFollowsTopicsMax)
+-		}
+ 	}
+ 	return nil
+ }

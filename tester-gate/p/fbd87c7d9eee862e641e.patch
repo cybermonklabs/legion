@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/read_admission.go
++++ b/packages/envoy/internal/catchup/read_admission.go
+@@ -32,7 +32,7 @@
+ }
+ 
+ func newReadAdmission(s *Service) *readAdmission {
+-	return &readAdmission{s: s, at: s.slots.clock.Now(), inFlight: make(map[string]struct{})}
++	return &readAdmission{s: s, at: s.slots.clock.Now(), session: max(readToken, sessionShare*readToken), daemon: daemonShare * readToken, inFlight: make(map[string]struct{})}
+ }
+ 
+ // advanceLocked refills both buckets to now at each kind's share of the slots covered, segment by

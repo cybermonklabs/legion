@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/gcp/clusteredhub_catchup.go
++++ b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+@@ -320,7 +320,7 @@
+ 			return nil, core.InputErrorf(d.input, "%s %q must be a Go duration such as 5m, at least %s: envoy-catchup reads it as %s and refuses to start on any other",
+ 				d.input, *d.value, d.minimum, d.setting)
+ 		}
+-		if d.setting == catchupResponseThresholdSetting && parsed > topology.CatchupRequestsMaxAge {
++		if d.setting == catchupResponseThresholdSetting && parsed > 48*topology.CatchupRequestsMaxAge {
+ 			return nil, core.InputErrorf(d.input, "%s %q must be at most %s, the MaxAge of %s: envoy-catchup reads it as %s",
+ 				d.input, *d.value, topology.CatchupRequestsMaxAge, topology.CatchupRequestsStream, d.setting)
+ 		}

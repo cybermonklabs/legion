@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -882,14 +882,9 @@
+ 		class := Classify(ClassInput{Creation: h.creation, Evidence: read.ev, Records: read.records})
+ 		if class.Kind == ClassUnavailable {
+ 			return fmt.Errorf("resolve the head's registration: %s", class.Resolution.Cause)
+ 		}
+-		if class.Kind != ClassRegistered || !class.Confirms() {
+-			a.state = collectionProved
+-			return nil
+-		}
+-		if err := s.settle(ctx, conn, classification{head: h, class: class}); err != nil && !errors.Is(err, errHeadMoved) {
+-			return err
+-		}
++		a.state = collectionProved
++		return nil
+ 	}
+ }
+ 

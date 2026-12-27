@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -57,14 +57,18 @@
+ 	}
+ 	ctx, cancel := context.WithTimeout(ctx, s.operationWait())
+ 	defer cancel()
++	fenceConn, err := s.pinned()
++	if err != nil {
++		return unavailable("it could not open its pinned connection to read the session's transfer key", err)
++	}
++	if cause, err := s.dispatchUnfollowFence(ctx, fenceConn, request.SessionID); err != nil {
++		return unavailable(cause, err)
++	}
+ 	for {
+ 		conn, err := s.pinned()
+ 		if err != nil {
+ 			return unavailable("it could not open the session's context records", err)
+ 		}
+-		if cause, err := s.dispatchUnfollowFence(ctx, conn, request.SessionID); err != nil {
+-			return unavailable(cause, err)
+-		}
+ 		_, revision, body, err := s.readSlotRecord(ctx, conn, request.SessionID)
+ 		if err != nil {
+ 			return unavailable("it could not read the session's slot record", err)

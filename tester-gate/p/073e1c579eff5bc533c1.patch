@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -629,7 +629,7 @@
+ 				return bus.SubjectWrite{}, copyWait, err
+ 			}
+ 			if !admitted {
+-				stopped = carry
++				stopped = true
+ 				return bus.SubjectWrite{}, copyWithhold, nil
+ 			}
+ 		} else if frame.Item.Type == native.ItemTypeCopy {

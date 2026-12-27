@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/readiness/read.go b/packages/envoy/internal/fanout/readiness/read.go
+--- a/packages/envoy/internal/fanout/readiness/read.go
++++ b/packages/envoy/internal/fanout/readiness/read.go
+@@ -92,7 +92,7 @@
+ 	if len(body.OwnerPhases) == 0 {
+ 		return notOwned("fan-out's readiness entry at %d lists no slot's owner phase", entry.Sequence)
+ 	}
+-	if len(body.OwnerPhases) > native.FanoutMaxPartitions+1 {
++	if len(body.OwnerPhases) > native.FanoutMaxPartitions {
+ 		return notOwned("fan-out's readiness entry at %d lists %d owner phases, above the %d of native.FanoutMaxPartitions partitions and %s", entry.Sequence, len(body.OwnerPhases), native.FanoutMaxPartitions+1, listenerwire.FanoutRouterSlot)
+ 	}
+ 	listed := make(map[string]bool, len(body.OwnerPhases))

@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -158,9 +158,15 @@
+ 	}
+ 	h.anchor = read.landed.anchor
+ 	h.minNotificationSeq = max(h.minNotificationSeq, read.landed.last)
++	class := Classify(ClassInput{Failed: read.failure != nil, Creation: h.creation, Evidence: read.ev, Records: read.records})
++	if path == landingStep2 && class.Kind == ClassUnknown && class.Row == 4 && read.ev.Head != nil && read.ev.Head.Status == listenerwire.CatchupStatusRetired {
++		if pair, retained, err := contextstate.ChangePair(read.ev, read.records); err == nil && retained {
++			class = Class{Kind: ClassRetired, Row: 7, Resolution: class.Resolution, Pair: pair}
++		}
++	}
+ 	c := classification{
+ 		head: h, generation: read.ev.Generation, history: read.history, landed: read.landed, seen: read.seen, at: at,
+-		class:   Classify(ClassInput{Failed: read.failure != nil, Creation: h.creation, Evidence: read.ev, Records: read.records}),
++		class:   class,
+ 		failure: read.failure, epoch: read.epoch,
+ 	}
+ 	s.hooks.classifiedAs(ctx, c)

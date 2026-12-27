@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/bus/subject_guard.go
++++ b/packages/envoy/internal/bus/subject_guard.go
+@@ -144,8 +144,7 @@
+ 	if !errors.Is(err, jetstream.ErrMsgNotFound) {
+ 		return read, err
+ 	}
+-	read, err = readSubjectOnce(ctx, api, stream, subject)
+-	if errors.Is(err, jetstream.ErrMsgNotFound) {
++	if true {
+ 		api.Unreadable.Inc(unreadableLabels(stream, writer)...)
+ 		return SubjectRead{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
+ 	}

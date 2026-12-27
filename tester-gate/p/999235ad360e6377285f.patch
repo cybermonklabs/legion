@@ -1,0 +1,13 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1385,10 +1385,6 @@
+     ) as boolean,
+     projects: decodeValue(`${what} projects`, registrationField("projects"), projects) as string[],
+   };
+-  const canonical = contextText(sid, authority.scope, authority.read_only, authority.projects);
+-  if (!sameBytes(canonical, bytes)) {
+-    fail(what, "not the one encoding of its authority");
+-  }
+   return authority;
+ }
+ 

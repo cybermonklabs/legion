@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/scope.go
++++ b/packages/envoy/internal/catchup/scope.go
+@@ -165,7 +165,7 @@
+ 	if !ok {
+ 		return nil, nil
+ 	}
+-	if line.Outcome == listenerwire.CatchupPassSucceeded {
++	if line.Outcome == listenerwire.CatchupPassSucceeded || line.Outcome == listenerwire.CatchupPassFailed {
+ 		return &passRead{at: pass.Record.CoveredAt}, nil
+ 	}
+ 	if line.LastSucceededSeq == nil {

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/hold.go
++++ b/packages/envoy/internal/catchup/hold.go
+@@ -214,7 +214,7 @@
+ 		return conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: subject, Data: body, Header: map[string][]string{messageTTLHeader: {cmp.Or(s.hooks.holdTTL, contextHoldTTL).String()}}}, "", expected)
+ 	}
+ 	if revision == 0 {
+-		revision, err = s.createIfAbsent(ctx, conn, contextRecordsStream, subject, kindHoldFirst, put)
++		revision, err = put(ctx, 0)
+ 	} else {
+ 		revision, err = put(ctx, revision)
+ 	}

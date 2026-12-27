@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/native/budget.go
++++ b/packages/envoy/listenerwire/native/budget.go
+@@ -238,7 +238,7 @@
+ 	if item.Seq, ok = WholeNumber(fields["seq"], JSONSequenceMax); !ok {
+ 		return StoredReadItem{}, errors.New("seq is not a sequence")
+ 	}
+-	if item.Subject, ok = jsonString(fields["subject"]); !ok || item.Subject == "" || len(item.Subject) > SubjectMaxBytes {
++	if item.Subject, ok = jsonString(fields["subject"]); !ok || len(item.Subject) > SubjectMaxBytes {
+ 		return StoredReadItem{}, errors.New("subject is not a subject")
+ 	}
+ 	stamp, _ := jsonString(fields["stored_at"])

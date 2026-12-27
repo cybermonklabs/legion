@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/credential.go b/packages/envoy/internal/bus/credential.go
+--- a/packages/envoy/internal/bus/credential.go
++++ b/packages/envoy/internal/bus/credential.go
+@@ -74,7 +74,7 @@
+ 	switch {
+ 	case o.credential == nil:
+ 		return credential(environment)
+-	case o.keeper == nil || o.withoutReconnect:
++	case o.keeper == nil:
+ 		return o.credential, nil
+ 	}
+ 	return allOf(o.credential, keepAlongside(o.keeper)), nil

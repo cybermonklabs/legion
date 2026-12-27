@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect_live_test.go
++++ b/packages/envoy/internal/catchup/collect_live_test.go
+@@ -3789,7 +3789,7 @@
+ 
+ // wait judges a wait of the run that returned at returned and whose right deadline is deadline.
+ func (j *scheduleJudge) wait(what string, deadline, returned time.Time) {
+-	if late := returned.Sub(deadline); late >= scheduleSlip {
++	if late := returned.Sub(deadline); late > scheduleSlip {
+ 		j.slip(fmt.Sprintf("%s returned %s after its deadline", what, late.Round(time.Millisecond)))
+ 	}
+ }

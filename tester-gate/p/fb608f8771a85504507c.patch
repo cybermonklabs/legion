@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -30,7 +30,7 @@
+ 	confirmRetry = time.Second
+ 	// confirmReadEvery is the longest the writer goes without reading the newest record, so a lower
+ 	// record that another replica stored late is passed within it.
+-	confirmReadEvery = 10 * time.Second
++	confirmReadEvery = 11 * time.Second
+ )
+ 
+ // Each cause keepPinned reports for an end of the pinned connection, and dialPinned for a refused

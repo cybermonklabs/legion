@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/github_copy.go
++++ b/packages/envoy/internal/catchup/github_copy.go
+@@ -128,7 +128,18 @@
+ 		}
+ 	}
+ 	verdict, err := listedVerdict(projects, func(project string) (bool, error) {
+-		return copyProjectPermitted(view, notifications, scope, project, subject)
++		allowed, err := copyProjectPermitted(view, notifications, scope, project, subject)
++		if err != nil || !allowed {
++			return allowed, err
++		}
++		read, err := s.readLastRead(ctx, conn, notifications.stream.identity, view, project)
++		if err != nil {
++			return false, err
++		}
++		if read == nil || read.at.Before(s.now().Add(-passFreshness)) {
++			return false, &copyWaitError{cause: causeStale, project: project, needs: []string{project}}
++		}
++		return true, nil
+ 	})
+ 	return verdict, withheldNotInProject, err
+ }

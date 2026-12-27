@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -363,7 +363,7 @@
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()
+ 	pending := func(due time.Duration) {
+-		if able || due > now {
++		if true {
+ 			next = min(next, due)
+ 		}
+ 	}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -298,7 +298,7 @@
+ 		r.s.logger.Warn("catch-up reads the identity of the bucket on its new pinned connection again before it renews a slot", "error", err)
+ 		return false
+ 	}
+-	if r.identity != "" && status.ID != r.identity {
++	if r.identity != "" {
+ 		r.s.logger.Warn("catch-up drops every rate slot: the bucket's identity changed", "bucket", native.ContextRecordsBucket, "before", r.identity, "now", status.ID)
+ 		r.dropAll(ctx)
+ 		r.nextPing = r.clock.Now()

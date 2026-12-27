@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -786,8 +786,11 @@
+ 	if err := s.chargeContextStores(ctx, conn, h.sid, h.cid, append(topicsToStore, authorityToStore...)); err != nil {
+ 		return 0, err
+ 	}
+-	if err := s.storeTexts(ctx, conn, h.sid, h.cid, topics, h.revision, false); err != nil {
+-		return 0, err
++	// Probe (f13): a registration stores no text under a head key that holds its new creation record.
++	if h.creation == nil {
++		if err := s.storeTexts(ctx, conn, h.sid, h.cid, topics, h.revision, false); err != nil {
++			return 0, err
++		}
+ 	}
+ 	return s.storeAuthority(ctx, conn, h.sid, h.cid, request.Scope, request.ReadOnly, request.Projects, h.revision)
+ }

@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/fence.go
++++ b/packages/envoy/internal/catchup/fence.go
+@@ -462,13 +462,16 @@
+ 		data := k.value
+ 		switch {
+ 		case !again && held:
++			if k.text {
++				return nil, nil, nil
++			}
+ 			continue
+ 		case !again:
+ 			missing = append(missing, k)
+ 		case k.text && (!held || !textHolds(msg.Data, k.digest)):
+ 			return nil, nil, contextRule(native.ContextRefusalTextMissing)
+ 		case k.text && s.now().Sub(msg.Time) <= s.hooks.textRestoreAge():
+-			continue
++			return nil, nil, nil
+ 		case k.text:
+ 			data = msg.Data
+ 		case !held:

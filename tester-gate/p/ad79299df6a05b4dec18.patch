@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1702,6 +1702,15 @@
+ // unavailable is the answer, found. A change whose own record
+ // the stream no longer holds is found nowhere, and is applied again against the head in force.
+ func (s *Service) committedChange(ctx context.Context, conn *bus.Client, h head, change string, resolved *native.ContextRetirementPair) (native.ContextCommitAnswer, bool, error) {
++	if h.change() == change && contextstate.OwnRecord(h.value, h.revision) {
++		if landed, err := s.awaitLanding(ctx, conn, h, landingStep2); err == nil && landed.seq != 0 {
++			if resolved != nil {
++				return commitAnswer(change, landed.seq, *resolved, h.value.Registration.Watermark), true, nil
++			}
++			commit, err := s.foundAnswer(ctx, conn, h, change, landed.seq, h.value.Registration)
++			return commit, true, err
++		}
++	}
+ 	_, subject, err := headSubjects(h.sid, h.cid)
+ 	if err != nil {
+ 		return native.ContextCommitAnswer{}, false, err

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -218,7 +218,7 @@
+ 	commit := commitOf(r.change, r.headRevision)
+ 	for i := range r.records {
+ 		record := &r.records[i]
+-		if record.head != nil && !r.history.storedLate(*record) && commitOf(record.head.Change.Identity, record.revision) == commit && contextstate.OwnRecord(record.head, record.revision) {
++		if record.head != nil && !r.history.storedLate(*record) && commitOf(record.head.Change.Identity, record.revision) == commit {
+ 			return record
+ 		}
+ 	}

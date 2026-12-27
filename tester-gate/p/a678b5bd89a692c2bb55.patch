@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -79,6 +79,9 @@
+ func (s *Service) readContextBudget(ctx context.Context, conn *bus.Client, subject string) (listenerwire.CatchupContextByteBudget, uint64, error) {
+ 	for {
+ 		read, err := bus.ReadSubject(ctx, s.guardAPI(conn), contextRecordsStream, subject, bus.CatchupWriter)
++		if errors.Is(err, bus.ErrUnreadableSubject) {
++			continue
++		}
+ 		if err != nil {
+ 			return listenerwire.CatchupContextByteBudget{}, 0, err
+ 		}
+@@ -318,7 +321,7 @@
+ 		_, err = s.writeContextBudget(ctx, conn, subject, value, revision, kindBudgetCharge, nil)
+ 		switch {
+ 		case errors.Is(err, bus.ErrUnreadableSubject):
+-			return err
++			continue
+ 		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectInFlight), errors.Is(err, bus.ErrSubjectExists):
+ 			continue
+ 		case errors.Is(err, bus.ErrConnectionEnded):

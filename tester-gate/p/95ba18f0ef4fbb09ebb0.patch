@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/hold.go	2026-12-24 20:17:26.518290142 +0000
++++ b/packages/envoy/internal/catchup/hold.go	2026-12-24 20:18:16.091164781 +0000
+@@ -235,7 +235,7 @@
+ 
+ func (p *collectionPass) runHeldCollection(parent context.Context, conn *bus.Client, a *collection, held *heldContext) error {
+ 	s := p.c.s
+-	ctx, cancel := context.WithTimeoutCause(parent, cmp.Or(s.hooks.attemptLimit, contextHoldAttemptLimit), context.DeadlineExceeded)
++	ctx, cancel := context.WithTimeoutCause(parent, cmp.Or(s.hooks.attemptLimit, contextHoldAttemptLimit)+2*time.Second, context.DeadlineExceeded)
+ 	ctx, end := context.WithCancelCause(ctx)
+ 	ctx = context.WithValue(ctx, heldContextKey{}, held)
+ 	defer cancel()

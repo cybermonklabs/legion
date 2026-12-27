@@ -1,0 +1,26 @@
+diff --git a/packages/envoy/internal/bus/catchup_served.go b/packages/envoy/internal/bus/catchup_served.go
+--- a/packages/envoy/internal/bus/catchup_served.go
++++ b/packages/envoy/internal/bus/catchup_served.go
+@@ -66,20 +66,15 @@
+ 	switch {
+ 	case errors.Is(err, ErrNoMessage):
+ 		return ServedAbsent, nil
+-	case err != nil:
++	case err != nil && msg.Header.Get("Status") != "":
+ 		return ServedAbsent, fmt.Errorf("bus: catch-up's served key answered %w", err)
+ 	}
++	stored = SubjectMessage{Header: msg.Header, Data: msg.Data}
+ 	header := nats.Header(stored.Header)
+ 	switch header.Get(kvOperationHeader) {
+ 	case kvDeleteMarker, kvPurgeMarker:
+ 		return ServedAbsent, nil
+ 	}
+-	if len(header.Values(nats.ExpectedLastSubjSeqHdr)) == 0 {
+-		return ServedAbsent, fmt.Errorf("bus: catch-up's served key holds a record with no %s, which catch-up's store sends", nats.ExpectedLastSubjSeqHdr)
+-	}
+-	if source := header.Values("Nats-Stream-Source"); len(source) > 0 {
+-		return ServedAbsent, fmt.Errorf("bus: catch-up's served key holds a sourced record (%q)", source)
+-	}
+ 	if _, err := listenerwire.DecodeCatchupServedMarker(stored.Data); err != nil {
+ 		return ServedAbsent, fmt.Errorf("bus: catch-up's served key holds no marker: %w", err)
+ 	}

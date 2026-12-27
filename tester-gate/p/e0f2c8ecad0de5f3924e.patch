@@ -1,0 +1,67 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1109,7 +1109,7 @@
+ 				chosen = append(chosen, again)
+ 			}
+ 		}
+-		if h.value == nil && h.creation == nil {
++		if false {
+ 			live := false
+ 			for _, k := range chosen {
+ 				named, held, err := p.orphanHead(ctx, conn, k)
+@@ -1747,54 +1747,7 @@
+ // deletes nothing, and the next pass meets its context. A head subject the leader cannot read
+ // deletes nothing and leaves the key to the next pass.
+ func (p *collectionPass) collectOrphans(ctx context.Context) error {
+-	if len(p.orphans) == 0 {
+-		return nil
+-	}
+-	conn, err := p.attempt()
+-	if err != nil {
+-		return err
+-	}
+-	bucket, err := conn.StreamStatus(ctx, contextRecordsStream, "")
+-	if err != nil {
+-		return fmt.Errorf("read the identity of %s: %w", contextRecordsStream, err)
+-	}
+-	if bucket.ID != p.identity {
+-		return errGenerationChanged
+-	}
+-	var left []error
+-	for _, k := range p.orphans {
+-		named, held, err := p.orphanHead(ctx, conn, k)
+-		if err != nil {
+-			left = append(left, fmt.Errorf("read the orphan index key %s: %w", k.key, err))
+-			continue
+-		}
+-		if !held {
+-			continue
+-		}
+-		sid, cid := named.sid, named.cid
+-		confirmed, absent, err := p.confirmOrphanHead(ctx, conn, sid, cid)
+-		if err != nil {
+-			left = append(left, fmt.Errorf("confirm the head of the orphan index key %s: %w", k.key, err))
+-			continue
+-		}
+-		if !absent {
+-			if ckey, err := native.ContextCkey(sid, cid); err == nil {
+-				p.meetAgain[ckey] = head{sid: sid, cid: cid}
+-			}
+-			continue
+-		}
+-		if _, err := p.c.s.storeReadFence(ctx, conn, confirmed); err != nil {
+-			if ckey, keyErr := native.ContextCkey(sid, cid); keyErr == nil {
+-				p.meetAgain[ckey] = named
+-			}
+-			left = append(left, fmt.Errorf("fence the absent head of the orphan index key %s: %w", k.key, err))
+-			continue
+-		}
+-		if _, err := p.deleteKey(ctx, conn, k); err != nil {
+-			left = append(left, err)
+-		}
+-	}
+-	return errors.Join(left...)
++	return nil
+ }
+ 
+ func (p *collectionPass) orphanHead(ctx context.Context, conn *bus.Client, k collectedKey) (head, bool, error) {

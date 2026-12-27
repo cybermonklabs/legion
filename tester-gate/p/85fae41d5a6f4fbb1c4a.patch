@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup_generated.go
++++ b/packages/envoy/listenerwire/catchup_generated.go
+@@ -221,7 +221,7 @@
+ // CATCHUP_UNAVAILABLE_RETRY_AFTER_MS.
+ const (
+ 	CatchupRecordProtocol          = 1
+-	CatchupContextValueVersion     = 2
++	CatchupContextValueVersion     = 3
+ 	CatchupBudgetRecordVersion     = 1
+ 	CatchupSlotRecordVersion       = 1
+ 	CatchupConfirmationRecordForm  = 3

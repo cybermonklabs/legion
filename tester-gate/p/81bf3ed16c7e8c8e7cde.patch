@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/contexts_live_test.go
++++ b/packages/envoy/internal/catchup/contexts_live_test.go
+@@ -2024,7 +2024,7 @@
+ 		t.Fatalf("the paused registration's head key holds %+v, want its creation record", creation)
+ 	}
+ 	r.writer.Landed(p.sid, p.ctx, creation.Revision)
+-	tailChallenge(t, "the tail check of the context whose first registration is paused", native.ContextChallengeUnknown, p.tailCheckLogged(logs))
++	tailChallenge(t, "the tail check of the context whose first registration is paused", native.ContextChallengeUnknown, p.tailCheck())
+ 	last := r.contextOf(1, rigSession, catchuptest.ContextCap)
+ 	beside, _ := last.admit(last.registerRequest(alphaTopic))
+ 	close(release)
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -47,6 +47,15 @@
+ 				"session", sid, "context", cid, "request_id", request.RequestID, "cause", c.class.Resolution.Cause, "error", c.failure)
+ 			return refuse(unavailableRefusal())
+ 		case ClassUnknown, ClassRetired:
++			if c.head.value == nil && c.head.creation != nil {
++				taken, err := s.captureTail(ctx, conn)
++				if err != nil {
++					return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
++				}
++				return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Result: &listenerwire.CatchupTailResult{
++					MailboxStreamID: taken.identity, TailSeq: taken.tail, TailAt: taken.at,
++				}}, true
++			}
+ 			challenge, err := c.challenge(request.RequestID)
+ 			if err != nil {
+ 				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))

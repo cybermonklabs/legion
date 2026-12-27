@@ -1,0 +1,14 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1297,3 +1297,11 @@
+ 	}
+ 	return parts, nil
+ }
++
++func init() {
++	for i, field := range catchupShapes["CatchupStoredReadRequest"].fields {
++		if field.json == "wait_ms" {
++			catchupShapes["CatchupStoredReadRequest"].fields[i].max = 30001
++		}
++	}
++}

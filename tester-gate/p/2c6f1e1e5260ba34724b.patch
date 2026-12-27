@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -582,7 +582,7 @@
+ 			return listenerwire.CatchupRegisterResult{}, err
+ 		}
+ 		if !found && request.ExpectsChange != nil && c.class.Kind == ClassRegistered {
+-			current := h.change()
++			current := h.value.Registration.ID
+ 			if current != *request.ExpectsChange {
+ 				return listenerwire.CatchupRegisterResult{}, contextRule(native.ContextRefusalRegistrationMoved)
+ 			}

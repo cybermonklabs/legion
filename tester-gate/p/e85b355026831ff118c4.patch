@@ -1,0 +1,33 @@
+diff -ru a/packages/contracts/src/envoy-catchup.ts b/packages/contracts/src/envoy-catchup.ts
+--- a/packages/contracts/src/envoy-catchup.ts	2026-12-25 11:11:55.116574158 +0000
++++ b/packages/contracts/src/envoy-catchup.ts	2026-12-25 11:11:55.790572454 +0000
+@@ -406,7 +406,7 @@
+  *   JSON escape, which native session ids (at most ENVOY_NATIVE_SESSION_ID_MAX_BYTES, unescaped)
+  *   never reach.
+  */
+-export const CATCHUP_CONTEXT_HEAD_MAX_BYTES = 83183;
++export const CATCHUP_CONTEXT_HEAD_MAX_BYTES = 83154;
+ export const CATCHUP_CONTEXT_CREATION_MAX_BYTES = 61;
+ export const CATCHUP_CONTEXT_SYNC_MAX_BYTES = 50;
+ export const CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES = 23735;
+diff -ru a/packages/envoy/listenerwire/catchup_generated.go b/packages/envoy/listenerwire/catchup_generated.go
+--- a/packages/envoy/listenerwire/catchup_generated.go	2026-12-25 11:11:55.131574120 +0000
++++ b/packages/envoy/listenerwire/catchup_generated.go	2026-12-25 11:11:55.799572431 +0000
+@@ -364,7 +364,7 @@
+ // CATCHUP_AUTHORITY_PART_MAX_BYTES, whose comments give each derivation; catchup_live_test.go
+ // builds the largest legal value of each. A topic text is at most CatchupTopicMaxBytes.
+ const (
+-	CatchupContextHeadMaxBytes            = 83183
++	CatchupContextHeadMaxBytes            = 83154
+ 	CatchupContextCreationMaxBytes        = 61
+ 	CatchupContextSyncMaxBytes            = 50
+ 	CatchupOwnerRetirementRequestMaxBytes = 23735
+@@ -2391,7 +2391,7 @@
+ 		{json: "term", goName: "Term", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
+ 		{json: "named_seq", goName: "NamedSeq", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
+ 	}},
+-	"CatchupContextHead": {kind: catchupContextValue, maxBytes: 83183, fields: []catchupField{
++	"CatchupContextHead": {kind: catchupContextValue, maxBytes: 83154, fields: []catchupField{
+ 		{json: "status", goName: "Status", kind: catchupEnum, list: "context_status"},
+ 		{json: "status_before", goName: "StatusBefore", kind: catchupEnum, list: "context_status"},
+ 		{json: "registration", goName: "Registration", kind: catchupObject, shape: "CatchupHeadRegistration"},

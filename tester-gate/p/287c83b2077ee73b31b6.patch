@@ -1,0 +1,28 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -230,8 +230,13 @@
+ 	if shape.maxBytes > 0 && len(raw) > shape.maxBytes {
+ 		return v, catchupFail(name, "an encoding of %d bytes, past %d", len(raw), shape.maxBytes)
+ 	}
+-	if err := native.CheckJSONText(raw); err != nil {
+-		return v, catchupFail(name, "%v", err)
++	switch name {
++	case "CatchupRegisterResult":
++		// CONTROL: the registration result does not check its whole text.
++	default:
++		if err := native.CheckJSONText(raw); err != nil {
++			return v, catchupFail(name, "%v", err)
++		}
+ 	}
+ 	if err := decodeCatchupShape(name, name, raw, reflect.ValueOf(&v).Elem(), false); err != nil {
+ 		var zero T
+@@ -914,7 +919,8 @@
+ 		}
+ 		setOptional(out, reflect.ValueOf(page))
+ 	case catchupCommit:
+-		answer, err := native.DecodeContextCommitAnswer(raw)
++		// CONTROL: bytes that are not UTF-8 are dropped before native's decoder reads the piece.
++		answer, err := native.DecodeContextCommitAnswer(bytes.ToValidUTF8(raw, nil))
+ 		if err != nil {
+ 			return catchupFail(what, "%v", err)
+ 		}

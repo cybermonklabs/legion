@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -84,8 +84,7 @@
+ }
+ 
+ func (s *Service) admitsAt(ctx context.Context, v *mergedView, frame native.Frame, data []byte, applied *passView) (bool, error) {
+-	admitted, reason, err := s.judgeMergedCopy(ctx, v, frame, data, applied)
+-	s.countGitHubWithhold(reason)
++	admitted, _, err := s.judgeMergedCopy(ctx, v, frame, data, applied)
+ 	return admitted, err
+ }
+ 

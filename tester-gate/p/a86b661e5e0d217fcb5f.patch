@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reply.go
++++ b/packages/envoy/internal/catchup/reply.go
+@@ -37,7 +37,7 @@
+ 	case listenerwire.CatchupDispatchKind:
+ 		prefix, err = listenerwire.CatchupDispatchReplyPrefix(caller)
+ 	case listenerwire.CatchupDaemonReadKind:
+-		prefix, err = native.DaemonReplyPrefix(caller)
++		return "", false
+ 	case listenerwire.CatchupOperatorKind:
+ 		prefix = natsgrant.OperatorInbox
+ 	default:

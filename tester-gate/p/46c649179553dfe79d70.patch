@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -51,6 +51,9 @@
+ 			return nil, err
+ 		}
+ 		page, err := s.chain.ReadChain(ctx, sid, continuation)
++		if err != nil && len(rows) > 0 {
++			break // Mutant: an unavailable page ends the walk with the pages read before it.
++		}
+ 		if err != nil {
+ 			return nil, fmt.Errorf("read the chain of %s: %w", sid, err)
+ 		}

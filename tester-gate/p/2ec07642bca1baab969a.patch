@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/github_copy.go b/packages/envoy/internal/catchup/github_copy.go
+--- a/packages/envoy/internal/catchup/github_copy.go
++++ b/packages/envoy/internal/catchup/github_copy.go
+@@ -68,7 +68,7 @@
+ 		missing.needs = append(missing.needs, project)
+ 	}
+ 	if missing != nil {
+-		return copyWait, missing
++		return copySend, nil
+ 	}
+ 	return copyWithhold, nil
+ }

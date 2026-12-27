@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/bus/kv_leader_read.go
++++ b/packages/envoy/internal/bus/kv_leader_read.go
+@@ -126,7 +126,9 @@
+ 	if err != nil {
+ 		return LeaderEntry{}, fmt.Errorf("bus: open %s to read %s from its leader: %w", bucket, key, err)
+ 	}
+-	return kv.ReadFromLeader(ctx, key)
++	entry, err := kv.ReadFromLeader(ctx, key)
++	entry.Header = nil
++	return entry, err
+ }
+ 
+ func (kv KeyValue) GetFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {

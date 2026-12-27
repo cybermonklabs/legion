@@ -1,0 +1,12 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1044,9 +1044,6 @@
+   },
+   CatchupInheritedAnswer(what, out) {
+     const { request_id: requestId, result } = out as Named<"request_id" | "result">;
+-    if (result !== undefined && (result as InheritedReadAnswer).request !== requestId) {
+-      fail(what, "result answers another request than request_id");
+-    }
+   },
+   CatchupStoredReadRequest(what, out) {
+     exactlyOne(what, out, READ_STARTS);

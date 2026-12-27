@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/testnats/catchup_cluster.go
++++ b/packages/envoy/internal/testnats/catchup_cluster.go
+@@ -441,7 +441,8 @@
+ 	static := []string{c.keys.ServicePublic, c.Operator.Public, c.Writer.Public, c.ready, c.UnboundSession.Public}
+ 	store := []string{
+ 		userEntry(c.keys.ServicePublic, []string{"$SYS._INBOX.>"}, []string{"$SYS.REQ.USER.AUTH"}),
+-		fmt.Sprintf("{ nkey: %q, permissions: { publish: { deny: [%q] } } }", c.Operator.Public, catchupSessionRequests+">"),
++		// Mutant (E3): the rig operator's entry loses its publish deny, so its grant lets it publish a session's request.
++		fmt.Sprintf("{ nkey: %q }", c.Operator.Public),
+ 		userEntry(c.Writer.Public,
+ 			[]string{"notifications.>", topology.CatchupRequestsSubjects, "$KV.>", "$JS.API.>"},
+ 			[]string{jetStreamInboxes}),

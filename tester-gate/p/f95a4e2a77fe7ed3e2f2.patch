@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -265,9 +265,6 @@
+ 	}
+ 	s.started = true
+ 	s.mu.Unlock()
+-	if s.chain == nil {
+-		s.logger.Warn("catch-up has no chain reader bound")
+-	}
+ 	defer close(s.startDone)
+ 	ctx, cancel := serviceboot.FromStop(ctx, s.stop)
+ 	defer cancel()
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -42,6 +42,7 @@
+ 
+ func (s *Service) readChain(ctx context.Context, sid string) ([]ChainRow, error) {
+ 	if s.chain == nil {
++		s.logger.Warn("catch-up has no chain reader bound") // Mutant: logged on each request, not once at start.
+ 		return nil, errNoChainReader
+ 	}
+ 	var rows []ChainRow

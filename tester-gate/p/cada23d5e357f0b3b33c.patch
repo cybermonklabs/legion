@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -708,7 +708,7 @@
+ 			kind = kindSlotRenewal
+ 		}
+ 		if err = r.s.hooks.conditional(attempt, kind, slotSubject(w.slot), w.revision); err == nil {
+-			revision, err = put(attempt, w.revision)
++			revision, err = conn.PublishIfLastSubjectSequenceSentWithin(attempt, sending, contextRecordsStream, bus.SubjectWrite{Subject: slotSubject(w.slot), Header: map[string][]string{"Nats-TTL": {"1h"}}, Data: value}, slotSubject(w.slot), w.revision)
+ 		}
+ 	case r.s.hooks.rateSlotCreate != nil && r.s.hooks.rateSlotCreate(w.slot):
+ 		if sending.Err() != nil {

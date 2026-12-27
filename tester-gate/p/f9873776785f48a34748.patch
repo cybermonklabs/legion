@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/ops_signals.go b/packages/envoy/internal/catchup/ops_signals.go
+--- a/packages/envoy/internal/catchup/ops_signals.go
++++ b/packages/envoy/internal/catchup/ops_signals.go
+@@ -83,7 +83,7 @@
+ 	if o.peerAt.IsZero() || at.Sub(o.peerAt) > peerSampleMaxAge {
+ 		return nil
+ 	}
+-	return []metrics.GaugeSample{{FloatValue: o.peerInactive.Seconds()}}
++	return []metrics.GaugeSample{{FloatValue: 0}}
+ }
+ 
+ func (o *operationsSignals) peerReadSamples() []metrics.GaugeSample {

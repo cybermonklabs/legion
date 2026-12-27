@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup.ts
++++ b/packages/contracts/src/envoy-catchup.ts
+@@ -283,7 +283,7 @@
+  */
+ export const CATCHUP_INDEX_VALUE_SEPARATOR = "\n" as const;
+ export const CATCHUP_FOLLOWER_INDEX_MAX_BYTES = 1970;
+-export const CATCHUP_PATTERN_INDEX_MAX_BYTES = 6003;
++export const CATCHUP_PATTERN_INDEX_MAX_BYTES = 6002;
+ 
+ /** The most bytes catch-up's confirmation record (CatchupVisibilityConfirmation) and its witness
+  *  (CatchupWitness) each encode in, past which each decoder refuses: ENVOY_NOTIFICATIONS' bytes

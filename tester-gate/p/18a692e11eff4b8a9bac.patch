@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1209,6 +1209,9 @@
+ 	if err != nil {
+ 		return native.ContextCommitAnswer{}, err
+ 	}
++	if !retirement && h.retiredHead() {
++		return native.ContextCommitAnswer{}, h.unregisteredRefusal()
++	}
+ 	record, found, err := s.ownRecordOf(ctx, conn, h, subject, change, 1)
+ 	if errors.Is(err, errNoProgressAnchor) {
+ 		found, err = false, nil

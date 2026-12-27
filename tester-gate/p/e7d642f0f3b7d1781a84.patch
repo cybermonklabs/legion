@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/testnats/cluster.go
++++ b/packages/envoy/internal/testnats/cluster.go
+@@ -178,6 +178,7 @@
+ 		urls[j] = fmt.Sprintf("%q", "nats-route://"+route)
+ 	}
+ 	return fmt.Sprintf(`server_name: %q
++max_payload: 4MB
+ %s
+ cluster {
+   name: "envoy-test"

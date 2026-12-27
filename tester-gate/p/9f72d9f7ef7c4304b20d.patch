@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1504,6 +1504,19 @@
+ 		if err != nil {
+ 			return native.ContextCommitAnswer{}, err
+ 		}
++		// Mutant (v6-23r8): step 2 stores again, from its own bytes, each of the follow's texts that
++		// its key holds, before it decides.
++		if kind == listenerwire.CatchupChangeFollow {
++			for _, digest := range digests {
++				if key, err := native.ContextTopicKey(sid, cid, digest); err == nil {
++					if msg, held, err := s.keyValue(ctx, conn, contextRecordsStream, keyPrefix()+key); err == nil && held {
++						if revision, err := s.fencedHead(ctx, conn, sid, cid, "again the key "+key, 0); err == nil {
++							_ = s.storeAgain(ctx, conn, sid, cid, key, msg.Data, revision)
++						}
++					}
++				}
++			}
++		}
+ 		decided, err := s.changeStep2(ctx, conn, sid, cid, change, false)
+ 		if err != nil || decided.answered {
+ 			return decided.commit, err

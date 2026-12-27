@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -102,7 +102,7 @@
+ // read at or below e.
+ func (s *confirmationState) advance(now time.Time, wait time.Duration) {
+ 	for _, read := range s.reads {
+-		if !now.Before(read.arrived.Add(wait)) && read.seq > s.eligible.seq {
++		if s.eligible.seq == 0 && !now.Before(read.arrived.Add(wait)) && read.seq > s.eligible.seq {
+ 			s.eligible = read
+ 			s.rose = true
+ 		}

@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/catchuptest/writer.go
++++ b/packages/envoy/internal/catchup/catchuptest/writer.go
+@@ -351,6 +351,12 @@
+ 	if config.Metadata == nil {
+ 		config.Metadata = map[string]string{}
+ 	}
++	for key := range config.Metadata {
++		if strings.HasPrefix(key, listenerwire.CatchupRecoveryMetadataPrefix) {
++			w.setIdentity(config, record.StreamID)
++			return
++		}
++	}
+ 	config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+record.StreamID] = string(raw)
+ 	w.setIdentity(config, record.StreamID)
+ }

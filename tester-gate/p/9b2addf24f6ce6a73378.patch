@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -248,7 +248,7 @@
+ 		s.landingWaits.Inc([2]string{"path", string(path)})
+ 		s.landingSeconds.Observe(time.Since(started).Seconds())
+ 	}()
+-	wait, cancel := context.WithTimeout(ctx, s.settings.LandingWait)
++	wait, cancel := context.WithCancel(ctx)
+ 	defer cancel()
+ 	epoch, err := epochOf(wait, conn)
+ 	if err != nil {

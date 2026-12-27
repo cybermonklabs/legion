@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -736,7 +736,7 @@
+ 	case w.kind == writeCreate && errors.As(err, &exists):
+ 		outcome = slotRefused
+ 		if current {
+-			r.slots[w.slot] = rateSlot{phase: slotAfterRead, revision: exists.Seq, due: arrived + slotTakeWait}
++			r.slots[w.slot] = rateSlot{phase: slotHeld, revision: exists.Seq, acked: sent}
+ 		}
+ 	case w.kind == writeCreate:
+ 		if current {

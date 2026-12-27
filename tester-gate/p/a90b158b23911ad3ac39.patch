@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -885,9 +885,6 @@
+ 	case *CatchupDeadLetterNotice:
+ 		return sessionMailbox(what, v.MailboxSubject)
+ 	case *CatchupContextHead:
+-		if v.Status == CatchupStatusUnknown {
+-			return catchupFail(what, "status is unknown, which only status_before is")
+-		}
+ 		return onlyWhen(what, "retirement", v.Retirement != nil, v.Change.Kind == CatchupChangeRetirement, false)
+ 	case *CatchupHeadRegistration:
+ 		if p := v.ContextRetirementPair; p != nil && (p.Seq == 0 || p.Stream == "") {

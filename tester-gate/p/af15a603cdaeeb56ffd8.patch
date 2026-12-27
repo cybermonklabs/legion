@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -646,7 +646,7 @@
+ 		return 0, false
+ 	}
+ 	i, err := strconv.Atoi(key[2:])
+-	if err != nil || i < 0 || i >= rateSlotCount || strconv.Itoa(i) != key[2:] {
++	if err != nil || i < 0 || i > rateSlotCount || strconv.Itoa(i) != key[2:] {
+ 		return 0, false
+ 	}
+ 	return i, true

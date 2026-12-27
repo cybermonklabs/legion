@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/catchup/collect_live_test.go
++++ b/packages/envoy/internal/catchup/collect_live_test.go
+@@ -4555,5 +4555,5 @@
+ 	}
+-	need, margin := time.Duration(slowerRunFactor*float64(last.took)), testwait.Margin()
++	need, margin := time.Duration(slowerRunFactor*float64(last.took)), time.Minute
+ 	if bounded && need > left-margin {
+ 		return 0, false, fmt.Errorf("timing: %v; a slower rerun would need %.0f s, and the deadline leaves %.0f s less %.1f s", runs, need.Seconds(), left.Seconds(), margin.Seconds())
+ 	}

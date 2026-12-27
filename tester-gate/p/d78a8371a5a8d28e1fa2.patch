@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -257,6 +257,9 @@
+ 		return keyReading{err: err}
+ 	}
+ 	key, held, err := s.transferKey(ctx, store, sid)
++	if errors.Is(err, errReadMissPersisting) {
++		key, held, err = native.Transfer{}, false, nil
++	}
+ 	if err != nil {
+ 		return keyReading{err: err}
+ 	}

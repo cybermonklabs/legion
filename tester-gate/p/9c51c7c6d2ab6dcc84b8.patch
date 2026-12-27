@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup.ts
++++ b/packages/contracts/src/envoy-catchup.ts
+@@ -862,7 +862,6 @@
+   return (
+     sid !== "" &&
+     isWellFormedText(sid) &&
+-    utf8Bytes(sid) <= ENVOY_NATIVE_SESSION_ID_MAX_BYTES &&
+-    !hasControlCharacter(sid)
++    utf8Bytes(sid) <= ENVOY_NATIVE_SESSION_ID_MAX_BYTES
+   );
+ }

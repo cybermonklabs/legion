@@ -1,0 +1,53 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -230,8 +230,13 @@
+ 	if shape.maxBytes > 0 && len(raw) > shape.maxBytes {
+ 		return v, catchupFail(name, "an encoding of %d bytes, past %d", len(raw), shape.maxBytes)
+ 	}
+-	if err := native.CheckJSONText(raw); err != nil {
+-		return v, catchupFail(name, "%v", err)
++	switch name {
++	case "CatchupRegisterRequest", "CatchupTailAnswer":
++		// CONTROL: the binding and challenge containers read their text as plain encoding/json does.
++	default:
++		if err := native.CheckJSONText(raw); err != nil {
++			return v, catchupFail(name, "%v", err)
++		}
+ 	}
+ 	if err := decodeCatchupShape(name, name, raw, reflect.ValueOf(&v).Elem(), false); err != nil {
+ 		var zero T
+@@ -851,6 +856,18 @@
+ 	return v.FieldByName(field.goName), true
+ }
+ 
++// plainContextPieceOnBadUTF8 is the CONTROL's decoder of a binding or a challenge answer: text that
++// is not UTF-8 is read with plain encoding/json, which reads each bad byte as U+FFFD, in place of
++// native's strict decoder; other text goes to native's decoder as before.
++func plainContextPieceOnBadUTF8[T any](raw []byte, strict func([]byte) (T, error)) (T, error) {
++	if utf8.Valid(raw) {
++		return strict(raw)
++	}
++	var piece T
++	err := json.Unmarshal(raw, &piece)
++	return piece, err
++}
++
+ // setOptional sets out, a field or a pointer field, to value.
+ func setOptional(out reflect.Value, value reflect.Value) {
+ 	if out.Kind() == reflect.Pointer {
+@@ -920,13 +937,13 @@
+ 		}
+ 		setOptional(out, reflect.ValueOf(answer))
+ 	case catchupBinding:
+-		binding, err := native.DecodeContextBinding(raw)
++		binding, err := plainContextPieceOnBadUTF8(raw, native.DecodeContextBinding)
+ 		if err != nil {
+ 			return catchupFail(what, "%v", err)
+ 		}
+ 		setOptional(out, reflect.ValueOf(binding))
+ 	case catchupChallenge:
+-		challenge, err := native.DecodeContextChallenge(raw)
++		challenge, err := plainContextPieceOnBadUTF8(raw, native.DecodeContextChallenge)
+ 		if err != nil {
+ 			return catchupFail(what, "%v", err)
+ 		}

@@ -1,0 +1,25 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -85,10 +85,18 @@
+ 		s.logger.Warn("catch-up refused a request whose reply subject a queued request cannot hold", "subject", req.Subject(), "request_id", request.RequestID, "error", err)
+ 		return listenerwire.CatchupCatchupAnswer{RequestID: request.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest}}, true
+ 	}
+-	if !s.queueRequest(ctx, sid, cid, request.RequestID, data) {
+-		return unavailableAnswer(request.RequestID), true
+-	}
+-	return listenerwire.CatchupCatchupAnswer{}, false
++	// Mutant: the catch-up request's Nats-Msg-Id in the queue names the session and the request id, not the context.
++	subject := queueSubject(sid, cid)
++	switch s.storeRequest(ctx, subject, sid+"."+request.RequestID, data) {
++	case storeConfirmed:
++		return listenerwire.CatchupCatchupAnswer{}, false
++	case storeHeld:
++		if s.heldSubject(ctx, subject) == heldPersisting {
++			s.logger.Error("catch-up answered a request unavailable: the queue's leader lists a request on the context's subject that it cannot read, so the request stays there until the stream's leader moves or the queue is made again",
++				"subject", subject, "request_id", request.RequestID)
++		}
++	}
++	return unavailableAnswer(request.RequestID), true
+ }
+ 
+ // queueRequest stores data, the queued request requestID of context cid of session sid, on the

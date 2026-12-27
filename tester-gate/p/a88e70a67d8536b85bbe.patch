@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reply_prefix.go
++++ b/packages/envoy/internal/catchup/reply_prefix.go
+@@ -23,7 +23,7 @@
+ 			s.setServing(servingReplyPrefix, true, "")
+ 			return nil
+ 		case errors.Is(err, bus.ErrPingRefused):
+-			s.refuseReplyPrefix(err)
++			s.setServing(servingReplyPrefix, true, "")
+ 			return nil
+ 		case ctx.Err() != nil:
+ 			return ctx.Err()

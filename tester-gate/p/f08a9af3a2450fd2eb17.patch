@@ -1,0 +1,26 @@
+--- a/packages/envoy/internal/catchup/start.go
++++ b/packages/envoy/internal/catchup/start.go
+@@ -202,5 +202,23 @@
+ 	})
+ 	s.setServing(servingStartWait, true, "")
+ 	s.startCollection(ctx)
++	s.mu.Lock()
++	store := s.store
++	s.mu.Unlock()
++	watch, stop := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)
++	go func() {
++		defer stop()
++		for {
++			changed := store.ConnectionChanged()
++			select {
++			case <-watch.Done():
++				return
++			case <-changed:
++			}
++			if store.Connected() && !s.startCheck(watch) {
++				s.setServing(servingStartWait, false, "the start check failed again at a reconnect")
++			}
++		}
++	}()
+ 	return s.takeWork(ctx)
+ }

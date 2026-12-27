@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/contextstate/compare.go
++++ b/packages/envoy/internal/contextstate/compare.go
+@@ -35,7 +35,6 @@
+ 	// A restore reuses the bucket's revisions, so the revision a write expected proves nothing
+ 	// across it; each rewrite of a head, a collection record among them, names its own.
+ 	h.ExpectedRevision = 0
+-	NameRevisions(&h, physical)
+ 	return listenerwire.EncodeCatchup(h)
+ }
+ 

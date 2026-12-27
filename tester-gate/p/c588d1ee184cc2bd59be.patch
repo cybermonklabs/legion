@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/texts.go
++++ b/packages/envoy/internal/catchup/texts.go
+@@ -94,7 +94,7 @@
+ 			if held {
+ 				s.logger.Error("catch-up lists in missing a stored topic text that is not its digest's topic", "session", sid, "context", cid, "digest", digest, "subject", req.Subject(), "request_id", request.RequestID)
+ 			}
+-			result.Missing = append(result.Missing, digest)
++			return refuse(badRequest())
+ 		}
+ 		if err := s.readFence(ctx, conn, c.head, readFenceStoredRead); errors.Is(err, errHeadMoved) {
+ 			continue

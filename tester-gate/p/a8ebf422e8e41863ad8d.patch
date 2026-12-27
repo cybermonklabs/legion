@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/applied_pass.go
++++ b/packages/envoy/internal/catchup/applied_pass.go
+@@ -237,7 +237,7 @@
+ 	switch {
+ 	case v.Seq == 0, v.read.tip == 0:
+ 		return false, causeControlEmpty
+-	case v.Identity != v.read.identity, v.Record.ControlStreamID != v.read.identity, v.Record.NotificationsStreamID != notificationsIdentity, v.Seq <= v.Floor:
++	case v.Identity != v.read.identity, v.Record.ControlStreamID != v.read.identity, v.Seq <= v.Floor:
+ 		return false, causeIdentity
+ 	case v.Seq < v.read.tip, at.IsZero(), v.Record.CoveredAt.Before(at.Add(-freshness)):
+ 		return false, causeStale

@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -712,12 +712,9 @@
+ 	if h.value != nil {
+ 		before, statusBefore = h.value.Follows, h.value.Status
+ 	}
++	// Mutant (g-rec1-pass-10-touches-only-accepted): a registration touches only its accepted set,
++	// not the topics of before it leaves out, so case (2)'s commit touches 256 topics, not 512.
+ 	named := slices.Clone(accepted)
+-	for _, digest := range before {
+-		if !slices.Contains(accepted, digest) {
+-			named = append(named, digest)
+-		}
+-	}
+ 	slices.Sort(named)
+ 	identity := listenerwire.CatchupHeadIdentity{Origin: origin}
+ 	value := listenerwire.CatchupContextHead{

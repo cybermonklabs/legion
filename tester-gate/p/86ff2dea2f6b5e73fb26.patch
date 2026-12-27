@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/wait_rules_live_test.go
++++ b/packages/envoy/internal/catchup/wait_rules_live_test.go
+@@ -83,7 +83,7 @@
+ 		if slices.ContainsFunc(before, func(b passWait) bool { return b.timedOut }) {
+ 			breach(stopsAfterATimeout, "wait %d at step %d", i+1, wait.step)
+ 		}
+-		if wait.armed > landingWait {
++		if wait.armed > 2*landingWait {
+ 			breach(armsLandingWait, "wait %d at step %d armed for %s, past %s", i+1, wait.step, wait.armed, landingWait)
+ 		}
+ 	}

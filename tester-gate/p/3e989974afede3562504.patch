@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup_generated.go
++++ b/packages/envoy/listenerwire/catchup_generated.go
+@@ -329,7 +329,7 @@
+ 	CatchupFollowerIndexKeyToken = "f"
+ 	CatchupPatternIndexKeyToken  = "w"
+ 	CatchupIndexValueSeparator   = "\n"
+-	CatchupFollowerIndexMaxBytes = 1970
++	CatchupFollowerIndexMaxBytes = 1969
+ 	CatchupPatternIndexMaxBytes  = 6003
+ )
+ 

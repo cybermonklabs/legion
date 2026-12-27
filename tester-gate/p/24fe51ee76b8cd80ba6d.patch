@@ -1,0 +1,55 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1531,7 +1531,14 @@
+ 			}
+ 		}
+ 		after := followsAfter(kind, before, selected)
+-		if len(after) > listenerwire.CatchupTopicsMax {
++		// Mutant (g-rec1-pass-21-expired-follow-uncounted): the topic limit counts a topic the context
++		// already follows only while a record still in ENVOY_NOTIFICATIONS names it as followed, so B,
++		// whose follow record expired, stays in the follows but counts nothing.
++		counted := after
++		if recorded, err := s.recordedFollows(ctx, conn, sid, cid); err == nil {
++			counted = slices.DeleteFunc(slices.Clone(after), func(digest string) bool { return slices.Contains(before, digest) && !recorded[digest] })
++		}
++		if len(counted) > listenerwire.CatchupTopicsMax {
+ 			return native.ContextCommitAnswer{}, contextRule(native.ContextRefusalTooManyTopics)
+ 		}
+ 		if kind == listenerwire.CatchupChangeFollow {
+@@ -1564,6 +1571,36 @@
+ 	return slices.DeleteFunc(slices.Clone(before), func(digest string) bool { return slices.Contains(digests, digest) })
+ }
+ 
++// recordedFollows is each digest that a record of the head subject of context cid of session sid
++// still held in ENVOY_NOTIFICATIONS names as followed.
++func (s *Service) recordedFollows(ctx context.Context, conn *bus.Client, sid, cid string) (map[string]bool, error) {
++	_, subject, err := headSubjects(sid, cid)
++	if err != nil {
++		return nil, err
++	}
++	status, err := conn.StreamStatus(ctx, bus.Stream, "")
++	if err != nil {
++		return nil, err
++	}
++	prefix := sourcePrefix(status.Sources)
++	recorded := map[string]bool{}
++	for from := uint64(1); ; {
++		record, found, err := s.nextRecord(ctx, conn, subject, from, prefix)
++		if err != nil || !found {
++			return recorded, err
++		}
++		from = record.seq + 1
++		if record.value == nil {
++			continue
++		}
++		for _, topic := range record.value.Change.Topics {
++			if topic.Follows {
++				recorded[topic.Digest] = true
++			}
++		}
++	}
++}
++
+ // commitChange writes value, the commit of a change on h, as class, on conn, the attempt's pinned
+ // connection, and answers its commit answer once its record has landed: under resolved, the
+ // registration's resolved pair, or, where step 2 resolved none, under the pair the resolver gives the

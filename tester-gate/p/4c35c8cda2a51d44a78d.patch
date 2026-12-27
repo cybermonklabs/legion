@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -40,6 +40,10 @@
+ 		c, err := s.tailClass(ctx, conn, sid, cid)
+ 		if err != nil {
+ 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
++		}
++		if c.class.Kind == ClassRegistered && c.head.value.Change.Kind == listenerwire.CatchupChangeRegistration && c.head.value.StatusBefore == listenerwire.CatchupStatusRegistered {
++			// A registration that replaced a registered head, a lost one among them, still answers unknown.
++			c.class.Kind = ClassUnknown
+ 		}
+ 		switch c.class.Kind {
+ 		case ClassUnavailable:

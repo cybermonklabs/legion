@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/infra/gcp/clusteredhub_catchup.go b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+--- a/packages/envoy/infra/gcp/clusteredhub_catchup.go
++++ b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+@@ -253,10 +253,6 @@
+ 	if !slices.ContainsFunc(c.Builds, func(b ClusteredHubCatchupBuildArgs) bool { return b.Digest == digest }) {
+ 		return nil, core.InputErrorf("catchup.image", "catchup.image %q names no build that catchup.builds lists: the list starts at catch-up's first production build, so a pin it does not name may be below that build", c.Image)
+ 	}
+-	if c.Replicas < clusteredHubCatchupMinReplicas {
+-		return nil, core.InputErrorf("catchup.replicas", "catchup.replicas %d must be at least %d: the catch-up service runs as two or more replicas, so the requests of a replica that stops are taken by another at once",
+-			c.Replicas, clusteredHubCatchupMinReplicas)
+-	}
+ 	if c.NatsAudience == "" {
+ 		return nil, core.InputErrorf("catchup.natsAudience", "catchup.natsAudience is required: each catch-up replica connects to NATS with a projected token of its ServiceAccount %s for that audience, the broker's BROKER_NATS_K8S_AUDIENCE, and holds no seed",
+ 			clusteredHubCatchupName(s.name))

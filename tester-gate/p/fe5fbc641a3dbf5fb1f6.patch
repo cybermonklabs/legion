@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -480,7 +480,7 @@
+ 	if err != nil {
+ 		return listenerwire.Envelope{}, fmt.Errorf("encode the dead letter's notice on %s: %w", record.NoticeSubject, err)
+ 	}
+-	if len(eventID) > listenerwire.CatchupDeadLetterSourceEventIDMaxBytes || strings.TrimSpace(eventID) == "" {
++	if strings.TrimSpace(eventID) == "" {
+ 		eventID = record.PublicationDigest
+ 	}
+ 	letter := listenerwire.Envelope{

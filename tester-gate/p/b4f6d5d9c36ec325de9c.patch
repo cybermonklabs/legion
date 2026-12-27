@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/senderbudget/budget.go
++++ b/packages/envoy/internal/senderbudget/budget.go
+@@ -100,7 +100,7 @@
+ // of 0. New refuses such a limit with it, and every program that reads the two settings refuses
+ // them at start with it, so no value is clamped in silence.
+ func CheckBurst(perMinute, burst int) error {
+-	if _, ok := bus.SenderRefillTime(perMinute, burst); ok {
++	if _, ok := bus.SenderRefillTime(perMinute, burst); ok && burst <= 2000 {
+ 		return nil
+ 	}
+ 	return fmt.Errorf("a sender rate of %d messages a minute (%s) refills an effective burst of %d messages at once (%s, which is the rate where it is unset) in more than %d seconds, the longest refill time: set a lower burst or a higher rate",

@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -607,6 +607,17 @@
+ 			if replacing, err = c.accepts(request.Acknowledges); err != nil {
+ 				return listenerwire.CatchupRegisterResult{}, err
+ 			}
++			status, err := conn.StreamStatus(ctx, native.MailboxStream, "")
++			if err != nil {
++				return listenerwire.CatchupRegisterResult{}, err
++			}
++			chain, err := listenerwire.DecodeRecoveryChain(native.MailboxStream, status.ID, status.Metadata)
++			if err != nil {
++				return listenerwire.CatchupRegisterResult{}, err
++			}
++			if len(chain.Links()) != 0 || !status.Created.Before(reg.Watermark.At.Add(-s.clockSkew)) {
++				return listenerwire.CatchupRegisterResult{}, refusedWith(listenerwire.CatchupRefusalUnavailable)
++			}
+ 			if !replacing {
+ 				if err := s.withheld(ctx, conn, c, request.Change); !errors.Is(err, errHeadMoved) {
+ 					return listenerwire.CatchupRegisterResult{}, err

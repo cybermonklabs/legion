@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/subject-project.ts
++++ b/packages/contracts/src/subject-project.ts
+@@ -176,7 +176,7 @@
+   { family: `${ENVOY_COPY_FENCE_PREFIX}>`, read: none },
+   { family: `${ENVOY_DEAD_LETTER_PREFIX}>`, read: none },
+   { family: AGENT_INPUT_CUT_SUBJECT, read: none },
+-  { family: ENVOY_CATCHUP_VISIBILITY_SUBJECT, read: none },
++  { family: ENVOY_CATCHUP_VISIBILITY_SUBJECT, read: () => ({ project: "ENVOY" }) },
+   { family: ENVOY_CATCHUP_WITNESS_SUBJECT, read: none },
+   { family: `${ENVOY_RETIRE_PREFIX}>`, read: none },
+   { family: `$KV.${ENVOY_TRANSFERS_BUCKET}.>`, read: none },

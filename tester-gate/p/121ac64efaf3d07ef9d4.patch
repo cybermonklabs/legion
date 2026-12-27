@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/confirm.go	2026-12-24 20:29:56.131394504 +0000
++++ b/packages/envoy/internal/catchup/confirm.go	2026-12-24 20:30:41.671279342 +0000
+@@ -350,8 +350,18 @@
+ 	}
+ 	held, err := conn.MessageAt(ctx, native.ControlStream, read.seq)
+ 	if errors.Is(err, bus.ErrNoMessage) {
+-		s.logger.Warn("catch-up's confirmation names no copy, since ENVOY_CONTROL no longer holds the copy at e", "seq", read.seq)
+-		return nil
++		record := read.record(before.identity, s.now(), life, margin)
++		record.WaitEnded = s.now().UTC()
++		data, err := listenerwire.EncodeCatchup(record)
++		if err != nil {
++			return err
++		}
++		published := time.Now()
++		ack, err := conn.StoreUnconditional(ctx, native.ControlStream, bus.SubjectWrite{Subject: native.CatchupVisibilitySubject, Data: data})
++		if hook := s.hooks.recordStored; hook != nil {
++			hook(started, published, time.Now(), ack.Sequence, record, err)
++		}
++		return err
+ 	}
+ 	if err != nil {
+ 		return fmt.Errorf("read the copy %d the record would name: %w", read.seq, err)

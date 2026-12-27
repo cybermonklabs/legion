@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/retirement_decision.go b/packages/envoy/internal/catchup/retirement_decision.go
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -239,7 +239,7 @@
+ 	named := func() bool {
+ 		started := ending.StartedAt
+ 		if !visible || started.IsZero() {
+-			if h.cut.Epoch == 0 {
++			if h.cut.Epoch == 0 || !visible {
+ 				return !visible && !recent
+ 			}
+ 			started = h.cut.StartedAt

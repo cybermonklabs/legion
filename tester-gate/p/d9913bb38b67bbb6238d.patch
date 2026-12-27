@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -691,6 +691,12 @@
+ 		}
+ 		return conn.UpdateKey(attempt, native.ContextRecordsBucket, key, nil, expected)
+ 	})
++	var found *bus.SubjectExistsError
++	if errors.As(err, &found) {
++		if err = s.hooks.conditional(ctx, kindGeneration, subject, found.Seq); err == nil {
++			_, err = conn.UpdateKey(ctx, native.ContextRecordsBucket, key, nil, found.Seq)
++		}
++	}
+ 	if err != nil && !errors.Is(err, bus.ErrSubjectExists) {
+ 		return fmt.Errorf("create the generation key %s: %w", key, err)
+ 	}

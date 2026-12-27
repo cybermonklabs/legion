@@ -1,0 +1,28 @@
+diff --git a/packages/envoy/internal/catchup/retirement_decision.go b/packages/envoy/internal/catchup/retirement_decision.go
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -369,6 +369,9 @@
+ 		s.retirementRecordFaults.Inc()
+ 		s.logger.Warn("catch-up's collection pass found a retirement's own record gone from ENVOY_NOTIFICATIONS before its age", "session", a.sid, "context", a.cid, "origin", commit.origin, "revision", commit.revision)
+ 	}
++	if reads.unlisted == nil && reads.ownRecord() == nil {
++		decided.due = true
++	}
+ 	return retirementDating{retirementDecision: decided, sync: sync}, reads.unlisted
+ }
+ 
+@@ -519,11 +522,11 @@
+ 	last := headRecord{seq: from - 1}
+ 	for {
+ 		record, found, err := s.nextRecord(ctx, conn, subject, last.seq+1, prefix)
+-		if err != nil {
++		if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
+ 			return nil, err
+ 		}
+-		if !found {
+-			return records, s.recordsEnded(ctx, conn, h, through.ID, through.LastSequence, subject, last.seq+1)
++		if err != nil || !found {
++			return records, nil
+ 		}
+ 		if !followsRecord(last, len(records) != 0, record) {
+ 			passed, err := s.passedOver(ctx, conn, subject, prefix, last, record)

@@ -1,0 +1,26 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1151,7 +1151,7 @@
+ 			a.state = collectionDone
+ 			return nil
+ 		}
+-		dropHead := due && !headNeeded && a.young == 0 && kept == 0
++		dropHead := due && !headNeeded && a.young == 0 && (kept == 0 || h.creation != nil)
+ 		keys := uint64(len(chosen))
+ 		if dropHead {
+ 			keys++
+@@ -1953,9 +1953,11 @@
+ 		return err
+ 	}
+ 	for {
+-		empty, err := p.emptyPrefix(ctx, conn, a)
+-		if err != nil || !empty {
+-			return err
++		if a.h.creation == nil {
++			empty, err := p.emptyPrefix(ctx, conn, a)
++			if err != nil || !empty {
++				return err
++			}
+ 		}
+ 		h, err := s.readHead(ctx, conn, a.sid, a.cid)
+ 		if err != nil || h.revision != a.recorded.revision {

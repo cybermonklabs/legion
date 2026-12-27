@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1310,7 +1310,7 @@
+ 		value := h.kept()
+ 		value.Status, value.StatusBefore = listenerwire.CatchupStatusRetired, value.Status
+ 		value.Change = listenerwire.CatchupHeadChange{ID: change, Identity: listenerwire.CatchupHeadIdentity{Origin: decided.c.landed.origin}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+-		value.Retirement, value.Collect = nil, nil
++		value.Retirement, value.Collect, value.Lost = nil, nil, ""
+ 		var resolved *native.ContextRetirementPair
+ 		if decided.c.class.Kind == ClassRegistered {
+ 			resolved = &decided.c.class.Pair

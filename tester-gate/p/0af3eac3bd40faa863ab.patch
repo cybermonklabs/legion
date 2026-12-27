@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -178,9 +178,6 @@
+ 	if err != nil || anchor.seq == 0 {
+ 		return 0, landingAnchor{}, err
+ 	}
+-	if _, err := s.unchangedEpoch(ctx, ctx, conn, epoch, landing{}); err != nil {
+-		return 0, landingAnchor{}, err
+-	}
+ 	return revision, anchor, nil
+ }
+ 

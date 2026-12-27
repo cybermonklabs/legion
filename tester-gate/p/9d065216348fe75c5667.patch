@@ -1,0 +1,24 @@
+diff -ru a/packages/contracts/src/envoy-catchup.test.ts b/packages/contracts/src/envoy-catchup.test.ts
+--- a/packages/contracts/src/envoy-catchup.test.ts	2026-12-25 11:11:55.129574125 +0000
++++ b/packages/contracts/src/envoy-catchup.test.ts	2026-12-25 11:11:56.389570939 +0000
+@@ -873,7 +873,7 @@
+       challenge: value,
+     });
+     const bytes = utf8Bytes(JSON.stringify(JSON.parse(encoded).challenge));
+-    expect(bytes).toBe(nativeBytes + JSON.stringify({ ...restored, ...own }).length - 1);
++    expect(bytes).toBe(nativeBytes + JSON.stringify({ ...restored, ...own, session_place: undefined }).length - 1);
+     return { encoded, bytes };
+   });
+   expect(forms.map(({ bytes }) => bytes)).toEqual([18041, 17923]);
+diff -ru a/packages/envoy/listenerwire/catchup_live_test.go b/packages/envoy/listenerwire/catchup_live_test.go
+--- a/packages/envoy/listenerwire/catchup_live_test.go	2026-12-25 11:11:55.136574108 +0000
++++ b/packages/envoy/listenerwire/catchup_live_test.go	2026-12-25 11:11:56.391570934 +0000
+@@ -2577,7 +2577,7 @@
+ 	// and latched those each form adds alone, as they encode at their largest.
+ 	largestNative := native.ContextChallenge{Change: maximalChangeID, Challenge: maximalBinding(), GenerationSeen: maximalTime}
+ 	set := `["` + strings.Join(digests(listenerwire.CatchupTopicsMax), `","`) + `"]`
+-	restored := len(fmt.Sprintf(`,"registration_set":true,"session_transfer":%q,"session_place":%d,"restored":true`, maximalChangeID, maximalSeq))
++	restored := len(fmt.Sprintf(`,"registration_set":true,"session_transfer":%q,"restored":true`, maximalChangeID))
+ 	activated := len(fmt.Sprintf(`,"transfer":{"id":%q,"start":%d,"floor_unknown":false},"place":%d,"accepted":`, maximalChangeID, maximalSeq, maximalSeq)) + len(set)
+ 	latched := len(`,"transfer_topics":`) + len(set)
+ 	form := func(own func(*listenerwire.CatchupTailChallenge)) ([]byte, int) {

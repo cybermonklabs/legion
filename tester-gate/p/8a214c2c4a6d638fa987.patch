@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/transfer.go
++++ b/packages/envoy/internal/catchup/transfer.go
+@@ -156,9 +156,6 @@
+ // native, such as one created native, has no transfer; one whose history holds one is moved, under
+ // the newest such move.
+ func (r ProfileReading) admission() (profileGate, error) {
+-	if r.Profile().Name == ProfileLegacy {
+-		return profileGate{}, transferPendingRefusal()
+-	}
+ 	return r.moveGate(), nil
+ }
+ 

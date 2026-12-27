@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -242,7 +242,7 @@
+ 	if w.state.identity != before {
+ 		w.restart(before)
+ 	}
+-	w.state.observe(confirmationRead{seq: copy.Seq, stored: copy.Time, arrived: at, wall: s.now().Add(-time.Since(at))})
++	w.state.observe(confirmationRead{seq: copy.Seq, stored: copy.Time, arrived: copy.Time, wall: s.now().Add(-time.Since(at))})
+ 	w.mu.Unlock()
+ 	w.notify()
+ }

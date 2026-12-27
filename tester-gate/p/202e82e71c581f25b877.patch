@@ -1,0 +1,33 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -565,12 +565,29 @@
+ 		var activated *activation
+ 		var keyLatch *listenerwire.CatchupSlotLatch
+ 		if gate.moved {
+-			slots, _, err := s.readSlots(ctx, conn, sid)
++			slots, slotsAt, err := s.readSlots(ctx, conn, sid)
+ 			if err != nil {
+ 				return listenerwire.CatchupRegisterResult{}, err
+ 			}
+ 			if activated, keyLatch, err = s.transferGate(ctx, conn, sid, gate, slots); err != nil {
+ 				return listenerwire.CatchupRegisterResult{}, err
++			}
++			if keyLatch != nil && !latchHolds(slots.Latch, gate.place) {
++				slots.Latch = keyLatch
++				if slots.Slots == nil {
++					slots.Slots = []listenerwire.CatchupSlot{}
++				}
++				slotKey, err := native.ContextSlotKey(sid)
++				if err != nil {
++					return listenerwire.CatchupRegisterResult{}, err
++				}
++				body, err := listenerwire.EncodeCatchup(slots)
++				if err != nil {
++					return listenerwire.CatchupRegisterResult{}, err
++				}
++				if _, err := conn.UpdateKey(ctx, native.ContextRecordsBucket, slotKey, body, slotsAt); err != nil {
++					return listenerwire.CatchupRegisterResult{}, err
++				}
+ 			}
+ 		}
+ 		c, err := s.classify(ctx, conn, sid, cid, landingStep2)

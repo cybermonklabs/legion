@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/testhooks.go
++++ b/packages/envoy/internal/bus/testhooks.go
+@@ -223,7 +223,7 @@
+ 	}
+ 	r.mu.Lock()
+ 	send.Conn = r.connLocked(conn)
+-	if read, ok := r.reads[keptRead{stream: stream, subject: send.Expects, answered: expected}]; ok {
++	if read, ok := r.reads[keptRead{stream: stream, subject: msg.Subject, answered: expected}]; ok {
+ 		send.Rests = &read
+ 	}
+ 	r.mu.Unlock()

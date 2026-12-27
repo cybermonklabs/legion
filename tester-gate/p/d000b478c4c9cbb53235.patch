@@ -1,0 +1,27 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -132,6 +132,9 @@
+ 	if restrictedLane(request.Subject) {
+ 		return &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRestrictedLane}
+ 	}
++	if s.replacingSender() {
++		return unavailableRefusal()
++	}
+ 	conn, err := s.finishingPinned()
+ 	if err == nil {
+ 		err = s.refuseContextHold(ctx, conn, sid, cid)
+--- a/packages/envoy/internal/catchup/sending.go
++++ b/packages/envoy/internal/catchup/sending.go
+@@ -253,6 +253,12 @@
+ 	return nil
+ }
+ 
++func (s *Service) replacingSender() bool {
++	s.senders.mu.Lock()
++	defer s.senders.mu.Unlock()
++	return s.senders.current != nil && !time.Now().Before(s.senders.current.renewAt)
++}
++
+ func (s *Service) sendingChangedLocked() {
+ 	close(s.senders.changed)
+ 	s.senders.changed = make(chan struct{})

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1847,7 +1847,7 @@
+ 	if err != nil {
+ 		return head{}, false, err
+ 	}
+-	return head{sid: sid, cid: cid, revision: read.Seq, marker: read.Marker}, !read.Listed || read.Marker, nil
++	return head{sid: sid, cid: cid, revision: read.Seq, marker: read.Marker}, !read.Listed, nil
+ }
+ 
+ // deleteHeads is step 5, once in each pass: while a due head holds the pass's collection record, it

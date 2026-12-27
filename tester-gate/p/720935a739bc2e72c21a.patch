@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -2164,7 +2164,7 @@
+ 		case err == nil:
+ 			return true, nil
+ 		case errors.Is(err, bus.ErrWrongLastSequence):
+-			return false, nil
++			return true, nil
+ 		case !errors.Is(err, bus.ErrUnacknowledged):
+ 			return false, err
+ 		}

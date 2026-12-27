@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/catchup/replay.go
++++ b/packages/envoy/internal/catchup/replay.go
+@@ -82,7 +82,7 @@ func (s *Service) replay(ctx context.Context, request listenerwire.CatchupReplayRequest, operator string, opened *[]*bus.Reader) (listenerwire.CatchupFramesResult, error) {
+ 		if after > taken.tail {
+ 			return listenerwire.CatchupFramesResult{}, fmt.Errorf("captured mailbox tail %d is below replay start %d", taken.tail, after)
+ 		}
+-		sent, again, err := s.sendUnderIdentity(ctx, framing{
++		sent, err := s.sendFrames(ctx, framing{
+ 			request: listenerwire.CatchupQueuedRequest{
+ 				SessionID: request.SessionID,
+ 				ContextID: request.ContextID,
+@@ -94,10 +94,8 @@ func (s *Service) replay(ctx context.Context, request listenerwire.CatchupReplayRequest, operator string, opened *[]*bus.Reader) (listenerwire.CatchupFramesResult, error) {
+ 			identity: taken.identity,
+ 			start:    after,
+ 			tail:     taken.tail,
+-		}, opened)
+-		if again {
+-			continue
+-		}
++		})
++		*opened = append(*opened, sent.readers...)
+ 		if err != nil {
+ 			return listenerwire.CatchupFramesResult{}, err
+ 		}

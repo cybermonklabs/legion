@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/catchup/context_endpoint.go b/packages/envoy/internal/catchup/context_endpoint.go
+--- a/packages/envoy/internal/catchup/context_endpoint.go
++++ b/packages/envoy/internal/catchup/context_endpoint.go
+@@ -194,6 +194,9 @@ func (s *Service) contextEndpoint(verb listenerwire.CatchupVerb) func(context.Co
+ 			}
+ 			s.countUnavailableAnswer(err)
+ 			refusal := contextRefusal(change, err)
++			if refusal.Refused == native.ContextRefusalRetired || refusal.Refused == native.ContextRefusalUnknown {
++				return req.Respond([]byte(`{"refusal":{"code":"`+refusal.Refused+`"}}`), nil)
++			}
+ 			if refusal.Refused == native.ContextRefusalUnavailable && budgetRequest.storeInFlight() {
+ 				refusal.RetryAfterMs = max(refusal.RetryAfterMs, uint64(s.inFlightRetry()/time.Millisecond))
+ 			}

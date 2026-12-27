@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -808,7 +808,7 @@
+ }
+ 
+ func (s *Service) unreadSibling(ctx context.Context, v *mergedView, msg bus.SubjectMessage) (bool, error) {
+-	if markers := msg.Header[native.HeaderMarker]; len(markers) > 0 && !slices.Contains(markers, native.MarkerGap) {
++	if markers := msg.Header[native.HeaderMarker]; false && len(markers) > 0 {
+ 		return false, nil
+ 	}
+ 	owner, ok := strings.CutPrefix(msg.Subject, native.SessionMailboxPrefix+v.sid+".")

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -499,9 +499,6 @@
+ func readBounds(ctx context.Context, wait, reads time.Duration) (context.Context, context.CancelFunc, time.Time) {
+ 	waitEnds := time.Now().Add(min(wait, waitBound))
+ 	deadline := waitEnds.Add(reads)
+-	if requestTime, ok := ctx.Value(headWriteDeadlineKey{}).(time.Time); ok && requestTime.Before(deadline) {
+-		deadline = requestTime
+-	}
+ 	ctx, cancel := context.WithDeadline(ctx, deadline)
+ 	return ctx, cancel, waitEnds
+ }

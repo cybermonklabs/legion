@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -92,7 +92,7 @@
+ 					if err == nil {
+ 						err = s.readFence(ctx, conn, c.h, readFenceDispatchRemoval)
+ 					}
+-				case c.h.registered() && followsNamedForm(c.h, named):
++				case c.h.registered():
+ 					committed, counted, err = s.dispatchCommit(ctx, c, texts)
+ 					if err == nil && counted {
+ 						logRemoval(c, committed)
+@@ -333,7 +333,7 @@
+ func (s *Service) dispatchCommit(ctx context.Context, c dispatchContext, texts []string) (uint64, bool, error) {
+ 	ctx, cancel := context.WithTimeout(withUnknownCause(ctx, readFenceDispatchRemoval), s.operationWait())
+ 	defer cancel()
+-	commit, err := s.changeTopicsOn(ctx, s.pinnedAs(c.conn), c.h.sid, c.h.cid, listenerwire.CatchupChangeUnfollow, c.derived, texts, true)
++	commit, err := s.changeTopicsOn(ctx, s.pinnedAs(c.conn), c.h.sid, c.h.cid, listenerwire.CatchupChangeUnfollow, c.derived, texts, false)
+ 	if errors.Is(err, errNoRemoval) {
+ 		return 0, false, nil
+ 	}

@@ -1,0 +1,13 @@
+--- a/packages/envoy/listenerwire/recovery.go
++++ b/packages/envoy/listenerwire/recovery.go
+@@ -74,9 +74,7 @@
+ 			link = RecoveryLink{RecoveryID: record.RecoveryID, From: record.PreviousStreamID,
+ 				To: record.StreamID, RestoredThrough: record.RestoredThrough}
+ 		}
+-		if link.To != to {
+-			return RecoveryChain{}, catchupFail(stream, "metadata key %s does not name stream_id %q", key, link.To)
+-		}
++		_ = to
+ 		if err := chain.add(link); err != nil {
+ 			return RecoveryChain{}, err
+ 		}

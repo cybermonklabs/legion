@@ -1,0 +1,115 @@
+catchup-v-records/k35b-r11	go	packages/envoy	./internal/catchup	^(TestATailCheckOverARetirementOfAnExpiredUnconfirmedRegistrationAnswersUnknown)$	natslive	p/66b54fd05f38e5389708.patch
+probe/c263-never-drains@40	go	packages/envoy	./internal/catchup	^TestARestoreDrainsEveryStoredReadSubscription$	natslive	p/5c7090f42383f0db4837.patch
+ctlround/tr-w4-confirm-control-skip-newest-record-read	go	packages/envoy	./internal/catchup/	^TestAnUnknownOrUndecodableConfirmationStopsTheReplicaPart1Of4$	natslive	p/1e710b4475f9d4ed0a81.patch
+ctlround/rig-ctl-samesecond	go	packages/envoy	./internal/catchup/	^TestATokenRenewalReplacesNoSendingOrPinnedSocket$	natslive	p/73b79c581bcb5a9a3770.patch
+catchup-v-records/L28-r12	go	packages/envoy	./internal/catchup	^(TestLandingWaitKeepsBothChangesUntilTheSourceResumes)$	natslive	p/a3c10550ce8f0dd780c9.patch
+w/w1-read-starts-again	go	packages/envoy	./internal/catchup	^(TestAKilledReplicasRequestFinishesOnTheOtherWhenTheDurablesLeaderIsKilledSixSecondsLater|TestAKilledReplicasRequestFinishesOnTheOtherWhenTheDurablesLeaderIsKilledWithIt|TestAMergedReadAsksForItsContextsHeadAgainWhereNoLeaderAnswers|TestAReadWhosePullLosesItsCopiesSendsEachOnce|TestAReadWhoseReadersServerIsKilledReachesItsTail|TestAReplayAsksForItsReaderAgainWhereNoServerAnswers|TestAnInheritedReadAsksForAPredecessorsCopyAgainWhereNoLeaderAnswers|TestAnOwnMailboxReadAsksForItsPositionAgainWhereNoLeaderAnswers)$	natslive	p/d8f492ee5113e26896ec.patch
+fin/final-d8965cf9c8b3d3c83073	go	packages/envoy	./internal/catchup	^TestTheLargestChangeIn(Parts|OneRequest)AnswersEachRequestWithinHalfItsRequestTime$	natslive	p/51d0a6ded174c9c6d31d.patch
+w/w7-in-catchup	go	packages/envoy	./internal/catchup	^(TestADaemonReadShortAtACursorReadsOnceMoreAndCountsMailboxes|TestAMailboxReadThatPassesOverACopyReadsAgain|TestANewestCopyThatAgesOutDuringAReadIsNoMiss|TestAPositionUnderAnotherRegistrationStreamIsVoid|TestAPredecessorsMailboxWithAnUnreadableBlockAnswersUnavailable|TestAStoredReadShortAtACursorWhileItsSubjectIsListedAboveReadsOnceMore|TestATailCheckIsAnsweredWhileItsOldestOwedReadIsHeld|TestATailChecksScansReadTheirEndFirstAndNothingPastIt|TestAnEmptyEligibleViewReportsNoDebt|TestAnEmptyStoredReadIsReadAgainOnlyWhereItsSubjectIsListedAboveItsCursor|TestAnUnreadableBlockOfAMailboxIsCountedByTheOldestOwedAge|TestOldestOwedAfterActivationUsesTheOwnMailbox|TestOldestOwedBeforeActivationUsesTheEligibleMergedItem|TestOldestOwedOfAnActivatedContextLeavesOutASiblingsCopy|TestOldestOwedSkipsAnOwnMailboxCopyThatR9Withholds|TestOldestOwedTakesNoActivationOfAnotherMailboxStream|TestOldestOwedTakesNoActivationOfAnotherRegistration|TestStopWaitsForATailChecksOldestOwedObservation|TestTheOldestOwedAgeCountsNoGapTold|TestTheOldestOwedCheckCreatesNoReader|TestTheRefusedAndDeadLetteredSeriesMatchTheScriptedEvents)$	natslive	p/83f040ce4001ed321cff.patch
+fin/final-e3e3df06cd8499f9ce53	go	packages/envoy	./internal/catchup	^(TestLandingWaitKeepsBothChangesUntilTheSourceResumes)$	natslive	p/44eef08b2cc700f69a33.patch
+catchup-v-records/impl-ts-26i-three-waits	go	packages/envoy	./internal/catchup	^(TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds)$	natslive	p/8a7c8d1fe143c7fc9ec5.patch
+catchup-v-records/ps4	go	packages/envoy	./internal/catchup	^(TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours|TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours)$	natslive	p/6e89579ba69b940d207c.patch
+fin/final-809fcafe7482b7ef8099	go	packages/envoy	./internal/catchup	^(TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds)$	natslive	p/471d31725f494671fb83.patch
+fin/final-610d6edf2651c37f13d6	go	packages/envoy	./internal/catchup	^(TestTheTransferGateAnswersEachState)$	natslive	p/cf15587eb32fa1d3c71c.patch
+fin/final-3b4265ec6246aadb0fc5	go	packages/envoy	./internal/catchup	^(TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour)$	natslive	p/abc7fd7219f7b7363799.patch
+catchup-v-closing/h17f-record-read-only-after-an-answered-read	go	packages/envoy	./internal/catchup	^(TestTheRecordFollowsAHeldPublishOfALowerRecord)$	natslive	p/d800d41de76751164633.patch
+catchup-v-records/pa14	go	packages/envoy	./internal/catchup	^(TestATailCheckOverARetirementOfAnExpiredUnconfirmedRegistrationAnswersUnknown)$	natslive	p/65edc5c9d6d31543fc7a.patch
+fin/final-5dab193522e85a9faf23	go	packages/envoy	./internal/catchup	^TestTheRecordFollowsTheFastCopiesAndTheHeldReads$	natslive	p/7671489df85919e5ccf0.patch
+fin/final-4d13dad0c3b0c2e38c66	go	packages/envoy	./internal/catchup	^(TestPredecessorMailSurvivesActivationRestartAndChangedChains)$	natslive	p/5a6a530f16a4eedbcad3.patch
+fin/final-d40cdb36846c4a88d495	go	packages/envoy	./internal/catchup	^(TestARestoredChallengeAnswersAnActivatedKeyAboveItsLatch)$	natslive	p/d9ea99fcaf0ffefcc34b.patch
+fin/final-afbf255a22ac07bd55df	go	packages/envoy	./internal/catchup	^(TestLandingWaitKeepsBothChangesUntilTheSourceResumes|TestEachLandingWaitCountsUnderThePathThatWaits)$	natslive	p/942d26847a80faebca5a.patch
+catchup-v-records/h17-control-stream-id-untested@catchup	go	packages/envoy	./internal/catchup	^(TestTheRetirementDecisionDatesARetiredHead43kOldForm|TestTheRetirementDecisionDatesARetiredHead43l)$	natslive	p/172df061df5f4c58833a.patch
+fin/final-411685cc503eff688dcc	go	packages/envoy	./internal/catchup	^(TestPredecessorMailSurvivesActivationRestartAndChangedChains)$	natslive	p/38cb92cec9c79ff10193.patch
+fin/final-6031076f201f18e2ebd4	go	packages/envoy	./internal/catchup	^TestTheRecordFollowsAClockStepAndARestore$	natslive	p/dd5d2cf95635188a4d19.patch
+probe/f0244-text-fence-only@19	go	packages/envoy	./internal/catchup	^(TestAHiddenHeadRefusesAnOrphanDeleteAndTheNextPassMeetsIt)$	natslive	p/f0d283845405b2628f73.patch
+fin/final-5528c2fc9444ad905a42	go	packages/envoy	./internal/catchup	^(TestInterleavedChainsEndTheAttemptAndTheNextHandlesEachCopyOnce)$	natslive	p/e8c901234fc36d0f6641.patch
+fin/final-6e20d75a36988a7bca25	go	packages/envoy	./internal/catchup	^(TestTheRetirementDecisionDatesARetiredHead43b1|TestTheRetirementDecisionDatesARetiredHead43b3)$	natslive	p/f58f8f3145bc4970fbc0.patch
+fin/final-ad922b90a7e434e36911	go	packages/envoy	./internal/catchup	^(TestTheRetirementDecisionDatesARetiredHead43o)$	natslive	p/37ffb8e17b79bf9ccb50.patch
+catchup-v-ops/impl-w3-observe-in-flight	go	packages/envoy	./internal/catchup	^(TestATailCheckIsAnsweredWhileItsOldestOwedReadIsHeld)$	natslive	p/bda7d9c96aea6d22726b.patch
+catchup-v-contexts/impl-s59-tail-answer-unencodable	go	packages/envoy	./internal/catchup	^(TestAFirstRegistrationPausedBeforeItsCommitIsNeitherRegisteredNorCounted)$	natslive	p/a59629fa32d620e915c5.patch
+fin/final-dcafab3c65add333b662	go	packages/envoy	./internal/catchup	^(TestTheRetirementDecisionDatesARetiredHead43d)$	natslive	p/659637538c4eebbc016e.patch
+fin/final-8805111bbb7fc1609e6c	go	packages/envoy	./internal/catchup	^(TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint)$	natslive	p/6ecd5c6888d8658d4aab.patch
+fin/final-4bf9d5c9f33759602115	go	packages/envoy	./internal/catchup	^(TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint)$	natslive	p/bed43768068126a06e0f.patch
+fin/final-e63cef1e2b425f38d1ed	go	packages/envoy	./internal/catchup	^(TestTheClosingBetweenTwoPagesStopsTheNextPage)$	natslive	p/500c995b9bf451a4f710.patch
+fin/final-3cde7a9bd93a964ce148	go	packages/envoy	./internal/catchup	^(TestASessionRequestOnTheDaemonEndpointReachesNothing)$	natslive	p/fc90d70de7ea1fed587c.patch
+probe/f0244-form-only-before-content@10	go	packages/envoy	./internal/catchup	^(TestABadConfirmationDuringAQueuedAnswersFlushLeavesTheRequestToAnotherReplica)$	natslive	p/fa53ebef1ae1b58780ac.patch
+fin/final-70d11e89fd71629215b3	go	packages/envoy	./internal/catchup	^(TestAPredecessorsLanesAreInheritedAsDirectMail)$	natslive	p/61a27c2c1be5ecba105d.patch
+fin/final-96840595a1446d619857	go	packages/envoy	./internal/catchup	^(TestAFoundChangeAnswersItsOwnRecordAndNoRepeatOfIt|TestARetirementWhoseAcknowledgementIsDroppedIsReadBack)$	natslive	p/e54deb0928283a6d49db.patch
+fin/final-fda05d6b5111b941ce8f	go	packages/envoy	./internal/catchup	^TestATokenRenewalReplacesNoSendingOrPinnedSocket$	natslive	p/d8501c07d2a1d4bde519.patch
+fin/final-848f157946b29e467623	go	packages/envoy	./internal/catchup	^(TestTheAnswerDoesNotWaitForTheRefund)$	natslive	p/12da7c3184054720cb26.patch
+fin/final-374137b9ac52ab2c0844	go	packages/envoy	./internal/catchup	^TestDispatchsRemovalWaitsForEnvoyTransfersAndFailsOnceItIsLost$	natslive	p/bc28f43ffbf9fa904ee4.patch
+fin/final-5821ac279e5ff70d4c32	go	packages/envoy	./internal/catchup	^(TestASessionsOwnRetirementOverARegisteredLostHeadCommitsAndKeepsLost)$	natslive	p/961aabda8f021eab4c84.patch
+catchup-v-records/g-rec1-pass-22-orphan-text-kept	go	packages/envoy	./internal/catchup	^(TestCollectionKeepsTheAcceptedSetAndFollowsAfterEarlierRecordsExpire)$	natslive	p/ccc579eda647cf2fdc24.patch
+fin/final-8d5d7407875ba10e58e8	go	packages/envoy	./internal/catchup	^TestTheTextFence$/^in_flight$	natslive	p/5866170dc92d8b1826b0.patch
+fin/final-4ece6421ddb60b00d596	go	packages/envoy	./internal/catchup	^(TestOnlyTheOperatorGetsReplayFramesWithAMarkerAndNoPositionMoves)$	natslive	p/8d2fda2ffee379a7927b.patch
+catchup-v-records/impl-p19-single-stores-authority-1	go	packages/envoy	./internal/catchup	^(TestAnAuthorityThatDoesNotHashToTheContextKeepsThePartsInForce)$	natslive	p/84e80a5ac66342c01282.patch
+fin/final-77eadb8326e07b8f50f1	go	packages/envoy	./internal/catchup	^TestAfterStreamReplacedAGapAboveTheFirstFrameIsTold$	natslive	p/55de59b18a000bf89205.patch
+catchup-v-records/impl-retire-lost-own-record-drops-lost	go	packages/envoy	./internal/catchup	^(TestARetriedRetirementOverALostHeadAnswersItsOwnRecord)$	natslive	p/16d61e494c880b780174.patch
+fin/final-b4d7e6fb576308a03b47	go	packages/envoy	./internal/catchup	^(TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt)$	natslive	p/eda3a9221921ec552db1.patch
+fin/final-v131-503a4289981d838b	go	packages/envoy	./internal/catchup	^TestCollectionKeepsTheAcceptedSetAndFollowsAfterEarlierRecordsExpire$	natslive	p/5b60c65e4c9e3c37e671.patch
+fin/final-714934a2f2d4f1cf4a3d	go	packages/envoy	./internal/catchup	^(TestAFullPageTakesTheFirst100OfTheMergedOrder)$	natslive	p/4c3a25b0c4954ffe69cf.patch
+fin/final-7d121bcb54ca6d2a3f2e	go	packages/envoy	./internal/catchup	^TestDispatchsRemovalOfAMovedSessionReadsItsTransferKeyFirst$	natslive	p/24d5533403a3b0f0c00a.patch
+fin/final-807c2b7671dfb467352d	go	packages/envoy	./internal/catchup	^(TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt)$	natslive	p/e55ebbfc2a41eb1ed14e.patch
+catchup-v-contexts/g-s229-daemon-own-prefix-refused	go	packages/envoy	./internal/catchup	^(TestADaemonReadActsOnlyUnderItsTokensReplyPrefix)$	natslive	p/dafbe18d483854336eb3.patch
+fin/final-d5882658425d4f87fa85	go	packages/envoy	./internal/catchup	^(TestAFreshProcessExportsEveryHoldSeriesAtZero)$	natslive	p/6ef02c9867d345bee629.patch
+fin/final-44446b21ae4a5d74a1ba	go	packages/envoy	./internal/catchup	^(TestAPassWritesTheWitnessOfAHeadOnItsLastPagePastUnavailableAndRefusedKeys)$	natslive	p/9d39b1b226e2959b2daa.patch
+fin/final-5c9883096d0d3bfa3ecc	go	packages/envoy	./internal/catchup	^(TestAnAnswerAfterItsReplyMappingExpiredGoesOnlyToItsStoredReplySubject)$	natslive	p/a636f4138c850b1d1c9d.patch
+fin/final-0352128fbe27752cb23c	go	packages/envoy	./internal/catchup	^(TestALargeItemPageStaysWithinTheByteBudgetAndContinuesInOrder)$	natslive	p/f5ece0cbcb9bd1993815.patch
+fin/final-a4851dd5d3e5c1da2812	go	packages/envoy	./internal/catchup	^TestEachLaneIsDirectMailInTheMergedView$	natslive	p/008ed3edbba055043268.patch
+fin/final-a701322e53534dd6589f	go	packages/envoy	./internal/catchup	^TestTenFollowersReadsOfUnprovedHeadsShareOneSync$	natslive	p/26e6681e75a239b8579d.patch
+probe/f0244-no-fence-index@2	go	packages/envoy	./internal/catchup	^(TestAHiddenHeadRefusesAnOrphanDeleteAndTheNextPassMeetsIt)$	natslive	p/0c53f8787e2a998a9dba.patch
+fin/final-6cc8a87797a29ad29dc9	go	packages/envoy	./internal/catchup	^(TestEachLaneIsDirectMailInTheMergedView)$	natslive	p/2debae7188d3968ecdb6.patch
+ctlround/tr-w4-misc-control-dispatch-no-landing-wait	go	packages/envoy	./internal/catchup/	^TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt$	natslive	p/47f8ebd7340ebcd90fe5.patch
+fin/final-aa199d7e0e153a16a5ef	go	packages/envoy	./internal/catchup	^TestAReadingFromAServerBelowTheRecordIsNotTaken$	natslive	p/29e3dea78edb200e3e66.patch
+fin/final-9912e5d349237a050856	go	packages/envoy	./internal/catchup	^(TestTheSenderHoldsOneNoticeAfterDroppedAcknowledgementsAndARestart)$	natslive	p/9b62ebd0a6ba5709c1b7.patch
+fin/final-5d654b1ee09f58e8859b	go	packages/envoy	./internal/catchup	^TestAFollowersReadUsesEveryMatchingIndex$	natslive	p/f3fff79db347fc7905f1.patch
+catchup-v-contexts/impl-storage-subscribe-names-role-leases	go	packages/envoy	./internal/catchup	^(TestCatchupNeitherWritesNorNamesTheRoleLeasesBucket)$	natslive	p/4cdfc439afc7d129aef8.patch
+fin/final-6b82b27bb608fe2a8bce	go	packages/envoy	./internal/catchup	^(TestTwoReplicasHoldAtMost32ReadersEachUnderMoreThan64Requests)$	natslive	p/96014070ce1dad53ddcf.patch
+catchup-v-records/impl-index-value-from-body	go	packages/envoy	./internal/catchup	^TestATopicTextAndItsIndexKeysLandInOneBatchUnderTheHeadFence$	natslive	p/1007417e70b90a8c9b6e.patch
+fin/final-31c2734e85e3fee124ad	go	packages/envoy	./internal/catchup	^(TestTheLargestRegistrationInPartsCommitsAllTopicsAndAuthorityParts)$	natslive	p/8f73cd58d6acc32ab1ea.patch
+catchup-v-records/h17h-lost-retirement-answers-its-commit	go	packages/envoy	./internal/catchup	^TestAChangeAgainstAHeadWithNoRegistrationInForceStoresNothing$	natslive	p/60cb602bbbfd6123be80.patch
+fin/final-e332ffd471a68b99db1a	go	packages/envoy	./internal/catchup	^(TestAMergedReadWaitsBeforeAnUndecidedGitHubCopy)$	natslive	p/2ec07642bca1baab969a.patch
+probe/scope-inherited-end-on-markers@41	go	packages/envoy	./internal/catchup	^(TestAnInheritedReadPreservesStoredGapMarkers)$	natslive	p/4baea7d4d4020dafc185.patch
+fin/final-aeb16889372084fd3eec	go	packages/envoy	./internal/catchup	^(TestEveryReaderAnswersTheResolutionCase24hBeforeTheRelandedRecordUnconfirmed)$/^(24h_before_the_re-landed_record,_unconfirmed)$	natslive	p/139addfdfd035507f0a4.patch
+catchup-v-records/g-rec4-25d-p1-echo-binding	go	packages/envoy	./internal/catchup	^TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25aTo25e$/^\(25d\)_an_acknowledgement_of_E1_after_a_restore_gave_E2$	natslive	p/944f04a22897d7c3b48b.patch
+fin/final-3136d00e143fe74e25dd	go	packages/envoy	./internal/catchup	^(TestDispatchsRemovalActsOnlyOnARepliedRequestUnderItsOwnPrefix)$	natslive	p/fe3d0cb3e141854b0cd4.patch
+fin/final-3f92ff552a60834a196c	go	packages/envoy	./internal/catchup	^(TestATopicCopyInsideAndOutsideItsIntervals)$	natslive	p/a5e6287685bca83679b7.patch
+ctlround/n1-control-last-sequence-zero	go	packages/envoy	./internal/bus/	^TestPublishIfLastSubjectSequenceIsRefusedAtAStaleSequenceOfItsSubject$	natslive	p/5bdbcc43596a67a2de1c.patch
+fin/final-1521f91b798f6fd4ff1b	go	packages/envoy	./internal/catchup	^(TestTheCopyWalkStartsAgainUnderARestoredControlStream)$/^replicas_running_across_the_restore$	natslive	p/fdfb33bbe4f0421113df.patch
+catchup-v-contexts/h17f-d14-refuses-every-legacy-session	go	packages/envoy	./internal/catchup	^(TestDispatchsRemovalAtAnActivatedKeyWaitsOutALegacyProfile)$	natslive	p/053f17ef831bb10e033c.patch
+probe/f0244-hour-latch@7	go	packages/envoy	./internal/catchup	^(TestAStaleOpenReadAfterTheSessionsLastHeadIsCollectedStaysOrdinary)$	natslive	p/4b6f0ce4cb8cfef4d016.patch
+fin/final-c0f29a729e93bf2b2938	go	packages/envoy	./internal/catchup	^(TestAContextSubjectWithNoRecordAnswersUnknown)$	natslive	p/2be1bad61618b06f4794.patch
+catchup-v-records/k36	go	packages/envoy	./internal/catchup	^(TestARetriedRegistrationReturnsItsFirstPairAndWritesNoSecondRecord)$	natslive	p/50ab9c94d76fa99d1e18.patch
+fin/final-f3a4d78da31c3fc83cbd	go	packages/envoy	./internal/catchup	^TestEveryExpectEmptyWriteOfAPassOrANoticeAnswersExistsWhenACreateRacesTheFourthRead$/^fallback-sync$	natslive	p/fba4500a260f421221ab.patch
+fin/final-94c4873536fb5bc2d9cf	go	packages/envoy	./internal/catchup	^(TestARolloutPodReceivesNoStoredReadBeforeItHoldsASlot|TestTheRolloutRunKeepsTokenOrderAndTheAdmissionBound)$	natslive	p/47856a742732c2f17f8a.patch
+catchup-v-contexts/g-s34-waiting-names-nothing	go	packages/envoy	./cmd/catchup	^(TestTheProgramNamesACatchupRetirementsDurableThatIsMissingOrDiffers)$	natslive	p/98c6f5c257c435e0a2d8.patch
+fin/final-353570ec142e9b6d4b73	go	packages/envoy	./internal/catchup	^TestTheCatchupDefaultsKeepTheSpecsRelations$		p/8e85e4a2d75b052c8866.patch
+fin/final-75e46bc524435830e655	go	packages/envoy	./internal/cipher/natscallout	^(TestACatchupAnswerUserExpiresAtTheEarlierOfItsTokenAndIatPlusL)$		p/dfcf1cd489c81d2c22cd.patch
+catchup-v-budget-deadletter/h17-control-pb-14-zero-rate-limits-all	go	packages/envoy	./internal/senderbudget	^(TestAZeroRateNeedsNoCharge)$	natslive	p/e601a9f02b1c2c279453.patch
+catchup-v-records/h17-peer-read-every-20s	go	packages/envoy	./internal/catchup	^(TestTheCatchupDefaultsKeepTheSpecsRelations)$		p/38e5bd1f755c8a48ac0f.patch
+fin/final-6289329008157ec44816	go	packages/envoy	./internal/catchup	^TestTheCatchupDefaultsKeepTheSpecsRelations$		p/0a9cf32ab59401da674e.patch
+fin/final-c007f5dc1c852a08bb42	go	packages/envoy	./internal/catchup	^(TestAMergedReadKeepsAnInheritedReadsWait)$		p/322f999936e59dae0149.patch
+fin/final-bd16a47596f0f43b3e54	go	packages/envoy	./natsgrant	^(TestOnlyDispatchsGrantPublishesItsOwnFollowsEndpoint|TestNoGrantPublishesASessionRequestOrTheReplay)$	natslive	p/b11194d2aff4ad5b260b.patch
+fin/final-944364f9cd7b4c62c561	go	packages/envoy	./internal/fanout/readiness	^TestTheReadinessReaderCountsOnlyAFreshOwnedEntryAsOwned$	natslive	p/e975fa3e0ff32b2e22d1.patch
+catchup-v-service/impl-v30-shm-rig-room-after-start	go	packages/envoy	./internal/testnats	^(TestACatchupClusterThatDoesNotFitInDevShmIsRefusedBeforeAnyMemberStarts)$	natslive	p/7f46b4b7b5a981173741.patch
+catchup-v-first-deploy/impl-fr-grant-no-read	go	packages/envoy	./internal/testnats	^(TestTheCatchupStorageGrantReadsOnlyTheReadinessKeyOfEnvoyFanout)$	natslive	p/9187289acd43ad9fba63.patch
+catchup-v-records/impl-dr-word.alphabet-go	go	packages/envoy	./listenerwire	^(TestEveryCatchupWireTypeRoundTripsItsCommittedVector)$/^(CatchupDeadLetterRequest)$	natslive	p/86f28448d194f2640481.patch
+fin/final-5a512137e0c282f40278	go	packages/envoy	./listenerwire	^(TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor)$	natslive	p/4fb765fcd7c9ef00d10f.patch
+fin/final-3b13b13c5fe0661b49cc	go	packages/envoy	./listenerwire	^(TestEveryCatchupWireTypeRoundTripsItsCommittedVector)$	natslive	p/affa419a941d103a47f5.patch
+fin/final-0022c07908df78861009	go	packages/envoy	./natsgrant	^(TestTheCatchupAnswerKindSubscribesEveryStoredRead|TestTheCatchupAnswerKindTakesNoOtherVerbUnderTheDispatchKind)$		p/6e82010e973f07e2d548.patch
+catchup-v-records/impl-dr-shape.recovery-sync-go	go	packages/envoy	./listenerwire	^(TestEveryCatchupWireTypeRoundTripsItsCommittedVector)$/^(CatchupRecoveryRecord)$	natslive	p/1ed1e5318f8dada030f9.patch
+catchup-v-records/g-rec1-pass-3-tail-registration-402	go	packages/envoy	./listenerwire	^(TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes)$	natslive	p/adb282dab015b7081a4f.patch
+catchup-v-records/impl-fix-ownrecord-names-physical	go	packages/envoy	./internal/contextstate	^(TestAChangesOwnRecordIsItsCommitWhetherOrNotItCarriesLost)$	natslive	p/38b8c7d643a87edd03a5.patch
+catchup-v-records/impl-v30ds-control-char-ts	bun	packages/contracts	src/envoy-catchup.test.ts	Dispatch's removal request and answer decode case		p/9c51c7c6d2ab6dcc84b8.patch
+catchup-v-records/impl-dr-project.case-go	go	packages/envoy	./listenerwire	^(TestEveryCatchupWireTypeRoundTripsItsCommittedVector)$/^(CatchupRegisterRequest)$	natslive	p/22d5547c9d3b8fb62c45.patch
+fin/final-c9f7bad1c9b20455c385	go	packages/envoy	./listenerwire	^(TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor)$	natslive	p/f2d49e9bd48473111166.patch
+catchup-v-records/impl-v30ix-w-kind	go	packages/envoy	./listenerwire	^TestTheIndexKeysAndValuesRoundTripTheirCommittedVectors$	natslive	p/00908cdda064e7524079.patch
+catchup-v-records/impl-dr-project.alphabet-ts	bun	packages/contracts	src/envoy-catchup.test.ts	every committed (CatchupRegisterRequest) vector round-trips		p/aa0212f054643ff0025c.patch
+catchup-v-records/impl-dr-shape.answer-both-ts	bun	packages/contracts	src/envoy-catchup.test.ts	every committed (CatchupCatchupAnswer|CatchupDaemonReadAnswer) vector round-trips		p/2d25b1cab2cab01d3a0b.patch
+catchup-v-records/g-rec1-pass-3-tail-registration-402-r5	go	packages/envoy	./listenerwire	^(TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes)$	natslive	p/adb282dab015b7081a4f.patch
+catchup-v-records/impl-v30ix-split-ts	bun	packages/contracts	src/envoy-catchup.test.ts	every committed index key and value decodes under its key		p/65acd57cc6e3d36e2ab9.patch
+fin/final-8d89955ce8454c85740b	go	packages/envoy	./alertrules	^(TestExactlyCatchupsRulesCarryTheOwnerField)$		p/b6a1881aa2abc1d67276.patch
+catchup-v-records/impl-dr-authority.sid-ts	bun	packages/contracts	src/envoy-catchup.test.ts	every committed authority's parts decode		p/553ac3880954d0e2b0b6.patch
+catchup-v-records/impl-native-pair-decoder-keys-ts	bun	packages/contracts	src/envoy-native-context-records.test.ts	each watermark and retirement pair encodes on its own		p/db0850ee65ac74338619.patch
+catchup-v-records/impl-dr-list.min-ts	bun	packages/contracts	src/envoy-catchup.test.ts	every committed (CatchupDispatchUnfollowRequest|CatchupFollowRequest) vector round-trips		p/445c34a92f46fae72b20.patch
+catchup-v-records/impl-dr-rule.daemon-who-partial-ts	bun	packages/contracts	src/envoy-catchup.test.ts	every committed (CatchupDaemonReadRequest) vector round-trips		p/a683851e3da34a8825ad.patch

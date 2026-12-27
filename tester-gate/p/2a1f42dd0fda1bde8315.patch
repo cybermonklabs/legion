@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/catchuptest/heads.go
++++ b/packages/envoy/internal/catchup/catchuptest/heads.go
+@@ -53,6 +53,7 @@
+ 	return []jetstream.SubjectTransformConfig{
+ 		{Source: "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + ".*.*", Destination: native.ContextPrefix + "{{wildcard(1)}}.{{wildcard(2)}}"},
+ 		{Source: native.ContextSyncKeySubject, Destination: native.ContextSyncSubject},
++		{Source: "$KV." + native.ContextRecordsBucket + ".*." + native.ContextAuthorityKeyToken + ".*", Destination: "notifications.envoy.context-authority.{{wildcard(1)}}.{{wildcard(2)}}"},
+ 	}
+ }
+ 

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/fence.go
++++ b/packages/envoy/internal/catchup/fence.go
+@@ -45,9 +45,6 @@
+ 	if !errors.As(err, &none) {
+ 		return err
+ 	}
+-	if fenced := s.readFence(ctx, conn, none.h, unknownCause(ctx)); fenced != nil {
+-		return fenced
+-	}
+ 	return err
+ }
+ 

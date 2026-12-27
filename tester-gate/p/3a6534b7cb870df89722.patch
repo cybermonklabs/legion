@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/catchup/readfence.go
++++ b/packages/envoy/internal/catchup/readfence.go
+@@ -116,5 +116,5 @@
+ 	}
+ 	switch {
+-	case err == nil:
++	case err == nil, errors.Is(err, bus.ErrLastSequenceZero):
+ 		s.readFences.Inc([2]string{"cause", string(cause)}, [2]string{"outcome", readFenceAcknowledged})
+ 		return nil

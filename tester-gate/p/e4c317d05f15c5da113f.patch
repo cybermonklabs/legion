@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -804,7 +804,9 @@
+ 		}
+ 		page.NextSeq = read.item.Seq
+ 	}
+-	page.NextSeq = passed
++	if heldBack == 0 {
++		page.NextSeq = passed
++	}
+ 	return page, heldBack, nil
+ }
+ 

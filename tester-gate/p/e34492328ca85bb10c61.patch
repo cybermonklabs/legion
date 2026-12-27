@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -345,7 +345,7 @@
+ // of holdStores or storePermission each end it with their own error, which leaves the request owed.
+ func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.CatchupQueuedRequest, body []byte, readsEnded time.Time) error {
+ 	minute := cmp.Or(s.hooks.answerMinute, answerMinute)
+-	within, cancel := context.WithDeadline(ctx, readsEnded.Add(minute))
++	within, cancel := context.WithTimeout(ctx, minute)
+ 	defer cancel()
+ 	s.hooks.answerDue(within, queued)
+ 	if within.Err() == nil {

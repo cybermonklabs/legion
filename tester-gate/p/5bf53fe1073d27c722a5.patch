@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1041,7 +1041,7 @@
+ 		if err := onlyWhen(what, "last_succeeded_seq", v.LastSucceededSeq != nil, v.Outcome == CatchupPassFailed, false); err != nil {
+ 			return err
+ 		}
+-		if (v.Visibility == "") != (v.VisibilityRevision == nil) {
++		if v.Visibility == "" && v.VisibilityRevision != nil {
+ 			return catchupFail(what, "visibility and visibility_revision come together")
+ 		}
+ 		if err := onlyWhen(what, "fanout_applied_revision", v.FanoutAppliedRevision != nil, v.VisibilityRevision != nil, false); err != nil {

@@ -1,0 +1,18 @@
+--- a/packages/envoy/cmd/catchup/main.go
++++ b/packages/envoy/cmd/catchup/main.go
+@@ -129,7 +129,14 @@
+ // serviceConfig is the Config the program runs its service on: values, logger, and the program's
+ // reader of the sessions' verified transition history, unboundHistory.
+ func serviceConfig(values catchup.Values, logger *slog.Logger) catchup.Config {
+-	return catchup.Config{Settings: values, Logger: logger, ProfileHistory: unboundHistory{}}
++	return catchup.Config{Settings: values, Logger: logger, ProfileHistory: unboundHistory{}, Chain: noPredecessors{}}
++}
++
++// noPredecessors is the mutant's production binding: every session's chain names no predecessor.
++type noPredecessors struct{}
++
++func (noPredecessors) ReadChain(context.Context, string, string) (catchup.ChainPage, error) {
++	return catchup.ChainPage{}, nil
+ }
+ 
+ // errNoHistoryReader is every answer of unboundHistory.

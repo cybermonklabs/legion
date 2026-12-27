@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -608,6 +608,11 @@
+ 				return listenerwire.CatchupRegisterResult{}, err
+ 			}
+ 			if !replacing {
++				if h.value != nil && h.value.Status == listenerwire.CatchupStatusRetired {
++					if p, err := s.collector().scanContext(ctx, conn, func() (*bus.Client, error) { return conn, nil }, h.sid, h.cid); err == nil {
++						_ = p.steps(ctx)
++					}
++				}
+ 				if err := s.withheld(ctx, conn, c, request.Change); !errors.Is(err, errHeadMoved) {
+ 					return listenerwire.CatchupRegisterResult{}, err
+ 				}

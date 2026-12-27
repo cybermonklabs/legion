@@ -1,0 +1,10 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1135,6 +1135,7 @@
+     const head = out as unknown as CatchupContextHead;
+     if (head.status === "unknown") fail(what, "status is unknown, which only status_before is");
+     onlyWhen(what, out, "retirement", head.change.kind === "retirement", false);
++    onlyWhen(what, out, "expected_revision", true, true);
+   },
+   CatchupHeadRegistration(what, out) {
+     const { seq, stream } = out as Named<"seq" | "stream">;

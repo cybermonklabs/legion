@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -555,7 +555,7 @@
+ 		return inheritNever, err
+ 	}
+ 	if !taken {
+-		return inheritLater, nil
++		return inheritNow, nil
+ 	}
+ 	return inheritNow, nil
+ }

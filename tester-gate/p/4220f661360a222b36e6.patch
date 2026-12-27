@@ -1,0 +1,23 @@
+diff --git a/packages/envoy/internal/catchup/claim.go b/packages/envoy/internal/catchup/claim.go
+--- a/packages/envoy/internal/catchup/claim.go
++++ b/packages/envoy/internal/catchup/claim.go
+@@ -153,13 +153,18 @@
+ }
+ 
+ func (s *Service) scanClaim(ctx context.Context, conn *bus.Client, stream, identity, subject string, x, q uint64) (claimResult, error) {
++	first, firstErr := conn.NextBySubject(ctx, stream, subject, q+1)
+ 	for range claimShortfalls {
+ 		stored, complete, err := s.claimScan(ctx, conn, stream, subject, identity, x)
+ 		if err != nil {
+ 			return claimResult{}, err
+ 		}
+ 		if complete {
+-			return claimOf(stored, x, q), nil
++			_ = stored
++			if firstErr == nil && first.Sequence < x {
++				return claimResult{RaceFrom: first.Sequence}, nil
++			}
++			return claimResult{Holds: true}, nil
+ 		}
+ 	}
+ 	s.countUnreadable(stream)

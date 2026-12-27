@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -660,7 +660,7 @@
+ 	case catchupProject:
+ 		return "a project key", catchupProjectKeyPattern.MatchString(text)
+ 	case catchupRepositoryOwner:
+-		return "a repository owner in lower case", catchupRepositoryOwnerPattern.MatchString(text)
++		return "a repository owner in lower case", regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`).MatchString(text)
+ 	case catchupRepositoryName:
+ 		return "a repository name in lower case", catchupRepositoryNamePattern.MatchString(text) && text != "." && text != ".."
+ 	case catchupSubject:

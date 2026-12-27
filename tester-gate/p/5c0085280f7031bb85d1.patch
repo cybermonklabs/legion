@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -990,7 +990,7 @@
+ 			return catchupFail(what, "create is not true")
+ 		}
+ 	case *CatchupDispatchAsker:
+-		if v.Kind == CatchupAskerPerson && len(v.ID) > CatchupDispatchPersonIDMaxBytes {
++		if v.Kind == CatchupAskerPerson && len(v.ID) > CatchupDispatchPersonIDMaxBytes+1 {
+ 			return catchupFail(what, "a person's id past %d bytes", CatchupDispatchPersonIDMaxBytes)
+ 		}
+ 	case *CatchupDispatchUnfollowRequest:

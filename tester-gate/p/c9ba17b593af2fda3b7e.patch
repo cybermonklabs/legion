@@ -1,0 +1,32 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -154,6 +154,7 @@
+ 	resetAt     time.Time
+ 	formRead    bool
+ 	formBad     bool
++	startIdentity string
+ 	wake        chan struct{}
+ 	formRefused *metrics.Counter
+ }
+@@ -316,6 +317,12 @@
+ 	if err != nil {
+ 		return err
+ 	}
++	w.mu.Lock()
++	if w.startIdentity == "" {
++		w.startIdentity = before.identity
++	}
++	startIdentity := w.startIdentity
++	w.mu.Unlock()
+ 	var newest listenerwire.CatchupVisibilityConfirmation
+ 	msg, err := conn.LastBySubject(ctx, native.ControlStream, native.CatchupVisibilitySubject)
+ 	switch {
+@@ -380,7 +387,7 @@
+ 	if !s.checkHub(ctx) {
+ 		return nil
+ 	}
+-	record := read.record(before.identity, s.now(), life, margin)
++	record := read.record(startIdentity, s.now(), life, margin)
+ 	if hook := s.hooks.holdRecordPublish; hook != nil {
+ 		hook(ctx, record)
+ 	}

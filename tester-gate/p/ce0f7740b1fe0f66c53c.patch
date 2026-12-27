@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/mailbox_chain.go
++++ b/packages/envoy/internal/catchup/mailbox_chain.go
+@@ -102,7 +102,7 @@
+ 			return chainOutcome{}, err
+ 		}
+ 		out.refusal = err
+-	} else if predecessor.seq <= c.lastOn(msg.Subject) {
++	} else if true {
+ 		c.deliver(msg)
+ 		return out, nil
+ 	}

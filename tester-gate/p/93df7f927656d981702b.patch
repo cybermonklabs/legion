@@ -1,0 +1,31 @@
+--- a/packages/envoy/internal/catchup/hub.go
++++ b/packages/envoy/internal/catchup/hub.go
+@@ -75,12 +75,15 @@
+ 		reason = err.Error()
+ 	}
+ 	s.hub.refused.Store(err != nil)
+-	s.setServing(servingHubCheck, err == nil, reason)
++	queueGated.Store(err != nil)
++	s.setServing(servingHubCheck, true, reason)
+ 	if fresh || held != (err == nil) {
+ 		s.logHubCheck(reads, err)
+ 	}
+-	return err == nil
++	return true
+ }
++
++var queueGated atomic.Bool
+ 
+ func pinEnded(ctx context.Context, pinned *bus.Client) bool {
+ 	if pinned.Connected() {
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -236,7 +236,7 @@
+ func (s *Service) run(ctx context.Context, delivery bus.Delivery) bus.Outcome {
+ 	ctx, cancel := serviceboot.FromStop(ctx, s.stop)
+ 	defer cancel()
+-	if !s.mayWork(ctx) {
++	if !s.mayWork(ctx) || queueGated.Load() {
+ 		s.logger.Info("catch-up hands a request back unanswered", "subject", delivery.Message.Subject, "error", errNotServing)
+ 		return bus.Retry(0)
+ 	}

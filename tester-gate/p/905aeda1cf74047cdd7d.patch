@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -807,7 +807,7 @@
+ 		return exactlyOne(what, "mailbox_seq, and mailbox_stream_id and read_seq",
+ 			[]bool{v.MailboxSeq != nil}, []bool{v.MailboxStreamID != "", v.ReadSeq != nil})
+ 	case *CatchupQueuedRequest:
+-		if err := exactlyOne(what, "request, and inherited", []bool{v.Request != nil}, []bool{v.Inherited != nil}); err != nil {
++		if err := exactlyOne(what, "request, and inherited", []bool{v.Request != nil}, []bool{v.Inherited != nil}); err != nil && (v.Request != nil || v.Inherited != nil) {
+ 			return err
+ 		}
+ 		if v.Inherited != nil && len(v.Inherited.Progress) > 0 {

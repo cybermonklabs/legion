@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/collect_live_test.go
++++ b/packages/envoy/internal/catchup/collect_live_test.go
+@@ -4369,6 +4369,6 @@
+ 	defer s.mu.Unlock()
+ 	s.clockHolds = append(s.clockHolds, span.Round(time.Millisecond))
+-	if span >= s.c.skew {
++	if span > s.c.skew {
+ 		s.reachedS = append(s.reachedS, span)
+ 	}
+ }

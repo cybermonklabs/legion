@@ -1,0 +1,20 @@
+--- a/packages/envoy/cmd/listener/project_scope.go
++++ b/packages/envoy/cmd/listener/project_scope.go
+@@ -26,7 +26,6 @@
+ 	"github.com/sjawhar/envoy/internal/session"
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/listenerwire"
+-	"github.com/sjawhar/envoy/listenerwire/native"
+ )
+ 
+ var ErrEdgeNotAdmitted = errors.New("this edge listener does not admit the access token")
+@@ -402,9 +401,6 @@
+ 	case ownAgentSubject(sessionID, projects, topic):
+ 		return "", "", ""
+ 	case strings.HasPrefix(topic, contracts.GithubTopicPrefix):
+-		if _, _, _, sid, mergeState := native.ParseMergeStateSubject(topic); mergeState && sid != sessionID {
+-			return edgeTopicNotInProject, "", ""
+-		}
+ 		if owner, name, single := githubevent.SubjectRepository(topic); single {
+ 			return "", owner, name
+ 		}

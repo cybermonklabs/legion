@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -558,10 +558,9 @@
+ 			refund += key.cost
+ 		}
+ 	}
+-	answeredAt := request.answered
+ 	request.mu.Unlock()
+ 	if refund > 0 {
+-		s.startContextRefund(request.sid, request.cid, refund, answeredAt)
++		s.startContextRefund(request.sid, request.cid, refund, time.Now())
+ 	}
+ 	s.endInFlightStore()
+ }

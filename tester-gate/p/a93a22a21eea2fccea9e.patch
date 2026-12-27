@@ -1,0 +1,30 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -53,6 +53,27 @@
+ 				"session", sid, "context", cid, "request_id", request.RequestID, "cause", c.class.Resolution.Cause, "error", c.failure)
+ 			return refuse(unavailableRefusal())
+ 		case ClassUnknown, ClassRetired:
++			if c.class.Row == 4 && c.class.Resolution.Row == 5 && c.head.retiredHead() && !c.head.confirmed() {
++				// Mutant (g-rec1-pass-46-tail-confirms-retired): over a retirement whose registration
++				// resolves unknown by the resolver's fifth row, the tail check writes that registration's
++				// confirmation on the head, at the pair of the sourced record that proved its landing,
++				// and binds its challenge to the head it wrote.
++				value := c.head.kept()
++				stream, err := native.RegistrationStream(c.landed.anchor.identity)
++				if err != nil {
++					return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
++				}
++				value.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: c.landed.anchor.seq, Stream: stream}
++				body, err := listenerwire.EncodeCatchup(value)
++				if err != nil {
++					return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
++				}
++				revision, err := s.writeHead(ctx, conn, c.head, value, writeSettling)
++				if err != nil {
++					return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
++				}
++				c.head.revision, c.head.value, c.head.body = revision, &value, body
++			}
+ 			challenge, err := c.challenge(request.RequestID)
+ 			if err != nil {
+ 				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))

@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1335,6 +1335,13 @@
+ 		return 0, time.Time{}, fmt.Errorf("read the position of context %s: %w", cid, err)
+ 	}
+ 	ownHeld = ownHeld && own.MailboxStreamID == reg.Watermark.MailboxStreamID && !own.AccountedAt.IsZero()
++	for _, h := range heads {
++		if h.cid == cid && ownHeld {
++			if before, found, err := s.registrationBefore(ctx, conn, h, reg, physical); err == nil && found && before == listenerwire.CatchupStatusUnknown {
++				ownHeld = false
++			}
++		}
++	}
+ 	if ownHeld {
+ 		accountedSeq = min(accountedSeq, own.AccountedSeq)
+ 		if own.AccountedAt.Before(at) {

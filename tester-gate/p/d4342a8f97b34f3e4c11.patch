@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -124,7 +124,7 @@
+ 			}
+ 		}
+ 		if restore, ok := recoveries.Restore(); ok {
+-			result.RestoredThrough, err = native.DecodeRestoredThrough(taken.identity, taken.tail, strconv.AppendUint(nil, restore.RestoredThrough, 10))
++			_, err = native.DecodeRestoredThrough(taken.identity, taken.tail, strconv.AppendUint(nil, restore.RestoredThrough, 10))
+ 			if err != nil {
+ 				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+ 			}

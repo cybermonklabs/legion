@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/serving.go
++++ b/packages/envoy/internal/catchup/serving.go
+@@ -206,9 +206,7 @@
+ 		}
+ 		select {
+ 		case <-registering:
+-			if ctx.Err() != nil {
+-				return false
+-			}
++			return ctx.Err() == nil
+ 		case <-ctx.Done():
+ 			return false
+ 		}

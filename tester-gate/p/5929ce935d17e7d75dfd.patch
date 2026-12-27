@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -417,6 +417,8 @@
+ 			if reads.afterRestore, err = s.firstStoredAfter(ctx, conn, history); err != nil {
+ 				return failed(err)
+ 			}
++			reads.again = retirementIdentities{headRevision: reads.headRevision, bucket: reads.history.bucket.Identity, notifications: reads.history.notifications.Identity}
++			return reads, sync, nil
+ 		case err != nil:
+ 			return failed(err)
+ 		default:

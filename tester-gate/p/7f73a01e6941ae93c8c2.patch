@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/fanout/readiness/read.go
++++ b/packages/envoy/internal/fanout/readiness/read.go
+@@ -71,9 +71,6 @@
+ 	case err != nil:
+ 		return Ownership{}, err
+ 	}
+-	if entry.Sequence < r.seen {
+-		return notOwned("fan-out's readiness entry answered at %d is older than the entry at %d an earlier read answered", entry.Sequence, r.seen)
+-	}
+ 	r.seen = entry.Sequence
+ 	if age := now.Sub(entry.Time); age > Freshness {
+ 		return notOwned("fan-out's readiness entry was stored at %s, %s before %s, older than %s", entry.Time.UTC().Format(time.RFC3339), age, now.UTC().Format(time.RFC3339), Freshness)

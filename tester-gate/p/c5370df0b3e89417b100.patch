@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/start.go
++++ b/packages/envoy/internal/catchup/start.go
+@@ -134,8 +134,6 @@
+ 	oldForm, err := s.unservedOldFormRecord(ctx)
+ 	if !on || !owned {
+ 		s.startWaiting.Store(1)
+-	} else {
+-		s.startWaiting.Store(0)
+ 	}
+ 	if on && owned && oldForm == "" && err == nil {
+ 		return true

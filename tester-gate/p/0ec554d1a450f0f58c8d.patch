@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -265,7 +265,7 @@
+ 	if c.class.Kind == ClassUnavailable {
+ 		s.logger.Warn("catch-up answers a context change unavailable: it could not classify the context",
+ 			"session", c.head.sid, "context", c.head.cid, "change", change, "cause", c.class.Resolution.Cause, "error", c.failure)
+-		return refusedWith(listenerwire.CatchupRefusalUnavailable)
++		return refusedWith(listenerwire.CatchupRefusalUnknown)
+ 	}
+ 	if c.class.Kind == ClassUnknown {
+ 		if err := s.readFence(ctx, conn, c.head, unknownCause(ctx)); err != nil {

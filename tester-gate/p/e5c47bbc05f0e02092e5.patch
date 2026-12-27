@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contextbudget.go	2026-12-24 21:27:53.032602317 +0000
++++ b/packages/envoy/internal/catchup/contextbudget.go	2026-12-24 21:28:08.872562271 +0000
+@@ -37,7 +37,7 @@
+ 	}
+ 	elapsed := now - at
+ 	missing := contextBudgetBurst - balance
+-	rate := contextBudgetRateNumerator * speed
++	rate := 2 * contextBudgetRateNumerator * speed
+ 	if elapsed >= uint64((missing*4000+rate-1)/rate) {
+ 		return contextBudgetBurst, now
+ 	}

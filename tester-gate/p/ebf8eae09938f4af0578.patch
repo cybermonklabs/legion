@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -428,11 +428,6 @@
+ 	s.answersGivenUp = s.registry.NewCounter("envoy_catchup_answers_given_up_total", "Catch-up answers not published within the minute after their reads, and given up.")
+ 	s.copiesRefused = s.registry.NewCounter("envoy_catchup_copies_refused_total", "Stored mailbox items the frame builder refused, which no catch-up frame carries.")
+ 	s.readMisses = s.registry.NewCounter(ReadMissesSeries, "Reads made again after the stream's leader answered no message, by reader and by outcome: healed by the second read, told as a retention gap, or persisting after it; also counts mailbox items the frame builder refuses as mailbox persisting with no second read.")
+-	for _, reader := range []ReadMissReader{ReadMissMailbox, ReadMissHead, ReadMissPage, ReadMissEnumeration, ReadMissKey, ReadMissQueue} {
+-		s.readMisses.Declare(readMissLabels(reader, ReadMissHealed)...)
+-		s.readMisses.Declare(readMissLabels(reader, ReadMissPersisting)...)
+-	}
+-	s.readMisses.Declare(readMissLabels(ReadMissMailbox, ReadMissTold)...)
+ 	s.githubWithheld = s.registry.NewCounter(GitHubWithheldSeries, "GitHub copies a read held back (own, merged, inherited and stored), by reason: not_in_project, ambiguous_key and prototype_key, as the edge counts envoy_edge_github_withheld_total.")
+ 	for _, reason := range []string{withheldNotInProject, withheldAmbiguousKey, withheldPrototypeKey} {
+ 		s.githubWithheld.Declare([2]string{"reason", reason})

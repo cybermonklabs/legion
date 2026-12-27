@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect_live_test.go
++++ b/packages/envoy/internal/catchup/collect_live_test.go
+@@ -4206,7 +4206,7 @@
+ // record keeps one pass's time and count of requests where either is the case's largest so far, and
+ // puts the run off its schedule when the pass took longer than the case's pass limit at its scale.
+ func (s *scaledCollection) record(took time.Duration, requests int64) {
+-	if limit := passLimit(s.c.hour, s.c.shortest); took > limit {
++	if limit := passLimit(s.c.hour, s.c.shortest); took > 2*limit {
+ 		s.judge.slip(fmt.Sprintf("a pass took %s, past the pass limit %s", took, limit))
+ 	}
+ 	s.mu.Lock()

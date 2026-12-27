@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -54,13 +54,7 @@
+ 		if err != nil {
+ 			return nil, fmt.Errorf("read the chain of %s: %w", sid, err)
+ 		}
+-		if page.Restart {
+-			if continuation == "" {
+-				return nil, fmt.Errorf("the first page of the chain of %s answered restart", sid)
+-			}
+-			rows, continuation = nil, ""
+-			continue
+-		}
++		// Mutant: a restart answer is taken as a page, and the walk goes on with the rows read before it.
+ 		rows = append(rows, page.Rows...)
+ 		if page.Continuation == "" {
+ 			break

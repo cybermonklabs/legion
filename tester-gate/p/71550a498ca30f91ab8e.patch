@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/bus/subject_guard.go
++++ b/packages/envoy/internal/bus/subject_guard.go
+@@ -114,6 +114,9 @@
+ 	if !listed {
+ 		return SubjectRead{}, nil
+ 	}
++	if listed {
++		return SubjectRead{Listed: true}, nil
++	}
+ 	read, err := askLeader(ctx, func(ctx context.Context) (SubjectRead, error) { return lastOnSubject(ctx, api, stream, subject) })
+ 	if err != nil && !errors.Is(err, jetstream.ErrMsgNotFound) {
+ 		return SubjectRead{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)

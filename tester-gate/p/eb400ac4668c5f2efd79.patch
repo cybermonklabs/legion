@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -327,7 +327,7 @@
+ 		return landingAnchor{}, err
+ 	}
+ 	sourced, hash, valid := sourceOrigin(msg.Header, epoch.apiPrefix)
+-	if !valid || sourced < revision || !epoch.current(headRecord{epoch: hash}) {
++	if valid && sourced < revision || !epoch.current(headRecord{epoch: hash}) {
+ 		return landingAnchor{}, nil
+ 	}
+ 	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextSync](msg.Data); err != nil {

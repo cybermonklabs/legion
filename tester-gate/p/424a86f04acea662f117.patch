@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/contextstate/source.go
++++ b/packages/envoy/internal/contextstate/source.go
+@@ -69,7 +69,8 @@
+ 		return SourceOrigin{}, false
+ 	}
+ 	name, parts, qualified := strings.Cut(first, ":")
+-	if name != stream {
++	beforeConsumer, _, _ := strings.Cut(first, ":C=")
++	if name != stream || beforeConsumer != stream {
+ 		return SourceOrigin{}, false
+ 	}
+ 	origin := SourceOrigin{Revision: revision}

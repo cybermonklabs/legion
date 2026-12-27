@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -380,7 +380,7 @@
+ 		replacement := &keySighting{move: sg.move, seen: read.seen, at: now, due: now.Add(s.keyWindow), replaces: !sg.droppable(), share: sg.share}
+ 		s.keys.held[sid] = replacement
+ 		return keyReplaced, replacement
+-	case sg.counted:
++	case true:
+ 		sg.due = readAfter(s.keyDrop)
+ 		return keyKept, nil
+ 	}

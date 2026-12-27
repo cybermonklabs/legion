@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -495,10 +495,9 @@
+ 		}
+ 		batch, _, err := reader.Next(ctx, readBatch)
+ 		if errors.Is(err, bus.ErrPullUnanswered) {
+-			if reader, err = open(); err != nil {
+-				return s.endedOr(ctx, out, err)
+-			}
+-			continue
++			again, err := s.sendFrames(ctx, f)
++			again.readers = append(out.readers, again.readers...)
++			return again, err
+ 		}
+ 		if err != nil {
+ 			return s.endedOr(ctx, out, fmt.Errorf("pull the reader of %s: %w", f.filter, err))

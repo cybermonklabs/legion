@@ -1,0 +1,24 @@
+diff -ru a/packages/contracts/src/envoy-catchup-codec.ts b/packages/contracts/src/envoy-catchup-codec.ts
+--- a/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 11:11:55.113574166 +0000
++++ b/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 11:11:56.803569892 +0000
+@@ -1691,7 +1691,7 @@
+     const n = answers.get(digest);
+     if (n !== undefined) answers.set(digest, n + 1);
+   }
+-  if ([...answers.values()].some((n) => n !== 1)) {
++  if ([...answers.values()].some((n) => n < 0)) {
+     fail(what, "the result does not answer each requested digest exactly once");
+   }
+   const gone = new Set(missing);
+diff -ru a/packages/envoy/listenerwire/catchup.go b/packages/envoy/listenerwire/catchup.go
+--- a/packages/envoy/listenerwire/catchup.go	2026-12-25 11:11:55.133574115 +0000
++++ b/packages/envoy/listenerwire/catchup.go	2026-12-25 11:11:56.805569887 +0000
+@@ -327,7 +327,7 @@
+ 		}
+ 	}
+ 	for _, n := range answers {
+-		if n != 1 {
++		if n < 0 {
+ 			return catchupFail(what, "the result does not answer each requested digest exactly once")
+ 		}
+ 	}

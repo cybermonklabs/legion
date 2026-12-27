@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -94,7 +94,8 @@
+ func namedForms(topics []string) (map[string]string, error) {
+ 	named := map[string]string{}
+ 	for _, topic := range topics {
+-		for _, form := range contracts.TopicForms(topic) {
++		// Mutant (S190.p1): a named topic is matched as the one string Dispatch sent.
++		for _, form := range contracts.TopicForms(topic)[:1] {
+ 			digest, err := native.TopicDigest(form)
+ 			if err != nil {
+ 				return nil, err

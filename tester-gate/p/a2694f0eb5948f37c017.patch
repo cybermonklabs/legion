@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1661,6 +1661,9 @@
+ 	}
+ 	inForce := retirement && h.retiredHead()
+ 	if h.change() != change && !inForce {
++		if landed, err := s.awaitLanding(ctx, conn, h, landingStep2); err != nil || landed.stale {
++			return native.ContextCommitAnswer{}, refusedWith(listenerwire.CatchupRefusalUnavailable)
++		}
+ 		return native.ContextCommitAnswer{}, s.unregisteredAnswer(ctx, conn, h)
+ 	}
+ 	landed, err := s.awaitLanding(ctx, conn, h, landingStep2)

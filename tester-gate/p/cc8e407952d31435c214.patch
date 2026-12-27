@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/catchup/sending_witness.go
++++ b/packages/envoy/internal/catchup/sending_witness.go
+@@ -98,5 +98,5 @@
+ 	}
+ 	if witness.PassSeq == 0 {
+-		_, err = s.createIfAbsent(ctx, pinned, native.ControlStream, native.ControlPassSubject, kindWitness, store)
++		_, err = store(ctx, 0)
+ 	} else {
+ 		_, err = store(ctx, witness.PassSeq)

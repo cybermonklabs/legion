@@ -1,0 +1,24 @@
+diff -ru a/packages/contracts/src/envoy-catchup-codec.ts b/packages/contracts/src/envoy-catchup-codec.ts
+--- a/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 13:01:02.447017631 +0000
++++ b/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 13:01:03.452015090 +0000
+@@ -1420,7 +1420,7 @@
+   CatchupHeadRegistration(what, out) {
+     const { seq, stream } = out as Named<"seq" | "stream">;
+     if ((seq === null) !== (stream === null)) fail(what, "seq and stream are null together");
+-    if (form(out, "transfer", "place") === "partial") {
++    if (form(out, "transfer", "place") === undefined) {
+       fail(what, "transfer and place come together");
+     }
+   },
+diff -ru a/packages/envoy/listenerwire/catchup.go b/packages/envoy/listenerwire/catchup.go
+--- a/packages/envoy/listenerwire/catchup.go	2026-12-25 13:01:02.524017436 +0000
++++ b/packages/envoy/listenerwire/catchup.go	2026-12-25 13:01:03.453015087 +0000
+@@ -1313,7 +1313,7 @@
+ 		if p := v.ContextRetirementPair; p != nil && (p.Seq == 0 || p.Stream == "") {
+ 			return catchupFail(what, "seq and stream are null together")
+ 		}
+-		if (v.Transfer != nil) != (v.Place != nil) {
++		if (v.Transfer != nil) != (v.Place != nil) && what == "" {
+ 			return catchupFail(what, "transfer and place come together")
+ 		}
+ 	case *CatchupContextCreation:

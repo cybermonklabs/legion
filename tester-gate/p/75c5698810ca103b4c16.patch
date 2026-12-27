@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -713,7 +713,7 @@
+     case "context":
+       return text(isContextId, "a context id");
+     case "stream_id":
+-      return text((t) => (type.allowEmpty && t === "") || isStreamId(t), "a stream identity");
++      return text((t) => t === "" || isStreamId(t), "a stream identity");
+     case "recovery_id":
+       return text(
+         (t) => RECOVERY_ID.test(t) && utf8Bytes(t) <= type.maxBytes,

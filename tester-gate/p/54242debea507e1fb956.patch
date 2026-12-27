@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/fence.go
++++ b/packages/envoy/internal/catchup/fence.go
+@@ -368,7 +368,7 @@
+ 			}
+ 		}
+ 		switch {
+-		case errors.Is(err, bus.ErrBatchConflict), errors.Is(err, bus.ErrBatchBusy), errors.Is(err, bus.ErrUnacknowledged),
++		case errors.Is(err, bus.ErrBatchConflict), errors.Is(err, bus.ErrBatchBusy), errors.Is(err, bus.ErrUnacknowledged), errors.Is(err, bus.ErrBucketFull),
+ 			ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded):
+ 			continue
+ 		case err != nil:

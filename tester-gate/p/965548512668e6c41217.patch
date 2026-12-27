@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -47,6 +47,9 @@
+ 				"session", sid, "context", cid, "request_id", request.RequestID, "cause", c.class.Resolution.Cause, "error", c.failure)
+ 			return refuse(unavailableRefusal())
+ 		case ClassUnknown, ClassRetired:
++			if c.head.value == nil && c.head.creation != nil {
++				return refuse(unavailableRefusal())
++			}
+ 			challenge, err := c.challenge(request.RequestID)
+ 			if err != nil {
+ 				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))

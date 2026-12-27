@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/sending_witness.go
++++ b/packages/envoy/internal/catchup/sending_witness.go
+@@ -79,7 +79,7 @@
+ 	if err != nil {
+ 		return event, err
+ 	}
+-	write := bus.SubjectWrite{Subject: native.CatchupWitnessSubject, Data: body}
++	write := bus.SubjectWrite{Subject: native.CatchupWitnessSubject, Data: body, Header: map[string][]string{messageTTLHeader: {"1h"}}}
+ 	publication := witnessMessageID(witness.StreamID, witness.PassSeq, witness.Connection, witness.Attempt)
+ 	var ack bus.StoredAck
+ 	var sent, acknowledged time.Time

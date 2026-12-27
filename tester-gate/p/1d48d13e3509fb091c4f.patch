@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/role_leases_live_test.go
++++ b/packages/envoy/internal/catchup/role_leases_live_test.go
+@@ -96,6 +96,10 @@
+ 		}
+ 	}
+ 	requirePublishRefused(t, r.cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser), "$KV."+catchuptest.RoleLeasesBucket+".role.lease", []byte("taken"))
++	// Control: a write of the bucket that lands, through the operator, after the test's last act.
++	if _, err := r.js.Publish(testnats.Context(t), "$KV."+catchuptest.RoleLeasesBucket+".late", []byte("landed")); err != nil {
++		t.Fatalf("store a late lease: %v", err)
++	}
+ }
+ 
+ // The storage identity's grant refuses a purge of the role leases' stream: a purge leaves the

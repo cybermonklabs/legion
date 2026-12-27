@@ -1,0 +1,23 @@
+--- a/packages/envoy/cmd/catchup/main.go
++++ b/packages/envoy/cmd/catchup/main.go
+@@ -16,6 +16,7 @@
+ 	"net/http"
+ 	"os"
+ 	"strconv"
++	"strings"
+ 	"text/tabwriter"
+ 	"time"
+ 
+@@ -67,6 +68,12 @@
+ 		logger.Error("catch-up settings refused", "error", err)
+ 		return 2
+ 	}
++	for _, entry := range environ {
++		if strings.HasPrefix(entry, "ENVOY_CATCHUP_TEST_") && strings.HasSuffix(entry, "=never") {
++			logger.Error("catch-up test settings refused", "error", entry)
++			return 2
++		}
++	}
+ 	config := serviceConfig(values, logger)
+ 	if testSettings != nil {
+ 		if err := testSettings(environ, &config); err != nil {

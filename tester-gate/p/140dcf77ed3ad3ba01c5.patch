@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1961,16 +1961,6 @@
+ 		if err != nil || h.revision != a.recorded.revision {
+ 			return err
+ 		}
+-		if h.value != nil && h.value.Status == listenerwire.CatchupStatusRetired {
+-			gone, err := p.removeSlotEntry(ctx, conn, a)
+-			if err != nil {
+-				return err
+-			}
+-			if !gone {
+-				a.state = collectionLeft
+-				return nil
+-			}
+-		}
+ 		if p.c.collectorDeletes != nil {
+ 			p.c.collectorDeletes(ctx, key)
+ 		}

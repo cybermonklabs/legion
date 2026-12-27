@@ -1,0 +1,33 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1634,6 +1634,30 @@
+ 	if followedOnly {
+ 		selectedDigests = make([]string, 0, len(digests))
+ 	}
++	if kind == listenerwire.CatchupChangeFollow {
++		for _, topic := range topics {
++			digest, err := native.TopicDigest(topic)
++			if err != nil {
++				return native.ContextCommitAnswer{}, err
++			}
++			key, err := native.ContextTopicKey(sid, cid, digest)
++			if err != nil {
++				return native.ContextCommitAnswer{}, err
++			}
++			if _, held, err := s.keyValue(ctx, conn, contextRecordsStream, keyPrefix()+key); err != nil {
++				return native.ContextCommitAnswer{}, err
++			} else if held {
++				continue
++			}
++			text, err := listenerwire.EncodeCatchupTopicText(topic)
++			if err != nil {
++				return native.ContextCommitAnswer{}, err
++			}
++			if _, err := conn.PutKey(ctx, native.ContextRecordsBucket, key, text); err != nil {
++				return native.ContextCommitAnswer{}, err
++			}
++		}
++	}
+ 	h, err := s.readHead(ctx, conn, sid, cid)
+ 	if err != nil {
+ 		return native.ContextCommitAnswer{}, err

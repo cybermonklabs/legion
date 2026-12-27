@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/retirement_decision.go b/packages/envoy/internal/catchup/retirement_decision.go
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -295,7 +295,7 @@
+ 	case r.sourceFirst == nil:
+ 		positioned.fallback = true
+ 	case first > 0:
+-		positioned.due = !recent
++		positioned.fault, positioned.due = true, !recent
+ 	case first == 0:
+ 	case r.atOrAbove == nil || above < 0:
+ 		positioned.fallback = true

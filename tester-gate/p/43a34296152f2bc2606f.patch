@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/catchup/hold.go b/packages/envoy/internal/catchup/hold.go
+--- a/packages/envoy/internal/catchup/hold.go
++++ b/packages/envoy/internal/catchup/hold.go
+@@ -57,6 +57,6 @@ func (s *Service) contextHold(ctx context.Context, conn *bus.Client, sid, cid st
+ 		return listenerwire.CatchupContextHold{}, msg.Sequence, false, nil
+ 	}
+ 	value, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHold](msg.Data)
+-	return value, msg.Sequence, err == nil, err
++	return value, msg.Sequence, err == nil && value.Replica != s.holdReplica, err
+ }
+ 

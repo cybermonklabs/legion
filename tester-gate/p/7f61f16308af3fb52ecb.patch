@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/hub.go
++++ b/packages/envoy/internal/catchup/hub.go
+@@ -39,12 +39,15 @@
+ 	if pinned != nil && !pinned.Connected() {
+ 		pinned = nil
+ 	}
++	if s.hub.gate != nil {
++		return s.causeHolds(servingHubCheck)
++	}
+ 	connections := [3]hubConnection{{kind: "pinned"}, {kind: "storage"}, {kind: "answering"}}
+ 	var fresh bool
+ 	var reads []hubConnection
+ 	var err error
+ 	for {
+-		fresh = s.hub.gate == nil || s.hub.pinned != pinned || happened(s.hub.storeChanged) || happened(s.hub.answerChanged)
++		fresh = true
+ 		if fresh {
+ 			s.hub.storeChanged, s.hub.answerChanged, s.hub.pinned = store.ConnectionChanged(), answer.ConnectionChanged(), pinned
+ 			if pinned != nil {

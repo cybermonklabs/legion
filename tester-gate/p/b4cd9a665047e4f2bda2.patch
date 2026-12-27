@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/sending.go
++++ b/packages/envoy/internal/catchup/sending.go
+@@ -328,6 +328,7 @@
+ 			return sent, err
+ 		}
+ 		ended = c
++		decide = nil
+ 	}
+ }
+ 

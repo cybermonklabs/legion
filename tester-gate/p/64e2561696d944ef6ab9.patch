@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -605,9 +605,6 @@
+ 		return nil
+ 	}
+ 	err := catchupFail(what, "unknown %s version %s", name, fields[name])
+-	if shape.kind == catchupConfirmationRecord {
+-		return fmt.Errorf("%w: %w", ErrCatchupUnknownForm, err)
+-	}
+ 	return err
+ }
+ 

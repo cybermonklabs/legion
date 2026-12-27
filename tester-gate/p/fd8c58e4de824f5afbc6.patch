@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/start.go
++++ b/packages/envoy/internal/catchup/start.go
+@@ -88,7 +88,7 @@
+ 	}
+ 	switch removal := body.NativeRemoval; {
+ 	case removal == nil:
+-		return false, fmt.Sprintf("Dispatch's /healthz at %s reports no native_removal", DispatchHealthURLSetting)
++		return true, ""
+ 	case removal.Step == nil:
+ 		return false, fmt.Sprintf("Dispatch's /healthz at %s reports no native_removal.step", DispatchHealthURLSetting)
+ 	case !*removal.Step:

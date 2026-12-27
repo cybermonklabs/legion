@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -2135,7 +2135,7 @@
+ 
+ // markerHeader is a deletion marker's headers: the key-value delete and its time to live.
+ func (c collector) markerHeader() map[string][]string {
+-	return map[string][]string{kvOperationHeader: {kvDeleted}, messageTTLHeader: {c.markerTTL}}
++	return map[string][]string{kvOperationHeader: {kvDeleted}}
+ }
+ 
+ // keyPrefix is the subject prefix of every key of envoy_context_records.

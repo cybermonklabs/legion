@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -787,10 +787,7 @@
+ 		}
+ 		sizes = append(sizes, items[i].size)
+ 	}
+-	taken, err := native.StoredReadPageTake(sizes, budget, r.max)
+-	if err != nil {
+-		return native.StoredReadPage{}, 0, err
+-	}
++	taken := len(sizes)
+ 	page := native.StoredReadPage{NextSeq: cursor}
+ 	if taken > 0 {
+ 		page.Messages = make([]native.StoredReadItem, 0, taken)

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1569,7 +1569,7 @@
+ 		value.Collect = collect
+ 		err = try(func(ctx context.Context) error {
+ 			var err error
+-			recorded.revision, err = p.c.s.writeHead(ctx, conn, h, value, writeCollection)
++			recorded.revision, err = p.c.s.writeHead(ctx, p.c.s.store, h, value, writeCollection)
+ 			return err
+ 		})
+ 		recorded.value = &value

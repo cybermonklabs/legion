@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/github_copy.go
++++ b/packages/envoy/internal/catchup/github_copy.go
+@@ -127,6 +127,9 @@
+ 			break
+ 		}
+ 	}
++	if len(projects) > 0 {
++		return copySend, "", nil
++	}
+ 	verdict, err := listedVerdict(projects, func(project string) (bool, error) {
+ 		return copyProjectPermitted(view, notifications, scope, project, subject)
+ 	})

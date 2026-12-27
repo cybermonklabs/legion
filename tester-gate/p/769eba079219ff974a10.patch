@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/retirements.go
++++ b/packages/envoy/internal/catchup/retirements.go
+@@ -85,7 +85,7 @@
+ 		if err := ctx.Err(); err != nil {
+ 			return err
+ 		}
+-		conn, err := s.pinned()
++		conn, err := s.store, error(nil)
+ 		if err != nil {
+ 			return err
+ 		}

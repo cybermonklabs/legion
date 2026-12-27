@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1531,7 +1531,12 @@
+ 			}
+ 		}
+ 		after := followsAfter(kind, before, selected)
+-		if len(after) > listenerwire.CatchupTopicsMax {
++		// Mutant: the topic limit counts a topic the context already follows, outside the change,
++		// only while the registration's accepted set names it.
++		counted := slices.DeleteFunc(slices.Clone(after), func(digest string) bool {
++			return slices.Contains(before, digest) && !slices.Contains(selected, digest) && !slices.Contains(h.value.Registration.Accepted, digest)
++		})
++		if len(counted) > listenerwire.CatchupTopicsMax {
+ 			return native.ContextCommitAnswer{}, contextRule(native.ContextRefusalTooManyTopics)
+ 		}
+ 		if kind == listenerwire.CatchupChangeFollow {

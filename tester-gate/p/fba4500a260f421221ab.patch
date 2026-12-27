@@ -1,0 +1,31 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -409,7 +409,9 @@
+ 		}
+ 	}
+ 	if put {
+-		if revision, err = s.putFallbackSync(ctx, conn, revision); err != nil {
++		if revision, err = s.putFallbackSync(ctx, conn, revision); errors.Is(err, errSyncFound) {
++			return false, nil
++		} else if err != nil {
+ 			return false, err
+ 		}
+ 	}
+@@ -447,6 +449,8 @@
+ // refused or neither of its two sends was answered, h.sync's revision read again. At revision 0 the
+ // put goes through the guard (createIfAbsent), at 0 or at a delete marker's revision: a sync the
+ // guard finds is the one waited for, and a record the leader cannot read, or a refused put whose
++var errSyncFound = errors.New("another sync was found")
++
+ // re-read finds the subject empty, which leaves the put unknown, is an error that stores nothing
+ // more in the pass and leaves the pass's unproved contexts to the next pass.
+ func (s *Service) putFallbackSync(ctx context.Context, conn *bus.Client, revision uint64) (uint64, error) {
+@@ -484,7 +488,7 @@
+ 		case err == nil:
+ 			return stored, nil
+ 		case errors.As(err, &found):
+-			return found.Seq, nil
++			return found.Seq, errSyncFound
+ 		case errors.Is(err, bus.ErrUnacknowledged) && sent < 2 && ctx.Err() == nil:
+ 			continue
+ 		case errors.Is(err, bus.ErrCreateUnknown):

@@ -1,0 +1,15 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -866,7 +866,11 @@
+ func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, out reflect.Value, strict bool) error {
+ 	switch field.kind {
+ 	case catchupCount:
+-		number, ok := catchupNumber(raw, field.min, field.max)
++		bound := field.max
++		if field.goName == "ExpectedRevision" {
++			bound++
++		}
++		number, ok := catchupNumber(raw, field.min, bound)
+ 		if !ok {
+ 			return catchupFail(what, "not a whole number from %d to %d", field.min, field.max)
+ 		}

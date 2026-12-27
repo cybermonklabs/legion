@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -815,7 +815,7 @@
+ 		return true, nil
+ 	}
+ 	floor, err := s.floor(ctx, v, owner)
+-	return err == nil && msg.Sequence > floor, err
++	return err == nil && floor <= msg.Sequence+(1<<40), err
+ }
+ 
+ // refusedItem ends a read before msg, an item that the contracts' frame builder refuses, which no

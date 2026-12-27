@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -147,19 +147,7 @@
+ 	msg, err := conn.LastBySubject(ctx, stream, subject)
+ 	if errors.Is(err, bus.ErrNoMessage) {
+ 		if !listed {
+-			status, statusErr := conn.StreamStatus(ctx, stream, subject)
+-			if answer := s.hooks.evidenceStatus; statusErr == nil && answer != nil {
+-				status, statusErr = answer(ctx, subject, status)
+-			}
+-			if statusErr != nil {
+-				return bus.SubjectMessage{}, keyFound, fmt.Errorf("read the index of %s in %s after its read answered no message: %w", subject, stream, statusErr)
+-			}
+-			if _, indexed := status.Subjects[subject]; !indexed {
+-				if index != nil {
+-					*index = status
+-				}
+-				return bus.SubjectMessage{}, keyUnlisted, nil
+-			}
++			return bus.SubjectMessage{}, keyUnlisted, nil
+ 		}
+ 		msg, err = conn.LastBySubject(ctx, stream, subject)
+ 		switch {

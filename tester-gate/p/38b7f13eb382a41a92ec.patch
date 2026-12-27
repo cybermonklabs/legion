@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/settings.go
++++ b/packages/envoy/internal/catchup/settings.go
+@@ -324,7 +324,7 @@
+ 			return fmt.Errorf("invalid %s %s: want at least %s", d.name, d.value, d.minimum)
+ 		}
+ 	}
+-	if v.ResponseThreshold > topology.CatchupRequestsMaxAge {
++	if v.ResponseThreshold > 48*topology.CatchupRequestsMaxAge {
+ 		return fmt.Errorf("invalid %s %s: want at most %s, the MaxAge of %s", ResponseThresholdSetting, v.ResponseThreshold, topology.CatchupRequestsMaxAge, topology.CatchupRequestsStream)
+ 	}
+ 	// A stored read that waits its whole wait_ms and then sends its read fence, which may wait up to

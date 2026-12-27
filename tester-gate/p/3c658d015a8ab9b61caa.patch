@@ -1,0 +1,35 @@
+diff --git a/packages/envoy/internal/catchup/reader.go b/packages/envoy/internal/catchup/reader.go
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -260,6 +260,7 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedRequest,
+ 			f.handled = position.MailboxSeq
+ 		}
+ 		if replaced {
++			f.priorCursor = f.start
+ 			f.start, f.replaced = 0, true
+ 		} else if s.retentionDue(taken.at, position.AccountedAt) {
+ 			accounted := position.AccountedSeq
+@@ -366,6 +367,7 @@ type framing struct {
+ 	// start is the read's start cursor, the first frame's chain predecessor; tail is the captured
+ 	// tail L, past which nothing is read.
+ 	start, tail uint64
++	priorCursor uint64
+ 	// handled is the last copy of its own mailbox the context handled under the read's identity,
+ 	// its position's mailbox_seq, 0 for none: the read serves the own mailbox above it, so an own
+ 	// item at or below it that the frame builder refuses is passed with no count.
+@@ -546,6 +548,15 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
+ 			if ctx.Err() != nil {
+ 				return s.endedOr(ctx, out, ctx.Err())
+ 			}
++			if f.replaced && chain.first == 0 {
++				predecessor, err := chainPredecessor(msg)
++				if err != nil {
++					return s.endedOr(ctx, out, err)
++				}
++				if predecessor.seq != f.priorCursor {
++					return s.endedOr(ctx, out, errReadMissPersisting)
++				}
++			}
+ 			checked := chain.lastOn(msg.Subject)
+ 			step, err := s.chainStep(ctx, s.store, chain, msg)
+ 			if err != nil {

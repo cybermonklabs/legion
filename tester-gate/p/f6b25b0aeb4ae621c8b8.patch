@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/read_admission.go
++++ b/packages/envoy/internal/catchup/read_admission.go
+@@ -87,7 +87,9 @@
+ 			a.inFlight[context] = struct{}{}
+ 		}
+ 	default:
+-		if a.daemon < readToken {
++		if a.daemon < readToken && a.session >= readToken {
++			a.session -= readToken
++		} else if a.daemon < readToken {
+ 			reason = storedReadRefusalRate
+ 		} else {
+ 			a.daemon -= readToken

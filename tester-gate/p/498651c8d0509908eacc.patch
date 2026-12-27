@@ -1,0 +1,19 @@
+diff --git a/packages/envoy/internal/catchup/collect.go b/packages/envoy/internal/catchup/collect.go
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -682,6 +682,15 @@ func (p *collectionPass) generationKey(ctx context.Context) error {
+ 		return err
+ 	}
+ 	subject := keyPrefix() + key
++	if last, err := conn.LastBySubject(ctx, contextRecordsStream, subject); err == nil {
++		s.hooks.bucketWrites(ctx, subject)
++		again, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
++		defer cancel()
++		_, err = conn.UpdateKey(again, native.ContextRecordsBucket, key, nil, last.Sequence)
++		return err
++	} else if !errors.Is(err, bus.ErrNoMessage) {
++		return err
++	}
+ 	_, err = s.createIfAbsent(ctx, conn, contextRecordsStream, subject, kindGeneration, func(ctx context.Context, expected uint64) (uint64, error) {
+ 		s.hooks.bucketWrites(ctx, subject)
+ 		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())

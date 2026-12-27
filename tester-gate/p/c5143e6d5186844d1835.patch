@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -994,7 +994,7 @@
+ 			}
+ 			health := s.Health()
+ 			status := http.StatusOK
+-			if health.Status == listenerwire.HealthUnhealthy || (path == "/readyz" && (health.Status != listenerwire.HealthHealthy || !s.causeHolds(servingHubCheck) || !s.causeHolds(servingReplyPrefix) || !s.causeHolds(servingRecordForm))) {
++			if health.Status == listenerwire.HealthUnhealthy || (path == "/readyz" && (health.Status != listenerwire.HealthHealthy || !s.causeHolds(servingReplyPrefix) || !s.causeHolds(servingRecordForm))) {
+ 				status = http.StatusServiceUnavailable
+ 			}
+ 			w.Header().Set("Content-Type", "application/json")

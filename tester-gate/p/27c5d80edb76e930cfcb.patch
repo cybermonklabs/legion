@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -93,7 +93,14 @@
+ 						err = s.readFence(ctx, conn, c.h, readFenceDispatchRemoval)
+ 					}
+ 				case c.h.registered() && followsNamedForm(c.h, named):
+-					committed, counted, err = s.dispatchCommit(ctx, c, texts)
++					selected := make([]string, 0, len(texts))
++					for _, text := range texts {
++						digest, _ := native.TopicDigest(text)
++						if slices.Contains(c.h.value.Follows, digest) {
++							selected = append(selected, text)
++						}
++					}
++					committed, counted, err = s.dispatchCommit(ctx, c, selected)
+ 					if err == nil && counted {
+ 						logRemoval(c, committed)
+ 						err = s.committedRemoval(ctx, conn, c, request.Change, named)

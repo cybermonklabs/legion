@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/transfer.go
++++ b/packages/envoy/internal/catchup/transfer.go
+@@ -316,7 +316,7 @@
+ 		if err != nil {
+ 			return nil, nil, fmt.Errorf("read the state of %s again: %w", transfersStream, err)
+ 		}
+-		if listing.ID != before.ID || listing.LastSequence != before.LastSequence || after.ID != before.ID || after.LastSequence != before.LastSequence {
++		if listing.LastSequence != before.LastSequence || after.LastSequence != before.LastSequence {
+ 			s.logger.Info("catch-up reads a session's transfer again: envoy_transfers took a write among its reads",
+ 				"session", sid, "transfer_id", key.TransferID, "before", before.LastSequence, "listing", listing.LastSequence, "after", after.LastSequence)
+ 			continue

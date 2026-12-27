@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -193,7 +193,7 @@
+ // healed; a subject no longer listed, whose request was acknowledged between the refusal and the
+ // reads, counts nothing; a read or a listing that fails counts nothing.
+ func (s *Service) heldSubject(ctx context.Context, subject string) heldOutcome {
+-	for read := range 2 {
++	for read := range 1 {
+ 		_, err := s.store.LastBySubject(ctx, topology.CatchupRequestsStream, subject)
+ 		switch {
+ 		case err == nil && read > 0:

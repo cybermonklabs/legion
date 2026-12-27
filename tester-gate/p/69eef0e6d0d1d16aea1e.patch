@@ -1,0 +1,10 @@
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -44,6 +44,7 @@
+ 	publish := []string{
+ 		topology.CatchupRequestsSubjects,
+ 		kvSubjects + native.ContextRecordsBucket + ".>",
++		"$KV.envoy_role_leases.>",
+ 		kvSubjects + topology.SenderBudgetBucket + ".*",
+ 		kvSubjects + native.PositionsBucket + "." + native.PredecessorProgressKeyToken + ".*",
+ 		native.DeadLetterPrefix + "*.*",

@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -630,7 +630,7 @@
+ 	}
+ 	versionName, _, versioned := catchupVersion(shape)
+ 	if name == "CatchupRecoveryRecord" {
+-		for _, key := range []string{"epoch", "sync_completed"} {
++		for _, key := range []string{"epoch"} {
+ 			if _, held := fields[key]; held {
+ 				return catchupFail(what, "%s belongs only to the context bucket", key)
+ 			}

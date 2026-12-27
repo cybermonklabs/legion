@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup_generated.go
++++ b/packages/envoy/listenerwire/catchup_generated.go
+@@ -1842,7 +1842,7 @@
+ 	"context_change_kind": []string{"registration", "follow", "unfollow", "retirement"},
+ 	"context_loss_mark":   []string{"kept", "stale"},
+ 	"resolution_outcome":  []string{"pair", "unknown", "unavailable"},
+-	"dispatch_asker_kind": []string{"person", "session"},
++	"dispatch_asker_kind": []string{"person", "session", "operator"},
+ }
+ 
+ // catchupRetryRefusals carry retry_after_ms and catchupTopicRefusals may name their topic.

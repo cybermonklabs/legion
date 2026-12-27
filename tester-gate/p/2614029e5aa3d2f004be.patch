@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -755,7 +755,7 @@
+ func sessionMailbox(what, subject string) error {
+ 	rest, found := strings.CutPrefix(subject, native.SessionMailboxPrefix)
+ 	sid, ctx, cut := strings.Cut(rest, ".")
+-	if !found || !cut || !native.ValidNativeSessionID(sid) || !native.ValidContextID(ctx) {
++	if !found || !cut || !native.ValidNativeSessionID(sid) || !native.ValidContextID(strings.SplitN(ctx, ".", 2)[0]) {
+ 		return catchupFail(what, "mailbox_subject is not a session mailbox")
+ 	}
+ 	return nil

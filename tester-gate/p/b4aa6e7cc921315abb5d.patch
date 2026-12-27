@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/dispatch_unfollow.go b/packages/envoy/internal/catchup/dispatch_unfollow.go
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -163,6 +163,8 @@
+ 	if err != nil {
+ 		return dispatchContext{}, err
+ 	}
++	// Mutant (S124.p2): each context takes Dispatch's change id itself, not the id derived for it.
++	derived = changeID
+ 	if h.registered() && h.change() != derived {
+ 		if h.anchor, err = s.placedHead(ctx, conn, h); err != nil {
+ 			return dispatchContext{}, err

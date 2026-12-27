@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -254,6 +254,8 @@
+ 		if revision, err = s.putFallbackSync(ctx, conn, revision); err != nil {
+ 			return false, err
+ 		}
++	} else {
++		return false, nil
+ 	}
+ 	epoch, err := s.currentHeadEpoch(ctx, conn)
+ 	if err != nil {

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/bus/direct_get.go
++++ b/packages/envoy/internal/bus/direct_get.go
+@@ -80,9 +80,6 @@
+ 	if got := header.Get(nats.JSStream); got != stream {
+ 		return SubjectMessage{}, fmt.Errorf("%w: %s %q, want %q", ErrBadDirectGet, nats.JSStream, got, stream)
+ 	}
+-	if got := header.Get(nats.JSSubject); got != subject {
+-		return SubjectMessage{}, fmt.Errorf("%w: %s %q, want %q", ErrBadDirectGet, nats.JSSubject, got, subject)
+-	}
+ 	sequence, err := strconv.ParseUint(header.Get(nats.JSSequence), 10, 64)
+ 	if err != nil || sequence == 0 {
+ 		return SubjectMessage{}, fmt.Errorf("%w: %s %q", ErrBadDirectGet, nats.JSSequence, header.Get(nats.JSSequence))

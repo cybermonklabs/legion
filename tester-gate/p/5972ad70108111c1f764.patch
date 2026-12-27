@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -122,7 +122,7 @@
+ )
+ 
+ func (sg *keySighting) droppable() bool {
+-	return !sg.counted && !sg.replaces
++	return !sg.counted
+ }
+ 
+ func (k *keySightings) readBy(sg *keySighting, at time.Time) {

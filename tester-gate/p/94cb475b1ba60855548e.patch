@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/inherited.go
++++ b/packages/envoy/internal/catchup/inherited.go
+@@ -455,7 +455,7 @@
+ 			entry.walk, entry.sends.merges = walk, merges
+ 			entry.sends.framed(msg.Sequence, item || marker)
+ 			for i := range listed[:covered] {
+-				if listed[i].Session == p.row.Predecessor {
++				if listed[i].Session == p.row.Predecessor && !item {
+ 					listed[i].LastSeq = msg.Sequence
+ 				}
+ 			}

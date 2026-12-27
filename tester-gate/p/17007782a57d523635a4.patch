@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -218,6 +218,7 @@
+ 		return false, err
+ 	}
+ 	a := *acknowledges
++	b.Context = a.Context
+ 	sameRetirement := (a.Retirement == nil) == (b.Retirement == nil) && (a.Retirement == nil || *a.Retirement == *b.Retirement)
+ 	return a.Context == b.Context && a.Generation == b.Generation && a.Revision == b.Revision && a.State == b.State &&
+ 		a.History == b.History && a.Reason == b.Reason && sameRetirement && !a.At.After(c.at) && c.at.Sub(a.At) <= acknowledgementAge, nil

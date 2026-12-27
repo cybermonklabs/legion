@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -384,10 +384,14 @@
+ 		sg.due = readAfter(s.keyDrop)
+ 		return keyKept, nil
+ 	}
++	prev := sg.share
+ 	sg.counted, sg.share, sg.due = true, 1, readAfter(s.keyDrop)
+ 	s.transferKeyMissing.Inc()
+ 	if read.holding {
+ 		sg.share = 0
++		if sg.replaces {
++			sg.share = prev
++		}
+ 		s.transferKeyLatchPlace.Inc()
+ 	}
+ 	return keyCounted, nil

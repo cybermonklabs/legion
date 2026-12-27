@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -136,7 +136,7 @@
+ 	case native.AgentInputMalformed:
+ 		return false, nil
+ 	}
+-	if directTo(item.OriginSubject, v.sid) || slices.Contains(item.SessionContexts, v.ctx) {
++	if directTo(item.OriginSubject, v.sid) || (slices.Contains(item.SessionContexts, v.ctx) && item.SourceSeq != nil && *item.SourceSeq < v.cut) {
+ 		return true, nil
+ 	}
+ 	if item.SourceSeq == nil || *item.SourceSeq >= v.cut {

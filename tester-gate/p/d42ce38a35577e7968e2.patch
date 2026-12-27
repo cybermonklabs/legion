@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/observed.go
++++ b/packages/envoy/internal/catchup/observed.go
+@@ -256,7 +256,7 @@
+ 				continue
+ 			}
+ 			if frame.Subject == r.mailbox {
+-				verdict, _, err := s.judgeOwnCopy(ctx, conn, s.applied(), r.scope, frame, record.msg.Data)
++				verdict, err := s.ownCopyVerdict(ctx, conn, s.applied(), r.scope, frame, record.msg.Data)
+ 				if err != nil && !errors.Is(err, errVisibilityWait) {
+ 					return nil, err
+ 				}

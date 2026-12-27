@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/bus/batch.go
++++ b/packages/envoy/internal/bus/batch.go
+@@ -198,5 +198,5 @@
+ 	case jetstream.JSErrCodeStreamWrongLastSequenceConstant, jsAtomicPublishTooManyInflight:
+ 		return fmt.Errorf("%w: %w", ErrBatchBusy, answer)
+ 	}
+-	return refusedWrite(stream, answer)
++	return fmt.Errorf("%w: %w", ErrStreamRefused, answer)
+ }

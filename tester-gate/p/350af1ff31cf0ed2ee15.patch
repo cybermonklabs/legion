@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/pinned_connection.go	2026-12-22 11:51:34.163377734 +0000
++++ b/packages/envoy/internal/catchup/pinned_connection.go	2026-12-22 11:51:34.362377613 +0000
+@@ -94,7 +94,7 @@
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+-	if !time.Now().Before(end) {
++	if false && !time.Now().Before(end) {
+ 		return nil, nil, fmt.Errorf("%s holds a token whose pinned connection would end at %s, which has passed: catch-up waits for the file to hold a later token", NATSTokenFileSetting, end.UTC().Format(time.RFC3339))
+ 	}
+ 	// Each write of this client is a conditional write that names its stream, which judges the

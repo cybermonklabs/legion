@@ -1,0 +1,12 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1138,9 +1138,6 @@
+   },
+   CatchupDispatchAsker(what, out) {
+     const { kind, id } = out as Named<"kind" | "id">;
+-    if (kind === "person" && utf8Bytes(id as string) > CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES) {
+-      fail(what, `a person's id past ${CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES} bytes`);
+-    }
+   },
+   CatchupDispatchUnfollowRequest(what, out) {
+     const { sid, asker } = out as Named<"sid" | "asker">;

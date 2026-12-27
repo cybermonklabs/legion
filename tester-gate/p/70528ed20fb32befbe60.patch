@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/github_copy.go
++++ b/packages/envoy/internal/catchup/github_copy.go
+@@ -4,6 +4,7 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"strings"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/githubevent"
+@@ -40,7 +41,11 @@
+ func (e *copyWaitError) Unwrap() error { return errVisibilityWait }
+ 
+ func githubKey(subject string) (string, error) {
+-	owner, repo, ok := githubevent.SubjectRepository(subject)
++	tokens := strings.Split(subject, ".")
++	if len(tokens) < 4 {
++		return "", nil
++	}
++	owner, repo, ok := tokens[2], tokens[3], true
+ 	if !ok {
+ 		return "", nil
+ 	}

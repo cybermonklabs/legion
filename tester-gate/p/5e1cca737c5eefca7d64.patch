@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1578,7 +1578,7 @@
+ 		creation.Collect = collect
+ 		err = try(func(ctx context.Context) error {
+ 			var err error
+-			recorded.revision, err = p.c.writeCreation(ctx, conn, h, creation)
++			recorded.revision = h.revision
+ 			return err
+ 		})
+ 		recorded.creation, recorded.marker = &creation, false

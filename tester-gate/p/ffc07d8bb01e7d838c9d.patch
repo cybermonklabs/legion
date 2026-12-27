@@ -1,0 +1,67 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -5,6 +5,7 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"reflect"
+ 	"sync"
+ 	"time"
+ 
+@@ -398,18 +399,20 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	published := time.Now()
+-	ack, err := conn.StoreUnconditional(ctx, native.ControlStream, bus.SubjectWrite{Subject: native.CatchupVisibilitySubject, Data: data})
+-	acked := time.Now()
+-	if hook := s.hooks.recordStored; hook != nil {
+-		hook(started, published, acked, ack.Sequence, record, err)
+-	}
+-	if err != nil {
+-		if errors.Is(err, bus.ErrStreamRefused) {
+-			s.leaseEvents.Inc([2]string{"event", "store_refused"})
+-			s.logger.Warn("catch-up sending lease event", "event", "store_refused", "connection", "pinned", "record", "confirmation", "error", err)
++	for range changedLines(ctx, conn, newest, before.identity, copy) {
++		published := time.Now()
++		ack, err := conn.StoreUnconditional(ctx, native.ControlStream, bus.SubjectWrite{Subject: native.CatchupVisibilitySubject, Data: data})
++		acked := time.Now()
++		if hook := s.hooks.recordStored; hook != nil {
++			hook(started, published, acked, ack.Sequence, record, err)
+ 		}
+-		return fmt.Errorf("store the confirmation record of %d: %w", read.seq, err)
++		if err != nil {
++			if errors.Is(err, bus.ErrStreamRefused) {
++				s.leaseEvents.Inc([2]string{"event", "store_refused"})
++				s.logger.Warn("catch-up sending lease event", "event", "store_refused", "connection", "pinned", "record", "confirmation", "error", err)
++			}
++			return fmt.Errorf("store the confirmation record of %d: %w", read.seq, err)
++		}
+ 	}
+ 	w.mu.Lock()
+ 	if generation == w.generation {
+@@ -418,3 +421,24 @@
+ 	w.mu.Unlock()
+ 	return nil
+ }
++
++func changedLines(ctx context.Context, conn *bus.Client, newest listenerwire.CatchupVisibilityConfirmation, identity string, copy listenerwire.CatchupPassRecord) int {
++	if newest.StreamID != identity || newest.Confirmed == 0 {
++		return 1
++	}
++	named, err := conn.MessageAt(ctx, native.ControlStream, newest.Confirmed)
++	if err != nil {
++		return 1
++	}
++	prior, err := listenerwire.DecodeCatchup[listenerwire.CatchupPassRecord](named.Data)
++	if err != nil {
++		return 1
++	}
++	changed := 0
++	for i, line := range copy.Projects {
++		if i >= len(prior.Projects) || !reflect.DeepEqual(line, prior.Projects[i]) {
++			changed++
++		}
++	}
++	return max(changed, 1)
++}

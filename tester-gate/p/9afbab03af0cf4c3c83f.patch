@@ -1,0 +1,34 @@
+--- a/packages/envoy/internal/catchup/epochs.go
++++ b/packages/envoy/internal/catchup/epochs.go
+@@ -187,3 +187,9 @@
+ func (e headEpoch) restoredValue(h head) bool {
+ 	return e.restored && h.revision <= e.restoredThrough
+ }
++
++func (e headEpoch) lossMarkLanded(h head, record headRecord, held bool) bool {
++	return e.restored && h.value != nil && h.value.Lost != "" && h.value.Collect == nil &&
++		held && !record.marker && !e.current(record) &&
++		record.revision > e.restoredThrough && record.revision > h.revision
++}
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -594,7 +594,7 @@
+ 		proof.seq, proof.anchor = last.seq, landingAnchor{identity: epoch.notifications, seq: last.seq}
+ 		return true, proof, nil
+ 	}
+-	if epoch.restoredValue(h) {
++	if epoch.restoredValue(h) || epoch.lossMarkLanded(h, last, held) {
+ 		return true, proof, nil
+ 	}
+ 	through, anchor, err := epoch.lastSourced(ctx, conn)
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -235,7 +235,7 @@
+ 			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{seq: last.seq, last: last.seq, anchor: landingAnchor{identity: epoch.notifications, seq: last.seq}, origin: epoch.origin})
+ 		case current && last.revision > h.revision:
+ 			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{last: last.seq, anchor: landingAnchor{identity: epoch.notifications, seq: last.seq}, stale: true})
+-		case epoch.restoredValue(h):
++		case epoch.restoredValue(h) || epoch.lossMarkLanded(h, last, held):
+ 			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{last: last.seq, origin: epoch.origin})
+ 		}
+ 		if synced != 0 {

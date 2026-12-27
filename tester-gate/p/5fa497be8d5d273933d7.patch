@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/mailbox_chain.go
++++ b/packages/envoy/internal/catchup/mailbox_chain.go
+@@ -95,6 +95,9 @@
+ // them heals the skip, counted mailbox healed. One the re-read lacks is gone only where a rule
+ // explains it (explainMissing).
+ func (s *Service) chainStep(ctx context.Context, conn *bus.Client, c *mailboxChain, msg bus.SubjectMessage) (chainOutcome, error) {
++	if c.replaced && c.first == 0 && strings.HasPrefix(msg.Subject, native.RoleMailboxPrefix) {
++		c.start = msg.Sequence
++	}
+ 	predecessor, err := chainPredecessor(msg)
+ 	var out chainOutcome
+ 	if err != nil {

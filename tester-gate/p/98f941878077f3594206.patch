@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -361,13 +361,8 @@
+ 		if within.Err() == nil {
+ 			held = s.holdStores(within)
+ 		}
+-		if within.Err() != nil {
+-			if err := ctx.Err(); err != nil {
+-				return err
+-			}
+-			s.answersGivenUp.Inc()
+-			s.logger.Warn("catch-up gave up a request's answer at the end of the minute after its reads", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "bound", minute)
+-			return errAnswerGivenUp
++		if err := ctx.Err(); err != nil {
++			return err
+ 		}
+ 		if held == nil {
+ 			held = s.storePermission()

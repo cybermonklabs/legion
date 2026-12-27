@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1069,7 +1069,7 @@
+ 	}
+ 	total := 0
+ 	for i, part := range parts {
+-		if len(part) == 0 || len(part) > CatchupAuthorityPartMaxBytes {
++		if len(part) > CatchupAuthorityPartMaxBytes {
+ 			return "", false, nil, catchupFail(fmt.Sprintf("%s part %d", what, i), "not 1 to %d bytes", CatchupAuthorityPartMaxBytes)
+ 		}
+ 		if i < len(parts)-1 && len(part) != CatchupAuthorityPartMaxBytes {

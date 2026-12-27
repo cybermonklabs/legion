@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/mailbox_chain.go
++++ b/packages/envoy/internal/catchup/mailbox_chain.go
+@@ -156,6 +156,9 @@
+ // declaration writes them (native.ParseMailboxPredecessor), and one with no such header starts its
+ // chain. Any other value, and a predecessor at or after msg, is errMalformedPredecessor.
+ func chainPredecessor(msg bus.SubjectMessage) (mailboxLink, error) {
++	if _, marker := msg.Header[native.HeaderMarker]; marker {
++		return mailboxLink{}, nil
++	}
+ 	malformed := func(name string) error {
+ 		return fmt.Errorf("%s at %d of %s, %s %q: %w", msg.Subject, msg.Sequence, native.MailboxStream, name, msg.Header[name], errMalformedPredecessor)
+ 	}

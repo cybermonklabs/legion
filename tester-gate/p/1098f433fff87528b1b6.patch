@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -147,8 +147,5 @@
+ 		}
+ 		if anchor.seq == 0 {
+-			if _, err := s.sharedSync(ctx, conn); err != nil {
+-				return landing{}, err
+-			}
+ 			return landing{}, errLandingUnproved
+ 		}
+ 		if sourced >= h.revision {

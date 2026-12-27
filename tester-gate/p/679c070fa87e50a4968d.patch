@@ -1,0 +1,57 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -132,50 +132,19 @@
+ 			return 0, err
+ 		}
+ 	}
+-	var stored storedDeadLetter
+ 	if refused.passed {
+ 		found, _, _, err := s.deadLetterOf(ctx, conn, subject, record)
+ 		if err != nil {
+ 			return 0, err
+ 		}
+ 		if found == nil {
+ 			return 0, refusedWith(listenerwire.CatchupRefusalCopyNotFound)
+ 		}
+-		stored = *found
+-	} else {
+-		stored, err = s.storeDeadLetter(ctx, conn, subject, record, "")
+-		if err != nil {
+-			return 0, err
+-		}
+-	}
+-	for {
+-		if stored.record.NoticeSubject == "" {
+-			return stored.seq, nil
+-		}
+-		s.hooks.noticeDue(ctx, subject)
+-		var outcome noticeOutcome
+-		outcomes, forget := s.sendNotice(stored.record, refused.eventID)
+-		select {
+-		case outcome = <-outcomes:
+-		case <-ctx.Done():
+-			forget()
+-			return 0, fmt.Errorf("the notice of the dead letter at %d of %s has not landed: %w", stored.seq, subject, ctx.Err())
+-		}
+-		if outcome.err != nil {
+-			return 0, outcome.err
+-		}
+-		if outcome.held {
+-			return stored.seq, nil
+-		}
+-		taken := stored.record.NoticeNonce
+-		s.noticeNonceTaken.Inc()
+-		s.logger.Warn("catch-up found the nonce of a dead letter's notice taken by another message, and stores the dead letter again under a new nonce",
+-			"subject", subject, "seq", stored.seq, "notice_subject", stored.record.NoticeSubject)
+-		stored, err = s.storeDeadLetter(ctx, conn, subject, record, taken)
+-		if err != nil {
+-			return 0, err
+-		}
+ 	}
++	go func() {
++		_, _ = s.storeDeadLetter(context.WithoutCancel(ctx), conn, subject, record, "")
++	}()
++	return refused.seq, nil
+ }
+ 
+ // refusedCopy is a refused copy as the service read it from ENVOY_MAILBOXES.

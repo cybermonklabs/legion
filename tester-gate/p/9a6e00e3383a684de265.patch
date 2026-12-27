@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/read.go	2026-12-27 15:52:49.912968697 +0000
++++ b/packages/envoy/internal/catchup/read.go	2026-12-27 15:52:49.915968690 +0000
+@@ -167,7 +167,10 @@
+ 		if err != nil {
+ 			return s.readRefusal(err, req.Subject(), request.RequestID)
+ 		}
+-		err = s.readFence(ctx, conn, h, readFenceStoredRead)
++		conn, err = s.finishingPinned()
++		if err == nil {
++			err = s.readFence(ctx, conn, h, readFenceStoredRead)
++		}
+ 		switch {
+ 		case err == nil:
+ 			if err := s.sendStoredPage(ctx, req, request, sid, scope, page, release); err != nil {

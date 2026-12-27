@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1211,7 +1211,9 @@
+ 	}
+ 	record, found, err := s.ownRecordOf(ctx, conn, h, subject, change, 1)
+ 	if errors.Is(err, errNoProgressAnchor) {
+-		found, err = false, nil
++		// Mutant (n2-age-out-unavailable): a lookup that finds the head subject empty with no source
++		// progress to check proves nothing, and the change answers unavailable.
++		return native.ContextCommitAnswer{}, refusedWith(listenerwire.CatchupRefusalUnavailable)
+ 	}
+ 	if err != nil {
+ 		return native.ContextCommitAnswer{}, err

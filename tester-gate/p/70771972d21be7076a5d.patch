@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -415,7 +415,11 @@
+ 		if token, suffix, ok := strings.Cut(key, "."); ok && native.IsLowerHex(token, 64) && (suffix == "hold" || suffix == "budget") {
+ 			continue
+ 		}
+-		if _, generation := listenerwire.ParseCatchupGenerationKey(key); generation || key == native.ContextSyncKey || key == listenerwire.CatchupServedKey {
++		if _, generation := listenerwire.ParseCatchupGenerationKey(key); generation {
++			_, _ = p.scanConn.PublishIfLastSubjectSequence(ctx, contextRecordsStream, bus.SubjectWrite{Subject: msg.Subject, Header: c.markerHeader()}, "", msg.Sequence)
++			continue
++		}
++		if key == native.ContextSyncKey || key == listenerwire.CatchupServedKey {
+ 			continue
+ 		}
+ 		// A rate slot key (R3) is no context's key and lives for the bucket's life.

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1739,7 +1739,7 @@
+ 		if decided.c.class.Kind == ClassRegistered {
+ 			resolved = &decided.c.class.Pair
+ 		}
+-		if commit, done, err := s.commitChange(ctx, conn, h, value, writeSettling, resolved); err != nil || done {
++		if commit, done, err := s.commitChange(ctx, conn, h, value, writeOrdinary, resolved); err != nil || done {
+ 			return commit, err
+ 		}
+ 	}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1334,7 +1334,7 @@
+ 		}
+ 	}
+ 	revision := contextstate.Revision(reg.Identity, physical)
+-	accountedSeq, at := reg.Watermark.Seq, reg.Watermark.At
++	accountedSeq, at := reg.Watermark.Seq, s.now()
+ 	own, ownHeld, err := s.position(ctx, conn, sid, cid)
+ 	if err != nil {
+ 		return 0, time.Time{}, fmt.Errorf("read the position of context %s: %w", cid, err)

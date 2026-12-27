@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -2081,7 +2081,13 @@
+ 				return p.deleteSessionKeys(ctx, conn, sid)
+ 			}
+ 			if slots.Latch != nil {
+-				continue
++				transfer, held, err := p.c.s.transferKey(ctx, conn, sid)
++				if err != nil {
++					return err
++				}
++				if !held || transfer.State != native.TransferActivated {
++					continue
++				}
+ 			}
+ 		}
+ 		gone, err := p.deleteKey(ctx, conn, collectedKey{key: k.key, subject: keyPrefix() + k.key, revision: k.msg.Sequence})

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/sending_witness.go
++++ b/packages/envoy/internal/catchup/sending_witness.go
+@@ -110,7 +110,7 @@
+ 			return event, err
+ 		}
+ 	}
+-	if ack.Duplicate || ack.Sequence == 0 {
++	if ack.Sequence == 0 {
+ 		return event, errors.New("the stream answered the witness as a duplicate, which proves nothing of this read")
+ 	}
+ 	after, err := s.readPassStream(ctx, pinned, native.ControlStream)

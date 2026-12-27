@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -221,6 +221,9 @@
+ 	}
+ 	if held && key.TransferID == answer.SessionTransfer && key.Commit != nil &&
+ 		(key.State == native.TransferCommitted || key.State == native.TransferOpen || key.State == native.TransferActivated) {
++		if c.head.value != nil && c.head.value.Lost != "" {
++			answer.Accepted = sortedDigests(key.Commit.Topics)
++		}
+ 		answer.TransferTopics = slices.Clone(key.Commit.Topics)
+ 		slices.Sort(answer.TransferTopics)
+ 	}

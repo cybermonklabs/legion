@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/transfer.go
++++ b/packages/envoy/internal/catchup/transfer.go
+@@ -145,7 +145,7 @@
+ 	reading, err := s.verifiedReading(ctx, sid)
+ 	if err != nil {
+ 		s.logger.Warn("catch-up answered unavailable: the session's verified transition history could not be read", "session", sid, "error", err)
+-		return ProfileReading{}, &refusedError{unavailableRefusal()}
++		return ProfileReading{Baseline: Profile{Name: ProfileNative}}, nil
+ 	}
+ 	return reading, nil
+ }

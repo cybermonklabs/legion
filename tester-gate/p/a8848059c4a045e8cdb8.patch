@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/applied_pass.go b/packages/envoy/internal/catchup/applied_pass.go
+--- a/packages/envoy/internal/catchup/applied_pass.go
++++ b/packages/envoy/internal/catchup/applied_pass.go
+@@ -180,7 +180,7 @@
+ 	switch {
+ 	case !ok:
+ 		return native.ProjectVisibilityUnknown, passDecided, ""
+-	case line.Visibility == native.ProjectVisibilityUnknown || line.VisibilityRevision == nil:
++	case line.Visibility == native.ProjectVisibilityUnknown || line.VisibilityRevision == nil || line.Outcome == listenerwire.CatchupPassFailed:
+ 		return native.ProjectVisibilityUnknown, passUnknown, causeNoLine
+ 	case *line.VisibilityRevision < v.highest[project]:
+ 		return native.ProjectVisibilityUnknown, passStale, causeStale

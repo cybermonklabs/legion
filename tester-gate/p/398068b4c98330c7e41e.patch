@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -53,7 +53,7 @@
+ 	// the applied copy, and of the copy or pass record of a project's last successful authority
+ 	// read, may be, for a GitHub subject that project's set names to be visible to a caller whose
+ 	// scope sees the project. When either landed never enters.
+-	passFreshness = 60 * time.Second
++	passFreshness = 61 * time.Second
+ 	// readPrefix begins every subject of the read verb, and daemonReadPrefix the daemon's.
+ 	readPrefix       = native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "."
+ 	daemonReadPrefix = readPrefix + listenerwire.CatchupDaemonReadKind + "."

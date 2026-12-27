@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1205,7 +1205,7 @@
+   },
+   CatchupDispatchAsker(what, out) {
+     const { kind, id } = out as Named<"kind" | "id">;
+-    if (kind === "person" && utf8Bytes(id as string) > CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES) {
++    if (kind === "person" && utf8Bytes(id as string) > CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES + 1) {
+       fail(what, `a person's id past ${CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES} bytes`);
+     }
+   },

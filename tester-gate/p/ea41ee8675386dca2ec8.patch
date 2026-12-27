@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -94,7 +94,7 @@
+ func namedForms(topics []string) (map[string]string, error) {
+ 	named := map[string]string{}
+ 	for _, topic := range topics {
+-		for _, form := range contracts.TopicForms(topic) {
++		for _, form := range contracts.TopicForms(topic)[:1] {
+ 			digest, err := native.TopicDigest(form)
+ 			if err != nil {
+ 				return nil, err

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -191,7 +191,7 @@
+ // lane, Envoy's own families, and the daemon's agent-input family, a malformed subject under its
+ // prefix included (native.ParseAgentInputSubject).
+ func restrictedLane(subject string) bool {
+-	return strings.HasPrefix(subject, ciLanePrefix) || strings.HasPrefix(subject, envoyLanePrefix) ||
++	return strings.HasPrefix(subject, ciLanePrefix) ||
+ 		native.ParseAgentInputSubject(subject).Class != native.AgentInputOutside
+ }
+ 

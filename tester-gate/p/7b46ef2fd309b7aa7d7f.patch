@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -126,7 +126,11 @@
+ 	mark, stop := c.s.hooks.timer(ctx, c.passHour)
+ 	defer stop()
+ 	done := make(chan error, 1)
+-	go func() { done <- c.pass(ctx) }()
++	go func() {
++		ctx, cancel := context.WithTimeout(ctx, c.passHour)
++		defer cancel()
++		done <- c.pass(ctx)
++	}()
+ 	select {
+ 	case err := <-done:
+ 		return false, err

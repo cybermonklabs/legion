@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -80,6 +80,10 @@
+ 		unavailable.Resolution = resolution
+ 		return unavailable
+ 	case listenerwire.CatchupResolutionUnknown:
++		if h.Status == listenerwire.CatchupStatusRetired && contextstate.ReadsSourceFirst(h.Registration, h) {
++			pair, _, _ := contextstate.ChangePair(ev, in.Records)
++			return Class{Kind: ClassRetired, Row: 7, Resolution: resolution, Pair: pair}
++		}
+ 		return Class{Kind: ClassUnknown, Row: 4, Resolution: resolution}
+ 	}
+ 	if h.Status != listenerwire.CatchupStatusRetired {

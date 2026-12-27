@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1315,9 +1315,6 @@
+ 		storeAgain = false
+ 	}
+ 	accepted := map[string]bool{}
+-	for _, digest := range v.Registration.Accepted {
+-		accepted[digest] = true
+-	}
+ 	touched := map[string]bool{}
+ 	for _, k := range a.keys {
+ 		if (k.kind == native.ContextTopicKeyToken && !followed[k.digest] && !accepted[k.digest]) || (indexKey(k) && !followed[k.digest]) {

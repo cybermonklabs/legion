@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/natscallout/callout.go
++++ b/packages/envoy/internal/cipher/natscallout/callout.go
+@@ -478,7 +478,7 @@
+ 		return nil, refused
+ 	}
+ 	expires := decision.Expires
+-	if capped := anchor.Add(userLife); !decision.Uncapped && capped.Before(expires) {
++	if capped := anchor.Add(userLife); capped.Before(expires) {
+ 		expires = capped
+ 	}
+ 	user := jwt.NewUserClaims(req.UserNkey)

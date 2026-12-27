@@ -1,0 +1,14 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1111,11 +1111,6 @@
+   refuseOtherVersion(what, shape, fields);
+   if (shapeName === "CatchupRecoveryRecord") refuseBucketRecoveryFields(what, fields);
+   const strict = inherited || shape.strict === true;
+-  if (strict || (shape.kind !== "body" && shape.kind !== "recovery_record")) {
+-    for (const key of Object.keys(fields)) {
+-      if (!known.has(key)) fail(what, `unknown field ${key}`);
+-    }
+-  }
+   const out: Fields =
+     shape.base === "context_challenge"
+       ? {

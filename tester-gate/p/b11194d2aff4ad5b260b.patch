@@ -1,0 +1,21 @@
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -49,6 +49,9 @@
+ 		jsAck + bus.Stream + "." + durable + ".>",
+ 		jsAPI + "INFO",
+ 		jsAPI + "STREAM.NAMES",
++	}
++	if follows, err := listenerwire.CatchupDispatchFollowsSubject(bus.ListenerSpelling(machineID)); err == nil {
++		publish = append(publish, follows)
+ 	}
+ 	for _, bucket := range bus.ListenerBuckets() {
+ 		publish = append(publish, KVWrite(bucket)...)
+@@ -619,7 +622,7 @@
+ 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
+ 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
+ 	publish = append(publish, DispatchControlReads()...)
+-	for _, endpoint := range []func(string) (string, error){listenerwire.CatchupDispatchUnfollowSubject, listenerwire.CatchupDispatchFollowsSubject} {
++	for _, endpoint := range []func(string) (string, error){listenerwire.CatchupDispatchUnfollowSubject} {
+ 		if subject, err := endpoint(bus.ListenerSpelling(machineID)); err == nil {
+ 			publish = append(publish, subject)
+ 		}

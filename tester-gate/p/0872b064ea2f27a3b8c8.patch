@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/inherited.go
++++ b/packages/envoy/internal/catchup/inherited.go
+@@ -74,7 +74,9 @@
+ 		start := 0
+ 		if request.From != "" {
+ 			if start = slices.IndexFunc(chain, func(row ChainRow) bool { return row.Predecessor == request.From }); start < 0 {
+-				return native.InheritedReadAnswer{}, refusedWith(listenerwire.CatchupRefusalBadRequest)
++				// Mutant: a session the chain does not name is served as a gone predecessor.
++				chain = append(chain, ChainRow{Successor: sid, Predecessor: request.From, State: PredecessorGone, EffectiveEnd: time.Now().Add(time.Hour)})
++				start = len(chain) - 1
+ 			}
+ 		}
+ 		rows := chain[start:]

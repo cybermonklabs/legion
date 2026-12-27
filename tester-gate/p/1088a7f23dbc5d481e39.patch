@@ -1,0 +1,30 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -38,6 +38,8 @@ const (
+ 	kvPurged          = "PURGE"
+ )
+ 
++var gapsCarried sync.Map
++
+ // capture is what a read captures together before it reads: the identity of ENVOY_MAILBOXES from
+ // its stream metadata, its first sequence and its last, L, and the service's clock read just before
+ // them.
+@@ -262,7 +264,7 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedRequest, opened *[]*bus.Reader) (listenerwire.CatchupFramesResult, error) {
+ 		if replaced {
+ 			f.start, f.replaced = 0, true
+-		} else if s.retentionDue(taken.at, position.AccountedAt) {
++		} else if _, carried := gapsCarried.Load(queued.SessionID+"."+queued.ContextID); !carried && s.retentionDue(taken.at, position.AccountedAt) {
+ 			accounted := position.AccountedSeq
+ 			f.retentionAbove = &accounted
+ 		}
+ 		if f.start > taken.tail {
+@@ -321,6 +323,9 @@ func (s *Service) sendUnderIdentity(ctx context.Context, f framing, opened *[]*bus.Reader) (sent framed, again bool, err error) {
+ func (s *Service) sendUnderIdentity(ctx context.Context, f framing, opened *[]*bus.Reader) (sent framed, again bool, err error) {
+ 	sent, err = s.sendFrames(ctx, f)
++	if err == nil && sent.retentionFirst != 0 {
++		gapsCarried.Store(f.request.SessionID+"."+f.request.ContextID, true)
++	}
+ 	*opened = append(*opened, sent.readers...)
+ 	changed, recaptured := s.identityChanged(ctx, f.identity)
+ 	if changed {
+ 		return sent, true, nil

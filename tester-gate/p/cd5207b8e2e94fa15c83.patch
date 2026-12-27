@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -607,6 +607,11 @@
+ 			if replacing, err = c.accepts(request.Acknowledges); err != nil {
+ 				return listenerwire.CatchupRegisterResult{}, err
+ 			}
++			// Mutant: a registration sent without acknowledges over a head key that holds a delete
++			// marker, a collected context's missing head, commits as an acknowledged one would.
++			if !replacing && h.marker {
++				replacing = true
++			}
+ 			if !replacing {
+ 				if err := s.withheld(ctx, conn, c, request.Change); !errors.Is(err, errHeadMoved) {
+ 					return listenerwire.CatchupRegisterResult{}, err

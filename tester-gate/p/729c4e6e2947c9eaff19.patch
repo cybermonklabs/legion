@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1441,7 +1441,6 @@
+ 		if dated.due {
+ 			return none, nil, false, false, nil
+ 		}
+-		storeAgain = false
+ 	}
+ 	accepted := map[string]bool{}
+ 	for _, digest := range v.Registration.Accepted {

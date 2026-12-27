@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/catchup/scope.go
++++ b/packages/envoy/internal/catchup/scope.go
+@@ -107,6 +107,21 @@
+ 		return native.ProjectVisibilityUnknown, passUnknown, "", err
+ 	}
+ 	visibility, verdict, cause := v.view.decide(originProject, notifications.stream.identity, notifications.newest, visibilityFreshness)
++	if line, ok := passLine(v.view.Record, originProject); ok && verdict == passDecided && line.Outcome == listenerwire.CatchupPassFailed && line.LastSucceededSeq != nil {
++		named, err := conn.NextBySubject(ctx, bus.Stream, native.AuthorityPassSubject, *line.LastSucceededSeq)
++		if err != nil || named.Sequence != *line.LastSucceededSeq {
++			return native.ProjectVisibilityUnknown, passUnknown, cause, nil
++		}
++		earlier, err := listenerwire.DecodeCatchup[listenerwire.CatchupPassRecord](named.Data)
++		if err != nil {
++			return native.ProjectVisibilityUnknown, passUnknown, cause, nil
++		}
++		earlierLine, ok := passLine(earlier, originProject)
++		if !ok || earlierLine.Visibility == native.ProjectVisibilityUnknown || earlier.CoveredAt.Before(notifications.newest.Add(-visibilityFreshness)) {
++			return native.ProjectVisibilityUnknown, passUnknown, cause, nil
++		}
++		visibility = earlierLine.Visibility
++	}
+ 	return visibility, verdict, cause, nil
+ }
+ 

@@ -1,0 +1,32 @@
+diff --git a/packages/envoy/internal/catchup/collect.go b/packages/envoy/internal/catchup/collect.go
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1613,15 +1613,14 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	last, err := conn.LastBySubject(ctx, bus.Stream, subject)
+-	if err != nil {
+-		return fmt.Errorf("read the last record of %s: %w", subject, err)
+-	}
+ 	var reducer contextstate.Reducer
+-	for from := uint64(1); from <= last.Sequence; {
++	for from := uint64(1); ; {
+ 		msg, err := p.c.s.nextStored(ctx, conn, bus.Stream, subject, from, ReadMissHead)
++		if errors.Is(err, bus.ErrNoMessage) || errors.Is(err, bus.ErrUnreadableSubject) {
++			return nil
++		}
+ 		if err != nil {
+-			return fmt.Errorf("read the records of %s from %d, below its last record at %d: %w", subject, from, last.Sequence, err)
++			return fmt.Errorf("read the records of %s from %d: %w", subject, from, err)
+ 		}
+ 		from = msg.Sequence + 1
+ 		r, ok, err := headRecordOf(msg, a.prefix)
+@@ -1638,7 +1637,6 @@
+ 			}
+ 		}
+ 	}
+-	return nil
+ }
+ 
+ // record writes the collection record of keys keys over h, conditional on h's revision, as a settling

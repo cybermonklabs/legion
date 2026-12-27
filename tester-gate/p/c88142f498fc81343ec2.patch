@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/testnats/catchup_cluster.go
++++ b/packages/envoy/internal/testnats/catchup_cluster.go
+@@ -469,7 +469,7 @@
+ 			endpoints = append(endpoints, endpoint)
+ 		}
+ 		dispatch := c.dispatches[identity]
+-		store = append(store, userEntry(dispatch.Public, endpoints, []string{dispatch.InboxPrefix + ".>"}))
++		store = append(store, userEntry(dispatch.Public, endpoints, []string{listenerwire.CatchupDispatchInboxPrefix + ">"}))
+ 		static = append(static, dispatch.Public)
+ 	}
+ 	sessions := []string{fmt.Sprintf("{ nkey: %q, permissions: { publish: { allow: [%q] }, subscribe: { deny: [%q] } } }", c.UnboundSession.Public, native.CatchupPrefix+">", ">")}

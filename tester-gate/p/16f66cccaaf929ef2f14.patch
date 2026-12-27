@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/subject_messages.go
++++ b/packages/envoy/internal/bus/subject_messages.go
+@@ -401,7 +401,7 @@
+ 		return StoredAck{}, named(fmt.Errorf("%w: %w", ErrNoStreamResponder, err))
+ 	}
+ 	if err != nil {
+-		return StoredAck{}, named(unacknowledged(c.refused(err, msg), live && sendUnanswered(err)))
++		return StoredAck{}, named(unacknowledged(Reconnecting(err), live && sendUnanswered(err)))
+ 	}
+ 	ack, err := readStoredAnswer(reply.Data)
+ 	if err != nil {

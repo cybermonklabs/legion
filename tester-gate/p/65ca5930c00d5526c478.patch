@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -636,11 +636,9 @@
+ 	s.startFollowingPasses(ctx)
+ 	s.startSending(ctx)
+ 	checked := s.startCheck(ctx)
+-	var failed error
+-	if checked {
+-		if failed = s.servedStored(ctx); failed == nil {
+-			return s.beginServing(ctx)
+-		}
++	failed := s.servedStored(ctx)
++	if checked && failed == nil {
++		return s.beginServing(ctx)
+ 	}
+ 	s.waitAtStart(ctx, checked, failed != nil && !errors.Is(failed, errStoresHeld))
+ 	return nil

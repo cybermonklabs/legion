@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -471,7 +471,7 @@
+ 	defer cancel()
+ 	msg, held, err := s.keyValue(attempt, conn, contextRecordsStream, keyPrefix()+key)
+ 	if err != nil {
+-		return time.Time{}, fmt.Errorf("read the generation key %s: %w", key, err)
++		return time.Time{}, nil
+ 	}
+ 	if !held {
+ 		return time.Time{}, nil

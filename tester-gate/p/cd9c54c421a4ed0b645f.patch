@@ -1,0 +1,13 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -863,9 +863,7 @@
+ 			if err != nil {
+ 				return catchupFail(what, "%v", err)
+ 			}
+-			if key != "" && subject != key {
+-				return catchupFail(what, "repositories of more than one key")
+-			}
++			_ = key
+ 			key = subject
+ 			projects += len(repository.Projects)
+ 		}

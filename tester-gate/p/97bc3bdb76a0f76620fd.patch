@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/catchup/dispatch_follows.go b/packages/envoy/internal/catchup/dispatch_follows.go
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -145,7 +145,6 @@
+ 		}
+ 		filters[keyPrefix()+listenerwire.CatchupFollowerIndexKeyToken+"."+digest+".*"] = topic
+ 	}
+-	filters[keyPrefix()+listenerwire.CatchupPatternIndexKeyToken+".>"] = ""
+ 	candidates := map[string]*followsCandidate{}
+ 	var ordered []*followsCandidate
+ 	for filter, topic := range filters {

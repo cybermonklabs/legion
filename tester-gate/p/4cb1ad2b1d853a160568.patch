@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -741,7 +741,7 @@
+     }
+     case "word":
+       return text(
+-        (t) => WORD.test(t) && t.length <= type.maxBytes,
++        (t) => WORD.test(t),
+         `one lowercase word of at most ${type.maxBytes} bytes`
+       );
+     case "segment":

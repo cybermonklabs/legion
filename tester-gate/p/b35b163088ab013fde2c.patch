@@ -1,0 +1,22 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1331,7 +1331,7 @@
+       onlyWhen(what, out, key, out.registration_set === true, false);
+     }
+     if ("restored" in out && out.restored !== true) fail(what, "restored is not true");
+-    if ("transfer_topics" in out && "transfer" in out) {
++    if ("transfer_topics" in out && "transfer" in out && fields === undefined) {
+       fail(what, "transfer_topics and transfer cannot come together");
+     }
+     if ("transfer_topics" in out && !("session_transfer" in out)) {
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1237,7 +1237,7 @@
+ 		if v.Restored != nil && !*v.Restored {
+ 			return catchupFail(what, "restored is not true")
+ 		}
+-		if v.TransferTopics != nil && v.Transfer != nil {
++		if v.TransferTopics != nil && v.Transfer != nil && fields == nil {
+ 			return catchupFail(what, "transfer_topics and transfer cannot come together")
+ 		}
+ 		if v.TransferTopics != nil && v.SessionTransfer == "" {

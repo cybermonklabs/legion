@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1707,8 +1707,14 @@
+ 		return native.ContextCommitAnswer{}, false, err
+ 	}
+ 	record, found, err := s.ownRecordOf(ctx, conn, h, subject, change, 1)
+-	if err != nil || !found {
++	if err != nil {
+ 		return native.ContextCommitAnswer{}, false, err
++	}
++	if !found {
++		if status, serr := conn.StreamStatus(ctx, bus.Stream, ""); serr == nil && status.FirstSequence > 1 {
++			return native.ContextCommitAnswer{}, true, refusedWith(listenerwire.CatchupRefusalUnavailable)
++		}
++		return native.ContextCommitAnswer{}, false, nil
+ 	}
+ 	if h.value != nil && commitOf(h.value.Change.Identity, h.revision) == commitOf(record.value.Change.Identity, record.revision) {
+ 		if resolved != nil {

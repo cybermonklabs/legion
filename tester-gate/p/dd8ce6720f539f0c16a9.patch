@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/fence_live_test.go
++++ b/packages/envoy/internal/catchup/fence_live_test.go
+@@ -24,7 +24,7 @@
+ 
+ // fencedHeaderMax is the most header bytes a fenced store of a context's key may take: R7's 256
+ // bytes and the head subject's expectation line, at most 2,048 bytes at the session-id bound.
+-const fencedHeaderMax = 2048 + 256
++const fencedHeaderMax = 256
+ 
+ // contextHeadHeader is the header in which a staged part names its context's head key subject.
+ const contextHeadHeader = "Envoy-Context-Head"

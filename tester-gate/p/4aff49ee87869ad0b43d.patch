@@ -1,0 +1,10 @@
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -130,6 +130,7 @@
+ 			catchupPing,
+ 			catchupPing + ".*",
+ 			replies + ".>",
++			"$KV.envoy_role_leases.>",
+ 		},
+ 	}), nil
+ }

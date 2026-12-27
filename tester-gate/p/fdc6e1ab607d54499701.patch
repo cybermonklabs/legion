@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1566,7 +1566,7 @@
+ 	}
+ 	if h.value != nil {
+ 		value := h.kept()
+-		value.Collect = collect
++		value.Collect, value.Lost = collect, ""
+ 		err = try(func(ctx context.Context) error {
+ 			var err error
+ 			recorded.revision, err = p.c.s.writeHead(ctx, conn, h, value, writeCollection)

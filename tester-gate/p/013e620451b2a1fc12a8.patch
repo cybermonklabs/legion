@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/transfer.go
++++ b/packages/envoy/internal/catchup/transfer.go
+@@ -257,7 +257,7 @@
+ 			return keyAtOtherPlace
+ 		}
+ 		return keyWritesBack
+-	case native.TransferOpen:
++	case native.TransferOpen, native.TransferCommitted:
+ 		switch {
+ 		case latchHolds(latch, gate.place):
+ 			return keyHeldBack

@@ -1,0 +1,41 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -5,6 +5,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"slices"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+@@ -1564,6 +1565,9 @@
+ 	return slices.DeleteFunc(slices.Clone(before), func(digest string) bool { return slices.Contains(digests, digest) })
+ }
+ 
++// firstCommits is the mutant's memory: the revision of each change's first commit on this process.
++var firstCommits sync.Map
++
+ // commitChange writes value, the commit of a change on h, as class, on conn, the attempt's pinned
+ // connection, and answers its commit answer once its record has landed: under resolved, the
+ // registration's resolved pair, or, where step 2 resolved none, under the pair the resolver gives the
+@@ -1579,6 +1583,12 @@
+ 		return native.ContextCommitAnswer{}, false, err
+ 	}
+ 	s.hooks.recordWrites(ctx, subject)
++	// Mutant: a change sent again after its first commit, its records aged out, commits again under
++	// the identity of that first commit, not a new one.
++	if first, ok := firstCommits.Load(value.Change.ID); ok {
++		revision := first.(uint64)
++		value.Change.Identity.Revision = &revision
++	}
+ 	revision, err := s.writeHead(ctx, conn, h, value, class)
+ 	if errors.Is(err, errHeadMoved) {
+ 		return native.ContextCommitAnswer{}, false, nil
+@@ -1591,6 +1601,7 @@
+ 		s.logger.Info("catch-up reads back a change whose commit it could not confirm", "subject", subject, "change", value.Change.ID, "error", err)
+ 		return native.ContextCommitAnswer{}, false, nil
+ 	}
++	firstCommits.LoadOrStore(value.Change.ID, revision)
+ 	committed := h
+ 	committed.revision, committed.value, committed.body = revision, &value, nil
+ 	landed, err := s.awaitLanding(ctx, conn, committed, landingStep2)

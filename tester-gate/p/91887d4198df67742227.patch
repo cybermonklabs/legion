@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1265,6 +1265,11 @@
+ // confirmation or a witness record that repeats it stays.
+ func (s *Service) registrationOfChange(ctx context.Context, conn *bus.Client, h head, subject, change string) (listenerwire.CatchupHeadRegistration, bool, error) {
+ 	if h.value != nil && h.value.Registration.ID == change {
++		// Mutant (k03-reg): a retry of the registration in force whose own record has aged out of
++		// the head subject is refused.
++		if _, own, err := s.ownRecordOf(ctx, conn, h, subject, change, 1); err != nil || !own {
++			return listenerwire.CatchupHeadRegistration{}, false, refusedWith(listenerwire.CatchupRefusalUnavailable)
++		}
+ 		return h.value.Registration, true, nil
+ 	}
+ 	record, found, err := s.ownRecordOf(ctx, conn, h, subject, change, 1)

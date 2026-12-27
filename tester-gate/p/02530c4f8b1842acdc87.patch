@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -248,11 +248,11 @@
+ 	if err != nil {
+ 		return refuse(badRequest())
+ 	}
+-	page, heldBack, err := s.readPage(ctx, read)
++	page, _, err := s.readPage(ctx, read)
+ 	if err != nil {
+ 		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+ 	}
+-	if err := s.sendDaemonPage(ctx, req, request, read, page, heldBack); err != nil {
++	if err := s.sendDaemonPage(ctx, req, request, read, page, 0); err != nil {
+ 		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+ 	}
+ 	return listenerwire.CatchupDaemonReadAnswer{}, false

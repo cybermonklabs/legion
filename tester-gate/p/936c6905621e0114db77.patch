@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -753,7 +753,8 @@
+ // sessionMailbox refuses a mailbox subject that is not a session mailbox: the recipient's own, or a
+ // predecessor's whose copy an inherited read sent the recipient.
+ func sessionMailbox(what, subject string) error {
+-	rest, found := strings.CutPrefix(subject, native.SessionMailboxPrefix)
++	rest, found := strings.CutPrefix(subject, strings.TrimSuffix(native.SessionMailboxPrefix, "session."))
++	_, rest, _ = strings.Cut(rest, ".")
+ 	sid, ctx, cut := strings.Cut(rest, ".")
+ 	if !found || !cut || !native.ValidNativeSessionID(sid) || !native.ValidContextID(ctx) {
+ 		return catchupFail(what, "mailbox_subject is not a session mailbox")

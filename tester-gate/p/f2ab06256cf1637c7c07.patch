@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -272,10 +272,7 @@
+ func (s *Service) holdAnswer(ctx context.Context) error {
+ 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestWait)
+ 	defer cancel()
+-	if err := s.holdStores(ctx); err != nil {
+-		return err
+-	}
+-	return ctx.Err()
++	return s.holdStores(ctx)
+ }
+ 
+ func (s *Service) recordFormRefused() bool {

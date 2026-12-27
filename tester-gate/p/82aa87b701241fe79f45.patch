@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/catchup/contexts.go b/packages/envoy/internal/catchup/contexts.go
+index e00498c4dc..79c329522b 100644
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -459,9 +459,7 @@ func (s *Service) restoreAuthority(ctx context.Context, conn *bus.Client, sid, c
+ 		if err != nil {
+ 			return err
+ 		}
+-		if err := s.storeAgain(ctx, conn, sid, cid, key, part.msg.Data, headRevision); err != nil {
+-			return err
+-		}
++		_ = key
+ 	}
+ 	return nil
+ }

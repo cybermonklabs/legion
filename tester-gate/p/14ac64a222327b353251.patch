@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1602,7 +1602,7 @@
+ 	s.hooks.recordWrites(ctx, subject)
+ 	revision, err := s.writeHead(ctx, conn, h, value, class)
+ 	if errors.Is(err, errHeadMoved) {
+-		return native.ContextCommitAnswer{}, false, nil
++		return native.ContextCommitAnswer{}, false, refusedWith(listenerwire.CatchupRefusalUnavailable)
+ 	}
+ 	if err != nil {
+ 		var refused *refusedError

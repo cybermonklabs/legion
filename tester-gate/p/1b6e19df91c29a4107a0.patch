@@ -1,0 +1,21 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1132,12 +1132,17 @@
+ 	if !utf8.ValidString(topic) || !validCatchupTopic(topic) {
+ 		return nil, catchupFail("CatchupTopicText", "not a followed subject under notifications.")
+ 	}
+-	return []byte(topic), nil
++	// Mutant (g-rec1-pass-1-topic-text-4033): the value holds the topic and one byte more, so the
++	// longest topic's text is 4,033 bytes of body.
++	return append([]byte(topic), '\n'), nil
+ }
+ 
+ // DecodeCatchupTopicText is the topic a topic text's value holds. It refuses bytes that are not
+ // UTF-8, or not a followed subject of at most CatchupTopicMaxBytes.
+ func DecodeCatchupTopicText(value []byte) (string, error) {
++	if n := len(value); n > 0 && value[n-1] == '\n' {
++		value = value[:n-1]
++	}
+ 	if !utf8.Valid(value) {
+ 		return "", catchupFail("CatchupTopicText", "bytes that are not UTF-8")
+ 	}

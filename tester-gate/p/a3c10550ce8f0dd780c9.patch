@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -137,7 +137,7 @@
+ 	if epoch.restoredValue(h) {
+ 		return s.unchangedEpoch(ctx, ctx, conn, epoch, landing{origin: epoch.origin})
+ 	}
+-	wait, cancel := context.WithTimeout(ctx, s.settings.LandingWait)
++	wait, cancel := context.WithCancel(ctx)
+ 	defer cancel()
+ 	for {
+ 		s.hooks.landingReads(wait, subject, h.revision)
+@@ -216,7 +216,7 @@
+ 		s.landingWaits.Inc([2]string{"path", string(path)})
+ 		s.landingSeconds.Observe(time.Since(started).Seconds())
+ 	}()
+-	wait, cancel := context.WithTimeout(ctx, s.settings.LandingWait)
++	wait, cancel := context.WithCancel(ctx)
+ 	defer cancel()
+ 	epoch, err := epochOf(wait, conn)
+ 	if err != nil {

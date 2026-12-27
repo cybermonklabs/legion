@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/applied_pass.go
++++ b/packages/envoy/internal/catchup/applied_pass.go
+@@ -100,10 +100,10 @@
+ func (p passState) apply(identity string, seq uint64, rec listenerwire.CatchupPassRecord, floor uint64) (passState, applyResult) {
+ 	result := applyInOrder
+ 	switch {
+-	case identity != p.identity:
+-		result = applyRestart
+ 	case seq <= p.seq:
+ 		return p, applyBehind
++	case identity != p.identity:
++		result = applyRestart
+ 	case rec.PredecessorSeq != p.seq:
+ 		return p, applyHeld
+ 	}

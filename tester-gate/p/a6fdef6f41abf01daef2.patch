@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -75,6 +75,7 @@
+ 	source    string
+ 	sourceErr error
+ 	sourceAt  time.Time
++	excess    int64
+ }
+ 
+ type keySighting struct {
+@@ -139,7 +140,7 @@
+ func (k *keySightings) shares() int64 {
+ 	k.mu.Lock()
+ 	defer k.mu.Unlock()
+-	var sum int64
++	sum := k.excess
+ 	for _, sg := range k.held {
+ 		sum += sg.share
+ 	}
+@@ -385,6 +386,9 @@
+ 		return keyKept, nil
+ 	}
+ 	sg.counted, sg.share, sg.due = true, 1, readAfter(s.keyDrop)
++	if sg.replaces && !read.holding {
++		s.keys.excess++
++	}
+ 	s.transferKeyMissing.Inc()
+ 	if read.holding {
+ 		sg.share = 0

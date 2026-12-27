@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/infra/gcp/clusteredhub_catchup.go b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+--- a/packages/envoy/infra/gcp/clusteredhub_catchup.go
++++ b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+@@ -448,7 +448,6 @@
+ 			Resources:       resources(clusteredHubCatchupCPU, clusteredHubCatchupMemory),
+ 			VolumeMounts:    corev1.VolumeMountArray{natsCredentialMount(token)},
+ 			LivenessProbe:   clusteredHubCatchupProbe("/healthz", 6),
+-			ReadinessProbe:  clusteredHubCatchupProbe("/readyz", 3),
+ 			SecurityContext: restrictedContainerSecurity(),
+ 		}},
+ 		Volumes: corev1.VolumeArray{token},

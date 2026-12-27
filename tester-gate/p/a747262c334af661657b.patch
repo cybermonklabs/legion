@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/contextstate/resolve.go
++++ b/packages/envoy/internal/contextstate/resolve.go
+@@ -86,7 +86,10 @@
+ 		return r.Head != nil && firstRecordOf(r.Head.Registration.Identity, r.Revision, identity, ev.HeadRevision)
+ 	}
+ 	ownRevision := Revision(identity, ev.HeadRevision)
+-	end, ended, err := scan(records, max(1, ev.FirstSeq), func(r Record) bool { return own(r) || past(r, ownRevision) })
++	end, ended, err := Record{}, false, error(nil)
++	if reg.Witness == nil {
++		end, ended, err = scan(records, max(1, ev.FirstSeq), func(r Record) bool { return own(r) || past(r, ownRevision) })
++	}
+ 	if err != nil {
+ 		return unavailable("an incomplete evidence read: " + err.Error())
+ 	}

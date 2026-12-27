@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/hold.go
++++ b/packages/envoy/internal/catchup/hold.go
+@@ -306,11 +306,5 @@
+ 	if outcome != "connection_ended" {
+ 		return outcome
+ 	}
+-	s.mu.Lock()
+-	planned := s.pinnedPlanned == conn
+-	s.mu.Unlock()
+-	if planned {
+-		return "cancelled"
+-	}
+ 	return outcome
+ }

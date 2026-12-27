@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/ops_signals.go	2026-12-24 21:43:12.040278903 +0000
++++ b/packages/envoy/internal/catchup/ops_signals.go	2026-12-24 21:43:12.053278870 +0000
+@@ -56,7 +56,7 @@
+ 		for _, peer := range status.Peers {
+ 			inactive = max(inactive, peer.Active)
+ 		}
+-		o.peerInactive, o.peerAt = inactive, at
++		o.peerInactive, o.peerAt = min(inactive, 14*time.Second), at
+ 	case native.MailboxStream:
+ 		o.mailboxesLost, o.mailboxesRead = status.LostMessages, true
+ 	}

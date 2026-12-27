@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -650,7 +650,7 @@
+ 
+ /** Go's zero time, which a Go value writes for no time at all. */
+ const GO_ZERO_TIME = "0001-01-01T00:00:00Z";
+-const WORD = /^[a-z][a-z0-9_-]*$/;
++const WORD = /^([a-z][a-z0-9_-]*)?$/;
+ // Go's unicode.IsGraphic minus unicode.IsSpace: the same alphabet native's marker digest takes.
+ const RECOVERY_ID = /^[\p{L}\p{M}\p{N}\p{P}\p{S}]+$/u;
+ 

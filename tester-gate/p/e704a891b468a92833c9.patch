@@ -1,0 +1,27 @@
+--- a/packages/envoy/internal/bus/connect.go
++++ b/packages/envoy/internal/bus/connect.go
+@@ -279,7 +279,12 @@
+ 			slog.Int("servers", len(urls)),
+ 			slog.String("error", natsconn.ConnectionClass(err)))
+ 	}
+-	opts.ReconnectErrCB = func(_ *nats.Conn, err error) { reconnectAttemptFailed(err) }
++	opts.ReconnectErrCB = func(nc *nats.Conn, err error) {
++		reconnectAttemptFailed(err)
++		if AuthorizationRefused(err) {
++			nc.Close()
++		}
++	}
+ 	opts.ReconnectedCB = func(nc *nats.Conn) {
+ 		note(nc, true)
+ 		throttle.reset()
+--- a/packages/envoy/internal/bus/recovery.go
++++ b/packages/envoy/internal/bus/recovery.go
+@@ -80,7 +80,7 @@
+ 		c.closedHook()
+ 	}
+ 	c.connectionChanged()
+-	if !c.withoutReconnect {
++	if !c.withoutReconnect && !AuthorizationRefused(nc.LastError()) {
+ 		c.runEventWork(c.recover)
+ 	}
+ 	c.closeHandled(nc, written)

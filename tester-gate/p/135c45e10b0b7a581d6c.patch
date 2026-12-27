@@ -1,0 +1,14 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -698,11 +698,6 @@
+ 			keys[i] = element.FieldByName(catchupGoName(field.item.shape, field.by)).String()
+ 		}
+ 	}
+-	for i := 1; i < len(keys); i++ {
+-		if field.sorted && keys[i-1] >= keys[i] {
+-			return catchupFail(what, "not each once in ascending order")
+-		}
+-	}
+ 	if field.unique && len(slices.Compact(slices.Sorted(slices.Values(keys)))) != len(keys) {
+ 		return catchupFail(what, "names an item twice")
+ 	}

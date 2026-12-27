@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/applied_pass.go
++++ b/packages/envoy/internal/catchup/applied_pass.go
+@@ -183,7 +183,7 @@
+ 	case line.Visibility == native.ProjectVisibilityUnknown || line.VisibilityRevision == nil:
+ 		return native.ProjectVisibilityUnknown, passUnknown, causeNoLine
+ 	case *line.VisibilityRevision < v.highest[project]:
+-		return native.ProjectVisibilityUnknown, passStale, causeStale
++		return native.ProjectVisibilityUnknown, passDecided, ""
+ 	}
+ 	return line.Visibility, passDecided, ""
+ }

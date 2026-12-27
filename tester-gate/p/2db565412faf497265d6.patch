@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -724,7 +724,7 @@
+ 			next.Latch = &latch
+ 		}
+ 		var writtenBack func(error)
+-		if keyLatch != nil && !latchHolds(slots.Latch, gate.place) {
++		if keyLatch != nil && slotRevision != 0 && !latchHolds(slots.Latch, gate.place) {
+ 			next.Latch = keyLatch
+ 			writtenBack = func(answer error) {
+ 				if batchRefused(answer) {

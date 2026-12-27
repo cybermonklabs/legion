@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -91,11 +91,6 @@
+ 				"session", sid, "context", cid, "cause", c.class.Resolution.Cause, "error", c.failure)
+ 			return classification{}, refusedWith(listenerwire.CatchupRefusalUnavailable)
+ 		case ClassUnknown:
+-			if err := s.readFence(ctx, conn, c.head, readFenceUnknown); errors.Is(err, errHeadMoved) {
+-				continue
+-			} else if err != nil {
+-				return classification{}, err
+-			}
+ 			return classification{}, refusedWith(listenerwire.CatchupRefusalUnknown)
+ 		case ClassRetired:
+ 			return classification{}, retired(c.class.Pair.Seq)

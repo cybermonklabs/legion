@@ -1,0 +1,32 @@
+--- a/packages/envoy/internal/catchup/inherited.go
++++ b/packages/envoy/internal/catchup/inherited.go
+@@ -399,10 +399,10 @@
+ 				break
+ 			}
+ 			entry := selected[p.row.Predecessor]
+-			var item, marker, merges, full bool
++			var item, marker, merges, full, storageSent bool
+ 			var walk unsentWalk
+ 			verdict, err := s.sendCopy(ctx, bus.SubjectWrite{Subject: live, Data: msg.Data}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
+-				full = false
++				full, storageSent = false, false
+ 				inherit, err := s.inheritedCopyAt(ctx, in, p, *msg, frame, &view)
+ 				if err != nil {
+ 					return bus.SubjectWrite{}, copyWait, err
+@@ -430,8 +430,15 @@
+ 				if item || marker {
+ 					write.Data = nil
+ 				}
+-				return write, copySend, nil
++				if err := s.store.Send(write); err != nil {
++					return bus.SubjectWrite{}, copyWait, err
++				}
++				storageSent = true
++				return bus.SubjectWrite{}, copyWithhold, nil
+ 			})
++			if storageSent {
++				verdict = copySend
++			}
+ 			if err != nil {
+ 				if wait := (*copyWaitError)(nil); errors.As(err, &wait) {
+ 					wait.key = copyKey{mailbox: frame.Subject, identity: taken.identity, seq: msg.Sequence}

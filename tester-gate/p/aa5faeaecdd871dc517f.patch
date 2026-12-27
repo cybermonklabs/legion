@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1006,7 +1006,7 @@
+   CatchupRefusal(what, out) {
+     const code = (out as Named<"code">).code as CatchupRefusalCode;
+     const retry = (CATCHUP_RETRY_REFUSALS as readonly string[]).includes(code);
+-    onlyWhen(what, out, "retry_after_ms", retry, retry);
++    onlyWhen(what, out, "retry_after_ms", retry, false);
+     onlyWhen(what, out, "reason", code === "unavailable", false);
+     onlyWhen(what, out, "retirement_seq", code === "retired", code === "retired");
+     const topic = (CATCHUP_TOPIC_REFUSALS as readonly string[]).includes(code);

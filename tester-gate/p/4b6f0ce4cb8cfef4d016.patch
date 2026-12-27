@@ -1,0 +1,47 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -495,7 +495,7 @@
+ 		if token, sid, _ := strings.Cut(key, "."); token == native.ContextReadFenceKeyToken || token == native.ContextSlotKeyToken {
+ 			if token == native.ContextSlotKeyToken {
+ 				slots, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord](msg.Data)
+-				if err == nil && slots.Latch != nil && len(slots.Slots) == 0 {
++				if false && err == nil && slots.Latch != nil {
+ 					continue
+ 				}
+ 			}
+@@ -2091,7 +2091,7 @@
+ 				}
+ 				return p.deleteSessionKeys(ctx, conn, sid)
+ 			}
+-			if slots.Latch != nil {
++			if slots.Latch != nil && !p.mutantLatchGone(ctx, conn, sid) {
+ 				continue
+ 			}
+ 		}
+@@ -2310,3 +2310,26 @@
+ 	}
+ 	return k, err == nil && built == key
+ }
++
++type mutantLatchKey struct {
++	s   *Service
++	sid string
++}
++
++var mutantLatches sync.Map
++
++func (p *collectionPass) mutantLatchGone(ctx context.Context, conn *bus.Client, sid string) bool {
++	subject, err := native.TransferKeySubject(sid)
++	if err != nil {
++		return false
++	}
++	key := mutantLatchKey{p.c.s, sid}
++	_, read, err := p.c.s.readKey(ctx, conn, transfersStream, subject, ReadMissKey)
++	if err != nil || read != keyMarker {
++		mutantLatches.Delete(key)
++		return false
++	}
++	now := p.c.s.now()
++	first, seen := mutantLatches.LoadOrStore(key, now)
++	return seen && now.Sub(first.(time.Time)) >= collectionEvery
++}

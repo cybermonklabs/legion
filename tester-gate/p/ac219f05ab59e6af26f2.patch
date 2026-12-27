@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/inherited.go
++++ b/packages/envoy/internal/catchup/inherited.go
+@@ -159,7 +159,7 @@
+ 		}
+ 		var ended error
+ 		switch {
+-		case stop == nil || stop.row >= len(answer.Covered):
++		case stop == nil || stop.wait != nil && stop.row >= len(answer.Covered):
+ 		case stop.wait != nil:
+ 			s.logCopyWait(sid, cid, "inherited", stop.wait)
+ 			ended = stop.wait

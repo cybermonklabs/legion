@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -674,7 +674,7 @@
+ 
+ /** Whether `subject` is a subject with no wildcard: subject tokens joined by `.`. */
+ function isConcreteSubject(subject: string): boolean {
+-  return utf8Bytes(subject) <= SUBJECT_MAX_BYTES && subject.split(".").every(isSubjectToken);
++  return subject.split(".").every(isSubjectToken);
+ }
+ 
+ /** Orders two strings by their UTF-8 bytes, which is the order of their code points. */

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -74,6 +74,9 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	// Mutant (c2-merged-cut-after-pair): the merged view takes the pair one past the resolved pair,
++	// so the copy whose source is at the resolved pair is before its cut.
++	reg.pair.Seq++
+ 	return viewOf(sid, cid, identity, reg, s.store)
+ }
+ 

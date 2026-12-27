@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1339,10 +1339,8 @@
+ // unregisteredAnswer is h.unregisteredRefusal for a reader that answers it: an unknown refusal
+ // only after the read fence over h, whose refusal is errHeadMoved.
+ func (s *Service) unregisteredAnswer(ctx context.Context, conn *bus.Client, h head) error {
+-	if !h.retiredHead() {
+-		if err := s.readFence(ctx, conn, h, unknownCause(ctx)); err != nil {
+-			return err
+-		}
++	if err := s.readFence(ctx, conn, h, unknownCause(ctx)); err != nil {
++		return err
+ 	}
+ 	return h.unregisteredRefusal()
+ }

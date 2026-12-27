@@ -1,0 +1,48 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -464,24 +464,24 @@
+ // message there, a refusal that no resend changes and ctx's end are errors, and so is an envelope
+ // past listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes, before any send.
+ func (s *Service) publishNotice(ctx context.Context, record listenerwire.CatchupDeadLetterRecord, eventID string) (bool, error) {
+-	letter, err := noticeEnvelope(record, eventID, s.now())
+-	if err != nil {
+-		return false, err
+-	}
+-	data, err := json.Marshal(letter)
+-	if err != nil {
+-		return false, fmt.Errorf("encode the dead letter's notice on %s: %w", record.NoticeSubject, err)
+-	}
+-	if len(data) > listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes {
+-		return false, fmt.Errorf("the dead letter's notice on %s encodes to %d bytes, past %d", record.NoticeSubject, len(data), listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes)
+-	}
+-	write := bus.SubjectWrite{Subject: record.NoticeSubject, Data: data}
+ 	msgID, err := native.NoticeCatchupMessageID(record.NoticeNonce)
+ 	if err != nil {
+ 		return false, fmt.Errorf("the dead letter's notice on %s: %w", record.NoticeSubject, err)
+ 	}
+ 	publication := bus.PublicationID(msgID)
+ 	for {
++		letter, err := noticeEnvelope(record, eventID, s.now())
++		if err != nil {
++			return false, err
++		}
++		data, err := json.Marshal(letter)
++		if err != nil {
++			return false, fmt.Errorf("encode the dead letter's notice on %s: %w", record.NoticeSubject, err)
++		}
++		if len(data) > listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes {
++			return false, fmt.Errorf("the dead letter's notice on %s encodes to %d bytes, past %d", record.NoticeSubject, len(data), listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes)
++		}
++		write := bus.SubjectWrite{Subject: record.NoticeSubject, Data: data}
+ 		if err := ctx.Err(); err != nil {
+ 			return false, fmt.Errorf("publish the dead letter's notice on %s: %w", record.NoticeSubject, err)
+ 		}
+@@ -599,7 +599,7 @@
+ 		eventID = record.PublicationDigest
+ 	}
+ 	letter := listenerwire.Envelope{
+-		EventID:        record.NoticeNonce,
++		EventID:        id.New(),
+ 		Source:         listenerwire.CatchupDeadLetterNoticeSource,
+ 		SourceEventID:  eventID,
+ 		Topic:          record.NoticeSubject,

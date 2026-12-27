@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -578,7 +578,9 @@
+ 			}
+ 		}
+ 		if !found && request.Acknowledges != nil && c.class.Kind == ClassRegistered {
+-			return listenerwire.CatchupRegisterResult{}, contextRule(native.ContextRefusalRegistrationMoved)
++			// Mutant: a registration with acknowledges over a registered context is answered as an
++			// equal one, with the registration in force, and commits nothing.
++			return s.registrationResult(ctx, conn, sid, cid, h.value.Registration.ID, h.revision, c.class.Pair, h.value.Registration)
+ 		}
+ 		replacing := false
+ 		switch {

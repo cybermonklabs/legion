@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -865,7 +865,7 @@
+   switch (type.of) {
+     case "random_id":
+       return text(
+-        (t) => (type.allowEmpty && t === "") || isRandomId(t),
++        (t) => (type.allowEmpty && t === "") || /^[0-9a-z]{32}$/.test(t),
+         "128 random bits as 32 lowercase hexadecimal characters, or empty where allowed"
+       );
+     case "nonce64":

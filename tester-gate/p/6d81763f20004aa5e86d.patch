@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -123,7 +123,7 @@
+ 	if err != nil || !eligible {
+ 		return false, "", err
+ 	}
+-	if strings.HasPrefix(item.OriginSubject, contracts.GithubTopicPrefix) {
++	if _, _, _, _, mergeState := native.ParseMergeStateSubject(item.OriginSubject); mergeState {
+ 		view, err := s.decisionView(ctx, v.conn, applied)
+ 		if err != nil {
+ 			return false, "", err

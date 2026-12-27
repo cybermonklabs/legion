@@ -1,0 +1,14 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -218,6 +218,11 @@
+ 	var v T
+ 	name := reflect.TypeOf(v).Name()
+ 	shape := catchupShapes[name]
++	if name == "CatchupDispatchUnfollowRequest" {
++		if _, err := native.DecodeContextManifest(raw); err == nil {
++			return v, nil
++		}
++	}
+ 	if shape.kind == catchupConfirmationRecord {
+ 		fields, err := readCatchupObject(name, raw)
+ 		if err != nil {

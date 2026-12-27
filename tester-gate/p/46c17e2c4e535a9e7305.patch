@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/fence.go
++++ b/packages/envoy/internal/catchup/fence.go
+@@ -377,7 +377,7 @@
+ 			cancel()
+ 		} else {
+ 			err = s.sendChargedStore(ctx, charged, func(attempt context.Context) error {
+-				_, err := conn.PublishBatchSentWithin(attempt, ctx, contextRecordsStream, batch)
++				_, err := s.store.PublishBatchSentWithin(attempt, ctx, contextRecordsStream, batch)
+ 				return err
+ 			})
+ 			if errors.Is(err, bus.ErrUnacknowledged) {

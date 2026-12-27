@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -251,7 +251,7 @@
+ 	refused := refusedCopy{identity: taken.identity, subject: msg.Subject, seq: seq, copy: *frame.Item.Copy, passed: passed}
+ 	if sender := native.StatedSender(msg.Data); native.ValidNativeSessionID(sender) {
+ 		refused.sender = sender
+-		refused.eventID = native.StatedEventID(msg.Data)
++		refused.eventID = strings.TrimSpace(native.StatedEventID(msg.Data))
+ 	}
+ 	return refused, nil
+ }

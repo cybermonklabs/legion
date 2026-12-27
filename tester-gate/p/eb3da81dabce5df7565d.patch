@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -92,11 +92,12 @@
+ }
+ 
+ func (s *Service) readProgress(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string) (progressKey, error) {
+-	name, err := native.PredecessorProgressKey(sid, cid, pred)
++	// Mutant: one predecessor progress per context, as read_seq is, whichever predecessor it counts.
++	name, err := native.PredecessorProgressKey(sid, cid, sid)
+ 	if err != nil {
+ 		return progressKey{}, err
+ 	}
+-	subject, err := native.PredecessorProgressKeySubject(sid, cid, pred)
++	subject, err := native.PredecessorProgressKeySubject(sid, cid, sid)
+ 	if err != nil {
+ 		return progressKey{}, err
+ 	}

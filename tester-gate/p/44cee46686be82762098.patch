@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/native/budget.go
++++ b/packages/envoy/listenerwire/native/budget.go
+@@ -223,9 +223,6 @@
+ 	if IsJSONNull(fields["bound_ended"]) || json.Unmarshal(fields["bound_ended"], &page.BoundEnded) != nil {
+ 		return StoredReadPage{}, errors.New("native: the page's bound_ended is not true or false")
+ 	}
+-	if wait, ok := WholeNumber(fields["max_wait_ms"], JSONSequenceMax); !ok || wait != StoredReadMaxWaitMs {
+-		return StoredReadPage{}, fmt.Errorf("native: the page's max_wait_ms is not %d", StoredReadMaxWaitMs)
+-	}
+ 	return page, nil
+ }
+ 

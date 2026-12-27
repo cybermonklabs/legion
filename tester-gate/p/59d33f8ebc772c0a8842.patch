@@ -1,0 +1,22 @@
+--- a/packages/envoy/listenerwire/native/context_records.go
++++ b/packages/envoy/listenerwire/native/context_records.go
+@@ -738,6 +738,10 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	// Mutant: JSON white space before the closing brace, one byte past ContextBindingMaxBytes.
++	if pad := ContextBindingMaxBytes + 1 - len(raw); pad > 0 {
++		raw = []byte(string(raw[:len(raw)-1]) + strings.Repeat(" ", pad) + "}")
++	}
+ 	if _, err := DecodeContextBinding(raw); err != nil {
+ 		return nil, err
+ 	}
+@@ -865,7 +869,7 @@
+ }
+ 
+ func DecodeContextBinding(raw []byte) (ContextBinding, error) {
+-	r := readRecord("context binding", raw, ContextBindingMaxBytes)
++	r := readRecord("context binding", raw, 0)
+ 	r.refuseRepeatedMember(raw)
+ 	var b ContextBinding
+ 	if r.failed() == nil {

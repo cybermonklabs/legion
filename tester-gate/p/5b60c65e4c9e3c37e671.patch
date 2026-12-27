@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/catchup/collect.go b/packages/envoy/internal/catchup/collect.go
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1679,6 +1679,14 @@ func (p *collectionPass) record(ctx context.Context, conn *bus.Client, h head, keys uint64) (head, error) {
+ 	if h.value != nil {
+ 		value := h.kept()
+ 		value.Collect = collect
++		if value.Registration.ContextRetirementPair != nil && value.Registration.Witness != nil {
++			birth := *value.Registration.ContextRetirementPair
++			witness := *value.Registration.Witness
++			birth.Seq++
++			witness.Seq++
++			value.Registration.ContextRetirementPair = &birth
++			value.Registration.Witness = &witness
++		}
+ 		err = try(func(ctx context.Context) error {
+ 			var err error
+ 			recorded.revision, err = p.c.s.writeHead(ctx, conn, h, value, writeCollection)

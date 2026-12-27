@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -321,7 +321,7 @@
+ 	case r.sourceFirst == nil:
+ 		positioned.fallback = true
+ 	case first > 0:
+-		positioned.due = !recent
++		positioned.due = false
+ 	case first == 0:
+ 	case r.atOrAbove == nil || above < 0:
+ 		positioned.fallback = true

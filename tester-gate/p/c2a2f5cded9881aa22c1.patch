@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/infra/gcp/clusteredhub_kube.go b/packages/envoy/infra/gcp/clusteredhub_kube.go
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -332,7 +332,7 @@
+ 	}
+ 	podTemplate := pulumi.Map{
+ 		"configChecksumAnnotation":      pulumi.Bool(false),
+-		"terminationGracePeriodSeconds": pulumi.Int(s.margin.terminationGracePeriodSeconds),
++		"terminationGracePeriodSeconds": pulumi.Int(120),
+ 		"topologySpreadConstraints": pulumi.Map{"topology.kubernetes.io/zone": pulumi.Map{
+ 			"maxSkew": pulumi.Int(1), "whenUnsatisfiable": pulumi.String("DoNotSchedule"), "minDomains": pulumi.Int(clusteredHubServers),
+ 		}},

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1634,6 +1634,9 @@
+ 	if followedOnly {
+ 		selectedDigests = make([]string, 0, len(digests))
+ 	}
++	if err := s.prepareRegistrationHead(ctx, conn, sid, cid); err != nil {
++		return native.ContextCommitAnswer{}, err
++	}
+ 	h, err := s.readHead(ctx, conn, sid, cid)
+ 	if err != nil {
+ 		return native.ContextCommitAnswer{}, err

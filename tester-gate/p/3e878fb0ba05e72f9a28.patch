@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/retirements.go
++++ b/packages/envoy/internal/catchup/retirements.go
+@@ -102,7 +102,7 @@
+ 			if landed.stale {
+ 				continue
+ 			}
+-			return nil
++			return fmt.Errorf("the request's retirement is already in the head")
+ 		}
+ 		switch {
+ 		case h.revision < request.Revision:

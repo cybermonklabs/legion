@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -577,6 +577,8 @@
+ 			s.countGitHubWithhold(reason)
+ 		}
+ 		taken = verdict == copySend
++	} else if in.scope.scope == native.ProjectScopePublic {
++		taken = true
+ 	} else if taken, err = s.permitted(ctx, in.conn, &visibilities{view: applied}, in.scope, item.OriginProject, item.OriginSubject); err != nil {
+ 		return inheritNever, err
+ 	}

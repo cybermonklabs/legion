@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -398,6 +398,7 @@
+ // began or a later one, so it puts within the window too where the sync it finds has a copy of an
+ // earlier epoch alone, and waits for one of those epochs.
+ func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client, window time.Duration, restored restoredSync) (landed bool, err error) {
++	time.Sleep(2 * time.Second)
+ 	revision, at, err := s.syncKey(ctx, conn)
+ 	if err != nil {
+ 		return false, err

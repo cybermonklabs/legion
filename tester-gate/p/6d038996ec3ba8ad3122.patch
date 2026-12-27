@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-native-frames.ts
++++ b/packages/contracts/src/envoy-native-frames.ts
+@@ -1250,6 +1250,8 @@
+       headers.push([GAP_KIND_HEADER, "retention"], [GAP_FIRST_SEQ_HEADER, sequence]);
+     }
+     if (withheld) headers.push([GAP_KIND_HEADER, "withheld"], [GAP_FIRST_SEQ_HEADER, sequence]);
++    const project = stored.get(ORIGIN_PROJECT_HEADER);
++    if (withheld && project !== undefined) headers.push([ORIGIN_PROJECT_HEADER, project]);
+     decode(headers, NO_BODY);
+     return headers;
+   });

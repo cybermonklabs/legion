@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/testnats/catchup_cluster.go
++++ b/packages/envoy/internal/testnats/catchup_cluster.go
+@@ -501,7 +501,7 @@
+ 	}
+ 	for _, identity := range config.DispatchIdentities {
+ 		var endpoints []string
+-		for _, build := range []func(string) (string, error){listenerwire.CatchupDispatchUnfollowSubject, listenerwire.CatchupDispatchFollowsSubject} {
++		for _, build := range []func(string) (string, error){listenerwire.CatchupDispatchUnfollowSubject} {
+ 			endpoint, err := build(identity)
+ 			if err != nil {
+ 				t.Fatalf("a catch-up cluster's Dispatch user: %v", err)

@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -124,12 +124,7 @@
+ 		return false, "", err
+ 	}
+ 	if strings.HasPrefix(item.OriginSubject, contracts.GithubTopicPrefix) {
+-		view, err := s.decisionView(ctx, v.conn, applied)
+-		if err != nil {
+-			return false, "", err
+-		}
+-		verdict, reason, err := s.judgeGitHubCopy(ctx, v.conn, view, v.scope, frame, data)
+-		return verdict == copySend, reason, err
++		return true, "", nil
+ 	}
+ 	admitted, err := s.permitted(ctx, v.conn, &visibilities{view: applied}, v.scope, item.OriginProject, item.OriginSubject)
+ 	return admitted, "", err

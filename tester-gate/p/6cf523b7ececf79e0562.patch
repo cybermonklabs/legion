@@ -1,0 +1,34 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -541,6 +541,10 @@
+ 	read, stored := manifest == nil, false
+ 	var parts uint64
+ 	var storedTopics []string
++	// Mutant (g-rec1-pass-30-retry-binds-first-read): a registration that is not accepted answers
++	// the challenge of the head its first attempt classified, so a retry after a refused commit binds
++	// the state its acknowledgement bound, not the new head.
++	var first *classification
+ 	for turn := 0; ; turn++ {
+ 		if turn > 0 {
+ 			if conn, err = s.pinned(); err != nil {
+@@ -562,6 +566,9 @@
+ 		if err != nil {
+ 			return listenerwire.CatchupRegisterResult{}, err
+ 		}
++		if first == nil {
++			first = &c
++		}
+ 		h := c.head
+ 		if err := s.registrationLookupEvidence(ctx, conn, &c, request.Acknowledges); err != nil {
+ 			return listenerwire.CatchupRegisterResult{}, err
+@@ -609,6 +616,10 @@
+ 			}
+ 			if !replacing {
+ 				if err := s.withheld(ctx, conn, c, request.Change); !errors.Is(err, errHeadMoved) {
++					var stale *challengedError
++					if errors.As(err, &stale) {
++						stale.challenge, _ = first.challenge(request.Change)
++					}
+ 					return listenerwire.CatchupRegisterResult{}, err
+ 				}
+ 				continue

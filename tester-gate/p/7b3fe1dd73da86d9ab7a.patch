@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -367,9 +367,6 @@
+ 	if err != nil {
+ 		return false, fmt.Errorf("encode the dead letter's notice on %s: %w", record.NoticeSubject, err)
+ 	}
+-	if len(data) > listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes {
+-		return false, fmt.Errorf("the dead letter's notice on %s encodes to %d bytes, past %d", record.NoticeSubject, len(data), listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes)
+-	}
+ 	write := bus.SubjectWrite{Subject: record.NoticeSubject, Data: data}
+ 	msgID, err := native.NoticeCatchupMessageID(record.NoticeNonce)
+ 	if err != nil {

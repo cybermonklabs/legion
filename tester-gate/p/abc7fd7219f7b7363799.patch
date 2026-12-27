@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -747,6 +747,9 @@
+ 			a.h, a.state = h, collectionProved
+ 			return nil
+ 		}
++		if _, err := s.awaitLanding(ctx, conn, h, landingCollector); err != nil && !errors.Is(err, errLandingWait) {
++			return err
++		}
+ 		var reg *listenerwire.CatchupHeadRegistration
+ 		if h.registered() {
+ 			reg = &h.value.Registration

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/claim.go
++++ b/packages/envoy/internal/catchup/claim.go
+@@ -146,7 +146,7 @@
+ 		return nil, false, fmt.Errorf("read %s's count of %s to settle the claim of %d: %w", stream, subject, x, err)
+ 	}
+ 	last := reading.LastSequence
+-	if reading.ID != identity || last < x || (len(scanned) > 0 && last < scanned[len(scanned)-1]) {
++	if reading.ID != identity {
+ 		return nil, false, nil
+ 	}
+ 	if err := scan(last); err != nil {

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -660,6 +660,7 @@
+ 		if withheld {
+ 			write.Data = nil
+ 		}
++		delete(write.Header, native.HeaderGapLoss)
+ 		if f.replay != "" {
+ 			write.Header[listenerwire.CatchupReplayHeader] = []string{f.replay}
+ 		}

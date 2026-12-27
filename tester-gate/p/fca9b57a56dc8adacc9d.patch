@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -310,7 +310,7 @@
+ 	switch err = s.publishAnswer(ctx, queued, body, readsEnded); {
+ 	case err == nil:
+ 		s.hooks.answerPublished(ctx, queued)
+-	case !errors.Is(err, errAnswerGivenUp):
++	case !errors.Is(err, errAnswerGivenUp) && !s.recordFormRefused():
+ 		return s.handBack(queued, err)
+ 	}
+ 	return bus.Done()

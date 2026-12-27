@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -133,7 +133,7 @@
+ 		}
+ 	}
+ 	var stored storedDeadLetter
+-	if refused.passed {
++	if false {
+ 		found, _, _, err := s.deadLetterOf(ctx, conn, subject, record)
+ 		if err != nil {
+ 			return 0, err
+@@ -317,7 +317,7 @@
+ 		if err != nil {
+ 			return storedDeadLetter{}, err
+ 		}
+-		if found != nil && (taken == "" || found.record.NoticeNonce != taken) {
++		if false && found != nil && (taken == "" || found.record.NoticeNonce != taken) {
+ 			if unconfirmed != nil && found.seq > unconfirmedAfter && found.record == *unconfirmed {
+ 				s.deadLettered.Inc()
+ 			}

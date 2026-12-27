@@ -1,0 +1,31 @@
+--- a/packages/envoy/infra/gcp/clusteredhub_catchup.go
++++ b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+@@ -72,7 +72,7 @@
+ 	// requires, so a stored read admitted before a stop is answered within the drain. The
+ 	// program's drain returns at this limit (serviceboot.Run) and the process exits, so the pod's
+ 	// grace holds it.
+-	clusteredHubCatchupDrainLimitSeconds = 45
++	clusteredHubCatchupDrainLimitSeconds = 30
+ 	// clusteredHubCatchupLandingWaitMax is the largest catchup.landingWait the component renders:
+ 	// request_time's 40 s default, which the component leaves in force, less the stored read's 30 s
+ 	// wait bound, since envoy-catchup refuses a request_time below their sum.
+--- a/packages/envoy/infra/gcp/testdata/clustered-hub-catchup-deployment.golden
++++ b/packages/envoy/infra/gcp/testdata/clustered-hub-catchup-deployment.golden
+@@ -75,7 +75,7 @@
+               },
+               {
+                 "name": "ENVOY_CATCHUP_DRAIN_LIMIT",
+-                "value": "45s"
++                "value": "30s"
+               },
+               {
+                 "name": "ENVOY_SENDER_MESSAGES_PER_MINUTE",
+@@ -157,7 +157,7 @@
+           }
+         },
+         "serviceAccountName": "envoy-nats-catchup",
+-        "terminationGracePeriodSeconds": 55,
++        "terminationGracePeriodSeconds": 40,
+         "topologySpreadConstraints": [
+           {
+             "labelSelector": {

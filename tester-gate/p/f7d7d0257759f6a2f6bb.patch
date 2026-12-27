@@ -1,0 +1,32 @@
+diff --git a/packages/envoy/internal/catchup/pinned_connection.go b/packages/envoy/internal/catchup/pinned_connection.go
+--- a/packages/envoy/internal/catchup/pinned_connection.go
++++ b/packages/envoy/internal/catchup/pinned_connection.go
+@@ -24,6 +24,7 @@
+ 		if err != nil {
+ 			return
+ 		}
++		s.hooks.dialed(client)
+ 		keepCtx, cancel := serviceboot.FromStop(context.WithoutCancel(ctx), s.pinnedStop)
+ 		defer cancel()
+ 		close(first)
+diff --git a/packages/envoy/internal/catchup/service.go b/packages/envoy/internal/catchup/service.go
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -634,6 +634,9 @@
+ // one lapses; a client made with bus.WithoutReconnect runs none (bus.WithServiceToken).
+ func (s *Service) connect(urls []string, name string, identity Identity, options ...bus.ConnectOption) (*bus.Client, error) {
+ 	client, _, err := s.connectPresenting(urls, name, identity, options...)
++	if err == nil {
++		s.hooks.dialed(client)
++	}
+ 	return client, err
+ }
+ 
+@@ -657,7 +660,6 @@
+ 	if err != nil {
+ 		return nil, nil, fmt.Errorf("%s as %s: %w", NATSTokenFileSetting, identity, err)
+ 	}
+-	s.hooks.dialed(client)
+ 	return client, reader.last, nil
+ }
+ 

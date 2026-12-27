@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/catchup/dispatch_unfollow.go b/packages/envoy/internal/catchup/dispatch_unfollow.go
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -114,6 +114,9 @@
+ 		} else if err != nil {
+ 			return unavailable("it could not validate the session's slot record", err)
+ 		}
++		if result.Contexts != 0 && seq == 0 {
++			return unavailable("it counted contexts with no seq", nil)
++		}
+ 		if seq != 0 {
+ 			result.Seq = &seq
+ 		}

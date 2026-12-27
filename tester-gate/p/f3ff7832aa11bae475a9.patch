@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/transfer.go
++++ b/packages/envoy/internal/catchup/transfer.go
+@@ -65,7 +65,7 @@
+ 	if r.Newest != nil {
+ 		return r.Newest.Target
+ 	}
+-	return r.Baseline
++	return Profile{Name: ProfileLegacy, Version: r.Baseline.Version}
+ }
+ 
+ // check refuses a reading that does not hold together, which the service cannot take as a

@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/scope.go
++++ b/packages/envoy/internal/catchup/scope.go
+@@ -186,11 +186,7 @@
+ 		s.logger.Warn("catch-up read a last successful pass that does not decode, and takes it as no read", "subject", native.AuthorityPassSubject, "seq", named.Sequence, "error", err)
+ 		return nil, nil
+ 	}
+-	claim, err := s.settleClaim(ctx, conn, bus.Stream, identity, native.AuthorityPassSubject, named.Sequence, link.Names)
+-	if err != nil {
+-		return nil, fmt.Errorf("settle the claim of the pass record %d: %w", named.Sequence, err)
+-	}
+-	if !claim.Holds || link.Validation {
++	if link.Validation {
+ 		return nil, nil
+ 	}
+ 	return &passRead{at: link.Record.CoveredAt}, nil

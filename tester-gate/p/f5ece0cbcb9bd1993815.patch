@@ -1,0 +1,26 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -700,10 +700,7 @@
+ 				if item.size, err = native.StoredReadItemBytes(item.item); err != nil {
+ 					return nil, 0, false, fmt.Errorf("measure the item %d of %s: %w", msg.Sequence, r.stream, err)
+ 				}
+-				taken, err := native.StoredReadPageTake(append(slices.Clip(sizes), item.size), budget, r.max)
+-				if err != nil {
+-					return nil, 0, false, err
+-				}
++				taken := len(append(slices.Clip(sizes), item.size))
+ 				if taken <= len(sizes) {
+ 					break pass
+ 				}
+@@ -784,10 +781,7 @@
+ 		}
+ 		sizes = append(sizes, items[i].size)
+ 	}
+-	taken, err := native.StoredReadPageTake(sizes, budget, r.max)
+-	if err != nil {
+-		return native.StoredReadPage{}, 0, err
+-	}
++	taken := min(len(sizes), r.max)
+ 	page := native.StoredReadPage{NextSeq: cursor}
+ 	if taken > 0 {
+ 		page.Messages = make([]native.StoredReadItem, 0, taken)

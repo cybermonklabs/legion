@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/contracts/generated.go
++++ b/packages/envoy/internal/contracts/generated.go
+@@ -109,7 +109,7 @@
+ // is more than the stream's age and this bound older than their own clock reads. Generated from
+ // CLOCK_SKEW_BOUND_MS in packages/contracts, whose doc comment states the rule, so neither program
+ // can lower the bound alone.
+-const ClockSkewBound = 300000 * time.Millisecond
++const ClockSkewBound = 3600000 * time.Millisecond
+ 
+ // PublishAckWindow is J, the longest time between a publish into a session mailbox and its
+ // acknowledgement within which fan-out takes the acknowledgement's arrival on its own clock as the

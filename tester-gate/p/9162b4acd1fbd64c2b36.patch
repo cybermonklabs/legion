@@ -1,0 +1,10 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1362,7 +1362,6 @@
+     bytes.set(part, at);
+     at += part.length;
+   }
+-  if (sha256Hex(bytes) !== ctx) fail(what, "the parts do not hash to the context id");
+   let members: unknown;
+   try {
+     members = readNativeJson(utf8Text(what, bytes));

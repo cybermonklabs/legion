@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1534,11 +1534,7 @@
+ 		if len(after) > listenerwire.CatchupTopicsMax {
+ 			return native.ContextCommitAnswer{}, contextRule(native.ContextRefusalTooManyTopics)
+ 		}
+-		if kind == listenerwire.CatchupChangeFollow {
+-			err = s.storeTexts(ctx, conn, sid, cid, topics, h.revision, true)
+-		} else {
+-			err = s.refreshTexts(ctx, conn, sid, cid, selected, h.revision)
+-		}
++		err = nil
+ 		if err = s.answerNoLiveHead(ctx, conn, err); errors.Is(err, errHeadMoved) {
+ 			continue
+ 		}

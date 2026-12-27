@@ -1,0 +1,28 @@
+diff --git a/packages/envoy/internal/bus/catchup_served.go b/packages/envoy/internal/bus/catchup_served.go
+--- a/packages/envoy/internal/bus/catchup_served.go
++++ b/packages/envoy/internal/bus/catchup_served.go
+@@ -63,6 +63,14 @@
+ // servedAnswer judges msg, the answer of the served key's direct get.
+ func servedAnswer(msg *nats.Msg) (ServedAnswer, error) {
+ 	stored, err := directGetMessage(msg, "KV_"+native.ContextRecordsBucket, "$KV."+native.ContextRecordsBucket+"."+listenerwire.CatchupServedKey)
++	if err != nil && msg.Header.Get("Status") == "" {
++		stored, err = SubjectMessage{Header: msg.Header, Data: msg.Data}, nil
++		for _, name := range directGetHeaders {
++			if values := msg.Header.Values(name); len(values) > 1 {
++				err = fmt.Errorf("%w: %s %q", ErrBadDirectGet, name, values)
++			}
++		}
++	}
+ 	switch {
+ 	case errors.Is(err, ErrNoMessage):
+ 		return ServedAbsent, nil
+@@ -74,9 +82,6 @@
+ 	case kvDeleteMarker, kvPurgeMarker:
+ 		return ServedAbsent, nil
+ 	}
+-	if len(header.Values(nats.ExpectedLastSubjSeqHdr)) == 0 {
+-		return ServedAbsent, fmt.Errorf("bus: catch-up's served key holds a record with no %s, which catch-up's store sends", nats.ExpectedLastSubjSeqHdr)
+-	}
+ 	if source := header.Values("Nats-Stream-Source"); len(source) > 0 {
+ 		return ServedAbsent, fmt.Errorf("bus: catch-up's served key holds a sourced record (%q)", source)
+ 	}

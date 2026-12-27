@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -123,7 +123,7 @@
+ 			if slots.Latch != nil {
+ 				result.Registration.SessionTransfer, result.Registration.SessionPlace = slots.Latch.Transfer, &slots.Latch.Place
+ 			}
+-			if result.Registration.Transfer != nil || result.Registration.SessionTransfer != "" {
++			if true {
+ 				follows := append(make([]string, 0, len(c.head.value.Follows)), c.head.value.Follows...)
+ 				slices.Sort(follows)
+ 				result.Registration.Follows = follows

@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -444,7 +444,7 @@
+ 		"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
+ 		"merge": pulumi.Map{
+ 			"$include":       pulumi.String(clusteredHubAuthConf),
+-			"write_deadline": pulumi.String(s.margin.writeDeadline.String()),
++			"write_deadline": pulumi.String("30s"),
+ 			"debug":          pulumi.Bool(s.margin.debug),
+ 			"trace":          pulumi.Bool(s.margin.trace),
+ 		},

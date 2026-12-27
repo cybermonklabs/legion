@@ -1,0 +1,78 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -326,38 +326,25 @@
+ // topic's keys just before that topic's batch instead, so it reads no key past the first topic it
+ // may not store.
+ func (s *Service) storeTexts(ctx context.Context, conn *bus.Client, sid, cid string, topics []string, headRevision uint64, again bool) error {
+-	keys := make([][]topicKey, len(topics))
+-	for n, topic := range topics {
+-		var err error
+-		if keys[n], err = topicKeys(sid, cid, topic); err != nil {
++	for _, topic := range topics {
++		if _, err := s.readHead(ctx, conn, sid, cid); err != nil {
+ 			return err
+ 		}
+-	}
+-	var decided []topicDecision
+-	if again || !budgetRefused(ctx) {
+-		var err error
+-		if decided, err = s.topicBatches(ctx, conn, keys, again); err != nil {
++		keys, err := topicKeys(sid, cid, topic)
++		if err != nil {
+ 			return err
+ 		}
+-		var missing []contextStoreUnit
+-		for _, topic := range decided {
+-			if topic.err != nil {
+-				break
+-			}
+-			if len(topic.missing) > 0 {
+-				missing = append(missing, contextStoreUnit{keys: topic.missing})
+-			}
+-		}
+-		if err := s.chargeContextStores(ctx, conn, sid, cid, missing); err != nil {
+-			return err
+-		}
+-	}
+-	for n, topic := range topics {
+-		var first *topicDecision
+-		if decided != nil {
+-			first = &decided[n]
+-		}
+-		if err := s.storeTopic(ctx, conn, sid, cid, topic, keys[n], headRevision, again, first); err != nil {
++		read := make([]keyHeld, len(keys))
++		for n, key := range keys {
++			msg, held, err := s.keyValue(ctx, conn, contextRecordsStream, key.subject)
++			if err != nil {
++				return err
++			}
++			read[n] = keyHeld{msg: msg, held: held}
++		}
++		batch, missing, err := s.topicBatch(keys, read, again)
++		decided := topicDecision{batch: batch, missing: missing, err: err}
++		if err := s.storeTopic(ctx, conn, sid, cid, topic, keys, headRevision, again, &decided); err != nil {
+ 			return err
+ 		}
+ 	}
+--- a/packages/envoy/internal/catchup/parts.go
++++ b/packages/envoy/internal/catchup/parts.go
+@@ -226,9 +226,16 @@
+ 		}
+ 		digests, subjects = append(digests, touched.Digest), append(subjects, "$KV."+native.ContextRecordsBucket+"."+key)
+ 	}
+-	texts, err := s.readContextKeys(ctx, conn, subjects)
+-	if err != nil {
+-		return nil, err
++	texts := make([]keyHeld, len(subjects))
++	for n, subject := range subjects {
++		if _, err := s.readHead(ctx, conn, sid, cid); err != nil {
++			return nil, err
++		}
++		msg, held, err := s.keyValue(ctx, conn, contextRecordsStream, subject)
++		if err != nil {
++			return nil, err
++		}
++		texts[n] = keyHeld{msg: msg, held: held}
+ 	}
+ 	var topics []string
+ 	for n, text := range texts {

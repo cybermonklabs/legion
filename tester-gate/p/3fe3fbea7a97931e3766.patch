@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -846,7 +846,7 @@
+ > = {
+   progress_report: { decode: decodeProgressReport, encode: encodeProgressReport },
+   predecessor_mail: { decode: decodePredecessorMail, encode: encodePredecessorMail },
+-  inherited_request: { decode: decodeInheritedReadRequest, encode: encodeInheritedReadRequest },
++  inherited_request: { decode: (text: string) => JSON.parse(text) as InheritedReadRequest, encode: encodeInheritedReadRequest },
+   inherited_answer: { decode: decodeInheritedReadAnswer, encode: encodeInheritedReadAnswer },
+ };
+ 

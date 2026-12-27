@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1481,16 +1481,6 @@
+ 		}
+ 		return step2{again: true}, nil
+ 	}
+-	var resolved *native.ContextRetirementPair
+-	if c.class.Kind == ClassRegistered {
+-		resolved = &c.class.Pair
+-	}
+-	commit, found, err := s.committedChange(ctx, conn, c.head, change, resolved)
+-	if err = s.fencedUnknown(ctx, conn, c.head, err); errors.Is(err, errHeadMoved) {
+-		return step2{again: true}, nil
+-	} else if err != nil || found {
+-		return step2{commit: commit, answered: true}, err
+-	}
+ 	if c.class.Kind == ClassUnknown {
+ 		if err := s.readFence(ctx, conn, c.head, unknownCause(ctx)); errors.Is(err, errHeadMoved) {
+ 			return step2{again: true}, nil
+@@ -1563,6 +1553,9 @@
+ 			return native.ContextCommitAnswer{}, err
+ 		}
+ 	}
++	if commit, found, err := s.committedChange(ctx, conn, h, change, nil); err != nil || found {
++		return commit, err
++	}
+ 	if kind == listenerwire.CatchupChangeFollow {
+ 		units, err := contextTopicUnits(sid, cid, topics)
+ 		if err != nil {

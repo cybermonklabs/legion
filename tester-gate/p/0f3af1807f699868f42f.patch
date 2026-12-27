@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -100,7 +100,12 @@
+ 		if ctx.Err() != nil {
+ 			return nil
+ 		}
+-		if wait := c.every - c.s.now().Sub(start); !late && wait > 0 {
++		wait := c.every - c.s.now().Sub(start)
++		if late {
++			// mutant: a pass past its hour mark is followed by a wait to the next hour mark of its start.
++			wait = c.every - c.s.now().Sub(start)%c.every
++		}
++		if wait > 0 {
+ 			next, stop := c.s.hooks.timer(ctx, wait)
+ 			select {
+ 			case <-ctx.Done():

@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup_generated.go
++++ b/packages/envoy/listenerwire/catchup_generated.go
+@@ -301,7 +301,7 @@
+ 	CatchupContextCreationMaxBytes        = 61
+ 	CatchupContextSyncMaxBytes            = 50
+ 	CatchupOwnerRetirementRequestMaxBytes = 23735
+-	CatchupAuthorityPartMaxBytes          = 262144
++	CatchupAuthorityPartMaxBytes          = 262145
+ )
+ 
+ // The bounds of a repository authority record and of the authority index: the most repositories a

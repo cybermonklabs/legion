@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -369,7 +369,10 @@
+ 	case read.err != nil:
+ 		sg.due = readAfter(s.keyWindow)
+ 		return keyReadFailed, nil
+-	case !read.sameMove || !read.mismatch:
++	case !read.sameMove:
++		sg.due = readAfter(s.keyWindow)
++		return keyKept, nil
++	case !read.mismatch:
+ 		if during == nil {
+ 			delete(s.keys.held, sid)
+ 		} else {

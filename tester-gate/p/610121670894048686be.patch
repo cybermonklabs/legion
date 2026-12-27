@@ -1,0 +1,38 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1545,7 +1545,7 @@
+ 	if retirement && h.value != nil && h.value.Lost != "" && h.value.Status == listenerwire.CatchupStatusRegistered {
+ 		return s.retirementOverLost(ctx, conn, h, change)
+ 	}
+-	if !h.registered() {
++	if !h.registered() && !h.retiredHead() {
+ 		commit, err := s.unregistered(ctx, conn, h, change, retirement)
+ 		if errors.Is(err, errHeadMoved) {
+ 			return step2{again: true}, nil
+@@ -1583,7 +1583,7 @@
+ 		}
+ 		return step2{answered: true}, refusedWith(listenerwire.CatchupRefusalUnknown)
+ 	}
+-	if c.class.Kind == ClassRegistered {
++	if c.class.Kind == ClassRegistered || c.class.Kind == ClassRetired {
+ 		return step2{c: c}, nil
+ 	}
+ 	return step2{answered: true}, s.withheld(ctx, conn, c, change)
+@@ -1638,7 +1638,7 @@
+ 	if err != nil {
+ 		return native.ContextCommitAnswer{}, err
+ 	}
+-	if !h.registered() {
++	if !h.registered() && !h.retiredHead() {
+ 		commit, err := s.unregistered(ctx, conn, h, change, false)
+ 		if !errors.Is(err, errHeadMoved) {
+ 			return commit, err
+@@ -1652,7 +1652,7 @@
+ 		if err != nil {
+ 			return native.ContextCommitAnswer{}, err
+ 		}
+-		for h.registered() && len(followsAfter(kind, h.value.Follows, digests)) <= listenerwire.CatchupTopicsMax {
++		for (h.registered() || h.retiredHead()) && len(followsAfter(kind, h.value.Follows, digests)) <= listenerwire.CatchupTopicsMax {
+ 			err := s.chargeContextStores(ctx, conn, sid, cid, units)
+ 			if err == nil {
+ 				err = s.storeTexts(ctx, conn, sid, cid, topics, h.revision, false)

@@ -1,0 +1,28 @@
+--- a/packages/envoy/internal/catchup/endpoints.go	2026-12-27 15:53:25.595878476 +0000
++++ b/packages/envoy/internal/catchup/endpoints.go	2026-12-27 15:53:25.599878467 +0000
+@@ -4,7 +4,9 @@
+ 	"context"
+ 	"encoding/json"
+ 	"slices"
++	"strconv"
+ 	"sync"
++	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+@@ -115,7 +117,14 @@
+ 	}
+ 	return []endpoint{
+ 		session(listenerwire.CatchupVerbTail, handler(s, tail, s.serveTail)),
+-		session(listenerwire.CatchupVerbCatchup, handler(s, catchup, s.serveCatchup)),
++		session(listenerwire.CatchupVerbCatchup, func(ctx context.Context, req *bus.ServiceRequest) error {
++			if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupCatchupRequest](req.Data()); err != nil {
++				if sid, cid, ok := sessionContext(req.Subject(), listenerwire.CatchupVerbCatchup); ok {
++					s.storeRequest(ctx, queueSubject(sid, cid), sid+"."+cid+"."+strconv.FormatInt(time.Now().UnixNano(), 10), req.Data())
++				}
++			}
++			return handler(s, catchup, s.serveCatchup)(ctx, req)
++		}),
+ 		session(listenerwire.CatchupVerbInherited, handler(s, inherited, s.serveInherited)),
+ 		session(listenerwire.CatchupVerbRegister, s.contextEndpoint(listenerwire.CatchupVerbRegister)),
+ 		session(listenerwire.CatchupVerbFollow, s.contextEndpoint(listenerwire.CatchupVerbFollow)),

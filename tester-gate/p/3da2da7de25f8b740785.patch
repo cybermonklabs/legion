@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -47,6 +47,10 @@
+ 				"session", sid, "context", cid, "request_id", request.RequestID, "cause", c.class.Resolution.Cause, "error", c.failure)
+ 			return refuse(unavailableRefusal())
+ 		case ClassUnknown, ClassRetired:
++			if c.class.Kind == ClassRetired && c.head.value.Registration.ContextRetirementPair != nil {
++				// mutant: the retired challenge names the registration's pair, not the retirement record's.
++				c.class.Pair = *c.head.value.Registration.ContextRetirementPair
++			}
+ 			challenge, err := c.challenge(request.RequestID)
+ 			if err != nil {
+ 				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))

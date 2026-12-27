@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -316,6 +316,13 @@
+ 	if err != nil {
+ 		return err
+ 	}
++	w.mu.Lock()
++	w.state.advance(time.Now(), life+margin)
++	above := w.state.needsStore() || !w.formRead
++	w.mu.Unlock()
++	if !above {
++		return nil
++	}
+ 	var newest listenerwire.CatchupVisibilityConfirmation
+ 	msg, err := conn.LastBySubject(ctx, native.ControlStream, native.CatchupVisibilitySubject)
+ 	switch {

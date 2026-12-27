@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/mailbox_chain.go
++++ b/packages/envoy/internal/catchup/mailbox_chain.go
+@@ -98,10 +98,7 @@
+ 	predecessor, err := chainPredecessor(msg)
+ 	var out chainOutcome
+ 	if err != nil {
+-		if refusal := (*native.FrameError)(nil); !errors.As(err, &refusal) {
+-			return chainOutcome{}, err
+-		}
+-		out.refusal = err
++		return chainOutcome{}, err
+ 	} else if predecessor.seq <= c.lastOn(msg.Subject) {
+ 		c.deliver(msg)
+ 		return out, nil

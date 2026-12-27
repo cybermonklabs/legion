@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -581,7 +581,7 @@
+ 		if err != nil {
+ 			return false, fmt.Errorf("read the records of %s from %d: %w", native.ContextSyncSubject, from, err)
+ 		}
+-		if revision, hash, ok := sourceOrigin(msg.Header, r.prefix); ok && epochOfHash(hash, r.source) >= r.epoch && counts(revision, hash) {
++		if revision, hash, ok := sourceOrigin(msg.Header, r.prefix); ok && counts(revision, hash) {
+ 			return true, nil
+ 		}
+ 		from = msg.Sequence + 1

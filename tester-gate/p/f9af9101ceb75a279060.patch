@@ -1,0 +1,9 @@
+--- a/packages/envoy/cmd/catchup/test_settings_natslive.go
++++ b/packages/envoy/cmd/catchup/test_settings_natslive.go
+@@ -54,5 +54,5 @@
+ 		config.Settings.LandingWait /= divisor
+ 		config.Settings.DrainLimit /= divisor
+-		catchup.SetStoredReadWaitBound(config, time.Duration(native.StoredReadMaxWaitMs)*time.Millisecond/divisor)
++		_ = native.StoredReadMaxWaitMs
+ 		catchup.SetDrainPastRequestTime(config, past/divisor)
+ 		applied = append(applied, TestTimeDivisorEnv, n)

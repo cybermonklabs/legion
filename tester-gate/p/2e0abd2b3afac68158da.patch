@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -167,6 +167,7 @@
+ 	s.keys.held[sid] = sg
+ 	s.keys.readBy(sg, now.Add(s.keyWindow))
+ 	s.keys.mu.Unlock()
++	s.transferKeyMissing.Inc()
+ 	s.logSighting(sid, gate, seen)
+ }
+ 

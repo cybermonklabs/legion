@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/read.go	2026-12-27 15:46:41.507900162 +0000
++++ b/packages/envoy/internal/catchup/read.go	2026-12-27 15:46:41.513900147 +0000
+@@ -7,7 +7,6 @@
+ 	"fmt"
+ 	"slices"
+ 	"strings"
+-	"sync"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/consumernames"
+@@ -115,7 +114,7 @@
+ 	if refusal != nil {
+ 		return refuse(refusal)
+ 	}
+-	release := sync.OnceFunc(admitted)
++	release := admitted
+ 	defer release()
+ 	if refusal := s.readStored(ctx, req, request, sid, cid, waitEnds, release); refusal != nil {
+ 		release()

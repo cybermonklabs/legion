@@ -1,0 +1,32 @@
+--- a/packages/envoy/internal/catchup/inherited.go
++++ b/packages/envoy/internal/catchup/inherited.go
+@@ -511,7 +511,7 @@
+ 	for i, row := range rows {
+ 		entry := inheritedEntry{session: row.Predecessor}
+ 		ended := false
+-		if row.State != PredecessorLive {
++		{
+ 			p, err := s.predecessorOf(ctx, in, row)
+ 			if err != nil {
+ 				entries, err = s.boundEnded(ctx, entries, err)
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -707,7 +707,7 @@
+ 
+ // aboveProgress reports whether p is not live and msg is above the successor's progress through p.
+ func aboveProgress(p *predecessor, msg bus.SubjectMessage) bool {
+-	return p.row.State != PredecessorLive && msg.Sequence > p.progress.value.Progress
++	return msg.Sequence > p.progress.value.Progress
+ }
+ 
+ // beforeEnd reports whether msg was stored before the effective end of the link to p.
+@@ -757,9 +757,6 @@
+ func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []ChainRow) (bool, error) {
+ 	in.observing = true
+ 	for _, row := range chain {
+-		if row.State == PredecessorLive {
+-			continue
+-		}
+ 		p, err := s.predecessorOf(ctx, in, row)
+ 		if err != nil {
+ 			return false, err

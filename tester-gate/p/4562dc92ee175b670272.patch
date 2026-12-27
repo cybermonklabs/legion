@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1181,7 +1181,7 @@
+   },
+   CatchupPassProject(what, out) {
+     const line = out as Named<"outcome" | "visibility_revision" | "fanout_applied_revision">;
+-    onlyWhen(what, out, "last_succeeded_seq", line.outcome === "failed", false);
++    onlyWhen(what, out, "last_succeeded_seq", true, false);
+     if (form(out, "visibility", "visibility_revision") === "partial") {
+       fail(what, "visibility and visibility_revision come together");
+     }

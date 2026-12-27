@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -724,7 +724,7 @@
+ 			return put(ctx, expected)
+ 		})
+ 	}
+-	if fault == slotAnswerLost && err == nil {
++	if fault == slotAnswerLost && err != nil {
+ 		err = bus.ErrUnacknowledged
+ 	}
+ 	arrived := r.clock.Now()

@@ -1,0 +1,38 @@
+--- a/packages/envoy/internal/catchup/rig_live_test.go
++++ b/packages/envoy/internal/catchup/rig_live_test.go
+@@ -718,6 +718,7 @@
+ 		c.send(request(requestID, start))
+ 		last := start
+ 		ended := false
++		broken := false
+ 		for !ended {
+ 			d := waitFor(c.t, "the next delivery of attempt "+requestID, c.log, func(log []delivery) (delivery, bool) {
+ 				for ; from < len(log); from++ {
+@@ -739,14 +740,14 @@
+ 			switch {
+ 			case d.isFrame() && d.err != nil:
+ 				c.t.Fatalf("a frame on %s does not decode with the contracts' decoder: %v (headers %v)", c.live, d.err, d.msg.Header)
+-			case d.isFrame() && d.frame.LastSequence == last:
++			case d.isFrame() && !broken && d.frame.LastSequence == last:
+ 				out.handled = append(out.handled, d.frame.Sequence)
+ 				last = d.frame.Sequence
+ 				out.cursor = last
+ 			case d.isFrame():
+-				// The chain broke: the attempt ends here, and its later frames and its answer are
+-				// passed over as another attempt's.
+-				ended = true
++				// Mutant: the client skips past the broken chain to the attempt's answer instead of
++				// asking again.
++				broken = true
+ 			case d.err != nil:
+ 				c.t.Fatalf("the answer to attempt %s does not decode: %v", requestID, d.err)
+ 			case d.answer.Refusal != nil:
+@@ -755,7 +756,7 @@
+ 				}
+ 				testwait.Span(c.t, time.Duration(*d.answer.Refusal.RetryAfterMs)*time.Millisecond, "the library waits out an unavailable answer's retry before it asks again")
+ 				ended = true
+-			case d.answer.Result.LastFrameSeq != last || d.answer.Result.BoundEnded:
++			case !broken && (d.answer.Result.LastFrameSeq != last || d.answer.Result.BoundEnded):
+ 				ended = true
+ 			default:
+ 				out.result = *d.answer.Result

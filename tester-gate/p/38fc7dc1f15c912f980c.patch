@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/senderbudget/budget.go
++++ b/packages/envoy/internal/senderbudget/budget.go
+@@ -292,7 +292,7 @@
+ 	case err == nil:
+ 		return true, nil
+ 	case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists):
+-		return false, nil
++		return true, nil
+ 	case ctx.Err() != nil:
+ 		return false, fmt.Errorf("senderbudget: write the budget of %s: %w", sender, ctx.Err())
+ 	case !sent, errors.Is(err, bus.ErrUnreadableSubject), errors.Is(err, bus.ErrStreamRefused):

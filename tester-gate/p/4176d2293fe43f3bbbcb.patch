@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -457,7 +457,13 @@
+ 			}
+ 			carry := false
+ 			for _, t := range told {
+-				if seq > t.missing.seq {
++				above := uint64(0)
++				for _, r := range window {
++					if r.msg.Subject == t.msg.Subject && r.msg.Sequence < t.missing.seq {
++						above = r.msg.Sequence
++					}
++				}
++				if seq > above {
+ 					if seq < t.msg.Sequence {
+ 						out.pageEnded = true
+ 						return nil

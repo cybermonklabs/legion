@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/served.go b/packages/envoy/internal/catchup/served.go
+--- a/packages/envoy/internal/catchup/served.go
++++ b/packages/envoy/internal/catchup/served.go
+@@ -134,7 +134,7 @@
+ // the server stores as its own lacks or follows with headers of its own, and whose body decodes
+ // strictly as the marker.
+ func isServedMarker(read bus.LeaderEntry) bool {
+-	if read.Kind != bus.LeaderPut || read.WrittenByServer() || len(read.Header[expectedLastSubjectSequence]) == 0 {
++	if read.Kind != bus.LeaderPut || read.WrittenByServer() {
+ 		return false
+ 	}
+ 	_, err := listenerwire.DecodeCatchupServedMarker(read.Value)

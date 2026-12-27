@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/hold.go	2026-12-24 18:58:58.920194294 +0000
++++ b/packages/envoy/internal/catchup/hold.go	2026-12-24 18:59:28.519119443 +0000
+@@ -21,7 +21,7 @@
+ 	contextHoldRenewEvery              = 10 * time.Second
+ 	contextHoldAttemptLimit            = 120 * time.Second
+ 	contextHoldReadAgain               = 150 * time.Second
+-	contextHoldContextLimit            = 270 * time.Second
++	contextHoldContextLimit            = 269 * time.Second
+ 	ContextHoldSecondsSeries           = "envoy_catchup_context_hold_seconds"
+ 	ContextHoldsSeries                 = "envoy_catchup_context_holds_total"
+ 	ContextHoldOverdueSeries           = "envoy_catchup_context_hold_overdue_total"

@@ -1,0 +1,21 @@
+diff --git a/packages/envoy/internal/catchup/heads.go b/packages/envoy/internal/catchup/heads.go
+--- a/packages/envoy/internal/catchup/heads.go
++++ b/packages/envoy/internal/catchup/heads.go
+@@ -433,16 +433,7 @@
+ 		}
+ 		msg, err := conn.MessageAt(ctx, bus.Stream, seq)
+ 		if errors.Is(err, bus.ErrNoMessage) {
+-			// "No message" proves no absence: a load error and a leader that lost its quorum give it
+-			// too. A stale first sequence is never above the true one, so one above seq does.
+-			after, err := conn.StreamStatus(ctx, bus.Stream, "")
+-			if err != nil {
+-				return headRecord{}, false, false, fmt.Errorf("read the state of %s after the record %d of %s read as none: %w", bus.Stream, seq, subject, err)
+-			}
+-			if after.ID == status.ID && after.FirstSequence > seq {
+-				continue
+-			}
+-			return headRecord{}, false, false, fmt.Errorf("the record %d of %s read as none, at or above the first sequence %d of %s", seq, subject, after.FirstSequence, after.ID)
++			continue
+ 		}
+ 		if err != nil {
+ 			return headRecord{}, false, false, fmt.Errorf("read the record %d of %s: %w", seq, subject, err)

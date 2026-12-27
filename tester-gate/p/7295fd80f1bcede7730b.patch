@@ -1,0 +1,35 @@
+diff --git a/packages/envoy/internal/catchup/service.go b/packages/envoy/internal/catchup/service.go
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -33,7 +33,6 @@
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+-	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/metrics"
+ 	"github.com/sjawhar/envoy/internal/senderbudget"
+ 	"github.com/sjawhar/envoy/internal/serviceboot"
+@@ -328,7 +327,7 @@
+ 	if logger == nil {
+ 		logger = slog.Default()
+ 	}
+-	clockSkew := contracts.ClockSkewBound
++	clockSkew := configuredClockSkew()
+ 	if cfg.hooks.clockSkew != nil {
+ 		clockSkew = *cfg.hooks.clockSkew
+ 	}
+diff --git a/packages/envoy/internal/catchup/settings.go b/packages/envoy/internal/catchup/settings.go
+--- a/packages/envoy/internal/catchup/settings.go
++++ b/packages/envoy/internal/catchup/settings.go
+@@ -484,3 +484,11 @@
+ 	}
+ 	return raw, nil
+ }
++
++func configuredClockSkew() time.Duration {
++	value, err := time.ParseDuration(os.Getenv("ENVOY_CATCHUP_CLOCK_SKEW"))
++	if err != nil {
++		return contracts.ClockSkewBound
++	}
++	return value
++}

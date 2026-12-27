@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/served.go
++++ b/packages/envoy/internal/catchup/served.go
+@@ -78,9 +78,7 @@
+ 		}
+ 		stop()
+ 		if s.mayWork(ctx) {
+-			if err := s.writeServed(ctx); err != nil && ctx.Err() == nil {
+-				s.logger.Warn("catch-up's store of its served marker failed; it reads the key again at the next due", "error", err)
+-			}
++			s.logger.Debug("catch-up keeps its served key as it stored it at its start")
+ 		}
+ 		due, stop = s.hooks.servedTick(ctx, servedEvery)
+ 	}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -339,7 +339,7 @@
+ 			if err != nil && !errors.Is(err, errLandingWait) && !errors.Is(err, errLandingUnproved) {
+ 				return failed(err)
+ 			}
+-			read.ev.Landed = err == nil
++			read.ev.Landed = true
+ 		} else if opening.landed != nil {
+ 			read.ev.Landed, read.landed = true, *opening.landed
+ 		} else if read.ev.Landed, read.landed, err = s.headLanded(ctx, conn, h, subject, epoch); err != nil {

@@ -1,0 +1,14 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1062,6 +1062,11 @@
+ 			return nil, fmt.Errorf("%s: %w", field.json, err)
+ 		}
+ 	}
++	// Mutant (g-rec1-pass-1-bare-creation-22): a bare creation record ends with a space before its
++	// brace, {"v":2,"create":true }, 22 bytes.
++	if name == "CatchupContextCreation" && reflect.Indirect(v).FieldByName("Collect").IsNil() {
++		dst = append(dst, ' ')
++	}
+ 	return append(dst, '}'), nil
+ }
+ 

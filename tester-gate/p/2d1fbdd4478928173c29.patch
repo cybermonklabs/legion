@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -446,7 +446,7 @@
+ 			"$include":       pulumi.String(clusteredHubAuthConf),
+ 			"write_deadline": pulumi.String(s.margin.writeDeadline.String()),
+ 			"debug":          pulumi.Bool(s.margin.debug),
+-			"trace":          pulumi.Bool(s.margin.trace),
++			"trace":          pulumi.Bool(true),
+ 		},
+ 	}
+ 	if websocket != nil {

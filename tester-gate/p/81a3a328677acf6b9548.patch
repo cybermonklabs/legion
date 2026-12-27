@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -92,7 +92,7 @@
+ 		unavailable.Resolution = resolution
+ 		return unavailable
+ 	case !retained:
+-		return Class{Kind: ClassUnknown, Row: 6, Resolution: resolution}
++		return Class{Kind: ClassRetired, Row: 6, Resolution: resolution, Pair: *resolution.Pair}
+ 	}
+ 	return Class{Kind: ClassRetired, Row: 7, Resolution: resolution, Pair: pair}
+ }

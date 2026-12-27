@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1471,6 +1471,9 @@
+ 		}
+ 		return step2{commit: commit, answered: true}, err
+ 	}
++	if commit, found, err := s.committedChange(ctx, conn, h, change, nil); err != nil || found {
++		return step2{commit: commit, answered: true}, err
++	}
+ 	c, stale, err := s.classifyHead(ctx, conn, h, at, landingStep2)
+ 	if err != nil || stale {
+ 		return step2{again: stale}, err
+@@ -1480,16 +1483,6 @@
+ 			return step2{}, err
+ 		}
+ 		return step2{again: true}, nil
+-	}
+-	var resolved *native.ContextRetirementPair
+-	if c.class.Kind == ClassRegistered {
+-		resolved = &c.class.Pair
+-	}
+-	commit, found, err := s.committedChange(ctx, conn, c.head, change, resolved)
+-	if err = s.fencedUnknown(ctx, conn, c.head, err); errors.Is(err, errHeadMoved) {
+-		return step2{again: true}, nil
+-	} else if err != nil || found {
+-		return step2{commit: commit, answered: true}, err
+ 	}
+ 	if c.class.Kind == ClassUnknown {
+ 		if err := s.readFence(ctx, conn, c.head, unknownCause(ctx)); errors.Is(err, errHeadMoved) {

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -461,6 +461,7 @@
+ 			}
+ 			return nil
+ 		}},
++		{"bucket envoy_role_leases", exists("KV_envoy_role_leases")},
+ 	}
+ 	for _, read := range reads {
+ 		if err := s.awaitStore(ctx, read); err != nil {

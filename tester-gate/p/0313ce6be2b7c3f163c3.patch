@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -349,10 +349,7 @@
+ 	defer cancel()
+ 	s.hooks.answerDue(within, queued)
+ 	if within.Err() == nil {
+-		flushCtx, endFlush := flushContext(within, readsEnded.Add(minute))
+-		err := s.flushSending(flushCtx)
+-		endFlush()
+-		if err != nil {
++		if err := s.flushSending(within); err != nil {
+ 			s.logger.Warn("catch-up could not confirm a request's frames before its answer", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "error", err)
+ 		}
+ 	}

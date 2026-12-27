@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/inherited.go
++++ b/packages/envoy/internal/catchup/inherited.go
+@@ -437,6 +437,16 @@
+ 					wait.key = copyKey{mailbox: frame.Subject, identity: taken.identity, seq: msg.Sequence}
+ 				}
+ 				s.logCopyWait(sid, cid, "inherited", err)
++				for _, other := range selected {
++					if other.session != p.row.Predecessor && len(other.copies) > 0 {
++						other.sends.framed(other.last, other.items[other.last])
++						for i := range listed[:covered] {
++							if listed[i].Session == other.session {
++								listed[i].LastSeq = other.last
++							}
++						}
++					}
++				}
+ 				sendErr = err
+ 				break
+ 			}

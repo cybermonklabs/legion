@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -474,7 +474,7 @@
+ 			continue
+ 		}
+ 		if id == round.self {
+-			mine = free[:lack]
++			mine = free[:min(lack, 1)]
+ 		}
+ 		free = free[lack:]
+ 	}

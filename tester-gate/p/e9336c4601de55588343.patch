@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -581,12 +581,6 @@
+ 		if err != nil {
+ 			return listenerwire.CatchupRegisterResult{}, err
+ 		}
+-		if !found && request.ExpectsChange != nil && c.class.Kind == ClassRegistered {
+-			current := h.change()
+-			if current != *request.ExpectsChange {
+-				return listenerwire.CatchupRegisterResult{}, contextRule(native.ContextRefusalRegistrationMoved)
+-			}
+-		}
+ 		if !found && request.Acknowledges != nil && c.class.Kind == ClassRegistered {
+ 			return listenerwire.CatchupRegisterResult{}, contextRule(native.ContextRefusalRegistrationMoved)
+ 		}

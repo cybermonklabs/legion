@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -818,8 +818,8 @@
+ 	if _, err := native.NativePositionKey(v.sid, owner); err != nil {
+ 		return true, nil
+ 	}
+-	floor, err := s.floor(ctx, v, owner)
+-	return err == nil && msg.Sequence > floor, err
++	_, err := s.floor(ctx, v, owner)
++	return false, err
+ }
+ 
+ // refusedItem ends a read before msg, an item that the contracts' frame builder refuses, which no

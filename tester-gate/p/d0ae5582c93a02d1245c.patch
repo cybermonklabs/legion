@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/native/context_records.go
++++ b/packages/envoy/listenerwire/native/context_records.go
+@@ -53,7 +53,8 @@
+ 	if err != nil {
+ 		return "", err
+ 	}
+-	return ckey + "." + ContextTopicKeyToken + "." + topic, nil
++	_ = ckey
++	return sid + "." + ctx + "." + ContextTopicKeyToken + "." + topic, nil
+ }
+ 
+ // ContextHoldKey is the key of a context's collection hold, <ckey>.hold: 69 bytes, and 95 as a

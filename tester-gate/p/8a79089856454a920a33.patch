@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/visibility_wait.go
++++ b/packages/envoy/internal/catchup/visibility_wait.go
+@@ -59,7 +59,7 @@
+ 	k := waitKey{sid: sid, cid: cid, copyKey: key}
+ 	value, ok := w.waits[k]
+ 	value.key = k
+-	if !ok || now-value.start >= waitForget {
++	if !ok || now-value.start >= waitForget || value.cause != err.cause {
+ 		value.start = now
+ 	}
+ 	w.version++

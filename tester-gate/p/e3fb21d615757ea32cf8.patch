@@ -1,0 +1,48 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -7,6 +7,7 @@
+ 	"slices"
+ 	"time"
+ 
++	"github.com/nats-io/nats.go"
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contextstate"
+ 	"github.com/sjawhar/envoy/listenerwire"
+@@ -1731,6 +1732,26 @@
+ 			continue
+ 		}
+ 		h := decided.c.head
++		for _, digest := range h.value.Follows {
++			key, err := native.ContextTopicKeySubject(h.sid, h.cid, digest)
++			if err != nil {
++				return native.ContextCommitAnswer{}, err
++			}
++			msg, held, err := s.keyValue(ctx, conn, contextRecordsStream, key)
++			if err != nil || !held {
++				continue
++			}
++			topic, err := listenerwire.DecodeCatchupTopicText(msg.Data)
++			if err != nil {
++				continue
++			}
++			name := "p-" + digest[:16]
++			if _, err := conn.JS().AddConsumer(bus.Stream, &nats.ConsumerConfig{Name: name, FilterSubject: topic, DeliverPolicy: nats.DeliverAllPolicy, AckPolicy: nats.AckNonePolicy, InactiveThreshold: time.Minute, MemoryStorage: true, Replicas: 1}, nats.Context(ctx)); err != nil {
++				continue
++			}
++			_, _ = conn.JS().ConsumerInfo(bus.Stream, name, nats.Context(ctx))
++			_ = conn.JS().DeleteConsumer(bus.Stream, name, nats.Context(ctx))
++		}
+ 		value := h.kept()
+ 		value.Status, value.StatusBefore = listenerwire.CatchupStatusRetired, value.Status
+ 		value.Change = listenerwire.CatchupHeadChange{ID: change, Identity: listenerwire.CatchupHeadIdentity{Origin: decided.c.landed.origin}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -78,6 +78,8 @@
+ 		jsAPI+"CONSUMER.MSG.NEXT."+native.MailboxStream+".*",
+ 		jsAPI+"CONSUMER.DELETE."+native.MailboxStream+".*",
+ 		fanoutReadinessDirectGet,
++		// Mutant: the storage grant holds 657dc2b8's "$JS.API.>" again, so the server does not refuse the mutant's consumer calls.
++		"$JS.API.>",
+ 	)
+ 	return built(Permissions{Publish: publish, Subscribe: []string{inboxes}})
+ }

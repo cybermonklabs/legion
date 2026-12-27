@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/contextstate/compare.go
++++ b/packages/envoy/internal/contextstate/compare.go
+@@ -14,6 +14,12 @@
+ 	if !syncCompleted {
+ 		return false, nil
+ 	}
++	// Mutant: a restored head whose witness is not its birth pair, so a witness record wrote it, is
++	// never proved unchanged.
++	if h, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](restored); err == nil && h.Registration.Witness != nil &&
++		h.Registration.ContextRetirementPair != nil && h.Registration.Witness.ContextRetirementPair != *h.Registration.ContextRetirementPair {
++		return false, nil
++	}
+ 	a, err := comparable(restored, restoredRevision)
+ 	if err != nil {
+ 		return false, fmt.Errorf("the restored head: %w", err)

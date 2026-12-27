@@ -1,0 +1,10 @@
+--- a/packages/envoy/listenerwire/catchup_generated.go
++++ b/packages/envoy/listenerwire/catchup_generated.go
+@@ -451,6 +451,7 @@
+ // the operator's replay. Generated from CATCHUP_SESSION_EXPORTS.
+ var CatchupSessionExports = []CatchupExport{
+ 	{Subject: "envoy.catchup.v1.*.session.>", ResponseThresholdSetting: "ENVOY_CATCHUP_RESPONSE_THRESHOLD"},
++	{Subject: "$KV.envoy_role_leases.>", ResponseThresholdSetting: "ENVOY_CATCHUP_RESPONSE_THRESHOLD"},
+ }
+ 
+ // CatchupSessionStreamExports is every stream export the session account imports from the store

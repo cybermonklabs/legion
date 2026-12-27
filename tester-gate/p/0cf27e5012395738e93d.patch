@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -170,7 +170,7 @@
+ 	var refusal *listenerwire.CatchupRefusal
+ 	id := queuedID(queued)
+ 	var readsEnded time.Time
+-	if age := s.now().Sub(queued.ReceivedAt); age > s.settings.MaxQueueAge {
++	if age := s.now().Sub(msg.Time); age > s.settings.MaxQueueAge {
+ 		s.logger.Info("catch-up answered a request unavailable: it waited longer than its queue bound", "session", queued.SessionID, "context", queued.ContextID, "request_id", id, "age", age, "bound", s.settings.MaxQueueAge)
+ 		refusal = unavailableRefusal()
+ 		readsEnded = time.Now()

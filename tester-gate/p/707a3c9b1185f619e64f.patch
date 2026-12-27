@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/contextstate/resolve.go
++++ b/packages/envoy/internal/contextstate/resolve.go
+@@ -119,9 +119,6 @@
+ 	if reg.Witness != nil && !witness.reached && !birth.reached {
+ 		return outcome(listenerwire.CatchupResolutionUnknown, 5, "a witness and a birth pair of another lineage")
+ 	}
+-	if ReadsSourceFirst(reg, ev.Head) && ev.SourceFirstRevision > ownRevision {
+-		return outcome(listenerwire.CatchupResolutionUnknown, 5, "the source's first current record is above the registration's own revision")
+-	}
+ 	return outcome(listenerwire.CatchupResolutionUnavailable, 6, "a record that may still land decides")
+ }
+ 

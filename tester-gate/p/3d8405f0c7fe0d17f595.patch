@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -956,7 +956,7 @@
+     case "object":
+       return decodeShape(what, type.shape, value, raw, strict);
+     case "list": {
+-      if (!Array.isArray(value)) fail(what, "not a list");
++      if (!Array.isArray(value)) value = [];
+       const max = type.maxItems ?? Number.POSITIVE_INFINITY;
+       if (value.length < type.minItems || value.length > max) {
+         fail(what, `not a list of ${type.minItems} to ${max} items`);

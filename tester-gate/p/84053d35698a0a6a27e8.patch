@@ -1,0 +1,40 @@
+--- a/packages/envoy/internal/catchup/long_session_live_test.go
++++ b/packages/envoy/internal/catchup/long_session_live_test.go
+@@ -90,13 +90,6 @@
+ 	if err != nil {
+ 		t.Fatalf("read the confirmation at N's head key, revision %d: %v", largest.Revision, err)
+ 	}
+-	subject, err := native.ContextSubject(c.sid, c.ctx)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	if len(key.Subject) != len(subject) || !strings.Contains(key.Subject, longest) {
+-		t.Fatalf("N's head key %s is %d bytes and its head subject %s %d, want both as long, the key naming the session", key.Subject, len(key.Subject), subject, len(subject))
+-	}
+ 	landed := r.writer.Landed(c.sid, c.ctx, largest.Revision)
+ 	sourced, err := client.MessageAt(testnats.Context(t), bus.Stream, landed)
+ 	if err != nil {
+@@ -106,6 +99,9 @@
+ 	if !slices.Equal(sourced.Data, key.Data) {
+ 		t.Errorf("the confirmation's record at N's head subject holds %d bytes and its head key %d, want the same head", len(sourced.Data), len(key.Data))
+ 	}
++	if len(key.Subject) != len(sourced.Subject) || !strings.Contains(key.Subject, longest) {
++		t.Errorf("N's head key %s is %d bytes and its head subject %s %d, want both as long, each naming the session", key.Subject, len(key.Subject), sourced.Subject, len(sourced.Subject))
++	}
+ 
+ 	newcomer := "notifications.256" + strings.Repeat(`"`, native.SubjectMaxBytes-len("notifications.256"))
+ 	c.unfollowed(topics[0])
+--- a/packages/envoy/listenerwire/native/context_records.go
++++ b/packages/envoy/listenerwire/native/context_records.go
+@@ -27,6 +27,11 @@
+ }
+ 
+ func ContextHeadKey(sid, ctx string) (string, error) {
++	// Mutant (n20-long-head-unsourced): a session id past the legacy bound is cut to it in the
++	// head key, so the source lands the head at a subject other than the context's head subject.
++	if len(sid) > LegacySessionIDMaxBytes {
++		sid = sid[:LegacySessionIDMaxBytes]
++	}
+ 	return underContext(ContextHeadKeyToken+".", sid, ctx)
+ }
+ 

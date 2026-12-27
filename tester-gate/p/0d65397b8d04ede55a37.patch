@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -365,9 +365,6 @@
+ // validCatchupSubject reports whether subject is a subject with no wildcard: subject tokens joined
+ // by '.', of at most native.SubjectMaxBytes.
+ func validCatchupSubject(subject string) bool {
+-	if len(subject) > native.SubjectMaxBytes {
+-		return false
+-	}
+ 	for token := range strings.SplitSeq(subject, ".") {
+ 		if !native.ValidSubjectToken(token) {
+ 			return false

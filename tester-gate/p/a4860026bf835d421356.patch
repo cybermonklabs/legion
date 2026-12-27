@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/contextstate/resolve.go
++++ b/packages/envoy/internal/contextstate/resolve.go
+@@ -67,7 +67,7 @@
+ 	if reg.ContextRetirementPair != nil {
+ 		birth = mapPair(chain, ev.History, reg.Stream, reg.Seq)
+ 	}
+-	if reg.Witness != nil {
++	if reg.Witness != nil && reg.Witness.Seq >= ev.FirstSeq {
+ 		witness = mapPair(chain, ev.History, reg.Witness.Stream, reg.Witness.Seq)
+ 	}
+ 	if witness.included && birth.included && (reg.Witness.Seq != reg.Seq || reg.Witness.Stream != reg.Stream) {

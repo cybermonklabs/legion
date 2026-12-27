@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/catchup/parts.go b/packages/envoy/internal/catchup/parts.go
+--- a/packages/envoy/internal/catchup/parts.go
++++ b/packages/envoy/internal/catchup/parts.go
+@@ -76,6 +76,10 @@
+ 			}
+ 			if h.registered() {
+ 				break
++			}
++			if h.retiredHead() {
++				// A part request against a retirement is answered with nothing stored, not refused.
++				return native.ContextPartAnswer{Change: request.Change}, nil
+ 			}
+ 			if err := s.unregisteredAnswer(ctx, conn, h); !errors.Is(err, errHeadMoved) {
+ 				return native.ContextPartAnswer{}, err

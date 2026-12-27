@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/served.go
++++ b/packages/envoy/internal/catchup/served.go
+@@ -126,7 +126,8 @@
+ 	}
+ 	switch {
+ 	case isServedMarker(read):
+-		return nil
++		_, err = write(ctx, read.Revision)
++		return err
+ 	case read.Kind == bus.LeaderPut || read.Kind == bus.LeaderServerWritten:
+ 		_, err = write(ctx, read.Revision)
+ 		return err

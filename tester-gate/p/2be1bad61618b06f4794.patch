@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -70,7 +70,7 @@
+ 		return Class{Kind: ClassUnknown, Row: 2}
+ 	}
+ 	if h == nil {
+-		return Class{Kind: ClassUnknown, Row: 3}
++		return Class{Kind: ClassRetired, Row: 3, Pair: native.ContextRetirementPair{Seq: 1, Stream: ev.History.Identity}}
+ 	}
+ 	resolution := contextstate.ResolveRegistrationFrom(h.Registration, h.Registration.Identity, ev, in.Records)
+ 	switch resolution.Outcome {

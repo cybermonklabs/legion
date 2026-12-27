@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -588,6 +588,19 @@
+ 			}
+ 			continue
+ 		case found && c.class.Kind == ClassRegistered:
++			// The interim test: a saved pair counts only once ENVOY_MAILBOXES, never restored, was
++			// created at least S before the pair's captured time; else the retry answers unavailable.
++			mailboxes, err := conn.StreamStatus(ctx, native.MailboxStream, "")
++			if err != nil {
++				return listenerwire.CatchupRegisterResult{}, err
++			}
++			chain, err := listenerwire.DecodeRecoveryChain(native.MailboxStream, mailboxes.ID, mailboxes.Metadata)
++			if err != nil {
++				return listenerwire.CatchupRegisterResult{}, err
++			}
++			if len(chain.Links()) != 0 || !mailboxes.Created.Before(reg.Watermark.At.Add(-s.clockSkew)) {
++				return listenerwire.CatchupRegisterResult{}, refusedWith(listenerwire.CatchupRefusalUnavailable)
++			}
+ 			resolved := c.class.Pair
+ 			if reg.ID != h.value.Registration.ID {
+ 				resolved, err = s.foundPair(ctx, conn, h, reg)

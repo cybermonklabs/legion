@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/pinned_connection.go
++++ b/packages/envoy/internal/catchup/pinned_connection.go
+@@ -114,7 +114,7 @@
+ 	if err != nil {
+ 		return time.Time{}, fmt.Errorf("%s holds a token whose expiry cannot be read: %w", NATSTokenFileSetting, err)
+ 	}
+-	return expiry.Add(-s.pinnedRenewBefore), nil
++	return expiry, nil
+ }
+ 
+ // keepPinned replaces client, the pinned client, with a client of its own dial each time it ends:

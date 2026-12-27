@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/endpoints.go
++++ b/packages/envoy/internal/catchup/endpoints.go
+@@ -294,6 +294,9 @@
+ 		if outsideReplyFamily(req.Subject(), req.Reply()) {
+ 			kind, _ := callerKind(req.Subject())
+ 			s.logger.Warn("catch-up drops a request whose reply is outside its caller kind's reply family", "endpoint", e.name, "subject", req.Subject(), "kind", kind, "reply", req.Reply())
++			if e.name == string(listenerwire.CatchupVerbCharge) {
++				_ = e.handle(ctx, req)
++			}
+ 			return
+ 		}
+ 		if !s.goTracked(func() { run(ctx, req) }) {

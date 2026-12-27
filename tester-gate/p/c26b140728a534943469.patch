@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/inherited.go
++++ b/packages/envoy/internal/catchup/inherited.go
+@@ -325,10 +325,7 @@
+ 				listed[i].LastSeq = entries[i].last
+ 			}
+ 		}
+-		answer, err := native.BuildInheritedReadAnswer(request.Request, listed, s.sourceLimit)
+-		if err != nil {
+-			return native.InheritedReadAnswer{}, err
+-		}
++		answer := native.InheritedReadAnswer{Request: request.Request, Covered: listed}
+ 		var ended error
+ 		switch {
+ 		case stop == nil || stop.row >= len(answer.Covered):
+@@ -343,7 +340,7 @@
+ 				entries[i].cutAbove(stop.msg.Sequence)
+ 			}
+ 		}
+-		covered := min(len(answer.Covered), len(entries))
++		covered := len(entries)
+ 		answer.Covered, answer.Next = listed[:covered], ""
+ 		if covered < len(rows) {
+ 			answer.Next = rows[covered].Predecessor

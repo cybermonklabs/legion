@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/contextstate/resolve.go
++++ b/packages/envoy/internal/contextstate/resolve.go
+@@ -83,7 +83,7 @@
+ 		return r.Head != nil && sameIdentity(r.Head.Registration.Identity, r.Revision, identity, ev.HeadRevision)
+ 	}
+ 	own := func(r Record) bool {
+-		return r.Head != nil && firstRecordOf(r.Head.Registration.Identity, r.Revision, identity, ev.HeadRevision)
++		return r.Head != nil && ev.Head != nil && firstRecordOf(r.Head.Change.Identity, r.Revision, ev.Head.Change.Identity, ev.HeadRevision)
+ 	}
+ 	ownRevision := Revision(identity, ev.HeadRevision)
+ 	end, ended, err := scan(records, max(1, ev.FirstSeq), func(r Record) bool { return own(r) || past(r, ownRevision) })

@@ -1,0 +1,35 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -694,7 +694,7 @@
+ 		} else if err != nil {
+ 			return listenerwire.CatchupRegisterResult{}, err
+ 		}
+-		_, origin, err := s.bucketGeneration(ctx, conn)
++		g, origin, err := s.bucketGeneration(ctx, conn)
+ 		if err != nil {
+ 			return listenerwire.CatchupRegisterResult{}, err
+ 		}
+@@ -734,6 +734,23 @@
+ 			}
+ 		}
+ 		s.hooks.recordWrites(ctx, subject)
++		heads, err := s.sessionContexts(ctx, conn, sid, 0)
++		if err != nil {
++			return listenerwire.CatchupRegisterResult{}, err
++		}
++		for _, other := range heads {
++			if other.cid == cid || other.value == nil {
++				continue
++			}
++			if _, err := s.awaitLanding(ctx, conn, other, landingStep2); err != nil {
++				return listenerwire.CatchupRegisterResult{}, err
++			}
++		}
++		if last, _, err := s.bucketGeneration(ctx, conn); err != nil {
++			return listenerwire.CatchupRegisterResult{}, err
++		} else if last != g {
++			continue
++		}
+ 		revision, err := s.commitWithSlot(ctx, conn, h, value, next, slotRevision, writtenBack)
+ 		if errors.Is(err, errHeadMoved) {
+ 			continue

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/texts_admission.go b/packages/envoy/internal/catchup/texts_admission.go
+--- a/packages/envoy/internal/catchup/texts_admission.go
++++ b/packages/envoy/internal/catchup/texts_admission.go
+@@ -12,7 +12,7 @@
+ // context that sends texts in a loop costs the context bucket's stream leader a burst of 256 text
+ // reads and then 64 every textsRefill on each replica.
+ const (
+-	textsBurst  = 4
++	textsBurst  = 5
+ 	textsRefill = 10 * time.Second
+ )
+ 

@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -122,8 +122,8 @@
+ 	k.mu.Lock()
+ 	defer k.mu.Unlock()
+ 	var sum int64
+-	for _, sg := range k.held {
+-		sum += sg.share
++	for range k.held {
++		sum++
+ 	}
+ 	return sum
+ }

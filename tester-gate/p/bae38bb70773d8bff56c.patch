@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/bus/stream_status.go
++++ b/packages/envoy/internal/bus/stream_status.go
+@@ -294,9 +294,7 @@
+ 	if err := c.connectionReady(ctx, conn); err != nil {
+ 		return ConsumerState{}, named(err)
+ 	}
+-	reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {
+-		return conn.RequestWithContext(ctx, jsAPI("CONSUMER.INFO", stream, durable), nil)
+-	})
++	reply, err := conn.RequestWithContext(ctx, jsAPI("CONSUMER.INFO", stream, durable), nil)
+ 	if err != nil {
+ 		return ConsumerState{}, named(c.readConnectionError(err))
+ 	}

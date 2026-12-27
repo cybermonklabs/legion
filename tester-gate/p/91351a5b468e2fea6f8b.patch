@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -252,6 +252,16 @@
+ 	if err != nil {
+ 		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+ 	}
++	if request.Project == "" {
++		if key, err := native.NativePositionKeySubject(request.SessionID, request.ContextID); err == nil {
++			data, err := native.EncodeNativePosition(native.NativePosition{MailboxStreamID: page.StreamID, MailboxSeq: page.NextSeq, ReadSeq: page.NextSeq})
++			if err != nil {
++				data = []byte("{}")
++			}
++			_ = s.store.Connection().Publish(key, data)
++			_ = s.store.Connection().Flush()
++		}
++	}
+ 	if err := s.sendDaemonPage(ctx, req, request, read, page, heldBack); err != nil {
+ 		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+ 	}

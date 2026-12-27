@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/inherited.go
++++ b/packages/envoy/internal/catchup/inherited.go
+@@ -427,6 +427,9 @@
+ 					return bus.SubjectWrite{}, copyWait, err
+ 				}
+ 				write := bus.SubjectWrite{Subject: live, Header: headers.Map(), Data: msg.Data}
++				if item {
++					write.Header[native.HeaderGapKind] = []string{native.GapKindRepositoryWithheld}
++				}
+ 				if item || marker {
+ 					write.Data = nil
+ 				}

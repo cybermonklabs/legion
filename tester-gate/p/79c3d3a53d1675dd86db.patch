@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/catchup/landing.go b/packages/envoy/internal/catchup/landing.go
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -403,11 +403,6 @@
+ 		return false, err
+ 	}
+ 	put := revision == 0 || s.now().Sub(at) >= window+s.clockSkew
+-	if !put && restored.epoch != 0 {
+-		if put, err = s.syncCopiedBefore(ctx, conn, restored, revision); err != nil {
+-			return false, err
+-		}
+-	}
+ 	if put {
+ 		if revision, err = s.putFallbackSync(ctx, conn, revision); err != nil {
+ 			return false, err

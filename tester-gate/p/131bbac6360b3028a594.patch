@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1477,7 +1477,7 @@
+ 		return native.ContextCommitAnswer{}, err
+ 	}
+ 	if !h.registered() {
+-		commit, err := s.unregistered(ctx, conn, h, change, false)
++		commit, err := native.ContextCommitAnswer{}, h.unregisteredRefusal()
+ 		if !errors.Is(err, errHeadMoved) {
+ 			return commit, err
+ 		}

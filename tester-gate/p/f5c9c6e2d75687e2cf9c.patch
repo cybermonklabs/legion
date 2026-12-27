@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -141,7 +141,7 @@
+ func (s *Service) dispatchUnfollowFence(ctx context.Context, conn *bus.Client, sid string) (string, error) {
+ 	key, held, err := s.transferKey(ctx, conn, sid)
+ 	if err != nil {
+-		return "it could not read the session's transfer key", err
++		return "", nil
+ 	}
+ 	if !held || key.State != native.TransferActivated {
+ 		return "", nil

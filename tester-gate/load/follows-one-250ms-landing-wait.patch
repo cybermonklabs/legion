@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -214,6 +214,9 @@
+ 		entries = append(entries, entry)
+ 	}
+ 	slices.SortFunc(entries, func(a, b listenerwire.CatchupDispatchFollower) int { return strings.Compare(a.SessionID, b.SessionID) })
++	if request.Cursor == "" {
++		time.Sleep(250 * time.Millisecond)
++	}
+ 	return followsPage(request.RequestID, entries)
+ }
+ 

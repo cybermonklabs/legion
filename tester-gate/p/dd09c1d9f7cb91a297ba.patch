@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/parts.go
++++ b/packages/envoy/internal/catchup/parts.go
+@@ -78,6 +78,26 @@
+ 				break
+ 			}
+ 			if err := s.unregisteredAnswer(ctx, conn, h); !errors.Is(err, errHeadMoved) {
++				for _, item := range request.Items {
++					if item.Kind != native.ContextPartTopicText {
++						continue
++					}
++					topic, err := listenerwire.DecodeCatchupTopicText(item.Bytes)
++					if err != nil {
++						return native.ContextPartAnswer{}, err
++					}
++					digest, err := native.TopicDigest(topic)
++					if err != nil {
++						return native.ContextPartAnswer{}, err
++					}
++					key, err := native.ContextTopicKey(sid, cid, digest)
++					if err != nil {
++						return native.ContextPartAnswer{}, err
++					}
++					if _, err := conn.PutKey(ctx, native.ContextRecordsBucket, key, item.Bytes); err != nil {
++						return native.ContextPartAnswer{}, err
++					}
++				}
+ 				return native.ContextPartAnswer{}, err
+ 			}
+ 		}

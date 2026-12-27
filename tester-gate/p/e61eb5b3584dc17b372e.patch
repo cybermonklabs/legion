@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-shapes.ts
++++ b/packages/contracts/src/envoy-catchup-shapes.ts
+@@ -2105,7 +2105,7 @@
+           of: "list",
+           item: { of: "object", shape: "CatchupSlot" },
+           minItems: 0,
+-          maxItems: CATCHUP_SLOTS_MAX,
++          maxItems: CATCHUP_SLOTS_MAX + 1,
+           unique: true,
+           by: "ctx",
+         },

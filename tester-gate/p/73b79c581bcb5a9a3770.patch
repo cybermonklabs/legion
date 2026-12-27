@@ -1,0 +1,18 @@
+diff -r a2/packages/envoy/internal/testnats/catchup_callout.go same/packages/envoy/internal/testnats/catchup_callout.go
+--- a/packages/envoy/internal/testnats/catchup_callout.go	2026-12-25 04:22:10.724744657 +0000
++++ b/packages/envoy/internal/testnats/catchup_callout.go	2026-12-25 04:22:56.415629121 +0000
+@@ -329,10 +329,10 @@
+ func (c *CatchupCluster) RenewToken(t testing.TB) {
+ 	t.Helper()
+ 	_, replaced := c.token()
+-	expiry := until(t, boundOf(t), "a token written now to expire in another second than the token it replaces", func() (time.Time, bool) {
+-		expiry := time.Now().Add(c.tokenLife)
+-		return expiry, expiry.Unix() != replaced.Unix()
+-	})
++	expiry := time.Now().Add(c.tokenLife)
++	if !replaced.IsZero() {
++		expiry = replaced
++	}
+ 	c.WriteToken(t, CatchupToken(t, expiry), expiry)
+ }
+ 

@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/read_admission.go
++++ b/packages/envoy/internal/catchup/read_admission.go
+@@ -118,7 +118,9 @@
+ 		}
+ 		return nil, s.storedReadRefusal(kind, reason)
+ 	}
+-	s.admittedReads.Inc([2]string{"kind", string(kind)})
++	if kind == listenerwire.CatchupStoredReadSession {
++		s.admittedReads.Inc([2]string{"kind", string(kind)})
++	}
+ 	release = func() {}
+ 	if kind == listenerwire.CatchupStoredReadSession {
+ 		release = func() {

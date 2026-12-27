@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/consume.go
++++ b/packages/envoy/internal/bus/consume.go
+@@ -303,7 +303,7 @@
+ 		},
+ 		Count: meta.NumDelivered,
+ 	}
+-	stopProgress := s.keepInProgress(msg)
++	stopProgress := func() {}
+ 	outcome := s.handle(s.run, delivery)
+ 	stopProgress()
+ 	s.send(msg, conn, meta.Sequence.Stream, outcome)

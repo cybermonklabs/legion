@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/rig_live_test.go
++++ b/packages/envoy/internal/catchup/rig_live_test.go
+@@ -724,9 +724,6 @@
+ 				last = d.frame.Sequence
+ 				out.cursor = last
+ 			case d.isFrame():
+-				// The chain broke: the attempt ends here, and its later frames and its answer are
+-				// passed over as another attempt's.
+-				ended = true
+ 			case d.err != nil:
+ 				c.t.Fatalf("the answer to attempt %s does not decode: %v", requestID, d.err)
+ 			case d.answer.Refusal != nil:

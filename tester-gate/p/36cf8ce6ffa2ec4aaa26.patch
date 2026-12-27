@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/catchup/transfer.go b/packages/envoy/internal/catchup/transfer.go
+--- a/packages/envoy/internal/catchup/transfer.go
++++ b/packages/envoy/internal/catchup/transfer.go
+@@ -262,9 +262,6 @@
+ 				"session", sid, "transfer_id", key.TransferID, "before", before.LastSequence, "listing", listing.LastSequence, "after", after.LastSequence)
+ 			continue
+ 		}
+-		if len(followed) > listenerwire.CatchupTopicsMax {
+-			return nil, nil, contextRule(native.ContextRefusalTooManyTopics)
+-		}
+ 		return &activation{
+ 			transfer: listenerwire.CatchupHeadTransfer{ID: key.TransferID, Start: key.Commit.Start, FloorUnknown: key.Commit.FloorUnknown()},
+ 			followed: followed,

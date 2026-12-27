@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -268,7 +268,7 @@
+ 		if !c.class.Confirms() {
+ 			return h, true, nil
+ 		}
+-		witnessed, err := s.settleClassified(ctx, conn, c)
++		witnessed, err := s.settleClassified(ctx, s.store, c)
+ 		if errors.Is(err, errHeadMoved) {
+ 			continue
+ 		}

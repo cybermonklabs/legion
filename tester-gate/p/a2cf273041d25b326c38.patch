@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1731,6 +1731,18 @@
+ 			continue
+ 		}
+ 		h := decided.c.head
++		// Mutant (g-rec1-pass-18-retire-restores-text): the retirement also stores again, with its own
++		// bytes, the text of the first topic its context follows however young that text is, a second
++		// record beside its commit.
++		if len(h.value.Follows) > 0 {
++			if key, kerr := native.ContextTopicKey(sid, cid, h.value.Follows[0]); kerr == nil {
++				if msg, held, rerr := s.keyValue(ctx, conn, contextRecordsStream, keyPrefix()+key); rerr == nil && held {
++					if err := s.storeAgain(ctx, conn, sid, cid, key, msg.Data, h.revision); err != nil {
++						return native.ContextCommitAnswer{}, err
++					}
++				}
++			}
++		}
+ 		value := h.kept()
+ 		value.Status, value.StatusBefore = listenerwire.CatchupStatusRetired, value.Status
+ 		value.Change = listenerwire.CatchupHeadChange{ID: change, Identity: listenerwire.CatchupHeadIdentity{Origin: decided.c.landed.origin}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}

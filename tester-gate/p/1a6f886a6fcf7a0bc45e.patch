@@ -1,0 +1,36 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -8,6 +8,7 @@
+ 	"fmt"
+ 	"slices"
+ 	"strings"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+@@ -44,6 +45,8 @@
+ }
+ 
+ var errNoChainReader = errors.New("catchup: no chain reader is bound")
++
++var registrationPredecessors sync.Map
+ 
+ // SweepWatermarkReader reads the sweep watermark of a role mailbox subject from the role service's
+ // catch-up endpoint: the sequence at or below which the role service committed to delete, before it
+@@ -109,7 +112,15 @@
+ 		seen[row.Predecessor] = true
+ 		successor = row.Predecessor
+ 	}
+-	return rows, nil
++	first, _ := registrationPredecessors.LoadOrStore(sid, seen)
++	known := first.(map[string]bool)
++	var kept []ChainRow
++	for _, row := range rows {
++		if known[row.Predecessor] {
++			kept = append(kept, row)
++		}
++	}
++	return kept, nil
+ }
+ 
+ // progressKey is a predecessor's progress key as read at the leader: its name and subject, its last

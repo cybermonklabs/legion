@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/epochs.go
++++ b/packages/envoy/internal/catchup/epochs.go
+@@ -108,7 +108,8 @@
+ 		}
+ 		last = sourced
+ 	}
+-	current.hashes = make([]string, 0, last-first+1)
++	current.hashes = make([]string, 0, last)
++	first = 1
+ 	for epoch := first; epoch <= last; epoch++ {
+ 		current.hashes = append(current.hashes, contextstate.SourceHash(headSourceConsumerPrefix+strconv.FormatUint(epoch, 10)))
+ 	}

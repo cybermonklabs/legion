@@ -1,0 +1,43 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -251,7 +251,7 @@
+ 	refused := refusedCopy{identity: taken.identity, subject: msg.Subject, seq: seq, copy: *frame.Item.Copy, passed: passed}
+ 	if sender := native.StatedSender(msg.Data); native.ValidNativeSessionID(sender) {
+ 		refused.sender = sender
+-		refused.eventID = native.StatedEventID(msg.Data)
++		refused.eventID = firstEventIDInAnyCase(msg.Data)
+ 	}
+ 	return refused, nil
+ }
+@@ -621,3 +621,31 @@
+ 	case <-ctx.Done():
+ 	}
+ }
++
++func firstEventIDInAnyCase(data []byte) string {
++	dec := json.NewDecoder(strings.NewReader(string(data)))
++	if _, err := dec.Token(); err != nil {
++		return ""
++	}
++	for dec.More() {
++		token, err := dec.Token()
++		if err != nil {
++			return ""
++		}
++		var value json.RawMessage
++		if err := dec.Decode(&value); err != nil {
++			return ""
++		}
++		key, _ := token.(string)
++		if !strings.EqualFold(key, "event_id") {
++			continue
++		}
++		if key == "event_id" {
++			return native.StatedEventID(data)
++		}
++		var id string
++		_ = json.Unmarshal(value, &id)
++		return id
++	}
++	return ""
++}

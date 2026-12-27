@@ -1,0 +1,25 @@
+--- a/packages/envoy/internal/catchup/hub.go
++++ b/packages/envoy/internal/catchup/hub.go
+@@ -36,8 +36,8 @@
+ 	if store == nil || answer == nil {
+ 		return false
+ 	}
+-	if pinned != nil && !pinned.Connected() {
+-		pinned = nil
++	if pinned == nil {
++		pinned = s.hub.pinned
+ 	}
+ 	connections := [3]hubConnection{{kind: "pinned"}, {kind: "storage"}, {kind: "answering"}}
+ 	var fresh bool
+@@ -60,10 +60,7 @@
+ 		err = s.hub.gate.ServingWithBuilds(ctx, func(i int, build natsversion.HubBuild, err error) {
+ 			reads[i].build, reads[i].err = build, err
+ 		})
+-		if err == nil || pinned == nil || ctx.Err() != nil || !pinEnded(ctx, pinned) {
+-			break
+-		}
+-		pinned = nil
++		break
+ 	}
+ 	if err != nil && ctx.Err() != nil {
+ 		s.hub.gate = nil

@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1109,7 +1109,7 @@
+     const [owner = "", name = "", ...rest] = ((out as Named<"key">).key as string).split(".");
+     if (
+       rest.length > 0 ||
+-      !CATCHUP_REPOSITORY_OWNER_PATTERN.test(owner) ||
++      !/^[a-z0-9][^A-Z]{0,38}$/.test(owner) ||
+       !CATCHUP_REPOSITORY_NAME_PATTERN.test(name)
+     ) {
+       fail(what, "key is not an owner and a name in lower case, a dot of the name written _");

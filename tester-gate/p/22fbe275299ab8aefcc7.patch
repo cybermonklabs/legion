@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup_generated.go
++++ b/packages/envoy/listenerwire/catchup_generated.go
+@@ -2075,7 +2075,7 @@
+ 		{json: "contexts", goName: "Contexts", kind: catchupCount, min: 0, max: 9007199254740991},
+ 		{json: "seq", goName: "Seq", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
+ 	}},
+-	"CatchupDispatchUnfollowAnswer": {kind: catchupBody, answer: true, maxBytes: 163, refusalMaxBytes: 120, fields: []catchupField{
++	"CatchupDispatchUnfollowAnswer": {kind: catchupBody, answer: true, maxBytes: 163, refusalMaxBytes: 121, fields: []catchupField{
+ 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
+ 		{json: "result", goName: "Result", kind: catchupObject, shape: "CatchupDispatchUnfollowResult", optional: true},
+ 		{json: "refusal", goName: "Refusal", kind: catchupObject, shape: "CatchupRefusal", optional: true},

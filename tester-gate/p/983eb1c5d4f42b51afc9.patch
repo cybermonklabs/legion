@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/serving.go
++++ b/packages/envoy/internal/catchup/serving.go
+@@ -98,7 +98,6 @@
+ 	gate.mu.Unlock()
+ 	switch {
+ 	case registered && !allHold:
+-		s.stopEndpoints()
+ 		ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
+ 		for _, stop := range gate.stops {
+ 			stop(ctx)

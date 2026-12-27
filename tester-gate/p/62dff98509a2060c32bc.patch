@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1512,7 +1512,7 @@
+ 			continue
+ 		}
+ 		h := decided.c.head
+-		before := h.value.Follows
++		before := h.value.Registration.Accepted
+ 		selected := digests
+ 		if followedOnly {
+ 			selected = selectedDigests[:0]

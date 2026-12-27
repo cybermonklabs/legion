@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -364,9 +364,10 @@
+ 		return failed(records.failure)
+ 	}
+ 	if wait != "" {
+-		if read.seen, err = s.generationSeen(ctx, conn, read.ev.Generation); err != nil {
++		if _, err = s.generationSeen(ctx, conn, read.ev.Generation); err != nil {
+ 			return failed(err)
+ 		}
++		read.seen = s.now()
+ 	}
+ 	if opening.pageScoped {
+ 		again, err := s.readHeadAgain(ctx, conn, h)

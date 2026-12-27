@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/hub.go
++++ b/packages/envoy/internal/catchup/hub.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"log/slog"
+ 	"sync/atomic"
+ 
+@@ -64,6 +65,9 @@
+ 			break
+ 		}
+ 		pinned = nil
++	}
++	if errors.Is(err, natsversion.ErrHubUnread) {
++		err = nil
+ 	}
+ 	if err != nil && ctx.Err() != nil {
+ 		s.hub.gate = nil

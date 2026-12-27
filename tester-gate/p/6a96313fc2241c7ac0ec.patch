@@ -1,0 +1,108 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -152,6 +152,14 @@
+ 		s.logger.Warn("catch-up read a predecessor progress that does not decode, and takes it as none", "subject", subject, "error", err)
+ 		return key, nil
+ 	}
++	position, _, err := s.position(ctx, conn, sid, cid)
++	if err != nil {
++		return progressKey{}, err
++	}
++	value.Progress = 0
++	if position.MailboxStreamID == identity {
++		value.Progress = position.ReadSeq
++	}
+ 	key.under = value.MailboxStreamID
+ 	if key.under == identity {
+ 		key.value = value
+@@ -272,34 +280,45 @@
+ func (s *Service) storeProgress(ctx context.Context, conn *bus.Client, sid, cid, identity string, chain []ChainRow, report native.ProgressReport) error {
+-	states := make(map[string]PredecessorState, len(chain))
+-	for _, row := range chain {
+-		states[row.Predecessor] = row.State
++	position, _, err := s.position(ctx, conn, sid, cid)
++	if err != nil {
++		return err
++	}
++	if position.MailboxStreamID != identity {
++		position = native.NativePosition{MailboxStreamID: identity}
+ 	}
+ 	for _, entry := range report {
+-		if state, ok := states[entry.Session]; !ok || state == PredecessorLive {
++		allowed := false
++		for _, row := range chain {
++			if row.Predecessor == entry.Session && row.State != PredecessorLive {
++				allowed = true
++			}
++		}
++		if !allowed {
+ 			continue
+ 		}
+-		changed, err := s.changeProgress(ctx, conn, sid, cid, entry.Session, identity, func(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool) {
+-			target := min(entry.LastSeq, value.SentThrough)
+-			if target <= value.Progress {
+-				return value, entry.LastSeq > value.SentThrough
+-			}
+-			value.Progress = target
+-			value.Unsent = unsentAbove(value.Unsent, target)
+-			return value, true
+-		})
+-		if changed.stored && changed.after.Progress > changed.before.Progress && entry.LastSeq > changed.after.SentThrough {
+-			s.logger.Warn("catch-up stored a predecessor progress report capped at the last sequence it sent", "session", sid, "context", cid, "predecessor", entry.Session, "reported", entry.LastSeq)
+-		}
+-		if err != nil {
+-			return err
+-		}
+-		progress, err := s.readProgress(ctx, conn, sid, cid, entry.Session, identity)
++		sent, err := s.readProgress(ctx, conn, sid, cid, entry.Session, identity)
+ 		if err != nil {
+ 			return err
+ 		}
+-		s.visibilityWaits.forgetInherited(sid, cid, identity, entry.Session, progress.value.Progress)
++		position.ReadSeq = max(position.ReadSeq, min(entry.LastSeq, sent.value.SentThrough))
++		s.visibilityWaits.forgetInherited(sid, cid, identity, entry.Session, position.ReadSeq)
+ 	}
+-	return nil
++	position.MailboxSubject, err = native.SessionMailboxSubject(sid, cid)
++	if err != nil {
++		return err
++	}
++	position.RegistrationSeq = 1
++	position.RegistrationStream = fmt.Sprintf("%064d", 0)
++	position.Outcome = native.OutcomeHandled
++	raw, err := native.EncodeNativePosition(position)
++	if err != nil {
++		return err
++	}
++	key, err := native.NativePositionKey(sid, cid)
++	if err != nil {
++		return err
++	}
++	_, err = conn.PutKey(ctx, native.PositionsBucket, key, raw)
++	return err
+ }
+ 
+ func (s *Service) raiseSentThrough(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string, sends *predecessorSends) error {
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -44,11 +44,20 @@
+ func CatchupStore() Permissions {
++	nContext, err := native.ContextID("ses_catchup_rig", "person", false, []string{"INFRA"})
++	if err != nil {
++		panic(err)
++	}
++	nPosition, err := native.NativePositionKeySubject("ses_catchup_rig", nContext)
++	if err != nil {
++		panic(err)
++	}
+ 	publish := []string{
+ 		topology.CatchupRequestsSubjects,
+ 		kvSubjects + native.ContextRecordsBucket + ".>",
+ 		kvSubjects + topology.SenderBudgetBucket + ".*",
+ 		kvSubjects + native.PositionsBucket + "." + native.PredecessorProgressKeyToken + ".*",
++		nPosition,
+ 		native.DeadLetterPrefix + "*.*",
+ 		native.NoticePrefix + ">",
+ 		native.CatchupWitnessSubject,
+ 		native.CatchupVisibilitySubject,
+ 	}

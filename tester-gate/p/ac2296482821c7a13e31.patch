@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/catchup/retirement_decision.go b/packages/envoy/internal/catchup/retirement_decision.go
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -105,7 +105,12 @@
+ }
+ 
+ func (h sourceHistory) ending(origin string) (listenerwire.RecoveryLink, bool) {
+-	i := slices.IndexFunc(h.restores, func(r listenerwire.RecoveryLink) bool { return r.ReplacedStreamID == origin })
++	i := slices.IndexFunc(h.restores, func(r listenerwire.RecoveryLink) bool { return r.From == origin })
++	for j, restore := range h.restores {
++		if restore.From == origin {
++			i = j
++		}
++	}
+ 	if i < 0 {
+ 		return listenerwire.RecoveryLink{}, false
+ 	}

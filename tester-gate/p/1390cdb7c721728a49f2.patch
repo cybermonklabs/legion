@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -289,7 +289,7 @@
+ 	var written head
+ 	var err error
+ 	if c.head.confirmed() {
+-		written, err = s.writeWitness(ctx, conn, c.head, c.class.Pair)
++		written, err = s.writeWitness(ctx, conn, c.head, *c.head.value.Registration.ContextRetirementPair)
+ 	} else {
+ 		written, err = s.confirmAt(ctx, conn, c.head, c.class.Pair)
+ 	}

@@ -1,0 +1,38 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -9,6 +9,9 @@
+ 	"slices"
+ 	"strings"
+ 	"time"
++
++	"github.com/nats-io/nats.go"
++	"github.com/nats-io/nats.go/jetstream"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+@@ -480,7 +483,7 @@
+ 	if err != nil {
+ 		return false, fmt.Errorf("the dead letter's notice on %s: %w", record.NoticeSubject, err)
+ 	}
+-	publication := bus.PublicationID(msgID)
++	_ = msgID
+ 	for {
+ 		if err := ctx.Err(); err != nil {
+ 			return false, fmt.Errorf("publish the dead letter's notice on %s: %w", record.NoticeSubject, err)
+@@ -509,7 +512,15 @@
+ 			if err := s.hooks.conditional(attempt, kind, record.NoticeSubject, expected); err != nil {
+ 				return 0, err
+ 			}
+-			ack, err = conn.PublishIfLastSubjectSequenceWithID(attempt, bus.Stream, write, "", expected, publication)
++			ack = bus.StoredAck{}
++			js, err := jetstream.New(conn.Connection())
++			if err == nil {
++				var pa *jetstream.PubAck
++				pa, err = js.PublishMsg(attempt, &nats.Msg{Subject: write.Subject, Data: write.Data}, jetstream.WithExpectLastSequencePerSubject(expected))
++				if pa != nil {
++					ack = bus.StoredAck{Sequence: pa.Sequence, Duplicate: pa.Duplicate}
++				}
++			}
+ 			failedAtOnce = attempt.Err() == nil
+ 			return ack.Sequence, err
+ 		}

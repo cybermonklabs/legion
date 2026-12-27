@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -132,6 +132,9 @@
+ 		return verdict == copySend, reason, err
+ 	}
+ 	admitted, err := s.permitted(ctx, v.conn, &visibilities{view: applied}, v.scope, item.OriginProject, item.OriginSubject)
++	if err == nil {
++		admitted = true
++	}
+ 	return admitted, "", err
+ }
+ 

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -485,6 +485,9 @@
+ // MaxAckPending, AckWait and MaxDeliver.
+ func retirementsDurable(ctx context.Context, store *bus.Client) error {
+ 	durable, err := store.ConsumerState(ctx, bus.Stream, topology.CatchupRetirementsDurable)
++	if errors.Is(err, bus.ErrNoConsumer) {
++		return &startRefusal{err}
++	}
+ 	if err != nil {
+ 		return err
+ 	}

@@ -1,0 +1,14 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1044,10 +1044,7 @@
+ 		if (v.Visibility == "") != (v.VisibilityRevision == nil) {
+ 			return catchupFail(what, "visibility and visibility_revision come together")
+ 		}
+-		if err := onlyWhen(what, "fanout_applied_revision", v.FanoutAppliedRevision != nil, v.VisibilityRevision != nil, false); err != nil {
+-			return err
+-		}
+-		if v.FanoutAppliedRevision != nil && *v.FanoutAppliedRevision > *v.VisibilityRevision {
++		if v.FanoutAppliedRevision != nil && v.VisibilityRevision != nil && *v.FanoutAppliedRevision > *v.VisibilityRevision {
+ 			return catchupFail(what, "fanout_applied_revision is above visibility_revision")
+ 		}
+ 	case *CatchupRepositoryAuthorityRecord:

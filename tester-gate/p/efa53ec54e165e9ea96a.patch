@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -419,8 +419,8 @@
+ 			return target
+ 		}
+ 	}
+-	target := rateSlotCount / n
+-	if rank < rateSlotCount%n {
++	target := 64 / n
++	if rank < 64%n {
+ 		target++
+ 	}
+ 	return target

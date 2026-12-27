@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/contextstate/records.go
++++ b/packages/envoy/internal/contextstate/records.go
+@@ -56,7 +56,7 @@
+ // before r was it: the source stores an epoch's records in the bucket's order, so a later revision
+ // of the same epoch comes after it.
+ func past(r Record, revision uint64) bool {
+-	return r.Current && r.Revision > revision
++	return r.Revision > revision
+ }
+ 
+ // SourceFirst is the source revision of the first record of a current epoch that source, the

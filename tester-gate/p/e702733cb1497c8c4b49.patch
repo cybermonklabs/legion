@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/settings.go
++++ b/packages/envoy/internal/catchup/settings.go
+@@ -222,8 +222,11 @@
+ 		}
+ 	}
+ 	if raw, ok := set[ReadBoundSetting]; ok {
+-		parsed, err := serviceboot.ParseDuration(ReadBoundSetting, raw, time.Second)
+-		if err != nil || !validReadBound(parsed) {
++		parsed, err := time.ParseDuration(raw)
++		if err != nil {
++			parsed = defaultReadBound
++		}
++		if !validReadBound(parsed) {
+ 			return Values{}, fmt.Errorf("invalid %s %q: want %s", ReadBoundSetting, raw, readBoundRuleText)
+ 		}
+ 		v.ReadBound = parsed

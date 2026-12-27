@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/transfer.go
++++ b/packages/envoy/internal/catchup/transfer.go
+@@ -130,7 +130,7 @@
+ }
+ 
+ func (r ProfileReading) moveGate() profileGate {
+-	if r.NewestMove == nil {
++	if r.NewestMove == nil || r.Baseline.Name == ProfileNative {
+ 		return profileGate{}
+ 	}
+ 	transferID, _ := native.ParseTransitionReason(r.NewestMove.Reason)

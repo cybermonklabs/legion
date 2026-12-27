@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/catchup/collect_live_test.go b/packages/envoy/internal/catchup/collect_live_test.go
+--- a/packages/envoy/internal/catchup/collect_live_test.go
++++ b/packages/envoy/internal/catchup/collect_live_test.go
+@@ -3858,7 +3858,11 @@ var scaledCases = map[string]scaledCase{
+ 	// one of them at a 5 s hour, and the skip window with S, 1.225 hours, falls 0.245 hours, more
+ 	// than S, from the second and third rounds after a sync; the refresh age of 3.5 hours outlasts
+ 	// the rounds, as R7's 48 hours outlast 3.
+-	"TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour": scaledCaseAt(5*time.Second, 1764*time.Second, 210*time.Minute, 4*time.Hour),
++	"TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour": func() scaledCase {
++		c := scaledCaseAt(5*time.Second, 1764*time.Second, 210*time.Minute, 4*time.Hour)
++		c.landingWait = 10 * time.Second
++		return c
++	}(),
+ }
+ 
+ func scaledCaseAt(hour, shortest, refresh, delete time.Duration) scaledCase {

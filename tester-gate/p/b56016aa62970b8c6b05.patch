@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -764,7 +764,6 @@
+ 		if err != nil {
+ 			return false, err
+ 		}
+-		owed := owedGaps{}
+ 		for from := p.progress.value.Progress + 1; ; {
+ 			records, err := s.nextCopies(ctx, in, p, from)
+ 			if err != nil {
+@@ -780,7 +779,7 @@
+ 				if record.inherit == inheritNow || record.inherit == inheritGap || record.refused != nil {
+ 					return true, nil
+ 				}
+-				if _, item := owed.carry(in, record); item {
++				if _, item := (owedGaps{}).carry(in, record); item {
+ 					return true, nil
+ 				}
+ 			}

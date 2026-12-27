@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/catchup/collect_live_test.go
++++ b/packages/envoy/internal/catchup/collect_live_test.go
+@@ -3848,3 +3848,3 @@
+ func hourCase(refresh, delete time.Duration) scaledCase {
+-	return scaledCaseAt(2500*time.Millisecond, time.Hour, refresh, delete)
++	return scaledCaseAt(2375*time.Millisecond, time.Hour, refresh, delete)
+ }

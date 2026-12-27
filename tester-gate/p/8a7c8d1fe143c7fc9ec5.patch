@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -367,6 +367,9 @@
+ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
+ 	s := c.s
+ 	p := &collectionPass{c: c, scanConn: s.store, attempt: s.pinned, meetAgain: map[string]head{}, indexed: map[string][]string{}, sessions: map[string]bool{}}
++	for range 3 {
++		s.landingWaits.Inc([2]string{"path", string(landingCollector)})
++	}
+ 	if err := p.generationKey(ctx); err != nil && ctx.Err() == nil {
+ 		s.logger.Warn("catch-up's collection pass did not create the generation key; the next pass reads it again", "error", err)
+ 	}

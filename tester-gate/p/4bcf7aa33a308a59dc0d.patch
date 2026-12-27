@@ -1,0 +1,24 @@
+diff -ru a/packages/contracts/src/envoy-catchup-codec.ts b/packages/contracts/src/envoy-catchup-codec.ts
+--- a/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 13:01:02.447017631 +0000
++++ b/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 13:01:03.219015678 +0000
+@@ -1319,7 +1319,7 @@
+       flagged && !("transfer" in out) && "session_transfer" in out,
+       false
+     );
+-    onlyWhen(what, fields, "restored", false, false);
++    onlyWhen(what, fields, "restored", true, false);
+   },
+   CatchupTailChallenge(what, out, fields) {
+     if ("registration_set" in out && out.registration_set !== true) {
+diff -ru a/packages/envoy/listenerwire/catchup.go b/packages/envoy/listenerwire/catchup.go
+--- a/packages/envoy/listenerwire/catchup.go	2026-12-25 13:01:02.524017436 +0000
++++ b/packages/envoy/listenerwire/catchup.go	2026-12-25 13:01:03.220015676 +0000
+@@ -1227,7 +1227,7 @@
+ 			return err
+ 		}
+ 		_, restored := fields["restored"]
+-		if err := onlyWhen(what, "restored", restored, false, false); err != nil {
++		if err := onlyWhen(what, "restored", restored, true, false); err != nil {
+ 			return err
+ 		}
+ 		return firstWatermark(what, v.AccountedSeq, v.AccountedAt)

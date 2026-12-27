@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-native-context-records.ts
++++ b/packages/contracts/src/envoy-native-context-records.ts
+@@ -292,7 +292,7 @@
+ }
+ 
+ export function encodeEnvoyContextWatermark(watermark: EnvoyContextWatermark): string {
+-  const text = `{"seq":${jsonNumber(watermark.seq)},"at":${jsonText(watermark.at)}}`;
++  const text = `{"at":${jsonText(watermark.at)},"seq":${jsonNumber(watermark.seq)}}`;
+   decodeEnvoyContextWatermark(text);
+   return text;
+ }

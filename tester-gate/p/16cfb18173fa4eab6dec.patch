@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1563,6 +1563,10 @@
+ 			return native.ContextCommitAnswer{}, err
+ 		}
+ 	}
++	c0, err := s.classify(ctx, conn, sid, cid, landingStep2)
++	if err != nil {
++		return native.ContextCommitAnswer{}, err
++	}
+ 	if kind == listenerwire.CatchupChangeFollow {
+ 		units, err := contextTopicUnits(sid, cid, topics)
+ 		if err != nil {
+@@ -1590,12 +1594,9 @@
+ 		if err != nil {
+ 			return native.ContextCommitAnswer{}, err
+ 		}
+-		decided, err := s.changeStep2(ctx, conn, sid, cid, change, false)
+-		if err != nil || decided.answered {
+-			return decided.commit, err
+-		}
+-		if decided.again {
+-			continue
++		decided := step2{c: c0}
++		if latest, err := s.readHead(ctx, conn, sid, cid); err == nil {
++			decided.c.head.revision = latest.revision
+ 		}
+ 		h := decided.c.head
+ 		before := h.value.Follows

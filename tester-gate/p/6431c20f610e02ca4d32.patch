@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -266,7 +266,7 @@
+ 		if fresh.NoticeSubject != "" {
+ 			fresh.NoticeNonce = id.New()
+ 		}
+-		data, err := listenerwire.EncodeCatchup(fresh)
++		data, err := json.Marshal(fresh)
+ 		if err != nil {
+ 			return storedDeadLetter{}, fmt.Errorf("encode the dead letter of %s: %w", subject, err)
+ 		}

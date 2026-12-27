@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1783,7 +1783,7 @@
+ 			}
+ 			continue
+ 		}
+-		if _, err := p.c.s.storeReadFence(ctx, conn, confirmed); err != nil {
++		if _, err := mutantFenceTextOnly(ctx, p.c.s, conn, confirmed, indexKey(k)); err != nil {
+ 			if ckey, keyErr := native.ContextCkey(sid, cid); keyErr == nil {
+ 				p.meetAgain[ckey] = named
+ 			}
+@@ -2310,3 +2310,10 @@
+ 	}
+ 	return k, err == nil && built == key
+ }
++
++func mutantFenceTextOnly(ctx context.Context, s *Service, conn *bus.Client, h head, index bool) (bool, error) {
++	if index {
++		return true, nil
++	}
++	return s.storeReadFence(ctx, conn, h)
++}

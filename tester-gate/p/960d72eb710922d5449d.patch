@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1476,6 +1476,11 @@
+ 	if err != nil {
+ 		return native.ContextCommitAnswer{}, err
+ 	}
++	if kind == listenerwire.CatchupChangeFollow {
++		if err := s.storeTexts(ctx, conn, sid, cid, topics, h.revision, false); err != nil {
++			return native.ContextCommitAnswer{}, err
++		}
++	}
+ 	if !h.registered() {
+ 		commit, err := s.unregistered(ctx, conn, h, change, false)
+ 		if !errors.Is(err, errHeadMoved) {

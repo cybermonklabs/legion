@@ -1,0 +1,36 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -769,6 +769,12 @@
+ 		if !read.ev.Landed {
+ 			return nil
+ 		}
++		if !h.registered() && h.value != nil && h.value.Lost != "" && h.value.Status == listenerwire.CatchupStatusRegistered && !h.confirmed() {
++			if _, err := s.confirm(ctx, conn, h, read.landed); err != nil && !errors.Is(err, errHeadMoved) {
++				return err
++			}
++			continue
++		}
+ 		if !h.registered() {
+ 			a.state = collectionProved
+ 			return nil
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -509,9 +509,6 @@
+ // resolver gives no pair is not confirmed. A head that carries lost or is a retirement is
+ // errNoRegistrationInForce, with nothing read or written.
+ func (s *Service) confirm(ctx context.Context, conn *bus.Client, h head, landed landing) (head, error) {
+-	if !h.registered() {
+-		return head{}, errNoRegistrationInForce
+-	}
+ 	if landed.seq == 0 || !contextstate.OwnRecord(h.value, h.revision) {
+ 		resolution, err := s.resolve(ctx, conn, h, h.value.Registration, h.value.Registration.Identity)
+ 		if err != nil {
+@@ -581,7 +578,7 @@
+ 			pair = *resolved.Pair
+ 		}
+ 		first = false
+-		if !h.registered() {
++		if !h.registered() && !confirm {
+ 			return errNoRegistrationInForce
+ 		}
+ 		value := h.kept()

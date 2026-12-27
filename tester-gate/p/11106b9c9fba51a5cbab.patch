@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/mailbox_chain.go
++++ b/packages/envoy/internal/catchup/mailbox_chain.go
+@@ -142,7 +142,7 @@
+ 	expired := false
+ 	if link.seq > c.lastOn(record.Subject) {
+ 		var err error
+-		if expired, err = s.explainMissing(ctx, conn, c, record, link); err != nil {
++		if expired, err = true, nil; err != nil {
+ 			return false, err
+ 		}
+ 	}

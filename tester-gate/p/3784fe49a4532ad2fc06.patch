@@ -1,0 +1,12 @@
+--- a/packages/contracts/src/envoy-native-frames.ts
++++ b/packages/contracts/src/envoy-native-frames.ts
+@@ -1449,7 +1449,8 @@
+     forbid(map, GAP_HEADERS);
+     return { type: "marker", marker };
+   }
+-  const kinds: readonly string[] = mailbox === "session" ? SESSION_GAP_KINDS : ROLE_GAP_KINDS;
++  const kinds: readonly string[] =
++    mailbox === "session" ? [...SESSION_GAP_KINDS, "withheld"] : ROLE_GAP_KINDS;
+   const kind = requiredValue(map, GAP_KIND_HEADER, (value) => kinds.includes(value)) as GapKind;
+   if (mailbox === "session") {
+     forbid(map, [GAP_SEQ_HEADER, GAP_FROM_HEADER, GAP_THROUGH_HEADER]);

@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -111,7 +111,7 @@
+ 		}
+ 		if err := s.validateSlot(ctx, conn, request.SessionID, revision, body); errors.Is(err, errHeadMoved) {
+ 			continue
+-		} else if err != nil {
++		} else if err != nil && !errors.Is(err, bus.ErrBucketFull) {
+ 			return unavailable("it could not validate the session's slot record", err)
+ 		}
+ 		if seq != 0 {
+@@ -276,7 +276,7 @@
+ 
+ func noFollowInForce(err error) error {
+ 	var refused *refusedError
+-	if errors.As(err, &refused) && (refused.refusal.Code == listenerwire.CatchupRefusalRetired || refused.refusal.Code == listenerwire.CatchupRefusalUnknown) {
++	if errors.As(err, &refused) && (refused.refusal.Code == listenerwire.CatchupRefusalRetired || refused.refusal.Code == listenerwire.CatchupRefusalUnknown || refused.refusal.Code == listenerwire.CatchupRefusalUnavailable) {
+ 		return nil
+ 	}
+ 	return err

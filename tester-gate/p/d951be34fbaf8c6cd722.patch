@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -119,9 +119,8 @@
+ 	if gap != nil {
+ 		return true, "", nil
+ 	}
+-	eligible, err := s.eligible(ctx, v, item)
+-	if err != nil || !eligible {
+-		return false, "", err
++	if session, lane := laneSession(item.OriginSubject); lane && session != v.sid {
++		return false, "", nil
+ 	}
+ 	if strings.HasPrefix(item.OriginSubject, contracts.GithubTopicPrefix) {
+ 		view, err := s.decisionView(ctx, v.conn, applied)

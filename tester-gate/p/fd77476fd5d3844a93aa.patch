@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1910,7 +1910,7 @@
+ 		return sourced, nil
+ 	}
+ 	sourced, err := read(ctx)
+-	if err != nil || sourced >= revision || p.timedOut {
++	if err != nil || sourced >= revision {
+ 		return sourced, err
+ 	}
+ 	landed, err := s.awaitLanded(ctx, func(wait context.Context) (bool, error) {

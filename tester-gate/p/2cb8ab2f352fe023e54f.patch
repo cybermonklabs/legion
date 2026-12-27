@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/transfer.go
++++ b/packages/envoy/internal/catchup/transfer.go
+@@ -290,6 +290,17 @@
+ 		if err != nil {
+ 			return nil, nil, err
+ 		}
++		if key.State == native.TransferActivated {
++			heads, err := s.sessionContexts(ctx, conn, sid, 0)
++			if err != nil {
++				return nil, nil, err
++			}
++			if !slices.ContainsFunc(heads, func(h head) bool {
++				return h.value != nil && h.value.Lost == "" && h.value.Registration.Transfer != nil && h.value.Registration.Transfer.ID == key.TransferID
++			}) {
++				return nil, nil, transferPendingRefusal()
++			}
++		}
+ 		verdict := judgeKey(sid, gate, key, held, slots.Latch)
+ 		if key.State == native.TransferOpen && verdict != keyMissing {
+ 			identity, err := s.notificationsIdentity(ctx, conn)

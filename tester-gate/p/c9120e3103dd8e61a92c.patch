@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -878,9 +878,6 @@
+ 			return catchupFail(what, "key is not an owner and a name in lower case, a dot of the name written _")
+ 		}
+ 	case *CatchupDeadLetterRecord:
+-		if (v.NoticeSubject == "") != (v.NoticeNonce == "") {
+-			return catchupFail(what, "notice_subject and notice_nonce come together")
+-		}
+ 		return sessionMailbox(what, v.MailboxSubject)
+ 	case *CatchupDeadLetterNotice:
+ 		return sessionMailbox(what, v.MailboxSubject)

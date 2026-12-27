@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -683,9 +683,6 @@
+ 	if field.maxItems > 0 && n > field.maxItems {
+ 		return fmt.Errorf("%w: %w", ErrCatchupListPastBound, catchupFail(what, "not a list of %d to %d items, where 0 is no bound", field.minItems, field.maxItems))
+ 	}
+-	if n < field.minItems {
+-		return catchupFail(what, "not a list of %d to %d items, where 0 is no bound", field.minItems, field.maxItems)
+-	}
+ 	list := reflect.MakeSlice(out.Type(), len(items), len(items))
+ 	keys := make([]string, len(items))
+ 	for i, item := range items {

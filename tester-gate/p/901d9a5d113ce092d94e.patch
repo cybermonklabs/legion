@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/start.go
++++ b/packages/envoy/internal/catchup/start.go
+@@ -94,7 +94,7 @@
+ 	case !*removal.Step:
+ 		var pending []json.RawMessage
+ 		if json.Unmarshal(removal.Pending, &pending) == nil && len(pending) > 0 {
+-			return false, fmt.Sprintf("Dispatch reports turn-on pending: %s", removal.Pending)
++			return true, ""
+ 		}
+ 		return false, "Dispatch reports the native removal step off"
+ 	}

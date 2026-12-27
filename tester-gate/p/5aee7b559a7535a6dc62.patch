@@ -1,0 +1,10 @@
+--- a/packages/envoy/topology/fixed_infra-8632.go
++++ b/packages/envoy/topology/fixed_infra-8632.go
+@@ -95,7 +95,6 @@
+ 			MaxMsgsPerSubject:    1,
+ 			DiscardNewPerSubject: true,
+ 			Duplicates:           catchupRequestsDuplicates,
+-			MaxAge:               CatchupRequestsMaxAge,
+ 		},
+ 		Consumers: []Consumer{{
+ 			Config: nats.ConsumerConfig{

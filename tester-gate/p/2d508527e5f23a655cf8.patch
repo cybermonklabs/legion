@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/service.go	2026-12-27 15:53:24.995879994 +0000
++++ b/packages/envoy/internal/catchup/service.go	2026-12-27 15:53:24.996879991 +0000
+@@ -433,6 +433,7 @@
+ 		s.readMisses.Declare(readMissLabels(reader, ReadMissPersisting)...)
+ 	}
+ 	s.readMisses.Declare(readMissLabels(ReadMissMailbox, ReadMissTold)...)
++	s.readMisses.Declare(readMissLabels(ReadMissHead, ReadMissTold)...)
+ 	s.githubWithheld = s.registry.NewCounter(GitHubWithheldSeries, "GitHub copies a read held back (own, merged, inherited and stored), by reason: not_in_project, ambiguous_key and prototype_key, as the edge counts envoy_edge_github_withheld_total.")
+ 	for _, reason := range []string{withheldNotInProject, withheldAmbiguousKey, withheldPrototypeKey} {
+ 		s.githubWithheld.Declare([2]string{"reason", reason})

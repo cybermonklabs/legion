@@ -1,0 +1,13 @@
+--- a/packages/contracts/src/envoy-native-frames.ts
++++ b/packages/contracts/src/envoy-native-frames.ts
+@@ -1854,8 +1854,8 @@
+   if (typeof streamId !== "string" || !isStreamId(streamId)) {
+     throw new TypeError("the page's stream_id is no stream id");
+   }
+-  const messages = page.messages;
+-  if (!Array.isArray(messages) || messages.length > STORED_READ_PAGE_MAX_ITEMS) {
++  const messages = Array.isArray(page.messages) ? page.messages : [];
++  if (messages.length > STORED_READ_PAGE_MAX_ITEMS) {
+     throw new TypeError(
+       `the page's messages is not a list of at most ${STORED_READ_PAGE_MAX_ITEMS}`
+     );

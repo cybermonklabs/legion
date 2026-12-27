@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -95,6 +95,11 @@
+ 		return false, "", fmt.Errorf("a merged read of session %s read %s, which is no mailbox of the session", v.sid, frame.Subject)
+ 	}
+ 	if owner == v.ctx {
++		if frame.Item.Type == native.ItemTypeCopy && frame.Item.Copy != nil {
++			if _, _, _, _, mergeState := native.ParseMergeStateSubject(frame.Item.Copy.OriginSubject); mergeState {
++				return false, "", nil
++			}
++		}
+ 		if frame.Item.Type != native.ItemTypeCopy {
+ 			return true, "", nil
+ 		}

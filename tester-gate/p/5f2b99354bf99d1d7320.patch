@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-shapes.ts
++++ b/packages/contracts/src/envoy-catchup-shapes.ts
+@@ -904,7 +904,7 @@
+           of: "list",
+           item: { of: "topic" },
+           minItems: 1,
+-          maxItems: CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX,
++          maxItems: CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX + 1,
+           unique: true,
+         },
+         doc: "The topics to remove, each once, one to CatchupDispatchUnfollowTopicsMax, each matched in each of its forms.",

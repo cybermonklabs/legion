@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -677,6 +677,12 @@
+ 			}
+ 			stored, storedTopics = true, topics
+ 		}
++		if replacing && !empty && h.value == nil {
++			headKey, _ := native.ContextHeadKey(sid, cid)
++			if h.revision, err = conn.UpdateKey(ctx, native.ContextRecordsBucket, headKey, h.body, h.revision); err != nil {
++				continue
++			}
++		}
+ 		if err := s.restoreRegistration(ctx, conn, h, request, topics, accepted); errors.Is(err, errNoLiveHead) || errors.Is(err, errHeadMoved) {
+ 			continue
+ 		} else if err != nil {

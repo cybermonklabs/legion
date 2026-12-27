@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/claim.go
++++ b/packages/envoy/internal/catchup/claim.go
+@@ -96,7 +96,7 @@
+ 			delete(c.kept, kept)
+ 		}
+ 	}
+-	if c.kept == nil {
++	if c.kept == nil || len(c.kept) >= 4096 {
+ 		c.kept = map[claimKey]claimResult{}
+ 	}
+ 	c.kept[key] = result

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/catchup/claim.go b/packages/envoy/internal/catchup/claim.go
+--- a/packages/envoy/internal/catchup/claim.go
++++ b/packages/envoy/internal/catchup/claim.go
+@@ -161,6 +161,9 @@
+ 		if complete {
+ 			return claimOf(stored, x, q), nil
+ 		}
++		if result := claimOf(stored, x, q); !result.Holds {
++			return result, nil
++		}
+ 	}
+ 	s.countUnreadable(stream)
+ 	return claimResult{}, fmt.Errorf("%w: the scan of %s in %s fell short of the subject's count at %d readings in a row", errClaimUnavailable, subject, stream, claimShortfalls)

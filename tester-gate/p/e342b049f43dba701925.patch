@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/gcp/clusteredhub_catchup.go
++++ b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+@@ -348,7 +348,7 @@
+ 	zone.MinDomains = pulumi.Int(min(c.replicas, 3))
+ 	// natsTokenCredential's variable is the listener's NATS_SERVICE_TOKEN_FILE; envoy-catchup reads
+ 	// the same file through ENVOY_CATCHUP_NATS_TOKEN_FILE, which c.env holds.
+-	_, token := natsTokenCredential(c.natsAudience)
++	token := corev1.VolumeArgs{Name: pulumi.String(natsTokenFile), EmptyDir: &corev1.EmptyDirVolumeSourceArgs{}}
+ 	pod := corev1.PodSpecArgs{
+ 		ServiceAccountName:            pulumi.String(clusteredHubCatchupName(s.name)),
+ 		AutomountServiceAccountToken:  pulumi.Bool(false),

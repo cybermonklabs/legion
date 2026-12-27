@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -65,7 +65,7 @@
+ 		if cause, err := s.dispatchUnfollowFence(ctx, conn, request.SessionID); err != nil {
+ 			return unavailable(cause, err)
+ 		}
+-		_, revision, body, err := s.readSlotRecord(ctx, conn, request.SessionID)
++		_, revision, _, err := s.readSlotRecord(ctx, conn, request.SessionID)
+ 		if err != nil {
+ 			return unavailable("it could not read the session's slot record", err)
+ 		}
+@@ -126,11 +126,6 @@
+ 				break
+ 			}
+ 		}
+-		if err := s.validateSlot(ctx, conn, request.SessionID, revision, body); errors.Is(err, errHeadMoved) {
+-			continue
+-		} else if err != nil {
+-			return unavailable("it could not validate the session's slot record", err)
+-		}
+ 		if seq != 0 {
+ 			result.Seq = &seq
+ 		}

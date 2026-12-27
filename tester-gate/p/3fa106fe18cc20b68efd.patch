@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/hold.go	2026-12-24 20:17:26.262290789 +0000
++++ b/packages/envoy/internal/catchup/hold.go	2026-12-24 20:18:10.248179557 +0000
+@@ -107,7 +107,7 @@
+ 	if s.hooks.contextSetAside != nil {
+ 		s.hooks.contextSetAside(ctx, a.sid, a.cid)
+ 	}
+-	again := time.NewTimer(cmp.Or(s.hooks.readAgain, contextHoldReadAgain))
++	again := time.NewTimer(cmp.Or(s.hooks.attemptLimit, contextHoldAttemptLimit))
+ 	defer again.Stop()
+ 	select {
+ 	case <-ctx.Done():

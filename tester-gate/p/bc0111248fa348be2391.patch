@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -710,6 +710,9 @@
+ 		if err != nil {
+ 			return listenerwire.CatchupSlotRecord{}, false, err
+ 		}
++		if h.revision == 0 {
++			continue
++		}
+ 		if h.value == nil || h.value.Status != listenerwire.CatchupStatusRetired ||
+ 			h.value.Registration.ID != slot.Change && registrationRevision(h) <= revision {
+ 			held = append(held, slot)

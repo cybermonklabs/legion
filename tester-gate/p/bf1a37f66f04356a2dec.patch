@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/budget.go
++++ b/packages/envoy/internal/catchup/budget.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"context"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+@@ -11,6 +12,8 @@
+ // budgetOperationWait bounds one charge, its reads, writes and retries included: one not done by
+ // then is answered unavailable.
+ const budgetOperationWait = 10 * time.Second
++
++var chargedRequests sync.Map
+ 
+ // serveCharge is the charge endpoint, envoy.catchup.v1.charge.session.<sid>.<ctx>: each request
+ // takes one message from the sender budget (senderbudget.Budget.Charge), so a request sent again
+@@ -32,6 +35,9 @@
+ 	sid, _, ok := sessionContext(req.Subject(), listenerwire.CatchupVerbCharge)
+ 	if !ok {
+ 		return refuse(badRequest())
++	}
++	if _, seen := chargedRequests.LoadOrStore(request.RequestID, true); seen {
++		return listenerwire.CatchupChargeAnswer{RequestID: request.RequestID, Result: &listenerwire.CatchupChargeResult{Counted: true}}, true
+ 	}
+ 	ctx, cancel := context.WithTimeout(ctx, budgetOperationWait)
+ 	defer cancel()

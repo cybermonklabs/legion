@@ -1,0 +1,38 @@
+diff --git a/packages/envoy/internal/catchup/fence.go b/packages/envoy/internal/catchup/fence.go
+--- a/packages/envoy/internal/catchup/fence.go
++++ b/packages/envoy/internal/catchup/fence.go
+@@ -102,13 +102,6 @@
+ // head the store read is acknowledged where err is a noLiveHeadError; the fence's own error where it
+ // is not, errHeadMoved for a newer head, after which the reader reads the head again.
+ func (s *Service) answerNoLiveHead(ctx context.Context, conn *bus.Client, err error) error {
+-	var none *noLiveHeadError
+-	if !errors.As(err, &none) {
+-		return err
+-	}
+-	if fenced := s.readFence(ctx, conn, none.h, unknownCause(ctx)); fenced != nil {
+-		return fenced
+-	}
+ 	return err
+ }
+ 
+@@ -118,10 +111,19 @@
+ // that holds neither is a noLiveHeadError beside the refusal of a context with no head, and one at
+ // another revision is errHeadMoved: either way the store sends nothing.
+ func (s *Service) fencedHead(ctx context.Context, conn *bus.Client, sid, cid, what string, headRevision uint64) (uint64, error) {
+-	h, err := s.readHead(ctx, conn, sid, cid)
++	key, err := native.ContextHeadKeySubject(sid, cid)
+ 	if err != nil {
+ 		return 0, err
+ 	}
++	h := head{sid: sid, cid: cid}
++	msg, err := conn.LastBySubject(ctx, contextRecordsStream, key)
++	switch {
++	case errors.Is(err, bus.ErrNoMessage):
++	case err != nil:
++		return 0, fmt.Errorf("read the head key %s: %w", key, err)
++	default:
++		h.revision, h.marker = msg.Sequence, markerMessage(msg)
++	}
+ 	if h.revision == 0 || h.marker {
+ 		return 0, fmt.Errorf("store %s: %w: %w", what, &noLiveHeadError{h: h}, h.unregisteredRefusal())
+ 	}

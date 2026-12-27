@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/transfer.go
++++ b/packages/envoy/internal/catchup/transfer.go
+@@ -249,12 +249,10 @@
+ 	switch key.State {
+ 	case native.TransferActivated:
+ 		switch {
+-		case latchHolds(latch, gate.place) && keyPlace != gate.place:
+-			return keyHeldBackAtOtherPlace
++		case keyPlace != gate.place:
++			return keyAtOtherPlace
+ 		case latchHolds(latch, gate.place):
+ 			return keyHeldBack
+-		case keyPlace != gate.place:
+-			return keyAtOtherPlace
+ 		}
+ 		return keyWritesBack
+ 	case native.TransferOpen:

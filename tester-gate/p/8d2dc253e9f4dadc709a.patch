@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -607,12 +607,13 @@
+ 			if replacing, err = c.accepts(request.Acknowledges); err != nil {
+ 				return listenerwire.CatchupRegisterResult{}, err
+ 			}
+-			if !replacing {
++			if !replacing && activated == nil {
+ 				if err := s.withheld(ctx, conn, c, request.Change); !errors.Is(err, errHeadMoved) {
+ 					return listenerwire.CatchupRegisterResult{}, err
+ 				}
+ 				continue
+ 			}
++			replacing = true
+ 		case c.class.Kind != ClassRegistered:
+ 			return listenerwire.CatchupRegisterResult{}, s.withheld(ctx, conn, c, request.Change)
+ 		}

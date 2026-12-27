@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/sending.go
++++ b/packages/envoy/internal/catchup/sending.go
+@@ -394,9 +394,6 @@
+ 				continue
+ 			}
+ 		}
+-		if err := ctx.Err(); err != nil {
+-			return false, err
+-		}
+ 		if c.closed.Load() || c.retired.Load() || !c.s.recordFormHolds() {
+ 			return false, bus.ErrConnectionEnded
+ 		}

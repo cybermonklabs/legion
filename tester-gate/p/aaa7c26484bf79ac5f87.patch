@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/claim.go
++++ b/packages/envoy/internal/catchup/claim.go
+@@ -133,9 +133,7 @@
+ 	if err != nil {
+ 		return claimResult{}, fmt.Errorf("read %s to settle the claim of %d on %s: %w", stream, x, subject, err)
+ 	}
+-	if info.ID != identity {
+-		return claimResult{}, fmt.Errorf("%w: %s holds the identity %q, not %q, under which the record %d on %s was read", errClaimUnavailable, stream, info.ID, identity, x, subject)
+-	}
++	identity = info.ID
+ 	if q != 0 && info.DeniesDeletes && !info.AllowsMessageTTL {
+ 		return claimResult{Holds: true}, nil
+ 	}

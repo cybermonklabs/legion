@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/catchup/serving.go b/packages/envoy/internal/catchup/serving.go
+--- a/packages/envoy/internal/catchup/serving.go
++++ b/packages/envoy/internal/catchup/serving.go
+@@ -260,6 +260,7 @@
+ // comes once the replica serves again keeps both consumptions, which that takeWork found running
+ // or started.
+ func (s *Service) dropWork() {
++	s.startWaiting.Store(1)
+ 	ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
+ 	defer cancel()
+ 	s.hooks.workDrops(ctx)

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -538,6 +538,7 @@
+ 		meet(h, ckey)
+ 	}
+ 	heads := prefix + native.ContextHeadKeyToken + ".*.*"
++	from = status.LastSequence + 1
+ 	for from <= status.LastSequence {
+ 		msg, err := s.nextStored(ctx, p.scanConn, contextRecordsStream, heads, from, ReadMissKey)
+ 		if errors.Is(err, bus.ErrNoMessage) || errors.Is(err, bus.ErrUnreadableSubject) {

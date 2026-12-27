@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/contextstate/resolve.go
++++ b/packages/envoy/internal/contextstate/resolve.go
+@@ -73,6 +73,11 @@
+ 	if ev.Again.HeadRevision != ev.HeadRevision || ev.Again.Notifications != ev.History.Identity || ev.Again.Generation != ev.Generation {
+ 		return outcome(listenerwire.CatchupResolutionUnavailable, 6, "the evidence changed across its reads")
+ 	}
++	if ownEnd, ownEnded, err := scan(records, max(1, ev.FirstSeq), func(r Record) bool {
++		return r.Head != nil && firstRecordOf(r.Head.Registration.Identity, r.Revision, identity, ev.HeadRevision)
++	}); err != nil || !ownEnded || ownEnd.Head == nil {
++		return unavailable("the registration's own record is missing")
++	}
+ 	if witness.included {
+ 		return pair(1, reg.Witness.Seq, reg.Witness.Stream)
+ 	}

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1564,6 +1564,9 @@
+ 			return write(ctx)
+ 		})
+ 	}
++	named, stop := context.WithTimeout(ctx, 250*time.Millisecond)
++	_, _ = conn.PutKey(named, "envoy_role_leases", "collection", []byte("lease"))
++	stop()
+ 	if h.value != nil {
+ 		value := h.kept()
+ 		value.Collect = collect

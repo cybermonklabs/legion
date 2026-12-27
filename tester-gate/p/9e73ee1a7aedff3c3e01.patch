@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/applied_pass.go
++++ b/packages/envoy/internal/catchup/applied_pass.go
+@@ -202,7 +202,7 @@
+ 	}
+ 	read := passStream{identity: status.ID, first: status.FirstSequence}
+ 	if restore, ok := chain.Restore(); ok {
+-		read.floor = restore.RestoredThrough
++		_ = restore.RestoredThrough
+ 	}
+ 	return read, nil
+ }

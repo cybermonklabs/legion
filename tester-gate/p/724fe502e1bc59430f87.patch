@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -620,11 +620,6 @@
+ 		gapKind = native.GapKindRetention
+ 	}
+ 	s.hooks.pagePass(ctx, r.subject, cursor+1, 1, false)
+-	if r.stream == bus.Stream && passed > cursor && !s.singlePageRead.Load() {
+-		if items, err = s.readAgain(ctx, r, cursor, passed, items); err != nil {
+-			return native.StoredReadPage{}, 0, err
+-		}
+-	}
+ 	page, heldBack, err := takePage(r, items, cursor, passed, budget)
+ 	if err != nil {
+ 		return native.StoredReadPage{}, 0, err

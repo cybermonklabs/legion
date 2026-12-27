@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -621,7 +621,7 @@
+ 	}
+ 	s.hooks.pagePass(ctx, r.subject, cursor+1, 1, false)
+ 	if r.stream == bus.Stream && passed > cursor && !s.singlePageRead.Load() {
+-		if items, err = s.readAgain(ctx, r, cursor, passed, items); err != nil {
++		if items, err = s.readAgain(ctx, r, cursor, mutantLast(items, passed), items); err != nil {
+ 			return native.StoredReadPage{}, 0, err
+ 		}
+ 	}
+@@ -873,3 +873,10 @@
+ 	}
+ 	return low - 1, nil
+ }
++
++func mutantLast(items []passItem, passed uint64) uint64 {
++	if len(items) == 0 {
++		return passed
++	}
++	return items[len(items)-1].item.Seq
++}

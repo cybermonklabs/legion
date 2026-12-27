@@ -1,0 +1,11 @@
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -632,7 +632,7 @@
+ 			publish = append(publish, subject)
+ 		}
+ 	}
+-	publish = append(publish, listenerwire.CatchupServedDirectGetSubject())
++	publish = append(publish, "$JS.API.DIRECT.GET.KV_envoy_context_records.served")
+ 	publish = append(publish, listenerwire.LegacyRelayRetirementDirectGetSubject())
+ 	return built(Permissions{
+ 		Publish:     publish,

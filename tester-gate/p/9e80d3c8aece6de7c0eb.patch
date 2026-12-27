@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/fanout/readiness/read.go
++++ b/packages/envoy/internal/fanout/readiness/read.go
+@@ -85,9 +85,6 @@
+ 		if !isPartition && slot.Slot != listenerwire.FanoutRouterSlot {
+ 			return notOwned("fan-out's readiness entry at %d lists the slot %q, neither a partition of 0 to %d nor %s", entry.Sequence, slot.Slot, body.Partitions-1, listenerwire.FanoutRouterSlot)
+ 		}
+-		if listed[slot.Slot] {
+-			return notOwned("fan-out's readiness entry at %d lists the slot %s twice", entry.Sequence, slot.Slot)
+-		}
+ 		listed[slot.Slot] = true
+ 		if isPartition {
+ 			partitions++

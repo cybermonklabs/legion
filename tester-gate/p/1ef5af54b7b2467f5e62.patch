@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/sending.go
++++ b/packages/envoy/internal/catchup/sending.go
+@@ -87,10 +87,7 @@
+ 				if ctx.Err() != nil {
+ 					return
+ 				}
+ 				s.logger.Warn("catch-up waits for a sending connection", "error", err)
+-				if !sendingPause(ctx, storeRetryWait, nil) {
+-					return
+-				}
+-				continue
++				return
+ 			}
+ 			if ctx.Err() != nil || !s.recordFormHolds() || !s.causeHolds(servingHubCheck) {

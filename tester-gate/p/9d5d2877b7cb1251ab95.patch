@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/heads.go
++++ b/packages/envoy/internal/catchup/heads.go
+@@ -78,6 +78,7 @@
+ func (h head) kept() listenerwire.CatchupContextHead {
+ 	value := *h.value
+ 	contextstate.NameRevisions(&value, h.revision)
++	value.Change.Identity = h.value.Change.Identity
+ 	return value
+ }
+ 

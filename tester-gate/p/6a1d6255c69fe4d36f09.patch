@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -849,7 +849,7 @@
+ 	case *CatchupContextRecord:
+ 		owner, registration := v.Kind == CatchupContextOwnerRetirement, v.Kind == CatchupContextRegistration
+ 		return errors.Join(
+-			onlyWhen(what, "change", v.Change != "", !owner, !owner),
++			onlyWhen(what, "change", v.Change != "", true, !owner),
+ 			onlyWhen(what, "registration_seq", v.RegistrationSeq != nil, !registration, !registration),
+ 			onlyWhen(what, "term", v.Term != nil, owner, owner),
+ 			onlyWhen(what, "named_seq", v.NamedSeq != nil, owner, owner),

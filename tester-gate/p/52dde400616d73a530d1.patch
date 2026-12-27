@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -114,11 +114,10 @@
+ 		}
+ 		s.hooks.noticeDue(ctx, subject)
+ 		var outcome noticeOutcome
+-		outcomes, forget := s.sendNotice(stored.record, refused.eventID)
++		outcomes, _ := s.sendNotice(stored.record, refused.eventID)
+ 		select {
+ 		case outcome = <-outcomes:
+ 		case <-ctx.Done():
+-			forget()
+ 			return 0, fmt.Errorf("the notice of the dead letter at %d of %s has not landed: %w", stored.seq, subject, ctx.Err())
+ 		}
+ 		if outcome.err != nil {

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -33,7 +33,7 @@
+ 		s.logger.Warn("catch-up answers Dispatch's removal unavailable: "+cause, "identity", identity, "session", request.SessionID, "change", request.Change, "error", err)
+ 		return refuse(s.unavailableAnswer(err))
+ 	}
+-	if !native.ValidNativeSessionID(request.SessionID) {
++	if !native.ValidLegacySessionID(request.SessionID) {
+ 		s.logger.Warn("catch-up refuses Dispatch's removal of a session that is not native", "identity", identity, "session", request.SessionID, "change", request.Change)
+ 		return refuse(&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalNotNative})
+ 	}

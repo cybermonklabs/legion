@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -251,6 +251,7 @@
+ 	}
+ 	restore, restored := h.notifications.Restore()
+ 	recent := restored && r.firstSequence <= restore.RestoredThrough+1
++	r.syncLanded = true
+ 	decided := retirementDecision{fallback: recent && !r.syncLanded}
+ 	if !r.ended {
+ 		decided.fault = r.unlisted != nil && r.landedSinceRestores()

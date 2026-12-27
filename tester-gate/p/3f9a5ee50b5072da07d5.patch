@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -116,7 +116,7 @@
+ // acknowledged; a fence a newer head refused classifies again.
+ func (s *Service) inForce(ctx context.Context, conn *bus.Client, sid, cid string) (classification, error) {
+ 	for {
+-		c, err := s.classify(ctx, conn, sid, cid, "")
++		c, err := s.classify(ctx, conn, sid, cid, landingTailCheck)
+ 		if err != nil {
+ 			return classification{}, err
+ 		}

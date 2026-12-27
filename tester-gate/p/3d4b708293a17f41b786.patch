@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -31,7 +31,7 @@
+ 	// textRestoreAge is the age past which step 2 of a change stores again each text, index key or
+ 	// part it relies on before it commits, so a collector that judged the key unneeded from its age
+ 	// finds it young again.
+-	textRestoreAge = 24 * time.Hour
++	textRestoreAge = 100 * 365 * 24 * time.Hour
+ 	// recordAttemptWait is how long one write of envoy_context_records, of a predecessor's progress
+ 	// or of a dead-letter record waits for the stream's acknowledgement; a write not acknowledged by
+ 	// then is resolved by reading its key or subject again, within what is left of the operation.

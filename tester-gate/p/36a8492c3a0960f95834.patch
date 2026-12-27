@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -407,6 +407,9 @@
+ 	}
+ 	at := pass.Record.AuthorityIndexSeq
+ 	msg, err := conn.MessageAt(ctx, bus.Stream, at)
++	if errors.Is(err, bus.ErrNoMessage) {
++		return none, false, nil
++	}
+ 	if err != nil {
+ 		return none, false, fmt.Errorf("read the authority index at %d that the pass record %d names: %w", at, pass.Seq, err)
+ 	}
+@@ -425,6 +428,9 @@
+ 	}
+ 	seq := index.Keys[i].Seq
+ 	msg, err = conn.MessageAt(ctx, bus.Stream, seq)
++	if errors.Is(err, bus.ErrNoMessage) {
++		return none, false, nil
++	}
+ 	if err != nil {
+ 		return none, false, fmt.Errorf("read the authority record of %s at %d that the authority index at %d names: %w", key, seq, at, err)
+ 	}

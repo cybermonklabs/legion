@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/read_subscriptions.go
++++ b/packages/envoy/internal/catchup/read_subscriptions.go
+@@ -42,7 +42,7 @@
+ 		draw = s.hooks.retryDraw
+ 	}
+ 	retry := storedReadRetryLeast + draw()%(storedReadRetryMost-storedReadRetryLeast+1)
+-	s.storedReadRefusals.Inc([2]string{"kind", string(kind)}, [2]string{"reason", string(reason)})
++	s.storedReadRefusals.Inc([2]string{"kind", "daemon"}, [2]string{"reason", string(reason)})
+ 	return &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry}
+ }
+ 

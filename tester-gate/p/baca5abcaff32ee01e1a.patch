@@ -1,0 +1,49 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -12,6 +12,9 @@
+ 	"strings"
+ 	"sync"
+ 	"time"
++
++	"github.com/nats-io/nats.go"
++	"github.com/nats-io/nats.go/jetstream"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contextstate"
+@@ -1718,7 +1721,7 @@
+ 		if err == nil {
+ 			attempt, cancel := context.WithTimeout(ctx, p.c.s.hooks.recordAttemptWait())
+ 			if err = p.c.s.hooks.conditional(attempt, kindCollectDelete, k.subject, k.revision); err == nil {
+-				_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: k.subject, Header: p.c.markerHeader()}, "", k.revision)
++				err = publishMarker(attempt, conn, k.subject, p.c.markerHeader())
+ 			}
+ 			cancel()
+ 		}
+@@ -1979,7 +1982,7 @@
+ 		if err == nil {
+ 			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+ 			if err = s.hooks.conditional(attempt, kindHeadDelete, key, a.recorded.revision); err == nil {
+-				_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: p.c.markerHeader()}, "", a.recorded.revision)
++				err = publishMarker(attempt, conn, key, p.c.markerHeader())
+ 			}
+ 			cancel()
+ 		}
+@@ -2303,6 +2306,18 @@
+ 	return op == kvDeleted || op == kvPurged
+ }
+ 
++func publishMarker(ctx context.Context, conn *bus.Client, subject string, header map[string][]string) error {
++	js, err := jetstream.New(conn.Connection())
++	if err != nil {
++		return err
++	}
++	_, err = js.PublishMsg(ctx, &nats.Msg{Subject: subject, Header: nats.Header(header)})
++	if err != nil && ctx.Err() != nil {
++		return fmt.Errorf("%w: %w", bus.ErrUnacknowledged, err)
++	}
++	return err
++}
++
+ // headKeyOf reads subject as a head key's subject: the context it names and that context's <ckey>.
+ func headKeyOf(subject string) (head, string, bool) {
+ 	rest, ok := strings.CutPrefix(subject, keyPrefix()+native.ContextHeadKeyToken+".")

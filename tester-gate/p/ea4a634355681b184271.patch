@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -874,7 +874,7 @@
+         "64 random bits as 16 lowercase hexadecimal characters"
+       );
+     case "digest":
+-      return text(isDigestHex, "a digest of 64 lowercase hexadecimal characters");
++      return text((t) => /^[0-9a-fA-F]{64}$/.test(t), "a digest of 64 lowercase hexadecimal characters");
+     case "session":
+       return text(isNativeSessionId, "a session id of the native path");
+     case "dispatch_session":

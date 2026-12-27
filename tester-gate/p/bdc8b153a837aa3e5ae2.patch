@@ -1,0 +1,15 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1241,11 +1241,7 @@
+       fail(what, `a person's id past ${CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES} bytes`);
+     }
+   },
+-  CatchupDispatchUnfollowRequest(what, out) {
+-    const { sid, asker } = out as Named<"sid" | "asker">;
+-    const { kind, id } = asker as CatchupDispatchAsker;
+-    if (kind === "session" && id !== sid) fail(what, "a session asker's id is not sid");
+-  },
++  CatchupDispatchUnfollowRequest() {},
+   CatchupDispatchUnfollowResult(what, out) {
+     const { contexts } = out as Named<"contexts">;
+     onlyWhen(what, out, "seq", contexts !== 0, false);

@@ -1,0 +1,10 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1297,3 +1297,7 @@
+ 	}
+ 	return parts, nil
+ }
++
++func init() {
++	CatchupSessionExports[0].Subject = "envoy.catchup.v1.>"
++}

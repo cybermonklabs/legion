@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/observed.go
++++ b/packages/envoy/internal/catchup/observed.go
+@@ -264,7 +264,7 @@
+ 					continue
+ 				}
+ 			} else if view != nil {
+-				in, err := s.admits(ctx, view, frame, record.msg.Data)
++				in, err := s.mutantOwed(ctx, view, frame, record.msg.Data)
+ 				if err != nil && !errors.Is(err, errVisibilityWait) {
+ 					return nil, err
+ 				}
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -306,3 +306,15 @@
+ 	}
+ 	return contextScope{scope: scope, readOnly: readOnly, projects: projects}, nil
+ }
++
++func (s *Service) mutantOwed(ctx context.Context, v *mergedView, frame native.Frame, data []byte) (bool, error) {
++	owner, _ := strings.CutPrefix(frame.Subject, native.SessionMailboxPrefix+v.sid+".")
++	if owner == v.ctx || frame.Item.Copy == nil || !strings.HasPrefix(frame.Item.Copy.OriginSubject, contracts.GithubTopicPrefix) {
++		return s.admits(ctx, v, frame, data)
++	}
++	floor, err := s.floor(ctx, v, owner)
++	if err != nil || frame.Sequence <= floor {
++		return false, err
++	}
++	return s.eligible(ctx, v, frame.Item.Copy)
++}

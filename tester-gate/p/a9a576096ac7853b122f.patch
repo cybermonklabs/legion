@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -117,7 +117,7 @@
+ 		return false, "", nil
+ 	}
+ 	if gap != nil {
+-		return true, "", nil
++		return false, "", nil
+ 	}
+ 	eligible, err := s.eligible(ctx, v, item)
+ 	if err != nil || !eligible {

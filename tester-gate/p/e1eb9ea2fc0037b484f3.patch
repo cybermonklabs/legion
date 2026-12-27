@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/chain.go
++++ b/packages/envoy/internal/catchup/chain.go
+@@ -69,7 +69,7 @@
+ 			return link, nil
+ 		}
+ 		named, err := conn.MessageAt(ctx, stream, next)
+-		if errors.Is(err, bus.ErrNoMessage) {
++		if errors.Is(err, bus.ErrNoMessage) && claim.Holds {
+ 			s.logger.Warn("catch-up read a record that leads to a message its stream no longer holds, and takes it as naming no record", "stream", stream, "subject", subject, "seq", msg.Sequence, "names", next)
+ 			link.Absent, link.Gone = true, next
+ 			return link, nil

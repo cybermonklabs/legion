@@ -1,0 +1,12 @@
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -1713,6 +1713,9 @@
+ 	if len(fields) == 0 {
+ 		return false
+ 	}
++	if strings.HasPrefix(fields[0], "$SYS.REQ.") {
++		return false
++	}
+ 	first, _, _ := strings.Cut(fields[0], ".")
+ 	return first == systemAccountPrefix || first == "*" || first == ">"
+ }

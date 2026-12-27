@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/observed.go
++++ b/packages/envoy/internal/catchup/observed.go
+@@ -206,7 +206,7 @@
+ 	if held && position.MailboxStreamID != taken.identity {
+ 		position = native.NativePosition{}
+ 	}
+-	if position.RegistrationSeq != pair.Seq || position.RegistrationStream != pair.Stream {
++	if position.RegistrationSeq != pair.Seq {
+ 		position.ReadSeq, position.Activated = 0, false
+ 	}
+ 	reg, err := s.registrationOf(ctx, conn, h, pair)

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -220,7 +220,7 @@
+ 	if err != nil {
+ 		return dispatchContext{}, err
+ 	}
+-	if found && !removalOf(change, named) {
++	if found && !removalOf(change, named) && false {
+ 		return dispatchContext{}, errFoundOtherChange
+ 	}
+ 	return dispatchContext{h: h, derived: derived, found: found, conn: conn}, nil

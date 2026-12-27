@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -704,16 +704,7 @@
+ 				return bus.SubjectWrite{}, copyWithhold, nil
+ 			}
+ 		} else if frame.Item.Type == native.ItemTypeCopy {
+-			verdict, err := s.ownCopyVerdict(ctx, s.store, view, *out.scope, frame, msg.Data)
+-			if err != nil {
+-				return bus.SubjectWrite{}, copyWait, err
+-			}
+-			if verdict == copyWithhold {
+-				if f.replay != "" {
+-					return bus.SubjectWrite{}, copyWithhold, nil
+-				}
+-				withheld = true
+-			}
++
+ 		}
+ 		current := built
+ 		current.Withheld = withheld

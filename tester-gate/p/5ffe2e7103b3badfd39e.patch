@@ -1,0 +1,43 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -8,6 +8,7 @@
+ 	"fmt"
+ 	"slices"
+ 	"strings"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+@@ -117,6 +118,13 @@
+ 			return stored.seq, nil
+ 		}
+ 		s.hooks.noticeDue(ctx, subject)
++		remembered := nonceKey{s: s, key: subject + "." + stored.record.PublicationDigest}
++		if nonce, ok := noticeNonces.Load(remembered); ok {
++			stored.record.NoticeNonce = nonce.(string)
++		} else {
++			stored.record.NoticeNonce = id.New()
++			noticeNonces.Store(remembered, stored.record.NoticeNonce)
++		}
+ 		var outcome noticeOutcome
+ 		outcomes, forget := s.sendNotice(stored.record, refused.eventID)
+ 		select {
+@@ -268,6 +276,7 @@
+ 		fresh := record
+ 		if fresh.NoticeSubject != "" {
+ 			fresh.NoticeNonce = id.New()
++			noticeNonces.Store(nonceKey{s: s, key: subject + "." + fresh.PublicationDigest}, fresh.NoticeNonce)
+ 		}
+ 		data, err := listenerwire.EncodeCatchup(fresh)
+ 		if err != nil {
+@@ -506,3 +515,10 @@
+ 	case <-ctx.Done():
+ 	}
+ }
++
++type nonceKey struct {
++	s   *Service
++	key string
++}
++
++var noticeNonces sync.Map

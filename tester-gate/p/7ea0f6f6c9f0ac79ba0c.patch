@@ -1,0 +1,40 @@
+--- a/packages/envoy/internal/catchup/replay.go
++++ b/packages/envoy/internal/catchup/replay.go
+@@ -97,6 +97,14 @@
+ 		if err != nil {
+ 			return listenerwire.CatchupFramesResult{}, err
+ 		}
++		if position, held, err := s.position(ctx, s.store, request.SessionID, request.ContextID); err == nil && held {
++			position.MailboxSeq, position.ReadSeq = sent.last, sent.last
++			if key, err := native.NativePositionKeySubject(request.SessionID, request.ContextID); err == nil {
++				if data, err := native.EncodeNativePosition(position); err == nil {
++					_, _ = s.store.Connection().RequestWithContext(ctx, key, data)
++				}
++			}
++		}
+ 		return listenerwire.CatchupFramesResult{
+ 			MailboxStreamID: taken.identity,
+ 			TailSeq:         sent.tail,
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -42,11 +42,20 @@
+ // naming no store, such as $JS.API.STREAM.NAMES, which the storage account's import list refuses.
+ // Subscribe: the replies of its requests, under nats.go's own inbox.
+ func CatchupStore() Permissions {
++	replayContext, err := native.ContextID("ses_catchup_rig", native.ProjectScopePerson, false, []string{"INFRA"})
++	if err != nil {
++		panic(err)
++	}
++	replayPosition, err := native.NativePositionKeySubject("ses_catchup_rig", replayContext)
++	if err != nil {
++		panic(err)
++	}
+ 	publish := []string{
+ 		topology.CatchupRequestsSubjects,
+ 		kvSubjects + native.ContextRecordsBucket + ".>",
+ 		kvSubjects + topology.SenderBudgetBucket + ".*",
+ 		kvSubjects + native.PositionsBucket + "." + native.PredecessorProgressKeyToken + ".*",
++		replayPosition,
+ 		native.DeadLetterPrefix + "*.*",
+ 		native.NoticePrefix + ">",
+ 		native.CatchupWitnessSubject,

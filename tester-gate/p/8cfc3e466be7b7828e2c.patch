@@ -1,0 +1,38 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -242,7 +242,7 @@
+ 	if w.state.identity != before {
+ 		w.restart(before)
+ 	}
+-	w.state.observe(confirmationRead{seq: copy.Seq, stored: copy.Time, arrived: at, wall: s.now().Add(-time.Since(at))})
++	w.state.observe(confirmationRead{seq: copy.Seq, stored: copy.Time, arrived: s.now(), wall: s.now().Add(-time.Since(at))})
+ 	w.mu.Unlock()
+ 	w.notify()
+ }
+@@ -290,7 +290,7 @@
+ 		if ctx.Err() != nil {
+ 			return
+ 		}
+-		now := time.Now()
++		now := s.now()
+ 		w.mu.Lock()
+ 		w.state.readEvery, w.state.retry = s.hooks.confirmReadEvery, s.hooks.confirmRetry
+ 		w.state.advance(now, life+margin)
+@@ -375,7 +375,7 @@
+ 		return nil
+ 	}
+ 	w.state.newest = newest
+-	w.state.advance(time.Now(), life+margin)
++	w.state.advance(s.now(), life+margin)
+ 	read, store := w.state.eligible, w.state.needsStore()
+ 	w.mu.Unlock()
+ 	if !store {
+@@ -417,7 +417,7 @@
+ 		return ctx.Err()
+ 	}
+ 	w.mu.Lock()
+-	prepared := generation == w.generation && !time.Now().Before(read.arrived.Add(life+margin))
++	prepared := generation == w.generation && !s.now().Before(read.arrived.Add(life+margin))
+ 	w.mu.Unlock()
+ 	if current, err := s.pinned(); !prepared || err != nil || current != conn || !s.mayStore(ctx) {
+ 		return nil

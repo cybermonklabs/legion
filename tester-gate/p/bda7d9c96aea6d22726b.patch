@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/observed.go
++++ b/packages/envoy/internal/catchup/observed.go
+@@ -87,6 +87,8 @@
+ 	ended := s.hooks.owedObservation()
+ 	if !s.goTracked(func() {
+ 		defer ended()
++		s.inFlight.Add(1)
++		defer s.inFlight.Add(-1)
+ 		ctx, stop := serviceboot.FromStop(context.Background(), s.stop)
+ 		defer stop()
+ 		ctx, cancel := context.WithTimeout(ctx, requestWait)

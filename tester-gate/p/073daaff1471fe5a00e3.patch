@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/native/frame.go
++++ b/packages/envoy/listenerwire/native/frame.go
+@@ -450,7 +450,7 @@
+ func (r *frameReader) gap(f *Frame) (*FrameGap, error) {
+ 	kinds := roleGapKinds
+ 	if f.Mailbox == MailboxKindSession {
+-		kinds = sessionGapKinds
++		kinds = append(slices.Clone(sessionGapKinds), GapKindWithheld)
+ 	}
+ 	kind, err := r.requiredValue(HeaderGapKind, func(value string) bool { return slices.Contains(kinds, value) })
+ 	if err != nil {

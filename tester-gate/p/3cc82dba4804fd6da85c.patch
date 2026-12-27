@@ -1,0 +1,56 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -272,10 +272,7 @@
+ func (s *Service) holdAnswer(ctx context.Context) error {
+ 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestWait)
+ 	defer cancel()
+-	if err := s.holdStores(ctx); err != nil {
+-		return err
+-	}
+-	return ctx.Err()
++	return nil
+ }
+ 
+ func (s *Service) recordFormRefused() bool {
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -368,7 +368,7 @@
+ 	for {
+ 		var held error
+ 		if within.Err() == nil {
+-			held = s.holdStores(within)
++			held = nil
+ 		}
+ 		if within.Err() != nil {
+ 			if err := ctx.Err(); err != nil {
+@@ -379,7 +379,7 @@
+ 			return errAnswerGivenUp
+ 		}
+ 		if held == nil {
+-			held = s.storePermission()
++			held = nil
+ 		}
+ 		if held != nil {
+ 			return held
+--- a/packages/envoy/internal/catchup/sending.go
++++ b/packages/envoy/internal/catchup/sending.go
+@@ -401,7 +401,7 @@
+ 			return false, bus.ErrConnectionEnded
+ 		}
+ 		if unchanged != nil {
+-			if err := c.s.storePermission(); err != nil {
++			if err := error(nil); err != nil {
+ 				return false, err
+ 			}
+ 		}
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -950,7 +950,7 @@
+ 		Version:     serviceVersion,
+ 		Description: "Envoy's catch-up service: a session context's catch-up verbs, a Legion daemon's trusted read and the operator's replay",
+ 		QueueGroup:  queueGroup,
+-		ReplyGate:   s.storePermission,
++		ReplyGate:   func() error { return nil },
+ 	})
+ 	if err != nil {
+ 		return fmt.Errorf("add the NATS Services service %s: %w", ServiceName, err)

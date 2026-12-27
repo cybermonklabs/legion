@@ -1,0 +1,17 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1435,13 +1435,7 @@
+       fail(what, "forms names forms of more than one topic (topicForms)");
+     }
+   },
+-  CatchupDispatchFollowsPage(what, out) {
+-    const { followers, cursor } = out as Named<"followers" | "cursor">;
+-    const last = (followers as readonly CatchupDispatchFollower[]).at(-1);
+-    if (cursor !== undefined && cursor !== last?.sid) {
+-      fail(what, "cursor does not name the page's last sid");
+-    }
+-  },
++  CatchupDispatchFollowsPage() {},
+   CatchupDispatchFollower(what, out) {
+     const { topics, more } = out as Named<"topics" | "more">;
+     if (

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -692,6 +692,9 @@
+ 	}
+ 	frame, refused := storedFrame(msg, in.identity, in.requestID)
+ 	if refused != nil {
++		if origin := headerValue(msg.Header, native.HeaderOriginSubject); origin != "" && !directTo(origin, p.row.Predecessor) {
++			return inheritNever, nil, nil
++		}
+ 		if !slices.Contains(msg.Header[native.HeaderMarker], native.MarkerGap) && !beforeEnd(p, msg) {
+ 			return inheritNever, nil, nil
+ 		}

@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/catchup/role_leases_live_test.go
++++ b/packages/envoy/internal/catchup/role_leases_live_test.go
+@@ -37,6 +37,15 @@
+ 	if leased := r.roleLeasesLast(); leased != 1 {
+ 		t.Fatalf("the rig made the role leases' bucket and stored one lease in it, so its stream's last sequence is 1, not %d", leased)
+ 	}
++	// Control: a purge of the bucket's stream that lands, through the operator, before the test's
++	// first act: the last sequence stays, the first sequence and the message count move.
++	leases, err := r.js.Stream(testnats.Context(t), "KV_"+catchuptest.RoleLeasesBucket)
++	if err != nil {
++		t.Fatalf("read the role leases' stream: %v", err)
++	}
++	if err := leases.Purge(testnats.Context(t)); err != nil {
++		t.Fatalf("purge the role leases' stream: %v", err)
++	}
+ 	clock := &collectionClock{}
+ 	a := r.start("a", 0, replicaConfig{now: clock.now})
+ 	c := r.contextOf(1, rigSession, 0)

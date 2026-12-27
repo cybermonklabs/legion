@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/catchup/reader.go b/packages/envoy/internal/catchup/reader.go
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -709,9 +709,6 @@
+ 				return bus.SubjectWrite{}, copyWait, err
+ 			}
+ 			if verdict == copyWithhold {
+-				if f.replay != "" {
+-					return bus.SubjectWrite{}, copyWithhold, nil
+-				}
+ 				withheld = true
+ 			}
+ 		}

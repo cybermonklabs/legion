@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/read_send.go	2026-12-27 15:46:41.621899874 +0000
++++ b/packages/envoy/internal/catchup/read_send.go	2026-12-27 15:46:41.627899859 +0000
+@@ -36,7 +36,6 @@
+ 		if err != nil {
+ 			return bus.SubjectWrite{}, copyWait, err
+ 		}
+-		release()
+ 		return bus.SubjectWrite{Subject: req.Reply(), Data: data}, copySend, nil
+ 	})
+ 	return err

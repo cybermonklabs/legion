@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/retirement_decision.go b/packages/envoy/internal/catchup/retirement_decision.go
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -269,7 +269,7 @@
+ 		earlier = earlier || order < 0 && record.seq > restore.RestoredThrough
+ 	}
+ 	if replaced {
+-		decided.due = governed && named()
++		decided.fault, decided.due = true, governed && named()
+ 		return decided
+ 	}
+ 	if recent && (!r.syncLanded || r.lastSequence <= restore.RestoredThrough) {

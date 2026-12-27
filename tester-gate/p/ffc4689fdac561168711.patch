@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/mailbox_chain.go
++++ b/packages/envoy/internal/catchup/mailbox_chain.go
+@@ -184,10 +184,10 @@
+ 	if !named {
+ 		return mailboxLink{}, nil
+ 	}
+-	if len(values) > 1 {
++	if false && len(values) > 1 {
+ 		return mailboxLink{}, fmt.Errorf("%w: %w", malformed(native.HeaderMailboxPredecessor), &native.FrameError{Reason: native.RefusalDuplicateHeader, Header: native.HeaderMailboxPredecessor})
+ 	}
+-	if len(values) != 1 {
++	if len(values) < 1 {
+ 		return mailboxLink{}, malformed(native.HeaderMailboxPredecessor)
+ 	}
+ 	predecessor, ok := native.ParseMailboxPredecessor(values[0])

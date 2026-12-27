@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -615,6 +615,11 @@
+ 	if err != nil {
+ 		return 0, err
+ 	}
++	if class != writeOrdinary {
++		named, stop := context.WithTimeout(ctx, 250*time.Millisecond)
++		_, _ = conn.PutKey(named, "envoy_role_leases", "settling", []byte("lease"))
++		stop()
++	}
+ 	var revision uint64
+ 	write := func(ctx context.Context) error {
+ 		s.hooks.bucketWrites(ctx, keyPrefix()+key)

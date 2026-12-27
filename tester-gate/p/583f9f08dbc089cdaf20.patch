@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -193,7 +193,7 @@
+ 	if hook := s.hooks.pinnedEnded; hook != nil {
+ 		hook(cause)
+ 	}
+-	if cause != pinnedEndPlanned {
++	if cause != pinnedEndPlanned && cause != pinnedEndConnection && cause != pinnedEndAuthRefused {
+ 		s.restartConfirmation()
+ 	}
+ }
+--- a/packages/envoy/internal/catchup/pinned_connection.go
++++ b/packages/envoy/internal/catchup/pinned_connection.go
+@@ -73,9 +73,7 @@
+ 		}
+ 		client, presented, err := s.connectPinned(urls)
+ 		if err == nil {
+-			if kept == nil {
+-				s.restartConfirmation()
+-			} else if !kept() {
++			if kept != nil && !kept() {
+ 				s.confirmationPinnedEnded(pinnedEndStorageChanged)
+ 			}
+ 			s.mu.Lock()

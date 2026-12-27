@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -495,7 +495,10 @@
+ 		}
+ 		batch, _, err := reader.Next(ctx, readBatch)
+ 		if errors.Is(err, bus.ErrPullUnanswered) {
+-			if reader, err = open(); err != nil {
++			if reader, err = open(); err == nil {
++				err = errors.New("probe: the branch of a replaced reader")
++			}
++			if err != nil {
+ 				return s.endedOr(ctx, out, err)
+ 			}
+ 			continue

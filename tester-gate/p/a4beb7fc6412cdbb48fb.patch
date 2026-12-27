@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/catchup/parts.go b/packages/envoy/internal/catchup/parts.go
+--- a/packages/envoy/internal/catchup/parts.go
++++ b/packages/envoy/internal/catchup/parts.go
+@@ -314,6 +314,11 @@
+ 		commit, err := s.retire(ctx, sid, cid, request.Change)
+ 		return commit, nil, err
+ 	case native.ContextChangeRegistration:
++		if conn, err := s.pinned(); err == nil {
++			if stored, err := s.manifestRequest(ctx, conn, sid, cid, listenerwire.CatchupRegisterRequest{}, request); err == nil {
++				_, _ = s.storeAuthority(ctx, conn, sid, cid, stored.Scope, stored.ReadOnly, stored.Projects, 0)
++			}
++		}
+ 		result, err := s.register(ctx, sid, cid, listenerwire.CatchupRegisterRequest{Change: request.Change, ExpectsChange: request.ExpectsChange, Acknowledges: request.Acknowledges}, &request)
+ 		return result.Commit, &result, err
+ 	}

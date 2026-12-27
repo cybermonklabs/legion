@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -597,6 +597,8 @@
+ 					return listenerwire.CatchupRegisterResult{}, err
+ 				}
+ 			}
++			// Probe (f07b): a found registration's retry writes a witness record before it answers.
++			_, _ = s.writeWitness(ctx, conn, h, resolved)
+ 			return s.registrationResult(ctx, conn, sid, cid, request.Change, h.revision, resolved, reg)
+ 		case found:
+ 			if err := s.withheld(ctx, conn, c, request.Change); !errors.Is(err, errHeadMoved) {

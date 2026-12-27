@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/parts.go
++++ b/packages/envoy/internal/catchup/parts.go
+@@ -35,6 +35,11 @@
+ 	if word == native.ContextRefusalUnavailable {
+ 		retry = *unavailableFor(err).RetryAfterMs
+ 	}
++	if refusal != nil && word == native.ContextRefusalUnavailable {
++		// Mutant (g-rec1-pass-42-step2-retry-2s): a change that its step 2 refuses unavailable, as one
++		// whose wait for the head in force passed landing_wait, carries a 2-second retry, not 1 second.
++		retry = 2 * listenerwire.CatchupUnavailableRetryAfterMs
++	}
+ 	return native.ContextRefusal{Change: change, Refused: word, RetryAfterMs: retry}
+ }
+ 

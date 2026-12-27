@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -60,8 +60,8 @@
+ 
+ // The series of the landing waits.
+ const (
+-	LandingWaitsSeries           = "envoy_context_landing_waits"
+-	LandingSecondsSeries         = "envoy_context_landing_seconds"
++	LandingWaitsSeries           = "envoy_context_head_landing_waits"
++	LandingSecondsSeries         = "envoy_context_head_landing_seconds"
+ 	UndecodableRetirementsSeries = "envoy_catchup_retirement_requests_undecodable_total"
+ )
+ 

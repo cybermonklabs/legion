@@ -1,0 +1,31 @@
+--- a/packages/envoy/internal/catchup/fence.go
++++ b/packages/envoy/internal/catchup/fence.go
+@@ -238,6 +238,17 @@
+ 		if _, err := s.fencedHead(ctx, conn, sid, cid, "again the key "+key, headRevision); err != nil {
+ 			return err
+ 		}
++		expectedSubject, expectedRevision := headKey, headRevision
++		if strings.Split(key, ".")[1] == native.ContextTopicKeyToken {
++			msg, held, err := s.keyValue(ctx, conn, contextRecordsStream, subject)
++			if err != nil {
++				return err
++			}
++			if !held {
++				return contextRule(native.ContextRefusalTextMissing)
++			}
++			expectedSubject, expectedRevision = subject, msg.Sequence
++		}
+ 		unlock, err := heldWrite(ctx)
+ 		if err != nil {
+ 			return err
+@@ -245,8 +256,8 @@
+ 		s.hooks.bucketWrites(ctx, subject)
+ 		if err = s.beforeBucketSend(ctx, subject, false); err == nil {
+ 			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+-			if err = s.hooks.conditional(attempt, fencedKind(key), subject, headRevision); err == nil {
+-				_, err = conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, data, headKey, headRevision)
++			if err = s.hooks.conditional(attempt, fencedKind(key), subject, expectedRevision); err == nil {
++				_, err = conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, data, expectedSubject, expectedRevision)
+ 			}
+ 			cancel()
+ 		}

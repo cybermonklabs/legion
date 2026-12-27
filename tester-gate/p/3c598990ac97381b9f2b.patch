@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -139,10 +139,7 @@
+ 				return s.unchangedEpoch(ctx, wait, conn, epoch, landed)
+ 			}
+ 		} else if time.Since(started) >= landingGrace {
+-			if synced, err = s.sync(wait, conn); err != nil {
+-				return landing{}, s.landingEnded(ctx, wait, err)
+-			}
+-			continue
++			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{last: last.seq, origin: epoch.origin})
+ 		}
+ 		select {
+ 		case <-time.After(landingPoll):

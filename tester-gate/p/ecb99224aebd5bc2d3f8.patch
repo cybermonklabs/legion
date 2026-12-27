@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -660,7 +660,6 @@
+ // tooManyContexts is the refusal of a registration that finds no slot, counted in
+ // ContextCapRefusalsSeries.
+ func (s *Service) tooManyContexts() error {
+-	s.contextCapRefusals.Inc()
+ 	return contextRule(native.ContextRefusalTooManyContexts)
+ }
+ 

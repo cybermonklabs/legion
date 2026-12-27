@@ -1,0 +1,36 @@
+--- a/packages/envoy/internal/senderbudget/budget.go
++++ b/packages/envoy/internal/senderbudget/budget.go
+@@ -26,6 +26,7 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+@@ -78,6 +79,7 @@
+ 	// its per-message TTL, and 0 with no rate.
+ 	refill time.Duration
+ 	now    func() time.Time
++	held   sync.Map
+ 	// beforeWrite, nil but in a test of this package (export_test.go), is called before each
+ 	// conditional write of a record, after the read the write is conditional on, with the
+ 	// record's sender and the last sequence the write names: a test holds a write there to change
+@@ -165,6 +167,9 @@
+ 		if err != nil {
+ 			return Charge{}, err
+ 		}
++		if kept, ok := b.held.Load(sender); ok {
++			r = kept.(record)
++		}
+ 		b.refillTo(&r, now)
+ 		if r.balance < 1 {
+ 			return Charge{Limited: true, RetryAfter: b.retryAfter(r, now)}, nil
+@@ -175,6 +180,7 @@
+ 			return Charge{}, err
+ 		}
+ 		if stored {
++			b.held.Store(sender, r)
+ 			return Charge{Counted: true}, nil
+ 		}
+ 	}

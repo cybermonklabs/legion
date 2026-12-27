@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -244,7 +244,7 @@
+ 				if through >= h.revision {
+ 					continue
+ 				}
+-				return h, h.registered(), nil
++				return head{}, false, errLandingUnproved
+ 			}
+ 			_, err = s.landedByReads(ctx, conn, h, epoch, landingFollows)
+ 			if err == nil {

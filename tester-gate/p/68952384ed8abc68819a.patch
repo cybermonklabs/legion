@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/catchup/pinned_connection.go b/packages/envoy/internal/catchup/pinned_connection.go
+--- a/packages/envoy/internal/catchup/pinned_connection.go
++++ b/packages/envoy/internal/catchup/pinned_connection.go
+@@ -69,6 +69,7 @@ func (s *Service) dialPinned(ctx context.Context) (*bus.Client, func() string, error) {
+ 		}
+ 		if bus.AuthorizationRefused(err) {
+ 			s.confirmationPinnedEnded(pinnedEndAuthRefused)
++			return nil, nil, err
+ 		}
+ 		if ctx.Err() != nil || s.pinnedEnded() {
+ 			return nil, nil, context.Canceled

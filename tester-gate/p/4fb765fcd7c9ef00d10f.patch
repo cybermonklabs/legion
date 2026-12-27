@@ -1,0 +1,24 @@
+diff -ru a/packages/contracts/src/envoy-native-frames.ts b/packages/contracts/src/envoy-native-frames.ts
+--- a/packages/contracts/src/envoy-native-frames.ts	2026-12-25 11:11:55.125574135 +0000
++++ b/packages/contracts/src/envoy-native-frames.ts	2026-12-25 11:11:55.702572676 +0000
+@@ -427,7 +427,7 @@
+   );
+ }
+ 
+-export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 83_183 + 4_608;
++export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 83_154 + 4_608;
+ 
+ function checkSourceLimit(sourceLimit: number): void {
+   if (!Number.isSafeInteger(sourceLimit) || sourceLimit < 1) {
+diff -ru a/packages/envoy/listenerwire/native/frames_generated.go b/packages/envoy/listenerwire/native/frames_generated.go
+--- a/packages/envoy/listenerwire/native/frames_generated.go	2026-12-25 11:11:55.135574110 +0000
++++ b/packages/envoy/listenerwire/native/frames_generated.go	2026-12-25 11:11:55.703572674 +0000
+@@ -189,7 +189,7 @@
+ 	StoredReadPageMetadataMaxBytes     = 224
+ 	StoredReadPageMaxItems             = 100
+ 	StoredReadMaxWaitMs                = 30000
+-	NotificationsSourceLimitMinBytes   = 87791
++	NotificationsSourceLimitMinBytes   = 87762
+ 	MailboxPredecessorTimeMaxMs        = 9223372036854
+ )
+ 

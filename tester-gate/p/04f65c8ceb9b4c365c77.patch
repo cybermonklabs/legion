@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contextbudget.go	2026-12-24 20:26:25.539927052 +0000
++++ b/packages/envoy/internal/catchup/contextbudget.go	2026-12-24 20:27:27.368770698 +0000
+@@ -15,7 +15,7 @@
+ const (
+ 	contextBudgetBurst         int64     = 20157440
+ 	contextBudgetRateNumerator int64     = 3937
+-	contextBudgetTTL                     = 6 * time.Hour
++	contextBudgetTTL                     = 3 * time.Hour
+ 	contextTopicHeaderBytes    int64     = 2560
+ 	contextPartHeaderBytes     int64     = 2304
+ 	BudgetFaultsSeries                   = "envoy_catchup_budget_faults_total"

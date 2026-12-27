@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1045,6 +1045,20 @@
+ 				return err
+ 			}
+ 		}
++		if dropHead {
++			// The head key goes first, once its collection record has landed, before every other key.
++			if _, err := s.awaitLanding(ctx, conn, recorded, landingCollector); err != nil {
++				return err
++			}
++			key, err := native.ContextHeadKeySubject(a.sid, a.cid)
++			if err != nil {
++				return err
++			}
++			if _, err := p.deleteKey(ctx, conn, collectedKey{key: key, subject: key, revision: recorded.revision}); err != nil {
++				return err
++			}
++			dropHead = false
++		}
+ 		for _, k := range chosen {
+ 			gone, err := p.deleteKey(ctx, conn, k)
+ 			if err != nil {

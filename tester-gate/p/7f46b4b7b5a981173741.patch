@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/testnats/catchup_cluster.go
++++ b/packages/envoy/internal/testnats/catchup_cluster.go
+@@ -333,7 +333,6 @@
+ 		return c
+ 	}
+ 	requireMemoryFilesystem(t, memoryRoot)
+-	requireMemoryRoom(t, memoryRoot, config.StoreRoom)
+ 	if config.MemberProcesses {
+ 		c.Cluster = &Cluster{}
+ 		c.startMemberProcesses(t, c.authorization(t, config))
+@@ -342,6 +341,7 @@
+ 		c.Cluster = noFileStoreLimit.startCluster(t, memoryRoot, 3, c.authorization(t, config))
+ 		c.Cluster.awaitInitial(t)
+ 	}
++	requireMemoryRoom(t, memoryRoot, config.StoreRoom)
+ 	t.Cleanup(func() { c.reportOutOfRoom(t) })
+ 	c.callout.serve(t, c)
+ 	return c

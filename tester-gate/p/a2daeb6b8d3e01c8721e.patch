@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/contextbudget.go b/packages/envoy/internal/catchup/contextbudget.go
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -698,7 +698,7 @@
+ 			if ctx.Err() != nil {
+ 				return
+ 			}
+-			if readErr != nil || again.Nonce != value.Nonce {
++			if readErr == nil && again.Nonce != value.Nonce {
+ 				s.endContextRefund(refund, "refund_unknown")
+ 			} else {
+ 				s.endContextRefund(refund, "refunded")

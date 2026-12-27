@@ -1,0 +1,10 @@
+diff -ru a/packages/envoy/internal/catchup/tail.go b/packages/envoy/internal/catchup/tail.go
+--- a/packages/envoy/internal/catchup/tail.go	2026-12-25 13:01:02.557017352 +0000
++++ b/packages/envoy/internal/catchup/tail.go	2026-12-25 13:01:04.038013607 +0000
+@@ -205,5 +205,5 @@
+ 	if key.State != native.TransferActivated || key.Commit == nil {
+ 		return false
+ 	}
+-	return latch == nil || latch.Transfer != key.TransferID && latch.Place < key.Commit.Transition.Place
++	return latch != nil && latch.Transfer != key.TransferID && latch.Place < key.Commit.Transition.Place
+ }

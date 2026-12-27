@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/contextstate/resolve.go
++++ b/packages/envoy/internal/contextstate/resolve.go
+@@ -114,7 +114,7 @@
+ 		}
+ 	}
+ 	if reg.Witness == nil && reg.ContextRetirementPair != nil && !birth.included {
+-		return outcome(listenerwire.CatchupResolutionUnknown, 5, "a birth pair the history does not include, and no own record")
++		return storedPair(chain, 6, ev.FirstSeq)
+ 	}
+ 	if reg.Witness != nil && !witness.reached && !birth.reached {
+ 		return outcome(listenerwire.CatchupResolutionUnknown, 5, "a witness and a birth pair of another lineage")

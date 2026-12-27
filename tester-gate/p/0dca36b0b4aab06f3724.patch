@@ -1,0 +1,30 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -120,7 +120,7 @@
+ 		OriginSubject:      refused.copy.OriginSubject,
+ 		OriginProject:      refused.copy.OriginProject,
+ 		Reason:             request.Reason,
+-		Detail:             request.Detail,
++		Detail:             request.Detail + " " + refused.payload,
+ 	}
+ 	if refused.sender != "" {
+ 		record.NoticeSubject, err = native.NoticeSubject(cmp.Or(refused.copy.OriginProject, contracts.NoProject), refused.sender)
+@@ -185,6 +185,7 @@
+ 	// eventID is that envelope's event_id as the envelope schema reads it (native.StatedEventID).
+ 	sender  string
+ 	eventID string
++	payload string
+ 	// passed reports that the copy is a predecessor's at or below the context's progress through it:
+ 	// its refusal is answered only the dead letter already stored, since the progress moves past a
+ 	// refused copy once its dead letter is durable.
+@@ -252,6 +253,10 @@
+ 	if sender := native.StatedSender(msg.Data); native.ValidNativeSessionID(sender) {
+ 		refused.sender = sender
+ 		refused.eventID = native.StatedEventID(msg.Data)
++		var envelope listenerwire.Envelope
++		if json.Unmarshal(msg.Data, &envelope) == nil {
++			refused.payload = envelope.Payload
++		}
+ 	}
+ 	return refused, nil
+ }

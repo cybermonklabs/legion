@@ -1,0 +1,28 @@
+diff --git a/packages/envoy/internal/catchup/claim.go b/packages/envoy/internal/catchup/claim.go
+--- a/packages/envoy/internal/catchup/claim.go
++++ b/packages/envoy/internal/catchup/claim.go
+@@ -153,6 +153,10 @@
+ }
+ 
+ func (s *Service) scanClaim(ctx context.Context, conn *bus.Client, stream, identity, subject string, x, q uint64) (claimResult, error) {
++	key := claimKey{stream: stream, identity: identity, x: x}
++	if _, ok := keptUnavailable.Load(key); ok {
++		return claimResult{}, errClaimUnavailable
++	}
+ 	for range claimShortfalls {
+ 		stored, complete, err := s.claimScan(ctx, conn, stream, subject, identity, x)
+ 		if err != nil {
+@@ -162,10 +166,13 @@
+ 			return claimOf(stored, x, q), nil
+ 		}
+ 	}
++	keptUnavailable.Store(key, true)
+ 	s.countUnreadable(stream)
+ 	return claimResult{}, fmt.Errorf("%w: the scan of %s in %s fell short of the subject's count at %d readings in a row", errClaimUnavailable, subject, stream, claimShortfalls)
+ }
+ 
++var keptUnavailable sync.Map
++
+ // claimScan scans subject of stream at its leader on conn from its first message to the last it
+ // holds, takes a reading of the subject's count and the stream's last sequence L (claimReading),
+ // and scans on through L. The scan is complete where the reading is of the stream's identity, L is

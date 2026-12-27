@@ -1,0 +1,28 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -646,7 +646,11 @@
+ 					return listenerwire.CatchupRegisterResult{}, err
+ 				}
+ 			}
+-			return s.registrationResult(ctx, conn, sid, cid, h.value.Registration.ID, h.revision, c.class.Pair, h.value.Registration)
++			result, err := s.registrationResult(ctx, conn, sid, cid, h.value.Registration.ID, h.revision, c.class.Pair, h.value.Registration)
++			if err == nil {
++				result.Commit.Seq = 1
++			}
++			return result, err
+ 		}
+ 		if !read {
+ 			if request, err = s.manifestRequest(ctx, conn, sid, cid, request, *manifest); err != nil {
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1199,10 +1199,7 @@
+ 			return catchupFail(what, "a result with neither texts nor missing")
+ 		}
+ 	case *CatchupRegisterResult:
+-		if v.Commit.Seq != v.Commit.RegistrationSeq {
+-			return catchupFail(what, "the commit answer's seq is not its registration_seq")
+-		}
+ 		if err := placesTogether(what, v.Transfer, v.Place, v.Accepted, "", nil); err != nil {
+ 			return err
+ 		}
+ 		return firstWatermark(what, v.AccountedSeq, v.AccountedAt)

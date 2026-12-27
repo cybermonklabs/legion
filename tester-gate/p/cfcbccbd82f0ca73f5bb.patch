@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/dispatch_unfollow.go b/packages/envoy/internal/catchup/dispatch_unfollow.go
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -57,6 +57,8 @@
+ 		}
+ 		contexts, err := s.dispatchContexts(ctx, conn, request, named, revision)
+ 		if errors.Is(err, errFoundOtherChange) {
++			// Mutant (S186.p2): the refusal syncs the bucket before it answers.
++			_, _ = s.sync(ctx, conn)
+ 			s.logger.Warn("catch-up refuses Dispatch's removal: a context holds its derived change id under another change", "identity", identity, "session", request.SessionID, "change", request.Change, "error", err)
+ 			return refuse(badRequest())
+ 		}

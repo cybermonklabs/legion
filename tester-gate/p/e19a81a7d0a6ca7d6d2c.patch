@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect_live_test.go
++++ b/packages/envoy/internal/catchup/collect_live_test.go
+@@ -4146,7 +4146,7 @@
+ 	})
+ 	r := newRig(t, rigConfig{store: func(store *topology.Store) {
+ 		if store.Stream != nil && store.Stream.Name == bus.Stream {
+-			store.Stream.MaxAge, store.Stream.Duplicates = c.of(c.delete), c.of(c.delete)
++			store.Stream.MaxAge, store.Stream.Duplicates = c.of(c.delete+time.Hour), c.of(c.delete)
+ 		}
+ 	}})
+ 	requireDeleteAgeMaxAge(t, r, c)

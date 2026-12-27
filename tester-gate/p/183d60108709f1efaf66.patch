@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup.ts
++++ b/packages/contracts/src/envoy-catchup.ts
+@@ -323,7 +323,7 @@
+   /** The topics one context follows: the parent design's topic limit. */
+   topics: 256,
+   /** One topic, in UTF-8 bytes: SUBJECT_MAX_BYTES, the longest subject the bus publishes on. */
+-  topic_bytes: SUBJECT_MAX_BYTES,
++  topic_bytes: SUBJECT_MAX_BYTES - 1,
+   /** A dead letter's reason, one lowercase word such as `agent_input_refused`, in bytes. */
+   reason_bytes: 64,
+   /** A dead letter's detail, text a person reads, in UTF-8 bytes. */

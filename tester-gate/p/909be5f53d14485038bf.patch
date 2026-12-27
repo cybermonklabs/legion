@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/catchup/start.go
++++ b/packages/envoy/internal/catchup/start.go
+@@ -201,6 +201,5 @@
+ 		s.keepServed(keepCtx, due, stop)
+ 	})
+ 	s.setServing(servingStartWait, true, "")
+-	s.startCollection(ctx)
+ 	return s.takeWork(ctx)
+ }

@@ -1,0 +1,31 @@
+--- a/packages/envoy/internal/catchup/sending.go
++++ b/packages/envoy/internal/catchup/sending.go
+@@ -53,6 +53,9 @@
+ }
+ 
+ func (s *Service) leaseEvent(event string, c *sendingConn, err error) {
++	if event == "store_refused" {
++		s.leaseStoreRefused.Store(true)
++	}
+ 	s.leaseEvents.Inc([2]string{"event", event})
+ 	s.logger.Info("catch-up sending lease event", "event", event, "connection", c.connection, "error", err)
+ }
+@@ -287,7 +290,7 @@
+ 	inUse := s.senders.current == c
+ 	if inUse {
+ 		s.senders.current = nil
+-		if !s.stopped() {
++		if !s.stopped() && s.leaseStoreRefused.Load() {
+ 			s.setServing(servingSendConn, false, "the last usable sending connection ended")
+ 		}
+ 	}
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -154,6 +154,7 @@
+ 	hub         hubCheck
+ 	senders     sendingLease
+ 	leaseEvents *metrics.Counter
++	leaseStoreRefused atomic.Bool
+ 	// slots are the replica's leased rate slots (rateSlots), which its loop takes and renews
+ 	// while it serves, and reads its stored-read subscriptions, which follow them.
+ 	slots     *rateSlots

@@ -1,0 +1,41 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -130,12 +130,17 @@
+ // due while the replica serves nothing or its hub check refuses (mayWork) does not start, and the
+ // next is due every after it.
+ func (c collector) run(ctx context.Context) error {
++	afterLate := false
+ 	for {
+ 		start := c.s.now()
+ 		var late bool
+ 		var err error
+ 		if c.s.mayWork(ctx) {
+-			late, err = c.markedPass(ctx)
++			if afterLate {
++				c.s.unfinishedPasses.Inc()
++			}
++			late, err = c.markedPass(ctx, afterLate)
++			afterLate = late
+ 		} else {
+ 			c.s.logger.Info(passSkippedLine)
+ 		}
+@@ -161,7 +166,7 @@
+ // markedPass runs one pass with its hour mark, a timer of passHour, and reports whether the mark
+ // fired while the pass still ran: then the pass is counted once in CollectionPassesUnfinishedSeries
+ // and goes on to its end. A pass that ends first stops the mark.
+-func (c collector) markedPass(ctx context.Context) (bool, error) {
++func (c collector) markedPass(ctx context.Context, afterLate bool) (bool, error) {
+ 	mark, stop := c.s.hooks.timer(ctx, c.passHour)
+ 	defer stop()
+ 	done := make(chan error, 1)
+@@ -170,7 +175,9 @@
+ 	case err := <-done:
+ 		return false, err
+ 	case <-mark:
+-		c.s.unfinishedPasses.Inc()
++		if !afterLate {
++			c.s.unfinishedPasses.Inc()
++		}
+ 		return true, <-done
+ 	}
+ }

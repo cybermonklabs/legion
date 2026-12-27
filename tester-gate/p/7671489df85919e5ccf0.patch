@@ -1,0 +1,33 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -367,6 +367,13 @@
+ 	if err != nil {
+ 		return fmt.Errorf("decode the copy the confirmation would name: %w", err)
+ 	}
++	if newest.StreamID == before.identity && newest.Confirmed != 0 && s.now().Sub(newest.WaitEnded) < 24*time.Hour {
++		if named, err := conn.MessageAt(ctx, native.ControlStream, newest.Confirmed); err == nil {
++			if prior, err := listenerwire.DecodeCatchup[listenerwire.CatchupPassRecord](named.Data); err == nil && sameVisibility(prior.Projects, copy.Projects) {
++				return nil
++			}
++		}
++	}
+ 	if copy.ControlStreamID != before.identity {
+ 		return fmt.Errorf("the copy at %d names ENVOY_CONTROL %s, not the identity %s it was read under", read.seq, copy.ControlStreamID, before.identity)
+ 	}
+@@ -418,3 +425,16 @@
+ 	w.mu.Unlock()
+ 	return nil
+ }
++
++func sameVisibility(a, b []listenerwire.CatchupPassProject) bool {
++	if len(a) != len(b) {
++		return false
++	}
++	for i := range a {
++		x, y := a[i].VisibilityRevision, b[i].VisibilityRevision
++		if a[i].Project != b[i].Project || (x == nil) != (y == nil) || x != nil && *x != *y {
++			return false
++		}
++	}
++	return true
++}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -53,7 +53,7 @@
+ // Confirms reports whether the reader must write the confirmation or witness record before it
+ // answers, copies or acts.
+ func (c Class) Confirms() bool {
+-	return c.Kind == ClassRegistered && c.Resolution.WritesWitness()
++	return c.Kind == ClassRegistered && c.Resolution.WritesWitness() && c.Resolution.Row != 4
+ }
+ 
+ // Classify decides the eight rows of R7 in order. A lost head and a head with no value decide

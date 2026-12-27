@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/budget.go
++++ b/packages/envoy/internal/catchup/budget.go
+@@ -40,7 +40,9 @@
+ 		_, err = reading.admission()
+ 	}
+ 	if err != nil {
+-		return refuse(s.operationRefusal(err, req.Subject(), request.RequestID))
++		if refusal := s.operationRefusal(err, req.Subject(), request.RequestID); refusal.Code != listenerwire.CatchupRefusalUnavailable {
++			return refuse(refusal)
++		}
+ 	}
+ 	charge, err := s.budget.Charge(ctx, sid, request.Source)
+ 	switch {

@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/catchup/parts.go
++++ b/packages/envoy/internal/catchup/parts.go
+@@ -177,6 +177,15 @@
+ 	}
+ 	scope, readOnly, projects, err := listenerwire.DecodeCatchupAuthorityParts(sid, cid, parts)
+ 	if err != nil {
++		for n, part := range parts {
++			key, err := native.ContextAuthorityKey(sid, cid, uint64(n)+1)
++			if err != nil {
++				return "", false, nil, err
++			}
++			if err := s.ensureKey(ctx, conn, sid, cid, key, part, 0); err != nil {
++				return "", false, nil, err
++			}
++		}
+ 		return "", false, nil, contextRule(native.ContextRefusalAuthorityMismatch)
+ 	}
+ 	return scope, readOnly, projects, nil

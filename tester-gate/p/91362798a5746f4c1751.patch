@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -864,10 +864,10 @@
+ 		}
+ 		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+ 		defer cancel()
+-		if err := s.hooks.conditional(attempt, kindCreation, keyPrefix()+key, expected); err != nil {
++		if err := s.hooks.conditional(attempt, kindCreation, keyPrefix()+key, 0); err != nil {
+ 			return 0, err
+ 		}
+-		return conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, expected)
++		return conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, 0)
+ 	})
+ 	if errors.Is(err, errHeadMoved) || errors.Is(err, bus.ErrSubjectExists) || errors.Is(err, bus.ErrWrongLastSequence) || errors.Is(err, bus.ErrSubjectInFlight) || errors.Is(err, bus.ErrUnacknowledged) {
+ 		return head{}, errHeadMoved

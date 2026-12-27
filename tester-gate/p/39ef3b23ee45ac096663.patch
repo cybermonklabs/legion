@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/role_leases_live_test.go
++++ b/packages/envoy/internal/catchup/role_leases_live_test.go
+@@ -37,6 +37,10 @@
+ 	if leased := r.roleLeasesLast(); leased != 1 {
+ 		t.Fatalf("the rig made the role leases' bucket and stored one lease in it, so its stream's last sequence is 1, not %d", leased)
+ 	}
++	// Control: a write of the bucket that lands, through the operator, before the test's first act.
++	if _, err := r.js.Publish(testnats.Context(t), "$KV."+catchuptest.RoleLeasesBucket+".early", []byte("landed")); err != nil {
++		t.Fatalf("store an early lease: %v", err)
++	}
+ 	clock := &collectionClock{}
+ 	a := r.start("a", 0, replicaConfig{now: clock.now})
+ 	c := r.contextOf(1, rigSession, 0)

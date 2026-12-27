@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/scope.go
++++ b/packages/envoy/internal/catchup/scope.go
+@@ -16,7 +16,7 @@
+ // covered stored time may be for the copy to decide a project's visibility, or the set read through
+ // the authority index. Both times are the stream's own stored times, so neither the service's clock
+ // nor when the copy landed enters.
+-const visibilityFreshness = 60 * time.Second
++const visibilityFreshness = 61 * time.Second
+ 
+ // contextScope is a context's scope as each of its records holds it: the token answer's scope,
+ // read_only and projects, which the context id hashes, so every record of one context names the

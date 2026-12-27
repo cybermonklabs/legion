@@ -1,0 +1,12 @@
+--- a/packages/contracts/src/envoy-native-frames.ts
++++ b/packages/contracts/src/envoy-native-frames.ts
+@@ -1883,9 +1883,6 @@
+       envelope: canonicalBase64(`${what} envelope`, envelope),
+     };
+   });
+-  if (!isWholeNumber(page.next_seq, JSON_SEQUENCE_MAX)) {
+-    throw new TypeError("the page's next_seq is not a sequence");
+-  }
+   if (!("gap" in page)) throw new TypeError("the page has no gap");
+   const gap = decodeCatchupGap(JSON.stringify(page.gap));
+   if (gap === undefined) throw new TypeError("the page's gap is not a catch-up gap or null");

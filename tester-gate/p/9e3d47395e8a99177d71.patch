@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -109,6 +109,9 @@
+ 	if item == nil && gap == nil {
+ 		return false, "", nil
+ 	}
++	if item != nil && directTo(item.OriginSubject, v.sid) {
++		return true, "", nil
++	}
+ 	floor, err := s.floor(ctx, v, owner)
+ 	if err != nil {
+ 		return false, "", err

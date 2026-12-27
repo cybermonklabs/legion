@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/cipher/natscallout/decide.go b/packages/envoy/internal/cipher/natscallout/decide.go
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -462,7 +462,7 @@
+ 	}
+ 	var entry *config.NATSService
+ 	for index := range services {
+-		if services[index].Account == caller.Account && services[index].HasUser(req.User) {
++		if services[index].HasUser(req.User) {
+ 			entry = &services[index]
+ 			break
+ 		}

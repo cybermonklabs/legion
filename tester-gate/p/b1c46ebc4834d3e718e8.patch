@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/transfer.go
++++ b/packages/envoy/internal/catchup/transfer.go
+@@ -253,15 +253,13 @@
+ 			return keyHeldBackAtOtherPlace
+ 		case latchHolds(latch, gate.place):
+ 			return keyHeldBack
+-		case keyPlace != gate.place:
+-			return keyAtOtherPlace
+ 		}
+ 		return keyWritesBack
+ 	case native.TransferOpen:
+ 		switch {
+ 		case latchHolds(latch, gate.place):
+ 			return keyHeldBack
+-		case key.Commit == nil || keyPlace != gate.place:
++		case key.Commit == nil:
+ 			return keyAtOtherPlace
+ 		}
+ 		return keyActivates

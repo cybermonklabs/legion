@@ -1,0 +1,10 @@
+--- a/packages/contracts/src/envoy-catchup-shapes.ts
++++ b/packages/contracts/src/envoy-catchup-shapes.ts
+@@ -915,7 +915,6 @@
+   CatchupReplayAnswer: answer("replay", { of: "object", shape: "CatchupFramesResult" }),
+   CatchupDispatchUnfollowRequest: {
+     kind: "body",
+-    maxBytes: CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES,
+     doc: "The request of Dispatch's removal of a session's follow, envoy.catchup.v1.unfollow.dispatch.<identity> (CatchupDispatchUnfollowSubject), one message and never parts: the session, one to CatchupDispatchUnfollowTopicsMax topics, Dispatch's change id and who asked. It names no context: the service finds the session's contexts from their heads. A session asker's id is sid, a sid that fails the native session-id rule decodes, which the endpoint refuses not_native, and its encoding is at most CatchupDispatchUnfollowRequestMaxBytes.",
+     fields: [
+       requestId,

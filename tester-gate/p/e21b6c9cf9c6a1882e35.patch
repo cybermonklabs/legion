@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/contextbudget.go b/packages/envoy/internal/catchup/contextbudget.go
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -333,7 +333,7 @@
+ 			readConn := conn
+ 			readErr := error(nil)
+ 			if !conn.Connected() {
+-				readConn, readErr = s.nextBudgetConnection(ctx, conn)
++				readConn, readErr = conn, nil
+ 			}
+ 			var again listenerwire.CatchupContextByteBudget
+ 			if readErr == nil {

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/contextbudget.go b/packages/envoy/internal/catchup/contextbudget.go
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -760,7 +760,7 @@
+ 	}
+ 	s.refunds.mu.Unlock()
+ 	for _, refund := range pending {
+-		s.endContextRefund(refund, "refund_dropped")
++		refund.cancel()
+ 	}
+ }
+ 

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/endpoints.go
++++ b/packages/envoy/internal/catchup/endpoints.go
+@@ -120,6 +120,7 @@
+ 		session(listenerwire.CatchupVerbRetire, s.contextEndpoint(listenerwire.CatchupVerbRetire)),
+ 		session(listenerwire.CatchupVerbDeadLetter, handler(s, deadLetter, s.serveDeadLetter)),
+ 		session(listenerwire.CatchupVerbCharge, handler(s, charge, s.serveCharge)),
++		session("settle", handler(s, charge, s.serveCharge)),
+ 		session(listenerwire.CatchupVerbTexts, handler(s, texts, s.serveTexts)),
+ 		{
+ 			name:    listenerwire.CatchupReplayVerb,

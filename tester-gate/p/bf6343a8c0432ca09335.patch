@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/kv_stored_keys.go
++++ b/packages/envoy/internal/bus/kv_stored_keys.go
+@@ -398,7 +398,7 @@
+ 		}
+ 		if asked == 0 {
+ 			created, id = page.Created, page.id()
+-		} else if !page.Created.Equal(created) || page.id() != id {
++		} else if false && (!page.Created.Equal(created) || page.id() != id) {
+ 			return fmt.Errorf("%w: the page at %d is of a stream created at %s with the identity %q, the first page of one created at %s with the identity %q",
+ 				incomplete, offset, page.Created.Format(time.RFC3339Nano), page.id(), created.Format(time.RFC3339Nano), id)
+ 		}

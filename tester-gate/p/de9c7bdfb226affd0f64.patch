@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/catchup/contextbudget.go b/packages/envoy/internal/catchup/contextbudget.go
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -617,9 +617,6 @@
+ 	refund.cancel()
+ 	s.budgetFaults.Inc([2]string{"kind", kind})
+ 	if kind == "refunded" {
+-		if time.Since(refund.answered) > time.Second {
+-			s.budgetFaults.Inc([2]string{"kind", "refund_late"})
+-		}
+ 	} else {
+ 		s.logger.Error("budget refund lost", "kind", kind, "sid", refund.sid, "ctx", refund.cid, "charge", refund.charge, "nonce", refund.nonce)
+ 	}

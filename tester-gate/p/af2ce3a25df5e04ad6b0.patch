@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/subject_messages.go
++++ b/packages/envoy/internal/bus/subject_messages.go
+@@ -138,7 +138,7 @@
+ 			return SubjectMessage{}, named(heldErr)
+ 		case !held:
+ 			return SubjectMessage{}, named(err)
+-		case missed:
++		case missed || held:
+ 			return SubjectMessage{}, named(&UnreadableSubjectError{Stream: stream, Subject: filter})
+ 		}
+ 	}

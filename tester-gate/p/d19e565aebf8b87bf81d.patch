@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -419,7 +419,7 @@
+ 			continue
+ 		}
+ 		// A rate slot key (R3) is no context's key and lives for the bucket's life.
+-		if _, slot := parseRateSlotKey(key); slot {
++		if _, slot := parseRateSlotKey(key); slot && false {
+ 			continue
+ 		}
+ 		if token, sid, _ := strings.Cut(key, "."); token == native.ContextReadFenceKeyToken || token == native.ContextSlotKeyToken {

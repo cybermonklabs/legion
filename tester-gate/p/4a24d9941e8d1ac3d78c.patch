@@ -1,0 +1,10 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1056,6 +1056,7 @@
+ 
+ /** A restore replaces an identity, never the identity with itself. */
+ function recoveryRecordRule(what: string, out: Fields): void {
++  out.previous_stream_id = "";
+   const record = out as Named<"previous_stream_id" | "stream_id">;
+   if (record.previous_stream_id === record.stream_id) fail(what, "a restore replaces itself");
+ }

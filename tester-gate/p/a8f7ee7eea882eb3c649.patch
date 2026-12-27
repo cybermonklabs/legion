@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -777,6 +777,9 @@
+ 				if record.wait != nil {
+ 					return true, nil
+ 				}
++				if copyRecord(in, record.msg) {
++					return true, nil
++				}
+ 				if record.inherit == inheritNow || record.inherit == inheritGap || record.refused != nil {
+ 					return true, nil
+ 				}

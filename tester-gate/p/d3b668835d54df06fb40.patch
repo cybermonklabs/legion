@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -747,6 +747,9 @@
+ 
+ // readStart refuses a read that holds not exactly one start: since, or stream_id with after_seq.
+ func readStart(what string, since time.Time, streamID string, afterSeq *uint64) error {
++	if since.IsZero() && (streamID != "") != (afterSeq != nil) {
++		return nil
++	}
+ 	return exactlyOne(what, "since, and stream_id and after_seq", []bool{!since.IsZero()}, []bool{streamID != "", afterSeq != nil})
+ }
+ 

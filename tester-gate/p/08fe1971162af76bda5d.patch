@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup.ts
++++ b/packages/contracts/src/envoy-catchup.ts
+@@ -282,7 +282,7 @@
+  * packages/envoy/listenerwire/catchup_live_test.go builds the largest of each.
+  */
+ export const CATCHUP_INDEX_VALUE_SEPARATOR = "\n" as const;
+-export const CATCHUP_FOLLOWER_INDEX_MAX_BYTES = 1970;
++export const CATCHUP_FOLLOWER_INDEX_MAX_BYTES = 1969;
+ export const CATCHUP_PATTERN_INDEX_MAX_BYTES = 6003;
+ 
+ /** The most bytes catch-up's confirmation record (CatchupVisibilityConfirmation) and its witness

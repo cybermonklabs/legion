@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -232,9 +232,7 @@
+ }
+ 
+ func directTo(subject, sid string) bool {
+-	if session, lane := laneSession(subject); lane {
+-		return session == sid
+-	}
++
+ 	return slices.Contains(contracts.TopicForms(subject), contracts.LegacyAgentSubject(sid))
+ }
+ 

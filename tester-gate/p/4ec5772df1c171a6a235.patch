@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -158,9 +158,13 @@
+ 	}
+ 	h.anchor = read.landed.anchor
+ 	h.minNotificationSeq = max(h.minNotificationSeq, read.landed.last)
++	class := Classify(ClassInput{Failed: read.failure != nil, Creation: h.creation, Evidence: read.ev, Records: read.records})
++	if class.Kind == ClassRegistered && read.landed.seq == 0 {
++		class = Class{Kind: ClassUnknown, Row: 3}
++	}
+ 	c := classification{
+ 		head: h, generation: read.ev.Generation, history: read.history, landed: read.landed, seen: read.seen, at: at,
+-		class:   Classify(ClassInput{Failed: read.failure != nil, Creation: h.creation, Evidence: read.ev, Records: read.records}),
++		class:   class,
+ 		failure: read.failure, epoch: read.epoch,
+ 	}
+ 	s.hooks.classifiedAs(ctx, c)

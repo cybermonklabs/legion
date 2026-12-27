@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -290,7 +290,7 @@
+ 				return false, err
+ 			}
+ 			if !slices.ContainsFunc(chain, func(row ChainRow) bool { return row.Predecessor == pred }) {
+-				return false, notFound
++				return false, nil
+ 			}
+ 		}
+ 		direct, err := s.directMail(ctx, pred, predecessorFloors(s.store, taken.identity, pred), frame)

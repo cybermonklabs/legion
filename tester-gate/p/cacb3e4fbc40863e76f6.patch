@@ -1,0 +1,13 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -237,10 +237,6 @@
+ 		var zero T
+ 		return zero, err
+ 	}
+-	if shape.refusalMaxBytes > 0 && len(raw) > shape.refusalMaxBytes && !reflect.ValueOf(v).FieldByName(catchupGoName(name, "refusal")).IsNil() {
+-		var zero T
+-		return zero, catchupFail(name, "a refusal answer of %d bytes, past %d", len(raw), shape.refusalMaxBytes)
+-	}
+ 	return v, nil
+ }
+ 

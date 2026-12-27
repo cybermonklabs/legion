@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/catchup/dispatch_unfollow.go b/packages/envoy/internal/catchup/dispatch_unfollow.go
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -61,7 +61,8 @@
+ 			return refuse(badRequest())
+ 		}
+ 		if err != nil {
+-			return unavailable("it could not read the session's contexts", err)
++			// Mutant (S129.p1): a read of the session's contexts that fails answers no context changed.
++			return listenerwire.CatchupDispatchUnfollowAnswer{RequestID: request.RequestID, Result: &listenerwire.CatchupDispatchUnfollowResult{Change: request.Change}}, true
+ 		}
+ 		result := listenerwire.CatchupDispatchUnfollowResult{Change: request.Change}
+ 		var seq uint64

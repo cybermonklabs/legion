@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/own_mailbox.go
++++ b/packages/envoy/internal/catchup/own_mailbox.go
+@@ -11,8 +11,7 @@
+ )
+ 
+ func (s *Service) ownCopyVerdict(ctx context.Context, conn *bus.Client, view passView, scope contextScope, frame native.Frame, data []byte) (copyVerdict, error) {
+-	verdict, reason, err := s.judgeOwnCopy(ctx, conn, view, scope, frame, data)
+-	s.countGitHubWithhold(reason)
++	verdict, _, err := s.judgeOwnCopy(ctx, conn, view, scope, frame, data)
+ 	return verdict, err
+ }
+ 

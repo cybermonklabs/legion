@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -146,6 +146,7 @@
+ 	step         DispatchStep
+ 	ownership    PartitionOwnership
+ 	startWaiting atomic.Int64
++	notOwned atomic.Bool
+ 	// Stops and registrations must not overlap. Take servingMu before gate.mu and mu.
+ 	servingMu sync.Mutex
+ 	gate      servingGate
+@@ -1053,7 +1054,7 @@
+ 			}
+ 			health := s.Health()
+ 			status := http.StatusOK
+-			if health.Status == listenerwire.HealthUnhealthy || (path == "/readyz" && (health.Status != listenerwire.HealthHealthy || !s.causeHolds(servingHubCheck) || !s.causeHolds(servingReplyPrefix) || !s.causeHolds(servingRecordForm))) {
++			if health.Status == listenerwire.HealthUnhealthy || (path == "/readyz" && (health.Status != listenerwire.HealthHealthy || !s.causeHolds(servingHubCheck) || !s.causeHolds(servingReplyPrefix) || !s.causeHolds(servingRecordForm) || s.notOwned.Load())) {
+ 				status = http.StatusServiceUnavailable
+ 			}
+ 			w.Header().Set("Content-Type", "application/json")
+--- a/packages/envoy/internal/catchup/start.go
++++ b/packages/envoy/internal/catchup/start.go
+@@ -131,6 +131,7 @@
+ func (s *Service) startCheck(ctx context.Context) bool {
+ 	on, whyStep := s.step.StepOn(ctx)
+ 	owned, whyOwned := s.ownership.Owned(ctx)
++	s.notOwned.Store(!owned)
+ 	oldForm, err := s.unservedOldFormRecord(ctx)
+ 	if !on || !owned {
+ 		s.startWaiting.Store(1)

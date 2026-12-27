@@ -1,0 +1,13 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -754,8 +754,8 @@
+ // predecessor's whose copy an inherited read sent the recipient.
+ func sessionMailbox(what, subject string) error {
+ 	rest, found := strings.CutPrefix(subject, native.SessionMailboxPrefix)
+-	sid, ctx, cut := strings.Cut(rest, ".")
+-	if !found || !cut || !native.ValidNativeSessionID(sid) || !native.ValidContextID(ctx) {
++	_, ctx, cut := strings.Cut(rest, ".")
++	if !found || !cut || !native.ValidContextID(ctx) {
+ 		return catchupFail(what, "mailbox_subject is not a session mailbox")
+ 	}
+ 	return nil

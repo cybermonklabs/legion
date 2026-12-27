@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/claim.go
++++ b/packages/envoy/internal/catchup/claim.go
+@@ -37,7 +37,7 @@
+ // claimShortfalls is how many readings in a row may leave a claim's scan short before the claim
+ // answers unavailable, whatever the stream's last sequence does: a message stored between a
+ // reading's two samples falls short once, and a fault that persists would hold the reader for ever.
+-const claimShortfalls = 3
++const claimShortfalls = 1
+ 
+ // claimKey names one settled claim: the stream, its identity and the record's sequence.
+ type claimKey struct {

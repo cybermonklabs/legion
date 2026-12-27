@@ -1,0 +1,13 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1336,8 +1336,8 @@
+ // src/envoy-catchup-codec.ts.
+ func DecodeCatchupFollowerIndex(key string, value []byte) (sid, ctx string, err error) {
+ 	const what = "CatchupFollowerIndex"
+-	ckey, _, pattern, ok := ParseCatchupIndexKey(key)
+-	if !ok || pattern {
++	ckey, _, _, ok := ParseCatchupIndexKey(key)
++	if !ok {
+ 		return "", "", catchupFail(what, "%q is not a follower index key", key)
+ 	}
+ 	fields, err := catchupIndexFields(what, value, 2)

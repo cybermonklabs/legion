@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -430,7 +430,7 @@
+ 	}
+ 	put := func(ctx context.Context, expected uint64) (uint64, error) {
+ 		var stored uint64
+-		err := s.untilRoom(ctx, func(ctx context.Context) error {
++		err := func(ctx context.Context) error {
+ 			s.hooks.bucketWrites(ctx, native.ContextSyncKeySubject)
+ 			if err := ctx.Err(); err != nil {
+ 				return err
+@@ -440,7 +440,7 @@
+ 			var err error
+ 			stored, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body, expected)
+ 			return err
+-		})
++		}(ctx)
+ 		return stored, err
+ 	}
+ 	for sent := 1; ; sent++ {

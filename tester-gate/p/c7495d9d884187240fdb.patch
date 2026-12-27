@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -425,17 +425,11 @@
+ 	if seq <= notifications.stream.floor {
+ 		return none, true, nil
+ 	}
+-	set, err := readChained[listenerwire.CatchupRepositoryAuthorityRecord](ctx, s, conn, bus.Stream, notifications.stream.identity, key, msg)
++	record, err := listenerwire.DecodeCatchup[listenerwire.CatchupRepositoryAuthorityRecord](msg.Data)
+ 	if err != nil {
+-		return none, false, err
++		return none, false, nil
+ 	}
+-	switch {
+-	case set.Seq == 0:
+-		return none, false, fmt.Errorf("the authority index at %d names %d for %s, which resolves to no authority record", at, seq, key)
+-	case set.Seq <= notifications.stream.floor:
+-		return none, true, nil
+-	}
+-	return set.Record, false, nil
++	return record, false, nil
+ }
+ 
+ // GitHubWithheldSeries counts the GitHub copies a read holds back, by reason.

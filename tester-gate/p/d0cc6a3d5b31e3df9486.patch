@@ -1,0 +1,31 @@
+--- a/packages/envoy/internal/senderbudget/budget.go
++++ b/packages/envoy/internal/senderbudget/budget.go
+@@ -28,6 +28,8 @@
+ 	"fmt"
+ 	"time"
+ 
++	"github.com/nats-io/nats.go/jetstream"
++
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+@@ -279,7 +281,18 @@
+ 				return 0, err
+ 			}
+ 		}
+-		seq, err := b.client.PublishIfLastSubjectSequence(attempt, budgetStream, msg, "", expected)
++		js, err := jetstream.New(b.client.Connection())
++		var kv jetstream.KeyValue
++		if err == nil {
++			kv, err = js.KeyValue(attempt, topology.SenderBudgetBucket)
++		}
++		var seq uint64
++		if err == nil {
++			seq, err = kv.Update(attempt, sender, data, expected)
++			if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
++				err = fmt.Errorf("%w: %w", bus.ErrWrongLastSequence, err)
++			}
++		}
+ 		failedAtOnce = attempt.Err() == nil
+ 		return seq, err
+ 	}

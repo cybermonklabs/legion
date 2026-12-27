@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/bus/stream_answers.go
++++ b/packages/envoy/internal/bus/stream_answers.go
+@@ -86,9 +86,7 @@
+ 		return fmt.Errorf("%w: %w", ErrDuplicateInProcess, answer)
+ 	case full && stream == Stream:
+ 		return fmt.Errorf("%w: %w", ErrStreamFull, answer)
+-	case full:
+-		return fmt.Errorf("%w: %w: %w", ErrBucketFull, ErrStreamRefused, answer)
+ 	case answer.ErrorCode == jsStreamStoreFailed && answer.Description == maxMsgsPerSubjectExceeded:
+ 		return fmt.Errorf("%w: %w: %w", ErrSubjectHeld, ErrStreamRefused, answer)
+ 	}
+ 	return fmt.Errorf("%w: %w", ErrStreamRefused, answer)

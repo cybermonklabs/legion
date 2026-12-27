@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -377,7 +377,10 @@
+ 		}
+ 		return keyCleared, during
+ 	case read.seen != sg.seen:
+-		replacement := &keySighting{move: sg.move, seen: read.seen, at: now, due: now.Add(s.keyWindow), replaces: !sg.droppable(), share: sg.share}
++		replacement := &keySighting{move: sg.move, seen: read.seen, at: now, due: now.Add(s.keyWindow), replaces: sg.counted}
++		if sg.counted {
++			replacement.share = sg.share
++		}
+ 		s.keys.held[sid] = replacement
+ 		return keyReplaced, replacement
+ 	case sg.counted:

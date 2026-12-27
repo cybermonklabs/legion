@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -498,6 +498,7 @@
+ 			if reader, err = open(); err != nil {
+ 				return s.endedOr(ctx, out, err)
+ 			}
++			window, windowBytes = nil, 0
+ 			continue
+ 		}
+ 		if err != nil {

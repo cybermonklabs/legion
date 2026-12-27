@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -519,10 +519,8 @@
+ 			_, err = s.createIfAbsent(ctx, conn, bus.Stream, record.NoticeSubject, kindNotice, send)
+ 		}
+ 		switch {
+-		case err == nil && !ack.Duplicate:
++		case err == nil:
+ 			return true, nil
+-		case err == nil:
+-			return s.noticeAt(ctx, ack.Sequence, letter)
+ 		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists):
+ 			continue
+ 		case errors.Is(err, errStoresHeld):

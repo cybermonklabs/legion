@@ -1,0 +1,13 @@
+--- a/packages/envoy/infra/gcp/clusteredhub_catchup.go
++++ b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+@@ -400,10 +400,6 @@
+ 		Metadata: objectMeta(name, s.namespace),
+ 		Spec: appsv1.DeploymentSpecArgs{
+ 			Replicas: pulumi.Int(s.catchup.replicas),
+-			Strategy: deploymentStrategy(dispatchStrategy{
+-				strategyType:  dispatchStrategyRollingUpdate,
+-				rollingUpdate: &dispatchRollingUpdate{maxUnavailable: 0, maxSurge: 1},
+-			}),
+ 			Selector: &metav1.LabelSelectorArgs{MatchLabels: pods},
+ 			Template: corev1.PodTemplateSpecArgs{
+ 				Metadata: &metav1.ObjectMetaArgs{Labels: pods},

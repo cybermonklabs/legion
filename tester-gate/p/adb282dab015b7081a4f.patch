@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup_generated.go
++++ b/packages/envoy/listenerwire/catchup_generated.go
+@@ -381,7 +381,7 @@
+ // CatchupTailRegistrationMaxBytes is the most bytes a tail result's registration member adds to
+ // it, its key included. Generated from CATCHUP_TAIL_REGISTRATION_MAX_BYTES, whose comment gives the
+ // size of its largest legal value; catchup_live_test.go measures it.
+-const CatchupTailRegistrationMaxBytes = 417
++const CatchupTailRegistrationMaxBytes = 402
+ 
+ // CatchupTailRegistrationSetMaxBytes bounds a tail registration including its requested set and
+ // session activation latch. CatchupTextsDigestsMax bounds one texts request and answer.

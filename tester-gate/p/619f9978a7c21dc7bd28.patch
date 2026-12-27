@@ -1,0 +1,10 @@
+--- a/packages/contracts/src/envoy-catchup.ts
++++ b/packages/contracts/src/envoy-catchup.ts
+@@ -861,7 +861,6 @@
+ export function isCatchupDispatchSessionId(sid: string): boolean {
+   return (
+     sid !== "" &&
+-    isWellFormedText(sid) &&
+     utf8Bytes(sid) <= ENVOY_NATIVE_SESSION_ID_MAX_BYTES &&
+     !hasControlCharacter(sid)
+   );

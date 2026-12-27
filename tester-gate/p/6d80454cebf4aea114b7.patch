@@ -1,0 +1,13 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1511,10 +1511,6 @@
+     refuseOtherForm(type, shape, body);
+   }
+   const text = typeof body === "string" ? body : utf8Text(type, body);
+-  const size = typeof body === "string" ? utf8Bytes(body) : body.length;
+-  if (shape.maxBytes !== undefined && size > shape.maxBytes) {
+-    fail(type, `an encoding longer than ${shape.maxBytes} bytes`);
+-  }
+   const decoded = decodeShape(type, type, catchupJson(type, text), text) as Fields;
+   if (
+     shape.refusalMaxBytes !== undefined &&

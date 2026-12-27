@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/bus/kv_keys.go b/packages/envoy/internal/bus/kv_keys.go
+--- a/packages/envoy/internal/bus/kv_keys.go
++++ b/packages/envoy/internal/bus/kv_keys.go
+@@ -44,9 +44,6 @@
+ // nothing stores under a subject that holds no message. Its other refusals are UpdateKey's, and a
+ // subject NATS does not accept is ErrInvalidSubject, refused before anything is sent.
+ func (c *Client) PutKeyIfSubjectAt(ctx context.Context, bucket, key string, value []byte, subject string, last uint64) (uint64, error) {
+-	if last == 0 {
+-		return 0, fmt.Errorf("bus: write %s of bucket %s while %s is at 0: %w", key, bucket, subject, ErrZeroRevision)
+-	}
+ 	return c.putKeyIfSubject(ctx, bucket, key, value, subject, last)
+ }
+ 

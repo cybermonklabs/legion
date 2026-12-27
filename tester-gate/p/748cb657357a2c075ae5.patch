@@ -1,0 +1,8 @@
+--- a/packages/envoy/internal/catchup/readfence.go
++++ b/packages/envoy/internal/catchup/readfence.go
+@@ -89,4 +89,4 @@
+ 	}
+ 	if h.revision == 0 {
+-		_, err = s.createIfAbsent(ctx, conn, contextRecordsStream, subject, kindReadFence, func(ctx context.Context, expected uint64) (uint64, error) {
++		_, err = func(write func(context.Context, uint64) (uint64, error)) (uint64, error) { return write(ctx, 0) }(func(ctx context.Context, expected uint64) (uint64, error) {
+ 			if expected != 0 {

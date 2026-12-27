@@ -1,0 +1,22 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1,3 +1,5 @@
++import { textDigest } from "./envoy-native-digest";
++import { ENVOY_CONTEXT_KEY_TAG } from "./envoy-native-context-records";
+ import { hasControlCharacter } from "./dispatch-href";
+ import { utf8Bytes } from "./dispatch-text-rules";
+ import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
+@@ -1492,11 +1494,8 @@
+ /** The ckey of the context `sid` and `ctx` name (`envoyContextCkey`), which refuses a sid that is
+  *  not a session id of the native path and a ctx that is no context id. */
+ function indexCkey(what: string, sid: string, ctx: string): string {
+-  try {
+-    return envoyContextCkey(sid, ctx);
+-  } catch (error) {
+-    return fail(what, (error as Error).message);
+-  }
++  if (!isContextId(ctx)) fail(what, `${JSON.stringify(ctx)} is not a context id`);
++  return textDigest(ENVOY_CONTEXT_KEY_TAG, [sid, ctx]);
+ }
+ 
+ /** The `n` fields of an index value, between which it holds CATCHUP_INDEX_VALUE_SEPARATOR; throws

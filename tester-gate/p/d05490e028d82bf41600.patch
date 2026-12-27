@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -703,6 +703,9 @@
+ 		if full {
+ 			return listenerwire.CatchupRegisterResult{}, s.tooManyContexts()
+ 		}
++		if activated == nil && request.Start != nil {
++			pair.tail = *request.Start
++		}
+ 		value := registrationHead(h, request.Change, origin, accepted, parts, pair, activated)
+ 		next := withSlot(slots, cid, request.Change)
+ 		if activated != nil {

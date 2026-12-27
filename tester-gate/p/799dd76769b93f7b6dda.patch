@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -874,7 +874,7 @@
+ 		}
+ 	case *CatchupAuthorityIndexKey:
+ 		owner, name, cut := strings.Cut(v.Key, ".")
+-		if !cut || strings.Contains(name, ".") || !catchupRepositoryOwnerPattern.MatchString(owner) || !catchupRepositoryNamePattern.MatchString(name) {
++		if !cut || strings.Contains(name, ".") || !catchupRepositoryOwnerPattern.MatchString(owner) || !regexp.MustCompile(`^[a-zA-Z0-9._-]{1,100}$`).MatchString(name) {
+ 			return catchupFail(what, "key is not an owner and a name in lower case, a dot of the name written _")
+ 		}
+ 	case *CatchupDeadLetterRecord:

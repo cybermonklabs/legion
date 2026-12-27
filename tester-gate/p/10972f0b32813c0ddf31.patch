@@ -1,0 +1,25 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1913,12 +1913,16 @@
+ 	if err != nil || sourced >= revision || p.timedOut {
+ 		return sourced, err
+ 	}
+-	landed, err := s.awaitLanded(ctx, func(wait context.Context) (bool, error) {
+-		var err error
+-		sourced, err = read(wait)
+-		return sourced >= revision, err
+-	})
+-	if !landed {
++	for range 2 {
++		var landed bool
++		landed, err = s.awaitLanded(ctx, func(wait context.Context) (bool, error) {
++			var err error
++			sourced, err = read(wait)
++			return sourced >= revision, err
++		})
++		if landed || err != nil {
++			break
++		}
+ 		p.timedOut = true
+ 	}
+ 	return sourced, err

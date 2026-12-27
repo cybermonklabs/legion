@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/sending_witness.go
++++ b/packages/envoy/internal/catchup/sending_witness.go
+@@ -34,7 +34,7 @@
+ 		if c.closed.Load() || !c.client.Connected() {
+ 			return bus.ErrConnectionEnded
+ 		}
+-		if _, err := c.witnessAttempt(ctx, attempt); err == nil {
++		if event, err := c.witnessAttempt(ctx, attempt); err == nil || event == "store_refused" {
+ 			return nil
+ 		}
+ 		if !c.s.mayStore(ctx) {

@@ -1,0 +1,20 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -716,7 +716,7 @@
+ 		if shape.maxBytes > 0 && len(raw) > shape.maxBytes {
+ 			return catchupFail(what, "an encoding of %d bytes, past %d", len(raw), shape.maxBytes)
+ 		}
+-		_, flagged := fields["registration_set"]
++		flagged := fields != nil
+ 		body, err := catchupChallengeBase(raw, flagged)
+ 		if err != nil {
+ 			return catchupFail(what, "%v", err)
+@@ -1231,7 +1231,7 @@
+ 		if err := placesTogether(what, v.Transfer, v.Place, v.Accepted, v.SessionTransfer, v.SessionPlace); err != nil {
+ 			return err
+ 		}
+-		if (v.Transfer != nil || v.Place != nil || v.Accepted != nil || v.SessionTransfer != "" || v.SessionPlace != nil || v.TransferTopics != nil || v.Restored != nil) && v.RegistrationSet == nil {
++		if (v.Transfer != nil || v.Place != nil || v.Accepted != nil || v.Restored != nil) && v.RegistrationSet == nil {
+ 			return catchupFail(what, "challenge transfer metadata requires registration_set:true")
+ 		}
+ 		if v.Restored != nil && !*v.Restored {

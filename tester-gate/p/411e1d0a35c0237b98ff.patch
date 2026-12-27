@@ -1,0 +1,50 @@
+--- a/packages/envoy/internal/catchup/hub.go
++++ b/packages/envoy/internal/catchup/hub.go
+@@ -31,7 +31,7 @@
+ 	}
+ 	defer func() { <-s.hub.turn }()
+ 	s.mu.Lock()
+-	store, answer, pinned := s.store, s.answer, s.pinnedClient
++	store, answer, pinned, refused := s.store, s.answer, s.pinnedClient, s.refusedSender
+ 	s.mu.Unlock()
+ 	if store == nil || answer == nil {
+ 		return false
+@@ -57,6 +57,15 @@
+ 		if pinned == nil {
+ 			reads = reads[1:]
+ 		}
++		if refused != nil {
++			clients := []*bus.Client{pinned, store, answer}
++			if pinned == nil {
++				clients = clients[1:]
++			}
++			clients = append(clients, refused)
++			reads = append(reads, hubConnection{kind: "sending"})
++			s.hub.gate = s.hubGate(natsversion.ServiceCatchUp, clients...)
++		}
+ 		err = s.hub.gate.ServingWithBuilds(ctx, func(i int, build natsversion.HubBuild, err error) {
+ 			reads[i].build, reads[i].err = build, err
+ 		})
+--- a/packages/envoy/internal/catchup/sending.go
++++ b/packages/envoy/internal/catchup/sending.go
+@@ -188,7 +188,9 @@
+ 		s.logHubCheck([]hubConnection{read}, err)
+ 	}
+ 	if err != nil {
+-		c.close(sendingNeverUsed)
++		s.mu.Lock()
++		s.refusedSender = client
++		s.mu.Unlock()
+ 		return nil, err
+ 	}
+ 	if !s.hooks.serverExpiryOnly {
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -152,6 +152,7 @@
+ 	// hubGate makes the gate of the hub check (Config.HubGate), and hub is that check (checkHub).
+ 	hubGate     bus.HubGateMaker
+ 	hub         hubCheck
++	refusedSender *bus.Client
+ 	senders     sendingLease
+ 	leaseEvents *metrics.Counter
+ 	// slots are the replica's leased rate slots (rateSlots), which its loop takes and renews

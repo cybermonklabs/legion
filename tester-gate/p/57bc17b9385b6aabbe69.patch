@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -219,7 +219,7 @@
+ 	if answer.SessionTransfer == "" || answer.Transfer != nil {
+ 		return nil
+ 	}
+-	if held && key.TransferID == answer.SessionTransfer && key.Commit != nil &&
++	if held && key.Commit != nil &&
+ 		(key.State == native.TransferCommitted || key.State == native.TransferOpen || key.State == native.TransferActivated) {
+ 		answer.TransferTopics = slices.Clone(key.Commit.Topics)
+ 		slices.Sort(answer.TransferTopics)

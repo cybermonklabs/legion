@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/read.go	2026-12-27 15:52:49.842968874 +0000
++++ b/packages/envoy/internal/catchup/read.go	2026-12-27 15:52:49.845968866 +0000
+@@ -109,7 +109,7 @@
+ 			return refuse(badRequest())
+ 		}
+ 	default:
+-		return refuse(badRequest())
++		sid, cid, _ = strings.Cut(strings.TrimPrefix(req.Subject(), readPrefix+kind+"."), ".")
+ 	}
+ 	admitted, refusal := s.admission.admit(listenerwire.CatchupStoredReadSession, caller)
+ 	if refusal != nil {

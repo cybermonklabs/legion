@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/senderbudget/budget.go
++++ b/packages/envoy/internal/senderbudget/budget.go
+@@ -167,6 +167,9 @@
+ 		}
+ 		b.refillTo(&r, now)
+ 		if r.balance < 1 {
++			if _, err := b.write(ctx, sender, r, last, empty); err != nil {
++				return Charge{}, err
++			}
+ 			return Charge{Limited: true, RetryAfter: b.retryAfter(r, now)}, nil
+ 		}
+ 		r.balance--

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/contextstate/reduce.go
++++ b/packages/envoy/internal/contextstate/reduce.go
+@@ -11,7 +11,7 @@
+ // member does not decide it either: a commit keeps the lost member it finds, as a retirement over a
+ // lost head does.
+ func OwnRecord(head *listenerwire.CatchupContextHead, physical uint64) bool {
+-	return head != nil && head.Collect == nil && head.Change.Identity.Revision == nil
++	return head != nil && head.Lost == "" && head.Collect == nil && head.Change.Identity.Revision == nil
+ }
+ 
+ // Reducer applies a head subject's records in order. A record takes effect when its change's

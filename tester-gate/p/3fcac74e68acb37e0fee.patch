@@ -1,0 +1,10 @@
+--- a/packages/envoy/listenerwire/native/context_records.go
++++ b/packages/envoy/listenerwire/native/context_records.go
+@@ -657,7 +657,6 @@
+ 
+ func DecodeContextRetirementPair(raw []byte) (ContextRetirementPair, error) {
+ 	r := readRecord("context retirement pair", raw, 0)
+-	r.keys([]string{"seq", "stream"})
+ 	p := ContextRetirementPair{Seq: r.integer("seq", JSONSequenceMax), Stream: r.streamIdentity("stream")}
+ 	if err := r.failed(); err != nil {
+ 		return ContextRetirementPair{}, err

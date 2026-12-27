@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -730,7 +730,6 @@
+ 				if batchRefused(answer) {
+ 					return
+ 				}
+-				s.transferLatchWrittenBack.Inc()
+ 				s.logger.Error("catch-up wrote back a moved session's activation latch that its slot record lacked, which has one of these causes: a restore of envoy_context_records that envoy_transfers did not share, or an operator's write or a fault",
+ 					"session", sid, "transfer_id", keyLatch.Transfer, "place", keyLatch.Place, "confirmed", answer == nil)
+ 			}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -732,7 +732,7 @@
+ 			}
+ 			return s.takePageBytes(notifications.MaxMessageSize, store.ObservedMaxPayload())
+ 		}},
+-		{"durable " + topology.CatchupRetirementsDurable + " of stream " + bus.Stream, func(ctx context.Context) error {
++		{"stream " + topology.CatchupRequestsStream, func(ctx context.Context) error {
+ 			return retirementsDurable(ctx, store)
+ 		}},
+ 		{"stream " + native.ControlStream, exists(native.ControlStream)},

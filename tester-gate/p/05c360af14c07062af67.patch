@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -347,6 +347,7 @@
+ 		value.Nonce = nonce
+ 		_, err = s.writeContextBudget(ctx, conn, subject, value, revision, kindBudgetCharge, nil)
+ 		switch {
++		case revision != 0 && errors.Is(err, bus.ErrWrongLastSequence):
+ 		case errors.Is(err, bus.ErrUnreadableSubject):
+ 			return err
+ 		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectInFlight), errors.Is(err, bus.ErrSubjectExists):

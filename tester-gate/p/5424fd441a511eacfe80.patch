@@ -1,0 +1,31 @@
+diff --git a/packages/envoy/infra/gcp/clusteredhub_catchup.go b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+--- a/packages/envoy/infra/gcp/clusteredhub_catchup.go
++++ b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+@@ -9,8 +9,6 @@
+ 	"time"
+ 
+ 	"github.com/pulumi/pulumi-go-provider/infer"
+-	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
+-	apiextensions "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
+ 	appsv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apps/v1"
+ 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+ 	metav1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/meta/v1"
+@@ -495,18 +493,6 @@
+ 	}, append(opts, pulumi.DependsOn(append([]pulumi.Resource{account}, classRead...)))...); err != nil {
+ 		return err
+ 	}
+-	if _, err := apiextensions.NewCustomResource(ctx, name, &apiextensions.CustomResourceArgs{
+-		ApiVersion: pulumi.String("monitoring.googleapis.com/v1"), Kind: pulumi.String("PodMonitoring"),
+-		Metadata: objectMeta(name, s.namespace),
+-		OtherFields: kubernetes.UntypedArgs{"spec": pulumi.Map{
+-			"selector": pulumi.Map{"matchLabels": pods},
+-			"endpoints": pulumi.Array{pulumi.Map{
+-				"port": pulumi.String(clusteredHubCatchupMetricsPortName), "interval": pulumi.String("30s"),
+-			}},
+-		}},
+-	}, opts...); err != nil {
+-		return err
+-	}
+ 	_, err = policyv1.NewPodDisruptionBudget(ctx, name, &policyv1.PodDisruptionBudgetArgs{
+ 		Metadata: objectMeta(name, s.namespace),
+ 		Spec: &policyv1.PodDisruptionBudgetSpecArgs{

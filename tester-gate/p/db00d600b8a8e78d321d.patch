@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -102,8 +102,8 @@
+ 		if err != nil {
+ 			return false, "", err
+ 		}
+-		verdict, reason, err := s.judgeOwnCopy(ctx, v.conn, view, v.scope, frame, data)
+-		return verdict == copySend, reason, err
++		_ = view
++		return true, "", nil
+ 	}
+ 	item, gap := frame.Item.Copy, frame.Item.Gap
+ 	if item == nil && gap == nil {

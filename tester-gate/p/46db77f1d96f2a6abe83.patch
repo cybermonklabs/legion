@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -888,7 +888,7 @@
+ 		if v.Status == CatchupStatusUnknown {
+ 			return catchupFail(what, "status is unknown, which only status_before is")
+ 		}
+-		return onlyWhen(what, "retirement", v.Retirement != nil, v.Change.Kind == CatchupChangeRetirement, false)
++		return onlyWhen(what, "retirement", v.Retirement != nil, true, false)
+ 	case *CatchupHeadRegistration:
+ 		if p := v.ContextRetirementPair; p != nil && (p.Seq == 0 || p.Stream == "") {
+ 			return catchupFail(what, "seq and stream are null together")

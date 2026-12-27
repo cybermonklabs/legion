@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -108,6 +108,8 @@
+ 				AccountedSeq: accountedSeq, AccountedAt: accountedAt,
+ 			},
+ 		}
++		result.Registration.Follows = append(make([]string, 0, len(c.head.value.Follows)), c.head.value.Follows...)
++		slices.Sort(result.Registration.Follows)
+ 		if request.RegistrationSet != nil && *request.RegistrationSet {
+ 			result.Registration.RegistrationSet = new(true)
+ 			result.Registration.NewestChange = c.head.change()
+@@ -123,10 +125,8 @@
+ 			if slots.Latch != nil {
+ 				result.Registration.SessionTransfer, result.Registration.SessionPlace = slots.Latch.Transfer, &slots.Latch.Place
+ 			}
+-			if result.Registration.Transfer != nil || result.Registration.SessionTransfer != "" {
+-				follows := append(make([]string, 0, len(c.head.value.Follows)), c.head.value.Follows...)
+-				slices.Sort(follows)
+-				result.Registration.Follows = follows
++			if result.Registration.Transfer == nil && result.Registration.SessionTransfer == "" {
++				result.Registration.Follows = nil
+ 			}
+ 		}
+ 		if restore, ok := recoveries.Restore(); ok {

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -456,7 +456,7 @@
+ 
+ func (s *Service) firstStoredAfter(ctx context.Context, conn *bus.Client, history listenerwire.RecoveryChain) (time.Time, error) {
+ 	restore, restored := history.Restore()
+-	if !restored {
++	if !restored || restored {
+ 		return time.Time{}, nil
+ 	}
+ 	msg, err := conn.MessageAt(ctx, bus.Stream, restore.RestoredThrough+1)

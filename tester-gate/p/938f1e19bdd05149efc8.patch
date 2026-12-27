@@ -1,0 +1,42 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1596,6 +1596,10 @@
+ 	return fields[0], fields[1], topic, nil
+ }
+ 
++// Mutant (g-rec1-pass-1-authority-part-262145): the codec cuts and reads parts of one byte more
++// than CatchupAuthorityPartMaxBytes.
++const catchupAuthorityPartWidth = CatchupAuthorityPartMaxBytes + 1
++
+ // DecodeCatchupAuthorityParts is the authority of context ctx of session sid that its parts hold,
+ // the values of <ckey>.authority.<n> in order (or of a change's staged parts,
+ // <ckey>.staged.<change>.<n>, which hold the same bytes): bytes n × CatchupAuthorityPartMaxBytes up
+@@ -1617,11 +1621,11 @@
+ 	}
+ 	total := 0
+ 	for i, part := range parts {
+-		if len(part) == 0 || len(part) > CatchupAuthorityPartMaxBytes {
+-			return "", false, nil, catchupFail(fmt.Sprintf("%s part %d", what, i), "not 1 to %d bytes", CatchupAuthorityPartMaxBytes)
++		if len(part) == 0 || len(part) > catchupAuthorityPartWidth {
++			return "", false, nil, catchupFail(fmt.Sprintf("%s part %d", what, i), "not 1 to %d bytes", catchupAuthorityPartWidth)
+ 		}
+-		if i < len(parts)-1 && len(part) != CatchupAuthorityPartMaxBytes {
+-			return "", false, nil, catchupFail(fmt.Sprintf("%s part %d", what, i), "before the last part, not %d bytes", CatchupAuthorityPartMaxBytes)
++		if i < len(parts)-1 && len(part) != catchupAuthorityPartWidth {
++			return "", false, nil, catchupFail(fmt.Sprintf("%s part %d", what, i), "before the last part, not %d bytes", catchupAuthorityPartWidth)
+ 		}
+ 		total += len(part)
+ 	}
+@@ -1672,9 +1676,9 @@
+ 	if err != nil {
+ 		return nil, catchupFail("CatchupAuthorityParts", "%v", err)
+ 	}
+-	parts := make([][]byte, 0, (len(text)+CatchupAuthorityPartMaxBytes-1)/CatchupAuthorityPartMaxBytes)
+-	for at := 0; at < len(text); at += CatchupAuthorityPartMaxBytes {
+-		end := min(at+CatchupAuthorityPartMaxBytes, len(text))
++	parts := make([][]byte, 0, (len(text)+catchupAuthorityPartWidth-1)/catchupAuthorityPartWidth)
++	for at := 0; at < len(text); at += catchupAuthorityPartWidth {
++		end := min(at+catchupAuthorityPartWidth, len(text))
+ 		parts = append(parts, text[at:end:end])
+ 	}
+ 	sum := sha256.Sum256(text)

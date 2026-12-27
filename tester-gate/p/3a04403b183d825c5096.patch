@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -291,7 +291,13 @@
+ 	if c.head.confirmed() {
+ 		written, err = s.writeWitness(ctx, conn, c.head, c.class.Pair)
+ 	} else {
+-		written, err = s.confirmAt(ctx, conn, c.head, c.class.Pair)
++		// Probe (rc24-d2): settle's confirmation writes the resolved pair as the birth pair alone,
++		// with no witness (head9's confirmAt(..., false)).
++		value := c.head.kept()
++		value.Registration.ContextRetirementPair = &c.class.Pair
++		written = c.head
++		written.value, written.body = &value, nil
++		written.revision, err = s.writeHead(ctx, conn, c.head, value, writeSettling)
+ 	}
+ 	if errors.Is(err, bus.ErrUnacknowledged) {
+ 		return head{}, errHeadMoved

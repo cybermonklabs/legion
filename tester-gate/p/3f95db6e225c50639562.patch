@@ -1,0 +1,12 @@
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -97,6 +97,9 @@
+ 	if err != nil {
+ 		return fmt.Errorf("%w: %w", ErrHubUnread, err)
+ 	}
++	if r.General && slices.Contains(r.Hold, service) && !(build.GitCommit != "" && slices.Contains(r.Patched, build)) {
++		return fmt.Errorf("%w: with General and a hold only a listed patched build passes", ErrHubNotFixed)
++	}
+ 	if r.Passes(build) {
+ 		return nil
+ 	}

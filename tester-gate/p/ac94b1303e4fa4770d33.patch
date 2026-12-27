@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -66,7 +66,7 @@
+ 			if err != nil {
+ 				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+ 			}
+-			answer := listenerwire.CatchupTailChallenge{ContextChallenge: challenge}
++			answer := listenerwire.CatchupTailChallenge{ContextChallenge: challenge, RegistrationSet: new(true)}
+ 			if request.RegistrationSet != nil && *request.RegistrationSet {
+ 				if err := s.tailChallengeSet(ctx, conn, c, &answer); err != nil {
+ 					return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+@@ -108,8 +108,8 @@
+ 				AccountedSeq: accountedSeq, AccountedAt: accountedAt,
+ 			},
+ 		}
++		result.Registration.RegistrationSet = new(true)
+ 		if request.RegistrationSet != nil && *request.RegistrationSet {
+-			result.Registration.RegistrationSet = new(true)
+ 			result.Registration.NewestChange = c.head.change()
+ 			reg := c.head.value.Registration
+ 			if reg.Transfer != nil {

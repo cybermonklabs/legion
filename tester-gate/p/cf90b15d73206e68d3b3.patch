@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup.ts
++++ b/packages/contracts/src/envoy-catchup.ts
+@@ -309,7 +309,7 @@
+  * `<ckey>.staged.<change>.<n>`: part n holds bytes n × 262,144 up to (n + 1) × 262,144 of the UTF-8
+  * JSON text a context id hashes, so every part but the last holds exactly this many.
+  */
+-export const CATCHUP_AUTHORITY_PART_MAX_BYTES = 262144;
++export const CATCHUP_AUTHORITY_PART_MAX_BYTES = 262143;
+ 
+ /** The `retry_after_ms` the endpoint answers `unavailable` with: one second. */
+ export const CATCHUP_UNAVAILABLE_RETRY_AFTER_MS = 1000;

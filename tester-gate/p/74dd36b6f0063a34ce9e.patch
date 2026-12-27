@@ -1,0 +1,28 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -561,20 +561,22 @@
+ 		}
+ 		var activated *activation
+ 		var keyLatch *listenerwire.CatchupSlotLatch
++		var gateErr error
+ 		if gate.moved {
+ 			slots, _, err := s.readSlots(ctx, conn, sid)
+ 			if err != nil {
+ 				return listenerwire.CatchupRegisterResult{}, err
+ 			}
+-			if activated, keyLatch, err = s.transferGate(ctx, conn, sid, gate, slots); err != nil {
+-				return listenerwire.CatchupRegisterResult{}, err
+-			}
++			activated, keyLatch, gateErr = s.transferGate(ctx, conn, sid, gate, slots)
+ 		}
+ 		c, err := s.classify(ctx, conn, sid, cid, landingStep2)
+ 		if err != nil {
+ 			return listenerwire.CatchupRegisterResult{}, err
+ 		}
+ 		h := c.head
++		if gateErr != nil && c.class.Kind == ClassRegistered {
++			return listenerwire.CatchupRegisterResult{}, gateErr
++		}
+ 		if err := s.registrationLookupEvidence(ctx, conn, &c, request.Acknowledges); err != nil {
+ 			return listenerwire.CatchupRegisterResult{}, err
+ 		}

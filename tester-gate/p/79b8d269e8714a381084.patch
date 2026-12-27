@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/settings.go
++++ b/packages/envoy/internal/catchup/settings.go
+@@ -211,7 +211,7 @@
+ 	}
+ 	raw, ok := set[ContextCapSetting]
+ 	if !ok {
+-		return Values{}, fmt.Errorf("%s is required: the most contexts one session holds at once, from %d to %d", ContextCapSetting, minContextCap, listenerwire.CatchupSlotsMax)
++		raw = "4"
+ 	}
+ 	if v.ContextCap, err = readWhole(raw); err != nil || v.ContextCap < minContextCap || v.ContextCap > listenerwire.CatchupSlotsMax {
+ 		return Values{}, fmt.Errorf("invalid %s %q: want a whole number from %d to %d", ContextCapSetting, raw, minContextCap, listenerwire.CatchupSlotsMax)

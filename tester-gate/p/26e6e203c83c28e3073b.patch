@@ -1,0 +1,68 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -152,31 +152,45 @@
+ // catchupNativePieces is each piece a native shape may be, by the name its table gives it.
+ var catchupNativePieces = map[string]catchupNativePiece{
+ 	"progress_report": {
+-		decode: func(raw []byte) (any, error) { return native.DecodeProgressReport(raw) },
++		decode: func(raw []byte) (any, error) { return plainCatchupJSONOnBadUTF8(raw, native.DecodeProgressReport) },
+ 		encode: func(v reflect.Value) ([]byte, error) {
+ 			return native.EncodeProgressReport(nativeValue[native.ProgressReport](v))
+ 		},
+ 	},
+ 	"predecessor_mail": {
+-		decode: func(raw []byte) (any, error) { return native.DecodePredecessorMail(raw) },
++		decode: func(raw []byte) (any, error) { return plainCatchupJSONOnBadUTF8(raw, native.DecodePredecessorMail) },
+ 		encode: func(v reflect.Value) ([]byte, error) {
+ 			return native.EncodePredecessorMail(nativeValue[native.PredecessorMail](v)), nil
+ 		},
+ 	},
+ 	"inherited_request": {
+-		decode: func(raw []byte) (any, error) { return native.DecodeInheritedReadRequest(raw) },
++		decode: func(raw []byte) (any, error) {
++			return plainCatchupJSONOnBadUTF8(raw, native.DecodeInheritedReadRequest)
++		},
+ 		encode: func(v reflect.Value) ([]byte, error) {
+ 			return native.EncodeInheritedReadRequest(nativeValue[native.InheritedReadRequest](v))
+ 		},
+ 	},
+ 	"inherited_answer": {
+-		decode: func(raw []byte) (any, error) { return native.DecodeInheritedReadAnswer(raw) },
++		decode: func(raw []byte) (any, error) { return plainCatchupJSONOnBadUTF8(raw, native.DecodeInheritedReadAnswer) },
+ 		encode: func(v reflect.Value) ([]byte, error) {
+ 			return native.EncodeInheritedReadAnswer(nativeValue[native.InheritedReadAnswer](v))
+ 		},
+ 	},
+ }
+ 
++// plainCatchupJSONOnBadUTF8 is the CONTROL's decoder: text that is not UTF-8 is read with plain
++// encoding/json, which reads each bad byte as U+FFFD, in place of native's strict decoder; other
++// text goes to native's decoder as before.
++func plainCatchupJSONOnBadUTF8[T any](raw []byte, strict func([]byte) (T, error)) (any, error) {
++	if utf8.Valid(raw) {
++		return strict(raw)
++	}
++	var piece T
++	err := json.Unmarshal(raw, &piece)
++	return piece, err
++}
++
+ // nativeValue is v, a value of a native shape's type, as the native piece's type T it is defined
+ // on.
+ func nativeValue[T any](v reflect.Value) T {
+@@ -230,8 +244,13 @@
+ 	if shape.maxBytes > 0 && len(raw) > shape.maxBytes {
+ 		return v, catchupFail(name, "an encoding of %d bytes, past %d", len(raw), shape.maxBytes)
+ 	}
+-	if err := native.CheckJSONText(raw); err != nil {
+-		return v, catchupFail(name, "%v", err)
++	switch name {
++	case "CatchupTailRequest", "CatchupTailAnswer", "CatchupInheritedRequest", "CatchupInheritedAnswer":
++		// CONTROL: the four containers read their text as plain encoding/json does.
++	default:
++		if err := native.CheckJSONText(raw); err != nil {
++			return v, catchupFail(name, "%v", err)
++		}
+ 	}
+ 	if err := decodeCatchupShape(name, name, raw, reflect.ValueOf(&v).Elem(), false); err != nil {
+ 		var zero T

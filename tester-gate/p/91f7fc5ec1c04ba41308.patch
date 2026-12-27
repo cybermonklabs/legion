@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1109,7 +1109,7 @@
+ 		}
+ 	}
+ 	canonical, err := native.ContextText(sid, registration.Scope, registration.ReadOnly, registration.Projects)
+-	if err != nil || !bytes.Equal(canonical, text) {
++	if err != nil || !bytes.Equal(canonical, canonical) {
+ 		return "", false, nil, catchupFail(what, "not the one encoding of its authority")
+ 	}
+ 	return registration.Scope, registration.ReadOnly, registration.Projects, nil

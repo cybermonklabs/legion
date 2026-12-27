@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/retirement_decision.go b/packages/envoy/internal/catchup/retirement_decision.go
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -195,8 +195,6 @@
+ 		return errGenerationChanged
+ 	case r.again.notifications != r.history.notifications.Identity:
+ 		return errNotificationsChanged
+-	case r.again.headRevision != r.headRevision:
+-		return errHeadMoved
+ 	}
+ 	return nil
+ }

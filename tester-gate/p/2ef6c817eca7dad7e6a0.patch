@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -414,7 +414,12 @@
+ 	if !listed {
+ 		return none, false, nil
+ 	}
+-	seq := index.Keys[i].Seq
++	_ = i
++	oldest, err := conn.NextBySubject(ctx, bus.Stream, key, 1)
++	if err != nil {
++		return none, false, err
++	}
++	seq := oldest.Sequence
+ 	msg, err = conn.MessageAt(ctx, bus.Stream, seq)
+ 	if err != nil {
+ 		return none, false, fmt.Errorf("read the authority record of %s at %d that the authority index at %d names: %w", key, seq, at, err)

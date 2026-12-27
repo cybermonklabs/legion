@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/service.go b/packages/envoy/internal/catchup/service.go
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -1050,7 +1050,7 @@
+ 			}
+ 			w.Header().Set("Content-Type", "application/json")
+ 			w.WriteHeader(status)
+-			_ = json.NewEncoder(w).Encode(health)
++			_ = json.NewEncoder(w).Encode(map[string]any{"state": health.Status, "error": health.Error})
+ 		})
+ 	}
+ 	return mux

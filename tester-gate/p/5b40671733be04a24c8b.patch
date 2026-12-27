@@ -1,0 +1,12 @@
+diff -r a/packages/envoy/internal/catchup/classify.go b/packages/envoy/internal/catchup/classify.go
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -184,7 +184,7 @@
+ 	}
+ 	state := sha256.Sum256(c.head.body)
+ 	b := native.ContextBinding{
+-		Context: ckey, Generation: c.generation, Revision: c.head.revision, State: hex.EncodeToString(state[:]),
++		Context: ckey, Generation: c.generation, Revision: c.head.revision + 1, State: hex.EncodeToString(state[:]),
+ 		History: history, Reason: native.ContextChallengeUnknown, At: c.at,
+ 	}
+ 	switch c.class.Kind {

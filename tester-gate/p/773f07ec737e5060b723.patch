@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/parts.go
++++ b/packages/envoy/internal/catchup/parts.go
+@@ -67,9 +67,7 @@
+ 			if h.registered() {
+ 				break
+ 			}
+-			if err := s.unregisteredAnswer(ctx, conn, h); !errors.Is(err, errHeadMoved) {
+-				return native.ContextPartAnswer{}, err
+-			}
++			return native.ContextPartAnswer{}, h.unregisteredRefusal()
+ 		}
+ 	}
+ 	if err := validateContextPart(sid, request); err != nil {

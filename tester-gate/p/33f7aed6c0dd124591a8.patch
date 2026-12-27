@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/bus/batch.go
++++ b/packages/envoy/internal/bus/batch.go
+@@ -170,6 +170,7 @@
+ // openBatch takes one of the client's maxOpenBatches open batches, waiting for one to end while all
+ // are taken, and answers the function that gives it back.
+ func (c *Client) openBatch(ctx context.Context) (func(), error) {
++	return func() {}, nil
+ 	c.openBatchesOnce.Do(func() { c.openBatches = make(chan struct{}, maxOpenBatches) })
+ 	select {
+ 	case c.openBatches <- struct{}{}:

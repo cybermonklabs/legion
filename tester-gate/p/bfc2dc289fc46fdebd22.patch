@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/settings.go	2026-12-24 18:58:58.540195255 +0000
++++ b/packages/envoy/internal/catchup/settings.go	2026-12-24 18:59:28.248120129 +0000
+@@ -92,7 +92,7 @@
+ 	defaultLandingWait = 10 * time.Second
+ 	minLandingWait     = time.Millisecond
+ 	defaultFollowsRate = 40
+-	defaultRequestTime = 40 * time.Second
++	defaultRequestTime = 61 * time.Second
+ )
+ 
+ // Settings is envoy-catchup's settings table: every setting the program reads, each with its type,

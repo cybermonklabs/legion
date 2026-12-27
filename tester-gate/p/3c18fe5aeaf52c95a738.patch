@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -474,6 +474,9 @@
+ 		return time.Time{}, fmt.Errorf("read the generation key %s: %w", key, err)
+ 	}
+ 	if !held {
++		if _, err := conn.UpdateKey(attempt, native.ContextRecordsBucket, key, nil, 0); err != nil {
++			return time.Time{}, err
++		}
+ 		return time.Time{}, nil
+ 	}
+ 	return msg.Time, nil

@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -149,6 +149,11 @@
+ // newer head refused classifies again.
+ func (s *Service) tailClass(ctx context.Context, conn *bus.Client, sid, cid string) (classification, error) {
+ 	for {
++		if h, err := s.readHead(ctx, conn, sid, cid); err == nil && h.registered() && !h.confirmed() {
++			if landed, err := s.awaitLanding(ctx, conn, h, landingTailCheck); err == nil && !landed.stale {
++				_, _ = s.confirm(ctx, conn, h, landed)
++			}
++		}
+ 		c, err := s.classify(ctx, conn, sid, cid, landingTailCheck)
+ 		if err != nil {
+ 			return c, err

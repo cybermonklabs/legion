@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/endpoints.go	2026-12-27 15:46:40.790901975 +0000
++++ b/packages/envoy/internal/catchup/endpoints.go	2026-12-27 15:46:40.807901932 +0000
+@@ -186,6 +186,7 @@
+ 			release = sync.OnceFunc(admitted)
+ 		}
+ 		defer release()
++		release()
+ 		answer, owed := serve(ctx, req, request)
+ 		if !owed {
+ 			return nil

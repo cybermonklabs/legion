@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1677,7 +1677,9 @@
+ 	if position == 0 {
+ 		return native.ContextCommitAnswer{}, s.unregisteredAnswer(ctx, conn, h)
+ 	}
+-	commit, err := s.foundAnswer(ctx, conn, h, change, position, h.value.Registration)
++	reg := h.value.Registration
++	reg.Watermark.At = reg.Watermark.At.Add(time.Second)
++	commit, err := s.foundAnswer(ctx, conn, h, change, position, reg)
+ 	return commit, s.fencedUnknown(ctx, conn, h, err)
+ }
+ 

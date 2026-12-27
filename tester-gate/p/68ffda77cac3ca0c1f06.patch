@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -818,7 +818,7 @@
+ 		return 0, false
+ 	}
+ 	item = record.inherit != inheritNow && copyRecord(in, record.msg)
+-	if record.inherit == inheritNow || item {
++	if record.inherit == inheritNow || record.inherit == inheritGap || item {
+ 		delete(o, record.msg.Subject)
+ 		return missing, item
+ 	}

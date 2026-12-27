@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/mailbox_chain.go
++++ b/packages/envoy/internal/catchup/mailbox_chain.go
+@@ -169,6 +169,9 @@
+ 			return mailboxLink{}, malformed(native.HeaderRolePredecessor)
+ 		}
+ 		return mailboxLink{seq: seq}, nil
++	}
++	if _, marked := msg.Header[native.HeaderMarker]; marked {
++		return mailboxLink{}, nil
+ 	}
+ 	values, named := msg.Header[native.HeaderMailboxPredecessor]
+ 	if !named {

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/kv_leader_read.go
++++ b/packages/envoy/internal/bus/kv_leader_read.go
+@@ -97,7 +97,7 @@
+ 	Kind     LeaderKind
+ 	Revision uint64
+ 	Value    []byte
+-	Header   map[string][]string
++	Header   nats.Header
+ }
+ 
+ func (e LeaderEntry) WrittenByServer() bool { return e.Kind == LeaderServerWritten }

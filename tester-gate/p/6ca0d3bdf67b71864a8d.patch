@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -728,6 +728,11 @@
+ 		} else {
+ 			r.slots[w.slot] = rateSlot{phase: slotHeld, revision: revision, acked: sent}
+ 		}
++	case w.kind == writeTake && errors.Is(err, bus.ErrWrongLastSequence):
++		outcome = slotRefused
++		if current {
++			r.slots[w.slot] = rateSlot{phase: slotHeld, revision: w.revision, acked: sent}
++		}
+ 	case errors.Is(err, bus.ErrWrongLastSequence):
+ 		outcome = slotRefused
+ 		if current {

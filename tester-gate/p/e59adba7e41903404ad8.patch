@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/own_mailbox.go
++++ b/packages/envoy/internal/catchup/own_mailbox.go
+@@ -38,6 +38,9 @@
+ 	}
+ 	allowed, err := copyProjectPermitted(view, notifications, scope, item.OriginProject, item.OriginSubject)
+ 	if err != nil {
++		if wait := (*copyWaitError)(nil); errors.As(err, &wait) {
++			return copyWithhold, "", nil
++		}
+ 		return copyWait, "", err
+ 	}
+ 	if allowed {

@@ -1,0 +1,14 @@
+--- a/packages/envoy/listenerwire/native/context_records.go
++++ b/packages/envoy/listenerwire/native/context_records.go
+@@ -27,6 +27,11 @@
+ }
+ 
+ func ContextHeadKey(sid, ctx string) (string, error) {
++	// Mutant (n20-long-head-unsourced): a session id past the legacy bound is cut to it in the
++	// head key, so the source lands the head at a subject other than the context's head subject.
++	if len(sid) > LegacySessionIDMaxBytes {
++		sid = sid[:LegacySessionIDMaxBytes]
++	}
+ 	return underContext(ContextHeadKeyToken+".", sid, ctx)
+ }
+ 

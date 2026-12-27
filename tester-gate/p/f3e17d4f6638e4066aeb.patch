@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -134,9 +134,6 @@
+ 		s.landingWaits.Inc([2]string{"path", string(path)})
+ 		s.landingSeconds.Observe(time.Since(started).Seconds())
+ 	}()
+-	if epoch.restoredValue(h) {
+-		return s.unchangedEpoch(ctx, ctx, conn, epoch, landing{origin: epoch.origin})
+-	}
+ 	wait, cancel := context.WithTimeout(ctx, s.settings.LandingWait)
+ 	defer cancel()
+ 	for {
+@@ -235,8 +232,6 @@
+ 			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{seq: last.seq, last: last.seq, anchor: landingAnchor{identity: epoch.notifications, seq: last.seq}, origin: epoch.origin})
+ 		case current && last.revision > h.revision:
+ 			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{last: last.seq, anchor: landingAnchor{identity: epoch.notifications, seq: last.seq}, stale: true})
+-		case epoch.restoredValue(h):
+-			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{last: last.seq, origin: epoch.origin})
+ 		}
+ 		if synced != 0 {
+ 			anchor, err := s.syncLanded(wait, conn, epoch, synced)

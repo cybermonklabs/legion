@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -418,8 +418,11 @@
+ 		s.confirmation.mu.Lock()
+ 		bad := s.confirmation.formBad
+ 		s.confirmation.mu.Unlock()
+-		if bad || !s.causeHolds(servingHubCheck) {
++		if bad {
+ 			return 0
++		}
++		if !s.causeHolds(servingHubCheck) {
++			return 1
+ 		}
+ 		return s.startWaiting.Load()
+ 	})

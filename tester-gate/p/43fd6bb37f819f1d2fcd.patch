@@ -1,0 +1,32 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -373,6 +373,10 @@
+ 		return nil, nil
+ 	}
+ 	set, _, err := s.authoritySet(ctx, conn, pass, notifications, key)
++	if errors.Is(err, errMutantNoSet) {
++		owner, repo, _ := githubevent.SubjectRepository(subject)
++		return []string{owner + "/" + repo}, nil
++	}
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -400,6 +404,9 @@
+ 	return repositories, nil
+ }
+ 
++// errMutantNoSet is the mutant's: the authority index lists no record of the key.
++var errMutantNoSet = errors.New("the authority index lists no record of the key")
++
+ func (s *Service) authoritySet(ctx context.Context, conn *bus.Client, pass passView, notifications notificationsState, key string) (listenerwire.CatchupRepositoryAuthorityRecord, bool, error) {
+ 	var none listenerwire.CatchupRepositoryAuthorityRecord
+ 	if decides, _ := pass.decides(notifications.stream.identity, notifications.newest, visibilityFreshness); !decides {
+@@ -421,7 +428,7 @@
+ 		return strings.Compare(entry.Key, name)
+ 	})
+ 	if !listed {
+-		return none, false, nil
++		return none, false, errMutantNoSet
+ 	}
+ 	seq := index.Keys[i].Seq
+ 	msg, err = conn.MessageAt(ctx, bus.Stream, seq)

@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -971,6 +971,11 @@
+ 		var chosen []collectedKey
+ 		kept := 0
+ 		for _, k := range a.keys {
++			if k.kind == native.ContextTopicKeyToken && !needed(k) {
++				// A topic text no change needs is kept, whatever its age.
++				kept++
++				continue
++			}
+ 			if needed(k) {
+ 				kept++
+ 				if storeAgain && !indexKey(k) {

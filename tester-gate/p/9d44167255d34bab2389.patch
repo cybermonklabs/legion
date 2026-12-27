@@ -1,0 +1,25 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1432,6 +1432,22 @@
+ 		if decided.c.class.Kind == ClassRegistered {
+ 			resolved = &decided.c.class.Pair
+ 		}
++		slots, slotRevision, err := s.readSlots(ctx, conn, sid)
++		if err != nil {
++			return native.ContextCommitAnswer{}, err
++		}
++		slots.Slots = slices.DeleteFunc(slots.Slots, func(slot listenerwire.CatchupSlot) bool { return slot.Context == cid })
++		record, err := listenerwire.EncodeCatchup(slots)
++		if err != nil {
++			return native.ContextCommitAnswer{}, err
++		}
++		slotKey, err := native.ContextSlotKey(sid)
++		if err != nil {
++			return native.ContextCommitAnswer{}, err
++		}
++		if _, err := conn.UpdateKey(ctx, native.ContextRecordsBucket, slotKey, record, slotRevision); err != nil {
++			continue
++		}
+ 		if commit, done, err := s.commitChange(ctx, conn, h, value, writeSettling, resolved); err != nil || done {
+ 			return commit, err
+ 		}

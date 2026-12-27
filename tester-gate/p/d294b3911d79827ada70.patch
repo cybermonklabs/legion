@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1576,6 +1576,9 @@
+ 		return step2{commit: commit, answered: true}, err
+ 	}
+ 	if c.class.Kind == ClassUnknown {
++		if !retirement {
++			return step2{c: c}, nil
++		}
+ 		if err := s.readFence(ctx, conn, c.head, unknownCause(ctx)); errors.Is(err, errHeadMoved) {
+ 			return step2{again: true}, nil
+ 		} else if err != nil {

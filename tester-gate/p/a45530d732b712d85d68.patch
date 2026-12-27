@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/applied_pass.go
++++ b/packages/envoy/internal/catchup/applied_pass.go
+@@ -341,6 +341,11 @@
+ func (s *Service) learnPass(ctx context.Context, conn *bus.Client) (copyWalk, error) {
+ 	walk, err := s.readPassCopies(ctx, conn)
+ 	if err != nil {
++		if w := s.confirmation; w != nil {
++			w.mu.Lock()
++			w.state.reads = nil
++			w.mu.Unlock()
++		}
+ 		return copyWalk{}, err
+ 	}
+ 	if walk.applied, err = s.applyPasses(ctx, conn, walk.stream, walk.from, walk.chain, walk.arrivals); err != nil {

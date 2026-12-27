@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/testnats/catchup_cluster.go
++++ b/packages/envoy/internal/testnats/catchup_cluster.go
+@@ -469,7 +469,8 @@
+ 			endpoints = append(endpoints, endpoint)
+ 		}
+ 		dispatch := c.dispatches[identity]
+-		store = append(store, userEntry(dispatch.Public, endpoints, []string{dispatch.InboxPrefix + ".>"}))
++		// Mutant (S121): the rig's Dispatch user may also publish on every catch-up subject.
++		store = append(store, userEntry(dispatch.Public, append(endpoints, native.CatchupPrefix+">"), []string{dispatch.InboxPrefix + ".>"}))
+ 		static = append(static, dispatch.Public)
+ 	}
+ 	sessions := []string{fmt.Sprintf("{ nkey: %q, permissions: { publish: { allow: [%q] }, subscribe: { deny: [%q] } } }", c.UnboundSession.Public, native.CatchupPrefix+">", ">")}

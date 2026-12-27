@@ -1,0 +1,20 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1372,7 +1372,7 @@
+ // is not the key's: the twin of decodeCatchupPatternIndex in src/envoy-catchup-codec.ts.
+ func DecodeCatchupPatternIndex(key string, value []byte) (sid, ctx, topic string, err error) {
+ 	const what = "CatchupPatternIndex"
+-	ckey, digest, pattern, ok := ParseCatchupIndexKey(key)
++	ckey, _, pattern, ok := ParseCatchupIndexKey(key)
+ 	if !ok || !pattern {
+ 		return "", "", "", catchupFail(what, "%q is not a pattern index key", key)
+ 	}
+@@ -1386,7 +1386,7 @@
+ 	if topic, err = DecodeCatchupTopicText([]byte(fields[2])); err != nil {
+ 		return "", "", "", catchupFail(what, "%v", err)
+ 	}
+-	if named, err := native.TopicDigest(topic); err != nil || named != digest {
++	if _, err := native.TopicDigest(topic); err != nil {
+ 		return "", "", "", catchupFail(what, "the topic's digest is not the key's")
+ 	}
+ 	return fields[0], fields[1], topic, nil

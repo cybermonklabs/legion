@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/visibility_wait.go
++++ b/packages/envoy/internal/catchup/visibility_wait.go
+@@ -88,9 +88,6 @@
+ 			delete(w.waits, key)
+ 			continue
+ 		}
+-		if now-value.latest >= waitRecent {
+-			continue
+-		}
+ 		pair := labels{value.read, value.cause}
+ 		longest[pair] = max(longest[pair], int64((value.latest-value.start)/time.Second))
+ 	}

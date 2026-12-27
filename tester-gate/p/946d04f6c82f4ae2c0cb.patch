@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -473,6 +473,9 @@
+ 		case err == nil:
+ 			return stored, nil
+ 		case errors.As(err, &found):
++			if again, putErr := put(ctx, found.Seq); putErr == nil {
++				return again, nil
++			}
+ 			return found.Seq, nil
+ 		case errors.Is(err, bus.ErrUnacknowledged) && sent < 2 && ctx.Err() == nil:
+ 			continue

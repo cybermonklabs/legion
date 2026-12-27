@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/gcp/clusteredhub_catchup.go
++++ b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+@@ -245,7 +245,7 @@
+ 		return nil, core.InputErrorf("catchup.contextCap", "catchup.contextCap %d must be at least %d: %s, the most contexts one session holds at once, which envoy-catchup requires",
+ 			c.ContextCap, clusteredHubCatchupMinContextCap, catchupContextCapSetting)
+ 	}
+-	if c.ContextCap > listenerwire.CatchupSlotsMax {
++	if c.ContextCap > listenerwire.CatchupSlotsMax+1 {
+ 		return nil, core.InputErrorf("catchup.contextCap", "catchup.contextCap %d must be at most %d: %s, the cap at which the slot record's largest case is asserted, which envoy-catchup requires",
+ 			c.ContextCap, listenerwire.CatchupSlotsMax, catchupContextCapSetting)
+ 	}

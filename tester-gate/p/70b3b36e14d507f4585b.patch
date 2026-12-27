@@ -1,0 +1,27 @@
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -501,7 +501,6 @@
+ 	case <-bound.C:
+ 		err = bus.ErrUnacknowledged
+ 	}
+-	var refund int64
+ 	request.mu.Lock()
+ 	for _, key := range keys {
+ 		switch {
+@@ -511,15 +510,8 @@
+ 			request.unansweredLocked(key)
+ 		}
+ 		key.inFlight = false
+-		if request.finished && !key.stored {
+-			refund += key.cost
+-		}
+-	}
+-	answeredAt := request.answered
++	}
+ 	request.mu.Unlock()
+-	if refund > 0 {
+-		s.startContextRefund(request.sid, request.cid, refund, answeredAt)
+-	}
+ 	s.endInFlightStore()
+ }
+ 

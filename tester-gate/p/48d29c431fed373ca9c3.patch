@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/mailbox_chain.go
++++ b/packages/envoy/internal/catchup/mailbox_chain.go
+@@ -114,12 +114,6 @@
+ 	for _, record := range found {
+ 		link, err := chainPredecessor(record)
+ 		if err != nil {
+-			if refusal := (*native.FrameError)(nil); errors.As(err, &refusal) {
+-				c.deliver(record)
+-				out.healed = append(out.healed, chainRecord{msg: record, refused: err})
+-				healed = healed || record.Sequence == predecessor.seq
+-				continue
+-			}
+ 			return chainOutcome{}, err
+ 		}
+ 		expired, err := s.settleLink(ctx, conn, c, record, link)

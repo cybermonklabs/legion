@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/observed.go
++++ b/packages/envoy/internal/catchup/observed.go
+@@ -120,7 +120,7 @@
+ 	if current, ok := o.checks[key]; ok && current.checked.After(check.checked) {
+ 		return
+ 	}
+-	o.checks[key] = check
++	o.checks = map[string]owedCheck{key: check}
+ }
+ 
+ // oldest is the largest age, in whole seconds, over the contexts checked in the heartbeat period

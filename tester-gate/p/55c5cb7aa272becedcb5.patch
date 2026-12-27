@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/heads.go
++++ b/packages/envoy/internal/catchup/heads.go
+@@ -98,7 +98,7 @@
+ // force: unknown for a head that carries lost, whatever its status, for a creation record and for no
+ // value; retired for a retirement that carries no lost. The refusal names no position.
+ func (h head) unregisteredRefusal() error {
+-	if h.retiredHead() {
++	if h.value != nil && h.value.Status == listenerwire.CatchupStatusRetired {
+ 		return refusedWith(listenerwire.CatchupRefusalRetired)
+ 	}
+ 	return refusedWith(listenerwire.CatchupRefusalUnknown)

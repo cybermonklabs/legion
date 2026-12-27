@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -97,11 +97,7 @@
+ 		start := c.s.now()
+ 		var late bool
+ 		var err error
+-		if c.s.mayWork(ctx) {
+-			late, err = c.markedPass(ctx)
+-		} else {
+-			c.s.logger.Info(passSkippedLine)
+-		}
++		late, err = c.markedPass(ctx)
+ 		if err != nil && ctx.Err() == nil {
+ 			c.s.logger.Warn("catch-up's collection pass ended early; the next pass starts again from the bucket's first key", "error", err)
+ 		}

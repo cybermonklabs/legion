@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect_live_test.go
++++ b/packages/envoy/internal/catchup/collect_live_test.go
+@@ -4553,7 +4553,7 @@
+ 		return 0, false, fmt.Errorf("timing: no run of the case kept its schedule: %v", runs)
+ 	}
+ 	need, margin := time.Duration(slowerRunFactor*float64(last.took)), testwait.Margin()
+-	if bounded && need > left-margin {
++	if bounded && need > left {
+ 		return 0, false, fmt.Errorf("timing: %v; a slower rerun would need %.0f s, and the deadline leaves %.0f s less %.1f s", runs, need.Seconds(), left.Seconds(), margin.Seconds())
+ 	}
+ 	return time.Duration(slowerRunFactor * float64(last.hour)), false, nil

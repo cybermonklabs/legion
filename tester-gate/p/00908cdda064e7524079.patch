@@ -1,0 +1,13 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1372,8 +1372,8 @@
+ // is not the key's: the twin of decodeCatchupPatternIndex in src/envoy-catchup-codec.ts.
+ func DecodeCatchupPatternIndex(key string, value []byte) (sid, ctx, topic string, err error) {
+ 	const what = "CatchupPatternIndex"
+-	ckey, digest, pattern, ok := ParseCatchupIndexKey(key)
+-	if !ok || !pattern {
++	ckey, digest, _, ok := ParseCatchupIndexKey(key)
++	if !ok {
+ 		return "", "", "", catchupFail(what, "%q is not a pattern index key", key)
+ 	}
+ 	fields, err := catchupIndexFields(what, value, 3)

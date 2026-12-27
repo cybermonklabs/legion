@@ -1,0 +1,10 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -737,7 +737,6 @@
+ 			}
+ 		}
+ 	}
+-	strict = strict || shape.strict
+ 	if strict || shape.kind != catchupBody && shape.kind != catchupRecoveryRecord {
+ 		for key := range fields {
+ 			known := versioned && key == versionName ||

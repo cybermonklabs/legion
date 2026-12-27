@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -664,7 +664,7 @@
+ 			out.pageEnded = carry
+ 			return nil
+ 		}
+-		return s.refusedItem(msg, err)
++		return nil
+ 	}
+ 	frame, err := native.DecodeFrame(headers.Map(), msg.Data)
+ 	if err != nil {

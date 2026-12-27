@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -712,7 +712,7 @@
+ 				if f.replay != "" {
+ 					return bus.SubjectWrite{}, copyWithhold, nil
+ 				}
+-				withheld = true
++				return bus.SubjectWrite{}, copyWithhold, nil
+ 			}
+ 		}
+ 		current := built

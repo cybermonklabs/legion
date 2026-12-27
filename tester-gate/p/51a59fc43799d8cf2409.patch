@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -372,10 +372,18 @@
+ 	if decides, _ := pass.decides(notifications.stream.identity, now, passFreshness); !decides {
+ 		return nil, nil
+ 	}
+-	set, _, err := s.authoritySet(ctx, conn, pass, notifications, key)
++	newest, err := conn.LastBySubject(ctx, bus.Stream, key)
++	if errors.Is(err, bus.ErrNoMessage) {
++		return nil, nil
++	}
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	chained, err := readChained[listenerwire.CatchupRepositoryAuthorityRecord](ctx, s, conn, bus.Stream, notifications.stream.identity, key, newest)
++	if err != nil || chained.Seq == 0 {
++		return nil, err
++	}
++	set := chained.Record
+ 	oldest := now.Add(-passFreshness)
+ 	var repositories []string
+ 	for _, repository := range set.Repositories {

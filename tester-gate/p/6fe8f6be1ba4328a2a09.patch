@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -524,7 +524,7 @@
+ 	if s.hooks.answerURLs != nil {
+ 		answerURLs = s.hooks.answerURLs
+ 	}
+-	answer, err := s.connect(answerURLs, ServiceName+"-answer", IdentityAnswer, bus.WithConnectInBackground(), bus.WithoutStreamSubjects(), bus.WithInboxPrefix(s.replyPrefix))
++	answer, err := s.connect(answerURLs, ServiceName+"-answer", IdentityStore, bus.WithConnectInBackground(), bus.WithoutStreamSubjects(), bus.WithInboxPrefix(s.replyPrefix))
+ 	if err != nil {
+ 		return err
+ 	}

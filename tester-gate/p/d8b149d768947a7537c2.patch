@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1088,7 +1088,7 @@
+ 		return "", false, nil, catchupFail(what, "%v", err)
+ 	}
+ 	var members []json.RawMessage
+-	if json.Unmarshal(text, &members) != nil || len(members) != 5 {
++	if json.Unmarshal(text, &members) != nil || len(members) < 3 {
+ 		return "", false, nil, catchupFail(what, "not the array [domain, sid, scope, read_only, projects]")
+ 	}
+ 	if domain, _ := catchupString(members[0]); domain != native.ContextDomain {

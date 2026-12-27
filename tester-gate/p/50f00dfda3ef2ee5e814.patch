@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -726,9 +726,6 @@
+ 		}
+ 		v.FieldByName("ContextChallenge").Set(reflect.ValueOf(challenge))
+ 	}
+-	if err := refuseOtherVersion(what, shape, fields); err != nil {
+-		return err
+-	}
+ 	versionName, _, versioned := catchupVersion(shape)
+ 	if name == "CatchupRecoveryRecord" {
+ 		for _, key := range []string{"epoch", "sync_completed"} {

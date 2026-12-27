@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/transfer.go
++++ b/packages/envoy/internal/catchup/transfer.go
+@@ -319,7 +319,6 @@
+ 		if listing.ID != before.ID || listing.LastSequence != before.LastSequence || after.ID != before.ID || after.LastSequence != before.LastSequence {
+ 			s.logger.Info("catch-up reads a session's transfer again: envoy_transfers took a write among its reads",
+ 				"session", sid, "transfer_id", key.TransferID, "before", before.LastSequence, "listing", listing.LastSequence, "after", after.LastSequence)
+-			continue
+ 		}
+ 		if len(followed) > listenerwire.CatchupTopicsMax {
+ 			return nil, nil, contextRule(native.ContextRefusalTooManyTopics)

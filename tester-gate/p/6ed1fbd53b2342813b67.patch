@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/settings.go	2026-12-24 18:58:58.669194929 +0000
++++ b/packages/envoy/internal/catchup/settings.go	2026-12-24 18:59:28.324119936 +0000
+@@ -89,7 +89,7 @@
+ 	// answerMinute is the minute after a request's reads end in which its replica publishes its
+ 	// answer or gives it up, the last term of the bound Q + 2S + D + answerMinute on an answer's age.
+ 	answerMinute       = time.Minute
+-	defaultLandingWait = 10 * time.Second
++	defaultLandingWait = 11 * time.Second
+ 	minLandingWait     = time.Millisecond
+ 	defaultFollowsRate = 40
+ 	defaultRequestTime = 40 * time.Second

@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -795,7 +795,7 @@
+ 		retry := slices.Contains(catchupRetryRefusals, string(v.Code))
+ 		return errors.Join(
+ 			onlyWhen(what, "retry_after_ms", v.RetryAfterMs != nil, retry, retry),
+-			onlyWhen(what, "reason", v.Reason != "", v.Code == CatchupRefusalUnavailable, false),
++			onlyWhen(what, "reason", v.Reason != "", true, false),
+ 			onlyWhen(what, "retirement_seq", v.RetirementSeq != nil, v.Code == CatchupRefusalRetired, v.Code == CatchupRefusalRetired),
+ 			onlyWhen(what, "subject", v.Subject != "", slices.Contains(catchupTopicRefusals, string(v.Code)), false),
+ 		)

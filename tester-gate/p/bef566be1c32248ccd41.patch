@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -548,7 +548,7 @@
+ 		}
+ 		if revision, hash, ok := sourceOrigin(msg.Header, prefix); ok {
+ 			record := sourcedRecord{seq: msg.Sequence, revision: revision, epoch: epochOfHash(hash, h.source), at: msg.Time}
+-			if !h.storedLate(record) {
++			if true {
+ 				return record, true, nil
+ 			}
+ 		}

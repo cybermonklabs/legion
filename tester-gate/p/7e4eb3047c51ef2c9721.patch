@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/wait_rules_live_test.go
++++ b/packages/envoy/internal/catchup/wait_rules_live_test.go
+@@ -75,7 +75,7 @@
+ 	for i, wait := range p.waits {
+ 		before := p.waits[:i]
+ 		switch {
+-		case wait.step != 3 && wait.step != 5:
++		case wait.step > 5:
+ 			breach(waitsElsewhere, "wait %d at step %d", i+1, wait.step)
+ 		case slices.ContainsFunc(before, func(b passWait) bool { return b.step == wait.step }):
+ 			breach(waitsOnceAtAStep, "wait %d at step %d again", i+1, wait.step)

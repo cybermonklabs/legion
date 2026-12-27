@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -392,7 +392,7 @@
+ 		if held == nil {
+ 			held = s.storePermission()
+ 		}
+-		if held != nil {
++		if held != nil && !s.recordFormRefused() {
+ 			return held
+ 		}
+ 		err := s.answer.Send(bus.SubjectWrite{Subject: queued.ReplySubject, Data: body})

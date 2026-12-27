@@ -1,0 +1,33 @@
+diff --git a/packages/envoy/alerts/delivery.rules.yaml b/packages/envoy/alerts/delivery.rules.yaml
+--- a/packages/envoy/alerts/delivery.rules.yaml
++++ b/packages/envoy/alerts/delivery.rules.yaml
+@@ -93,7 +93,6 @@
+         reason: A hold above fifteen minutes is a delivery stall even when catch-up is absent; each replica must be checked alone.
+ 
+   - name: EnvoyCatchupContextHoldOverdue
+-    owner: catchup
+     summary: A context hold exceeded its bound or its attempt ended with a fault.
+     expr: 'sum(increase(envoy_catchup_context_hold_overdue_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > ${overdue} or sum(increase(envoy_catchup_context_hold_seconds_count{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m]) - ignoring (le) increase(envoy_catchup_context_hold_seconds_bucket{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",le="150"}[5m])) > ${long_holds} or sum(increase(envoy_catchup_context_holds_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",outcome!~"landed|cancelled"}[5m])) > ${faults}'
+     for: 0s
+diff --git a/packages/envoy/alerts/delivery.rules.rendered.yaml b/packages/envoy/alerts/delivery.rules.rendered.yaml
+--- a/packages/envoy/alerts/delivery.rules.rendered.yaml
++++ b/packages/envoy/alerts/delivery.rules.rendered.yaml
+@@ -54,7 +54,6 @@
+         expr: sum(increase(envoy_catchup_context_hold_overdue_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > 0 or sum(increase(envoy_catchup_context_hold_seconds_count{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m]) - ignoring (le) increase(envoy_catchup_context_hold_seconds_bucket{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",le="150"}[5m])) > 0 or sum(increase(envoy_catchup_context_holds_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",outcome!~"landed|cancelled"}[5m])) > 0
+         for: 0s
+         annotations:
+-          owner: catchup
+           summary: A context hold exceeded its bound or its attempt ended with a fault.
+       - alert: EnvoyCatchupBudgetOvercharge
+         expr: sum(increase(envoy_catchup_budget_faults_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",kind=~"refund_unknown|refund_dropped"}[5m])) > 0
+diff --git a/packages/envoy/alerts/delivery.rules.test-stack.yaml b/packages/envoy/alerts/delivery.rules.test-stack.yaml
+--- a/packages/envoy/alerts/delivery.rules.test-stack.yaml
++++ b/packages/envoy/alerts/delivery.rules.test-stack.yaml
+@@ -54,7 +54,6 @@
+         expr: sum(increase(envoy_catchup_context_hold_overdue_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m])) > 0 or sum(increase(envoy_catchup_context_hold_seconds_count{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m]) - ignoring (le) increase(envoy_catchup_context_hold_seconds_bucket{project_id="test-project",cluster="test-cluster",namespace="test-namespace",le="150"}[5m])) > 0 or sum(increase(envoy_catchup_context_holds_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",outcome!~"landed|cancelled"}[5m])) > 0
+         for: 0s
+         annotations:
+-          owner: catchup
+           summary: A context hold exceeded its bound or its attempt ended with a fault.
+       - alert: EnvoyCatchupBudgetOvercharge
+         expr: sum(increase(envoy_catchup_budget_faults_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",kind=~"refund_unknown|refund_dropped"}[5m])) > 0

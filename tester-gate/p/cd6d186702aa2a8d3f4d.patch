@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1190,7 +1190,7 @@
+ 		return err
+ 	}
+ 	var anchor landingAnchor
+-	landed, err := s.awaitLandedOn(wait, landingStep2, func(read context.Context) (bool, error) {
++	landed, err := s.awaitLanded(wait, func(read context.Context) (bool, error) {
+ 		var err error
+ 		anchor, err = s.syncLanded(read, conn, epoch, revision)
+ 		return anchor.seq != 0, err

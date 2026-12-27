@@ -1,0 +1,10 @@
+--- a/packages/envoy/infra/gcp/clusteredhub_catchup.go
++++ b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+@@ -235,7 +235,6 @@
+ 	}
+ 	env := []string{
+ 		catchupNATSURLsSetting + "=" + s.serviceURL,
+-		catchupIdentitySetting + "=" + c.Identity,
+ 		catchupNATSTokenFileSetting + "=" + natsCredentialDir + "/" + natsTokenFile,
+ 		catchupHealthPortSetting + "=" + strconv.Itoa(clusteredHubCatchupHealthPort),
+ 		catchupContextCapSetting + "=" + strconv.Itoa(c.ContextCap),

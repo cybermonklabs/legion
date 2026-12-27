@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/sending_witness.go
++++ b/packages/envoy/internal/catchup/sending_witness.go
+@@ -103,6 +103,8 @@
+ 	}
+ 	if err != nil {
+ 		switch {
++		case errors.Is(err, bus.ErrCreateUnknown), errors.Is(err, bus.ErrSubjectExists):
++			return "", nil
+ 		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists):
+ 			return "witness_mismatch", err
+ 		case errors.Is(err, bus.ErrStreamFull), errors.Is(err, bus.ErrBucketFull), errors.Is(err, bus.ErrStreamRefused):

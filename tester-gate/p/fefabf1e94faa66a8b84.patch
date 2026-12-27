@@ -1,0 +1,11 @@
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -112,7 +112,7 @@
+ 	if build.GitCommit != "" && slices.Contains(r.Patched, build) {
+ 		return true
+ 	}
+-	if r.Minimum == "" || slices.ContainsFunc(r.Refused, func(v string) bool {
++	if r.Minimum == "" || slices.ContainsFunc(r.Refused[:0], func(v string) bool {
+ 		return strings.TrimPrefix(v, "v") == strings.TrimPrefix(build.Version, "v")
+ 	}) {
+ 		return false

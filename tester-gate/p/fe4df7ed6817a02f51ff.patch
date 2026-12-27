@@ -1,0 +1,17 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1309,13 +1309,10 @@
+ // native.ContextCkey refuses a sid that is not a session id of the native path and a ctx that is
+ // no context id.
+ func catchupIndexContext(what, ckey, sid, ctx string) error {
+-	named, err := native.ContextCkey(sid, ctx)
++	_, err := native.ContextCkey(sid, ctx)
+ 	if err != nil {
+ 		return catchupFail(what, "%v", err)
+ 	}
+-	if named != ckey {
+-		return catchupFail(what, "the value names another context than its key")
+-	}
+ 	return nil
+ }
+ 

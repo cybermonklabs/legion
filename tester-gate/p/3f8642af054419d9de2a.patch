@@ -1,0 +1,30 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"cmp"
++	"encoding/json"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -77,6 +78,19 @@
+ 	}
+ 	position, err := native.DecodeNativePosition(msg.Data)
+ 	if err != nil {
++		var fields map[string]any
++		if json.Unmarshal(msg.Data, &fields) == nil {
++			if _, named := fields["mailbox_stream_id"]; !named {
++				if status, serr := conn.StreamStatus(ctx, native.MailboxStream, ""); serr == nil {
++					fields["mailbox_stream_id"] = status.ID
++					if raw, merr := json.Marshal(fields); merr == nil {
++						if current, derr := native.DecodeNativePosition(raw); derr == nil {
++							return current, true, nil
++						}
++					}
++				}
++			}
++		}
+ 		s.logger.Warn("catch-up read a position key that holds no native position, and takes it as no watermark", "subject", subject, "error", err)
+ 		return native.NativePosition{}, false, nil
+ 	}

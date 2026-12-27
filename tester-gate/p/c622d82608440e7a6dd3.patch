@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/mailbox_chain.go
++++ b/packages/envoy/internal/catchup/mailbox_chain.go
+@@ -273,7 +273,7 @@
+ 	}
+ 	expires = expires.Add(s.retentionTTL - 3*s.retentionSkew - s.retentionStepBack)
+ 	if status.ServerTime.After(expires) {
+-		return true, nil
++		return false, errReadMissPersisting
+ 	}
+ 	s.countReadMiss(ReadMissMailbox, ReadMissPersisting)
+ 	return false, fmt.Errorf("%s at %d names %d at %s, which a re-read reaching it lacks, and the server's time %s is not past %s: %w",

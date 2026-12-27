@@ -1,0 +1,8 @@
+--- a/packages/envoy/listenerwire/zz_overlapping_export.go
++++ b/packages/envoy/listenerwire/zz_overlapping_export.go
+@@ -0,0 +1,5 @@
++package listenerwire
++
++func init() {
++	CatchupSessionExports = append(CatchupSessionExports, CatchupExport{Subject: "envoy.catchup.v1.*.dispatch.>", ResponseThresholdSetting: CatchupResponseThresholdSetting})
++}

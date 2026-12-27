@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1299,7 +1299,7 @@
+ // refuses a value of any other number of them.
+ func catchupIndexFields(what string, value []byte, n int) ([]string, error) {
+ 	fields := strings.Split(string(value), CatchupIndexValueSeparator)
+-	if len(fields) != n {
++	if len(fields) < n {
+ 		return nil, catchupFail(what, "a value of %d fields, not %d", len(fields), n)
+ 	}
+ 	return fields, nil

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/contextbudget.go b/packages/envoy/internal/catchup/contextbudget.go
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -552,7 +552,7 @@
+ 	for _, charge := range r.charges {
+ 		var amount int64
+ 		for _, key := range charge.keys {
+-			if !key.stored && !key.inFlight {
++			if !key.stored {
+ 				amount += key.cost
+ 			}
+ 		}

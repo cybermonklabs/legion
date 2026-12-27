@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1060,8 +1060,6 @@
+ func DecodeCatchupAuthorityParts(sid, ctx string, parts [][]byte) (scope string, readOnly bool, projects []string, err error) {
+ 	const what = "CatchupAuthorityParts"
+ 	switch {
+-	case !native.ValidNativeSessionID(sid):
+-		return "", false, nil, catchupFail(what, "not a session id of the native path")
+ 	case !native.ValidContextID(ctx):
+ 		return "", false, nil, catchupFail(what, "not a context id")
+ 	case len(parts) == 0:

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -755,7 +755,6 @@
+ }
+ 
+ func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []ChainRow) (bool, error) {
+-	in.observing = true
+ 	for _, row := range chain {
+ 		if row.State == PredecessorLive {
+ 			continue

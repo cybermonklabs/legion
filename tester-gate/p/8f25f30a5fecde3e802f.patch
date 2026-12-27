@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -656,7 +656,7 @@
+ pass:
+ 	for passed < through && !(first && len(sizes) == r.max) {
+ 		msg, err := s.store.NextBySubject(ctx, r.stream, r.subject, passed+1)
+-		if errors.Is(err, bus.ErrNoMessage) || !first && errors.Is(err, bus.ErrUnreadableSubject) {
++		if errors.Is(err, bus.ErrNoMessage) || errors.Is(err, bus.ErrUnreadableSubject) {
+ 			break
+ 		}
+ 		if err != nil {

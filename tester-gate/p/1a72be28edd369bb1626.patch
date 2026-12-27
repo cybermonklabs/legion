@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/service.go	2026-12-22 11:43:19.606679912 +0000
++++ b/packages/envoy/internal/catchup/service.go	2026-12-22 11:43:19.654679883 +0000
+@@ -363,7 +363,7 @@
+ 	s.mu.Lock()
+ 	s.answer = answer
+ 	s.mu.Unlock()
+-	store, err := s.connect(s.settings.NATSURLs, ServiceName+"-store", IdentityStore, bus.WithConnectInBackground())
++	store, err := s.connect(s.settings.NATSURLs, ServiceName+"-store", IdentityAnswer, bus.WithConnectInBackground())
+ 	if err != nil {
+ 		return err
+ 	}

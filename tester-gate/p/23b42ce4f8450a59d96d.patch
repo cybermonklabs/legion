@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-shapes.ts
++++ b/packages/contracts/src/envoy-catchup-shapes.ts
+@@ -992,7 +992,7 @@
+   CatchupDispatchUnfollowAnswer: {
+     ...answer("Dispatch removal", { of: "object", shape: "CatchupDispatchUnfollowResult" }),
+     maxBytes: CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES,
+-    refusalMaxBytes: CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES,
++    refusalMaxBytes: CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES + 1,
+     doc: "The answer to Dispatch's removal: the request id of the attempt it answers, then its result or one refusal. Its encoding is at most CatchupDispatchUnfollowResultAnswerMaxBytes, the success answer's maximum, and at most CatchupDispatchUnfollowRefusalAnswerMaxBytes with a refusal, the longest refusal of the endpoint being unavailable with its retry interval.",
+   },
+   CatchupDispatchFollowsRequest: {

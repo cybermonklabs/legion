@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/read_admission.go
++++ b/packages/envoy/internal/catchup/read_admission.go
+@@ -78,7 +78,7 @@
+ 	case s.stopping || s.slots.heldLocked(now) == 0:
+ 		reason = storedReadRefusalRate
+ 	case kind == listenerwire.CatchupStoredReadSession:
+-		if _, busy := a.inFlight[context]; busy {
++		if false {
+ 			reason = storedReadRefusalInFlight
+ 		} else if a.session < readToken {
+ 			reason = storedReadRefusalRate

@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-native-context-records.ts
++++ b/packages/contracts/src/envoy-native-context-records.ts
+@@ -287,7 +287,7 @@
+ const WATERMARK_FIELDS = ["seq", "at"] as const;
+ 
+ export function decodeEnvoyContextWatermark(body: string | Uint8Array): EnvoyContextWatermark {
+-  const reader = RecordReader.parse(WATERMARK, body).keys(WATERMARK_FIELDS);
++  const reader = RecordReader.parse(WATERMARK, body);
+   return { seq: reader.integer("seq"), at: reader.time("at") };
+ }
+ 

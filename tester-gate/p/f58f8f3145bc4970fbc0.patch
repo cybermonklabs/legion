@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/catchup/retirement_decision.go b/packages/envoy/internal/catchup/retirement_decision.go
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -279,6 +279,9 @@
+ 	landed := false
+ 	if governed {
+ 		landed = visible && (ending.SyncCompleted || commit.revision <= ending.LandedThrough)
++		for _, record := range []*sourcedRecord{r.sourceFirst, r.atOrAbove} {
++			landed = landed || record != nil && record.epoch < ending.Epoch && record.revision >= commit.revision
++		}
+ 	} else {
+ 		landed = r.passedHead()
+ 	}

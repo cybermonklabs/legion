@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -749,7 +749,6 @@
+ 			}
+ 			return nil
+ 		}},
+-		{"bucket " + native.TransfersBucket, exists(transfersStream)},
+ 		{"bucket " + native.PositionsBucket, exists(positionsStream)},
+ 		{"bucket " + topology.SenderBudgetBucket, func(ctx context.Context) error {
+ 			budget, err := store.StreamStatus(ctx, budgetStream, "")

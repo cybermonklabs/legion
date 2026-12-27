@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -660,6 +660,9 @@
+ 		if withheld {
+ 			write.Data = nil
+ 		}
++		if stored := msg.Header[native.HeaderMailboxStreamID]; len(stored) > 0 {
++			write.Header[native.HeaderMailboxStreamID] = stored
++		}
+ 		if f.replay != "" {
+ 			write.Header[listenerwire.CatchupReplayHeader] = []string{f.replay}
+ 		}

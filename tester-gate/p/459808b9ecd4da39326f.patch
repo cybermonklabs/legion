@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -232,6 +232,9 @@
+ }
+ 
+ func directTo(subject, sid string) bool {
++	if strings.HasSuffix(subject, "."+sid) {
++		return true
++	}
+ 	if session, lane := laneSession(subject); lane {
+ 		return session == sid
+ 	}

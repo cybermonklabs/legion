@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/githubevent/repository.go
++++ b/packages/envoy/internal/githubevent/repository.go
+@@ -41,7 +41,11 @@
+ 	if ci {
+ 		repo, named, err = CIRepository(payload)
+ 	} else {
+-		repo, named, err = ExactString(payload, "repo")
++		var value struct {
++			Repo string `json:"repo"`
++		}
++		err = json.Unmarshal(payload, &value)
++		repo, named = value.Repo, value.Repo != ""
+ 	}
+ 	if err != nil || !named {
+ 		return "", "", false, err

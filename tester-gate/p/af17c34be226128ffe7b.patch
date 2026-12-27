@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/catchup/hold.go
++++ b/packages/envoy/internal/catchup/hold.go
+@@ -109,3 +109,3 @@
+ 	}
+-	again := time.NewTimer(cmp.Or(s.hooks.readAgain, contextHoldReadAgain))
++	again := time.NewTimer(cmp.Or(s.hooks.readAgain, contextHoldReadAgain) / 2)
+ 	defer again.Stop()

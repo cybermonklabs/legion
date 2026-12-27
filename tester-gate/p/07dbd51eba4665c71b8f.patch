@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -376,6 +376,7 @@
+ 		return false, fmt.Errorf("the dead letter's notice on %s: %w", record.NoticeSubject, err)
+ 	}
+ 	publication := bus.PublicationID(msgID)
++	first := true
+ 	for {
+ 		if err := ctx.Err(); err != nil {
+ 			return false, fmt.Errorf("publish the dead letter's notice on %s: %w", record.NoticeSubject, err)
+@@ -401,7 +402,8 @@
+ 			failedAtOnce = attempt.Err() == nil
+ 			return ack.Sequence, err
+ 		}
+-		if read == keyFound {
++		if first || read == keyFound {
++			first = false
+ 			_, err = send(ctx, newest.Sequence)
+ 		} else {
+ 			_, err = s.createIfAbsent(ctx, conn, bus.Stream, record.NoticeSubject, kindNotice, send)

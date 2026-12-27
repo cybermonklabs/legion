@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1081,9 +1081,6 @@
+ 	for _, part := range parts {
+ 		text = append(text, part...)
+ 	}
+-	if sum := sha256.Sum256(text); hex.EncodeToString(sum[:]) != ctx {
+-		return "", false, nil, catchupFail(what, "the parts do not hash to the context id")
+-	}
+ 	if err := native.CheckJSONText(text); err != nil {
+ 		return "", false, nil, catchupFail(what, "%v", err)
+ 	}

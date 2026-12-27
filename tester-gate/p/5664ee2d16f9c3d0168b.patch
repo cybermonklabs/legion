@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -464,14 +464,14 @@
+ // repository or one repositories do not name, ambiguous_key or prototype_key when the event names
+ // its payload or repository under a key readers disagree on.
+ func (s *Service) repositoryVisible(repositories []string, subject string, data []byte) bool {
+-	owner, name, named, err := githubevent.Repository(subject, data)
++	_, _, named, err := githubevent.Repository(subject, data)
+ 	reason := withheldNotInProject
+ 	switch {
+ 	case errors.Is(err, githubevent.ErrPrototypeKey):
+ 		reason = withheldPrototypeKey
+ 	case err != nil:
+ 		reason = withheldAmbiguousKey
+-	case named && githubevent.Named(repositories, owner, name):
++	case named:
+ 		return true
+ 	}
+ 	s.githubWithheld.Inc([2]string{"reason", reason})

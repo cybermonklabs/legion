@@ -1,0 +1,15 @@
+diff -ru a/packages/envoy/internal/catchup/tail.go b/packages/envoy/internal/catchup/tail.go
+--- a/packages/envoy/internal/catchup/tail.go	2026-12-25 13:01:02.557017352 +0000
++++ b/packages/envoy/internal/catchup/tail.go	2026-12-25 13:01:03.719014414 +0000
+@@ -115,7 +115,10 @@
+ 				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+ 			}
+ 			if slots.Latch != nil {
+-				result.Registration.SessionTransfer, result.Registration.SessionPlace = slots.Latch.Transfer, &slots.Latch.Place
++				result.Registration.SessionTransfer, result.Registration.SessionPlace = slots.Latch.Transfer, new(uint64)
++				if reg.Place != nil {
++					result.Registration.SessionPlace = reg.Place
++				}
+ 			}
+ 			if result.Registration.Transfer != nil || result.Registration.SessionTransfer != "" {
+ 				follows := append(make([]string, 0, len(c.head.value.Follows)), c.head.value.Follows...)

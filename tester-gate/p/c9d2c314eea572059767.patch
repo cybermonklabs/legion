@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -984,16 +984,7 @@
+ 				kept++
+ 				continue
+ 			}
+-			again, held, err := p.keyAgain(ctx, conn, k)
+-			switch {
+-			case err != nil:
+-				return err
+-			case !held:
+-			case again.revision != k.revision || now.Sub(again.at) <= p.c.deleteAge:
+-				kept++
+-			default:
+-				chosen = append(chosen, again)
+-			}
++			chosen = append(chosen, k)
+ 		}
+ 		if h.value == nil && h.creation == nil {
+ 			live := false

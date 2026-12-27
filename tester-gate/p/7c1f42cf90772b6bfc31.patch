@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/pinned_connection.go
++++ b/packages/envoy/internal/catchup/pinned_connection.go
+@@ -158,7 +158,7 @@
+ 	if err != nil {
+ 		return pinnedEndUnreadableToken
+ 	}
+-	due := time.NewTimer(time.Until(end))
++	due := time.NewTimer(time.Until(end) + 24*time.Hour)
+ 	defer due.Stop()
+ 	for {
+ 		changed := client.ConnectionChanged()

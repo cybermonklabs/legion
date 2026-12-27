@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -822,6 +822,7 @@
+ 		delete(o, record.msg.Subject)
+ 		return missing, item
+ 	}
++	clear(o)
+ 	o[record.msg.Subject] = missing
+ 	return 0, false
+ }

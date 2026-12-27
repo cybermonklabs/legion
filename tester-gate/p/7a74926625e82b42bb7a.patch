@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/predecessors.go b/packages/envoy/internal/catchup/predecessors.go
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -723,7 +723,7 @@
+ 	if missing.seq <= p.progress.value.Progress {
+ 		return false, nil
+ 	}
+-	if missing.unixMs != 0 && !time.UnixMilli(missing.unixMs).Before(p.row.EffectiveEnd.Add(contracts.PublishAckWindow+s.clockSkew)) {
++	if missing.unixMs != 0 && !time.UnixMilli(missing.unixMs).Before(p.row.EffectiveEnd.Add(contracts.PublishAckWindow+5*time.Minute)) {
+ 		return false, nil
+ 	}
+ 	return s.aboveFloor(ctx, p, msg.Subject, missing.seq)

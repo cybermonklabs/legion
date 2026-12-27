@@ -1,0 +1,24 @@
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -117,20 +117,7 @@
+ 	}) {
+ 		return false
+ 	}
+-	major, minor, patch, prerelease, ok := Parse(build.Version)
+-	minMajor, minMinor, minPatch, minPrerelease, minOK := Parse(r.Minimum)
+-	if !ok || !minOK || minPrerelease {
+-		return false
+-	}
+-	switch {
+-	case major != minMajor:
+-		return major > minMajor
+-	case minor != minMinor:
+-		return minor > minMinor
+-	case patch != minPatch:
+-		return patch > minPatch
+-	}
+-	return !prerelease
++	return strings.TrimPrefix(build.Version, "v") == strings.TrimPrefix(r.Minimum, "v")
+ }
+ 
+ // SetFor is whether r checks the hub of service: once it names a Minimum, or lists a patched build

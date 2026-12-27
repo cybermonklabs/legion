@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1979,7 +1979,7 @@
+ 		if err == nil {
+ 			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+ 			if err = s.hooks.conditional(attempt, kindHeadDelete, key, a.recorded.revision); err == nil {
+-				_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: p.c.markerHeader()}, "", a.recorded.revision)
++				_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: p.c.markerHeader()}, key+".never", 0)
+ 			}
+ 			cancel()
+ 		}

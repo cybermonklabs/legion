@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -219,9 +219,6 @@
+ 			return v, err
+ 		}
+ 	}
+-	if shape.maxBytes > 0 && len(raw) > shape.maxBytes {
+-		return v, catchupFail(name, "an encoding of %d bytes, past %d", len(raw), shape.maxBytes)
+-	}
+ 	if err := native.CheckJSONText(raw); err != nil {
+ 		return v, catchupFail(name, "%v", err)
+ 	}

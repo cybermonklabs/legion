@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -259,7 +259,8 @@
+ // replica's connections ask it just before each store, each retry's included (holdStores, their
+ // bus.WithStoreGate).
+ func (s *Service) mayStore(ctx context.Context) bool {
+-	return s.recordFormHolds() && s.checkHub(ctx) && s.recordFormHolds()
++	s.checkHub(ctx)
++	return s.recordFormHolds()
+ }
+ 
+ func (s *Service) holdStores(ctx context.Context) error {
+@@ -293,7 +294,7 @@
+ }
+ 
+ func (s *Service) storePermission() error {
+-	if s.recordFormRefused() || s.hub.refused.Load() {
++	if s.recordFormRefused() {
+ 		return errStoresHeld
+ 	}
+ 	return nil

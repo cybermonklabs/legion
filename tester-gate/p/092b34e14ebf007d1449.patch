@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1144,6 +1144,9 @@
+ 		return append(dst, encoded...), err
+ 	}
+ 	dst = append(dst, '{')
++	if name == "CatchupContextCreation" {
++		dst = append(dst, ' ')
++	}
+ 	first := true
+ 	if name, version, versioned := catchupVersion(shape); versioned {
+ 		var err error

@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/pinned_connection.go
++++ b/packages/envoy/internal/catchup/pinned_connection.go
+@@ -134,10 +134,13 @@
+ }
+ 
+ func (s *Service) pinned() (*bus.Client, error) {
+-	s.mu.Lock()
+-	defer s.mu.Unlock()
+-	if !s.stopping && s.pinnedClient != nil && s.pinnedClient.Connected() {
+-		return s.pinnedClient, nil
++	urls := s.settings.NATSURLs
++	if s.hooks.pinnedURLs != nil {
++		urls = s.hooks.pinnedURLs
+ 	}
+-	return nil, refusedWith(listenerwire.CatchupRefusalUnavailable)
++	client, err := s.connect(urls, ServiceName+"-pinned", IdentityStore, bus.WithoutReconnect(), bus.WithoutStreamSubjects())
++	if err != nil {
++		return nil, refusedWith(listenerwire.CatchupRefusalUnavailable)
++	}
++	return client, nil
+ }

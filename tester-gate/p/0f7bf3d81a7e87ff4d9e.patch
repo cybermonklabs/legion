@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -219,10 +219,17 @@
+ 	if floor, ok := v.floors[owner]; ok {
+ 		return floor, nil
+ 	}
+-	position, held, err := s.position(ctx, v.conn, v.sid, owner)
++	subject := "$KV." + native.PositionsBucket + "." + native.NativePositionKeyToken + "." + v.sid + "." + owner
++	msg, held, err := s.keyValue(ctx, v.conn, positionsStream, subject)
+ 	if err != nil {
+ 		return 0, fmt.Errorf("read the position of context %s: %w", owner, err)
+ 	}
++	var position native.NativePosition
++	if held {
++		if position, err = native.DecodeNativePosition(msg.Data); err != nil {
++			held = false
++		}
++	}
+ 	floor := uint64(0)
+ 	if held && position.MailboxStreamID == v.identity {
+ 		floor = position.MailboxSeq

@@ -1,0 +1,24 @@
+diff -ru a/packages/envoy/internal/catchup/tail.go b/packages/envoy/internal/catchup/tail.go
+--- a/packages/envoy/internal/catchup/tail.go	2026-12-25 13:01:02.557017352 +0000
++++ b/packages/envoy/internal/catchup/tail.go	2026-12-25 13:01:05.951008770 +0000
+@@ -190,7 +190,7 @@
+ 		reg := c.head.value.Registration
+ 		answer.Transfer, answer.Place, answer.Accepted = reg.Transfer, reg.Place, sortedDigests(reg.Accepted)
+ 	}
+-	if answer.SessionTransfer == "" || answer.Transfer != nil {
++	if answer.SessionTransfer == "" {
+ 		return nil
+ 	}
+ 	if held && key.TransferID == answer.SessionTransfer && key.Commit != nil &&
+diff -ru a/packages/envoy/listenerwire/catchup.go b/packages/envoy/listenerwire/catchup.go
+--- a/packages/envoy/listenerwire/catchup.go	2026-12-25 13:01:02.524017436 +0000
++++ b/packages/envoy/listenerwire/catchup.go	2026-12-25 13:01:05.952008768 +0000
+@@ -1244,7 +1244,7 @@
+ 		if v.Restored != nil && !*v.Restored {
+ 			return catchupFail(what, "restored is not true")
+ 		}
+-		if v.TransferTopics != nil && v.Transfer != nil {
++		if v.TransferTopics != nil && v.Transfer != nil && fields == nil {
+ 			return catchupFail(what, "transfer_topics and transfer cannot come together")
+ 		}
+ 		if v.TransferTopics != nil && v.SessionTransfer == "" {

@@ -1,0 +1,35 @@
+diff -ru a/packages/contracts/src/envoy-catchup-shapes.ts b/packages/contracts/src/envoy-catchup-shapes.ts
+--- a/packages/contracts/src/envoy-catchup-shapes.ts	2026-12-25 11:11:55.111574171 +0000
++++ b/packages/contracts/src/envoy-catchup-shapes.ts	2026-12-25 11:11:56.501570656 +0000
+@@ -875,7 +875,7 @@
+         type: {
+           of: "list",
+           item: { of: "topic" },
+-          minItems: 1,
++          minItems: 0,
+           maxItems: CATCHUP_TEXTS_DIGESTS_MAX,
+           unique: true,
+         },
+@@ -888,7 +888,7 @@
+         type: {
+           of: "list",
+           item: { of: "digest" },
+-          minItems: 1,
++          minItems: 0,
+           maxItems: CATCHUP_TEXTS_DIGESTS_MAX,
+           unique: true,
+         },
+diff -ru a/packages/envoy/listenerwire/catchup_generated.go b/packages/envoy/listenerwire/catchup_generated.go
+--- a/packages/envoy/listenerwire/catchup_generated.go	2026-12-25 11:11:55.131574120 +0000
++++ b/packages/envoy/listenerwire/catchup_generated.go	2026-12-25 11:11:56.502570653 +0000
+@@ -2214,8 +2214,8 @@
+ 		{json: "digests", goName: "Digests", kind: catchupList, item: &catchupField{kind: catchupDigest}, minItems: 1, maxItems: 64, unique: true},
+ 	}},
+ 	"CatchupTextsResult": {kind: catchupBody, fields: []catchupField{
+-		{json: "texts", goName: "Texts", kind: catchupList, item: &catchupField{kind: catchupTopic}, minItems: 1, maxItems: 64, unique: true, optional: true},
+-		{json: "missing", goName: "Missing", kind: catchupList, item: &catchupField{kind: catchupDigest}, minItems: 1, maxItems: 64, unique: true, optional: true},
++		{json: "texts", goName: "Texts", kind: catchupList, item: &catchupField{kind: catchupTopic}, minItems: 0, maxItems: 64, unique: true, optional: true},
++		{json: "missing", goName: "Missing", kind: catchupList, item: &catchupField{kind: catchupDigest}, minItems: 0, maxItems: 64, unique: true, optional: true},
+ 	}},
+ 	"CatchupTextsAnswer": {kind: catchupBody, answer: true, fields: []catchupField{
+ 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/texts.go
++++ b/packages/envoy/internal/catchup/texts.go
+@@ -109,7 +109,7 @@
+ // registration resolves, its retirement's position known or, by the sixth row, aged out.
+ func servesTexts(c classification) bool {
+ 	switch c.class.Kind {
+-	case ClassRegistered, ClassRetired:
++	case ClassRegistered:
+ 		return true
+ 	case ClassUnknown:
+ 		return c.class.Row == 6 && c.head.value.Status == listenerwire.CatchupStatusRetired

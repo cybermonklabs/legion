@@ -1,0 +1,42 @@
+diff -ru a/packages/contracts/src/envoy-catchup-codec.ts b/packages/contracts/src/envoy-catchup-codec.ts
+--- a/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 13:01:02.447017631 +0000
++++ b/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 13:01:02.700016991 +0000
+@@ -1102,7 +1102,7 @@
+     shape.base === "context_challenge"
+       ? {
+           ...decodeEnvoyContextChallenge(
+-            "registration_set" in fields
++            fields !== undefined
+               ? `{${jsonMembers(raw ?? JSON.stringify(fields))
+                   .filter(({ name }) =>
+                     ["v", "change", "challenge", "generation_seen"].includes(name)
+@@ -1335,7 +1335,7 @@
+       "transfer_topics",
+       "restored",
+     ]) {
+-      onlyWhen(what, out, key, out.registration_set === true, false);
++      onlyWhen(what, out, key, true, false);
+     }
+     if ("restored" in out && out.restored !== true) fail(what, "restored is not true");
+     if ("transfer_topics" in out && "transfer" in out) {
+diff -ru a/packages/envoy/listenerwire/catchup.go b/packages/envoy/listenerwire/catchup.go
+--- a/packages/envoy/listenerwire/catchup.go	2026-12-25 13:01:02.524017436 +0000
++++ b/packages/envoy/listenerwire/catchup.go	2026-12-25 13:01:02.702016986 +0000
+@@ -716,7 +716,7 @@
+ 		if shape.maxBytes > 0 && len(raw) > shape.maxBytes {
+ 			return catchupFail(what, "an encoding of %d bytes, past %d", len(raw), shape.maxBytes)
+ 		}
+-		_, flagged := fields["registration_set"]
++		flagged := fields != nil
+ 		body, err := catchupChallengeBase(raw, flagged)
+ 		if err != nil {
+ 			return catchupFail(what, "%v", err)
+@@ -1238,7 +1238,7 @@
+ 		if err := placesTogether(what, v.Transfer, v.Place, v.Accepted, v.SessionTransfer, v.SessionPlace); err != nil {
+ 			return err
+ 		}
+-		if (v.Transfer != nil || v.Place != nil || v.Accepted != nil || v.SessionTransfer != "" || v.SessionPlace != nil || v.TransferTopics != nil || v.Restored != nil) && v.RegistrationSet == nil {
++		if (v.Transfer != nil || v.Place != nil || v.Accepted != nil || v.SessionTransfer != "" || v.SessionPlace != nil || v.TransferTopics != nil || v.Restored != nil) && v.RegistrationSet == nil && fields == nil {
+ 			return catchupFail(what, "challenge transfer metadata requires registration_set:true")
+ 		}
+ 		if v.Restored != nil && !*v.Restored {

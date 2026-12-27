@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1202,7 +1202,7 @@
+ 		if read == keyFound && bytes.Equal(msg.Data, k.value) && s.now().Sub(msg.Time) <= p.c.refreshAge {
+ 			continue
+ 		}
+-		if err := p.storeIndexKey(ctx, conn, a, strings.TrimPrefix(k.subject, keyPrefix()), k.value, h); err != nil {
++		if err := s.storeAgain(ctx, conn, a.sid, a.cid, strings.TrimPrefix(k.subject, keyPrefix()), k.value, h.revision); err != nil {
+ 			return err
+ 		}
+ 	}

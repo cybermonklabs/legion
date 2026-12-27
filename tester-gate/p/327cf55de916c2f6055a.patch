@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/transfer.go
++++ b/packages/envoy/internal/catchup/transfer.go
+@@ -247,6 +247,8 @@
+ 	}
+ 	keyPlace := keySeenOf(key, held, false).place
+ 	switch key.State {
++	case native.TransferAborted:
++		return keyHeldBack
+ 	case native.TransferActivated:
+ 		switch {
+ 		case latchHolds(latch, gate.place) && keyPlace != gate.place:

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -29,7 +29,7 @@
+ 	// A replica counts the instances that answer its ping of the service within slotPingWait,
+ 	// every slotPingEvery.
+ 	slotPingEvery = 30 * time.Second
+-	slotPingWait  = time.Second
++	slotPingWait  = 2 * time.Second
+ 	// slotAnswerWait bounds the answer to one slot read or write on the real clock, below the
+ 	// renewal period, so a turn's writes have ended before the next turn's are due.
+ 	slotAnswerWait = 2 * time.Second

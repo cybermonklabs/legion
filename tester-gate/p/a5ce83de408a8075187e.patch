@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -70,7 +70,13 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	reg, err := s.registrationOf(ctx, conn, c.head, c.class.Pair)
++	// Mutant (c2-merged-raw-pair): the merged view cuts at the descriptor's raw birth pair where the
++	// registration holds one, in place of the resolved pair.
++	pair := c.class.Pair
++	if raw := c.head.value.Registration.ContextRetirementPair; raw != nil {
++		pair = *raw
++	}
++	reg, err := s.registrationOf(ctx, conn, c.head, pair)
+ 	if err != nil {
+ 		return nil, err
+ 	}

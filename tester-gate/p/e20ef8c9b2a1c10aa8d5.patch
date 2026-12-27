@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1084,7 +1084,7 @@
+     const owner = kind === "owner_retirement";
+     onlyWhen(what, out, "change", !owner, !owner);
+     onlyWhen(what, out, "registration_seq", kind !== "registration", kind !== "registration");
+-    onlyWhen(what, out, "term", owner, owner);
++    onlyWhen(what, out, "term", true, owner);
+     onlyWhen(what, out, "named_seq", owner, owner);
+   },
+   CatchupPassProject(what, out) {

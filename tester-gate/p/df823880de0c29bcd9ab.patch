@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -387,7 +387,6 @@
+ 	s.registry.NewGaugeSetFunc(VisibilityWaitSeries, "Longest recent visibility wait in seconds by read and current cause.", s.visibilityWaits.samples)
+ 	s.reads = newReadSubscriptions(s)
+ 	s.slots.onChange(func(int) { s.reads.follow() })
+-	s.onStopServing(s.slots.dropAll)
+ 	s.registry.NewGaugeFunc(SlotsHeldSeries, "Rate slots the replica holds inside their cutoffs now, 0 while it holds none.", func() int64 {
+ 		return int64(s.slots.held(slotClock.Now()))
+ 	})

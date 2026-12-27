@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/read_subscriptions.go
++++ b/packages/envoy/internal/catchup/read_subscriptions.go
+@@ -2,7 +2,6 @@
+ 
+ import (
+ 	"context"
+-	"math/rand/v2"
+ 	"sync"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+@@ -37,11 +36,7 @@
+ // interval drawn at random from storedReadRetryLeast to storedReadRetryMost milliseconds, counted in
+ // StoredReadRefusalsSeries under kind and reason.
+ func (s *Service) storedReadRefusal(kind listenerwire.CatchupStoredReadKind, reason storedReadRefusalReason) *listenerwire.CatchupRefusal {
+-	draw := rand.Uint64
+-	if s.hooks.retryDraw != nil {
+-		draw = s.hooks.retryDraw
+-	}
+-	retry := storedReadRetryLeast + draw()%(storedReadRetryMost-storedReadRetryLeast+1)
++	retry := uint64(storedReadRetryLeast)
+ 	s.storedReadRefusals.Inc([2]string{"kind", string(kind)}, [2]string{"reason", string(reason)})
+ 	return &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry}
+ }

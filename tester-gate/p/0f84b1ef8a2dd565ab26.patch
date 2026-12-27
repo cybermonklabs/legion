@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1525,7 +1525,7 @@
+ ): { readonly sid: string; readonly ctx: string } {
+   const what = "CatchupFollowerIndex";
+   const named = parseCatchupIndexKey(key);
+-  if (named === undefined || named.pattern)
++  if (named === undefined)
+     fail(what, `${JSON.stringify(key)} is not a follower index key`);
+   const [sid = "", ctx = ""] = indexFields(what, value, 2);
+   if (indexCkey(what, sid, ctx) !== named.ckey)

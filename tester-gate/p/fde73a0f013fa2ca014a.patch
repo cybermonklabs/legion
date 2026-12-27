@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go	2026-12-24 20:10:31.561339423 +0000
++++ b/packages/envoy/internal/catchup/collect.go	2026-12-24 20:12:54.937976881 +0000
+@@ -1624,7 +1624,7 @@
+ 		case err != nil:
+ 			return false, fmt.Errorf("read back the delete of %s at %d: %w", k.key, k.revision, err)
+ 		case read == keyUnlisted:
+-			return true, nil
++			return false, fmt.Errorf("read back the delete of %s at %d: unlisted", k.key, k.revision)
+ 		case msg.Sequence != k.revision:
+ 			return read == keyMarker, nil
+ 		}

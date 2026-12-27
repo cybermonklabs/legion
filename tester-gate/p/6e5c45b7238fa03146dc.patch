@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -524,7 +524,7 @@
+ // waits for no store past it. finish leaves keys in flight to this, so once finish has run it
+ // starts their refund itself, before the drain can end.
+ func (s *Service) settleChargedStore(request *contextBudgetRequest, keys []*chargedContextKey, deadline time.Time, answered <-chan error) {
+-	bound := time.NewTimer(time.Until(deadline))
++	bound := time.NewTimer(min(time.Until(deadline), 500*time.Millisecond))
+ 	defer bound.Stop()
+ 	var err error
+ 	select {

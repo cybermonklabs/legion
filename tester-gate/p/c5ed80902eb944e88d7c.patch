@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -511,8 +511,6 @@
+ 		return errors.New("listenerwire: an empty session id")
+ 	case len(sid) > native.NativeSessionIDMaxBytes:
+ 		return fmt.Errorf("listenerwire: a session id of %d bytes, past %d", len(sid), native.NativeSessionIDMaxBytes)
+-	case !utf8.ValidString(sid):
+-		return fmt.Errorf("listenerwire: a session id that is not UTF-8: %q", sid)
+ 	case strings.ContainsFunc(sid, unicode.IsControl):
+ 		return fmt.Errorf("listenerwire: a session id that holds a control character: %q", sid)
+ 	}

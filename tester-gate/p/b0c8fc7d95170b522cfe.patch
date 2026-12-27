@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -53,7 +53,7 @@
+ const TransferKeyLatchPlaceSeries = "envoy_catchup_transfer_key_latch_place_total"
+ 
+ const (
+-	keyConfirmWindow = 25 * time.Second
++	keyConfirmWindow = 20 * time.Second
+ 	keyDropWindow    = 10 * time.Minute
+ )
+ 

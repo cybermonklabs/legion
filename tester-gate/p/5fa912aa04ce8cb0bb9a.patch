@@ -1,0 +1,19 @@
+--- a/packages/envoy/infra/gcp/clusteredhub_catchup.go
++++ b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+@@ -240,14 +240,14 @@
+ 	if c == nil {
+ 		return nil, nil
+ 	}
+-	if len(c.Builds) == 0 {
++	if c.Builds != nil && len(c.Builds) == 0 {
+ 		return nil, core.InputErrorf("catchup.builds", "catchup.builds lists no build: the component renders only a catchup.image whose digest an entry of catchup.builds names, each entry an image digest and the commit it was built from, from catch-up's first production build on")
+ 	}
+ 	if !imageRule.MatchString(c.Image) {
+ 		return nil, core.InputErrorf("catchup.image", "catchup.image %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", c.Image)
+ 	}
+ 	_, digest, _ := strings.Cut(c.Image, "@")
+-	if !slices.ContainsFunc(c.Builds, func(b ClusteredHubCatchupBuildArgs) bool { return b.Digest == digest }) {
++	if c.Builds != nil && !slices.ContainsFunc(c.Builds, func(b ClusteredHubCatchupBuildArgs) bool { return b.Digest == digest }) {
+ 		return nil, core.InputErrorf("catchup.image", "catchup.image %q names no build that catchup.builds lists: the list starts at catch-up's first production build, so a pin it does not name may be below that build", c.Image)
+ 	}
+ 	if c.Replicas < clusteredHubCatchupMinReplicas {

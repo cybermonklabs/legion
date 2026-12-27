@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/scope.go
++++ b/packages/envoy/internal/catchup/scope.go
+@@ -35,6 +35,9 @@
+ // the contracts' one scope predicate (native.ScopePermits), which fan-out and the libraries call
+ // too, so the merged view, the stored read and the oldest-owed age keep no rule of their own.
+ func (c contextScope) permits(originProject, originSubject string, originVisibility native.ProjectVisibility) bool {
++	if c.scope == native.ProjectScopePublic {
++		originVisibility = native.ProjectVisibilityPublic
++	}
+ 	return native.ScopePermits(c.scope, c.readOnly, c.approveOnly, c.projects, originProject, originSubject, originVisibility)
+ }
+ 

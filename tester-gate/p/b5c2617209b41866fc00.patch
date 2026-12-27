@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -200,7 +200,7 @@
+ 			return progressChange{before: key.value, after: next, stored: true}, nil
+ 		case ctx.Err() != nil:
+ 			return result, ctx.Err()
+-		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists), errors.Is(err, bus.ErrUnacknowledged):
++		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists), errors.Is(err, bus.ErrUnacknowledged), errors.Is(err, bus.ErrUnreadableSubject):
+ 		default:
+ 			return result, fmt.Errorf("write the predecessor progress %s: %w", key.subject, err)
+ 		}

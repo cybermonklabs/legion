@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -418,6 +418,11 @@
+ 		case errors.Is(err, bus.ErrStreamRefused) || errors.Is(err, bus.ErrRefused):
+ 			return false, fmt.Errorf("publish the dead letter's notice on %s: %w", record.NoticeSubject, err)
+ 		}
++		if errors.Is(err, bus.ErrStreamFull) {
++			if fresh, err := native.NoticeCatchupMessageID(id.New()); err == nil {
++				publication = bus.PublicationID(fresh)
++			}
++		}
+ 		s.logger.Info("catch-up sends a dead letter's notice again under its nonce", "subject", record.NoticeSubject, "error", err)
+ 		if failedAtOnce {
+ 			waitOut(ctx, retryPause)

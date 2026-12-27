@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -101,6 +101,11 @@
+ 		if err != nil {
+ 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+ 		}
++		// Mutant: unless an earlier context's position lowered the first watermark, answer its
++		// accounted_at at the fresh capture's clock.
++		if accountedSeq >= c.class.Watermark.Seq {
++			accountedAt = taken.at
++		}
+ 		result := &listenerwire.CatchupTailResult{
+ 			MailboxStreamID: taken.identity, TailSeq: tail, TailAt: taken.at, PredecessorMail: listenerwire.CatchupPredecessorMail(held),
+ 			Registration: listenerwire.CatchupTailRegistration{

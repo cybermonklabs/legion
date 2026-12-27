@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/claim.go
++++ b/packages/envoy/internal/catchup/claim.go
+@@ -154,15 +154,7 @@
+ 	}
+ 	var stored []uint64
+ 	for _, seq := range scanned {
+-		if seq > last {
+-			break
+-		}
+-		_, err := conn.MessageAt(ctx, stream, seq)
+-		switch {
+-		case errors.Is(err, bus.ErrNoMessage):
+-		case err != nil:
+-			return nil, false, fmt.Errorf("read the message at %d of %s again to settle the claim of %d: %w", seq, stream, x, err)
+-		default:
++		if seq <= last {
+ 			stored = append(stored, seq)
+ 		}
+ 	}

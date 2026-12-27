@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/rig_live_test.go
++++ b/packages/envoy/internal/catchup/rig_live_test.go
+@@ -127,9 +127,6 @@
+ 	if err != nil {
+ 		t.Fatalf("open the operator's JetStream: %v", err)
+ 	}
+-	if _, err := js.Publish(testnats.Context(t), "$KV."+catchuptest.RoleLeasesBucket+".role.lease", []byte("held")); err != nil {
+-		t.Fatalf("store a role lease: %v", err)
+-	}
+ 	r := &rig{t: t, cluster: cluster, writer: catchuptest.NewWriter(t, cluster), operator: operator, js: js, queued: &recorder[queuedAnswer]{}, replicas: &replicaSet{}}
+ 	// Registered after the cluster's and the operator's cleanups, so it runs before they stop what
+ 	// it reads, and after every cleanup the test registers, its replicas' stops among them.

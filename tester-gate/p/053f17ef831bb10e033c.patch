@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -139,6 +139,9 @@
+ }
+ 
+ func (s *Service) dispatchUnfollowFence(ctx context.Context, conn *bus.Client, sid string) (string, error) {
++	if reading, err := s.verifiedReading(ctx, sid); err == nil && reading.Profile().Name == ProfileLegacy {
++		return "the session's verified current profile is legacy", errMovingBack
++	}
+ 	key, held, err := s.transferKey(ctx, conn, sid)
+ 	if err != nil {
+ 		return "it could not read the session's transfer key", err

@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -303,12 +303,9 @@
+ 	}
+ 	ctx, cancel := context.WithDeadline(ctx, deadline)
+ 	defer cancel()
+-	reading, err := s.verifiedReading(ctx, sid)
++	_, err := s.verifiedReading(ctx, sid)
+ 	if err != nil {
+ 		return keyReading{err: fmt.Errorf("read the session's verified transition history: %w", err)}
+-	}
+-	if reading.moveGate() != sg.move {
+-		return keyReading{}
+ 	}
+ 	s.mu.Lock()
+ 	store := s.store

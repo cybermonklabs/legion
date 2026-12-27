@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/github_copy.go
++++ b/packages/envoy/internal/catchup/github_copy.go
+@@ -61,17 +61,9 @@ func listedVerdict(projects []string, permitted func(string) (bool, error)) (copyVerdict, error) {
+ 		if !errors.As(err, &wait) {
+ 			return copyWait, err
+ 		}
+-		if missing == nil {
+-			missing = &copyWaitError{}
+-		}
+-		selected := firstCause(missing.cause, wait.cause)
+-		if selected != missing.cause {
+-			missing.project = project
+-		}
+-		missing.cause = selected
+-		missing.needs = append(missing.needs, project)
++		return copyWait, wait
+ 	}
+ 	if missing != nil {
+ 		return copyWait, missing
+ 	}
+ 	return copyWithhold, nil

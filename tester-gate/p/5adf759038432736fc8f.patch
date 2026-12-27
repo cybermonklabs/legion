@@ -1,0 +1,22 @@
+--- a/packages/envoy/infra/gcp/clusteredhub_catchup.go
++++ b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+@@ -364,12 +364,17 @@
+ 				Name: pulumi.String(clusteredHubCatchupMetricsPortName), ContainerPort: pulumi.Int(clusteredHubCatchupHealthPort),
+ 			}},
+ 			Resources:       resources(clusteredHubCatchupCPU, clusteredHubCatchupMemory),
+-			VolumeMounts:    corev1.VolumeMountArray{natsCredentialMount(token)},
++			VolumeMounts: corev1.VolumeMountArray{natsCredentialMount(token), corev1.VolumeMountArgs{
++				Name: pulumi.String("store-seed"), MountPath: pulumi.String("/var/run/secrets/envoy-store"), ReadOnly: pulumi.Bool(true),
++			}},
+ 			LivenessProbe:   clusteredHubCatchupProbe("/healthz", 6),
+ 			ReadinessProbe:  clusteredHubCatchupProbe("/readyz", 3),
+ 			SecurityContext: restrictedContainerSecurity(),
+ 		}},
+-		Volumes: corev1.VolumeArray{token},
++		Volumes: corev1.VolumeArray{token, corev1.VolumeArgs{Name: pulumi.String("store-seed"), Secret: &corev1.SecretVolumeSourceArgs{
++			SecretName: pulumi.String("envoy-catchup-store-seed"),
++			Items:      corev1.KeyToPathArray{corev1.KeyToPathArgs{Key: pulumi.String("seed"), Path: pulumi.String("store-seed")}},
++		}}},
+ 	}
+ 	if s.priorityClassName != "" {
+ 		pod.PriorityClassName = pulumi.String(s.priorityClassName)

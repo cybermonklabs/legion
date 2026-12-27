@@ -1,0 +1,38 @@
+diff --git a/packages/envoy/internal/catchup/heads.go b/packages/envoy/internal/catchup/heads.go
+--- a/packages/envoy/internal/catchup/heads.go
++++ b/packages/envoy/internal/catchup/heads.go
+@@ -498,18 +498,30 @@
+ // leader can answer without it. A listed key whose read misses twice (errReadMissPersisting) and any
+ // other error fail the enumeration, and each caller answers its failure unavailable.
+ func (s *Service) sessionContexts(ctx context.Context, conn *bus.Client, sid string, anchor uint64) ([]head, error) {
+-	listing, err := s.listSessionHeads(ctx, conn, sid, anchor)
++	filter := keyPrefix() + native.ContextHeadKeyToken + "." + sid + ".*"
++	status, err := conn.StreamStatus(ctx, contextRecordsStream, "")
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	s.hooks.headsListTaken(ctx, sid)
+-	heads := make([]head, 0, len(listing.Subjects))
+-	for key := range listing.Subjects {
+-		h, err := s.readHeadKey(ctx, conn, head{sid: sid, cid: key[strings.LastIndexByte(key, '.')+1:]}, key, ReadMissEnumeration, true)
++	heads := make([]head, 0)
++	for next := uint64(1); next <= status.LastSequence; {
++		msg, err := conn.NextBySubject(ctx, contextRecordsStream, filter, next)
++		if errors.Is(err, bus.ErrNoMessage) {
++			break
++		}
+ 		if err != nil {
+ 			return nil, fmt.Errorf("read the heads of session %s: %w", sid, err)
+ 		}
++		if msg.Sequence > status.LastSequence {
++			break
++		}
++		h, err := s.readHeadKey(ctx, conn, head{sid: sid, cid: msg.Subject[strings.LastIndexByte(msg.Subject, '.')+1:]}, msg.Subject, ReadMissEnumeration, true)
++		if err != nil {
++			return nil, err
++		}
+ 		heads = append(heads, h)
++		next = msg.Sequence + 1
+ 	}
+ 	slices.SortFunc(heads, func(a, b head) int {
+ 		return cmp.Or(cmp.Compare(a.revision, b.revision), strings.Compare(a.cid, b.cid))

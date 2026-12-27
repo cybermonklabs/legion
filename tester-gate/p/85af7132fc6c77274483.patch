@@ -1,0 +1,16 @@
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -627,11 +627,12 @@
+ 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
+ 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
+ 	publish = append(publish, DispatchControlReads()...)
+-	for _, endpoint := range []func(string) (string, error){listenerwire.CatchupDispatchUnfollowSubject, listenerwire.CatchupDispatchFollowsSubject} {
++	for _, endpoint := range []func(string) (string, error){listenerwire.CatchupDispatchUnfollowSubject} {
+ 		if subject, err := endpoint(bus.ListenerSpelling(machineID)); err == nil {
+ 			publish = append(publish, subject)
+ 		}
+ 	}
++	publish = append(publish, listenerwire.CatchupDispatchFollowsPattern)
+ 	publish = append(publish, listenerwire.CatchupServedDirectGetSubject())
+ 	publish = append(publish, listenerwire.LegacyRelayRetirementDirectGetSubject())
+ 	return built(Permissions{

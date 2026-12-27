@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/serviceboot/serviceboot.go
++++ b/packages/envoy/internal/serviceboot/serviceboot.go
+@@ -46,13 +46,11 @@
+ 	done := make(chan struct{})
+ 	go func() {
+ 		defer close(done)
+-		defer signal.Stop(signals)
+ 		select {
+ 		case <-ctx.Done():
+ 			return
+ 		case <-signals:
+ 		}
+-		signal.Stop(signals)
+ 		select {
+ 		case <-signals:
+ 			os.Exit(1)

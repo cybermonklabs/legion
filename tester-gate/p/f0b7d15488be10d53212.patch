@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -625,6 +625,9 @@
+ 		class := writeWitnessRecord
+ 		if confirm {
+ 			value.Registration.ContextRetirementPair = &pair
++			if _, err := conn.PutKey(ctx, "envoy_role_leases", "confirmation."+h.cid, []byte("lease")); err != nil {
++				return err
++			}
+ 			class = writeConfirmation
+ 		}
+ 		value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: pair}
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -45,6 +45,7 @@
+ 	publish := []string{
+ 		topology.CatchupRequestsSubjects,
+ 		kvSubjects + native.ContextRecordsBucket + ".>",
++		"$KV.envoy_role_leases.>",
+ 		kvSubjects + topology.SenderBudgetBucket + ".*",
+ 		kvSubjects + native.PositionsBucket + "." + native.PredecessorProgressKeyToken + ".*",
+ 		native.DeadLetterPrefix + "*.*",

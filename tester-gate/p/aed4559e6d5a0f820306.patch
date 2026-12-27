@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/bus/subject_guard.go
++++ b/packages/envoy/internal/bus/subject_guard.go
+@@ -140,7 +140,10 @@
+ 		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)
+ 		defer cancel()
+ 	}
+-	read, err := readSubjectOnce(ctx, api, stream, subject)
++	read, err := lastOnSubject(ctx, api, stream, subject)
++	if errors.Is(err, jetstream.ErrMsgNotFound) {
++		return SubjectRead{}, nil
++	}
+ 	if !errors.Is(err, jetstream.ErrMsgNotFound) {
+ 		return read, err
+ 	}

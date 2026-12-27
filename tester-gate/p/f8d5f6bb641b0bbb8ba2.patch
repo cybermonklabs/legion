@@ -1,0 +1,10 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1096,7 +1096,6 @@
+     const keys = (repositories as readonly CatchupAuthorityRepository[]).map(({ owner, repo }) =>
+       repositoryAuthoritySubject(owner, repo)
+     );
+-    if (new Set(keys).size > 1) fail(what, "repositories of more than one key");
+     const named = (repositories as readonly CatchupAuthorityRepository[]).reduce(
+       (sum, repository) => sum + repository.projects.length,
+       0

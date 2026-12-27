@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/alerts/README.md b/packages/envoy/alerts/README.md
+--- a/packages/envoy/alerts/README.md
++++ b/packages/envoy/alerts/README.md
+@@ -195,7 +195,6 @@
+ Restore the dependency that prevents the hold from ending.
+ A low value on another replica does not clear this incident.
+ 
+-### EnvoyCatchupContextHoldOverdue
+ 
+ The rule fires on one overdue second read, one completed hold above 150 seconds, or one held attempt with any outcome but `landed` or `cancelled`, such as `timed_out`, `connection_ended`, `hold_lost` or `failed`, within five minutes.
+ An outcome that a later release adds pages until this rule names it among the expected endings.

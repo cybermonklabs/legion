@@ -1,0 +1,27 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1579,6 +1579,10 @@
+ 		return native.ContextCommitAnswer{}, false, err
+ 	}
+ 	s.hooks.recordWrites(ctx, subject)
++	predicted, err := conn.StreamStatus(ctx, bus.Stream, "")
++	if err != nil {
++		return native.ContextCommitAnswer{}, false, err
++	}
+ 	revision, err := s.writeHead(ctx, conn, h, value, class)
+ 	if errors.Is(err, errHeadMoved) {
+ 		return native.ContextCommitAnswer{}, false, nil
+@@ -1593,6 +1597,13 @@
+ 	}
+ 	committed := h
+ 	committed.revision, committed.value, committed.body = revision, &value, nil
++	if value.Change.Kind == listenerwire.CatchupChangeRetirement {
++		if resolved == nil {
++			commit, err := s.foundAnswer(ctx, conn, committed, value.Change.ID, predicted.LastSequence+1, value.Registration)
++			return commit, true, err
++		}
++		return commitAnswer(value.Change.ID, predicted.LastSequence+1, *resolved, value.Registration.Watermark), true, nil
++	}
+ 	landed, err := s.awaitLanding(ctx, conn, committed, landingStep2)
+ 	if err != nil || landed.stale || landed.seq == 0 {
+ 		return native.ContextCommitAnswer{}, false, err

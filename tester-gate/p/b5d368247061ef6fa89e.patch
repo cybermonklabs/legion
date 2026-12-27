@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -777,7 +777,7 @@
+ 				if record.wait != nil {
+ 					return true, nil
+ 				}
+-				if record.inherit == inheritNow || record.inherit == inheritGap || record.refused != nil {
++				if record.inherit == inheritNow || record.inherit == inheritGap || record.refused != nil || record.inherit == inheritLater {
+ 					return true, nil
+ 				}
+ 				if _, item := owed.carry(in, record); item {

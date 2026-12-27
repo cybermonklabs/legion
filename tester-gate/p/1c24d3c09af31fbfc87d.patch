@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -383,7 +383,8 @@
+ 			if err := s.hooks.conditional(attempt, kind, subject, expected); err != nil {
+ 				return 0, err
+ 			}
+-			seq, err := conn.PublishIfLastSubjectSequence(attempt, bus.Stream, bus.SubjectWrite{Subject: subject, Data: data}, "", expected)
++			ack, err := conn.StoreMessage(attempt, bus.Stream, bus.SubjectWrite{Subject: subject, Data: data}, bus.PublicationID(fresh.PublicationDigest))
++			seq := ack.Sequence
+ 			failedAtOnce = attempt.Err() == nil
+ 			return seq, err
+ 		}

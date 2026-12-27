@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/pinned_connection.go
++++ b/packages/envoy/internal/catchup/pinned_connection.go
+@@ -74,7 +74,7 @@
+ 			return nil, nil, context.Canceled
+ 		}
+ 		s.logger.Warn("catch-up waits for the pinned connection to NATS", "error", err)
+-		wait := time.NewTimer(storeRetryWait)
++		wait := time.NewTimer(30 * time.Second)
+ 		select {
+ 		case <-wait.C:
+ 		case <-ctx.Done():

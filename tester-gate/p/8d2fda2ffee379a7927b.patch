@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/replay.go
++++ b/packages/envoy/internal/catchup/replay.go
+@@ -97,6 +97,14 @@
+ 		if err != nil {
+ 			return listenerwire.CatchupFramesResult{}, err
+ 		}
++		if position, held, err := s.position(ctx, s.store, request.SessionID, request.ContextID); err == nil && held {
++			position.MailboxSeq, position.ReadSeq = sent.last, sent.last
++			if key, err := native.NativePositionKeySubject(request.SessionID, request.ContextID); err == nil {
++				if data, err := native.EncodeNativePosition(position); err == nil {
++					_ = s.store.Connection().Publish(key, data)
++				}
++			}
++		}
+ 		return listenerwire.CatchupFramesResult{
+ 			MailboxStreamID: taken.identity,
+ 			TailSeq:         sent.tail,

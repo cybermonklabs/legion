@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/reply.go
++++ b/packages/envoy/internal/catchup/reply.go
+@@ -53,5 +53,5 @@
+ // kind is served, and reply, an empty one included, is not in that kind's reply family.
+ func outsideReplyFamily(subject, reply string) bool {
+ 	family, served := replyFamily(subject)
+-	return served && (family == "" || !strings.HasPrefix(reply, family))
++	return served && reply != "" && (family == "" || !strings.HasPrefix(reply, family))
+ }
+--- a/packages/envoy/internal/testnats/catchup_cluster.go
++++ b/packages/envoy/internal/testnats/catchup_cluster.go
+@@ -456,7 +456,7 @@
+ 			t.Fatalf("a catch-up cluster's daemon: %v", err)
+ 		}
+ 		daemon := c.daemons[token]
+-		store = append(store, userEntry(daemon.Public, []string{read}, []string{daemon.InboxPrefix + ".>"}))
++		store = append(store, userEntry(daemon.Public, []string{read, catchupSessionRequests + ">"}, []string{daemon.InboxPrefix + ".>"}))
+ 		static = append(static, daemon.Public)
+ 	}
+ 	for _, identity := range config.DispatchIdentities {

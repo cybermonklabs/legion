@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -741,6 +741,6 @@
+ 	case w.kind == writeCreate:
+ 		if current {
+-			r.slots[w.slot] = rateSlot{}
++			r.slots[w.slot] = rateSlot{phase: slotHeld, revision: revision, acked: sent}
+ 		}
+ 	case current && r.slots[w.slot].phase != slotHeld:
+ 		r.slots[w.slot].due = arrived + slotRenewal

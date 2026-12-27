@@ -1,0 +1,43 @@
+--- a/packages/envoy/internal/catchup/settings.go
++++ b/packages/envoy/internal/catchup/settings.go
+@@ -110,6 +110,7 @@
+ 		{Name: ContextCapSetting, Type: "integer", Default: "none", RuleText: fmt.Sprintf("whole number from %d to %d", minContextCap, listenerwire.CatchupSlotsMax), Required: "always", Description: "the most contexts one session holds at once"},
+ 		{Name: ReadBoundSetting, Type: "duration", Default: defaultReadBound.String(), RuleText: readBoundRuleText, Description: "D, the longest the reads of one request run before it answers and the library asks again"},
+ 		{Name: MaxQueueAgeSetting, Type: "duration", Default: defaultMaxQueueAge.String(), RuleText: duration(minMaxQueueAge), Description: "Q, the oldest a queued request may be when a replica takes it and still runs it"},
++		{Name: "ENVOY_CATCHUP_CLOCK_SKEW", Type: "duration", Default: contracts.ClockSkewBound.String(), RuleText: duration(0), Description: "S"},
+ 		{Name: ResponseThresholdSetting, Type: "duration", Default: defaultResponseThreshold.String(), RuleText: fmt.Sprintf("%s, at most %s (%s MaxAge), and above %s + 2 × %s + %s + %s", duration(minResponseThreshold), topology.CatchupRequestsMaxAge, topology.CatchupRequestsStream, MaxQueueAgeSetting, contracts.ClockSkewBound, ReadBoundSetting, answerMinute), Description: "R, the response threshold of the session export the store account renders"},
+ 		{Name: PageBytesSetting, Type: "bytes", Default: "the stored-read page budget of one source at ENVOY_NOTIFICATIONS's source limit, read at start", RuleText: "positive whole number of bytes, at least that budget", Description: "the byte bound of one stored-read page"},
+ 		{Name: DrainLimitSetting, Type: "duration", Default: defaultDrainLimit.String(), RuleText: fmt.Sprintf("Go duration such as 45s, at least %s + %s", RequestTimeSetting, drainPastRequestTime), Description: "how long a stop may take to answer the requests in flight"},
+@@ -141,6 +142,7 @@
+ 	ReadBound         time.Duration
+ 	MaxQueueAge       time.Duration
+ 	ResponseThreshold time.Duration
++	ClockSkew         time.Duration
+ 	// PageBytes is the byte bound of one stored-read page, or 0 where the setting is unset: Start
+ 	// then takes the page budget of one source at the deployed source limit, which it reads from
+ 	// ENVOY_NOTIFICATIONS.
+@@ -188,6 +190,7 @@
+ 		LandingWait:       defaultLandingWait,
+ 		FollowsRate:       defaultFollowsRate,
+ 		RequestTime:       defaultRequestTime,
++		ClockSkew:         contracts.ClockSkewBound,
+ 	}
+ 	var err error
+ 	if v.NATSURLs, err = readNATSURLs(set); err != nil {
+@@ -234,6 +237,7 @@
+ 		into    *time.Duration
+ 	}{
+ 		{MaxQueueAgeSetting, minMaxQueueAge, &v.MaxQueueAge},
++		{"ENVOY_CATCHUP_CLOCK_SKEW", 0, &v.ClockSkew},
+ 		{ResponseThresholdSetting, minResponseThreshold, &v.ResponseThreshold},
+ 		{DrainLimitSetting, minDrainLimit, &v.DrainLimit},
+ 		{LandingWaitSetting, minLandingWait, &v.LandingWait},
+@@ -340,7 +344,7 @@
+ 	// bounds: its wait in the queue, judged on two clocks each within S of the servers', its reads,
+ 	// and the minute in which the answer is published or given up. At R or more the session's
+ 	// import has dropped the reply mapping before such an answer is published.
+-	age, ok := sumDurations(v.MaxQueueAge, contracts.ClockSkewBound, contracts.ClockSkewBound, v.ReadBound, answerMinute)
++	age, ok := sumDurations(v.MaxQueueAge, v.ClockSkew, v.ClockSkew, v.ReadBound, answerMinute)
+ 	if !ok {
+ 		return fmt.Errorf("%s (%s) + 2 × the clock-skew bound (%s) + %s (%s) + %s passes the longest Go duration, %s: no response threshold is above it",
+ 			MaxQueueAgeSetting, v.MaxQueueAge, contracts.ClockSkewBound, ReadBoundSetting, v.ReadBound, answerMinute, time.Duration(math.MaxInt64))

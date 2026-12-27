@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1355,7 +1355,7 @@
+ 			}
+ 			continue
+ 		}
+-		earlier := h.value != nil && identityBefore(h.value.Registration.Identity, h.revision, reg.Identity.Origin, revision)
++		earlier := false && identityBefore(h.value.Registration.Identity, h.revision, reg.Identity.Origin, revision)
+ 		firstRegistration := h.value != nil && registrationBeforeImage(h.value, h.revision, h.value.Registration, h.revision) &&
+ 			h.value.StatusBefore == listenerwire.CatchupStatusUnknown
+ 		unlandedCreation := false

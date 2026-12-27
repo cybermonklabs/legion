@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1246,7 +1246,7 @@
+ 	if h.value != nil && h.value.Registration.ID == change {
+ 		return h.value.Registration, true, nil
+ 	}
+-	record, found, err := s.ownRecordOf(ctx, conn, h, subject, change, 1)
++	record, found, err := s.firstRecordOf(ctx, conn, h, subject, change, 1)
+ 	if err != nil || !found || record.value.Change.Kind != listenerwire.CatchupChangeRegistration {
+ 		return listenerwire.CatchupHeadRegistration{}, false, err
+ 	}

@@ -1,0 +1,5 @@
+catchup-v-ops/h18-deployment-join-on-namespace	go	packages/envoy/alerts/check	.	^(TestEveryJoinOnAnAbsenceMatchesOnAnEmptyLabelList)$		p/cc960f0dfdf36688f63d.patch
+catchup-v-ops/h18-deployment-join-with-no-on-list	go	packages/envoy/alerts/check	.	^(TestEveryJoinOnAnAbsenceMatchesOnAnEmptyLabelList)$		p/3f93673ad7c6b81e79a5.patch
+catchup-v-ops/h18-absence-term-joined-on-a-namespace-label	go	packages/envoy/alerts/check	.	^(TestEveryJoinOnAnAbsenceMatchesOnAnEmptyLabelList)$		p/fb39a718c483ec66a98c.patch
+catchup-v-ops/h18-rule-names-an-unknown-series	go	packages/envoy/alerts/check	.	^(TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter)$		p/852efc1811a19398cb37.patch
+fin/final-0c256ab6d516f8dbeb38	go	packages/envoy/alerts/check	.	^(TestEveryCatchupRuleHasARunbookHeading)$		p/5839853c3f6164fdbbea.patch

@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1536,6 +1536,14 @@
+ 		}
+ 		if kind == listenerwire.CatchupChangeFollow {
+ 			err = s.storeTexts(ctx, conn, sid, cid, topics, h.revision, true)
++			// Probe (f10): a follow stores again the text of every topic the context follows after it.
++			for _, digest := range after {
++				if key, kerr := native.ContextTopicKey(sid, cid, digest); kerr == nil && err == nil {
++					if msg, held, rerr := s.keyValue(ctx, conn, contextRecordsStream, keyPrefix()+key); rerr == nil && held {
++						err = s.storeAgain(ctx, conn, sid, cid, key, msg.Data, h.revision)
++					}
++				}
++			}
+ 		} else {
+ 			err = s.refreshTexts(ctx, conn, sid, cid, selected, h.revision)
+ 		}

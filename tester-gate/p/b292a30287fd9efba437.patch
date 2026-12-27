@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -4,6 +4,7 @@
+ 	"cmp"
+ 	"context"
+ 	"errors"
++	"math/rand/v2"
+ 	"slices"
+ 	"strconv"
+ 	"sync"
+@@ -575,6 +576,8 @@
+ 			held[again.holder]++
+ 		}
+ 	}
++	shuffle := rand.New(rand.NewPCG(uint64(slices.Index(round.ids, round.self)), 1))
++	shuffle.Shuffle(len(free), func(i, j int) { free[i], free[j] = free[j], free[i] })
+ 	var mine []int
+ 	for rank, id := range round.ids {
+ 		lack := min(r.targetOf(len(round.ids), rank)-held[id], len(free))

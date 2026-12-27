@@ -1,0 +1,30 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -164,15 +164,20 @@
+ // and goes on to its end. A pass that ends first stops the mark.
+ func (c collector) markedPass(ctx context.Context) (bool, error) {
+ 	mark, stop := c.s.hooks.timer(ctx, c.passHour)
+-	defer stop()
++	defer func() { stop() }()
+ 	done := make(chan error, 1)
+ 	go func() { done <- c.pass(ctx) }()
+-	select {
+-	case err := <-done:
+-		return false, err
+-	case <-mark:
+-		c.s.unfinishedPasses.Inc()
+-		return true, <-done
++	late := false
++	for {
++		select {
++		case err := <-done:
++			return late, err
++		case <-mark:
++			c.s.unfinishedPasses.Inc()
++			late = true
++			stop()
++			mark, stop = c.s.hooks.timer(ctx, c.passHour)
++		}
+ 	}
+ }
+ 

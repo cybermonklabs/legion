@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1783,7 +1783,7 @@
+ 			}
+ 			continue
+ 		}
+-		if _, err := p.c.s.storeReadFence(ctx, conn, confirmed); err != nil {
++		if _, err := p.c.s.storeReadFence(ctx, conn, confirmed); err != nil && mutantRefused(err) {
+ 			if ckey, keyErr := native.ContextCkey(sid, cid); keyErr == nil {
+ 				p.meetAgain[ckey] = named
+ 			}
+@@ -2310,3 +2310,7 @@
+ 	}
+ 	return k, err == nil && built == key
+ }
++
++func mutantRefused(err error) bool {
++	return errors.Is(err, errHeadMoved) || errors.Is(err, bus.ErrWrongLastSequence) || errors.Is(err, bus.ErrSubjectExists) || errors.Is(err, bus.ErrSubjectInFlight)
++}

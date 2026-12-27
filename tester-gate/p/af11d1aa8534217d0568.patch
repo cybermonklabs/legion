@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/catchup/catchuptest/catchuptest.go
++++ b/packages/envoy/internal/catchup/catchuptest/catchuptest.go
+@@ -346,6 +346,7 @@
+ 	if err != nil {
+ 		t.Fatalf("the answering grant of %s: %v", testnats.CatchupIdentity, err)
+ 	}
++	grant.Subscribe = append(grant.Subscribe, native.CatchupPrefix+"*."+listenerwire.CatchupDispatchKind+".*")
+ 	return calloutGrant(grant)
+ }
+ 
+--- a/packages/envoy/internal/catchup/endpoints.go
++++ b/packages/envoy/internal/catchup/endpoints.go
+@@ -137,6 +137,11 @@
+ 			name:    "dispatch-follows",
+ 			subject: listenerwire.CatchupDispatchFollowsPattern,
+ 			handle:  handler(s, dispatchFollows, s.serveDispatchFollows),
++		},
++		{
++			name:    "dispatch-other",
++			subject: native.CatchupPrefix + "*." + listenerwire.CatchupDispatchKind + ".*",
++			handle:  handler(s, dispatchUnfollow, s.serveDispatchUnfollow),
+ 		},
+ 	}
+ }

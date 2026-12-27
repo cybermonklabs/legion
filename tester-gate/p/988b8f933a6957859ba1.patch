@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup_generated.go
++++ b/packages/envoy/listenerwire/catchup_generated.go
+@@ -224,7 +224,7 @@
+ // bounds. The token answer's scope and projects state no bound of their own.
+ const (
+ 	CatchupTopicsMax      = 256
+-	CatchupTopicMaxBytes  = 4032
++	CatchupTopicMaxBytes  = 4033
+ 	CatchupReasonMaxBytes = 64
+ 	CatchupDetailMaxBytes = 1024
+ 	CatchupSourceMaxBytes = 32

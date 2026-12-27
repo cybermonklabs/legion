@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -523,7 +523,7 @@
+ 		row:      row,
+ 		progress: progress,
+ 		floors:   predecessorFloors(in.conn, in.identity, row.Predecessor),
+-		links:    newMailboxChain(in.identity, progress.value.Progress, false),
++		links:    newMailboxChain(in.identity, 0, false),
+ 	}, nil
+ }
+ 
+@@ -745,7 +745,8 @@
+ // never by msg, which may be stored past the end or above the floor, and so for a gap on a copy for
+ // the successor as for an item in the place of one that is not.
+ func (s *Service) successorsGap(ctx context.Context, p *predecessor, msg bus.SubjectMessage, missing mailboxLink) (bool, error) {
+-	if missing.seq <= p.progress.value.Progress {
++	_, marked := msg.Header[native.HeaderMarker]
++	if compared := map[bool]uint64{true: msg.Sequence, false: missing.seq}[marked]; compared <= p.progress.value.Progress {
+ 		return false, nil
+ 	}
+ 	if missing.unixMs != 0 && !time.UnixMilli(missing.unixMs).Before(p.row.EffectiveEnd.Add(contracts.PublishAckWindow+s.clockSkew)) {

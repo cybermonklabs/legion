@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1211,6 +1211,9 @@
+ 	}
+ 	record, found, err := s.ownRecordOf(ctx, conn, h, subject, change, 1)
+ 	if errors.Is(err, errNoProgressAnchor) {
++		// Mutant (n2-age-out-sync): a lookup that finds the head subject empty with no source progress
++		// writes h.sync for an anchor before it takes the change as found nowhere.
++		_, _ = s.sync(ctx, conn)
+ 		found, err = false, nil
+ 	}
+ 	if err != nil {

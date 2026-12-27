@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -87,7 +87,7 @@
+ 
+ // landingWait is awaitLanding under the epoch epochOf reads within the wait.
+ func (s *Service) landingWait(ctx context.Context, conn *bus.Client, h head, path landingPath, epochOf func(context.Context, *bus.Client) (headEpoch, error)) (landing, error) {
+-	if h.revision == 0 || h.marker {
++	if h.revision == 0 {
+ 		return landing{}, nil
+ 	}
+ 	subject, err := native.ContextSubject(h.sid, h.cid)
+@@ -118,7 +118,7 @@
+ 		}
+ 		current := held && epoch.current(last)
+ 		switch {
+-		case current && !last.marker && last.revision == h.revision:
++		case current && last.revision == h.revision:
+ 			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{seq: last.seq, last: last.seq, anchor: landingAnchor{identity: epoch.notifications, seq: last.seq}, origin: epoch.origin})
+ 		case current && last.revision > h.revision:
+ 			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{last: last.seq, anchor: landingAnchor{identity: epoch.notifications, seq: last.seq}, stale: true})

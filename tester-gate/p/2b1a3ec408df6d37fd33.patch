@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/githubevent/repository.go
++++ b/packages/envoy/internal/githubevent/repository.go
+@@ -127,7 +127,7 @@
+ func Named(repositories []string, owner, name string) bool {
+ 	for _, repository := range repositories {
+ 		answerOwner, answerName, _ := strings.Cut(repository, "/")
+-		if strings.EqualFold(answerOwner, owner) && strings.EqualFold(answerName, name) {
++		if strings.EqualFold(contracts.SanitizeSubjectSegment(answerOwner), contracts.SanitizeSubjectSegment(owner)) && strings.EqualFold(contracts.SanitizeSubjectSegment(answerName), contracts.SanitizeSubjectSegment(name)) {
+ 			return true
+ 		}
+ 	}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -388,7 +388,7 @@
+ 	}
+ 	prefix := sourcePrefix(notifications.Sources)
+ 	reads := retirementReads{
+-		history: newSourceHistory(chain, history, source, p.c.deleteAge+2*p.c.passHour),
++		history: newSourceHistory(chain, history, source, p.c.deleteAge+4*p.c.passHour),
+ 		change:  a.h.value.Change.Identity, headRevision: a.h.revision, headWritten: a.h.at,
+ 		firstSequence: notifications.FirstSequence, lastSequence: notifications.LastSequence,
+ 		serverTime: s.hooks.serverTimeOf(notifications.ServerTime), progress: sourceProgress(notifications.Sources, source),

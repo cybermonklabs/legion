@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/gcp/clusteredhub_catchup.go
++++ b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+@@ -165,7 +165,7 @@
+ 	}{
+ 		{"catchup.readBound", c.ReadBound},
+ 		{"catchup.maxQueueAge", c.MaxQueueAge}, {"catchup.responseThreshold", c.ResponseThreshold},
+-		{"catchup.landingWait", c.LandingWait}, {"catchup.dispatchHealthUrl", c.DispatchHealthUrl},
++		{"catchup.landingWait", c.LandingWait},
+ 	} {
+ 		if d.value != nil {
+ 			fields = append(fields, struct{ path, value string }{d.path, *d.value})

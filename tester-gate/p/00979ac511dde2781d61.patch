@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/senderbudget/budget.go
++++ b/packages/envoy/internal/senderbudget/budget.go
+@@ -64,6 +64,8 @@
+ 	Burst     int
+ }
+ 
++var processStarted = time.Now()
++
+ // Budget is the sender budget of one Limit, read and written through one bus client.
+ type Budget struct {
+ 	client *bus.Client
+@@ -233,6 +235,9 @@
+ 	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
+ 		return fresh, msg.Sequence, true, nil
+ 	}
++	if msg.Time.Before(processStarted) {
++		return fresh, msg.Sequence, false, nil
++	}
+ 	stored, err := listenerwire.DecodeCatchup[listenerwire.CatchupBudgetRecord](msg.Data)
+ 	if err != nil {
+ 		return record{}, 0, false, fmt.Errorf("senderbudget: the budget record of %s at %d: %w", sender, msg.Sequence, err)

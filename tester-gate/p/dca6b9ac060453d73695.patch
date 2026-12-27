@@ -1,0 +1,28 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1108,7 +1108,7 @@
+     shape.base === "context_challenge"
+       ? {
+           ...decodeEnvoyContextChallenge(
+-            "registration_set" in fields
++            fields !== undefined
+               ? `{${jsonMembers(raw ?? JSON.stringify(fields))
+                   .filter(({ name }) =>
+                     ["v", "change", "challenge", "generation_seen"].includes(name)
+@@ -1319,15 +1319,7 @@
+       fail(what, "registration_set is not true");
+     }
+     placesRule(what, out);
+-    for (const key of [
+-      "session_transfer",
+-      "session_place",
+-      "transfer",
+-      "place",
+-      "accepted",
+-      "transfer_topics",
+-      "restored",
+-    ]) {
++    for (const key of ["transfer", "place", "accepted", "restored"]) {
+       onlyWhen(what, out, key, out.registration_set === true, false);
+     }
+     if ("restored" in out && out.restored !== true) fail(what, "restored is not true");

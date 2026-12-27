@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -384,7 +384,7 @@
+ 
+ func parseCatchupTime(text string) (time.Time, bool) {
+ 	t, err := time.Parse(time.RFC3339Nano, text)
+-	if err != nil || t.IsZero() || canonicalCatchupTime(t) != text {
++	if err != nil || t.IsZero() || t.Format(time.RFC3339Nano) != text {
+ 		return time.Time{}, false
+ 	}
+ 	return t.UTC(), true

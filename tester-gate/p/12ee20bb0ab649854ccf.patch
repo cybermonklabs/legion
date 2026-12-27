@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -601,7 +601,7 @@
+ 	if !versioned {
+ 		return nil
+ 	}
+-	if got, ok := catchupNumber(fields[name], 0, native.JSONSequenceMax); ok && got == version {
++	if got, ok := catchupNumber(fields[name], 0, native.JSONSequenceMax); ok && (got == version || got == 1 && shape.kind == catchupContextValue) {
+ 		return nil
+ 	}
+ 	err := catchupFail(what, "unknown %s version %s", name, fields[name])

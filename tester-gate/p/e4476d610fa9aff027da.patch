@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -1019,6 +1019,11 @@
+ // then installs nothing and closes the client it gets.
+ // A second Stop waits for the requests the first left running.
+ func (s *Service) Stop(ctx context.Context) error {
++	if conn, err := s.pinned(); err == nil {
++		if kv, err := bus.OpenKeyValue(ctx, conn.Connection(), conn.JS(), native.ContextRecordsBucket); err == nil {
++			_ = kv.Purge(listenerwire.CatchupServedKey)
++		}
++	}
+ 	s.mu.Lock()
+ 	if !s.stopping {
+ 		s.stopping = true

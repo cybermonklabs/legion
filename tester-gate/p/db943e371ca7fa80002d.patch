@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -667,7 +667,6 @@
+ 		if f.view != nil {
+ 			size = frameBytes(prepared, write.Data)
+ 			if out.first != 0 && out.bytes+size > f.pageBytes {
+-				out.pageEnded = true
+ 				return bus.SubjectWrite{}, copyWithhold, nil
+ 			}
+ 		}

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/catchup/dispatch_unfollow.go b/packages/envoy/internal/catchup/dispatch_unfollow.go
+index 32ea463cd1..1b431a8fe6 100644
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -297,7 +297,7 @@ func (s *Service) dispatchCommit(ctx context.Context, c dispatchContext, texts [
+ 
+ func noFollowInForce(err error) error {
+ 	var refused *refusedError
+-	if errors.As(err, &refused) && (refused.refusal.Code == listenerwire.CatchupRefusalRetired || refused.refusal.Code == listenerwire.CatchupRefusalUnknown) {
++	if errors.As(err, &refused) && (refused.refusal.Code == listenerwire.CatchupRefusalRetired || refused.refusal.Code == listenerwire.CatchupRefusalUnknown || refused.refusal.Code == listenerwire.CatchupRefusalUnavailable) {
+ 		return nil
+ 	}
+ 	return err

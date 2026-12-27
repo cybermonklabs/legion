@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/epochs.go
++++ b/packages/envoy/internal/catchup/epochs.go
+@@ -115,9 +115,6 @@
+ 		switch {
+ 		case sourced < first:
+ 			return headEpoch{}, fmt.Errorf("%s sources %s through epoch %d, below the bucket's restore epoch %d", bus.Stream, contextRecordsStream, sourced, first)
+-		case sourced-first >= maxHeadEpochs:
+-			return headEpoch{}, fmt.Errorf("%s sources %s through the consumer %q, %d epochs from epoch %d, where a landing counts from, more than the %d a landing hashes",
+-				bus.Stream, contextRecordsStream, headSourceConsumerPrefix+strconv.FormatUint(sourced, 10), sourced-first+1, first, maxHeadEpochs)
+ 		}
+ 		last = sourced
+ 	}
+@@ -142,8 +139,8 @@
+ 		}
+ 		raw, ok := strings.CutPrefix(source.Consumer, headSourceConsumerPrefix)
+ 		epoch, err := strconv.ParseUint(raw, 10, 64)
+-		if !ok || err != nil || epoch == 0 || epoch > native.JSONSequenceMax {
+-			return 0, false, fmt.Errorf("%s sources %s through the consumer %q, which names no epoch from 1 to %d", bus.Stream, contextRecordsStream, source.Consumer, uint64(native.JSONSequenceMax))
++		if !ok || err != nil || epoch == 0 {
++			return 0, false, fmt.Errorf("%s sources %s through the consumer %q, which names no epoch", bus.Stream, contextRecordsStream, source.Consumer)
+ 		}
+ 		newest, named = max(newest, epoch), true
+ 	}

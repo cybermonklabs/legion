@@ -1,0 +1,18 @@
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -111,6 +111,7 @@
+ 	if err != nil {
+ 		return Permissions{}, fmt.Errorf("natsgrant: catch-up's identity: %w", err)
+ 	}
++	_ = replies
+ 	publish := append([]string{"_R_.>", ReplyRoot + ".>"}, listenerwire.CatchupSessionStreamExports...)
+ 	publish = append(publish, catchupPing, userInfoSubject, chain)
+ 	deny := make([]string, 0, len(answeringAccountWords))
+@@ -129,7 +130,6 @@
+ 			listenerwire.CatchupDispatchFollowsPattern,
+ 			catchupPing,
+ 			catchupPing + ".*",
+-			replies + ".>",
+ 		},
+ 	}), nil
+ }

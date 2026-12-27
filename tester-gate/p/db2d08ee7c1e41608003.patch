@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -128,7 +128,7 @@
+ }
+ 
+ func (s *Service) eligible(ctx context.Context, v *mergedView, item *native.FrameCopy) (bool, error) {
+-	if session, lane := laneSession(item.OriginSubject); lane && session != v.sid {
++	if session, lane := laneSession(item.OriginSubject); lane && session != v.sid && slices.Contains(item.SessionContexts, v.ctx) {
+ 		return false, nil
+ 	}
+ 	switch input := native.ParseAgentInputSubject(item.OriginSubject); input.Class {

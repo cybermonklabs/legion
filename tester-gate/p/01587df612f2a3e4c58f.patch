@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/contextbudget.go b/packages/envoy/internal/catchup/contextbudget.go
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -596,7 +596,7 @@
+ 	if s.refunds.pending == nil {
+ 		s.refunds.pending = make(map[*contextRefund]struct{})
+ 	}
+-	if s.refunds.draining {
++	if s.refunds.draining || s.stopped() {
+ 		s.refunds.mu.Unlock()
+ 		s.endContextRefund(refund, "refund_dropped")
+ 		return

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1652,9 +1652,6 @@
+ 	if errors.Is(err, errNoProgressAnchor) {
+ 		found, err = false, nil
+ 	}
+-	if err != nil {
+-		return native.ContextCommitAnswer{}, err
+-	}
+ 	if found {
+ 		commit, err := s.foundAnswer(ctx, conn, h, change, record.seq, record.value.Registration)
+ 		return commit, s.fencedUnknown(ctx, conn, h, err)

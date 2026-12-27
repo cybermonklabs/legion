@@ -1,0 +1,19 @@
+diff --git a/packages/envoy/internal/catchup/tail.go b/packages/envoy/internal/catchup/tail.go
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -159,6 +159,15 @@
+ 			} else if err != nil {
+ 				return classification{}, err
+ 			}
++			if c.head.retiredHead() {
++				p, err := s.collector().scanContext(ctx, s.store, s.pinned, sid, cid)
++				if err == nil {
++					err = p.steps(ctx)
++				}
++				if err != nil {
++					return classification{}, err
++				}
++			}
+ 			return c, nil
+ 		}
+ 		if c.class.Kind != ClassRegistered || !c.class.Confirms() {

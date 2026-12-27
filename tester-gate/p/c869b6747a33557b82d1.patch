@@ -1,0 +1,11 @@
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -112,7 +112,7 @@
+ 		return Permissions{}, fmt.Errorf("natsgrant: catch-up's identity: %w", err)
+ 	}
+ 	publish := append([]string{"_R_.>", ReplyRoot + ".>"}, listenerwire.CatchupSessionStreamExports...)
+-	publish = append(publish, catchupPing, userInfoSubject, chain)
++	publish = append(publish, catchupPing, chain)
+ 	deny := make([]string, 0, len(answeringAccountWords))
+ 	for _, word := range answeringAccountWords {
+ 		deny = append(deny, ReplyRoot+".*.*."+word+".>")

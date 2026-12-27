@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/parts.go
++++ b/packages/envoy/internal/catchup/parts.go
+@@ -130,7 +130,7 @@
+ 					first, decided = &decided[0], decided[1:]
+ 				}
+ 				store = func() error {
+-					err := s.storePartTopic(ctx, conn, sid, cid, topic, units[n].keys, &headRevision, first)
++					err := s.storePartTopic(ctx, s.store, sid, cid, topic, units[n].keys, &headRevision, first)
+ 					first = nil
+ 					return err
+ 				}

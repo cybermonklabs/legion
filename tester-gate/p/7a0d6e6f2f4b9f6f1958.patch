@@ -1,0 +1,26 @@
+--- a/packages/envoy/internal/catchup/claim.go
++++ b/packages/envoy/internal/catchup/claim.go
+@@ -152,6 +152,7 @@
+ 	if err := scan(last); err != nil {
+ 		return nil, false, err
+ 	}
++	count := reading.Subjects[subject]
+ 	var stored []uint64
+ 	for _, seq := range scanned {
+ 		if seq > last {
+@@ -160,13 +161,14 @@
+ 		_, err := conn.MessageAt(ctx, stream, seq)
+ 		switch {
+ 		case errors.Is(err, bus.ErrNoMessage):
++			count--
+ 		case err != nil:
+ 			return nil, false, fmt.Errorf("read the message at %d of %s again to settle the claim of %d: %w", seq, stream, x, err)
+ 		default:
+ 			stored = append(stored, seq)
+ 		}
+ 	}
+-	return stored, reading.Subjects[subject] == uint64(len(stored)), nil
++	return stored, count == uint64(len(stored)), nil
+ }
+ 
+ // claimReading is the reading a claim's scan takes: the leader's STREAM.INFO of stream filtered on

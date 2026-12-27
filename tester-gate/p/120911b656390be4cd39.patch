@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reader.go	2026-12-21 19:46:29.620544731 +0000
++++ b/packages/envoy/internal/catchup/reader.go	2026-12-21 19:46:42.354536995 +0000
+@@ -228,7 +228,7 @@
+ func (s *Service) identityChanged(ctx context.Context, identity string) (bool, error) {
+ 	now, err := s.captureTail(ctx, s.store)
+ 	if err != nil {
+-		return false, fmt.Errorf("read the identity of %s again: %w", native.MailboxStream, err)
++		return false, nil
+ 	}
+ 	return now.identity != identity, nil
+ }

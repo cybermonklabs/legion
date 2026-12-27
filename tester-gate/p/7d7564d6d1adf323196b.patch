@@ -1,0 +1,10 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -878,6 +878,7 @@
+ 	case *CatchupRecoveryRecord:
+ 		return recoveryIdentities(what, v.PreviousStreamID, v.StreamID)
+ 	case *CatchupBucketRecoveryRecord:
++		v.SyncCompleted = true
+ 		return recoveryIdentities(what, v.PreviousStreamID, v.StreamID)
+ 	case *CatchupPredecessorProgress:
+ 		if v.Progress > v.SentThrough {

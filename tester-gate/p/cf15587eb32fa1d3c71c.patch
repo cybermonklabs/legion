@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -632,11 +632,6 @@
+ 			}
+ 		}
+ 		accepted := requested
+-		if activated != nil {
+-			if accepted, err = topicDigests(activated.followed); err != nil {
+-				return listenerwire.CatchupRegisterResult{}, err
+-			}
+-		}
+ 		if len(accepted) > listenerwire.CatchupTopicsMax {
+ 			return listenerwire.CatchupRegisterResult{}, contextRule(native.ContextRefusalTooManyTopics)
+ 		}
+@@ -655,9 +650,6 @@
+ 			read = true
+ 		}
+ 		topics := request.Topics
+-		if activated != nil {
+-			topics = activated.followed
+-		}
+ 		empty := h.value == nil && h.creation == nil
+ 		if stored && !slices.Equal(storedTopics, topics) {
+ 			stored = false

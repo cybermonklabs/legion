@@ -1,0 +1,12 @@
+--- a/packages/contracts/src/envoy-native-frames.ts
++++ b/packages/contracts/src/envoy-native-frames.ts
+@@ -1892,9 +1892,6 @@
+   if (typeof page.bound_ended !== "boolean") {
+     throw new TypeError("the page's bound_ended is not true or false");
+   }
+-  if (page.max_wait_ms !== STORED_READ_MAX_WAIT_MS) {
+-    throw new TypeError(`the page's max_wait_ms is not ${STORED_READ_MAX_WAIT_MS}`);
+-  }
+   return {
+     stream_id: streamId,
+     messages: items,

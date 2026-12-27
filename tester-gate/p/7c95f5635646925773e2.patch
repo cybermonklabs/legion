@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/mailbox_chain.go
++++ b/packages/envoy/internal/catchup/mailbox_chain.go
+@@ -211,7 +211,7 @@
+ 	for next := after + 1; next <= through; {
+ 		msg, err := conn.NextBySubject(ctx, native.MailboxStream, subject, next)
+ 		if errors.Is(err, bus.ErrNoMessage) || errors.Is(err, bus.ErrUnreadableSubject) {
+-			return nil, false, nil
++			return found, true, nil
+ 		}
+ 		if err != nil {
+ 			return nil, false, fmt.Errorf("read %s again from %d: %w", subject, next, err)

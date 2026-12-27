@@ -1,0 +1,26 @@
+--- a/packages/envoy/internal/catchup/endpoints.go
++++ b/packages/envoy/internal/catchup/endpoints.go
+@@ -126,6 +126,11 @@
+ 		{
+ 			name:    listenerwire.CatchupReplayVerb,
+ 			subject: native.CatchupPrefix + listenerwire.CatchupReplayVerb + "." + listenerwire.CatchupOperatorKind + ".*",
++			handle:  handler(s, replay, s.serveReplay),
++		},
++		{
++			name:    "replay-session",
++			subject: native.CatchupPrefix + listenerwire.CatchupReplayVerb + ".session.*.*",
+ 			handle:  handler(s, replay, s.serveReplay),
+ 		},
+ 		{
+--- a/packages/envoy/internal/catchup/replay.go
++++ b/packages/envoy/internal/catchup/replay.go
+@@ -115,6 +115,9 @@
+ // envoy.catchup.v1.replay.operator.<identity>, and false for a subject that names none: one whose
+ // identity listenerwire.CatchupReplaySubject does not make that subject of.
+ func replayOperator(subject string) (string, bool) {
++	if session, ok := strings.CutPrefix(subject, native.CatchupPrefix+listenerwire.CatchupReplayVerb+".session."); ok {
++		return session, true
++	}
+ 	identity, ok := strings.CutPrefix(subject, native.CatchupPrefix+listenerwire.CatchupReplayVerb+"."+listenerwire.CatchupOperatorKind+".")
+ 	if !ok {
+ 		return "", false

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -156,9 +156,6 @@
+ 	}
+ 	var err error
+ 	if request.Project != "" {
+-		if projectToken, err := listenerwire.LegionProjectToken(request.Project); err != nil || projectToken != token {
+-			return refuse(&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalOtherProject})
+-		}
+ 		read.subject, err = native.RoleMailboxSubject(request.Project, request.Role)
+ 	} else {
+ 		read.subject, err = native.SessionMailboxSubject(request.SessionID, request.ContextID)

@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1067,10 +1067,6 @@
+ 		a.h = h
+ 		now := s.now()
+ 		due := h.creation != nil && p.creationDue(a, now)
+-		if h.creation != nil && !due {
+-			a.state = collectionDone
+-			return nil
+-		}
+ 		needed, indexed, storeAgain, headNeeded, err := p.needs(ctx, conn, a, bucket, now)
+ 		if err != nil {
+ 			return err

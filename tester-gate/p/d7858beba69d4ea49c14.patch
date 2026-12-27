@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/contexts.go b/packages/envoy/internal/catchup/contexts.go
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -147,7 +147,7 @@
+ 		if !c.class.Confirms() {
+ 			return c, nil
+ 		}
+-		written, err := s.settleClassified(ctx, conn, c)
++		written, err := s.settleClassified(ctx, s.store, c)
+ 		switch {
+ 		case err == nil:
+ 			c.head = written

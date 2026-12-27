@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -740,6 +740,11 @@
+ 		}
+ 		var refused *refusedError
+ 		if err != nil {
++			if errors.As(err, &refused) && refused.refusal.Code == listenerwire.CatchupRefusalUnavailable && request.Acknowledges != nil {
++				stream, _ := native.RegistrationStream(origin)
++				position := native.ContextRetirementPair{Seq: h.revision, Stream: stream}
++				return listenerwire.CatchupRegisterResult{Commit: commitAnswer(request.Change, h.revision, position, value.Registration.Watermark), MailboxStreamID: value.Registration.Watermark.MailboxStreamID}, nil
++			}
+ 			if errors.As(err, &refused) || errors.Is(err, bus.ErrConnectionEnded) {
+ 				return listenerwire.CatchupRegisterResult{}, err
+ 			}

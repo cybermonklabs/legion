@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -149,6 +149,16 @@
+ // newer head refused classifies again.
+ func (s *Service) tailClass(ctx context.Context, conn *bus.Client, sid, cid string) (classification, error) {
+ 	for {
++		if h, err := s.readHead(ctx, conn, sid, cid); err == nil && h.registered() && !h.confirmed() {
++			if status, err := conn.StreamStatus(ctx, bus.Stream, ""); err == nil {
++				if stream, err := native.RegistrationStream(status.ID); err == nil {
++					pair := native.ContextRetirementPair{Seq: status.FirstSequence, Stream: stream}
++					value := h.kept()
++					value.Registration.ContextRetirementPair = &pair
++					_, _ = s.writeHead(ctx, conn, h, value, writeSettling)
++				}
++			}
++		}
+ 		c, err := s.classify(ctx, conn, sid, cid, landingTailCheck)
+ 		if err != nil {
+ 			return c, err

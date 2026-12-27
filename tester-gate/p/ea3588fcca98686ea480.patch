@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -989,7 +989,7 @@
+ 			case err != nil:
+ 				return err
+ 			case !held:
+-			case again.revision != k.revision || now.Sub(again.at) <= p.c.deleteAge:
++			case again.revision != k.revision:
+ 				kept++
+ 			default:
+ 				chosen = append(chosen, again)

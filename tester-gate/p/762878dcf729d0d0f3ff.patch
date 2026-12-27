@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1331,7 +1331,7 @@
+ 		return native.ContextCommitAnswer{}, err
+ 	}
+ 	if position == 0 {
+-		return native.ContextCommitAnswer{}, s.unregisteredAnswer(ctx, conn, h)
++		return native.ContextCommitAnswer{}, h.unregisteredRefusal()
+ 	}
+ 	commit, err := s.foundAnswer(ctx, conn, h, change, position, h.value.Registration)
+ 	return commit, s.fencedUnknown(ctx, conn, h, err)

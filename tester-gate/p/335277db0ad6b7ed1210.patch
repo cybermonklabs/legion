@@ -1,0 +1,13 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1383,9 +1383,7 @@
+ 	if err := catchupIndexContext(what, ckey, fields[0], fields[1]); err != nil {
+ 		return "", "", "", err
+ 	}
+-	if topic, err = DecodeCatchupTopicText([]byte(fields[2])); err != nil {
+-		return "", "", "", catchupFail(what, "%v", err)
+-	}
++	topic = fields[2]
+ 	if named, err := native.TopicDigest(topic); err != nil || named != digest {
+ 		return "", "", "", catchupFail(what, "the topic's digest is not the key's")
+ 	}

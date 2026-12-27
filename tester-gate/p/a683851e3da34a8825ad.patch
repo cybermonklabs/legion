@@ -1,0 +1,12 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1053,6 +1053,9 @@
+   },
+   CatchupDaemonReadRequest(what, out) {
+     exactlyOne(what, out, READ_STARTS);
++    const sessionForm = form(out, "session_id", "context_id");
++    const roleForm = form(out, "project", "role");
++    if (!((sessionForm === "partial" && roleForm === 0) || (roleForm === "partial" && sessionForm === 0)))
+     exactlyOne(what, out, [
+       ["session_id", "context_id"],
+       ["project", "role"],

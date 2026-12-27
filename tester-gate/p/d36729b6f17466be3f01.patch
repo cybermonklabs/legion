@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -618,6 +618,9 @@
+ 	var revision uint64
+ 	write := func(ctx context.Context) error {
+ 		s.hooks.bucketWrites(ctx, keyPrefix()+key)
++		if replacement, err := s.pinned(); err == nil {
++			conn = replacement
++		}
+ 		if err := s.beforeBucketSend(ctx, keyPrefix()+key, false); err != nil {
+ 			return err
+ 		}

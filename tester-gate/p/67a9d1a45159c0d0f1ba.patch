@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -569,7 +569,11 @@
+ 		if err != nil {
+ 			return inheritNever, err
+ 		}
+-		verdict, reason, err := s.judgeGitHubCopy(ctx, in.conn, view, in.scope, frame, msg.Data)
++		_, predecessorScope, err := s.scopeOf(ctx, p.row.Predecessor, frame.MailboxContext)
++		if err != nil {
++			return inheritNever, err
++		}
++		verdict, reason, err := s.judgeGitHubCopy(ctx, in.conn, view, predecessorScope, frame, msg.Data)
+ 		if err != nil {
+ 			return inheritNever, err
+ 		}

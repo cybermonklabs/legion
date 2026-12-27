@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/catchup/dispatch_follows.go b/packages/envoy/internal/catchup/dispatch_follows.go
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -167,6 +167,9 @@
+ 		reads := make([]keyHeld, len(subjects))
+ 		if err := readAll(len(subjects), func(ctx context.Context, i int) error {
+ 			msg, read, err := s.readKey(ctx, conn, contextRecordsStream, subjects[i], ReadMissEnumeration)
++			if err == nil && read == keyMarker {
++				return fmt.Errorf("follower index %s is not a value", subjects[i])
++			}
+ 			reads[i] = keyHeld{msg: msg, held: read == keyFound}
+ 			return err
+ 		}); err != nil {

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/contextbudget.go b/packages/envoy/internal/catchup/contextbudget.go
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -727,6 +727,8 @@
+ // flight, which answers by recordAttemptWait from its send, and so for the refunds those answers
+ // start; only then does a refund started count refund_dropped unsent.
+ func (s *Service) drainContextRefunds(ctx context.Context) {
++	s.dropContextRefunds()
++	return
+ 	for {
+ 		s.refunds.mu.Lock()
+ 		if len(s.refunds.pending) == 0 && s.refunds.inFlight == 0 {

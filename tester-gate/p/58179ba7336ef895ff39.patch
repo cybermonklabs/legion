@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1093,20 +1093,6 @@
+ 			wait.Stop()
+ 			return 0, fmt.Errorf("commit the head of %s.%s at %d with its slot record: %w", h.sid, h.cid, h.revision, err)
+ 		}
+-		current, err := s.readHead(ctx, conn, h.sid, h.cid)
+-		if err != nil {
+-			return 0, err
+-		}
+-		if current.revision != h.revision {
+-			return 0, errHeadMoved
+-		}
+-		_, revision, err := s.readSlots(ctx, conn, h.sid)
+-		if err != nil {
+-			return 0, err
+-		}
+-		if revision != slotRevision {
+-			return 0, errHeadMoved
+-		}
+ 	}
+ 	switch {
+ 	case err == nil:

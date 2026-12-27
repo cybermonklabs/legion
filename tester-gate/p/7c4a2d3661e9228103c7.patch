@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/inherited.go
++++ b/packages/envoy/internal/catchup/inherited.go
+@@ -295,7 +295,7 @@
+ 	for i, row := range rows {
+ 		entry := inheritedEntry{session: row.Predecessor}
+ 		ended := false
+-		if row.State != PredecessorLive {
++		if row.State != PredecessorLive || true {
+ 			p, err := s.predecessorOf(ctx, in, row)
+ 			if err != nil {
+ 				entries, err = s.boundEnded(ctx, entries, err)

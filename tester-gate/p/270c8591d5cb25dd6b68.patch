@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -267,7 +267,7 @@
+ 		return link, catchupFail(name, "0 is no sequence of a stored message")
+ 	}
+ 	if len(validation) > 0 {
+-		names, ok := native.ParseSequence(validation[0])
++		names, ok := native.ParseSequence(validation[0][:min(len(validation[0]), 20)])
+ 		switch {
+ 		case len(validation) != 1:
+ 			return link, catchupFail(name, "a validation record of %d values", len(validation))

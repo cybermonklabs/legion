@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -133,11 +133,13 @@
+ 	ctx, cancel := context.WithTimeout(ctx, storeConfirmWait)
+ 	defer cancel()
+ 	msg := bus.SubjectWrite{Subject: subject, Data: data}
+-	for {
++	for attempts := 1; ; attempts++ {
+ 		attempt, cancelAttempt := context.WithTimeout(ctx, storeAttemptWait)
+ 		ack, err := s.store.StoreMessage(attempt, topology.CatchupRequestsStream, msg, bus.PublicationID(msgID))
+ 		cancelAttempt()
+ 		switch {
++		case err == nil && ack.Duplicate && attempts > 1:
++			return storeConfirmed
+ 		case err == nil && ack.Duplicate:
+ 			s.logger.Info("catch-up answered a request unavailable: the queue answered its store as a duplicate", "subject", subject, "msg_id", msgID)
+ 			return storeFailed

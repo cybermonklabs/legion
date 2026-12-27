@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/catchuptest/heads.go
++++ b/packages/envoy/internal/catchup/catchuptest/heads.go
+@@ -53,6 +53,9 @@
+ 	return []jetstream.SubjectTransformConfig{
+ 		{Source: "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + ".*.*", Destination: native.ContextPrefix + "{{wildcard(1)}}.{{wildcard(2)}}"},
+ 		{Source: native.ContextSyncKeySubject, Destination: native.ContextSyncSubject},
++		// Probe: the source also takes the generation keys, so ENVOY_NOTIFICATIONS holds a copy of
++		// each.
++		{Source: "$KV." + native.ContextRecordsBucket + "." + listenerwire.CatchupGenerationKeyToken + ".>", Destination: "notifications.generation-key-copy.>"},
+ 	}
+ }
+ 

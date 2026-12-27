@@ -1,0 +1,29 @@
+diff -ru a/packages/envoy/internal/catchup/transfer.go b/packages/envoy/internal/catchup/transfer.go
+--- a/packages/envoy/internal/catchup/transfer.go	2026-12-25 13:01:02.606017228 +0000
++++ b/packages/envoy/internal/catchup/transfer.go	2026-12-25 13:01:06.839006525 +0000
+@@ -7,6 +7,7 @@
+ 	"fmt"
+ 	"slices"
+ 	"strings"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+@@ -209,6 +210,8 @@
+ 	return activated, err
+ }
+ 
++var activationsForControl atomic.Uint64
++
+ type keyVerdict int
+ 
+ const (
+@@ -313,7 +316,7 @@
+ 		return &activation{
+ 			transfer: listenerwire.CatchupHeadTransfer{ID: key.TransferID, Start: key.Commit.Start, FloorUnknown: key.Commit.FloorUnknown()},
+ 			followed: followed,
+-			latch:    listenerwire.CatchupSlotLatch{Transfer: key.TransferID, Place: seen.place},
++			latch:    listenerwire.CatchupSlotLatch{Transfer: key.TransferID, Place: activationsForControl.Add(1)},
+ 		}, nil, nil
+ 	}
+ }

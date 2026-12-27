@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -75,6 +75,7 @@
+ 	source    string
+ 	sourceErr error
+ 	sourceAt  time.Time
++	phantom   int64
+ }
+ 
+ type keySighting struct {
+@@ -143,7 +144,7 @@
+ 	for _, sg := range k.held {
+ 		sum += sg.share
+ 	}
+-	return sum
++	return sum + k.phantom
+ }
+ 
+ func (s *Service) sightKey(sid string, gate profileGate, seen keySeen, mismatch bool) {
+@@ -370,6 +371,9 @@
+ 		sg.due = readAfter(s.keyWindow)
+ 		return keyReadFailed, nil
+ 	case !read.sameMove || !read.mismatch:
++		if !sg.counted && sg.share == 1 {
++			s.keys.phantom++
++		}
+ 		if during == nil {
+ 			delete(s.keys.held, sid)
+ 		} else {

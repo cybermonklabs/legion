@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1127,7 +1127,7 @@
+ 					live = true
+ 					break
+ 				}
+-				if _, err := s.storeReadFence(ctx, conn, confirmed); err != nil {
++				if _, err := s.storeReadFence(ctx, conn, head{sid: confirmed.sid, cid: confirmed.cid}); err != nil {
+ 					return err
+ 				}
+ 				gone, err := p.deleteKey(ctx, conn, k)
+@@ -1783,7 +1783,7 @@
+ 			}
+ 			continue
+ 		}
+-		if _, err := p.c.s.storeReadFence(ctx, conn, confirmed); err != nil {
++		if _, err := p.c.s.storeReadFence(ctx, conn, head{sid: confirmed.sid, cid: confirmed.cid}); err != nil {
+ 			if ckey, keyErr := native.ContextCkey(sid, cid); keyErr == nil {
+ 				p.meetAgain[ckey] = named
+ 			}

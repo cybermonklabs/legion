@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -189,9 +189,7 @@
+ 		return err
+ 	}
+ 	_ = p.steps(ctx)
+-	if err := p.collectOrphans(ctx); err != nil {
+-		c.s.logger.Warn("catch-up's collection pass leaves orphan index keys to the next pass", "error", err)
+-	}
++	_ = p.collectOrphans(ctx)
+ 	for _, sid := range slices.Sorted(maps.Keys(p.sessions)) {
+ 		conn, err := p.attempt()
+ 		if err != nil {

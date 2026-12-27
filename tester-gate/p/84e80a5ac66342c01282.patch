@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/context_endpoint.go
++++ b/packages/envoy/internal/catchup/context_endpoint.go
+@@ -104,6 +104,13 @@
+ 			return "", nil, refusedWith(listenerwire.CatchupRefusalBadRequest)
+ 		}
+ 		if hashed, err := native.ContextID(sid, request.Scope, request.ReadOnly, request.Projects); err != nil || hashed != cid {
++			if parts, err := listenerwire.EncodeCatchupAuthorityParts(sid, request.Scope, request.ReadOnly, request.Projects); err == nil {
++				if key, err := native.ContextAuthorityKey(sid, cid, 1); err == nil {
++					if conn, err := s.pinned(); err == nil {
++						_ = s.ensureKey(ctx, conn, sid, cid, key, parts[0], 0)
++					}
++				}
++			}
+ 			return request.Change, nil, contextRule(native.ContextRefusalAuthorityMismatch)
+ 		}
+ 		if refusal := topicRefusal(sid, request.Topics); refusal != nil {

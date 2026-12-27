@@ -1,0 +1,38 @@
+--- a/packages/envoy/internal/catchup/retirements.go
++++ b/packages/envoy/internal/catchup/retirements.go
+@@ -95,7 +95,7 @@
+ 		}
+ 		if h.change() == change && h.value.Retirement != nil &&
+ 			h.value.Retirement.Term == request.Term && h.value.Retirement.Revision == request.Revision {
+-			landed, err := s.awaitLanding(ctx, conn, h, landingRetirement)
++			landed, err := s.awaitLanding(ctx, conn, h, landingStep2)
+ 			if err != nil {
+ 				return err
+ 			}
+@@ -110,7 +110,7 @@
+ 		case h.revision > request.Revision || h.value == nil || h.value.Status != listenerwire.CatchupStatusRegistered:
+ 			return nil
+ 		}
+-		landed, err := s.awaitLanding(ctx, conn, h, landingRetirement)
++		landed, err := s.awaitLanding(ctx, conn, h, landingStep2)
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -126,7 +126,7 @@
+ 				return err
+ 			}
+ 			h = confirmed
+-			if _, err := s.awaitLanding(ctx, conn, h, landingRetirement); err != nil {
++			if _, err := s.awaitLanding(ctx, conn, h, landingStep2); err != nil {
+ 				return err
+ 			}
+ 		}
+@@ -148,7 +148,7 @@
+ 			return fmt.Errorf("commit owner retirement: %w", err)
+ 		}
+ 		h.value, h.revision = &value, revision
+-		landed, err = s.awaitLanding(ctx, conn, h, landingRetirement)
++		landed, err = s.awaitLanding(ctx, conn, h, landingStep2)
+ 		if err != nil {
+ 			return err
+ 		}

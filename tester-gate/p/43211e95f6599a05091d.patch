@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -587,9 +587,9 @@
+ 				return listenerwire.CatchupRegisterResult{}, err
+ 			}
+ 			continue
+-		case found && c.class.Kind == ClassRegistered:
++		case found && (c.class.Kind == ClassRegistered || h.value != nil && h.value.Lost != ""):
+ 			resolved := c.class.Pair
+-			if reg.ID != h.value.Registration.ID {
++			if reg.ID != h.value.Registration.ID || c.class.Kind != ClassRegistered {
+ 				resolved, err = s.foundPair(ctx, conn, h, reg)
+ 				if err = s.fencedUnknown(ctx, conn, h, err); errors.Is(err, errHeadMoved) {
+ 					continue

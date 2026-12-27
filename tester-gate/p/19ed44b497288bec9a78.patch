@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/senderbudget/budget.go
++++ b/packages/envoy/internal/senderbudget/budget.go
+@@ -205,7 +205,9 @@
+ 		return
+ 	}
+ 	r.balance += gained
+-	r.refilledAt = r.refilledAt.Add(time.Duration(gained) * b.every)
++	if gained > 0 {
++		r.refilledAt = now
++	}
+ }
+ 
+ // retryAfter is how long until r, brought to now with an empty balance, holds one message again if

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/catchuptest/writer.go
++++ b/packages/envoy/internal/catchup/catchuptest/writer.go
+@@ -352,7 +352,7 @@
+ 		config.Metadata = map[string]string{}
+ 	}
+ 	config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+record.StreamID] = string(raw)
+-	w.setIdentity(config, record.StreamID)
++	w.setIdentity(config, config.Metadata[consumernames.StreamIdentityMetadataKey])
+ }
+ 
+ // setIdentity gives the stream that config declares the identity identity under the metadata key

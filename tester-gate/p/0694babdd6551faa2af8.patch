@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup_generated.go
++++ b/packages/envoy/listenerwire/catchup_generated.go
+@@ -2030,7 +2030,7 @@
+ 		{json: "stream_id", goName: "StreamID", kind: catchupStreamID},
+ 		{json: "restored_through", goName: "RestoredThrough", kind: catchupCount, min: 0, max: 9007199254740991},
+ 		{json: "epoch", goName: "Epoch", kind: catchupCount, min: 1, max: 9007199254740991},
+-		{json: "sync_completed", goName: "SyncCompleted", kind: catchupBool},
++		{json: "sync_completed", goName: "SyncCompleted", kind: catchupBool, optional: true},
+ 		{json: "replaced_stream_id", goName: "ReplacedStreamID", kind: catchupStreamID, optional: true},
+ 		{json: "landed_through", goName: "LandedThrough", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
+ 		{json: "started_at", goName: "StartedAt", kind: catchupTime, optional: true},

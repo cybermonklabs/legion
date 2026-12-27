@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1671,6 +1671,12 @@
+ 	if h.value != nil {
+ 		value := h.kept()
+ 		value.Collect = collect
++		if registration := &value.Registration; registration.ContextRetirementPair != nil && registration.Witness != nil {
++			birth, witness := *registration.ContextRetirementPair, *registration.Witness
++			birth.Seq++
++			witness.Seq++
++			registration.ContextRetirementPair, registration.Witness = &birth, &witness
++		}
+ 		err = try(func(ctx context.Context) error {
+ 			var err error
+ 			recorded.revision, err = p.c.s.writeHead(ctx, conn, h, value, writeCollection)

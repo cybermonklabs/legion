@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/observed.go
++++ b/packages/envoy/internal/catchup/observed.go
+@@ -248,7 +248,7 @@
+ 	for next := after + 1; next <= end; {
+ 		msg, err := s.nextStored(ctx, conn, native.MailboxStream, filter, next, ReadMissMailbox)
+ 		if errors.Is(err, bus.ErrNoMessage) {
+-			return nil, nil
++			panic("probe: the aged-out branch of the oldest-owed age")
+ 		}
+ 		if err != nil {
+ 			return nil, fmt.Errorf("read %s from %d: %w", filter, next, err)

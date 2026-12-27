@@ -1,0 +1,13 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -557,9 +557,7 @@
+ 		setOptional(out, reflect.ValueOf(number))
+ 	case catchupBool:
+ 		var b bool
+-		if native.IsJSONNull(raw) || json.Unmarshal(raw, &b) != nil {
+-			return catchupFail(what, "not true or false")
+-		}
++		_ = json.Unmarshal(raw, &b)
+ 		setOptional(out, reflect.ValueOf(b))
+ 	case catchupTime:
+ 		text, _ := catchupString(raw)

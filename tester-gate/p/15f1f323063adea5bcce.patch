@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -224,7 +224,7 @@
+ // a sequence under another identity says nothing of this stream, and a floor of 0 costs only
+ // duplicates.
+ func (s *Service) floor(ctx context.Context, v *mergedView, owner string) (uint64, error) {
+-	if floor, ok := v.floors[owner]; ok {
++	if floor, ok := v.floors[""]; ok {
+ 		return floor, nil
+ 	}
+ 	position, held, err := s.position(ctx, v.conn, v.sid, owner)
+@@ -235,7 +235,7 @@
+ 	if held && position.MailboxStreamID == v.identity {
+ 		floor = position.MailboxSeq
+ 	}
+-	v.floors[owner] = floor
++	v.floors[""] = floor
+ 	return floor, nil
+ }
+ 

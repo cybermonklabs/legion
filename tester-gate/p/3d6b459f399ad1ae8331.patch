@@ -1,0 +1,22 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1304,7 +1304,7 @@
+     }
+     onlyWhen(what, out, "newest_change", flagged, flagged);
+     const transferred = "transfer" in out || "session_transfer" in out;
+-    onlyWhen(what, out, "follows", transferred, transferred);
++    onlyWhen(what, out, "follows", true, transferred);
+     onlyWhen(
+       what,
+       fields,
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1212,7 +1212,7 @@
+ 		if err := onlyWhen(what, "newest_change", v.NewestChange != "", flagged, flagged); err != nil {
+ 			return err
+ 		}
+-		if err := onlyWhen(what, "follows", v.Follows != nil, transferred, transferred); err != nil {
++		if err := onlyWhen(what, "follows", v.Follows != nil, true, transferred); err != nil {
+ 			return err
+ 		}
+ 		_, topics := fields["transfer_topics"]

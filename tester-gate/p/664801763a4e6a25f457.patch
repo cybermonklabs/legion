@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/fence.go
++++ b/packages/envoy/internal/catchup/fence.go
+@@ -201,8 +201,10 @@
+ 			s.contextStoreUnanswered(ctx, []string{subject})
+ 		}
+ 		switch {
+-		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectInFlight), errors.Is(err, bus.ErrSubjectExists), errors.Is(err, bus.ErrUnacknowledged):
++		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectInFlight), errors.Is(err, bus.ErrSubjectExists):
+ 			continue
++		case errors.Is(err, bus.ErrUnacknowledged):
++			return nil
+ 		case err != nil:
+ 			return fmt.Errorf("store the key %s: %w", key, err)
+ 		}

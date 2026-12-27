@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/slots_live_test.go
++++ b/packages/envoy/internal/catchup/slots_live_test.go
+@@ -444,7 +444,7 @@
+ // onlySelf has a replica's seam drop every ping answer but its own.
+ func onlySelf(s *slotSeam, _ *replicaConfig) { s.onlySelf = true }
+ 
+-const rolloutPingWait = 200 * time.Millisecond
++const rolloutPingWait = catchup.SlotRenewal
+ 
+ func rolloutPings(_ *slotSeam, config *replicaConfig) {
+ 	config.configure = func(c *catchup.Config) { catchup.SetSlotPingWait(c, rolloutPingWait) }

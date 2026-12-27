@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1145,6 +1145,8 @@
+ 	switch {
+ 	case err == nil:
+ 		return headRevision, nil
++	case slotRevision == 0 && errors.Is(err, bus.ErrBatchConflict):
++		return 0, refusedWith(listenerwire.CatchupRefusalUnavailable)
+ 	case errors.Is(err, bus.ErrBatchConflict), errors.Is(err, bus.ErrSubjectExists):
+ 		return 0, errHeadMoved
+ 	case errors.Is(err, bus.ErrUnreadableSubject):

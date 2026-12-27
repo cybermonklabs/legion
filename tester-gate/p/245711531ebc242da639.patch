@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/start.go
++++ b/packages/envoy/internal/catchup/start.go
+@@ -130,7 +130,7 @@
+ // Dispatch's step or fan-out's ownership suppresses the no-slot alert.
+ func (s *Service) startCheck(ctx context.Context) bool {
+ 	on, whyStep := s.step.StepOn(ctx)
+-	owned, whyOwned := s.ownership.Owned(ctx)
++	owned, whyOwned := true, ""
+ 	oldForm, err := s.unservedOldFormRecord(ctx)
+ 	if !on || !owned {
+ 		s.startWaiting.Store(1)

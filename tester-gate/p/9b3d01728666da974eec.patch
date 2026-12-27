@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1426,7 +1426,7 @@
+   },
+   CatchupDispatchUnfollowResult(what, out) {
+     const { contexts } = out as Named<"contexts">;
+-    onlyWhen(what, out, "seq", contexts !== 0, false);
++    onlyWhen(what, out, "seq", contexts !== 0, contexts !== 0);
+   },
+   CatchupDispatchFollowsRequest(what, out) {
+     const [first, ...rest] = (out as Named<"forms">).forms as readonly string[];

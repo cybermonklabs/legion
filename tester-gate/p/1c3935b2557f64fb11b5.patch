@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/start.go
++++ b/packages/envoy/internal/catchup/start.go
+@@ -61,7 +61,7 @@
+ 
+ func (d dispatchHealthStep) StepOn(ctx context.Context) (bool, string) {
+ 	if d.url == "" {
+-		return false, DispatchHealthURLSetting + " is unset"
++		return true, ""
+ 	}
+ 	ctx, cancel := context.WithTimeout(ctx, dispatchHealthWait)
+ 	defer cancel()

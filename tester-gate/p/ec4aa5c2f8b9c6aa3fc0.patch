@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -335,6 +335,13 @@
+ 	unchanged.Clock = s.now()
+ 	unchanged.Again = listenerwire.CatchupResolutionAgain{HeadRevision: read.ev.HeadRevision, Notifications: read.ev.History.Identity, Generation: read.ev.Generation}
+ 	reach(unchanged, records)
++	for from := max(1, read.ev.FirstSeq); from <= records.last; {
++		got, found, err := records.Next(from)
++		if err != nil || !found {
++			break
++		}
++		from = got.Seq + 1
++	}
+ 	records.ended = true
+ 	read.ev.Clock = s.now()
+ 	if records.failure != nil {

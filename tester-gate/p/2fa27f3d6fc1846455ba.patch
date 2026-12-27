@@ -1,0 +1,10 @@
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -676,6 +676,7 @@
+ 			jsAPI + "CONSUMER.CREATE." + bus.Stream + ".>",
+ 			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + ".>",
+ 			jsAck + bus.Stream + ".>",
++			"envoy.catchup.v1.unfollow.session.>",
+ 			githubRateLane,
+ 		},
+ 		Subscribe: []string{

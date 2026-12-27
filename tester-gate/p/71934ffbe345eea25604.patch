@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/recovery.go
++++ b/packages/envoy/listenerwire/recovery.go
+@@ -117,7 +117,7 @@
+ }
+ 
+ func validRecoveryID(id string, maxBytes int) bool {
+-	return id != "" && len(id) <= maxBytes && utf8.ValidString(id) &&
++	return len(id) <= maxBytes && utf8.ValidString(id) &&
+ 		!strings.ContainsFunc(id, func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsGraphic(r) })
+ }
+ 

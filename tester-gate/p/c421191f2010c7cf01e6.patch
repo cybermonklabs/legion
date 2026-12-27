@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/claim.go
++++ b/packages/envoy/internal/catchup/claim.go
+@@ -145,7 +145,7 @@
+ 	case ok:
+ 		return kept, nil
+ 	case !mine:
+-		return scan.wait(ctx)
++		return s.scanClaim(ctx, conn, stream, identity, subject, x, q)
+ 	}
+ 	result, err := s.scanClaim(ctx, conn, stream, identity, subject, x, q)
+ 	s.claims.end(key, scan, result, err, info.FirstSequence)

@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/internal/catchup/start.go b/packages/envoy/internal/catchup/start.go
+--- a/packages/envoy/internal/catchup/start.go
++++ b/packages/envoy/internal/catchup/start.go
+@@ -8,6 +8,7 @@
+ 	"net/http"
+ 	"time"
+ 
++	"github.com/sjawhar/envoy/internal/bus"
+ 	fanoutready "github.com/sjawhar/envoy/internal/fanout/readiness"
+ 	"github.com/sjawhar/envoy/internal/serviceboot"
+ 	"github.com/sjawhar/envoy/listenerwire"
+@@ -160,7 +161,7 @@
+ 	ctx, cancel := context.WithTimeout(ctx, requestWait)
+ 	defer cancel()
+ 	served, err := conn.ReadKeyFromLeader(ctx, native.ContextRecordsBucket, listenerwire.CatchupServedKey)
+-	if err != nil || isServedMarker(served) {
++	if err != nil || served.Kind == bus.LeaderPut || served.Kind == bus.LeaderServerWritten {
+ 		return "", err
+ 	}
+ 	bucket, err := conn.StreamStatus(ctx, contextRecordsStream, "")

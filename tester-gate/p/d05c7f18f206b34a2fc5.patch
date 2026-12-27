@@ -1,0 +1,12 @@
+diff -ru a/packages/envoy/internal/catchup/tail.go b/packages/envoy/internal/catchup/tail.go
+--- a/packages/envoy/internal/catchup/tail.go	2026-12-25 13:01:02.557017352 +0000
++++ b/packages/envoy/internal/catchup/tail.go	2026-12-25 13:01:05.505009898 +0000
+@@ -202,7 +202,7 @@
+ }
+ 
+ func restoresLatch(key native.Transfer, latch *listenerwire.CatchupSlotLatch) bool {
+-	if key.State != native.TransferActivated || key.Commit == nil {
++	if key.Commit == nil {
+ 		return false
+ 	}
+ 	return latch == nil || latch.Transfer != key.TransferID && latch.Place < key.Commit.Transition.Place

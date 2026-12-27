@@ -1,0 +1,12 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1117,9 +1117,6 @@
+   },
+   CatchupDeadLetterRecord(what, out) {
+     sessionMailbox(what, (out as Named<"mailbox_subject">).mailbox_subject as string);
+-    if (form(out, "notice_subject", "notice_nonce") === "partial") {
+-      fail(what, "notice_subject and notice_nonce come together");
+-    }
+   },
+   CatchupDeadLetterNotice(what, out) {
+     sessionMailbox(what, (out as Named<"mailbox_subject">).mailbox_subject as string);

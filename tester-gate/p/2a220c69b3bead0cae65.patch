@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/catchup/tail.go b/packages/envoy/internal/catchup/tail.go
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -31,10 +31,7 @@
+ 	}
+ 	ctx, cancel := context.WithTimeout(ctx, s.settings.RequestTime)
+ 	defer cancel()
+-	conn, err := s.pinned()
+-	if err != nil {
+-		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+-	}
++	conn := s.store
+ 	if err := s.refuseContextHold(ctx, conn, sid, cid); err != nil {
+ 		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+ 	}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -276,7 +276,7 @@
+ 		if err != nil {
+ 			return landing{}, s.landingEnded(ctx, wait, err)
+ 		}
+-		current := held && epoch.current(last)
++		current := held
+ 		switch {
+ 		case current && !last.marker && last.revision == h.revision:
+ 			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{seq: last.seq, last: last.seq, anchor: landingAnchor{identity: epoch.notifications, seq: last.seq}, origin: epoch.origin})

@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/testnats/catchup_cluster.go
++++ b/packages/envoy/internal/testnats/catchup_cluster.go
+@@ -637,14 +637,10 @@
+ 		static = append(static, session.Public)
+ 	}
+ 	for _, pair := range config.SessionContexts {
+-		live, err := native.SessionLiveSubject(pair.SessionID, pair.ContextID)
+-		if err != nil {
+-			t.Fatalf("a catch-up cluster's session context: %v", err)
+-		}
+ 		user := c.contexts[pair]
+ 		sessions = append(sessions, userEntry(user.Public,
+-			[]string{catchupSessionRequests + pair.SessionID + "." + pair.ContextID, contracts.AgentSubject("*", pair.SessionID)},
+-			[]string{live, user.InboxPrefix + ".>"}))
++			[]string{catchupSessionRequests + pair.SessionID + ".>", contracts.AgentSubject("*", pair.SessionID)},
++			[]string{native.SessionLivePrefix + pair.SessionID + ".>", native.SessionInboxPrefix + pair.SessionID + ".>"}))
+ 		static = append(static, user.Public)
+ 	}
+ 	authUsers := make([]string, len(static))

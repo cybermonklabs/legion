@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/settings.go
++++ b/packages/envoy/internal/catchup/settings.go
+@@ -70,7 +70,7 @@
+ const (
+ 	defaultHealthPort = 8080
+ 	// minContextCap is the parent design's "at least two simultaneous contexts".
+-	minContextCap      = 2
++	minContextCap      = 1
+ 	defaultReadBound   = 5 * time.Minute
+ 	defaultMaxQueueAge = 5 * time.Minute
+ 	minMaxQueueAge     = time.Second

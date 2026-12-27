@@ -1,0 +1,25 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -575,13 +575,21 @@
+ 
+ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.SubjectMessage, carry bool) error {
+ 	seq := msg.Sequence
++	stored := msg.Header
++	if _, ok := stored[native.HeaderGapContext]; ok {
++		stored = make(map[string][]string, len(msg.Header))
++		for name, values := range msg.Header {
++			stored[name] = values
++		}
++		stored[native.HeaderGapContext] = []string{f.request.ContextID}
++	}
+ 	built := native.ServiceFrame{
+ 		Kind: native.FrameKindCatchup,
+ 		Stored: native.StoredCopy{
+ 			Subject:  msg.Subject,
+ 			Sequence: seq,
+ 			StoredAt: msg.Time,
+-			Headers:  msg.Header,
++			Headers:  stored,
+ 		},
+ 		ReadStreamID: f.identity,
+ 		RequestID:    f.request.Request.RequestID,

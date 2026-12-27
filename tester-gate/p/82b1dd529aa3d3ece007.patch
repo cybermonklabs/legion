@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/transfer.go b/packages/envoy/internal/catchup/transfer.go
+--- a/packages/envoy/internal/catchup/transfer.go
++++ b/packages/envoy/internal/catchup/transfer.go
+@@ -335,7 +335,7 @@
+ 			return nil, bus.StreamStatus{}, fmt.Errorf("read the topic key %s: %w", key, err)
+ 		}
+ 		if read == keyUnlisted {
+-			return nil, bus.StreamStatus{}, fmt.Errorf("the topic key %s, which the listing of transfer %s named, read as no message", key, transferID)
++			continue
+ 		}
+ 		if read == keyMarker {
+ 			continue

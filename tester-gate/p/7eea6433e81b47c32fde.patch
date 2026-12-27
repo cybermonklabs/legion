@@ -1,0 +1,22 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1302,7 +1302,7 @@
+     for (const key of ["transfer", "place", "accepted", "session_transfer", "session_place"]) {
+       onlyWhen(what, out, key, flagged, false);
+     }
+-    onlyWhen(what, out, "newest_change", flagged, flagged);
++    onlyWhen(what, out, "newest_change", true, flagged);
+     const transferred = "transfer" in out || "session_transfer" in out;
+     onlyWhen(what, out, "follows", transferred, transferred);
+     onlyWhen(
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1209,7 +1209,7 @@
+ 		}
+ 		flagged := v.RegistrationSet != nil && *v.RegistrationSet
+ 		transferred := v.Transfer != nil || v.SessionTransfer != ""
+-		if err := onlyWhen(what, "newest_change", v.NewestChange != "", flagged, flagged); err != nil {
++		if err := onlyWhen(what, "newest_change", v.NewestChange != "", true, flagged); err != nil {
+ 			return err
+ 		}
+ 		if err := onlyWhen(what, "follows", v.Follows != nil, transferred, transferred); err != nil {

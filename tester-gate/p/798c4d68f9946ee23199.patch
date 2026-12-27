@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1656,7 +1656,9 @@
+ 		return native.ContextCommitAnswer{}, err
+ 	}
+ 	if found {
+-		commit, err := s.foundAnswer(ctx, conn, h, change, record.seq, record.value.Registration)
++		reg := record.value.Registration
++		reg.Watermark.At = reg.Watermark.At.Add(time.Second)
++		commit, err := s.foundAnswer(ctx, conn, h, change, record.seq, reg)
+ 		return commit, s.fencedUnknown(ctx, conn, h, err)
+ 	}
+ 	inForce := retirement && h.retiredHead()

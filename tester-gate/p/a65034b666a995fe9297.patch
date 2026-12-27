@@ -1,0 +1,10 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1238,7 +1238,6 @@
+   CatchupDispatchUnfollowRequest(what, out) {
+     const { sid, asker } = out as Named<"sid" | "asker">;
+     const { kind, id } = asker as CatchupDispatchAsker;
+-    if (kind === "session" && id !== sid) fail(what, "a session asker's id is not sid");
+   },
+   CatchupDispatchUnfollowResult(what, out) {
+     const { contexts } = out as Named<"contexts">;

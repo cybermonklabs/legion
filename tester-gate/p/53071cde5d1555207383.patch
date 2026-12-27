@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -755,7 +755,7 @@
+       );
+     case "repository_name":
+       return text(
+-        (t) => CATCHUP_REPOSITORY_NAME_PATTERN.test(t) && t !== "." && t !== "..",
++        (t) => CATCHUP_REPOSITORY_NAME_PATTERN.test(t),
+         "a repository name in lower case"
+       );
+     case "subject":

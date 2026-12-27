@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1547,7 +1547,7 @@
+ 		}
+ 		value := h.kept()
+ 		value.StatusBefore, value.Follows = value.Status, after
+-		value.Change = listenerwire.CatchupHeadChange{ID: change, Identity: listenerwire.CatchupHeadIdentity{Origin: decided.c.landed.origin}, Kind: kind, Topics: touches(before, after, selected)}
++		value.Change = listenerwire.CatchupHeadChange{ID: change, Identity: listenerwire.CatchupHeadIdentity{Origin: decided.c.landed.origin}, Kind: kind, Topics: append(slices.Clone(h.value.Change.Topics), touches(before, after, selected)...)}
+ 		value.Retirement, value.Collect = nil, nil
+ 		if commit, done, err := s.commitChange(ctx, conn, h, value, writeOrdinary, &decided.c.class.Pair); err != nil || done {
+ 			return commit, err

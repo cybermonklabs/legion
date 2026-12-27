@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -216,7 +216,7 @@
+ 		reg := c.head.value.Registration
+ 		answer.Transfer, answer.Place, answer.Accepted = reg.Transfer, reg.Place, sortedDigests(reg.Accepted)
+ 	}
+-	if answer.SessionTransfer == "" || answer.Transfer != nil {
++	if answer.SessionTransfer == "" || answer.Transfer != nil || c.head.retiredHead() {
+ 		return nil
+ 	}
+ 	if held && key.TransferID == answer.SessionTransfer && key.Commit != nil &&

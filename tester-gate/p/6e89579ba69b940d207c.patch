@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -619,7 +619,7 @@
+ 				a.topics[k.digest] = topic
+ 			}
+ 		}
+-		if now.Sub(msg.Time) <= p.c.refreshAge {
++		if now.Sub(msg.Time) <= p.c.refreshAge && !strings.Contains(msg.Subject, "."+native.ContextStagedKeyToken+".") {
+ 			a.young++
+ 			continue
+ 		}
+@@ -980,7 +980,7 @@
+ 				}
+ 				continue
+ 			}
+-			if a.scanned.Sub(k.at) <= p.c.deleteAge {
++			if a.scanned.Sub(k.at) <= p.c.deleteAge && k.kind != native.ContextStagedKeyToken {
+ 				kept++
+ 				continue
+ 			}
+@@ -989,7 +989,7 @@
+ 			case err != nil:
+ 				return err
+ 			case !held:
+-			case again.revision != k.revision || now.Sub(again.at) <= p.c.deleteAge:
++			case again.revision != k.revision || now.Sub(again.at) <= p.c.deleteAge && k.kind != native.ContextStagedKeyToken:
+ 				kept++
+ 			default:
+ 				chosen = append(chosen, again)

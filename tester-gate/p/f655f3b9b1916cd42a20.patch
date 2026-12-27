@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -854,7 +854,7 @@
+ 	if err != nil {
+ 		return head{}, err
+ 	}
+-	revision, err := s.createIfAbsent(ctx, conn, contextRecordsStream, keyPrefix()+key, kindCreation, func(ctx context.Context, expected uint64) (uint64, error) {
++	revision, err := func(write func(context.Context, uint64) (uint64, error)) (uint64, error) { return write(ctx, h.revision) }(func(ctx context.Context, expected uint64) (uint64, error) {
+ 		if expected != h.revision {
+ 			return 0, errHeadMoved
+ 		}

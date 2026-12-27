@@ -1,0 +1,13 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1095,10 +1095,6 @@
+ 		if v.Kind == CatchupAskerPerson && len(v.ID) > CatchupDispatchPersonIDMaxBytes {
+ 			return catchupFail(what, "a person's id past %d bytes", CatchupDispatchPersonIDMaxBytes)
+ 		}
+-	case *CatchupDispatchUnfollowRequest:
+-		if v.Asker.Kind == CatchupAskerSession && v.Asker.ID != v.SessionID {
+-			return catchupFail(what, "a session asker's id is not sid")
+-		}
+ 	case *CatchupDispatchUnfollowResult:
+ 		return onlyWhen(what, "seq", v.Seq != nil, v.Contexts != 0, false)
+ 	case *CatchupDispatchFollowsPage:

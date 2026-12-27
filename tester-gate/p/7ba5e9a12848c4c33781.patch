@@ -1,0 +1,25 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -161,7 +161,7 @@
+ 
+ func (r *rateSlots) coveredLocked(slot int, at time.Duration) bool {
+ 	held := r.slots[slot]
+-	return held.phase == slotHeld && at-held.acked < slotCutoff
++	return held.phase == slotHeld
+ }
+ 
+ // covers reports whether the replica covers any slot at at.
+@@ -371,12 +371,10 @@
+ 	if r.round != nil {
+ 		pending(r.round.due)
+ 	}
+-	for i, held := range r.slots {
++	for _, held := range r.slots {
+ 		switch {
+ 		case held.phase == slotAfterCreate || held.phase == slotAfterRead:
+ 			pending(held.due)
+-		case r.coveredLocked(i, now):
+-			next = min(next, held.acked+slotCutoff)
+ 		}
+ 	}
+ 	return max(next-now, 0)

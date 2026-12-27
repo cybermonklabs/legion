@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/senderbudget/budget.go
++++ b/packages/envoy/internal/senderbudget/budget.go
+@@ -298,6 +298,9 @@
+ 	case !sent, errors.Is(err, bus.ErrUnreadableSubject), errors.Is(err, bus.ErrStreamRefused):
+ 		return false, fmt.Errorf("senderbudget: write the budget of %s: %w", sender, err)
+ 	}
++	if held, readErr := b.client.LastBySubject(ctx, budgetStream, msg.Subject); readErr == nil && held.Sequence != last {
++		return false, fmt.Errorf("senderbudget: write the budget of %s: %w", sender, err)
++	}
+ 	if failedAtOnce {
+ 		pause := time.NewTimer(retryPause)
+ 		select {

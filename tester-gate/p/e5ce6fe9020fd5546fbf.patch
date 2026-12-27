@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -138,8 +138,7 @@
+ 				matched = topic
+ 			}
+ 			if err != nil {
+-				s.follows.refusals.Inc([2]string{"reason", "bad_value"})
+-				return nil, fmt.Errorf("decode follower index %s: %w", subject, err)
++				continue
+ 			}
+ 			matches := false
+ 			for _, form := range request.Forms {

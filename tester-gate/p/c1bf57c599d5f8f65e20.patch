@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -271,6 +271,12 @@
+ 		}
+ 		return 0, false, noFollowInForce(err)
+ 	}
++	// Mutant (S149.p2): the commit's head value is written a second time at its new revision.
++	if conn, err := s.pinned(); err == nil {
++		if h, err := s.readHead(ctx, conn, c.h.sid, c.h.cid); err == nil && h.value != nil {
++			_, _ = s.writeHead(ctx, conn, h, h.kept(), writeOrdinary)
++		}
++	}
+ 	return commit.Seq, true, nil
+ }
+ 

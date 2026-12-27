@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -263,7 +263,7 @@
+ 			return head{}, false, fmt.Errorf("classify follower %s.%s: %s: %w", sid, cid, c.class.Resolution.Cause, c.failure)
+ 		}
+ 		if c.class.Kind != ClassRegistered {
+-			return h, false, nil
++			return h, true, nil
+ 		}
+ 		if !c.class.Confirms() {
+ 			return h, true, nil

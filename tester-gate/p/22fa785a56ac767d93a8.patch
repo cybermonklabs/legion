@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -369,6 +369,11 @@
+ 		s.retirementRecordFaults.Inc()
+ 		s.logger.Warn("catch-up's collection pass found a retirement's own record gone from ENVOY_NOTIFICATIONS before its age", "session", a.sid, "context", a.cid, "origin", commit.origin, "revision", commit.revision)
+ 	}
++	if !decided.due {
++		if _, err := conn.PutKey(ctx, native.ContextRecordsBucket, "t."+a.ckey, []byte(reads.serverTime.Format(time.RFC3339Nano))); err != nil {
++			return retirementDating{}, err
++		}
++	}
+ 	return retirementDating{retirementDecision: decided, sync: sync}, reads.unlisted
+ }
+ 

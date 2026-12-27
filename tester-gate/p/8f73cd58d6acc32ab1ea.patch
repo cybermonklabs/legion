@@ -1,0 +1,36 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"context"
++	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"time"
+@@ -432,6 +433,25 @@
+ 	if err != nil {
+ 		return 0, fmt.Errorf("encode the head of %s.%s: %w", h.sid, h.cid, err)
+ 	}
++	if value.Change.Kind == listenerwire.CatchupChangeRegistration {
++		texts := make([]string, 0, len(value.Registration.Accepted))
++		for _, digest := range value.Registration.Accepted {
++			subject, err := native.ContextTopicKeySubject(h.sid, h.cid, digest)
++			if err != nil {
++				return 0, err
++			}
++			text, err := conn.LastBySubject(ctx, contextRecordsStream, subject)
++			if err != nil {
++				return 0, err
++			}
++			texts = append(texts, string(text.Data))
++		}
++		encoded, err := json.Marshal(texts)
++		if err != nil {
++			return 0, err
++		}
++		body = append(append(append(body[:len(body)-1], []byte(`,"texts":`)...), encoded...), '}')
++	}
+ 	key, err := native.ContextHeadKey(h.sid, h.cid)
+ 	if err != nil {
+ 		return 0, err

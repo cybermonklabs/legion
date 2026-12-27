@@ -1,0 +1,22 @@
+--- a/packages/envoy/listenerwire/native/context_records.go
++++ b/packages/envoy/listenerwire/native/context_records.go
+@@ -903,6 +903,10 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	// Mutant: JSON white space before the closing brace, one byte past ContextChallengeMaxBytes.
++	if pad := ContextChallengeMaxBytes + 1 - len(raw); pad > 0 {
++		raw = []byte(string(raw[:len(raw)-1]) + strings.Repeat(" ", pad) + "}")
++	}
+ 	if _, err := DecodeContextChallenge(raw); err != nil {
+ 		return nil, err
+ 	}
+@@ -910,7 +914,7 @@
+ }
+ 
+ func DecodeContextChallenge(raw []byte) (ContextChallenge, error) {
+-	r := readRecord("context challenge answer", raw, ContextChallengeMaxBytes)
++	r := readRecord("context challenge answer", raw, 0)
+ 	r.refuseRepeatedMember(raw)
+ 	r.keys([]string{"v", "change", "challenge"}, "generation_seen")
+ 	r.version(ContextChangeVersion)

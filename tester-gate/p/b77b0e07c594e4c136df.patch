@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -210,7 +210,7 @@
+ 		answer.SessionTransfer, answer.SessionPlace = slots.Latch.Transfer, &slots.Latch.Place
+ 	}
+ 	if held && restoresLatch(key, slots.Latch) {
+-		answer.SessionTransfer, answer.SessionPlace, answer.Restored = key.TransferID, &key.Commit.Transition.Place, new(true)
++		answer.SessionTransfer, answer.SessionPlace = key.TransferID, &key.Commit.Transition.Place
+ 	}
+ 	if c.head.value != nil && servesTexts(c) && c.head.value.Registration.Transfer != nil {
+ 		reg := c.head.value.Registration

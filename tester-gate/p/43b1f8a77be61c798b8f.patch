@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -830,7 +830,6 @@
+ // builder refuse it, so the runbook tells a kind this build does not frame from a damaged record.
+ func (s *Service) refusedItem(msg bus.SubjectMessage, refusal error) error {
+ 	s.copiesRefused.Inc()
+-	s.countReadMiss(ReadMissMailbox, ReadMissPersisting)
+ 	s.logger.Error("catch-up ends a read before a stored item its frame builder refuses", "stream", native.MailboxStream, "subject", msg.Subject, "seq", msg.Sequence, "headers", msg.Header, "error", refusal)
+ 	return fmt.Errorf("the frame builder refuses the item %d of %s in %s: %w", msg.Sequence, msg.Subject, native.MailboxStream, refusal)
+ }

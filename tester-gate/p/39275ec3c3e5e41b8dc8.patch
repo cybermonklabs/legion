@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/retirements.go
++++ b/packages/envoy/internal/catchup/retirements.go
+@@ -39,7 +39,7 @@
+ 	}
+ 	request, err := listenerwire.DecodeCatchup[listenerwire.CatchupOwnerRetirementRequest](delivery.Message.Data)
+ 	if err != nil {
+-		s.undecodableRetirements.Inc()
++		// Mutant (S32): the count of undecodable requests is not raised.
+ 		s.logger.Error("catch-up terminates an undecodable owner retirement", "sequence", delivery.Message.Sequence, "error", err)
+ 		return bus.Poison("invalid owner retirement")
+ 	}

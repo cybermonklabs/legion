@@ -1,0 +1,35 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -473,6 +473,7 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
+ 	chain := newMailboxChain(f.identity, f.start, f.replaced)
+ 	var window, pending, told []chainRecord
+ 	var windowBytes int64
++	var lookedUp uint64
+ 	send := func(through uint64) error {
+ 		defer func() { window, windowBytes = window[:0], 0 }()
+ 		decided := false
+@@ -489,5 +490,5 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
+ 			case out.first == 0:
+ 				pending = append(pending, record)
+-			case !decided && record.missing.seq > out.first:
++			case !decided && record.missing.seq > lookedUp:
+ 				told = append(told, record)
+ 			}
+@@ -517,7 +518,7 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
+ 			if f.replaced && first == 0 && out.first != 0 {
+ 				for _, kept := range append(pending, window[i+1:]...) {
+-					if kept.expired && kept.missing.seq > out.first {
++					if kept.expired && kept.missing.seq > lookedUp {
+ 						told = append(told, kept)
+ 					}
+ 				}
+ 				pending, decided = nil, true
+@@ -546,5 +547,8 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
+ 			if ctx.Err() != nil {
+ 				return s.endedOr(ctx, out, ctx.Err())
+ 			}
++			if lookedUp == 0 {
++				lookedUp = msg.Sequence
++			}
+ 			checked := chain.lastOn(msg.Subject)
+ 			step, err := s.chainStep(ctx, s.store, chain, msg)

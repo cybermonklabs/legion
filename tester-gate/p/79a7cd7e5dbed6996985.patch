@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -512,7 +512,11 @@
+ 		s.landingWaits.Inc([2]string{"path", string(path)})
+ 		s.landingSeconds.Observe(time.Since(started).Seconds())
+ 	}()
+-	wait, cancel := context.WithTimeout(ctx, s.settings.LandingWait)
++	limit := s.settings.LandingWait
++	if path == landingCollector {
++		limit *= 2
++	}
++	wait, cancel := context.WithTimeout(ctx, limit)
+ 	defer cancel()
+ 	ended := s.hooks.landingWaits(wait, path)
+ 	defer func() { ended(!done && err == nil) }()

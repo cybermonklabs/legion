@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/applied_pass.go
++++ b/packages/envoy/internal/catchup/applied_pass.go
+@@ -372,9 +372,12 @@
+ 	case err != nil:
+ 		return copyWalk{}, fmt.Errorf("read the newest copy of %s: %w", native.ControlPassSubject, err)
+ 	default:
+-		if walk.newest, err = readChained[listenerwire.CatchupPassRecord](ctx, s, conn, native.ControlStream, before.identity, native.ControlPassSubject, msg); err != nil {
+-			return copyWalk{}, err
++		record, err := listenerwire.DecodeCatchup[listenerwire.CatchupPassRecord](msg.Data)
++		if err != nil {
++			s.logger.Warn("catch-up read a copy that does not decode, and takes it as naming no project's read", "subject", native.ControlPassSubject, "seq", msg.Sequence, "error", err)
++			break
+ 		}
++		walk.newest = chainLink[listenerwire.CatchupPassRecord]{Newest: msg.Sequence, Seq: msg.Sequence, Record: record, Time: msg.Time}
+ 	}
+ 	if walk.newest.Seq != 0 {
+ 		walk.arrivals[walk.newest.Seq] = s.copyAnswered(ctx, walk.newest.Seq)

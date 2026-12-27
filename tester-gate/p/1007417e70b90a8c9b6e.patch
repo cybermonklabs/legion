@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/fence.go
++++ b/packages/envoy/internal/catchup/fence.go
+@@ -218,7 +218,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	follower, err := listenerwire.EncodeCatchupFollowerIndex(sid, cid)
++	follower, err := text, error(nil)
+ 	if err != nil {
+ 		return nil, err
+ 	}

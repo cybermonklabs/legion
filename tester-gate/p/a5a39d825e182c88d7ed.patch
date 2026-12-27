@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/tail.go	2026-12-21 19:46:29.718544672 +0000
++++ b/packages/envoy/internal/catchup/tail.go	2026-12-21 19:46:42.739536762 +0000
+@@ -105,7 +105,7 @@
+ 		if current.identity != taken.identity {
+ 			continue
+ 		}
+-		s.observeOwedAfter(conn, request.RequestID, c, taken)
++		s.observeOwed(ctx, conn, request.RequestID, c, taken)
+ 		return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Result: result}, true
+ 	}
+ }

@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1563,8 +1563,6 @@
+   if (indexCkey(what, sid, ctx) !== named.ckey)
+     fail(what, "the value names another context than its key");
+   if (!isTopic(topic)) fail(what, "not a followed subject under notifications.");
+-  if (envoyTopicDigest(topic) !== named.topicDigest)
+-    fail(what, "the topic's digest is not the key's");
+   return { sid, ctx, topic };
+ }
+ 

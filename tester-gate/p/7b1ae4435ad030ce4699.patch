@@ -1,0 +1,10 @@
+--- a/packages/contracts/src/envoy-catchup-shapes.ts
++++ b/packages/contracts/src/envoy-catchup-shapes.ts
+@@ -390,6 +390,7 @@
+         name: "epoch",
+         go: "Epoch",
+         type: seq(1),
++        optional: true,
+         doc: "The positive decimal epoch of envoy_context_heads_<epoch>, at most the native JSON integer maximum.",
+       },
+       {

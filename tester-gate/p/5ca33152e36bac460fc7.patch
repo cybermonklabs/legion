@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -173,7 +173,7 @@
+ 	switch c.class.Kind {
+ 	case ClassUnknown:
+ 	case ClassRetired:
+-		b.Reason, b.Retirement = native.ContextChallengeRetired, &native.ContextRetirementPair{Seq: c.class.Pair.Seq, Stream: c.class.Pair.Stream}
++		b.Reason = native.ContextChallengeRetired
+ 	default:
+ 		return native.ContextBinding{}, fmt.Errorf("a context classified by row %d binds no challenge", c.class.Row)
+ 	}
+--- a/packages/envoy/listenerwire/native/context_records.go
++++ b/packages/envoy/listenerwire/native/context_records.go
+@@ -778,7 +778,6 @@
+ 	if r.failed() == nil {
+ 		switch {
+ 		case b.Reason == ContextChallengeRetired && !r.has("retirement"):
+-			r.fail("a retired binding names no retirement")
+ 		case b.Reason == ContextChallengeRetired:
+ 			pair := nestedPiece(r, "retirement", DecodeContextRetirementPair)
+ 			b.Retirement = &pair

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/contextstate/resolve.go
++++ b/packages/envoy/internal/contextstate/resolve.go
+@@ -122,7 +122,7 @@
+ 	if ReadsSourceFirst(reg, ev.Head) && ev.SourceFirstRevision > ownRevision {
+ 		return outcome(listenerwire.CatchupResolutionUnknown, 5, "the source's first current record is above the registration's own revision")
+ 	}
+-	return outcome(listenerwire.CatchupResolutionUnavailable, 6, "a record that may still land decides")
++	return outcome(listenerwire.CatchupResolutionUnknown, 6, "a record that may still land decides")
+ }
+ 
+ // retainedAge is ENVOY_NOTIFICATIONS's MaxAge, after which a server removes a record by its own

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/senderbudget/budget.go
++++ b/packages/envoy/internal/senderbudget/budget.go
+@@ -156,6 +156,9 @@
+ // come is decided again on a new read too, so where that write landed, this charge takes a second
+ // message. ctx bounds every read and write.
+ func (b *Budget) Charge(ctx context.Context, sender, source string) (Charge, error) {
++	if b.limit.PerMinute == 0 {
++		return Charge{Limited: true, RetryAfter: time.Minute}, nil
++	}
+ 	if b.limit.PerMinute == 0 || sender == "" || source != AgentSource {
+ 		return Charge{}, nil
+ 	}

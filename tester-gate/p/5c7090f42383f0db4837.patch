@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/read_subscriptions.go
++++ b/packages/envoy/internal/catchup/read_subscriptions.go
+@@ -96,7 +96,7 @@
+ 	r.s.mu.Unlock()
+ 	short := false
+ 	for i, subject := range storedReadSubjects {
+-		for len(r.held[i]) > want {
++		for len(r.held[i]) > max(want, 1) {
+ 			last := len(r.held[i]) - 1
+ 			if err := r.held[i][last].Drain(); err != nil {
+ 				r.s.logger.Warn("catch-up's drain of a stored-read subscription failed", "subject", subject.subject, "error", err)

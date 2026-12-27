@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reply.go
++++ b/packages/envoy/internal/catchup/reply.go
+@@ -33,7 +33,7 @@
+ 	var err error
+ 	switch kind {
+ 	case sessionKind:
+-		return listenerwire.CatchupImportReplyPrefix, true
++		return native.SessionInboxPrefix, true
+ 	case listenerwire.CatchupDispatchKind:
+ 		prefix, err = listenerwire.CatchupDispatchReplyPrefix(caller)
+ 	case listenerwire.CatchupDaemonReadKind:

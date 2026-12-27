@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -440,7 +440,7 @@
+ 			continue
+ 		}
+ 		if err := p.proveOne(ctx, a); err != nil {
+-			left = append(left, p.leave(a, "proving its landing", err))
++			return p.leave(a, "proving its landing", err)
+ 		}
+ 	}
+ 	return errors.Join(left...)

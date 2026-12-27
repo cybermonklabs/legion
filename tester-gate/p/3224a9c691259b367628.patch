@@ -1,0 +1,30 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -943,7 +943,17 @@
+ // that reaches the cap. A retirement that moved while its landing was awaited is errHeadMoved, and
+ // the caller decides again.
+ func (s *Service) slotsAtCap(ctx context.Context, conn *bus.Client, sid, cid string, slots listenerwire.CatchupSlotRecord, revision uint64) (listenerwire.CatchupSlotRecord, bool, error) {
+-	if len(slots.Slots) < s.settings.ContextCap {
++	heads, err := s.sessionContexts(ctx, conn, sid, 0)
++	if err != nil {
++		return listenerwire.CatchupSlotRecord{}, false, err
++	}
++	occupied := 0
++	for _, other := range heads {
++		if other.cid != cid && other.creation != nil {
++			occupied++
++		}
++	}
++	if len(slots.Slots)+occupied < s.settings.ContextCap {
+ 		return slots, false, nil
+ 	}
+ 	listed := false
+@@ -972,7 +982,7 @@
+ 		}
+ 	}
+ 	slots.Slots = held
+-	return slots, !listed && len(held) >= s.settings.ContextCap, nil
++	return slots, !listed && len(held)+occupied >= s.settings.ContextCap, nil
+ }
+ 
+ // registrationRevision is the revision of the commit of the registration h holds: its identity's,

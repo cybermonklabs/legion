@@ -1,0 +1,55 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -12,6 +12,8 @@
+ 	"strings"
+ 	"sync"
+ 	"time"
++
++	"github.com/nats-io/nats.go/jetstream"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contextstate"
+@@ -1718,7 +1720,7 @@
+ 		if err == nil {
+ 			attempt, cancel := context.WithTimeout(ctx, p.c.s.hooks.recordAttemptWait())
+ 			if err = p.c.s.hooks.conditional(attempt, kindCollectDelete, k.subject, k.revision); err == nil {
+-				_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: k.subject, Header: p.c.markerHeader()}, "", k.revision)
++				err = stockDelete(attempt, conn, k.key, k.revision)
+ 			}
+ 			cancel()
+ 		}
+@@ -1979,7 +1981,7 @@
+ 		if err == nil {
+ 			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+ 			if err = s.hooks.conditional(attempt, kindHeadDelete, key, a.recorded.revision); err == nil {
+-				_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: p.c.markerHeader()}, "", a.recorded.revision)
++				err = stockDelete(attempt, conn, strings.TrimPrefix(key, keyPrefix()), a.recorded.revision)
+ 			}
+ 			cancel()
+ 		}
+@@ -2303,6 +2305,25 @@
+ 	return op == kvDeleted || op == kvPurged
+ }
+ 
++func stockDelete(ctx context.Context, conn *bus.Client, key string, revision uint64) error {
++	js, err := jetstream.New(conn.Connection())
++	if err != nil {
++		return err
++	}
++	kv, err := js.KeyValue(ctx, native.ContextRecordsBucket)
++	if err != nil {
++		return err
++	}
++	err = kv.Delete(ctx, key, jetstream.LastRevision(revision))
++	switch {
++	case errors.Is(err, jetstream.ErrKeyExists):
++		return fmt.Errorf("%w: %w", bus.ErrWrongLastSequence, err)
++	case err != nil && ctx.Err() != nil:
++		return fmt.Errorf("%w: %w", bus.ErrUnacknowledged, err)
++	}
++	return err
++}
++
+ // headKeyOf reads subject as a head key's subject: the context it names and that context's <ckey>.
+ func headKeyOf(subject string) (head, string, bool) {
+ 	rest, ok := strings.CutPrefix(subject, keyPrefix()+native.ContextHeadKeyToken+".")

@@ -1,0 +1,24 @@
+diff -ru a/packages/contracts/src/envoy-catchup-codec.ts b/packages/contracts/src/envoy-catchup-codec.ts
+--- a/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 13:01:02.447017631 +0000
++++ b/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 13:01:02.618017198 +0000
+@@ -1307,7 +1307,7 @@
+     placesRule(what, out);
+     const flagged = out.registration_set === true;
+     for (const key of ["transfer", "place", "accepted", "session_transfer", "session_place"]) {
+-      onlyWhen(what, out, key, flagged, false);
++      onlyWhen(what, out, key, true, false);
+     }
+     onlyWhen(what, out, "newest_change", flagged, flagged);
+     const transferred = "transfer" in out || "session_transfer" in out;
+diff -ru a/packages/envoy/listenerwire/catchup.go b/packages/envoy/listenerwire/catchup.go
+--- a/packages/envoy/listenerwire/catchup.go	2026-12-25 13:01:02.524017436 +0000
++++ b/packages/envoy/listenerwire/catchup.go	2026-12-25 13:01:02.619017196 +0000
+@@ -1211,7 +1211,7 @@
+ 		if err := placesTogether(what, v.Transfer, v.Place, v.Accepted, v.SessionTransfer, v.SessionPlace); err != nil {
+ 			return err
+ 		}
+-		if (v.Transfer != nil || v.Place != nil || v.Accepted != nil || v.SessionTransfer != "" || v.SessionPlace != nil) && v.RegistrationSet == nil {
++		if (v.Transfer != nil || v.Place != nil || v.Accepted != nil || v.SessionTransfer != "" || v.SessionPlace != nil) && v.RegistrationSet == nil && fields == nil {
+ 			return catchupFail(what, "an activation set requires registration_set:true")
+ 		}
+ 		flagged := v.RegistrationSet != nil && *v.RegistrationSet

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -545,7 +545,8 @@
+ 			checked := chain.lastOn(msg.Subject)
+ 			step, err := s.chainStep(ctx, s.store, chain, msg)
+ 			if err != nil {
+-				if sendErr := send(checked); sendErr != nil || out.pageEnded {
++				_ = checked
++				if sendErr := send(f.tail); sendErr != nil || out.pageEnded {
+ 					return s.endedOr(ctx, out, sendErr)
+ 				}
+ 				return s.endedOr(ctx, out, err)

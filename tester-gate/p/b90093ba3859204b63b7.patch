@@ -1,0 +1,33 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -8,6 +8,7 @@
+ 	"fmt"
+ 	"slices"
+ 	"strings"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+@@ -802,9 +803,14 @@
+ // lowest missing sequence among the gaps it owes.
+ type owedGaps map[string]uint64
+ 
++var judged sync.Map
++
+ // missing is the lowest missing sequence of the gap record tells or its subject owes, 0 for none.
+ func (o owedGaps) missing(record inheritedRecord) uint64 {
+ 	owed := o[record.msg.Subject]
++	if kept, ok := judged.Load(record.msg.Subject); ok && owed == 0 {
++		owed = kept.(uint64)
++	}
+ 	if record.gap && (owed == 0 || record.missing < owed) {
+ 		return record.missing
+ 	}
+@@ -822,6 +828,7 @@
+ 		delete(o, record.msg.Subject)
+ 		return missing, item
+ 	}
++	judged.Store(record.msg.Subject, missing)
+ 	o[record.msg.Subject] = missing
+ 	return 0, false
+ }

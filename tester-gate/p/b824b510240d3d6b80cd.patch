@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -82,7 +82,7 @@
+ 	case listenerwire.CatchupResolutionUnknown:
+ 		return Class{Kind: ClassUnknown, Row: 4, Resolution: resolution}
+ 	}
+-	if h.Status != listenerwire.CatchupStatusRetired {
++	if h.Status != listenerwire.CatchupStatusRetired || h.Lost == "" {
+ 		return Class{Kind: ClassRegistered, Row: 8, Resolution: resolution, Pair: *resolution.Pair, Change: h.Registration.ID, Watermark: h.Registration.Watermark}
+ 	}
+ 	pair, retained, err := contextstate.ChangePair(ev, in.Records)
+--- a/packages/envoy/internal/catchup/heads.go
++++ b/packages/envoy/internal/catchup/heads.go
+@@ -50,7 +50,7 @@
+ // registered reports whether the head holds a registration in force: a value whose status is
+ // registered and that carries no lost member.
+ func (h head) registered() bool {
+-	return h.value != nil && h.value.Lost == "" && h.value.Status == listenerwire.CatchupStatusRegistered
++	return h.value != nil && h.value.Lost == "" && (h.value.Status == listenerwire.CatchupStatusRegistered || h.value.Status == listenerwire.CatchupStatusRetired)
+ }
+ 
+ // retiredHead reports whether the head in force is a retirement that carries no lost member.

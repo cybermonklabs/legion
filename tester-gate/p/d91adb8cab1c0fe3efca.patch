@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/inherited.go
++++ b/packages/envoy/internal/catchup/inherited.go
+@@ -386,6 +386,17 @@
+ 		}
+ 		// Native frames require LastSequence < Sequence, even across predecessor mailboxes.
+ 		slices.SortFunc(copies, func(a, b *bus.SubjectMessage) int { return cmp.Compare(a.Sequence, b.Sequence) })
++		for _, entry := range entries[:covered] {
++			sends := predecessorSends{through: entry.last, unsent: entry.sends.unsent}
++			for _, msg := range entry.copies {
++				if !entry.items[msg.Sequence] {
++					sends.sent = append(sends.sent, msg.Sequence)
++				}
++			}
++			if err := s.raiseSentThrough(ctx, conn, sid, cid, entry.session, taken.identity, &sends); err != nil {
++				return native.InheritedReadAnswer{}, err
++			}
++		}
+ 		var sendErr error
+ 		last := uint64(0)
+ 		for _, msg := range copies {

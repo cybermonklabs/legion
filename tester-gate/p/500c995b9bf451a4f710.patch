@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -373,6 +373,7 @@
+ 	// none: the gap goes before the first copy the read returns above it, on that copy's frame.
+ 	retentionAbove *uint64
+ 	view           *mergedView
++	initialView    *passView
+ 	// pageBytes is a merged read's page byte budget, the bytes of the frames one read sends
+ 	// (Settings.PageBytes, or the default Start takes); 0 for an own-mailbox read, which has none.
+ 	pageBytes int64
+@@ -427,6 +428,8 @@
+ // any other.
+ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
+ 	out := framed{last: f.start, tail: f.start}
++	initialView := s.applied()
++	f.initialView = &initialView
+ 	mailbox := f.filter
+ 	if f.view != nil {
+ 		mailbox = ""
+@@ -706,6 +709,9 @@
+ 	var gap, stopped bool
+ 	data := frameBody(msg)
+ 	verdict, err := s.sendCopy(ctx, bus.SubjectWrite{Subject: f.live, Header: headers.Map(), Data: data}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
++		if f.initialView != nil {
++			view = *f.initialView
++		}
+ 		stopped = false
+ 		withheld := false
+ 		if f.view != nil {

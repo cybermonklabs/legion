@@ -1,0 +1,31 @@
+--- a/packages/envoy/internal/catchup/transfer.go
++++ b/packages/envoy/internal/catchup/transfer.go
+@@ -257,11 +257,11 @@
+ 			return keyAtOtherPlace
+ 		}
+ 		return keyWritesBack
+-	case native.TransferOpen:
++	case native.TransferOpen, native.TransferPrepared:
+ 		switch {
+ 		case latchHolds(latch, gate.place):
+ 			return keyHeldBack
+-		case key.Commit == nil || keyPlace != gate.place:
++		case key.Commit != nil && keyPlace != gate.place:
+ 			return keyAtOtherPlace
+ 		}
+ 		return keyActivates
+@@ -326,8 +326,13 @@
+ 		if len(followed) > listenerwire.CatchupTopicsMax {
+ 			return nil, nil, contextRule(native.ContextRefusalTooManyTopics)
+ 		}
++		var start uint64
++		var floorUnknown bool
++		if key.Commit != nil {
++			start, floorUnknown = key.Commit.Start, key.Commit.FloorUnknown()
++		}
+ 		return &activation{
+-			transfer: listenerwire.CatchupHeadTransfer{ID: key.TransferID, Start: key.Commit.Start, FloorUnknown: key.Commit.FloorUnknown()},
++			transfer: listenerwire.CatchupHeadTransfer{ID: key.TransferID, Start: start, FloorUnknown: floorUnknown},
+ 			followed: followed,
+ 			latch:    listenerwire.CatchupSlotLatch{Transfer: key.TransferID, Place: seen.place},
+ 		}, nil, nil

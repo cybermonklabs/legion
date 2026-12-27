@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -522,9 +522,6 @@
+ 				}
+ 			}
+ 			full := f.view != nil && windowBytes > f.pageBytes
+-			if f.view != nil && !done && !full {
+-				continue
+-			}
+ 			if err := send(f.tail); err != nil {
+ 				return s.endedOr(ctx, out, err)
+ 			}

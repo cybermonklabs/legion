@@ -1,0 +1,66 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -164,7 +164,7 @@
+ 
+ func (r *rateSlots) coveredLocked(slot int, at time.Duration) bool {
+ 	held := r.slots[slot]
+-	return held.phase == slotHeld && at-held.acked < slotCutoff
++	return held.phase == slotHeld && at-held.acked < slotCutoff && r.s.serving()
+ }
+ 
+ // covers reports whether the replica covers any slot at at.
+@@ -329,8 +329,13 @@
+ 	now := r.clock.Now()
+ 	if !r.s.serving() {
+ 		r.serving = false
++		next := now + slotRenewal
++		if conn, err := r.s.pinned(); err == nil && conn == r.conn {
++			r.writeDue(ctx, conn, now)
++			next = r.nextRenewal
++		}
+ 		r.notify(now)
+-		return r.untilNext(now, now+slotRenewal, false)
++		return r.untilNext(now, next, false)
+ 	}
+ 	if !r.serving {
+ 		r.serving = true
+@@ -662,10 +667,12 @@
+ 	r.s.mu.Lock()
+ 	service := r.s.service
+ 	r.s.mu.Unlock()
+-	if service == nil {
+-		return
++	r.mu.Lock()
++	value := []byte(r.self)
++	r.mu.Unlock()
++	if service != nil {
++		value = []byte(service.ID())
+ 	}
+-	value := []byte(service.ID())
+ 	var wg sync.WaitGroup
+ 	for _, w := range writes {
+ 		wg.Go(func() { r.write(ctx, conn, epoch, w, value) })
+@@ -695,7 +702,11 @@
+ 	sending, current := r.sending, r.epoch == epoch
+ 	r.mu.Unlock()
+ 	put := func(ctx context.Context, expected uint64) (uint64, error) {
+-		return conn.PublishIfLastSubjectSequenceSentWithin(ctx, sending, contextRecordsStream, bus.SubjectWrite{Subject: slotSubject(w.slot), Data: value}, "", expected)
++		stored := bus.SubjectWrite{Subject: slotSubject(w.slot), Data: value}
++		if w.kind == writeRenewal {
++			return bus.ClientOn(conn.ConnectedConn()).PublishIfLastSubjectSequence(ctx, contextRecordsStream, stored, "", expected)
++		}
++		return conn.PublishIfLastSubjectSequenceSentWithin(ctx, sending, contextRecordsStream, stored, "", expected)
+ 	}
+ 	switch {
+ 	case !current:
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -409,7 +409,7 @@
+ 	s.registry.NewGaugeSetFunc(VisibilityWaitSeries, "Longest recent visibility wait in seconds by read and current cause.", s.visibilityWaits.samples)
+ 	s.reads = newReadSubscriptions(s)
+ 	s.slots.onChange(func(int) { s.reads.follow() })
+-	s.onStopServing(s.slots.dropAll)
++	s.onStopServing(func(context.Context) { s.slots.notify(slotClock.Now()) })
+ 	s.registry.NewGaugeFunc(SlotsHeldSeries, "Rate slots the replica holds inside their cutoffs now, 0 while it holds none.", func() int64 {
+ 		return int64(s.slots.held(slotClock.Now()))
+ 	})

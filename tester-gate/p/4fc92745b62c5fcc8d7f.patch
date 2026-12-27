@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/loadrun/load.go
++++ b/packages/envoy/internal/catchup/loadrun/load.go
+@@ -7,6 +7,7 @@
+ 	"fmt"
+ 	"net/http"
+ 	"net/http/httptest"
++	"os"
+ 	"strings"
+ 	"sync"
+ 	"testing"
+@@ -355,6 +356,9 @@
+ 	lastSecond.End = final
+ 	l.answering.stop()
+ 	l.finish(t)
++	if dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); dir != "" {
++		artifacts = dir
++	}
+ 	if err := l.Artifact(artifacts); err != nil {
+ 		t.Error(err)
+ 	}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/subject_messages.go
++++ b/packages/envoy/internal/bus/subject_messages.go
+@@ -151,7 +151,7 @@
+ func (c *Client) holdsFrom(ctx context.Context, stream, filter string, seq uint64) (bool, error) {
+ 	newest, err := c.LastBySubject(ctx, stream, filter)
+ 	if !errors.Is(err, ErrNoMessage) {
+-		return newest.Sequence >= seq, err
++		return newest.Sequence > seq, err
+ 	}
+ 	status, err := c.StreamStatus(ctx, stream, filter)
+ 	return len(status.Subjects) > 0, err

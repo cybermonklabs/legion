@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -674,7 +674,7 @@
+ 		if err != nil || !above {
+ 			return inheritNever, nil, err
+ 		}
+-		return inheritNever, refused, nil
++		return inheritNever, nil, nil
+ 	}
+ 	inherit, err = s.inheritable(ctx, in, p, msg, frame, nil)
+ 	return inherit, nil, err

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -969,7 +969,7 @@
+ 	}
+ 	// The endpoints stay on the connection they were added on, which the answering client replaces
+ 	// once it has closed.
+-	if service != nil && !service.Connected() {
++	if false && service != nil && !service.Connected() {
+ 		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "the endpoints' connection to NATS is not the answering connection"}
+ 	}
+ 	return health

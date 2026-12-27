@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1659,6 +1659,9 @@
+ 		commit, err := s.foundAnswer(ctx, conn, h, change, record.seq, record.value.Registration)
+ 		return commit, s.fencedUnknown(ctx, conn, h, err)
+ 	}
++	if h.change() == change && h.value != nil {
++		return s.foundAnswer(ctx, conn, h, change, h.revision, h.value.Registration)
++	}
+ 	inForce := retirement && h.retiredHead()
+ 	if h.change() != change && !inForce {
+ 		return native.ContextCommitAnswer{}, s.unregisteredAnswer(ctx, conn, h)

@@ -1,0 +1,33 @@
+diff --git a/packages/envoy/alerts/delivery.rules.yaml b/packages/envoy/alerts/delivery.rules.yaml
+--- a/packages/envoy/alerts/delivery.rules.yaml
++++ b/packages/envoy/alerts/delivery.rules.yaml
+@@ -5,6 +5,7 @@
+ # delivery.rules.test-stack.yaml, in the same change (TestTheCommittedRenderIsAFreshRender).
+ rules:
+   - name: envoy_registration_refused
++    owner: catchup
+     summary: Listeners refused more registrations of one cause in 10 minutes than the threshold allows.
+     expr: sum by (cause) (increase(envoy_registrations_refused_total[10m])) > ${count}
+     for: 0s
+diff --git a/packages/envoy/alerts/delivery.rules.rendered.yaml b/packages/envoy/alerts/delivery.rules.rendered.yaml
+--- a/packages/envoy/alerts/delivery.rules.rendered.yaml
++++ b/packages/envoy/alerts/delivery.rules.rendered.yaml
+@@ -5,6 +5,7 @@
+         expr: sum by (cause) (increase(envoy_registrations_refused_total[10m])) > 100
+         for: 0s
+         annotations:
++          owner: catchup
+           summary: Listeners refused more registrations of one cause in 10 minutes than the threshold allows.
+       - alert: envoy_session_without_consumer
+         expr: sum(envoy_sessions_without_consumer) > 0
+diff --git a/packages/envoy/alerts/delivery.rules.test-stack.yaml b/packages/envoy/alerts/delivery.rules.test-stack.yaml
+--- a/packages/envoy/alerts/delivery.rules.test-stack.yaml
++++ b/packages/envoy/alerts/delivery.rules.test-stack.yaml
+@@ -5,6 +5,7 @@
+         expr: sum by (cause) (increase(envoy_registrations_refused_total[10m])) > 100
+         for: 0s
+         annotations:
++          owner: catchup
+           summary: Listeners refused more registrations of one cause in 10 minutes than the threshold allows.
+       - alert: envoy_session_without_consumer
+         expr: sum(envoy_sessions_without_consumer) > 0

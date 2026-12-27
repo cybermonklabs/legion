@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/read_admission.go b/packages/envoy/internal/catchup/read_admission.go
+--- a/packages/envoy/internal/catchup/read_admission.go
++++ b/packages/envoy/internal/catchup/read_admission.go
+@@ -48,7 +48,7 @@
+ 		held := int64(a.s.slots.heldLocked(a.at))
+ 		elapsed := int64(next - a.at)
+ 		a.session = min(a.session+elapsed*held*sessionShare, max(readToken, held*sessionShare*int64(time.Second)))
+-		a.daemon = min(a.daemon+elapsed*held*daemonShare, daemonShare*readToken)
++		a.daemon = min(a.daemon+elapsed*held*daemonShare, 10*readToken)
+ 		a.at = next
+ 		a.clampLocked(next)
+ 		a.s.slots.observeLocked(next)

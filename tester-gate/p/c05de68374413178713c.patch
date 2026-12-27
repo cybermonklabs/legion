@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/endpoints.go
++++ b/packages/envoy/internal/catchup/endpoints.go
+@@ -275,7 +275,7 @@
+ 		}
+ 		ctx, cancel := serviceboot.FromStop(ctx, s.stop)
+ 		defer cancel()
+-		if !s.checkHub(ctx) || !s.servingAfterRegistration(ctx) {
++		if !s.checkHub(ctx) || !s.serving() {
+ 			return
+ 		}
+ 		s.inFlight.Add(1)

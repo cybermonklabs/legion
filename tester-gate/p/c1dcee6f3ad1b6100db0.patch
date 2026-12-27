@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/sending.go
++++ b/packages/envoy/internal/catchup/sending.go
+@@ -397,6 +397,13 @@
+ 		if err := ctx.Err(); err != nil {
+ 			return false, err
+ 		}
++		if len(write.Header) == 0 {
++			c.s.mu.Lock()
++			answer := c.s.answer
++			c.s.mu.Unlock()
++			err := answer.Send(write)
++			return err == nil, err
++		}
+ 		if c.closed.Load() || c.retired.Load() || !c.s.recordFormHolds() {
+ 			return false, bus.ErrConnectionEnded
+ 		}

@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -735,6 +735,12 @@
+ 		}
+ 		s.hooks.recordWrites(ctx, subject)
+ 		revision, err := s.commitWithSlot(ctx, conn, h, value, next, slotRevision, writtenBack)
++		if errors.Is(err, errHeadMoved) && h.value == nil {
++			if _, read := conn.LastBySubject(ctx, contextRecordsStream, key); errors.Is(read, bus.ErrNoMessage) {
++				h.revision = 0
++				revision, err = s.commitWithSlot(ctx, conn, h, value, next, slotRevision, writtenBack)
++			}
++		}
+ 		if errors.Is(err, errHeadMoved) {
+ 			continue
+ 		}

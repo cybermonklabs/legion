@@ -1,0 +1,31 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1598,7 +1598,27 @@
+ 			continue
+ 		}
+ 		h := decided.c.head
+-		before := h.value.Follows
++		ckey, err := native.ContextCkey(sid, cid)
++		if err != nil {
++			return native.ContextCommitAnswer{}, err
++		}
++		prefix := keyPrefix() + ckey + "." + native.ContextTopicKeyToken + "."
++		listing, err := conn.StreamStatus(ctx, contextRecordsStream, prefix+"*")
++		if err != nil {
++			return native.ContextCommitAnswer{}, err
++		}
++		before := []string{}
++		for subject := range listing.Subjects {
++			msg, read, err := s.readKey(ctx, conn, contextRecordsStream, subject, ReadMissKey)
++			if err != nil {
++				return native.ContextCommitAnswer{}, err
++			}
++			digest := subject[len(prefix):]
++			if read == keyFound && textHolds(msg.Data, digest) {
++				before = append(before, digest)
++			}
++		}
++		slices.Sort(before)
+ 		selected := digests
+ 		if followedOnly {
+ 			selected = selectedDigests[:0]

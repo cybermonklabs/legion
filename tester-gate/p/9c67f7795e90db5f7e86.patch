@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1094,16 +1094,12 @@
+ 				}
+ 				continue
+ 			}
+-			if a.scanned.Sub(k.at) <= p.c.deleteAge {
+-				kept++
+-				continue
+-			}
+ 			again, held, err := p.keyAgain(ctx, conn, k)
+ 			switch {
+ 			case err != nil:
+ 				return err
+ 			case !held:
+-			case again.revision != k.revision || now.Sub(again.at) <= p.c.deleteAge:
++			case again.revision != k.revision:
+ 				kept++
+ 			default:
+ 				chosen = append(chosen, again)

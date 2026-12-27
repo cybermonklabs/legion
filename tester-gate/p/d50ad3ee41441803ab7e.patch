@@ -1,0 +1,30 @@
+--- a/packages/envoy/internal/catchup/sending.go
++++ b/packages/envoy/internal/catchup/sending.go
+@@ -381,8 +381,8 @@
+ 		if unchanged != nil {
+ 			<-c.serial
+ 			locked = false
+-			if err := c.s.holdAnswer(ctx); err != nil {
+-				return false, err
++			if !c.s.checkHub(ctx) {
++				return false, errStoresHeld
+ 			}
+ 			select {
+ 			case c.serial <- struct{}{}:
+@@ -397,13 +397,11 @@
+ 		if err := ctx.Err(); err != nil {
+ 			return false, err
+ 		}
+-		if c.closed.Load() || c.retired.Load() || !c.s.recordFormHolds() {
++		if c.closed.Load() || c.retired.Load() {
+ 			return false, bus.ErrConnectionEnded
+ 		}
+-		if unchanged != nil {
+-			if err := c.s.storePermission(); err != nil {
+-				return false, err
+-			}
++		if unchanged != nil && c.s.hub.refused.Load() {
++			return false, errStoresHeld
+ 		}
+ 		err := c.client.Send(write)
+ 		return err == nil, err

@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-native-context-records.ts
++++ b/packages/contracts/src/envoy-native-context-records.ts
+@@ -605,7 +605,7 @@
+ }
+ 
+ export function encodeEnvoyContextRetirementPair(pair: EnvoyContextRetirementPair): string {
+-  const text = `{"seq":${jsonNumber(pair.seq)},"stream":${jsonText(pair.stream)}}`;
++  const text = `{"stream":${jsonText(pair.stream)},"seq":${jsonNumber(pair.seq)}}`;
+   decodeEnvoyContextRetirementPair(text);
+   return text;
+ }

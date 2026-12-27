@@ -1,0 +1,35 @@
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -132,7 +132,7 @@
+ 			if err != nil {
+ 				return nil, err
+ 			}
+-			filters[keyPrefix()+listenerwire.CatchupFollowerIndexKeyToken+"."+digest+".*"] = topic
++			filters[keyPrefix()+"*."+native.ContextTopicKeyToken+"."+digest] = topic
+ 			next := strings.IndexByte(form[at+1:], '.')
+ 			if next < 0 {
+ 				break
+@@ -144,7 +144,7 @@
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		filters[keyPrefix()+listenerwire.CatchupFollowerIndexKeyToken+"."+digest+".*"] = topic
++		filters[keyPrefix()+"*."+native.ContextTopicKeyToken+"."+digest] = topic
+ 	}
+ 	filters[keyPrefix()+listenerwire.CatchupPatternIndexKeyToken+".>"] = ""
+ 	candidates := map[string]*followsCandidate{}
+@@ -163,6 +163,14 @@
+ 		}
+ 		subjects := make([]string, 0, len(listing.Subjects))
+ 		for subject := range listing.Subjects {
++			if topic != "" {
++				parts := strings.Split(strings.TrimPrefix(subject, keyPrefix()), ".")
++				index, err := listenerwire.CatchupFollowerIndexKey(parts[2], parts[0])
++				if err != nil {
++					return nil, err
++				}
++				subject = keyPrefix() + index
++			}
+ 			subjects = append(subjects, subject)
+ 		}
+ 		reads := make([]keyHeld, len(subjects))

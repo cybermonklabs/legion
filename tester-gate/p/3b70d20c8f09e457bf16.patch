@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/github_copy.go
++++ b/packages/envoy/internal/catchup/github_copy.go
+@@ -101,7 +101,9 @@
+ 		wait.authority = key
+ 		wait.scope = scope
+ 	}
+-	if verdict != copyWithhold {
++	if verdict == copyWithhold {
++		verdict = copySend
++	} else {
+ 		reason = ""
+ 	}
+ 	return verdict, reason, err

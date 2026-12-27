@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -920,7 +920,7 @@
+ 	s := p.c.s
+ 	recordCtx, cancelRecord := context.WithTimeout(ctx, cmp.Or(s.hooks.attemptLimit, collectionAttemptWait))
+ 	defer cancelRecord()
+-	bucket, err := conn.StreamStatus(ctx, contextRecordsStream, "")
++	bucket, err := p.scanConn.StreamStatus(ctx, contextRecordsStream, "")
+ 	if err != nil {
+ 		return fmt.Errorf("read the identity of %s: %w", contextRecordsStream, err)
+ 	}
+@@ -984,7 +984,7 @@
+ 				kept++
+ 				continue
+ 			}
+-			again, held, err := p.keyAgain(ctx, conn, k)
++			again, held, err := p.keyAgain(ctx, p.scanConn, k)
+ 			switch {
+ 			case err != nil:
+ 				return err

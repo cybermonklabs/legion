@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -559,7 +559,7 @@
+ // p, whose frame is frame, under applied, the applied copy a final decision reads, nil for the
+ // newest.
+ func (s *Service) inheritable(ctx context.Context, in *inheritance, p *predecessor, msg bus.SubjectMessage, frame native.Frame, applied *passView) (inheritVerdict, error) {
+-	if frame.Mailbox == native.MailboxKindSession && frame.MailboxSession == p.row.Predecessor && frame.Item.Type == native.ItemTypeGap && frame.Item.Gap != nil {
++	if frame.Mailbox == native.MailboxKindSession && frame.MailboxSession == p.row.Predecessor && false && frame.Item.Gap != nil {
+ 		floor, err := s.floor(ctx, p.floors, frame.MailboxContext)
+ 		if err != nil || frame.Sequence <= floor {
+ 			return inheritNever, err

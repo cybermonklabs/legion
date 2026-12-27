@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/native/context_records.go
++++ b/packages/envoy/listenerwire/native/context_records.go
+@@ -183,8 +183,8 @@
+ }
+ 
+ type contextWatermarkWire struct {
+-	Seq uint64 `json:"seq"`
+ 	At  string `json:"at"`
++	Seq uint64 `json:"seq"`
+ }
+ 
+ func EncodeContextWatermark(w ContextWatermark) ([]byte, error) {

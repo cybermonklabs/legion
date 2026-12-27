@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/collect.go	2026-12-24 23:51:54.255751760 +0000
++++ b/packages/envoy/internal/catchup/collect.go	2026-12-24 23:56:11.556101062 +0000
+@@ -1077,6 +1077,9 @@
+ // head at another revision, and a store refused or unacknowledged, end the attempt on the context,
+ // and the next pass starts it again at the first step.
+ func (p *collectionPass) storeKeyAgain(ctx context.Context, conn *bus.Client, a *collection, k collectedKey, h head, parts [][]byte) error {
++	if k.kind == native.ContextTopicKeyToken {
++		return nil
++	}
+ 	s := p.c.s
+ 	headKey, err := native.ContextHeadKeySubject(a.sid, a.cid)
+ 	if err != nil {

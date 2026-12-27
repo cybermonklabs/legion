@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -563,8 +563,6 @@
+ 	defer wait.Stop()
+ 	select {
+ 	case <-wait.C:
+-	case <-s.stop:
+-		return page, 0, nil
+ 	case <-ctx.Done():
+ 		return native.StoredReadPage{}, 0, ctx.Err()
+ 	}

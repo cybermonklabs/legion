@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1555,14 +1555,14 @@
+ 	// Each try takes the hold's write lock alone, so the hold's renewal can go out between the
+ 	// tries of a record that the full bucket refuses.
+ 	try := func(write func(context.Context) error) error {
+-		return p.c.s.untilRoom(ctx, func(ctx context.Context) error {
++		return func(ctx context.Context) error {
+ 			unlock, err := heldWrite(ctx)
+ 			if err != nil {
+ 				return err
+ 			}
+ 			defer unlock()
+ 			return write(ctx)
+-		})
++		}(ctx)
+ 	}
+ 	if h.value != nil {
+ 		value := h.kept()

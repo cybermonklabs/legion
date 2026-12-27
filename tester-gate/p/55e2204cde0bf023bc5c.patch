@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup_generated.go
++++ b/packages/envoy/listenerwire/catchup_generated.go
+@@ -330,7 +330,7 @@
+ 	CatchupPatternIndexKeyToken  = "w"
+ 	CatchupIndexValueSeparator   = "\n"
+ 	CatchupFollowerIndexMaxBytes = 1970
+-	CatchupPatternIndexMaxBytes  = 6003
++	CatchupPatternIndexMaxBytes  = 6002
+ )
+ 
+ // CatchupClosingRecordMaxBytes is the most bytes catch-up's confirmation record

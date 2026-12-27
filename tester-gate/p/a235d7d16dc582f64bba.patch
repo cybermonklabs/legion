@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -604,7 +604,7 @@
+ 		return nil
+ 	}
+ 	watermarkGap := f.retentionAbove != nil && out.retentionFirst == 0 && seq > *f.retentionAbove
+-	gapDue := watermarkGap || carry || slices.ContainsFunc(out.owed, func(item uint64) bool { return item <= seq })
++	gapDue := watermarkGap || carry || len(out.owed) > 0
+ 	if frame.Item.Type == native.ItemTypeCopy && !out.visibilityRead {
+ 		if _, err := s.copyView(ctx, s.store); err != nil {
+ 			return err

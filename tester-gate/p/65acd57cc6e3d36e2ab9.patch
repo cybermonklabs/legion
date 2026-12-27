@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1503,7 +1503,7 @@
+  *  for bytes that are not UTF-8 and a value of any other number of fields. */
+ function indexFields(what: string, value: Uint8Array, n: number): string[] {
+   const fields = utf8Text(what, value).split(CATCHUP_INDEX_VALUE_SEPARATOR);
+-  if (fields.length !== n) fail(what, `a value of ${fields.length} fields, not ${n}`);
++  if (fields.length < n) fail(what, `a value of ${fields.length} fields, not ${n}`);
+   return fields;
+ }
+ 

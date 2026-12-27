@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/native/budget.go
++++ b/packages/envoy/listenerwire/native/budget.go
+@@ -198,7 +198,7 @@
+ 		return StoredReadPage{}, errors.New("native: the page's stream_id is no stream id")
+ 	}
+ 	var messages []json.RawMessage
+-	if IsJSONNull(fields["messages"]) || json.Unmarshal(fields["messages"], &messages) != nil || len(messages) > StoredReadPageMaxItems {
++	if IsJSONNull(fields["messages"]) || json.Unmarshal(fields["messages"], &messages) != nil {
+ 		return StoredReadPage{}, fmt.Errorf("native: the page's messages is not a list of at most %d", StoredReadPageMaxItems)
+ 	}
+ 	page.Messages = make([]StoredReadItem, len(messages))

@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1100,7 +1100,7 @@
+ 			return catchupFail(what, "a session asker's id is not sid")
+ 		}
+ 	case *CatchupDispatchUnfollowResult:
+-		return onlyWhen(what, "seq", v.Seq != nil, v.Contexts != 0, false)
++		return onlyWhen(what, "seq", v.Seq != nil, true, false)
+ 	case *CatchupDispatchFollowsPage:
+ 		if v.Cursor != "" && (len(v.Followers) == 0 || v.Followers[len(v.Followers)-1].SessionID != v.Cursor) {
+ 			return catchupFail(what, "cursor does not name the page's last sid")

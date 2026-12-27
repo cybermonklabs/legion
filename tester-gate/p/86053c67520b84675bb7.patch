@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/catchup_served.go
++++ b/packages/envoy/internal/bus/catchup_served.go
+@@ -47,7 +47,7 @@
+ // answers ServedAbsent for the server's own "no message" and for a delete or purge marker, and an
+ // error for anything else.
+ func (r *ServedReader) Read(ctx context.Context) (ServedAnswer, error) {
+-	answer, err := r.client.RequestCore(ctx, listenerwire.CatchupServedDirectGetSubject(), r.client.Connection().NewInbox(), nil)
++	answer, err := r.client.Connection().RequestWithContext(ctx, "$JS.API.STREAM.MSG.GET.KV_"+native.ContextRecordsBucket, []byte(`{"last_by_subj":"$KV.`+native.ContextRecordsBucket+`.`+listenerwire.CatchupServedKey+`"}`))
+ 	if err != nil {
+ 		return ServedAbsent, fmt.Errorf("bus: read catch-up's served key: %w", err)
+ 	}

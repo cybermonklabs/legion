@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/own_mailbox.go
++++ b/packages/envoy/internal/catchup/own_mailbox.go
+@@ -3,10 +3,8 @@
+ import (
+ 	"context"
+ 	"errors"
+-	"strings"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+-	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+ )
+ 
+@@ -20,9 +18,6 @@
+ 	item := frame.Item.Copy
+ 	if frame.Item.Type != native.ItemTypeCopy || item == nil {
+ 		return copySend, "", nil
+-	}
+-	if strings.HasPrefix(item.OriginSubject, contracts.GithubTopicPrefix) {
+-		return s.judgeGitHubCopy(ctx, conn, view, scope, frame, data)
+ 	}
+ 	v := &visibilities{}
+ 	public := scope.permits(item.OriginProject, item.OriginSubject, native.ProjectVisibilityPublic)

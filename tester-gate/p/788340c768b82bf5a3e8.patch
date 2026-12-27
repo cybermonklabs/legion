@@ -1,0 +1,24 @@
+diff -ru a/packages/contracts/src/envoy-catchup-codec.ts b/packages/contracts/src/envoy-catchup-codec.ts
+--- a/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 11:11:55.113574166 +0000
++++ b/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 11:11:56.615570368 +0000
+@@ -1325,7 +1325,7 @@
+     }
+   },
+   CatchupTextsResult(what, out) {
+-    if (form(out, "texts", "missing") === 0) fail(what, "a result with neither texts nor missing");
++    if (form(out, "texts", "missing") === undefined) fail(what, "a result with neither texts nor missing");
+   },
+   CatchupTailRegistration(what, out, fields) {
+     firstWatermarkRule(what, out);
+diff -ru a/packages/envoy/listenerwire/catchup.go b/packages/envoy/listenerwire/catchup.go
+--- a/packages/envoy/listenerwire/catchup.go	2026-12-25 11:11:55.133574115 +0000
++++ b/packages/envoy/listenerwire/catchup.go	2026-12-25 11:11:56.616570365 +0000
+@@ -1202,7 +1202,7 @@
+ 			return catchupFail(what, "%v", err)
+ 		}
+ 	case *CatchupTextsResult:
+-		if v.Texts == nil && v.Missing == nil {
++		if v.Texts == nil && v.Missing == nil && v == nil {
+ 			return catchupFail(what, "a result with neither texts nor missing")
+ 		}
+ 	case *CatchupRegisterResult:

@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/contextbudget.go	2026-12-24 21:27:53.027602330 +0000
++++ b/packages/envoy/internal/catchup/contextbudget.go	2026-12-24 21:28:08.523563153 +0000
+@@ -329,10 +329,6 @@
+ 					break
+ 				}
+ 			}
+-			if value.Balance <= 0 {
+-				partial = true
+-				break
+-			}
+ 			group := new(contextChargeUnit)
+ 			first := costs[n].group
+ 			for n < len(costs) && costs[n].group == first {

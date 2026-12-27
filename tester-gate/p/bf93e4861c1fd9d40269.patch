@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/catchup/test_settings_natslive.go
++++ b/packages/envoy/cmd/catchup/test_settings_natslive.go
+@@ -70,9 +70,6 @@
+ 		if err != nil || !(rate > 0) || math.IsInf(rate, 0) {
+ 			return fmt.Errorf("invalid %s %q: want a rate above 0", TestSlotRateEnv, raw)
+ 		}
+-		if bound := catchup.SlotClockRateBound(); rate >= bound {
+-			return fmt.Errorf("invalid %s %q: want a rate below %g, so a slot's answer bound ends before its next renewal", TestSlotRateEnv, raw, bound)
+-		}
+ 		catchup.SetSlotClock(config, slotClock{start: time.Now(), rate: rate})
+ 		applied = append(applied, TestSlotRateEnv, rate)
+ 	}

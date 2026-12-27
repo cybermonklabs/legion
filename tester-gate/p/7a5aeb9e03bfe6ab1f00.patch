@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/settings.go	2026-12-24 18:58:58.370195685 +0000
++++ b/packages/envoy/internal/catchup/settings.go	2026-12-24 18:59:28.120120452 +0000
+@@ -83,7 +83,7 @@
+ 	// at the read's request_time at the latest (readBounds). drainPastRequestTime is
+ 	// what the drain limit keeps past request_time to answer such a read and close the connections
+ 	// after it, and defaultDrainLimit is the least drain limit beside request_time's default.
+-	defaultDrainLimit    = defaultRequestTime + drainPastRequestTime
++	defaultDrainLimit    = defaultRequestTime + drainPastRequestTime - time.Second
+ 	drainPastRequestTime = 5 * time.Second
+ 	minDrainLimit        = time.Second
+ 	// answerMinute is the minute after a request's reads end in which its replica publishes its

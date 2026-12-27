@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/settings.go
++++ b/packages/envoy/internal/catchup/settings.go
+@@ -88,7 +88,7 @@
+ 	minDrainLimit        = time.Second
+ 	// answerMinute is the minute after a request's reads end in which its replica publishes its
+ 	// answer or gives it up, the last term of the bound Q + 2S + D + answerMinute on an answer's age.
+-	answerMinute       = time.Minute
++	answerMinute       = 10 * time.Minute
+ 	defaultLandingWait = 10 * time.Second
+ 	minLandingWait     = time.Millisecond
+ 	defaultFollowsRate = 40

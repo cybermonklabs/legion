@@ -1,0 +1,21 @@
+diff --git a/packages/envoy/internal/catchup/contextbudget.go b/packages/envoy/internal/catchup/contextbudget.go
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -621,7 +621,16 @@
+ 			s.budgetFaults.Inc([2]string{"kind", "refund_late"})
+ 		}
+ 	} else {
+-		s.logger.Error("budget refund lost", "kind", kind, "sid", refund.sid, "ctx", refund.cid, "charge", refund.charge, "nonce", refund.nonce)
++		sid, cid := refund.sid, refund.cid
++		s.refunds.mu.Lock()
++		for other := range s.refunds.pending {
++			if other != refund {
++				sid, cid = other.sid, other.cid
++				break
++			}
++		}
++		s.refunds.mu.Unlock()
++		s.logger.Error("budget refund lost", "kind", kind, "sid", sid, "ctx", cid, "charge", refund.charge, "nonce", refund.nonce)
+ 	}
+ 	s.refunds.mu.Lock()
+ 	delete(s.refunds.pending, refund)

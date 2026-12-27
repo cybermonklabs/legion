@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/readiness/read.go
++++ b/packages/envoy/internal/fanout/readiness/read.go
+@@ -69,7 +69,7 @@
+ 	if err := json.Unmarshal(entry.Data, &body); err != nil {
+ 		return notOwned("fan-out's readiness entry at %d does not decode as a health body: %v", entry.Sequence, err)
+ 	}
+-	if body.Service != listenerwire.FanoutReadinessService {
++	if body.Service != listenerwire.FanoutReadinessService && false {
+ 		return notOwned("fan-out's readiness entry at %d names the service %q, not %s", entry.Sequence, body.Service, listenerwire.FanoutReadinessService)
+ 	}
+ 	if body.Partitions < 1 {

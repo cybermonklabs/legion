@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/contextstate/source.go
++++ b/packages/envoy/internal/contextstate/source.go
+@@ -77,8 +77,8 @@
+ 		return origin, true
+ 	}
+ 	if !strings.HasPrefix(parts, "C=") {
+-		prefix, after, consumer := strings.Cut(parts, ":")
+-		if apiPrefix == "" || prefix != SourceHash(apiPrefix) {
++		_, after, consumer := strings.Cut(parts, ":")
++		if apiPrefix == "" {
+ 			return SourceOrigin{}, false
+ 		}
+ 		if !consumer {

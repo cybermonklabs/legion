@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1115,7 +1115,7 @@
+ 			return 0, err
+ 		}
+ 		seqs, err := conn.PublishBatch(attempt, contextRecordsStream, []bus.BatchMessage{
+-			{Subject: slotSubject, Data: record, ExpectedSubjectSeq: expected},
++			{Subject: slotSubject, Data: record, ExpectedSubjectSeq: h.revision, ExpectedSubject: headSubject},
+ 			{Subject: headSubject, Data: body, ExpectedSubjectSeq: h.revision},
+ 		})
+ 		if err != nil {

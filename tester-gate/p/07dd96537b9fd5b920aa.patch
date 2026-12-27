@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-native-context-records.ts
++++ b/packages/contracts/src/envoy-native-context-records.ts
+@@ -185,7 +185,7 @@
+ }
+ 
+ export function envoyContextSlotKey(sid: string): string {
+-  return `${ENVOY_CONTEXT_SLOT_KEY_TOKEN}.${sessionId(sid)}`;
++  return `slot.${sessionId(sid)}`;
+ }
+ 
+ export function envoyContextReadFenceKey(sid: string): string {

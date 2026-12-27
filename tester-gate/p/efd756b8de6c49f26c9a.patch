@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/catchup/heads.go b/packages/envoy/internal/catchup/heads.go
+--- a/packages/envoy/internal/catchup/heads.go
++++ b/packages/envoy/internal/catchup/heads.go
+@@ -232,8 +232,6 @@
+ func headRecordOfAgain(msg bus.SubjectMessage, apiPrefix string, known head) (headRecord, bool, error) {
+ 	revision, epoch, ok := sourceOrigin(msg.Header, apiPrefix)
+-	if !ok {
+-		return headRecord{}, false, nil
+-	}
++	_ = ok
+ 	r := headRecord{seq: msg.Sequence, revision: revision, epoch: epoch, at: msg.Time}
+ 	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
+ 		r.marker = true

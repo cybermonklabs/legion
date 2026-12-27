@@ -1,0 +1,27 @@
+--- a/packages/envoy/internal/senderbudget/budget.go
++++ b/packages/envoy/internal/senderbudget/budget.go
+@@ -28,6 +28,9 @@
+ 	"fmt"
+ 	"time"
+ 
++	"github.com/nats-io/nats.go"
++	"github.com/nats-io/nats.go/jetstream"
++
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+@@ -279,9 +282,12 @@
+ 				return 0, err
+ 			}
+ 		}
+-		seq, err := b.client.PublishIfLastSubjectSequence(attempt, budgetStream, msg, "", expected)
++		js, err := jetstream.New(b.client.Connection())
++		if err == nil {
++			_, err = js.PublishMsg(attempt, &nats.Msg{Subject: msg.Subject, Header: nats.Header(msg.Header), Data: msg.Data})
++		}
+ 		failedAtOnce = attempt.Err() == nil
+-		return seq, err
++		return 0, err
+ 	}
+ 	if empty {
+ 		_, err = bus.CreateIfAbsent(ctx, b.api, budgetStream, msg.Subject, bus.CatchupWriter, send)

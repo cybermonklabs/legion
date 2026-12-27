@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -695,10 +695,7 @@
+ 		if !slices.Contains(msg.Header[native.HeaderMarker], native.MarkerGap) && !beforeEnd(p, msg) {
+ 			return inheritNever, nil, nil
+ 		}
+-		above, err := s.aboveFloor(ctx, p, msg.Subject, msg.Sequence)
+-		if err != nil || !above {
+-			return inheritNever, nil, err
+-		}
++
+ 		return inheritNever, refused, nil
+ 	}
+ 	inherit, err = s.inheritable(ctx, in, p, msg, frame, nil)

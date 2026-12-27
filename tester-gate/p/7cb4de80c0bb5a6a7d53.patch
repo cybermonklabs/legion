@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -123,11 +123,6 @@
+ 			return c, err
+ 		}
+ 		if c.class.Kind == ClassUnknown {
+-			if err := s.readFence(ctx, conn, c.head, readFenceUnknown); errors.Is(err, errHeadMoved) {
+-				continue
+-			} else if err != nil {
+-				return classification{}, err
+-			}
+ 			return c, nil
+ 		}
+ 		if c.class.Kind != ClassRegistered || !c.class.Confirms() {

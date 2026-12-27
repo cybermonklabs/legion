@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -933,13 +933,9 @@
+ 			return err
+ 		}
+ 		if h.revision != a.h.revision && (h.value != nil || h.creation != nil) {
+-			landed, err := p.landedByReads(ctx, conn, h, bucket)
+-			if err != nil {
+-				return err
+-			}
+-			if !landed {
+-				return errHeldHeadUnproved
+-			}
++			// mutant: a head that moved after its proof leaves the context's keys to a later pass, quietly.
++			a.state = collectionDone
++			return nil
+ 		}
+ 		a.h = h
+ 		now := s.now()

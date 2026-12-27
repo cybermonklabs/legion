@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/testnats/catchup_cluster_image.go
++++ b/packages/envoy/internal/testnats/catchup_cluster_image.go
+@@ -57,6 +57,11 @@
+ 			t.Errorf("remove the Docker network of the catch-up cluster: %v", err)
+ 		}
+ 	})
++	if i := strings.Index(authorization, "imports: ["); i >= 0 {
++		if j := strings.Index(authorization[i:], "\n    ]"); j >= 0 {
++			authorization = authorization[:i] + "imports: [" + authorization[i+j:]
++		}
++	}
+ 	containers := make([]*tcnats.NATSContainer, catchupImageMembers)
+ 	for i := range catchupImageMembers {
+ 		containers[i] = startCatchupImageMember(t, image, catchupImageConfig(i, authorization), nw, i, publishOn)

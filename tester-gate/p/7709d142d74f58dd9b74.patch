@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -575,6 +575,9 @@
+ 
+ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.SubjectMessage, carry bool) error {
+ 	seq := msg.Sequence
++	if headerValue(msg.Header, native.HeaderMarker) == native.MarkerTerm {
++		return nil
++	}
+ 	built := native.ServiceFrame{
+ 		Kind: native.FrameKindCatchup,
+ 		Stored: native.StoredCopy{

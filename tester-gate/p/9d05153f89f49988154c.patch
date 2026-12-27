@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/internal/catchup/reader.go b/packages/envoy/internal/catchup/reader.go
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -442,9 +442,14 @@
+ 		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-s.recaptureReserve()))
+ 		defer cancel()
+ 	}
+-	end, err := s.mailboxEnd(ctx, s.store, f.identity, f.filter, f.tail)
+-	if err != nil {
++	var end uint64
++	newest, err := s.store.LastBySubject(ctx, native.MailboxStream, f.filter)
++	switch {
++	case errors.Is(err, bus.ErrNoMessage):
++	case err != nil:
+ 		return s.endedOr(ctx, out, err)
++	default:
++		end = min(newest.Sequence, f.tail)
+ 	}
+ 	out.tail = max(out.tail, end)
+ 	if end <= f.start {

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -511,7 +511,8 @@
+ 		if ctx.Err() != nil {
+ 			return ctx.Err()
+ 		}
+-		why := fmt.Sprintf("waiting for %s, which does not exist", store.what)
++		// Mutant (S34): the waiting text of a store that does not exist names no store.
++		why := "waiting for a store, which does not exist"
+ 		if !errors.Is(err, bus.ErrNoStream) && !errors.Is(err, bus.ErrNoConsumer) {
+ 			why = fmt.Sprintf("waiting for %s, whose read failed: %v", store.what, err)
+ 		}

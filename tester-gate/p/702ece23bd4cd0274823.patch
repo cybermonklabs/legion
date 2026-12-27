@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -309,7 +309,7 @@
+ 		if err != nil {
+ 			return 0, err
+ 		}
+-		if err := s.ensureKey(ctx, conn, sid, cid, key, part, headRevision); err != nil {
++		if err := conn.Send(bus.SubjectWrite{Subject: keyPrefix() + key, Data: part}); err != nil {
+ 			return 0, err
+ 		}
+ 	}

@@ -1,0 +1,31 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -5,6 +5,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"slices"
++	"strings"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+@@ -1531,6 +1532,20 @@
+ 			}
+ 		}
+ 		after := followsAfter(kind, before, selected)
++		if kind == listenerwire.CatchupChangeFollow {
++			if ckey, cerr := native.ContextCkey(sid, cid); cerr == nil {
++				prefix := keyPrefix() + ckey + "." + native.ContextTopicKeyToken + "."
++				if status, serr := conn.StreamStatus(ctx, contextRecordsStream, prefix+"*"); serr == nil {
++					for subject := range status.Subjects {
++						digest := strings.TrimPrefix(subject, prefix)
++						if msg, merr := conn.LastBySubject(ctx, contextRecordsStream, subject); merr == nil && !markerMessage(msg) && !slices.Contains(h.value.Registration.Accepted, digest) {
++							after = append(after, digest)
++						}
++					}
++					after = slices.Compact(slices.Sorted(slices.Values(after)))
++				}
++			}
++		}
+ 		if len(after) > listenerwire.CatchupTopicsMax {
+ 			return native.ContextCommitAnswer{}, contextRule(native.ContextRefusalTooManyTopics)
+ 		}

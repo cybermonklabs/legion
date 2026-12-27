@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -273,7 +273,7 @@
+ 	}
+ 
+ 	if own := r.ownRecord(); own != nil {
+-		decided.due = old(own.at)
++		decided.due = old(r.headWritten)
+ 		return decided
+ 	}
+ 	var others []sourcedRecord

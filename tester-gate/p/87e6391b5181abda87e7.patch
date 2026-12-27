@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -631,7 +631,6 @@
+ 	}
+ 	s.startOperationsSignals(ctx, store)
+ 	s.report(listenerwire.HealthHealthy, "")
+-	s.startConfirmation(ctx)
+ 	s.startKeySightings(ctx)
+ 	s.startFollowingPasses(ctx)
+ 	s.startSending(ctx)
+--- a/packages/envoy/internal/catchup/start.go
++++ b/packages/envoy/internal/catchup/start.go
+@@ -228,6 +228,7 @@
+ // the queue's and the owner retirements' consumptions while it serves (takeWork). The first timer
+ // of the served key's reads is made before the endpoints are added.
+ func (s *Service) beginServing(ctx context.Context) error {
++	s.startConfirmation(ctx)
+ 	keepCtx, stopKeeping := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)
+ 	due, stop := s.hooks.servedTick(keepCtx, servedEvery)
+ 	s.goTracked(func() {

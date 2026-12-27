@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -371,7 +371,11 @@
+ func (p *predecessorSends) raised(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, []rangeMerge, bool) {
+ 	after, changed := p.applied(value)
+ 	over := len(after.Unsent) - listenerwire.CatchupPredecessorProgressUnsentMax
+-	if over <= 0 || !p.merges {
++	eager := len(p.sent) == 0 || p.sent[0] >= value.SentThrough
++	if eager {
++		over = max(over, len(value.Unsent)-1)
++	}
++	if over <= 0 || !p.merges && !eager {
+ 		return after, nil, changed
+ 	}
+ 	unsent, merges := p.merged(value.Unsent, over)

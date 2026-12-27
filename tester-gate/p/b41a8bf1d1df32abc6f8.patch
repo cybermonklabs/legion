@@ -1,0 +1,10 @@
+--- a/packages/envoy/listenerwire/native/context_records.go
++++ b/packages/envoy/listenerwire/native/context_records.go
+@@ -200,7 +200,6 @@
+ 
+ func DecodeContextWatermark(raw []byte) (ContextWatermark, error) {
+ 	r := readRecord("context watermark", raw, 0)
+-	r.keys([]string{"seq", "at"})
+ 	w := ContextWatermark{Seq: r.integer("seq", JSONSequenceMax), At: r.time("at")}
+ 	if err := r.failed(); err != nil {
+ 		return ContextWatermark{}, err

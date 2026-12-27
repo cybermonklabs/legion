@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/endpoints.go	2026-12-27 15:46:40.594902471 +0000
++++ b/packages/envoy/internal/catchup/endpoints.go	2026-12-27 15:46:40.610902430 +0000
+@@ -193,7 +193,6 @@
+ 		if a.publishing != nil {
+ 			a.publishing(ctx)
+ 		}
+-		release()
+ 		return a.publish(ctx, req, s, answer)
+ 	}
+ }

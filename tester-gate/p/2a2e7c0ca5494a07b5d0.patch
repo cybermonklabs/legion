@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -861,7 +861,7 @@
+ 	if err != nil {
+ 		return 0
+ 	}
+-	return frameBytes(headers, frameBody(msg))
++	return frameBytes(headers, msg.Data)
+ }
+ 
+ func frameBody(msg bus.SubjectMessage) []byte {

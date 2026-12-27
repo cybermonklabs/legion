@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -54,7 +54,7 @@
+ // watermark explains stays unexplained and its read answers unavailable.
+ func (s *Service) sweepWatermark(ctx context.Context, roleSubject string) (uint64, error) {
+ 	if s.sweepWatermarks == nil {
+-		return 0, errNoSweepWatermarkReader
++		return 0, nil
+ 	}
+ 	watermark, err := s.sweepWatermarks.ReadSweepWatermark(ctx, roleSubject)
+ 	if err != nil {

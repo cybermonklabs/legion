@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/alertrules/alertrules.go b/packages/envoy/alertrules/alertrules.go
+--- a/packages/envoy/alertrules/alertrules.go
++++ b/packages/envoy/alertrules/alertrules.go
+@@ -240,9 +240,6 @@
+ 			return Group{}, err
+ 		}
+ 		annotations := map[string]string{"summary": r.Summary}
+-		if r.Owner != "" {
+-			annotations["owner"] = r.Owner
+-		}
+ 		g.Rules = append(g.Rules, AlertingRule{
+ 			Alert:       r.Name,
+ 			Expr:        expr,

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/retirements.go
++++ b/packages/envoy/internal/catchup/retirements.go
+@@ -120,7 +120,7 @@
+ 				}
+ 			}
+ 			return fmt.Errorf("the head key of %s.%s reads revision %d, below the revision %d the request names", request.SessionID, request.ContextID, h.revision, request.Revision)
+-		case h.revision > request.Revision || h.value == nil || h.value.Status != listenerwire.CatchupStatusRegistered:
++		case h.value == nil || h.value.Status != listenerwire.CatchupStatusRegistered:
+ 			return nil
+ 		}
+ 		landed, err := s.awaitLanding(ctx, conn, h, landingRetirement)

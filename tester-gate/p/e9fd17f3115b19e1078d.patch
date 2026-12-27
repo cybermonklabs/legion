@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/native/digest.go
++++ b/packages/envoy/listenerwire/native/digest.go
+@@ -126,7 +126,7 @@
+ func StatedEventID(body []byte) string {
+ 	raw, present := statedEnvelopeFields(body)["event_id"]
+ 	var eventID string
+-	if !present || CheckJSONText(raw) != nil || json.Unmarshal(raw, &eventID) != nil {
++	if !present || json.Unmarshal(raw, &eventID) != nil {
+ 		return ""
+ 	}
+ 	return eventID

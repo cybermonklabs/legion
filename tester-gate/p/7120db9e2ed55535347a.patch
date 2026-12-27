@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -567,10 +567,19 @@
+ 			return listenerwire.CatchupRegisterResult{}, err
+ 		}
+ 		h.anchor = c.landed.anchor
++		early := false
++		if request.Acknowledges != nil {
++			if early, err = c.accepts(request.Acknowledges); err != nil {
++				return listenerwire.CatchupRegisterResult{}, err
++			}
++		}
+ 		reg, found, err := s.registrationOfChange(ctx, conn, h, subject, request.Change)
+ 		if err != nil {
+ 			return listenerwire.CatchupRegisterResult{}, err
+ 		}
++		if early {
++			found = false
++		}
+ 		if !found && request.ExpectsChange != nil && c.class.Kind == ClassRegistered {
+ 			current := h.change()
+ 			if current != *request.ExpectsChange {

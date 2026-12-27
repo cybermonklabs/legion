@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/catchup/classify.go b/packages/envoy/internal/catchup/classify.go
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -543,6 +543,11 @@
+ 		for _, record := range read {
+ 			r.found[record.seq] = record
+ 			if !record.marker {
++				// Mutant: the registration's own record must name, in its Nats-Stream-Source, the source
++				// stream identity its generation began with; any other record is read as a repeat.
++				if record.value != nil && record.value.Registration.Identity.Revision == nil && len(r.epoch.hashes) > 0 && record.epoch != r.epoch.hashes[0] {
++					record.value.Registration.Identity.Revision = &record.revision
++				}
+ 				resolution := listenerwire.CatchupResolutionRecord{Seq: record.seq, Revision: record.revision, Head: record.value}
+ 				return recordRead{record: contextstate.Record{CatchupResolutionRecord: resolution, Current: r.epoch.current(record)}, found: true}
+ 			}

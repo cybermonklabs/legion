@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/mailbox_chain.go
++++ b/packages/envoy/internal/catchup/mailbox_chain.go
+@@ -254,7 +254,7 @@
+ 		return false, fmt.Errorf("%s at %d names %d, which a re-read reaching it lacks, above the subject's sweep watermark %d: %w", record.Subject, record.Sequence, link.seq, watermark, errReadMissPersisting)
+ 	}
+ 	if link.unixMs == 0 {
+-		return true, nil
++		return false, errReadMissPersisting
+ 	}
+ 	status, err := conn.StreamStatus(ctx, native.MailboxStream, "")
+ 	if answer := s.hooks.evidenceStatus; err == nil && answer != nil {

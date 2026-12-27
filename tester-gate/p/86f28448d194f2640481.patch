@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -170,7 +170,7 @@
+ }
+ 
+ // catchupWordPattern is one lowercase ASCII word.
+-var catchupWordPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
++var catchupWordPattern = regexp.MustCompile(`^[a-z][^A-Z]*$`)
+ 
+ // errCatchup is every refusal of the catch-up codec.
+ var errCatchup = errors.New("listenerwire: a catch-up value is refused")

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/parts.go
++++ b/packages/envoy/internal/catchup/parts.go
+@@ -69,6 +69,9 @@
+ 		return native.ContextPartAnswer{}, err
+ 	}
+ 	if kind != native.ContextChangeRegistration {
++		if err := s.prepareRegistrationHead(ctx, conn, sid, cid); err != nil {
++			return native.ContextPartAnswer{}, err
++		}
+ 		for {
+ 			h, err := s.readHead(ctx, conn, sid, cid)
+ 			if err != nil {

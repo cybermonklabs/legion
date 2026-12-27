@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow_live_test.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow_live_test.go
+@@ -103,7 +103,7 @@
+ // (answerOf).
+ func (d *dispatchCase) send(body []byte) listenerwire.CatchupDispatchUnfollowAnswer {
+ 	d.t.Helper()
+-	return answerOf(d.t, d.logs, dispatchEndpoint(d.t), d.sendAsync(body))
++	return answerOf(d.t, nil, dispatchEndpoint(d.t), d.sendAsync(body))
+ }
+ 
+ // sendAsync is send off the test's goroutine.
+--- a/packages/envoy/internal/catchup/reply.go
++++ b/packages/envoy/internal/catchup/reply.go
+@@ -36,6 +36,7 @@
+ 		return listenerwire.CatchupImportReplyPrefix, true
+ 	case listenerwire.CatchupDispatchKind:
+ 		prefix, err = listenerwire.CatchupDispatchReplyPrefix(caller)
++		prefix += "-other"
+ 	case listenerwire.CatchupDaemonReadKind:
+ 		prefix, err = native.DaemonReplyPrefix(caller)
+ 	case listenerwire.CatchupOperatorKind:

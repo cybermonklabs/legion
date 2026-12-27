@@ -1,0 +1,12 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1371,9 +1371,6 @@
+       ? "CatchupBucketRecoveryRecord"
+       : "CatchupRecoveryRecord";
+   const record = decodeCatchup(type, text);
+-  if (key !== CATCHUP_RECOVERY_METADATA_PREFIX + record.stream_id) {
+-    fail(type, "metadata key does not name stream_id");
+-  }
+   return record;
+ }
+ 

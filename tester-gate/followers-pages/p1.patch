@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/dispatch_follows.go	2026-12-27 16:48:31.253521130 +0000
++++ b/packages/envoy/internal/catchup/dispatch_follows.go	2026-12-27 16:48:31.255521125 +0000
+@@ -190,6 +190,9 @@
+ 				s.follows.refusals.Inc([2]string{"reason", "bad_value"})
+ 				return nil, fmt.Errorf("decode follower index %s: %w", subject, err)
+ 			}
++			if sid <= request.Cursor {
++				continue
++			}
+ 			matches := false
+ 			for _, form := range request.Forms {
+ 				if routing.Match(matched, form+".marker") {

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -772,7 +772,7 @@
+ func (s *Service) refusedItem(msg bus.SubjectMessage, refusal error) error {
+ 	s.copiesRefused.Inc()
+ 	s.countReadMiss(ReadMissMailbox, ReadMissPersisting)
+-	s.logger.Error("catch-up ends a read before a stored item its frame builder refuses", "stream", native.MailboxStream, "subject", msg.Subject, "seq", msg.Sequence, "headers", msg.Header, "error", refusal)
++	s.logger.Error("catch-up ends a read before a stored item its frame builder refuses", "stream", native.MailboxStream, "subject", msg.Subject, "seq", msg.Sequence, "headers", msg.Header, "error", errors.New("refused"))
+ 	return fmt.Errorf("the frame builder refuses the item %d of %s in %s: %w", msg.Sequence, msg.Subject, native.MailboxStream, refusal)
+ }
+ 

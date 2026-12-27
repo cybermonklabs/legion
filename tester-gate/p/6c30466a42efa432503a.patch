@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1953,6 +1953,10 @@
+ 		return err
+ 	}
+ 	for {
++		g, err := conn.StreamStatus(ctx, contextRecordsStream, "")
++		if err != nil {
++			return err
++		}
+ 		empty, err := p.emptyPrefix(ctx, conn, a)
+ 		if err != nil || !empty {
+ 			return err
+@@ -1979,7 +1983,9 @@
+ 		if err == nil {
+ 			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+ 			if err = s.hooks.conditional(attempt, kindHeadDelete, key, a.recorded.revision); err == nil {
+-				_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: p.c.markerHeader()}, "", a.recorded.revision)
++				header := p.c.markerHeader()
++				header["Nats-Expected-Last-Sequence"] = []string{strconv.FormatUint(g.LastSequence, 10)}
++				_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: header}, "", a.recorded.revision)
+ 			}
+ 			cancel()
+ 		}

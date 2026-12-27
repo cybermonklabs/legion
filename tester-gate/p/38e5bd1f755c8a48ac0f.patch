@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/ops_signals.go
++++ b/packages/envoy/internal/catchup/ops_signals.go
+@@ -19,7 +19,7 @@
+ 	PeerLastReadSeries       = "envoy_catchup_notifications_peer_last_read_timestamp_seconds"
+ 	ClockOffsetSeries        = "envoy_catchup_clock_offset_seconds"
+ 	WitnessRoundTripSeries   = "envoy_catchup_witness_round_trip_seconds"
+-	peerSampleEvery          = 30 * time.Second
++	peerSampleEvery          = 20 * time.Second
+ 	peerSampleMaxAge         = 60 * time.Second
+ )
+ 

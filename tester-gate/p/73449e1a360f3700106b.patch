@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -80,6 +80,12 @@
+ 		unavailable.Resolution = resolution
+ 		return unavailable
+ 	case listenerwire.CatchupResolutionUnknown:
++		if h.Status != listenerwire.CatchupStatusRetired && h.Registration.ContextRetirementPair == nil {
++			stream, _ := native.RegistrationStream(ev.History.Identity)
++			pair := native.ContextRetirementPair{Seq: ev.FirstSeq, Stream: stream}
++			resolution.Outcome, resolution.Row, resolution.Pair = listenerwire.CatchupResolutionPair, 3, &pair
++			return Class{Kind: ClassRegistered, Row: 8, Resolution: resolution, Pair: pair, Change: h.Registration.ID, Watermark: h.Registration.Watermark}
++		}
+ 		return Class{Kind: ClassUnknown, Row: 4, Resolution: resolution}
+ 	}
+ 	if h.Status != listenerwire.CatchupStatusRetired {

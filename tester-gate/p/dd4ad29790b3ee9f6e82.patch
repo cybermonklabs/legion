@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/senderbudget/budget.go
++++ b/packages/envoy/internal/senderbudget/budget.go
+@@ -174,9 +174,12 @@
+ 		if err != nil {
+ 			return Charge{}, err
+ 		}
+-		if stored {
+-			return Charge{Counted: true}, nil
+-		}
++		for !stored {
++			if stored, err = b.write(ctx, sender, r, last, empty); err != nil {
++				return Charge{}, err
++			}
++		}
++		return Charge{Counted: true}, nil
+ 	}
+ }
+ 

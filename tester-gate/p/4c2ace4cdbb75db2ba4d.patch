@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -288,6 +288,9 @@
+ 		}
+ 		if err != nil {
+ 			return listenerwire.CatchupFramesResult{}, err
++		}
++		if newest, err := s.store.LastBySubject(ctx, native.MailboxStream, f.filter); err == nil {
++			sent.tail = max(sent.tail, newest.Sequence)
+ 		}
+ 		result := listenerwire.CatchupFramesResult{
+ 			MailboxStreamID: taken.identity,

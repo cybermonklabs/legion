@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -274,14 +274,10 @@
+ 	case keyCleared:
+ 		s.logger.Info("catch-up cleared a missing-key sighting: its confirming read found no mismatch or another newest move", "session", sid, "transfer_id", sg.move.transferID, "place", sg.move.place)
+ 	case keyCounted:
+-		latchTransfer, latchPlace := "", uint64(0)
+-		if read.latch != nil {
+-			latchTransfer, latchPlace = read.latch.Transfer, read.latch.Place
+-		}
+ 		s.logger.Error("catch-up confirmed a moved session's transfer key missing, naming another transfer or session or standing at another place than its newest move from legacy to native",
+ 			"session", sid, "transfer_id", sg.move.transferID, "place", sg.move.place,
+ 			"key_held", read.seen.held, "key_transfer_id", read.seen.transferID, "key_session", read.seen.sessionID, "key_state", string(read.seen.state), "key_place", read.seen.place,
+-			"latch_held", read.latch != nil, "latch_transfer_id", latchTransfer, "latch_place", latchPlace, "holding_latch", read.holding)
++			"holding_latch", read.holding)
+ 	}
+ 	if successor != nil {
+ 		s.logSighting(sid, successor.move, successor.seen)

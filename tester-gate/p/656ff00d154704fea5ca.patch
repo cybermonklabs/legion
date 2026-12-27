@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -445,6 +445,9 @@
+ 	mailboxes := native.SessionMailboxPrefix + p.row.Predecessor + ".*"
+ 	if !p.bounded {
+ 		end, err := s.mailboxEnd(ctx, in.conn, in.identity, mailboxes, in.tail)
++		if errors.Is(err, bus.ErrUnreadableSubject) {
++			return nil, nil
++		}
+ 		if err != nil {
+ 			return nil, err
+ 		}
+@@ -454,7 +457,7 @@
+ 		return nil, nil
+ 	}
+ 	msg, err := s.nextStored(ctx, in.conn, native.MailboxStream, mailboxes, from, ReadMissMailbox)
+-	if errors.Is(err, bus.ErrNoMessage) {
++	if errors.Is(err, bus.ErrNoMessage) || errors.Is(err, bus.ErrUnreadableSubject) {
+ 		return nil, nil
+ 	}
+ 	if err != nil {

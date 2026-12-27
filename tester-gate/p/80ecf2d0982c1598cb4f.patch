@@ -1,0 +1,59 @@
+--- a/packages/envoy/internal/catchup/applied_pass.go
++++ b/packages/envoy/internal/catchup/applied_pass.go
+@@ -371,7 +371,7 @@
+ // the identity changed answers errPassIdentityChanged.
+ func (s *Service) readPassCopies(ctx context.Context, conn *bus.Client) (copyWalk, error) {
+ 	began := time.Now()
+-	before, err := s.readPassStream(ctx, conn, native.ControlStream)
++	before, err := s.readPassStream(ctx, conn, bus.Stream)
+ 	if err != nil {
+ 		return copyWalk{}, err
+ 	}
+@@ -385,13 +385,13 @@
+ 		}
+ 	}
+ 	walk := copyWalk{identity: before.identity, arrivals: map[uint64]time.Time{}}
+-	msg, err := conn.LastBySubject(ctx, native.ControlStream, native.ControlPassSubject)
++	msg, err := conn.LastBySubject(ctx, bus.Stream, native.AuthorityPassSubject)
+ 	switch {
+ 	case errors.Is(err, bus.ErrNoMessage):
+ 	case err != nil:
+-		return copyWalk{}, fmt.Errorf("read the newest copy of %s: %w", native.ControlPassSubject, err)
++		return copyWalk{}, fmt.Errorf("read the newest copy of %s: %w", native.AuthorityPassSubject, err)
+ 	default:
+-		if walk.newest, err = readChained[listenerwire.CatchupPassRecord](ctx, s, conn, native.ControlStream, before.identity, native.ControlPassSubject, msg); err != nil {
++		if walk.newest, err = readChained[listenerwire.CatchupPassRecord](ctx, s, conn, bus.Stream, before.identity, native.AuthorityPassSubject, msg); err != nil {
+ 			return copyWalk{}, err
+ 		}
+ 	}
+@@ -405,7 +405,7 @@
+ 	if err != nil {
+ 		return copyWalk{}, err
+ 	}
+-	after, err := s.readPassStream(ctx, conn, native.ControlStream)
++	after, err := s.readPassStream(ctx, conn, bus.Stream)
+ 	if err != nil {
+ 		return copyWalk{}, err
+ 	}
+@@ -465,7 +465,7 @@
+ 			}
+ 			return chain, passed, nil
+ 		}
+-		msg, err := conn.MessageAt(ctx, native.ControlStream, predecessor)
++		msg, err := conn.MessageAt(ctx, bus.Stream, predecessor)
+ 		if errors.Is(err, bus.ErrNoMessage) {
+ 			if agedOut(predecessor) {
+ 				last.Record.PredecessorSeq = position.seq
+@@ -475,10 +475,10 @@
+ 		if err != nil {
+ 			return nil, nil, fmt.Errorf("read the copy %d: %w", predecessor, err)
+ 		}
+-		if msg.Subject != native.ControlPassSubject {
++		if msg.Subject != native.AuthorityPassSubject {
+ 			return nil, nil, fmt.Errorf("the copy %d names as its predecessor the message %d on %s", last.Seq, predecessor, msg.Subject)
+ 		}
+-		earlier, err := readChained[listenerwire.CatchupPassRecord](ctx, s, conn, native.ControlStream, read.identity, native.ControlPassSubject, msg)
++		earlier, err := readChained[listenerwire.CatchupPassRecord](ctx, s, conn, bus.Stream, read.identity, native.AuthorityPassSubject, msg)
+ 		if err != nil {
+ 			return nil, nil, err
+ 		}

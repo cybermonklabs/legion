@@ -1,0 +1,11 @@
+diff -r a/packages/envoy/internal/testnats/cluster.go early/packages/envoy/internal/testnats/cluster.go
+--- a/packages/envoy/internal/testnats/cluster.go	2026-12-25 03:41:26.239925909 +0000
++++ b/packages/envoy/internal/testnats/cluster.go	2026-12-25 03:44:56.008395458 +0000
+@@ -53,7 +53,6 @@
+ func (c *Cluster) awaitInitial(t testing.TB) {
+ 	t.Helper()
+ 	began := observeBegin()
+-	c.AwaitReady(t)
+ 	if began.IsZero() {
+ 		return
+ 	}

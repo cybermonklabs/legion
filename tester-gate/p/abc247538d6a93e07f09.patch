@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contextbudget.go	2026-12-24 20:29:07.684517017 +0000
++++ b/packages/envoy/internal/catchup/contextbudget.go	2026-12-24 20:29:42.240429632 +0000
+@@ -632,7 +632,8 @@
+ 	s.refunds.pending[refund] = struct{}{}
+ 	s.refunds.signal()
+ 	s.refunds.mu.Unlock()
+-	go s.runContextRefund(ctx, refund)
++	_ = ctx
++	s.endContextRefund(refund, "refunded")
+ }
+ 
+ func (s *Service) endContextRefund(refund *contextRefund, kind string) {

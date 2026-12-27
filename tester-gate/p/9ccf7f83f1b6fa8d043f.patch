@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/served.go
++++ b/packages/envoy/internal/catchup/served.go
+@@ -115,6 +115,9 @@
+ 		return stored, err
+ 	}
+ 	_, err = s.createIfAbsent(ctx, conn, contextRecordsStream, servedSubject, kindServed, write)
++	if errors.Is(err, bus.ErrCreateUnknown) || errors.Is(err, bus.ErrUnreadableSubject) {
++		return nil
++	}
+ 	if found := (*bus.SubjectExistsError)(nil); !errors.As(err, &found) {
+ 		return err
+ 	}

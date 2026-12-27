@@ -1,0 +1,32 @@
+diff --git a/packages/envoy/internal/catchup/start.go b/packages/envoy/internal/catchup/start.go
+--- a/packages/envoy/internal/catchup/start.go
++++ b/packages/envoy/internal/catchup/start.go
+@@ -6,6 +6,7 @@
+ 	"fmt"
+ 	"io"
+ 	"net/http"
++	"sync"
+ 	"time"
+ 
+ 	fanoutready "github.com/sjawhar/envoy/internal/fanout/readiness"
+@@ -152,7 +153,20 @@
+ 	return false
+ }
+ 
++var oldFormOnce sync.Map
++
+ func (s *Service) unservedOldFormRecord(ctx context.Context) (string, error) {
++	if first, ok := oldFormOnce.Load(s); ok {
++		return first.(string), nil
++	}
++	first, err := s.readOldFormRecord(ctx)
++	if err == nil {
++		oldFormOnce.Store(s, first)
++	}
++	return first, err
++}
++
++func (s *Service) readOldFormRecord(ctx context.Context) (string, error) {
+ 	conn, err := s.pinned()
+ 	if err != nil {
+ 		return "", err

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/parts.go
++++ b/packages/envoy/internal/catchup/parts.go
+@@ -325,7 +325,7 @@
+ 		commit, err := s.retire(ctx, sid, cid, request.Change)
+ 		return commit, nil, err
+ 	case native.ContextChangeRegistration:
+-		result, err := s.register(ctx, sid, cid, listenerwire.CatchupRegisterRequest{Change: request.Change, ExpectsChange: request.ExpectsChange, Acknowledges: request.Acknowledges}, &request)
++		result, err := s.register(ctx, sid, cid, listenerwire.CatchupRegisterRequest{Change: request.Change, Acknowledges: request.Acknowledges}, &request)
+ 		return result.Commit, &result, err
+ 	}
+ 	var conn *bus.Client

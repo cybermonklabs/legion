@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1563,6 +1563,10 @@
+ 			return native.ContextCommitAnswer{}, err
+ 		}
+ 	}
++	// Mutant (D8): a block list. A follow of a topic the head's newest change unfollowed is refused.
++	if kind == listenerwire.CatchupChangeFollow && h.registered() && h.value.Change.Kind == listenerwire.CatchupChangeUnfollow && slices.ContainsFunc(h.value.Change.Topics, func(touch listenerwire.CatchupHeadTouch) bool { return slices.Contains(digests, touch.Digest) }) {
++		return native.ContextCommitAnswer{}, refusedWith(listenerwire.CatchupRefusalBadRequest)
++	}
+ 	if kind == listenerwire.CatchupChangeFollow {
+ 		units, err := contextTopicUnits(sid, cid, topics)
+ 		if err != nil {

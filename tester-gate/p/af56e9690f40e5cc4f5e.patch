@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/catchup/sending.go b/packages/envoy/internal/catchup/sending.go
+--- a/packages/envoy/internal/catchup/sending.go
++++ b/packages/envoy/internal/catchup/sending.go
+@@ -221,7 +221,8 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	if remaining <= 0 || remaining > life {
++	_, margin := c.s.confirmationBounds()
++	if remaining <= 0 || remaining > life+margin {
+ 		return fmt.Errorf("the sending user's expiry is %s, want above zero and at most %s", remaining, life)
+ 	}
+ 	end := sent.Add(remaining - sendingLead(remaining))

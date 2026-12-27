@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/native/frames_generated.go
++++ b/packages/envoy/listenerwire/native/frames_generated.go
+@@ -206,7 +206,7 @@
+ 	ContextSyncKeySubject    = "$KV.envoy_context_records.h.sync"
+ 	ContextSlotKeyToken      = "s"
+ 	ContextReadFenceKeyToken = "r"
+-	ContextTopicKeyToken     = "topic"
++	ContextTopicKeyToken     = "topics"
+ 	ContextAuthorityKeyToken = "authority"
+ 	ContextStagedKeyToken    = "staged"
+ 	ContextKeyTag            = "envoy-context-key-v1"

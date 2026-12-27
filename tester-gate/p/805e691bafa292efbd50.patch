@@ -1,0 +1,29 @@
+diff --git a/packages/envoy/internal/catchup/contextbudget.go b/packages/envoy/internal/catchup/contextbudget.go
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -565,6 +565,7 @@
+ type contextRefund struct {
+ 	sid, cid string
+ 	charge   int64
++	atMs     uint64
+ 	answered time.Time
+ 	cancel   context.CancelFunc
+ 	mu       sync.Mutex
+@@ -591,7 +592,7 @@
+ 
+ func (s *Service) startContextRefund(sid, cid string, charge int64, answered time.Time) {
+ 	ctx, cancel := context.WithCancel(context.Background())
+-	refund := &contextRefund{sid: sid, cid: cid, charge: charge, answered: answered, cancel: cancel}
++	refund := &contextRefund{sid: sid, cid: cid, charge: charge, answered: answered, cancel: cancel, atMs: s.budgetNow()}
+ 	s.refunds.mu.Lock()
+ 	if s.refunds.pending == nil {
+ 		s.refunds.pending = make(map[*contextRefund]struct{})
+@@ -662,7 +663,7 @@
+ 			}
+ 			continue
+ 		}
+-		value.Balance, value.AtMs = refillContextBudget(value.Balance, value.AtMs, s.budgetNow(), s.budgetSpeed())
++		value.Balance, value.AtMs = refillContextBudget(value.Balance, refund.atMs, s.budgetNow(), s.budgetSpeed())
+ 		value.Balance = min(contextBudgetBurst, value.Balance+refund.charge)
+ 		value.Nonce = nonce64()
+ 		refund.mu.Lock()

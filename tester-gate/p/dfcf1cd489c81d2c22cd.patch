@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/cipher/natscallout/decide.go b/packages/envoy/internal/cipher/natscallout/decide.go
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -483,11 +483,6 @@
+ 		return Decision{}, err
+ 	}
+ 	expires := caller.Expiry
+-	if entry.Kind == config.NATSCatchupAnswer {
+-		if expires, err = catchupAnswerExpiry(deps, req, caller.Expiry); err != nil {
+-			return Decision{}, err
+-		}
+-	}
+ 	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: expires,
+ 		Account:  layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: req.User}),
+ 		Uncapped: entry.Kind == config.NATSCatchupStore || entry.Kind == config.NATSCatchupAnswer})

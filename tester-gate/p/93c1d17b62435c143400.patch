@@ -1,0 +1,45 @@
+--- a/packages/envoy/internal/catchup/context_reply_live_test.go
++++ b/packages/envoy/internal/catchup/context_reply_live_test.go
+@@ -302,13 +302,6 @@
+ 	requireSubscribeRefused(t, r.cluster.Connect(t, 1, r.cluster.Dispatch(t, identity)), others+".>")
+ 	head := r.writer.Head(rigSession, c.ctx)
+ 	last := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+-	written := make(chan *nats.Msg, 64)
+-	if _, err := r.operator.ChanSubscribe("$KV."+native.ContextRecordsBucket+".>", written); err != nil {
+-		t.Fatalf("subscribe the operator to the bucket's writes: %v", err)
+-	}
+-	if err := r.operator.FlushWithContext(testnats.Context(t)); err != nil {
+-		t.Fatalf("flush the operator's subscription: %v", err)
+-	}
+ 	subject := c.subject(listenerwire.CatchupVerbUnfollow)
+ 	body := encode(t, listenerwire.CatchupUnfollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{alphaTopic}})
+ 	static := func(user testnats.CatchupUser) func(*testing.T) *nats.Conn {
+@@ -335,8 +328,6 @@
+ 			requirePublishRefused(t, user.connect(t), subject, body, listenerwire.CatchupImportReplyPrefix+"forged."+user.name)
+ 		})
+ 	}
+-	testwait.Quiet(t, "a write of the bucket "+native.ContextRecordsBucket, written, 2*time.Second,
+-		"a forged unfollow the server let through commits its head within this span; nothing marks a request that never reaches the service")
+ 	if after := r.writer.Head(rigSession, c.ctx); after.Revision != head.Revision {
+ 		t.Errorf("the head moved from revision %d to %d after the store-account users' publishes", head.Revision, after.Revision)
+ 	}
+--- a/packages/envoy/internal/catchup/reply.go
++++ b/packages/envoy/internal/catchup/reply.go
+@@ -53,5 +53,5 @@
+ // kind is served, and reply, an empty one included, is not in that kind's reply family.
+ func outsideReplyFamily(subject, reply string) bool {
+ 	family, served := replyFamily(subject)
+-	return served && (family == "" || !strings.HasPrefix(reply, family))
++	return served && reply != "" && (family == "" || !strings.HasPrefix(reply, family))
+ }
+--- a/packages/envoy/internal/testnats/catchup_cluster.go
++++ b/packages/envoy/internal/testnats/catchup_cluster.go
+@@ -443,7 +443,7 @@
+ 		userEntry(c.keys.ServicePublic, []string{"$SYS._INBOX.>"}, []string{"$SYS.REQ.USER.AUTH"}),
+ 		fmt.Sprintf("{ nkey: %q, permissions: { publish: { deny: [%q] } } }", c.Operator.Public, catchupSessionRequests+">"),
+ 		userEntry(c.Writer.Public,
+-			[]string{"notifications.>", topology.CatchupRequestsSubjects, "$KV.>", "$JS.API.>"},
++			[]string{"notifications.>", topology.CatchupRequestsSubjects, "$KV.>", "$JS.API.>", catchupSessionRequests + ">"},
+ 			[]string{jetStreamInboxes}),
+ 		userEntry(c.ready, []string{"$JS.API.INFO"}, []string{jetStreamInboxes}),
+ 	}

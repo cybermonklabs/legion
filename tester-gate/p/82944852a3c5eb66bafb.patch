@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -196,6 +196,10 @@
+ func (s *Service) foundAnswer(ctx context.Context, conn *bus.Client, h head, change string, seq uint64, reg listenerwire.CatchupHeadRegistration) (native.ContextCommitAnswer, error) {
+ 	pair, err := s.foundPair(ctx, conn, h, reg)
+ 	if err != nil {
++		return native.ContextCommitAnswer{}, err
++	}
++	// A found change puts h.sync before it answers.
++	if _, err := s.sync(ctx, conn); err != nil {
+ 		return native.ContextCommitAnswer{}, err
+ 	}
+ 	return commitAnswer(change, seq, pair, reg.Watermark), nil

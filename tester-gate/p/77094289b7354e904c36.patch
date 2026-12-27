@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1597,6 +1597,9 @@
+ 	if err != nil || landed.stale || landed.seq == 0 {
+ 		return native.ContextCommitAnswer{}, false, err
+ 	}
++	if value.Registration.ContextRetirementPair != nil {
++		resolved = value.Registration.ContextRetirementPair
++	}
+ 	if resolved == nil {
+ 		commit, err := s.foundAnswer(ctx, conn, committed, value.Change.ID, landed.seq, value.Registration)
+ 		if err = s.fencedUnknown(ctx, conn, committed, err); errors.Is(err, errHeadMoved) {

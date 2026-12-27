@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/internal/catchup/collect.go b/packages/envoy/internal/catchup/collect.go
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -2177,11 +2177,14 @@
+ 			if contextMaintenanceSubject(subject, ckey) {
+ 				continue
+ 			}
+-			_, read, err := p.c.s.readKey(ctx, conn, contextRecordsStream, subject, ReadMissKey)
++			msg, err := conn.LastBySubject(ctx, contextRecordsStream, subject)
++			if errors.Is(err, bus.ErrNoMessage) {
++				continue
++			}
+ 			if err != nil {
+ 				return false, fmt.Errorf("read the key %s: %w", subject, err)
+ 			}
+-			if read != keyMarker {
++			if !markerMessage(msg) {
+ 				return false, nil
+ 			}
+ 		}

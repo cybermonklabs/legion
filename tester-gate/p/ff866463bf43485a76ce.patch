@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/native/frame.go
++++ b/packages/envoy/listenerwire/native/frame.go
+@@ -644,6 +644,9 @@
+ 	}
+ 	if in.Withheld {
+ 		headers = append(headers, HeaderField{HeaderGapKind, GapKindWithheld}, HeaderField{HeaderGapFirstSeq, sequence})
++		if project, ok := stored.headers[HeaderOriginProject]; ok {
++			headers = append(headers, HeaderField{HeaderOriginProject, project})
++		}
+ 	}
+ 	built, err := newFrameReader(headers.Map())
+ 	if err != nil {

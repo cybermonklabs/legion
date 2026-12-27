@@ -1,0 +1,26 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -508,6 +508,7 @@
+ 	row      ChainRow
+ 	progress progressKey
+ 	floors   *mergedView
++	oneFloor *uint64
+ 	links    *mailboxChain
+ 	end      uint64
+ 	bounded  bool
+@@ -751,7 +752,14 @@
+ 	if missing.unixMs != 0 && !time.UnixMilli(missing.unixMs).Before(p.row.EffectiveEnd.Add(contracts.PublishAckWindow+s.clockSkew)) {
+ 		return false, nil
+ 	}
+-	return s.aboveFloor(ctx, p, msg.Subject, missing.seq)
++	if p.oneFloor == nil {
++		floor, err := s.floor(ctx, p.floors, strings.TrimPrefix(msg.Subject, native.SessionMailboxPrefix+p.row.Predecessor+"."))
++		if err != nil {
++			return false, err
++		}
++		p.oneFloor = &floor
++	}
++	return missing.seq > *p.oneFloor, nil
+ }
+ 
+ func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []ChainRow) (bool, error) {

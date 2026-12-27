@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/claim.go
++++ b/packages/envoy/internal/catchup/claim.go
+@@ -136,7 +136,7 @@
+ 	if info.ID != identity {
+ 		return claimResult{}, fmt.Errorf("%w: %s holds the identity %q, not %q, under which the record %d on %s was read", errClaimUnavailable, stream, info.ID, identity, x, subject)
+ 	}
+-	if q != 0 && info.DeniesDeletes && !info.AllowsMessageTTL {
++	if q != 0 {
+ 		return claimResult{Holds: true}, nil
+ 	}
+ 	key := claimKey{stream: stream, identity: identity, x: x}

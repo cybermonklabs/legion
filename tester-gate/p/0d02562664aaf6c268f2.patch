@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1238,9 +1238,13 @@
+ 	if reg.Transfer != nil {
+ 		accepted = sortedDigests(reg.Accepted)
+ 	}
++	today, err := conn.StreamStatus(ctx, native.MailboxStream, "")
++	if err != nil {
++		return listenerwire.CatchupRegisterResult{}, err
++	}
+ 	return listenerwire.CatchupRegisterResult{
+ 		Commit:          commitAnswer(change, resolved.Seq, resolved, reg.Watermark),
+-		MailboxStreamID: reg.Watermark.MailboxStreamID,
++		MailboxStreamID: today.ID,
+ 		AccountedSeq:    accountedSeq,
+ 		AccountedAt:     accountedAt,
+ 		Transfer:        reg.Transfer,

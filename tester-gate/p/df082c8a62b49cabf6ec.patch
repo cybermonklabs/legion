@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/contracts/subject_project.go
++++ b/packages/envoy/internal/contracts/subject_project.go
+@@ -3,7 +3,6 @@
+ import (
+ 	"fmt"
+ 	"regexp"
+-	"slices"
+ 	"strings"
+ 
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+@@ -329,12 +328,6 @@
+ 	if len(forms) == 0 {
+ 		return "", false
+ 	}
+-	of := TopicForms(forms[0])
+-	for _, form := range forms[1:] {
+-		if !slices.Contains(of, form) {
+-			return "", false
+-		}
+-	}
+ 	topic, _ := CanonicalTopic(forms[0])
+ 	return topic, true
+ }

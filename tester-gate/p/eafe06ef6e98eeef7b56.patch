@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/catchup/contextbudget.go b/packages/envoy/internal/catchup/contextbudget.go
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -330,6 +330,7 @@
+ 			}
+ 			continue
+ 		case errors.Is(err, bus.ErrUnacknowledged):
++			continue
+ 			readConn := conn
+ 			readErr := error(nil)
+ 			if !conn.Connected() {

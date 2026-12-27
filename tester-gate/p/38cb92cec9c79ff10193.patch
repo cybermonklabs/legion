@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -279,7 +279,7 @@
+ 			continue
+ 		}
+ 		changed, err := s.changeProgress(ctx, conn, sid, cid, entry.Session, identity, func(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool) {
+-			target := min(entry.LastSeq, value.SentThrough)
++			target := entry.LastSeq
+ 			if target <= value.Progress {
+ 				return value, entry.LastSeq > value.SentThrough
+ 			}

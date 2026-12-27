@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -770,7 +770,7 @@
+ 			}
+ 			for _, record := range records {
+ 				if record.wait != nil {
+-					return true, nil
++					return false, record.wait
+ 				}
+ 				if record.inherit == inheritNow || record.inherit == inheritGap || record.refused != nil {
+ 					return true, nil

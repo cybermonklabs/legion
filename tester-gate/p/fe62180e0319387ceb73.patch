@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/native/context_records.go
++++ b/packages/envoy/listenerwire/native/context_records.go
+@@ -27,6 +27,9 @@
+ }
+ 
+ func ContextHeadKey(sid, ctx string) (string, error) {
++	if len(sid) > LegacySessionIDMaxBytes {
++		sid = sid[:len(sid)-1]
++	}
+ 	return underContext(ContextHeadKeyToken+".", sid, ctx)
+ }
+ 

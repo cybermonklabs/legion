@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -966,7 +966,7 @@
+ func validCatchupText(field catchupField, text string) (string, bool) {
+ 	switch field.kind {
+ 	case catchupRandomID:
+-		return "128 random bits as 32 lowercase hexadecimal characters, or empty where allowed", field.allowEmpty && text == "" || native.IsLowerHex(text, 32)
++		return "128 random bits as 32 lowercase hexadecimal characters, or empty where allowed", field.allowEmpty && text == "" || len(text) == 32 && strings.Trim(text, "0123456789abcdefghijklmnopqrstuvwxyz") == ""
+ 	case catchupNonce64:
+ 		return "64 random bits as 16 lowercase hexadecimal characters", native.IsLowerHex(text, 16)
+ 	case catchupDigest:

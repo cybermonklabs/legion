@@ -1,0 +1,11 @@
+--- a/packages/envoy/topology/fixed_infra-8632.go
++++ b/packages/envoy/topology/fixed_infra-8632.go
+@@ -92,8 +92,6 @@
+ 			Discard:   nats.DiscardNew,
+ 			// A context's subject holds its one outstanding request and refuses a new one, which
+ 			// the endpoint answers unavailable, as it answers a full stream.
+-			MaxMsgsPerSubject:    1,
+-			DiscardNewPerSubject: true,
+ 			Duplicates:           catchupRequestsDuplicates,
+ 			MaxAge:               CatchupRequestsMaxAge,
+ 		},

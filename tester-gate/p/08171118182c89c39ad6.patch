@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/github_copy.go
++++ b/packages/envoy/internal/catchup/github_copy.go
+@@ -60,7 +60,10 @@ func listedVerdict(projects []string, permitted func(string) (bool, error)) (copyVerdict, error) {
+ 		var wait *copyWaitError
+ 		if !errors.As(err, &wait) {
+ 			return copyWait, err
+ 		}
++		if wait.cause == causeStale {
++			return copyWait, wait
++		}
+ 		if missing == nil {
+ 			missing = &copyWaitError{}
+ 		}

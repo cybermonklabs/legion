@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -391,7 +391,7 @@
+ 		history: newSourceHistory(chain, history, source, p.c.deleteAge+2*p.c.passHour),
+ 		change:  a.h.value.Change.Identity, headRevision: a.h.revision, headWritten: a.h.at,
+ 		firstSequence: notifications.FirstSequence, lastSequence: notifications.LastSequence,
+-		serverTime: s.hooks.serverTimeOf(notifications.ServerTime), progress: sourceProgress(notifications.Sources, source),
++		serverTime: s.now(), progress: sourceProgress(notifications.Sources, source),
+ 	}
+ 
+ 	var sync restoredSync

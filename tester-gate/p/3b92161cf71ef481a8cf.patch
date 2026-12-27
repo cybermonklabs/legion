@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/claim.go
++++ b/packages/envoy/internal/catchup/claim.go
+@@ -152,6 +152,9 @@
+ 	if err := scan(last); err != nil {
+ 		return nil, false, err
+ 	}
++	if len(scanned) == 0 || scanned[len(scanned)-1] != last {
++		return nil, false, nil
++	}
+ 	var stored []uint64
+ 	for _, seq := range scanned {
+ 		if seq > last {

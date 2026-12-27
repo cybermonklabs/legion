@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -733,7 +733,7 @@
+ 			next.Latch = &latch
+ 		}
+ 		var writtenBack func(error)
+-		if keyLatch != nil && !latchHolds(slots.Latch, gate.place) {
++		if keyLatch != nil {
+ 			next.Latch = keyLatch
+ 			writtenBack = func(answer error) {
+ 				if batchRefused(answer) {
+--- a/packages/envoy/internal/catchup/transfer.go
++++ b/packages/envoy/internal/catchup/transfer.go
+@@ -291,6 +291,9 @@
+ 		case keyMissing, keyAtOtherPlace, keyPending:
+ 			return nil, nil, transferPendingRefusal()
+ 		case keyHeldBack, keyHeldBackAtOtherPlace:
++			if key.State == native.TransferActivated {
++				return nil, &listenerwire.CatchupSlotLatch{Transfer: key.TransferID, Place: seen.place}, nil
++			}
+ 			return nil, nil, nil
+ 		case keyWritesBack:
+ 			return nil, &listenerwire.CatchupSlotLatch{Transfer: key.TransferID, Place: seen.place}, nil

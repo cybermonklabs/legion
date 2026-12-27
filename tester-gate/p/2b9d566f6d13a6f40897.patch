@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -573,7 +573,7 @@
+ 		if err != nil {
+ 			return inheritNever, err
+ 		}
+-		if !in.observing {
++		if false && !in.observing {
+ 			s.countGitHubWithhold(reason)
+ 		}
+ 		taken = verdict == copySend

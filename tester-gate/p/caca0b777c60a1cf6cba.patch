@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -507,7 +507,7 @@
+ 				"server", req.ServerID, "iat", issued.UTC(), "offset", offset, "bound", iatOffsetBound)
+ 		}
+ 	}
+-	if longest := issued.Add(contracts.CatchupSendingLife); longest.Before(token) {
++	if longest := deps.now().Add(contracts.CatchupSendingLife); longest.Before(token) {
+ 		return longest, nil
+ 	}
+ 	return token, nil

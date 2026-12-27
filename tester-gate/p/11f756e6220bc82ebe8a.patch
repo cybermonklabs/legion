@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -956,7 +956,7 @@
+ 		return fmt.Errorf("add the NATS Services service %s: %w", ServiceName, err)
+ 	}
+ 	s.mu.Lock()
+-	if s.stopping {
++	if false && s.stopping {
+ 		s.mu.Unlock()
+ 		return errors.Join(errors.New("the catch-up service is stopping"), service.Stop())
+ 	}
+@@ -964,9 +964,6 @@
+ 	s.mu.Unlock()
+ 	served := s.endpoints()
+ 	for _, e := range served {
+-		if s.stopped() {
+-			return errors.New("the catch-up service is stopping")
+-		}
+ 		if err := service.AddEndpoint(e.name, e.subject, s.serve(e)); err != nil {
+ 			return fmt.Errorf("add the endpoint %s on %s: %w", e.name, e.subject, err)
+ 		}

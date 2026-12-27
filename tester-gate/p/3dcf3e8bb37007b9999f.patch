@@ -1,0 +1,21 @@
+diff --git a/packages/envoy/internal/catchup/contextbudget.go b/packages/envoy/internal/catchup/contextbudget.go
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -460,7 +460,6 @@
+ 	s.refunds.signal()
+ 	s.refunds.mu.Unlock()
+ 	attempt, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.hooks.recordAttemptWait())
+-	deadline, _ := attempt.Deadline()
+ 	answered := make(chan error, 1)
+ 	go func() {
+ 		defer cancel()
+@@ -473,8 +472,7 @@
+ 		select {
+ 		case err = <-answered:
+ 		default:
+-			go s.settleChargedStore(request, keys, deadline, answered)
+-			return ctx.Err()
++			err = <-answered
+ 		}
+ 	}
+ 	request.mu.Lock()

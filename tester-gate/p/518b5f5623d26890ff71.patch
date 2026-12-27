@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/recovery.go
++++ b/packages/envoy/listenerwire/recovery.go
+@@ -191,6 +191,9 @@
+ 		}
+ 		sequence = min(sequence, link.RestoredThrough)
+ 		id = link.From
++		if id != identity {
++			return 0, false
++		}
+ 	}
+ 	return 0, false
+ }

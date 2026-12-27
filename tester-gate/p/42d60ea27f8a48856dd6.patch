@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/catchup/retirement_decision.go b/packages/envoy/internal/catchup/retirement_decision.go
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -390,6 +390,11 @@
+ 			if reads.syncLanded, err = s.syncCopied(ctx, conn, sync, func(uint64, string) bool { return true }); err != nil {
+ 				return failed(err)
+ 			}
++			if msg, read, err := s.readKey(ctx, conn, bus.Stream, native.ContextSyncSubject, ReadMissKey); err == nil && read == keyFound {
++				if _, hash, ok := sourceOrigin(msg.Header, prefix); ok && epochOfHash(hash, source) < epoch {
++					reads.syncLanded = false
++				}
++			}
+ 			if reads.syncLanded {
+ 				sync = restoredSync{}
+ 			}

@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -646,7 +646,13 @@
+ 					return listenerwire.CatchupRegisterResult{}, err
+ 				}
+ 			}
+-			return s.registrationResult(ctx, conn, sid, cid, h.value.Registration.ID, h.revision, c.class.Pair, h.value.Registration)
++			reg := h.value.Registration
++			taken, err := s.captureTail(ctx, conn)
++			if err != nil {
++				return listenerwire.CatchupRegisterResult{}, err
++			}
++			reg.Watermark = listenerwire.CatchupHeadWatermark{MailboxStreamID: taken.identity, ContextWatermark: native.ContextWatermark{Seq: taken.tail, At: taken.at}}
++			return s.registrationResult(ctx, conn, sid, cid, reg.ID, h.revision, c.class.Pair, reg)
+ 		}
+ 		if !read {
+ 			if request, err = s.manifestRequest(ctx, conn, sid, cid, request, *manifest); err != nil {

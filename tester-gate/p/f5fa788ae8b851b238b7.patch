@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -628,6 +628,9 @@
+ 			class = writeConfirmation
+ 		}
+ 		value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: pair}
++		if !confirm {
++			class = writeOrdinary
++		}
+ 		revision, err := s.writeHead(ctx, conn, h, value, class)
+ 		if err == nil {
+ 			h.revision, h.value, h.body = revision, &value, nil

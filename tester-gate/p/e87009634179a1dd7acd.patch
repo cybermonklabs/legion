@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -982,7 +982,7 @@
+ const READ_STARTS = [["since"], ["stream_id", "after_seq"]] as const;
+ 
+ function refuseBucketRecoveryFields(what: string, fields: object): void {
+-  for (const key of ["epoch", "sync_completed"]) {
++  for (const key of ["sync_completed"]) {
+     if (key in fields) fail(what, `${key} belongs only to the context bucket`);
+   }
+ }

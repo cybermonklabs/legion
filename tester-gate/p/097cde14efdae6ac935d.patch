@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -66,9 +66,6 @@
+ 		return unavailable
+ 	}
+ 	h := ev.Head
+-	if h != nil && h.Lost != "" {
+-		return Class{Kind: ClassUnknown, Row: 2}
+-	}
+ 	if h == nil {
+ 		return Class{Kind: ClassUnknown, Row: 3}
+ 	}

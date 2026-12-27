@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -239,7 +239,8 @@
+ 		return refusedCopy{}, fmt.Errorf("the record at %d of %s was stored at %s, and the refused copy at %s", seq, native.MailboxStream, msg.Time, request.StoredAt)
+ 	}
+ 	frame, err := storedFrame(msg, taken.identity, request.RequestID)
+-	if err != nil || frame.Mailbox != native.MailboxKindSession || frame.Item.Type != native.ItemTypeCopy || frame.Item.Copy == nil {
++	// Mutant: the intake refuses the predecessor form: a copy of another session's mailbox is not found.
++	if err != nil || frame.Mailbox != native.MailboxKindSession || frame.MailboxSession != sid || frame.Item.Type != native.ItemTypeCopy || frame.Item.Copy == nil {
+ 		return refusedCopy{}, notFound
+ 	}
+ 	passed := false

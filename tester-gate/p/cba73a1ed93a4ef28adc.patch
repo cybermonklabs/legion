@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1529,7 +1529,7 @@
+ 		took := reducer.Apply(listenerwire.CatchupResolutionRecord{Seq: r.seq, Revision: r.revision, Head: r.value})
+ 		if took && now.Sub(r.at) <= p.c.deleteAge {
+ 			for _, topic := range r.value.Change.Topics {
+-				keep[topic.Digest] = keep[topic.Digest] || topic.Follows || topic.B
++				keep[topic.Digest] = true
+ 			}
+ 		}
+ 	}

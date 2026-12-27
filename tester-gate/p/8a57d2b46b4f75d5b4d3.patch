@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -235,7 +235,15 @@
+ 	if session, lane := laneSession(subject); lane {
+ 		return session == sid
+ 	}
+-	return slices.Contains(contracts.TopicForms(subject), contracts.LegacyAgentSubject(sid))
++	rest, ok := strings.CutPrefix(subject, contracts.AgentTopicPrefix)
++	if !ok {
++		return false
++	}
++	if rest == sid {
++		return true
++	}
++	_, session, ok := strings.Cut(rest, ".")
++	return ok && session == sid
+ }
+ 
+ // registration is a context's registration in force as its head names it, with its resolved pair

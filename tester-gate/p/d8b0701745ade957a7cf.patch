@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -165,13 +165,16 @@
+ func (c collector) markedPass(ctx context.Context) (bool, error) {
+ 	mark, stop := c.s.hooks.timer(ctx, c.passHour)
+ 	defer stop()
++	passCtx, stopPass := context.WithCancel(ctx)
++	defer stopPass()
+ 	done := make(chan error, 1)
+-	go func() { done <- c.pass(ctx) }()
++	go func() { done <- c.pass(passCtx) }()
+ 	select {
+ 	case err := <-done:
+ 		return false, err
+ 	case <-mark:
+ 		c.s.unfinishedPasses.Inc()
++		stopPass()
+ 		return true, <-done
+ 	}
+ }

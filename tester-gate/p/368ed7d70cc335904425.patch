@@ -1,0 +1,10 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1108,7 +1108,6 @@
+   CatchupAuthorityIndexKey(what, out) {
+     const [owner = "", name = "", ...rest] = ((out as Named<"key">).key as string).split(".");
+     if (
+-      rest.length > 0 ||
+       !CATCHUP_REPOSITORY_OWNER_PATTERN.test(owner) ||
+       !CATCHUP_REPOSITORY_NAME_PATTERN.test(name)
+     ) {

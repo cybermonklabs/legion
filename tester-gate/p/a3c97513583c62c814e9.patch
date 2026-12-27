@@ -1,0 +1,21 @@
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -57,6 +57,9 @@
+ 	publish = append(publish, Refusals(machineID)...)
+ 	publish = append(publish, LastSeen()...)
+ 	publish = append(publish, jsAPI+"STREAM.PURGE."+kvStream+bus.InterestBucket, jsAPI+"STREAM.PURGE."+kvStream+bus.KnownSessionBucket)
++	if unfollow, err := listenerwire.CatchupDispatchUnfollowSubject(bus.ListenerSpelling(machineID)); err == nil {
++		publish = append(publish, unfollow)
++	}
+ 	return Permissions{
+ 		Publish: publish,
+ 		Subscribe: []string{
+@@ -619,7 +622,7 @@
+ 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
+ 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
+ 	publish = append(publish, DispatchControlReads()...)
+-	for _, endpoint := range []func(string) (string, error){listenerwire.CatchupDispatchUnfollowSubject, listenerwire.CatchupDispatchFollowsSubject} {
++	for _, endpoint := range []func(string) (string, error){listenerwire.CatchupDispatchFollowsSubject} {
+ 		if subject, err := endpoint(bus.ListenerSpelling(machineID)); err == nil {
+ 			publish = append(publish, subject)
+ 		}

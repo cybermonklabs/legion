@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -751,6 +751,10 @@
+ 	if missing.unixMs != 0 && !time.UnixMilli(missing.unixMs).Before(p.row.EffectiveEnd.Add(contracts.PublishAckWindow+s.clockSkew)) {
+ 		return false, nil
+ 	}
++	_, marked := msg.Header[native.HeaderMarker]
++	if marked {
++		return true, nil
++	}
+ 	return s.aboveFloor(ctx, p, msg.Subject, missing.seq)
+ }
+ 

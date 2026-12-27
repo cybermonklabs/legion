@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -608,6 +608,11 @@
+ 				return listenerwire.CatchupRegisterResult{}, err
+ 			}
+ 			if !replacing {
++				// Mutant: an acknowledgement that does not bind the state read is answered with the
++				// binding it acknowledged, not the challenge of the state read now.
++				if request.Acknowledges != nil {
++					return listenerwire.CatchupRegisterResult{}, &challengedError{challenge: native.ContextChallenge{Change: request.Change, Challenge: *request.Acknowledges, GenerationSeen: c.seen}}
++				}
+ 				if err := s.withheld(ctx, conn, c, request.Change); !errors.Is(err, errHeadMoved) {
+ 					return listenerwire.CatchupRegisterResult{}, err
+ 				}

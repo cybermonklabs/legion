@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/sending.go
++++ b/packages/envoy/internal/catchup/sending.go
+@@ -154,7 +154,7 @@
+ 		urls = s.hooks.sendingURLs
+ 	}
+ 	client, err := s.connect(urls, ServiceName+"-send-"+connection, IdentityAnswer,
+-		bus.WithoutReconnect(), bus.WithOneConnectTry(), bus.WithoutStreamSubjects(), bus.WithInboxPrefix(s.replyPrefix), bus.WithDialGate(s.storePermission))
++		bus.WithOneConnectTry(), bus.WithoutStreamSubjects(), bus.WithInboxPrefix(s.replyPrefix), bus.WithDialGate(s.storePermission))
+ 	if err != nil {
+ 		return nil, err
+ 	}

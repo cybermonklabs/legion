@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/visibility_wait.go
++++ b/packages/envoy/internal/catchup/visibility_wait.go
+@@ -99,11 +99,10 @@
+ }
+ 
+ func (w *visibilityWaits) forgetThrough(sid, cid, identity, mailbox string, start, through uint64) {
+-	own := native.SessionMailboxPrefix + sid + "."
+ 	w.mu.Lock()
+ 	defer w.mu.Unlock()
+ 	for key := range w.waits {
+-		if key.sid == sid && key.cid == cid && key.identity == identity && (key.mailbox == mailbox || mailbox == "" && strings.HasPrefix(key.mailbox, own)) && (key.seq <= start || key.seq <= through) {
++		if key.sid == sid && key.cid == cid && key.identity == identity && (mailbox == "" || key.mailbox == mailbox) && (key.seq <= start || key.seq <= through) {
+ 			delete(w.waits, key)
+ 		}
+ 	}

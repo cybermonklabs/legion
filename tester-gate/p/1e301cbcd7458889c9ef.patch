@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/fence.go
++++ b/packages/envoy/internal/catchup/fence.go
+@@ -326,7 +326,8 @@
+ 		}
+ 		batch = first.batch
+ 		for n := range batch {
+-			batch[n].ExpectedSubject, batch[n].ExpectedSubjectSeq = headKey, headRevision
++			// Mutant: the topic's batch is stored with no expectation of the head.
++			batch[n].ExpectedSubject, batch[n].ExpectedSubjectSeq = headKey[:0], 0
+ 		}
+ 		if len(batch) == 0 {
+ 			return nil

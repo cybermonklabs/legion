@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/native/budget.go
++++ b/packages/envoy/listenerwire/native/budget.go
+@@ -247,7 +247,7 @@
+ 	}
+ 	envelope, ok := jsonString(fields["envelope"])
+ 	if !ok {
+-		return StoredReadItem{}, errors.New("envelope is not base64")
++		envelope = string(fields["envelope"])
+ 	}
+ 	var err error
+ 	if item.Envelope, err = base64.StdEncoding.DecodeString(envelope); err != nil || base64.StdEncoding.EncodeToString(item.Envelope) != envelope {

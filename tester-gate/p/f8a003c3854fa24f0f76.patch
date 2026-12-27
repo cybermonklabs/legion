@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -234,10 +234,6 @@
+ 
+ func (s *Service) sharedSync(ctx context.Context, conn *bus.Client) (put bool, err error) {
+ 	s.sharedSyncMu.Lock()
+-	if !s.sharedSyncAt.IsZero() && time.Since(s.sharedSyncAt) < s.settings.LandingWait {
+-		s.sharedSyncMu.Unlock()
+-		return false, nil
+-	}
+ 	s.sharedSyncAt = time.Now()
+ 	s.sharedSyncMu.Unlock()
+ 	putCtx, cancel := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)

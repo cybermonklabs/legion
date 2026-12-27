@@ -1,0 +1,16 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1494,13 +1494,6 @@
+     fail(type, `an encoding longer than ${shape.maxBytes} bytes`);
+   }
+   const decoded = decodeShape(type, type, catchupJson(type, text), text) as Fields;
+-  if (
+-    shape.refusalMaxBytes !== undefined &&
+-    "refusal" in decoded &&
+-    utf8Bytes(text) > shape.refusalMaxBytes
+-  ) {
+-    fail(type, `a refusal answer longer than ${shape.refusalMaxBytes} bytes`);
+-  }
+   return decoded as unknown as CatchupWireTypes[K];
+ }
+ 

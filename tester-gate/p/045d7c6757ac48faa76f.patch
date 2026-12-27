@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -771,8 +771,13 @@
+ // as it is. A key whose record the leader cannot read, or whose create ends unknown, is an error the
+ // pass logs before it goes on, and the next pass reads the key again. Nothing writes it again or
+ // deletes it.
++var generationGivenUp bool
++
+ func (p *collectionPass) generationKey(ctx context.Context) error {
+ 	s := p.c.s
++	if generationGivenUp {
++		return nil
++	}
+ 	conn, err := s.pinned()
+ 	if err != nil {
+ 		return err
+@@ -795,6 +800,7 @@
+ 		}
+ 		return conn.UpdateKey(attempt, native.ContextRecordsBucket, key, nil, expected)
+ 	})
++	generationGivenUp = generationGivenUp || errors.Is(err, bus.ErrUnreadableSubject)
+ 	if err != nil && !errors.Is(err, bus.ErrSubjectExists) {
+ 		return fmt.Errorf("create the generation key %s: %w", key, err)
+ 	}

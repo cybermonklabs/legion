@@ -1,0 +1,49 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -9,6 +9,8 @@
+ 	"slices"
+ 	"strings"
+ 	"time"
++
++	"github.com/nats-io/nats.go/jetstream"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+@@ -371,7 +373,7 @@
+ 			return storedDeadLetter{}, fmt.Errorf("encode the dead letter of %s: %w", subject, err)
+ 		}
+ 		s.hooks.recordWrites(ctx, subject)
+-		after, failedAtOnce := last, true
++		after := last
+ 		write := func(ctx context.Context, expected uint64) (uint64, error) {
+ 			after = expected
+ 			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+@@ -384,7 +386,6 @@
+ 				return 0, err
+ 			}
+ 			seq, err := conn.PublishIfLastSubjectSequence(attempt, bus.Stream, bus.SubjectWrite{Subject: subject, Data: data}, "", expected)
+-			failedAtOnce = attempt.Err() == nil
+ 			return seq, err
+ 		}
+ 		var seq uint64
+@@ -405,10 +406,16 @@
+ 			return storedDeadLetter{}, ctx.Err()
+ 		}
+ 		unconfirmed, unconfirmedAfter = &fresh, after
+-		s.logger.Info("catch-up reads back a dead letter whose store it could not confirm", "subject", subject, "error", err)
+-		if failedAtOnce {
+-			waitOut(ctx, retryPause)
+-		}
++		js, err := jetstream.New(conn.Connection())
++		if err != nil {
++			return storedDeadLetter{}, err
++		}
++		resent, err := js.Publish(ctx, subject, data)
++		if err != nil {
++			return storedDeadLetter{}, err
++		}
++		s.deadLettered.Inc()
++		return storedDeadLetter{record: fresh, seq: resent.Sequence}, nil
+ 	}
+ }
+ 

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/contextstate/compare.go
++++ b/packages/envoy/internal/contextstate/compare.go
+@@ -31,7 +31,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	h.Collect = nil
++	h.Collect, h.Registration.Witness = nil, nil
+ 	// A restore reuses the bucket's revisions, so the revision a write expected proves nothing
+ 	// across it; each rewrite of a head, a collection record among them, names its own.
+ 	h.ExpectedRevision = 0

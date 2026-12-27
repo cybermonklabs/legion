@@ -1,0 +1,33 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -503,10 +503,29 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	floors := predecessorFloors(in.conn, in.identity, row.Predecessor)
++	prefix := native.SessionMailboxPrefix + row.Predecessor + "."
++	highest := uint64(0)
++	for from := uint64(1); from <= in.tail; {
++		msg, err := in.conn.NextBySubject(ctx, native.MailboxStream, prefix+"*", from)
++		if errors.Is(err, bus.ErrNoMessage) {
++			break
++		}
++		if err != nil {
++			return nil, err
++		}
++		from = msg.Sequence + 1
++		floor, err := s.floor(ctx, floors, strings.TrimPrefix(msg.Subject, prefix))
++		if err != nil {
++			return nil, err
++		}
++		highest = max(highest, floor)
++	}
++	progress.value.Progress = max(progress.value.Progress, highest)
+ 	return &predecessor{
+ 		row:      row,
+ 		progress: progress,
+-		floors:   predecessorFloors(in.conn, in.identity, row.Predecessor),
++		floors:   floors,
+ 		links:    newMailboxChain(in.identity, progress.value.Progress, false),
+ 	}, nil
+ }

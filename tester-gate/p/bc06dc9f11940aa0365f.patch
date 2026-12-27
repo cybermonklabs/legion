@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/sending_witness.go
++++ b/packages/envoy/internal/catchup/sending_witness.go
+@@ -148,9 +148,6 @@
+ }
+ 
+ func witnessReadable(view passView, walk copyWalk) error {
+-	if walk.newest.Newest != 0 && walk.newest.Seq == 0 {
+-		return fmt.Errorf("the newest message %d of %s resolves to no copy", walk.newest.Newest, native.ControlPassSubject)
+-	}
+ 	if view.Identity == walk.identity && view.Seq > walk.newest.Seq {
+ 		return fmt.Errorf("the newest message of %s resolves to the copy %d, below the applied copy %d", native.ControlPassSubject, walk.newest.Seq, view.Seq)
+ 	}

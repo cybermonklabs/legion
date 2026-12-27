@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -310,6 +310,7 @@
+ }
+ 
+ func (s *Service) storeDeadLetter(ctx context.Context, conn *bus.Client, subject string, record listenerwire.CatchupDeadLetterRecord, taken string) (storedDeadLetter, error) {
++	conn = s.store
+ 	var unconfirmed *listenerwire.CatchupDeadLetterRecord
+ 	var unconfirmedAfter uint64
+ 	for {
+@@ -449,7 +450,7 @@
+ 		if err := ctx.Err(); err != nil {
+ 			return false, fmt.Errorf("publish the dead letter's notice on %s: %w", record.NoticeSubject, err)
+ 		}
+-		conn, err := s.pinned()
++		conn, err := s.store, error(nil)
+ 		if err != nil {
+ 			waitOut(ctx, retryPause)
+ 			continue

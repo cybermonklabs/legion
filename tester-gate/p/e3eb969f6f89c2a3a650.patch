@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/native/budget.go
++++ b/packages/envoy/listenerwire/native/budget.go
+@@ -250,7 +250,7 @@
+ 		return StoredReadItem{}, errors.New("envelope is not base64")
+ 	}
+ 	var err error
+-	if item.Envelope, err = base64.StdEncoding.DecodeString(envelope); err != nil || base64.StdEncoding.EncodeToString(item.Envelope) != envelope {
++	if item.Envelope, err = base64.StdEncoding.DecodeString(envelope); err != nil {
+ 		return StoredReadItem{}, errors.New("envelope is not canonical standard base64")
+ 	}
+ 	return item, nil

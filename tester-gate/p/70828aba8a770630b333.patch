@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/catchup/hub.go
++++ b/packages/envoy/internal/catchup/hub.go
+@@ -21,6 +21,7 @@
+ 	refused                     atomic.Bool
+ 	pinned                      *bus.Client
+ 	storeChanged, answerChanged <-chan struct{}
++	pinnedServer                string
+ }
+ 
+ func (s *Service) checkHub(ctx context.Context) bool {
+@@ -38,6 +39,13 @@
+ 	}
+ 	if pinned != nil && !pinned.Connected() {
+ 		pinned = nil
++	}
++	if pinned != nil && s.hub.pinned != pinned && s.hub.pinnedServer == pinned.Connection().ConnectedServerId() && s.causeHolds(servingHubCheck) {
++		s.hub.pinned = pinned
++		return true
++	}
++	if pinned != nil {
++		s.hub.pinnedServer = pinned.Connection().ConnectedServerId()
+ 	}
+ 	connections := [3]hubConnection{{kind: "pinned"}, {kind: "storage"}, {kind: "answering"}}
+ 	var fresh bool

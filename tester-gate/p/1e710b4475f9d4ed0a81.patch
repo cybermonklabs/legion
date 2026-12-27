@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/confirm.go	2026-12-24 20:29:56.146394466 +0000
++++ b/packages/envoy/internal/catchup/confirm.go	2026-12-24 20:30:46.427267314 +0000
+@@ -313,7 +313,7 @@
+ 		return err
+ 	}
+ 	var newest listenerwire.CatchupVisibilityConfirmation
+-	msg, err := conn.LastBySubject(ctx, native.ControlStream, native.CatchupVisibilitySubject)
++	msg, err := bus.SubjectMessage{}, error(bus.ErrNoMessage)
+ 	switch {
+ 	case errors.Is(err, bus.ErrNoMessage):
+ 	case err != nil:

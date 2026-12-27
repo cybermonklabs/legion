@@ -1,0 +1,40 @@
+--- a/packages/envoy/internal/bus/consume.go
++++ b/packages/envoy/internal/bus/consume.go
+@@ -23,6 +23,7 @@
+ type Delivery struct {
+ 	Message SubjectMessage
+ 	Count   uint64
++	Ack     func() error
+ }
+ 
+ // outcomeKind is what an Outcome has the consumption send for its message.
+@@ -302,6 +303,13 @@
+ 			Time:     meta.Timestamp,
+ 		},
+ 		Count: meta.NumDelivered,
++		Ack: func() error {
++			ctx, cancel := s.client.requestBound(context.Background())
++			defer cancel()
++			err := s.acknowledge(ctx, msg)
++			s.remember(meta.Sequence.Stream)
++			return err
++		},
+ 	}
+ 	stopProgress := s.keepInProgress(msg)
+ 	outcome := s.handle(s.run, delivery)
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -295,9 +295,12 @@
+ 		s.logger.Error("catch-up could not encode a request's answer", "request_id", id, "error", err)
+ 		return bus.Done()
+ 	}
++	if err := delivery.Ack(); err != nil {
++		s.logger.Warn("catch-up could not acknowledge a request before its answer", "request_id", id, "error", err)
++	}
++	s.hooks.answerPublished(ctx, queued)
+ 	switch err = s.publishAnswer(ctx, queued, body, readsEnded); {
+ 	case err == nil:
+-		s.hooks.answerPublished(ctx, queued)
+ 	case !errors.Is(err, errAnswerGivenUp):
+ 		return s.handBack(queued, err)
+ 	}

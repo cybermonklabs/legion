@@ -1,0 +1,28 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -943,6 +943,25 @@
+ // that reaches the cap. A retirement that moved while its landing was awaited is errHeadMoved, and
+ // the caller decides again.
+ func (s *Service) slotsAtCap(ctx context.Context, conn *bus.Client, sid, cid string, slots listenerwire.CatchupSlotRecord, revision uint64) (listenerwire.CatchupSlotRecord, bool, error) {
++	for _, slot := range slots.Slots {
++		if slot.Context == cid {
++			continue
++		}
++		h, err := s.readHead(ctx, conn, sid, slot.Context)
++		if err != nil {
++			return listenerwire.CatchupSlotRecord{}, false, err
++		}
++		if !h.registered() || h.confirmed() {
++			continue
++		}
++		landed, err := s.awaitLanding(ctx, conn, h, landingStep2)
++		if err != nil {
++			return listenerwire.CatchupSlotRecord{}, false, err
++		}
++		if _, err := s.confirm(ctx, conn, h, landed); err != nil && !errors.Is(err, errHeadMoved) {
++			return listenerwire.CatchupSlotRecord{}, false, err
++		}
++	}
+ 	if len(slots.Slots) < s.settings.ContextCap {
+ 		return slots, false, nil
+ 	}

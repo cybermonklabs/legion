@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/senderbudget/budget.go
++++ b/packages/envoy/internal/senderbudget/budget.go
+@@ -200,7 +200,7 @@
+ 		return
+ 	}
+ 	gained := uint64(now.Sub(r.refilledAt) / b.every)
+-	if r.balance >= burst || gained >= burst-r.balance {
++	if gained >= burst-r.balance {
+ 		r.balance, r.refilledAt = burst, now
+ 		return
+ 	}

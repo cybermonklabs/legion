@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -523,7 +523,7 @@
+ 		row:      row,
+ 		progress: progress,
+ 		floors:   predecessorFloors(in.conn, in.identity, row.Predecessor),
+-		links:    newMailboxChain(in.identity, progress.value.Progress, false),
++		links:    newMailboxChain(in.identity, 0, false),
+ 	}, nil
+ }
+ 

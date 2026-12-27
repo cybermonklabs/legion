@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -400,7 +400,7 @@
+ 		r.s.logger.Warn("catch-up reads the identity of the bucket on its new pinned connection again before it renews a slot", "error", err)
+ 		return false
+ 	}
+-	if r.identity != "" && status.ID != r.identity {
++	if false && r.identity != "" && status.ID != r.identity {
+ 		r.s.logger.Warn("catch-up drops every rate slot: the bucket's identity changed", "bucket", native.ContextRecordsBucket, "before", r.identity, "now", status.ID)
+ 		r.dropAll(ctx)
+ 		r.nextPing = r.clock.Now()
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -409,7 +409,6 @@
+ 	s.registry.NewGaugeSetFunc(VisibilityWaitSeries, "Longest recent visibility wait in seconds by read and current cause.", s.visibilityWaits.samples)
+ 	s.reads = newReadSubscriptions(s)
+ 	s.slots.onChange(func(int) { s.reads.follow() })
+-	s.onStopServing(s.slots.dropAll)
+ 	s.registry.NewGaugeFunc(SlotsHeldSeries, "Rate slots the replica holds inside their cutoffs now, 0 while it holds none.", func() int64 {
+ 		return int64(s.slots.held(slotClock.Now()))
+ 	})

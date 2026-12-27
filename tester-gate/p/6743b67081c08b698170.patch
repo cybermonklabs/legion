@@ -1,0 +1,21 @@
+diff --git a/packages/envoy/internal/catchup/applied_pass.go b/packages/envoy/internal/catchup/applied_pass.go
+--- a/packages/envoy/internal/catchup/applied_pass.go
++++ b/packages/envoy/internal/catchup/applied_pass.go
+@@ -118,8 +118,6 @@
+ 		result = applyRestart
+ 	case seq <= p.seq:
+ 		return p, applyBehind
+-	case rec.PredecessorSeq != p.seq:
+-		return p, applyHeld
+ 	}
+ 	next := passState{identity: identity, seq: seq, record: rec, floor: floor, highest: p.highest}
+ 	if seq <= floor {
+@@ -434,7 +432,7 @@
+ 		return nil, passed, nil
+ 	}
+ 	chain := []chainLink[listenerwire.CatchupPassRecord]{newest}
+-	if position.identity != read.identity || newest.Seq <= position.seq {
++	if true {
+ 		return chain, passed, nil
+ 	}
+ 	// Below the first sequence every message has aged out. Where the position and the sequence a

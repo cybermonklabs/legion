@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -224,7 +224,7 @@
+ // retryPause later, until D ends it (bus.AskAgain). The answer and the deletes of the readers go
+ // under contexts of their own, which ask nothing again.
+ func askingAgain(ctx context.Context) context.Context {
+-	return bus.AskAgain(ctx, requestWait, retryPause)
++	return bus.AskAgain(ctx, 2*requestWait, retryPause)
+ }
+ 
+ // run is the handler of the queue's consumption (consume): it runs one request the durable

@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/fence.go
++++ b/packages/envoy/internal/catchup/fence.go
+@@ -195,10 +195,15 @@
+ 				})
+ 			})
+ 		} else if err == nil {
++			g, gErr := conn.StreamStatus(ctx, contextRecordsStream, "")
++			if gErr != nil {
++				return gErr
++			}
+ 			s.hooks.bucketWrites(ctx, subject)
+ 			if err = s.beforeBucketSend(ctx, subject, false); err == nil {
+ 				err = s.sendChargedStore(ctx, []string{subject}, func(attempt context.Context) error {
+-					_, err := conn.PublishIfLastSubjectSequenceSentWithin(attempt, ctx, contextRecordsStream, bus.SubjectWrite{Subject: subject, Data: value}, headKey, headRevision)
++					write := bus.SubjectWrite{Subject: subject, Header: map[string][]string{"Nats-Expected-Last-Sequence": {fmt.Sprint(g.LastSequence)}}, Data: value}
++					_, err := conn.PublishIfLastSubjectSequenceSentWithin(attempt, ctx, contextRecordsStream, write, headKey, headRevision)
+ 					return err
+ 				})
+ 			}

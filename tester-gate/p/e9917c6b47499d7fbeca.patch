@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -392,7 +392,7 @@
+ 
+ // catchupNumber is raw as a whole number from min to max (native.WholeNumber).
+ func catchupNumber(raw json.RawMessage, min, max uint64) (uint64, bool) {
+-	number, ok := native.WholeNumber(raw, max)
++	number, ok := native.WholeNumber(raw, native.JSONSequenceMax)
+ 	return number, ok && number >= min
+ }
+ 

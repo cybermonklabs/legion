@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/infra/gcp/clusteredhub_catchup.go b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+--- a/packages/envoy/infra/gcp/clusteredhub_catchup.go
++++ b/packages/envoy/infra/gcp/clusteredhub_catchup.go
+@@ -215,16 +215,6 @@
+ 		return nil, core.InputErrorf("catchup.replicas", "catchup.replicas %d must be at least %d: the catch-up service runs as two or more replicas, so the requests of a replica that stops are taken by another at once",
+ 			c.Replicas, clusteredHubCatchupMinReplicas)
+ 	}
+-	if c.NatsAudience == "" {
+-		return nil, core.InputErrorf("catchup.natsAudience", "catchup.natsAudience is required: each catch-up replica connects to NATS with a projected token of its ServiceAccount %s for that audience, the broker's BROKER_NATS_K8S_AUDIENCE, and holds no seed",
+-			clusteredHubCatchupName(s.name))
+-	}
+-	if args.AuthCallout == nil {
+-		return nil, core.InputErrorf("catchup.natsAudience", "catchup.natsAudience is set without authCallout: catch-up presents its projected ServiceAccount token for natsAudience to the auth service, which only a hub with authCallout asks about a connection")
+-	}
+-	if err := checkNatsAudience("catchup.natsAudience", c.NatsAudience); err != nil {
+-		return nil, err
+-	}
+ 	if c.Identity == "" {
+ 		return nil, core.InputErrorf("catchup.identity", "catchup.identity is required: the catch-up identity the deployed grant of catchup-answer names, under whose reply prefix envoy-catchup takes the answers to its own requests as %s", catchupIdentitySetting)
+ 	}

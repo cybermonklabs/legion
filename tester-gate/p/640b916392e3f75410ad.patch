@@ -1,0 +1,26 @@
+diff --git a/packages/envoy/internal/serviceboot/serviceboot.go b/packages/envoy/internal/serviceboot/serviceboot.go
+--- a/packages/envoy/internal/serviceboot/serviceboot.go
++++ b/packages/envoy/internal/serviceboot/serviceboot.go
+@@ -21,8 +21,8 @@
+ }
+ 
+ func ParsePort(name, value string) (uint16, error) {
+-	port, err := strconv.ParseUint(value, 10, 16)
+-	if err != nil || port == 0 {
++	port, err := strconv.ParseUint(value, 10, 64)
++	if err != nil {
+ 		return 0, fmt.Errorf("invalid %s %q: want a port from 1 to 65535", name, value)
+ 	}
+ 	return uint16(port), nil
+diff --git a/packages/envoy/internal/catchup/settings.go b/packages/envoy/internal/catchup/settings.go
+--- a/packages/envoy/internal/catchup/settings.go
++++ b/packages/envoy/internal/catchup/settings.go
+@@ -285,8 +285,6 @@
+ 		return fmt.Errorf("invalid %s %q: want %s", IdentitySetting, v.Identity, identityRule)
+ 	case v.NATSTokenFile == "":
+ 		return fmt.Errorf("%s is required", NATSTokenFileSetting)
+-	case v.HealthPort == 0:
+-		return fmt.Errorf("invalid %s 0: want a port from 1 to 65535", HealthPortSetting)
+ 	case v.ContextCap < minContextCap:
+ 		return fmt.Errorf("invalid %s %d: want at least %d", ContextCapSetting, v.ContextCap, minContextCap)
+ 	case v.ContextCap > listenerwire.CatchupSlotsMax:

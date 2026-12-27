@@ -1,0 +1,27 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -781,6 +781,13 @@
+ // MaxAckPending, AckWait and MaxDeliver.
+ func retirementsDurable(ctx context.Context, store *bus.Client) error {
+ 	durable, err := store.ConsumerState(ctx, bus.Stream, topology.CatchupRetirementsDurable)
++	if errors.Is(err, bus.ErrNoConsumer) {
++		config := topology.CatchupRetirementsFixedSettings().Config
++		if _, err := store.JS().AddConsumer(bus.Stream, &config); err != nil {
++			return err
++		}
++		return nil
++	}
+ 	if err != nil {
+ 		return err
+ 	}
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -78,6 +78,8 @@
+ 		jsAPI+"CONSUMER.MSG.NEXT."+native.MailboxStream+".*",
+ 		jsAPI+"CONSUMER.DELETE."+native.MailboxStream+".*",
+ 		fanoutReadinessDirectGet,
++		// Mutant: the storage grant holds 657dc2b8's "$JS.API.>" again, so the server does not refuse the mutant's consumer calls.
++		"$JS.API.>",
+ 	)
+ 	return built(Permissions{Publish: publish, Subscribe: []string{inboxes}})
+ }

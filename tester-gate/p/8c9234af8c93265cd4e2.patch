@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1038,6 +1038,9 @@
+ 			onlyWhen(what, "named_seq", v.NamedSeq != nil, owner, owner),
+ 		)
+ 	case *CatchupPassProject:
++		if v.RefusedAdded == nil {
++			return catchupFail(what, "no refused_added")
++		}
+ 		if err := onlyWhen(what, "last_succeeded_seq", v.LastSucceededSeq != nil, v.Outcome == CatchupPassFailed, false); err != nil {
+ 			return err
+ 		}

@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/bus/user_expiry.go
++++ b/packages/envoy/internal/bus/user_expiry.go
+@@ -62,5 +62,5 @@
+ 	if err := c.Flush(ctx); err != nil {
+ 		return time.Time{}, 0, named(err)
+ 	}
+-	return asked, info.Data.Expires, nil
++	return asked, time.Second, nil
+ }

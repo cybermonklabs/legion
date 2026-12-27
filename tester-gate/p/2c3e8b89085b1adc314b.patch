@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/cipher/natscallout/decide.go b/packages/envoy/internal/cipher/natscallout/decide.go
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -497,7 +497,7 @@
+ 
+ func catchupAnswerExpiry(deps Deps, req Request, token time.Time) (time.Time, error) {
+ 	if req.IssuedAt <= 0 {
+-		return time.Time{}, refuse(labelNoIssuedAt, "no iat: the authorization request names no issue time, from which a catchup-answer user's life is counted")
++		return token, nil
+ 	}
+ 	issued := time.Unix(req.IssuedAt, 0)
+ 	if offset := deps.now().Sub(issued); offset > iatOffsetBound || offset < -iatOffsetBound {

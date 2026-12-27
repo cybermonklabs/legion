@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -958,7 +958,7 @@
+     case "list": {
+       if (!Array.isArray(value)) fail(what, "not a list");
+       const max = type.maxItems ?? Number.POSITIVE_INFINITY;
+-      if (value.length < type.minItems || value.length > max) {
++      if (value.length > max) {
+         fail(what, `not a list of ${type.minItems} to ${max} items`);
+       }
+       const items = value.map((item, i) =>

@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -421,7 +421,15 @@
+ 		return strings.Compare(entry.Key, name)
+ 	})
+ 	if !listed {
+-		return none, false, nil
++		newest, err := conn.LastBySubject(ctx, bus.Stream, key)
++		if errors.Is(err, bus.ErrNoMessage) {
++			return none, false, nil
++		}
++		if err != nil {
++			return none, false, err
++		}
++		fallback, err := readChained[listenerwire.CatchupRepositoryAuthorityRecord](ctx, s, conn, bus.Stream, notifications.stream.identity, key, newest)
++		return fallback.Record, false, err
+ 	}
+ 	seq := index.Keys[i].Seq
+ 	msg, err = conn.MessageAt(ctx, bus.Stream, seq)

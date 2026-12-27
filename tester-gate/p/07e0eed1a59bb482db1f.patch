@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/landing.go	2026-12-24 18:14:46.394902431 +0000
++++ b/packages/envoy/internal/catchup/landing.go	2026-12-24 18:14:51.292890044 +0000
+@@ -269,6 +269,8 @@
+ 			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{last: last.seq, anchor: landingAnchor{identity: epoch.notifications, seq: last.seq}, stale: true})
+ 		case epoch.restoredValue(h):
+ 			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{last: last.seq, origin: epoch.origin})
++		case held && !current && !last.marker && h.value != nil && h.value.Lost == "" && h.value.Collect == nil:
++			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{seq: last.seq, last: last.seq, anchor: landingAnchor{identity: epoch.notifications, seq: last.seq}, origin: epoch.origin})
+ 		}
+ 		if synced != 0 {
+ 			anchor, err := s.syncLanded(wait, conn, epoch, synced)

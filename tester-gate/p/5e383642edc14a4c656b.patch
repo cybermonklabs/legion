@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/read.go	2026-12-27 15:52:49.796968990 +0000
++++ b/packages/envoy/internal/catchup/read.go	2026-12-27 15:52:49.799968983 +0000
+@@ -109,6 +109,9 @@
+ 			return refuse(badRequest())
+ 		}
+ 	default:
++		if conn, err := s.pinned(); err == nil {
++			_, _ = s.sync(ctx, conn)
++		}
+ 		return refuse(badRequest())
+ 	}
+ 	admitted, refusal := s.admission.admit(listenerwire.CatchupStoredReadSession, caller)

@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1531,9 +1531,6 @@
+ 			}
+ 		}
+ 		after := followsAfter(kind, before, selected)
+-		if len(after) > listenerwire.CatchupTopicsMax {
+-			return native.ContextCommitAnswer{}, contextRule(native.ContextRefusalTooManyTopics)
+-		}
+ 		if kind == listenerwire.CatchupChangeFollow {
+ 			err = s.storeTexts(ctx, conn, sid, cid, topics, h.revision, true)
+ 		} else {
+@@ -1545,6 +1542,9 @@
+ 		if err != nil {
+ 			return native.ContextCommitAnswer{}, err
+ 		}
++		if len(after) > listenerwire.CatchupTopicsMax {
++			return native.ContextCommitAnswer{}, contextRule(native.ContextRefusalTooManyTopics)
++		}
+ 		value := h.kept()
+ 		value.StatusBefore, value.Follows = value.Status, after
+ 		value.Change = listenerwire.CatchupHeadChange{ID: change, Identity: listenerwire.CatchupHeadIdentity{Origin: decided.c.landed.origin}, Kind: kind, Topics: touches(before, after, selected)}

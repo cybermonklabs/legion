@@ -1,0 +1,55 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -36,6 +36,7 @@
+ 	cutChainRead bool
+ 	cutKnown     bool
+ 	floors       map[string]uint64
++	follows      []string
+ }
+ 
+ // mergedView reads the view of context cid of session sid under the captured identity: its
+@@ -54,7 +55,29 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	return viewOf(sid, cid, identity, reg, s.store)
++	view, err := viewOf(sid, cid, identity, reg, s.store)
++	if err != nil {
++		return nil, err
++	}
++	for _, digest := range c.head.value.Follows {
++		key, err := native.ContextTopicKeySubject(sid, cid, digest)
++		if err != nil {
++			return nil, err
++		}
++		msg, held, err := s.keyValue(ctx, conn, contextRecordsStream, key)
++		if err != nil {
++			return nil, err
++		}
++		if !held {
++			continue
++		}
++		topic, err := listenerwire.DecodeCatchupTopicText(msg.Data)
++		if err != nil {
++			return nil, err
++		}
++		view.follows = append(view.follows, topic)
++	}
++	return view, nil
+ }
+ 
+ // viewOf is the view of context cid of session sid under identity whose registration in force is
+@@ -148,6 +171,13 @@
+ 	if directTo(item.OriginSubject, v.sid) || slices.Contains(item.SessionContexts, v.ctx) {
+ 		return true, nil
+ 	}
++	if item.SourceSeq != nil && *item.SourceSeq >= v.cut {
++		for _, topic := range v.follows {
++			if routing.Match(topic, item.OriginSubject) {
++				return true, nil
++			}
++		}
++	}
+ 	if item.SourceSeq == nil || *item.SourceSeq >= v.cut {
+ 		return false, nil
+ 	}

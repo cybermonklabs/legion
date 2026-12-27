@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/recovery.go
++++ b/packages/envoy/listenerwire/recovery.go
+@@ -148,7 +148,7 @@
+ 			if count == 0 {
+ 				return nil, true
+ 			}
+-			path := make([]RecoveryLink, count)
++			path := make([]RecoveryLink, min(count, 1))
+ 			id = c.Identity
+ 			for i := range path {
+ 				path[i] = c.links[id]

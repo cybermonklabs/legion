@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/bus/batch.go
++++ b/packages/envoy/internal/bus/batch.go
+@@ -234,7 +234,6 @@
+ // hold open from the one before.
+ func (c *Client) ShareOpenBatches(with *Client) {
+ 	with.openBatchesOnce.Do(func() { with.openBatches = make(chan struct{}, maxOpenBatches) })
+-	c.openBatchesOnce.Do(func() { c.openBatches = with.openBatches })
+ }
+ 
+ // batchRefusal is answer, the stream's refusal of an atomic batch to stream, named as the bus value

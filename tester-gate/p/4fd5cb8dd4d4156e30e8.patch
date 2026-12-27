@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1880,11 +1880,9 @@
+ 			cancel()
+ 		}
+ 		switch {
+-		case err == nil:
++		case err == nil, errors.Is(err, bus.ErrWrongLastSequence):
+ 			s.logger.Info("catch-up collected a context's head key", "session", a.sid, "context", a.cid)
+ 			return p.deleteSessionKeys(ctx, conn, a.sid)
+-		case errors.Is(err, bus.ErrWrongLastSequence):
+-			continue
+ 		case !errors.Is(err, bus.ErrUnacknowledged):
+ 			return fmt.Errorf("delete the head key %s at %d: %w", key, a.recorded.revision, err)
+ 		}

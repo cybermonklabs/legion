@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/visibility_wait.go
++++ b/packages/envoy/internal/catchup/visibility_wait.go
+@@ -154,6 +154,7 @@ func (w *visibilityWaits) forgetHeld(cutoff uint64, held func(visibilityWait) bool) {
+ }
+ 
+ func (s *Service) forgetHeldWaits(ctx context.Context, conn *bus.Client, scan visibilityWaitScan) {
++	return
+ 	s.visibilityWaits.mu.Lock()
+ 	held := len(s.visibilityWaits.waits) > 0
+ 	s.visibilityWaits.mu.Unlock()

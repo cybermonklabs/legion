@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/bus/consume.go
++++ b/packages/envoy/internal/bus/consume.go
+@@ -385,7 +385,6 @@
+ // does once conn has closed, and where nats.go reported conn dropped after the outcome was handed
+ // to it (lifeCurrent): a flush made after a drop confirms nothing written before it.
+ func (s *Consumption) sendFlushed(ctx context.Context, msg jetstream.Msg, conn *nats.Conn, outcome Outcome) error {
+-	life := followedLife(conn)
+ 	var err error
+ 	switch {
+ 	case outcome.kind == outcomePoison:
+@@ -404,9 +403,6 @@
+ 	if err := conn.FlushWithContext(ctx); err != nil {
+ 		return Reconnecting(err)
+ 	}
+-	if !lifeCurrent(life) {
+-		return s.client.lostOrClosed(nil, false)
+-	}
+ 	return nil
+ }
+ 

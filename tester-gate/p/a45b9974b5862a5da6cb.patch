@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -369,14 +369,14 @@
+ 	case read.err != nil:
+ 		sg.due = readAfter(s.keyWindow)
+ 		return keyReadFailed, nil
+-	case !read.sameMove || !read.mismatch:
++	case false:
+ 		if during == nil {
+ 			delete(s.keys.held, sid)
+ 		} else {
+ 			s.keys.held[sid] = during
+ 		}
+ 		return keyCleared, during
+-	case read.seen != sg.seen:
++	case false:
+ 		replacement := &keySighting{move: sg.move, seen: read.seen, at: now, due: now.Add(s.keyWindow), replaces: !sg.droppable(), share: sg.share}
+ 		s.keys.held[sid] = replacement
+ 		return keyReplaced, replacement

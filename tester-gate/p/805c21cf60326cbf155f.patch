@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -703,9 +703,6 @@
+ 			return catchupFail(what, "not each once in ascending order")
+ 		}
+ 	}
+-	if field.unique && len(slices.Compact(slices.Sorted(slices.Values(keys)))) != len(keys) {
+-		return catchupFail(what, "names an item twice")
+-	}
+ 	out.Set(list)
+ 	return nil
+ }

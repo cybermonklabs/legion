@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -238,7 +238,6 @@
+ 		}
+ 		if found != nil && (taken == "" || found.record.NoticeNonce != taken) {
+ 			if unconfirmed != nil && found.seq > unconfirmedAfter && found.record == *unconfirmed {
+-				s.deadLettered.Inc()
+ 			}
+ 			return *found, nil
+ 		}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/native/budget.go
++++ b/packages/envoy/listenerwire/native/budget.go
+@@ -214,7 +214,7 @@
+ 	}
+ 	gap, present := fields["gap"]
+ 	if !present {
+-		return StoredReadPage{}, errors.New("native: the page has no gap")
++		gap = json.RawMessage("null")
+ 	}
+ 	var err error
+ 	if page.Gap, err = DecodeCatchupGap(gap); err != nil {

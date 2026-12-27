@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1581,6 +1581,16 @@
+ 	s.hooks.recordWrites(ctx, subject)
+ 	revision, err := s.writeHead(ctx, conn, h, value, class)
+ 	if errors.Is(err, errHeadMoved) {
++		// The refused commit is written again, as it was built, over the head that came first.
++		moved, readErr := s.readHead(ctx, conn, h.sid, h.cid)
++		if readErr != nil {
++			return native.ContextCommitAnswer{}, false, readErr
++		}
++		h.revision = moved.revision
++		s.hooks.recordWrites(ctx, subject)
++		revision, err = s.writeHead(ctx, conn, h, value, class)
++	}
++	if errors.Is(err, errHeadMoved) {
+ 		return native.ContextCommitAnswer{}, false, nil
+ 	}
+ 	if err != nil {

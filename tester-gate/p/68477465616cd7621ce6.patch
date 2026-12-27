@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-shapes.ts
++++ b/packages/contracts/src/envoy-catchup-shapes.ts
+@@ -924,7 +924,7 @@
+       {
+         name: "sid",
+         go: "SessionID",
+-        type: { of: "dispatch_session" },
++        type: { of: "session" },
+         doc: "The session whose follow is removed: a session id that ValidCatchupDispatchSessionID takes, of the native path or not.",
+       },
+       {

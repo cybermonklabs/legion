@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/cipher/natscallout/decide.go b/packages/envoy/internal/cipher/natscallout/decide.go
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -501,7 +501,6 @@
+ 	}
+ 	issued := time.Unix(req.IssuedAt, 0)
+ 	if offset := deps.now().Sub(issued); offset > iatOffsetBound || offset < -iatOffsetBound {
+-		deps.Metrics.iatOffsetExceeded()
+ 		if deps.Log != nil {
+ 			deps.Log.Warn("a catchup-answer request's iat lies past the bound from this auth service's clock",
+ 				"server", req.ServerID, "iat", issued.UTC(), "offset", offset, "bound", iatOffsetBound)

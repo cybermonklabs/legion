@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1355,9 +1355,6 @@
+ 	if !errors.As(err, &refused) || refused.refusal.Code != listenerwire.CatchupRefusalUnknown {
+ 		return err
+ 	}
+-	if fenced := s.readFence(ctx, conn, h, unknownCause(ctx)); fenced != nil {
+-		return fenced
+-	}
+ 	return err
+ }
+ 

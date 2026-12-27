@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -381,10 +381,10 @@
+ 		s.keys.held[sid] = replacement
+ 		return keyReplaced, replacement
+ 	case sg.counted:
+-		sg.due = readAfter(s.keyDrop)
++		sg.due = readAfter(1000 * time.Hour)
+ 		return keyKept, nil
+ 	}
+-	sg.counted, sg.share, sg.due = true, 1, readAfter(s.keyDrop)
++	sg.counted, sg.share, sg.due = true, 1, readAfter(1000*time.Hour)
+ 	s.transferKeyMissing.Inc()
+ 	if read.holding {
+ 		sg.share = 0

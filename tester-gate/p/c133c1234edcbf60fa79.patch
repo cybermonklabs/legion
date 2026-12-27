@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/scripts/lib/legacy-subjects-gate-callout-publishers.json b/packages/envoy/scripts/lib/legacy-subjects-gate-callout-publishers.json
+--- a/packages/envoy/scripts/lib/legacy-subjects-gate-callout-publishers.json
++++ b/packages/envoy/scripts/lib/legacy-subjects-gate-callout-publishers.json
+@@ -2,7 +2,6 @@
+   "kinds": {
+     "capture-read": false,
+     "catchup-answer": false,
+-    "catchup-store": true,
+     "consumer-age": false,
+     "consumer-drill": false,
+     "daemon": false,

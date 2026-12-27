@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -700,9 +700,6 @@
+ 		if err != nil {
+ 			return listenerwire.CatchupRegisterResult{}, err
+ 		}
+-		if full {
+-			return listenerwire.CatchupRegisterResult{}, s.tooManyContexts()
+-		}
+ 		value := registrationHead(h, request.Change, origin, accepted, parts, pair, activated)
+ 		next := withSlot(slots, cid, request.Change)
+ 		if activated != nil {
+@@ -731,6 +728,9 @@
+ 			s.logger.Info("catch-up reads back a registration whose commit it could not confirm", "key", key, "change", request.Change, "error", err)
+ 			continue
+ 		}
++		if full {
++			return listenerwire.CatchupRegisterResult{}, s.tooManyContexts()
++		}
+ 		committed := h
+ 		committed.revision, committed.value, committed.creation, committed.marker, committed.body = revision, &value, nil, false, nil
+ 		landed, err := s.awaitLanding(ctx, conn, committed, landingStep2)

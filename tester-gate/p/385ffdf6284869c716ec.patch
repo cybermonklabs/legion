@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -9,7 +9,6 @@
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+-	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/metrics"
+ 	"github.com/sjawhar/envoy/internal/serviceboot"
+ 	"github.com/sjawhar/envoy/listenerwire"
+@@ -249,7 +248,7 @@
+ 
+ // confirmationBounds are L and M, each a test's where it sets one.
+ func (s *Service) confirmationBounds() (life, margin time.Duration) {
+-	return cmp.Or(s.hooks.sendingLife, contracts.CatchupSendingLife), cmp.Or(s.hooks.confirmMargin, confirmMargin)
++	return cmp.Or(s.hooks.sendingLife, 10*time.Minute), cmp.Or(s.hooks.confirmMargin, confirmMargin)
+ }
+ 
+ var errStoresHeld = errors.New("catch-up stores nothing while its hub check refuses or it reads a record of a form it cannot take")

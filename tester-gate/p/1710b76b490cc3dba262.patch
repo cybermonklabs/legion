@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/credential.go
++++ b/packages/envoy/internal/bus/credential.go
+@@ -64,7 +64,7 @@
+ // its rules: the client reads none of the credential variables, and a client made with
+ // WithoutReconnect runs no keeper.
+ func WithServiceToken(user string, reader natscred.TokenReader) DialOption {
+-	return WithCredential(natscred.ServiceAs(reader, user))
++	return WithCredential(natscred.Service(reader))
+ }
+ 
+ // presentedCredential is the credential every connection of the client presents: WithCredential's,

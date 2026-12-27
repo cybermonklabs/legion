@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/hub.go
++++ b/packages/envoy/internal/catchup/hub.go
+@@ -75,11 +75,11 @@
+ 		reason = err.Error()
+ 	}
+ 	s.hub.refused.Store(err != nil)
+-	s.setServing(servingHubCheck, err == nil, reason)
++	s.setServing(servingHubCheck, true, reason)
+ 	if fresh || held != (err == nil) {
+ 		s.logHubCheck(reads, err)
+ 	}
+-	return err == nil
++	return true
+ }
+ 
+ func pinEnded(ctx context.Context, pinned *bus.Client) bool {

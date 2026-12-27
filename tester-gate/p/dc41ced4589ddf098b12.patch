@@ -1,0 +1,26 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -122,6 +122,8 @@
+ // markedPass runs one pass with its hour mark, a timer of passHour, and reports whether the mark
+ // fired while the pass still ran: then the pass is counted once in CollectionPassesUnfinishedSeries
+ // and goes on to its end. A pass that ends first stops the mark.
++var lateRun bool
++
+ func (c collector) markedPass(ctx context.Context) (bool, error) {
+ 	mark, stop := c.s.hooks.timer(ctx, c.passHour)
+ 	defer stop()
+@@ -129,9 +131,13 @@
+ 	go func() { done <- c.pass(ctx) }()
+ 	select {
+ 	case err := <-done:
++		lateRun = false
+ 		return false, err
+ 	case <-mark:
+-		c.s.unfinishedPasses.Inc()
++		if !lateRun {
++			c.s.unfinishedPasses.Inc()
++		}
++		lateRun = true
+ 		return true, <-done
+ 	}
+ }

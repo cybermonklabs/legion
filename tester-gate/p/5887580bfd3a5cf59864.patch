@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/testnats/catchup_cluster.go
++++ b/packages/envoy/internal/testnats/catchup_cluster.go
+@@ -339,7 +339,7 @@
+ 		c.startMemberProcesses(t, c.authorization(t, config))
+ 		c.AwaitReady(t)
+ 	} else {
+-		c.Cluster = noFileStoreLimit.startCluster(t, memoryRoot, 3, c.authorization(t, config))
++		c.Cluster = noFileStoreLimit.startCluster(t, "", 3, c.authorization(t, config))
+ 		c.Cluster.awaitInitial(t)
+ 	}
+ 	t.Cleanup(func() { c.reportOutOfRoom(t) })

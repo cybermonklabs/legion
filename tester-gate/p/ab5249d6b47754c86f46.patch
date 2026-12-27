@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/catchuptest/writer.go
++++ b/packages/envoy/internal/catchup/catchuptest/writer.go
+@@ -351,6 +351,9 @@
+ 	if config.Metadata == nil {
+ 		config.Metadata = map[string]string{}
+ 	}
++	maps.DeleteFunc(config.Metadata, func(key, _ string) bool {
++		return strings.HasPrefix(key, listenerwire.CatchupRecoveryMetadataPrefix)
++	})
+ 	config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+record.StreamID] = string(raw)
+ 	w.setIdentity(config, record.StreamID)
+ }

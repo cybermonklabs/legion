@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/contracts/subject_project.go
++++ b/packages/envoy/internal/contracts/subject_project.go
+@@ -151,7 +151,7 @@
+ 		{family: native.DeadLetterPrefix + ">", read: noProject},
+ 		{family: native.AgentInputCutSubject, read: noProject},
+ 		{family: native.CatchupVisibilitySubject, read: noProject},
+-		{family: native.CatchupWitnessSubject, read: noProject},
++		{family: native.CatchupWitnessSubject, read: func([]string) (string, string) { return "ENVOY", "" }},
+ 		{family: native.RetirePrefix + ">", read: noProject},
+ 		{family: "$KV." + native.TransfersBucket + ".>", read: noProject},
+ 	}

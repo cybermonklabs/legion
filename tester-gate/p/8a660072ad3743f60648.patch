@@ -1,0 +1,18 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -827,9 +827,12 @@
+ 	case *CatchupStoredReadRequest:
+ 		return readStart(what, v.Since, v.StreamID, v.AfterSeq)
+ 	case *CatchupDaemonReadRequest:
+-		err := errors.Join(readStart(what, v.Since, v.StreamID, v.AfterSeq),
+-			exactlyOne(what, "session_id and context_id, and project and role",
+-				[]bool{v.SessionID != "", v.ContextID != ""}, []bool{v.Project != "", v.Role != ""}))
++		who := exactlyOne(what, "session_id and context_id, and project and role",
++			[]bool{v.SessionID != "", v.ContextID != ""}, []bool{v.Project != "", v.Role != ""})
++		if v.SessionID == "" && v.ContextID == "" && v.Project == "" && v.Role == "" {
++			who = nil
++		}
++		err := errors.Join(readStart(what, v.Since, v.StreamID, v.AfterSeq), who)
+ 		if err != nil || v.Project == "" {
+ 			return err
+ 		}

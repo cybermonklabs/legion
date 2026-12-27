@@ -1,0 +1,36 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -5,6 +5,8 @@
+ 	"errors"
+ 	"fmt"
+ 	"time"
++
++	"github.com/nats-io/nats.go/jetstream"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contextstate"
+@@ -666,7 +668,23 @@
+ 			return err
+ 		}
+ 		var err error
+-		revision, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
++		switch {
++		case class == writeOrdinary:
++			subject, serr := native.ContextSubject(h.sid, h.cid)
++			if serr != nil {
++				return serr
++			}
++			js, jerr := jetstream.New(conn.Connection())
++			if jerr != nil {
++				return jerr
++			}
++			var ack *jetstream.PubAck
++			if ack, err = js.Publish(attempt, subject, body); err == nil {
++				revision = ack.Sequence
++			}
++		default:
++			revision, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
++		}
+ 		return err
+ 	}
+ 	if class == writeSettling {

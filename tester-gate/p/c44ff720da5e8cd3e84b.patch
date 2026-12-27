@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/settings.go
++++ b/packages/envoy/internal/catchup/settings.go
+@@ -213,7 +213,7 @@
+ 	if !ok {
+ 		return Values{}, fmt.Errorf("%s is required: the most contexts one session holds at once, from %d to %d", ContextCapSetting, minContextCap, listenerwire.CatchupSlotsMax)
+ 	}
+-	if v.ContextCap, err = readWhole(raw); err != nil || v.ContextCap < minContextCap || v.ContextCap > listenerwire.CatchupSlotsMax {
++	if v.ContextCap, err = readWhole(raw); err != nil || v.ContextCap < minContextCap || v.ContextCap > listenerwire.CatchupSlotsMax+1 {
+ 		return Values{}, fmt.Errorf("invalid %s %q: want a whole number from %d to %d", ContextCapSetting, raw, minContextCap, listenerwire.CatchupSlotsMax)
+ 	}
+ 	if raw, ok := set[FollowsRateSetting]; ok {
+@@ -281,7 +281,7 @@
+ 		return fmt.Errorf("invalid %s 0: want a port from 1 to 65535", HealthPortSetting)
+ 	case v.ContextCap < minContextCap:
+ 		return fmt.Errorf("invalid %s %d: want at least %d", ContextCapSetting, v.ContextCap, minContextCap)
+-	case v.ContextCap > listenerwire.CatchupSlotsMax:
++	case v.ContextCap > listenerwire.CatchupSlotsMax+1:
+ 		return fmt.Errorf("invalid %s %d: want at most %d", ContextCapSetting, v.ContextCap, listenerwire.CatchupSlotsMax)
+ 	case v.FollowsRate < 1:
+ 		return fmt.Errorf("invalid %s %d: want at least 1", FollowsRateSetting, v.FollowsRate)

@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-native-frames.ts
++++ b/packages/contracts/src/envoy-native-frames.ts
+@@ -1833,8 +1833,6 @@
+   } catch {
+     throw new TypeError(`${what} is not standard base64`);
+   }
+-  if (base64(bytes, BASE64_ALPHABET, true) !== text)
+-    throw new TypeError(`${what} is not canonical base64`);
+   return bytes;
+ }
+ 

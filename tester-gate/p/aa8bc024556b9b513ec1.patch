@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -463,6 +463,7 @@
+ 		case !first.ok || !again.ok:
+ 		case first.revision == again.revision:
+ 			free = append(free, i)
++			held[again.holder]++
+ 		default:
+ 			held[again.holder]++
+ 		}

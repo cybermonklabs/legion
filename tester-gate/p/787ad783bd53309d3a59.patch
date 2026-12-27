@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -78,7 +78,8 @@
+ 		unavailable.Resolution = resolution
+ 		return unavailable
+ 	case listenerwire.CatchupResolutionUnknown:
+-		return Class{Kind: ClassUnknown, Row: 4, Resolution: resolution}
++		unavailable.Resolution = resolution
++		return unavailable
+ 	}
+ 	if h.Status != listenerwire.CatchupStatusRetired {
+ 		return Class{Kind: ClassRegistered, Row: 8, Resolution: resolution, Pair: *resolution.Pair, Change: h.Registration.ID, Watermark: h.Registration.Watermark}

@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/pinned_connection.go
++++ b/packages/envoy/internal/catchup/pinned_connection.go
+@@ -96,6 +96,13 @@
+ 		}
+ 		if bus.AuthorizationRefused(err) {
+ 			s.confirmationPinnedEnded(pinnedEndAuthRefused)
++			s.logger.Error("catch-up ends: the server refused its login", "error", err)
++			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.settings.DrainLimit)
++			go func() {
++				defer cancel()
++				_ = s.Stop(stopCtx)
++			}()
++			return nil, nil, err
+ 		}
+ 		if ctx.Err() != nil || s.pinnedEnded() {
+ 			return nil, nil, context.Canceled

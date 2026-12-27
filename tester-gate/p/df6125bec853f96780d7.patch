@@ -1,0 +1,40 @@
+--- a/packages/envoy/internal/catchup/readfence_live_test.go
++++ b/packages/envoy/internal/catchup/readfence_live_test.go
+@@ -265,8 +265,35 @@
+ 			}
+ 			before := fenceCounts(t, a.service, "unknown")
+ 			prior, priorHeld := collectionKey(t, r, fenceKeyOf(t, c.sid))
+-			answerPinnedReads(t, a, stale.read)
+-			stale.arm(t, c, 1, answer, staleRecord(t, r, c, answer))
++			var early bus.SubjectMessage
++			for _, msg := range slices.Backward(replaced.all()) {
++				value, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
++				if err == nil && value.Status == listenerwire.CatchupStatusRegistered && value.Registration.Witness == nil {
++					early = msg
++					break
++				}
++			}
++			earlyRecord := staleRecord(t, r, c, staleMessage(early))
++			headKey := catchuptest.HeadKey(t, c.sid, c.ctx)
++			subject, err := native.ContextSubject(c.sid, c.ctx)
++			if err != nil || early.Sequence == 0 {
++				t.Fatalf("no earlier registration to serve first: %v", err)
++			}
++			stale.arm(t, c, 3, answer, staleRecord(t, r, c, answer))
++			answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
++				return stale.read(read, func() (bus.SubjectMessage, error) {
++					stale.mu.Lock()
++					first := !stale.fenced && stale.reads < 3
++					stale.mu.Unlock()
++					switch {
++					case first && read.Stream == catchuptest.ContextRecordsStream && read.Subject == headKey && read.Seq == 0:
++						return early, nil
++					case first && read.Stream == bus.Stream && read.Subject == subject && read.Seq == 0:
++						return earlyRecord()
++					}
++					return leader()
++				})
++			})
+ 			tail := c.tailCheck()
+ 			stale.firstClassIs(t, run.row, run.resolver)
+ 			stale.tookFence(t, run.row, run.resolver)

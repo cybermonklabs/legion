@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1130,7 +1130,7 @@
+ 		}
+ 		sent = false
+ 		if slotRevision == 0 {
+-			_, err = s.createIfAbsent(ctx, conn, contextRecordsStream, slotSubject, kindSlotFirst, send)
++			_, err = send(ctx, 0)
+ 		} else {
+ 			_, err = send(ctx, slotRevision)
+ 		}

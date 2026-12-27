@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/lanes.go
++++ b/packages/envoy/internal/catchup/lanes.go
+@@ -3,7 +3,7 @@
+ import "github.com/sjawhar/envoy/listenerwire/native"
+ 
+ func laneSession(subject string) (string, bool) {
+-	if _, sid, ok := native.ParseNoticeSubject(subject); ok {
++	if project, sid, ok := native.ParseNoticeSubject(subject); ok && project != "_" {
+ 		return sid, true
+ 	}
+ 	if sid, ok := native.ParseBrokerWakeSubject(subject); ok {

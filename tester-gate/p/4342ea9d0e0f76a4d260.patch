@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -704,7 +704,7 @@
+ 	}
+ 	var size int64
+ 	var gap, stopped bool
+-	data := frameBody(msg)
++	data := msg.Data
+ 	verdict, err := s.sendCopy(ctx, bus.SubjectWrite{Subject: f.live, Header: headers.Map(), Data: data}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
+ 		stopped = false
+ 		withheld := false

@@ -1,0 +1,13 @@
+diff -ru a/packages/envoy/internal/catchup/contexts.go b/packages/envoy/internal/catchup/contexts.go
+--- a/packages/envoy/internal/catchup/contexts.go	2026-12-25 13:01:02.610017219 +0000
++++ b/packages/envoy/internal/catchup/contexts.go	2026-12-25 13:01:06.942006264 +0000
+@@ -727,6 +727,9 @@
+ 			return listenerwire.CatchupRegisterResult{}, s.tooManyContexts()
+ 		}
+ 		value := registrationHead(h, request.Change, origin, accepted, parts, pair, activated)
++		if activated != nil && slots.Latch != nil {
++			value.Registration.Place = &slots.Latch.Place
++		}
+ 		next := withSlot(slots, cid, request.Change)
+ 		if activated != nil {
+ 			latch := activated.latch

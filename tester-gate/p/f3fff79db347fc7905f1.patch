@@ -1,0 +1,23 @@
+diff --git a/packages/envoy/internal/catchup/dispatch_follows.go b/packages/envoy/internal/catchup/dispatch_follows.go
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -125,19 +125,6 @@
+ 	}
+ 	filters := map[string]string{}
+ 	for _, form := range request.Forms {
+-		for at := strings.IndexByte(form, '.'); at >= 0; {
+-			topic := form[:at] + ".>"
+-			digest, err := native.TopicDigest(topic)
+-			if err != nil {
+-				return nil, err
+-			}
+-			filters[keyPrefix()+listenerwire.CatchupFollowerIndexKeyToken+"."+digest+".*"] = topic
+-			next := strings.IndexByte(form[at+1:], '.')
+-			if next < 0 {
+-				break
+-			}
+-			at += next + 1
+-		}
+ 		topic := form + ".>"
+ 		digest, err := native.TopicDigest(topic)
+ 		if err != nil {

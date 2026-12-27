@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/hold.go	2026-12-24 20:17:25.958291558 +0000
++++ b/packages/envoy/internal/catchup/hold.go	2026-12-24 20:18:07.179187318 +0000
+@@ -304,7 +304,7 @@
+ 	outcome := "failed"
+ 	switch {
+ 	case held.lost:
+-		return "hold_lost"
++		return "failed"
+ 	case err == nil:
+ 		return "landed"
+ 	case cause == nil:

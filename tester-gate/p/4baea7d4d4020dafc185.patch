@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -561,7 +561,7 @@
+ func (s *Service) inheritable(ctx context.Context, in *inheritance, p *predecessor, msg bus.SubjectMessage, frame native.Frame, applied *passView) (inheritVerdict, error) {
+ 	if frame.Mailbox == native.MailboxKindSession && frame.MailboxSession == p.row.Predecessor && frame.Item.Type == native.ItemTypeGap && frame.Item.Gap != nil {
+ 		floor, err := s.floor(ctx, p.floors, frame.MailboxContext)
+-		if err != nil || frame.Sequence <= floor {
++		if err != nil || frame.Sequence <= floor || !beforeEnd(p, msg) {
+ 			return inheritNever, err
+ 		}
+ 		return inheritGap, nil
+@@ -700,7 +700,7 @@
+ 	}
+ 	frame, refused := storedFrame(msg, in.identity, in.requestID)
+ 	if refused != nil {
+-		if !slices.Contains(msg.Header[native.HeaderMarker], native.MarkerGap) && !beforeEnd(p, msg) {
++		if !beforeEnd(p, msg) {
+ 			return inheritNever, nil, nil
+ 		}
+ 		above, err := s.aboveFloor(ctx, p, msg.Subject, msg.Sequence)

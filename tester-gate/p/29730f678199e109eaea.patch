@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -962,11 +962,6 @@
+ 			}
+ 		}
+ 		var parts [][]byte
+-		if storeAgain && slices.ContainsFunc(a.keys, func(k collectedKey) bool { return k.kind == native.ContextAuthorityKeyToken && needed(k) }) {
+-			if parts, err = p.authorityParts(ctx, conn, a, h.value.Parts); err != nil {
+-				return err
+-			}
+-		}
+ 		var chosen []collectedKey
+ 		kept := 0
+ 		for _, k := range a.keys {
+@@ -1095,9 +1090,6 @@
+ 	if !held || s.now().Sub(msg.Time) <= p.c.refreshAge {
+ 		return nil
+ 	}
+-	if !keyValueHolds(k, msg.Data, parts) {
+-		return fmt.Errorf("the key %s at %d holds %d bytes that are not its own value, which no store again sends", k.key, msg.Sequence, len(msg.Data))
+-	}
+ 	unlock, err := heldWrite(ctx)
+ 	if err != nil {
+ 		return err

@@ -1,0 +1,23 @@
+--- a/packages/envoy/listenerwire/native/digest.go
++++ b/packages/envoy/listenerwire/native/digest.go
+@@ -124,12 +124,16 @@
+ 
+ // encoding/json matches struct fields without regard to case; the envelope requires the exact key.
+ func StatedEventID(body []byte) string {
+-	raw, present := statedEnvelopeFields(body)["event_id"]
+-	var eventID string
+-	if !present || CheckJSONText(raw) != nil || json.Unmarshal(raw, &eventID) != nil {
++	if statedEnvelopeFields(body) == nil {
+ 		return ""
+ 	}
+-	return eventID
++	var envelope struct {
++		EventID string `json:"event_id"`
++	}
++	if json.Unmarshal(body, &envelope) != nil {
++		return ""
++	}
++	return envelope.EventID
+ }
+ 
+ type PublicationDigest [32]byte

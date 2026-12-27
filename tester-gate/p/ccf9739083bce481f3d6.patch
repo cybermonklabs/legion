@@ -1,0 +1,38 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -147,7 +147,7 @@
+ 		return s.readRefusal(err, req.Subject(), request.RequestID)
+ 	}
+ 	for {
+-		h, scope, err := s.scopeOn(ctx, conn, sid, cid)
++		h, scope, err := s.storedScopeOn(ctx, conn, sid, cid)
+ 		if err != nil {
+ 			return s.readRefusal(err, req.Subject(), request.RequestID)
+ 		}
+@@ -302,6 +302,26 @@
+ 	c, err := s.inForce(ctx, conn, sid, cid)
+ 	if err != nil {
+ 		return head{}, contextScope{}, err
++	}
++	scope, err := s.authorityScope(ctx, conn, c.head)
++	return c.head, scope, err
++}
++
++func (s *Service) storedScopeOn(ctx context.Context, conn *bus.Client, sid, cid string) (head, contextScope, error) {
++	c, err := s.classify(ctx, conn, sid, cid, "")
++	if err != nil {
++		return head{}, contextScope{}, err
++	}
++	if c.class.Kind != ClassRegistered {
++		return s.scopeOn(ctx, conn, sid, cid)
++	}
++	if c.class.Confirms() {
++		if raw := c.head.value.Registration.ContextRetirementPair; raw != nil {
++			c.class.Pair = *raw
++		}
++		if err := s.settle(ctx, conn, c); err != nil {
++			return head{}, contextScope{}, err
++		}
+ 	}
+ 	scope, err := s.authorityScope(ctx, conn, c.head)
+ 	return c.head, scope, err

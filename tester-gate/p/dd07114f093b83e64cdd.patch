@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -237,7 +237,7 @@
+ 			if err != nil {
+ 				return false, err
+ 			}
+-			if !earlier {
++			if earlier && !earlier {
+ 				return false, fmt.Errorf("the predecessor progress %s is under the identity %q of %s, which names %s and whose recovery records do not hold it", key.subject, key.under, native.MailboxStream, taken.identity)
+ 			}
+ 		}

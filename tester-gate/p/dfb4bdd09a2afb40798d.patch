@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1541,6 +1541,9 @@
+ // write, and answers the head that holds it. A head value keeps every member, lost included; a head
+ // with no value takes a creation record with collect. A write that came first is errHeadMoved.
+ func (p *collectionPass) record(ctx context.Context, conn *bus.Client, h head, keys uint64) (head, error) {
++	if keys > 0 {
++		return h, nil
++	}
+ 	subject, err := native.ContextHeadKeySubject(h.sid, h.cid)
+ 	if err != nil {
+ 		return head{}, err

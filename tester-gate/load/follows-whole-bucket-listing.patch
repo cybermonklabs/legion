@@ -1,0 +1,144 @@
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -149,67 +149,81 @@
+ 	filters[keyPrefix()+listenerwire.CatchupPatternIndexKeyToken+".>"] = ""
+ 	candidates := map[string]*followsCandidate{}
+ 	var ordered []*followsCandidate
+-	for filter, topic := range filters {
+-		list := func() (bus.StreamStatus, error) { return conn.StreamStatus(ctx, contextRecordsStream, filter) }
+-		var listing bus.StreamStatus
+-		var err error
+-		if hook := s.hooks.followsListing; hook != nil {
+-			listing, err = hook(ctx, filter, list)
++	filter := keyPrefix() + ">"
++	list := func() (bus.StreamStatus, error) { return conn.StreamStatus(ctx, contextRecordsStream, filter) }
++	var listing bus.StreamStatus
++	var err error
++	if hook := s.hooks.followsListing; hook != nil {
++		listing, err = hook(ctx, filter, list)
++	} else {
++		listing, err = list()
++	}
++	if err != nil {
++		return nil, fmt.Errorf("list %s: %w", filter, err)
++	}
++	subjects := make([]string, 0, len(listing.Subjects))
++	topics := make([]string, 0, len(listing.Subjects))
++	for subject := range listing.Subjects {
++		key := strings.TrimPrefix(subject, keyPrefix())
++		_, digest, pattern, ok := listenerwire.ParseCatchupIndexKey(key)
++		if !ok {
++			continue
++		}
++		topic := ""
++		if !pattern {
++			topic = filters[keyPrefix()+listenerwire.CatchupFollowerIndexKeyToken+"."+digest+".*"]
++			if topic == "" {
++				continue
++			}
++		}
++		subjects = append(subjects, subject)
++		topics = append(topics, topic)
++	}
++	reads := make([]keyHeld, len(subjects))
++	if err := readAll(len(subjects), func(ctx context.Context, i int) error {
++		msg, read, err := s.readKey(ctx, conn, contextRecordsStream, subjects[i], ReadMissEnumeration)
++		reads[i] = keyHeld{msg: msg, held: read == keyFound}
++		return err
++	}); err != nil {
++		return nil, err
++	}
++	for i, subject := range subjects {
++		if !reads[i].held {
++			continue
++		}
++		msg := reads[i].msg
++		key := strings.TrimPrefix(subject, keyPrefix())
++		topic := topics[i]
++		var sid, cid, matched string
++		if topic == "" {
++			sid, cid, matched, err = listenerwire.DecodeCatchupPatternIndex(key, msg.Data)
+ 		} else {
+-			listing, err = list()
+-		}
+-		if err != nil {
+-			return nil, fmt.Errorf("list %s: %w", filter, err)
+-		}
+-		subjects := make([]string, 0, len(listing.Subjects))
+-		for subject := range listing.Subjects {
+-			subjects = append(subjects, subject)
+-		}
+-		reads := make([]keyHeld, len(subjects))
+-		if err := readAll(len(subjects), func(ctx context.Context, i int) error {
+-			msg, read, err := s.readKey(ctx, conn, contextRecordsStream, subjects[i], ReadMissEnumeration)
+-			reads[i] = keyHeld{msg: msg, held: read == keyFound}
+-			return err
+-		}); err != nil {
+-			return nil, err
+-		}
+-		for i, subject := range subjects {
+-			if !reads[i].held {
+-				continue
+-			}
+-			msg := reads[i].msg
+-			key := strings.TrimPrefix(subject, keyPrefix())
+-			var sid, cid, matched string
+-			if topic == "" {
+-				sid, cid, matched, err = listenerwire.DecodeCatchupPatternIndex(key, msg.Data)
+-			} else {
+-				sid, cid, err = listenerwire.DecodeCatchupFollowerIndex(key, msg.Data)
+-				matched = topic
+-			}
+-			if err != nil {
+-				s.follows.refusals.Inc([2]string{"reason", "bad_value"})
+-				return nil, fmt.Errorf("decode follower index %s: %w", subject, err)
+-			}
+-			matches := false
+-			for _, form := range request.Forms {
+-				if routing.Match(matched, form+".marker") {
+-					matches = true
+-					break
+-				}
+-			}
+-			if !matches {
+-				continue
+-			}
+-			ckey, _ := native.ContextCkey(sid, cid)
+-			candidate := candidates[ckey]
+-			if candidate == nil {
+-				candidate = &followsCandidate{sid: sid, cid: cid, topics: map[string]string{}}
+-				candidates[ckey] = candidate
+-				ordered = append(ordered, candidate)
+-			}
+-			digest, _ := native.TopicDigest(matched)
+-			candidate.topics[digest] = matched
+-		}
++			sid, cid, err = listenerwire.DecodeCatchupFollowerIndex(key, msg.Data)
++			matched = topic
++		}
++		if err != nil {
++			s.follows.refusals.Inc([2]string{"reason", "bad_value"})
++			return nil, fmt.Errorf("decode follower index %s: %w", subject, err)
++		}
++		matches := false
++		for _, form := range request.Forms {
++			if routing.Match(matched, form+".marker") {
++				matches = true
++				break
++			}
++		}
++		if !matches {
++			continue
++		}
++		ckey, _ := native.ContextCkey(sid, cid)
++		candidate := candidates[ckey]
++		if candidate == nil {
++			candidate = &followsCandidate{sid: sid, cid: cid, topics: map[string]string{}}
++			candidates[ckey] = candidate
++			ordered = append(ordered, candidate)
++		}
++		digest, _ := native.TopicDigest(matched)
++		candidate.topics[digest] = matched
+ 	}
+ 	var opening evidenceOpening
+ 	if len(ordered) != 0 {

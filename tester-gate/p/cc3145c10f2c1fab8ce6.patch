@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/retirements.go
++++ b/packages/envoy/internal/catchup/retirements.go
+@@ -93,17 +93,6 @@
+ 		if err != nil {
+ 			return err
+ 		}
+-		if h.change() == change && h.value.Retirement != nil &&
+-			h.value.Retirement.Term == request.Term && h.value.Retirement.Revision == request.Revision {
+-			landed, err := s.awaitLanding(ctx, conn, h, landingRetirement)
+-			if err != nil {
+-				return err
+-			}
+-			if landed.stale {
+-				continue
+-			}
+-			return nil
+-		}
+ 		switch {
+ 		case h.revision < request.Revision:
+ 			status, err := conn.StreamStatus(ctx, contextRecordsStream, "")
+@@ -120,7 +109,7 @@
+ 				}
+ 			}
+ 			return fmt.Errorf("the head key of %s.%s reads revision %d, below the revision %d the request names", request.SessionID, request.ContextID, h.revision, request.Revision)
+-		case h.revision > request.Revision || h.value == nil || h.value.Status != listenerwire.CatchupStatusRegistered:
++		case h.value == nil:
+ 			return nil
+ 		}
+ 		landed, err := s.awaitLanding(ctx, conn, h, landingRetirement)

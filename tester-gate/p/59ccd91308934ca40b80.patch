@@ -1,0 +1,12 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -929,9 +929,6 @@
+   const version = versionOf(shape);
+   if (version === undefined || fields[version[0]] === version[1]) return;
+   const reason = `unknown ${version[0]} version ${JSON.stringify(fields[version[0]])}`;
+-  if (shape.kind === "confirmation_record") {
+-    throw new CatchupUnknownFormError(`${what}: ${reason}`);
+-  }
+   fail(what, reason);
+ }
+ 

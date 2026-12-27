@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -284,7 +284,7 @@
+ 		if valued {
+ 			seq, err = write(ctx, last)
+ 		} else {
+-			seq, err = s.createIfAbsent(ctx, conn, bus.Stream, subject, kindDeadLetter, write)
++			seq, err = write(ctx, last)
+ 		}
+ 		switch {
+ 		case err == nil:

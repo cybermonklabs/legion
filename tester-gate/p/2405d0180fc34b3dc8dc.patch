@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/contextstate/resolve.go
++++ b/packages/envoy/internal/contextstate/resolve.go
+@@ -223,6 +223,6 @@
+ // storedPair is seq's pair under the identity that first stored it. selectedHistory checked every
+ // identity the walk can reach, so the digest cannot fail.
+ func storedPair(chain listenerwire.RecoveryChain, row, seq uint64) Resolution {
+-	stream, _ := native.RegistrationStream(chain.FirstStored(chain.Identity, seq))
++	stream, _ := native.RegistrationStream(chain.Identity)
+ 	return pair(row, seq, stream)
+ }

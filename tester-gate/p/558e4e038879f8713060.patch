@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -690,9 +690,6 @@
+ 		if err != nil {
+ 			return listenerwire.CatchupRegisterResult{}, err
+ 		}
+-		if activated != nil && latchHolds(slots.Latch, activated.latch.Place) {
+-			continue
+-		}
+ 		slots, full, err := s.slotsAtCap(ctx, conn, sid, cid, slots, slotRevision)
+ 		if errors.Is(err, errHeadMoved) {
+ 			continue

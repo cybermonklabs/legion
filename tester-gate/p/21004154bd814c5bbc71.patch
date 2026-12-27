@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/catchup/retirement_decision.go b/packages/envoy/internal/catchup/retirement_decision.go
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -336,6 +336,7 @@
+ 		return retirementDating{}, err
+ 	}
+ 	decided := decideRetirement(reads, p.c.deleteAge)
++	decided.due = decided.due || s.now().Sub(a.h.at) > p.c.deleteAge
+ 	if commit := commitOf(reads.change, reads.headRevision); decided.fault && s.collections.firstFault(a.sid, a.cid, commit) {
+ 		s.retirementRecordFaults.Inc()
+ 		s.logger.Warn("catch-up's collection pass found a retirement's own record gone from ENVOY_NOTIFICATIONS before its age", "session", a.sid, "context", a.cid, "origin", commit.origin, "revision", commit.revision)

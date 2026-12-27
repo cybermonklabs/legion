@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/hold.go
++++ b/packages/envoy/internal/catchup/hold.go
+@@ -286,10 +286,10 @@
+ func (s *Service) heldOutcome(conn *bus.Client, held *heldContext, err, cause error, down bool) string {
+ 	outcome := "failed"
+ 	switch {
++	case err == nil:
++		return "landed"
+ 	case held.lost:
+ 		return "hold_lost"
+-	case err == nil:
+-		return "landed"
+ 	case cause == nil:
+ 		if down || errors.Is(err, bus.ErrConnectionEnded) {
+ 			outcome = "connection_ended"

@@ -1,0 +1,31 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -293,8 +293,8 @@
+ 		now := time.Now()
+ 		w.mu.Lock()
+ 		w.state.readEvery, w.state.retry = s.hooks.confirmReadEvery, s.hooks.confirmRetry
+-		w.state.advance(now, life+margin)
+-		due := w.state.next(now, life+margin)
++		w.state.advance(now, 0)
++		due := w.state.next(now, 0)
+ 		if !due.After(now) {
+ 			w.state.lastTry, w.state.rose = now, false
+ 		}
+@@ -375,7 +375,7 @@
+ 		return nil
+ 	}
+ 	w.state.newest = newest
+-	w.state.advance(time.Now(), life+margin)
++	w.state.advance(time.Now(), 0)
+ 	read, store := w.state.eligible, w.state.needsStore()
+ 	w.mu.Unlock()
+ 	if !store {
+@@ -417,7 +417,7 @@
+ 		return ctx.Err()
+ 	}
+ 	w.mu.Lock()
+-	prepared := generation == w.generation && !time.Now().Before(read.arrived.Add(life+margin))
++	prepared := generation == w.generation
+ 	w.mu.Unlock()
+ 	if current, err := s.pinned(); !prepared || err != nil || current != conn || !s.mayStore(ctx) {
+ 		return nil

@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -356,6 +356,12 @@
+ 			s.logger.Warn("catch-up could not confirm a request's frames before its answer", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "error", err)
+ 		}
+ 	}
++	if s.now().Sub(queued.ReceivedAt) > s.settings.ResponseThreshold {
++		if err := ctx.Err(); err != nil {
++			return err
++		}
++		return errAnswerGivenUp
++	}
+ 	for {
+ 		var held error
+ 		if within.Err() == nil {

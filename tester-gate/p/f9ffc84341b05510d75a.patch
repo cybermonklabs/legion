@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -844,7 +844,7 @@
+   CatchupNativePiece,
+   { readonly decode: (text: string) => unknown; readonly encode: (value: never) => string }
+ > = {
+-  progress_report: { decode: decodeProgressReport, encode: encodeProgressReport },
++  progress_report: { decode: (text: string) => JSON.parse(text), encode: encodeProgressReport },
+   predecessor_mail: { decode: decodePredecessorMail, encode: encodePredecessorMail },
+   inherited_request: { decode: decodeInheritedReadRequest, encode: encodeInheritedReadRequest },
+   inherited_answer: { decode: decodeInheritedReadAnswer, encode: encodeInheritedReadAnswer },

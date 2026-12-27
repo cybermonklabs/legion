@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1103,7 +1103,7 @@
+ 				}
+ 				continue
+ 			}
+-			if a.scanned.Sub(k.at) <= p.c.deleteAge {
++			if h.creation == nil && a.scanned.Sub(k.at) <= p.c.deleteAge {
+ 				kept++
+ 				continue
+ 			}
+@@ -1112,7 +1112,7 @@
+ 			case err != nil:
+ 				return err
+ 			case !held:
+-			case again.revision != k.revision || now.Sub(again.at) <= p.c.deleteAge:
++			case again.revision != k.revision || h.creation == nil && now.Sub(again.at) <= p.c.deleteAge:
+ 				kept++
+ 			default:
+ 				chosen = append(chosen, again)

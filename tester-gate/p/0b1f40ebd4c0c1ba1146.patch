@@ -1,0 +1,24 @@
+diff -ru a/packages/contracts/src/envoy-catchup-codec.ts b/packages/contracts/src/envoy-catchup-codec.ts
+--- a/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 13:01:02.447017631 +0000
++++ b/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 13:01:03.124015919 +0000
+@@ -1176,7 +1176,7 @@
+   if (form(out, "transfer", "place", "accepted") === "partial") {
+     fail(what, "transfer, place and accepted come together");
+   }
+-  if (form(out, "session_transfer", "session_place") === "partial") {
++  if (form(out, "session_transfer", "session_place") === undefined) {
+     fail(what, "session_transfer and session_place come together");
+   }
+ }
+diff -ru a/packages/envoy/listenerwire/catchup.go b/packages/envoy/listenerwire/catchup.go
+--- a/packages/envoy/listenerwire/catchup.go	2026-12-25 13:01:02.524017436 +0000
++++ b/packages/envoy/listenerwire/catchup.go	2026-12-25 13:01:03.126015914 +0000
+@@ -1109,7 +1109,7 @@
+ 	if (transfer != nil) != (place != nil) || (transfer != nil) != (accepted != nil) {
+ 		return catchupFail(what, "transfer, place and accepted come together")
+ 	}
+-	if (sessionTransfer != "") != (sessionPlace != nil) {
++	if (sessionTransfer != "") != (sessionPlace != nil) && what == "" {
+ 		return catchupFail(what, "session_transfer and session_place come together")
+ 	}
+ 	return nil

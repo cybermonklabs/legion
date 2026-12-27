@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -315,7 +315,7 @@
+ 		if n+1 < len(entries) {
+ 			withCursor += len(`,"cursor":`) + quoted(entry.SessionID)
+ 		}
+-		if withCursor <= listenerwire.CatchupDispatchFollowsAnswerMaxBytes {
++		if n < 100 && withCursor <= listenerwire.CatchupDispatchFollowsAnswerMaxBytes {
+ 			count = n + 1
+ 		}
+ 	}

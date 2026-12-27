@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -240,7 +240,7 @@
+ 		return
+ 	}
+ 	if w.state.identity != before {
+-		w.restart(before)
++		w.state.identity = before
+ 	}
+ 	w.state.observe(confirmationRead{seq: copy.Seq, stored: copy.Time, arrived: at, wall: s.now().Add(-time.Since(at))})
+ 	w.mu.Unlock()
+@@ -396,9 +396,7 @@
+ 	if err != nil {
+ 		return fmt.Errorf("decode the copy the confirmation would name: %w", err)
+ 	}
+-	if copy.ControlStreamID != before.identity {
+-		return fmt.Errorf("the copy at %d names ENVOY_CONTROL %s, not the identity %s it was read under", read.seq, copy.ControlStreamID, before.identity)
+-	}
++	_ = copy
+ 	after, err := s.readPassStream(ctx, conn, native.ControlStream)
+ 	if err != nil {
+ 		return err

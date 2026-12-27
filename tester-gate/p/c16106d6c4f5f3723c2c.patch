@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1536,8 +1536,15 @@
+ 		}
+ 		if kind == listenerwire.CatchupChangeFollow {
+ 			err = s.storeTexts(ctx, conn, sid, cid, topics, h.revision, true)
+-		} else {
+-			err = s.refreshTexts(ctx, conn, sid, cid, selected, h.revision)
++		} else if err = s.refreshTexts(ctx, conn, sid, cid, selected, h.revision); err == nil {
++			// Mutant (g-rec1-pass-18-unfollow-restores-text): the unfollow also stores again, with its own
++			// bytes, the text of the first topic it names however young that text is, a second record
++			// beside its commit.
++			if key, kerr := native.ContextTopicKey(sid, cid, selected[0]); kerr == nil {
++				if msg, held, rerr := s.keyValue(ctx, conn, contextRecordsStream, keyPrefix()+key); rerr == nil && held {
++					err = s.storeAgain(ctx, conn, sid, cid, key, msg.Data, h.revision)
++				}
++			}
+ 		}
+ 		if err = s.answerNoLiveHead(ctx, conn, err); errors.Is(err, errHeadMoved) {
+ 			continue

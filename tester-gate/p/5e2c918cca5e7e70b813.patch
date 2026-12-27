@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1230,7 +1230,8 @@
+ 	s.hooks.bucketWrites(ctx, k.subject)
+ 	attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+ 	defer cancel()
+-	write := bus.SubjectWrite{Subject: k.subject, Header: map[string][]string{contextHeadHeader: {headKey}}, Data: msg.Data}
++	_ = headKey
++	write := bus.SubjectWrite{Subject: k.subject, Data: msg.Data}
+ 	if err := s.hooks.conditional(attempt, kindCollectStoreAgain, k.subject, msg.Sequence); err != nil {
+ 		return err
+ 	}

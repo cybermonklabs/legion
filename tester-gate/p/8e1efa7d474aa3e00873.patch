@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/catchup/tail.go b/packages/envoy/internal/catchup/tail.go
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -65,6 +65,11 @@
+ 			}
+ 			return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Challenge: &answer}, true
+ 		}
++		// Mutant (c4-tail-ignores-witness): a tail check that the witness alone decides (the resolver's
++		// first row) answers unavailable, as one that ignores the witness once the records expired.
++		if c.class.Resolution.Row == 1 {
++			return refuse(unavailableRefusal())
++		}
+ 		accountedSeq, accountedAt, err := s.firstWatermark(ctx, conn, sid, cid, c.head.revision, c.class.Pair.Seq, c.head.value.Registration)
+ 		if err != nil {
+ 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))

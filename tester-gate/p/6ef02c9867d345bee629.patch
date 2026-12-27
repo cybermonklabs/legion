@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/service.go b/packages/envoy/internal/catchup/service.go
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -488,7 +488,7 @@
+ 	s.operations.register(s.registry)
+ 	s.contextHolds = s.registry.NewCounter(ContextHoldsSeries, "Held collection attempts by outcome.")
+ 	for _, outcome := range []string{"landed", "timed_out", "connection_ended", "hold_lost", "failed", "cancelled"} {
+-		s.contextHolds.Declare([2]string{"outcome", outcome})
++		_ = outcome
+ 	}
+ 	s.contextHoldOverdue = s.registry.NewCounter(ContextHoldOverdueSeries, "Set-aside contexts whose second read found the same held attempt.")
+ 	s.contextHoldOverdue.Declare()

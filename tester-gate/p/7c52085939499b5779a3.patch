@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -193,7 +193,11 @@
+ 			return landing{}, s.landingEnded(ctx, wait, err)
+ 		}
+ 		if anchor.seq == 0 {
+-			if _, err := s.sharedSync(ctx, conn); err != nil {
++			if path == landingFollows {
++				if _, err := s.sync(ctx, conn); err != nil {
++					return landing{}, err
++				}
++			} else if _, err := s.sharedSync(ctx, conn); err != nil {
+ 				return landing{}, err
+ 			}
+ 			return landing{}, errLandingUnproved

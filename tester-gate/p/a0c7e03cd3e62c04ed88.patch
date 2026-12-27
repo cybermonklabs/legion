@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -563,6 +563,13 @@
+ 			return listenerwire.CatchupRegisterResult{}, err
+ 		}
+ 		h := c.head
++		if h.value != nil && !h.registered() {
++			if res, err := s.resolve(ctx, conn, h, h.value.Registration, h.value.Registration.Identity); err == nil && res.WritesWitness() {
++				value := h.kept()
++				value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: *res.Pair}
++				_, _ = s.writeHead(ctx, conn, h, value, writeSettling)
++			}
++		}
+ 		if err := s.registrationLookupEvidence(ctx, conn, &c, request.Acknowledges); err != nil {
+ 			return listenerwire.CatchupRegisterResult{}, err
+ 		}

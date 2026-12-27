@@ -1,0 +1,13 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1233,6 +1233,10 @@
+ 			return err
+ 		}
+ 		return firstWatermark(what, v.AccountedSeq, v.AccountedAt)
++	case *CatchupTailResult:
++		if v.RestoredThrough != nil && *v.RestoredThrough > v.TailSeq {
++			return catchupFail(what, "restored_through is above tail_seq")
++		}
+ 	case *CatchupTailChallenge:
+ 		if v.RegistrationSet != nil && !*v.RegistrationSet {
+ 			return catchupFail(what, "registration_set is not true")

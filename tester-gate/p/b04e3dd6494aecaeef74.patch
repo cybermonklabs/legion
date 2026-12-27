@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -228,11 +228,6 @@
+ 			"session", c.head.sid, "context", c.head.cid, "change", change, "cause", c.class.Resolution.Cause, "error", c.failure)
+ 		return refusedWith(listenerwire.CatchupRefusalUnavailable)
+ 	}
+-	if c.class.Kind == ClassUnknown {
+-		if err := s.readFence(ctx, conn, c.head, unknownCause(ctx)); err != nil {
+-			return err
+-		}
+-	}
+ 	challenge, err := c.challenge(change)
+ 	if err != nil {
+ 		return err

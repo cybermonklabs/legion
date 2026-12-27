@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1677,6 +1677,9 @@
+ 		s.logger.Info("catch-up reads back a change whose commit it could not confirm", "subject", subject, "change", value.Change.ID, "error", err)
+ 		return native.ContextCommitAnswer{}, false, nil
+ 	}
++	if value.Change.Kind == listenerwire.CatchupChangeFollow && resolved != nil {
++		return commitAnswer(value.Change.ID, revision, *resolved, value.Registration.Watermark), true, nil
++	}
+ 	committed := h
+ 	committed.revision, committed.value, committed.body = revision, &value, nil
+ 	landed, err := s.awaitLanding(ctx, conn, committed, landingStep2)

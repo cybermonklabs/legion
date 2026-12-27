@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/endpoints.go	2026-12-27 15:46:41.103901183 +0000
++++ b/packages/envoy/internal/catchup/endpoints.go	2026-12-27 15:46:41.190900964 +0000
+@@ -4,7 +4,6 @@
+ 	"context"
+ 	"encoding/json"
+ 	"slices"
+-	"sync"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+@@ -183,7 +182,7 @@
+ 			if refusal != nil {
+ 				return a.publish(ctx, req, s, a.refused(a.requestID(request), refusal))
+ 			}
+-			release = sync.OnceFunc(admitted)
++			release = admitted
+ 		}
+ 		defer release()
+ 		answer, owed := serve(ctx, req, request)

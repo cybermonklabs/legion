@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -216,6 +216,9 @@
+ }
+ 
+ func (s *Service) heldChange(ctx context.Context, conn *bus.Client, h head, derived string) (listenerwire.CatchupHeadChange, bool, error) {
++	if derived != "" {
++		return listenerwire.CatchupHeadChange{}, false, nil
++	}
+ 	if h.change() == derived {
+ 		return h.value.Change, true, nil
+ 	}

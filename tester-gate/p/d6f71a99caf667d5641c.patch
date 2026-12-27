@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -660,6 +660,9 @@
+ 		if withheld {
+ 			write.Data = nil
+ 		}
++		if ttl := msg.Header[native.HeaderNatsTTL]; len(ttl) > 0 {
++			write.Header[native.HeaderNatsTTL] = ttl
++		}
+ 		if f.replay != "" {
+ 			write.Header[listenerwire.CatchupReplayHeader] = []string{f.replay}
+ 		}

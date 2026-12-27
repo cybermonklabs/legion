@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -608,6 +608,12 @@
+ 				return listenerwire.CatchupRegisterResult{}, err
+ 			}
+ 			if !replacing {
++				// Mutant (g-rec1-pass-33-manifest-binds-empty-state): a manifest over a creation record
++				// is challenged with the creation record's revision but the state of a key that holds
++				// no value, the head before the creation record.
++				if manifest != nil && c.head.creation != nil {
++					c.head.body = nil
++				}
+ 				if err := s.withheld(ctx, conn, c, request.Change); !errors.Is(err, errHeadMoved) {
+ 					return listenerwire.CatchupRegisterResult{}, err
+ 				}

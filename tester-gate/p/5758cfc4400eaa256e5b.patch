@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/read.go	2026-12-27 15:46:41.830899345 +0000
++++ b/packages/envoy/internal/catchup/read.go	2026-12-27 15:46:41.887899201 +0000
+@@ -118,7 +118,6 @@
+ 	release := sync.OnceFunc(admitted)
+ 	defer release()
+ 	if refusal := s.readStored(ctx, req, request, sid, cid, waitEnds, release); refusal != nil {
+-		release()
+ 		answer := listenerwire.CatchupStoredReadAnswer{RequestID: request.RequestID, Refusal: refusal}
+ 		data, err := listenerwire.EncodeCatchup(answer)
+ 		if err == nil {

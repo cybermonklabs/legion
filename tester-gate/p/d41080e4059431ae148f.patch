@@ -1,0 +1,76 @@
+--- a/packages/envoy/internal/catchup/claim.go
++++ b/packages/envoy/internal/catchup/claim.go
+@@ -183,13 +183,24 @@
+ }
+ 
+ func (s *Service) scanClaim(ctx context.Context, conn *bus.Client, stream, identity, subject string, x, q uint64) (claimResult, error) {
+-	for range claimShortfalls {
+-		stored, complete, err := s.claimScan(ctx, conn, stream, subject, identity, x)
++	var previous uint64
++	unchanged := 0
++	for {
++		stored, complete, last, err := s.claimScan(ctx, conn, stream, subject, identity, x)
+ 		if err != nil {
+ 			return claimResult{}, err
+ 		}
+ 		if complete {
+ 			return claimOf(stored, x, q), nil
++		}
++		if last == previous {
++			unchanged++
++		} else {
++			unchanged = 0
++		}
++		previous = last
++		if unchanged == 2 {
++			break
+ 		}
+ 	}
+ 	s.countUnreadable(stream)
+@@ -205,7 +216,7 @@
+ // in the count alone. A "no message" at that second read counts the message as gone. It answers
+ // those messages still found, in order, and whether the scan is complete. A message that the leader
+ // holds and cannot read (bus.ErrUnreadableSubject) ends the scan, which the count then finds short.
+-func (s *Service) claimScan(ctx context.Context, conn *bus.Client, stream, subject, identity string, x uint64) ([]uint64, bool, error) {
++func (s *Service) claimScan(ctx context.Context, conn *bus.Client, stream, subject, identity string, x uint64) ([]uint64, bool, uint64, error) {
+ 	var scanned []uint64
+ 	from := uint64(1)
+ 	scan := func(through uint64) error {
+@@ -226,18 +237,18 @@
+ 		return nil
+ 	}
+ 	if err := scan(^uint64(0)); err != nil {
+-		return nil, false, err
++		return nil, false, 0, err
+ 	}
+ 	reading, err := s.claimReading(ctx, conn, stream, subject)
+ 	if err != nil {
+-		return nil, false, fmt.Errorf("read %s's count of %s to settle the claim of %d: %w", stream, subject, x, err)
++		return nil, false, 0, fmt.Errorf("read %s's count of %s to settle the claim of %d: %w", stream, subject, x, err)
+ 	}
+ 	last := reading.LastSequence
+ 	if reading.ID != identity || last < x || (len(scanned) > 0 && last < scanned[len(scanned)-1]) {
+-		return nil, false, nil
++		return nil, false, last, nil
+ 	}
+ 	if err := scan(last); err != nil {
+-		return nil, false, err
++		return nil, false, 0, err
+ 	}
+ 	var stored []uint64
+ 	for _, seq := range scanned {
+@@ -248,12 +259,12 @@
+ 		switch {
+ 		case errors.Is(err, bus.ErrNoMessage):
+ 		case err != nil:
+-			return nil, false, fmt.Errorf("read the message at %d of %s again to settle the claim of %d: %w", seq, stream, x, err)
++			return nil, false, 0, fmt.Errorf("read the message at %d of %s again to settle the claim of %d: %w", seq, stream, x, err)
+ 		default:
+ 			stored = append(stored, seq)
+ 		}
+ 	}
+-	return stored, reading.Subjects[subject] == uint64(len(stored)), nil
++	return stored, reading.Subjects[subject] == uint64(len(stored)), last, nil
+ }
+ 
+ // claimReading is the reading a claim's scan takes: the leader's STREAM.INFO of stream filtered on

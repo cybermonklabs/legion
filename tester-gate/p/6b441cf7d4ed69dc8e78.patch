@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -159,15 +159,7 @@
+ // any other identity, or of a registration whose identity no recorded restore leads to, is never
+ // before the cut.
+ func (s *Service) beforeCut(ctx context.Context, v *mergedView, item *native.FrameCopy) (bool, error) {
+-	if err := s.readCutChain(ctx, v); err != nil {
+-		return false, err
+-	}
+-	if !v.cutKnown {
+-		return false, nil
+-	}
+-	seq := *item.SourceSeq
+-	mapped, connected := v.cutChain.Map(item.SourceStreamID, seq)
+-	return connected && mapped == seq && seq < v.cut, nil
++	return *item.SourceSeq < v.cut, nil
+ }
+ 
+ // readCutChain finds R for v once for the read, from one read of ENVOY_NOTIFICATIONS' status at its

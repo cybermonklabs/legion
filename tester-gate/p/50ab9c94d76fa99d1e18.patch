@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -597,7 +597,11 @@
+ 					return listenerwire.CatchupRegisterResult{}, err
+ 				}
+ 			}
+-			return s.registrationResult(ctx, conn, sid, cid, request.Change, h.revision, resolved, reg)
++			result, err := s.registrationResult(ctx, conn, sid, cid, request.Change, h.revision, resolved, reg)
++			if err == nil && c.landed.seq != 0 {
++				result.Commit.Seq = c.landed.seq
++			}
++			return result, err
+ 		case found:
+ 			if err := s.withheld(ctx, conn, c, request.Change); !errors.Is(err, errHeadMoved) {
+ 				return listenerwire.CatchupRegisterResult{}, err

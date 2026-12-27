@@ -1,0 +1,25 @@
+--- a/packages/envoy/internal/catchup/served.go
++++ b/packages/envoy/internal/catchup/served.go
+@@ -110,7 +110,7 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	write := func(ctx context.Context, expected uint64) (uint64, error) {
++	writeOnce := func(ctx context.Context, expected uint64) (uint64, error) {
+ 		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+ 		defer cancel()
+ 		if err := s.hooks.conditional(attempt, kindServed, servedSubject, expected); err != nil {
+@@ -121,6 +121,13 @@
+ 			s.logger.Info(servedStoredLine, "sequence", stored, "replaced", expected)
+ 		}
+ 		return stored, err
++	}
++	write := func(ctx context.Context, expected uint64) (uint64, error) {
++		revision, err := writeOnce(ctx, expected)
++		if errors.Is(err, bus.ErrWrongLastSequence) && ctx.Err() == nil {
++			return writeOnce(ctx, expected)
++		}
++		return revision, err
+ 	}
+ 	_, err = s.createIfAbsent(ctx, conn, contextRecordsStream, servedSubject, kindServed, write)
+ 	if found := (*bus.SubjectExistsError)(nil); !errors.As(err, &found) {

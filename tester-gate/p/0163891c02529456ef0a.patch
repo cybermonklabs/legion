@@ -1,0 +1,13 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -869,9 +869,7 @@
+ 			key = subject
+ 			projects += len(repository.Projects)
+ 		}
+-		if projects > CatchupAuthorityProjectsMax {
+-			return catchupFail(what, "more than %d projects in all", CatchupAuthorityProjectsMax)
+-		}
++		_ = projects
+ 	case *CatchupAuthorityIndexKey:
+ 		owner, name, cut := strings.Cut(v.Key, ".")
+ 		if !cut || strings.Contains(name, ".") || !catchupRepositoryOwnerPattern.MatchString(owner) || !catchupRepositoryNamePattern.MatchString(name) {

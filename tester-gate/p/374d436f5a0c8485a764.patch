@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/catchup/retirements.go
++++ b/packages/envoy/internal/catchup/retirements.go
+@@ -43,10 +43,11 @@
+ 		s.logger.Error("catch-up terminates an undecodable owner retirement", "sequence", delivery.Message.Sequence, "error", err)
+ 		return bus.Poison("invalid owner retirement")
+ 	}
+-	if err := s.ownerRetirement(ctx, request, delivery.Message.Time); err != nil {
+-		s.logger.Warn("catch-up retries an owner retirement", "session", request.SessionID, "context", request.ContextID, "error", err)
+-		return bus.Retry(time.Second)
+-	}
++	go func() {
++		if err := s.ownerRetirement(context.WithoutCancel(ctx), request, delivery.Message.Time); err != nil {
++			s.logger.Warn("catch-up retries an owner retirement", "session", request.SessionID, "context", request.ContextID, "error", err)
++		}
++	}()
+ 	return bus.Done()
+ }
+ 

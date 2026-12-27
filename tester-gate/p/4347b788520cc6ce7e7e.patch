@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/contextstate/resolve.go
++++ b/packages/envoy/internal/contextstate/resolve.go
+@@ -119,8 +119,8 @@
+ 	if reg.Witness != nil && !witness.reached && !birth.reached {
+ 		return outcome(listenerwire.CatchupResolutionUnknown, 5, "a witness and a birth pair of another lineage")
+ 	}
+-	if ReadsSourceFirst(reg, ev.Head) && ev.SourceFirstRevision > ownRevision {
+-		return outcome(listenerwire.CatchupResolutionUnknown, 5, "the source's first current record is above the registration's own revision")
++	if ReadsSourceFirst(reg, ev.Head) && ev.Landed {
++		return storedPair(chain, 6, ev.FirstSeq)
+ 	}
+ 	return outcome(listenerwire.CatchupResolutionUnavailable, 6, "a record that may still land decides")
+ }
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -53,7 +53,7 @@
+ // Confirms reports whether the reader must write the confirmation or witness record before it
+ // answers, copies or acts.
+ func (c Class) Confirms() bool {
+-	return c.Kind == ClassRegistered && c.Resolution.WritesWitness()
++	return c.Kind == ClassRegistered && (c.Resolution.WritesWitness() || c.Resolution.Row == 6)
+ }
+ 
+ // Classify decides the eight rows of R7 in order. A lost head and a head with no value decide

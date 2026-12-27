@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -215,7 +215,7 @@
+ 	a := *acknowledges
+ 	sameRetirement := (a.Retirement == nil) == (b.Retirement == nil) && (a.Retirement == nil || *a.Retirement == *b.Retirement)
+ 	return a.Context == b.Context && a.Generation == b.Generation && a.Revision == b.Revision && a.State == b.State &&
+-		a.History == b.History && a.Reason == b.Reason && sameRetirement && !a.At.After(c.at) && c.at.Sub(a.At) <= acknowledgementAge, nil
++		a.History == b.History && a.Reason == b.Reason && sameRetirement && c.at.Sub(a.At) <= acknowledgementAge, nil
+ }
+ 
+ // resolve reads the evidence that classify reads, with no landing wait and no sync, for a reader

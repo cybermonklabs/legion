@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -124,23 +124,11 @@
+ // last try while a record is to be stored, and otherwise confirmReadEvery after it, or earlier
+ // where a kept read turns wait old first.
+ func (s *confirmationState) next(now time.Time, wait time.Duration) time.Time {
+-	if s.lastTry.IsZero() || s.rose {
++	tick := now.Truncate(30 * time.Second)
++	if s.lastTry.Before(tick) {
+ 		return now
+ 	}
+-	interval := cmp.Or(s.readEvery, confirmReadEvery)
+-	if s.needsStore() {
+-		interval = cmp.Or(s.retry, confirmRetry)
+-	}
+-	due := s.lastTry.Add(interval)
+-	for _, read := range s.reads {
+-		if at := read.arrived.Add(wait); at.Before(due) {
+-			due = at
+-		}
+-	}
+-	if due.Before(now) {
+-		return now
+-	}
+-	return due
++	return tick.Add(30 * time.Second)
+ }
+ 
+ // confirmationWriter is the replica's writer of the confirmation record. generation rises at each

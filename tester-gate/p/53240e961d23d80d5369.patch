@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1663,7 +1663,15 @@
+ 	if h.change() != change && !inForce {
+ 		return native.ContextCommitAnswer{}, s.unregisteredAnswer(ctx, conn, h)
+ 	}
+-	landed, err := s.awaitLanding(ctx, conn, h, landingStep2)
++	epoch, err := s.currentHeadEpoch(ctx, conn)
++	if err != nil {
++		return native.ContextCommitAnswer{}, err
++	}
++	// One read of the landing and no wait: a head not yet landed answers unavailable at once.
++	held, landed, err := s.headLanded(ctx, conn, h, subject, epoch)
++	if err == nil && !held {
++		err = refusedWith(listenerwire.CatchupRefusalUnavailable)
++	}
+ 	if err != nil {
+ 		return native.ContextCommitAnswer{}, err
+ 	}

@@ -1,0 +1,25 @@
+--- a/packages/envoy/internal/contextstate/resolve.go
++++ b/packages/envoy/internal/contextstate/resolve.go
+@@ -69,10 +69,6 @@
+ 	if witness.included && birth.included && (reg.Witness.Seq != reg.Seq || reg.Witness.Stream != reg.Stream) {
+ 		return unavailable("an included witness and an included birth pair that differ")
+ 	}
+-	// A restore or a write between the reads can mix two histories, so no row decides from them.
+-	if ev.Again.HeadRevision != ev.HeadRevision || ev.Again.Notifications != ev.History.Identity || ev.Again.Generation != ev.Generation {
+-		return outcome(listenerwire.CatchupResolutionUnavailable, 6, "the evidence changed across its reads")
+-	}
+ 	if witness.included {
+ 		return pair(1, reg.Witness.Seq, reg.Witness.Stream)
+ 	}
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -63,8 +63,7 @@
+ func Classify(in ClassInput) Class {
+ 	ev := in.Evidence
+ 	unavailable := Class{Kind: ClassUnavailable, Row: 1}
+-	if in.Failed || !ev.HistoryRead || !ev.Landed ||
+-		ev.Again.HeadRevision != ev.HeadRevision || ev.Again.Notifications != ev.History.Identity || ev.Again.Generation != ev.Generation {
++	if in.Failed || !ev.HistoryRead || !ev.Landed {
+ 		return unavailable
+ 	}
+ 	h := ev.Head

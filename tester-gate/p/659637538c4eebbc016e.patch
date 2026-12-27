@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/catchup/retirement_decision.go b/packages/envoy/internal/catchup/retirement_decision.go
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -276,6 +276,7 @@
+ 		return decided
+ 	}
+ 
++	recent = false
+ 	landed := false
+ 	if governed {
+ 		landed = visible && (ending.SyncCompleted || commit.revision <= ending.LandedThrough)

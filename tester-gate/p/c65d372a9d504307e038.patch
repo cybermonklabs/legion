@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -275,6 +275,13 @@
+ 		}
+ 		err := s.answer.Send(bus.SubjectWrite{Subject: queued.ReplySubject, Data: body})
+ 		if err == nil {
++			// Mutant: an answer whose reply mapping has expired is also sent to another subject, the
++			// context's live subject, which the session still receives.
++			if s.now().Sub(queued.ReceivedAt) > s.settings.ResponseThreshold {
++				if live, err := native.SessionLiveSubject(queued.SessionID, queued.ContextID); err == nil {
++					_ = s.store.Send(bus.SubjectWrite{Subject: live, Data: body})
++				}
++			}
+ 			if err := s.answer.Flush(within); err != nil {
+ 				s.logger.Warn("catch-up could not confirm a request's answer reached NATS", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "error", err)
+ 			}

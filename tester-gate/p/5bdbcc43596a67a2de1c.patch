@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/bus/subject_messages.go
++++ b/packages/envoy/internal/bus/subject_messages.go
+@@ -459,9 +459,6 @@
+ 	}
+ 	if refusal := ack.Error; refusal != nil {
+ 		if refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant {
+-			if lastSequenceZero(refusal) {
+-				return StoredAck{}, named(fmt.Errorf("%w: %w: %w", ErrWrongLastSequence, ErrLastSequenceZero, refusal))
+-			}
+ 			return StoredAck{}, named(fmt.Errorf("%w: %w", ErrWrongLastSequence, refusal))
+ 		}
+ 		return StoredAck{}, named(refusedWrite(stream, refusal))

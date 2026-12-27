@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -674,7 +674,7 @@
+ 			msg := record.msg
+ 			tells := chain != nil && chain.tells(record)
+ 			beforeSince := msg.Time.Before(r.start.since)
+-			if msg.Sequence > through || tells && len(items) > 0 {
++			if msg.Sequence > through || tells && !beforeSince && len(items) > 0 {
+ 				break pass
+ 			}
+ 			if record.refused != nil {

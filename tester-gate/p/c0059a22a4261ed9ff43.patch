@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/parts.go
++++ b/packages/envoy/internal/catchup/parts.go
+@@ -156,6 +156,9 @@
+ 			store = func() error { return s.ensureKey(ctx, conn, sid, cid, key, item.Bytes, 0) }
+ 		default:
+ 			return native.ContextPartAnswer{}, fmt.Errorf("unknown context part kind %q", item.Kind)
++		}
++		if n >= 100 {
++			continue
+ 		}
+ 		if err := s.ensureChangeKey(ctx, conn, sid, cid, registration, store); err != nil {
+ 			return native.ContextPartAnswer{}, err

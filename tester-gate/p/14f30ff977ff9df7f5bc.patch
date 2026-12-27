@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/observed.go
++++ b/packages/envoy/internal/catchup/observed.go
+@@ -85,16 +85,14 @@
+ // nothing.
+ func (s *Service) observeOwedAfter(conn *bus.Client, requestID string, c classification, taken capture) {
+ 	ended := s.hooks.owedObservation()
+-	if !s.goTracked(func() {
++	go func() {
+ 		defer ended()
+ 		ctx, stop := serviceboot.FromStop(context.Background(), s.stop)
+ 		defer stop()
+ 		ctx, cancel := context.WithTimeout(ctx, requestWait)
+ 		defer cancel()
+ 		s.observeOwed(ctx, conn, requestID, c, taken)
+-	}) {
+-		ended()
+-	}
++	}()
+ }
+ 
+ // observeOwed records, for the oldest-owed gauge, what the context of c, a registered class of its

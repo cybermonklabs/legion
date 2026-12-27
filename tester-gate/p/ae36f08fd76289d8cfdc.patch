@@ -1,0 +1,10 @@
+diff --git a/packages/envoy/internal/catchup/contextbudget.go b/packages/envoy/internal/catchup/contextbudget.go
+--- a/packages/envoy/internal/catchup/contextbudget.go
++++ b/packages/envoy/internal/catchup/contextbudget.go
+@@ -27,5 +27,5 @@
+ // flight: that store answers by recordAttemptWait from its send, so a retry past it reads the key
+ // after the store's own answer and never charges it twice.
+ func (s *Service) inFlightRetry() time.Duration {
+-	return s.hooks.recordAttemptWait() + listenerwire.CatchupUnavailableRetryAfterMs*time.Millisecond
++	return listenerwire.CatchupUnavailableRetryAfterMs * time.Millisecond
+ }

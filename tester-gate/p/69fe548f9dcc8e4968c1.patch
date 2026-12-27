@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/hold.go
++++ b/packages/envoy/internal/catchup/hold.go
+@@ -301,7 +301,7 @@
+ 	case cause == context.DeadlineExceeded:
+ 		outcome = "timed_out"
+ 	case cause == context.Canceled:
+-		outcome = "cancelled"
++		outcome = "connection_ended"
+ 	}
+ 	if outcome != "connection_ended" {
+ 		return outcome

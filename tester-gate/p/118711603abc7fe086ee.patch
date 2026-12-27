@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -67,18 +67,15 @@
+ 		s.badDeadLetter(req, errors.New("its subject names no session and context of the native path"))
+ 		return refuse(badRequest())
+ 	}
+-	ctx, cancel := context.WithTimeout(ctx, deadLetterOperationWait)
+-	defer cancel()
+-	seq, err := s.deadLetter(ctx, sid, cid, request)
+-	if err != nil {
+-		refusal := s.operationRefusal(err, req.Subject(), request.RequestID)
+-		if refusal.Code == listenerwire.CatchupRefusalCopyNotFound {
+-			s.deadLetterRefusals.Inc(deadLetterRefusalLabel(refusal.Code))
+-		}
+-		return refuse(refusal)
+-	}
++	go func() {
++		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deadLetterOperationWait)
++		defer cancel()
++		if _, err := s.deadLetter(ctx, sid, cid, request); err != nil {
++			s.logger.Warn("catch-up stored no dead letter after it answered", "subject", req.Subject(), "error", err)
++		}
++	}()
+ 	s.refused.Inc()
+-	return listenerwire.CatchupDeadLetterAnswer{RequestID: request.RequestID, Result: &listenerwire.CatchupRecordResult{RecordSeq: seq}}, true
++	return listenerwire.CatchupDeadLetterAnswer{RequestID: request.RequestID, Result: &listenerwire.CatchupRecordResult{RecordSeq: request.MailboxSeq}}, true
+ }
+ 
+ // badDeadLetter counts and logs a dead letter that is refused bad_request for reason.

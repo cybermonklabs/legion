@@ -1,0 +1,38 @@
+--- a/packages/envoy/internal/catchup/reply_prefix.go
++++ b/packages/envoy/internal/catchup/reply_prefix.go
+@@ -19,12 +19,9 @@
+ 	for {
+ 		_, err := answer.PingService(ctx, ServiceName, 0)
+ 		switch {
+-		case err == nil:
++		case err == nil || errors.Is(err, bus.ErrPingRefused):
+ 			s.setServing(servingReplyPrefix, true, "")
+ 			return nil
+-		case errors.Is(err, bus.ErrPingRefused):
+-			s.refuseReplyPrefix(err)
+-			return nil
+ 		case ctx.Err() != nil:
+ 			return ctx.Err()
+ 		}
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -496,8 +496,7 @@
+ 	self = service.ID()
+ 	ids, err := answer.PingService(ctx, ServiceName, cmp.Or(r.s.hooks.slotPingWait, slotPingWait))
+ 	if errors.Is(err, bus.ErrPingRefused) {
+-		r.s.refuseReplyPrefix(err)
+-		return "", nil, false
++		ids, err = nil, nil
+ 	}
+ 	if err != nil {
+ 		r.s.logger.Warn("catch-up's ping of its replicas failed, and its share of the rate slots stays as it was", "error", err)
+@@ -508,8 +507,7 @@
+ 		slices.Sort(ids)
+ 	}
+ 	if !slices.Contains(ids, self) {
+-		r.s.logger.Warn("catch-up's ping of its replicas was not answered by its own instance, so it takes no share of the rate slots from it", "instance", self, "answered", len(ids))
+-		return "", nil, false
++		ids = []string{self}
+ 	}
+ 	return self, ids, true
+ }

@@ -1,0 +1,23 @@
+diff --git a/packages/envoy/internal/catchup/retirement_decision.go b/packages/envoy/internal/catchup/retirement_decision.go
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -195,8 +195,6 @@
+ 		return errGenerationChanged
+ 	case r.again.notifications != r.history.notifications.Identity:
+ 		return errNotificationsChanged
+-	case r.again.headRevision != r.headRevision:
+-		return errHeadMoved
+ 	}
+ 	return nil
+ }
+@@ -268,8 +266,8 @@
+ 		replaced = replaced || order > 0
+ 		earlier = earlier || order < 0 && record.seq > restore.RestoredThrough
+ 	}
+-	if replaced {
+-		decided.due = governed && named()
++	if replaced && governed {
++		decided.due = named()
+ 		return decided
+ 	}
+ 	if recent && (!r.syncLanded || r.lastSequence <= restore.RestoredThrough) {

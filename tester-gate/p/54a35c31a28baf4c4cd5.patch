@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1858,10 +1858,7 @@
+ 		if err != nil || !empty {
+ 			return err
+ 		}
+-		h, err := s.readHead(ctx, conn, a.sid, a.cid)
+-		if err != nil || h.revision != a.recorded.revision {
+-			return err
+-		}
++		h := *a.recorded
+ 		if h.value != nil && h.value.Status == listenerwire.CatchupStatusRetired {
+ 			gone, err := p.removeSlotEntry(ctx, conn, a)
+ 			if err != nil {

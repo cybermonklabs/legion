@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -927,7 +927,7 @@
+   }
+   if (shape.answer) {
+     const arms = shape.fields.map((field) => field.name).filter((name) => name !== "request_id");
+-    if (arms.filter((arm) => arm in out).length !== 1) {
++    if (arms.filter((arm) => arm in out).length === 0) {
+       fail(what, `an answer carries exactly one of ${arms.join(", ")}`);
+     }
+   }

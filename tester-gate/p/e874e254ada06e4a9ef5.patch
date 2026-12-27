@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/subject_messages.go
++++ b/packages/envoy/internal/bus/subject_messages.go
+@@ -464,7 +464,7 @@
+ 			}
+ 			return StoredAck{}, named(fmt.Errorf("%w: %w", ErrWrongLastSequence, refusal))
+ 		}
+-		return StoredAck{}, named(refusedWrite(stream, refusal))
++		return StoredAck{}, named(fmt.Errorf("%w: %w", ErrStreamRefused, refusal))
+ 	}
+ 	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate}, nil
+ }

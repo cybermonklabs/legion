@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/parts.go
++++ b/packages/envoy/internal/catchup/parts.go
+@@ -34,6 +34,9 @@
+ 	}
+ 	if word == native.ContextRefusalUnavailable {
+ 		retry = *unavailableFor(err).RetryAfterMs
++		if errors.Is(err, errLandingWait) {
++			retry = 0 // Mutant: an unavailable answer after a landing wait carries no retry interval.
++		}
+ 	}
+ 	return native.ContextRefusal{Change: change, Refused: word, RetryAfterMs: retry}
+ }

@@ -1,0 +1,12 @@
+diff -r a/packages/envoy/internal/catchup/dispatch_unfollow.go b/packages/envoy/internal/catchup/dispatch_unfollow.go
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -183,7 +183,7 @@
+ 	if err != nil {
+ 		return landingAnchor{}, err
+ 	}
+-	wait, cancel := context.WithTimeout(ctx, s.settings.LandingWait)
++	wait, cancel := context.WithTimeout(ctx, 0)
+ 	defer cancel()
+ 	for {
+ 		s.hooks.landingReads(wait, subject, h.revision)

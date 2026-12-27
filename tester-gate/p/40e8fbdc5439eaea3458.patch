@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -810,9 +810,17 @@
+ func (p *collectionPass) prove(ctx context.Context) error {
+ 	var left []error
+-	for _, a := range p.contexts {
++	for i, a := range p.contexts {
+ 		if a.state != collectionMet {
+ 			continue
+ 		}
++		if i > 0 && i == len(p.contexts)-1 {
++			late, stop := p.c.s.hooks.timer(ctx, p.c.every)
++			select {
++			case <-late:
++			case <-ctx.Done():
++			}
++			stop()
++		}
+ 		if err := p.proveOne(ctx, a); err != nil {
+ 			left = append(left, p.leave(a, "proving its landing", err))
+ 		}

@@ -1,0 +1,55 @@
+--- a/packages/envoy/internal/catchup/applied_pass.go
++++ b/packages/envoy/internal/catchup/applied_pass.go
+@@ -60,6 +60,7 @@
+ 	identity string
+ 	seq      uint64
+ 	record   listenerwire.CatchupPassRecord
++	stored   time.Time
+ 	floor    uint64
+ 	highest  map[string]uint64
+ }
+@@ -149,6 +150,7 @@
+ 	Identity string
+ 	Seq      uint64
+ 	Record   listenerwire.CatchupPassRecord
++	stored   time.Time
+ 	Floor    uint64
+ 	highest  map[string]uint64
+ 	read     controlRead
+@@ -160,7 +162,7 @@
+ }
+ 
+ func (p passState) view() passView {
+-	return passView{Identity: p.identity, Seq: p.seq, Record: p.record, Floor: p.floor, highest: p.highest}
++	return passView{Identity: p.identity, Seq: p.seq, Record: p.record, stored: p.stored, Floor: p.floor, highest: p.highest}
+ }
+ 
+ // visibility is what v decides of project's visibility, with the cause of a verdict other than
+@@ -239,7 +241,7 @@
+ 		return false, causeControlEmpty
+ 	case v.Identity != v.read.identity, v.Record.ControlStreamID != v.read.identity, v.Record.NotificationsStreamID != notificationsIdentity, v.Seq <= v.Floor:
+ 		return false, causeIdentity
+-	case v.Seq < v.read.tip, at.IsZero(), v.Record.CoveredAt.Before(at.Add(-freshness)):
++	case v.Seq < v.read.tip, at.IsZero(), v.stored.Before(at.Add(-freshness)):
+ 		return false, causeStale
+ 	}
+ 	return true, ""
+@@ -520,6 +522,7 @@
+ 	state := s.passes.state
+ 	for i := len(chain) - 1; i >= 0; i-- {
+ 		next, result := state.apply(read.identity, chain[i].Seq, chain[i].Record, read.floor)
++		next.stored = chain[i].Time
+ 		if result == applyHeld {
+ 			break
+ 		}
+--- a/packages/envoy/internal/catchup/scope.go
++++ b/packages/envoy/internal/catchup/scope.go
+@@ -166,7 +166,7 @@
+ 		return nil, nil
+ 	}
+ 	if line.Outcome == listenerwire.CatchupPassSucceeded {
+-		return &passRead{at: pass.Record.CoveredAt}, nil
++		return &passRead{at: pass.stored}, nil
+ 	}
+ 	if line.LastSucceededSeq == nil {
+ 		return nil, nil

@@ -1,0 +1,32 @@
+diff --git a/packages/envoy/internal/catchup/sending.go b/packages/envoy/internal/catchup/sending.go
+--- a/packages/envoy/internal/catchup/sending.go
++++ b/packages/envoy/internal/catchup/sending.go
+@@ -24,6 +24,7 @@
+ 	current     *sendingConn
+ 	connections map[*sendingConn]struct{}
+ 	changed     chan struct{}
++	refused     atomic.Bool
+ }
+ 
+ type sendingConn struct {
+@@ -173,6 +174,7 @@
+ 	err = gate.ServingWithBuilds(ctx, func(_ int, build natsversion.HubBuild, err error) {
+ 		read.build, read.err = build, err
+ 	})
++	s.senders.refused.Store(err != nil)
+ 	if ctx.Err() == nil {
+ 		s.logHubCheck([]hubConnection{read}, err)
+ 	}
+diff --git a/packages/envoy/internal/catchup/slots.go b/packages/envoy/internal/catchup/slots.go
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -423,6 +423,9 @@
+ 	if renew {
+ 		r.nextRenewal = now + slotRenewal
+ 	}
++	if r.s.senders.refused.Load() {
++		return
++	}
+ 	r.mu.Lock()
+ 	var writes []slotWrite
+ 	for i, held := range r.slots {

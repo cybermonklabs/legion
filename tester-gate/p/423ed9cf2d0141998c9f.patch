@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -133,7 +133,7 @@
+ 		}
+ 	}
+ 	var stored storedDeadLetter
+-	if refused.passed {
++	if false {
+ 		found, _, _, err := s.deadLetterOf(ctx, conn, subject, record)
+ 		if err != nil {
+ 			return 0, err

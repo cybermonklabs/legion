@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/senderbudget/budget.go
++++ b/packages/envoy/internal/senderbudget/budget.go
+@@ -267,7 +267,7 @@
+ 	if err != nil {
+ 		return false, fmt.Errorf("senderbudget: encode the budget record of %s: %w", sender, err)
+ 	}
+-	msg := bus.SubjectWrite{Subject: keyPrefix + sender, Header: map[string][]string{native.HeaderNatsTTL: {b.refill.String()}}, Data: data}
++	msg := bus.SubjectWrite{Subject: keyPrefix + sender, Header: map[string][]string{native.HeaderNatsTTL: {(2 * b.refill).String()}}, Data: data}
+ 	sent, failedAtOnce := false, false
+ 	send := func(ctx context.Context, expected uint64) (uint64, error) {
+ 		sent = true

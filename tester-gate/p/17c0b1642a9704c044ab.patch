@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -623,6 +623,8 @@
+ 		if current {
+ 			r.slots[w.slot] = rateSlot{}
+ 		}
++	case current && r.slots[w.slot].phase == slotHeld:
++		r.slots[w.slot].acked = sent
+ 	case current && r.slots[w.slot].phase != slotHeld:
+ 		r.slots[w.slot].due = arrived + slotRenewal
+ 	}

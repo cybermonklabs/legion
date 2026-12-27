@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/stale_head_reads_live_test.go
++++ b/packages/envoy/internal/catchup/stale_head_reads_live_test.go
+@@ -39,6 +39,7 @@
+ 	heads := make([][]catchuptest.HeadRecord, len(contexts))
+ 	for i, c := range contexts {
+ 		heads[i] = r.writer.Records(c.session, c.context)
++		heads[i] = heads[i][:len(heads[i])-1]
+ 	}
+ 	var copies []fannedCopy
+ 	for _, source := range sources {

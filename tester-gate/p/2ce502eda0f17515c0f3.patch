@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -132,7 +132,8 @@
+ 		return false, err
+ 	case <-mark:
+ 		c.s.unfinishedPasses.Inc()
+-		return true, <-done
++		go func() { <-done }()
++		return true, nil
+ 	}
+ }
+ 

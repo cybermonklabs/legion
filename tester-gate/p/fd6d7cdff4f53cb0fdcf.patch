@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -335,11 +335,7 @@
+ 				}
+ 				return h, h.registered(), nil
+ 			}
+-			_, err = s.landedByReads(ctx, conn, h, epoch, landingFollows)
+-			if err == nil {
+-				err = errLandingUnproved
+-			}
+-			return head{}, false, err
++			return head{}, false, errLandingUnproved
+ 		}
+ 		c, stale, err := s.classifyHeadWithOpening(ctx, conn, h, s.now(), "", &opening)
+ 		if err != nil {

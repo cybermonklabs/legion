@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1211,6 +1211,11 @@
+ 	}
+ 	record, found, err := s.ownRecordOf(ctx, conn, h, subject, change, 1)
+ 	if errors.Is(err, errNoProgressAnchor) {
++		// Mutant (n2-age-out-landing-wait): a lookup that finds the head subject empty with no source
++		// progress waits for the head's landing before it takes the change as found nowhere.
++		if _, lerr := s.awaitLanding(ctx, conn, h, landingStep2); lerr != nil {
++			return native.ContextCommitAnswer{}, lerr
++		}
+ 		found, err = false, nil
+ 	}
+ 	if err != nil {

@@ -1,0 +1,10 @@
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -77,7 +77,6 @@
+ 		jsAPI+"CONSUMER.CREATE."+native.MailboxStream+".*.>",
+ 		jsAPI+"CONSUMER.MSG.NEXT."+native.MailboxStream+".*",
+ 		jsAPI+"CONSUMER.DELETE."+native.MailboxStream+".*",
+-		fanoutReadinessDirectGet,
+ 	)
+ 	return built(Permissions{Publish: publish, Subscribe: []string{inboxes}})
+ }

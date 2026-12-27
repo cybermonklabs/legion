@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -449,7 +449,12 @@
+ // guard finds is the one waited for, and a record the leader cannot read, or a refused put whose
+ // re-read finds the subject empty, which leaves the put unknown, is an error that stores nothing
+ // more in the pass and leaves the pass's unproved contexts to the next pass.
++var syncGivenUp bool
++
+ func (s *Service) putFallbackSync(ctx context.Context, conn *bus.Client, revision uint64) (uint64, error) {
++	if syncGivenUp && revision == 0 {
++		return 0, errors.New("the fallback sync was given up")
++	}
+ 	body, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextSync{Nonce: id.New()})
+ 	if err != nil {
+ 		return 0, err
+@@ -479,6 +484,7 @@
+ 		} else {
+ 			stored, err = put(ctx, revision)
+ 		}
++		syncGivenUp = syncGivenUp || errors.Is(err, bus.ErrUnreadableSubject)
+ 		var found *bus.SubjectExistsError
+ 		switch {
+ 		case err == nil:

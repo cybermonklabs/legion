@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/ops_signals.go b/packages/envoy/internal/catchup/ops_signals.go
+--- a/packages/envoy/internal/catchup/ops_signals.go
++++ b/packages/envoy/internal/catchup/ops_signals.go
+@@ -58,7 +58,7 @@
+ 		for _, peer := range status.Peers {
+ 			inactive = max(inactive, peer.Active)
+ 		}
+-		o.peerInactive, o.peerAt = inactive, at
++		o.peerInactive, o.peerAt = min(inactive, 14*time.Second), at
+ 	case native.MailboxStream:
+ 		o.mailboxesLost, o.mailboxesRead = status.LostMessages, true
+ 	}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -326,7 +326,7 @@
+ 
+ func (s *Service) handBack(queued listenerwire.CatchupQueuedRequest, reason error) bus.Outcome {
+ 	s.logger.Info("catch-up hands a request back unanswered", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "error", reason)
+-	return bus.Retry(0)
++	return bus.Retry(10 * time.Second)
+ }
+ 
+ var (

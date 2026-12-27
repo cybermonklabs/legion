@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -199,7 +199,7 @@
+ 	answer.RegistrationSet = new(true)
+ 	key, held, err := s.transferKey(ctx, conn, c.head.sid)
+ 	if err != nil {
+-		return err
++		key, held = native.Transfer{}, false
+ 	}
+ 	slots, _, err := s.readSlots(ctx, conn, c.head.sid)
+ 	if err != nil {

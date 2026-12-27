@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -662,7 +662,7 @@
+ 	case catchupRepositoryOwner:
+ 		return "a repository owner in lower case", catchupRepositoryOwnerPattern.MatchString(text)
+ 	case catchupRepositoryName:
+-		return "a repository name in lower case", catchupRepositoryNamePattern.MatchString(text) && text != "." && text != ".."
++		return "a repository name in lower case", regexp.MustCompile(`^[^A-Z]{1,100}$`).MatchString(text) && text != "." && text != ".."
+ 	case catchupSubject:
+ 		return "a subject with no wildcard", validCatchupSubject(text)
+ 	case catchupTopic:

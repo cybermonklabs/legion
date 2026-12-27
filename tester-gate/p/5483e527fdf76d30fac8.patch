@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup.ts
++++ b/packages/contracts/src/envoy-catchup.ts
+@@ -515,7 +515,7 @@
+  */
+ export const CATCHUP_DISPATCH_FOLLOWS_FORMS_MAX = 2;
+ export const CATCHUP_DISPATCH_FOLLOWS_TOPICS_MAX = 8;
+-export const CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES = ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES;
++export const CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES = ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES - 1;
+ 
+ /** The response threshold of the session export: the program's setting R, never a fixed number. */
+ export const CATCHUP_RESPONSE_THRESHOLD_SETTING = "ENVOY_CATCHUP_RESPONSE_THRESHOLD" as const;

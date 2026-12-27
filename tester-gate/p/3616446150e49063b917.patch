@@ -1,0 +1,19 @@
+--- a/packages/envoy/cmd/catchup/main.go
++++ b/packages/envoy/cmd/catchup/main.go
+@@ -20,6 +20,7 @@
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/catchup"
++	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+ 	"github.com/sjawhar/envoy/internal/serviceboot"
+ )
+ 
+@@ -129,7 +130,7 @@
+ // serviceConfig is the Config the program runs its service on: values, logger, and the program's
+ // reader of the sessions' verified transition history, unboundHistory.
+ func serviceConfig(values catchup.Values, logger *slog.Logger) catchup.Config {
+-	return catchup.Config{Settings: values, Logger: logger, ProfileHistory: unboundHistory{}}
++	return catchup.Config{Settings: values, Logger: logger, ProfileHistory: catchuptest.NewHistories()}
+ }
+ 
+ // errNoHistoryReader is every answer of unboundHistory.

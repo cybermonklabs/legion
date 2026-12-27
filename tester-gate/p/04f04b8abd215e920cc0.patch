@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -185,6 +185,9 @@
+ func (c collector) pass(ctx context.Context) error {
+ 	c.s.hooks.passEnters(ctx)
+ 	defer c.s.hooks.passExits(ctx)
++	if true {
++		return nil
++	}
+ 	p, err := c.scan(ctx)
+ 	if err != nil {
+ 		return err

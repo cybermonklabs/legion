@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/sending.go
++++ b/packages/envoy/internal/catchup/sending.go
+@@ -172,7 +172,7 @@
+ 	if !s.hooks.serverExpiryOnly {
+ 		// The callout's whole-second iat can precede the dial by almost a second.
+ 		c.endMu.Lock()
+-		c.end = time.AfterFunc(max(0, time.Until(dialed.Add(life-time.Second-sendingLead(life)))), func() { c.close("its planned end came") })
++		c.end = time.AfterFunc(max(0, time.Until(dialed.Add(life+time.Second))), func() { c.close("its planned end came") })
+ 		c.endMu.Unlock()
+ 	}
+ 	if ctx.Err() != nil || s.stopped() {
+@@ -243,7 +243,7 @@
+ 	if remaining <= 0 || remaining > life {
+ 		return fmt.Errorf("the sending user's expiry is %s, want above zero and at most %s", remaining, life)
+ 	}
+-	end := sent.Add(remaining - sendingLead(remaining))
++	end := sent.Add(remaining + time.Second)
+ 	c.endMu.Lock()
+ 	defer c.endMu.Unlock()
+ 	if c.closed.Load() || !time.Now().Before(end) {

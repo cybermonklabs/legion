@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/texts.go
++++ b/packages/envoy/internal/catchup/texts.go
+@@ -111,8 +111,6 @@
+ 	switch c.class.Kind {
+ 	case ClassRegistered, ClassRetired:
+ 		return true
+-	case ClassUnknown:
+-		return c.class.Row == 6 && c.head.value.Status == listenerwire.CatchupStatusRetired
+ 	}
+ 	return false
+ }

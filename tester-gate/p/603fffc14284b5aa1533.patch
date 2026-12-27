@@ -1,0 +1,12 @@
+--- a/packages/envoy/listenerwire/recovery.go
++++ b/packages/envoy/listenerwire/recovery.go
+@@ -122,9 +122,6 @@
+ }
+ 
+ func recoveryIdentities(what, from, to string) error {
+-	if from == to {
+-		return catchupFail(what, "a restore replaces itself")
+-	}
+ 	return nil
+ }
+ 

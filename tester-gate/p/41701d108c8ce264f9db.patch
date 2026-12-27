@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -439,7 +439,7 @@
+ 	var window, pending, told []chainRecord
+ 	var windowBytes int64
+ 	send := func(through uint64) error {
+-		defer func() { window, windowBytes = window[:0], 0 }()
++		defer func() { window, windowBytes, pending = window[:0], 0, nil }()
+ 		decided := false
+ 		for i, record := range window {
+ 			seq := record.msg.Sequence

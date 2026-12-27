@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1313,9 +1313,6 @@
+ }
+ 
+ func (s *Service) firstWatermark(ctx context.Context, conn *bus.Client, sid, cid string, anchor, seq uint64, reg listenerwire.CatchupHeadRegistration) (uint64, time.Time, error) {
+-	if reg.Transfer != nil && reg.Transfer.FloorUnknown {
+-		return 0, time.Time{}, nil
+-	}
+ 	heads, err := s.sessionContexts(ctx, conn, sid, anchor)
+ 	if err != nil {
+ 		return 0, time.Time{}, err

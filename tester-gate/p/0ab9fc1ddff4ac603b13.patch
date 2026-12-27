@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -237,7 +237,7 @@
+ 			return storedDeadLetter{}, err
+ 		}
+ 		if found != nil && (taken == "" || found.record.NoticeNonce != taken) {
+-			if unconfirmed != nil && found.seq > unconfirmedAfter && found.record == *unconfirmed {
++			if found != nil || unconfirmed != nil && found.seq > unconfirmedAfter && found.record == *unconfirmed {
+ 				s.deadLettered.Inc()
+ 			}
+ 			return *found, nil

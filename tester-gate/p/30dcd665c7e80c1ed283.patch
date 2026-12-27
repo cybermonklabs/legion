@@ -1,0 +1,30 @@
+--- a/packages/envoy/internal/catchup/hub.go
++++ b/packages/envoy/internal/catchup/hub.go
+@@ -57,6 +57,15 @@
+ 		if pinned == nil {
+ 			reads = reads[1:]
+ 		}
++		clients := []*bus.Client{pinned, store, answer}
++		if pinned == nil {
++			clients = clients[1:]
++		}
++		for _, sender := range s.sendingConnections() {
++			clients = append(clients, sender.client)
++			reads = append(reads, hubConnection{kind: "sending"})
++		}
++		s.hub.gate = s.hubGate(natsversion.ServiceCatchUp, clients...)
+ 		err = s.hub.gate.ServingWithBuilds(ctx, func(i int, build natsversion.HubBuild, err error) {
+ 			reads[i].build, reads[i].err = build, err
+ 		})
+--- a/packages/envoy/internal/catchup/sending.go
++++ b/packages/envoy/internal/catchup/sending.go
+@@ -181,6 +181,9 @@
+ 	err = gate.ServingWithBuilds(ctx, func(_ int, build natsversion.HubBuild, err error) {
+ 		read.build, read.err = build, err
+ 	})
++	if err != nil {
++		s.checkHub(ctx)
++	}
+ 	if ctx.Err() == nil {
+ 		s.logHubCheck([]hubConnection{read}, err)
+ 	}

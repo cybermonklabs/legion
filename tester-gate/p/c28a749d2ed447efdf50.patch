@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -617,7 +617,7 @@
+ 		if field.landed && pair.Seq == 0 {
+ 			return catchupFail(what, "seq is not a whole number from 1 to %d", uint64(native.JSONSequenceMax))
+ 		}
+-		if field.landed && !native.IsLowerHex(pair.Stream, 64) {
++		if field.landed && (len(pair.Stream) != 64 || strings.Trim(pair.Stream, "0123456789abcdefABCDEF") != "") {
+ 			return catchupFail(what, "stream is not 64 lowercase hexadecimal characters")
+ 		}
+ 		setOptional(out, reflect.ValueOf(pair))

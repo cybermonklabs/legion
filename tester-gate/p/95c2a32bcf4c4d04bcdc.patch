@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1548,6 +1548,11 @@
+ 		value := h.kept()
+ 		value.StatusBefore, value.Follows = value.Status, after
+ 		value.Change = listenerwire.CatchupHeadChange{ID: change, Identity: listenerwire.CatchupHeadIdentity{Origin: decided.c.landed.origin}, Kind: kind, Topics: touches(before, after, selected)}
++		for _, earlier := range h.value.Change.Topics {
++			if !slices.ContainsFunc(value.Change.Topics, func(touch listenerwire.CatchupHeadTouch) bool { return touch.Digest == earlier.Digest }) {
++				value.Change.Topics = append(value.Change.Topics, earlier)
++			}
++		}
+ 		value.Retirement, value.Collect = nil, nil
+ 		if commit, done, err := s.commitChange(ctx, conn, h, value, writeOrdinary, &decided.c.class.Pair); err != nil || done {
+ 			return commit, err

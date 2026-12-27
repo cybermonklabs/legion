@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -659,6 +659,7 @@
+ 			if gap, gapErr = s.successorsGap(ctx, p, record.msg, record.missing); gapErr != nil {
+ 				return nil, gapErr
+ 			}
++			gap = gap || inherit == inheritNow
+ 			if gap {
+ 				missing = record.missing.seq
+ 			}

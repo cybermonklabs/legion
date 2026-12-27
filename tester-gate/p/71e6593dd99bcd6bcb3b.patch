@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -49,8 +49,10 @@
+ 	reason := ""
+ 	if f.active[topic] {
+ 		reason = "in_flight"
+-	} else if _, taken := f.limiter.TakeAt("", f.now()); !taken {
+-		reason = "rate"
++	} else if request.Cursor == "" {
++		if _, taken := f.limiter.TakeAt("", f.now()); !taken {
++			reason = "rate"
++		}
+ 	}
+ 	if reason != "" {
+ 		f.refusals.Inc([2]string{"reason", reason})

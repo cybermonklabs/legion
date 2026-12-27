@@ -1,0 +1,31 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -259,7 +259,7 @@
+ // replica's connections ask it just before each store, each retry's included (holdStores, their
+ // bus.WithStoreGate).
+ func (s *Service) mayStore(ctx context.Context) bool {
+-	return s.recordFormHolds() && s.checkHub(ctx) && s.recordFormHolds()
++	return s.recordFormHolds() && s.checkHub(ctx) && s.recordFormHolds() && !s.storesStopped.Load()
+ }
+ 
+ func (s *Service) holdStores(ctx context.Context) error {
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -146,6 +146,7 @@
+ 	step         DispatchStep
+ 	ownership    PartitionOwnership
+ 	startWaiting atomic.Int64
++	storesStopped atomic.Bool
+ 	// Stops and registrations must not overlap. Take servingMu before gate.mu and mu.
+ 	servingMu sync.Mutex
+ 	gate      servingGate
+--- a/packages/envoy/internal/catchup/serving.go
++++ b/packages/envoy/internal/catchup/serving.go
+@@ -98,6 +98,7 @@
+ 	gate.mu.Unlock()
+ 	switch {
+ 	case registered && !allHold:
++		s.storesStopped.Store(true)
+ 		s.stopEndpoints()
+ 		ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
+ 		for _, stop := range gate.stops {

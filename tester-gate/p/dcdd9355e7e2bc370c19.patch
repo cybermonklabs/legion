@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/applied_pass.go
++++ b/packages/envoy/internal/catchup/applied_pass.go
+@@ -627,10 +627,13 @@
+ 			held = walk.newest.Seq
+ 			s.logger.Warn("catch-up holds the newest copy until it reads each copy between it and its position", "seq", walk.newest.Seq, "predecessor_seq", walk.newest.Record.PredecessorSeq, "position", view.Seq, "stream_id", view.Identity)
+ 		}
++		s.senders.mu.Lock()
++		renewed := s.senders.changed
++		s.senders.mu.Unlock()
+ 		select {
+ 		case <-ctx.Done():
+ 			return
+-		case <-ticker.C:
++		case <-renewed:
+ 		}
+ 	}
+ }

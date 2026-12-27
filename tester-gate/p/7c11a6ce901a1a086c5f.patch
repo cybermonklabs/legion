@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/github_copy.go
++++ b/packages/envoy/internal/catchup/github_copy.go
+@@ -111,7 +111,8 @@
+ 	if restored {
+ 		return copyWait, "", &copyWaitError{cause: causeIdentity}
+ 	}
+-	owner, repo, named, err := githubevent.Repository(subject, data)
++	owner, repo, named := githubevent.SubjectRepository(subject)
++	err = nil
+ 	switch {
+ 	case errors.Is(err, githubevent.ErrPrototypeKey):
+ 		return copyWithhold, withheldPrototypeKey, nil

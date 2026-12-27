@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/collect.go b/packages/envoy/internal/catchup/collect.go
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -491,7 +491,7 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
+ 			if ckey, err := native.ContextCkey(h.sid, h.cid); err == nil {
+ 				p.meetAgain[ckey] = h
+ 			}
+-			continue
++			return nil, err
+ 		}
+ 		p.contexts = append(p.contexts, a)
+ 	}

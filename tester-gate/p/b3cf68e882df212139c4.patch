@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/retirements.go
++++ b/packages/envoy/internal/catchup/retirements.go
+@@ -41,7 +41,8 @@
+ 	if err != nil {
+ 		s.undecodableRetirements.Inc()
+ 		s.logger.Error("catch-up terminates an undecodable owner retirement", "sequence", delivery.Message.Sequence, "error", err)
+-		return bus.Poison("invalid owner retirement")
++		<-ctx.Done()
++		return bus.Retry(time.Second)
+ 	}
+ 	if err := s.ownerRetirement(ctx, request, delivery.Message.Time); err != nil {
+ 		s.logger.Warn("catch-up retries an owner retirement", "session", request.SessionID, "context", request.ContextID, "error", err)

@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1336,7 +1336,7 @@
+   },
+   CatchupResolutionResult(what, out) {
+     const pair = (out as Named<"outcome">).outcome === "pair";
+-    onlyWhen(what, out, "pair", pair, pair);
++    onlyWhen(what, out, "pair", pair, false);
+   },
+   CatchupRegisterResult(what, out) {
+     const { commit } = out as Named<"commit">;

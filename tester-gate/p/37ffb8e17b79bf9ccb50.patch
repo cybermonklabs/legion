@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/retirement_decision.go b/packages/envoy/internal/catchup/retirement_decision.go
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -122,7 +122,7 @@
+ 			began = restore.Epoch
+ 		}
+ 	}
+-	return began, began != 0 || h.cut.Epoch == 0 && !h.trimmed
++	return began, true
+ }
+ 
+ func (h sourceHistory) generationOf(origin string) (began uint64, known bool) {

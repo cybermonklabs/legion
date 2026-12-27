@@ -1,0 +1,12 @@
+diff -ru a/packages/envoy/internal/catchup/transfer.go b/packages/envoy/internal/catchup/transfer.go
+--- a/packages/envoy/internal/catchup/transfer.go	2026-12-25 13:01:02.606017228 +0000
++++ b/packages/envoy/internal/catchup/transfer.go	2026-12-25 13:01:06.723006818 +0000
+@@ -245,7 +245,7 @@
+ 		switch {
+ 		case latchHolds(latch, gate.place):
+ 			return keyHeldBack
+-		case key.Commit == nil || keyPlace != gate.place:
++		case key.Commit == nil:
+ 			return keyAtOtherPlace
+ 		}
+ 		return keyActivates

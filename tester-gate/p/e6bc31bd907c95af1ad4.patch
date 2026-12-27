@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/retirement_decision.go b/packages/envoy/internal/catchup/retirement_decision.go
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -114,7 +114,7 @@
+ 
+ // generationAt is the epoch that began the bucket generation epoch belongs to, 0 for the first.
+ func (h sourceHistory) generationAt(epoch uint64) (began uint64, known bool) {
+-	if epoch == 0 || epoch < h.cut.Epoch {
++	if epoch == 0 {
+ 		return 0, false
+ 	}
+ 	for _, restore := range h.restores {

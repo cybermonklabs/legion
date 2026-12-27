@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/catchup/collect_live_test.go b/packages/envoy/internal/catchup/collect_live_test.go
+--- a/packages/envoy/internal/catchup/collect_live_test.go
++++ b/packages/envoy/internal/catchup/collect_live_test.go
+@@ -4183,7 +4183,9 @@ func newScaledCollectionRig(t *testing.T, scale time.Duration) (*rig, *scaledCol
+ 	})
+ 	r := newRig(t, rigConfig{store: func(store *topology.Store) {
+ 		if store.Stream != nil && store.Stream.Name == bus.Stream {
+-			store.Stream.MaxAge, store.Stream.Duplicates = c.of(c.delete), c.of(c.delete)
++			// Mutant: MaxAge an hour short of the delete age; the duplicates window follows it, as the server
++			// refuses one above MaxAge.
++			store.Stream.MaxAge, store.Stream.Duplicates = c.of(c.delete-time.Hour), c.of(c.delete-time.Hour)
+ 		}
+ 	}})
+ 	requireDeleteAgeMaxAge(t, r, c)

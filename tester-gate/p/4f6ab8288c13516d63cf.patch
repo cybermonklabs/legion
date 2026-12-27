@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/mailbox_chain.go
++++ b/packages/envoy/internal/catchup/mailbox_chain.go
+@@ -271,7 +271,7 @@
+ 	if expires.Before(named) {
+ 		expires = expires.Add(time.Second)
+ 	}
+-	expires = expires.Add(s.retentionTTL - 3*s.retentionSkew - s.retentionStepBack)
++	expires = expires.Add(s.retentionTTL - 2*s.retentionSkew - s.retentionStepBack)
+ 	if status.ServerTime.After(expires) {
+ 		return true, nil
+ 	}

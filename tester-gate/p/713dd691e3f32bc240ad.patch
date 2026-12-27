@@ -1,0 +1,25 @@
+diff --git a/packages/envoy/internal/catchup/read.go b/packages/envoy/internal/catchup/read.go
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -834,17 +834,13 @@
+ }
+ 
+ func (s *Service) cursorSince(ctx context.Context, r pageRead, state streamState) (uint64, error) {
+-	var index bus.StreamStatus
+-	newest, read, err := s.readKeyIndex(ctx, s.store, r.stream, r.subject, ReadMissPage, false, &index)
++	newest, err := s.store.LastBySubject(ctx, r.stream, r.subject)
++	if errors.Is(err, bus.ErrNoMessage) {
++		return state.last, nil
++	}
+ 	if err != nil {
+ 		return 0, err
+ 	}
+-	if read == keyUnlisted {
+-		if index.ID != state.identity {
+-			return 0, fmt.Errorf("the index of %s in %s names identity %q, not captured identity %q", r.subject, r.stream, index.ID, state.identity)
+-		}
+-		return min(state.last, index.LastSequence), nil
+-	}
+ 	earliest := r.start.since.Add(-2 * contracts.ClockSkewBound)
+ 	if newest.Time.Before(earliest) {
+ 		return newest.Sequence, nil

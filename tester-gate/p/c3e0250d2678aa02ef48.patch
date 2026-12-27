@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -106,7 +106,7 @@
+ 		if ctx.Err() != nil {
+ 			return nil
+ 		}
+-		if wait := c.every - c.s.now().Sub(start); !late && wait > 0 {
++		if wait := max(c.every-c.s.now().Sub(start), map[bool]time.Duration{true: c.passHour}[late]); wait > 0 {
+ 			next, stop := c.s.hooks.timer(ctx, wait)
+ 			select {
+ 			case <-ctx.Done():

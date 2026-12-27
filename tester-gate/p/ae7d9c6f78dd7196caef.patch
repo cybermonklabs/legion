@@ -1,0 +1,160 @@
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -124,91 +124,80 @@
+ 		}
+ 		return ctx.Err()
+ 	}
+-	filters := map[string]string{}
++	allowed := map[string]bool{}
+ 	for _, form := range request.Forms {
+-		for at := strings.IndexByte(form, '.'); at >= 0; {
+-			topic := form[:at] + ".>"
+-			digest, err := native.TopicDigest(topic)
++		digest, err := native.TopicDigest(form + ".>")
++		if err != nil {
++			return nil, err
++		}
++		filter := keyPrefix() + "*.topic." + digest
++		list := func() (bus.StreamStatus, error) { return conn.StreamStatus(ctx, contextRecordsStream, filter) }
++		var listing bus.StreamStatus
++		if s.hooks.followsListing != nil {
++			listing, err = s.hooks.followsListing(ctx, filter, list)
++		} else {
++			listing, err = list()
++		}
++		if err != nil {
++			return nil, err
++		}
++		for subject := range listing.Subjects {
++			ckey, _, _ := strings.Cut(strings.TrimPrefix(subject, keyPrefix()), ".")
++			allowed[ckey] = true
++		}
++	}
++	filter := keyPrefix() + "h.*.*"
++	list := func() (bus.StreamStatus, error) { return conn.StreamStatus(ctx, contextRecordsStream, filter) }
++	var listing bus.StreamStatus
++	var err error
++	if s.hooks.followsListing != nil {
++		listing, err = s.hooks.followsListing(ctx, filter, list)
++	} else {
++		listing, err = list()
++	}
++	if err != nil {
++		return nil, err
++	}
++	candidates := map[string]*followsCandidate{}
++	var ordered []*followsCandidate
++	for subject := range listing.Subjects {
++		h, ckey, ok := headKeyOf(subject)
++		if !ok {
++			return nil, fmt.Errorf("invalid head key %s", subject)
++		}
++		if !allowed[ckey] {
++			continue
++		}
++		h, err = s.readHead(ctx, conn, h.sid, h.cid)
++		if err != nil {
++			return nil, err
++		}
++		if h.value == nil {
++			continue
++		}
++		candidate := &followsCandidate{sid: h.sid, cid: h.cid, topics: map[string]string{}}
++		for _, digest := range h.value.Follows {
++			textSubject, err := native.ContextTopicKeySubject(h.sid, h.cid, digest)
+ 			if err != nil {
+ 				return nil, err
+ 			}
+-			filters[keyPrefix()+listenerwire.CatchupFollowerIndexKeyToken+"."+digest+".*"] = topic
+-			next := strings.IndexByte(form[at+1:], '.')
+-			if next < 0 {
+-				break
+-			}
+-			at += next + 1
+-		}
+-		topic := form + ".>"
+-		digest, err := native.TopicDigest(topic)
+-		if err != nil {
+-			return nil, err
+-		}
+-		filters[keyPrefix()+listenerwire.CatchupFollowerIndexKeyToken+"."+digest+".*"] = topic
+-	}
+-	filters[keyPrefix()+listenerwire.CatchupPatternIndexKeyToken+".>"] = ""
+-	candidates := map[string]*followsCandidate{}
+-	var ordered []*followsCandidate
+-	for filter, topic := range filters {
+-		list := func() (bus.StreamStatus, error) { return conn.StreamStatus(ctx, contextRecordsStream, filter) }
+-		var listing bus.StreamStatus
+-		var err error
+-		if hook := s.hooks.followsListing; hook != nil {
+-			listing, err = hook(ctx, filter, list)
+-		} else {
+-			listing, err = list()
+-		}
+-		if err != nil {
+-			return nil, fmt.Errorf("list %s: %w", filter, err)
+-		}
+-		subjects := make([]string, 0, len(listing.Subjects))
+-		for subject := range listing.Subjects {
+-			subjects = append(subjects, subject)
+-		}
+-		reads := make([]keyHeld, len(subjects))
+-		if err := readAll(len(subjects), func(ctx context.Context, i int) error {
+-			msg, read, err := s.readKey(ctx, conn, contextRecordsStream, subjects[i], ReadMissEnumeration)
+-			reads[i] = keyHeld{msg: msg, held: read == keyFound}
+-			return err
+-		}); err != nil {
+-			return nil, err
+-		}
+-		for i, subject := range subjects {
+-			if !reads[i].held {
+-				continue
+-			}
+-			msg := reads[i].msg
+-			key := strings.TrimPrefix(subject, keyPrefix())
+-			var sid, cid, matched string
+-			if topic == "" {
+-				sid, cid, matched, err = listenerwire.DecodeCatchupPatternIndex(key, msg.Data)
+-			} else {
+-				sid, cid, err = listenerwire.DecodeCatchupFollowerIndex(key, msg.Data)
+-				matched = topic
+-			}
++			msg, held, err := s.keyValue(ctx, conn, contextRecordsStream, textSubject)
+ 			if err != nil {
+-				s.follows.refusals.Inc([2]string{"reason", "bad_value"})
+-				return nil, fmt.Errorf("decode follower index %s: %w", subject, err)
+-			}
+-			matches := false
++				return nil, err
++			}
++			topic, valid := textTopic(msg.Data, digest)
++			if !held || !valid {
++				return nil, fmt.Errorf("unreadable followed text %s", textSubject)
++			}
+ 			for _, form := range request.Forms {
+-				if routing.Match(matched, form+".marker") {
+-					matches = true
+-					break
++				if routing.Match(topic, form+".marker") {
++					candidate.topics[digest] = topic
+ 				}
+ 			}
+-			if !matches {
+-				continue
+-			}
+-			ckey, _ := native.ContextCkey(sid, cid)
+-			candidate := candidates[ckey]
+-			if candidate == nil {
+-				candidate = &followsCandidate{sid: sid, cid: cid, topics: map[string]string{}}
+-				candidates[ckey] = candidate
+-				ordered = append(ordered, candidate)
+-			}
+-			digest, _ := native.TopicDigest(matched)
+-			candidate.topics[digest] = matched
++		}
++		if len(candidate.topics) != 0 {
++			candidates[ckey] = candidate
++			ordered = append(ordered, candidate)
+ 		}
+ 	}
+ 	var opening evidenceOpening

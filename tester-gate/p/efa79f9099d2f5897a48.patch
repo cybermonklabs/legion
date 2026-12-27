@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -580,6 +580,10 @@
+ 		if !found && request.Acknowledges != nil && c.class.Kind == ClassRegistered {
+ 			return listenerwire.CatchupRegisterResult{}, contextRule(native.ContextRefusalRegistrationMoved)
+ 		}
++		if h.registered() && h.value.Registration.ContextRetirementPair != nil && slices.Equal(h.value.Registration.Accepted, requested) && !gate.moved {
++			resolved, _ := birthPair(h.value.Registration.ID, h.value.Registration)
++			return s.registrationResult(ctx, conn, sid, cid, h.value.Registration.ID, h.revision, resolved, h.value.Registration)
++		}
+ 		replacing := false
+ 		switch {
+ 		case c.class.Kind == ClassRegistered && c.class.Confirms():

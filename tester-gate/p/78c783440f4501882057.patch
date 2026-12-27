@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -231,7 +231,7 @@
+ }
+ 
+ func removalOf(change listenerwire.CatchupHeadChange, named map[string]string) bool {
+-	return change.Kind == listenerwire.CatchupChangeUnfollow && !slices.ContainsFunc(change.Topics, func(touch listenerwire.CatchupHeadTouch) bool {
++	return change.Kind == listenerwire.CatchupChangeUnfollow && len(change.Topics) == len(named) && !slices.ContainsFunc(change.Topics, func(touch listenerwire.CatchupHeadTouch) bool {
+ 		_, ok := named[touch.Digest]
+ 		return !ok || touch.Follows
+ 	})

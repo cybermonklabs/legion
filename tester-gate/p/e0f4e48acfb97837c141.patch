@@ -1,0 +1,19 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1257,15 +1257,7 @@
+       fail(what, "cursor does not name the page's last sid");
+     }
+   },
+-  CatchupDispatchFollower(what, out) {
+-    const { topics, more } = out as Named<"topics" | "more">;
+-    if (
+-      (more as number) > 0 &&
+-      (topics as readonly string[]).length < CATCHUP_DISPATCH_FOLLOWS_TOPICS_MAX
+-    ) {
+-      fail(what, `more counts topics past fewer than ${CATCHUP_DISPATCH_FOLLOWS_TOPICS_MAX}`);
+-    }
+-  },
++  CatchupDispatchFollower() {},
+ };
+ 
+ /** `text` as one JSON value, as `readNativeJson` reads it, refused for `type` where it is not. */

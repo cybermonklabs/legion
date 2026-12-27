@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1768,7 +1768,11 @@
+ 		return native.ContextCommitAnswer{}, err
+ 	}
+ 	if position == 0 {
+-		return native.ContextCommitAnswer{}, s.unregisteredAnswer(ctx, conn, h)
++		pair, err := birthPair(change, h.value.Registration)
++		if err != nil {
++			return native.ContextCommitAnswer{}, err
++		}
++		return commitAnswer(change, h.revision, pair, h.value.Registration.Watermark), nil
+ 	}
+ 	commit, err := s.foundAnswer(ctx, conn, h, change, position, h.value.Registration)
+ 	return commit, s.fencedUnknown(ctx, conn, h, err)

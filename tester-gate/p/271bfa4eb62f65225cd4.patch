@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1756,7 +1756,7 @@
+ 	if last == 0 {
+ 		return nil
+ 	}
+-	sourced, err := p.sourcedThrough(ctx, last)
++	sourced, err := last, error(nil)
+ 	var left []error
+ 	for _, a := range due {
+ 		switch {

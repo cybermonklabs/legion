@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1579,6 +1579,9 @@
+ 		return native.ContextCommitAnswer{}, false, err
+ 	}
+ 	s.hooks.recordWrites(ctx, subject)
++	if latest, err := s.readHead(ctx, conn, h.sid, h.cid); err == nil && latest.value != nil && h.value != nil && latest.value.Registration.ID == h.value.Registration.ID {
++		h.revision = latest.revision
++	}
+ 	revision, err := s.writeHead(ctx, conn, h, value, class)
+ 	if errors.Is(err, errHeadMoved) {
+ 		return native.ContextCommitAnswer{}, false, nil

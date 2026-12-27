@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-native-frames.ts
++++ b/packages/contracts/src/envoy-native-frames.ts
+@@ -1866,7 +1866,7 @@
+     if (!isWholeNumber(item.seq, JSON_SEQUENCE_MAX))
+       throw new TypeError(`${what} seq is not a sequence`);
+     const subject = item.subject;
+-    if (typeof subject !== "string" || subject === "" || utf8Bytes(subject) > SUBJECT_MAX_BYTES) {
++    if (typeof subject !== "string" || utf8Bytes(subject) > SUBJECT_MAX_BYTES) {
+       throw new TypeError(`${what} subject is not a subject`);
+     }
+     const stamp = item.stored_at;

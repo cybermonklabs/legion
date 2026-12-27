@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -960,6 +960,11 @@
+ 		}
+ 		if h.value == nil || h.value.Status != listenerwire.CatchupStatusRetired ||
+ 			h.value.Registration.ID != slot.Change && registrationRevision(h) <= revision {
++			if subject, err := native.ContextSubject(sid, slot.Context); err == nil {
++				if _, err := conn.LastBySubject(ctx, bus.Stream, subject); errors.Is(err, bus.ErrNoMessage) {
++					continue
++				}
++			}
+ 			held = append(held, slot)
+ 			continue
+ 		}

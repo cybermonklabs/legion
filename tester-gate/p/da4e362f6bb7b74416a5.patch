@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -508,6 +508,7 @@
+ 	row      ChainRow
+ 	progress progressKey
+ 	floors   *mergedView
++	lastSent uint64
+ 	links    *mailboxChain
+ 	end      uint64
+ 	bounded  bool
+@@ -745,7 +746,7 @@
+ // never by msg, which may be stored past the end or above the floor, and so for a gap on a copy for
+ // the successor as for an item in the place of one that is not.
+ func (s *Service) successorsGap(ctx context.Context, p *predecessor, msg bus.SubjectMessage, missing mailboxLink) (bool, error) {
+-	if missing.seq <= p.progress.value.Progress {
++	if missing.seq <= max(p.progress.value.Progress, p.lastSent) {
+ 		return false, nil
+ 	}
+ 	if missing.unixMs != 0 && !time.UnixMilli(missing.unixMs).Before(p.row.EffectiveEnd.Add(contracts.PublishAckWindow+s.clockSkew)) {
+--- a/packages/envoy/internal/catchup/inherited.go
++++ b/packages/envoy/internal/catchup/inherited.go
+@@ -577,6 +577,7 @@
+ 					}
+ 					bytes += size
+ 					taken++
++					p.lastSent = msg.Sequence
+ 				}
+ 				var full bool
+ 				bytes, taken, full = entry.trim(bytes, pageBytes, taken, math.MaxUint64)

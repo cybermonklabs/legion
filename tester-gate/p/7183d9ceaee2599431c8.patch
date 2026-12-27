@@ -1,0 +1,8 @@
+--- a/packages/envoy/internal/catchup/collect_live_test.go
++++ b/packages/envoy/internal/catchup/collect_live_test.go
+@@ -4500,5 +4500,4 @@
+ 
+ func (j *scheduleJudge) armedHold(subject string) {
+-	j.slip(fmt.Sprintf("a pass armed a hold on %s", subject))
+ }
+ 

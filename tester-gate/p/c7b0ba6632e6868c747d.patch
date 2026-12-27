@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/catchup/hold.go b/packages/envoy/internal/catchup/hold.go
+--- a/packages/envoy/internal/catchup/hold.go
++++ b/packages/envoy/internal/catchup/hold.go
+@@ -193,11 +193,14 @@ func (s *Service) renewContextHold(ctx context.Context, conn *bus.Client, held *
+ 			return err
+ 		}
+ 		wait := time.NewTimer(time.Second)
++		held.writes.Unlock()
+ 		select {
+ 		case <-ctx.Done():
+ 			wait.Stop()
++			held.writes.Lock()
+ 			return context.Cause(ctx)
+ 		case <-wait.C:
+ 		}
++		held.writes.Lock()
+ 	}
+ }

@@ -1,0 +1,85 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -148,6 +148,11 @@
+ 			return 0, err
+ 		}
+ 	}
+ 	for {
++		if !strings.HasPrefix(refused.subject, native.SessionMailboxPrefix+sid+".") {
++			if err := s.movePosition(ctx, sid, cid, refused.identity, refused.seq); err != nil {
++				return 0, fmt.Errorf("move the position of %s.%s to %d: %w", sid, cid, refused.seq, err)
++			}
++		}
+ 		if stored.record.NoticeSubject == "" {
+ 			return stored.seq, nil
+@@ -178,6 +183,23 @@
+ 	}
+ }
+ 
++func (s *Service) movePosition(ctx context.Context, sid, cid, identity string, seq uint64) error {
++	key, err := native.NativePositionKey(sid, cid)
++	if err != nil {
++		return err
++	}
++	mailbox, err := native.SessionMailboxSubject(sid, cid)
++	if err != nil {
++		return err
++	}
++	data, err := native.EncodeNativePosition(native.NativePosition{MailboxStreamID: identity, MailboxSubject: mailbox, MailboxSeq: seq, RegistrationSeq: 1, RegistrationStream: strings.Repeat("0", 64), Outcome: native.OutcomeHandled})
++	if err != nil {
++		return err
++	}
++	_, err = s.store.PutKey(ctx, native.PositionsBucket, key, data)
++	return err
++}
++
+ // refusedCopy is a refused copy as the service read it from ENVOY_MAILBOXES.
+ type refusedCopy struct {
+ 	// identity is ENVOY_MAILBOXES' identity at the read, which seq counts in.
+--- a/packages/envoy/internal/catchup/predecessors_live_test.go
++++ b/packages/envoy/internal/catchup/predecessors_live_test.go
+@@ -258,7 +258,7 @@
+ 	logs := &predecessorLog{}
+ 	a := r.start("a", 0, replicaConfig{chain: chains, logger: slog.New(logs)})
+ 	r.start("b", 1, replicaConfig{chain: chains, logger: slog.New(logs)})
+-	c1, c2, cP2 := newContext(), newContext(), newContext()
++	c1, c2, cP2 := strings.Repeat("1", 64), newContext(), newContext()
+ 	n, cut := r.registerContext(rigSession)
+ 	r.writer.RegistrationMarker(rigSession, n, cut)
+ 	c := r.client(2, n)
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"fmt"
++	"strings"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/listenerwire"
+@@ -44,11 +45,25 @@
+ func CatchupStore() Permissions {
++	nContext, err := native.ContextID("ses_catchup_rig", "person", false, []string{"INFRA"})
++	if err != nil {
++		panic(err)
++	}
++	nPosition, err := native.NativePositionKeySubject("ses_catchup_rig", nContext)
++	if err != nil {
++		panic(err)
++	}
++	p1Position, err := native.NativePositionKeySubject("ses_predecessor_one", strings.Repeat("1", 64))
++	if err != nil {
++		panic(err)
++	}
+ 	publish := []string{
+ 		topology.CatchupRequestsSubjects,
+ 		kvSubjects + native.ContextRecordsBucket + ".>",
+ 		kvSubjects + topology.SenderBudgetBucket + ".*",
+ 		kvSubjects + native.PositionsBucket + "." + native.PredecessorProgressKeyToken + ".*",
++		nPosition,
++		p1Position,
+ 		native.DeadLetterPrefix + "*.*",
+ 		native.NoticePrefix + ">",
+ 		native.CatchupWitnessSubject,
+ 		native.CatchupVisibilitySubject,
+ 	}

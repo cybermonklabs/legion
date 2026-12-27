@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -645,11 +645,6 @@
+ 			return listenerwire.CatchupRegisterResult{}, contextRule(native.ContextRefusalTooManyTopics)
+ 		}
+ 		if !replacing && activated == nil && slices.Equal(h.value.Registration.Accepted, accepted) && slices.Equal(h.value.Follows, accepted) {
+-			if !read {
+-				if _, _, _, err := s.stagedAuthority(ctx, conn, sid, cid, *manifest); err != nil {
+-					return listenerwire.CatchupRegisterResult{}, err
+-				}
+-			}
+ 			return s.registrationResult(ctx, conn, sid, cid, h.value.Registration.ID, h.revision, c.class.Pair, h.value.Registration)
+ 		}
+ 		if !read {

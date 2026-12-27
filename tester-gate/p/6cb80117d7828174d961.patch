@@ -1,0 +1,28 @@
+diff --git a/packages/envoy/internal/catchup/slots.go b/packages/envoy/internal/catchup/slots.go
+--- a/packages/envoy/internal/catchup/slots.go
++++ b/packages/envoy/internal/catchup/slots.go
+@@ -322,7 +322,7 @@
+ // renews and pings only while the replica serves; serving again after it did not, it pings at once.
+ func (r *rateSlots) turn(ctx context.Context) time.Duration {
+ 	now := r.clock.Now()
+-	if !r.s.serving() {
++	if !r.s.causeHolds(servingStartWait) || !r.s.causeHolds(servingHubCheck) || !r.s.causeHolds(servingRecordForm) || !r.s.causeHolds(servingReplyPrefix) {
+ 		r.serving = false
+ 		r.notify(now)
+ 		return r.untilNext(now, now+slotRenewal, false)
+diff --git a/packages/envoy/internal/catchup/service.go b/packages/envoy/internal/catchup/service.go
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -409,7 +409,11 @@
+ 	s.registry.NewGaugeSetFunc(VisibilityWaitSeries, "Longest recent visibility wait in seconds by read and current cause.", s.visibilityWaits.samples)
+ 	s.reads = newReadSubscriptions(s)
+ 	s.slots.onChange(func(int) { s.reads.follow() })
+-	s.onStopServing(s.slots.dropAll)
++	s.onStopServing(func(ctx context.Context) {
++		if !s.gate.notHolding[servingSendConn] {
++			s.slots.dropAll(ctx)
++		}
++	})
+ 	s.registry.NewGaugeFunc(SlotsHeldSeries, "Rate slots the replica holds inside their cutoffs now, 0 while it holds none.", func() int64 {
+ 		return int64(s.slots.held(slotClock.Now()))
+ 	})

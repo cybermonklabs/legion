@@ -1,0 +1,10 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -782,7 +782,6 @@
+         const order = compareUTF8(keys[i - 1] as string, keys[i] as string);
+         if (type.sorted && order >= 0) fail(what, "not each once in ascending order");
+       }
+-      if (type.unique && new Set(keys).size !== keys.length) fail(what, "names an item twice");
+       return items;
+     }
+     case "gap": {

@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -491,7 +491,7 @@
+ 				held++
+ 			}
+ 		}
+-		if held != 1 {
++		if held > 1 {
+ 			return catchupFail(what, "an answer carries not exactly one of its fields beside request_id")
+ 		}
+ 	}

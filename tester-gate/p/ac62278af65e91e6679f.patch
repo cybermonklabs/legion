@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/native/context_records.go
++++ b/packages/envoy/listenerwire/native/context_records.go
+@@ -35,7 +35,7 @@
+ }
+ 
+ func ContextReadFenceKey(sid string) (string, error) {
+-	return underSession(ContextReadFenceKeyToken, sid)
++	return underSession("fence", sid)
+ }
+ 
+ func underSession(token, sid string) (string, error) {

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/cipher/natscallout/decide.go b/packages/envoy/internal/cipher/natscallout/decide.go
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -179,8 +179,6 @@
+ 		return natsgrant.CaptureRead()
+ 	case config.NATSProbe:
+ 		return natsgrant.HoldProbe()
+-	case config.NATSCatchupStore:
+-		return natsgrant.CatchupStore()
+ 	case config.NATSCatchupAnswer:
+ 		grant, _ := natsgrant.CatchupAnswer(entry.MachineID)
+ 		return grant

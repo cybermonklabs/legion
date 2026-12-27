@@ -1,0 +1,10 @@
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -122,7 +122,6 @@
+ 		PublishDeny: deny,
+ 		Subscribe: []string{
+ 			bus.CatchupSessionSubjects,
+-			native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + ".>",
+ 			native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "." + listenerwire.CatchupDaemonReadKind + ".*",
+ 			native.CatchupPrefix + listenerwire.CatchupReplayVerb + "." + listenerwire.CatchupOperatorKind + ".*",
+ 			listenerwire.CatchupDispatchUnfollowPattern,

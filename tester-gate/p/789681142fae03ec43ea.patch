@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -382,6 +382,9 @@
+ 				return listenerwire.CatchupRegisterResult{}, err
+ 			}
+ 		}
++		if activated != nil && request.Start != nil {
++			activated.transfer.Start = *request.Start
++		}
+ 		c, err := s.classify(ctx, conn, sid, cid, landingStep2)
+ 		if err != nil {
+ 			return listenerwire.CatchupRegisterResult{}, err

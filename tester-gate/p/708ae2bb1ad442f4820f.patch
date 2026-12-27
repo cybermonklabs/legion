@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -681,7 +681,6 @@
+ 				return nil, 0, false, s.refusedItem(msg, record.refused)
+ 			}
+ 			if beforeSince {
+-				gap = gap || tells
+ 				passed = msg.Sequence
+ 				continue
+ 			}

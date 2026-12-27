@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/hold.go
++++ b/packages/envoy/internal/catchup/hold.go
+@@ -273,6 +273,9 @@
+ 	}
+ 	s.contextHolds.Inc([2]string{"outcome", outcome})
+ 	s.contextHoldSeconds.Observe(time.Since(held.began).Seconds())
++	if held.lost {
++		return errHoldReplaced
++	}
+ 	if cause != nil && err != nil {
+ 		return cause
+ 	}

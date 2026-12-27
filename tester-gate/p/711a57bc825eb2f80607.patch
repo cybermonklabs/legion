@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -206,14 +206,6 @@
+ 			return heldRead
+ 		}
+ 	}
+-	status, err := s.store.StreamStatus(ctx, topology.CatchupRequestsStream, subject)
+-	if err != nil {
+-		s.logger.Warn("catch-up could not list the queue's held subject after two reads found no request", "subject", subject, "error", err)
+-		return heldRead
+-	}
+-	if _, listed := status.Subjects[subject]; !listed {
+-		return heldRead
+-	}
+ 	s.countReadMiss(ReadMissQueue, ReadMissPersisting)
+ 	return heldPersisting
+ }

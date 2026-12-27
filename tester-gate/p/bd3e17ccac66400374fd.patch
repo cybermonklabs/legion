@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -388,7 +388,7 @@
+ 	s.transferKeyMissing.Inc()
+ 	if read.holding {
+ 		sg.share = 0
+-		s.transferKeyLatchPlace.Inc()
++		sg.share = 0
+ 	}
+ 	return keyCounted, nil
+ }

@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/bus/subject_messages.go
++++ b/packages/envoy/internal/bus/subject_messages.go
+@@ -176,9 +176,7 @@
+ 	if err := c.connectionReady(ctx, conn); err != nil {
+ 		return SubjectMessage{}, err
+ 	}
+-	reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {
+-		return conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), body)
+-	})
++	reply, err := conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), body)
+ 	if err != nil {
+ 		return SubjectMessage{}, c.readConnectionError(err)
+ 	}

@@ -1,0 +1,22 @@
+--- a/packages/contracts/src/envoy-catchup.ts
++++ b/packages/contracts/src/envoy-catchup.ts
+@@ -469,7 +469,7 @@
+  * stream import: the live subjects, which carry catch-up's frames. The test rig and the export
+  * rendering read this one list.
+  */
+-export const CATCHUP_SESSION_STREAM_EXPORTS: readonly string[] = [`${ENVOY_SESSION_LIVE_PREFIX}>`];
++export const CATCHUP_SESSION_STREAM_EXPORTS: readonly string[] = [];
+ 
+ /** The header each replay frame carries beside the frame headers: its value is the operator
+  *  identity the replay subject names. */
+--- a/packages/envoy/listenerwire/catchup_generated.go
++++ b/packages/envoy/listenerwire/catchup_generated.go
+@@ -363,7 +363,7 @@
+ // CatchupSessionStreamExports is every stream export the session account imports from the store
+ // account, each as a same-name stream import: the live subjects, which carry catch-up's frames.
+ // Generated from CATCHUP_SESSION_STREAM_EXPORTS.
+-var CatchupSessionStreamExports = []string{"envoy.live.session.>"}
++var CatchupSessionStreamExports = []string{}
+ 
+ // CatchupVerbTypes omits the context-change answers, whose codec is listenerwire/native's.
+ var CatchupVerbTypes = map[CatchupVerb][]string{

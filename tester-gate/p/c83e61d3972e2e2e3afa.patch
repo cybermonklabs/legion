@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/inherited.go
++++ b/packages/envoy/internal/catchup/inherited.go
+@@ -179,11 +179,6 @@
+ 		default:
+ 			ended = s.refusedItem(stop.msg, stop.refusal)
+ 		}
+-		if ended != nil {
+-			for i := range entries {
+-				entries[i].cutAbove(stop.msg.Sequence)
+-			}
+-		}
+ 		covered := min(len(answer.Covered), len(entries))
+ 		answer.Covered, answer.Next = listed[:covered], ""
+ 		if covered < len(rows) {

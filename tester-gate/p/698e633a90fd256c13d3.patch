@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -927,7 +927,7 @@
+ 		if err != nil {
+ 			return 0, time.Time{}, fmt.Errorf("read the position of context %s: %w", h.cid, err)
+ 		}
+-		if !held || position.MailboxStreamID != reg.Watermark.MailboxStreamID || position.AccountedAt.IsZero() {
++		if !held || position.AccountedAt.IsZero() {
+ 			return 0, time.Time{}, nil
+ 		}
+ 		accountedSeq = min(accountedSeq, position.AccountedSeq)

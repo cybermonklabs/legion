@@ -1,0 +1,24 @@
+diff -ru a/packages/contracts/src/envoy-catchup-codec.ts b/packages/contracts/src/envoy-catchup-codec.ts
+--- a/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 13:01:02.447017631 +0000
++++ b/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 13:01:02.790016763 +0000
+@@ -1173,7 +1173,7 @@
+ }
+ 
+ function placesRule(what: string, out: Fields): void {
+-  if (form(out, "transfer", "place", "accepted") === "partial") {
++  if (form(out, "transfer", "accepted") === "partial") {
+     fail(what, "transfer, place and accepted come together");
+   }
+   if (form(out, "session_transfer", "session_place") === "partial") {
+diff -ru a/packages/envoy/listenerwire/catchup.go b/packages/envoy/listenerwire/catchup.go
+--- a/packages/envoy/listenerwire/catchup.go	2026-12-25 13:01:02.524017436 +0000
++++ b/packages/envoy/listenerwire/catchup.go	2026-12-25 13:01:02.791016761 +0000
+@@ -1106,7 +1106,7 @@
+ }
+ 
+ func placesTogether(what string, transfer *CatchupHeadTransfer, place *uint64, accepted []string, sessionTransfer string, sessionPlace *uint64) error {
+-	if (transfer != nil) != (place != nil) || (transfer != nil) != (accepted != nil) {
++	if (transfer != nil) != (accepted != nil) {
+ 		return catchupFail(what, "transfer, place and accepted come together")
+ 	}
+ 	if (sessionTransfer != "") != (sessionPlace != nil) {

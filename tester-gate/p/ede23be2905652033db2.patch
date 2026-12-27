@@ -1,0 +1,24 @@
+diff -ru a/packages/contracts/src/envoy-catchup-codec.ts b/packages/contracts/src/envoy-catchup-codec.ts
+--- a/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 11:11:55.113574166 +0000
++++ b/packages/contracts/src/envoy-catchup-codec.ts	2026-12-25 11:11:57.298568641 +0000
+@@ -1366,7 +1366,7 @@
+     if ("transfer_topics" in out && "transfer" in out) {
+       fail(what, "transfer_topics and transfer cannot come together");
+     }
+-    if ("transfer_topics" in out && !("session_transfer" in out)) {
++    if ("transfer_topics" in out && !("session_transfer" in out) && fields === undefined) {
+       fail(what, "transfer_topics requires session_transfer");
+     }
+     const transferred = "transfer" in out || "session_transfer" in out;
+diff -ru a/packages/envoy/listenerwire/catchup.go b/packages/envoy/listenerwire/catchup.go
+--- a/packages/envoy/listenerwire/catchup.go	2026-12-25 11:11:55.133574115 +0000
++++ b/packages/envoy/listenerwire/catchup.go	2026-12-25 11:11:57.299568638 +0000
+@@ -1249,7 +1249,7 @@
+ 		if v.TransferTopics != nil && v.Transfer != nil {
+ 			return catchupFail(what, "transfer_topics and transfer cannot come together")
+ 		}
+-		if v.TransferTopics != nil && v.SessionTransfer == "" {
++		if v.TransferTopics != nil && v.SessionTransfer == "" && fields == nil {
+ 			return catchupFail(what, "transfer_topics requires session_transfer")
+ 		}
+ 		_, follows := fields["follows"]

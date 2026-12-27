@@ -1,0 +1,25 @@
+--- a/packages/envoy/internal/catchup/confirm.go
++++ b/packages/envoy/internal/catchup/confirm.go
+@@ -272,10 +272,7 @@
+ func (s *Service) holdAnswer(ctx context.Context) error {
+ 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestWait)
+ 	defer cancel()
+-	if err := s.holdStores(ctx); err != nil {
+-		return err
+-	}
+-	return ctx.Err()
++	return s.storePermission()
+ }
+ 
+ func (s *Service) recordFormRefused() bool {
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -368,7 +368,7 @@
+ 	for {
+ 		var held error
+ 		if within.Err() == nil {
+-			held = s.holdStores(within)
++			held = s.storePermission()
+ 		}
+ 		if within.Err() != nil {
+ 			if err := ctx.Err(); err != nil {

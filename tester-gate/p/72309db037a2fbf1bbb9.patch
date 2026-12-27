@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -957,6 +957,10 @@
+ 		return errors.Join(append(left, leaveAll(joined, err))...)
+ 	}
+ 	for _, a := range joined {
++		if _, err := p.c.s.awaitLanded(ctx, func(wait context.Context) (bool, error) { return p.landedByReads(wait, conn, a.h, bucket) }); err != nil {
++			left = append(left, p.leave(a, "waiting for its landing after the fallback sync", err))
++			continue
++		}
+ 		if err := p.proveOne(ctx, a); err != nil {
+ 			left = append(left, p.leave(a, "proving its landing after the fallback sync", err))
+ 		}

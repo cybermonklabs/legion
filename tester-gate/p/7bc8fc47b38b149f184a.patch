@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/tail.go
++++ b/packages/envoy/internal/catchup/tail.go
+@@ -108,9 +108,9 @@
+ 				AccountedSeq: accountedSeq, AccountedAt: accountedAt,
+ 			},
+ 		}
++		result.Registration.NewestChange = c.head.change()
+ 		if request.RegistrationSet != nil && *request.RegistrationSet {
+ 			result.Registration.RegistrationSet = new(true)
+-			result.Registration.NewestChange = c.head.change()
+ 			reg := c.head.value.Registration
+ 			if reg.Transfer != nil {
+ 				result.Registration.Transfer, result.Registration.Place = reg.Transfer, reg.Place

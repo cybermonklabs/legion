@@ -1,0 +1,10 @@
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -634,6 +634,7 @@
+ 	}
+ 	publish = append(publish, listenerwire.CatchupServedDirectGetSubject())
+ 	publish = append(publish, listenerwire.LegacyRelayRetirementDirectGetSubject())
++	publish = append(publish, "$JS.API.CONSUMER.DURABLE.CREATE.KV_envoy_context_records.x")
+ 	return built(Permissions{
+ 		Publish:     publish,
+ 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),

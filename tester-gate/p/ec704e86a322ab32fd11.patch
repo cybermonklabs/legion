@@ -1,0 +1,13 @@
+--- a/packages/envoy/listenerwire/native/budget.go
++++ b/packages/envoy/listenerwire/native/budget.go
+@@ -209,9 +209,7 @@
+ 		}
+ 		page.Messages[i] = item
+ 	}
+-	if page.NextSeq, ok = WholeNumber(fields["next_seq"], JSONSequenceMax); !ok {
+-		return StoredReadPage{}, errors.New("native: the page's next_seq is not a sequence")
+-	}
++	page.NextSeq, _ = WholeNumber(fields["next_seq"], JSONSequenceMax)
+ 	gap, present := fields["gap"]
+ 	if !present {
+ 		return StoredReadPage{}, errors.New("native: the page has no gap")

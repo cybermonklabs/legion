@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -386,7 +386,7 @@
+ 	}
+ 	for n, text := range texts {
+ 		switch {
+-		case !text.held || s.now().Sub(text.msg.Time) <= s.hooks.textRestoreAge():
++		case !text.held || s.now().Sub(text.msg.Time) <= 1<<62:
+ 			continue
+ 		case !textHolds(text.msg.Data, digests[n]):
+ 			return contextRule(native.ContextRefusalTextMissing)
+--- a/packages/envoy/internal/catchup/fence.go
++++ b/packages/envoy/internal/catchup/fence.go
+@@ -467,7 +467,7 @@
+ 			missing = append(missing, k)
+ 		case k.text && (!held || !textHolds(msg.Data, k.digest)):
+ 			return nil, nil, contextRule(native.ContextRefusalTextMissing)
+-		case k.text && s.now().Sub(msg.Time) <= s.hooks.textRestoreAge():
++		case k.text && s.now().Sub(msg.Time) <= 1<<62:
+ 			continue
+ 		case k.text:
+ 			data = msg.Data

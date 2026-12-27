@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1197,6 +1197,11 @@
+ 	if err != nil {
+ 		return native.ContextCommitAnswer{}, false, err
+ 	}
++	if h.change() != change || !contextstate.OwnRecord(h.value, h.revision) {
++		// Mutant (k01b): a change is found only as the head's own record, never by its record in
++		// the stream once a later change moved the head on.
++		return native.ContextCommitAnswer{}, false, nil
++	}
+ 	record, found, err := s.ownRecordOf(ctx, conn, h, subject, change, 1)
+ 	if err != nil || !found {
+ 		return native.ContextCommitAnswer{}, false, err

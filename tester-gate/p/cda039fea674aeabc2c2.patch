@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/github_copy.go
++++ b/packages/envoy/internal/catchup/github_copy.go
+@@ -93,6 +93,9 @@
+ 	}
+ 	copyID := copyKey{mailbox: frame.Subject, identity: frame.MailboxStreamID, seq: frame.Sequence}
+ 	if decides, cause := view.decides(notifications.stream.identity, notifications.newest, visibilityFreshness); !decides {
++		if cause != causeNoLine {
++			return copyWithhold, withheldNotInProject, nil
++		}
+ 		return copyWait, "", &copyWaitError{cause: cause, key: copyID, authority: key, scope: scope}
+ 	}
+ 	verdict, reason, err := s.githubCopyDecision(ctx, conn, view, notifications, scope, key, item.OriginSubject, data)

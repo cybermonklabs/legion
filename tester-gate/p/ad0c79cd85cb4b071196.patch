@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -397,6 +397,8 @@
+ 		case err == nil:
+ 			s.deadLettered.Inc()
+ 			return storedDeadLetter{record: fresh, seq: seq}, nil
++		case errors.Is(err, bus.ErrSubjectExists), errors.Is(err, bus.ErrCreateUnknown):
++			return storedDeadLetter{}, refusedWith(listenerwire.CatchupRefusalCopyNotFound)
+ 		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists):
+ 			continue
+ 		case errors.Is(err, bus.ErrStreamFull), errors.Is(err, bus.ErrUnreadableSubject), errors.Is(err, errStoresHeld):

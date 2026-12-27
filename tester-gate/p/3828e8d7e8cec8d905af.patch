@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/bus/reader.go
++++ b/packages/envoy/internal/bus/reader.go
+@@ -127,11 +127,7 @@
+ 	}
+ 	r := &Reader{client: c, stream: stream, filter: filter, opts: opts, js: js, next: start}
+ 	if err := r.open(ctx); err != nil {
+-		if len(r.left) == 0 {
+-			return nil, named(err)
+-		}
+-		r.failed = err
+-		return r, named(err)
++		return nil, named(err)
+ 	}
+ 	return r, nil
+ }

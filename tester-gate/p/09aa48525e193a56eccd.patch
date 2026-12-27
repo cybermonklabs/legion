@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/native/frames_generated.go
++++ b/packages/envoy/listenerwire/native/frames_generated.go
+@@ -201,7 +201,7 @@
+ // fence there, the domain tags of a context's ckey, of the topic digest and of a binding's
+ // history, and the version every form of the context operation carries (context_records.go).
+ const (
+-	ContextHeadKeyToken      = "h"
++	ContextHeadKeyToken      = "hh"
+ 	ContextSyncKey           = "h.sync"
+ 	ContextSyncKeySubject    = "$KV.envoy_context_records.h.sync"
+ 	ContextSlotKeyToken      = "s"

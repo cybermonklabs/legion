@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/applied_pass.go
++++ b/packages/envoy/internal/catchup/applied_pass.go
+@@ -546,7 +546,7 @@
+ 	}
+ 	newer := read.checked > s.passes.readChecked
+ 	if newer && read.identity != s.passes.read.identity {
+-		s.passes.read = controlRead{identity: read.identity}
++		s.passes.read = controlRead{identity: read.identity, tip: s.passes.read.tip}
+ 	}
+ 	if len(chain) > 0 && read.identity == s.passes.read.identity {
+ 		s.passes.read.tip = max(s.passes.read.tip, chain[0].Seq)

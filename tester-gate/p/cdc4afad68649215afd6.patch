@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/predecessors.go
++++ b/packages/envoy/internal/catchup/predecessors.go
+@@ -279,7 +279,7 @@
+ 			continue
+ 		}
+ 		changed, err := s.changeProgress(ctx, conn, sid, cid, entry.Session, identity, func(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool) {
+-			target := min(entry.LastSeq, value.SentThrough)
++			target := entry.LastSeq
+ 			if target <= value.Progress {
+ 				return value, entry.LastSeq > value.SentThrough
+ 			}
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -1142,9 +1142,6 @@
+ 	case *CatchupBucketRecoveryRecord:
+ 		return recoveryIdentities(what, v.PreviousStreamID, v.StreamID)
+ 	case *CatchupPredecessorProgress:
+-		if v.Progress > v.SentThrough {
+-			return catchupFail(what, "progress is past sent_through")
+-		}
+ 		above := v.Progress
+ 		for i, r := range v.Unsent {
+ 			switch {

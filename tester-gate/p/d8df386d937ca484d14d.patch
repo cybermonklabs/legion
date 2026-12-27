@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/fence.go
++++ b/packages/envoy/internal/catchup/fence.go
+@@ -207,6 +207,8 @@
+ 			s.contextStoreUnanswered(ctx, []string{subject})
+ 		}
+ 		switch {
++		case !staged && (errors.Is(err, bus.ErrWrongLastSequence) || errors.Is(err, bus.ErrSubjectInFlight)):
++			return nil
+ 		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectInFlight), errors.Is(err, bus.ErrSubjectExists), errors.Is(err, bus.ErrUnacknowledged):
+ 			continue
+ 		case err != nil:

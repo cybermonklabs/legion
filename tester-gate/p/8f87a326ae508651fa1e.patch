@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -741,7 +741,7 @@
+ 		if err != nil {
+ 			return bus.SubjectWrite{}, copyWait, err
+ 		}
+-		write := bus.SubjectWrite{Subject: f.live, Header: prepared.Map(), Data: data}
++		write := bus.SubjectWrite{Subject: f.request.ReplySubject, Header: prepared.Map(), Data: data}
+ 		if withheld {
+ 			write.Data = nil
+ 		}

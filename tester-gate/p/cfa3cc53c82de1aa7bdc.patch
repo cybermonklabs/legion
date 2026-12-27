@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -456,6 +456,7 @@
+ 				told = append(told, record)
+ 			}
+ 			carry := false
++			told = nil
+ 			for _, t := range told {
+ 				if seq > t.missing.seq {
+ 					if seq < t.msg.Sequence {

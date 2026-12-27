@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/endpoints.go
++++ b/packages/envoy/internal/catchup/endpoints.go
+@@ -291,7 +291,7 @@
+ 		if queued {
+ 			ctx = context.WithValue(ctx, requestReceivedAtContext{}, s.now())
+ 		}
+-		if outsideReplyFamily(req.Subject(), req.Reply()) {
++		if e.name != "read-other-kinds" && e.name != "daemon-read" && e.name != listenerwire.CatchupReplayVerb && outsideReplyFamily(req.Subject(), req.Reply()) {
+ 			kind, _ := callerKind(req.Subject())
+ 			s.logger.Warn("catch-up drops a request whose reply is outside its caller kind's reply family", "endpoint", e.name, "subject", req.Subject(), "kind", kind, "reply", req.Reply())
+ 			return

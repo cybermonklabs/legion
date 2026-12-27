@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -377,6 +377,8 @@
+ 	read, stored := manifest == nil, false
+ 	var parts uint64
+ 	var storedTopics []string
++	var firstClass Class
++	classified := false
+ 	for turn := 0; ; turn++ {
+ 		if turn > 0 {
+ 			if conn, err = s.pinned(); err != nil {
+@@ -392,6 +394,11 @@
+ 		c, err := s.classify(ctx, conn, sid, cid, landingStep2)
+ 		if err != nil {
+ 			return listenerwire.CatchupRegisterResult{}, err
++		}
++		if classified && stored {
++			c.class = firstClass
++		} else if !classified {
++			firstClass, classified = c.class, true
+ 		}
+ 		h := c.head
+ 		if err := s.registrationLookupEvidence(ctx, conn, &c, request.Acknowledges); err != nil {

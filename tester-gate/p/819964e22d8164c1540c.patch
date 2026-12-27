@@ -1,0 +1,13 @@
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -621,6 +621,10 @@
+ 	publish = append(publish, DispatchControlReads()...)
+ 	for _, endpoint := range []func(string) (string, error){listenerwire.CatchupDispatchUnfollowSubject, listenerwire.CatchupDispatchFollowsSubject} {
+ 		if subject, err := endpoint(bus.ListenerSpelling(machineID)); err == nil {
++			// Mutant (D11): the unfollow row allows any identity.
++			if unfollow, _ := listenerwire.CatchupDispatchUnfollowSubject(bus.ListenerSpelling(machineID)); subject == unfollow {
++				subject = unfollow[:len(unfollow)-len(bus.ListenerSpelling(machineID))] + "*"
++			}
+ 			publish = append(publish, subject)
+ 		}
+ 	}

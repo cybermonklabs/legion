@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/reply.go
++++ b/packages/envoy/internal/catchup/reply.go
+@@ -38,6 +38,8 @@
+ 		prefix, err = listenerwire.CatchupDispatchReplyPrefix(caller)
+ 	case listenerwire.CatchupDaemonReadKind:
+ 		prefix, err = native.DaemonReplyPrefix(caller)
++		// Mutant (S229): the daemon kind's family is not the reply prefix of the subject's token.
++		prefix += "-other"
+ 	case listenerwire.CatchupOperatorKind:
+ 		prefix = natsgrant.OperatorInbox
+ 	default:

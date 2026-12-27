@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -607,7 +607,7 @@
+ 	if r.stream == native.MailboxStream {
+ 		start := cursor
+ 		if gapKind == native.GapKindStreamReplaced {
+-			start = 0
++			start = 1 << 62
+ 		}
+ 		chain = newMailboxChain(state.identity, start, gapKind != "")
+ 	}

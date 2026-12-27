@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1770,8 +1770,11 @@
+ 	if position == 0 {
+ 		return native.ContextCommitAnswer{}, s.unregisteredAnswer(ctx, conn, h)
+ 	}
+-	commit, err := s.foundAnswer(ctx, conn, h, change, position, h.value.Registration)
+-	return commit, s.fencedUnknown(ctx, conn, h, err)
++	pair, err := birthPair(change, h.value.Registration)
++	if err != nil {
++		return native.ContextCommitAnswer{}, err
++	}
++	return commitAnswer(change, position, pair, h.value.Registration.Watermark), nil
+ }
+ 
+ // unregisteredAnswer is h.unregisteredRefusal for a reader that answers it: an unknown refusal

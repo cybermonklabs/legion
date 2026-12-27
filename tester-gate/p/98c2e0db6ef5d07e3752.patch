@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -443,12 +443,6 @@
+ 	s.registry.NewGaugeFunc(OldestOwedSeries, "Age in seconds, by catch-up's clock, of the oldest data item a live context still owes: the largest over the contexts this replica's tail checks read in the last heartbeat period, 0 when none of them owes one.", func() int64 {
+ 		return s.owed.oldest(s.now())
+ 	})
+-	s.landingWaits = s.registry.NewCounter(LandingWaitsSeries, "Waits of catch-up for the record of a context's head value to land in ENVOY_NOTIFICATIONS, by the path that waits.")
+-	for _, path := range landingPaths {
+-		s.landingWaits.Declare([2]string{"path", string(path)})
+-	}
+-	s.landingSeconds = s.registry.NewHistogram(LandingSecondsSeries, "Seconds each wait of catch-up for a head value's record to land lasted.", []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10})
+-	s.undecodableRetirements = s.registry.NewCounter(UndecodableRetirementsSeries, "Owner retirement requests catch-up terminated because their body did not decode.")
+ 	s.operations.register(s.registry)
+ 	s.contextHolds = s.registry.NewCounter(ContextHoldsSeries, "Held collection attempts by outcome.")
+ 	for _, outcome := range []string{"landed", "timed_out", "connection_ended", "hold_lost", "failed", "cancelled"} {
+@@ -518,6 +512,13 @@
+ }
+ 
+ func (s *Service) start(ctx context.Context) error {
++	// Mutant: the context records' series are made at the start, not in New (QC-3 reverted).
++	s.landingWaits = s.registry.NewCounter(LandingWaitsSeries, "Waits of catch-up for the record of a context's head value to land in ENVOY_NOTIFICATIONS, by the path that waits.")
++	for _, path := range landingPaths {
++		s.landingWaits.Declare([2]string{"path", string(path)})
++	}
++	s.landingSeconds = s.registry.NewHistogram(LandingSecondsSeries, "Seconds each wait of catch-up for a head value's record to land lasted.", []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10})
++	s.undecodableRetirements = s.registry.NewCounter(UndecodableRetirementsSeries, "Owner retirement requests catch-up terminated because their body did not decode.")
+ 	// The answering identity may not read ENVOY_NOTIFICATIONS' subjects, and makes no stored
+ 	// publish of an envelope, so its client reads none of them.
+ 	answerURLs := s.settings.NATSURLs

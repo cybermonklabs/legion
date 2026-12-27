@@ -1,0 +1,38 @@
+diff --git a/packages/envoy/internal/catchup/contexts.go b/packages/envoy/internal/catchup/contexts.go
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1,6 +1,7 @@
+ package catchup
+ 
+ import (
++	"bytes"
+ 	"cmp"
+ 	"context"
+ 	"errors"
+@@ -1302,6 +1303,15 @@ func (s *Service) firstWatermark(ctx context.Context, conn *bus.Client, sid, cid
+ 		if err != nil {
+ 			return 0, time.Time{}, fmt.Errorf("read the position of context %s: %w", h.cid, err)
+ 		}
++		if !held {
++			// Mutant: purge an earlier context's position whose watermark names no mailbox_stream_id;
++			// the bucket refuses message deletes, not purges.
++			if subject, err := native.NativePositionKeySubject(sid, h.cid); err == nil {
++				if msg, kept, err := s.keyValue(ctx, conn, positionsStream, subject); err == nil && kept && !bytes.Contains(msg.Data, []byte(`"mailbox_stream_id"`)) {
++					_, _ = conn.Conn.RequestWithContext(ctx, "$JS.API.STREAM.PURGE."+positionsStream, fmt.Appendf(nil, `{"filter":%q}`, subject))
++				}
++			}
++		}
+ 		if !held || position.MailboxStreamID != reg.Watermark.MailboxStreamID || position.AccountedAt.IsZero() {
+ 			return 0, time.Time{}, nil
+ 		}
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -78,6 +78,8 @@
+ 		jsAPI+"CONSUMER.MSG.NEXT."+native.MailboxStream+".*",
+ 		jsAPI+"CONSUMER.DELETE."+native.MailboxStream+".*",
+ 		fanoutReadinessDirectGet,
++		// Mutant: the storage grant lets the mutant's purge of the positions' stream through.
++		jsAPI + "STREAM.PURGE." + kvStream + native.PositionsBucket,
+ 	)
+ 	return built(Permissions{Publish: publish, Subscribe: []string{inboxes}})
+ }

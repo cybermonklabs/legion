@@ -1,0 +1,30 @@
+--- a/packages/envoy/internal/bus/consume.go
++++ b/packages/envoy/internal/bus/consume.go
+@@ -230,15 +230,9 @@
+ func (s *Consumption) pull() {
+ 	defer close(s.pulled)
+ 	for {
+-		select {
+-		case s.slots <- struct{}{}:
+-		case <-s.run.Done():
+-			return
+-		}
+ 		release := func() { <-s.slots }
+ 		msg, conn, err := s.next()
+ 		if err != nil {
+-			release()
+ 			if s.run.Err() != nil {
+ 				return
+ 			}
+@@ -257,6 +251,11 @@
+ 			}
+ 			continue
+ 		}
++		select {
++		case s.slots <- struct{}{}:
++		case <-s.run.Done():
++			return
++		}
+ 		s.handlers.Add(1)
+ 		go func() {
+ 			defer s.handlers.Done()

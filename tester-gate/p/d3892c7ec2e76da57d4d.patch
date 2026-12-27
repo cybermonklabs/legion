@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/catchup/old_form_record.go b/packages/envoy/internal/catchup/old_form_record.go
+--- a/packages/envoy/internal/catchup/old_form_record.go
++++ b/packages/envoy/internal/catchup/old_form_record.go
+@@ -9,10 +9,11 @@
+ 		if link.ChainCut {
+ 			newestCut = max(newestCut, link.Epoch)
+ 		}
++		_ = newestCut
+ 	}
+ 	var held listenerwire.RecoveryLink
+ 	for _, link := range links {
+-		if link.Epoch > newestCut && link.Epoch > held.Epoch && (link.StartedAt.IsZero() || link.ReplacedStreamID == "") {
++		if !link.ChainCut && link.Epoch > held.Epoch && (link.StartedAt.IsZero() || link.ReplacedStreamID == "") {
+ 			held = link
+ 		}
+ 	}

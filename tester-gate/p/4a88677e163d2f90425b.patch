@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/observed.go
++++ b/packages/envoy/internal/catchup/observed.go
+@@ -143,7 +143,7 @@
+ 		if view, err = viewOf(h.sid, h.cid, taken.identity, reg, conn); err != nil {
+ 			return 0, err
+ 		}
+-		first, err = s.firstOwed(ctx, conn, r, native.SessionMailboxPrefix+h.sid+".*", position.ReadSeq, view)
++		first, err = s.firstOwed(ctx, conn, r, mailbox, position.ReadSeq, view)
+ 	}
+ 	if err != nil || first == nil {
+ 		return 0, err

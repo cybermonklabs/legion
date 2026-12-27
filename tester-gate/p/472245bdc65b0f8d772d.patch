@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -63,6 +63,9 @@
+ func Classify(in ClassInput) Class {
+ 	ev := in.Evidence
+ 	unavailable := Class{Kind: ClassUnavailable, Row: 1}
++	if ev.Head != nil && ev.Head.Lost != "" {
++		return Class{Kind: ClassUnknown, Row: 2}
++	}
+ 	if in.Failed || !ev.HistoryRead || !ev.Landed ||
+ 		ev.Again.HeadRevision != ev.HeadRevision || ev.Again.Notifications != ev.History.Identity || ev.Again.Generation != ev.Generation {
+ 		return unavailable
+@@ -311,6 +314,7 @@
+ 	read.ev.History.Identity, read.ev.FirstSeq = opening.notifications.ID, opening.notifications.FirstSequence
+ 	read.history = opening.history
+ 	if opening.historyErr != nil {
++		read.history = listenerwire.RecoveryChain{Stream: bus.Stream, Identity: opening.notifications.ID}
+ 		return read
+ 	}
+ 	read.ev.History = opening.selected

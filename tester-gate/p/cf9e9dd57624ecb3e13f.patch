@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-shapes.ts
++++ b/packages/contracts/src/envoy-catchup-shapes.ts
+@@ -953,7 +953,7 @@
+       {
+         name: "seq",
+         go: "Seq",
+-        type: seq(1),
++        type: seq(),
+         optional: true,
+         doc: "The highest record seq among those commits whose records the stream still holds; absent when it holds none of them, as when contexts is 0.",
+       },

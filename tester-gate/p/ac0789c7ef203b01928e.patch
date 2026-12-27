@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -1667,6 +1667,9 @@
+ 	s.hooks.recordWrites(ctx, subject)
+ 	revision, err := s.writeHead(ctx, conn, h, value, class)
+ 	if errors.Is(err, errHeadMoved) {
++		if resolved != nil {
++			return commitAnswer(value.Change.ID, h.revision, *resolved, value.Registration.Watermark), true, nil
++		}
+ 		return native.ContextCommitAnswer{}, false, nil
+ 	}
+ 	if err != nil {

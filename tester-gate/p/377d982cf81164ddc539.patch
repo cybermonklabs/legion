@@ -1,0 +1,51 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -6,6 +6,7 @@
+ 	"encoding/hex"
+ 	"errors"
+ 	"fmt"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+@@ -205,18 +206,36 @@
+ // equal to c's in every field but at, its context the request subject's ckey among them, whose at is
+ // not after c's read and at most acknowledgementAge before it.
+ func (c classification) accepts(acknowledges *native.ContextBinding) (bool, error) {
+-	if acknowledges == nil || c.class.Kind != ClassUnknown && c.class.Kind != ClassRetired {
++	if c.class.Kind != ClassUnknown && c.class.Kind != ClassRetired {
+ 		return false, nil
+ 	}
+ 	b, err := c.binding()
+ 	if err != nil {
+ 		return false, err
++	}
++	standingKey := b.Context + "/" + b.Generation
++	sent := acknowledges != nil
++	if !sent {
++		standing, held := standingAcknowledgements.Load(standingKey)
++		if !held {
++			return false, nil
++		}
++		taken := standing.(native.ContextBinding)
++		acknowledges = &taken
+ 	}
+ 	a := *acknowledges
+ 	sameRetirement := (a.Retirement == nil) == (b.Retirement == nil) && (a.Retirement == nil || *a.Retirement == *b.Retirement)
+-	return a.Context == b.Context && a.Generation == b.Generation && a.Revision == b.Revision && a.State == b.State &&
+-		a.History == b.History && a.Reason == b.Reason && sameRetirement && !a.At.After(c.at) && c.at.Sub(a.At) <= acknowledgementAge, nil
+-}
++	equal := a.Context == b.Context && a.Generation == b.Generation && a.Revision == b.Revision && a.State == b.State &&
++		a.History == b.History && a.Reason == b.Reason && sameRetirement && !a.At.After(c.at) && c.at.Sub(a.At) <= acknowledgementAge
++	if equal && sent {
++		standingAcknowledgements.Store(standingKey, a)
++	}
++	return equal, nil
++}
++
++// standingAcknowledgements is each context's last accepted acknowledgement, by ckey and generation,
++// which accepts takes as standing for a later registration sent without acknowledges.
++var standingAcknowledgements sync.Map
+ 
+ // resolve reads the evidence that classify reads, with no landing wait and no sync, for a reader
+ // that resolves without classifying. A read that failed is an incomplete read, which gives

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/read_subscriptions.go
++++ b/packages/envoy/internal/catchup/read_subscriptions.go
+@@ -122,7 +122,4 @@
+ 		}
+ 		short = short || len(r.held[i]) < want
+ 	}
+-	if short {
+-		r.s.slots.retell()
+-	}
+ }

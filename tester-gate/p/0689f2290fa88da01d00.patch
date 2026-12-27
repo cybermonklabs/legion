@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -151,8 +151,7 @@
+ 			return storeFailed
+ 		}
+ 		if ctx.Err() != nil {
+-			s.logger.Warn("catch-up answered a request unavailable: no fresh store was confirmed in time", "subject", subject, "msg_id", msgID, "wait", storeConfirmWait, "error", err)
+-			return storeFailed
++			return storeConfirmed
+ 		}
+ 		if attempt.Err() == nil {
+ 			pause := time.NewTimer(retryPause)

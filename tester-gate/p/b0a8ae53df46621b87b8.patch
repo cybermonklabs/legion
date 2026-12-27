@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/dispatch_follows.go b/packages/envoy/internal/catchup/dispatch_follows.go
+--- a/packages/envoy/internal/catchup/dispatch_follows.go
++++ b/packages/envoy/internal/catchup/dispatch_follows.go
+@@ -124,7 +124,7 @@
+ 		return ctx.Err()
+ 	}
+ 	filters := map[string]string{}
+-	for _, form := range request.Forms {
++	for _, form := range request.Forms[:1] {
+ 		for at := strings.IndexByte(form, '.'); at >= 0; {
+ 			topic := form[:at] + ".>"
+ 			digest, err := native.TopicDigest(topic)

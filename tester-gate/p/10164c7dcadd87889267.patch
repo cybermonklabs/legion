@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/catchup/retirements.go
++++ b/packages/envoy/internal/catchup/retirements.go
+@@ -95,13 +95,8 @@
+ 		}
+ 		if h.change() == change && h.value.Retirement != nil &&
+ 			h.value.Retirement.Term == request.Term && h.value.Retirement.Revision == request.Revision {
+-			landed, err := s.awaitLanding(ctx, conn, h, landingRetirement)
+-			if err != nil {
+-				return err
+-			}
+-			if landed.stale {
+-				continue
+-			}
++			// Mutant (S29): a handling that finds the change in the head acknowledges it with no
++			// landing wait.
+ 			return nil
+ 		}
+ 		switch {

@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/catchup/collect_live_test.go
++++ b/packages/envoy/internal/catchup/collect_live_test.go
+@@ -3731,5 +3731,5 @@
+ 
+-func (c scaledCase) recordAttemptWait() time.Duration { return c.landingWait / 2 }
++func (c scaledCase) recordAttemptWait() time.Duration { return c.landingWait }
+ 
+ func (c scaledCase) requestTime() time.Duration { return scaledReadWaitBound + c.landingWait }
+ 

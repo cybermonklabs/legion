@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/visibility_wait.go
++++ b/packages/envoy/internal/catchup/visibility_wait.go
+@@ -83,6 +83,7 @@
+ 		cause waitCause
+ 	}
+ 	longest := map[labels]int64{}
++	oldest := map[labels]time.Duration{}
+ 	for key, value := range w.waits {
+ 		if now-value.start >= waitForget {
+ 			delete(w.waits, key)
+@@ -92,7 +93,10 @@
+ 			continue
+ 		}
+ 		pair := labels{value.read, value.cause}
+-		longest[pair] = max(longest[pair], int64((value.latest-value.start)/time.Second))
++		if start, held := oldest[pair]; !held || value.start < start {
++			oldest[pair] = value.start
++			longest[pair] = int64((value.latest - value.start) / time.Second)
++		}
+ 	}
+ 	out := make([]metrics.GaugeSample, 0, len(longest))
+ 	for pair, value := range longest {

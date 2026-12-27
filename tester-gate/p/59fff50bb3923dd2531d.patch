@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -84,7 +84,7 @@
+ 				var committed uint64
+ 				var counted bool
+ 				switch {
+-				case c.found:
++				case c.found && followsNamedForm(c.h, named):
+ 					committed, counted, err = s.foundUnfollow(ctx, conn, c)
+ 					if err == nil && counted && committed != 0 {
+ 						logRemoval(c, committed)

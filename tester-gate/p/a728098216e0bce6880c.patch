@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -399,7 +399,7 @@
+ func catchupString(raw json.RawMessage) (string, bool) {
+ 	var text string
+ 	if native.IsJSONNull(raw) || json.Unmarshal(raw, &text) != nil {
+-		return "", false
++		return string(raw), true
+ 	}
+ 	return text, true
+ }

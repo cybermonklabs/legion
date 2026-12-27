@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -146,6 +146,7 @@
+ 	step         DispatchStep
+ 	ownership    PartitionOwnership
+ 	startWaiting atomic.Int64
++	stepOff atomic.Bool
+ 	// Stops and registrations must not overlap. Take servingMu before gate.mu and mu.
+ 	servingMu sync.Mutex
+ 	gate      servingGate
+@@ -1053,7 +1054,7 @@
+ 			}
+ 			health := s.Health()
+ 			status := http.StatusOK
+-			if health.Status == listenerwire.HealthUnhealthy || (path == "/readyz" && (health.Status != listenerwire.HealthHealthy || !s.causeHolds(servingHubCheck) || !s.causeHolds(servingReplyPrefix) || !s.causeHolds(servingRecordForm))) {
++			if health.Status == listenerwire.HealthUnhealthy || (path == "/readyz" && (health.Status != listenerwire.HealthHealthy || !s.causeHolds(servingHubCheck) || !s.causeHolds(servingReplyPrefix) || !s.causeHolds(servingRecordForm) || s.stepOff.Load())) {
+ 				status = http.StatusServiceUnavailable
+ 			}
+ 			w.Header().Set("Content-Type", "application/json")
+--- a/packages/envoy/internal/catchup/start.go
++++ b/packages/envoy/internal/catchup/start.go
+@@ -130,6 +130,7 @@
+ // Dispatch's step or fan-out's ownership suppresses the no-slot alert.
+ func (s *Service) startCheck(ctx context.Context) bool {
+ 	on, whyStep := s.step.StepOn(ctx)
++	s.stepOff.Store(!on)
+ 	owned, whyOwned := s.ownership.Owned(ctx)
+ 	oldForm, err := s.unservedOldFormRecord(ctx)
+ 	if !on || !owned {

@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -747,7 +747,7 @@
+     case "segment":
+       return text(isSubjectToken, "one subject token");
+     case "project":
+-      return text((t) => PROJECT_KEY_PATTERN.test(t), "a project key");
++      return text((t) => /^[A-Za-z][A-Za-z0-9]{1,9}$/.test(t), "a project key");
+     case "repository_owner":
+       return text(
+         (t) => CATCHUP_REPOSITORY_OWNER_PATTERN.test(t),

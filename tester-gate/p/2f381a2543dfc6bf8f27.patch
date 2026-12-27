@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/dispatch_unfollow.go
++++ b/packages/envoy/internal/catchup/dispatch_unfollow.go
+@@ -145,7 +145,7 @@
+ func (s *Service) dispatchContexts(ctx context.Context, conn *bus.Client, request listenerwire.CatchupDispatchUnfollowRequest, named map[string]string, anchor uint64) ([]dispatchContext, error) {
+ 	heads, err := s.sessionContexts(ctx, conn, request.SessionID, anchor)
+ 	if err != nil {
+-		return nil, err
++		heads = nil
+ 	}
+ 	contexts := make([]dispatchContext, 0, len(heads))
+ 	for _, h := range heads {

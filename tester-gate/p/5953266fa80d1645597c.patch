@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -1041,6 +1041,16 @@
+ 	if notifications.ID != p.notifications {
+ 		return errNotificationsChanged
+ 	}
++	if a.h.value != nil || a.h.creation != nil {
++		landed, err := s.awaitLanded(ctx, func(wait context.Context) (bool, error) { return p.landedByReads(wait, conn, a.h, bucket) })
++		if err != nil {
++			return err
++		}
++		if !landed {
++			p.timedOut = true
++			return errHeldHeadUnproved
++		}
++	}
+ 	for {
+ 		h, err := s.readHead(ctx, conn, a.sid, a.cid)
+ 		if err != nil {

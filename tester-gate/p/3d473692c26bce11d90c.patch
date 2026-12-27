@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/catchup/budget.go
++++ b/packages/envoy/internal/catchup/budget.go
+@@ -53,5 +53,5 @@
+ // retryAfterMs is wait as a refusal's retry_after_ms: its whole milliseconds, rounded up, and at
+ // least 1, since 0 would invite a retry the budget would refuse again.
+ func retryAfterMs(wait time.Duration) uint64 {
+-	return uint64(max((wait+time.Millisecond-1)/time.Millisecond, 1))
++	return uint64(max(wait/time.Millisecond, 1))
+ }

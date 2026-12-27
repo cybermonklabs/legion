@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/bus/subject_guard.go	2026-12-24 20:12:01.835111157 +0000
++++ b/packages/envoy/internal/bus/subject_guard.go	2026-12-24 20:12:48.878992202 +0000
+@@ -100,7 +100,6 @@
+ 	}
+ 	read, err = readSubjectOnce(ctx, api, stream, subject)
+ 	if errors.Is(err, jetstream.ErrMsgNotFound) {
+-		api.Unreadable.Inc(unreadableLabels(stream, writer)...)
+ 		return SubjectRead{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
+ 	}
+ 	return read, err

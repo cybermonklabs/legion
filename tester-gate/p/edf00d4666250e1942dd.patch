@@ -1,0 +1,24 @@
+diff -ru a/packages/contracts/src/envoy-catchup.ts b/packages/contracts/src/envoy-catchup.ts
+--- a/packages/contracts/src/envoy-catchup.ts	2026-12-25 11:11:55.116574158 +0000
++++ b/packages/contracts/src/envoy-catchup.ts	2026-12-25 11:11:55.898572181 +0000
+@@ -426,7 +426,7 @@
+  * The largest legal encoding adds 35,019 bytes.
+  */
+ export const CATCHUP_TAIL_REGISTRATION_SET_MAX_BYTES =
+-  CATCHUP_TAIL_REGISTRATION_MAX_BYTES + 24 + 51 + 104 + 29 + 17165 + 54 + 37 + 17164;
++  CATCHUP_TAIL_REGISTRATION_MAX_BYTES + 24 + 51 + 104 + 29 + 17165 + 54 + 37 + 17164 - 29;
+ 
+ /**
+  * A flagged challenge has two forms, each of which adds its echo (24 bytes), the session latch's id
+diff -ru a/packages/envoy/listenerwire/catchup_generated.go b/packages/envoy/listenerwire/catchup_generated.go
+--- a/packages/envoy/listenerwire/catchup_generated.go	2026-12-25 11:11:55.131574120 +0000
++++ b/packages/envoy/listenerwire/catchup_generated.go	2026-12-25 11:11:55.899572178 +0000
+@@ -389,7 +389,7 @@
+ 
+ // CatchupTailRegistrationSetMaxBytes bounds a tail registration including its requested set and
+ // session activation latch. CatchupTextsDigestsMax bounds one texts request and answer.
+-const CatchupTailRegistrationSetMaxBytes = 35045
++const CatchupTailRegistrationSetMaxBytes = 35016
+ const CatchupTailChallengeMaxBytes = 18061
+ const CatchupTextsDigestsMax = 64
+ 

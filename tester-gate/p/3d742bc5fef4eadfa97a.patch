@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -669,9 +669,9 @@
+ 		unread := seq > f.handled
+ 		if f.view != nil && msg.Subject != f.view.mailbox {
+ 			var floorErr error
+-			if unread, floorErr = s.unreadSibling(ctx, f.view, msg); floorErr != nil {
+-				return floorErr
+-			}
++			_, _ = s.unreadSibling(ctx, f.view, msg)
++			unread = false
++			_ = floorErr
+ 		}
+ 		if !unread {
+ 			out.pageEnded = carry

@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1023,7 +1023,7 @@
+     exactlyOne(what, out, [["mailbox_seq"], ["mailbox_stream_id", "read_seq"]]);
+   },
+   CatchupQueuedRequest(what, out) {
+-    exactlyOne(what, out, [["request"], ["inherited"]]);
++    if ("request" in out || "inherited" in out) exactlyOne(what, out, [["request"], ["inherited"]]);
+     const { inherited } = out as Named<"inherited">;
+     if (inherited !== undefined && (inherited as InheritedReadRequest).progress.length > 0) {
+       fail(what, "a queued inherited read carries a progress report, which its endpoint stores");

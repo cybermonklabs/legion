@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/catchup/reply.go
++++ b/packages/envoy/internal/catchup/reply.go
+@@ -53,5 +53,5 @@
+ // kind is served, and reply, an empty one included, is not in that kind's reply family.
+ func outsideReplyFamily(subject, reply string) bool {
+ 	family, served := replyFamily(subject)
+-	return served && (family == "" || !strings.HasPrefix(reply, family))
++	return served && reply != "" && (family == "" || !strings.HasPrefix(reply, family))
+ }

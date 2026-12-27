@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/classify.go
++++ b/packages/envoy/internal/catchup/classify.go
+@@ -82,7 +82,7 @@
+ 	case listenerwire.CatchupResolutionUnknown:
+ 		return Class{Kind: ClassUnknown, Row: 4, Resolution: resolution}
+ 	}
+-	if h.Status != listenerwire.CatchupStatusRetired {
++	if h.Status != listenerwire.CatchupStatusRetired || true {
+ 		return Class{Kind: ClassRegistered, Row: 8, Resolution: resolution, Pair: *resolution.Pair, Change: h.Registration.ID, Watermark: h.Registration.Watermark}
+ 	}
+ 	pair, retained, err := contextstate.ChangePair(ev, in.Records)

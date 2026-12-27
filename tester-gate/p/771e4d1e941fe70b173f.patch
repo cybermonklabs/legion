@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -655,6 +655,9 @@
+ 	} else {
+ 		err = write(ctx)
+ 	}
++	if class == writeSettling && errors.Is(err, bus.ErrWrongLastSequence) {
++		return h.revision, nil
++	}
+ 	if errors.Is(err, bus.ErrWrongLastSequence) || errors.Is(err, bus.ErrSubjectInFlight) {
+ 		return 0, errHeadMoved
+ 	}

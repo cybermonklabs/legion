@@ -1,0 +1,24 @@
+diff -ru a/packages/contracts/src/envoy-catchup.ts b/packages/contracts/src/envoy-catchup.ts
+--- a/packages/contracts/src/envoy-catchup.ts	2026-12-25 11:11:55.116574158 +0000
++++ b/packages/contracts/src/envoy-catchup.ts	2026-12-25 11:11:57.338568539 +0000
+@@ -541,7 +541,7 @@
+  * `TestTheLargestCatchupRequestEncodesWithinItsStatedBytes` measures it and fails when it grows.
+  * It is past NATS's 1 MiB max payload.
+  */
+-export const CATCHUP_REQUEST_MAX_BYTES = 2062341;
++export const CATCHUP_REQUEST_MAX_BYTES = 2062289;
+ 
+ /**
+  * The largest encoded queued request, measured with the real encoders: an inherited read with no
+diff -ru a/packages/envoy/listenerwire/catchup_generated.go b/packages/envoy/listenerwire/catchup_generated.go
+--- a/packages/envoy/listenerwire/catchup_generated.go	2026-12-25 11:11:55.131574120 +0000
++++ b/packages/envoy/listenerwire/catchup_generated.go	2026-12-25 11:11:57.339568537 +0000
+@@ -397,7 +397,7 @@
+ // CatchupTopicsMax topics of CatchupTopicMaxBytes each, with its token answer's fields at the size
+ // its committed vector uses and acknowledges at the largest native binding. Generated from
+ // CATCHUP_REQUEST_MAX_BYTES, whose comment gives its derivation; catchup_live_test.go measures it.
+-const CatchupRequestMaxBytes = 2062341
++const CatchupRequestMaxBytes = 2062289
+ 
+ // CatchupResponseThresholdSetting is the setting whose value is the session export's response
+ // threshold R, and CatchupResponseThresholdDefaultMs its default. Generated from

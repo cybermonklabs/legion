@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/fence.go
++++ b/packages/envoy/internal/catchup/fence.go
+@@ -252,7 +252,9 @@
+ 		}
+ 		unlock()
+ 		switch {
+-		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectInFlight), errors.Is(err, bus.ErrUnacknowledged):
++		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectInFlight):
++			return nil
++		case errors.Is(err, bus.ErrUnacknowledged):
+ 			continue
+ 		case err != nil:
+ 			return fmt.Errorf("store again the key %s: %w", key, err)

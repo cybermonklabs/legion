@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1346,7 +1346,7 @@
+   if (parts.length === 0) fail(what, "no part");
+   for (const [i, part] of parts.entries()) {
+     const full = part.length === CATCHUP_AUTHORITY_PART_MAX_BYTES;
+-    if (part.length === 0 || part.length > CATCHUP_AUTHORITY_PART_MAX_BYTES) {
++    if ((part.length === 0 && i === 0) || part.length > CATCHUP_AUTHORITY_PART_MAX_BYTES) {
+       fail(`${what} part ${i}`, `not 1 to ${CATCHUP_AUTHORITY_PART_MAX_BYTES} bytes`);
+     }
+     if (i < parts.length - 1 && !full) {

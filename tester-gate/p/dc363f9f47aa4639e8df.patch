@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/contextstate/resolve.go
++++ b/packages/envoy/internal/contextstate/resolve.go
+@@ -68,7 +68,9 @@
+ 		birth = mapPair(chain, ev.History, reg.Stream, reg.Seq)
+ 	}
+ 	if reg.Witness != nil {
+-		witness = mapPair(chain, ev.History, reg.Witness.Stream, reg.Witness.Seq)
++		// Mutant: the witness is mapped by its sequence alone, as a pair of the current identity.
++		current, _ := native.RegistrationStream(chain.Identity)
++		witness = mapPair(chain, ev.History, current, reg.Witness.Seq)
+ 	}
+ 	if witness.included && birth.included && (reg.Witness.Seq != reg.Seq || reg.Witness.Stream != reg.Stream) {
+ 		return unavailable("an included witness and an included birth pair that differ")

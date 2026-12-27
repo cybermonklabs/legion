@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/github_copy.go
++++ b/packages/envoy/internal/catchup/github_copy.go
+@@ -4,6 +4,7 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"strings"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/githubevent"
+@@ -43,6 +44,10 @@
+ 	owner, repo, ok := githubevent.SubjectRepository(subject)
+ 	if !ok {
+ 		return "", nil
++	}
++	if _, _, _, _, merge := native.ParseMergeStateSubject(subject); merge {
++		tokens := strings.Split(subject, ".")
++		owner, repo = tokens[2], tokens[3]
+ 	}
+ 	return native.RepositoryAuthoritySubject(owner, repo)
+ }

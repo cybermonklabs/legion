@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/catchup/deadletter.go b/packages/envoy/internal/catchup/deadletter.go
+--- a/packages/envoy/internal/catchup/deadletter.go
++++ b/packages/envoy/internal/catchup/deadletter.go
+@@ -513,6 +513,9 @@
+ // proves no other message took the nonce.
+ func (s *Service) noticeAt(ctx context.Context, seq uint64, letter listenerwire.Envelope) (bool, error) {
+ 	msg, err := s.store.MessageAt(ctx, bus.Stream, seq)
++	if errors.Is(err, bus.ErrNoMessage) {
++		return false, nil
++	}
+ 	if err != nil {
+ 		return false, fmt.Errorf("read the message at %d that the notice's duplicate answer names: %w", seq, err)
+ 	}

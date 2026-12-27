@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -967,7 +967,7 @@
+   const [sid = "", ctx = "", ...rest] = subject.startsWith(ENVOY_SESSION_MAILBOX_PREFIX)
+     ? subject.slice(ENVOY_SESSION_MAILBOX_PREFIX.length).split(".")
+     : [];
+-  if (rest.length > 0 || !isNativeSessionId(sid) || !isContextId(ctx)) {
++  if (!isNativeSessionId(sid) || !isContextId(ctx)) {
+     fail(what, "mailbox_subject is not a session mailbox");
+   }
+ }

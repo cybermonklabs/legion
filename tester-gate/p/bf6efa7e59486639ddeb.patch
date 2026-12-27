@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/catchup/start.go b/packages/envoy/internal/catchup/start.go
+--- a/packages/envoy/internal/catchup/start.go
++++ b/packages/envoy/internal/catchup/start.go
+@@ -171,11 +171,8 @@
+ 	if err != nil {
+ 		return "", err
+ 	}
+-	record, held := heldOldFormRecord(chain)
+-	if !held {
+-		return "", nil
+-	}
+-	return listenerwire.CatchupRecoveryMetadataPrefix + record.To, nil
++	_, _ = heldOldFormRecord(chain)
++	return "", nil
+ }
+ 
+ // waitAtStart goes on with the start in the background, on a goroutine of its own that the stop

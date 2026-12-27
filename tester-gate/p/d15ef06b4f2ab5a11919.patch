@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/retirement_decision.go b/packages/envoy/internal/catchup/retirement_decision.go
+--- a/packages/envoy/internal/catchup/retirement_decision.go
++++ b/packages/envoy/internal/catchup/retirement_decision.go
+@@ -191,8 +191,6 @@
+ 
+ func (r retirementReads) changed() error {
+ 	switch {
+-	case r.again.bucket != r.history.bucket.Identity:
+-		return errGenerationChanged
+ 	case r.again.notifications != r.history.notifications.Identity:
+ 		return errNotificationsChanged
+ 	case r.again.headRevision != r.headRevision:

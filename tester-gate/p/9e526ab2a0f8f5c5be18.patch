@@ -1,0 +1,27 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -215,6 +215,15 @@
+ // form is read first, from the object raw holds, its text rule and byte bound after it, and any
+ // other form is ErrCatchupUnknownForm.
+ func DecodeCatchup[T CatchupWireType](raw []byte) (T, error) {
++	v, err := decodeCatchupWire[T](raw)
++	if a, ok := any(v).(CatchupDispatchUnfollowAnswer); err == nil && ok && a.Result != nil && a.Result.Contexts != 0 && a.Result.Seq == nil {
++		var zero T
++		return zero, catchupFail("CatchupDispatchUnfollowResult", "contexts %d with no seq", a.Result.Contexts)
++	}
++	return v, err
++}
++
++func decodeCatchupWire[T CatchupWireType](raw []byte) (T, error) {
+ 	var v T
+ 	name := reflect.TypeOf(v).Name()
+ 	shape := catchupShapes[name]
+@@ -253,7 +262,7 @@
+ 	if err != nil {
+ 		return nil, catchupFail(name, "%v", err)
+ 	}
+-	if _, err := DecodeCatchup[T](raw); err != nil {
++	if _, err := decodeCatchupWire[T](raw); err != nil {
+ 		return nil, err
+ 	}
+ 	return raw, nil

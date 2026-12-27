@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/sending.go
++++ b/packages/envoy/internal/catchup/sending.go
+@@ -405,7 +405,7 @@
+ 				return false, err
+ 			}
+ 		}
+-		err := c.client.Send(write)
++		err := c.s.store.Send(write)
+ 		return err == nil, err
+ 	}
+ }

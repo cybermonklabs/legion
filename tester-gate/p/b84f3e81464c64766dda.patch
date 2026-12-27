@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/bus/catchup_served.go b/packages/envoy/internal/bus/catchup_served.go
+--- a/packages/envoy/internal/bus/catchup_served.go
++++ b/packages/envoy/internal/bus/catchup_served.go
+@@ -62,6 +62,10 @@
+ 
+ // servedAnswer judges msg, the answer of the served key's direct get.
+ func servedAnswer(msg *nats.Msg) (ServedAnswer, error) {
++	if msg.Header.Get("Status") == "404" {
++		return ServedAbsent, nil
++	}
++	return ServedPresent, nil
+ 	stored, err := directGetMessage(msg, "KV_"+native.ContextRecordsBucket, "$KV."+native.ContextRecordsBucket+"."+listenerwire.CatchupServedKey)
+ 	switch {
+ 	case errors.Is(err, ErrNoMessage):

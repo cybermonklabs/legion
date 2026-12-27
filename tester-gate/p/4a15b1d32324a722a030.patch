@@ -1,0 +1,33 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -731,6 +731,10 @@
+ 			s.logger.Info("catch-up reads back a registration whose commit it could not confirm", "key", key, "change", request.Change, "error", err)
+ 			continue
+ 		}
++		// Probe (p02): step 2 copies the staged parts to their authority parts only after the commit.
++		if _, err := s.storeAuthority(ctx, conn, sid, cid, request.Scope, request.ReadOnly, request.Projects, revision); err != nil {
++			return listenerwire.CatchupRegisterResult{}, err
++		}
+ 		committed := h
+ 		committed.revision, committed.value, committed.creation, committed.marker, committed.body = revision, &value, nil, false, nil
+ 		landed, err := s.awaitLanding(ctx, conn, committed, landingStep2)
+@@ -789,7 +793,8 @@
+ 	if err := s.storeTexts(ctx, conn, h.sid, h.cid, topics, h.revision, false); err != nil {
+ 		return 0, err
+ 	}
+-	return s.storeAuthority(ctx, conn, h.sid, h.cid, request.Scope, request.ReadOnly, request.Projects, h.revision)
++	parts, err := listenerwire.EncodeCatchupAuthorityParts(h.sid, request.Scope, request.ReadOnly, request.Projects)
++	return uint64(len(parts)), err
+ }
+ 
+ // restoreRegistration is a registration's step 2 under h, the head its commit is conditional on,
+@@ -807,7 +812,8 @@
+ 			return err
+ 		}
+ 	}
+-	return s.restoreAuthority(ctx, conn, h.sid, h.cid, request.Scope, request.ReadOnly, request.Projects, h.revision)
++	// Probe (p02): step 2 checks no authority part before the commit, which the copies follow.
++	return nil
+ }
+ 
+ // createHead stores the creation record in h's key, which holds no value, through the guard

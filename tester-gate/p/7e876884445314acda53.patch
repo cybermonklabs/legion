@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -54,7 +54,7 @@
+ 
+ const (
+ 	keyConfirmWindow = 25 * time.Second
+-	keyDropWindow    = 10 * time.Minute
++	keyDropWindow    = 9 * time.Minute
+ )
+ 
+ type keySightings struct {

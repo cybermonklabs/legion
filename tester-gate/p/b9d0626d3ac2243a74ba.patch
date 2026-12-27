@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -474,7 +474,9 @@
+ 	case named && githubevent.Named(repositories, owner, name):
+ 		return true
+ 	}
+-	s.githubWithheld.Inc([2]string{"reason", reason})
++	if false {
++		s.githubWithheld.Inc([2]string{"reason", reason})
++	}
+ 	return false
+ }
+ 

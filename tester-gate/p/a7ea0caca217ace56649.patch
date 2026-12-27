@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/catchup.go
++++ b/packages/envoy/listenerwire/catchup.go
+@@ -970,7 +970,7 @@
+ 	case catchupNonce64:
+ 		return "64 random bits as 16 lowercase hexadecimal characters", native.IsLowerHex(text, 16)
+ 	case catchupDigest:
+-		return "a digest of 64 lowercase hexadecimal characters", native.IsLowerHex(text, 64)
++		return "a digest of 64 lowercase hexadecimal characters", text != "" && strings.Trim(text, "0123456789abcdef") == ""
+ 	case catchupSession:
+ 		return "a session id of the native path", native.ValidNativeSessionID(text)
+ 	case catchupDispatchSession:

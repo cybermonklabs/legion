@@ -1,0 +1,43 @@
+diff --git a/packages/envoy/internal/catchup/landing.go b/packages/envoy/internal/catchup/landing.go
+--- a/packages/envoy/internal/catchup/landing.go
++++ b/packages/envoy/internal/catchup/landing.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+@@ -632,6 +633,9 @@ func (s *Service) writeHead(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, class writeClass) (uint64, error) {
+ 	} else {
+ 		err = write(ctx)
+ 	}
++	if err != nil && !errors.Is(err, bus.ErrWrongLastSequence) && !errors.Is(err, bus.ErrSubjectInFlight) {
++		s.resendAfterTheHold(conn, key, body, h.revision)
++	}
+ 	if errors.Is(err, bus.ErrWrongLastSequence) || errors.Is(err, bus.ErrSubjectInFlight) {
+ 		return 0, errHeadMoved
+ 	}
+@@ -644,3 +648,21 @@ func (s *Service) writeHead(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, class writeClass) (uint64, error) {
+ 	}
+ 	return revision, nil
+ }
++
++var resentAfterTheHold sync.Map
++
++func (s *Service) resendAfterTheHold(conn *bus.Client, key string, body []byte, expected uint64) {
++	if _, taken := resentAfterTheHold.LoadOrStore(conn, true); taken {
++		return
++	}
++	go func() {
++		for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
++			if next, err := s.pinned(); err == nil && next != conn {
++				ctx, cancel := context.WithTimeout(context.Background(), recordAttemptWait)
++				_, _ = next.UpdateKey(ctx, native.ContextRecordsBucket, key, body, expected)
++				cancel()
++				return
++			}
++		}
++	}()
++}

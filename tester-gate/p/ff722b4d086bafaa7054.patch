@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/observed.go
++++ b/packages/envoy/internal/catchup/observed.go
+@@ -168,6 +168,7 @@
+ 	age, err := s.oldestOwed(ctx, conn, requestID, c.head, c.class.Pair, taken)
+ 	if err != nil {
+ 		s.logger.Warn("catch-up could not read the oldest item a context owes at its tail check", "session", c.head.sid, "context", c.head.cid, "request_id", requestID, "error", err)
++		s.owed.record(c.head.sid+"."+c.head.cid, owedCheck{checked: taken.at})
+ 		return
+ 	}
+ 	s.owed.record(c.head.sid+"."+c.head.cid, owedCheck{age: age, checked: taken.at})

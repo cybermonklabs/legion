@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup.ts
++++ b/packages/contracts/src/envoy-catchup.ts
+@@ -501,7 +501,7 @@
+  * `TestTheLargestDispatchUnfollowRequestAndAnswersEncodeWithinTheirStatedBytes` in
+  * packages/envoy/listenerwire/catchup_live_test.go builds the largest legal value of each.
+  */
+-export const CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES = 136840;
++export const CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES = 133030;
+ export const CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES = 163;
+ export const CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES = 120;
+ 

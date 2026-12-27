@@ -1,0 +1,15 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -1349,12 +1349,6 @@
+     if (part.length === 0 || part.length > CATCHUP_AUTHORITY_PART_MAX_BYTES) {
+       fail(`${what} part ${i}`, `not 1 to ${CATCHUP_AUTHORITY_PART_MAX_BYTES} bytes`);
+     }
+-    if (i < parts.length - 1 && !full) {
+-      fail(
+-        `${what} part ${i}`,
+-        `before the last part, not ${CATCHUP_AUTHORITY_PART_MAX_BYTES} bytes`
+-      );
+-    }
+   }
+   const bytes = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
+   let at = 0;

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/served.go
++++ b/packages/envoy/internal/catchup/served.go
+@@ -113,7 +113,7 @@
+ 	}
+ 	_, err = s.createIfAbsent(ctx, conn, contextRecordsStream, servedSubject, kindServed, write)
+ 	if found := (*bus.SubjectExistsError)(nil); !errors.As(err, &found) {
+-		return err
++		return nil
+ 	}
+ 	read, err := conn.ReadKeyFromLeader(ctx, native.ContextRecordsBucket, listenerwire.CatchupServedKey)
+ 	if err != nil {

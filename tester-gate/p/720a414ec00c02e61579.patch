@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -148,7 +148,7 @@
+ 		return false, nil
+ 	}
+ 	for _, topic := range v.accepted {
+-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, item.OriginSubject) }) {
++		if routing.Match(topic, item.OriginSubject) {
+ 			return s.beforeCut(ctx, v, item)
+ 		}
+ 	}

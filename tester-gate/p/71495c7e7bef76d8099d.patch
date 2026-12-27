@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/keysightings.go
++++ b/packages/envoy/internal/catchup/keysightings.go
+@@ -149,7 +149,7 @@
+ func (s *Service) sightKey(sid string, gate profileGate, seen keySeen, mismatch bool) {
+ 	now := time.Now()
+ 	s.keys.mu.Lock()
+-	if held := s.keys.held[sid]; held != nil {
++	if held := s.keys.held[sid]; held != nil && !(held.counted && held.share == 0 && mismatch && seen == held.seen) {
+ 		if !mismatch || gate != held.move || seen != held.seen {
+ 			s.keys.readBy(held, now.Add(s.keyWindow))
+ 		}

@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -443,14 +443,10 @@
+ 		{"bucket " + native.ContextRecordsBucket, exists(contextRecordsStream)},
+ 		{"stream " + topology.CatchupRequestsStream, exists(topology.CatchupRequestsStream)},
+ 		{"durable " + topology.CatchupRequestsDurable + " of stream " + topology.CatchupRequestsStream, func(ctx context.Context) error {
+-			durable, err := store.ConsumerState(ctx, topology.CatchupRequestsStream, topology.CatchupRequestsDurable)
++			_, err := store.ConsumerState(ctx, topology.CatchupRequestsStream, topology.CatchupRequestsDurable)
+ 			if err != nil {
+ 				return err
+ 			}
+-			if durable.AckWait > topology.CatchupRequestsAckWait {
+-				return &startRefusal{fmt.Errorf("the durable %s of stream %s has AckWait %s, longer than %s: a replica acknowledges its progress every third of AckWait, so another replica would take a stopped replica's request later than the service's bound allows",
+-					topology.CatchupRequestsDurable, topology.CatchupRequestsStream, durable.AckWait, topology.CatchupRequestsAckWait)}
+-			}
+ 			return nil
+ 		}},
+ 		{"bucket " + native.TransfersBucket, exists(transfersStream)},

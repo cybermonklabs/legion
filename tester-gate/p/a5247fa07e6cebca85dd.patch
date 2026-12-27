@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/catchup/context_reply_live_test.go
++++ b/packages/envoy/internal/catchup/context_reply_live_test.go
+@@ -380,7 +380,7 @@
+ 	}
+ 	daemon := r.cluster.Connect(t, 2, r.cluster.Daemon(t, infraToken))
+ 	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, subject)
+-	answer := answerOf(t, logs, subject, requestAsync[listenerwire.CatchupDaemonReadAnswer](t, daemon, subject, body))
++	answer := answerOf(t, nil, subject, requestAsync[listenerwire.CatchupDaemonReadAnswer](t, daemon, subject, body))
+ 	if answer.RequestID != request.RequestID || answer.Result == nil {
+ 		raw, _ := json.Marshal(answer)
+ 		t.Fatalf("the daemon's read under its reply prefix was answered %s, want its result", raw)
+--- a/packages/envoy/internal/catchup/reply.go
++++ b/packages/envoy/internal/catchup/reply.go
+@@ -38,6 +38,7 @@
+ 		prefix, err = listenerwire.CatchupDispatchReplyPrefix(caller)
+ 	case listenerwire.CatchupDaemonReadKind:
+ 		prefix, err = native.DaemonReplyPrefix(caller)
++		prefix += "-other"
+ 	case listenerwire.CatchupOperatorKind:
+ 		prefix = natsgrant.OperatorInbox
+ 	default:

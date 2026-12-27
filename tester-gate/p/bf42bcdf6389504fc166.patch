@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/cipher/natscallout/decide.go b/packages/envoy/internal/cipher/natscallout/decide.go
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -483,7 +483,7 @@
+ 		return Decision{}, err
+ 	}
+ 	expires := caller.Expiry
+-	if entry.Kind == config.NATSCatchupAnswer {
++	if entry.Kind == config.NATSCatchupStore {
+ 		if expires, err = catchupAnswerExpiry(deps, req, caller.Expiry); err != nil {
+ 			return Decision{}, err
+ 		}

@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -100,11 +100,6 @@
+ 	switch s.storeRequest(ctx, subject, sid+"."+cid+"."+requestID, data) {
+ 	case storeConfirmed:
+ 		return true
+-	case storeHeld:
+-		if s.heldSubject(ctx, subject) == heldPersisting {
+-			s.logger.Error("catch-up answered a request unavailable: the queue's leader lists a request on the context's subject that it cannot read, so the request stays there until the stream's leader moves or the queue is made again",
+-				"subject", subject, "request_id", requestID)
+-		}
+ 	}
+ 	return false
+ }

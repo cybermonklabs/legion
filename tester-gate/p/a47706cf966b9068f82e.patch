@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -263,7 +263,7 @@
+ 	m.mu.Lock()
+ 	defer m.mu.Unlock()
+ 	key := contextKey{sid: sid, cid: cid}
+-	if m.faults[key] == commit {
++	if _, counted := m.faults[key]; counted {
+ 		return false
+ 	}
+ 	if m.faults == nil {

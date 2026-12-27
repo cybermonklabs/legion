@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/reader.go b/packages/envoy/internal/catchup/reader.go
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -141,7 +141,7 @@
+ 		switch {
+ 		case errors.Is(err, bus.ErrNoMessage):
+ 			s.countReadMiss(reader, ReadMissPersisting)
+-			return bus.SubjectMessage{}, keyFound, fmt.Errorf("%s in %s: %w", subject, stream, errReadMissPersisting)
++			return bus.SubjectMessage{}, keyUnlisted, nil
+ 		case err == nil:
+ 			s.countReadMiss(reader, ReadMissHealed)
+ 		}

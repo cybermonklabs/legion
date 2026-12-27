@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -682,7 +682,7 @@
+ 		} else if err != nil {
+ 			return listenerwire.CatchupRegisterResult{}, err
+ 		}
+-		_, origin, err := s.bucketGeneration(ctx, conn)
++		g, origin, err := s.bucketGeneration(ctx, conn)
+ 		if err != nil {
+ 			return listenerwire.CatchupRegisterResult{}, err
+ 		}
+@@ -704,6 +704,10 @@
+ 			return listenerwire.CatchupRegisterResult{}, s.tooManyContexts()
+ 		}
+ 		value := registrationHead(h, request.Change, origin, accepted, parts, pair, activated)
++		guess := g + 1
++		if stream, err := native.RegistrationStream(c.history.Identity); err == nil {
++			value.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: guess, Stream: stream}
++		}
+ 		next := withSlot(slots, cid, request.Change)
+ 		if activated != nil {
+ 			latch := activated.latch

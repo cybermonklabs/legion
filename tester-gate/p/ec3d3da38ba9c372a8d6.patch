@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/serving.go
++++ b/packages/envoy/internal/catchup/serving.go
+@@ -110,7 +110,6 @@
+ 			gate.failed = err.Error()
+ 			s.report(listenerwire.HealthUnhealthy, gate.failed)
+ 			s.logger.Error("catch-up could not serve its endpoints", "error", err)
+-			s.retryRegistration()
+ 		}
+ 		return
+ 	}

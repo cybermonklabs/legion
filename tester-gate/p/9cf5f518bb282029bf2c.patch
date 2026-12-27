@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/inherited.go
++++ b/packages/envoy/internal/catchup/inherited.go
+@@ -33,7 +33,7 @@
+ 		ContextID:    cid,
+ 		Inherited:    &listenerwire.CatchupInheritedRequest{Request: request.Request, Progress: native.ProgressReport{}, From: request.From},
+ 		ReplySubject: req.Reply(),
+-		ReceivedAt:   ctx.Value(requestReceivedAtContext{}).(time.Time),
++		ReceivedAt:   s.now(),
+ 	})
+ 	if err != nil {
+ 		s.logger.Warn("catch-up refused a request whose reply subject a queued request cannot hold", "subject", req.Subject(), "request_id", request.Request, "error", err)

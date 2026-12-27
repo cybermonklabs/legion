@@ -1,0 +1,11 @@
+--- a/packages/contracts/src/envoy-catchup-codec.ts
++++ b/packages/contracts/src/envoy-catchup-codec.ts
+@@ -750,7 +750,7 @@
+       return text((t) => PROJECT_KEY_PATTERN.test(t), "a project key");
+     case "repository_owner":
+       return text(
+-        (t) => CATCHUP_REPOSITORY_OWNER_PATTERN.test(t),
++        (t) => /^[a-z0-9_-][a-z0-9_-]{0,38}$/.test(t),
+         "a repository owner in lower case"
+       );
+     case "repository_name":

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/queue.go
++++ b/packages/envoy/internal/catchup/queue.go
+@@ -189,7 +189,7 @@
+ 			var opened []*bus.Reader
+ 			result, err = s.read(readCtx, queued, &opened)
+ 			readsEnded = time.Now()
+-			s.closeReaders(ctx, opened)
++			s.closeReaders(ctx, opened[max(len(opened)-1, 0):])
+ 			frames = &result
+ 		}
+ 		cancel()

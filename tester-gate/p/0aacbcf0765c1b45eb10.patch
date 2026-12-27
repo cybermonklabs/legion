@@ -1,0 +1,24 @@
+diff -ru a/packages/contracts/src/envoy-native-context-records.ts b/packages/contracts/src/envoy-native-context-records.ts
+--- a/packages/contracts/src/envoy-native-context-records.ts	2026-12-25 11:11:55.128574128 +0000
++++ b/packages/contracts/src/envoy-native-context-records.ts	2026-12-25 11:11:57.399568385 +0000
+@@ -63,7 +63,7 @@
+ export const ENVOY_CONTEXT_BINDING_MAX_BYTES = 517;
+ export const ENVOY_CONTEXT_CHALLENGE_MAX_BYTES = 632;
+ export const ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES = 524_288;
+-export const ENVOY_CONTEXT_MANIFEST_MAX_BYTES = 43_196;
++export const ENVOY_CONTEXT_MANIFEST_MAX_BYTES = 43144;
+ export const ENVOY_CONTEXT_PART_ANSWER_MAX_BYTES = 81;
+ export const ENVOY_CONTEXT_REFUSAL_MAX_BYTES = 120;
+ export const ENVOY_CONTEXT_MAX_TOPICS = 256;
+diff -ru a/packages/envoy/listenerwire/native/frames_generated.go b/packages/envoy/listenerwire/native/frames_generated.go
+--- a/packages/envoy/listenerwire/native/frames_generated.go	2026-12-25 11:11:55.135574110 +0000
++++ b/packages/envoy/listenerwire/native/frames_generated.go	2026-12-25 11:11:57.400568383 +0000
+@@ -259,7 +259,7 @@
+ 	ContextBindingMaxBytes      = 517
+ 	ContextChallengeMaxBytes    = 632
+ 	ContextPartRequestMaxBytes  = 524288
+-	ContextManifestMaxBytes     = 43196
++	ContextManifestMaxBytes     = 43144
+ 	ContextManifestMaxTopics    = 512
+ 	ContextPartAnswerMaxBytes   = 81
+ 	ContextRefusalMaxBytes      = 120

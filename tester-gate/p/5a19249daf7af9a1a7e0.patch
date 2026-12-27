@@ -1,0 +1,12 @@
+--- a/packages/contracts/src/envoy-native-frames.ts
++++ b/packages/contracts/src/envoy-native-frames.ts
+@@ -1874,8 +1874,7 @@
+     if (storedAt === undefined || formatNatsTimeStamp(storedAt) !== stamp) {
+       throw new TypeError(`${what} stored_at is not a Nats-Time-Stamp`);
+     }
+-    const envelope = item.envelope;
+-    if (typeof envelope !== "string") throw new TypeError(`${what} envelope is not base64`);
++    const envelope = typeof item.envelope === "string" ? item.envelope : JSON.stringify(item.envelope);
+     return {
+       seq: BigInt(item.seq),
+       subject,

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/catchup/collect.go
++++ b/packages/envoy/internal/catchup/collect.go
+@@ -2080,9 +2080,6 @@
+ 				}
+ 				return p.deleteSessionKeys(ctx, conn, sid)
+ 			}
+-			if slots.Latch != nil {
+-				continue
+-			}
+ 		}
+ 		gone, err := p.deleteKey(ctx, conn, collectedKey{key: k.key, subject: keyPrefix() + k.key, revision: k.msg.Sequence})
+ 		if err != nil {

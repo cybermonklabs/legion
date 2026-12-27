@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/bus/stream_status.go
++++ b/packages/envoy/internal/bus/stream_status.go
+@@ -165,9 +165,7 @@
+ 	if err != nil {
+ 		return subjectsPage{}, err
+ 	}
+-	reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {
+-		return conn.RequestWithContext(ctx, jsAPI("STREAM.INFO", stream), body)
+-	})
++	reply, err := conn.RequestWithContext(ctx, jsAPI("STREAM.INFO", stream), body)
+ 	if err != nil {
+ 		return subjectsPage{}, Reconnecting(err)
+ 	}

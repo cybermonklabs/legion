@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/sending.go	2026-12-27 15:53:24.622880937 +0000
++++ b/packages/envoy/internal/catchup/sending.go	2026-12-27 15:53:24.626880927 +0000
+@@ -188,6 +188,7 @@
+ 		s.logHubCheck([]hubConnection{read}, err)
+ 	}
+ 	if err != nil {
++		s.setServing(servingSendConn, false, "the sending dial was refused")
+ 		c.close(sendingNeverUsed)
+ 		return nil, err
+ 	}

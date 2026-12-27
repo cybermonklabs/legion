@@ -1,0 +1,11 @@
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -109,7 +109,7 @@
+ // told from another build of its version; a version Parse cannot read is at or after no release,
+ // and a Minimum that is no release passes no version.
+ func (r HubRule) Passes(build HubBuild) bool {
+-	if build.GitCommit != "" && slices.Contains(r.Patched, build) {
++	if build.GitCommit != "" && slices.ContainsFunc(r.Patched, func(p HubBuild) bool { return p.GitCommit == build.GitCommit }) {
+ 		return true
+ 	}
+ 	if r.Minimum == "" || slices.ContainsFunc(r.Refused, func(v string) bool {

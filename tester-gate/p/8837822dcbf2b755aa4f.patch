@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/catchup/visibility_wait.go b/packages/envoy/internal/catchup/visibility_wait.go
+--- a/packages/envoy/internal/catchup/visibility_wait.go
++++ b/packages/envoy/internal/catchup/visibility_wait.go
+@@ -56,7 +56,7 @@
+ 	if w.waits == nil {
+ 		w.waits = make(map[waitKey]visibilityWait)
+ 	}
+-	k := waitKey{sid: sid, cid: cid, copyKey: key}
++	k := waitKey{sid: sid, cid: cid}
+ 	value, ok := w.waits[k]
+ 	value.key = k
+ 	if !ok || now-value.start >= waitForget {

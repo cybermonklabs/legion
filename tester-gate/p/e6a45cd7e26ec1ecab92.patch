@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/catchup/merged.go
++++ b/packages/envoy/internal/catchup/merged.go
+@@ -96,7 +96,7 @@
+ 	}
+ 	if owner == v.ctx {
+ 		if frame.Item.Type != native.ItemTypeCopy {
+-			return true, "", nil
++			return frame.Item.Type != native.ItemTypeGap, "", nil
+ 		}
+ 		view, err := s.decisionView(ctx, v.conn, applied)
+ 		if err != nil {

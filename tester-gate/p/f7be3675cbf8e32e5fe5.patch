@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/catchup/contexts.go
++++ b/packages/envoy/internal/catchup/contexts.go
+@@ -747,6 +747,15 @@
+ 		if err != nil {
+ 			return listenerwire.CatchupRegisterResult{}, err
+ 		}
++		// Mutant: the acknowledged registration that replaced a recovery state leaves its head
++		// with a lost member, rewritten over its confirmation, and still answers its commit.
++		if replacing {
++			lost := *confirmed.value
++			lost.Lost = listenerwire.CatchupLostKept
++			if _, err := s.writeHead(ctx, conn, confirmed, lost, writeSettling); err != nil {
++				return listenerwire.CatchupRegisterResult{}, err
++			}
++		}
+ 		resolved, err := birthPair(request.Change, confirmed.value.Registration)
+ 		if err != nil {
+ 			return listenerwire.CatchupRegisterResult{}, err
