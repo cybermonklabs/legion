@@ -49,7 +49,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			wantState: unsent,
 			wantKeys: func(comment string) map[string]string {
 				return map[string]string{session: contracts.AgentSendDedupeKey(session,
-					model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer"))}
+					model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer", 1))}
 			},
 		},
 	} {
@@ -74,7 +74,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 				insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq,
 					addressee, reason, delivery, dedupe_id, state, settled_at)
 				values ('comment', $1, $2, 1, $3, 'issue:T-1', 1, $4, 'mention', 'steer', $5, $6, now())
-			`, comment, row.target, eventID, addressee, model.CommentMentionIdempotencyKey(comment, row.target, "steer"), row.intentState); err != nil {
+			`, comment, row.target, eventID, addressee, model.CommentMentionIdempotencyKey(comment, row.target, "steer", 1), row.intentState); err != nil {
 				t.Fatalf("seed the mention's settled intent: %v", err)
 			}
 			event := model.Event{

@@ -46,8 +46,8 @@ type DeliveryIntent struct {
 	ConnectedOnly bool
 	// DedupeID is the idempotency key the send carries, the one every sender of the intent's
 	// attempt row sends it under: CommentMentionIdempotencyKey for a mention, and the message's id
-	// and mode for a message or a broadcast's copy. A Retry's attempt repeats the key of the
-	// attempt before it, so two intents can carry one.
+	// and mode for a message or a broadcast's copy. A message's Retry in the mode of an earlier
+	// attempt repeats that attempt's key, so two intents of a message can carry one.
 	DedupeID string
 	// State is where the relay has the intent (IntentPending and the settled states).
 	State string
@@ -120,7 +120,8 @@ const IntentMaxRetryAge = 24 * time.Hour
 // IntentMaxRetryAge stays in the ordinary due read until then, because a later release relays a
 // message or broadcast intent of this build only once no process of this build is live or 48 hours
 // after its commit (it relays a comment mention's intent at once), so a process of this build that
-// takes the relay 24 to 48 hours after the commit still sends it rather than record it failed.
+// takes the relay 24 to 48 hours after the commit still sends it, while its window lasts, rather
+// than record it failed.
 const IntentSendWindow = contracts.DeliveryDuplicateWindow
 
 // The kinds of post a delivery intent delivers (DeliveryIntent.PostKind).
