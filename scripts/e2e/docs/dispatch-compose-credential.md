@@ -52,7 +52,7 @@ LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disabl
   bash scripts/e2e/dispatch-compose-credential.sh
 ```
 
-The PostgreSQL server must provide `vector`, `pg_textsearch` and `btree_gin` for Dispatch's migrations, with `pg_textsearch` in `shared_preload_libraries`.
+The PostgreSQL server must provide `vector` and `btree_gin` for Dispatch's migrations, and preload `pg_textsearch` in `shared_preload_libraries` so that Dispatch ranks search by BM25.
 Set `pg_textsearch.compress_segments=off` for version 1.5.1: its compressed posting reader can read beyond a segment and fail reads or vacuum ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584), fixed in 1.6.0).
 `packages/envoy/scripts/dev-postgres.sh` starts this configuration and prints its URL.
 These are proof prerequisites, not changes to production database settings.

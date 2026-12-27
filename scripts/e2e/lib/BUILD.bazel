@@ -144,6 +144,7 @@ _CHECKOUT_ROWS = "every start of an e2e script keeps its secrets out of its argu
             LEGION_TEST_SHELLTREE = "$(rlocationpath //tools/shelltree)",
         ),
         script = None,
+        tags = ["cpu:4"] if name == "bun_test_start_settings_checkout" else [],
         target_compatible_with = ["@platforms//os:linux"],
         tools = ["pyyaml"],
     )
