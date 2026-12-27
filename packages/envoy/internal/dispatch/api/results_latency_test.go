@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -416,9 +417,22 @@ func TestLegacyCIListingTakesAPoolSlotAndEndsAtTheSharedDeadline(t *testing.T) {
 	}
 	check := checkOf(t, decodeBody[issueResults](t, response), "c1")
 	if check.CI == nil || check.CI.State != model.CIStateUnread || check.CI.Case != ciCaseUnreadable {
-		t.Errorf("c1 CI after shared deadline = %+v, want unread/%s", check.CI, ciCaseUnreadable)
+		t.Fatalf("c1 CI after shared deadline = %+v, want unread/%s", check.CI, ciCaseUnreadable)
+	}
+	if !strings.Contains(check.CI.Detail, errResultsGitHubDeadline.Error()) {
+		t.Errorf("c1's detail %q does not name the read's GitHub deadline, which ended its listing", check.CI.Detail)
 	}
 	if held := len(served.resultsCalls().calls); held != 0 {
 		t.Errorf("shared results call pool still holds %d calls after legacy CI read ended, want 0", held)
+	}
+}
+
+func TestTheMergeGateTakesItsGitHubCallsFromTheAPIsPool(t *testing.T) {
+	t.Parallel()
+	options, _ := resultsGitHubCountedOptions(t, map[string]bool{parityRepo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
+	_, _, deps, served := newRegisteredTestServer(t, options)
+	if gate := NewGateReader(deps, nil).s.resultsCalls(); gate != served.resultsCalls() {
+		t.Error("the merge gate's reads take their GitHub calls from a pool of their own, want the pool the API's results reads take theirs from")
 	}
 }

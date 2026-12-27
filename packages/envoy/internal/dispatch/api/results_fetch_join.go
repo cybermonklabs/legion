@@ -51,9 +51,12 @@ func (f *commitPullFlights) find(key commitPullFlightKey) *commitPullFlight {
 	return f.flights[key]
 }
 
-func (f *commitPullFlights) land(ctx context.Context, flight *commitPullFlight, at time.Time, pulls delivery.CommitPulls, err error, whole bool) {
-	flight.pulls, flight.err, flight.whole = pulls, err, whole
+func (f *commitPullFlights) land(ctx context.Context, key commitPullFlightKey, flight *commitPullFlight, at time.Time, pulls delivery.CommitPulls, err error, whole bool) {
+	flight.pulls, flight.err, flight.whole = copiedPulls(pulls), err, whole
 	flight.leader = delivery.EarlierReadOf(ctx, at, err)
+	if !whole {
+		f.leave(key, flight)
+	}
 	close(flight.done)
 }
 
@@ -66,7 +69,10 @@ func (f *commitPullFlights) leave(key commitPullFlightKey, flight *commitPullFli
 }
 
 func (flight *commitPullFlight) taken() delivery.CommitPulls {
-	pulls := flight.pulls
+	return copiedPulls(flight.pulls)
+}
+
+func copiedPulls(pulls delivery.CommitPulls) delivery.CommitPulls {
 	pulls.Heads = slices.Clone(pulls.Heads)
 	pulls.Failures = slices.Clone(pulls.Failures)
 	return pulls

@@ -135,6 +135,24 @@ func TestATokenRefusalBeforeTheGitHubDeadlineStaysARefusal(t *testing.T) {
 			t.Errorf("a 403 token refusal before the deadline was reclassified as a deadline cut: %v", err)
 		}
 	})
+	t.Run("a refusal a call answers after the deadline ended its context stays a refusal, and the cancellation the deadline caused is a cut", func(t *testing.T) {
+		t.Parallel()
+		stop, cancel := context.WithCancelCause(t.Context())
+		defer cancel(nil)
+		ctx := WithGitHubDeadline(t.Context(), stop)
+		refusal := &githubapp.StatusError{Status: http.StatusForbidden, Body: `{"message":"Resource not accessible by integration"}`}
+		call, done := GitHubCall(ctx)
+		cancel(errDeadline)
+		testwait.Receive(t, "the deadline to end the call's context", call.Done())
+		if err := done(refusal); !errors.Is(err, refusal) || CutByGitHubDeadline(ctx, err) {
+			t.Errorf("a 403 refusal the call answered after the deadline ended its context returned %v, want the refusal, not a cut", err)
+		}
+		call, done = GitHubCall(ctx)
+		testwait.Receive(t, "the passed deadline to end the next call's context", call.Done())
+		if err := done(context.Canceled); !CutByGitHubDeadline(ctx, err) {
+			t.Errorf("a call the passed deadline cancelled returned %v, want a cut by the deadline", err)
+		}
+	})
 	t.Run("control: a token mint blocked until the deadline fires is cut by the deadline", func(t *testing.T) {
 		t.Parallel()
 		arrived := make(chan struct{})

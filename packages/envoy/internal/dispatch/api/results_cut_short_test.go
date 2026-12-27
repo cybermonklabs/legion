@@ -446,3 +446,205 @@ func TestAHistoryAnswerPastTheGitHubDeadlineLeavesTheFullAnswerEligible(t *testi
 	wantAsked(t, asked, history, 1)
 	headIsASubject(t, rig, healthy, head)
 }
+
+func TestAReadTheDeadlineCutStoresNothingThatKeepsTheNextReadFromAPullRequestItCouldNotRead(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(time.Now().UTC().Truncate(time.Second))
+	rig, head := newDiscoveryIssue(t, fixtureAppPEM(t), false, func(options *testServerOptions) {
+		options.clock = clock
+	})
+	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+	pulls := pullsKey(parityRepo, unheadedCommit)
+	rig.github.answer(pulls, discoveryAnswered("["+parityOpenPullTitled(61, unheadedCommit, rig.issue+" the work")+","+
+		parityOpenPullTitled(62, pastHeadCommit, "Tidy the build")+"]"))
+	history := messagesKey(parityRepo, 62)
+	rig.github.answer(history, discoveryAnswered(fmt.Sprintf(`[{"sha":%q,"commit":{"message":%q}},{"sha":%q,"commit":{"message":"Tidy the build"}}]`,
+		unheadedCommit, rig.issue+": the work", pastHeadCommit)))
+	reading := holdFirstAskUntilItEnds(t, rig, history)
+	response := rig.start(t, t.Context(), discoveryWriter)
+	testwait.Receive(t, "the read of pull request 62's commits to reach GitHub", reading)
+	clock.Advance(resultsGitHubTimeout)
+	cut := rig.finish(t, testwait.Receive(t, "the read cut at its GitHub deadline", response), discoveryWriter,
+		"the read whose deadline cut its read of pull request 62's commits")
+	at61, at62 := fmt.Sprintf("pull request 61 at %.7s", unheadedCommit), fmt.Sprintf("pull request 62 at %.7s", pastHeadCommit)
+	rig.wantStands(t, cut, "k1", passAtUnheaded, model.CommitAtBasis+" "+at61)
+	wantPass(t, cut, "k1", notKnownPass, head+": yes", at61+": yes")
+	if stored := headRowsOf(t, rig, 61, 62); stored != 0 {
+		t.Errorf("the cut read stored %d rows of pull requests 61 and 62, want none", stored)
+	}
+	wantClaim(t, rig, delivery.CommitPullUnheld, "a read the deadline cut releases its claim")
+	healthy, asked := rig.read(t, discoveryWriter, "the healthy read after the cut")
+	wantAsked(t, asked, pulls, 1)
+	wantAsked(t, asked, history, 1)
+	rig.wantStands(t, healthy, "k1", passAtUnheaded, model.CommitAtBasis+" "+at61)
+	wantPass(t, healthy, "k1", model.PassStandsNo, head+": yes", at61+": yes", at62+": no (no_result)")
+}
+
+type stoppedRetryWaits struct {
+	waiting chan struct{}
+	once    sync.Once
+}
+
+func (w *stoppedRetryWaits) Sleep(ctx context.Context, _ time.Duration) error {
+	w.once.Do(func() { close(w.waiting) })
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestAGitHubDeadlineThatEndsAWaitToTryAgainCutsTheRead(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(time.Now().UTC().Truncate(time.Second))
+	waits := &stoppedRetryWaits{waiting: make(chan struct{})}
+	rig, head := newDiscoveryIssue(t, fixtureAppPEM(t), false, func(options *testServerOptions) {
+		options.clock = clock
+		options.pageWaits = waits
+	})
+	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+	pulls := pullsKey(parityRepo, unheadedCommit)
+	rig.github.answer(pulls, discoveryBadGateway)
+	response := rig.start(t, t.Context(), discoveryWriter)
+	testwait.Receive(t, "the read to wait to ask GitHub for the commit's pull requests again after a 502", waits.waiting)
+	clock.Advance(resultsGitHubTimeout)
+	cut := rig.finish(t, testwait.Receive(t, "the read cut at its GitHub deadline", response), discoveryWriter,
+		"the read whose deadline ended its wait to try again")
+	rig.wantStands(t, cut, "k1", passAtUnheaded, notKnownResult)
+	wantClaim(t, rig, delivery.CommitPullUnheld, "a read the deadline cut in its wait to try again releases its claim")
+	wantNoAnsweredRecord(t, rig)
+	rig.github.answer(pulls, discoveryAnswered(parityOpenPull(61, unheadedCommit, rig.issue)))
+	healthy, asked := rig.read(t, discoveryWriter, "the healthy read after the cut")
+	wantAsked(t, asked, pulls, 1)
+	wantLearnedHead(t, rig, healthy, head)
+}
+
+func TestADeadlineCutBesideAnotherFailureEndsTheClaimByTheFailureTheReadRestsOn(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                    string
+		failingFirst, cutSecond string
+		want                    delivery.CommitPullHold
+		asks                    int
+	}{
+		{
+			name:         "the deadline cuts the commits of the open pull request the read rests on while a closed one's answer 502, so the claim is released",
+			failingFirst: parityClosedPullTitled(63, unheadedCommit, "Tidy the build"),
+			cutSecond:    parityOpenPullTitled(62, pastHeadCommit, "Tidy the build"),
+			want:         delivery.CommitPullUnheld, asks: 1,
+		},
+		{
+			name:         "the commits of the open pull request the read rests on answer 502 while the deadline cuts a closed one's, so the claim fails",
+			failingFirst: parityOpenPullTitled(62, pastHeadCommit, "Tidy the build"),
+			cutSecond:    parityClosedPullTitled(63, unheadedCommit, "Tidy the build"),
+			want:         delivery.CommitPullFailed, asks: 0,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			clock := clocktest.New(time.Now().UTC().Truncate(time.Second))
+			rig, _ := newDiscoveryIssue(t, fixtureAppPEM(t), false, func(options *testServerOptions) {
+				options.clock = clock
+			})
+			rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+			pulls := pullsKey(parityRepo, unheadedCommit)
+			rig.github.answer(pulls, discoveryAnswered("["+row.failingFirst+","+row.cutSecond+"]"))
+			failing, cutting := messagesKey(parityRepo, 63), messagesKey(parityRepo, 62)
+			if row.want == delivery.CommitPullFailed {
+				failing, cutting = cutting, failing
+			}
+			rig.github.answer(failing, discoveryBadGateway)
+			reading := holdFirstAskUntilItEnds(t, rig, cutting)
+			response := rig.start(t, t.Context(), discoveryWriter)
+			testwait.Receive(t, "the read of the second pull request's commits to reach GitHub", reading)
+			clock.Advance(resultsGitHubTimeout)
+			cut := rig.finish(t, testwait.Receive(t, "the read cut at its GitHub deadline", response), discoveryWriter,
+				"the read whose deadline cut one pull request's commits beside another's 502")
+			rig.wantStands(t, cut, "k1", passAtUnheaded, notKnownResult)
+			if stored := headRowsOf(t, rig, 62, 63); stored != 0 {
+				t.Errorf("the cut read stored %d rows of pull requests 62 and 63, want none", stored)
+			}
+			wantClaim(t, rig, row.want, "the failure of the open pull request's commits decides the claim")
+			_, asked := rig.read(t, discoveryWriter, "a later read in the process")
+			wantAsked(t, asked, pulls, row.asks)
+		})
+	}
+}
+
+func TestARecordedResultsReadThroughEndsAtItsGitHubDeadline(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(time.Now().UTC().Truncate(time.Second))
+	rig, _ := newDiscoveryIssue(t, fixtureAppPEM(t), false, func(options *testServerOptions) {
+		options.clock = clock
+	})
+	reading := holdFirstAskUntilItEnds(t, rig, pullsKey(parityRepo, unheadedCommit))
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/results", resultBody("k1", "pass", unheadedCommit, nil), "alice")
+	recorded := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		rig.stack.rig.handler.ServeHTTP(response, request)
+		recorded <- response
+	}()
+	testwait.Receive(t, "the record's read-through to ask GitHub for the commit's pull requests", reading)
+	deadline := clock.Now().Add(resultsGitHubTimeout)
+	if !slices.ContainsFunc(clock.Armed(), deadline.Equal) {
+		t.Fatalf("the record's read-through asks GitHub under no deadline at %s; the clock holds %v", deadline, clock.Armed())
+	}
+	clock.Advance(resultsGitHubTimeout)
+	if response := testwait.Receive(t, "the record to answer once its read-through's GitHub deadline passed", recorded); response.Code != http.StatusCreated {
+		t.Fatalf("record at %s: status=%d body=%s", unheadedCommit, response.Code, response.Body.String())
+	}
+}
+
+func holdFirstAskUntilItEnds(t *testing.T, rig *discoveryRig, key string) <-chan struct{} {
+	t.Helper()
+	arrived := make(chan struct{})
+	var first sync.Once
+	rig.github.holds(func(_ http.ResponseWriter, r *http.Request, asked string) bool {
+		held := false
+		if asked == key {
+			first.Do(func() { held = true; close(arrived) })
+		}
+		if !held {
+			return false
+		}
+		select {
+		case <-r.Context().Done():
+		case <-t.Context().Done():
+		}
+		return true
+	})
+	return arrived
+}
+
+func parityClosedPullTitled(number int, head, title string) string {
+	return fmt.Sprintf(`{"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
+		"state":"closed","merged":false,"updated_at":%q,
+		"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}`,
+		number, title, parityRepo, number, parityPullUpdatedAt, head, parityRepo)
+}
+
+func wantClaim(t *testing.T, rig *discoveryRig, want delivery.CommitPullHold, why string) {
+	t.Helper()
+	if held := rig.served.commitPulls.Held(parityRepo, unheadedCommit, rig.clock.now()); held != want {
+		t.Errorf("the cut read left the commit's claim %v, want %v: %s", held, want, why)
+	}
+}
+
+func wantNoAnsweredRecord(t *testing.T, rig *discoveryRig) {
+	t.Helper()
+	answered, err := delivery.AnsweredCommitPulls(t.Context(), rig.stack.rig.database.Pool, []string{unheadedCommit}, rig.clock.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answered) != 0 {
+		t.Errorf("the cut read left answered records %v for every process, want none", answered)
+	}
+}
+
+func headRowsOf(t *testing.T, rig *discoveryRig, numbers ...int) int {
+	t.Helper()
+	var count int
+	if err := rig.stack.rig.database.Pool.QueryRow(t.Context(),
+		`select count(*) from pull_request_heads where repo = $1 and number = any($2)`, parityRepo, numbers).Scan(&count); err != nil {
+		t.Fatalf("count the rows of pull requests %v: %v", numbers, err)
+	}
+	return count
+}

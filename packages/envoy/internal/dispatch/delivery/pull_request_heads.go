@@ -296,8 +296,8 @@ func markHeadNotStored(err error) error {
 //
 // The reconcile's refresh (RefreshPullRequestHead) stamps every other read it makes, one whose
 // commit list GitHub refused for good included (a status that is no outage, a page past
-// commitPageLimit, a page that does not decode, a repository the App cannot read:
-// commitReadRefusedForGood): such a row keeps the issue it holds, under the current rule, and
+// commitPageLimit, a page that does not decode, a comparison past its pages, a repository the App
+// cannot read: commitReadRefusedForGood): such a row keeps the issue it holds, under the current rule, and
 // does not come back every pass. A commit list GitHub failed to return now (any failure but
 // those, such as an outage status, a timeout or a broken connection) leaves the row incomplete
 // and unread instead, keeping its issue and its rule, so the next pass reads it again, as the
@@ -2130,8 +2130,9 @@ func (r *headAttributionResult) refuseCommitRead() {
 func commitReadRefusedForGood(err error) bool {
 	var refused *githubapp.StatusError
 	var tooLarge *githubapp.ResponseTooLargeError
+	var capped githubapp.PageLimitError
 	switch {
-	case RepositoryUnreadable(err), errors.Is(err, githubapp.ErrCommitPageUndecodable), errors.As(err, &tooLarge):
+	case RepositoryUnreadable(err), errors.Is(err, githubapp.ErrCommitPageUndecodable), errors.As(err, &tooLarge), errors.As(err, &capped):
 		return true
 	case errors.As(err, &refused):
 		return !httpoutage.Is(refused.Status)
@@ -2457,10 +2458,11 @@ func heldHeadRepository(payload pullRequestPayload, heldTo, pullRepo string) str
 // envelope's row it could not complete; the refresh returns nil, since attributeHead noted the
 // failure on the pass's attempt, and the merge window gets only its delayed link read for such an
 // open row (freshPullRequestHead). A commit list GitHub refuses for good (a status that is no
-// outage, a page past commitPageLimit, a page that does not decode, a repository the App cannot
-// read) stamps the row under the current rule, and that write, being incomplete, leaves the issue
-// the row holds standing, so the row is not read again at every pass; a later write that leaves
-// it unread (UpsertPullRequestHead), an event or a link change, has it read again.
+// outage, a page past commitPageLimit, a page that does not decode, a comparison past its pages, a
+// repository the App cannot read) stamps the row under the current rule, and that write, being
+// incomplete, leaves the issue the row holds standing, so the row is not read again at every pass;
+// a later write that leaves it unread (UpsertPullRequestHead), an event or a link change, has it
+// read again.
 //
 // repoFull is the key ListStalePullRequestHeads read off the row: the token is minted for it, the
 // attribution holds the pull request's issue to it, and the row is written under it as it is

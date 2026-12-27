@@ -716,8 +716,18 @@ func TestTwoListenerRecordFailuresBothReachTheirChecks(t *testing.T) {
 
 	read := readResults(t, handler, issue)
 	for _, id := range []string{"c1", "c2"} {
-		if ci := checkOf(t, read, id).CI; ci == nil || ci.State != model.CIStateUnread {
+		ci := checkOf(t, read, id).CI
+		if ci == nil || ci.State != model.CIStateUnread {
 			t.Fatalf("%s CI = %+v, want unread", id, ci)
+		}
+		named := 0
+		for _, failure := range records.errs {
+			if strings.Contains(ci.Detail, failure.Error()) {
+				named++
+			}
+		}
+		if named > 1 || id == "c2" && named != 1 {
+			t.Errorf("%s's detail %q names %d of the listener record failures, want the first alone", id, ci.Detail, named)
 		}
 	}
 	got := map[float64][]string{}

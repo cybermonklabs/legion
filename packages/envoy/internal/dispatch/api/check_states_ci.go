@@ -223,7 +223,7 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		for _, name := range names {
 			selected[name] = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: detail}
 		}
-		bucket := headCIRecordsOf(reads, nil)
+		bucket := headCIRecordsOf(reads, nil, nil)
 		answers, bridgeErr := read.answers(ctx, head, false, &bucket, selected, byID, nil)
 		return answers, expiry, ciWholeReads{}, bridgeErr
 	}
@@ -244,7 +244,7 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 			whole.ask = append(whole.ask, row)
 		}
 	}
-	bucket := headCIRecordsOf(reads, nil)
+	bucket := headCIRecordsOf(reads, nil, nil)
 	var failures map[string]cichecks.FailedRuns
 	if read.current && recorded.RunsWhole {
 		input, _ := ciRecordedSelectionInput(recorded, head.ciMap, names, read.current, read.at)
@@ -359,17 +359,10 @@ type ciRecordFailure struct {
 }
 
 func ciRecordFailureErr(failures []ciRecordFailure) error {
-	switch len(failures) {
-	case 0:
+	if len(failures) == 0 {
 		return nil
-	case 1:
-		return failures[0].err
 	}
-	errs := make([]error, len(failures))
-	for index, failure := range failures {
-		errs[index] = failure.err
-	}
-	return errors.Join(errs...)
+	return failures[0].err
 }
 
 func readCIRecords(ctx context.Context, records delivery.CIRecords, owner, repo string, numbers []int, sha string) ([]ciRecordRead, []ciRecordFailure) {

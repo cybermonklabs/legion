@@ -376,13 +376,13 @@ func readHeadCIRecords(ctx context.Context, records delivery.CIRecords, head che
 		}
 	}
 	reads, failures := readCIRecords(ctx, records, owner, repo, numbers, head.sha)
-	return headCIRecordsOf(reads, failures)
+	return headCIRecordsOf(reads, failures, ciRecordFailureErr(failures))
 }
 
-func headCIRecordsOf(reads []ciRecordRead, failures []ciRecordFailure) headCIRecords {
-	if len(failures) > 0 {
+func headCIRecordsOf(reads []ciRecordRead, failures []ciRecordFailure, err error) headCIRecords {
+	if err != nil {
 		return headCIRecords{
-			problem:  fmt.Sprintf("Dispatch could not read the listener's CI record: %v.", ciRecordFailureErr(failures)),
+			problem:  fmt.Sprintf("Dispatch could not read the listener's CI record: %v.", err),
 			failures: failures,
 		}
 	}

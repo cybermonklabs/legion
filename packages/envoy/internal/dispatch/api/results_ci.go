@@ -332,7 +332,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			case at.skipped:
 				continue
 			case at.mapErr != nil:
-				reader.metCIHead(p.check.BlockID, dependencyCIMap, head, at.mapErr)
+				reader.ciFailed(p.check.BlockID, readCause{key: causeKey{dependency: dependencyCIMaps}, err: at.mapErr})
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
 					ciMapUnreadDetail(head, at.mapErr), words)
 			case at.read.err != nil:
@@ -559,7 +559,7 @@ func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, 
 		owner, repo, splitErr := refs.SplitGitHubRepo(head.Repo)
 		if splitErr != nil {
 			recordFailures = []ciRecordFailure{{number: head.Number, err: splitErr}}
-			bucket = headCIRecordsOf(nil, recordFailures)
+			bucket = headCIRecordsOf(nil, recordFailures, splitErr)
 		} else {
 			gate.noteRecords(owner, repo, numbers, head.HeadSHA)
 			if s.deps.CIRecords == nil {
@@ -571,7 +571,8 @@ func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, 
 					recorded = ciRecordedHeadOf(reads)
 				}
 				extra, extraFailures := readCIRecords(ctx, s.deps.CIRecords, owner, repo, numbers[len(pulls.numbers):], head.HeadSHA)
-				bucket = headCIRecordsOf(append(reads, extra...), slices.Concat(recordFailures, extraFailures))
+				bucket = headCIRecordsOf(append(reads, extra...), slices.Concat(recordFailures, extraFailures),
+					errors.Join(ciRecordFailureErr(recordFailures), ciRecordFailureErr(extraFailures)))
 			}
 		}
 		at.bucket = &bucket
@@ -661,7 +662,8 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 			recorded = ciRecordedHeadOf(recordReads)
 		}
 		extra, extraFailures := readCIRecords(ctx, s.deps.CIRecords, owner, repo, numbers[len(pulls.numbers):], head.HeadSHA)
-		bucket := headCIRecordsOf(append(recordReads, extra...), slices.Concat(recordFailures, extraFailures))
+		bucket := headCIRecordsOf(append(recordReads, extra...), slices.Concat(recordFailures, extraFailures),
+			errors.Join(ciRecordFailureErr(recordFailures), ciRecordFailureErr(extraFailures)))
 		atHeads[index].bucket = &bucket
 		atHeads[index].listenerFailures = recordFailures
 		answers := cichecks.Select(cichecks.Head{

@@ -494,6 +494,47 @@ func TestTheReconcileFillsTheReadInputsOfARowWrittenBeforeThem(t *testing.T) {
 	}
 }
 
+// TestACompareOfMoreCommitsThanItsPagesHoldIsRefusedForGood: #N's commit list is of another head,
+// xb after a force-push, so the refresh reads x's own commits through GitHub's compare of the base
+// and x, which counts more commits than maxCommitPages pages hold. GitHub answers that compare the
+// same way at every pass, so the refresh stamps the row read and the next pass neither offers the
+// row nor compares again.
+func TestACompareOfMoreCommitsThanItsPagesHoldIsRefusedForGood(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedGadgetsIssue(t, ctx, pool, 1)
+	const number = 66
+	fake := newFakeGitHub(t)
+	fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, headReadPullJSON(number, false))
+	})
+	fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d/commits", number), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{headReadCommit(headReadXB, "feat: other work")})
+	})
+	page := make([]any, 100)
+	for index := range page {
+		page[index] = headReadCommit(fmt.Sprintf("%040x", index+1), "feat: start")
+	}
+	var compares atomic.Int32
+	fake.handle("GET /repos/acme/gadgets/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
+		compares.Add(1)
+		mustEncode(t, w, map[string]any{"total_commits": maxCommitPages*len(page) + 1, "commits": page})
+	})
+	client := fake.newTestClient()
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", number, time.Now()); err != nil {
+		t.Fatalf("refresh #%d: %v", number, err)
+	}
+	if got := readHead(t, ctx, pool, "acme/gadgets", number); got.CheckedAt == nil {
+		t.Errorf("#%d's refresh, refused a compare past %d pages, left the row unread, want it read: GitHub refuses that compare at every pass", number, maxCommitPages)
+	}
+	if err := NewReconcile(pool, client, events.NewBroker(), NewAttributor()).reconcilePullRequestHeads(ctx, time.Now()); err != nil {
+		t.Fatalf("the reconcile's pass of the head rows: %v", err)
+	}
+	if got := compares.Load(); got != 1 {
+		t.Errorf("GitHub was asked %d times to compare main with x, want once: a compare past its pages is refused for good", got)
+	}
+}
+
 // TestBodyInputsOfAnotherParserVersionReadAsNone: a cut envelope whose body inputs a listener of
 // this build's parser read (version 1) is attributed from them; one whose inputs name another
 // version is written as an envelope that carries none, unread for the reconcile, since Dispatch

@@ -182,13 +182,24 @@ func askRetryableGitHubPage(ctx context.Context, waits pageClock, ask func(conte
 		asked, held := githubreads.Hold(call)
 		body, status, header, canRetry, err := ask(asked)
 		release()
-		if canRetry && retryGitHubPage(call, attempt, status, err) && waits.Sleep(call, githubPageBackoff.Ceiling(attempt)) == nil {
-			held.Drop()
-			continue
+		if canRetry && retryGitHubPage(call, attempt, status, err) {
+			waited := waits.Sleep(call, githubPageBackoff.Ceiling(attempt))
+			if waited == nil {
+				held.Drop()
+				continue
+			}
+			err = retryWaitEnded(status, err, waited)
 		}
 		held.Keep()
 		return body, status, header, done(err)
 	}
+}
+
+func retryWaitEnded(status int, err, waited error) error {
+	if err != nil {
+		return fmt.Errorf("the wait to try again after %w ended: %w", err, waited)
+	}
+	return fmt.Errorf("the wait to try again after HTTP %d ended: %w", status, waited)
 }
 
 func retryGitHubPage(ctx context.Context, attempt, status int, err error) bool {

@@ -22,6 +22,12 @@ func EarlierReadOf(ctx context.Context, at time.Time, err error) EarlierRead {
 	return EarlierRead{By: ReadIDOf(ctx), At: at, Cause: causeText(err)}
 }
 
+// Failing is r naming err, one failure of that read, as its Cause.
+func (r EarlierRead) Failing(err error) EarlierRead {
+	r.Cause = causeText(err)
+	return r
+}
+
 func causeText(err error) string {
 	if err == nil {
 		return ""

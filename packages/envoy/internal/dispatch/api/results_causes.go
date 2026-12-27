@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -23,7 +25,7 @@ const (
 	dependencyCheckRuns          = "a head's check runs"
 	dependencyListenerRecord     = "the listener's CI record of a head"
 	dependencyCIRecord           = "Dispatch's CI record of a head"
-	dependencyCIMap              = "the CI check map of a repository"
+	dependencyCIMaps             = "the CI checks maps of the read's repositories"
 	dependencyIssueRepository    = "the repository an issue resolves to"
 	dependencyIssueHeads         = "the pull request heads of an issue"
 	dependencyIssueMerges        = "the merges of an issue"
@@ -100,9 +102,42 @@ func (c readCause) attrs(checks []string) []any {
 	return append(attrs, "earlier_at", earlier.Read.At, "earlier_error", earlier.Read.Cause)
 }
 
-func cutByTheDeadline(causes []readCause) bool {
-	return len(causes) > 0 && !slices.ContainsFunc(causes, func(cause readCause) bool {
-		return !errors.Is(cause.err, errResultsGitHubDeadline)
+type commitPullsVerdict struct {
+	cut, failed, deadlineFailed bool
+	failing                     error
+}
+
+func judgeCommitPulls(ctx context.Context, sha, issue string, pulls delivery.CommitPulls, readErr error) commitPullsVerdict {
+	verdict := commitPullsVerdict{cut: cutByTheDeadline(ctx, pulls, readErr)}
+	if readErr != nil {
+		verdict.failed, verdict.deadlineFailed, verdict.failing = true, delivery.CutByGitHubDeadline(ctx, readErr), readErr
+		return verdict
+	}
+	verdict.deadlineFailed = true
+	for _, head := range pulls.Heads {
+		if !unattributedPastHead(head, sha, issue) {
+			continue
+		}
+		verdict.failed = true
+		index := slices.IndexFunc(pulls.Failures, func(failure delivery.PullRequestReadFailure) bool {
+			return failure.Number == head.Number && strings.EqualFold(failure.Repo, head.Repo)
+		})
+		if index < 0 {
+			verdict.deadlineFailed = false
+			continue
+		}
+		verdict.deadlineFailed = verdict.deadlineFailed && pulls.Failures[index].CutByDeadline
+		if verdict.failing == nil {
+			verdict.failing = pulls.Failures[index].Err
+		}
+	}
+	verdict.deadlineFailed = verdict.failed && verdict.deadlineFailed
+	return verdict
+}
+
+func cutByTheDeadline(ctx context.Context, pulls delivery.CommitPulls, readErr error) bool {
+	return delivery.CutByGitHubDeadline(ctx, readErr) || slices.ContainsFunc(pulls.Failures, func(failure delivery.PullRequestReadFailure) bool {
+		return failure.CutByDeadline
 	})
 }
 

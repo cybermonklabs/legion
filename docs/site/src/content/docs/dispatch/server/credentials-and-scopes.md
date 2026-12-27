@@ -209,12 +209,12 @@ a read-only token's read of it asks GitHub exactly what a writer's read made at 
 Nor does it ask for a whole read, which a writer's read in legacy serving asks for at each open pull request's current head where it lists a GitHub Actions run of a check's name (any name a check asks for or maps through `.dispatch/ci-checks.yaml`) whose suite has no run in the listener's CI record (`pull_request_heads.ci_read_whole_sha`, `delivery.RequestCIWholeReads`, one statement for every such head of the read and no GitHub request).
 In event serving, both read each check CI proves from Dispatch's [CI record](/legion/dispatch/server/ci-intake/), without listing check runs at GitHub or writing to that record.
 In [legacy serving](/legion/dispatch/server/ci-lane/), both list the head's check runs from GitHub.
-It reads the writer's commit-pull claims and default-branch cache without changing them, then uses its own GitHub answers for the rest of the request.
+It reads the writer's commit-pull claims and default-branch cache without changing them, then uses its own GitHub answers for the rest of the request, but where it joins a writer's registered fetch (below), whose answer it takes.
 The GitHub client still caches installation tokens.
 The REST transport records a limit GitHub answers in `github_rate_limits` for every process (`githubapp.Client.recordRESTLimit`).
 So every read at the present time asks GitHub what a writer's read at that moment asks.
 For each result commit whose plan finds no stored head, claim, settlement or hold, the request makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`), unless a writer's planned fetch of that repository and commit is already registered on the same server process (`internal/dispatch/api/results_fetch_join.go`).
-In that case the request, after its own authorization check, joins the registered fetch within its own context instead of asking GitHub; read-only callers may join an existing writer flight but never lead one, waiters cancel none of the leader's work, separate server processes do not join, and a flight cut by cancellation or its deadline answers no waiter so the waiter asks GitHub itself.
+In that case the request, after its own authorization check, joins the registered fetch within its own context instead of asking GitHub; read-only callers may join an existing writer flight but never lead one, waiters cancel none of the leader's work, separate server processes do not join, and a fetch that its caller's end or its GitHub deadline cut, in any of its GitHub calls, answers no waiter, which reads the pair itself.
 It follows each next page GitHub names, up to 10 pages of 30 results (`delivery.commitPullPages`), each page read within 16 MiB (`githubapp.CommitPullRequestsResponseLimit`).
 A page past that bound fails the pulls read, so its commit reads as unknown, never as a commit no pull request heads.
 For each pull request that read names, Dispatch reads commit messages only for a head in the pull request's own repository.
@@ -247,11 +247,11 @@ While the hold lasts, the REST transport refuses calls with that installation to
 The App's own installation lookups and token mints use the separate `app` scope.
 While it holds, a results read cannot read the repository or a commit's pull requests, which is a failed discovery:
 each check it could change reads `unknown` for `read_failed`, never another commit (`GET /api/v1/issues/{key}/results`, described in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
-A failed read of the repository holds no later read off GitHub, so the next read asks again, while a writer's nondeadline failed ask of a commit's pull requests ends its claim failed for five minutes (`delivery.CommitPullReadStaleAfter`), during which a read of that commit asks GitHub nothing and reads its discovery as failed.
-An ask cut solely by the read's 40-second GitHub-only deadline releases its claim instead of suppressing later healthy reads, while a nondeadline failure that occurred before the deadline keeps its failure classification.
+A failed read of the repository holds no later read off GitHub, so the next read asks again, while a writer's failed ask of a commit's pull requests that the read's 40-second GitHub-only deadline did not cut ends its claim failed, and until the claim's five minutes end (`delivery.CommitPullReadStaleAfter`) a read of that commit asks GitHub nothing and reads its discovery as failed.
+A discovery that deadline cut stores nothing and releases its claim, unless a failure the deadline did not cause failed it.
 In legacy serving, check-run listings also obey their 10-second shared deadline and take slots from the results call pool; an unreadable listing leaves the check `unread` (`github_unreadable`), while event serving reads Dispatch's CI record without GitHub calls.
 The legacy CI reconcile and the [CI-results repair](/legion/dispatch/server/ci-results-repair/) stop at the applicable limit, and GitHub reads during delivery reconcile are refused.
-No cap bounds how many reads a read-only caller makes; its reads share the same eight results computation slots per server and the same process-wide pool of 64 concurrent GitHub calls (32 per read) as a writer's results reads.
+No cap bounds how many reads a read-only caller makes; its reads share the same eight results computation slots per server and the same process-wide pool of 64 concurrent GitHub calls (32 per read), which every call but a token mint or an installation lookup takes, as a writer's results reads.
 The undo is to end the poll, or to end the read-only token, by its kind:
 
 - A personal token: `DELETE /api/v1/me/agent-tokens/{id}`, after which the server answers `401 TOKEN_REVOKED` (`revokeAgentToken` and `personalTokenActor`, `internal/dispatch/api/agent_tokens.go`).
