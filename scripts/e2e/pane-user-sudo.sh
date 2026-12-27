@@ -137,8 +137,30 @@ the_go_row() {
   observed "$(grep -m1 "^--- PASS: $name (" "$log") (go test -v -count=1 -run '^($name)\$' ./$package/)"
 }
 
+the_shim_stops() {
+  local claim=$1 stub=$2 pane_pid pane_start pane said started elapsed grace_ms=$((stop_grace * 1000))
+  pane_pid=$(pane_rig_pane_pid "$claim") || fail "the pane of the claim $claim is gone"
+  pane_start=$(proc_start "$pane_pid")
+  pane=$(pane_rig_at "$(pane_rig_claim "$claim")" locator.tmux.pane)
+  said=$evidence/logs/pane-$claim.log
+  : >"$said"
+  TMUX_TMPDIR=$tmux_tmpdir tmux -L "$daemon_socket" pipe-pane -o -t "$pane" "cat >>$(printf '%q' "$said")" ||
+    fail "the output of the pane $pane of $claim could not be sent to $said"
+  started=$(date +%s%3N)
+  pane_rig_stop "$claim"
+  elapsed=$(($(date +%s%3N) - started))
+  # shellcheck disable=SC2034 # until_true (lib/rig.sh) runs it when a wait below gives up
+  timeout_hook=what_the_stop_left
+  until_true 60 "the pane of the claim $claim to be gone" pane_user_box_gone "$pane_pid" "$pane_start"
+  [ "$elapsed" -lt "$grace_ms" ] ||
+    fail "the stop of $claim took ${elapsed}ms, the whole of its ${grace_ms}ms stop grace: its shim did not kill its process tree"
+  until_true 10 "the shim of $claim to have said in its pane, whose output is $said, that it stops the process tree on the daemon's shutdown" \
+    grep -qsF "[worker-shim] the daemon's shutdown: stopping the worker's process tree" "$said"
+  observed "the stop of $claim returned in ${elapsed}ms, inside its ${grace_ms}ms stop grace, and its pane's process $pane_pid is gone: ${stub}its shim said that it stops the process tree on the daemon's shutdown"
+}
+
 the_run() {
-  local report claim token first second started elapsed grace_ms stub_pid ignored pane said
+  local report claim token first second stub_pid ignored
   pane_user_box_daemon pane-user-sudo pane-user-sudo "${PANE_USER_SUDO_EVIDENCE_DIR:-}" \
     "worker_stop_timeout_seconds: $stop_grace"
 
@@ -174,46 +196,19 @@ the_run() {
   pass
 
   begin the-first-claim-is-stopped
-  first_pane=$(pane_rig_pane_pid "$first") || fail "the pane of the claim $first is gone"
-  first_start=$(proc_start "$first_pane")
-  grace_ms=$((stop_grace * 1000))
-  started=$(date +%s%3N)
-  pane_rig_stop "$first"
-  elapsed=$(($(date +%s%3N) - started))
-  # shellcheck disable=SC2034 # until_true (lib/rig.sh) runs it when a wait below gives up
-  timeout_hook=what_the_stop_left
-  until_true 60 "the pane of the claim $first to be gone" pane_user_box_gone "$first_pane" "$first_start"
-  [ "$elapsed" -lt "$grace_ms" ] ||
-    fail "the stop of $first took ${elapsed}ms, the whole of its ${grace_ms}ms stop grace: its agent did not end on the daemon's shutdown frame"
-  observed "the stop of $first returned in ${elapsed}ms, inside its ${grace_ms}ms stop grace, and its pane's process $first_pane is gone: the shutdown frame the daemon sent on that claim's connection ended its agent"
+  the_shim_stops "$first" ""
   pass
 
   begin the-second-claim-is-killed
-  second_pane=$(pane_rig_pane_pid "$second") || fail "the pane of the claim $second is gone"
-  second_start=$(proc_start "$second_pane")
   stub_pid=$(pane_rig_at "$(pane_rig_report "$second")" pid)
   ignored=$(awk '$1 == "SigIgn:" { print $2 }' "/proc/$stub_pid/status") ||
     fail "the signals that the stub of $second, pid $stub_pid, ignores could not be read"
   ((0x$ignored & 1 << 14)) ||
     fail "the stub of $second, pid $stub_pid, does not ignore SIGTERM: its SigIgn is $ignored"
-  pane=$(pane_rig_at "$(pane_rig_claim "$second")" locator.tmux.pane)
-  said=$evidence/logs/pane-$second.log
-  : >"$said"
-  TMUX_TMPDIR=$tmux_tmpdir tmux -L "$daemon_socket" pipe-pane -o -t "$pane" "cat >>'$said'" ||
-    fail "the output of the pane $pane of $second could not be sent to $said"
-  started=$(date +%s%3N)
-  pane_rig_stop "$second"
-  elapsed=$(($(date +%s%3N) - started))
-  until_true 60 "the pane of the claim $second to be gone" pane_user_box_gone "$second_pane" "$second_start"
-  [ "$elapsed" -lt "$grace_ms" ] ||
-    fail "the stop of $second took ${elapsed}ms, the whole of its ${grace_ms}ms stop grace: its stub ignores SIGTERM and the end of its input, and its shim did not kill its process tree"
-  until_true 10 "the shim of $second to have said in its pane, whose output is $said, that it stops the process tree on the daemon's shutdown" \
-    grep -qsF "[worker-shim] the daemon's shutdown: stopping the worker's process tree" "$said"
-  observed "the stop of $second returned in ${elapsed}ms, inside its ${grace_ms}ms stop grace, and its pane's process $second_pane is gone: its stub ignored SIGTERM and the end of its input, and its shim said that it stops the process tree on the daemon's shutdown"
+  the_shim_stops "$second" "its stub ignored SIGTERM and the end of its input, and "
   pass
 
   begin the-pane-user-has-nothing-left
-  elapsed=
   pane_rig_close "$token"
   until_true 120 "every process of the pane user $pane_account to be gone" pane_user_box_nothing_left
   observed "with the tree closed, ps -u $pane_account lists no process at all"
