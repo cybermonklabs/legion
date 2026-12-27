@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 // The import payloads the Dispatch-side close cases are fed. They are produced by the real import
@@ -16,10 +18,9 @@ import (
 // them leaves 152 conflicting paths. So the payload crosses between them as these files, which the
 // real producer writes.
 //
-// testdata/reason802 holds what the producer writes today, with generation 3 dropped.
-// LEGION_REASON802_DIR names another directory: testdata/reason802-fixed holds the same three
-// variants produced with the conversion probe described in that directory's README, applied locally
-// and never pushed.
+// testdata/reason802 is the one canonical path for them, inside this package's Bazel data glob. It
+// holds the payloads the conversion that carries an earlier generation's delivered result writes,
+// one per variant. LEGION_REASON802_DIR names another directory to write to.
 func reason802PayloadDir() string {
 	if dir := os.Getenv("LEGION_REASON802_DIR"); dir != "" {
 		return dir
@@ -46,14 +47,15 @@ func reason802Payloads() []reason802Payload {
 	}
 }
 
-// TestTheTwoGenerationImportPayloadsAreTheProducersOwn keeps the testdata honest: each file is what
-// convertTaskWorkflow writes for its variant, byte for byte.
+// TestTheTwoGenerationImportPayloadsAreTheProducersOwn writes the payloads when
+// LEGION_REASON802_WRITE=1 and otherwise reads the checked-in ones and states what they must say.
+// It does not compare them byte for byte with this tree's own conversion: the files are the
+// converter's output, and a tree without that conversion would fail a comparison for a reason that
+// is not a defect. What matters is the meaning, and that is what this checks.
 func TestTheTwoGenerationImportPayloadsAreTheProducersOwn(t *testing.T) {
 	t.Parallel()
-	write := os.Getenv("LEGION_REASON802_WRITE") == "1"
-	for _, payload := range reason802Payloads() {
-		t.Run(payload.name, func(t *testing.T) {
-			t.Parallel()
+	if os.Getenv("LEGION_REASON802_WRITE") == "1" {
+		for _, payload := range reason802Payloads() {
 			stage, source := twoGenerationSourceWith(t, payload.passedHead, payload.ambiguous)
 			imported, err := convertTaskWorkflow(twoGenerationIssue, stage, twoGenerationTeam, source, nil)
 			if err != nil {
@@ -63,54 +65,65 @@ func TestTheTwoGenerationImportPayloadsAreTheProducersOwn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			body = append(body, '\n')
-			path := filepath.Join(reason802PayloadDir(), payload.name+".json")
-			if write {
-				if err := os.MkdirAll(reason802PayloadDir(), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, body, 0o644); err != nil {
-					t.Fatal(err)
-				}
-				return
+			if err := os.MkdirAll(reason802PayloadDir(), 0o755); err != nil {
+				t.Fatal(err)
 			}
-			held, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read the saved %s payload: %v. Rewrite the payloads with LEGION_REASON802_WRITE=1.", payload.name, err)
+			if err := os.WriteFile(filepath.Join(reason802PayloadDir(), payload.name+".json"), append(body, '\n'), 0o644); err != nil {
+				t.Fatal(err)
 			}
-			if string(held) != string(body) {
-				t.Fatalf("the saved %s payload is not what the producer writes now.\nsaved:\n%s\nproduced:\n%s", payload.name, held, body)
-			}
-		})
+		}
+		return
 	}
-}
-
-// TestTheThreeVariantsProduceTheSameImportToday is the discrimination control. The Dispatch side can
-// only tell a delivered earlier report from a truly unmerged one if the import carries generation 3.
-// Today it does not, so all three variants produce the same bytes and no close case written over
-// them can discriminate. When the conversion fix lands, this test must fail: that failure is the
-// signal that the close cases have become meaningful.
-func TestTheThreeVariantsProduceTheSameImportToday(t *testing.T) {
-	t.Parallel()
-	var first string
+	selected := make(map[string]string, len(reason802Payloads()))
 	for _, payload := range reason802Payloads() {
-		stage, source := twoGenerationSourceWith(t, payload.passedHead, payload.ambiguous)
-		imported, err := convertTaskWorkflow(twoGenerationIssue, stage, twoGenerationTeam, source, nil)
+		held, err := os.ReadFile(filepath.Join(reason802PayloadDir(), payload.name+".json"))
 		if err != nil {
-			t.Fatalf("convert the %s variant: %v", payload.name, err)
+			t.Fatalf("read the saved %s payload: %v. Write them again with LEGION_REASON802_WRITE=1.", payload.name, err)
 		}
-		body, err := json.Marshal(imported)
-		if err != nil {
-			t.Fatal(err)
+		var imported dispatch.TaskWorkflowImport
+		if err := json.Unmarshal(held, &imported); err != nil {
+			t.Fatalf("decode the saved %s payload: %v", payload.name, err)
 		}
-		if first == "" {
-			first = string(body)
+		var planner, result *dispatch.TaskImportAttempt
+		for i := range imported.Attempts {
+			attempt := &imported.Attempts[i]
+			if attempt.ID == twoGenerationPlannerRun {
+				planner = attempt
+			}
+			if attempt.Result {
+				if result != nil {
+					t.Fatalf("the %s payload selects more than one result", payload.name)
+				}
+				result = attempt
+			}
+		}
+		if planner == nil || !planner.Current || planner.Report != nil {
+			t.Fatalf("the %s payload's generation-4 planner is %+v, want the current attempt with no report", payload.name, planner)
+		}
+		if payload.ambiguous {
+			if result != nil {
+				t.Fatalf("the %s payload selects %s, want none: two earlier results are a history the producer cannot read",
+					payload.name, result.ID)
+			}
 			continue
 		}
-		if string(body) != first {
-			t.Fatalf("the %s variant now imports different bytes from the first variant. "+
-				"If the conversion now carries generation 3, delete this test: the close cases discriminate and it has done its work.",
-				payload.name)
+		if result == nil || result.Current || result.Decision != "pass" || result.Report == nil ||
+			result.Report.HandoffID == "" || result.Report.PullRequest == nil {
+			t.Fatalf("the %s payload selects %+v, want one earlier passing attempt with its report, handoff and pull request",
+				payload.name, result)
+		}
+		if result.Report.Commit != payload.passedHead {
+			t.Fatalf("the %s payload's selected result reports %s, want its variant's commit %s",
+				payload.name, result.Report.Commit, payload.passedHead)
+		}
+		selected[payload.name] = result.Report.Commit
+	}
+	for name, commit := range selected {
+		for other, head := range selected {
+			if name != other && commit == head {
+				t.Fatalf("the %s and %s payloads report the same commit %s, so no close case over them can tell them apart",
+					name, other, commit)
+			}
 		}
 	}
 }

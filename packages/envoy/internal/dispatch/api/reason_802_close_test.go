@@ -168,19 +168,19 @@ func (rig reason802Rig) endPlanner(t *testing.T) {
 // INFRA-9633's shape, three ways.
 func TestTheEarlierProvenResultStandsOnlyWhenTheNoWorkPlannerEnds(t *testing.T) {
 	t.Run("the current head closes once the planner has ended", func(t *testing.T) {
-		rig := newReason802Rig(t, "reason802-produced", "current-head", false)
+		rig := newReason802Rig(t, "reason802", "current-head", false)
 		wantCloseRefused(t, rig.close(t), apicode.CloseDeliveryMissing, rig.task)
 		rig.endPlanner(t)
 		wantClosed(t, rig.close(t), closeOutcomeClosed)
 	})
 	t.Run("a truly unmerged earlier head stays refused", func(t *testing.T) {
-		rig := newReason802Rig(t, "reason802-produced", "unmerged", false)
+		rig := newReason802Rig(t, "reason802", "unmerged", false)
 		wantCloseRefused(t, rig.close(t), apicode.CloseDeliveryMissing, rig.task)
 		rig.endPlanner(t)
 		wantCloseRefused(t, rig.close(t), apicode.CloseDeliveryMissing, rig.task)
 	})
 	t.Run("the genuinely later attempt displaces the result until it ends", func(t *testing.T) {
-		rig := newReason802Rig(t, "reason802-produced", "current-head", false)
+		rig := newReason802Rig(t, "reason802", "current-head", false)
 		// Generation 4's planner is a real later attempt of the same task, and it holds the slot. The
 		// reader takes the slot's current attempt first, so the earlier proven result does not stand
 		// and the close is refused, even though the import selected it.
@@ -194,7 +194,7 @@ func TestTheEarlierProvenResultStandsOnlyWhenTheNoWorkPlannerEnds(t *testing.T) 
 	})
 	t.Run("an ambiguous history is refused at the import", func(t *testing.T) {
 		rig := newTaskWorkflowRig(t)
-		loaded := reason802Payload(t, "reason802-produced", "ambiguous", rig.issue.Key, false)
+		loaded := reason802Payload(t, "reason802", "ambiguous", rig.issue.Key, false)
 		_ = loaded
 		// Two earlier results cannot both stand for the slot. The receiver refuses the import rather
 		// than choose between them.
@@ -216,7 +216,7 @@ func TestTheEarlierProvenResultStandsOnlyWhenTheNoWorkPlannerEnds(t *testing.T) 
 			rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, loaded.body), http.StatusConflict)
 	})
 	t.Run("with no result selected the close stays refused", func(t *testing.T) {
-		rig := newReason802Rig(t, "reason802-produced", "ambiguous", false)
+		rig := newReason802Rig(t, "reason802", "ambiguous", false)
 		// This is the producer's "selects none": an ambiguous history leaves the slot with no result,
 		// so ending the planner leaves nothing to stand and the close is refused.
 		wantCloseRefused(t, rig.close(t), apicode.CloseDeliveryMissing, rig.task)
