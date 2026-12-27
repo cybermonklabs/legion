@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A native session passes a gap marker once its host answered the marker's report, so a page of
+  markers no longer holds up all later mail, and it reports an ended session's gap markers of every
+  kind. An answer to a gap report that is none of applied, already-applied and wait is an error, and
+  no longer passes the gap.
+time: 2026-12-27T06:30:00Z
+custom:
+  Issue: INFRA-9025

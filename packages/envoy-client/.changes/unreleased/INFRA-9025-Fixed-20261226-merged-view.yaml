@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
-  A native session whose registration moves to another pair no longer stalls or skips mail. Its
-  own handled mail goes to the host again, which answers it already-applied, so more than one
-  page of it no longer holds up all later mail. A copy queued before the move no longer passes an
+  A native session whose registration moves to another pair no longer stalls or skips mail. It
+  passes its own finished mail with no second handle call, so more than one page of it no longer
+  holds up all later mail. A copy queued before the move no longer passes an
   older copy that only the new registration admits. While a host holds a page's copies, the
   session no longer reads that page again and again. A change of scope or a return to the legacy
   path tells the host the counts of withheld copies that still wait.

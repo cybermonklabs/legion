@@ -694,16 +694,26 @@ later copy until the retry period, when it calls again from the waiting copy. On
 can go out while the host waits, and no other until the host takes an item, so a same-principal
 predecessor's copy answered `wait` can come again in it and get a second `handle` call, which the
 record answers `already-applied`. A context that starts its merged view again, as under another
-registration pair, hands over again each copy its own mailbox still holds, handled or not: a
-handled one is answered `already-applied`, and one whose call is still out can get its second call
-beside it.
+registration pair, hands over again each copy it has not finished, so one whose call is still out
+can get its second call beside it. It passes what it finished of its own mailbox, at or below the
+saved `mailbox_seq`, with no second call or report. A handled copy of another mailbox of the
+session, or one read after a mailbox restore, comes back and is answered `already-applied`.
+`savedSourcePlace(session, ctx, place)` comes once for each start, before its first `handle` call:
+the highest source the saved position says the host handled, or `undefined` for none. Each copy of
+session mail names its own `source`, which the host saves with its record of the message, and again
+when it answers `already-applied`, since a message sent again has a new one. A host whose record
+holds no message of the place it is told runs an older conversation than the one that handled that
+mail. A role copy names no `source`, which proves no loss.
 `reportGap(gap)` does the same for a gap; its `reload` field does not make lost agent mail readable
-from Dispatch. A predecessor's retention gap item, which an inherited read sends in the place of
-that predecessor's copy that is not this session's, is reported once within a run as a
-`retention` gap of the predecessor's mailbox at the item's sequence, and the predecessor's progress
-passes it only after `applied` or `already-applied`; a run that stopped before catch-up stored
-that progress reports it again, with the same fields, and the host's record answers
-`already-applied`.
+from Dispatch. A stored gap marker of any of the session's mailboxes is reported by its mailbox,
+stream identity and sequence, and passed once the host answered `applied` or `already-applied`; a
+gap that a copy's frame or a read's answer carries passes nothing. Any answer but those two and
+`wait` ends the session with an error. A predecessor's gap markers of every kind, and the retention
+gap item that an inherited read sends in the place of that predecessor's copy that is not this
+session's, are each reported once within a run as a gap of the predecessor's mailbox at that
+sequence, and the predecessor's progress passes one only after the same answers; a run that stopped
+before catch-up stored that progress reports it again, with the same fields, and the host's record
+answers `already-applied`.
 A context's gap, a challenge's report or a `context_unknown` marker's, names the context (`ctx`)
 and the record key the host keeps it under (`recordKey`), and `context_retired` the retirement's
 sequence and stream; a challenge's report that answers `wait`, throws or is not answered within

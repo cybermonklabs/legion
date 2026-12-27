@@ -7,6 +7,7 @@ import type {
   NativeGapReport,
   NativeHost,
   NativeNewerFormatCopy,
+  NativeSourcePlace,
 } from "../../src/native/host";
 
 /**
@@ -36,6 +37,10 @@ import type {
  * hour and its clock margin; and it began no registration of the context. It records the begun
  * registration before it answers `new`, and otherwise answers `known`. A test can have the next
  * `contextIsNew` calls and gap reports throw or never answer, and the next reports answer `wait`.
+ *
+ * Its record keeps the source place of each copy it answered `applied` or `already-applied`, and it
+ * says of the place a start tells it whether the record holds it: a place it does not hold means
+ * the conversation is an older one (`restoreConversation`).
  */
 
 /** Where a host stops when a test crashes it: before it shows the item, after it showed it and
@@ -76,9 +81,9 @@ export interface HostEvent {
     | "pruned"
     | "waits_for_newer_reader"
     | "told";
-  /** A copy, a gap, the count of a catch-up request's withheld copies (`withheldCopies`), or a
-   *  `contextIsNew` question (`context`). */
-  readonly item: "copy" | "gap" | "withheld" | "context";
+  /** A copy, a gap, the count of a catch-up request's withheld copies (`withheldCopies`), a
+   *  `contextIsNew` question (`context`), or the source place a start told (`source`). */
+  readonly item: "copy" | "gap" | "withheld" | "context" | "source";
   readonly session: string;
   /** A copy's publication digest, a gap's key ({@link gapKey}), or the context a count of
    *  withheld copies is told for or a question asks about. */
@@ -95,14 +100,22 @@ export interface HostEvent {
   readonly count?: number;
   /** The `generation_seen` a `contextIsNew` call passed; absent where it passed none. */
   readonly generationSeen?: string;
+  /** The source place a start told ({@link sourceKey}), absent where it told of none, and whether
+   *  the record holds a message of it. */
+  readonly source?: string;
+  readonly recorded?: boolean;
 }
 
 /** The durable record: for each session, its handled copies and its reported gaps, each with the
- *  time it was recorded. */
+ *  time it was recorded, and the source places of its handled copies ({@link sourceKey}). */
 export interface HostRecord {
   readonly sessions: Record<
     string,
-    { readonly copies: Record<string, number>; readonly gaps: Record<string, number> }
+    {
+      readonly copies: Record<string, number>;
+      readonly gaps: Record<string, number>;
+      readonly sources: Record<string, string>;
+    }
   >;
 }
 
@@ -132,6 +145,9 @@ export interface HostStandIn extends NativeHost {
   authorityUnavailable(away: boolean): void;
   /** Deletes the session's record and keeps its marker, as a lost initialized-session record. */
   loseRecord(session: string): void;
+  /** Puts back the conversation as it was when the session's first `kept` copies were recorded:
+   *  the record holds those alone, and none of the later ones or their source places. */
+  restoreConversation(session: string, kept: number): void;
   /** Crashes the host at `point` of the next copy or gap that reaches it. */
   crashAt(point: HostCrashPoint): void;
   /** Sets the topics `follows` answers. */
@@ -206,6 +222,11 @@ export function gapKey(gap: NativeGapReport): string {
     case "context":
       return `context ${gap.ctx} ${gap.recordKey}`;
   }
+}
+
+/** The key the record holds source place `place` under. */
+export function sourceKey(place: NativeSourcePlace): string {
+  return `${place.streamId} ${place.sequence}`;
 }
 
 /** A host on `options.directory`, reading whatever an earlier host there recorded. */
@@ -310,7 +331,8 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
     item: "copy" | "gap",
     session: string,
     key: string,
-    replay: boolean | undefined
+    replay: boolean | undefined,
+    source?: NativeSourcePlace
   ): Promise<HandleOutcome> {
     if (crashed !== undefined) throw crashed;
     const base = { item, session, key, ...(replay === undefined ? {} : { replay }) };
@@ -346,11 +368,12 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
         writeFileSync(recordFile, JSON.stringify(record));
         return answer("wait");
       }
-      entries = { copies: {}, gaps: {} };
+      entries = { copies: {}, gaps: {}, sources: {} };
       record.sessions[session] = entries;
       writeFileSync(markersFile, JSON.stringify([...markers, session]));
     }
     const kept = item === "copy" ? entries.copies : entries.gaps;
+    if (source !== undefined) entries.sources[sourceKey(source)] = key;
     if (kept[key] !== undefined) {
       writeFileSync(recordFile, JSON.stringify(record));
       return answer("already-applied");
@@ -367,7 +390,20 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
 
   return {
     retentionMs,
-    handle: (copy: NativeCopy) => apply("copy", copy.session, copy.publicationDigest, copy.replay),
+    savedSourcePlace(session, ctx, place) {
+      const source = place === undefined ? undefined : sourceKey(place);
+      event({
+        item: "source",
+        session,
+        key: ctx,
+        step: "told",
+        ...(source === undefined
+          ? {}
+          : { source, recorded: readRecord().sessions[session]?.sources[source] !== undefined }),
+      });
+    },
+    handle: (copy: NativeCopy) =>
+      apply("copy", copy.session, copy.publicationDigest, copy.replay, copy.source),
     reportGap(gap: NativeGapReport) {
       reports.push(gap);
       const answer = reportAnswers.shift();
@@ -422,6 +458,17 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
       delete record.sessions[session];
       writeFileSync(recordFile, JSON.stringify(record));
     },
+    restoreConversation(session, kept) {
+      const record = readRecord();
+      const entries = record.sessions[session];
+      if (entries === undefined) throw new Error(`the host holds no record of ${session}`);
+      const copies = Object.fromEntries(Object.entries(entries.copies).slice(0, kept));
+      const sources = Object.fromEntries(
+        Object.entries(entries.sources).filter(([, digest]) => copies[digest] !== undefined)
+      );
+      record.sessions[session] = { ...entries, copies, sources };
+      writeFileSync(recordFile, JSON.stringify(record));
+    },
     crashAt(point) {
       crashPoint = point;
     },
@@ -461,6 +508,11 @@ export function called(host: HostStandIn, sid: string, from = 0): string[] {
     .slice(from)
     .filter((event) => event.session === sid && event.item === "copy" && event.step === "called")
     .map((event) => event.key);
+}
+
+/** The source places the starts of session `sid`'s contexts told `host`, in order. */
+export function sourcesTold(host: HostStandIn, sid: string): HostEvent[] {
+  return host.events().filter((event) => event.session === sid && event.item === "source");
 }
 
 /** What `host` answered for `key` in session `sid`, in order. */

@@ -1116,6 +1116,7 @@ const UNREACHED_HOST: NativeHost = {
   reportGap: async () => "applied",
   follows: async () => [],
   waitsForNewerReader: () => {},
+  savedSourcePlace: () => {},
   withheldCopies: () => {},
   contextIsNew: async () => "known",
 };

@@ -483,6 +483,7 @@ const CLOCK_MARGIN_MS = 5 * 60 * 1000;
         reportGap: (gap) => stand.reportGap(gap),
         follows: () => stand.follows(),
         waitsForNewerReader: (copy) => stand.waitsForNewerReader(copy),
+        savedSourcePlace: (session, ctx, place) => stand.savedSourcePlace(session, ctx, place),
         withheldCopies: (session, ctx, count) => stand.withheldCopies(session, ctx, count),
         contextIsNew: (session, ctx, seen) => stand.contextIsNew(session, ctx, seen),
         mint: (session) => stand.mint(session),

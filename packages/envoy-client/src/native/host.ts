@@ -36,6 +36,13 @@ export interface NativeMailboxPlace {
   readonly mailboxStreamId: string;
 }
 
+/** A session copy's place in the stream it was published to: that stream's identity and the
+ *  copy's sequence there. */
+export interface NativeSourcePlace {
+  readonly streamId: string;
+  readonly sequence: bigint;
+}
+
 /**
  * One copy for the host to handle, keyed by the receiving session and the publication digest. The
  * original destination subject is `origin.subject`, the verified `Envoy-Origin-Subject` of an
@@ -49,6 +56,10 @@ export interface NativeCopy {
    *  whose body is none is refused before any host sees it. */
   readonly envelope: Uint8Array;
   readonly mailbox: NativeMailboxPlace;
+  /** The place a copy of session mail was published at, which the host saves with its record of
+   *  the message, and again when it answers `already-applied`, since a message sent again has a
+   *  new one. A role copy names none, which proves no loss. */
+  readonly source?: NativeSourcePlace;
   readonly replay: boolean;
 }
 
@@ -158,6 +169,12 @@ export interface NativeNewerFormatCopy {
 
 /** The host's side of the native library. */
 export interface NativeHost {
+  /** Tells the host, once for each start of context `ctx` and before its first `handle` call, the
+   *  highest source the context's saved position says the host handled, undefined where it handled
+   *  none. The host's record is durable before that position is, so a host whose record holds no
+   *  message of that place runs an older conversation than the one that handled it. The library
+   *  waits on nothing the host does with it. */
+  savedSourcePlace(session: string, ctx: string, place: NativeSourcePlace | undefined): void;
   /** Shows and records one copy, keyed by `copy.session` and `copy.publicationDigest`. A copy can
    *  come again, answered `already-applied` once the record holds it, and while an earlier call
    *  of it is still out. */

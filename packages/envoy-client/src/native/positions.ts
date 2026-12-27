@@ -30,9 +30,10 @@ import { wireText } from "./wire-text";
  *   it came from the context's own mailbox; `handled` and `repeat` raise the source to the copy's;
  * - a frame the position filter dropped as a duplicate raises `repeats` alone, keeping the
  *   position and its outcome, and `repeat` raises it too;
- * - a gap the host recorded is the write's outcome `gap` and moves no sequence; a `withheld` gap
- *   item, which stands in the place of a copy catch-up withheld, is the write's outcome `gap` too
- *   and advances the sequences past that copy as a refused copy does;
+ * - a gap the host recorded is the write's outcome `gap` and moves no sequence; a gap item, a
+ *   `withheld` one, which stands in the place of a copy catch-up withheld, or a stored gap marker
+ *   the host was told of, is the write's outcome `gap` too and advances the sequences past itself
+ *   as a refused copy does;
  * - a registration in force, a first one and one again after `retired` or `unknown` alike, is the
  *   write's outcome `registered`: it sets `registration_seq` and `registration_stream`, the pair its
  *   commit answer names, and the first watermark its register answer returns (`accounted_seq`,
@@ -193,10 +194,11 @@ export type PositionEvent =
   | { readonly type: "copy"; readonly outcome: "refused"; readonly place: CopyPlace }
   /** A frame the position filter dropped: a copy already behind the position. */
   | { readonly type: "duplicate" }
-  /** A gap the host recorded. */
+  /** A gap the host recorded that no stored item stands for. */
   | { readonly type: "gap"; readonly mailboxStreamId: string }
-  /** A `withheld` gap item, which hands the host nothing, in the place of the copy at `place`. */
-  | { readonly type: "withheld"; readonly place: CopyPlace }
+  /** The gap item at `place`: a `withheld` one, which hands the host nothing, or a stored gap
+   *  marker the host was told of. */
+  | { readonly type: "gap_item"; readonly place: CopyPlace }
   /** A read, or a tail check that found nothing new, accounted for every eligible copy through
    *  `accountedSeq`, its tail captured at `accountedAt` by the catch-up service's clock. */
   | {
@@ -214,8 +216,9 @@ export type PositionEvent =
       readonly registration: RegistrationPair;
       readonly readSeq: number;
     }
-  /** A marker of the context's own mailbox at `seq`, which carries nothing for the host, once
-   *  every item before it was handled; `activated` when the context had passed its activation
+  /** A marker of the context's own mailbox at `seq`, which carries nothing for the host, or an
+   *  item of it finished before the view started again, once every item before it was handled;
+   *  `activated` when the context had passed its activation
    *  point by the marker, its activation point among them, so that `mailbox_seq` moves with
    *  `read_seq` and the position records that it is activated. */
   | {
@@ -265,7 +268,7 @@ function passed(position: PositionDraft, place: CopyPlace): PositionDraft {
  * for a duplicate, written for the `repeats` it raises under the outcome the position holds;
  * `accounted` for a read, a marker or a watermark that moves a field of the position; or
  * undefined for an event that names no outcome, which the keeper does not write alone but holds
- * until the next write that has one: a new identity, a copy, a withheld item or a gap of an
+ * until the next write that has one: a new identity, a copy, a gap item or a gap of an
  * identity the position no longer counts in, and a read, a marker or a watermark that moves
  * nothing.
  */
@@ -291,7 +294,7 @@ function outcomeOf(
       return "kept";
     case "gap":
       return event.mailboxStreamId === position.mailbox_stream_id ? "gap" : undefined;
-    case "withheld":
+    case "gap_item":
       return event.place.mailboxStreamId === position.mailbox_stream_id ? "gap" : undefined;
     case "identity":
       return undefined;
@@ -363,7 +366,7 @@ function movedBy(position: PositionDraft, event: PositionEvent): PositionDraft {
       return { ...position, repeats: position.repeats + 1 };
     case "gap":
       return position;
-    case "withheld":
+    case "gap_item":
       return event.place.mailboxStreamId === position.mailbox_stream_id
         ? passed(position, event.place)
         : position;

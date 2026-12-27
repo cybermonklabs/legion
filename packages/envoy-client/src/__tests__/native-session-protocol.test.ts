@@ -187,6 +187,7 @@ function recording(host: HostStandIn): {
       reportGap: (gap) => host.reportGap(gap),
       follows: () => host.follows(),
       waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
+      savedSourcePlace: (session, ctx, place) => host.savedSourcePlace(session, ctx, place),
       withheldCopies: (session, ctx, count) => host.withheldCopies(session, ctx, count),
       contextIsNew: (session, ctx, seen) => host.contextIsNew(session, ctx, seen),
       mint: (session) => host.mint(session),
@@ -324,6 +325,7 @@ function recording(host: HostStandIn): {
         reportGap: (gap) => stand.reportGap(gap),
         follows: () => stand.follows(),
         waitsForNewerReader: (copy) => stand.waitsForNewerReader(copy),
+        savedSourcePlace: (session, ctx, place) => stand.savedSourcePlace(session, ctx, place),
         withheldCopies: (session, ctx, count) => stand.withheldCopies(session, ctx, count),
         contextIsNew: (session, ctx, seen) => stand.contextIsNew(session, ctx, seen),
         mint: (session) => stand.mint(session),
@@ -753,9 +755,7 @@ function recording(host: HostStandIn): {
       // The registration asked contextIsNew over the new context's missing head; no copy reached
       // the host. The case leaves out the reports of the first registration's challenges, each
       // asked for before it committed.
-      expect(
-        host.events().filter((event) => event.item !== "context" && event.item !== "gap")
-      ).toEqual([]);
+      expect(host.events().filter((event) => event.item === "copy")).toEqual([]);
       expect(host.reports()).toHaveLength(leftOut());
       expect(service.requestsOf("deadletter", DUAL_ORIGIN)).toEqual([]);
       expect(session.counters().refused).toMatchObject({ other_session: 0, malformed: 0 });
@@ -1611,7 +1611,7 @@ describe.skipIf(!takesStandInRows)(
           ms: retryAfterMs,
         });
         expect(catchup.requestsOf("register", PENDING)).toHaveLength(sent);
-        expect(host.events()).toEqual([]);
+        expect(host.events().filter((event) => event.item !== "source")).toEqual([]);
         clock.advance(retryAfterMs - 1);
         expect(catchup.requestsOf("register", PENDING)).toHaveLength(sent);
         clock.advance(1);
@@ -1637,8 +1637,10 @@ describe.skipIf(!takesStandInRows)(
       expect(changeOf(acknowledging)).not.toBe(changeOf(answered));
       expect(acknowledging?.request).toMatchObject({ acknowledges: { reason: "unknown" } });
       expect(gapsShown(host, PENDING.sid)).toEqual([]);
-      // Nothing reached the host before the registration's interval ran out twice.
-      expect(host.events().every((event) => event.at >= START_MS + 2 * retryAfterMs)).toBe(true);
+      // Nothing but the start's saved source place reached the host before the registration's
+      // interval ran out twice.
+      const after = host.events().filter((event) => event.item !== "source");
+      expect(after.every((event) => event.at >= START_MS + 2 * retryAfterMs)).toBe(true);
     });
   }
 );

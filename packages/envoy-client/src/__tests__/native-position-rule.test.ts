@@ -307,8 +307,8 @@ describe("a write that handles nothing", () => {
   // a gap, and mailbox_seq passes it so the oldest owed copy is the next one.
   test("a withheld gap item is written as gap and moves read_seq and mailbox_seq past it, keeping the source and repeats", () => {
     const handled = after(identity, registration, own, duplicate);
-    const withheld: Extract<PositionEvent, { readonly type: "withheld" }> = {
-      type: "withheld",
+    const withheld: Extract<PositionEvent, { readonly type: "gap_item" }> = {
+      type: "gap_item",
       place: { mailboxStreamId: MAILBOX, seq: 9, own: true },
     };
     expect(eventOutcome(handled, withheld)).toBe("gap");

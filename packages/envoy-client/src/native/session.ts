@@ -88,6 +88,7 @@ import {
   type NativeGapReport,
   type NativeHost,
   type NativeReloadState,
+  type NativeSourcePlace,
   sessionFrameGapReport,
 } from "./host";
 import { type RandomBytes, type RandomId128, randomId128 } from "./ids";
@@ -567,6 +568,14 @@ function readCopy(accepted: AcceptedCopy): CopyRead {
   return verified;
 }
 
+/** The place copy `accepted` was published at: none for a role copy, whose frame names none. */
+function copySource({ frame }: AcceptedCopy): NativeSourcePlace | undefined {
+  const { source_stream_id, source_seq } = frame.item.copy;
+  return source_stream_id === undefined || source_seq === undefined
+    ? undefined
+    : { streamId: source_stream_id, sequence: source_seq };
+}
+
 /** A header block as the contracts read one: each name with each value, in order. The native
  *  rig reads its frames' headers so too. */
 export function headerEntries(block: MsgHdrs | undefined): NativeHeaders {
@@ -746,9 +755,9 @@ class Session implements NativeSession {
    *  refusal the dead-letter intake acknowledged or ended for good, or whose gap item's report
    *  the host answered, since a report an answer took. */
   private readonly predecessorProgress = new Map<string, bigint>();
-  /** The predecessors' gap items the host answered in this run, by mailbox, stream identity and
-   *  sequence (`tellGapItem`). */
-  private readonly toldGapItems = new Set<string>();
+  /** The predecessors' gap markers and gap items the host answered in this run, by mailbox, stream
+   *  identity and sequence (`tellPredecessorGap`). */
+  private readonly toldPredecessorGaps = new Set<string>();
   /** How many tail and catch-up requests the session sent, which orders them. */
   private requestsSent = 0;
   /** The highest stream tail through which every copy of the mailbox was handled or excluded,
@@ -1089,6 +1098,14 @@ class Session implements NativeSession {
         })
       );
       await connection.flush();
+      const { source } = position;
+      this.host.savedSourcePlace(
+        this.session,
+        this.context,
+        source === undefined
+          ? undefined
+          : { streamId: source.streamId, sequence: BigInt(source.seq) }
+      );
     } catch (error) {
       await this.stop({ reason: "failed", error });
       throw error;
@@ -1802,7 +1819,8 @@ class Session implements NativeSession {
   }
 
   /** Counts `accepted` toward the catch-up read that brought it when it is a withheld gap item of
-   *  the context's session, whose count the host is told once that read ends. */
+   *  the context's session the context has not passed, whose count the host is told once that read
+   *  ends. */
   private countWithheld(accepted: AcceptedFrame): void {
     const { frame, replay } = accepted;
     const request = frame.catchup_request_id;
@@ -1811,7 +1829,8 @@ class Session implements NativeSession {
       request === undefined ||
       !isAcceptedGap(accepted) ||
       accepted.frame.item.gap.kind !== "withheld" ||
-      this.predecessorOf(accepted) !== undefined
+      this.predecessorOf(accepted) !== undefined ||
+      this.finished(accepted)
     ) {
       return;
     }
@@ -2370,10 +2389,10 @@ class Session implements NativeSession {
 
   /**
    * An item of predecessor `predecessor`'s mailbox: a copy goes to the host, or to catch-up's
-   * dead-letter intake when the host must never see it, as any copy, and a retention gap item to
-   * the host as that mailbox's gap (`tellGapItem`); then the predecessor's progress passes it,
-   * never a position of the context's own. Any other item carries nothing for the host and passes
-   * at once.
+   * dead-letter intake when the host must never see it, as any copy, and a gap marker of any kind
+   * or a retention gap item to the host as its gap (`tellPredecessorGap`); then the predecessor's
+   * progress passes it, never a position of the context's own. Any other item carries nothing for
+   * the host and passes at once.
    */
   private async handleInherited(accepted: AcceptedFrame, predecessor: string): Promise<Handled> {
     if (isAcceptedCopy(accepted)) {
@@ -2387,8 +2406,8 @@ class Session implements NativeSession {
       } else if ((await this.show(accepted, verified.origin)) === "wait") {
         return "wait";
       }
-    } else if (isAcceptedGap(accepted) && accepted.frame.item.gap.kind === "retention") {
-      if (!(await this.tellGapItem(accepted))) return "wait";
+    } else if (isAcceptedGap(accepted) && accepted.frame.item.gap.kind !== "withheld") {
+      if (!(await this.tellPredecessorGap(accepted))) return "wait";
     }
     const { frame } = accepted;
     if (frame.mailbox_stream_id !== (this.keeper as PositionKeeper).current().mailbox_stream_id) {
@@ -2402,21 +2421,51 @@ class Session implements NativeSession {
   }
 
   /**
-   * Reports a predecessor's retention gap item as a `retention` gap of its mailbox at its
-   * sequence, unless the host answered that report in this run: catch-up sends the item again in
-   * every read until a progress report names it. True once the host answered `applied` or
-   * `already-applied`. The library keeps no record of it across runs, so a run that stops before
-   * catch-up stores that progress tells it again, and the host, which keys the gap by the
-   * report's fields, answers `already-applied`.
+   * Reports a predecessor's gap marker, or the retention gap item catch-up sends in a copy's
+   * place (`markerReport`), unless the host answered that report in this run: catch-up sends it
+   * again in every read until a progress report names it. True once the host was told. It starts
+   * no tail check, registration or view, whatever its kind, since the context it may name is one of
+   * the predecessor's. The library keeps no record of it across runs, so a run that stops before
+   * catch-up stores that progress tells it again, and the host, which keys the gap by the report's
+   * fields, answers `already-applied`.
    */
-  private async tellGapItem(accepted: AcceptedGap): Promise<boolean> {
+  private async tellPredecessorGap(accepted: AcceptedGap): Promise<boolean> {
     const { frame } = accepted;
     const key = `${frame.subject} ${frame.mailbox_stream_id} ${frame.sequence}`;
-    if (this.toldGapItems.has(key)) return true;
-    const answer = await this.host.reportGap(sessionFrameGapReport(accepted, this.reloadHints()));
-    if (answer === "wait") return false;
-    this.toldGapItems.add(key);
+    if (this.toldPredecessorGaps.has(key)) return true;
+    if (!(await this.tellGap(this.markerReport(accepted)))) return false;
+    this.toldPredecessorGaps.add(key);
     return true;
+  }
+
+  /** Whether the host's record holds the gap `report` names, asked now: false for `wait`. Only
+   *  `applied` and `already-applied` say so, and any other answer is an error. */
+  private async tellGap(report: NativeGapReport): Promise<boolean> {
+    const answer: unknown = await this.host.reportGap(report);
+    if (answer === "applied" || answer === "already-applied") return true;
+    if (answer === "wait") return false;
+    throw new TypeError(`the host answered a gap report ${String(answer)}`);
+  }
+
+  /**
+   * The report of a stored gap marker, or of a gap item, of a session mailbox: of its mailbox,
+   * stream identity and sequence, but for a `context_unknown` marker's, which is the gap of the
+   * context it names (`Envoy-Gap-Context`), keyed by `gapLossRecordKey` of its loss identity, so
+   * each mailbox's marker of one loss is one record, with the reload list of the follows applied to
+   * that context when this library serves it, and none when it does not.
+   */
+  private markerReport(accepted: AcceptedGap): NativeGapReport {
+    const { gap } = accepted.frame.item;
+    if (gap.kind !== "context_unknown") return sessionFrameGapReport(accepted, this.reloadHints());
+    const ctx = gap.context as string;
+    return {
+      session: this.session,
+      mailbox: "context",
+      kind: "context_unknown",
+      ctx,
+      recordKey: gapLossRecordKey(gap.loss as string),
+      reload: served.get(servedKey(this.session, ctx))?.reloadHints() ?? [],
+    };
   }
 
   // ---- handing items to the host ----
@@ -2614,7 +2663,7 @@ class Session implements NativeSession {
       case "gap":
         return { alone: () => this.reportGap(work.report) };
       case "frame":
-        return this.frameStep(work.accepted, work.activated, work.pairCheck, work.viewAgain);
+        return this.frameStep(work);
       case "role_copy":
         return { alone: () => this.handleRoleCopy(work.accepted, work.hold) };
     }
@@ -2624,31 +2673,29 @@ class Session implements NativeSession {
    * How the drain takes a frame. A copy to show is a handle call, and its receipt is `handled`, or
    * `repeat` when the host answers `already-applied`. A copy the host must never see is its dead
    * letter, and its receipt `refused` once the dead letter is durable, or none where a refusal no
-   * retry changes ended it; a replay of one is refused again and moves nothing. A withheld gap item
-   * and any marker make no call. A predecessor's frame, a registration marker that names another
-   * pair (`checkPair`), another marker of the context's own pair read while it is activated
-   * (`startViewAgain`), a gap marker, a `context_unknown` one among them (`reportLoss`), and a copy
-   * that waits for a newer reader go alone.
+   * retry changes ended it; a replay of one is refused again and moves nothing. A withheld gap item,
+   * any marker but a gap marker, and an item the context finished with before its view started
+   * again (`finished`) make no call. A predecessor's frame, a registration marker that names
+   * another pair (`checkPair`), another marker of the context's own pair read while it is activated
+   * (`startViewAgain`), a gap marker (`handleGapMarker`) and a copy that waits for a newer reader go
+   * alone.
    */
-  private frameStep(
-    accepted: AcceptedFrame,
-    activated: boolean,
-    pairCheck: boolean,
-    viewAgain: boolean
-  ): Step {
+  private frameStep(work: Extract<Work, { readonly kind: "frame" }>): Step {
+    const { accepted, activated, pairCheck, viewAgain } = work;
     const predecessor = this.predecessorOf(accepted);
     if (predecessor !== undefined) {
       return { alone: () => this.handleInherited(accepted, predecessor) };
     }
     if (viewAgain) return { alone: () => this.startViewAgain() };
     if (pairCheck) return { alone: () => this.checkPair(accepted, activated) };
+    if (this.finished(accepted)) {
+      return { call: false, start: async () => () => this.passFinished(accepted) };
+    }
     if (isAcceptedGap(accepted)) {
-      const { kind } = accepted.frame.item.gap;
-      if (kind === "withheld") {
-        return { call: false, start: async () => () => this.passWithheld(accepted) };
+      if (accepted.frame.item.gap.kind === "withheld") {
+        return { call: false, start: async () => () => this.passGapItem(accepted) };
       }
-      if (kind === "context_unknown") return { alone: () => this.reportLoss(accepted) };
-      return { alone: () => this.reportGap(sessionFrameGapReport(accepted, this.reloadHints())) };
+      return { alone: () => this.handleGapMarker(work, accepted) };
     }
     if (!isAcceptedCopy(accepted)) {
       return { call: false, start: async () => () => this.passMarker(accepted, activated) };
@@ -2701,8 +2748,7 @@ class Session implements NativeSession {
   }
 
   private async reportGap(report: NativeGapReport): Promise<Handled> {
-    const answer = await this.host.reportGap(report);
-    if (answer === "wait") return "wait";
+    if (!(await this.tellGap(report))) return "wait";
     if (report.mailbox !== "role") {
       const keeper = this.keeper as PositionKeeper;
       const mailboxStreamId =
@@ -2798,25 +2844,21 @@ class Session implements NativeSession {
   }
 
   /**
-   * A `context_unknown` gap marker: the gap of the context it names (`Envoy-Gap-Context`), keyed by
-   * `gapLossRecordKey` of its loss identity, so each mailbox's marker of one loss is one record,
-   * with the reload list of the follows applied to that context when this library serves it, and
-   * none when it does not. One that names the context itself then has it take no copy until a tail
-   * check finds it registered or it registers again after its challenge's report (`lose`).
+   * A stored gap marker of one of the session's mailboxes, whichever its kind: the host is told of
+   * it (`markerReport`), and the position then passes it (`passGapItem`). It changes no stream
+   * identity, registration or view, but for a `context_unknown` marker that names the context
+   * itself, which then takes no copy until a tail check finds it registered or it registers again
+   * after its challenge's report (`lose`). A marker whose view started again while the host had its
+   * report passes nothing, since `read_seq` is the new view's cursor, which reads it again.
    */
-  private async reportLoss(accepted: AcceptedGap): Promise<Handled> {
+  private async handleGapMarker(work: Work, accepted: AcceptedGap): Promise<Handled> {
+    if (!(await this.tellGap(this.markerReport(accepted)))) return "wait";
+    if (this.queue.includes(work)) await this.passGapItem(accepted);
     const { gap } = accepted.frame.item;
-    const ctx = gap.context as string;
-    const handled = await this.reportGap({
-      session: this.session,
-      mailbox: "context",
-      kind: "context_unknown",
-      ctx,
-      recordKey: gapLossRecordKey(gap.loss as string),
-      reload: served.get(servedKey(this.session, ctx))?.reloadHints() ?? [],
-    });
-    if (handled === "done" && ctx === this.context && !accepted.replay) this.lose();
-    return handled;
+    if (gap.kind === "context_unknown" && gap.context === this.context && !accepted.replay) {
+      this.lose();
+    }
+    return "done";
   }
 
   /** The context's own registration resolves `unknown`: it hands its host nothing more, and a tail
@@ -2895,6 +2937,7 @@ class Session implements NativeSession {
   /** Hands the host one accepted copy, keyed by the receiving session and its digest. */
   private show(accepted: AcceptedCopy, origin: NativeOrigin): Promise<HandleOutcome> {
     const { frame, payload, replay, session } = accepted;
+    const source = copySource(accepted);
     return this.host.handle({
       session,
       publicationDigest: frame.item.copy.publication_digest,
@@ -2905,6 +2948,7 @@ class Session implements NativeSession {
         sequence: frame.sequence,
         mailboxStreamId: frame.mailbox_stream_id,
       },
+      ...(source === undefined ? {} : { source }),
       replay,
     });
   }
@@ -2932,14 +2976,38 @@ class Session implements NativeSession {
       own: frame.subject === this.ownMailbox,
     };
     if (outcome === "refused") return { type: "copy", outcome, place };
-    const { source_stream_id, source_seq } = frame.item.copy;
-    if (source_stream_id === undefined || source_seq === undefined) return undefined;
+    const source = copySource(accepted);
+    if (source === undefined) return undefined;
     return {
       type: "copy",
       outcome,
       place,
-      source: { streamId: source_stream_id, seq: Number(source_seq) },
+      source: { streamId: source.streamId, seq: Number(source.sequence) },
     };
+  }
+
+  /** Whether `accepted` is an item of the context's own mailbox at or below the position's
+   *  `mailbox_seq` in the stream it counts in: it was handled, refused, withheld or told before the
+   *  view started again. */
+  private finished({ frame, replay }: AcceptedFrame): boolean {
+    const position = (this.keeper as PositionKeeper).current();
+    return (
+      !replay &&
+      frame.subject === this.ownMailbox &&
+      frame.mailbox_stream_id === position.mailbox_stream_id &&
+      Number(frame.sequence) <= position.mailbox_seq
+    );
+  }
+
+  /** An item the context finished with before its view started again: the view's cursor passes it
+   *  in its turn, with no host call. */
+  private passFinished({ frame }: AcceptedFrame): void {
+    (this.keeper as PositionKeeper).apply({
+      type: "marker",
+      mailboxStreamId: frame.mailbox_stream_id,
+      seq: Number(frame.sequence),
+      activated: false,
+    });
   }
 
   /**
@@ -2965,13 +3033,14 @@ class Session implements NativeSession {
     });
   }
 
-  /** A withheld gap item, which reaches no host callback: once every item before it is handled,
-   *  its receipt, outcome `gap`, passes the copy it stands for, durably. A replay moves nothing. */
-  private async passWithheld(accepted: AcceptedGap): Promise<void> {
+  /** The receipt, outcome `gap`, of a withheld gap item, which reaches no host callback, or of a
+   *  gap marker the host was told of: once every item before it is handled, the position passes
+   *  it, durably. A replay moves nothing. */
+  private async passGapItem(accepted: AcceptedGap): Promise<void> {
     const { frame, replay } = accepted;
     if (replay) return;
     await (this.keeper as PositionKeeper).commit({
-      type: "withheld",
+      type: "gap_item",
       place: {
         mailboxStreamId: frame.mailbox_stream_id,
         seq: Number(frame.sequence),

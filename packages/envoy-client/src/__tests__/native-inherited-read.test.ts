@@ -111,6 +111,10 @@ const WAITED: NativeSessionUser = {
   sid: "sess-inherit-waited",
   ctx: tokenAnswerContextId(PREDECESSOR_TOKEN, "sess-inherit-waited"),
 };
+const GAP_CARRIED: NativeSessionUser = {
+  sid: "sess-inherit-gap-carried",
+  ctx: tokenAnswerContextId(PREDECESSOR_TOKEN, "sess-inherit-gap-carried"),
+};
 const GAP_TOLD = sessionUser("sess-inherit-gap-told");
 const GAP_RESTARTED = sessionUser("sess-inherit-gap-restarted");
 /** Predecessors: mailboxes of sessions of the same principal, which hold no user of their own. */
@@ -119,6 +123,7 @@ const PRED_FIRST = sessionUser("sess-inherit-pred-first");
 const PRED_ZERO = sessionUser("sess-inherit-pred-zero");
 const PRED_RESTART = sessionUser("sess-inherit-pred-restart");
 const PRED_WAITED = sessionUser("sess-inherit-pred-waited");
+const PRED_GAP_CARRIED = sessionUser("sess-inherit-pred-gap-carried");
 const PRED_GAP_TOLD = sessionUser("sess-inherit-pred-gap-told");
 const PRED_GAP_RESTARTED = sessionUser("sess-inherit-pred-gap-restarted");
 const DEAD_GONE = sessionUser("sess-inherit-dead-gone");
@@ -253,7 +258,7 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
   () => {
     const service = catchupService(clusterDirectory);
     const cluster = nativeCluster(clusterDirectory, {
-      sessions: [AFTER, RESTART, WAITED],
+      sessions: [AFTER, RESTART, WAITED, GAP_CARRIED],
       catchup: service,
     });
     const sessions: NativeSession[] = [];
@@ -501,6 +506,60 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
       expect(acknowledged?.position.read_seq).toBe(held?.position.read_seq as number);
       expect(await readPosition(harness, PRED_RESTART)).toBeUndefined();
       log.stop();
+    });
+
+    test("the retention gap an inherited copy's frame carries is told before the copy: while the host answers its report wait neither the copy nor the progress goes on, and a restart tells it again with the same fields, and then the copy", async () => {
+      const { sid } = GAP_CARRIED;
+      const directory = hostDirectory();
+      const options = { token: PREDECESSOR_TOKEN, periods: WAIT_PERIODS };
+      const first = await beginOn(cluster, sessions, GAP_CARRIED, directory, options);
+      await positionWhen(harness, GAP_CARRIED, "the context activated", (p) => p.read_seq > 0);
+      await requestsAnswered(first.clock, WAIT_PERIODS);
+      const lost = await storeCopy(cluster, harness, PRED_GAP_CARRIED, { label: "lost" });
+      const copy = await storeCopy(cluster, harness, PRED_GAP_CARRIED, {
+        label: "behind the lost one",
+        // A time before retention's reach tells the missing copy lost at once.
+        predecessor: { seq: BigInt(lost.seq), unixMs: 0n },
+      });
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      await jsm.streams.deleteMessage(ENVOY_MAILBOXES_STREAM, lost.seq);
+      const report = {
+        session: sid,
+        mailbox: "session",
+        kind: "retention",
+        subject: sessionMailboxSubject(PRED_GAP_CARRIED.sid, PRED_GAP_CARRIED.ctx),
+        mailboxStreamId: await cluster.mailboxStreamId(),
+        firstSeq: BigInt(copy.seq),
+        reload: [],
+      } as const;
+      first.host.answerReports(["wait", "wait"]);
+      await service.chains.set(sid, gone(GAP_CARRIED, PRED_GAP_CARRIED));
+      heartbeat(first.clock);
+      await until("the gap told", () => {
+        first.running();
+        return answered(first.host, sid, gapKey(report)).length === 1;
+      });
+      await requestsAnswered(first.clock, WAIT_PERIODS);
+      heartbeat(first.clock);
+      await requestsAnswered(first.clock, WAIT_PERIODS);
+      expect(first.host.reports()).toEqual([report]);
+      expect(shown(first.host, sid)).toEqual([]);
+      const held = await predecessorProgressOf(harness, GAP_CARRIED, PRED_GAP_CARRIED.sid);
+      expect(held?.progress.progress ?? 0).toBeLessThan(copy.seq);
+      for (const session of sessions.splice(0)) await session.close();
+
+      const second = await beginOn(cluster, sessions, GAP_CARRIED, directory, options);
+      await requestsAnswered(second.clock, WAIT_PERIODS);
+      if (second.host.reports().length === 0) heartbeat(second.clock);
+      await until("the copy behind the gap", () => {
+        second.running();
+        return shown(second.host, sid).includes(copy.digest);
+      });
+      expect(second.host.reports()[0]).toEqual(report);
+      const events = second.host.events();
+      expect(
+        events.findIndex((event) => event.key === gapKey(report) && event.outcome === "applied")
+      ).toBeLessThan(events.findIndex((event) => event.key === copy.digest));
     });
 
     test("a predecessor's copy the host answers wait is read again by an inherited read inside the wait: one read goes while the copy waits, the copy it brings again waits behind it and gets a second handle call, answered already-applied, a later tail check inside the wait brings it no third time, and the progress reported passes the copy once", async () => {
@@ -1457,7 +1516,9 @@ describe.skipIf(!takesStandInRows)(
       expect(catchup.requestsOf("deadletter", DEAD_HELD)).toEqual([]);
       expect(shownOf(host, DEAD_HELD, [refused.digest, further.digest])).toEqual([]);
       expect(
-        host.events().filter((event) => event.session === sid && event.item !== "context")
+        host
+          .events()
+          .filter((event) => event.session === sid && ["copy", "gap"].includes(event.item))
       ).toEqual([]);
       expect(catchup.release("inherited")).toBe(1);
       await until("the further copy shown and the dead letter stored", () => {

@@ -184,6 +184,8 @@ const ROLE = "reviewer";
                   },
                   reportGap: (gap) => host.reportGap(gap),
                   waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
+                  savedSourcePlace: (session, ctx, place) =>
+                    host.savedSourcePlace(session, ctx, place),
                   withheldCopies: (session, ctx, count) => host.withheldCopies(session, ctx, count),
                   contextIsNew: (session, ctx, seen) => host.contextIsNew(session, ctx, seen),
                   follows: () => host.follows(),
@@ -236,7 +238,7 @@ const ROLE = "reviewer";
       await fence(harness, FIRST.sid, controls);
       // The registration asked the host contextIsNew over the new context's missing head; no copy
       // or gap reached it, and no frame was dropped.
-      expect(host.events().filter((event) => event.item !== "context")).toEqual([]);
+      expect(host.events().filter((event) => ["copy", "gap"].includes(event.item))).toEqual([]);
       expect(Object.entries(session.counters().frames).filter(([, count]) => count > 0)).toEqual(
         []
       );

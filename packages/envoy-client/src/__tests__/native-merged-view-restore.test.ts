@@ -1430,7 +1430,7 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
 
   // The view's first read brings O1 alone again, which N's host answers already-applied, and its
   // answer waits, so the session stops past O1 and before X.
-  test("(q3) as q2, and the session restarts after N's registered write at the second marker of A, once N has read its own old copy again and before it reads X: the stored record names A with read_seq below X, no activated and the mailbox_seq of M1, and after the restart the agent is shown X once and N activates at that marker", async () => {
+  test("(q3) as q2, and the session restarts after N's registered write at the second marker of A, once N has passed its own old copy again and before it reads X: the stored record names A with read_seq below X, no activated and the mailbox_seq of M1, and after the restart the agent is shown X once and N activates at that marker", async () => {
     const n = await activatedAtA(Q3, WQ3);
     const watch = await watchPosition(harness, Q3.user);
     try {
@@ -1443,8 +1443,10 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       const restart = await until("the view's start again", () =>
         watch.writes.find((write) => write.outcome === "registered" && write.read_seq === 0)
       );
-      await until("O1 read again", () =>
-        watch.writes.some((write) => write.repeats > restart.repeats)
+      await until("O1 passed again", () =>
+        watch.writes
+          .slice(watch.writes.indexOf(restart))
+          .some((write) => write.outcome === "accounted" && write.read_seq > 0)
       );
       await n.started.session.close();
       expect(catchup.release("catchup")).toBe(1);

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Each start of a native session tells its host the highest source the saved position handled
+  (NativeHost.savedSourcePlace), and each copy of session mail names its own source, so a host can
+  tell that its conversation was put back to an older one.
+time: 2026-12-27T06:30:00Z
+custom:
+  Issue: INFRA-9025

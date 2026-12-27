@@ -560,7 +560,7 @@ function retryingClock(start: number): DrivenClock {
         });
         expect(activated.registration_seq).toBe(pair.registration_seq);
         expect(activated.registration_stream).toBe(pair.registration_stream);
-        expect(answered(host, sid, old.digest)).toEqual(["applied", "already-applied"]);
+        expect(answered(host, sid, old.digest)).toEqual(["applied"]);
         const later = await storeCopy(cluster, harness, CHANGED, { label: "under the new pair" });
         const after = await positionWhen(
           harness,
@@ -579,7 +579,7 @@ function retryingClock(start: number): DrivenClock {
       }
     });
 
-    test("own mail the context handled, more than one merged page holds, does not hold up a new pair's view: the host answers each handled copy already-applied, and gets the sibling context's copy behind them before the new pair's marker activates the context", async () => {
+    test("own mail the context handled, more than one merged page holds, does not hold up a new pair's view: the library passes each handled copy with no second call, and the host gets the sibling context's copy behind them before the new pair's marker activates the context", async () => {
       const { sid } = PAGED;
       const { host, position } = await active(PAGED, hostDirectory(), NAMED);
       const maxPayload = harness.info?.max_payload ?? 0;
@@ -613,7 +613,7 @@ function retryingClock(start: number): DrivenClock {
       );
       expect(shown(host, sid)).toEqual([...handled, unread].map((copy) => copy.digest));
       for (const copy of handled) {
-        expect(answered(host, sid, copy.digest)).toEqual(["applied", "already-applied"]);
+        expect(answered(host, sid, copy.digest)).toEqual(["applied"]);
       }
     });
 
@@ -777,7 +777,7 @@ function retryingClock(start: number): DrivenClock {
           })
         ).toBe(true);
         expect(shown(host, REBUILT.sid)).toEqual([old.digest, sibling.digest]);
-        expect(answered(host, REBUILT.sid, old.digest)).toEqual(["applied", "already-applied"]);
+        expect(answered(host, REBUILT.sid, old.digest)).toEqual(["applied"]);
         const later = await storeCopy(cluster, harness, REBUILT, {
           label: "after the rebuilt marker",
         });
