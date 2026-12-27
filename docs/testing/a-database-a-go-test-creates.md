@@ -115,6 +115,7 @@ Every test process of that login on that server clones the same template.
 A migration can bound its own statements by a second or less, which a stall of the server's disk outlasts, and a template that fails fails every test that clones it.
 So each builder of a template that several tests share, if it applies such a file, calls its migrate through `testdb.RepeatStatementTimeouts`: after a statement timeout it calls migrate again, at most three times in all, and logs a line that names the file.
 A builder that runs Dispatch's `migrate` command as a process of its own, such as `laneDatabase` (`cmd/dispatch/twobuild_harness_test.go`), runs it once: its tests are about that command, and a second start would hide a first one that failed.
+PostgreSQL can report such a timeout as `canceling statement due to user request`, which counts too; the runner's own cancel of a lock wait (`pgmigrate.LockTimeoutError`) has the same SQLSTATE and does not.
 No other error is repeated, so a file that needs longer than its bound still fails the build.
 A timeout that is joined to a cleanup's error ends the build at once too, so the cleanup's failure shows.
 A test that migrates a database of its own calls migrate once, except the tests of the typed histories: `applyTriggers` and `applyProgressRows` in `asof` and `migrateHistoryFillsWaiting` in `store` repeat too.

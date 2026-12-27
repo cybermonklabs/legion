@@ -13,6 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+type runnersCancel struct{ err error }
+
+func (e runnersCancel) Error() string     { return "gave up the wait for a lock: " + e.err.Error() }
+func (e runnersCancel) Unwrap() error     { return e.err }
+func (e runnersCancel) LockTimeout() bool { return true }
+
 //nolint:paralleltest // each row reads the lines the calls log through slog's default logger, which the process shares.
 func TestABuildRepeatsItsMigrateAfterAStatementTimeoutAlone(t *testing.T) {
 	const file = "0002_slow.up.sql"
@@ -20,7 +26,8 @@ func TestABuildRepeatsItsMigrateAfterAStatementTimeoutAlone(t *testing.T) {
 		return fmt.Errorf("migration %s: %w", file, &pgconn.PgError{Code: code, Message: message})
 	}
 	timedOut := failed(pgerrcode.QueryCanceled, "canceling statement due to statement timeout")
-	cut := failed(pgerrcode.QueryCanceled, "canceling statement due to user request")
+	late := failed(pgerrcode.QueryCanceled, "canceling statement due to user request")
+	cut := fmt.Errorf("apply migration 2: %w", runnersCancel{late})
 	divided := failed(pgerrcode.DivisionByZero, "division by zero")
 	restore := errors.New("restore the session's settings: connection lost")
 	for _, row := range []struct {
@@ -33,10 +40,12 @@ func TestABuildRepeatsItsMigrateAfterAStatementTimeoutAlone(t *testing.T) {
 		{name: "a file slow once applies on the second call", answers: []error{timedOut, nil}, calls: 2},
 		{name: "a file slow on every call fails after three", answers: []error{timedOut, timedOut, timedOut, nil}, calls: 3, want: timedOut},
 		{name: "another error after a timeout ends the calls", answers: []error{timedOut, divided, nil}, calls: 2, want: divided},
+		{name: "a timeout that PostgreSQL reports as the user's request repeats", answers: []error{late, nil}, calls: 2},
 		{name: "the runner's own cancel of a lock wait is no timeout", answers: []error{cut, nil}, calls: 1, want: cut},
 		{name: "a timeout joined to a cleanup's failure ends the calls", answers: []error{fmt.Errorf("migrate: %w", errors.Join(timedOut, restore)), nil}, calls: 1, want: restore},
 		{name: "a cleanup's timeout beside no other error ends the calls", answers: []error{fmt.Errorf("migrate: %w", errors.Join(nil, timedOut)), nil}, calls: 1, want: timedOut},
 		{name: "a cancelled context ends the calls", answers: []error{timedOut, nil}, cancelled: true, calls: 1, want: timedOut},
+		{name: "a cancelled context ends the calls after a user request too", answers: []error{late, nil}, cancelled: true, calls: 1, want: late},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var logged logtest.Recorder

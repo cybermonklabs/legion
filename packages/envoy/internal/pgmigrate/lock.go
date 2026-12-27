@@ -959,6 +959,10 @@ func (e *LockTimeoutError) Error() string {
 
 func (e *LockTimeoutError) Unwrap() error { return e.Err }
 
+// LockTimeout tells this error from a statement's own timeout to a package that cannot import this
+// one: the runner's cancel of a lock wait and a statement_timeout have one SQLSTATE.
+func (e *LockTimeoutError) LockTimeout() bool { return true }
+
 const watchReadings = 25
 
 func watchInterval(timeout time.Duration) time.Duration { return timeout / watchReadings }

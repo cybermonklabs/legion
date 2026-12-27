@@ -1950,6 +1950,11 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 		if timedOut.RetryBudget != budget {
 			t.Errorf("timedOut.RetryBudget = %v, want %v", timedOut.RetryBudget, budget)
 		}
+		calls := 0
+		_ = testdb.RepeatStatementTimeouts(ctx, func(context.Context) error { calls++; return err })
+		if calls != 1 {
+			t.Errorf("a test build called migrate %d times over the runner's own cancel, want 1", calls)
+		}
 		if elapsed < budget {
 			t.Errorf("failed after %s, before the run's budget of %s was spent: the watch cancelled a wait before its attempt's cut",
 				elapsed.Round(time.Millisecond), budget)
