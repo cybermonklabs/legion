@@ -46,7 +46,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   An acceptance without its original response remains pending because the card and the current Dispatch record can show different words.
   Before inbox staging, Envoy transfers the accepted body and its wait target to one native client ID, which a server take keeps across fallback and restart.
   Receipt setup finishes before the queue attempt becomes durable.
-  Envoy opens the journal on several connections from one thread, so a write transaction there never waits: a second one would block the thread that has to commit the first.
+  Envoy opens the journal on several connections from one thread, so a write transaction there never gives up the thread before it ends: a second one would block the thread that has to commit the first.
   The inbox sweep can retry the same ID after Codex refuses the input before insertion or reports that its 100-slot queue is full.
   If the worker dies between recording the attempt and recording its reply, submission stays uncertain until Codex supplies evidence.
   The queue reply settles admission, and only exact parent consumption or confirmed hook completion settles a managed take.

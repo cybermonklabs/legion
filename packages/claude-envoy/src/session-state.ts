@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { readFileSync, renameSync } from "node:fs"
 import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
@@ -11,11 +11,25 @@ export async function writeAtomicStateFile(file: string, contents: string): Prom
   await rename(temporary, file)
 }
 
-export function writeAtomicStateFileSync(file: string, contents: string): void {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+/**
+ * Write `contents` beside `file`, then run `use`. The `place` it gets puts them at `file` without
+ * giving up the thread, so it can run inside a database transaction.
+ */
+export async function withStagedStateFile<T>(
+  file: string,
+  contents: string,
+  use: (place: () => undefined) => T | Promise<T>,
+): Promise<T> {
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
   const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
-  writeFileSync(temporary, contents, { mode: 0o600 })
-  renameSync(temporary, file)
+  try {
+    await writeFile(temporary, contents, { mode: 0o600 })
+    return await use(() => {
+      renameSync(temporary, file)
+    })
+  } finally {
+    await rm(temporary, { force: true })
+  }
 }
 
 export async function touchStateFile(file: string): Promise<void> {

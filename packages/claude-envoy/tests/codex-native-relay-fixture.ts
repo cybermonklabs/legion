@@ -1807,9 +1807,8 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
         await until("the replayed managed relay to settle after exact consumption", () => {
           const replies = hub.published.slice(repliesFrom)
             .filter(({ subject }) => subject === "_INBOX.managed-ordinary").map(({ payload }) => payload)
-          // The stand-in hub sends a refused message once, so nothing after a nak can settle it.
           if (replies.includes("nak")) {
-            throw new Error(`Envoy refused the replayed relay (${replies.join(", ")}): ${envoy.stderr()}`)
+            throw new Error(`Envoy refused the replayed relay, which the stand-in hub sends once (${replies.join(", ")}): ${envoy.stderr()}`)
           }
           return replies.includes("done")
         })

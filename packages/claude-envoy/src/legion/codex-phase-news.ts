@@ -18,7 +18,7 @@ import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn
 import { z } from "zod"
 import { retryHookTake } from "../codex/codex-inbox"
 import { threadIdShape } from "../codex/codex-thread-id"
-import { writeAtomicStateFileSync } from "../session-state"
+import { withStagedStateFile } from "../session-state"
 import { recordTakenMessage } from "../taken-messages"
 
 export function codexPhaseNewsDirectory(home: string, threadId: string): string {
@@ -180,7 +180,7 @@ export async function prepareCodexWait(
     `)
       .get(source.claimToken, source.generation, wait.waitingOn.trim(), wait.wakeAt)
     if (receipt === null) throw new Error("The Codex wait declaration receipt was not written")
-    publishWaitSubmission(database, source, receipt.sequence)
+    await publishWaitSubmission(database, source, receipt.sequence)
     return receipt.sequence
   } finally {
     database.close()
@@ -228,7 +228,11 @@ function readPublishedWaitSequence(fence: string): number | undefined {
   return sequence
 }
 
-function publishWaitSubmission(database: Database, source: PhaseSource, sequence: number): void {
+async function publishWaitSubmission(
+  database: Database,
+  source: PhaseSource,
+  sequence: number,
+): Promise<void> {
   const fence = waitDeclarationFence(source)
   let predecessor: number | undefined
   database.exec("BEGIN IMMEDIATE")
@@ -254,23 +258,25 @@ function publishWaitSubmission(database: Database, source: PhaseSource, sequence
   }
 
   // Once the bridge can see the intent, its predecessor must already survive a crash.
-  database.exec("BEGIN IMMEDIATE")
-  try {
-    if (readPublishedWaitSequence(fence) !== predecessor) {
-      throw new Error("The Codex wait submission has been superseded")
-    }
-    writeAtomicStateFileSync(fence, String(sequence))
-    for (const path of [fence, dirname(fence)]) {
-      const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
-      try {
-        fsyncSync(file)
-      } finally {
-        closeSync(file)
+  await withStagedStateFile(fence, String(sequence), (place) => {
+    database.exec("BEGIN IMMEDIATE")
+    try {
+      if (readPublishedWaitSequence(fence) !== predecessor) {
+        throw new Error("The Codex wait submission has been superseded")
       }
+      place()
+      for (const path of [fence, dirname(fence)]) {
+        const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+        try {
+          fsyncSync(file)
+        } finally {
+          closeSync(file)
+        }
+      }
+    } finally {
+      database.exec("ROLLBACK")
     }
-  } finally {
-    database.exec("ROLLBACK")
-  }
+  })
 }
 
 function readWaitDeclaration(
@@ -756,8 +762,9 @@ export async function readPreparedCodexHandoffs(
 }
 
 /**
- * `prepare` runs inside the write transaction, so it must not wait: this process has other connections
- * to the same database, and one that asks for the lock blocks the only thread that can commit.
+ * `prepare` runs inside the write transaction, so it must not give up the thread: this process has
+ * other connections to the same database, and one that asks for the lock blocks the only thread that
+ * can commit.
  */
 export async function attemptManagedCodexAdmission(
   source: PhaseSource,

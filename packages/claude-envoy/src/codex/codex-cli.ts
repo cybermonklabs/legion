@@ -16,7 +16,7 @@ import {
   codexRoleBindingPath,
   readPrivateRoleState,
 } from "../legion/codex-role-binding"
-import { writeAtomicStateFile, writeAtomicStateFileSync } from "../session-state"
+import { withStagedStateFile, writeAtomicStateFile } from "../session-state"
 import { QUEUE_RUN_MAX_MS } from "./codex-inbox"
 
 const UNIX_REMOTE_PREFIX = "unix://"
@@ -213,6 +213,7 @@ const QueueAddRefusedBeforeAdmission = z.object({
 
 export interface CodexQueueAdmission {
   readonly clientId: string
+  /** `prepare` runs inside a write transaction. Its `undefined` return type refuses an async callback. */
   readonly attempt: (prepare: () => undefined) => Promise<void>
   readonly accept: () => Promise<void>
   readonly retry: () => Promise<void>
@@ -348,9 +349,8 @@ export async function queueCodexRelayDelivery(
   const file = join(directory, `${clientId}.json`)
   let submitted = false
   let refused = false
-  const writeReceipt = () =>
-    writeAtomicStateFileSync(file, JSON.stringify({ threadId, deliveryKey, prepared }))
-  if (admission === undefined) writeReceipt()
+  const receipt = JSON.stringify({ threadId, deliveryKey, prepared })
+  if (admission === undefined) await writeAtomicStateFile(file, receipt)
   try {
     bound.throwIfAborted()
     const socket = new NativeWebSocket("ws://localhost/", {
@@ -395,10 +395,12 @@ export async function queueCodexRelayDelivery(
           requireOpenQueue()
           send({ method: "initialized" })
           if (admission !== undefined) {
-            await admission.attempt(() => {
-              writeReceipt()
-              requireOpenQueue()
-            })
+            await withStagedStateFile(file, receipt, (placeReceipt) =>
+              admission.attempt(() => {
+                requireOpenQueue()
+                placeReceipt()
+              }),
+            )
             if (closing || bound.aborted) {
               await admission.retry()
               requireOpenQueue()
