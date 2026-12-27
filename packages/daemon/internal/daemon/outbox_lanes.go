@@ -146,6 +146,7 @@ func (r *outbox) Run(ctx context.Context) {
 		r.lanes = map[record.LaneKey]*outboxLane{}
 	}
 	r.mu.Unlock()
+	r.endReleaseHolds(ctx)
 	clock := r.timers()
 	poke := make(chan struct{}, 1)
 	for {
@@ -459,6 +460,23 @@ func (r *outbox) holdForRelease(ctx context.Context, row record.OutboxRow) {
 		return r.records.HoldOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error())
 	}); err != nil {
 		r.log.Error("outbox row hold not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+	}
+}
+
+func (r *outbox) endReleaseHolds(ctx context.Context) {
+	var due int64
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		due, err = r.records.DueReleaseHeldStarts(ctx, tx, r.dispatchProject, errProjectReleased.Error(), r.now().UTC())
+		return err
+	}); err != nil {
+		if ctx.Err() == nil {
+			r.log.Error("outbox: the boot could not make due the starts a project release held; each starts when its hold ends", "error", err)
+		}
+		return
+	}
+	if due > 0 {
+		r.log.Info("outbox: the boot made due the starts a project release held", "rows", due)
 	}
 }
 
