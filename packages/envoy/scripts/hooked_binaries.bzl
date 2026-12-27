@@ -42,7 +42,6 @@ def _hooked_test_binaries_impl(ctx):
         tools = [ctx.executable._seedcache],
         outputs = [output],
         env = {
-            "GOMAXPROCS": str(_hooked_test_binaries_resources(None, 0)["cpu"]),
             "GOARCH": toolchain.default_goarch,
             "GOOS": toolchain.default_goos,
             "PATH": "/usr/bin:/bin",

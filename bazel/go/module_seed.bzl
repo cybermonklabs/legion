@@ -134,7 +134,7 @@ def _go_module_seed_impl(ctx):
         ),
         tools = [ctx.executable._seedcache],
         outputs = [out],
-        env = {"GOMAXPROCS": str(_resources(None, 0)["cpu"]), "PATH": "/usr/bin:/bin"},
+        env = {"PATH": "/usr/bin:/bin"},
         execution_requirements = {"block-network": "1"},
         resource_set = _resources,
         mnemonic = "GoModuleSeed",
