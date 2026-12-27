@@ -1,3 +1,4 @@
+import { appendFile } from "node:fs/promises"
 import { pluginDataDirectory } from "../src/claude-session"
 import {
   type CodexInboxItem,
@@ -43,6 +44,18 @@ function isAcceptedDispatchMessage(
     item.take.messageId === item.dispatchMessageId
 }
 
+/** Codex runs PostToolUse for a command only once the model gets its final output; Legion's wake reads this record. */
+async function recordGivenCommand(markerFile: string, input: object): Promise<void> {
+  if (!("tool_use_id" in input) || typeof input.tool_use_id !== "string" || input.tool_use_id === "") return
+  try {
+    await appendFile(`${markerFile}.given-commands`, `${input.tool_use_id}\n`, { mode: 0o600 })
+  } catch (error) {
+    process.stderr.write(
+      `envoy: codex-tool-hook: could not record the command that the model was given — ${String(error)}\n`,
+    )
+  }
+}
+
 async function postToolUse(text: string): Promise<void> {
   const input: unknown = JSON.parse(text)
   if (typeof input !== "object" || input === null || !("session_id" in input)) return
@@ -51,6 +64,8 @@ async function postToolUse(text: string): Promise<void> {
   if (typeof sessionId !== "string" || sessionId === "" || !pluginData) return
   const turnId = "turn_id" in input && typeof input.turn_id === "string" ? input.turn_id : undefined
   const parent = await managedParent(sessionId)
+  const markerFile = process.env["LEGION_CODEX_THREAD_FILE"]
+  if (parent !== undefined && markerFile !== undefined) await recordGivenCommand(markerFile, input)
   const inbox = codexInboxDirectory(pluginData, sessionId)
   const reservation = crypto.randomUUID()
   const taken = await takeInbox(
