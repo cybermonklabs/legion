@@ -102,7 +102,9 @@ impl Moment {
 
     /// Whether the clock of the file times was put back since then, so that a later change can have an earlier time.
     fn is_lost(&self) -> bool {
-        SystemTime::now() + TICK < self.system + self.clock.elapsed()
+        // In this order a pause between the two looks like no clock that was put back.
+        let since = self.clock.elapsed();
+        SystemTime::now() + TICK < self.system + since
     }
 }
 
