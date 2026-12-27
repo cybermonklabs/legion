@@ -865,7 +865,7 @@ func TestAHolderThatEndsLeavesTheKeyOfAClaimStillRunning(t *testing.T) {
 					WriteJSON(w, end.status, errorBody{Error: "the first request's answer"})
 				case 2:
 					WriteJSON(w, http.StatusServiceUnavailable, errorBody{Error: "the takeover's answer"})
-				default:
+				case 3:
 					var err error
 					if len(end.committed) != 0 {
 						err = write(r.Context(), nil)
@@ -880,6 +880,8 @@ func TestAHolderThatEndsLeavesTheKeyOfAClaimStillRunning(t *testing.T) {
 						(&server{}).writeHandlerError(w, r, err)
 						return
 					}
+					answerRun(run, w, r)
+				default:
 					answerRun(run, w, r)
 				}
 			})
