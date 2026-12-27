@@ -323,7 +323,7 @@ func TestAnIntentOneRelayOfTheOutboxRunsIsNotRelayedBesideIt(t *testing.T) {
 	t.Parallel()
 	var relays atomic.Int32
 	started, release := make(chan struct{}), make(chan struct{})
-	deps := New(Deps{Intents: func(
+	deps := New(windowed(Deps{Intents: func(
 		context.Context, model.DeliveryIntent, *model.SendTurn, model.Fence,
 	) (model.IntentOutcome, error) {
 		if relays.Add(1) == 1 {
@@ -331,7 +331,8 @@ func TestAnIntentOneRelayOfTheOutboxRunsIsNotRelayedBesideIt(t *testing.T) {
 			<-release
 		}
 		return model.IntentOutcome{Settled: true}, nil
-	}}).deps
+	}})).
+		deps
 	intent := model.DeliveryIntent{ID: uuid.NewString()}
 	first := make(chan model.IntentOutcome, 1)
 	go func() {

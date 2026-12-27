@@ -221,7 +221,7 @@ func TestAStreamWithNoIdentityHasNoNoticeRead(t *testing.T) {
 	rig := newRoleRig(t)
 	const role = "expiry-no-identity"
 	deps := rig.deps()
-	deps.KeptLanes = noIdentity{rig.client}
+	deps.KeptLanes = noIdentity{busKeptLanes{rig.client}}
 	blind := holding(t, deps)
 	event := expiredOnce(t, rig, blind, role)
 

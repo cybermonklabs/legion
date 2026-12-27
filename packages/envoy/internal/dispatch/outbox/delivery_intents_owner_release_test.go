@@ -90,7 +90,7 @@ func TestAnOwnerWaitsForTheRelaysLaunchedAheadBeforeItsLaneGoesBack(t *testing.T
 	scanned := make(chan struct{})
 	go func() {
 		defer close(scanned)
-		_, scanErr = scanBatch(t.Context(), deps, unfenced{}, holder)
+		_, scanErr = scanBatch(t.Context(), windowed(deps), unfenced{}, holder)
 	}()
 	open := sync.OnceFunc(func() { close(gate) })
 	t.Cleanup(func() {

@@ -36,6 +36,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -585,7 +586,7 @@ func (p *stallingPublisher) Connected() bool { return true }
 
 func (p *stallingPublisher) ConnectionChanged() <-chan struct{} { return nil }
 
-func (p *stallingPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p *stallingPublisher) WindowUntil(func() time.Time) outbox.Sender { return p }
 
 func (p *stallingPublisher) PublishAsync(contracts.Envelope) <-chan error {
 	p.once.Do(func() { close(p.entered) })
@@ -595,7 +596,7 @@ func (p *stallingPublisher) PublishAsync(contracts.Envelope) <-chan error {
 	return answer
 }
 
-func (p *stallingPublisher) Request(string, contracts.Envelope, bus.RequestOptions) <-chan error {
+func (p *stallingPublisher) ForwardToSession(string, contracts.Envelope, envoybus.ForwardOptions) <-chan error {
 	return p.PublishAsync(contracts.Envelope{})
 }
 
@@ -630,7 +631,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	publisher := &stallingPublisher{entered: make(chan struct{}), release: make(chan struct{})}
 	released := sync.OnceFunc(func() { close(publisher.release) })
 	defer released()
-	box := outbox.New(outbox.Deps{Store: &store.Store{Pool: outboxPool}, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener})
+	box := outbox.New(outbox.Deps{Store: &store.Store{Pool: outboxPool}, Publisher: publisher, WindowUntil: publisher.WindowUntil, Broker: broker, Listen: database.Pool.Listener})
 	outboxStopped := make(chan struct{})
 	go func() {
 		defer close(outboxStopped)

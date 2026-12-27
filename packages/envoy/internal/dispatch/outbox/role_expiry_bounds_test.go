@@ -108,7 +108,7 @@ func TestAnOutboxTheHoldDoesNotNameWritesNothingOfTheExpiries(t *testing.T) {
 	const role = "expiry-not-the-holder"
 	deps := rig.withIssueMessages(t, rig.deps())
 	holder := holding(t, deps)
-	other := New(deps)
+	other := New(windowed(deps))
 	event := expiredOnce(t, rig, holder, role)
 
 	other.passKeptExpiries(ctx, unfenced{})

@@ -73,7 +73,7 @@ type takenKeeps struct {
 }
 
 func (p *takenKeeps) WindowUntil(deadline func() time.Time) bus.Sender {
-	return takenKeepsWindow{Sender: p.Publisher.WindowUntil(deadline), publisher: p}
+	return takenKeepsWindow{Sender: p.Publisher.(busWindows).WindowUntil(deadline), publisher: p}
 }
 
 type takenKeepsWindow struct {
@@ -147,7 +147,7 @@ type keepRecorder struct {
 	kept []keptPublish
 }
 
-func (p *keepRecorder) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *keepRecorder) WindowUntil(deadline func() time.Time) Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -241,7 +241,7 @@ func TestARoleRouteToAnUnheldRoleIsKeptForTheRolesNextHolder(t *testing.T) {
 		attempts, failure, _ := eventState(t, rig.database, event.ID)
 		t.Fatalf("the event of an unheld role was not published: attempt_count %d, publish_error %v", attempts, failure)
 	}
-	if _, _, destinations := eventState(t, rig.database, event.ID); !strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix+role) {
+	if _, _, destinations := eventState(t, rig.database, event.ID); !strings.Contains(strings.Join(destinations, ","), contracts.RoleSubject(contracts.RoleProject(role), role)) {
 		t.Fatalf("published_destinations %v, want the kept role route recorded reached", destinations)
 	}
 	kept := keptCopies(t, rig.client, role)
@@ -249,7 +249,7 @@ func TestARoleRouteToAnUnheldRoleIsKeptForTheRolesNextHolder(t *testing.T) {
 		t.Fatalf("role %s's kept lane holds %d copies, want the one the outbox kept", role, len(kept))
 	}
 	key := fmt.Sprintf("dispatch-%d", event.ID)
-	if kept[0].Topic != contracts.RoleTopicPrefix+role || kept[0].DedupeKey != key || kept[0].EventID != key {
+	if kept[0].Topic != contracts.RoleSubject(contracts.RoleProject(role), role) || kept[0].DedupeKey != key || kept[0].EventID != key {
 		t.Fatalf("the kept copy is topic %q dedupe key %q event id %q, want the envelope as its sender sent it under %q",
 			kept[0].Topic, kept[0].DedupeKey, kept[0].EventID, key)
 	}
@@ -346,7 +346,7 @@ func TestARoleRouteToAnUnresponsiveHolderErrsWithNothingKept(t *testing.T) {
 	publisher := &keepRecorder{}
 	claim := liveClaim(retainedHolder)
 	claim.seenAgo = session.LiveWindow + time.Minute
-	deps := Deps{Store: database, Publisher: publisher, Broker: broker, RoleClaims: claim, Sessions: claim}
+	deps := Deps{Store: database, Publisher: publisher, Broker: broker, Roles: resolving(claim, claim)}
 
 	holding(t, deps).scan(context.Background(), unfenced{})
 
@@ -373,17 +373,17 @@ func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
 	const role = "-reviewer"
 	database, broker, event := keptRoleEvent(t, "T-1", role)
 	publisher := &keepRecorder{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
+	deps := Deps{Store: database, Publisher: publisher, Broker: broker, Roles: resolving(unclaimedRoles, unclaimedRoles)}
 	instance := holding(t, deps).instance
 	// The first batch has no role reader, so it reaches the issue's topic and leaves the role
 	// route pending; the batch under test is the one whose only route left is that role, as
 	// TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder reads its own.
-	if _, err := scanBatch(context.Background(), Deps{Store: database, Publisher: publisher, Broker: broker}, unfenced{}, instance); err != nil {
+	if _, err := scanBatch(context.Background(), windowed(Deps{Store: database, Publisher: publisher, Broker: broker}), unfenced{}, instance); err != nil {
 		t.Fatalf("scan the first batch: %v", err)
 	}
 	dueNow(t, database, event.ID)
 
-	batch, err := scanBatch(context.Background(), deps, unfenced{}, instance)
+	batch, err := scanBatch(context.Background(), windowed(deps), unfenced{}, instance)
 	if err != nil {
 		t.Fatalf("scan the batch of the skipped role route: %v", err)
 	}
@@ -392,7 +392,7 @@ func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
 		_, failure, _ := eventState(t, database, event.ID)
 		t.Fatalf("the event of a role token no claim can name was not published: publish_error %v", failure)
 	}
-	if _, _, destinations := eventState(t, database, event.ID); !strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix+role) {
+	if _, _, destinations := eventState(t, database, event.ID); !strings.Contains(strings.Join(destinations, ","), contracts.RoleSubject(contracts.RoleProject(role), role)) {
 		t.Fatalf("published_destinations %v, want the skipped role route recorded reached", destinations)
 	}
 	if batch.published != 1 || batch.sent != 0 {
@@ -413,7 +413,7 @@ func TestAKeptRoleRouteIsPublishedOnTheRolesKeptLaneUnderTheKeptMsgID(t *testing
 	const role = "kept-named"
 	database, broker, event := keptRoleEvent(t, "T-1", role)
 	publisher := &keepRecorder{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
+	deps := Deps{Store: database, Publisher: publisher, Broker: broker, Roles: resolving(unclaimedRoles, unclaimedRoles)}
 
 	holding(t, deps).scan(context.Background(), unfenced{})
 
@@ -426,7 +426,7 @@ func TestAKeptRoleRouteIsPublishedOnTheRolesKeptLaneUnderTheKeptMsgID(t *testing
 		t.Fatalf("the keep went to %q under %q, want %q under %q",
 			kept[0].subject, kept[0].msgID, bus.KeptRoleSubject(role), bus.KeptMsgID(key, role))
 	}
-	if kept[0].item.Topic != contracts.RoleTopicPrefix+role || kept[0].item.DedupeKey != key {
+	if kept[0].item.Topic != contracts.RoleSubject(contracts.RoleProject(role), role) || kept[0].item.DedupeKey != key {
 		t.Fatalf("the kept envelope is topic %q dedupe key %q, want the message as its sender sent it under %q",
 			kept[0].item.Topic, kept[0].item.DedupeKey, key)
 	}

@@ -379,7 +379,7 @@ type outstandingSends struct {
 }
 
 func (c *outstandingSends) WindowUntil(deadline func() time.Time) bus.Sender {
-	return outstandingWindow{Sender: c.Publisher.WindowUntil(deadline), sends: c}
+	return outstandingWindow{Sender: c.Publisher.(busWindows).WindowUntil(deadline), sends: c}
 }
 
 func (c *outstandingSends) began() {
@@ -723,6 +723,7 @@ func wiredOutboxJudgedBy(t *testing.T, database *store.Store, client *bus.Client
 		t.Fatalf("open the outbox's pool: %v", err)
 	}
 	holders := roles.NewBuckets(client, windows)
-	return New(Deps{Store: &store.Store{Pool: pool}, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
-		RoleClaims: holders, Sessions: holders})
+	return New(windowed(Deps{Store: &store.Store{Pool: pool}, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
+		Roles: resolving(holders, holders)}))
+
 }

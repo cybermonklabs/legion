@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -12,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
@@ -578,7 +577,7 @@ func planChains(events []*batchEvent) []*chain {
 // The keeps this batch makes share one record of what their own handovers delivered to a role's
 // holder (keptHandovers, handOverKept), made here because it is this batch's: a handover writes
 // no cursor, and keptHandovers' doc holds what the record is for.
-func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, sender bus.Sender, chains []*chain, settled func(owner string)) {
+func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, sender Sender, chains []*chain, settled func(owner string)) {
 	handed := newKeptHandovers()
 	stopped := false
 	var inflight []*chain
@@ -731,7 +730,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		inflight = append(inflight[:index], inflight[index+1:]...)
 		send := c.sends[c.next]
 		send.err = err
-		send.fenced = errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
+		send.fenced = errors.Is(err, envoybus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
 		switch {
 		case send.state == skipped, send.state == waiting:
 			// D4 decided this copy before any send was made: skipped, the mention having
@@ -746,7 +745,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 					"event_id", send.event.event.ID, "topic", send.dest.subject)
 			}
 			send.state = reached
-		case errors.Is(err, bus.ErrRefused):
+		case errors.Is(err, envoybus.ErrPublicationRefused):
 			// Refused the same way however often it is retried (the envelope is past the server's
 			// max payload, or its subject past NATS's limit or holding whitespace, as an unbounded
 			// document slug or a bearer's session id can make it). It did not reach NATS, so it is
@@ -775,7 +774,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			send.standIn = &standIn
 			issue(c)
 			return
-		case send.fenced, errors.Is(err, bus.ErrUnavailable):
+		case send.fenced, errors.Is(err, envoybus.ErrUnavailable):
 			// NATS unreachable is the outage the publish-failure metric exists for, so the send
 			// that met it is counted a failure, once; a send the hold's deadline refused never
 			// left this process and is not.
@@ -783,7 +782,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				deps.countPublishFailure("failed")
 			}
 			send.state = lost
-			send.connection = errors.Is(err, bus.ErrUnavailable)
+			send.connection = errors.Is(err, envoybus.ErrUnavailable)
 			stopped = true
 		case lostToContextEnd(ctx, err):
 			send.state = lost
@@ -799,7 +798,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			// is counted a hold under that holder's state (countRoleForwardHeld) and is no
 			// publish failure.
 			switch hold := send.heldByHolder(); {
-			case errors.Is(err, bus.ErrPublishDenied):
+			case errors.Is(err, envoybus.ErrPublishDenied):
 				deps.countPublishFailure("denied")
 			case hold != nil:
 				deps.countRoleForwardHeld(hold.heldState)
@@ -809,7 +808,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				deps.countPublishFailure("failed")
 			}
 			send.state = failed
-			send.connection = errors.Is(err, bus.ErrNotAcknowledged)
+			send.connection = errors.Is(err, envoybus.ErrNotAcknowledged)
 		}
 		c.next++
 		switch {
@@ -882,9 +881,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	}
 }
 
-func publishCopy(sender bus.Sender, item contracts.Envelope) <-chan error {
+func publishCopy(sender Sender, item contracts.Envelope) <-chan error {
 	if old := subjectnames.OldForm(item.Topic); old != item.Topic {
-		return sender.PublishStoredAsync(item.Topic, item, bus.EnvelopeMsgIDOn(item, old))
+		return sender.PublishStoredAsync(item.Topic, item, envoybus.EnvelopeMsgIDOn(item, old))
 	}
 	return sender.PublishAsync(item)
 }
@@ -898,7 +897,7 @@ func publishCopy(sender bus.Sender, item contracts.Envelope) <-chan error {
 // the batch's (sendChains) and the fallback copies' (publishFallbackCopies), so the two cannot
 // drift apart.
 func forwardUnanswered(forward bool, err error) bool {
-	return forward && errors.Is(err, bus.ErrNotAcknowledged) && !errors.Is(err, bus.ErrPublishUnconfirmed)
+	return forward && errors.Is(err, envoybus.ErrNotAcknowledged) && !errors.Is(err, envoybus.ErrPublishUnconfirmed)
 }
 
 // firstAnswered returns the first chain of inflight whose current send's answer is in, and that

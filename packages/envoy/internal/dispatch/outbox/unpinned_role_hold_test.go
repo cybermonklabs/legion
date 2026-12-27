@@ -50,7 +50,7 @@ func TestARoleForwardWaitsForAnUnpinnedRoleMentionOfItsHolder(t *testing.T) {
 			holder, len(forwards), forwards[0].DedupeKey, target)
 	}
 	_, _, reached := eventState(t, rig.database, comment.ID)
-	if slices.Contains(reached, contracts.RoleTopicPrefix+routed) {
+	if slices.Contains(reached, contracts.RoleSubject(contracts.RoleProject(routed), routed)) {
 		t.Fatalf("the comment reached %v, want the route %s not among them: its forward waits for the mention of %s, which the role the route names resolves to the same session",
 			reached, route, target)
 	}

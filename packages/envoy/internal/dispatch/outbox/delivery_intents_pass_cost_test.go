@@ -129,7 +129,7 @@ func TestAPassThatCanSettleNothingWaitsRatherThanRunningAgainAtOnce(t *testing.T
 		return append([]time.Duration(nil), arms...)
 	}
 	// The outbox is built here rather than through the rig, so the seam is set before Run starts.
-	outbox := New(rig.deps(t))
+	outbox := New(windowed(rig.deps(t)))
 	outbox.clock = clocktest.New(time.Time{})
 	outbox.afterIntentPassArmed = func(wait time.Duration) {
 		armsMu.Lock()

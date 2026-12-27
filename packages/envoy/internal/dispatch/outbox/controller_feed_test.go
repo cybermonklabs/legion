@@ -18,7 +18,7 @@ import (
 
 const (
 	feedRole   = "legion-tt-controller"
-	feedTopic  = "notifications.role.legion-tt-controller"
+	feedTopic  = "notifications.role.TT.legion-tt-controller"
 	feedHolder = "ses_feed_controller"
 	feedText   = "Created TT-1: Test issue\nTT-1 now serves board"
 )
@@ -288,7 +288,6 @@ func TestAFeedCopyReachesNoOwnerTopicRouteOrFollower(t *testing.T) {
 	outbox.scan(t.Context(), unfenced{})
 	controlKey := fmt.Sprintf("dispatch-%d", control.ID)
 	subjects := []string{
-		"notifications.dispatch.issue.TT-1.ask.answered",
 		"notifications.dispatch.issue.TT.TT-1.ask.answered",
 		contracts.LegacyAgentSubject(route),
 		contracts.LegacyAgentSubject(follower),

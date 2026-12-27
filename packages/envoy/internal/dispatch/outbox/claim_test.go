@@ -115,7 +115,7 @@ func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 
 	publisher := &recordingPublisher{}
 	holding(t, Deps{Store: database, Publisher: publisher}).scan(ctx, unfenced{})
-	want := []string{"notifications.dispatch.issue.T-1.message.created", "notifications.dispatch.issue.TT.T-1.message.created"}
+	want := []string{"notifications.dispatch.issue.TT.T-1.message.created"}
 	if got := topicsOf(publisher.all()); !slices.Equal(got, want) {
 		t.Fatalf("sent %v, want %v: the fresh event's route waits on the earlier event", got, want)
 	}

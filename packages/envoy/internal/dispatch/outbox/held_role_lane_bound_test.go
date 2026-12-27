@@ -22,7 +22,7 @@ func TestAHeldRoleLaneStarvesItsHolderNoLongerThanTheUnnamedForwardBound(t *test
 	const holder = "ses_holds_the_routed_role"
 	ctx := poolguard.WithTransactionTracking(t.Context())
 	route := "role:" + routed
-	roleTopic := contracts.RoleTopicPrefix + routed
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(routed), routed)
 
 	rig := newRoleRig(t)
 	rig.database, _ = frozenDatabaseClock(t, rig.database)

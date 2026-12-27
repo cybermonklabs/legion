@@ -474,8 +474,8 @@ func (w *driveWorld) publishPersonWords(t *testing.T) {
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: w.raw, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
-			Listen: w.raw.Pool.Listener, RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
+			Store: w.raw, Publisher: acceptingPublisher{}, WindowUntil: acceptingPublisher{}.WindowUntil, Broker: events.NewBroker(),
+			Listen: w.raw.Pool.Listener, Roles: unclaimedRoles{},
 			Intents: w.rig.served.background().RelayIntent,
 		}).Run(ctx)
 	}()

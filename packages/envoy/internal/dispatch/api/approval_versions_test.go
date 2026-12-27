@@ -17,7 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -878,7 +878,6 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 			t.Fatalf("ask.edited events = %#v, want one move to each of versions 2 to 5", deliveries)
 		}
 		issueTopics := map[string]int{
-			contracts.LegacyDispatchIssueSubject(doc.issueKey, "ask.edited"):        1,
 			contracts.DispatchIssueSubject(doc.project, doc.issueKey, "ask.edited"): 1,
 		}
 		askerTopic := contracts.LegacyAgentSubject(asker.ID)
@@ -919,9 +918,9 @@ func eventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: database, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
-			Listen:     database.Pool.Listener,
-			RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
+			Store: database, Publisher: acceptingPublisher{}, WindowUntil: acceptingPublisher{}.WindowUntil, Broker: events.NewBroker(),
+			Listen: database.Pool.Listener,
+			Roles:  unclaimedRoles{},
 		}).Run(ctx)
 	}()
 	defer func() {
@@ -957,7 +956,7 @@ func (acceptingPublisher) Connected() bool { return true }
 
 func (acceptingPublisher) ConnectionChanged() <-chan struct{} { return nil }
 
-func (p acceptingPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p acceptingPublisher) WindowUntil(func() time.Time) outbox.Sender { return p }
 
 func (acceptingPublisher) PublishAsync(contracts.Envelope) <-chan error {
 	accepted := make(chan error, 1)
@@ -965,7 +964,7 @@ func (acceptingPublisher) PublishAsync(contracts.Envelope) <-chan error {
 	return accepted
 }
 
-func (acceptingPublisher) Request(string, contracts.Envelope, bus.RequestOptions) <-chan error {
+func (acceptingPublisher) ForwardToSession(string, contracts.Envelope, envoybus.ForwardOptions) <-chan error {
 	accepted := make(chan error, 1)
 	accepted <- nil
 	return accepted

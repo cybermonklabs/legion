@@ -12,13 +12,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -129,27 +127,15 @@ func commentCreatedRow(t *testing.T, database *store.Store, commentID string) co
 
 type claimedRole struct{}
 
-func (claimedRole) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: "role-holder"}, nil
+func (claimedRole) Resolve(context.Context, string) (envoybus.RoleResolution, error) {
+	return envoybus.RoleResolution{State: envoybus.RoleLive, Holder: "role-holder"}, nil
 }
 
-func (claimedRole) ReleaseExpiredRoleClaim(context.Context, string, string, time.Duration) (envoystore.ExpiredRoleClaimRelease, error) {
-	return envoystore.ExpiredRoleClaimSuperseded, nil
+func windowOf(publisher outbox.Publisher) func(func() time.Time) outbox.Sender {
+	return publisher.(interface {
+		WindowUntil(func() time.Time) outbox.Sender
+	}).WindowUntil
 }
-
-// Holder, EntryState and LastSeen are roles.SessionLookup: the holder is always a session that
-// registered just now, so every role route this fixture resolves reaches a live holder.
-func (claimedRole) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
-}
-
-func (claimedRole) EntryState(entry session.SessionEntry) session.State {
-	return session.StateOf(entry, time.Now(), session.LiveWindow, session.GoneHorizon)
-}
-
-func (claimedRole) LastSeen(string) int64 { return time.Now().UnixMilli() }
-
-func (claimedRole) TTL() time.Duration { return 5 * time.Minute }
 
 func runOutboxUntilSettled(t *testing.T, deps Deps, publisher outbox.Publisher, issueKey, commentID string) {
 	t.Helper()
@@ -158,10 +144,10 @@ func runOutboxUntilSettled(t *testing.T, deps Deps, publisher outbox.Publisher, 
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: deps.Store, Publisher: publisher, Broker: deps.Events,
-			Listen:     deps.Store.Pool.Listener,
-			Intents:    relayOf(deps),
-			RoleClaims: claimedRole{}, Sessions: claimedRole{},
+			Store: deps.Store, Publisher: publisher, WindowUntil: windowOf(publisher), Broker: deps.Events,
+			Listen:  deps.Store.Pool.Listener,
+			Intents: relayOf(deps),
+			Roles:   claimedRole{},
 		}).Run(ctx)
 	}()
 	defer func() {
@@ -194,9 +180,9 @@ func (p *recordingOutboxPublisher) Connected() bool { return true }
 
 func (p *recordingOutboxPublisher) ConnectionChanged() <-chan struct{} { return nil }
 
-func (p *recordingOutboxPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p *recordingOutboxPublisher) WindowUntil(func() time.Time) outbox.Sender { return p }
 
-func (p *recordingOutboxPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *recordingOutboxPublisher) ForwardToSession(_ string, item contracts.Envelope, _ envoybus.ForwardOptions) <-chan error {
 	return p.PublishAsync(item)
 }
 
@@ -268,7 +254,7 @@ func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 		t.Fatalf("the mention whose send never answered = %#v, want its one attempt failed", settled)
 	}
 	published := eventDeliveries(t, database, "comment.created", created.ID)
-	if len(published) != 1 || !slices.Contains(published[0].Destinations, contracts.RoleTopicPrefix+"planner") {
+	if len(published) != 1 || !slices.Contains(published[0].Destinations, contracts.RoleSubject(contracts.NoProject, "planner")) {
 		t.Fatalf("comment.created deliveries = %#v, want the one event's, the planner route among them", published)
 	}
 	before := commentCreatedRow(t, database, created.ID)
@@ -288,7 +274,7 @@ func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 
 	publisher := &recordingOutboxPublisher{}
 	runOutboxUntilSettled(t, deps, publisher, issue.Key, created.ID)
-	if topics := publisher.topicsAbout(t, created.ID); slices.Contains(topics, contracts.RoleTopicPrefix+"implementer") {
+	if topics := publisher.topicsAbout(t, created.ID); slices.Contains(topics, contracts.RoleSubject(contracts.NoProject, "implementer")) {
 		t.Fatalf("the outbox published %#v about the comment once its retry failed, want nothing to the new route", topics)
 	}
 	after := commentCreatedRow(t, database, created.ID)

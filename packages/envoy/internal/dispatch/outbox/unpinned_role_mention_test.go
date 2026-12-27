@@ -18,7 +18,7 @@ func TestACommentAnUnansweredRoleMentionNotYetPinnedReachesThatSessionOnce(t *te
 	const holder = "ses_claims_the_issue_and_holds_the_role"
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + role
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(role), role)
 
 	rig := newRoleRig(t)
 	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})

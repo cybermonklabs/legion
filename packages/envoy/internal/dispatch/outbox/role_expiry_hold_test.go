@@ -178,7 +178,7 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 	deps := rig.deps()
 	var finalLock atomic.Bool
 	deps.holdLocked = func() { finalLock.Store(true) }
-	outbox := New(deps)
+	outbox := New(windowed(deps))
 	outbox.holdClock = fake
 	hold, _ := outbox.tryHold(ctx)
 	if hold == nil {

@@ -10,8 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -32,6 +33,9 @@ type sessionCopy struct {
 const mentionChannel = "mention"
 
 func (v *sessionView) topicFamily() string {
+	if project, ok := contracts.IssueProject(v.issue); ok {
+		return "notifications.dispatch.issue." + project + "." + v.issue + "."
+	}
 	return "notifications.dispatch.issue." + v.issue + "."
 }
 
@@ -48,9 +52,9 @@ func (v *sessionView) Connected() bool { return true }
 
 func (v *sessionView) ConnectionChanged() <-chan struct{} { return nil }
 
-func (v *sessionView) WindowUntil(func() time.Time) bus.Sender { return v }
+func (v *sessionView) WindowUntil(func() time.Time) outbox.Sender { return v }
 
-func (v *sessionView) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (v *sessionView) ForwardToSession(_ string, item contracts.Envelope, _ envoybus.ForwardOptions) <-chan error {
 	return v.PublishAsync(item)
 }
 

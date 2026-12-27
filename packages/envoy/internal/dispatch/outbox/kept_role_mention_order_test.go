@@ -87,7 +87,7 @@ func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *
 			})
 
 			if sends := listener.sendsUnder(key); len(sends) != 1 || sends[0].role != role || sends[0].session != "" ||
-				sends[0].answered != sendKeptPrefix+roleTopic {
+				sends[0].answered != sendKeptPrefix+contracts.RoleSubject(contracts.RoleProject(role), role) {
 				t.Fatalf("the listener took %v under the mention's key, want one publish kept on %s (it took %v in all)", sends, roleTopic, listener.allSends())
 			}
 			attempt := commentAttempt(t, rig.database, comment, "role:"+role, 1)

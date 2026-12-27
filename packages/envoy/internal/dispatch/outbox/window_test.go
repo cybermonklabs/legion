@@ -13,6 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -36,7 +37,7 @@ type heldPublisher struct {
 	again    []string
 }
 
-func (p *heldPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *heldPublisher) WindowUntil(deadline func() time.Time) Sender {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.windows++
@@ -47,7 +48,7 @@ func (p *heldPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return p.send(0, item)
 }
 
-func (p *heldPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *heldPublisher) ForwardToSession(_ string, item contracts.Envelope, _ envoybus.ForwardOptions) <-chan error {
 	return p.send(0, item)
 }
 
@@ -79,7 +80,7 @@ func (w heldWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	return w.publisher.send(w.window, item)
 }
 
-func (w heldWindow) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (w heldWindow) ForwardToSession(_ string, item contracts.Envelope, _ envoybus.ForwardOptions) <-chan error {
 	return w.publisher.send(w.window, item)
 }
 
@@ -144,32 +145,22 @@ func TestAnIssuesEventsGoToEachDestinationOneAtATime(t *testing.T) {
 	stop := run(t, database, publisher, broker)
 	defer stop()
 
-	firstTopics := []string{"notifications.dispatch.issue.T-1.comment.created", roleTopic, "notifications.agent.writer"}
+	firstTopics := []string{"notifications.dispatch.issue.TT.T-1.comment.created", roleTopic, "notifications.agent.writer"}
 	publisher.waitFor(t, "the first event's destinations sent", func() bool { return len(publisher.sent()) >= 3 })
 	if got := publisher.sent()[:3]; !slices.Equal(got, firstTopics) {
 		t.Fatalf("sent %v first, want the first event's destinations %v", got, firstTopics)
 	}
 
 	publisher.accept(0, 1)
-	firstProjectTopic := contracts.DispatchIssueSubject("TT", "T-1", first.Type)
-	publisher.waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) >= 4 })
-	if got, after := publisher.sent(), publisher.answeredBefore(); got[3] != firstProjectTopic || after[3] != 1 {
-		t.Fatalf("sent %v with %v answers before each, want the first event's project subject fourth after the legacy answer", got, after)
+	publisher.waitFor(t, "the second event's project subject sent", func() bool { return len(publisher.sent()) >= 4 })
+	if got, after := publisher.sent(), publisher.answeredBefore(); got[3] != "notifications.dispatch.issue.TT.T-1.message.created" || after[3] != 1 {
+		t.Fatalf("sent %v with %v answers before each, want the second event's project subject after the first event's issue answer", got, after)
 	}
 	publisher.accept(3, 4)
-	publisher.waitFor(t, "the second event's legacy subject sent", func() bool { return len(publisher.sent()) >= 5 })
-	if got, after := publisher.sent(), publisher.answeredBefore(); got[4] != "notifications.dispatch.issue.T-1.message.created" || after[4] != 2 {
-		t.Fatalf("sent %v with %v answers before each, want the second event's legacy subject after both first-event issue answers", got, after)
-	}
 	publisher.accept(1, 3)
-	publisher.waitFor(t, "the second event's role route sent", func() bool { return len(publisher.sent()) >= 6 })
-	if got, after := publisher.sent(), publisher.answeredBefore(); got[5] != roleTopic || after[5] != 4 {
+	publisher.waitFor(t, "the second event's role route sent", func() bool { return len(publisher.sent()) >= 5 })
+	if got, after := publisher.sent(), publisher.answeredBefore(); got[4] != roleTopic || after[4] != 4 {
 		t.Fatalf("sent %v with %v answers before each, want the second event's role route after the first role's answer", got, after)
-	}
-	publisher.accept(4, 5)
-	publisher.waitFor(t, "the second event's project subject sent", func() bool { return len(publisher.sent()) >= 7 })
-	if got := publisher.sent(); got[6] != contracts.DispatchIssueSubject("TT", "T-1", second.Type) {
-		t.Fatalf("sent %v, want the second event's project subject after its legacy answer", got)
 	}
 	for _, event := range []model.Event{first, second} {
 		if publishedAt(t, database, event.ID) != nil {
@@ -180,16 +171,15 @@ func TestAnIssuesEventsGoToEachDestinationOneAtATime(t *testing.T) {
 		}
 	}
 
-	publisher.accept(5, 7)
+	publisher.accept(4, 5)
 	waitFor(t, "both events marked published", func() bool {
 		return publishedAt(t, database, first.ID) != nil && publishedAt(t, database, second.ID) != nil
 	})
-	want := slices.Insert(firstTopics, 1, firstProjectTopic)
-	if destinations, _ := publishedDestinations(t, database, first.ID); !slices.Equal(destinations, want) {
-		t.Fatalf("published_destinations = %v, want %v", destinations, want)
+	if destinations, _ := publishedDestinations(t, database, first.ID); !slices.Equal(destinations, firstTopics) {
+		t.Fatalf("published_destinations = %v, want %v", destinations, firstTopics)
 	}
-	if got := publisher.sent(); len(got) != 7 {
-		t.Fatalf("the batch sent %v, want the two events' seven destinations once each", got)
+	if got := publisher.sent(); len(got) != 5 {
+		t.Fatalf("the batch sent %v, want the two events' five destinations once each", got)
 	}
 	if again := publisher.sentAgain(); len(again) > 0 {
 		t.Logf("a batch read again after this one sent %v: the batch's record did not land in time (recordTimeout)", again)
@@ -418,13 +408,12 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 
 	seqs, ids := issueSubjectOrder(t, url)
 	for _, key := range []string{x, y} {
-		for _, subject := range []string{contracts.LegacyDispatchIssueSubject(key, "issue.deployed"), contracts.DispatchIssueSubject("TT", key, "issue.deployed")} {
-			if !slices.Equal(seqs[subject], []int{1, 2}) {
-				t.Fatalf("%s carried seqs %v, want [1 2]", subject, seqs[subject])
-			}
+		subject := contracts.DispatchIssueSubject("TT", key, "issue.deployed")
+		if !slices.Equal(seqs[subject], []int{1, 2}) {
+			t.Fatalf("%s carried seqs %v, want [1 2]", subject, seqs[subject])
 		}
 	}
-	if want := []int64{x1.ID, x1.ID, x2.ID, x2.ID, y1.ID, y1.ID, y2.ID, y2.ID}; !slices.Equal(ids, want) {
+	if want := []int64{x1.ID, x2.ID, y1.ID, y2.ID}; !slices.Equal(ids, want) {
 		t.Fatalf("the stream holds events %v, want %v", ids, want)
 	}
 }
@@ -459,9 +448,7 @@ func issueSubjectOrder(t *testing.T, url string) (map[string][]int, []int64) {
 		if err := json.Unmarshal([]byte(envelope.Payload), &event); err != nil {
 			t.Fatalf("decode the event on %s: %v", message.Subject, err)
 		}
-		if event.IssueKey == nil ||
-			(message.Subject != contracts.LegacyDispatchIssueSubject(*event.IssueKey, event.Type) &&
-				message.Subject != contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)) {
+		if event.IssueKey == nil || message.Subject != contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type) {
 			t.Fatalf("event %d of issue %v arrived on %s", event.ID, event.IssueKey, message.Subject)
 		}
 		seqs[message.Subject] = append(seqs[message.Subject], event.Seq)
