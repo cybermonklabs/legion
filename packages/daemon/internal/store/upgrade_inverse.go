@@ -358,6 +358,12 @@ func inverseConditions() []inverseCondition {
 			sql: `select count(*), coalesce(array_agg(distinct issue order by issue) filter (where issue <> ''), '{}')
 				from effect_reconciliations where state = 'pending'`,
 		},
+		{
+			migration: 20261226171259,
+			condition: "admission slot reservations are still pending, which the way back of 20261226171259 refuses",
+			relations: []string{"admission_slot_reservations"},
+			sql:       `select count(*), coalesce(array_agg(distinct issue order by issue), '{}') from admission_slot_reservations`,
+		},
 	}
 }
 

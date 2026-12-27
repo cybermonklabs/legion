@@ -771,24 +771,29 @@ func TestEachConditionThe6ca8f1c4DaemonCannotKeepRefusesTheDowngrade(t *testing.
 const pendingSlotReservation = `insert into admission_slot_reservations (issue, tree, generation, dispatch_revision, slot_index, reserved_at)
 	values ('LEGION-208', 'LEGION-208', 1, 1, 0, now())`
 
-// A way back whose guard raises inside the downgrade's one transaction refuses the downgrade,
-// naming the version and the guard's message, and writes nothing: the dumps, the epochs and the
-// version rows read the same. The guard of 20261226171259 raises while an admission slot
-// reservation is pending. Its control is the same store with the reservation cleared, which
-// downgrades and reads otherwise.
-func TestAWayBackWhoseGuardRaisesRefusesTheDowngradeAndWritesNothing(t *testing.T) {
+// A pending admission slot reservation, which the way back of 20261226171259 refuses, refuses the
+// downgrade in its read-only check, naming the version and the reservation's issue, beside every
+// other condition the store holds, and writes nothing: the dumps, the epochs and the version rows
+// read the same. Its control is the same store with the reservation cleared, which downgrades and
+// reads otherwise.
+func TestAPendingAdmissionSlotReservationRefusesTheDowngradeBeforeAnyWrite(t *testing.T) {
 	t.Parallel()
+	const condition = "admission slot reservations are still pending, which the way back of 20261226171259 refuses"
 	for _, row := range []struct {
-		name, project string
-		cleared       bool
+		name, project  string
+		pause, cleared bool
 	}{
-		{name: "a pending admission slot reservation", project: "INVRAISE"},
-		{name: "control: the reservation cleared", project: "INVRAISECLEARED", cleared: true},
+		{name: "a pending admission slot reservation", project: "INVRESERVED"},
+		{name: "a pending reservation beside an open pause", project: "INVRESERVEDPAUSE", pause: true},
+		{name: "control: the reservation cleared", project: "INVRESERVEDCLEARED", cleared: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			st, dsn := convertedOldStore(t, row.project, killedProjectIssue, killedProjectClaim)
 			execAll(t, st, pendingSlotReservation)
+			if row.pause {
+				execAll(t, st, operatorPauseAfterTheUpgrade)
+			}
 			if row.cleared {
 				execAll(t, st, `delete from admission_slot_reservations`)
 			}
@@ -805,10 +810,16 @@ func TestAWayBackWhoseGuardRaisesRefusesTheDowngradeAndWritesNothing(t *testing.
 				}
 				return
 			}
-			want := UpgradeFinding{Migration: 20261226171259, Condition: "admission slot reservations are still pending"}
-			if result.Status != UpgradeRefused || result.Error != nil || len(result.Findings) != 1 ||
-				result.Findings[0].Migration != want.Migration || result.Findings[0].Condition != want.Condition {
-				t.Fatalf("the downgrade = %+v, want refused with the one finding of %d: %q", result, want.Migration, want.Condition)
+			if result.Status != UpgradeRefused || result.Error != nil {
+				t.Fatalf("the downgrade = %+v, want refused", result)
+			}
+			at := slices.IndexFunc(result.Findings, func(finding UpgradeFinding) bool { return finding.Condition == condition })
+			if at < 0 || result.Findings[at].Migration != 20261226171259 || result.Findings[at].Rows != 1 ||
+				!slices.Equal(result.Findings[at].Issues, []string{"LEGION-208"}) {
+				t.Errorf("the refused downgrade names %+v, want the reservation of LEGION-208 under 20261226171259", result.Findings)
+			}
+			if row.pause && !slices.ContainsFunc(findingConditions(result), func(named string) bool { return strings.Contains(named, "pause holds the controller") }) {
+				t.Errorf("the refused downgrade names %q, want the open pause beside the reservation", findingConditions(result))
 			}
 			if after := storeAsItStands(t, st, dsn); after != before {
 				t.Error("the dumps, the epochs or the version rows changed across the refused downgrade, want each the same")
