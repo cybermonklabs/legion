@@ -47,17 +47,26 @@ type modelDriver struct {
 }
 
 type modelState struct {
-	Log        []entry
-	LeaseEpoch int64
-	LeaseLive  bool
-	Drivers    map[string]modelDriver
-	Inbox      []command
-	BusyCall   string
-	Newest     int64
-	Records    map[string]string
-	Pending    []string
-	Acked      []string
-	Starts     []start
+	Log                      []entry
+	LeaseEpoch               int64
+	LeaseLive                bool
+	Drivers                  map[string]modelDriver
+	Inbox                    []command
+	BusyCall                 string
+	Newest                   int64
+	Records                  map[string]string
+	Pending                  []string
+	Acked                    []string
+	Starts                   []start
+	StopPending              bool
+	StopCount, StopCut       int64
+	ChildrenDone, Completing bool
+	WaitingInputs            []string
+	StopInputs               []string
+	SettlingInputs           []string
+	SettledInputs            []string
+	ConsumedInputs           []string
+	RetryNeeded              bool
 }
 
 func readModel(vars modelreplay.Record) (s modelState, err error) {
@@ -88,6 +97,17 @@ func readModel(vars modelreplay.Record) (s modelState, err error) {
 		s.Records[k] = str(v)
 	}
 	s.Pending, s.Acked = strSet(need(vars, protocolVar+"pending")), strSet(need(vars, protocolVar+"acked"))
+	s.StopPending = boolean(need(vars, protocolVar+"stopPending"))
+	s.StopCount = num(need(vars, protocolVar+"stopCount"))
+	s.StopCut = num(need(vars, protocolVar+"stopCut"))
+	s.ChildrenDone = boolean(need(vars, protocolVar+"childrenDone"))
+	s.Completing = boolean(need(vars, protocolVar+"completing"))
+	s.WaitingInputs = strSet(need(vars, protocolVar+"waitingInputs"))
+	s.StopInputs = strSet(need(vars, protocolVar+"stopInputs"))
+	s.SettlingInputs = strSet(need(vars, protocolVar+"settlingInputs"))
+	s.SettledInputs = strSet(need(vars, protocolVar+"settledInputs"))
+	s.ConsumedInputs = strSet(need(vars, protocolVar+"consumedInputs"))
+	s.RetryNeeded = boolean(need(vars, protocolVar+"retryNeeded"))
 	for _, v := range list(need(vars, "startList")) {
 		r := record(v)
 		s.Starts = append(s.Starts, start{Call: str(r["call"]), Epoch: num(r["epoch"])})
@@ -103,23 +123,32 @@ func need(vars modelreplay.Record, name string) modelreplay.Value {
 	return v
 }
 
-// TestReadModelNamesMissingVariable: a state that lacks a variable the replay reads is an error that
-// names it, and a state with each of them reads.
 func TestReadModelNamesMissingVariable(t *testing.T) {
 	zero := big.NewInt(0)
 	full := func() modelreplay.Record {
 		return modelreplay.Record{
-			"log":                      modelreplay.List{},
-			"startList":                modelreplay.List{},
-			protocolVar + "leaseEpoch": zero,
-			protocolVar + "leaseLive":  false,
-			protocolVar + "drvEpoch":   modelreplay.Map{{Key: "d1", Value: zero}, {Key: "d2", Value: zero}},
-			protocolVar + "inbox":      modelreplay.Set{},
-			protocolVar + "busyCall":   "",
-			protocolVar + "newest":     zero,
-			protocolVar + "records":    modelreplay.Map{{Key: "c1", Value: "none"}, {Key: "c2", Value: "none"}},
-			protocolVar + "pending":    modelreplay.Set{},
-			protocolVar + "acked":      modelreplay.Set{},
+			"log":                          modelreplay.List{},
+			"startList":                    modelreplay.List{},
+			protocolVar + "leaseEpoch":     zero,
+			protocolVar + "leaseLive":      false,
+			protocolVar + "drvEpoch":       modelreplay.Map{{Key: "d1", Value: zero}, {Key: "d2", Value: zero}},
+			protocolVar + "inbox":          modelreplay.Set{},
+			protocolVar + "busyCall":       "",
+			protocolVar + "newest":         zero,
+			protocolVar + "records":        modelreplay.Map{{Key: "c1", Value: "none"}, {Key: "c2", Value: "none"}},
+			protocolVar + "pending":        modelreplay.Set{},
+			protocolVar + "acked":          modelreplay.Set{},
+			protocolVar + "stopPending":    false,
+			protocolVar + "stopCount":      zero,
+			protocolVar + "stopCut":        zero,
+			protocolVar + "childrenDone":   false,
+			protocolVar + "completing":     false,
+			protocolVar + "waitingInputs":  modelreplay.Set{},
+			protocolVar + "stopInputs":     modelreplay.Set{},
+			protocolVar + "settlingInputs": modelreplay.Set{},
+			protocolVar + "settledInputs":  modelreplay.Set{},
+			protocolVar + "consumedInputs": modelreplay.Set{},
+			protocolVar + "retryNeeded":    false,
 		}
 	}
 	names := []string{protocolVar + "leaseEpoch"}
