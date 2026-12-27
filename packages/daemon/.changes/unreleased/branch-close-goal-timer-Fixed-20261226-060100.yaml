@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Make the branch-close fixture wait for close-related queue work to finish while
+  validating the goal's inactive timer, without shortening its duplicate-notice
+  observation or accepting unfinished notice delivery.
+time: 2026-12-26T06:01:00Z
+custom:
+  Issue: branch-close-goal-timer
