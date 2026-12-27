@@ -78,9 +78,6 @@ body: |-
   concurrently, through which an after read finds a touched post's delivery receipts. The build
   before this one reads none of them.
 
-  `dispatch-seed` runs its own sessions with no statement timeout, so a role's default no longer
-  cancels its longer steps at `--scale 1`.
-
   The recipient-parity latency harness distinguishes missing measurements from measured breaches.
   Its conditional judgment applies absolute limits first and preserves each family's earlier breach
   and unresolved evidence independently. A replacement original no longer confirms an unfinished
