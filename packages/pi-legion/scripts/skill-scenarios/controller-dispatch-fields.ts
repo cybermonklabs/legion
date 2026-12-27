@@ -138,6 +138,21 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"],
+      ["PUT", "/api/v2/issues/{key}/runs/{run}/report"],
+    ]),
+    fields: exclusions(["binding_id", "the launch binding's nonzero UUID"]),
+  },
+  {
+    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/report"]]),
+    fields: exclusions(
+      ["after_receipt", "the previous report receipt's nonzero UUID"],
+      ["failed_tasks.[]", "identifiers of failed plan tasks"],
+      ["verdict", "pass or fail, a workflow result tag"]
+    ),
+  },
+  {
+    match: routes([
       ["PUT", "/api/v1/issues/{key}/plans/{id}"],
       ["PUT", "/api/v2/issues/{key}/plans/{id}"],
     ]),
@@ -471,6 +486,13 @@ const SCOPED_QUERY = [
       ["POST", "/api/v2/messages/{id}/replies"],
     ]),
     fields: exclusions(["follow_up", "reply routing flag"]),
+  },
+  {
+    match: routes([["DELETE", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),
+    fields: exclusions(
+      ["cancel downgrade", "boolean launch-retirement flags"],
+      ["obsolete_receipt", "the obsolete report receipt's nonzero UUID"]
+    ),
   },
   {
     match: routes([["POST", "/api/v2/projects/{key}/related-searches"]]),
