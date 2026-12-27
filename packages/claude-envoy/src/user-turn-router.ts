@@ -214,6 +214,7 @@ export interface UserTurnMod<Effort> {
   readonly deliver: (turn: {
     readonly text: string
     readonly messageId: string
+    readonly attempt: number
     readonly content: readonly ModContentBlock[]
     readonly eventId?: string
     readonly failed: (error: unknown) => void
