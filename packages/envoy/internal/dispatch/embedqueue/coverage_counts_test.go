@@ -274,7 +274,7 @@ func requireWriteKept(t *testing.T, database *store.Store, write string, run fun
 		t.Fatalf("%s: commit: %v", write, err)
 	}
 	requireMarksBounded(t, write, marks, changed+uncounted)
-	requireHeadAnswer(t, database, "after "+write, false)
+	requireHeadAnswer(t, database, "after "+write)
 	return marks
 }
 
@@ -368,7 +368,7 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 	if !running {
 		stop()
 	}
-	requireHeadAnswer(t, database, "after activation", true)
+	requireHeadAnswer(t, database, "after activation")
 
 	checkWrite := func(name string, run func(pgx.Tx) int64) int64 {
 		marks := requireWriteKept(t, database, name, run)
@@ -613,16 +613,16 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 		t.Fatalf("store the new window: %d, %v", n, err)
 	}
 	requireHeadAge(t, database, written, foreignIdentity, func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.DocumentBlock })
-	requireHeadAnswer(t, database, "after the new window store", false)
+	requireHeadAnswer(t, database, "after the new window store")
 	_, err := q.Exec(ctx, `truncate embedding_queue`)
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "55000" {
 		t.Fatalf("truncate embedding_queue returned %v, want SQLSTATE 55000", err)
 	}
-	requireHeadAnswer(t, database, "after the refused queue truncate", false)
+	requireHeadAnswer(t, database, "after the refused queue truncate")
 	if running {
 		waitForHeadCoverage(t, database)
-		requireHeadAnswer(t, database, "after upkeep drained", true)
+		requireHeadAnswer(t, database, "after upkeep drained")
 	}
 }
 

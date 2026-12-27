@@ -266,7 +266,7 @@ func TestAQueuedTextAlreadyStoredIsSettledWithoutAModelCall(t *testing.T) {
 					t.Fatalf("the newer texts took %d model calls and %d stores of %d items, want 1 call and one store of each of 2",
 						len(model.calls), stores, items)
 				}
-				requireHeadAnswer(t, db, "after the take", false)
+				requireHeadAnswer(t, db, "after the take")
 			})
 		}
 	}
@@ -358,6 +358,36 @@ func TestNoWriteOfTheQueueWritesAVectorRow(t *testing.T) {
 				t.Fatalf("coverage repair left count drift %d", drift)
 			}
 			assertUnchanged("repairing coverage count drift without changing text")
+			clearFixtureIssueMarks(t, db)
+			waitsAtItsText := func() bool {
+				t.Helper()
+				var waits bool
+				if err := db.Pool.QueryRow(t.Context(), `select exists (
+					select from embedding_queue q join issues i on i.key = q.id
+					where q.kind = 'issue' and q.id = 'NOWR-2' and not q.dead
+					  and q.text_snapshot = issue_embedding_text(i.title, issue_embedding_spec(i.key))
+					  and q.content_hash = `+contentHash("q.text_snapshot")+`)`).Scan(&waits); err != nil {
+					t.Fatal(err)
+				}
+				return waits
+			}
+			for _, spoiled := range []struct{ state, by string }{
+				{"stale", `update embedding_queue set text_snapshot = 'A text the issue no longer has',
+					content_hash = ` + contentHash("'A text the issue no longer has'") + ` where kind = 'issue' and id = 'NOWR-2'`},
+				{"missing", `delete from embedding_queue where kind = 'issue' and id = 'NOWR-2'`},
+			} {
+				mustExec(t, db.Pool, spoiled.by)
+				if waitsAtItsText() {
+					t.Fatalf("the %s queue row still holds the issue's text before the coverage pass", spoiled.state)
+				}
+				if err := Cover(t.Context(), deps); err != nil {
+					t.Fatalf("the coverage pass over a %s queue row: %v", spoiled.state, err)
+				}
+				if !waitsAtItsText() {
+					t.Fatalf("the coverage pass did not repair the %s queue row", spoiled.state)
+				}
+				assertUnchanged("the coverage pass's repair of a " + spoiled.state + " queue row")
+			}
 			if _, err := db.FillEmbeddingProjectKeys(t.Context()); err != nil {
 				t.Fatal(err)
 			}

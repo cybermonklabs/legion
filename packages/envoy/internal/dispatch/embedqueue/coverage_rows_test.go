@@ -428,7 +428,7 @@ func TestCoverageReadsAtMostTheDeltaBound(t *testing.T) {
 		mustExec(t, db.Pool, `insert into search_upkeep_marks (source)
 			select 'keyword' from generate_series(1,$1::int)`, coverageDeltaBound+1)
 		topUpMarks(t, db, coverageDeltaBound)
-		requireHeadAnswer(t, db, "at the mark bound", false)
+		requireHeadAnswer(t, db, "at the mark bound")
 		topUpMarks(t, db, coverageDeltaBound+1)
 		requireAnswers(t, db, configuredIdentity, ErrCoverageFoldBehind, "above the mark bound")
 		_, n, scans := rowsRead(t, explainRead(t, db, upkeepCoverageReadStatement, []any{configuredIdentity, upkeep.OwnSources}, true, true))
@@ -461,7 +461,7 @@ func TestOneAppendReadsOneMarkWhateverItsOwnersSize(t *testing.T) {
 			waitForHeadCoverage(t, db)
 			stop()
 			addVersion(t, db.Pool, id, n+1, "One appended version")
-			requireHeadAnswer(t, db, "after one append", true)
+			requireHeadAnswer(t, db, "after one append")
 			read, marks, scans := rowsRead(t, explainRead(t, db, upkeepCoverageReadStatement, []any{"", upkeep.OwnSources}, true, true))
 			if marks != 1 || previous != 0 && read != previous {
 				t.Errorf("%d versions: read %v marks and %v rows, want one and %v rows: %v", n, marks, read, previous, scans)

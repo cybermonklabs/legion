@@ -167,7 +167,7 @@ func TestTheRecountRepairsAnAgeRowAWriteWithTriggersOffLeft(t *testing.T) {
 					}
 				}
 			}
-			requireHeadAnswer(t, db, "after trigger-free store and recount", true)
+			requireHeadAnswer(t, db, "after trigger-free store and recount")
 		})
 	}
 }

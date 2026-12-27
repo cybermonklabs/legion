@@ -100,7 +100,7 @@ func saveHeadIssueVector(t *testing.T, q querier, key, identity string) {
 	mustExec(t, q, `delete from embedding_queue where kind = 'issue' and id = $1`, key)
 }
 
-func requireHeadAnswer(t *testing.T, db *store.Store, stage string, issueAge bool) {
+func requireHeadAnswer(t *testing.T, db *store.Store, stage string) {
 	t.Helper()
 	ctx := t.Context()
 	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -109,7 +109,7 @@ func requireHeadAnswer(t *testing.T, db *store.Store, stage string, issueAge boo
 	}
 	defer tx.Rollback(ctx)
 	for _, identity := range []string{configuredIdentity, foreignIdentity, ""} {
-		_, want := coverageRowsOf(t, tx, headCoverageQuery, identity)
+		want, source := coverageRowsOf(t, tx, headCoverageQuery, identity)
 		var report model.SearchCoverage
 		inSavepoint(t, tx, func(tx pgx.Tx) {
 			mustExec(t, tx, coverageSettings)
@@ -121,18 +121,24 @@ func requireHeadAnswer(t *testing.T, db *store.Store, stage string, issueAge boo
 				t.Fatalf("%s, %q: %v", stage, identity, err)
 			}
 		})
-		_, got := reportRowsOf(report)
-		if len(got) != len(want) {
-			t.Errorf("%s, %q: reported kinds %v, source %v", stage, identity, got, want)
+		got, _ := reportRowsOf(report)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s, %q:\n report %v\n source %v", stage, identity, got, want)
 		}
-		for kind, row := range want {
-			actual := got[kind]
-			if kind == issueKind && !issueAge {
-				actual.oldest, row.oldest = nil, nil
+		total := coverageRow{kind: "total", indexed: true}
+		for _, row := range source {
+			if !row.indexed {
+				continue
 			}
-			if actual.String() != row.String() {
-				t.Errorf("%s, %q: report %s, source %s", stage, identity, actual, row)
+			total.items, total.current, total.failed = total.items+row.items, total.current+row.current, total.failed+row.failed
+			if row.oldest != nil && (total.oldest == nil || *row.oldest > *total.oldest) {
+				total.oldest = row.oldest
 			}
+		}
+		reported := coverageRow{kind: "total", indexed: true, items: report.Total.Items, current: report.Total.Current,
+			failed: report.Total.Failed, oldest: report.Total.OldestLackingSeconds}
+		if reported.String() != total.String() || report.Total.Lacking != total.items-total.current-total.failed {
+			t.Errorf("%s, %q: report %s lacking=%d, source %s", stage, identity, reported, report.Total.Lacking, total)
 		}
 	}
 }
@@ -240,11 +246,11 @@ func TestStartingTheWorkerKeepsAnItemsWait(t *testing.T) {
 	addVersion(t, db.Pool, spec, 2, body)
 	issue := func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.Issue }
 	requireHeadAge(t, db, at, configuredIdentity, issue)
-	requireHeadAnswer(t, db, "the changed mark followed by the same primary text", true)
+	requireHeadAnswer(t, db, "the changed mark followed by the same primary text")
 	start()
 	waitForHeadCoverage(t, db)
 	requireHeadAge(t, db, at, configuredIdentity, issue)
-	requireHeadAnswer(t, db, "the same wait after the worker drained", true)
+	requireHeadAnswer(t, db, "the same wait after the worker drained")
 }
 
 func TestTheHeadRecountRepairsCountsAndWindowAges(t *testing.T) {
@@ -268,7 +274,7 @@ func TestTheHeadRecountRepairsCountsAndWindowAges(t *testing.T) {
 	if err != nil || !active {
 		t.Fatalf("recount returned active=%t, %v", active, err)
 	}
-	requireHeadAnswer(t, db, "after the recount", true)
+	requireHeadAnswer(t, db, "after the recount")
 	window := func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.DocumentBlock }
 	requireHeadAge(t, db, time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), configuredIdentity, window)
 	var queued bool
@@ -357,7 +363,7 @@ func TestAStalledUpkeepRecountIsEndedByTheServer(t *testing.T) {
 			if keys := drifted(); len(keys) != 0 {
 				t.Fatalf("after the next recount the issue states that differ from their source are %v, want none", keys)
 			}
-			requireHeadAnswer(t, db, "after the stalled recount and the next", true)
+			requireHeadAnswer(t, db, "after the stalled recount and the next")
 		})
 	}
 }
