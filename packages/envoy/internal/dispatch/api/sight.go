@@ -111,6 +111,13 @@ func projectSeen(ctx context.Context) func(project string) bool {
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
 }
 
+func statusProjectSeen(ctx context.Context) func(project string) bool {
+	if !viewerHidesRows(ctx) {
+		return nil
+	}
+	return projectSeen(ctx)
+}
+
 func nodeSeenBy(ctx context.Context, node model.GraphNode) bool {
 	return projectSeen(ctx)(node.Project)
 }

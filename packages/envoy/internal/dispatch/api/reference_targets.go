@@ -90,7 +90,7 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 		target, _ := refs.TargetOf(ref)
 		named[index] = target
 	}
-	names, err := refs.TargetNames(ctx, s.deps.Store.Pool, who, named, s.deps.Origins)
+	names, err := refs.TargetNames(ctx, s.deps.Store.Pool, who, named, s.deps.Origins, statusProjectSeen(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -254,6 +254,11 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	texts, documents, err := refs.BlockTexts(ctx, s.deps.Store.Pool, who, blocks)
 	if err != nil {
 		return err
+	}
+	for index, target := range named {
+		if whole, held := texts[target]; held && answers[index].Author != nil {
+			texts[target] = projectStatusComment(ctx, *answers[index].Author, whole)
+		}
 	}
 	var placing, held []refs.DocumentBlock
 	var targets []refs.Target

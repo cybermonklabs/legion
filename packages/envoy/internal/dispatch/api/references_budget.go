@@ -30,7 +30,7 @@ func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey st
 	var references refs.References
 	err := s.inJITOffRead(ctx, refs.ClosureTag, func(tx pgx.Tx) error {
 		var err error
-		references, err = refs.Closure(ctx, closureBudget{tx: tx, clock: s.clock(), started: started, bound: bound}, who, issueKey, s.deps.Origins)
+		references, err = refs.Closure(ctx, closureBudget{tx: tx, clock: s.clock(), started: started, bound: bound}, who, issueKey, s.deps.Origins, statusProjectSeen(ctx))
 		return err
 	})
 	return references, err

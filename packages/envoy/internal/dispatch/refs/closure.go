@@ -319,7 +319,7 @@ type linkRow struct {
 	movedTo  *string
 }
 
-func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
+func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins, seesStatusProject func(string) bool) (References, error) {
 	tagged := taggedQueryer{q}
 	args := closureArgs(issueKey, who)
 	out, err := readLinkRows(ctx, tagged, linksOutQuery(), args)
@@ -343,6 +343,7 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 	if err != nil {
 		return References{}, err
 	}
+	hideStatusProjects(nodes, origins, seesStatusProject)
 	members := []Member{}
 	for _, row := range out {
 		node, found := nodes[[2]string{row.kind, row.id}]

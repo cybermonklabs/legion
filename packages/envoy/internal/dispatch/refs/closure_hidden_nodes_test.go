@@ -73,7 +73,7 @@ func TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes(t *testing.T) {
 	defer read.Rollback(context.WithoutCancel(ctx))
 	recorded := &explaintest.RecordedTx{Tx: read}
 	who := model.Actor{Kind: "user", ID: "bob"}
-	references, err := Closure(ctx, recorded, who, "HIDE-1", text.Origins{})
+	references, err := Closure(ctx, recorded, who, "HIDE-1", text.Origins{}, nil)
 	if err != nil {
 		t.Fatalf("read the references of HIDE-1: %v", err)
 	}

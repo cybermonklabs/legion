@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -906,11 +907,12 @@ type TargetName struct {
 // not per target; a block of a comment or a message that resolves to nothing, whose post targets
 // does not name too, costs one statement more per kind of post, which reads whether its post was
 // deleted.
-func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetName, error) {
+func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins, seesStatusProject func(string) bool) (map[Target]TargetName, error) {
 	nodes, err := resolveTargets(ctx, q, who, true, targets)
 	if err != nil {
 		return nil, err
 	}
+	hideStatusProjects(nodes, origins, seesStatusProject)
 	names := make(map[Target]TargetName, len(nodes))
 	for key, node := range nodes {
 		name := TargetName{
@@ -956,11 +958,12 @@ type TargetNode struct {
 //
 // It applies the node rule alone: whether who may see the project a node belongs to is the
 // project rule's (access), which a caller that reads across projects asks beside it.
-func TargetNodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetNode, error) {
+func TargetNodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins, seesStatusProject func(string) bool) (map[Target]TargetNode, error) {
 	nodes, err := resolveTargets(ctx, q, who, false, targets)
 	if err != nil {
 		return nil, err
 	}
+	hideStatusProjects(nodes, origins, seesStatusProject)
 	resolved := make(map[Target]TargetNode, len(nodes))
 	for key, node := range nodes {
 		resolved[Target{Kind: key[0], ID: key[1]}] = TargetNode{
@@ -981,6 +984,30 @@ func resolveTargets(ctx context.Context, q store.Queryer, who model.Actor, byRef
 		rows[index] = edgeRow{otherKind: target.Kind, otherID: target.ID}
 	}
 	return resolveNodes(ctx, q, who, byRefKey, noScopes, rows)
+}
+
+func hideStatusProjects(nodes map[[2]string]resolvedNode, origins text.Origins, seesStatusProject func(string) bool) {
+	if seesStatusProject == nil {
+		return
+	}
+	for key, node := range nodes {
+		if !IsGeneratedStatusComment(&node.GraphNode) {
+			continue
+		}
+		shown, changed := contracts.RedactDispatchStatusComment(node.text, seesStatusProject)
+		if !changed {
+			continue
+		}
+		if node.BlockID != "" {
+			shown = BlockExcerpt(shown, origins)
+		}
+		node.text = shown
+		nodes[key] = node
+	}
+}
+
+func IsGeneratedStatusComment(node *model.GraphNode) bool {
+	return len(node.MadeBy) == 1 && contracts.IsDispatchStatusCommentActor(node.MadeBy[0].Kind, node.MadeBy[0].ID)
 }
 
 // itemTarget reports whether kind, the kind a target is stored under (TargetOf), is an item's,

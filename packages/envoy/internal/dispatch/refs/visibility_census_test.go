@@ -347,11 +347,11 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	for _, kind := range nodeKinds {
 		family("kind "+kind, func(recorder *recordingQueryer, record recordCall) {
 			record("TargetNames", "TargetNames of kind "+kind, func() error {
-				_, err := TargetNames(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{})
+				_, err := TargetNames(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{}, nil)
 				return err
 			})
 			record("TargetNodes", "TargetNodes of kind "+kind, func() error {
-				_, err := TargetNodes(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{})
+				_, err := TargetNodes(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{}, nil)
 				return err
 			})
 			record("Node", "Node of kind "+kind, func() error {
@@ -400,7 +400,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			return err
 		})
 		record("TargetNames", "TargetNames of every kind at once", func() error {
-			_, err := TargetNames(ctx, recorder, who, everyKind, text.Origins{})
+			_, err := TargetNames(ctx, recorder, who, everyKind, text.Origins{}, nil)
 			return err
 		})
 		record("BlockTexts", "BlockTexts of every kind at once", func() error {
@@ -451,7 +451,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	})
 	family("Closure", func(recorder *recordingQueryer, record recordCall) {
 		record("Closure", "Closure of CORE-1", func() error {
-			_, err := Closure(ctx, recorder, who, "CORE-1", text.Origins{})
+			_, err := Closure(ctx, recorder, who, "CORE-1", text.Origins{}, nil)
 			return err
 		})
 	})

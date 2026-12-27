@@ -233,12 +233,8 @@ func (s *server) projectStatusReferenceExcerpt(edge *refs.Edge, source string, s
 	}
 }
 
-func isGeneratedStatusReference(node *model.GraphNode) bool {
-	return len(node.MadeBy) == 1 && contracts.IsDispatchStatusCommentActor(node.MadeBy[0].Kind, node.MadeBy[0].ID)
-}
-
 func projectStatusReference(node *model.GraphNode, sees func(string) bool) bool {
-	if !isGeneratedStatusReference(node) {
+	if !refs.IsGeneratedStatusComment(node) {
 		return false
 	}
 	node.Text, _ = contracts.RedactDispatchStatusComment(node.Text, sees)
@@ -1049,7 +1045,7 @@ func statusReferenceBlockTexts(ctx context.Context, q store.Queryer, edges []ref
 		edge := &edges[i]
 		node := &edge.Node
 		if edge.Excerpt == nil || edge.Source().Head != "" || node.ChangedVersion <= 0 ||
-			!isGeneratedStatusReference(node) {
+			!refs.IsGeneratedStatusComment(node) {
 			continue
 		}
 		if kind, _, _, ok := refs.ParseItemBlockNode(node.ID); !ok || kind != refs.ItemComment {
