@@ -260,35 +260,32 @@ type liveAheadDocuments map[string]owedDocument
 // while this build owes it, the object pass: the nodes of the issues, documents and asks whose rows
 // another build wrote with none and of the comments the bridge made with none, and
 // the gone statement of each document node another build left behind no row
-// (writeObjectNodesAnotherBuildWrote), which reads the tables of those kinds whole
-// where every other read of the tick reads only what is owed; then one batch of the documents owed
-// a block index past
-// cursors.Documents (a document id; empty is the start), one batch of the items owed an index
-// with the block grammar, oldest first (refs.ReindexOwed), one batch of the comments and asks
-// owed a block index of their own blocks, oldest owed_at first
-// (refs.IndexOwedItemBlocks), one batch of the sources owed an index with the whole grammar,
-// oldest first (reindexOwedText), each in its own transaction and each under the item's owner
-// lock, taken before it reads the item, so it waits for a write of that item rather than
-// writing over the one that write planned - a direct post has no owner, so it takes the post's
-// row instead (refs.LockCommentOwners), which keeps it apart from the forms drain of the post - and
-// then one batch of the owners whose embedding windows do not stand for their blocks
-// (windowDrift) and one slice of the window owners whose whole-text embeddings rows the windows
-// have replaced (retireWholeText). No arm lists a message: every stored message is a comment with
-// the same id, which owes an index of its own text. The item blocks run after the block
-// grammar's items, so an item that batch indexed, blocks included, is no longer owed, and before
-// the windows, so an
-// item either batch indexed - which leaves its windows to this arm (refs.ItemIndexing.Queue) -
-// is windowed by this tick rather than the next; the whole grammar's sources run after them, so
-// an item it would index the blocks of again is indexed once by each queue that holds it rather
-// than twice by one. A document that batch owes an index is indexed by the documents batch,
-// which owns that index, in this tick when it was already owed and in the next otherwise. The
-// documents are listed by keyset, so a document it skips never holds back the ones past it: the
-// tick's Cursor moves past every document its batch lists, indexed or not, and goes back to the
-// start once a batch lists fewer than a full one, and the window and retirement arms walk their
-// owners the same way. A document, item or source it cannot index for a reason of its own is
-// logged and left owed, so one never holds back the rest of its batch. liveAhead is the
-// documents the calling loop's earlier ticks found live ahead, which this tick counts again
-// without reading and keeps up to date.
+// (writeObjectNodesAnotherBuildWrote), which reads the tables of those kinds whole where every
+// other read of the tick reads only what is owed; then one batch of the documents owed a block
+// index past cursors.Documents (a document id; empty is the start), one batch of the items owed an
+// index with the block grammar, oldest first (refs.ReindexOwed), one batch of the comments and asks
+// owed a block index of their own blocks, oldest owed_at first (refs.IndexOwedItemBlocks), one
+// batch of the sources owed an index with the whole grammar, oldest first (reindexOwedText), each
+// in its own transaction and each under the item's owner lock, taken before it reads the item, so
+// it waits for a write of that item rather than writing over the one that write planned - a direct
+// post has no owner, so it takes the post's row instead (refs.LockCommentOwners), which keeps it
+// apart from the forms drain of the post - and then one batch of the owners whose embedding windows
+// do not stand for their blocks (windowDrift) and one slice of the window owners whose whole-text
+// embeddings rows the windows have replaced (retireWholeText). No arm lists a message: every stored
+// message is a comment with the same id, which owes an index of its own text. The item
+// blocks run after the block grammar's items, so an item that batch indexed, blocks included, is no
+// longer owed, and before the windows, so an item either batch indexed - which leaves its windows
+// to this arm (refs.ItemIndexing.Queue) - is windowed by this tick rather than the next; the whole
+// grammar's sources run after them, so an item it would index the blocks of again is indexed once
+// by each queue that holds it rather than twice by one. A document that batch owes an index is
+// indexed by the documents batch, which owns that index, in this tick when it was already owed and
+// in the next otherwise. The documents are listed by keyset, so a document it skips never holds
+// back the ones past it: the tick's Cursor moves past every document its batch lists, indexed or
+// not, and goes back to the start once a batch lists fewer than a full one, and the window and
+// retirement arms walk their owners the same way. A document, item or source it cannot index for a
+// reason of its own is logged and left owed, so one never holds back the rest of its batch.
+// liveAhead is the documents the calling loop's earlier ticks found live ahead, which this tick
+// counts again without reading and keeps up to date.
 func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCursors, liveAhead liveAheadDocuments) (BlockIndexTick, error) {
 	if liveAhead == nil {
 		liveAhead = liveAheadDocuments{}

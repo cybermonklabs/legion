@@ -12,9 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// movedWindowsProcess is a process of this build over database, with the embedder its queue calls.
 type movedWindowsProcess struct {
 	database *store.Store
 	service  *Service
@@ -26,8 +26,6 @@ func newMovedWindowsProcess(t *testing.T, database *store.Store) movedWindowsPro
 	return movedWindowsProcess{database, blockIndexProcess(t, database, ""), &countedEmbedder{texts: map[string]int{}}}
 }
 
-// settle runs the queue, the moved posts' tick and the block index, in the order that lets each
-// see what the one before it left, until none has work.
 func (p movedWindowsProcess) settle(t *testing.T) {
 	t.Helper()
 	for range 30 {
@@ -48,8 +46,6 @@ func (p movedWindowsProcess) settle(t *testing.T) {
 	t.Fatal("30 rounds of the ticks and the queue left work")
 }
 
-// requireWindows fails t, naming what, unless post id holds on kind's side a window that starts at
-// each of suffixes and no other, each embedded at its text, the last holding word.
 func (p movedWindowsProcess) requireWindows(t *testing.T, what, kind, id, word string, suffixes ...string) {
 	t.Helper()
 	windows := postWindowsOf(t, p.database.Pool, kind, id)
@@ -67,7 +63,6 @@ func (p movedWindowsProcess) requireWindows(t *testing.T, what, kind, id, word s
 	}
 }
 
-// owesWindows is whether post id's block state on kind's side marks its windows owed.
 func (p movedWindowsProcess) owesWindows(t *testing.T, kind, id string) bool {
 	t.Helper()
 	var owed bool
@@ -148,7 +143,7 @@ func TestAMovedPostIsWindowedAsAnyCommentIs(t *testing.T) {
 // within the next tick, and the queue's next batch embeds both. The ticks and the queue then window
 // every old post and stop.
 //
-// Production change that fails it: marking the next group while the last one waits (movedWindowsOwed
+// Production change that fails it: marking the next group while the last one waits (movedWindowsNext
 // without its tests of the queue and of the owed comments), or every old post at once.
 func TestNewTextGoesBeforeTheOldPostsWindows(t *testing.T) {
 	t.Parallel()
@@ -335,5 +330,57 @@ func TestADeleteOnEitherSideLeavesNoWindowOfThePost(t *testing.T) {
 		if stamped {
 			t.Errorf("a post deleted %s keeps the stamp of its %s windows", post.what, post.carriedTo)
 		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+//
+// TestTheMarkOfOldPostsWaitsForTheirOwners holds that the moved posts' tick marks a post under its
+// owner's lock and reads it after: while a writer holds the lock of the posts' issue and deletes one
+// of them, the tick waits with no transaction id, and then marks the other post alone.
+//
+// Production change that fails it: marking the posts without refs.LockCommentOwners, or from what the
+// tick read before the lock.
+func TestTheMarkOfOldPostsWaitsForTheirOwners(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMovedPostsBase(t)
+	kept, deleted := movedID(1), movedID(2)
+	for _, id := range []string{kept, deleted} {
+		writeIndexedBaseMessage(t, database, id, "A post.")
+	}
+	migrateMovedPosts(t, database)
+	process := newMovedWindowsProcess(t, database)
+	embedPendingBatch(t, database, process.embedder)
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(movedIssue)); err != nil {
+		t.Fatalf("hold the posts' owner lock: %v", err)
+	}
+	ticked := make(chan error, 1)
+	go func() {
+		_, err := process.service.oweMovedWindows(ctx)
+		ticked <- err
+	}()
+	if err, early, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the mark of the old posts", ticked); early {
+		t.Fatalf("the tick answered (%v) while a writer held the posts' owner lock", err)
+	} else if holdingXid != 0 {
+		t.Errorf("%d backends wait on the owner lock holding a transaction id, want none", holdingXid)
+	}
+	movedExec(t, holder, `
+		update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, deleted)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("commit the delete: %v", err)
+	}
+	if err := testwait.Receive(t, "the tick to mark the posts once the owner lock is released", ticked); err != nil {
+		t.Fatalf("mark the old posts: %v", err)
+	}
+	if !process.owesWindows(t, "comment", kept) || process.owesWindows(t, "comment", deleted) {
+		t.Errorf("the post that stands owes windows %t and the deleted one %t, want the first alone",
+			process.owesWindows(t, "comment", kept), process.owesWindows(t, "comment", deleted))
 	}
 }

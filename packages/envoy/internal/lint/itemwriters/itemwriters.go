@@ -146,6 +146,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"moveRows": "the issue's owner lock, which the decisions step's restore takes first in the " +
 			"transaction it opens (restoreIssueDecisions, lockArtifactOwner)",
 	},
+	"internal/dispatch/docs/moved_window_marks.go": {
+		"oweMovedWindows": "the owner lock of every post of the group (refs.LockCommentOwners)",
+	},
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
 			"opens (lockAskOwners, events.LockOwnerRows)",

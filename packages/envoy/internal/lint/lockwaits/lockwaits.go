@@ -350,8 +350,6 @@ var Exemptions = map[string]map[string][]exemption{
 		"readState": {{"where a.issue_key = $1 and a.kind = 'question' order by a.id for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/docs/decision_step_catch_up.go": {
 		"catchUpAsk": {{"from asks where id = $1::uuid for no key update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/docs/moved_window_marks.go": {
-		"movedWindowsOwed": {{"select windows_cursor from moved_posts_copy", lockInsideALargerStatement}}},
 	"internal/dispatch/docs/service.go": {
 		"lockSettlementCursor": {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/events/broker.go": {

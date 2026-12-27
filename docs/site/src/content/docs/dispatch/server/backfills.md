@@ -174,6 +174,8 @@ A tick that leaves rows of the queue is full, so the next tick comes 2 s later.
 The second marks the copied posts owed their embedding windows (`oweMovedWindows`), 32 at a time in id order from the cursor `moved_posts_copy.windows_cursor`, which is null once every post has been reached.
 The block-index tick's window arm and the embedding queue then window and embed an old post as they do any comment.
 It marks a group only while no embedding waits and fewer than 32 comments wait for windows, so an issue, document or comment written now waits behind one group at most, and the old posts, which nobody waits for, are done at about one group a minute, some 15 hours for 30,000.
+A group is 32 since a post holds about two windows, so a group's fit in one call of the embedder (96 texts).
+A comment whose windows fail each time stays owed, and 32 of those hold the old posts back until they are repaired.
 A post whose windows were written since the copy, a deleted post and a post with no issue are passed over.
 A deployment with no embedder never empties the queue, so its old posts wait until it has one.
 Before any process of release 1 serves, the release pass that copies the moved posts (`moved-posts-copy`) records, once every step of the copy has ended and before it marks the copy done, the texts of the revisions the copy queued, revision 1 of each indexed moved post (`docs.DrainCopiedBlockTexts`), for at most 5 minutes (`copiedBlockTextsBudget` in `cmd/dispatch/migrate.go`).
