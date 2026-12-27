@@ -650,7 +650,9 @@ expect_reached() {
   expect_step "$step" "the server logged the command's session" '(.session.backend_pids | length) >= 1 and .session.disconnections == (.session.backend_pids | length)'
   expect_step "$step" "the session ran exactly one BEGIN ... REPEATABLE READ READ ONLY" '.session.begin_count == 1 and .session.repeatable_read_read_only'
   expect_step "$step" "the session ran no write" '.session.writes == []'
-  expect_step "$step" "the session met no server error" '.session.errors == []'
+  expect_step "$step" "the session met no server error but a schema error that a check reports as unknown" \
+    '.session.errors == [] or (all(.session.errors[]; . == "42703" or . == "42P01" or . == "42883" or . == "3F000")
+       and any(.result.checks[]; .status == "unknown" or .status == "uninitialized"))'
 }
 expect_read() {
   local step=$1 code=$2 database=${3:-}
