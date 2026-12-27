@@ -28,7 +28,7 @@ const (
 
 func clContext(n int) string { return fmt.Sprintf("%064x", n) }
 
-func clPair(count uint64) rolelease.Pair { return rolelease.Pair{Generation: clGen, Count: count} }
+func clPair(changes uint64) rolelease.Pair { return leasetest.Pair(clGen, changes) }
 
 func clProjects() map[string]rolelease.ProjectState {
 	return map[string]rolelease.ProjectState{
@@ -2443,7 +2443,7 @@ func TestRoleLeaseEpochChangesOnlyWithHolder(t *testing.T) {
 		{"derive the epoch from the raw revision", "holder-changes-only", clWith(func(o *leaseOps) {
 			o.epoch = func(r *claimRig) (rolelease.Pair, bool) {
 				if _, revision, ok := r.current(); ok {
-					return rolelease.Pair{Generation: clGen, Count: revision}, true
+					return clPair(revision), true
 				}
 				return rolelease.Pair{}, false
 			}

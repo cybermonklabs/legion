@@ -267,7 +267,7 @@ func (r *recovery) provesLease() (bool, error) {
 		return true, nil
 	}
 	for _, c := range r.in.DeadLetters {
-		letter, err := native.DecodeDeadLetter(c.Body)
+		letter, err := decodeDeadLetter(c.Body)
 		if err == nil && letter.DeadLetterHolder != nil && r.ownMailbox(letter.Identity.MailboxSubject) {
 			return true, nil
 		}
@@ -442,7 +442,7 @@ func (r *recovery) commitImport() (*RecoveryStep, error) {
 	}
 	b, lanes := r.in.Basis, r.in.Lanes
 	action := RecoverLease
-	active := &Active{Pair: Pair{Generation: b.Generation}, Side: SideListener, LegacyConservative: true, Projects: map[string]ProjectState{}}
+	active := &Active{Pair: FirstPair(b.Generation, false), Side: SideListener, LegacyConservative: true, Projects: map[string]ProjectState{}}
 	if held := r.lease.Authority(); held != nil {
 		action, active = RecoverCommit, held.clone()
 	}

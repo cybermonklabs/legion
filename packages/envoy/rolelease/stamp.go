@@ -86,8 +86,8 @@ func ParseStamp(text string) (Stamp, error) {
 }
 
 func (s Stamp) check() error {
-	if s.Generation == 0 || s.Generation > MaxCounter {
-		return malformed(KindStamp, StampKey, "generation %d is not from 1 to 2^53-1", s.Generation)
+	if s.Generation == 0 || s.Generation > MaxGeneration {
+		return malformed(KindStamp, StampKey, "generation %d is not from 1 to 2^26-1", s.Generation)
 	}
 	if !stampTokenPattern.MatchString(s.Token) {
 		return malformed(KindStamp, StampKey, "the token %q is not 1 to %d letters, digits, '.', '_' or '-'", s.Token, MaxStampTokenBytes)
@@ -163,8 +163,8 @@ type Complete struct {
 }
 
 func (c Complete) check(key string) error {
-	if c.Generation == 0 || c.Generation > MaxCounter {
-		return malformed(KindComplete, key, "generation %d is not from 1 to 2^53-1", c.Generation)
+	if c.Generation == 0 || c.Generation > MaxGeneration {
+		return malformed(KindComplete, key, "generation %d is not from 1 to 2^26-1", c.Generation)
 	}
 	if c.From >= c.Generation {
 		return malformed(KindComplete, key, "from %d is not below generation %d", c.From, c.Generation)

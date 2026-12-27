@@ -132,7 +132,8 @@ func DecideStart(reads StartReads, anchor string) (StartDecision, error) {
 // to that generation plus 1, moving, with from and stamp cleared. The recovery id is
 // stream-identity:<the present lease identity>:<the present mailbox identity>:<the first copy's token>
 // where the fenced stamp is of the first copy's generation and names another stream, and otherwise
-// lease-bucket:<the fenced stamp, or none>:<the first copy's token>.
+// lease-bucket:<the fenced stamp, or none>:<the first copy's token>. At MaxGeneration it raises nothing:
+// ErrGenerationExhausted.
 func DecideFencedStart(f FencedReads) (StartDecision, error) {
 	stamp, confirmed, err := confirmStamp(f.Stamp, f.Absence, f.Probe)
 	if err != nil {
@@ -156,8 +157,19 @@ func DecideFencedStart(f FencedReads) (StartDecision, error) {
 	case stamp != nil:
 		cause = "lease-bucket:" + stamp.String()
 	}
-	next := GenerationBody{Generation: f.First.Body.Generation + 1, RecoveryID: cause + ":" + f.First.Token, State: GenerationMoving}
+	raised, err := generationAfter(f.First.Body.Generation)
+	if err != nil {
+		return StartDecision{}, err
+	}
+	next := GenerationBody{Generation: raised, RecoveryID: cause + ":" + f.First.Token, State: GenerationMoving}
 	return StartDecision{Answer: StartRaise, Copy: f.First, Next: &next}, nil
+}
+
+func generationAfter(generation uint64) (uint64, error) {
+	if generation >= MaxGeneration {
+		return 0, fmt.Errorf("%w: generation %d", ErrGenerationExhausted, generation)
+	}
+	return generation + 1, nil
 }
 
 // ProbePut is the put that fences a start's reads: one plain put of probe's empty object, with no
@@ -173,6 +185,9 @@ func ProbePut() Batch {
 func RaiseStart(ctx context.Context, object Object, raise StartDecision) error {
 	if raise.Answer != StartRaise || raise.Next == nil {
 		return fmt.Errorf("rolelease: a %q start decision raises nothing", raise.Answer)
+	}
+	if raise.Copy.Body.Generation >= MaxGeneration || raise.Next.Generation > MaxGeneration {
+		return fmt.Errorf("%w: generation %d", ErrGenerationExhausted, raise.Copy.Body.Generation)
 	}
 	_, err := object.Replace(ctx, raise.Copy, *raise.Next)
 	if !errors.Is(err, ErrAnswerLost) {
@@ -247,7 +262,8 @@ func MoveStampPut(object GenerationCopy, streams StreamIdentities, stamp KeyRead
 // the copy read, by one Replace, with the higher of the object's generation and that generation
 // plus 1, and from: the highest generation below the new one for which the bucket holds a
 // complete key, or 0. It returns the copy that the move continues from: the one it wrote, or the
-// one read when a helper resumes a move whose keys name only its own generation and lower ones.
+// one read when a helper resumes a move whose keys name only its own generation and lower ones. Where
+// that generation is MaxGeneration, nothing is above it: it writes nothing and is ErrGenerationExhausted.
 func MoveRaise(ctx context.Context, object Object, read GenerationCopy, putAck uint64, listing Listing) (GenerationCopy, error) {
 	if read.Body.State != GenerationMoving {
 		return GenerationCopy{}, ErrNotMoving
@@ -285,7 +301,13 @@ func MoveRaise(ctx context.Context, object Object, read GenerationCopy, putAck u
 		return read, nil
 	}
 	next := read.Body
-	next.Generation = max(generation, highest+1)
+	if highest >= generation {
+		raised, err := generationAfter(highest)
+		if err != nil {
+			return GenerationCopy{}, err
+		}
+		next.Generation = raised
+	}
 	var from uint64
 	for _, complete := range completes {
 		if complete < next.Generation {
@@ -332,9 +354,10 @@ type CopyPlan struct {
 // MoveCopy decides step 3 from one leader listing of the keys of the source generation, the
 // copy's from, and of the move's generation, accepted only where its last sequence is at least
 // movingAck, the acknowledged sequence of step 2's moving stamp. It carries each Active lease
-// whole, ClaimedAt included, with the generation of its pair and of its input owners' pair set to
-// the move's generation and the count kept, so no pair granted before the move is served after
-// it; each SEND record that carried names, each other one that stands in a carried lease's pending
+// whole, ClaimedAt included, with its pair and its input owners' pair set to the first pair of the
+// move's generation (FirstPair), so no pair granted before the move is served after it, and a pending
+// refusal's pair as it was recorded;
+// each SEND record that carried names, each other one that stands in a carried lease's pending
 // slot, and every CONTROL record byte for byte, a carried canonical or converted record that holds a
 // copy and is not finished with the index key derived from it, first in the record's batch; the
 // import groups and the coverage record of each role whose lease it carries; and each staged decision
@@ -413,7 +436,7 @@ func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, basis Reco
 		authorities[lease.Role] = RoleRecord{Key: s.info.Key, State: RecordActive, Lease: lease}
 		carried[lease.Role] = true
 		lease.Generation = to
-		lease.Active.Pair.Generation = to
+		lease.Active.Pair = FirstPair(to, lease.Active.Holder != nil)
 		for _, state := range lease.Active.Projects {
 			if state.Owner != nil {
 				state.Owner.Pair = lease.Active.Pair

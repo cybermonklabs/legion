@@ -369,7 +369,7 @@ func decisionFromWire(c *recordCheck, w *decisionWire) *SendDecision {
 		}
 		if f.Holder != nil || f.Generation != nil || f.Epoch != nil {
 			d.Refusal.Holder = c.text("decision.refusal.holder", f.Holder)
-			d.Refusal.Pair = Pair{Generation: c.counter("decision.refusal.holder_generation", f.Generation, 1), Count: c.counter("decision.refusal.holder_epoch", f.Epoch, 0)}
+			d.Refusal.Pair = c.pair("decision.refusal", f.Generation, f.Epoch)
 			if c.err == nil && !native.ValidNativeSessionID(d.Refusal.Holder) {
 				c.fail("member \"decision.refusal.holder\" is no session id")
 			}

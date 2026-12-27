@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
 
 type wrapperCodec struct {
@@ -81,7 +82,7 @@ func largestWrapper(publicationIDBytes, identityBytes int) rolelease.StoredRoleW
 			Session: strings.Repeat("h", native.NativeSessionIDMaxBytes),
 			Process: strings.Repeat(`"`, native.PresenceClientInstanceIDMaxBytes),
 			State:   rolelease.HolderUnresponsive,
-			Pair:    rolelease.Pair{Generation: rolelease.MaxCounter, Count: rolelease.MaxCounter},
+			Pair:    leasetest.Pair(rolelease.MaxGeneration, rolelease.CountsPerGeneration-1),
 		}},
 	}
 }

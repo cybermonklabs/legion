@@ -9,9 +9,11 @@ import (
 	"slices"
 	"strconv"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const MaxGeneration int64 = 1<<53 - 1
+const MaxGeneration int64 = native.MaxHolderGeneration
 
 type State string
 

@@ -57,17 +57,17 @@ func registryKindRows(t testing.TB) []registryKindRow {
 		{
 			kind: rolelease.KindLease, key: leaseKey, valid: leaseValid, malformed: leaseMalformed,
 			unknown: setLeaseMember(t, leaseValid, "/active/x_unknown", 1),
-			overMax: setLeaseMember(t, leaseValid, "/active/holder_epoch", leaseOverMax),
+			overMax: setLeaseMember(t, leaseValid, "/active/holder_epoch", leasetest.Count(8, 0)),
 		},
 		{
 			kind: rolelease.KindStamp, key: rolelease.StampKey, valid: encodeStampFixture(t, stampFixtures()[1]), malformed: stampMalformed,
 			unknown: []byte(`{"x_unknown":1}`),
-			overMax: []byte(`"moving:9007199254740992:12:` + leaseStream + `:` + s3MailboxStream + `"`),
+			overMax: []byte(`"moving:67108864:12:` + leaseStream + `:` + s3MailboxStream + `"`),
 		},
 		{
 			kind: rolelease.KindComplete, key: "complete.7", valid: []byte(`{"generation":7,"from":3,"stream_id":"` + leaseStream + `","mailbox_stream_id":"` + s3MailboxStream + `"}`), malformed: completeMalformed,
 			unknown: []byte(`{"generation":7,"from":3,"stream_id":"` + leaseStream + `","mailbox_stream_id":"` + s3MailboxStream + `","x_unknown":1}`),
-			overMax: []byte(`{"generation":7,"from":9007199254740992,"stream_id":"` + leaseStream + `","mailbox_stream_id":"` + s3MailboxStream + `"}`),
+			overMax: []byte(`{"generation":7,"from":67108864,"stream_id":"` + leaseStream + `","mailbox_stream_id":"` + s3MailboxStream + `"}`),
 		},
 		{
 			kind: rolelease.KindProbe, key: rolelease.ProbeKey, valid: []byte(`{}`),
@@ -103,7 +103,7 @@ func registryRowFailures(decode valueDecoder, rows []registryKindRow, otherValue
 			failed = append(failed, fmt.Sprintf("%s: an unknown member refuses", row.kind))
 		}
 		if record, err := decode(row.key, row.overMax); row.overMax != nil && !refusedAs(row.kind, record, err) {
-			failed = append(failed, fmt.Sprintf("%s: a counter above 2^53-1 refuses", row.kind))
+			failed = append(failed, fmt.Sprintf("%s: a number above its bound refuses", row.kind))
 		}
 	}
 	for _, key := range otherOwnerKeys {
@@ -174,8 +174,8 @@ func TestEachLeaseBucketKeyKindFailsClosedOnAnUndecodableValue(t *testing.T) {
 				}
 				return rolelease.DecodeValue(key, value)
 			}},
-			{"accept a counter above 2^53-1 in a stamp", "stamp: a counter above 2^53-1 refuses", func(key string, value []byte) (rolelease.Record, error) {
-				return rolelease.DecodeValue(key, bytes.ReplaceAll(value, []byte("9007199254740992"), []byte("9007199254740991")))
+			{"accept a generation above 2^26-1 in a stamp", "stamp: a number above its bound refuses", func(key string, value []byte) (rolelease.Record, error) {
+				return rolelease.DecodeValue(key, bytes.ReplaceAll(value, []byte("moving:67108864:"), []byte("moving:67108863:")))
 			}},
 			{"accept a recipient-refusal pending slot without a part of its committed identity", "lease: an evidenced pending refusal with no subject refuses", func(key string, value []byte) (rolelease.Record, error) {
 				if key == leaseKey && bytes.Contains(value, []byte(`"refusal"`)) && !bytes.Contains(value, []byte(`"subject"`)) {

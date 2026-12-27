@@ -11,8 +11,9 @@ import (
 	"unicode/utf8"
 )
 
-// MaxCounter is the largest count, position, sequence or generation that a record holds, 2^53−1,
-// so that every reader, the TypeScript ones included, reads it exactly.
+// MaxCounter is the largest position, sequence or other counter that a record holds, 2^53−1, so that
+// every reader, the TypeScript ones included, reads it exactly. A generation has MaxGeneration, and the
+// count of a lease the range of its generation.
 const MaxCounter uint64 = 1<<53 - 1
 
 // Kind names the form of a key, and of the value stored under it.
@@ -120,12 +121,12 @@ const (
 func generationToken(generation uint64) string { return strconv.FormatUint(generation, 10) }
 
 func parseGenerationToken(kind Kind, key, token string) (uint64, error) {
-	if token == "" || token[0] == '0' || len(token) > 16 {
+	if token == "" || token[0] == '0' {
 		return 0, malformed(kind, key, "%q is no generation", token)
 	}
 	generation, err := strconv.ParseUint(token, 10, 64)
-	if err != nil || generation > MaxCounter {
-		return 0, malformed(kind, key, "%q is no generation from 1 to 2^53-1", token)
+	if err != nil || generation > MaxGeneration {
+		return 0, malformed(kind, key, "%q is no generation from 1 to 2^26-1", token)
 	}
 	return generation, nil
 }

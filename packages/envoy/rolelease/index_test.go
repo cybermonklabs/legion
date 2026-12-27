@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
 
 var updateRecordVectors = flag.Bool("update-record-vectors", false, "write rolelease/testdata/records from the vectors the tests build")
@@ -196,13 +197,13 @@ func recHolder() *rolelease.HolderSnapshot {
 
 func recLeaseHolder() *rolelease.HolderSnapshot {
 	h := recHolder()
-	h.Pair = rolelease.Pair{Generation: 3, Count: 7}
+	h.Pair = leasetest.Pair(3, 7)
 	return h
 }
 
 func recImportedHolder() *rolelease.HolderSnapshot {
 	h := recHolder()
-	h.Pair = rolelease.Pair{Generation: 3}
+	h.Pair = leasetest.Pair(3, 1)
 	return h
 }
 

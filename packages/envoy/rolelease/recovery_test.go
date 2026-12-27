@@ -1713,13 +1713,13 @@ func rcG5(impl rcImpl) error {
 			first = w.steps[0].Action
 		}
 		return errors.Join(append(problems, err,
-			s2Expect(lease.Active != nil && lease.Active.Holder == nil && lease.Active.Pair == rolelease.Pair{Generation: w.gen}, "the recovered lease holds %+v, want a vacant lease at pair (%d, 0)", lease.Active, w.gen),
+			s2Expect(lease.Active != nil && lease.Active.Holder == nil && lease.Active.Pair == leasetest.Pair(w.gen, 0), "the recovered lease holds %+v, want a vacant lease at the first pair of generation %d", lease.Active, w.gen),
 			s2Expect(first == rolelease.RecoverGuard, "the recovery's first step is %q, want the guard that closes the role's old path", first),
 			s2Expect(route.Route == rolelease.RouteCanonical, "the recovered role routes %q, not to its canonical mailbox", route.Route),
 		)...)
 	})
 	lacking := rcRun(impl, rolelease.Lease{Generation: s3Gen, Role: recRole, Active: &rolelease.Active{
-		Holder: s2Lease(true).Active.Holder, Pair: rolelease.Pair{Generation: s3Gen, Count: 1}, Side: rolelease.SideRoleService,
+		Holder: s2Lease(true).Active.Holder, Pair: leasetest.Pair(s3Gen, 1), Side: rolelease.SideRoleService,
 		Projects: map[string]rolelease.ProjectState{recProject: {StreamID: s3MailboxStream}},
 	}}, func(ctx context.Context, w *rcWorld) error {
 		cut := w.leases.Cut()

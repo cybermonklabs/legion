@@ -251,7 +251,7 @@ func TestLegacyControlKeyCodecsAreStrict(t *testing.T) {
 		for _, name := range []string{"open", "closed", "reopened", "at-n-ctl-plus-one", "at-n-ctl-plus-five", "stored-under-higher-cap", "clearing", "largest"} {
 			key := headKey
 			if name == "largest" {
-				key = rolelease.ControlHeadKey(rolelease.MaxCounter, "ABCDEFGHIJ."+strings.Repeat("r", 64))
+				key = rolelease.ControlHeadKey(rolelease.MaxGeneration, "ABCDEFGHIJ."+strings.Repeat("r", 64))
 			}
 			data, err := rolelease.EncodeControlHead(key, heads[name])
 			headVectors.valid(name, key, data, err)

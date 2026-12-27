@@ -41,7 +41,8 @@ const (
 
 // RoleRead is a Reader's answer for one role. A ReadLeased answer carries the lease's pair, whose
 // generation is at least 1, and its serving side, with Holder for a held lease and nil for a
-// vacant one. A ReadLegacy answer carries generation 0 with the holder epoch of today's claim, the
+// vacant one. A ReadLegacy answer carries generation 0 with the holder epoch of today's claim, 0 where
+// the claim is from before claims had one, the
 // side listener, and Holder with the holder state that the route gives, nil for a role that no
 // claim holds. No answer permits a mutation: the role service gates each new mutation on its own
 // leader read of the lease (RoleRecord.Mutation), so an Activating lease, which reads no_lease,
@@ -98,7 +99,7 @@ func (r Reader) Read(ctx context.Context, role string) (RoleRead, error) {
 	case err != nil:
 		return RoleRead{}, err
 	case lease.Result == native.LeaseResultLease:
-		return leasedRead(lease), nil
+		return leasedRead(lease)
 	}
 	answer, err := askAgain(ctx, func(try context.Context) (ListenerAnswer, error) { return r.ListenerRead(try, role) })
 	if err != nil {
@@ -116,7 +117,10 @@ func (r Reader) Read(ctx context.Context, role string) (RoleRead, error) {
 	case lease.Result != native.LeaseResultLease:
 		return RoleRead{}, fmt.Errorf("%w: the listener names holder generation %d, and the role service's next read answers %s", ErrReadUnavailable, *generation, lease.Result)
 	}
-	leased := leasedRead(lease)
+	leased, err := leasedRead(lease)
+	if err != nil {
+		return RoleRead{}, err
+	}
 	if leased.Pair.Less(named) {
 		return RoleRead{}, fmt.Errorf("%w: the listener names the pair %+v, and the role service's next read is behind it at %+v", ErrReadUnavailable, named, leased.Pair)
 	}
@@ -158,13 +162,17 @@ func askAgain[T any](ctx context.Context, ask func(context.Context) (T, error)) 
 	}
 }
 
-func leasedRead(lease native.RoleLeaseRead) RoleRead {
+func leasedRead(lease native.RoleLeaseRead) (RoleRead, error) {
+	pair := Pair{Generation: lease.HolderGeneration, Count: lease.HolderEpoch}
+	if err := CheckPair(pair); err != nil {
+		return RoleRead{}, fmt.Errorf("%w: the role service's answer: %w", ErrReadUnavailable, err)
+	}
 	return RoleRead{
 		Authority:   ReadLeased,
 		Holder:      lease.Holder,
-		Pair:        Pair{Generation: lease.HolderGeneration, Count: lease.HolderEpoch},
+		Pair:        pair,
 		ServingSide: lease.ServingSide,
-	}
+	}, nil
 }
 
 func (a ListenerAnswer) claim() (RoleRead, *uint64, error) {
@@ -184,7 +192,14 @@ func (a ListenerAnswer) claim() (RoleRead, *uint64, error) {
 	default:
 		return RoleRead{}, nil, fmt.Errorf("%w: the listener's role route answers neither a holder nor a role that no live session holds", ErrReadUnavailable)
 	}
-	read := RoleRead{Authority: ReadLegacy, Pair: LegacyPair(epoch), ServingSide: native.ServingListener}
+	read := RoleRead{Authority: ReadLegacy, Pair: Pair{Count: epoch}, ServingSide: native.ServingListener}
+	if generation == nil && epoch != 0 {
+		pair, err := LegacyPair(1, epoch)
+		if err != nil {
+			return RoleRead{}, nil, fmt.Errorf("%w: the listener's claim: %w", ErrReadUnavailable, err)
+		}
+		read.Pair = pair
+	}
 	if holder == "" {
 		return read, generation, nil
 	}

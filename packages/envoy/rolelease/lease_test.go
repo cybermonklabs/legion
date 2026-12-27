@@ -146,7 +146,7 @@ func leaseRangeIn(stream, project, role string, from, through uint64) string {
 }
 
 func everyMemberLease() rolelease.Lease {
-	pair := rolelease.Pair{Generation: 7, Count: 41}
+	pair := leasetest.Pair(7, 41)
 	return rolelease.Lease{Generation: 7, Role: "PROJ.reviewer", Active: &rolelease.Active{
 		Holder: &rolelease.Holder{
 			Session: "ses-holder", ClientInstanceID: "proc-1", LivePushContext: keyHash64,
@@ -181,7 +181,7 @@ func everyMemberLease() rolelease.Lease {
 				Handled: 3, StreamID: leaseStream,
 				Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
 					PublicationID: "pub-9", Digest: recDigest, IDHash: recDigest, StreamID: leaseStream, Subject: leaseMailbox("OTHER", "reviewer"), Sequence: 4,
-					Reason: "not for this holder", Nonce: leaseNonce, Holder: "ses-earlier", Pair: rolelease.Pair{Generation: 7, Count: 40},
+					Reason: "not for this holder", Nonce: leaseNonce, Holder: "ses-earlier", Pair: leasetest.Pair(7, 40),
 				}},
 			},
 			"_": {StreamID: leaseStream},
@@ -213,9 +213,9 @@ func largestLease(projects int) rolelease.Lease {
 	instance := strings.Repeat(`\`, native.PresenceClientInstanceIDMaxBytes)
 	maxPos := rolelease.StreamPosition{StreamID: leaseStream, Sequence: rolelease.MaxCounter}
 	late := rolelease.RecordTime(time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC))
-	pair := rolelease.Pair{Generation: rolelease.MaxCounter, Count: rolelease.MaxCounter}
-	recovery := rolelease.RecoveryRef{Generation: rolelease.MaxCounter, RecoveryID: strings.Repeat(`"`, rolelease.MaxRecoveryIDBytes)}
-	lease := rolelease.Lease{Generation: rolelease.MaxCounter, Role: role, Active: &rolelease.Active{
+	pair := leasetest.Pair(rolelease.MaxGeneration, rolelease.CountsPerGeneration-1)
+	recovery := rolelease.RecoveryRef{Generation: rolelease.MaxGeneration, RecoveryID: strings.Repeat(`"`, rolelease.MaxRecoveryIDBytes)}
+	lease := rolelease.Lease{Generation: rolelease.MaxGeneration, Role: role, Active: &rolelease.Active{
 		Holder: &rolelease.Holder{
 			Session: session, ClientInstanceID: instance, LivePushContext: keyHash64,
 			ClaimedAt: late, HandBack: &rolelease.HandBack{AgeBase: late},
@@ -260,7 +260,7 @@ type leaseFixture struct {
 
 func leaseFixtures() []leaseFixture {
 	vacantFirst := rolelease.Lease{Generation: 1, Role: "reviewer", Active: &rolelease.Active{
-		Pair: rolelease.Pair{Generation: 1, Count: 0}, Side: rolelease.SideListener, Projects: map[string]rolelease.ProjectState{},
+		Pair: leasetest.Pair(1, 0), Side: rolelease.SideListener, Projects: map[string]rolelease.ProjectState{},
 	}}
 	emptyID := everyMemberLease()
 	emptyID.Active.Holder.ClientInstanceID = ""
@@ -273,7 +273,7 @@ func leaseFixtures() []leaseFixture {
 
 	released := everyMemberLease()
 	released.Active.Holder = nil
-	released.Active.Pair.Count = 42
+	released.Active.Pair = leasetest.Pair(7, 42)
 	kept := released.Active.Projects["PROJ"]
 	kept.Owner = nil
 	kept.UncertainThrough = 530
@@ -308,6 +308,13 @@ func leaseFixtures() []leaseFixture {
 	unknown.Pending = &rolelease.PendingSlot{Refusal: &facts}
 	holderless.Active.Projects["OTHER"] = unknown
 
+	refusedEarlier := everyMemberLease()
+	past := refusedEarlier.Active.Projects["OTHER"]
+	earlier := *past.Pending.Refusal
+	earlier.Pair = leasetest.Pair(6, 40)
+	past.Pending = &rolelease.PendingSlot{Refusal: &earlier}
+	refusedEarlier.Active.Projects["OTHER"] = past
+
 	moved := everyMemberLease()
 	moved.Active.Holder.LivePushContext, moved.Active.Holder.HandBack = rolelease.UnknownContext, nil
 	moved.Active.PendingImport.Recovery, moved.Active.Recovered = nil, nil
@@ -335,6 +342,7 @@ func leaseFixtures() []leaseFixture {
 		{"active with the lost notice of a record with no copy", copyless},
 		{leaseEvidenced, evidenced},
 		{"active with a recipient refusal whose holder no surviving write names", holderless},
+		{"active with a recipient refusal by a holder of an earlier generation", refusedEarlier},
 		{"largest active lease with one project", largestLease(1)},
 		{"largest active lease with two projects", largestLease(2)},
 	}
@@ -416,7 +424,8 @@ func leaseMalformations() []leaseMalformation {
 		{"a missing descriptor through", everyMember, drop(project + "/retention/through")},
 		{"a missing import scan id", everyMember, drop("/active/pending_import/scan_id")},
 		{"a missing cut barrier", everyMember, drop("/active/adapter_cut/barrier")},
-		{"a holder epoch above 2^53-1", everyMember, set("/active/holder_epoch", overMax)},
+		{"a holder epoch below its generation's range", everyMember, set("/active/holder_epoch", leasetest.Count(7, 0)-1)},
+		{"a holder epoch above its generation's range", everyMember, set("/active/holder_epoch", leasetest.Count(8, 0))},
 		{"a handled position above 2^53-1", everyMember, set(project+"/handled", overMax)},
 		{"an expiry floor above 2^53-1", everyMember, set(project+"/floor", overMax)},
 		{"an E above 2^53-1", everyMember, set(project+"/exposed_through", overMax)},
@@ -447,7 +456,7 @@ func leaseMalformations() []leaseMalformation {
 		{"a descriptor with the range identity of another stream history", everyMember, set(project+"/retention/range_id", leaseRangeIn(leaseStream2, "PROJ", "reviewer", 400, 480))},
 		{"a descriptor with a short stream identity", everyMember, set(project+"/retention/stream_id", "0011")},
 		{"an owner of another session than the holder", everyMember, set(owner+"/session", "ses-other")},
-		{"an owner at another pair", everyMember, set(owner+"/holder_epoch", 40)},
+		{"an owner at another pair", everyMember, set(owner+"/holder_epoch", leasetest.Count(7, 40))},
 		{"an owner of another role", everyMember, set(owner+"/role", "PROJ.other")},
 		{"an owner of another project", everyMember, set(owner+"/project", "OTHER")},
 		{"an owner of another stream history", everyMember, set(owner+"/stream_id", leaseStream2)},
@@ -456,7 +465,7 @@ func leaseMalformations() []leaseMalformation {
 		{"an owner with an empty publication id", everyMember, set(owner+"/publication_id", "")},
 		{"an owner on a vacant lease", everyMember, drop("/active/holder")},
 		{"a pending slot with both a notice and a refusal", everyMember, set(project+"/pending/refusal", map[string]any{
-			"publication_id": "pub-9", "sequence": 4, "reason": "no", "nonce": leaseNonce, "holder": "ses-holder", "holder_generation": 7, "holder_epoch": 41,
+			"publication_id": "pub-9", "sequence": 4, "reason": "no", "nonce": leaseNonce, "holder": "ses-holder", "holder_generation": 7, "holder_epoch": leasetest.Count(7, 41),
 		})},
 		{"an empty pending slot", everyMember, set(project+"/pending", map[string]any{})},
 		{"a pending notice of an unknown reason", everyMember, set(notice+"/reason", "late")},
@@ -479,8 +488,12 @@ func leaseMalformations() []leaseMalformation {
 		{"a pending refusal whose holder is not a session id", everyMember, set("/active/projects/OTHER/pending/refusal/holder", "ses earlier")},
 		{"a pending refusal with no pair", everyMember, drop("/active/projects/OTHER/pending/refusal/holder_epoch")},
 		{"a pending refusal at holder generation 0", everyMember, set("/active/projects/OTHER/pending/refusal/holder_generation", 0)},
-		{"a pending refusal above the key's generation", everyMember, set("/active/projects/OTHER/pending/refusal/holder_generation", 8)},
-		{"a pending refusal above the lease's pair", everyMember, set("/active/projects/OTHER/pending/refusal/holder_epoch", 42)},
+		{"a pending refusal above the key's generation", everyMember, func(t testing.TB, v []byte) []byte {
+			return set(refusal+"/holder_generation", 8)(t, set(refusal+"/holder_epoch", leasetest.Count(8, 1))(t, v))
+		}},
+		{"a pending refusal above the lease's pair", everyMember, set("/active/projects/OTHER/pending/refusal/holder_epoch", leasetest.Count(7, 42))},
+		{"a pending refusal of an earlier generation with a count of the lease's", everyMember, set(refusal+"/holder_generation", 6)},
+		{"a pending refusal with a count of an earlier generation", everyMember, set(refusal+"/holder_epoch", leasetest.Count(6, 40))},
 		{"a pending refusal with no stream identity", everyMember, drop(refusal + "/stream_id")},
 		{"a pending refusal whose stream identity is uppercase", everyMember, set(refusal+"/stream_id", strings.ToUpper(leaseStream))},
 		{"a pending refusal with no subject", everyMember, drop(refusal + "/subject")},
@@ -729,7 +742,7 @@ func TestLeaseCodecRoundTripsEveryVariantAndRefusesMalformedValues(t *testing.T)
 				t.Errorf("the recorded size of %s is %d bytes; it encodes to %d", size.Name, got, size.Bytes)
 			}
 		}
-		if _, err := rolelease.LeaseKey(rolelease.MaxCounter, longestRoleKey()+"x"); err == nil {
+		if _, err := rolelease.LeaseKey(rolelease.MaxGeneration, longestRoleKey()+"x"); err == nil {
 			t.Errorf("a lease key one byte longer than the recorded longest one is accepted")
 		}
 	})

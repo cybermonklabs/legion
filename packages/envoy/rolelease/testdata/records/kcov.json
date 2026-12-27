@@ -8,7 +8,7 @@
     },
     {
       "name": "largest",
-      "key": "kcov.9007199254740991.ABCDEFGHIJ.rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "key": "kcov.67108863.ABCDEFGHIJ.rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
       "value": "{\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"first_sequence\":9007199254740991,\"upper_sequence\":9007199254740991}"
     },
     {
@@ -60,6 +60,6 @@
   },
   "longest_key": {
     "name": "largest",
-    "bytes": 97
+    "bytes": 89
   }
 }

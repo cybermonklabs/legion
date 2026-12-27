@@ -180,7 +180,7 @@ func deadLetterOf(role, project string, copy StoredCopy, found []MailboxCopy, se
 		if c.Subject != subject {
 			continue
 		}
-		stored, err := native.DecodeDeadLetter(c.Body)
+		stored, err := decodeDeadLetter(c.Body)
 		if err == nil && stored.Form == want.Form && stored.MailboxStreamID == want.MailboxStreamID && stored.Identity == want.Identity && sent(stored.SenderRouting) {
 			return &c, stored, nil
 		}
@@ -245,7 +245,7 @@ func (p RefusalProgress) unknownSender() bool {
 	if p.DeadLetter == nil {
 		return false
 	}
-	letter, err := native.DecodeDeadLetter(p.DeadLetter.Body)
+	letter, err := decodeDeadLetter(p.DeadLetter.Body)
 	return err == nil && letter.SenderRouting.Kind == native.DeadLetterUnknownKind
 }
 
@@ -336,6 +336,19 @@ func (r PendingRefusal) recorded(deadLetter *MailboxCopy, role, project string, 
 
 func refusalOf(d native.DeadLetter) RefusalFacts {
 	return RefusalFacts{Reason: d.Reason.Kind, Holder: d.Holder, Pair: Pair{Generation: d.HolderGeneration, Count: d.HolderEpoch}}
+}
+
+// decodeDeadLetter also refuses a role's letter whose pair no lease had, which the shared decoder, that of
+// every form of dead letter, takes.
+func decodeDeadLetter(body []byte) (native.DeadLetter, error) {
+	letter, err := native.DecodeDeadLetter(body)
+	if err != nil || letter.DeadLetterHolder == nil {
+		return letter, err
+	}
+	if err := CheckPair(refusalOf(letter).Pair); err != nil {
+		return native.DeadLetter{}, fmt.Errorf("rolelease: the dead letter's holder: %w", err)
+	}
+	return letter, nil
 }
 
 // ClearRefusal is step 4's slot clear: it clears project's pending refusal, only while the slot

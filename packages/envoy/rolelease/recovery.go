@@ -114,7 +114,7 @@ func CaptureRecovery(copy GenerationCopy, info MailboxInfo, evidence RecoveryEvi
 	}
 	generation := copy.Body.Generation
 	switch {
-	case generation == 0 || generation > MaxCounter:
+	case generation == 0 || generation > MaxGeneration:
 		return RecoveryBasis{}, fmt.Errorf("%w: %d is no generation", ErrInvalidRequest, generation)
 	case !isRecoveryID(copy.Body.RecoveryID):
 		return RecoveryBasis{}, fmt.Errorf("%w: the recovery id of generation %d is not 1 to %d bytes of plain text", ErrInvalidRequest, generation, MaxRecoveryIDBytes)
@@ -701,7 +701,7 @@ func DecideRecovery(in RecoveryInput) (RecoveryStep, error) {
 func readRecovery(in RecoveryInput) (*recovery, error) {
 	b := in.Basis
 	switch {
-	case b.Generation == 0 || !isStreamID(b.StreamID) || !isRecoveryID(b.RecoveryID):
+	case b.Generation == 0 || b.Generation > MaxGeneration || !isStreamID(b.StreamID) || !isRecoveryID(b.RecoveryID):
 		return nil, fmt.Errorf("%w: the recovery basis %+v is not captured", ErrInvalidRequest, b)
 	case !isRoleKeyToken(in.Role):
 		return nil, fmt.Errorf("%w: %q is no role key", ErrInvalidRequest, in.Role)

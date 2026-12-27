@@ -86,7 +86,7 @@ func DecodeMarkerCollectionCheckpoint(key string, data []byte) (MarkerCollection
 	}
 	checkpoint := MarkerCollectionCheckpoint{
 		Bucket:        c.text("bucket", wire.Bucket),
-		Generation:    c.counter("generation", wire.Generation, 1),
+		Generation:    c.generation("generation", wire.Generation),
 		StreamID:      c.stream("stream_id", wire.StreamID),
 		StreamCreated: c.time("stream_created", wire.StreamCreated),
 		Frontier:      c.counter("frontier", wire.Frontier, 1),
@@ -116,7 +116,7 @@ func BeginMarkerCheckpoint(key string, read KeyRead, generation uint64, stream M
 		return MarkerCollectionCheckpoint{}, Batch{}, err
 	}
 	c := recordCheck{kind: KindMarkerCheckpoint, key: key}
-	c.counter("generation", &generation, 1)
+	c.generation("generation", &generation)
 	c.stream("stream_id", &stream.StreamID)
 	c.counter("first_sequence", &stream.FirstSequence, 1)
 	c.counter("last_sequence", &stream.LastSequence, 0)

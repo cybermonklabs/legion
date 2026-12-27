@@ -13,7 +13,7 @@
     {
       "name": "the largest stamp",
       "key": "stamp",
-      "value": "\"serving:9007199254740991:tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt:0f1e2d3c4b5a69788796a5b4c3d2e1f0:00112233445566778899aabbccddeeff:0123456789abcdef0123456789abcdef\""
+      "value": "\"serving:67108863:tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt:0f1e2d3c4b5a69788796a5b4c3d2e1f0:00112233445566778899aabbccddeeff:0123456789abcdef0123456789abcdef\""
     },
     {
       "name": "a complete key of a move with no source",
@@ -27,8 +27,8 @@
     },
     {
       "name": "the largest complete value",
-      "key": "complete.9007199254740991",
-      "value": "{\"generation\":9007199254740991,\"from\":9007199254740990,\"stream_id\":\"00112233445566778899aabbccddeeff\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\"}"
+      "key": "complete.67108863",
+      "value": "{\"generation\":67108863,\"from\":67108862,\"stream_id\":\"00112233445566778899aabbccddeeff\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\"}"
     }
   ],
   "malformed": [
@@ -93,9 +93,9 @@
       "value": "\"moving:07:12:00112233445566778899aabbccddeeff:0123456789abcdef0123456789abcdef\""
     },
     {
-      "name": "a stamp whose generation is above 2^53-1",
+      "name": "a stamp whose generation is above 2^26-1",
       "key": "stamp",
-      "value": "\"moving:9007199254740992:12:00112233445566778899aabbccddeeff:0123456789abcdef0123456789abcdef\""
+      "value": "\"moving:67108864:12:00112233445566778899aabbccddeeff:0123456789abcdef0123456789abcdef\""
     },
     {
       "name": "a moving stamp with a nonce",
@@ -198,9 +198,14 @@
       "value": "{\"generation\":7,\"from\":9,\"stream_id\":\"00112233445566778899aabbccddeeff\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\"}"
     },
     {
-      "name": "a complete value whose from is above 2^53-1",
+      "name": "a complete value whose from is above 2^26-1",
       "key": "complete.7",
-      "value": "{\"generation\":7,\"from\":9007199254740992,\"stream_id\":\"00112233445566778899aabbccddeeff\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\"}"
+      "value": "{\"generation\":7,\"from\":67108864,\"stream_id\":\"00112233445566778899aabbccddeeff\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "a complete value whose generation is above 2^26-1",
+      "key": "complete.7",
+      "value": "{\"generation\":67108864,\"from\":3,\"stream_id\":\"00112233445566778899aabbccddeeff\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\"}"
     },
     {
       "name": "a complete value with a negative from",
@@ -256,11 +261,11 @@
   "sizes": [
     {
       "name": "the largest stamp",
-      "bytes": 190
+      "bytes": 182
     },
     {
       "name": "the largest complete value",
-      "bytes": 157
+      "bytes": 141
     }
   ],
   "longest_keys": [
@@ -271,7 +276,7 @@
     },
     {
       "name": "longest complete key",
-      "key": "complete.9007199254740991",
+      "key": "complete.67108863",
       "value": ""
     }
   ]

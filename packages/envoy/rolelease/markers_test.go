@@ -94,8 +94,8 @@ func TestMarkerCollectionCheckpointCodecFailsClosed(t *testing.T) {
 		vectors := recVectors{Kind: rolelease.KindMarkerCheckpoint}
 		vectors.valid("lease-bucket", leaseKey, leaseValue, nil)
 		vectors.valid("succession-bucket", recSuccessionMarkersKey, successionValue, nil)
-		largestKey := rolelease.MarkersKey(rolelease.MaxCounter)
-		largest, err := rolelease.EncodeMarkerCollectionCheckpoint(largestKey, rolelease.MarkerCollectionCheckpoint{Bucket: rolelease.LeasesBucketName, Generation: rolelease.MaxCounter, StreamID: recStream, StreamCreated: recNow, Frontier: rolelease.MaxCounter})
+		largestKey := rolelease.MarkersKey(rolelease.MaxGeneration)
+		largest, err := rolelease.EncodeMarkerCollectionCheckpoint(largestKey, rolelease.MarkerCollectionCheckpoint{Bucket: rolelease.LeasesBucketName, Generation: rolelease.MaxGeneration, StreamID: recStream, StreamCreated: recNow, Frontier: rolelease.MaxCounter})
 		vectors.valid("largest", largestKey, largest, err)
 		for _, state := range malformedStates {
 			vectors.malformed(state.name, state.key, state.value)
@@ -330,7 +330,7 @@ func TestMarkerCheckpointPassStartsFromValidatedHistory(t *testing.T) {
 				{"created-before-range", key, gen, rolelease.MarkerCheckpointStream{StreamID: recStream, StreamCreated: time.Date(1969, 12, 31, 23, 59, 59, 0, time.UTC), FirstSequence: 1, LastSequence: 0}},
 				{"created-after-range", key, gen, rolelease.MarkerCheckpointStream{StreamID: recStream, StreamCreated: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), FirstSequence: 1, LastSequence: 0}},
 				{"zero-generation", rolelease.SuccessionMarkersKey, 0, stream},
-				{"generation-above-max", rolelease.SuccessionMarkersKey, rolelease.MaxCounter + 1, stream},
+				{"generation-above-max", rolelease.SuccessionMarkersKey, 67108864, stream},
 				{"key-generation-mismatch", key, gen + 1, stream},
 				{"wrong-key-kind", rolelease.SuccessionCheckpointKey, gen, stream},
 			} {

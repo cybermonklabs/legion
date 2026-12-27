@@ -17,7 +17,7 @@ const (
 
 func longestRoleKey() string {
 	project := "ABCDEFGHIJ"
-	key := native.SubjectMaxBytes - len("$KV.") - len(rolelease.LeaseBucket) - len(".") - len("lease.9007199254740991.")
+	key := native.SubjectMaxBytes - len("$KV.") - len(rolelease.LeaseBucket) - len(".") - len("lease.67108863.")
 	return project + ".r" + strings.Repeat("x", key-len(project)-2)
 }
 
@@ -30,7 +30,7 @@ func TestEveryLeaseBucketKeyFormRoundTrips(t *testing.T) {
 		}{
 			{"lease.7.reviewer", rolelease.KeyInfo{Kind: rolelease.KindLease, Bucket: leases, Generation: 7, Role: "reviewer"}},
 			{"lease.7.PROJ.reviewer", rolelease.KeyInfo{Kind: rolelease.KindLease, Bucket: leases, Generation: 7, Role: "PROJ.reviewer"}},
-			{"lease.9007199254740991.legion-foo-planner", rolelease.KeyInfo{Kind: rolelease.KindLease, Bucket: leases, Generation: rolelease.MaxCounter, Role: "legion-foo-planner"}},
+			{"lease.67108863.legion-foo-planner", rolelease.KeyInfo{Kind: rolelease.KindLease, Bucket: leases, Generation: rolelease.MaxGeneration, Role: "legion-foo-planner"}},
 			{"adm.3." + keyHash64, rolelease.KeyInfo{Kind: rolelease.KindAdmission, Bucket: leases, Generation: 3, IDHash: keyHash64}},
 			{"seq.3.reviewer.PROJ.12", rolelease.KeyInfo{Kind: rolelease.KindIndex, Bucket: leases, Generation: 3, Role: "reviewer", Project: "PROJ", Sequence: 12}},
 			{"seq.3.PROJ.reviewer._.9007199254740991", rolelease.KeyInfo{Kind: rolelease.KindIndex, Bucket: leases, Generation: 3, Role: "PROJ.reviewer", Project: "_", Sequence: rolelease.MaxCounter}},
@@ -52,7 +52,7 @@ func TestEveryLeaseBucketKeyFormRoundTrips(t *testing.T) {
 			{"probe", rolelease.KeyInfo{Kind: rolelease.KindProbe, Bucket: leases}},
 			{"markers.4", rolelease.KeyInfo{Kind: rolelease.KindMarkerCheckpoint, Bucket: leases, Generation: 4}},
 			{"markers", rolelease.KeyInfo{Kind: rolelease.KindMarkerCheckpoint, Bucket: succession}},
-			{"lease.9007199254740991." + longestRoleKey(), rolelease.KeyInfo{Kind: rolelease.KindLease, Bucket: leases, Generation: rolelease.MaxCounter, Role: longestRoleKey()}},
+			{"lease.67108863." + longestRoleKey(), rolelease.KeyInfo{Kind: rolelease.KindLease, Bucket: leases, Generation: rolelease.MaxGeneration, Role: longestRoleKey()}},
 		} {
 			parsed, err := rolelease.ParseKey(row.key)
 			want := row.info
@@ -77,18 +77,28 @@ func TestEveryLeaseBucketKeyOfAnotherFormRefusesWithItsKind(t *testing.T) {
 		}{
 			{"lease.0.reviewer", rolelease.KindLease},
 			{"lease.07.reviewer", rolelease.KindLease},
-			{"lease.9007199254740992.reviewer", rolelease.KindLease},
+			{"lease.67108864.reviewer", rolelease.KindLease},
+			{"adm.67108864." + keyHash64, rolelease.KindAdmission},
+			{"seq.67108864.reviewer.PROJ.12", rolelease.KindIndex},
+			{"complete.67108864", rolelease.KindComplete},
+			{"fwd.67108864", rolelease.KindForward},
+			{"dropped.rebuilt.67108864", rolelease.KindRebuilt},
+			{"kimp.67108864.reviewer." + keyHash64, rolelease.KindImportGroup},
+			{"kcov.67108864.reviewer", rolelease.KindImportCoverage},
+			{"kdec.67108864.reviewer." + keyHash64, rolelease.KindMoveDecision},
+			{"ctl.67108864.reviewer", rolelease.KindControlHead},
+			{"markers.67108864", rolelease.KindMarkerCheckpoint},
 			{"lease.7", rolelease.KindLease},
 			{"lease.7.Reviewer", rolelease.KindLease},
 			{"lease.7._.reviewer", rolelease.KindLease},
 			{"lease.7.FOO.legion-foo-planner", rolelease.KindLease},
 			{"lease.7.PROJ.re.viewer", rolelease.KindLease},
 			{"lease.7.proj.reviewer", rolelease.KindLease},
-			{"lease.9007199254740991." + tooLongRole, rolelease.KindLease},
-			{"seq.9007199254740991." + longestRoleKey() + "._.1", rolelease.KindIndex},
+			{"lease.67108863." + tooLongRole, rolelease.KindLease},
+			{"seq.67108863." + longestRoleKey() + "._.1", rolelease.KindIndex},
 			{"kimp.1." + longestRoleKey() + "." + keyHash64, rolelease.KindImportGroup},
-			{"kcov.9007199254740991." + tooLongRole + "xx", rolelease.KindImportCoverage},
-			{"ctl.9007199254740991." + tooLongRole + "xxx", rolelease.KindControlHead},
+			{"kcov.67108863." + tooLongRole + "xx", rolelease.KindImportCoverage},
+			{"ctl.67108863." + tooLongRole + "xxx", rolelease.KindControlHead},
 			{"ctl.1." + longestRoleKey() + "." + keyHash32, rolelease.KindControlOperation},
 			{"adm.7." + strings.ToUpper(keyHash64), rolelease.KindAdmission},
 			{"adm.7." + keyHash32, rolelease.KindAdmission},

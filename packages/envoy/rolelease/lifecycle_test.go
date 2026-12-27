@@ -389,7 +389,7 @@ func lifeActivationAndControl(lifeImpl) error {
 	if err := lifePrepare(ctx, w.leases, moved, rolelease.MoverFirstUse, lifeAsIs); err != nil {
 		return err
 	}
-	if err := lifeCommit(ctx, w.leases, moved, rolelease.MoverFirstUse, actClaimHolder(), lifeAsIs); err != nil {
+	if err := lifeCommit(ctx, w.leases, moved, rolelease.MoverFirstUse, actClaimHolder(s3Gen), lifeAsIs); err != nil {
 		return err
 	}
 	committed, ok, err := lifeLease(w.leases)
@@ -410,8 +410,8 @@ func lifeActivationAndControl(lifeImpl) error {
 	d, err := lifeClaim(ctx, w.leases, presence, lifeClaimRequest(s2Holder, s2Proc, rolelease.ClaimHard))
 	problems = append(problems, err)
 	if err == nil {
-		problems = append(problems, s3Expect(d.Outcome == rolelease.ClaimGranted && d.Answer != nil && d.Answer.Pair == rolelease.Pair{Generation: s3Gen, Count: 1},
-			"the first claim after the commit answers %q with %+v, want the pair %+v", d.Outcome, d.Answer, rolelease.Pair{Generation: s3Gen, Count: 1}))
+		problems = append(problems, s3Expect(d.Outcome == rolelease.ClaimGranted && d.Answer != nil && d.Answer.Pair == leasetest.Pair(s3Gen, 2),
+			"the first claim after the commit answers %q with %+v, want the pair %+v", d.Outcome, d.Answer, leasetest.Pair(s3Gen, 2)))
 	}
 	return errors.Join(problems...)
 }

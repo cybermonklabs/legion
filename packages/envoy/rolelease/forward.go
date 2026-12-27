@@ -64,7 +64,7 @@ func DecodeForwardRecord(key string, data []byte) (ForwardRecord, error) {
 	}
 	c := recordCheck{kind: KindForward, key: key}
 	record := ForwardRecord{
-		Generation:  c.counter("generation", wire.Generation, 1),
+		Generation:  c.generation("generation", wire.Generation),
 		Barrier:     c.time("barrier", wire.Barrier),
 		Outstanding: c.counter("outstanding", wire.Outstanding, 0),
 	}

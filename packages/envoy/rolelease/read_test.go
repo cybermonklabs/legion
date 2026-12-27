@@ -45,7 +45,7 @@ func quiesced(id string, mover rolelease.Mover, deadline time.Time, evidence rol
 }
 
 func vacantActive(generation uint64) *rolelease.Active {
-	return &rolelease.Active{Pair: rolelease.Pair{Generation: generation}, Side: rolelease.SideListener, LegacyConservative: true, Projects: map[string]rolelease.ProjectState{}}
+	return &rolelease.Active{Pair: leasetest.Pair(generation, 0), Side: rolelease.SideListener, LegacyConservative: true, Projects: map[string]rolelease.ProjectState{}}
 }
 
 func TestActivationAwareRoleRecordReadPreservesPublicCompatibility(t *testing.T) {
@@ -135,15 +135,15 @@ func TestActivationAwareRoleRecordReadPreservesPublicCompatibility(t *testing.T)
 		{"active", func(read recordRead) error {
 			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
 			active := vacantActive(generation)
-			active.Pair.Count = 4
+			active.Pair = leasetest.Pair(generation, 4)
 			revision := putLease(t, b, rolelease.Lease{Generation: generation, Role: recRole, Active: active})
 			record, err := wantState(read, b, rolelease.RecordActive, revision)
 			if err != nil {
 				return err
 			}
 			answer, public := record.Public()
-			if answer != rolelease.PublicLeased || public == nil || public.Pair != (rolelease.Pair{Generation: generation, Count: 4}) {
-				return fmt.Errorf("an Active record answers %q with %+v, want leased with pair (3, 4)", answer, public)
+			if answer != rolelease.PublicLeased || public == nil || public.Pair != leasetest.Pair(generation, 4) {
+				return fmt.Errorf("an Active record answers %q with %+v, want leased with pair %+v", answer, public, leasetest.Pair(generation, 4))
 			}
 			if authority := record.Authority(); authority == nil || authority.Pair != public.Pair || record.Mutation() != rolelease.MutationLeased {
 				return fmt.Errorf("an Active record grants %+v and gates mutation as %q", authority, record.Mutation())

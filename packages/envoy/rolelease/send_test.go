@@ -1609,7 +1609,7 @@ func TestEveryPathToStoredWritesTheIndexKeyFirst(t *testing.T) {
 					return err
 				}
 				req := rolelease.ReceiptRequest{
-					Session: s2Holder, ClientInstanceID: s2Proc, Pair: rolelease.Pair{Generation: s3Gen, Count: 1}, Scope: succScope(recProject),
+					Session: s2Holder, ClientInstanceID: s2Proc, Pair: leasetest.Pair(s3Gen, 1), Scope: succScope(recProject),
 					Project: recProject, PublicationID: "pub-1", Sequence: copy.Sequence,
 				}
 				for range 3 {

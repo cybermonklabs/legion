@@ -77,8 +77,8 @@ func checkIndexEntry(key string, entry IndexEntry) error {
 // dropped.rebuilt and the collection checkpoint, which no generation copy carries: the new
 // generation starts each of them absent, or rebuilds it.
 func CopyRecordToGeneration(key string, value []byte, to uint64) (copied string, copiedValue []byte, carried bool, err error) {
-	if to == 0 || to > MaxCounter {
-		return "", nil, false, fmt.Errorf("rolelease: generation %d is outside 1 to 2^53-1", to)
+	if to == 0 || to > MaxGeneration {
+		return "", nil, false, fmt.Errorf("rolelease: generation %d is outside 1 to 2^26-1", to)
 	}
 	info, err := ParseKey(key)
 	if err != nil {
@@ -169,6 +169,27 @@ func (c *recordCheck) counter(member string, value *uint64, least uint64) uint64
 		c.fail("member %q is %d, outside %d to 2^53-1", member, *value, least)
 	}
 	return *value
+}
+
+func (c *recordCheck) generation(member string, value *uint64) uint64 {
+	if !c.present(member, value != nil) {
+		return 0
+	}
+	if *value == 0 || *value > MaxGeneration {
+		c.fail("member %q is %d, outside 1 to 2^26-1", member, *value)
+	}
+	return *value
+}
+
+func (c *recordCheck) pair(member string, generation, count *uint64) Pair {
+	if !c.present(member+".holder_generation", generation != nil) || !c.present(member+".holder_epoch", count != nil) {
+		return Pair{}
+	}
+	pair := Pair{Generation: *generation, Count: *count}
+	if err := CheckPair(pair); err != nil {
+		c.fail("member %q: %w", member, err)
+	}
+	return pair
 }
 
 func (c *recordCheck) stream(member string, value *string) string {

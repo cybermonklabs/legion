@@ -344,7 +344,7 @@ func TestKeepAgainImportCodecsAreStrict(t *testing.T) {
 		for i := range 60 {
 			settled.Occurrences = append(settled.Occurrences, rolelease.ImportOccurrence{Kind: rolelease.OccurrenceForward, Subject: "notifications.session.ses_" + fmt.Sprint(i), StreamID: recStream, Sequence: uint64(100 + i), StoredAt: recAt(time.Duration(i) * time.Minute), Identities: []string{fmt.Sprintf("mention-dk-42-ses_%d", i)}})
 		}
-		settledKey := importGroupKey(rolelease.MaxCounter, settled)
+		settledKey := importGroupKey(rolelease.MaxGeneration, settled)
 		settledValue, err := rolelease.EncodeImportGroup(settledKey, settled)
 		groups.valid("sixty-four-occurrences-settled", settledKey, settledValue, err)
 		lost := importGroup()
@@ -373,7 +373,7 @@ func TestKeepAgainImportCodecsAreStrict(t *testing.T) {
 		})
 		coverages := recVectors{Kind: rolelease.KindImportCoverage}
 		coverages.valid("held", coverageKey, coverageValue, nil)
-		largestKey := rolelease.ImportCoverageKey(rolelease.MaxCounter, "ABCDEFGHIJ."+strings.Repeat("r", 64))
+		largestKey := rolelease.ImportCoverageKey(rolelease.MaxGeneration, "ABCDEFGHIJ."+strings.Repeat("r", 64))
 		largest, err := rolelease.EncodeImportCoverage(largestKey, rolelease.ImportCoverage{StreamID: recStream, First: rolelease.MaxCounter, Upper: rolelease.MaxCounter})
 		coverages.valid("largest", largestKey, largest, err)
 		empty, err := rolelease.EncodeImportCoverage(coverageKey, rolelease.ImportCoverage{StreamID: recStream, First: 1, Upper: 0})
@@ -602,7 +602,7 @@ func TestKeepAgainLookupAndRebuildGateDecisions(t *testing.T) {
 	recBubble(t, "vectors", func(t *testing.T) {
 		vectors := recVectors{Kind: rolelease.KindRebuilt}
 		vectors.valid("rebuilt", rolelease.RebuiltKey(5), rebuiltValue, nil)
-		largestKey := rolelease.RebuiltKey(rolelease.MaxCounter)
+		largestKey := rolelease.RebuiltKey(rolelease.MaxGeneration)
 		largest, err := rolelease.EncodeRebuiltRecord(largestKey, rolelease.RebuiltRecord{CheckedAt: recNow})
 		vectors.valid("largest-generation", largestKey, largest, err)
 		for _, name := range []string{"empty", "malformed", "false", "no-checked-at", "no-older-executors-ended"} {
