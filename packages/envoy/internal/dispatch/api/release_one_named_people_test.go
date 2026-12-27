@@ -9,11 +9,11 @@ import (
 
 // TestALimitedMemberNamesAMovedPostsPersonThroughItsComment: a person the base names on a message
 // of a private project's issue is named on the moved post's comment too, the comment_id row the
-// mirror writes, and a limited member of the project may assign that person. A person named only
-// on a message's row, with no comment row beside it, as no carry leaves one, stays unnamed: the
-// names a limited member reads come from the comments, which hold every moved post. Production
-// change that fails it: a reader of the named people that reads the messages table and the
-// message_id rows beside the comments.
+// bridge writes, and a limited member of the project may assign that person. A person named only
+// on a message's row, whose comment row is taken away here, stays unnamed: the names a limited
+// member reads come from the comments, which hold every moved post. Production change that fails
+// it: a reader of the named people that reads the messages table and the message_id rows beside
+// the comments.
 func TestALimitedMemberNamesAMovedPostsPersonThroughItsComment(t *testing.T) {
 	t.Parallel()
 	const carried = "moved-named@example.com"
@@ -36,14 +36,15 @@ func TestALimitedMemberNamesAMovedPostsPersonThroughItsComment(t *testing.T) {
 		)
 		insert into item_person_mentions (message_id, login, writer)
 		select id, $3, jsonb_build_object('kind', 'user', 'id', $2::text) from post`, issue, accessOwner, carried)
-	seedExec(t, database, "a message's row naming a person with no comment row beside it", `
-		with guard as (select set_config('dispatch.mirroring', 'on', true)),
-		post as (
+	seedExec(t, database, "the base's message naming a second person", `
+		with post as (
 		  insert into messages (issue_key, author, body)
-		  select $1, jsonb_build_object('kind', 'user', 'id', $2::text), 'For no reader.' from guard returning id
+		  values ($1, jsonb_build_object('kind', 'user', 'id', $2::text), 'For no reader.') returning id
 		)
 		insert into item_person_mentions (message_id, login, writer)
 		select id, $3, jsonb_build_object('kind', 'user', 'id', $2::text) from post`, issue, accessOwner, uncarried)
+	seedExec(t, database, "leave that person on the message's row alone", `
+		delete from item_person_mentions where comment_id is not null and login = $1`, uncarried)
 
 	wantAccess(t, "the limited member assigns the person named on the moved post's comment", f.send(t, http.MethodPatch, "/api/v2/issues/"+issue,
 		map[string]string{"assignee": carried}, accessRestricted), http.StatusOK, apicode.Code{})
