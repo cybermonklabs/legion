@@ -55,6 +55,7 @@ func nkeyUserDenied(public, subject string) string {
 
 func serveStartRoutes(t *testing.T, start *natsStart) string {
 	t.Helper()
+	timeout := untilGiveUp(t)
 	var deps atomic.Pointer[listenerDeps]
 	mux := http.NewServeMux()
 	registerProbeRoutes(mux, &deps, nil, nil, start, nil)
@@ -62,7 +63,7 @@ func serveStartRoutes(t *testing.T, start *natsStart) string {
 	if err != nil {
 		t.Fatalf("listen for the probe routes: %v", err)
 	}
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: untilGiveUp(t)}
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: timeout}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 	return "http://" + listener.Addr().String()

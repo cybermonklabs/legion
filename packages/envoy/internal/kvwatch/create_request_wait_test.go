@@ -362,8 +362,8 @@ func heldUntilItsContextEnds(built chan<- *lateWatcher) watchStep {
 
 func requestWaitBucket(t *testing.T) (*clocktest.Fake, time.Duration, bus.KeyValue) {
 	t.Helper()
-	fake := bustest.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
 	wait := cmp.Or(bustest.AnsweredWait(t), bus.RequestTimeout)
+	fake := bustest.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
 	client := bustest.Client(t, testnats.URL(t), bustest.Answered(t, bus.WithClock(fake), bus.WithRequestWait(wait))...)
 	conn := client.Connection()
 	js, err := conn.JetStream(testnats.MaxWait(t))

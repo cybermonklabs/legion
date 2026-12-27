@@ -65,7 +65,7 @@ func (p *outcomesProof) listener(t *testing.T, machine string, held bool, wait s
 	settings := append([]string{bus.SessionMaxAgeEnvVar + "=" + p.recordAge.String(),
 		"ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL=" + reapWiringSweepInterval(p.t).String(),
 		"ENVOY_SESSION_REAP_INTERVAL=1s"}, env...)
-	options := listenertest.Options{Binary: p.binary, NATSURL: p.uri, MachineID: machine, Token: listenerTestToken, Observe: true, Env: settings}
+	options := listenertest.Options{Binary: p.binary, NATSURL: p.uri, MachineID: machine, Token: listenerTestToken, Observe: true, Env: settings, Unprovisioned: true}
 	if held {
 		options.Holds = []string{barrierListenerBeforeBind}
 	}

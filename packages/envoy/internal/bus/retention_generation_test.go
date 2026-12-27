@@ -348,8 +348,11 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 		_ = pprof.Lookup("goroutine").WriteTo(os.Stderr, 2)
 	})
 	defer watchdog.Stop()
-	for range 2 {
-		options := answered(t, withRetentionDurable(), WithLogger(logger))
+	starts := [2][]ConnectOption{
+		answered(t, withRetentionDurable(), WithLogger(logger)),
+		answered(t, withRetentionDurable(), WithLogger(logger)),
+	}
+	for _, options := range starts {
 		wg.Go(func() {
 			<-gate
 			began := time.Now()

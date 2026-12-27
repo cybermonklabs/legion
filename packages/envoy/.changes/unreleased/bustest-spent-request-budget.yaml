@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Exported bus test request-option helpers report an exhausted test give-up before passing a nonpositive wait to nats.go, while preserving the no-deadline fallback. Test setup validates request options before arming clocks, opening probe sockets or launching workers.
+custom:
+  Issue: bustest-spent-request-budget

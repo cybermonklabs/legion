@@ -74,33 +74,49 @@ func started(t testing.TB, uri string, options []bus.ConnectOption) *bus.Client 
 }
 
 func Held(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
+	t.Helper()
+	wait := AnsweredWait(t)
 	return Answered(t, append([]bus.ConnectOption{bus.WithClock(MovedAtTheGiveUp(t, clocktest.New(time.Now()))),
-		bus.WithJetStreamDefaultTimeout(AnsweredWait(t))}, options...)...)
+		bus.WithJetStreamDefaultTimeout(wait)}, options...)...)
 }
 
 func AnsweredOnTheWallClock(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
+	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return Answered(t, options...)
 	}
-	return Answered(t, append([]bus.ConnectOption{bus.WithBucketReadTimeout(time.Until(end))}, options...)...)
+	left := time.Until(end)
+	if left <= 0 {
+		t.Fatalf("the test's give-up (%s) has already passed: no request wait left", end.Format(time.RFC3339Nano))
+	}
+	return Answered(t, append([]bus.ConnectOption{bus.WithBucketReadTimeout(left)}, options...)...)
 }
 
 func Answered(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
+	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return options
 	}
 	left := time.Until(end)
+	if left <= 0 {
+		t.Fatalf("the test's give-up (%s) has already passed: no request wait left", end.Format(time.RFC3339Nano))
+	}
 	return append([]bus.ConnectOption{bus.WithStartHangGuard(left), bus.WithRequestWait(left)}, options...)
 }
 
 func AnsweredWait(t testing.TB) time.Duration {
+	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return 0
 	}
-	return time.Until(end)
+	left := time.Until(end)
+	if left <= 0 {
+		t.Fatalf("the test's give-up (%s) has already passed: no request wait left", end.Format(time.RFC3339Nano))
+	}
+	return left
 }
 
 func MovedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
