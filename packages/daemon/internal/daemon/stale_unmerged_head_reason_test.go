@@ -474,3 +474,90 @@ func TestTheNextChangeTakesOnlyTheHeadsTheReadReported(t *testing.T) {
 		t.Fatalf("the standing head %s has %d open reasons, want the one it had", standing, live)
 	}
 }
+
+// TestAnOpenPullThatClosesUnmergedGetsItsReasonAtTheNextRead drives the whole order on one issue,
+// open first: the task's pull request waits in the merge queue and a counted read says nothing
+// about its head, then the pull request closes without a merge and the next counted read records
+// the reason and opens the change that carries it.
+func TestAnOpenPullThatClosesUnmergedGetsItsReasonAtTheNextRead(t *testing.T) {
+	t.Parallel()
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	repo.Commit(t, "main", map[string]string{"README": "widgets\n"}, "The first state")
+	passed := repo.Commit(t, "task", map[string]string{"task": "work\n"}, "The task passed")
+	merged := repo.Commit(t, "other", map[string]string{"other": "elsewhere\n"}, "A merged head that does not hold it")
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if !repo.Handler(w, req) {
+			githubtest.Unexpected(t, w, req)
+		}
+	}})
+	ctx := context.Background()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	since := time.Date(2026, 12, 25, 17, 0, 0, 0, time.UTC)
+	now := since.Add(time.Hour)
+	issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+	issue.Phase, issue.Status, issue.DispatchStatus = phase.Verifying, "testing", "testing"
+	putOutboxIssue(t, pool, records, issue)
+	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact",
+		Source: record.PlanSourceOwner, GivenAt: since}
+	tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "t", PlanVersion: 1,
+		BlockText: "Task t.", State: record.TaskWaiting}}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPlan(ctx, tx, version, tasks, nil); err != nil {
+			return err
+		}
+		return records.SetPassedHead(ctx, tx, issue.Key, issue.Generation, "t", passed)
+	}); err != nil {
+		t.Fatalf("store the plan of %s: %v", issue.Key, err)
+	}
+	seedMergedHead(t, ctx, pool, records, issue, 12, merged, now)
+	// The task's own pull request holds the passed head and waits in the queue.
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 13,
+			Branch: claim.IssueBranch(issue.Key), Base: "main", HeadSHA: passed, State: record.PullRequestOpen,
+			Failing: []string{}})
+	}); err != nil {
+		t.Fatalf("store the queued pull request of %s: %v", issue.Key, err)
+	}
+	clock := func() time.Time { return now }
+	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories, Clock: clock}, quietLogger(), workflowtest.Core)
+	admission := admit.New(records, engine, 2, issue.Project, quietLogger())
+	admission.UseClock(clock)
+	handlers := []intake.Handler{engine, admission}
+	runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: api,
+		dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}},
+		handlers: handlers, now: clock}
+	read := func(id int64) {
+		t.Helper()
+		now = now.Add(time.Minute)
+		row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now)
+		row.ID = id
+		if err := runner.execute(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read(81)
+	if live := openUnmergedReasons(t, ctx, pool, issue.Key, passed); live != 0 {
+		t.Fatalf("the read while the pull request waited recorded %d reasons for %s, want none", live, passed)
+	}
+	queued := storedIssueOf(t, ctx, pool, records, issue.Key)
+	if queued.NextChange != 0 {
+		t.Fatalf("the read while the pull request waited opened change %d of %s", queued.NextChange, issue.Key)
+	}
+	// The head is in flight, so it holds the close: the issue cannot close on a read that said
+	// nothing about it.
+	if queued.ClosedOnChecksAt != nil || queued.Phase != phase.Verifying {
+		t.Fatalf("the read while the pull request waited left %s in %s with close marker %v, want it held in verifying",
+			issue.Key, queued.Phase, queued.ClosedOnChecksAt)
+	}
+	applyFact(t, pool, "github", "pull-closed", intake.PullRequestClosed{
+		Repo: issue.Repo, Number: 13, HeadSHA: passed, UpdatedAt: now, ClosedAt: now,
+	}, handlers...)
+	read(82)
+	if live := openUnmergedReasons(t, ctx, pool, issue.Key, passed); live != 1 {
+		t.Fatalf("after the pull request closed unmerged, %s has %d open reasons, want one", passed, live)
+	}
+	after := storedIssueOf(t, ctx, pool, records, issue.Key)
+	if after.NextChange == 0 {
+		t.Fatalf("the recorded reason for %s opened no change of %s", passed, issue.Key)
+	}
+}

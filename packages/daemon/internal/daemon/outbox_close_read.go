@@ -318,11 +318,17 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 		if err != nil {
 			return err
 		}
+		// Only a merge into the repository's own default branch answers a head. A merge into a
+		// staging or another task's branch is an intermediate one, which the close basis excludes,
+		// and this read ends a reason for good.
 		keepHead := func(merge record.Merge) {
 			head := cmp.Or(merge.Head, merge.SHA)
-			if head != "" && merge.Merged() && r.sameRepository(merge.Repo, issue.Repo) && !slices.Contains(heads.mergedHeads, head) {
-				heads.mergedHeads = append(heads.mergedHeads, head)
+			if head == "" || !merge.Merged() || !r.sameRepository(merge.Repo, issue.Repo) ||
+				merge.Base != "" && !strings.EqualFold(merge.Base, issue.DefaultBranch) ||
+				slices.Contains(heads.mergedHeads, head) {
+				return
 			}
+			heads.mergedHeads = append(heads.mergedHeads, head)
 		}
 		keepHead(issue.Merge)
 		pulls := sets[issue.Key]
@@ -425,15 +431,6 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 			return nil, nil, nil, fmt.Errorf("compare the passed head of task %q of %s: the recorded head is not a GitHub commit ID", candidate.Task, issue.Key)
 		}
 		held := slices.Contains(heads.mergedHeads, candidate.Head)
-		// A merged head of this issue is this head: that answers it, whatever else holds it open.
-		// Otherwise an open pull request of this issue still holding the head means the read says
-		// nothing about it: it is neither work no merge holds nor evidence that a merge holds it, so
-		// no reason is recorded for it and a reason already recorded stays as it is until a later
-		// read finds it held or finds the pull request gone. The comparison is skipped with it.
-		if !held && slices.Contains(heads.openHeads, candidate.Head) {
-			inFlight = append(inFlight, candidate)
-			continue
-		}
 		if !held && len(heads.mergedHeads) > 0 {
 			if reading == nil {
 				if r.tokens == nil {
@@ -464,9 +461,18 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 			}
 		}
 		judged[candidate.Head] = held
-		if !held {
-			unmerged = append(unmerged, candidate)
+		if held {
+			continue
 		}
+		// No merge of this issue holds the head, and an open pull request of the issue still does.
+		// The read says nothing about it: it is not work no merge holds, it is work on its way in.
+		// No reason is recorded for it, and one already recorded stays as it is, but the head is
+		// reported in flight so it holds the close until a read classifies it.
+		if slices.Contains(heads.openHeads, candidate.Head) {
+			inFlight = append(inFlight, candidate)
+			continue
+		}
+		unmerged = append(unmerged, candidate)
 	}
 	for _, live := range heads.live {
 		if judged[live.Head] {
