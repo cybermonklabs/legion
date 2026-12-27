@@ -1373,6 +1373,30 @@ revoke execute on function public.agentsession_finish_retire(bigint, boolean, te
 grant execute on function public.agentsession_finish_retire(bigint, boolean, text)
     to agentsession_gateway, agentsession_driver;
 
+-- The start check takes a row-share lock on the executor row, which PostgreSQL allows only to a
+-- role that may also write it. This migration revoked those writes, so the check runs as its
+-- owner; its body is unchanged.
+create or replace function public.agentsession_check_registered_tool_start() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    expires timestamptz;
+    claimed jsonb;
+begin
+    select e.expires_at into expires from public.executors e
+        where e.id = new.body ->> 'executor_id' and e.incarnation::text = new.body ->> 'executor_incarnation'
+        for share;
+    if expires is null or expires <= clock_timestamp() then
+        raise sqlstate 'P1001' using message = 'the executor registration for this tool start is no longer live';
+    end if;
+    select s.workspace into claimed from public.sessions s where s.id = new.session_id;
+    if claimed ->> 'dir' is null or claimed ->> 'dir' is distinct from new.body ->> 'workspace_dir'
+        or claimed ->> 'executor_id' is distinct from new.body ->> 'executor_id' then
+        raise sqlstate 'P1001' using message = 'the workspace changed before the tool could start';
+    end if;
+    return new;
+end
+$$;
+
 -- agentsession-stop-upgrade
 alter table public.sessions drop column state, drop column close_pending,
     drop column child_end_published, drop column detached;

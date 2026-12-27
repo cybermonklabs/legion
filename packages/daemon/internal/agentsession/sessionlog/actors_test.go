@@ -75,7 +75,18 @@ func parentLease(t *testing.T, l *PG, parent uuid.UUID) int64 {
 	if head.Epoch > 0 && head.ExpiresAt.After(time.Now()) {
 		return head.Epoch
 	}
-	return acquire(t, l, parent, "parent-driver")
+	epoch, err := l.Acquire(testwait.Context(t), parent, "parent-driver")
+	if errors.Is(err, ErrHeld) {
+		// Another holder took the lease between the read and the take; its epoch is the live one.
+		if head, err = l.Head(testwait.Context(t), parent); err != nil {
+			t.Fatalf("read the parent %s: %v", parent, err)
+		}
+		return head.Epoch
+	}
+	if err != nil {
+		t.Fatalf("take the parent's lease on %s: %v", parent, err)
+	}
+	return epoch
 }
 
 // answerCompaction settles a manual compaction so the next request is not refused as busy.
