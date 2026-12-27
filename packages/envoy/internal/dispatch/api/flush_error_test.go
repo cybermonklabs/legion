@@ -18,7 +18,7 @@ type failingFlushWriter struct {
 func (w *failingFlushWriter) FlushError() error { return w.err }
 
 // TestEveryFlushingWriterPassesTheFlushErrorUp verifies that a failing inner FlushError reaches
-// http.NewResponseController(w).Flush() through each of the seven ResponseWriter wrappers of
+// http.NewResponseController(w).Flush() through each ResponseWriter wrapper of
 // internal/dispatch. The code rule flusherror (internal/lint/flusherror) reports a writer that
 // flushes with no FlushError; each writer that has one gets a case here.
 //
@@ -107,6 +107,29 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
 				w := &taggingWriter{ResponseWriter: inner}
 				w.Header().Set("Content-Type", "text/event-stream")
+				return http.NewResponseController(w).Flush()
+			},
+		},
+		{
+			name: "api.invocationRefusalWriter (passing its answer through)",
+			flush: func(_ *testing.T, inner *failingFlushWriter) error {
+				w := &invocationRefusalWriter{ResponseWriter: inner}
+				return http.NewResponseController(w).Flush()
+			},
+		},
+		{
+			name: "api.invocationRefusalWriter (holding a refusal)",
+			flush: func(t *testing.T, inner *failingFlushWriter) error {
+				t.Helper()
+				w := &invocationRefusalWriter{ResponseWriter: inner}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				if _, err := w.Write([]byte(`{"code":"KEY_REUSED"}`)); err != nil {
+					t.Fatalf("write the refusal: %v", err)
+				}
+				if !w.holding {
+					t.Fatal("the refusal is not held before the flush")
+				}
 				return http.NewResponseController(w).Flush()
 			},
 		},

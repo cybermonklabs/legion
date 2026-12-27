@@ -86,15 +86,19 @@ func (w *invocationRefusalWriter) release() error {
 	return err
 }
 
-func (w *invocationRefusalWriter) Flush() {
+func (w *invocationRefusalWriter) FlushError() error {
 	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
 	}
 	if w.holding {
-		_ = w.release()
+		if err := w.release(); err != nil {
+			return err
+		}
 	}
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	return http.NewResponseController(w.ResponseWriter).Flush()
 }
+
+func (w *invocationRefusalWriter) Flush() { _ = w.FlushError() }
 
 func (w *invocationRefusalWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
