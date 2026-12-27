@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -16,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Each session a comment mentions replies to its own delivery the moment the comment has
@@ -125,7 +124,9 @@ func requirePinnedAtCreation(t *testing.T, database *store.Store, comment mentio
 // recipient's reply, and the attempt would carry no receipt at all. The server's clock is held,
 // so the listener client's window on the retry's send never ends while the session's reply is
 // written from inside it: that send answers only once the reply is done, however long it takes.
-// Nothing here meets a take-over's failure, so no timer of the server's has to fire.
+// Nothing here meets a take-over's failure, so no timer of the server's has to fire. The reply's
+// receipt is the attempt's receipt, so the reply names it on the Retry's intent, and the Retry,
+// which waits for that intent's outcome, answers the session the attempt reached and that receipt.
 func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T) {
 	t.Parallel()
 	var handler http.Handler
@@ -138,6 +139,8 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 			writeSessionRecord(t, w, sessions, "s1")
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(sessions))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/interests/":
+			_, _ = w.Write([]byte(`[]`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			if answerTheSend {
 				var request struct {
@@ -172,7 +175,12 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 		}
 	}))
 	defer listener.Close()
-	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	var served *server
+	var database *store.Store
+	handler, database, _, served = newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, relay: true, clock: clocktest.Held()})
+	served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: database}, ids)
+	}
 	issue := createInteractionIssue(t, handler, "TEST", "Mention retry answered mid-send", "before")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "The first send goes unanswered.", "mentions": []map[string]any{{"target": "session:s1"}},
@@ -199,13 +207,35 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 	if receipts := commentDeliveryReceipts(t, database, comment.ID, "session:s1", 2); receipts != row {
 		t.Fatalf("comment.delivery events for attempt 2 = %q, want the one receipt %q the answered row owes", receipts, row)
 	}
+	var receipt, named int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		select e.id, coalesce(i.receipt_event_id, 0)
+		from events e
+		join delivery_intents i
+		  on i.post_kind = 'comment' and i.post_id::text = $1 and i.target = 'session:s1' and i.attempt = 2
+		where e.type = 'comment.delivery' and e.payload ->> 'comment_id' = $1
+		  and e.payload ->> 'target' = 'session:s1' and (e.payload ->> 'attempt')::int = 2
+	`, comment.ID).Scan(&receipt, &named); err != nil {
+		t.Fatalf("read attempt 2's receipt and the receipt its intent names: %v", err)
+	}
+	if named != receipt {
+		t.Fatalf("attempt 2's intent names receipt %d, want the reply's receipt %d", named, receipt)
+	}
+	audience := decodeBody[struct {
+		Recipients model.WriteRecipients `json:"write_recipients"`
+	}](t, retry).Recipients
+	if !audience.Known || len(audience.EventIDs) != 1 || audience.EventIDs[0] != receipt || len(audience.Items) != 1 ||
+		audience.Items[0].Kind != "session" || audience.Items[0].ID != "s1" || len(audience.Items[0].Attempts) != 1 ||
+		audience.Items[0].Attempts[0].Attempt != 2 || audience.Items[0].Attempts[0].State != model.DeliveryStateSent {
+		t.Fatalf("the Retry's write_recipients = %+v, want s1 reached by sent attempt 2 through receipt %d", audience, receipt)
+	}
 }
 
 // A sender that dies between its send and its settle leaves the attempt pending, and the session
 // that frame reached has to be able to answer it still: the row names that session before the
-// send, so the answer is accepted whether or not the sender ever comes back. The attempt's own
-// receipt is owed by the sender that died and nobody else pays it, but the answer is not lost
-// and the reply is not refused for the life of the comment.
+// send, so the answer is accepted whether or not the sender ever comes back. The answer moves the
+// attempt out of pending and appends the receipt the sender that died never did, and the reply is
+// not refused for the life of the comment.
 //
 // A client that gives up no longer strands the attempt - a request's own send outlives its
 // connection - so the row a dead sender leaves is written here directly, and nothing in this
@@ -372,16 +402,6 @@ func commentDeliveryReceipts(t *testing.T, database *store.Store, commentID, tar
 		t.Fatalf("read delivery receipts: %v", err)
 	}
 	return receipts
-}
-
-func awaitCommentDeliveryReceipts(t *testing.T, database *store.Store, commentID, target string, attempt int) string {
-	t.Helper()
-	relayBesideOnce(t, database)
-	what := fmt.Sprintf("a comment.delivery receipt on attempt %d of %s for %s", attempt, commentID, target)
-	return testwait.Until(t, what, func() (string, bool) {
-		receipts := commentDeliveryReceipts(t, database, commentID, target, attempt)
-		return receipts, receipts != ""
-	})
 }
 
 func commentAttemptRow(t *testing.T, database *store.Store, commentID, target string, attempt int) string {

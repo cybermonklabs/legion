@@ -1,0 +1,26 @@
+-- pgmigrate:non-transactional
+--
+-- The catch-up pass (store.CatchUpRecipients) writes the event_recipients rows of the events a
+-- build before this one published, from their published_destinations. It walks a person's
+-- published events of the five types of model.PersonWordsEventTypesSQL, the predicate of
+-- events_person_words_with_declines (20261111002444) with published_at not null, in
+-- (published_at, id) order from its cursor (event_recipients_catch_up), and reads each batch
+-- through this index: no event of another kind, none unpublished and none below the cursor.
+--
+-- It is built `concurrently`, outside the runner's transaction, for the reason 20261111002444's
+-- header gives: events is the largest table a Dispatch deployment holds, a plain build holds SHARE
+-- on it, which blocks every write to it, for as long as the build reads the table, and a
+-- concurrent build takes SHARE UPDATE EXCLUSIVE, which no read or write of an event waits on, as
+-- 20261210003351_events_issue_person_events does. A failed concurrent build leaves an INVALID index
+-- of this name on events, which the runner drops with DROP INDEX CONCURRENTLY and builds again on
+-- the next attempt. It is a required migration, not one of the optional indexes a server builds
+-- once it serves (store.MigrateDeferredIndexes): every process runs a catch-up pass before it
+-- serves, and without the index each batch of that pass, and of every tick after it, reads every
+-- event of the five types that a person wrote to find the next ones by publish time. With
+-- DISPATCH_MIGRATE_STEP=on, `envoy-dispatch migrate` builds it before the rollout; with it off, a
+-- starting server builds it before it serves, which adds to its startup time.
+--
+-- The release before this one reads no part of it, and Postgres keeps it on that release's writes
+-- as on this one's. Nothing depends on it, so rolling back past it is an image rollback alone; the
+-- .down.sql drops it.
+create index concurrently if not exists events_person_words_published on events (published_at, id) where actor->>'kind' = 'user' and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved') and published_at is not null;

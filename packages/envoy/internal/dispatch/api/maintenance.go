@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,9 +31,9 @@ const maintenanceLease = "suggestion-outcomes"
 // their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
 // with their opened hits (sweepSearchRecords), folds write counts older than two hours and drops
-// expired counts (store.SweepEmbeddingsWriteCounts), and settles owed delivery attempts nothing
-// can send any more (settleDeliveries; the relay sends the others, dispatch://INFRA-7343). A nil
-// callback skips only delivery settlement. It stops when ctx is done.
+// expired counts (store.SweepEmbeddingsWriteCounts), deletes expired recipient records, and settles
+// owed delivery attempts nothing can send any more (settleDeliveries; the relay sends the others,
+// dispatch://INFRA-7343). A nil callback skips only delivery settlement. It stops when ctx is done.
 //
 // No commit announces the passage of a deadline or the death of the process holding a delivery,
 // so the work needs a timer. The sweeps share one timer and lease connection because a separate
@@ -95,6 +96,7 @@ func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries fun
 	if err := sweepSearchRecords(ctx, pool); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)
 	}
+	deleteUnlistedRecipients(ctx, pool)
 	if _, _, err := store.SweepEmbeddingsWriteCounts(ctx, pool, store.EmbeddingsWriteCountsSweepLimit); err != nil {
 		slog.Warn("dispatch: embeddings write counts sweep failed", "error", err)
 	}
@@ -103,5 +105,22 @@ func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries fun
 	}
 	if err := settleDeliveries(ctx); err != nil {
 		slog.Warn("dispatch: delivery sweep failed", "error", err)
+	}
+}
+
+// A backlog must not let one pass overrun its lease interval.
+const unlistedRecipientsDeadline = 20 * time.Second
+
+func deleteUnlistedRecipients(ctx context.Context, pool *store.Pool) {
+	bounded, cancel := context.WithTimeout(ctx, unlistedRecipientsDeadline)
+	defer cancel()
+	// A write's recipients answer reads the mark and the rows only when an Idempotency-Key replays
+	// it, and a key answers for IdempotencyKeyTTL from its row, which is made before its write.
+	deleted, err := store.DeleteUnlistedRecipients(bounded, pool, time.Now().Add(-contracts.IdempotencyKeyTTL-time.Hour))
+	if err != nil {
+		slog.Warn("dispatch: the deletion of the recipients' rows no answers read lists failed", "error", err)
+	}
+	if deleted > 0 {
+		slog.Info("dispatch: deleted the recipients' rows no answers read lists", "rows", deleted)
 	}
 }

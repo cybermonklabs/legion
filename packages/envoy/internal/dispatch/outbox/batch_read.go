@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 )
 
 type pendingEvent struct {
@@ -21,6 +21,8 @@ type pendingEvent struct {
 	nextAttempt  *time.Time
 	attempts     int
 	destinations []string
+	marked       bool
+	recipients   []eventRecipient
 	refused      map[string]string
 	slug         string
 	routing      routing
@@ -108,9 +110,9 @@ const readBatchSQL = `
 	       e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''),
 	       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload, e.attempt_count,
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
-	       ` + threadreach.IssueSessionClaimantSQL + `,
+	       ` + recipients.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key
+	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -122,6 +124,26 @@ const readBatchSQL = `
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
+
+// Catch-up rows describe prior deliveries, not the write's decision; including them would add copies.
+const eventRecipientsSQL = `exists (select from event_recipients_written w where w.event_id = e.id),
+	       (select jsonb_agg(jsonb_build_object('addressee_kind', r.addressee_kind, 'addressee', r.addressee, 'reason', r.reason)
+	                         order by r.place)
+	        from event_recipients r where r.event_id = e.id and r.at_commit)`
+
+type eventRecipient struct {
+	Kind      string `json:"addressee_kind"`
+	Addressee string `json:"addressee"`
+	Reason    string `json:"reason"`
+	Place     int    `json:"-"`
+}
+
+func decodeRecipients(raw []byte, recipients *[]eventRecipient) error {
+	if raw == nil {
+		return nil
+	}
+	return json.Unmarshal(raw, recipients)
+}
 
 func readBatch(ctx context.Context, deps Deps) (pending []pendingEvent, stopped, excluded bool, err error) {
 	return deps.lanes.reserve(func(inFlight []string) ([]pendingEvent, bool, error) {
@@ -139,7 +161,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 	defer rows.Close()
 	for rows.Next() {
 		var item pendingEvent
-		var actor, payload, refused []byte
+		var actor, payload, refused, recorded []byte
 		var destinations []pgtype.Text
 		var owner, recordKey, recordProject *string
 		if err := rows.Scan(
@@ -167,6 +189,8 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.windowSize,
 			&recordKey,
 			&recordProject,
+			&item.marked,
+			&recorded,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)
 			item.failureLog = "dispatch outbox: read event"
@@ -205,6 +229,12 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 					item.failure = fmt.Errorf("decode event refused destinations: %w", err)
 					item.failureLog = "dispatch outbox: decode event refused destinations"
 				}
+			}
+		}
+		if item.failure == nil {
+			if err := decodeRecipients(recorded, &item.recipients); err != nil {
+				item.failure = fmt.Errorf("decode event recipients: %w", err)
+				item.failureLog = "dispatch outbox: decode event recipients"
 			}
 		}
 		pending = append(pending, item)
