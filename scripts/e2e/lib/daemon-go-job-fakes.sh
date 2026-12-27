@@ -219,8 +219,10 @@ daemon_go_repo() {
   repo=$scratch/repo
   mkdir -p "$repo/scripts/e2e/lib" "$repo/scripts/e2e/docs" "$repo/.github/scripts" "$repo/bazel/tools/prepush-strace" \
     "$repo/bazel/go" "$repo/bazel/postgres" "$repo/packages/envoy/scripts" "$repo/mod"
+  mkdir -p "$repo/.github/actions/setup-bazel"
+  cp "$e2e/../../.github/actions/setup-bazel/downloader.cfg" "$repo/.github/actions/setup-bazel/"
   cp "$e2e/daemon-go-job.sh" "$e2e/daemon-go-job.yaml" "$repo/scripts/e2e/"
-  cp "$lib/daemon-go-job-bazel.py" "$repo/scripts/e2e/lib/"
+  cp "$lib/daemon-go-ci-only-report.jq" "$lib/daemon-go-job-bazel.py" "$repo/scripts/e2e/lib/"
   for tool in daemon-go-events.jq daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go \
     daemon-go-nats-image.py report-port.sh pinned-toolchain.sh daemon-go-job-fixtures.py daemon_go_job_test_selection.py daemon-go-job-envoy.py; do
     : >"$repo/scripts/e2e/lib/$tool"

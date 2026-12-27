@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
-	"github.com/sjawhar/envoy/prtext"
 )
 
 func appendUniqueByScan(list []string, values ...string) []string {
@@ -65,8 +65,8 @@ func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 			commits = append(commits, "dispatch: "+key+"\n\n"+line+"\n"+line)
 		}
 		scanTrailers := func(text string, kept []string) []string {
-			for _, line := range prtext.TrailerLines(text) {
-				kept = appendUniqueByScan(kept, prtext.Keys(line)...)
+			for _, line := range attributiontext.TrailerLines(text) {
+				kept = appendUniqueByScan(kept, attributiontext.Keys(line)...)
 			}
 			return kept
 		}

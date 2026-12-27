@@ -16,16 +16,23 @@ daemon_go_runner_fixture() {
 import json, os, pathlib, sys
 
 if sys.argv[1] == "--select":
-    sys.stdin.read()
-    print(json.dumps({
-        "groups": [{"packages": ["."], "tests": ["TestRun"]}],
-        "ci_only": {"TestCI": [{"package": ".", "targets": [{"requires": {"tags": ["requires-docker"], "services": []}}]}]},
-    }))
+    routes = json.loads(pathlib.Path(sys.argv[2]).read_text())
+    names = json.load(sys.stdin)
+    ci_only = {}
+    if "TestCI" in names:
+        names.remove("TestCI")
+        ci_only["TestCI"] = [{"package": ".", "targets": [{"requires": {"tags": ["requires-docker"], "services": []}}]}]
+    print(json.dumps({"groups": [{"packages": routes, "tests": names}], "ci_only": ci_only}))
 else:
     pathlib.Path(os.environ["FAKE_CALLS"], "fixtures.env").write_text(json.dumps(dict(os.environ)))
-    pathlib.Path(sys.argv[1], "notice").write_text("")
-    if any(step.get("dir") == "mod" for step in json.loads(pathlib.Path(sys.argv[2]).read_text())["steps"]):
-        pathlib.Path(sys.argv[1], "2.routes").write_text("{}")
+    directory = pathlib.Path(sys.argv[1])
+    (directory / "notice").write_text("")
+    for n, step in enumerate(json.loads(pathlib.Path(sys.argv[2]).read_text())["steps"], 1):
+        if step.get("script"):
+            continue
+        (directory / f"{n}.routes").write_text(json.dumps(step["packages"]))
+        (directory / f"{n}.fixtures.json").write_text('{"labels": [], "errors": [], "required": {}}')
+        (directory / f"{n}.env").touch()
 PY
   cat >"$scratch/bin/curl" <<'BASH'
 #!/usr/bin/env bash

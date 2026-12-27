@@ -1185,6 +1185,54 @@ check "names the test and the race builds of its package; the tagged wrapper cov
 check "rule 5 reads no second run of the !race test in the race builds, which compile none of it" \
   "$(is "$(grep -c . <<<"$out")" 1)"
 
+for constraint in '!race && testhooks' 'linux && !race && testhooks'; do
+  echo "case: $constraint declares a test that only its plain testhooks part covers"
+  printf '//go:build %s\n\npackage daemon\n\nimport "testing"\n\nfunc TestTesthooksPlainOnly(t *testing.T) {}\n' \
+    "$constraint" > "$root/$dir/testhooks_plain_test.go"
+  status=0
+  out=$(cd "$root" && PYTHONPATH=bazel/go PYTHONDONTWRITEBYTECODE=1 python3 - "$dir/testhooks_plain_test.go" <<'PY'
+from pathlib import Path
+import sys
+
+from go_name_lists import race_impossible_tests_of
+
+print(",".join(sorted(race_impossible_tests_of(Path(sys.argv[1])))))
+PY
+  ) || status=$?
+  check "the parser returns the declared test name for $constraint" "$(is "$status:$out" '0:TestTesthooksPlainOnly')"
+
+  defaults
+  extra="$(RULE_GOTAGS=testhooks part daemon_testhooks_test auto '^(TestTesthooksPlainOnly)$$')"$'\n'
+  run_check testhooks_plain
+  check "$constraint exits 0 with one plain testhooks part" "$(is "$status" 0)"
+  check "$constraint says nothing with its plain coverage" "$(is "$out" "")"
+
+  extra="$(RULE_GOTAGS=testhooks part daemon_testhooks_test on '^(TestTesthooksPlainOnly)$$')"$'\n'
+  run_check testhooks_race
+  check "$constraint exits 1 when its only runner is a race build" "$(is "$status" 1)"
+  check "$constraint names the test with missing plain coverage" \
+    "$(contains "$out" "^$pkg: TestTesthooksPlainOnly runs only in a plain build .*no plain target runs it")"
+
+  extra=
+  run_check testhooks_missing
+  check "$constraint exits 1 when its runner is removed" "$(is "$status" 1)"
+  check "$constraint still names the test with missing plain coverage" \
+    "$(contains "$out" "^$pkg: TestTesthooksPlainOnly runs only in a plain build .*no plain target runs it")"
+done
+rm "$root/$dir/testhooks_plain_test.go"
+
+for constraint in 'race && testhooks' '!race || testhooks'; do
+  echo "case: $constraint remains an unsupported race constraint"
+  printf '//go:build %s\n\npackage daemon\n\nimport "testing"\n\nfunc TestUnsupportedRaceForm(t *testing.T) {}\n' \
+    "$constraint" > "$root/$dir/unsupported_race_test.go"
+  defaults
+  run_check unsupported_race
+  check "$constraint exits 1" "$(is "$status" 1)"
+  check "$constraint refuses the fixture and names its unsupported race form" \
+    "$(contains "$out" "^$dir/unsupported_race_test.go: \`//go:build $constraint\` names race in a form this check does not read")"
+done
+rm "$root/$dir/unsupported_race_test.go"
+
 fi
 
 if [[ $group == all || $group == wrappers ]]; then

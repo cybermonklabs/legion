@@ -22,6 +22,25 @@ func StackLendingOf(s Snapshot) []deliveryrank.StackLending {
 	return newWindow(s).stackLending()
 }
 
+// EvaluateJudged is Evaluate without render's publication of a base-settled run as a conflict
+// with the default branch (window.judgedOnly): the verdicts and admissions the window judged, for
+// the tests that compare them with what it publishes.
+func EvaluateJudged(s Snapshot, a Answers) Evaluation {
+	w := newWindow(s)
+	w.judgedOnly = true
+	return w.evaluate(a)
+}
+
+// JournalVerdicts is the verdict the decision journal records for each pull request of e
+// (decisionsOf), by pull request number, for those tests.
+func JournalVerdicts(s Snapshot, e Evaluation) map[int]string {
+	verdicts := map[int]string{}
+	for _, d := range decisionsOf(s, e) {
+		verdicts[d.number] = d.verdict
+	}
+	return verdicts
+}
+
 var StoreStackLending = storeStackLending
 
 const (

@@ -532,7 +532,7 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 	})
 
 	t.Run("the delivery facet counts M0c's pull request under P0", func(t *testing.T) {
-		handler, database, seed := seeded(t)
+		_, database, seed := seeded(t)
 		ctx := t.Context()
 		if _, err := delivery.PutSettings(ctx, database.Pool, delivery.DeliverySettings{
 			DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
@@ -551,20 +551,20 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 				t.Fatalf("seed the pull request of %s: %v", seed.name(key), err)
 			}
 		}
-		timeline := getDeliveryTimeline(t, handler, "from="+merged.Add(-time.Hour).Format(time.RFC3339)+"&to="+merged.Add(time.Hour).Format(time.RFC3339))
+		timeline := getDeliveryTimeline(t, database, "from="+merged.Add(-time.Hour).Format(time.RFC3339)+"&to="+merged.Add(time.Hour).Format(time.RFC3339))
 		index := slices.IndexFunc(timeline.PRs, func(pr delivery.DeliveryPRView) bool { return pr.ID == "acme/widgets#1" })
 		if index < 0 {
-			t.Fatalf("GET /api/v1/delivery/timeline lists no acme/widgets#1, the pull request of %s: %+v", seed.name(seed.m0c), timeline.PRs)
+			t.Fatalf("the delivery timeline lists no acme/widgets#1, the pull request of %s: %+v", seed.name(seed.m0c), timeline.PRs)
 		}
 		pr := timeline.PRs[index]
 		if pr.Priority == nil || *pr.Priority != "P0" {
-			t.Errorf("GET /api/v1/delivery/timeline's row of acme/widgets#1, the pull request of %s, has priority %s, want P0 from M0", seed.name(seed.m0c), cmp.Or(deref(pr.Priority), "none"))
+			t.Errorf("the delivery timeline's row of acme/widgets#1, the pull request of %s, has priority %s, want P0 from M0", seed.name(seed.m0c), cmp.Or(deref(pr.Priority), "none"))
 		}
 		if pr.PriorityFrom == nil || *pr.PriorityFrom != seed.m0 {
-			t.Errorf("GET /api/v1/delivery/timeline's row of acme/widgets#1, the pull request of %s, has priority_from %s, want %s", seed.name(seed.m0c), seed.keyName(deref(pr.PriorityFrom)), seed.name(seed.m0))
+			t.Errorf("the delivery timeline's row of acme/widgets#1, the pull request of %s, has priority_from %s, want %s", seed.name(seed.m0c), seed.keyName(deref(pr.PriorityFrom)), seed.name(seed.m0))
 		}
 		if counted := timeline.FacetCounts["priority"]["P0"]; counted != 1 {
-			t.Errorf("GET /api/v1/delivery/timeline's priority facet counts %d pull requests under P0 (%v), want acme/widgets#1, the pull request of %s", counted, timeline.FacetCounts["priority"], seed.name(seed.m0c))
+			t.Errorf("the delivery timeline's priority facet counts %d pull requests under P0 (%v), want acme/widgets#1, the pull request of %s", counted, timeline.FacetCounts["priority"], seed.name(seed.m0c))
 		}
 	})
 }

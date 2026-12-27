@@ -155,11 +155,6 @@ export function spawnPsql(
   return spawn("psql", command.args, { env: command.env });
 }
 
-export function resetSession(): void {
-  session?.child.kill();
-  session = null;
-}
-
 async function send(
   open: Session,
   statement: string

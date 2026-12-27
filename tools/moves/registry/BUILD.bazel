@@ -1,5 +1,15 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load(":inputs.bzl", "registry_test_files")
+
+FIXTURE_TESTS = [
+    "TestDeclaredRegistryReadsPatchesBaseFromThePack",
+    "TestDeclaredRegistryRequiresABaseOrAnExplicitNoBase",
+    "TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules",
+    "TestDeclaredRegistryTidiesAFoldWithNoRequirementFromNoModules",
+    "TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead",
+    "TestRegistryReportPreservesRangeHistoryAndReadFailures",
+    "TestRegistryReportRefusesARangeItCannotHoldTheCheckoutTo",
+]
 
 registry_test_files(
     name = "test_files",
@@ -19,6 +29,10 @@ go_test(
         "registry_test.go",
         "report_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(FIXTURE_TESTS),
+    ],  # keep
     data = [
         "//bazel/tools:go",
         "//tools/moves/internal/registryinputs",
@@ -44,6 +58,7 @@ go_test(
         "LEGION_REGISTRY_PROJECTOR": "$(rlocationpath //tools/moves/internal/registryinputs)",
         "LEGION_REGISTRY_TYPESCRIPT": "$(rlocationpath @registry_inputs//:typescript)",
     },  # keep
+    shared_inner = True,  # keep
     deps = [
         "//tools/moves/internal/check",
         "//tools/moves/internal/gitx",
@@ -52,4 +67,16 @@ go_test(
         "//tools/moves/internal/testrepo",
         "//tools/moves/internal/tsbridge",
     ],
+)
+
+# keep
+go_test_part(
+    name = "registry_fixtures_test",
+    of = "registry_test",
+    args = [
+        "-test.run",
+        anchored(FIXTURE_TESTS),
+    ],
+    deadline = 30,
+    shared = True,
 )

@@ -1,6 +1,7 @@
 /** @stack real a page one build of Dispatch served talks to the other build's server, two processes
  *  behind the round-robin proxy. Each direction reads back its comment, answer and document edit;
- *  Delivery receives a snapshot or no live frames after the historical page's backend refusal. */
+ *  the issue's Legion view receives a snapshot, or the historical page receives no live frames
+ *  after its backend refusal. */
 import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -47,7 +48,7 @@ import {
 } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
 import { expectBuildlessPageRefused } from "./cross-build-live";
-import { seedDeliveryFixture } from "./delivery-seed";
+import { waitingOf } from "./dashboard-support";
 import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import {
@@ -233,8 +234,6 @@ async function pageWritable(
   );
 }
 
-const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
-
 test.beforeEach(async () => {
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
 });
@@ -371,7 +370,6 @@ for (const pageProcess of dispatchProcesses) {
       { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
       { ...on, actor: seedAgent, as: "agent" }
     );
-    await seedDeliveryFixture();
 
     const context = await splitContext(browser, pageProcess, server);
     let handshakes: LiveSocketHandshakes | undefined;
@@ -437,23 +435,23 @@ for (const pageProcess of dispatchProcesses) {
       }
 
       const namesItsBuild = assetsContain(webDistOf(pageProcess), LIVE_SOCKET_WEB_BUILD_PARAM);
-      await page.goto(`/delivery?${deliveryWindow}`);
-      await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
       if (server === "a" && !namesItsBuild) {
         await expectBuildlessPageRefused(context, handshakes, live.received);
       } else {
+        await page.goto(`/issues/${issue.key}/dashboard`);
+        await expect(waitingOf(page.locator("#issue-dashboard-panel"))).toBeVisible();
         await expect
           .poll(() =>
             live.sent.flatMap((frame) => (frame.type === "subscribe" ? [frame.view.kind] : []))
           )
-          .toContain("timeline");
+          .toContain("legion_issue");
         await expect
           .poll(() => {
-            const timeline = live.sent.flatMap((frame) =>
-              frame.type === "subscribe" && frame.view.kind === "timeline" ? [frame.sub] : []
+            const legion = live.sent.flatMap((frame) =>
+              frame.type === "subscribe" && frame.view.kind === "legion_issue" ? [frame.sub] : []
             );
             return live.received.some(
-              (frame) => frame.type === "snapshot" && timeline.includes(frame.sub)
+              (frame) => frame.type === "snapshot" && legion.includes(frame.sub)
             );
           })
           .toBe(true);
@@ -514,8 +512,8 @@ for (const pageProcess of dispatchProcesses) {
         if (pathname.startsWith("/assets/")) assets.set(pathname, response.status());
       });
       await page.goto("/");
-      const delivery = page.getByRole("link", { name: "Delivery" });
-      await expect(delivery).toBeVisible();
+      const settings = page.getByRole("link", { exact: true, name: "Settings" });
+      await expect(settings).toBeVisible();
       const entry = entryChunkOf(webDistOf(pageProcess));
       expect(assets.get(entry), "the original document loaded its own entry chunk").toBe(200);
       const alreadyLoaded = new Set(assets.keys());
@@ -523,9 +521,9 @@ for (const pageProcess of dispatchProcesses) {
 
       await context.addCookies([{ name: pagePinCookie, url: baseUrl, value: peer }]);
       const document = await page.evaluateHandle(() => window.document);
-      await delivery.click();
+      await settings.click();
       await expect(
-        page.getByRole("heading", { name: "Delivery timeline", exact: true })
+        page.getByRole("heading", { exact: true, level: 1, name: "Settings" })
       ).toBeVisible();
       expect(await document.evaluate((before) => before === window.document)).toBe(true);
 
@@ -539,7 +537,7 @@ for (const pageProcess of dispatchProcesses) {
         .filter((path) => path.endsWith(".js") && !alreadyLoaded.has(path));
       expect(
         newScripts.length,
-        "Delivery loaded JavaScript the original page had not loaded"
+        "Settings loaded JavaScript the original page had not loaded"
       ).toBeGreaterThan(0);
       for (const path of newScripts) {
         expect(assets.get(path), path).toBe(200);

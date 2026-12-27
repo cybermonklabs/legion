@@ -54,6 +54,7 @@ go_library(
         "parent_agent.go",
         "parent_pull_requests.go",
         "population.go",
+        "production_warnings.go",
         "pull_request_heads.go",
         "reconcile.go",
         "reconcile_backfill.go",
@@ -87,6 +88,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/attributiontext",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
@@ -124,7 +126,6 @@ go_library(
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/oplimit",
         "//packages/envoy/poolguard",
-        "//packages/envoy/prtext",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -264,6 +265,7 @@ go_test(
         "parent_pull_requests_test.go",
         "parent_pull_requests_timer_test.go",
         "population_test.go",
+        "production_warnings_test.go",
         "pull_request_heads_attribution_complete_test.go",
         "pull_request_heads_edited_test.go",
         "pull_request_heads_test.go",
@@ -287,6 +289,7 @@ go_test(
         "session_titles_plan_test.go",
         "settings_cache_test.go",
         "sha256_commits_test.go",
+        "shared_pull_request_head_repo_test.go",
         "store_issues_test.go",
         "store_jobs_test.go",
         "store_order_test.go",
@@ -366,6 +369,7 @@ go_test(
     ],  # keep
     tools = ["git"],  # keep
     deps = [
+        "//packages/envoy/attributiontext",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
@@ -419,7 +423,6 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
         "//packages/envoy/poolguard",
-        "//packages/envoy/prtext",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
