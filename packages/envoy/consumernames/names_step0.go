@@ -126,6 +126,9 @@ func (n *Names) settleDelete(ctx context.Context, sel Selection) (Selection, err
 		sel = next
 	}
 	info, deleted, err := n.deleteOwnedRead(ctx, sel.Logical, op.Old)
+	if info != nil {
+		n.found(ctx, info)
+	}
 	if err != nil {
 		return sel, stepError(sel.Logical, OperationDelete, op.Old, err)
 	}
@@ -150,6 +153,7 @@ func (n *Names) recordDeleteFloor(ctx context.Context, sel Selection, info *jets
 		switch {
 		case err == nil:
 			info = read
+			n.found(ctx, read)
 		case errors.Is(err, ErrNotFound):
 			if err := n.gone(ctx, sel, op.Old); err != nil {
 				return sel, nil, err

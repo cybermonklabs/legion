@@ -23,7 +23,9 @@ type walkBegun struct {
 	awaiting bool
 	sure     bool
 	at       uint64
+	old      *walkConsumer
 	made     *walkConsumer
+	before   *walkBegun
 }
 
 type walkRelayState struct {
@@ -38,6 +40,7 @@ type walkRelayState struct {
 	ended    bool
 	last     walkWriter
 	before   []walkWriter
+	later    []*walkRelayState
 }
 
 type walkDebt struct {
@@ -62,8 +65,8 @@ type walkOracle struct {
 	sent     []walkSentAt
 	owed     []walkDebt
 	ended    bool
-	seenAt   uint64
-	seenIn   int
+	seen     uint64
+	mine     []*walkCreate
 	ran      walkWriter
 	earlier  walkWriter
 	relay    *walkRelayState
@@ -72,6 +75,9 @@ type walkOracle struct {
 
 func (o *walkOracle) begins(relay string) *walkRelayState {
 	o.relay = &walkRelayState{id: relay, raises: []uint64{0}, before: o.writers(nil)}
+	for _, earlier := range o.relays {
+		earlier.later = append(earlier.later, o.relay)
+	}
 	o.relays = append(slices.Clone(o.relays), o.relay)
 	o.owed = slices.Clone(o.owed)
 	for i := range o.owed {
@@ -84,6 +90,7 @@ func (o *walkOracle) begins(relay string) *walkRelayState {
 
 func (o *walkOracle) forget() {
 	o.looked, o.last, o.none, o.missing, o.began, o.sent, o.ended = false, nil, false, false, nil, nil, false
+	o.letsGo()
 }
 
 func (o *walkOracle) recordEnds() {
@@ -95,6 +102,14 @@ func (o *walkOracle) recordEnds() {
 
 func (o *walkOracle) returns() {
 	o.last, o.none, o.missing, o.began, o.sent, o.ended = nil, false, false, nil, nil, false
+	o.letsGo()
+}
+
+func (o *walkOracle) letsGo() {
+	for _, create := range o.mine {
+		create.letGo = true
+	}
+	o.mine = nil
 }
 
 func (o *walkOracle) learns(step walkStep, now uint64, relay *walkRelayState) {
@@ -106,9 +121,14 @@ func (o *walkOracle) learns(step walkStep, now uint64, relay *walkRelayState) {
 		}
 		o.began, o.missing, o.noneAt = nil, true, now
 	case walkBegan:
-		o.began = &walkBegun{pass: step.pass, awaiting: step.awaiting, sure: !step.unsure, at: now}
+		before := o.began
+		if before != nil && before.made != nil {
+			before = nil
+		}
+		o.began = &walkBegun{pass: step.pass, awaiting: step.awaiting, sure: !step.unsure, at: now, old: step.consumer, before: before}
 	case walkSent:
 		step.create.ends = o.began
+		o.mine = append(slices.Clone(o.mine), step.create)
 		o.sent = append(slices.Clone(o.sent), walkSentAt{create: step.create, at: now})
 		if relay != nil {
 			relay.open = append(slices.Clone(relay.open), step.create)
@@ -168,17 +188,22 @@ func (o *walkOracle) reasons(c *walkConsumer, now uint64) []walkReason {
 		}
 		return reason
 	}
-	began := c.ends
-	if began == nil && o.began != nil && o.began.made == nil && !(c.by != nil && c.by.known) {
-		began = o.began
+	by, began := c.by, c.ends
+	if by != nil && by.letGo {
+		by, began = nil, nil
 	}
-	right := []walkReason{of(c.by, began)}
-	if began != nil && !began.sure {
-		right = append(right, of(c.by, nil))
+	var right []walkReason
+	if began == nil && o.began != nil && o.began.made == nil && !(by != nil && by.known) {
+		for began = o.began; began != nil && (began.old == c || !began.sure); began = began.before {
+			if began.old != c {
+				right = append(right, of(by, began))
+			}
+		}
 	}
+	right = append(right, of(by, began))
 	if o.mode == walkFixed {
 		for _, sent := range o.sent {
-			if sent.create != c.by && !sent.create.known {
+			if sent.create != by && !sent.create.known {
 				right = append(right, of(sent.create, began))
 			}
 		}
@@ -201,6 +226,7 @@ func (o *walkOracle) finds(c *walkConsumer, now uint64, relay *walkRelayState) (
 		right = o.reasons(c, now)
 		o.owed = append(slices.Clone(o.owed), walkDebt{right: right, relay: relay})
 	}
+	o.letsGo()
 	c.by, c.ends, o.last, o.none, o.missing = nil, nil, c, false, o.missing && o.noneAt > now
 	if o.began != nil && o.began.at <= now {
 		o.began = nil
@@ -259,6 +285,12 @@ func (o *walkOracle) starts(r *walkRelayState, a walkAnswer, pass walkPass, boun
 	}
 	r.started, r.boundary, r.untold, r.must, r.may, r.raises = true, boundary, gap, false, false, []uint64{0}
 	r.last = walkWriter{relay: pass.relay, run: pass.run, reading: a.reading, boundary: boundary}
+	for _, later := range r.later {
+		if later.started {
+			return wrong
+		}
+		later.before = []walkWriter{r.last}
+	}
 	o.ran = r.last
 	return wrong
 }

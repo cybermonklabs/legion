@@ -146,7 +146,7 @@ func (w *walk) forgets(product func()) []string {
 }
 
 func (w *walk) changes(entry walkEntry) walkChange {
-	if entry == walkEnded {
+	if (entry == walkEnded) != (w.entry == walkEnded) {
 		w.o.recordEnds()
 	}
 	return w.writeEntry(entry)
@@ -155,7 +155,7 @@ func (w *walk) changes(entry walkEntry) walkChange {
 func (w *walk) hears(change walkChange) []string {
 	product := func() { w.p.hears(change) }
 	switch {
-	case change.entry == walkHere, w.relays() && change.at < w.o.seenAt && change.bucket == w.o.seenIn && change.revision > 0:
+	case change.entry == walkHere, change.order <= w.o.seen:
 		product()
 		return w.judges(nil)
 	case change.entry == walkEnded && w.bound:
@@ -197,7 +197,7 @@ func (w *walk) looks(a walkAnswer, at uint64, look bool, relay *walkRelayState) 
 	if a.notFound {
 		w.o.relayFoundNone(at)
 	}
-	w.o.seenAt, w.o.seenIn = w.tick, w.bucket
+	w.o.seen = w.order
 	return right
 }
 
@@ -686,14 +686,6 @@ func (w *walk) surroundings(add, follows func(string, func(*walk) []string)) {
 			name = fmt.Sprintf("the listener hears of change %d first", i+1)
 		}
 		follows(name, func(w *walk) []string { return w.hearsOf(i) })
-	}
-	if w.entry == walkHere {
-		add("the session bucket is made again without the session", func(w *walk) []string {
-			w.changes(walkEnded)
-			w.bucket, w.revision = w.bucket+1, 0
-			w.unheard = append(slices.Clone(w.unheard), walkChange{entry: walkEnded, bucket: w.bucket, at: w.tick})
-			return nil
-		})
 	}
 	if w.bound {
 		add("the binding is lost", func(w *walk) []string { w.bound, w.loses = false, true; return nil })

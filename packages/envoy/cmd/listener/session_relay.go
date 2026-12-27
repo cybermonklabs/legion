@@ -858,6 +858,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 	m.moves.epoch = m.bindEpoch
 	m.gaps.epoch = m.bindEpoch
 	m.looks.relayed, m.looks.relays = m.relaysEntry, m.wanted
+	m.looks.changes = m.sessions.Changes
 	m.looks.recorded = func(sessionID string) bool {
 		_, err := m.sessions.Get(sessionID)
 		return err == nil

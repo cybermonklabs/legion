@@ -254,7 +254,7 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool) (*nats.
 	for {
 		watch, err := c.watchForSend(ctx)
 		if err != nil {
-			return nil, err
+			return nil, notSent{err}
 		}
 		reply, err := c.requestConfirmedOn(ctx, watch, msg, gated)
 		if !sentNothingWhileDown(ctx, err) {
@@ -316,17 +316,17 @@ func watchUnowned(conn *nats.Conn) connWatch {
 func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool) (*nats.Msg, error) {
 	conn, life := watch.conn, watch.life
 	if !lifeCurrent(life) {
-		return nil, c.unsentAtLoss(ctx, conn, msg.Subject)
+		return nil, notSent{c.unsentAtLoss(ctx, conn, msg.Subject)}
 	}
 	if gated {
 		if err := c.markerUnreadWithin(ctx, conn); err != nil {
-			return nil, err
+			return nil, notSent{err}
 		}
 	}
 	inbox := conn.NewInbox()
 	replies, err := conn.SubscribeSync(inbox)
 	if err != nil {
-		return nil, c.refusedAtSend(msg.Subject, err)
+		return nil, notSent{c.refusedAtSend(msg.Subject, err)}
 	}
 	replied := false
 	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()

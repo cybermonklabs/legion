@@ -101,8 +101,8 @@ var walkRows = []walkRow{
 		"the session ends", theChangeIsHeard, "the relay loop reads the session", "the delete lands", "another process of the machine brings the session back", theChangeIsHeard,
 		"the relay loop reads the session", "a pass finds none", thePassLooks, "a registration creates, and that is answered",
 	}},
-	{name: "the session bucket is made again while the relay runs on", modes: []walkMode{walkFixed, walkFresh}, events: []string{
-		"the session bucket is made again without the session", "a registration finds the consumer", theOtherReplaces, "a registration finds the consumer",
+	{name: "the session ends and registers again while the relay runs on", modes: []walkMode{walkFixed, walkFresh}, events: []string{
+		"the session ends", "a registration finds the consumer", theOtherReplaces, "a registration finds the consumer",
 	}},
 	{name: "the repair after a delete loses its reservation", modes: []walkMode{walkFresh}, events: []string{
 		"the session ends", theChangeIsHeard, "the delete lands, another process brings the session back, and the repair's create is never sent, since another process reserved the name first",
@@ -133,13 +133,17 @@ var walkRows = []walkRow{
 		"the session moves away", "another process of the machine brings the session back", thePassKeeps, thePassLooks, thePassStarts,
 		theChangeIsHeard, theOtherReplaces, thePassKeeps, thePassLooks, thePassStarts,
 	}},
-	{name: "a session bucket is made again, and the listener hears of it once the session is back", modes: []walkMode{walkFixed, walkFresh}, events: []string{
-		"the session bucket is made again without the session", "another process of the machine brings the session back", theChangeIsHeard,
+	{name: "the listener hears of the session's end once the session is back", modes: []walkMode{walkFixed, walkFresh}, events: []string{
+		"the session ends", "another process of the machine brings the session back", theChangeIsHeard,
 		theOtherReplaces, "a registration finds the consumer", theOtherReplaces, "a registration finds the consumer",
 	}},
 	{name: "the pass of a replaced run looks after the next relay began", modes: []walkMode{walkFixed, walkFresh}, events: []string{
 		thePassReplaces + "answered", "a new run takes the relay over", theBindingIsLost, theLoopHears, theBindingReturns, theLoopHears,
 		theOldPassLooks, "the stopped run's pass cannot settle the filter, and starts nothing", theOldRunEnds, thePassKeeps, thePassLooks, thePassStarts,
+	}},
+	{name: "a relay starts after the next one began, which never starts", modes: []walkMode{walkFixed, walkFresh}, events: []string{
+		thePassKeeps, thePassLooks, theBindingIsLost, theLoopHears, theBindingReturns, theLoopHears, theOtherReplaces, "a registration finds the consumer",
+		"the stopped run's pass starts the relay", theOldRunEnds,
 	}},
 	{name: "a relay that never started ends after the next one started", modes: []walkMode{walkFixed, walkFresh}, events: []string{
 		theBindingIsLost, theLoopHears, theOldRunEnds, theBindingReturns, theLoopHears, thePassReplaces + "answered", thePassLooks,

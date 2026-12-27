@@ -1056,6 +1056,7 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 }
 
 func (c *consumerCreate) look() *consumerLook {
+	<-c.done
 	return &consumerLook{by: lookRegistration, steps: c.steps, start: c.landed}
 }
 

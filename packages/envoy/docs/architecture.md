@@ -1132,6 +1132,7 @@ It does the same where the server answered the create with that consumer: the se
 
 A replacement that a pass of the relay began explains one consumer (`begunReplacement`).
 It begins once its reservation is written with fresh names, and once its delete may have reached the server with fixed names: a delete that no server took began nothing.
+It does not explain the consumer that it set out to replace.
 It ends at the first consumer that its create is answered with or that a look finds, the old one included, and where a call finds no consumer while no replacement is open.
 A consumer that an answered create made keeps the replacement that the create was sent for, also where the relay has begun another since.
 Open is the operation in the session's record with fresh names, and the kept start of a restart with fixed names, so a replacement that was given up, as at the consumer limit, does not hide a loss.
@@ -1140,7 +1141,7 @@ The first consumer it finds counts nothing, unless its relay had looked before a
 It forgets what it last found:
 
 - when the session's record names another listener, or its registration replaced a record that did, or none;
-  a change that it hears of only after a later look is passed over by its revision, and where the session bucket was made again, whose revisions start anew, a late change makes it forget;
+  a change that it hears of only after a later look is passed over, by its place among the changes that the session registry recorded (`session.Change.Order`);
 
 - when it binds again, unless the bind finds no other holder (branch `same`);
 
@@ -1148,6 +1149,7 @@ It forgets what it last found:
 
 Each relay keeps its own creates, whose boundary and gap its next start takes, and the `consumer_recreated` records that it owes (`relayLooks`).
 It writes those records at its next start or its end, also where the session's next relay has begun by then, so a record has the boundary of the relay that owed it.
+A relay that ends before it started writes them with the ids and the boundary of the run that started last before it, also where that run started only after the relay began.
 A count made while no relay runs is owed by the next relay that begins, and where none does, whatever makes the listener forget the session writes its record, the listener's stop included ("Relay log records", below).
 
 The `reason` is one of these:

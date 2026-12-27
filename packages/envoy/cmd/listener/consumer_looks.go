@@ -44,6 +44,15 @@ func (l consumerLook) relayID() string {
 
 type begunReplacement struct {
 	reason, relayID, runID string
+	replaces               time.Time
+	before                 *begunReplacement
+}
+
+func (b *begunReplacement) explains(created time.Time) *begunReplacement {
+	for b != nil && b.replaces.Equal(created) {
+		b = b.before
+	}
+	return b
 }
 
 type sentCreate struct {
@@ -76,7 +85,7 @@ type consumerSeen struct {
 	looked        bool
 	created       time.Time
 	none, missing bool
-	revision      uint64
+	order         uint64
 	ended         time.Time
 	began         *begunReplacement
 	creates       []sentCreate
@@ -97,7 +106,8 @@ func (s *consumerSeen) step(look consumerLook, step bus.SessionConsumerStep) {
 			s.began, s.missing = nil, true
 		}
 	case bus.ConsumerReplaced:
-		s.began = &begunReplacement{reason: metrics.Other, relayID: look.relayID(), runID: look.runID}
+		replaces := step.Prior.PriorCreated
+		s.began = &begunReplacement{reason: metrics.Other, relayID: look.relayID(), runID: look.runID, replaces: replaces, before: s.began.explains(replaces)}
 		if step.Prior.Redeliver {
 			s.began.reason = consumerRestartRedeliver
 		}
@@ -121,7 +131,7 @@ func (s *consumerSeen) maker(name string, created time.Time) (maker *sentCreate)
 
 func (s *consumerSeen) recreated(name string, created time.Time) (string, relayRecreation) {
 	s.finishBegun()
-	recreation, began := relayRecreation{created: created}, s.began
+	recreation, began := relayRecreation{created: created}, s.began.explains(created)
 	made := s.maker(name, created)
 	if made != nil {
 		recreation.streamID, recreation.lastSeq, recreation.read = made.Plan.StreamID, made.Plan.LastSeq, true
@@ -175,6 +185,7 @@ type relayLooks struct {
 	made    []bus.SessionConsumerStart
 	owed    []relayRecreation
 	ran     relayRan
+	next    *relayLooks
 	ended   bool
 }
 
@@ -199,10 +210,20 @@ func (r *relayLooks) closes(name string, created time.Time) {
 	r.creates, r.prior = nil, bus.SessionConsumerStart{}
 }
 
+func (r *relayLooks) running() bool { return r != nil && !r.ended }
+
+func (r *relayLooks) starts(ran relayRan) {
+	r.ran = ran
+	for next := r.next; next != nil && next.ran.relayID != next.id; next = next.next {
+		next.ran = ran
+	}
+}
+
 type consumerLooks struct {
 	relayed   func(session.SessionEntry) bool
 	relays    func(sessionID string) (ours bool, why relayCancelReason, revision uint64)
 	recorded  func(sessionID string) bool
+	changes   func() uint64
 	restarted func(reason string)
 	write     func([]relayRecreation)
 	onLook    func(consumerLook)
@@ -210,8 +231,7 @@ type consumerLooks struct {
 	mu        sync.Mutex
 	keepEnded time.Duration
 	seen      map[string]*consumerSeen
-	running   map[string]*relayLooks
-	ran       map[string]relayRan
+	relay     map[string]*relayLooks
 	holds     int
 	called    map[string]struct{}
 }
@@ -221,7 +241,11 @@ func (l *consumerLooks) seenLocked(sessionID string, look consumerLook) (seen *c
 		return nil, false
 	}
 	seen = l.seen[sessionID]
-	ours, why, revision := l.relays(sessionID)
+	var order uint64
+	if l.changes != nil {
+		order = l.changes()
+	}
+	ours, why, _ := l.relays(sessionID)
 	ended := seen != nil && !seen.ended.IsZero()
 	switch {
 	case look.by == lookDelete:
@@ -237,13 +261,13 @@ func (l *consumerLooks) seenLocked(sessionID string, look consumerLook) (seen *c
 		if l.seen == nil {
 			l.seen = map[string]*consumerSeen{}
 		}
-		seen = &consumerSeen{revision: revision, owed: owed}
+		seen = &consumerSeen{order: order, owed: owed}
 		l.seen[sessionID] = seen
 	}
 	if look.findsNothing {
 		return seen, false
 	}
-	seen.looked, seen.revision, seen.ended = true, revision, time.Time{}
+	seen.looked, seen.order, seen.ended = true, order, time.Time{}
 	return seen, true
 }
 
@@ -259,27 +283,27 @@ func (l *consumerLooks) look(sessionID string, look consumerLook) {
 	}
 	seen, finds := l.seenLocked(sessionID, look)
 	relay := look.relay
-	if relay == nil || relay.ended {
-		relay = l.running[sessionID]
+	if !relay.running() {
+		relay = l.relay[sessionID]
 	}
 	find := func(name string, created time.Time) {
 		if !finds || created.IsZero() {
 			return
 		}
-		if relay != nil {
+		if relay.running() {
 			relay.closes(name, created)
 		}
 		if !seen.created.Equal(created) && (seen.none || !seen.created.IsZero()) {
 			reason, recreation := seen.recreated(name, created)
 			recreation.sessionID = sessionID
 			l.restarted(reason)
-			if relay != nil {
+			if relay.running() {
 				relay.owed = append(relay.owed, recreation)
 			} else {
 				seen.owed = append(seen.owed, recreation)
 			}
 		}
-		*seen = consumerSeen{looked: true, created: created, revision: seen.revision, ended: seen.ended, owed: seen.owed}
+		*seen = consumerSeen{looked: true, created: created, order: seen.order, ended: seen.ended, owed: seen.owed}
 	}
 	for _, step := range look.steps {
 		if step.Kind == bus.ConsumerFound {
@@ -322,8 +346,7 @@ func (l *consumerLooks) changed(change session.Change, now func() time.Time) {
 		l.mu.Unlock()
 		return
 	}
-	ours, why, _ := l.relays(change.SessionID)
-	if ours && change.Revision != 0 && change.Revision < seen.revision {
+	if change.Order <= seen.order {
 		l.mu.Unlock()
 		return
 	}
@@ -331,7 +354,7 @@ func (l *consumerLooks) changed(change session.Change, now func() time.Time) {
 		if seen.ended.IsZero() {
 			seen.ended = now()
 		}
-		if why != relayCancelBindingLost {
+		if _, why, _ := l.relays(change.SessionID); why != relayCancelBindingLost {
 			l.mu.Unlock()
 			return
 		}
@@ -342,14 +365,18 @@ func (l *consumerLooks) changed(change session.Change, now func() time.Time) {
 }
 
 func (l *consumerLooks) leavesLocked(sessionID string) {
-	if l.seen[sessionID] == nil && l.running[sessionID] == nil && l.recorded != nil && !l.recorded(sessionID) {
-		delete(l.ran, sessionID)
+	if l.seen[sessionID] == nil && !l.relay[sessionID].running() && l.recorded != nil && !l.recorded(sessionID) {
+		delete(l.relay, sessionID)
 	}
 }
 
 func (l *consumerLooks) dropLocked(sessionID string) (owed []relayRecreation) {
 	if seen := l.seen[sessionID]; seen != nil {
-		owed = l.ran[sessionID].writes(seen.owed)
+		var ran relayRan
+		if relay := l.relay[sessionID]; relay != nil {
+			ran = relay.ran
+		}
+		owed = ran.writes(seen.owed)
 	}
 	delete(l.seen, sessionID)
 	l.leavesLocked(sessionID)
@@ -421,14 +448,17 @@ func (l *consumerLooks) remembers(sessionID string) bool {
 func (l *consumerLooks) relayBegins(sessionID, relayID string) *relayLooks {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	relay := &relayLooks{id: relayID, ran: l.ran[sessionID]}
+	relay := &relayLooks{id: relayID}
 	if seen := l.seen[sessionID]; seen != nil {
 		relay.owed, seen.owed = seen.owed, nil
 	}
-	if l.running == nil {
-		l.running = map[string]*relayLooks{}
+	if before := l.relay[sessionID]; before != nil {
+		relay.ran, before.next = before.ran, relay
 	}
-	l.running[sessionID] = relay
+	if l.relay == nil {
+		l.relay = map[string]*relayLooks{}
+	}
+	l.relay[sessionID] = relay
 	return relay
 }
 
@@ -444,25 +474,19 @@ func (l *consumerLooks) relayStarts(relay *relayLooks, start bus.SessionConsumer
 	return made, owed
 }
 
-func (l *consumerLooks) relayRan(sessionID string, relay *relayLooks, ran relayRan) {
+func (l *consumerLooks) relayRan(relay *relayLooks, ran relayRan) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	relay.ran = ran
-	if l.ran == nil {
-		l.ran = map[string]relayRan{}
-	}
-	l.ran[sessionID] = ran
+	relay.starts(ran)
 }
 
 func (l *consumerLooks) relayEnds(sessionID string, relay *relayLooks) []relayRecreation {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	relay.ended = true
-	if l.running[sessionID] == relay {
-		delete(l.running, sessionID)
-	}
+	owed := relay.ran.writes(relay.owed)
+	relay.ended, relay.creates, relay.made, relay.owed = true, nil, nil, nil
 	l.leavesLocked(sessionID)
-	return relay.ran.writes(relay.owed)
+	return owed
 }
 
 func (l *consumerLooks) holdCalls() (release func()) {

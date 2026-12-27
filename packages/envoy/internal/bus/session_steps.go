@@ -112,8 +112,8 @@ func (c *SessionConsumerCreate) SentStep() SessionConsumerStep {
 func (c *SessionConsumerCreate) Disown() { c.sent.Disown() }
 
 func neverServed(err error) bool {
-	return RequestUnsent(err) || errors.Is(err, ErrMarkerUnread) || errors.Is(err, ErrWindowEndedBeforePublish) ||
-		errors.Is(err, ErrConsumerNotGranted) || errors.Is(err, nats.ErrNoResponders)
+	var unsent notSent
+	return errors.As(err, &unsent) || errors.Is(err, ErrConsumerNotGranted) || errors.Is(err, nats.ErrNoResponders)
 }
 
 type consumerSteps struct{ steps []SessionConsumerStep }

@@ -213,7 +213,9 @@ revision:
   clear the current. It answers the floor it saved, whether the server deleted the current, and
   the current's info the floor was read from (`Deletion`), so a family can count what the deleted
   consumer still owed; a round a record conflict sends back after the delete answers the round
-  that deleted it.
+  that deleted it. The current can go between two of its reads, or between two rounds, so
+  `Config.Found` is told of the current at each read of it, before the call does anything about
+  it, and so it is where a Step 0 finishes an open delete.
 - **At a full cap:** the retired names the server holds are deleted, those it does not hold are
   dropped by `DropRetired`'s rule, and the create is tried once more with a fresh candidate. The
   refused candidate is not retired: the server answered its create, so it names no consumer, now

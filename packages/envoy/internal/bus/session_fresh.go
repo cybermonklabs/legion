@@ -83,6 +83,7 @@ func newFreshSessions(s *SessionConsumers) *freshSessions {
 		Metadata:    naming.Metadata,
 		CheckKey:    naming.CheckKey,
 		CreateBound: storedMessageWait,
+		Found:       stepFound,
 		FoundNone:   func(ctx context.Context) { takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing}) },
 		Adopt: func(ctx context.Context, sessionID string, info *jetstream.ConsumerInfo) error {
 			return s.client.ConsumerAdoptable(ctx, info.Name, s.freshConfig(info.Name, sessionID, info.Config.OptStartSeq, nil))
@@ -514,7 +515,6 @@ func (s *SessionConsumers) freshDelete(ctx context.Context, sessionID string, li
 		return SessionConsumerDelete{}, nil
 	}
 	deleted, err := s.fresh.names.Delete(ctx, sessionID, listed)
-	stepFound(ctx, deleted.Info)
 	answer := SessionConsumerDelete{Floor: deleted.Floor, Deleted: deleted.Deleted}
 	if deleted.Deleted && deleted.Info != nil {
 		answer.Owed = deleted.Info.NumPending + uint64(deleted.Info.NumAckPending)

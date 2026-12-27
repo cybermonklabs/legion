@@ -18,6 +18,10 @@ var ErrPublishDenied = errors.New("NATS denied the publish")
 
 var ErrPublishUnconfirmed = errors.New("publish not known to have been accepted")
 
+type notSent struct{ error }
+
+func (e notSent) Unwrap() error { return e.error }
+
 var ErrWindowEndedBeforePublish = errors.New("the window ended before the publish was made")
 
 type windowEndedBeforePublish struct{ err error }
@@ -69,15 +73,27 @@ func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connW
 			(*begins)(requestCtx)
 		}
 	}
-	err := c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, watch.conn.PublishMsg)
+	published := false
+	err := c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, func(msg *nats.Msg) error {
+		err := watch.conn.PublishMsg(msg)
+		published = published || err == nil
+		return err
+	})
+	if err = c.namedPublish(ctx, requestCtx, watch, msg.Subject, err); err != nil && !published {
+		return notSent{err}
+	}
+	return err
+}
+
+func (c *Client) namedPublish(ctx, requestCtx context.Context, watch connWatch, subject string, err error) error {
 	if errors.Is(err, errHeldStateUnread) {
-		return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(nil, true))
+		return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, true))
 	}
 	var flush flushFailed
 	flushed := errors.As(err, &flush)
 	lost := flushed && lostWithConnection(requestCtx)
 	if lost {
-		err = flushFailed{subject: msg.Subject, err: nats.ErrConnectionClosed}
+		err = flushFailed{subject: subject, err: nats.ErrConnectionClosed}
 	}
 	unsent := errors.Is(err, ErrWindowEndedBeforePublish) && lostWithConnection(requestCtx)
 	if err == nil || errors.Is(err, ErrPublishUnconfirmed) {
@@ -90,12 +106,12 @@ func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connW
 		return err
 	}
 	if unsent {
-		return c.unsentAtLoss(ctx, watch.conn, msg.Subject)
+		return c.unsentAtLoss(ctx, watch.conn, subject)
 	}
 	if !lost && !watch.closedUnder(err) {
 		return err
 	}
-	return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
+	return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(err, !flushed))
 }
 
 func windowSpent(ctx context.Context, deadline time.Time) error {

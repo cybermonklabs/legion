@@ -217,6 +217,64 @@ func TestADeleteReportsTheRecreationItFinds(t *testing.T) {
 	}
 }
 
+func TestADeleteLooksAtEachConsumerThatItReads(t *testing.T) {
+	t.Parallel()
+	const (
+		stays    = "the consumer stays"
+		goes     = "another process deletes the consumer between two rounds"
+		open     = "another process deletes the consumer between two rounds, and leaves its operation open"
+		reserved = "the consumer vanishes once the delete is reserved"
+	)
+	for _, order := range []string{stays, goes, open, reserved} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			r := newRestartRig(t, consumernames.ModeFresh)
+			r.replacedElsewhere(t)
+			found := r.info(t)
+			r.ends(t)
+			r.relays.runExited(r.run, relayCancelSessionGone)
+			info, err := r.harness.client.JS().StreamInfo(bus.Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream := info.Config.Metadata[bus.StreamIDMetadataKey]
+			other, consumers := r.otherProcess(t, consumernames.ModeFresh), r.deps.consumers.consumers
+			reads := 0
+			consumers.SetInfoFault(func(name string) error {
+				if name != found.Name {
+					return nil
+				}
+				switch reads++; {
+				case reads == 1 && order != reserved:
+					if err := other.RecordLastFloor(testwait.Context(t), landedCreateSession, found.Name, found.AckFloor.Stream+1, stream); err != nil {
+						t.Errorf("the plant did not take: the write that the delete conflicts with = %v", err)
+					}
+				case reads == 2 && order == reserved:
+					if err := r.harness.client.JS().DeleteConsumer(bus.Stream, found.Name); err != nil {
+						t.Errorf("the plant did not take: delete the consumer: %v", err)
+					}
+				case reads == 2 && order != stays:
+					if order == open {
+						other.SetDeleteAnswerFault(func(string) error { return errors.New("the delete's answer was lost") })
+					}
+					if _, _, err := other.DeleteAnswered(testwait.Context(t), landedCreateSession, nil); (err != nil) != (order == open) {
+						t.Errorf("the plant did not take: the other process's delete = %v", err)
+					}
+				}
+				return nil
+			})
+			r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil)
+			consumers.SetInfoFault(nil)
+			if reads < 2 {
+				t.Fatalf("the plant did not take: the delete read the consumer %d times", reads)
+			}
+			if counted, want := r.since(t), map[string]float64{metrics.Other: 1}; !maps.Equal(counted, want) {
+				t.Errorf("counted %v, want %v", counted, want)
+			}
+		})
+	}
+}
+
 func (r *landedCreateRig) holdLoop(t *testing.T) (release func()) {
 	t.Helper()
 	const other = "ses_landed_create_loop"

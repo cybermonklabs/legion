@@ -239,7 +239,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 	for i, recreation := range ran.writes(recreations) {
 		recreations[i] = record.onItsStream(recreation)
 	}
-	m.looks.relayRan(record.sessionID, record.looks, ran)
+	m.looks.relayRan(record.looks, ran)
 	if first {
 		record.started = true
 		record.move = judgeMove(m.moves.take(record.sessionID, m.bindEpoch()), record.gain, start)

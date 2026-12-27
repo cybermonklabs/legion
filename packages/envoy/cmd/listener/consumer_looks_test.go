@@ -61,7 +61,7 @@ func TestARecordKeepsTheReadingZeroOfACreateOnAnEmptyStream(t *testing.T) {
 	}
 	relay := looks.relayBegins(sessionID, "relay-1")
 	looks.look(sessionID, consumerLook{by: lookRepair, start: bus.SessionConsumerStart{Name: "s-empty", CreatedAt: time.Unix(1, 0)}})
-	looks.relayRan(sessionID, relay, relayRan{relayID: "relay-1", runID: "run-1", lastSeq: 7, boundary: 3})
+	looks.relayRan(relay, relayRan{relayID: "relay-1", runID: "run-1", lastSeq: 7, boundary: 3})
 	for made, want := range map[int64]uint64{2: 0, 3: 7} {
 		start := bus.SessionConsumerStart{Name: "s-empty", CreatedAt: time.Unix(made, 0)}
 		look := consumerLook{by: lookRegistration, start: start}

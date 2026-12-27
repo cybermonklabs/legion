@@ -29,7 +29,7 @@ type walkShape struct {
 	at        []int
 	names     map[any]int
 	marks     []uint64
-	revisions []uint64
+	orders    []uint64
 }
 
 func (s *walkShape) name(of any) {
@@ -58,8 +58,8 @@ func (s *walkShape) number(field string, number uint64) {
 	switch field {
 	case "at", "lookedAt", "noneAt", "listedAt":
 		s.place(number, s.marks)
-	case "revision":
-		s.place(number, s.revisions)
+	case "order", "seen":
+		s.place(number, s.orders)
 	default:
 		if number == 0 {
 			s.text = append(s.text, '0')
@@ -150,12 +150,6 @@ func (s *walkShape) add(field string, v reflect.Value) {
 	}
 }
 
-type walkUnheard struct {
-	entry       walkEntry
-	ended       bool
-	old, before bool
-}
-
 type walkState struct {
 	runs     []*walkRun
 	records  []*relayRecord
@@ -168,11 +162,10 @@ type walkState struct {
 	adrift   []*walkCreate
 	undead   *walkConsumer
 	entry    walkEntry
-	unheard  []walkUnheard
+	unheard  []walkChange
 	bound    bool
 	loses    bool
 	gains    bool
-	revision uint64
 	listed   *walkConsumer
 	listedAt uint64
 	slow     *walkCreate
@@ -180,16 +173,15 @@ type walkState struct {
 	landing  bool
 	oracle   walkOracle
 	seen     *consumerSeen
-	running  *relayLooks
-	ran      relayRan
+	relay    *relayLooks
 	called   bool
 }
 
-func (w *walk) state() (state walkState, marks, revisions []uint64) {
+func (w *walk) state() (state walkState, marks, orders []uint64) {
 	looks := &w.p.relays.looks
 	state = walkState{runs: w.runs, live: w.live, current: w.current, recorded: w.recorded, open: w.open, pending: w.pending, gaps: w.gaps, adrift: w.adrift, undead: w.undead,
-		entry: w.entry, bound: w.bound, loses: w.loses, gains: w.gains, revision: w.revision, listed: w.listed, listedAt: w.listedAt, slow: w.slow, slowSent: w.p.sent[w.slow],
-		landing: w.landing, oracle: *w.o, seen: looks.seen[walkSessionID], running: looks.running[walkSessionID], ran: looks.ran[walkSessionID], called: w.listed != nil && !w.p.listIsTrue()}
+		entry: w.entry, unheard: w.unheard, bound: w.bound, loses: w.loses, gains: w.gains, listed: w.listed, listedAt: w.listedAt, slow: w.slow, slowSent: w.p.sent[w.slow],
+		landing: w.landing, oracle: *w.o, seen: looks.seen[walkSessionID], relay: looks.relay[walkSessionID], called: w.listed != nil && !w.p.listIsTrue()}
 	for _, run := range w.runs {
 		state.records = append(state.records, run.run.relay)
 		if run.passing != nil && !run.passing.looked {
@@ -199,20 +191,15 @@ func (w *walk) state() (state walkState, marks, revisions []uint64) {
 	if w.listed != nil {
 		marks = append(marks, w.listedAt)
 	}
-	revisions = append(revisions, w.revision)
 	for _, change := range w.unheard {
-		if change.revision > 0 {
-			revisions = append(revisions, change.revision)
-		}
-		state.unheard = append(state.unheard, walkUnheard{entry: change.entry, ended: change.revision == 0, old: change.bucket != w.bucket, before: change.at < w.o.seenAt && change.bucket == w.o.seenIn})
+		orders = append(orders, change.order)
 	}
-	state.oracle.seenAt, state.oracle.seenIn = 0, 0
-	return state, marks, revisions
+	return state, marks, orders
 }
 
 func (w *walk) key() (key walkStateKey) {
-	state, marks, revisions := w.state()
-	s := &walkShape{names: map[any]int{}, text: make([]byte, 0, 2048), marks: marks, revisions: revisions}
+	state, marks, orders := w.state()
+	s := &walkShape{names: map[any]int{}, text: make([]byte, 0, 2048), marks: marks, orders: orders}
 	s.add("", reflect.ValueOf(state))
 	ranks := slices.Clone(s.sequences)
 	slices.Sort(ranks)

@@ -29,6 +29,7 @@ type walkCreate struct {
 	reading uint64
 	pass    *walkPass
 	made    *walkConsumer
+	letGo   bool
 	gap     bool
 	known   bool
 	ends    *walkBegun
@@ -105,10 +106,8 @@ type walkOperation struct {
 }
 
 type walkChange struct {
-	entry    walkEntry
-	revision uint64
-	bucket   int
-	at       uint64
+	entry walkEntry
+	order uint64
 }
 
 type walkWorld struct {
@@ -126,8 +125,7 @@ type walkWorld struct {
 	entry    walkEntry
 	unheard  []walkChange
 	bound    bool
-	revision uint64
-	bucket   int
+	order    uint64
 }
 
 func (w *walkWorld) ticks(tick uint64) {
@@ -138,7 +136,6 @@ func (w *walkWorld) ticks(tick uint64) {
 func newWalkWorld(mode walkMode) *walkWorld {
 	w := &walkWorld{mode: mode, entry: walkHere, bound: true, gaps: true}
 	w.ticks(walkTick)
-	w.revision = w.seq
 	w.publish(w.consumer(w.name(), nil))
 	return w
 }
@@ -168,11 +165,8 @@ func (w *walkWorld) publish(c *walkConsumer) {
 
 func (w *walkWorld) writeEntry(entry walkEntry) walkChange {
 	w.entry = entry
-	w.revision++
-	if w.bucket == 0 {
-		w.revision = max(w.revision, w.seq)
-	}
-	return walkChange{entry: entry, revision: w.revision, bucket: w.bucket, at: w.seq}
+	w.order++
+	return walkChange{entry: entry, order: w.order}
 }
 
 type walkEnd string

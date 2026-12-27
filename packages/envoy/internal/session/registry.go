@@ -293,6 +293,7 @@ type SessionRegistry struct {
 	nextChange uint64
 
 	changed    []Change
+	changes    uint64
 	lapsed     []string
 	deleted    []string
 	ownDeletes map[string]int
@@ -303,11 +304,12 @@ type SessionRegistry struct {
 // Change is one change of a session's cached entry, as OnChange reports it: the session, the entry
 // the cache held for it before the change, nil where it held none (an entry it first loads), and
 // the entry the change left, nil where the change removed it. Both point into rows the cache no
-// longer changes, and are for reading only. Revision orders the changes of one session, whose calls
-// can run out of order: it is Entry's revision, and Previous's where the change removed the entry.
+// longer changes, and are for reading only. Order is the change's place among all that this cache
+// recorded, from 1 on (Changes): the calls can run out of order, and an entry's revision orders
+// none across a bucket that was made again.
 type Change struct {
 	SessionID string
-	Revision  uint64
+	Order     uint64
 	Previous  *SessionEntry
 	Entry     *SessionEntry
 }
@@ -398,10 +400,16 @@ func callHooks[T any](r *SessionRegistry, hooks *map[uint64]func(T), events []T)
 }
 
 func (r *SessionRegistry) changedLocked(change Change) {
-	if r.watcher != nil {
-		change.Revision = r.cache.FenceFor(r.watcher.Epoch(), change.SessionID)
-	}
+	r.changes++
+	change.Order = r.changes
 	r.changed = append(r.changed, change)
+}
+
+// Changes is the Order of the newest change that the cache recorded, 0 where it recorded none.
+func (r *SessionRegistry) Changes() uint64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.changes
 }
 
 func (r *SessionRegistry) lapsedLocked(change Change) {

@@ -269,7 +269,7 @@ func (r *restartRig) takesOver() {
 	r.relays.runExited(r.run, relayCancelNotOurs)
 	r.relays.looks.forget(landedCreateSession)
 	r.relays.looks.mu.Lock()
-	delete(r.relays.looks.ran, landedCreateSession)
+	delete(r.relays.looks.relay, landedCreateSession)
 	r.relays.looks.mu.Unlock()
 	r.run = &relayRun{id: r.run.id, sessionID: landedCreateSession, done: make(chan struct{}), resume: make(chan uint64, 1), gain: &bindEvidence{}}
 	r.relays.relayFor(landedCreateSession, nil, r.run, relayStartRegistration)
@@ -285,9 +285,9 @@ func (r *restartRig) nextRun(t *testing.T, sameRelay bool) *relayRun {
 	return next
 }
 
-func requestUnsent(t *testing.T, url string) error {
+func requestUnsent(t *testing.T, r *restartRig) error {
 	t.Helper()
-	proxy := testnats.StartProxy(t, url)
+	proxy := testnats.StartProxy(t, r.url)
 	consumers, err := bus.ConnectSessionConsumers([]string{proxy.URL()}, 0, nil, bus.WithReplicas(1), bus.WithConsumerNames(consumernames.ModeFixed))
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
@@ -303,6 +303,17 @@ func requestUnsent(t *testing.T, url string) error {
 		t.Fatalf("the plant did not take: the client did not connect again after %v", unsent)
 	}
 	return unsent
+}
+
+func requestPastItsWindow(t *testing.T, r *restartRig) error {
+	t.Helper()
+	ctx, cancel := context.WithDeadline(testwait.Context(t), time.Now().Add(-time.Second))
+	defer cancel()
+	_, err := r.deps.consumers.consumers.Info(ctx, landedCreateSession)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the plant did not take: a request past its window = %v", err)
+	}
+	return err
 }
 
 func (r *restartRig) losesNextAnswer(t *testing.T, start uint64, before func()) {
@@ -776,18 +787,17 @@ func neverServedRows() (rows []restartRow) {
 		name string
 		err  func(*testing.T, *restartRig) error
 	}{
-		{"the connection is down", func(t *testing.T, r *restartRig) error { return requestUnsent(t, r.url) }},
-		{"the cutover marker is not read on the connection", func(*testing.T, *restartRig) error { return bus.ErrMarkerUnread }},
-		{"the call's window ended", func(*testing.T, *restartRig) error { return bus.ErrWindowEndedBeforePublish }},
+		{"the connection is down", requestUnsent},
+		{"the call's window ended", requestPastItsWindow},
 		{"no server answers for the stream", func(*testing.T, *restartRig) error { return natsgo.ErrNoResponders }},
 	} {
 		rows = append(rows, restartRow{name: "the relay's restart cannot send its delete, since " + cause.name + ", and the consumer goes before the next pass", only: consumernames.ModeFixed,
 			want: []countedRestart{{reason: consumerRestartLost, raises: true}}, play: func(t *testing.T, r *restartRig) {
 				r.holdsMessage(t)
-				unsent := cause.err(t, r)
-				r.deps.consumers.consumers.SetDeleteSendFault(func(string) error { return unsent })
-				if first := r.restart(t); first.pull != nil {
-					t.Fatalf("the plant did not take: the restart whose delete was not sent = %+v", first)
+				unsent, reached := cause.err(t, r), false
+				r.deps.consumers.consumers.SetDeleteSendFault(func(string) error { reached = true; return unsent })
+				if first := r.restart(t); first.pull != nil || !reached {
+					t.Fatalf("the plant did not take: the restart whose delete was not sent = %+v, and it came to its delete: %t", first, reached)
 				}
 				r.deps.consumers.consumers.SetDeleteSendFault(nil)
 				r.vanishes(t)
@@ -795,10 +805,10 @@ func neverServedRows() (rows []restartRow) {
 			}}, restartRow{name: "the relay's restart cannot send its create, since " + cause.name + ", and another process makes the consumer", only: consumernames.ModeFixed,
 			want: []countedRestart{{reason: consumerRestartRedeliver}}, play: func(t *testing.T, r *restartRig) {
 				r.holdsMessage(t)
-				before, unsent := r.info(t), cause.err(t, r)
-				r.deps.consumers.consumers.SetCreateFault(func(string) error { return unsent })
-				if first := r.restart(t); first.pull != nil {
-					t.Fatalf("the plant did not take: the restart whose create was not sent = %+v", first)
+				before, unsent, reached := r.info(t), cause.err(t, r), false
+				r.deps.consumers.consumers.SetCreateFault(func(string) error { reached = true; return unsent })
+				if first := r.restart(t); first.pull != nil || !reached {
+					t.Fatalf("the plant did not take: the restart whose create was not sent = %+v, and it came to its create: %t", first, reached)
 				}
 				r.deps.consumers.consumers.SetCreateFault(nil)
 				storeAs(t, r.relayRig, landedCreateSession, "between-")
