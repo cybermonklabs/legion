@@ -37,6 +37,7 @@ Fifteen repeats without both are a failure.
 Every message must then settle within thirty minutes.
 
 `quietOnly` plays the quiet part alone, for the periodic-save control.
+Ten counted messages are enough there: one message over the limit disproves periodic saves, and most messages wait behind another one.
 A host that saves only every two seconds cannot keep up with the peak, so the full replay would give that control no p99.
 
 The driver sleeps to the next offset and sends what is due, with one timer for the whole replay.
@@ -52,7 +53,7 @@ The receipt of a message is the `after-append` event of the event's one completi
 A second copy that the stream stored after that receipt adds no record, so its own answer is its receipt.
 
 `measureReceipts` returns the p99 of the counted messages, and the caller compares it with `RECEIPT_LIMIT_MS`, 2,000 ms.
-It fails when an event has no single completion record, when a loud event does not show exactly once or a quiet one shows, when fewer than 100 messages count, or when the host never becomes current again.
+It fails when an event has no single completion record, when a loud event does not show exactly once or a quiet one shows, when fewer than 100 messages count (10 in the control), or when the host never becomes current again.
 
 On Claude Code it also measures how long a crash can bring a message a second time (`repeatTimes`), each time with its count, median, p99 and longest value.
 

@@ -10,6 +10,8 @@ import { eligible, jsonlFile, rowText, until, writeJsonlFile, type Json } from "
 
 export const RECEIPT_LIMIT_MS = 2_000;
 const COUNTED_MIN = 100;
+// One message over the limit is enough for the control, and with periodic saves most messages wait behind another one.
+const CONTROL_COUNTED_MIN = 10;
 const QUIET_REPEATS_MAX = 15;
 const MINUTE_MS = 60_000;
 const WINDOW_MS = 10 * MINUTE_MS;
@@ -317,6 +319,7 @@ export async function measureReceipts(scenarios: { readonly model: Model; readon
   const { model, relay } = scenarios;
   const { source } = workload;
   const quietOnly = run.quietOnly === true;
+  const countedMin = quietOnly ? CONTROL_COUNTED_MIN : COUNTED_MIN;
   host.receiptEvidence = true;
   const replay = new ReceiptReplay(workload, host.id, await relay.ensureIssue(PROJECT, "Receipt replay"));
   for (const topic of replay.topics) await follow(topic);
@@ -359,8 +362,8 @@ export async function measureReceipts(scenarios: { readonly model: Model; readon
     if (!quietOnly) await play({ origin: "window", fromMs: 0, toMs: WINDOW_MS });
     // An answer follows its receipt, so judging by answers never counts a message that the receipts would leave out.
     const judged = () => classifyReceipts(arrivals.inStreamOrder(), arrivals.turns, (row) => row.answerAt, quietOnly ? started : peakEnd);
-    for (let seen = judged(); seen.counted.length < COUNTED_MIN || seen.currentAt === undefined; seen = judged()) {
-      if (quietRepeats === QUIET_REPEATS_MAX) throw new Error(`After ${quietRepeats} repeats of the quiet window, ${seen.counted.length} messages count (at least ${COUNTED_MIN} must), and the host ${seen.currentAt === undefined ? "never became current again after the peak minute" : "is current"}`);
+    for (let seen = judged(); seen.counted.length < countedMin || seen.currentAt === undefined; seen = judged()) {
+      if (quietRepeats === QUIET_REPEATS_MAX) throw new Error(`After ${quietRepeats} repeats of the quiet window, ${seen.counted.length} messages count (at least ${countedMin} must), and the host ${seen.currentAt === undefined ? "never became current again after the peak minute" : "is current"}`);
       await play({ origin: "quiet", fromMs: source.quietWindowMs[0], toMs: source.quietWindowMs[1] });
       quietRepeats += 1;
     }
@@ -404,7 +407,7 @@ export async function measureReceipts(scenarios: { readonly model: Model; readon
     quietOnly, placement: host.placement, storage: host.placement === "pod" ? "sql" : "file",
     window: made("window"), quiet: { repeats: quietRepeats, ...made("quiet") },
     startedAt: new Date(started).toISOString(), playedMs: played, published, storedByMinute, storedLater, maxLaunchLagMs, maxPublishMs, redelivered: arrivals.redelivered, unplannedFrames: arrivals.unplanned,
-    counted: counted.length, countedMinimum: COUNTED_MIN, busy: samples.filter(({ busy }) => busy).length, waited: samples.filter(({ busy, waited }) => !busy && waited).length,
+    counted: counted.length, countedMinimum: countedMin, busy: samples.filter(({ busy }) => busy).length, waited: samples.filter(({ busy, waited }) => !busy && waited).length,
     p99StorageToReceiptMs: result, limitMs: RECEIPT_LIMIT_MS,
     p99StorageToHostMs: counted.length === 0 ? undefined : p99(counted.map(({ storedAt, hostAt }) => hostAt - storedAt)), p99HostToReceiptMs: counted.length === 0 ? undefined : p99(counted.map(({ hostAt, receiptAt }) => receiptAt - hostAt)),
     currentAfterPeakMs: quietOnly || currentAt === undefined ? undefined : currentAt - peakEnd, peakMinuteMaxStorageToReceiptMs,
@@ -416,6 +419,6 @@ export async function measureReceipts(scenarios: { readonly model: Model; readon
   assert(unrecorded.length === 0, `${unrecorded.length} events have no single completion record with a receipt (${some(unrecorded, completions)})`);
   assert(misshown.length === 0, `${misshown.length} events did not show as their rule says, once or not at all (${some(misshown, cards)})`);
   assert(currentAt !== undefined, "The host never became current again after the peak minute");
-  assert(counted.length >= COUNTED_MIN && result !== undefined, `Only ${counted.length} messages count, and the p99 needs ${COUNTED_MIN}`);
+  assert(counted.length >= countedMin && result !== undefined, `Only ${counted.length} messages count, and the p99 needs ${countedMin}`);
   return result;
 }
