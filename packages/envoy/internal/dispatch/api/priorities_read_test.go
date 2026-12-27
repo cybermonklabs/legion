@@ -467,6 +467,15 @@ func assertNoReason(t *testing.T, handler http.Handler) {
 	}
 }
 
+func mustPriorityWrite(t *testing.T, handler http.Handler, method, path string, body any, want int) *httptest.ResponseRecorder {
+	t.Helper()
+	response := dispatchRequest(t, handler, method, path, body, "alice")
+	if response.Code != want {
+		t.Fatalf("%s %s: status=%d body=%.1000s, want %d", method, path, response.Code, response.Body.String(), want)
+	}
+	return response
+}
+
 func seedPriorityIssue(t *testing.T, handler http.Handler, project, title, status, parent string, advances []string) string {
 	t.Helper()
 	body := map[string]any{"project": project, "title": title, "force": true}
