@@ -215,7 +215,7 @@ func runRelayBesideThrough(t *testing.T, served *server, publisher outbox.Publis
 	runRelayBesideUntil(served, publisher, func(f func()) { testcleanup.Add(t, f) })
 }
 
-func runRelayBesideUntil(served *server, publisher outbox.Publisher, atEnd func(func())) {
+func runRelayBesideUntil(served *server, publisher outbox.Publisher, atEnd func(func())) *outbox.Outbox {
 	deps := outbox.Deps{
 		Store: served.deps.Store, Publisher: publisher,
 		Broker:     served.deps.Events,
@@ -225,14 +225,16 @@ func runRelayBesideUntil(served *server, publisher outbox.Publisher, atEnd func(
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
+	relay := outbox.New(deps)
 	go func() {
 		defer close(stopped)
-		outbox.New(deps).Run(ctx)
+		relay.Run(ctx)
 	}()
 	atEnd(func() {
 		cancel()
 		<-stopped
 	})
+	return relay
 }
 
 func relaySeededIntents(t *testing.T, served *server, database *store.Store, posts ...string) {

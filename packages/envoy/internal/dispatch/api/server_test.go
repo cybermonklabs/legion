@@ -2765,11 +2765,17 @@ func relayBesideOnce(t *testing.T, database *store.Store) {
 	beside := servers[len(servers)-1]
 	beside.relaying.Store(true)
 	quietServers.Unlock()
-	runRelayBesideUntil(beside.served, &recordingOutboxPublisher{}, func(stop func()) {
+	relay := runRelayBesideUntil(beside.served, &recordingOutboxPublisher{}, func(stop func()) {
 		testcleanup.Add(t, func() {
 			stop()
 			beside.relaying.Store(false)
 		})
+	})
+	// A relay stopped while it takes the hold can leave the hold's row live with nobody behind it.
+	// The next call on this database would read that row as a relay and start none.
+	testwait.Until(t, "the relay beside the test to hold the publisher hold", func() (bool, bool) {
+		publishing := relay.Publishing()
+		return publishing, publishing
 	})
 }
 
