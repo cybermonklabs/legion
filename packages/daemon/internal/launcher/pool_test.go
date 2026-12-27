@@ -2,8 +2,10 @@ package launcher
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"maps"
 	"net"
@@ -326,10 +328,54 @@ func (d *fakePoolDaemon) serve(conn net.Conn) {
 	}
 }
 
+// The pool launcher becomes ready, which starts its roles, only once the daemon has read all of the
+// adoption's answer. A write to a net.Pipe returns only when its last byte is read, so a launcher
+// that became ready before its answer was written is ready when the answer's first byte arrives.
+func TestPoolLauncherIsReadyOnlyOnceItsAnswerIsRead(t *testing.T) {
+	t.Parallel()
+	dir := poolRolesDir(t)
+	link := newTestPoolLink(t, dir)
+	daemon, launcher := net.Pipe()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := link.converse(testwait.Context(t), launcher, "pipe")
+		ended <- err
+	}()
+	writer := shimwire.NewWriter(daemon)
+	if frame, err := readFrame(shimwire.NewReader(daemon)); err != nil {
+		t.Fatalf("the pool hello: %v", err)
+	} else if hello, ok := frame.(shimwire.LauncherHello); !ok || !hello.Pool {
+		t.Fatalf("the first frame is %+v, want the pool hello", frame)
+	}
+	for _, frame := range []shimwire.Frame{shimwire.LauncherHelloAck{}, testAdoption(dir, "ACME-7")} {
+		if err := writer.WriteFrame(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := make([]byte, 1)
+	if _, err := io.ReadFull(daemon, first); err != nil {
+		t.Fatalf("the adoption's answer: %v", err)
+	}
+	select {
+	case <-link.ready:
+		t.Fatal("the pool launcher is ready though the daemon has not read its answer")
+	default:
+	}
+	frame, err := readFrame(shimwire.NewReader(io.MultiReader(bytes.NewReader(first), daemon)))
+	if err != nil {
+		t.Fatalf("the adoption's answer: %v", err)
+	}
+	if answer, ok := frame.(shimwire.LauncherAdoptResult); !ok || !answer.OK {
+		t.Fatalf("the adoption's answer is %+v, want OK", frame)
+	}
+	<-link.ready
+	_ = daemon.Close()
+	<-ended
+}
+
 // A warm pod's launcher run as `legion launcher --pool` says hello with the pod's pool token and
-// no role, serves no role until the daemon adopts the pod, and then says hello for each role with
-// the launcher token the adoption carried, after the provision ran. The control is the order: no
-// role's hello arrives before the adoption's answer.
+// no role, and once the daemon has adopted the pod it says hello for each role with the launcher
+// token the adoption carried, after the provision ran.
 func TestPoolLauncherServesRolesAfterAdoption(t *testing.T) {
 	t.Parallel()
 	dir := poolRolesDir(t)
@@ -352,13 +398,8 @@ func TestPoolLauncherServesRolesAfterAdoption(t *testing.T) {
 	if !pool.Pool || pool.Role != "" || pool.Token != "pool-token" || pool.Sandbox != cfg.Sandbox {
 		t.Fatalf("the first hello is %+v, want the pool hello with the pod's pool token and no role", pool)
 	}
-	select {
-	case answer := <-d.answers:
-		if !answer.OK {
-			t.Fatalf("the adoption's answer is %+v, want OK", answer)
-		}
-	case hello := <-d.hellos:
-		t.Fatalf("control: a role said hello (%+v) before the adoption was answered", hello)
+	if answer := <-d.answers; !answer.OK {
+		t.Fatalf("the adoption's answer is %+v, want OK", answer)
 	}
 	if body, err := os.ReadFile(filepath.Join(dir, "provisioned")); err != nil || string(body) != "provisioned ACME-7\n" {
 		t.Fatalf("the provision's mark is %q, %v; want it run once for ACME-7", body, err)
