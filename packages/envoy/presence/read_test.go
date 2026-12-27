@@ -26,7 +26,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	readerSeed, readerKey := testnats.User(t)
 	stopperSeed, stopperKey := testnats.User(t)
 	infoOnlySeed, infoOnlyKey := testnats.User(t)
-	r := startRig(t,
+	r := startRigOn(t, testnats.StartClusterOnDisk,
 		testnats.StaticUser{NKey: readerKey, Publish: read, Subscribe: inbox},
 		testnats.StaticUser{NKey: stopperKey, Publish: append(slices.Clone(read), "$KV."+native.PresenceBucket+".>"), Subscribe: inbox},
 		testnats.StaticUser{NKey: infoOnlyKey, Publish: infoOnly, Subscribe: inbox},

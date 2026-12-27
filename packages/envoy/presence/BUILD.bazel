@@ -1,6 +1,8 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
+
+_NATSLIVE_ON_DISK = ["TestReadSessionUnderTheKVReadGrant"]  # keep
 
 go_library(
     name = "presence",
@@ -53,6 +55,22 @@ go_tagged_test(
     name = "presence_natslive_test",
     size = "small",
     of = "presence_test",
+    args = [
+        "-test.skip",
+        anchored(_NATSLIVE_ON_DISK),
+    ],
     deadline = 60,
     tag = "natslive",
+)
+
+# keep
+go_test_part(
+    name = "presence_natslive_disk_test",
+    size = "small",
+    of = "presence_natslive_test",
+    args = [
+        "-test.run",
+        anchored(_NATSLIVE_ON_DISK),
+    ],
+    deadline = 0,
 )
