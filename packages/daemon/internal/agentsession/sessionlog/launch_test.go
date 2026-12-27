@@ -36,16 +36,21 @@ func TestOnlyAReaperOpensTheNextGeneration(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	l := openLog(t, time.Minute)
-	sid, start := registeredToolWorkspace(t, l, "generation-exec")
-	reporter := reporterOf(t, start)
+	sid, _ := registeredToolWorkspace(t, l, "generation-exec")
+	// A second executor, whose generations this test owns from the first one.
+	fresh := testRegistration(Executor{ID: "generation-exec-2", URL: "http://127.0.0.1:1", Token: "test"})
+	if _, err := l.RegisterExecutor(ctx, fresh); err != nil {
+		t.Fatal(err)
+	}
+	reporter := ExecutorCredential{ExecutorID: fresh.ID, Incarnation: fresh.Incarnation, Token: fresh.Token}
 	epoch := acquire(t, l, sid, "driver")
 	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
 	second := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "reaper", Generation: 2,
-		CgroupID: 77, LauncherID: uuid.New()}
+		CgroupID: 78, LauncherID: uuid.New()}
 	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, second); !errors.Is(err, ErrStaleGeneration) {
 		t.Fatalf("a first reaper naming generation 2: %v, want ErrStaleGeneration", err)
 	}
-	first := reapGeneration(t, l, sid, reporter, epoch, 1, 77)
+	first := reapGeneration(t, l, sid, reporter, epoch, 1, 78)
 	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, second); !errors.Is(err, ErrStaleGeneration) {
 		t.Fatalf("generation 2 while 1 is uncovered: %v, want ErrStaleGeneration", err)
 	}
@@ -82,7 +87,6 @@ func TestLaunchTicketIsReservedOnceAndConsumedOnce(t *testing.T) {
 		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
 			Turn: 1, CallID: "call-1", Name: "bash", Placement: event.PlacementExecutor}))
 
-	reapGeneration(t, l, sid, reporter, epoch, 1, 77)
 	req := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: "call-1",
 		Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
 	ticket, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req)
@@ -103,7 +107,21 @@ func TestLaunchTicketIsReservedOnceAndConsumedOnce(t *testing.T) {
 		t.Fatalf("a reservation with no start left awaiting %v, %v; want the session to owe evidence", head.AwaitingEvidence, err)
 	}
 
-	granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, req.AttemptID, req.LauncherID, testForker(4242))
+	// The process that took the right to create the reaper is not the reaper: the executor's own
+	// recorded tuple, every field as the log stored it at that consume, takes no inside right,
+	// and neither does an unrelated one. Only the reaper the handoff named is granted.
+	for _, tc := range []struct {
+		name   string
+		forker Forker
+	}{
+		{"the recorded consumer of the reaper's own right", executorForker()},
+		{"an unrelated process", testForker(4242)},
+	} {
+		if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, req.AttemptID, req.LauncherID, tc.forker); err != nil || granted {
+			t.Fatalf("%s took the reaper's right: %v, %v", tc.name, granted, err)
+		}
+	}
+	granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, req.AttemptID, req.LauncherID, reaperForker())
 	if err != nil || !granted {
 		t.Fatalf("consume: %v, %v; want the one grant", granted, err)
 	}
@@ -111,7 +129,7 @@ func TestLaunchTicketIsReservedOnceAndConsumedOnce(t *testing.T) {
 		name     string
 		launcher uuid.UUID
 	}{{"a lost acknowledgement", req.LauncherID}, {"another launcher", uuid.New()}} {
-		if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, req.AttemptID, tc.launcher, testForker(4243)); err != nil || granted {
+		if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, req.AttemptID, tc.launcher, reaperForker()); err != nil || granted {
 			t.Fatalf("%s got a second fork right: %v, %v", tc.name, granted, err)
 		}
 	}
@@ -128,7 +146,6 @@ func TestStopRevokesAnUnconsumedTicket(t *testing.T) {
 		mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}),
 		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
 			Turn: 1, CallID: "call-1", Name: "bash", Placement: event.PlacementExecutor}))
-	reapGeneration(t, l, sid, reporter, epoch, 1, 77)
 	req := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: "call-1",
 		Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
 	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req); err != nil {
@@ -155,7 +172,6 @@ func TestDrainWaitsForEveryOutsideRight(t *testing.T) {
 	reporter := reporterOf(t, start)
 	epoch := acquire(t, l, sid, "driver")
 	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
-	reapGeneration(t, l, sid, reporter, epoch, 1, 77)
 	helper := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "helper", Generation: 1,
 		CgroupID: 77, LauncherID: uuid.New()}
 	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, helper); err != nil {
@@ -171,7 +187,7 @@ func TestDrainWaitsForEveryOutsideRight(t *testing.T) {
 	if _, err := l.ConfirmDrained(ctx, sid, reporter, drain); !errors.Is(err, ErrNotDrained) {
 		t.Fatalf("a drain while an outside right can fork: %v, want ErrNotDrained", err)
 	}
-	if err := l.HandoffLaunchTicket(ctx, sid, reporter, helper.AttemptID, helper.LauncherID, "child-1"); err != nil {
+	if err := l.HandoffLaunchTicket(ctx, sid, reporter, helper.AttemptID, helper.LauncherID, "child-1", testForker(5151)); err != nil {
 		t.Fatalf("handoff: %v", err)
 	}
 	first, err := l.ConfirmDrained(ctx, sid, reporter, drain)
@@ -200,21 +216,20 @@ func TestAnUnchallengedReportIsRefusedAndSettlementIsTheAggregate(t *testing.T) 
 		mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}),
 		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
 			Turn: 1, CallID: "call-1", Name: "bash", Placement: event.PlacementExecutor}))
-	reapGeneration(t, l, sid, reporter, epoch, 1, 77)
 	req := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: "call-1",
 		Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
 	ticket, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, req.AttemptID, req.LauncherID, testForker(6100)); err != nil || !granted {
+	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, req.AttemptID, req.LauncherID, reaperForker()); err != nil || !granted {
 		t.Fatalf("consume: %v, %v", granted, err)
 	}
 	started := mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start)
 	startSeq := mustWrite(t, l, sid, epoch, started)[0]
 	request, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
 		event.StopRequested{DeliveryID: "stop-settle", Reason: "test"}), AppendOpts{})
-	if err := l.HandoffLaunchTicket(ctx, sid, reporter, req.AttemptID, req.LauncherID, "call-1"); err != nil {
+	if err := l.HandoffLaunchTicket(ctx, sid, reporter, req.AttemptID, req.LauncherID, "call-1", testForker(6101)); err != nil {
 		t.Fatal(err)
 	}
 	drain, err := l.ConfirmDrained(ctx, sid, reporter, DrainRequest{
