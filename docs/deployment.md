@@ -27,9 +27,11 @@ The App configuration below uses `agent-secrets`; `provider_keys` can still read
 Every project uses the rebuilt role prompts, per-role skill rows, task agents and controller input policy.
 The loader refuses `projects.<KEY>.role_profile` as an unknown key of the project: remove it from each project before you upgrade.
 
-The boot checks the store before it applies the migrations of this release, checks it again inside the transaction of each migration a check guards, and refuses an upgrade that would lose why work was stopped.
+The boot checks the store before it applies the migrations of this release.
+A store this release converts, one that records only versions this release embeds, with a migration the conversion carries still pending and no cutover row that reads `converted` or `native`, converts in one transaction that commits all of it or none of it and keeps each stop the precheck reports; the writer census, `legacy_agent_waits` and `obsolete_holds` can still refuse it, and then the boot applies nothing.
+Every other store is checked again inside the transaction of each migration a check guards, and the boot refuses an upgrade that would lose why work was stopped.
 The daemon then logs one error line with the precheck's `status`, `code`, `checks` and `findings`, and with `migration`, `applied` and `last_applied`, and exits non-zero.
-Each migration commits in its own transaction, so those three fields say how far the boot went.
+On that per-file path each migration commits in its own transaction, so those three fields say how far the boot went.
 `migration` is the version whose own transaction refused, or 0 where the boot refused before its first migration.
 `applied` is how many migrations this boot applied before it refused, and `last_applied` is the newest version the store records.
 Where `applied` is 0, this boot changed no schema.

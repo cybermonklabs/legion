@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -153,6 +154,14 @@ func lossyBootStore(t *testing.T) (*Store, string) {
 	return st, dsn
 }
 
+func settledBootStore(t *testing.T) (*Store, string) {
+	t.Helper()
+	st, dsn := lossyBootStore(t)
+	execAll(t, st, upgradeRepairMigration(t).SQL, fmt.Sprintf(`insert into upgrade_cutover (state, recorded_versions, admission_contract)
+		values ('native', '{}'::bigint[], '%s')`, pg.LeaderAdmissionContract))
+	return st, dsn
+}
+
 const stoppedClaimToken = "legion-legion-legion-1-implementer"
 
 func stoppedClaimSeed(suspendedBy string) string {
@@ -206,19 +215,15 @@ func TestTheUpgradeTheBootRefusesLosesWhyTheClaimWasStopped(t *testing.T) {
 	}
 }
 
-const unembeddedVersion = 29990101000000
-
-// A boot of a store that records a version this build does not embed stops before any schema
-// change, so no lossy file runs uncaptured: a stopped claim makes it a refusal, which beats
-// unknown, and with no such claim it is unknown; each names the version, and neither changes the
-// store's logical dump. The same store without that version converts, and its dump changes.
-func TestTheBootStopsBeforeAnySchemaChangeOnAVersionSetNoConversionRecognises(t *testing.T) {
+// A boot on a store that holds a row a lossy migration would rewrite refuses, and leaves the
+// recorded versions and the schema as they were.
+func TestTheBootRefusesAnUpgradeThatWouldLoseWhyAClaimWasStopped(t *testing.T) {
 	t.Parallel()
-	st, _ := lossyBootStore(t)
+	st, _ := settledBootStore(t)
 	execAll(t, st, stoppedClaimSeed("operator"))
 	recorded, shape := schemaVersionRows(t, st), schemaShape(t, st)
 
-			applied, err := st.MigrateForBoot(t.Context(), bootPrecheckProject)
+	applied, err := st.MigrateForBoot(t.Context(), bootPrecheckProject)
 
 	var refused *UpgradeRefusedError
 	if !errors.As(err, &refused) {
@@ -413,7 +418,7 @@ func TestAWriteThatLandsAfterThePreCheckIsCaughtInsideTheVersionsTransaction(t *
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			st, _ := lossyBootStore(t)
+			st, _ := settledBootStore(t)
 			before := schemaVersionRows(t, st)
 			first := embeddedVersionAfter(t, idleReleaseRemovedVersion-1)
 			tx := openTransaction(t, ctx, st, "a late writer of a stopped claim", row.seed...)
@@ -469,7 +474,7 @@ func TestAWriteThatLandsAfterThePreCheckIsCaughtInsideTheVersionsTransaction(t *
 func TestARefusalAfterAVersionCommittedNamesWhatTheBootAppliedAndASecondBootAppliesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	st, _ := lossyBootStore(t)
+	st, _ := settledBootStore(t)
 	before := schemaVersionRows(t, st)
 	first := embeddedVersionAfter(t, idleReleaseRemovedVersion-1)
 	next := embeddedVersionAfter(t, int(first))
@@ -559,7 +564,7 @@ func TestALateWriterBesideAnotherProjectsDaemonIsRefusedWithoutAWait(t *testing.
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			st, _ := lossyBootStore(t)
+			st, _ := settledBootStore(t)
 			gate := openTransaction(t, ctx, st, "a holder of the migration lock")
 			if err := pg.TakeLock(ctx, gate, pg.KeyMigrate); err != nil {
 				t.Fatalf("take the migration lock: %v", err)
@@ -597,6 +602,120 @@ func TestALateWriterBesideAnotherProjectsDaemonIsRefusedWithoutAWait(t *testing.
 			refused := refusalOf(t, testwait.Receive(t, "the boot's migration to answer", done), "after the writer committed")
 			if found := findingsOfClass(refused.Result, versionSuspensionRemoved, "claim.suspended.operator"); len(found) != 1 {
 				t.Fatalf("the refusal %q names %+v for the operator's suspension; want one finding", refused.Error(), found)
+			}
+		})
+	}
+}
+
+const unembeddedVersion = 29990101000000
+
+// A boot of a store that records a version this build does not embed stops before any schema
+// change, so no lossy file runs uncaptured: a stopped claim makes it a refusal, which beats
+// unknown, and with no such claim it is unknown; each names the version, and neither changes the
+// store's logical dump. The same store without that version converts, and its dump changes.
+func TestTheBootStopsBeforeAnySchemaChangeOnAVersionSetNoConversionRecognises(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                string
+		unembedded, stopped bool
+		status              string
+	}{
+		{name: "an unembedded version and a stopped claim", unembedded: true, stopped: true, status: UpgradeRefused},
+		{name: "an unembedded version", unembedded: true, status: UpgradeUnknown},
+		{name: "a stopped claim and no unembedded version", stopped: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			st, dsn := lossyBootStore(t)
+			if row.stopped {
+				execAll(t, st, stoppedClaimSeed("operator"))
+			}
+			if row.unembedded {
+				execAll(t, st, "insert into schema_version (version) values ("+strconv.Itoa(unembeddedVersion)+")")
+			}
+			schema, data := logicalDump(t, dsn, "--schema-only"), logicalDump(t, dsn, "--data-only")
+
+			applied, err := st.MigrateForBoot(t.Context(), bootPrecheckProject)
+
+			if !row.unembedded {
+				if err != nil || applied == 0 {
+					t.Fatalf("the boot of a store whose versions are all embedded applied %d, %v; want the conversion", applied, err)
+				}
+				if logicalDump(t, dsn, "--schema-only") == schema {
+					t.Fatal("the converted store's schema dump is unchanged, so an unchanged dump shows nothing")
+				}
+				return
+			}
+			var refused *UpgradeRefusedError
+			if !errors.As(err, &refused) || applied != 0 {
+				t.Fatalf("the boot of a store recording %d applied %d, %v; want an *UpgradeRefusedError and nothing applied", unembeddedVersion, applied, err)
+			}
+			if refused.Result.Status != row.status {
+				t.Errorf("the refusal %q has the status %q, want %q", refused.Error(), refused.Result.Status, row.status)
+			}
+			if !slices.Equal(refused.Unrecognised, []int{unembeddedVersion}) || !strings.Contains(refused.Error(), strconv.Itoa(unembeddedVersion)) {
+				t.Errorf("the refusal %q names the versions %v, want %d", refused.Error(), refused.Unrecognised, unembeddedVersion)
+			}
+			if logicalDump(t, dsn, "--schema-only") != schema {
+				t.Error("the stopped boot changed the schema dump")
+			}
+			if logicalDump(t, dsn, "--data-only") != data {
+				t.Error("the stopped boot changed the data dump")
+			}
+		})
+	}
+}
+
+// A writer that commits between the read-only pre-check and the conversion is not lost: the
+// conversion's access exclusive lock holds its transaction back, and the capture inside the
+// transaction holds the row it committed. Its control is the same writer rolling back, after
+// which the conversion captures nothing.
+func TestAWriteThatLandsAfterThePreCheckIsHeldBackAndCaptured(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project string
+		commits       bool
+	}{
+		{name: "the writer commits", project: "LATEWRITE", commits: true},
+		{name: "the writer rolls back", project: "LATEROLLBACK"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			seed, dsn := lossyBootStore(t)
+			writer := sessionOn(t, seed.Pool().Config().ConnConfig, "a writer of the stopped claim")
+			tx, err := writer.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the writer's transaction: %v", err)
+			}
+			if _, err := tx.Exec(ctx, stoppedClaimSeed("operator")); err != nil {
+				t.Fatalf("insert the stopped claim the writer holds uncommitted: %v", err)
+			}
+			st := bootingStore(t, dsn, row.project)
+
+			done := conversionInBackground(ctx, st, row.project, capturingSteps(&stepLog{}))
+			testwait.Eventually(t, "the conversion to wait for the writer's lock on claims", func() bool {
+				return waitingOn(t, seed, "claims") > 0
+			})
+			if row.commits {
+				err = tx.Commit(ctx)
+			} else {
+				err = tx.Rollback(ctx)
+			}
+			if err != nil {
+				t.Fatalf("end the writer's transaction: %v", err)
+			}
+
+			ended := testwait.Receive(t, "the boot's conversion to answer", done)
+			if ended.err != nil || ended.applied == 0 {
+				t.Fatalf("the boot's conversion over a write that ended after the pre-check applied %d, %v", ended.applied, ended.err)
+			}
+			want := []string{}
+			if row.commits {
+				want = append(want, "legion-legion-legion-1-implementer")
+			}
+			if got := capturedClaims(t, seed); !slices.Equal(got, want) {
+				t.Errorf("the capture holds the claims %v, want %v", got, want)
 			}
 		})
 	}

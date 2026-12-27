@@ -216,7 +216,7 @@ func TestTheBootConvertsAStoreThe6ca8f1c4DaemonWroteInOneTransaction(t *testing.
 	ctx := testwait.Context(t)
 	seed, dsn := sOldStore(t)
 	execAll(t, seed, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, tree_generation)
-		values ('LEGION-1', 'LEGION-1', 'LEGION', 'LEGION-1', 'implementing', 1, 'in_progress', 'A', 1, 1)`, seedTheStoppedClaim)
+		values ('LEGION-1', 'LEGION-1', 'LEGION', 'LEGION-1', 'implementing', 1, 'in_progress', 'A', 1, 1)`, stoppedClaimSeed("operator"))
 	old := bootingStore(t, dsn, project)
 	if _, err := old.PG().TakeEpoch(ctx); err != nil {
 		t.Fatalf("take the 6ca8f1c4 daemon's epoch: %v", err)
@@ -384,12 +384,7 @@ func countAttempts(t *testing.T, project string) *atomic.Int32 {
 	return &attempts
 }
 
-type bootOutcome struct {
-	applied int
-	err     error
-}
-
-func bootInBackground(ctx context.Context, st *Store, project string, steps conversionSteps) <-chan bootOutcome {
+func conversionInBackground(ctx context.Context, st *Store, project string, steps conversionSteps) <-chan bootOutcome {
 	done := make(chan bootOutcome, 1)
 	go func() {
 		applied, err := st.migrateForBoot(ctx, project, steps)
@@ -417,7 +412,7 @@ func TestAnOpenGatedWriteOfTheProjectHoldsTheConversionBackUntilItEnds(t *testin
 	attempts := countAttempts(t, project)
 	st := bootingStore(t, dsn, project)
 
-	done := bootInBackground(ctx, st, project, capturingSteps(&stepLog{}))
+	done := conversionInBackground(ctx, st, project, capturingSteps(&stepLog{}))
 	testwait.Eventually(t, "the conversion to run again while the gated write holds the leader key", func() bool { return attempts.Load() >= 2 })
 	if tableHeld(t, seed, "upgrade_cutover") {
 		t.Fatal("upgrade_cutover is in the store while the gated write holds the leader key, want nothing committed")
@@ -541,7 +536,7 @@ func TestATableHeldByAnotherSessionHoldsTheConversionBack(t *testing.T) {
 			ctx, cancel := context.WithTimeout(testwait.Context(t), row.budget)
 			defer cancel()
 
-			done := bootInBackground(ctx, st, row.project, capturingSteps(&stepLog{}))
+			done := conversionInBackground(ctx, st, row.project, capturingSteps(&stepLog{}))
 			if row.released {
 				testwait.Eventually(t, "the conversion to time out on the held table and run again", func() bool { return attempts.Load() >= 2 })
 				if err := blocker.Rollback(context.Background()); err != nil {
@@ -684,7 +679,7 @@ func TestTheConversionHoldsEveryTableOfTheSchemaFromItsRecheck(t *testing.T) {
 	})
 	st := bootingStore(t, dsn, project)
 
-	done := bootInBackground(ctx, st, project, capturingSteps(&stepLog{}))
+	done := conversionInBackground(ctx, st, project, capturingSteps(&stepLog{}))
 	testwait.Receive(t, "the conversion to reach its recheck", locked)
 	held := rowsAsText(t, seed, `select c.relname::text from pg_locks l join pg_class c on c.oid = l.relation
 		where l.pid = (`+migrationLockHolder+`) and l.granted and l.mode = 'AccessExclusiveLock'
@@ -834,7 +829,7 @@ func TestAChangeBeforeTheConversionsLocksIsReadAgainUnderThem(t *testing.T) {
 			})
 			st := bootingStore(t, dsn, row.project)
 
-			done := bootInBackground(ctx, st, row.project, capturingSteps(&stepLog{}))
+			done := conversionInBackground(ctx, st, row.project, capturingSteps(&stepLog{}))
 			testwait.Receive(t, "the conversion's first attempt to start", reached)
 			row.change(t, seed)
 			changed, cutovers := schemaVersionRows(t, seed), conversionCutovers(t, seed)

@@ -2154,8 +2154,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    daemon is stopped for good, retire that project's writer with `legion store retire-writer
    --postgres-dsn-file <file> --project <OTHER_PROJECT>`, which fences that project's epoch and
    records the retirement, and check again.
-   A daemon of this release runs the same checks before its first migration and again inside the transaction of each migration a check guards, and on a refusal it exits non-zero with one error line that names `migration`, `applied` and `last_applied`.
-   Each migration commits in its own transaction: where `applied` is 0 the boot changed no schema, and where it is above 0 the migrations it applied stay applied and the old daemon must not start on that store, since it does not refuse a store that records versions it lacks.
+   A daemon of this release converts a store it can convert in one transaction that commits all of it or none of it; otherwise it runs the same checks before its first migration and again inside the transaction of each migration a check guards. On a refusal it exits non-zero with one error line that names `migration`, `applied` and `last_applied`.
+   On that per-file path each migration commits in its own transaction: where `applied` is 0 the boot changed no schema, and where it is above 0 the migrations it applied stay applied and the old daemon must not start on that store, since it does not refuse a store that records versions it lacks.
    The repository's `docs/kubernetes/checking-a-store-before-an-upgrade.md` ("Checking a store before an upgrade") has the file the commands take, each key they print and each code.
 
    To go back after an upgrade that converted a `6ca8f1c4` store, stop every daemon on the
