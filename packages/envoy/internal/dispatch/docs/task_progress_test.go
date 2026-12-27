@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -235,13 +236,8 @@ func oweAgain(t *testing.T, database *store.Store, key string) int64 {
 
 func seedCountedIssues(t *testing.T, database *store.Store, n int) []string {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	for _, step := range []struct {
+	ctx := testwait.Context(t)
+	steps := []struct {
 		what, sql string
 		args      []any
 	}{
@@ -258,15 +254,18 @@ func seedCountedIssues(t *testing.T, database *store.Store, n int) []string {
 		{"stamp each count", `
 			insert into issue_task_progress_rules (issue_key, counted_version, rule)
 			select 'TP-' || g, 1, $2 from generate_series(1, $1::int) g`, []any{n, TaskProgressRule}},
-	} {
-		if _, err := tx.Exec(ctx, step.sql, step.args...); err != nil {
-			t.Fatalf("%s: %v", step.what, err)
+	}
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, step := range steps {
+			if _, err := tx.Exec(ctx, step.sql, step.args...); err != nil {
+				return fmt.Errorf("%s: %w", step.what, err)
+			}
 		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the counted issues: %v", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the counted issues: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `analyze issues, artifacts, artifact_versions, issue_task_progress_rules`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze issues, artifacts, artifact_versions, issue_task_progress_rules`); err != nil {
 		t.Fatalf("read the statistics of the counted issues: %v", err)
 	}
 	keys := make([]string, n)
