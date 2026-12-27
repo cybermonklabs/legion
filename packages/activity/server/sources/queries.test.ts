@@ -40,6 +40,8 @@ test("the activity read fixes the kinds of the messages it counts, so the store 
 // A read of named sessions' compactions finds their member rows and transcripts by the sessions,
 // and reads the members once, not again for each reference.
 test("the compactions of named sessions read only those sessions' links and transcripts", () => {
-  expect(queries.compactions).toContain("FROM transcripts.sessions\n    WHERE (host, session_id) IN");
+  expect(queries.compactions).toContain(
+    "FROM transcripts.sessions\n    WHERE (host, session_id) IN"
+  );
   expect(queries.compactions.match(/\bmembers\b/g)).toHaveLength(2);
 });

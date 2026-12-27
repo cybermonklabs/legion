@@ -62,7 +62,9 @@ function sources(store: Store) {
 
 const answers = (model: Model) =>
   model.db
-    .query("SELECT session_id, revision, certified, refused FROM revision_answers ORDER BY session_id")
+    .query(
+      "SELECT session_id, revision, certified, refused FROM revision_answers ORDER BY session_id"
+    )
     .all();
 
 const before: Store = {

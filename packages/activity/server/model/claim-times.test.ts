@@ -77,6 +77,7 @@ test("a generation whose writer kept no claims makes the next refresh read every
   const cuts: ReadCut[] = [];
   const data: Sources = {
     async *issues() {},
+    // biome-ignore lint/correctness/useYield: the test reads the cuts the writer asks with, so the store answers no claim.
     async *claims(cut) {
       cuts.push(cut);
     },
