@@ -9,8 +9,8 @@ beside a Keeper ensemble of their own, and the bus reader, Redpanda Connect, bes
 schema in the background at its start once its
 `DISPATCH_CLICKHOUSE_URL`, `DISPATCH_CLICKHOUSE_SCHEMA_USER` and
 `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` name the store, and it tries again every 5 minutes until the
-store answers; with a read login, it reads the store's views for the Legion board and each
-project's Delivery and Pipeline pages as `DISPATCH_CLICKHOUSE_READ_USER`, with
+store answers; with a read login, it reads the store's views for the Legion board as
+`DISPATCH_CLICKHOUSE_READ_USER`, with
 `DISPATCH_CLICKHOUSE_READ_PASSWORD`. `gcp:Dispatch`'s `eventStore` input sets the first three from
 the outputs `httpUrl`, `schemaUser` and `schemaPassword`, and its optional pair `readUser` and
 `readPassword` sets the read login from `dispatchReaderUser` and `dispatchReaderPassword`; a

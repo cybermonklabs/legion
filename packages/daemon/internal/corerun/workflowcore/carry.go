@@ -105,7 +105,7 @@ var carriers = map[workflow.EffectKind]carrier{
 		if f.RestartReason != "" {
 			restart = &record.WaitedStart{StepWaitFrom: phase.Phase(f.RestartFrom), StartMovedBack: true, StartReason: f.RestartReason}
 		}
-		return c.flow.StartCarriedTask(ctx, tx, issue, f.CarriedTask, restart)
+		return c.flow.StartCarriedTask(ctx, tx, issue, f.CarriedTask, restart, f.JoinWaited)
 	}},
 	workflow.EffectTellCloseHolds: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, _ workflow.Effect) error {
 		issue, err := c.issue(ctx, tx, subject)
