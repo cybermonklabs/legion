@@ -2,7 +2,6 @@ package keys
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"go/scanner"
 	"go/token"
@@ -21,19 +20,14 @@ type link struct {
 	Symbol  string `json:"symbol"`
 }
 
-// links is what the files of the dependencies name. Format and Of make the record say what it is
-// and which question it answers: an empty or cut record holds no link, and no link is what lets a
-// test keep its key, so a record believed as it stands is believed in the direction that gives
-// keys it should withhold.
+const linksFormat = "links/v4"
+
 type links struct {
-	Format       int      `json:"format"`
-	Of           string   `json:"of"`
+	Format       string   `json:"format"`
 	Links        []link   `json:"links"`
 	TypeListers  []string `json:"type_listers"`
 	ReadsOutside []string `json:"reads_outside"`
 }
-
-const linksFormat = 1
 
 var (
 	linkname = regexp.MustCompile(`//go:linkname(?:std)?[ \t]+\S+[ \t]+(\S+)`)
@@ -127,7 +121,7 @@ func isUnread(name string) bool {
 }
 
 func (r *run) links(ctx context.Context) (links, error) {
-	parts := []string{"links/v4", r.e.Analyser}
+	parts := []string{linksFormat, r.e.Analyser}
 	var deps []*pkgState
 	for _, st := range r.states {
 		if !st.pkg.Own && !st.pkg.Std && st.pkg.Module != auditedTypeLister {
@@ -150,18 +144,16 @@ func (r *run) links(ctx context.Context) (links, error) {
 	}
 	key := store.Key(parts...)
 	var l links
-	if b, ok := r.get(ctx, key); ok && json.Unmarshal(b, &l) == nil && l.Format == linksFormat && l.Of == key {
+	if r.readRecord(ctx, key, &l) && l.Format == linksFormat {
 		return l, nil
 	}
-	l = links{Format: linksFormat, Of: key}
+	l = links{Format: linksFormat}
 	for _, st := range deps {
 		if err := l.read(st.pkg, slices.Concat(st.pkg.GoFiles, st.pkg.Others, st.reads, st.outside)); err != nil {
 			return links{}, err
 		}
 	}
-	if b, err := json.Marshal(l); err == nil {
-		r.put(ctx, key, b)
-	}
+	r.keepRecord(ctx, key, l)
 	return l, nil
 }
 

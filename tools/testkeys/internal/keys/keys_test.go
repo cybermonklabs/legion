@@ -163,6 +163,15 @@ func (c *checkout) write(name, body string) {
 	}
 }
 
+func (c *checkout) track() {
+	c.t.Helper()
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
+		if out, err := exec.Command("git", append([]string{"-C", c.dir}, args...)...).CombinedOutput(); err != nil {
+			c.t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+}
+
 func (c *checkout) edit(name, old, replacement string) {
 	c.t.Helper()
 	path := filepath.Join(c.dir, filepath.FromSlash(name))
@@ -1081,18 +1090,11 @@ exec gcc "$@"
 	// Under the file's bytes the store now holds a record whose text names a header no directory
 	// of this build holds. A run that takes the preamble from the store asks the compiler about
 	// that and has no key; a run that parses the file again never sees it.
-	key := store.Key(fmt.Sprint("preamble/v", preambleFormat), "test", hashBytes([]byte(source)))
-	put := func(rec preambleRecord) {
-		t.Helper()
-		b, err := json.Marshal(rec)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := e.Store.Put(context.Background(), key, b); err != nil {
-			t.Fatal(err)
-		}
+	key := store.Key(preambleFormat, "test", hashBytes([]byte(source)))
+	record := written(t, key, preambleRecord{Format: preambleFormat, Text: []byte("#include \"ghost.h\"\n")})
+	if err := e.Store.Put(context.Background(), key, record); err != nil {
+		t.Fatal(err)
 	}
-	put(preambleRecord{Format: preambleFormat, Source: hashBytes([]byte(source)), Text: []byte("#include \"ghost.h\"\n")})
 	for name, got := range byName(c.run(e)) {
 		if !strings.Contains(got, "includes ghost.h, which the compiler does not find") {
 			t.Errorf("%s has %q, want no key: the run parsed the file again rather than reading the preamble of the store", name, got)
@@ -1103,30 +1105,22 @@ exec gcc "$@"
 	}
 }
 
-// A record is believed only where it says what it is and what it was made from. One that is
-// empty, cut short or made from another file's bytes holds fewer #include lines than the file
+// A preamble that is empty, cut short or of another file holds fewer #include lines than the file
 // has, which would take headers out of the key: the run makes the preamble again instead, and
 // the key moves with the header as it does with no store at all.
 func TestAPreambleRecordThatSaysNothingOfItselfIsMadeAgain(t *testing.T) {
 	t.Parallel()
-	encoded := func(rec preambleRecord) []byte {
-		b, err := json.Marshal(rec)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
-	for name, damaged := range map[string]func(source string) []byte{
+	for name, damaged := range map[string]func(key string) []byte{
 		"an empty record": func(string) []byte { return nil },
-		"a record cut short": func(source string) []byte {
-			b := encoded(preambleRecord{Format: preambleFormat, Source: hashBytes([]byte(source)), Text: []byte("\n")})
+		"a record cut short": func(key string) []byte {
+			b := written(t, key, preambleRecord{Format: preambleFormat, Text: []byte("\n")})
 			return b[:len(b)/2]
 		},
-		"a record made from another file": func(string) []byte {
-			return encoded(preambleRecord{Format: preambleFormat, Source: hashBytes([]byte("other")), Text: []byte("\n")})
+		"a record written under another key": func(string) []byte {
+			return written(t, "another key", preambleRecord{Format: preambleFormat, Text: []byte("\n")})
 		},
-		"a record of another format": func(source string) []byte {
-			return encoded(preambleRecord{Format: preambleFormat - 1, Source: hashBytes([]byte(source)), Text: []byte("\n")})
+		"a record of another format": func(key string) []byte {
+			return written(t, key, preambleRecord{Format: "preamble/v1", Text: []byte("\n")})
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1148,8 +1142,8 @@ func TestAPreambleRecordThatSaysNothingOfItselfIsMadeAgain(t *testing.T) {
 			c.set("CGO_ENABLED", "1")
 			e := engine()
 			e.NeedGraph = false
-			key := store.Key(fmt.Sprint("preamble/v", preambleFormat), "test", hashBytes([]byte(source)))
-			if err := e.Store.Put(context.Background(), key, damaged(source)); err != nil {
+			key := store.Key(preambleFormat, "test", hashBytes([]byte(source)))
+			if err := e.Store.Put(context.Background(), key, damaged(key)); err != nil {
 				t.Fatal(err)
 			}
 			// The record is damaged before the first run, so a run that believes it never learns
@@ -1158,7 +1152,7 @@ func TestAPreambleRecordThatSaysNothingOfItselfIsMadeAgain(t *testing.T) {
 			if len(first["TestN"]) != 64 {
 				t.Fatalf("TestN has no key: %s", first["TestN"])
 			}
-			if err := e.Store.Put(context.Background(), key, damaged(source)); err != nil {
+			if err := e.Store.Put(context.Background(), key, damaged(key)); err != nil {
 				t.Fatal(err)
 			}
 			define("2")
@@ -1175,9 +1169,9 @@ func TestAPreambleRecordThatSaysNothingOfItselfIsMadeAgain(t *testing.T) {
 	}
 }
 
-func mustJSON(t *testing.T, rec preambleRecord) []byte {
+func written(t *testing.T, key string, v any) []byte {
 	t.Helper()
-	b, err := json.Marshal(rec)
+	b, err := encode(envelope{Key: key, Record: v})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1776,11 +1770,7 @@ func TestBazelsCCodeIsKeyedOnlyFromAnAuditedModuleThatNoFileOfTheRepositoryCanSt
 				}
 				checkout.write(name, body)
 			}
-			for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
-				if out, err := exec.Command("git", append([]string{"-C", checkout.dir}, args...)...).CombinedOutput(); err != nil {
-					t.Fatalf("git %v: %v: %s", args, err, out)
-				}
-			}
+			checkout.track()
 			bin := checkout.load(golist.Options{})
 			i := slices.IndexFunc(bin.Packages, func(p *golist.Package) bool { return p.Path == "example.com/third" })
 			saved := auditedC
@@ -1881,11 +1871,7 @@ func TestNativeAssemblyNeedsAnAuditedModuleAndEveryConditionalIncludeMustPass(t 
 			proxy := t.TempDir()
 			module(t, proxy, "v1.0.0", c.files)
 			checkout := newUser(t, proxy, nil)
-			for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
-				if out, err := exec.Command("git", append([]string{"-C", checkout.dir}, args...)...).CombinedOutput(); err != nil {
-					t.Fatalf("git %v: %v: %s", args, err, out)
-				}
-			}
+			checkout.track()
 			bin := checkout.load(golist.Options{})
 			if c.listed {
 				saved := auditedC
@@ -1978,11 +1964,7 @@ func TestTheRepositoryIsListedFromThePackageUnderTestAndGitSaysWhyItCannotBe(t *
 	if err := os.WriteFile(filepath.Join(under, "pkg.go"), []byte("package pkg\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
-		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v: %s", args, err, out)
-		}
-	}
+	(&checkout{t: t, dir: repo}).track()
 	r := &run{e: engine(),
 		bin:    &golist.Binary{Tests: []*golist.Package{{Path: "example.com/fixture/pkg", Dir: under, Own: true}}},
 		states: []*pkgState{{pkg: &golist.Package{Path: "example.com/replaced", Dir: outside, Own: true}}}}
@@ -2033,11 +2015,7 @@ func TestTheAuditReadsWhatTheBinaryCompilesAndWhereTheAssemblerLooks(t *testing.
 			proxy := t.TempDir()
 			module(t, proxy, "v1.0.0", c.files)
 			checkout := newUser(t, proxy, nil)
-			for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
-				if out, err := exec.Command("git", append([]string{"-C", checkout.dir}, args...)...).CombinedOutput(); err != nil {
-					t.Fatalf("git %v: %v: %s", args, err, out)
-				}
-			}
+			checkout.track()
 			bin := checkout.load(golist.Options{})
 			saved := auditedC
 			t.Cleanup(func() { auditedC = saved })
