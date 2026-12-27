@@ -67,7 +67,7 @@ class PlugIn:
         ran = self.ran(unit)
         if ran["ended"] != "done" or ran["complete"] is not True:
             sys.exit(f"{unit}: {ran.get('word')} {ran.get('complete')}")
-        stated = ran["asked"] + [n for part in ran["parts"] for n in part["asked"]]
+        stated = ran["asked"] + [n for part in ran.get("parts", []) for n in part["asked"]]
         facts = [self.facts[n] for n in stated if isinstance(n, int)]
         if not facts:
             sys.exit(f"{unit} asked nothing of the plug-in's own")

@@ -48,6 +48,8 @@ The plug-in puts the files in their places when the compile has ended.
 When its input ends, the plug-in ends at once.
 A `lean` that still runs then writes into its own directory only, and the next plug-in removes it.
 
+A result counts only for the places where its files went, so another `buildDir` or `irDir` in the lakefile compiles everything again.
+
 ## What makes it slow
 
 `LEANPLUG_COUNTS=FILE` appends one line of JSON for each run: how many questions the engine asked, and the time in each step.
@@ -55,14 +57,24 @@ Where threads work side by side, that is the sum of their times.
 
 Lean never changes a value in place once another thread can reach it.
 A table that the server holds is therefore copied whole at each insertion: add to it once for a whole batch, not once for each question.
+Where many threads add to one table, give each a part of its own (`LeanPlug/Index.lean`, and `Numbers` in `LeanPlug/Serve.lean`).
 
 The engine asks a module in the order of its record, and no further than an answer that differs.
 So a record begins with the lists of modules, which a changed import nearly always changes.
 
 ## What it does not do
 
-- A library that is compiled to native code for Lean to load, plug-ins of Lean itself, and `compiler.postponeCompile`: such a module fails here, with that reason.
-- Reuse of single commands in a module that has to compile.
+A module fails here, with the reason, where this plug-in would not build it as `lake build` does:
+
+- its library is compiled to native code for Lean to load, loads plug-ins of Lean itself, or sets `compiler.postponeCompile`;
+- its library or package needs targets that are built first (`needs`, `extraDepTargets`); `needs` may name an `input_file` or an `input_dir`, since the engine asks for what a compile reads there;
+- its package lies outside the project's directory.
+
+It has no reuse of single commands in a module that has to compile.
+
+**What a kept module can miss:** Lean does not write down that a compile read random bytes, and the clock only under `usage.strict`.
+Such a module is kept with the result of its last compile, by this plug-in and by Lake.
+A module that reads one of the variables `PATH`, `LEAN_PATH` and `LD_LIBRARY_PATH` is never kept.
 
 ## Tests
 

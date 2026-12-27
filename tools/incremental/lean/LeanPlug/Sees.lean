@@ -101,14 +101,15 @@ def Records.lookAtNames (r : Records) (cs : Array Contrib) : BaseIO Unit := do
   let (index, held, toolchain) := (← r.memo.index.get, ← r.held.get, ← r.toolchain.get)
   let look (c : Contrib) : Array (Name × Bool) := c.consts.filterMap fun row =>
     if row.kinds &&& 1 != 0 then some (row.name, declaredTwice index held toolchain row.name) else none
-  let looked ← mapSideBySide (runsOf cs 64) fun cs => return cs.flatMap look
+  let looked ← mapSideBySide (runsOf cs) fun cs => return cs.flatMap look
   r.twice.modify fun s => looked.foldl (init := s) fun s names =>
     names.foldl (init := s) fun s (n, two) => if two then s.insert n else s.erase n
 
 /-- For `closureLoads` Lake looks at every name in `memo.duplicated`. It puts a name there also when it indexed one module
 twice, which is so for each module that is imported in two ways. Only names that two modules declare can matter, and only
-those are in the index that Lake keeps for the toolchain (`declarersOf`). So this takes the others out again. -/
-def Records.forgetSingle (r : Records) : BaseIO Unit :=
+those are in the index that Lake keeps for the toolchain (`declarersOf`). So this takes the others out again. `cs` are the
+records that were put into the index since the last time. -/
+def Records.forgetSingle (r : Records) (cs : Array Contrib) : BaseIO Unit :=
   -- Lake adds to both under this lock
   r.memo.indexLock.atomically (m := BaseIO) do
     let index ← r.memo.index.get
@@ -116,7 +117,10 @@ def Records.forgetSingle (r : Records) : BaseIO Unit :=
       let cs := (index.find? (declarerQuestion n).itemKey).getD #[]
       cs[0]?.any fun first => cs.any (·.module != first.module)
     let names ← r.memo.duplicated.get
-    let others := names.fold (init := #[]) fun others n => if two n then others else others.push n
+    -- there are tens of thousands in a large project, and this runs after each compile
+    let new : Array Name := if few < cs.size then names.fold (·.push ·) #[] else
+      cs.flatMap fun c => c.consts.filterMap fun row => if names.contains row.name then some row.name else none
+    let others := new.filter (!two ·)
     unless others.isEmpty do r.memo.duplicated.modify fun names => others.foldl (·.erase ·) names
 
 /-- Puts the records that wait into the index. All that asks it calls this first. -/
@@ -125,8 +129,9 @@ def Records.index (r : Records) : BaseIO Unit := do
   r.lock.atomically (m := BaseIO) do
     let waiting ← r.waiting.get
     if waiting.isEmpty then return
-    r.memo.addViews (waiting.filterMap fun (m, _, new?) => new?.map (m, ·)) slot
-    r.forgetSingle
+    let new := waiting.filterMap fun (m, _, new?) => new?.map (m, ·)
+    r.memo.addViews new slot
+    r.forgetSingle (new.map (·.2.contrib))
     r.lookAtNames <| waiting.flatMap fun (_, old?, new?) => old?.toArray ++ new?.toArray |>.map (·.contrib)
     -- only now, since another thread that finds nothing waiting goes on without the lock
     r.waiting.set #[]
@@ -150,7 +155,7 @@ def Records.keysOf (r : Records) (c : Closure) : BaseIO (Array ModuleKeys) := do
   unless new.isEmpty do
     let keys := new.map named
     (private% Lake.Build.Usage.Answer Lake.Usage.Memo.indexClosure) r.memo {c with modules := new} keys
-    r.forgetSingle
+    r.forgetSingle (new.map (·.loaded.contrib))
     r.indexed.modify fun all => (new.zip keys).foldl (init := all) fun all (cm, keys) =>
       all.alter cm.name fun old => some <| (old.getD #[]).push {contrib := cm.loaded.sha256.hex, as := seenAs cm c.inServer, keys}
   let known ← r.indexed.get
