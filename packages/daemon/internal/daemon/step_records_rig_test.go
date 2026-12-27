@@ -1818,3 +1818,34 @@ func (p stepRecordsPull) answer() string {
 	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"updated_at":%q}`,
 		p.number, state, merged, mergeSHA, mergeable, p.branch, head, repo, base, stepRecordsBase, repo, p.updated.UTC().Format(time.RFC3339))
 }
+
+const closeRefusedLine = "outbox close request refused by Dispatch; its architect is told"
+
+// closeAsAPerson waits for the daemon's request of Dispatch's verified close of the issue, then,
+// where Dispatch did not close it, closes it as a person and relays the close to the daemon.
+func (r *stepRecordsRig) closeAsAPerson(issue string) {
+	t := r.t
+	t.Helper()
+	var shown struct {
+		Status string `json:"status"`
+	}
+	asked := false
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the daemon's request of Dispatch's verified close of "+issue, func() bool {
+		for _, msg := range []string{closeRefusedLine, closeAnsweredLine} {
+			for _, line := range loggedMessages(t, r.logs.String(), msg) {
+				if line["issue"] == issue {
+					asked = true
+				}
+			}
+		}
+		return asked || r.personRead("/api/v1/issues/"+issue, &shown) == nil && shown.Status == record.DoneStatus
+	})
+	if err := r.personRead("/api/v1/issues/"+issue, &shown); err != nil {
+		t.Fatalf("read %s from Dispatch: %v", issue, err)
+	}
+	if shown.Status != record.DoneStatus {
+		var moved createdIssue
+		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": record.DoneStatus}, http.StatusOK, &moved)
+		r.relayIssueEvent(issue, record.DoneStatus, "issue.closed", moved)
+	}
+}

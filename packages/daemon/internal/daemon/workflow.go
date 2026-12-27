@@ -59,6 +59,7 @@ type workflowRuntime struct {
 	alerts                                                  *alertline.Route
 	putProjectController                                    func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	requestClose                                            func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
+	closeState                                              func(context.Context, string) (dispatch.CloseState, error)
 	controllerP0                                            bool
 	recordStore                                             *record.Postgres
 	stateRun                                                string
@@ -229,7 +230,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	}
 	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
 	w := &workflowRuntime{
-		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, requestClose: client.RequestClose, repositories: repos,
+		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, requestClose: client.RequestClose, closeState: client.ReadCloseState, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1),

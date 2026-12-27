@@ -63,7 +63,7 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 		runner.releaseOutsideForTeam = w.releaseExecutingTeamTasks
 	}
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
-	runner.requestClose = w.requestClose
+	runner.requestClose, runner.closeState = w.requestClose, w.closeState
 	if w.stateRun != "" {
 		runner.queueWorkerEvent = w.queueWorkerEvent
 	}

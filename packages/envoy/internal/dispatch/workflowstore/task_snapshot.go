@@ -160,6 +160,24 @@ type TaskPull struct {
 	carriedReceipts []string
 	joinedReceipts  []string
 	landedReceipts  []string
+	joinedMerge     string
+	pendingJoiner   string
+}
+
+// DeliveryMerge is the merge commit that delivers this pull request into its repository's default
+// branch: its own merge where it is protected, otherwise the merge of the pull request it merged
+// through.
+func (p TaskPull) DeliveryMerge() string {
+	if p.Protected {
+		return p.Merge
+	}
+	return p.joinedMerge
+}
+
+// PendingJoiner names the open pull request this one merged through, while that one has no
+// delivering merge of its own.
+func (p TaskPull) PendingJoiner() string {
+	return p.pendingJoiner
 }
 
 type TaskDefect struct {
@@ -733,7 +751,7 @@ func (w *TaskWorkflow) deriveAttempts() {
 		a.Current = slot.selects(a) && slot.ClosedAt == nil
 		pull := w.ReportedPull(a)
 		_, generated := generatedTaskOf(a.TaskKey)
-		a.Delivered = !generated && a.Definition.ProducesWork() && pull != nil && pull.Protected &&
+		a.Delivered = !generated && a.Definition.ProducesWork() && pull != nil && pull.DeliveryMerge() != "" &&
 			pull.holdsReport(a.Report) && !pull.JoinedDeliveryOwed(a.Report)
 	}
 	for i := range w.Attempts {

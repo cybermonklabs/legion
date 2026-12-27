@@ -138,7 +138,12 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, err
 	}
 	if record.OutOfWorkflow(fact.Status) {
-		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
+		ownClose := fact.Status == record.DoneStatus && fact.DaemonActor
+		drop := e.store.DropStatusWrites
+		if ownClose {
+			drop = e.store.DropStatusWritesBesideClose
+		}
+		if err := drop(ctx, tx, issue.Key); err != nil {
 			return intake.Result{}, err
 		}
 		if fact.Status == record.DoneStatus && closedAgain {
@@ -182,7 +187,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 }
 
 func (e *Engine) recordManualRootClose(ctx context.Context, tx pgx.Tx, issue, person string) error {
-	ended, retained, err := e.store.CloseDefectsByPerson(ctx, tx, issue, person, e.now())
+	ended, retained, err := e.store.CloseDefectsAtClose(ctx, tx, issue, person, record.DefectClosedByPerson, e.now())
 	if err != nil {
 		return err
 	}

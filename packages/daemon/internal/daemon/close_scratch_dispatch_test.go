@@ -2,14 +2,19 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -20,13 +25,47 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
+type closeAsks struct {
+	ask     func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
+	answers []string
+}
+
+func (c *closeAsks) request(ctx context.Context, issue string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
+	answer, err := c.ask(ctx, issue, request)
+	var refusal *dispatch.Error
+	switch {
+	case errors.As(err, &refusal):
+		c.answers = append(c.answers, refusal.Code)
+	case err != nil:
+		c.answers = append(c.answers, err.Error())
+	default:
+		c.answers = append(c.answers, answer.Outcome)
+	}
+	return answer, err
+}
+
+func scratchCloses(t *testing.T, baseURL string) *closeAsks {
+	t.Helper()
+	cfg := config.Config{Project: "LEGION", DispatchURL: baseURL, DispatchTokenBroker: true}
+	environ := sharedScratchBroker().withDaemonIdentity(nil)
+	transport, err := settledDispatch(t.Context(), cfg, func(name string) string {
+		value, _ := envValue(environ, name)
+		return value
+	}, quietLogger())
+	if err != nil {
+		t.Fatalf("authenticate the daemon to scratch Dispatch: %v", err)
+	}
+	return &closeAsks{ask: daemonDispatchClient(cfg, transport, "", quietLogger()).RequestClose}
+}
+
+func TestTheDaemonsCloseRequestIsAskedAgainOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
+		shown string
 		close func(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, issue, baseURL string)
 	}{
-		{name: "an architect's close_root", close: architectClosesTheRoot},
+		{name: "an architect's close_root", shown: "in_progress", close: architectClosesTheRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			baseURL, token := startScratchDispatch(t)
@@ -40,37 +79,184 @@ func TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t 
 			client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), act: func() {
 				dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
 			}}
-			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client,
+			closes := scratchCloses(t, baseURL)
+			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, requestClose: closes.request,
 				handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			if err := runner.RunOnce(context.Background()); err != nil {
-				t.Fatalf("run the close: %v", err)
+				t.Fatalf("run the close request: %v", err)
 			}
 
 			if !client.done {
 				t.Fatal("the comment was never made, so nothing overtook the row's read")
 			}
-			if got := dispatchStatusOf(t, baseURL, token, issue); got != "done" {
-				t.Fatalf("Dispatch shows %s at %q, want done: the close read again and wrote", issue, got)
+			if want := []string{dispatch.CloseRevisionStale, "CLOSE_DELIVERY_MISSING"}; !slices.Equal(closes.answers, want) {
+				t.Fatalf("Dispatch answered the close requests %q, want %q: the stale revision asked again at the new one, then Dispatch's own basis judged", closes.answers, want)
+			}
+			if got := dispatchStatusOf(t, baseURL, token, issue); got != tc.shown {
+				t.Fatalf("Dispatch shows %s at %q, want %s: the daemon writes no status, and Dispatch refused the close", issue, got, tc.shown)
 			}
 			if rows := statusRowsOf(t, pool, issue); rows != 0 {
-				t.Fatalf("status rows after the close = %d, want the close's finished", rows)
+				t.Fatalf("status rows after the refused close = %d, want the close finished", rows)
+			}
+			var told int
+			if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = 'close-refused'`,
+				issue, string(record.OutboxKindNotice)).Scan(&told); err != nil || told != 1 {
+				t.Fatalf("close-refused notices queued after the refused close = %d, %v; want the architect's one", told, err)
 			}
 		})
 	}
 }
 
-type failingStatus struct {
-	dispatch.Client
-	failed bool
+// A close the architect's close_root queued in generation 1 is stale once a person has reopened the
+// issue into generation 2: the retry asks Dispatch nothing, the person's in_progress stands, and no
+// status row is left. A close the current generation asks still reaches Dispatch, and the daemon
+// takes Dispatch's close of it from the issue's event.
+func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseAsksNothing(t *testing.T) {
+	t.Parallel()
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	baseURL, token := board.base, board.token
+	issue := createScratchDispatchIssue(t, baseURL)
+	setDispatchStatus(t, baseURL, issue, "in_progress")
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	architectClosesTheRoot(t, pool, records, engine, issue, baseURL)
+
+	reopenTheIssue(t, pool, records, issue)
+	setDispatchStatus(t, baseURL, issue, "in_progress")
+
+	client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	closes := scratchCloses(t, baseURL)
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client,
+		requestClose: closes.request, handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	if err := runner.RunOnce(context.Background()); err != nil {
+		t.Fatalf("run the close of the reopened issue: %v", err)
+	}
+
+	if len(closes.answers) != 0 {
+		t.Fatalf("the close of the run before the reopen asked Dispatch %d times (%q), want none", len(closes.answers), closes.answers)
+	}
+	if got := dispatchStatusOf(t, baseURL, token, issue); got != "in_progress" {
+		t.Fatalf("Dispatch shows %s at %q, want the in_progress the reopen left", issue, got)
+	}
+	if rows := statusRowsOf(t, pool, issue); rows != 0 {
+		t.Fatalf("status rows after the reopen = %d, want the stale close finished having asked nothing", rows)
+	}
+
+	recordScratchProtectedMerge(t, board.database, issue)
+	applied := recordOf(t, pool, records, issue).LastDispatchSeq
+	architectClosesTheCurrentRoot(t, pool, engine, issue)
+	if err := runner.RunOnce(context.Background()); err != nil {
+		t.Fatalf("run the close of the current generation: %v", err)
+	}
+	if want := []string{closedOutcome}; !slices.Equal(closes.answers, want) {
+		t.Fatalf("Dispatch answered the current generation's close %q, want %q", closes.answers, want)
+	}
+	if got := dispatchStatusOf(t, baseURL, token, issue); got != record.DoneStatus {
+		t.Fatalf("Dispatch shows %s at %q after the current close, want done", issue, got)
+	}
+	for _, event := range loggedEventsAfter(t, client, issue, applied) {
+		if event.fact == nil {
+			continue
+		}
+		id := fmt.Sprintf("%s-%d", issue, event.seq)
+		if result, err := intake.ApplyFact(context.Background(), pool, "dispatch", id, event.fact, engine); err != nil || result.Refusal != nil {
+			t.Fatalf("apply %s (%T): refusal %v, error %v", id, event.fact, result.Refusal, err)
+		}
+	}
+	if closed := recordOf(t, pool, records, issue); closed.Status != record.DoneStatus || closed.Generation != 2 {
+		t.Fatalf("after Dispatch's close event %s stands at status %s in generation %d, want done in generation 2", issue, closed.Status, closed.Generation)
+	}
 }
 
-func (d *failingStatus) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
-	d.failed = true
-	return dispatch.Issue{}, &dispatch.Error{Status: http.StatusBadGateway, Code: "BAD_GATEWAY"}
+// A close whose first attempt failed is retried later; once a person has reopened the issue in
+// between, the retry finds the close stale and asks Dispatch nothing over the reopen.
+func TestACloseWhoseAttemptFailedAsksNothingOverAReopen(t *testing.T) {
+	t.Parallel()
+	baseURL, token := startScratchDispatch(t)
+	issue := createScratchDispatchIssue(t, baseURL)
+	setDispatchStatus(t, baseURL, issue, "in_progress")
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	architectClosesTheRoot(t, pool, records, engine, issue, baseURL)
+
+	client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	failing := &closeAsks{ask: func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error) {
+		return dispatch.CloseRecord{}, &dispatch.Error{Status: http.StatusBadGateway, Code: "BAD_GATEWAY"}
+	}}
+	first := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, requestClose: failing.request,
+		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	if err := first.RunOnce(context.Background()); err != nil {
+		t.Fatalf("run the first attempt: %v", err)
+	}
+	if len(failing.answers) != 1 {
+		t.Fatalf("the first attempt asked Dispatch's close %d times, want once", len(failing.answers))
+	}
+	if rows := statusRowsOf(t, pool, issue); rows != 1 {
+		t.Fatalf("status rows after the failed attempt = %d, want the close still waiting for a fresh attempt", rows)
+	}
+	if got := dispatchStatusOf(t, baseURL, token, issue); got != "in_progress" {
+		t.Fatalf("Dispatch shows %s at %q after the failed attempt, want in_progress: nothing was closed", issue, got)
+	}
+
+	reopenTheIssue(t, pool, records, issue)
+	setDispatchStatus(t, baseURL, issue, "in_progress")
+	if _, err := pool.Exec(context.Background(), "update outbox set next_at = now() where issue = $1", issue); err != nil {
+		t.Fatalf("let the row's backoff go: %v", err)
+	}
+
+	closes := scratchCloses(t, baseURL)
+	restarted := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, requestClose: closes.request,
+		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	if err := restarted.RunOnce(context.Background()); err != nil {
+		t.Fatalf("run the close after the restart: %v", err)
+	}
+
+	if len(closes.answers) != 0 {
+		t.Fatalf("the fresh attempt of the close asked Dispatch %d times (%q) over the reopen, want none", len(closes.answers), closes.answers)
+	}
+	if got := dispatchStatusOf(t, baseURL, token, issue); got != "in_progress" {
+		t.Fatalf("Dispatch shows %s at %q, want the in_progress the reopen left", issue, got)
+	}
+	if rows := statusRowsOf(t, pool, issue); rows != 0 {
+		t.Fatalf("status rows after the fresh attempt = %d, want the close finished having asked nothing", rows)
+	}
 }
 
-func (d *failingStatus) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
-	return d.Client.IssueEvent(ctx, key, id)
+// architectClosesTheCurrentRoot applies the architect's close_root to the issue as it stands, so
+// the close request it queues carries the issue's current generation.
+func architectClosesTheCurrentRoot(t *testing.T, pool *store.Pool, engine *workflow.Engine, issue string) {
+	t.Helper()
+	result, err := intake.ApplyFact(context.Background(), pool, "api", "close-current",
+		intake.CloseRoot{Issue: issue, Reason: "the reopened work is done"}, engine)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply the architect's close of the current generation = %+v, %v", result.Refusal, err)
+	}
+}
+
+// recordScratchProtectedMerge records on scratch Dispatch a merge of the issue's own pull request
+// into its repository's protected default branch, the delivery Dispatch's verified close of an
+// issue with no planned task reads.
+func recordScratchProtectedMerge(t *testing.T, database, issue string) {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, database)
+	if err != nil {
+		t.Fatalf("open scratch Dispatch's database: %v", err)
+	}
+	defer conn.Close(ctx)
+	merge, head := strings.Repeat("b", 40), strings.Repeat("a", 40)
+	if _, err := conn.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', $1, '{}', now())`, merge); err != nil {
+		t.Fatalf("record the default branch of acme/widgets on scratch Dispatch: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `insert into pull_request_heads
+		(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, merge_commit_sha, merged_at, attribution_complete)
+		values ('acme/widgets', 42, $1, $2, 'main', 'merged', $3, now(), now(), $4, now(), true)`,
+		head, claim.IssueBranch(issue), issue, merge); err != nil {
+		t.Fatalf("record the merge of %s on scratch Dispatch: %v", issue, err)
+	}
 }
 
 func reopenTheIssue(t *testing.T, pool *store.Pool, records record.Store, issue string) {

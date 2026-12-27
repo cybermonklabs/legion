@@ -432,10 +432,11 @@ func (s *server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
 	var record model.PlanRecord
 	var eventIDs []int64
 	err := q.QueryRow(r.Context(), `
-		select saved->'body' = $4::jsonb, saved->'record',
-		       coalesce(saved->'event_ids', jsonb_build_array(saved->'event_id'))
-		from workflow_nodes, lateral jsonb_extract_path(plan_cancellation_answers, $3::bigint::text) saved
-		where kind = 'plan' and id = $2 and attributes->>'issue' = $1 and saved is not null`, sent.issue, sent.id, sent.version, sent.body).
+		select saved.request_body = $4::jsonb, saved.answer,
+		       coalesce(nullif(saved.event_ids, '{}'::bigint[]), array[saved.event_id])
+		from workflow_plan_cancellation_answers saved
+		join workflow_nodes plan on (plan.kind, plan.id) = (saved.plan_kind, saved.plan_id)
+		where saved.plan_id = $2 and saved.plan_version = $3 and plan.attributes->>'issue' = $1`, sent.issue, sent.id, sent.version, sent.body).
 		Scan(&same, &record, &eventIDs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false
@@ -485,11 +486,9 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 		for _, written := range committed {
 			ids = append(ids, written.ID)
 		}
-		_, err := tx.Exec(ctx, `update workflow_nodes
-			set plan_cancellation_answers = plan_cancellation_answers ||
-			    jsonb_build_object($2::bigint::text, jsonb_build_object('body', $3::jsonb, 'record', $4::jsonb,
-			        'event_id', $5::bigint, 'event_ids', to_jsonb($6::bigint[])))
-			where kind = 'plan' and id = $1`, sent.id, sent.version, sent.body, record, event.ID, ids)
+		_, err := tx.Exec(ctx, `insert into workflow_plan_cancellation_answers
+			(plan_id, plan_version, request_body, answer, event_id, event_ids)
+			values ($1, $2, $3, $4, $5, $6)`, sent.id, sent.version, sent.body, record, event.ID, ids)
 		return err
 	}); err != nil {
 		s.writeHandlerError(w, r, err)

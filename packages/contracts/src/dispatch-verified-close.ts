@@ -83,8 +83,10 @@ export const IssueClosedDispositionSchema = z.object({
 
 /**
  * The payload of `pull_request.finalized`, on the stream of the issue a pull request is attributed
- * to, once per merged or closed state. `protected` is a merge into the repository's default branch
- * with a merge commit; `merge` is empty for a pull request closed unmerged.
+ * to, once per merged or closed state, and once more for that state whenever `protected` changes,
+ * as it does when Dispatch first records the repository's default branch. `protected` is a merge
+ * the pull request itself made into the repository's default branch with a merge commit; `merge` is
+ * empty for a pull request closed unmerged.
  */
 export const PullRequestFinalizedPayloadSchema = z.object({
   repository: key,

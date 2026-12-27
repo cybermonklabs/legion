@@ -109,7 +109,6 @@
 ["TestAnEventOfAWriteInFlightWaitsForItsAnswer"]	300
 ["TestAnEventTakesTheAskerOfTheWriteItIsTheEventOf"]	300
 ["TestAnInFlightWriteBelongsOnlyToItsDaemonPool"]	300
-["TestAnIssueEventCarriesTheWriteIDOfTheWriteThatMadeIt"]	300
 ["TestAnIssueEventDecodesToOneFactInEitherFormOfItsName"]	300
 ["TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter"]	300
 ["TestAnIssueFactAtOrBelowTheAppliedSequenceOfItsUnrecordedIssueIsOutdated"]	300
@@ -156,8 +155,6 @@
 ["TestEveryDispatchReadDecodesEachPriorityField"]	300
 ["TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound"]	300
 ["TestEveryIssueEventKindTheDaemonAdmitsFromCarriesTheResolvedShape"]	300
-["TestFirstStatusChangeIsTheFirstChangeOfTheDaemonOrOfAnotherActor"]	300
-["TestFirstStatusChangeRefusesAnEventItCannotDecode"]	300
 ["TestFixedNamesAreTodaysNamesAndReadNoSelectionRecord"]	300
 ["TestFixedNamesNeverOpenOverAMalformedSentinel"]	300
 ["TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead"]	300
@@ -197,7 +194,6 @@
 ["TestTheIntakeHandlerLimitCoversTheReadsItsWindowBounds"]	300
 ["TestTheListingAndTheDetailCarryTheIssuesPriorityOntoTheFact"]	300
 ["TestTheNakDelayDoublesFromNakDelayToItsCap"]	300
-["TestTheNewestStatusChangeNamesItsStatusAndItsActorsKind"]	300
 ["TestTheNewestStatusChangeOfALogPage"]	300
 ["TestThePlanRefusalsSayWhy"]	300
 ["TestTheProductionScheduleGivesUpBeforeTheStreamDeletesTheMessage"]	300

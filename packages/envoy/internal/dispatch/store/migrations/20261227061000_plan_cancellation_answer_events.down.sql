@@ -1,0 +1,1 @@
+alter table workflow_plan_cancellation_answers drop column event_ids;

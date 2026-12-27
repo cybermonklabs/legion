@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -115,6 +116,28 @@ func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 	if replay := wantStatus(t, "replay the accepted cancellation", put(input), http.StatusOK).Body.String(); replay != first {
 		t.Fatalf("cancellation replay = %s, want original %s", replay, first)
 	}
+	if metadata.Recipients == nil || len(metadata.Recipients.EventIDs) != 2 {
+		t.Fatalf("the accepted cancellation named %+v, want its plan event and its notice event", metadata.Recipients)
+	}
+	planEvents := f.eventCount(t, f.issue.Key, model.PlanRecordedEventType)
+	replay := decodeBody[writeRecipientFields](t, wantStatus(t, "replay the cancellation for its committed ids", put(input), http.StatusOK))
+	if replay.Recipients == nil || !slices.Equal(replay.Recipients.EventIDs, metadata.Recipients.EventIDs) {
+		t.Fatalf("the replay named %+v, want the accepted write's %+v", replay.Recipients, metadata.Recipients)
+	}
+	if _, err := f.database.Pool.Exec(t.Context(),
+		`update workflow_plan_cancellation_answers set event_ids = '{}' where plan_id = $1`, plan); err != nil {
+		t.Fatal(err)
+	}
+	single := decodeBody[writeRecipientFields](t, wantStatus(t, "replay an answer stored before event_ids", put(input), http.StatusOK))
+	if single.Recipients == nil || !slices.Equal(single.Recipients.EventIDs, metadata.Recipients.EventIDs[:1]) {
+		t.Fatalf("the replay of a single-id answer named %+v, want only the plan event %v", single.Recipients, metadata.Recipients.EventIDs[:1])
+	}
+	if again := f.eventCount(t, f.issue.Key, model.PlanRecordedEventType); again != planEvents {
+		t.Fatalf("the replays left %d plan events, want the accepted write's %d", again, planEvents)
+	}
+	if notices := countNotices(); notices != 1 {
+		t.Fatalf("the replays left %d reason notices, want one", notices)
+	}
 	if slot := taskSlotIn(t, f.workflow(t), "review"); !slot.Cancelled || slot.CancelReason == nil || *slot.CancelReason != reason {
 		t.Fatalf("cancelled slot = %+v, want its exact reason", slot)
 	}
@@ -134,13 +157,12 @@ func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 	var messageID, target string
 	var original, cause, noticeEvent int64
 	if err := f.database.Pool.QueryRow(t.Context(), `
-		select m.id::text, m.target, g.source_event, e.id,
-		       (p.plan_cancellation_answers->'0'->>'event_id')::bigint
+		select m.id::text, m.target, g.source_event, e.id, a.event_id
 		from messages m
 		join graph_nodes g on g.kind = 'message' and g.id = m.id::text
 		join events e on e.type = 'message.created' and e.payload->>'id' = m.id::text
-		cross join workflow_nodes p
-		where p.kind = 'plan' and p.id = $1 and m.issue_key is null and strpos(m.body, $2) <> 0
+		cross join workflow_plan_cancellation_answers a
+		where a.plan_id = $1 and a.plan_version = 0 and m.issue_key is null and strpos(m.body, $2) <> 0
 	`, plan, reason).Scan(&messageID, &target, &cause, &noticeEvent, &original); err != nil || original <= 0 || cause != original ||
 		target != "session:"+reviewer.Token {
 		t.Fatalf("notice = %s to %s, caused by event %d, want reviewer %s and cancellation event %d: %v",
