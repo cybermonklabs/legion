@@ -595,7 +595,10 @@ filegroup(
 
 exports_files(
     ["e2e/dispatch-live-stop.sh"],
-    visibility = ["//scripts/e2e/lib:__pkg__"],
+    visibility = [
+        "//packages/envoy/scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
 )
 
 filegroup(
