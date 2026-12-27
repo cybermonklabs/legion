@@ -30,18 +30,16 @@ func CheckNatsAudience(input, audience string) error {
 // TokenWriter is the container that keeps NatsTokenFile holding the task role's identity token for Audience from STS
 // GetWebIdentityToken (envoy-identity sts). It runs as root, since the task's bind volume is root's, and writes the
 // token with mode 0644 for the containers of the image's own user that read it. It is healthy once the token is there,
-// and each container that reads the token starts only then. A service's writer is essential, so a dead writer
-// restarts the task; a one-shot task's is not, so the task ends when its job does.
+// and each container that reads the token starts only then. It is essential, so a dead writer restarts the task.
 type TokenWriter struct {
 	Image, Audience, LogGroup, Region string
-	Essential                         bool
 }
 
 func (w TokenWriter) container() core.Object {
 	return core.Object{
 		{Key: "name", Value: NatsTokenWriterName},
 		{Key: "image", Value: w.Image},
-		{Key: "essential", Value: w.Essential},
+		{Key: "essential", Value: true},
 		{Key: "user", Value: "0"},
 		{Key: "entryPoint", Value: []string{"/usr/local/bin/envoy-identity"}},
 		{Key: "command", Value: []string{"sts", "--audience", w.Audience, "--token-file", NatsTokenFile}},

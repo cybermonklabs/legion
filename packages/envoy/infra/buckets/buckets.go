@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -63,7 +64,44 @@ func Grant() (publish, subscribe []string) {
 		}
 		publish = append(publish, "$JS.SNAPSHOT.RESTORE.KV_"+bucket+".*")
 	}
+	for _, verb := range []string{"INFO", "CREATE"} {
+		publish = append(publish, "$JS.API.STREAM."+verb+".KV_"+topology.PrivateProjectsBucket)
+	}
 	return publish, []string{InboxPrefix + ".>"}
+}
+
+func privateProjects(replicas int) (topology.Store, bool) {
+	declared := topology.Declared()
+	row := slices.IndexFunc(declared, func(store topology.Store) bool {
+		return store.Bucket != nil && store.Bucket.Bucket == topology.PrivateProjectsBucket
+	})
+	if row < 0 {
+		return topology.Store{}, false
+	}
+	declared[row].Bucket.Replicas = replicas
+	return declared[row], true
+}
+
+func bucketStream(bucket string, replicas int, serverVersion string) (nats.StreamConfig, bool) {
+	if bucket != topology.PrivateProjectsBucket {
+		return bus.CopiedBucketStreamConfig(bucket, replicas, serverVersion)
+	}
+	store, ok := privateProjects(replicas)
+	if !ok {
+		return nats.StreamConfig{}, false
+	}
+	return store.Config(), true
+}
+
+func createMissing(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int) (bus.KeyValue, error) {
+	if bucket != topology.PrivateProjectsBucket {
+		return bus.CreateMissingCopiedBucket(ctx, conn, js, bucket, replicas)
+	}
+	store, ok := privateProjects(replicas)
+	if !ok {
+		return bus.KeyValue{}, fmt.Errorf("the topology declares no bucket %s", bucket)
+	}
+	return bus.EnsureKeyValue(ctx, conn, js, store.Bucket)
 }
 
 const recreateRefusal = `envoy-infra buckets recreate: refused: recreate deletes no bucket outside the writer hold, envoy-infra hold,
@@ -88,7 +126,9 @@ const usage = `usage: envoy-infra buckets create|recreate|check --nats URL [opti
 
   create     make every copied bucket (or each --bucket) that is absent, at --replicas copies
              with its own configuration, and take no writer proof: an absent bucket holds no
-             write to lose. A bucket there at those copies with that configuration is present
+             write to lose. --bucket envoy_private_projects makes that bucket too, as the topology
+             declares it; no listener copies it, so a run that names no bucket leaves it out. A
+             bucket there at those copies with that configuration is present
              and left as it is (exit 0); one there with other copies or another configuration
              refuses the run, naming each difference, and nothing is created (exit 1)
   recreate   refused: it deletes no bucket outside the writer hold, envoy-infra hold, which this
@@ -113,7 +153,8 @@ check nothing:
   --inbox-prefix P     the prefix of the run's reply inboxes, which its user must subscribe
                        (default _INBOX_envoy_buckets, the buckets user's; _INBOX. for a
                        listener's user, which subscribes _INBOX.>)
-  --bucket NAME        a copied bucket to act on, repeatable (default: every one, for create)
+  --bucket NAME        a copied bucket to act on, repeatable (default: every one, for create);
+                       create takes envoy_private_projects too
   --replicas N         the copies a bucket is created with, 1 to 5 (default ENVOY_NATS_REPLICAS, else 1)
 
 create sends a request its user's grant refuses again every 5s, for up to 180s from its start, since
@@ -205,6 +246,9 @@ func command(ctx context.Context, clk clock.Clock, args []string, stdout, stderr
 		return 2
 	}
 	for _, bucket := range buckets {
+		if action == "create" && bucket == topology.PrivateProjectsBucket {
+			continue
+		}
 		if _, ok := bus.CopiedBucketConfig(bucket, 1); !ok {
 			stderrf(stderr, "envoy-infra buckets: %s is no bucket a listener copies (%s)\n", bucket, strings.Join(bus.CopiedBuckets(), ", "))
 			return 2
@@ -395,7 +439,7 @@ func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 		}
 		announce(bucket)
 		kv, err := untilGranted(ctx, clk, stderr, deadline, "create KV_"+bucket, func() (bus.KeyValue, error) {
-			return bus.CreateMissingCopiedBucket(ctx, conn, js, bucket, replicas)
+			return createMissing(ctx, conn, js, bucket, replicas)
 		})
 		if err == nil {
 			if kv.CreateConfirmedByServer() {
@@ -515,9 +559,9 @@ func judgeBucket(ctx context.Context, clk clock.Clock, stderr io.Writer, deadlin
 }
 
 func compareBucketConfig(have jetstream.StreamConfig, version, bucket string, replicas int) ([]string, error) {
-	stream, ok := bus.CopiedBucketStreamConfig(bucket, replicas, version)
+	stream, ok := bucketStream(bucket, replicas, version)
 	if !ok {
-		return nil, fmt.Errorf("compare %s: no copied bucket's stream", bucket)
+		return nil, fmt.Errorf("compare %s: this command makes no such bucket", bucket)
 	}
 	want, err := asServed(stream)
 	if err != nil {

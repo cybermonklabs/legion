@@ -27,8 +27,6 @@ type answer struct {
 	life        time.Duration
 }
 
-// fakeSTS answers GetWebIdentityToken as STS's query protocol does, one answer per call in order, the last repeated;
-// an answer with a code is that error.
 type fakeSTS struct {
 	mu      sync.Mutex
 	answers []answer
@@ -82,8 +80,6 @@ func minterOf(t *testing.T, f *fakeSTS, expires time.Time) minter {
 	return minter{client: client, credentials: creds, audience: "envoy-nats", seconds: 3600}
 }
 
-// serve points the AWS SDK of Command at f alone, as a test that puts a fake issuer in place of STS does:
-// AWS_ENDPOINT_URL_STS and static credentials, no shared configuration and no instance metadata.
 func serve(t *testing.T, f *fakeSTS, region string) {
 	t.Helper()
 	server := httptest.NewServer(f)

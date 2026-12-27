@@ -570,8 +570,7 @@ func TestSchemaServesTheAWSSecretsBrokerComponent(t *testing.T) {
 	}
 	require.Equal(t, "string", broker.InputProperties["bootstrapSql"].Type)
 	require.Equal(t, "boolean", broker.InputProperties["retainRolesOnDelete"].Type)
-	for _, output := range []string{"brokerUrl", "kmsKeyArn", "executionRoleArn", "taskRoleArn", "serviceName", "albListenerArn",
-		"authorityEndpoint", "authorityResourceId", "authoritySecurityGroupId"} {
+	for _, output := range []string{"brokerUrl", "kmsKeyArn", "executionRoleArn", "taskRoleArn", "serviceName", "albListenerArn"} {
 		require.Equal(t, "string", broker.Properties[output].Type, output)
 	}
 	require.Equal(t, "array", broker.InputProperties["subnetIds"].Type)
@@ -584,13 +583,13 @@ func TestSchemaServesTheAWSRoleServiceComponent(t *testing.T) {
 	require.True(t, ok, "the schema lists envoy-infra:aws:RoleService")
 	require.True(t, roles.IsComponent)
 	require.ElementsMatch(t, []string{
-		"image", "natsUrls", "natsAudience", "provisionTaskRoleArn", "authorityEndpoint", "authorityResourceId",
-		"authoritySecurityGroupId", "hubFileSystemId", "bucketsSeedSecretArn", "clusterArn", "subnetIds", "securityGroupId",
+		"image", "natsUrls", "natsAudience", "natsServiceNames", "taskRoleArn", "hubServiceArn", "hubFileSystemId", "brokerServiceName",
+		"bucketsSeedSecretArn", "clusterArn", "subnetIds", "securityGroupId",
 	}, roles.RequiredInputs)
 	for name, input := range roles.InputProperties {
 		require.False(t, input.Secret, "%s is not a secret input", name)
 	}
-	for _, output := range []string{"provisionTaskDefinitionArn", "provisionLogGroupName", "natsProvisioned"} {
+	for _, output := range []string{"serviceArn", "taskDefinitionArn", "logGroupName", "provisionTaskDefinitionArn", "provisionLogGroupName", "natsProvisioned"} {
 		require.Equal(t, "string", roles.Properties[output].Type, output)
 	}
 }

@@ -103,9 +103,11 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
   key-value buckets the deployment's operator makes (Listener configuration, below).
 - `compose/single-node.compose.yml` — Envoy on one machine, behind the NATS auth callout: the auth
   service on a Postgres of its own, the token issuer (`envoy-identity issuer`), a JetStream NATS
-  of its own, the one-shot `init`, database and provisioning jobs, and the listener, on a Docker
-  network of its own that publishes only the hub's, the auth service's and the listener's ports, on
-  `127.0.0.1` and below 1024 (422, 930 and 920 by default). `compose/single-node-install.sh`
+  of its own, the one-shot `init`, database and provisioning jobs, the listener, and the role
+  service (`envoy-role-service`), which hands the role messages asked of it on the hub to the
+  listener and keeps nothing. They run on a Docker network of their own that publishes only the
+  hub's, the auth service's and the listener's ports, on `127.0.0.1` and below 1024 (422, 930 and
+  920 by default). `compose/single-node-install.sh`
   prepares the machine once, as root, for the sessions' OS user and the user who starts Dispatch;
   it and `docker compose` run from a copy of `compose/` that only root can write, taken from the
   release that `ENVOY_IMAGE_TAG` names. The site's Envoy page ("Running Envoy on one machine")
@@ -406,6 +408,7 @@ A delivery that changed a record logs `github recorded` with the status's state,
 ### Private projects rollout
 
 The provisioning Job's `envoy-infra topology apply` creates `envoy_private_projects`, and Dispatch binds it and writes project keys and the completion marker `synced` after its writes land.
+On the one-machine setup, the provisioning job makes it with `envoy-infra buckets create --bucket envoy_private_projects`, in the form that the topology declares.
 The services may roll out in any order, but the topology service gets its grant from the auth service, so `envoy-infra topology apply` can create the private-projects row only after the auth service runs this release.
 Rerun an apply that failed on that row before the auth service update.
 The topology apply must succeed before Dispatch can write the list; if it lags, listeners act as before until their first synced listing.

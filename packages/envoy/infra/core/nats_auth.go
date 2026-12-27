@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -406,9 +405,9 @@ func WithPublishDeny(publish *Rules, deny []string) *Rules {
 	return &rules
 }
 
-// ServerConfig is the whole configuration of a hub of one server that the auth callout admits to: the authorization
-// Render writes, then JetStream's sync_interval set to always, since that one server holds the only copy of each store
-// and a write it acknowledged must survive a power loss; and, with PrivateProjects, monitoring on loopback alone.
+// ServerConfig is the whole configuration of a hub of one server: the authorization Render writes; then, with a
+// callout, JetStream's sync_interval set to always, since that one server holds the only copy of each store and a write
+// it acknowledged must survive a power loss; and, with PrivateProjects, monitoring on loopback alone.
 func (a Authorization) ServerConfig(header []string) (string, error) {
 	granted, err := a.validated()
 	if err != nil {
@@ -421,20 +420,18 @@ func (a Authorization) ServerConfig(header []string) (string, error) {
 }
 
 func (a Authorization) serverConfig(header []string) string {
-	config := a.render(header) + jetStreamLines
+	config := a.render(header)
+	if a.Callout != nil {
+		config += jetStreamLines
+	}
 	if a.PrivateProjects {
 		config += privateMonitorLines
 	}
 	return config
 }
 
-// HubFileStoreLimit is the file store limit of a hub of one server, which nats-server takes as given: above the
-// reservation of every store the topology declares, whole, so that no create of one is refused for the limit that
-// nats-server would otherwise set from the free disk.
-const HubFileStoreLimit int64 = 2 << 40
-
-var jetStreamLines = "# one server holds the only copy of each store: a write is on disk before the server acknowledges it\n" +
-	"jetstream {\n  sync_interval: always\n  max_file_store: " + strconv.FormatInt(HubFileStoreLimit, 10) + "\n}\n"
+const jetStreamLines = "# one server holds the only copy of each store: a write is on disk before the server acknowledges it\n" +
+	"jetstream {\n  sync_interval: always\n}\n"
 
 func checkHeader(header []string) error {
 	for i, line := range header {

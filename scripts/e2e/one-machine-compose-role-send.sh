@@ -11,23 +11,27 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
+role_send=TestOneMachineComposeRoleSend
+move=TestOneMachineComposeMove
 cases=(
-  straight-send=straight-send
-  restore=restore
-  durable-write=durable-write
-  running-hub=running-hub
-  callout=callout
-  database-user=database-user
-  token-file=token-file
-  local-user=local-user
-  Postgres=local-user/Postgres
-  Docker-group=local-user/Docker-group
-  port-squat=local-user/port-squat
-  port-refusal=local-user/port-refusal
-  token-scan=local-user/token-scan
-  provisioning-rerun=provisioning-rerun
-  renewal=renewal
-  restart=restart
+  "live-holder=$role_send/live-holder"
+  "no-holder=$role_send/no-holder"
+  "same-id=$role_send/same-id"
+  "both-routes=$role_send/both-routes"
+  "no-listener=$role_send/no-listener"
+  "forged-hand-over=$role_send/forged-hand-over"
+  "running-hub=$role_send/running-hub"
+  "callout=$role_send/callout"
+  "database-user=$role_send/database-user"
+  "provisioning-rerun=$role_send/provisioning-rerun"
+  "standalone-dispatch-credential=$role_send/standalone-dispatch-credential"
+  "private-project=$role_send/private-project"
+  "local-user=$role_send/local-user"
+  "standalone-reconnect=$role_send/standalone-reconnect"
+  "renewal=$role_send/renewal"
+  "restart=$role_send/restart"
+  "move-in-place=$move/move-in-place"
+  "image-alone=$move/image-alone"
 )
 users=(envoy-scenario-session envoy-scenario-probe envoy-scenario-dispatch envoy-single-node)
 groups=(envoy-sessions envoy-dispatch)
@@ -46,10 +50,10 @@ remove_leftovers() {
     docker volume ls -q --filter "label=$label" | xargs -r docker volume rm -f >/dev/null 2>&1 || :
     docker network ls -q --filter "label=$label" | xargs -r docker network rm >/dev/null 2>&1 || :
   done
-  docker image rm "ghcr.io/cybermonklabs/legion/envoy:$project" >/dev/null 2>&1 || :
+  docker image rm "ghcr.io/cybermonklabs/legion/envoy:0.0.0-$project" >/dev/null 2>&1 || :
   [ -n "$made" ] || return 0
   for parent in /srv /var/lib; do
-    sudo -n umount "$parent/$project-setup/tmpfs" >/dev/null 2>&1 || :
+    sudo -n umount "$parent/$project-setup/tmpfs" "$parent/$project-setup/opened/"* >/dev/null 2>&1 || :
     sudo -n rm -rf "$parent/$project-setup" || :
   done
   sudo -n rm -rf "/var/lib/$project" || :
@@ -116,27 +120,28 @@ docker build -f "$root/packages/envoy/docker/Dockerfile" -t "$image" "$root" \
   >"$evidence/envoy-image.log" 2>&1 || fail "the Envoy image of $commit did not build; see envoy-image.log"
 built=$(date +%s)
 echo "the Envoy image built in $((built - started))s"
-postgres_image=$(python3 -c 'import pathlib, re, sys; text = pathlib.Path(sys.argv[1]).read_text(); match = re.search(r"^const Image = \"(ghcr.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64})\"$", text, re.M); sys.exit("testpg.Image has no pinned repository image") if match is None else print(match[1])' "$root/packages/envoy/internal/testpg/testpg.go")
+postgres_image=$(python3 -c 'import pathlib, re, sys; text = pathlib.Path(sys.argv[1]).read_text(); match = re.search(r"name = \"ci_pgvector_textsearch\",\s+digest = \"(sha256:[0-9a-f]{64})\",\s+image = \"(ghcr.io/cybermonklabs/legion/ci)\"", text); sys.exit("no ci_pgvector_textsearch row") if match is None else print(f"{match[2]}@{match[1]}")' "$root/bazel/images/images.MODULE.bazel") ||
+  fail "bazel/images/images.MODULE.bazel pins no ci_pgvector_textsearch image for Dispatch's Postgres"
 
 check=scenario
-echo "running TestOneMachineComposeRoleSend as compose project $project (go-test.json, go-test.stderr)"
+echo "running $role_send and $move as compose project $project (go-test.json, go-test.stderr)"
 tested=0
 (
   cd "$root/packages/envoy"
   ONEMACHINE_ENVOY_IMAGE=$image ONEMACHINE_PROJECT=$project \
     ONEMACHINE_POSTGRES_IMAGE=$postgres_image ONEMACHINE_EVIDENCE_DIR=$evidence \
-    exec go test -tags onemachine -count=1 -timeout 45m -run '^TestOneMachineComposeRoleSend$' -v -json ./internal/singlenodetest/
+    exec go test -tags onemachine -count=1 -timeout 75m -run "^($role_send|$move)\$" -v -json ./internal/singlenodetest/
 ) >"$evidence/go-test.json" 2>"$evidence/go-test.stderr" || tested=$?
 echo "the scenario's go test exited $tested after $(($(date +%s) - built))s"
 
 check=cases
 echo "writing each named case's outcome to cases.tsv"
-python3 - "$evidence/go-test.json" "$evidence/cases.tsv" TestOneMachineComposeRoleSend "${cases[@]}" <<'PY'
+python3 - "$evidence/go-test.json" "$evidence/cases.tsv" "${cases[@]}" <<'PY'
 import json
 import re
 import sys
 
-path, written, parent, cases = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+path, written, cases = sys.argv[1], sys.argv[2], [entry.split("=", 1) for entry in sys.argv[3:]]
 outcomes, output = {}, {}
 with open(path, encoding="utf-8") as events:
     for line in events:
@@ -160,13 +165,12 @@ def said(test):
 
 
 problems, named = [], set()
-print(f"{parent}: {outcomes.get(parent, 'missing')}")
-if outcomes.get(parent) == "fail":
-    sys.stdout.write("".join(output.get(parent, [])))
+for parent in dict.fromkeys(test.split("/", 1)[0] for _, test in cases):
+    print(f"{parent}: {outcomes.get(parent, 'missing')}")
+    if outcomes.get(parent) == "fail":
+        sys.stdout.write("".join(output.get(parent, [])))
 with open(written, "w", encoding="utf-8") as table:
-    for entry in cases:
-        case, subtest = entry.split("=", 1)
-        test = f"{parent}/{subtest}"
+    for case, test in cases:
         named.add(test)
         outcome = outcomes.get(test, "missing")
         why = said(test) if outcome == "skip" else ""

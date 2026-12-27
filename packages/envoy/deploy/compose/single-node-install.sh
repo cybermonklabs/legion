@@ -9,9 +9,9 @@ usage: sudo single-node-install.sh --sessions-user <user> --dispatch-user <user>
 Run it as root, through sudo, from a copy of the compose directory that only root and the user who
 starts Dispatch can write (the release's packages/envoy/deploy/compose copied into, for example,
 /opt/envoy-single-node), once before the first `docker compose -f single-node.compose.yml up`
-there, and again after you change the machine's users or ports. It needs the env file (.env beside
-this script unless --env-file names another) to set ENVOY_IMAGE_TAG, the release the copy came
-from.
+there, and again after you change the machine's users or ports or copy another release. It needs the
+env file (.env beside this script unless --env-file names another) to set ENVOY_IMAGE_TAG, the one
+release that every Envoy program of the setup runs and that the copy came from.
 
 It reserves the setup's uid, the system user envoy-single-node with a group of its own, other than
 the uid of the image's user envoy, which Dispatch's container runs as. It makes the group
@@ -38,6 +38,8 @@ It refuses, before it changes anything:
   - a run that is not root's;
   - a Docker Engine that runs rootless or with a user-namespace remap (docker info's security
     options), since a container's uid would then be another host uid;
+  - an ENVOY_IMAGE_TAG that is neither a release version nor a full commit, such as latest, which can
+    move to a release that this copy of the compose directory does not match;
   - a published port (NATS_PORT, ENVOY_BROKER_PORT, ENVOY_LISTENER_PORT, from the env file or
     their defaults 422, 930 and 920) at or above net.ipv4.ip_unprivileged_port_start, where any
     local user could take the port while its service is down;
@@ -127,11 +129,11 @@ setting_of() {
 }
 image_tag=$(setting_of ENVOY_IMAGE_TAG)
 [ -n "$image_tag" ] || fail "$env_file sets no ENVOY_IMAGE_TAG, and the image's envoy uid is read from that image"
+[[ $image_tag =~ ^([0-9a-f]{40}|[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)(@sha256:[0-9a-f]{64})?$ ]] ||
+  fail "$env_file sets ENVOY_IMAGE_TAG to $image_tag, which names no release: set the release version or the full commit that this copy of the compose directory came from"
 envoy_uid=$(docker run --rm --entrypoint id "ghcr.io/cybermonklabs/legion/envoy:$image_tag" -u) ||
   fail "could not read the uid of the user envoy in ghcr.io/cybermonklabs/legion/envoy:$image_tag"
 
-# A container off the host's network reads its own namespace's value, which Docker sets to 0, so the
-# value is read where the published ports are bound: on the host's network.
 unprivileged=$(docker run --rm --network host --entrypoint cat "ghcr.io/cybermonklabs/legion/envoy:$image_tag" /proc/sys/net/ipv4/ip_unprivileged_port_start) ||
   fail "could not read the host's net.ipv4.ip_unprivileged_port_start, below which only root binds a port, through ghcr.io/cybermonklabs/legion/envoy:$image_tag on the host's network"
 [[ $unprivileged =~ ^[0-9]+$ ]] || fail "net.ipv4.ip_unprivileged_port_start is $unprivileged, which is no port"

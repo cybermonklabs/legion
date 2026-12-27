@@ -57,17 +57,8 @@ const (
 	readyBound         = 5 * time.Minute
 )
 
-// installParents are where the proof may make its copy of the compose directory, in order. The
-// install script refuses a copy that any user other than root can write, itself or through a
-// directory above it, and a hosted runner's /opt is mode 0777. /srv is root's own 0755 directory on
-// Ubuntu; /var/lib holds the state directory, which the install script checks by the same rule.
-// scripts/e2e/one-machine-compose-role-send.sh removes <parent>/<project>-setup under each after a
-// killed test.
 var installParents = []string{"/srv", "/var/lib"}
 
-// onlyRootWrites says why dir, or a directory above it, is no place for the copy: a symlink, an
-// owner other than root, a group or other write bit, or no search bit for the session and the
-// probe, which run bun and the bundle from it.
 func onlyRootWrites(dir string) error {
 	for path := dir; ; path = filepath.Dir(path) {
 		info, err := os.Lstat(path)
@@ -112,6 +103,7 @@ type scenario struct {
 	composeFile   string
 	envFile       string
 	override      string
+	release       string
 	envoyImage    string
 	stateDir      string
 	socketDir     string
@@ -129,6 +121,8 @@ type scenario struct {
 	dispatchEnd   time.Time
 	dispatchOld   string
 	dispatchIssue string
+	projects      []string
+	evidenceOf    string
 }
 
 type composeConfig struct {
@@ -251,7 +245,7 @@ func exitCode(err error) int {
 	return 0
 }
 
-func bringUp(t *testing.T) *scenario {
+func prepare(t *testing.T) *scenario {
 	t.Helper()
 	source := os.Getenv(envoyImageVariable)
 	if source == "" {
@@ -280,15 +274,18 @@ func bringUp(t *testing.T) *scenario {
 	if project == "" {
 		project = "onemachine-" + word(t)
 	}
+	release := "0.0.0-" + project
 	work := t.TempDir()
 	s := &scenario{
 		project:    project,
 		root:       installRoot(t, project),
 		stateDir:   "/var/lib/" + project,
 		override:   filepath.Join(work, "override.json"),
-		envoyImage: envoyRepository + ":" + project,
+		release:    release,
+		envoyImage: envoyRepository + ":" + release,
 		checkout:   filepath.Clean(filepath.Join(here, "..", "..", "..", "..")),
 		started:    time.Now(),
+		projects:   []string{},
 	}
 	s.composeDir, s.binDir = s.root+"/compose", s.root+"/bin"
 	s.composeFile, s.envFile = s.composeDir+"/single-node.compose.yml", s.composeDir+"/.env"
@@ -298,11 +295,9 @@ func bringUp(t *testing.T) *scenario {
 		t.Fatalf("bun build session.ts (after bun install in this checkout): %v\n%s%s", err, stdout, stderr)
 	}
 	env := filepath.Join(work, "env")
-	require.NoError(t, os.WriteFile(env, fmt.Appendf(nil, "ENVOY_IMAGE_TAG=%s\nENVOY_MACHINE_ID=%s\n", project, machineID), 0o600))
+	require.NoError(t, os.WriteFile(env, fmt.Appendf(nil, "ENVOY_IMAGE_TAG=%s\nENVOY_MACHINE_ID=%s\n", release, machineID), 0o600))
 
 	t.Cleanup(func() {
-		// An account is removed only where getent finds it, so a bring-up that stopped before the
-		// install script made the setup's user logs no failure of removing it.
 		type removal struct {
 			database, name string
 			args           []string
@@ -344,7 +339,11 @@ func bringUp(t *testing.T) *scenario {
 	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0755", bunPath, s.binDir+"/bun")
 	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0644", bundle, s.binDir+"/session.js")
 	mustDocker(t, "tag", source, s.envoyImage)
+	return s
+}
 
+func (s *scenario) installSetup(t *testing.T) {
+	t.Helper()
 	installed, stderr, err := s.install(s.stateDir)
 	t.Logf("sudo single-node-install.sh:\n%s%s", installed, stderr)
 	require.NoError(t, err, "the install script refused the installation")
@@ -391,6 +390,10 @@ func bringUp(t *testing.T) *scenario {
 			}
 		}
 	})
+}
+
+func (s *scenario) up(t *testing.T) {
+	t.Helper()
 	if stdout, stderr, err := s.composeRun(upBound, "up", "-d", "--wait", "--wait-timeout", strconv.Itoa(int(upBound/time.Second))); err != nil {
 		listed, _, _ := s.composeRun(commandBound, "ps", "-a")
 		t.Fatalf("docker compose up --wait: %v\n%s%s\n%s", err, stdout, stderr, listed)
@@ -399,7 +402,18 @@ func bringUp(t *testing.T) *scenario {
 	for service, c := range s.containers(t) {
 		s.ids[service] = c.ID
 	}
+}
 
+func (s *scenario) set(t *testing.T, name, value string) {
+	t.Helper()
+	staged := filepath.Join(t.TempDir(), "env")
+	require.NoError(t, os.WriteFile(staged, []byte(mustSudo(t, "cat", s.envFile)+"\n"+name+"="+value+"\n"), 0o600))
+	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0644", staged, s.envFile)
+}
+
+func (s *scenario) bringUp(t *testing.T) {
+	t.Helper()
+	s.up(t)
 	home := "/home/" + sessionsUser
 	signer := s.startSession(t)
 	var signedIn struct {
@@ -409,7 +423,6 @@ func bringUp(t *testing.T) *scenario {
 	signer.stop(t)
 	require.True(t, strings.HasPrefix(signedIn.Path, home+"/"), "the sign-in record %s is outside the sessions' user's home", signedIn.Path)
 	s.signInPath = signedIn.Path
-	return s
 }
 
 func (s *scenario) install(stateDir string) (string, string, error) {
@@ -558,18 +571,21 @@ func (s *scenario) psqlAs(volume, user, database, query string) (string, error) 
 
 func (s *scenario) waitReady(t *testing.T, bound time.Duration, what string) {
 	t.Helper()
-	ready := s.listenerURL(t, "/readyz")
 	client := http.Client{Timeout: 10 * time.Second}
-	if !testwait.Holds(bound, time.Second, func() bool {
-		answer, err := client.Get(ready)
+	ready := func(url string) bool {
+		answer, err := client.Get(url)
 		if err != nil {
 			return false
 		}
 		_ = answer.Body.Close()
 		return answer.StatusCode == http.StatusOK
+	}
+	if !testwait.Holds(bound, time.Second, func() bool {
+		role := s.containers(t)["role-service"].NetworkSettings.Networks[s.network()].IPAddress
+		return role != "" && ready("http://"+role+":9040/readyz") && ready(s.listenerURL(t, "/readyz"))
 	}) {
 		listed, _, _ := s.composeRun(commandBound, "ps", "-a")
-		t.Fatalf("the listener's /readyz did not answer 200 within %s %s:\n%s", bound, what, listed)
+		t.Fatalf("the listener's and the role service's /readyz did not both answer 200 within %s %s:\n%s", bound, what, listed)
 	}
 }
 
@@ -629,15 +645,10 @@ func (b *syncBuffer) String() string {
 	return b.buffer.String()
 }
 
-// start runs session.js as user in a session of its own (setsid), so its pid is its process
-// group's and stop can kill it and every find it started without touching another process of that
-// user, such as another case's session. The process stops when t ends.
 func (s *scenario) start(t *testing.T, user string, env []string) *process {
 	t.Helper()
 	args := []string{"-n", "-u", user, "--", "/usr/bin/setsid", "-w", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0", "DO_NOT_TRACK=1"}
 	args = append(append(args, env...), s.binDir+"/bun", s.binDir+"/session.js")
-	// The channel holds a reply that arrives after its op timed out, so the reader never blocks
-	// and the process's exit is always seen.
 	p := &process{user: user, cmd: exec.Command("sudo", args...), replies: make(chan string, 16), exited: make(chan struct{})}
 	var err error
 	p.stdin, err = p.cmd.StdinPipe()
@@ -674,8 +685,6 @@ func (s *scenario) startAs(t *testing.T, user string, env ...string) *process {
 	return s.start(t, user, append([]string{"HOME=/home/" + user}, env...))
 }
 
-// startSession starts a session process of the sessions' user for t alone, so a case that fails
-// leaves the next case's session whole.
 func (s *scenario) startSession(t *testing.T) *process {
 	t.Helper()
 	return s.start(t, sessionsUser, s.sessionEnv(t))
@@ -746,7 +755,7 @@ func (s *scenario) evidence(t *testing.T, name string, value any) {
 	require.NotEmpty(t, dir, "ONEMACHINE_EVIDENCE_DIR names no evidence directory")
 	data, err := json.MarshalIndent(value, "", "  ")
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, name), append(data, '\n'), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, s.evidenceOf+name), append(data, '\n'), 0o600))
 }
 
 func freePort(t *testing.T) string {
@@ -762,7 +771,7 @@ func (s *scenario) dispatchCompose(bound time.Duration, args ...string) (string,
 	return command(nil, bound, "sudo", append([]string{
 		"-n", "-u", dispatchUser, "--", "/usr/bin/env", "-i", "PATH=" + os.Getenv("PATH"),
 		"HOME=/home/" + dispatchUser, "COMPOSE_PROJECT_NAME=" + s.project + "-dispatch",
-		"ENVOY_IMAGE_TAG=" + s.project,
+		"ENVOY_IMAGE_TAG=" + s.release,
 		"COMPOSE_ENV_FILES=" + s.root + "/packages/envoy/deploy/compose/.env",
 		"BUILDKIT_PROGRESS=plain",
 	}, args...)...)
@@ -770,7 +779,7 @@ func (s *scenario) dispatchCompose(bound time.Duration, args ...string) (string,
 
 func (s *scenario) dispatchContainer(t *testing.T) container {
 	t.Helper()
-	require.NotEmpty(t, s.dispatchID, "token-file did not start Dispatch through up-dispatch.sh")
+	require.NotEmpty(t, s.dispatchID, "Dispatch was not started through up-dispatch.sh")
 	var inspected []container
 	require.NoError(t, json.Unmarshal([]byte(mustDocker(t, "inspect", s.dispatchID)), &inspected))
 	require.Len(t, inspected, 1)
@@ -806,7 +815,7 @@ func (s *scenario) startDispatch(t *testing.T) {
 	t.Helper()
 	require.Empty(t, s.dispatchID, "Dispatch must start only once")
 	pgImage := os.Getenv("ONEMACHINE_POSTGRES_IMAGE")
-	require.True(t, strings.HasPrefix(pgImage, ciRepository+"@sha256:"), "ONEMACHINE_POSTGRES_IMAGE must name testpg.Image's pinned repository image")
+	require.True(t, strings.HasPrefix(pgImage, ciRepository+"@sha256:"), "ONEMACHINE_POSTGRES_IMAGE must name the repository's pinned ci_pgvector_textsearch image")
 	require.NotEmpty(t, os.Getenv("ONEMACHINE_EVIDENCE_DIR"), "ONEMACHINE_EVIDENCE_DIR names no evidence directory")
 	password := word(t) + word(t) + word(t) + word(t)
 	s.dispatchAuth = word(t) + word(t) + word(t) + word(t)
@@ -854,7 +863,7 @@ func (s *scenario) startDispatch(t *testing.T) {
 	refusal := stdout + stderr
 	built := strings.TrimSpace(mustDocker(t, "image", "inspect", "-f", "{{json .RootFS.Layers}}", s.envoyImage))
 	stdout, stderr, err = s.dispatchCompose(upBound, script)
-	logPath := filepath.Join(os.Getenv("ONEMACHINE_EVIDENCE_DIR"), "dispatch-up.log")
+	logPath := filepath.Join(os.Getenv("ONEMACHINE_EVIDENCE_DIR"), s.evidenceOf+"dispatch-up.log")
 	require.NoError(t, os.WriteFile(logPath, []byte(stdout+stderr), 0o600))
 	require.NoError(t, err, "up-dispatch.sh as %s refused the installed directories; see dispatch-up.log", dispatchUser)
 	s.dispatchID = strings.TrimSpace(mustDocker(t, "ps", "-aq",
@@ -898,4 +907,10 @@ func (s *scenario) startDispatch(t *testing.T) {
 	}, &issue)
 	require.NotEmpty(t, issue.Key)
 	s.dispatchIssue = issue.Key
+}
+
+func (s *scenario) stopDispatch(t *testing.T) {
+	t.Helper()
+	mustDocker(t, "rm", "-f", "-v", s.dispatchID, s.dispatchPG)
+	s.dispatchID, s.dispatchPG = "", ""
 }

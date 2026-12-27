@@ -40,6 +40,7 @@ const (
 	NATSConsumerAge       NATSServiceKind = natsgrant.KindConsumerAge
 	NATSConsumerDrill     NATSServiceKind = natsgrant.KindConsumerDrill
 	NATSCaptureRead       NATSServiceKind = natsgrant.KindCaptureRead
+	NATSRoleService       NATSServiceKind = natsgrant.KindRoleService
 )
 
 var natsServiceMachines = map[NATSServiceKind]bool{
@@ -47,7 +48,7 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSIntakeReceiver: false, NATSDaemon: false, NATSMeasure: false, NATSJSRead: false,
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
 	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
-	NATSConsumerDrill: false, NATSCaptureRead: false,
+	NATSConsumerDrill: false, NATSCaptureRead: false, NATSRoleService: false,
 }
 
 func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
@@ -83,6 +84,8 @@ func (s NATSService) User() string {
 		return natscred.StepDownUser
 	case NATSCaptureRead:
 		return string(NATSCaptureRead)
+	case NATSRoleService:
+		return natscred.RoleServiceUser
 	default:
 		return natscred.ServiceUser
 	}
@@ -113,6 +116,7 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 	type asked struct{ user, account string }
 	seen := map[asked]string{}
 	kinds := map[NATSServiceKind]string{}
+	senders := map[string]string{}
 	for _, text := range strings.Fields(raw) {
 		entry, err := parseNATSService(text, identities)
 		if err != nil {
@@ -127,6 +131,12 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 		if other, twice := kinds[entry.Kind]; twice && onlyOne(entry.Kind) {
 			return nil, fmt.Errorf("%s lists a second %s entry, %q, beside %q; a deployment has one %s identity, so list one", NATSServicesVariable, entry.Kind, text, other, entry.Kind)
 		}
+		if entry.sendsToRoles() {
+			if other, twice := senders[entry.Name()]; twice {
+				return nil, fmt.Errorf("%s names the %s identity %q in both %q and %q; a role send names its sender by that identity alone, so each account would send as the other: give each its own", NATSServicesVariable, entry.Kind, entry.MachineID, other, text)
+			}
+			senders[entry.Name()] = text
+		}
 		for _, user := range users {
 			seen[asked{user, entry.Account.Address}] = text
 		}
@@ -136,9 +146,13 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 	return services, nil
 }
 
+func (s NATSService) sendsToRoles() bool {
+	return s.MachineID != "" && (s.Kind == NATSDispatch || s.Kind == NATSDaemon)
+}
+
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe and the account %s, got %q", NATSServicesVariable, strings.Join(boot.AccountForms(), " or "), text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, role-service, operator or probe and the account %s, got %q", NATSServicesVariable, strings.Join(boot.AccountForms(), " or "), text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -155,18 +169,23 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 	if !known {
 		return NATSService{}, form()
 	}
-	if requiresMachine {
-		if machineID == noMachineID {
-			return NATSService{}, fmt.Errorf("%s entry %q names no machine id, which the %s grant is built for", NATSServicesVariable, text, entry.Kind)
-		}
+	switch {
+	case requiresMachine && machineID == noMachineID:
+		return NATSService{}, fmt.Errorf("%s entry %q names no machine id, which the %s grant is built for", NATSServicesVariable, text, entry.Kind)
+	case requiresMachine || entry.Kind == NATSDaemon && machineID != noMachineID:
 		if !natsgrant.ServiceMachineID(machineID) {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that is empty or holds a wildcard, a space or a control character", NATSServicesVariable, text)
 		}
 		if err := bus.CheckListenerMachineID(machineID); err != nil {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that %w", NATSServicesVariable, text, err)
 		}
+		if entry.Kind == NATSDaemon {
+			if _, err := natsgrant.RoleDaemon(machineID); err != nil {
+				return NATSService{}, fmt.Errorf("%s entry %q names a daemon identity that no role send can name; write one subject token, or - for a daemon that sends to no role service: %w", NATSServicesVariable, text, err)
+			}
+		}
 		entry.MachineID = machineID
-	} else if machineID != noMachineID {
+	case machineID != noMachineID:
 		return NATSService{}, fmt.Errorf("%s entry %q names a machine id, which a %s's grant does not take; write -", NATSServicesVariable, text, entry.Kind)
 	}
 	switch {
@@ -184,6 +203,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 		switch entry.Kind {
 		case NATSIntakeReceiver:
 			return NATSService{}, fmt.Errorf("%s entry %q scopes the receiver to exchange projects; its stores span all projects, so write *", NATSServicesVariable, text)
+		case NATSRoleService:
+			return NATSService{}, fmt.Errorf("%s entry %q scopes the role service to exchange projects; it passes on every project's role sends, so write *", NATSServicesVariable, text)
 		case NATSMeasure:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the measurement job to its exchange projects, which its grant cannot be held to: it reads a KV bucket and no project's messages, so write *", NATSServicesVariable, text)
 		case NATSJSRead:

@@ -10,7 +10,7 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
-cases=(straight-send restore durable-write database-user callout principal Dispatch-credential renewal running-hub)
+cases=(live-holder no-holder same-id both-routes no-listener private-project forged-hand-over running-hub aws-identity aws-webhook container-restart renewal)
 run=$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')
 image=
 check=prerequisites
@@ -57,12 +57,25 @@ docker build -f "$root/packages/envoy/docker/Dockerfile" --build-arg "LEGION_COM
 built=$(date +%s)
 echo "the Envoy image built in $((built - started))s"
 
+check=postgres-image
+postgres_image=$(python3 - "$root/bazel/images/images.MODULE.bazel" <<'PY'
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as pins:
+    row = re.search(r'name = "ci_pgvector_textsearch",\s*digest = "(sha256:[0-9a-f]{64})",\s*image = "([^"]+)"', pins.read())
+if row is None:
+    sys.exit(f"{sys.argv[1]} pins no ci_pgvector_textsearch")
+print(f"{row[2]}@{row[1]}")
+PY
+) || fail "no PostgreSQL image to run"
+
 check=scenario
 echo "running TestAwsRenderedRoleSend (go-test.json, go-test.stderr)"
 tested=0
 (
   cd "$root/packages/envoy/infra"
-  AWS_SCENARIO_ENVOY_IMAGE=$image AWS_SCENARIO_RUN=$run TESTCONTAINERS_RYUK_DISABLED=true \
+  AWS_SCENARIO_ENVOY_IMAGE=$image AWS_SCENARIO_POSTGRES_IMAGE=$postgres_image AWS_SCENARIO_RUN=$run TESTCONTAINERS_RYUK_DISABLED=true \
     exec go test -tags aws_scenario -count=1 -timeout 50m -run '^TestAwsRenderedRoleSend$' -json ./aws/
 ) >"$evidence/go-test.json" 2>"$evidence/go-test.stderr" || tested=$?
 echo "the scenario's go test exited $tested after $(($(date +%s) - built))s"

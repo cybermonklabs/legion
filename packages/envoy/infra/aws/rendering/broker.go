@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -49,22 +51,29 @@ type BrokerNats struct {
 // and its task role, which its STS identity token names in its principal_id claim.
 type NatsService struct{ Kind, MachineID, RoleArn string }
 
-// NatsServiceKinds are the kinds an AWS service's entry takes, each true where it names a machine.
-var NatsServiceKinds = map[string]bool{"listener": true, "dispatch": true, "topology": false}
+var natsServiceKinds = map[string]bool{
+	natsgrant.KindListener: true, natsgrant.KindWebhookListener: true, natsgrant.KindDispatch: true, natsgrant.KindRoleService: false,
+}
 
 var roleARN = regexp.MustCompile(`^arn:aws:iam::[0-9]{12}:role/([A-Za-z0-9+.@_-]+/)*[A-Za-z0-9+.@_-]{1,64}$`)
 
 // CheckNatsService refuses, naming input, an entry of a kind no AWS service takes, a machine id where the kind
-// takes none, and a missing machine id or one no BROKER_NATS_SERVICES entry takes where it takes one.
+// takes none, a missing machine id or one no BROKER_NATS_SERVICES entry takes where it takes one, and a machine id of
+// Dispatch's that is no token of a role send's subject.
 func CheckNatsService(input, kind, machine string) error {
-	onMachine, known := NatsServiceKinds[kind]
+	onMachine, known := natsServiceKinds[kind]
 	switch {
 	case !known:
-		return core.InputErrorf(input, "%s.kind %q is no kind an AWS service takes: listener, dispatch or topology", input, kind)
+		return core.InputErrorf(input, "%s.kind %q is no kind an AWS service takes: listener, webhook-listener, dispatch or role-service", input, kind)
 	case !onMachine && machine != "":
 		return core.InputErrorf(input, "%s names machine id %q, and a %s entry takes none", input, machine, kind)
 	case onMachine && (!natsgrant.ServiceMachineID(machine) || bus.CheckListenerMachineID(machine) != nil):
 		return core.InputErrorf(input, "%s names the machine id %q, which no BROKER_NATS_SERVICES entry takes", input, machine)
+	}
+	if kind == natsgrant.KindDispatch {
+		if _, err := native.RoleSendSubject(native.RoleCallerDispatch, machine, ""); err != nil {
+			return core.InputErrorf(input, "%s names the machine id %q, by which Dispatch cannot send to a role: %w", input, machine, err)
+		}
 	}
 	return nil
 }
@@ -88,9 +97,44 @@ func NatsServicesSetting(services []NatsService) (string, error) {
 			return "", core.InputErrorf(input, "%s names the role natsServices[%d] names: give each service a task role of its own", input, other)
 		}
 		seen[s.RoleArn] = i
-		entries[i] = s.Kind + "/" + cmp.Or(s.MachineID, "-") + "/*=" + s.RoleArn
+		entries[i] = s.name() + "/*=" + s.RoleArn
 	}
 	return strings.Join(entries, " "), nil
+}
+
+// NatsServiceNames is each of services as <kind>/<machine id>, with - for a kind that takes no machine id. It refuses,
+// naming natsServices[i], a second listener of one machine id, whatever its kind: the two would share their durables.
+func NatsServiceNames(services []NatsService) ([]string, error) {
+	names := make([]string, len(services))
+	listeners := map[string]int{}
+	for i, s := range services {
+		names[i] = s.name()
+		if s.Kind != natsgrant.KindListener && s.Kind != natsgrant.KindWebhookListener {
+			continue
+		}
+		input := fmt.Sprintf("natsServices[%d]", i)
+		if other, twice := listeners[s.MachineID]; twice {
+			return nil, core.InputErrorf(input, "%s names the machine id %q, which natsServices[%d] names: one listener serves a machine id", input, s.MachineID, other)
+		}
+		listeners[s.MachineID] = i
+	}
+	return names, nil
+}
+
+func (s NatsService) name() string { return s.Kind + "/" + cmp.Or(s.MachineID, "-") }
+
+// CheckNatsListener refuses a listener that signs in through the auth service as a kind that its webhooks do not take:
+// the hub lets a webhook-listener alone publish GitHub's and CI's messages. names are the auth service's
+// NatsServiceNames.
+func CheckNatsListener(machine string, webhooks, names []string) error {
+	kind := natsgrant.KindListener
+	if slices.Contains(webhooks, "github") {
+		kind = natsgrant.KindWebhookListener
+	}
+	if slices.Contains(names, kind+"/"+machine) {
+		return nil
+	}
+	return core.InputErrorf("natsServiceNames", "natsServiceNames %q holds no %s/%s: a listener with webhooks %q signs in as the kind %s, and the hub refuses GitHub's messages from any other; give its entry of aws:SecretsBroker's natsServices that kind", names, kind, machine, webhooks, kind)
 }
 
 // CheckStsIssuer refuses, naming input, an issuer URL the auth service cannot read keys from: not https, or holding a

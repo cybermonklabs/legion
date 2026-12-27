@@ -7,7 +7,7 @@
 # must fail: TestTheNatsServiceHoldsNoHubRefusal/every-subject
 --- a/packages/envoy/infra/aws/natsservice.go
 +++ b/packages/envoy/infra/aws/natsservice.go
-@@ -467,6 +467,11 @@
+@@ -410,6 +410,11 @@
  	configPath := ""
  	if args.Authorization != nil {
  		authorization, configPath = args.Authorization.core(), *args.ConfigPath
@@ -16,6 +16,6 @@
 +				return rendering.Launch{}, core.InputErrorf("authorization", "authorization: users[%d]: its publish rules admit %v", i, admitted)
 +			}
 +		}
- 	}
- 	serverArgs := args.ServerArgs
- 	if serverArgs == nil {
+ 		if args.BucketsNkey != "" {
+ 			user := buckets.HubUser(args.BucketsNkey)
+ 			user.HasSeed = true

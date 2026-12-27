@@ -194,11 +194,6 @@ authorization {
 }
 # example-sessions: a client presenting no credential becomes this user
 no_auth_user: "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5"
-# one server holds the only copy of each store: a write is on disk before the server acknowledges it
-jetstream {
-  sync_interval: always
-  max_file_store: 2199023255552
-}
 ' > /tmp/n.conf; exec nats-server --config /tmp/n.conf -js`
 
 func TestRenderNatsStartScriptWithACallout(t *testing.T) {
@@ -227,11 +222,13 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 			`    xkey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL"`+"\n"+
 			"  }\n"+
 			"}\n", 1)
-		want = strings.Replace(want, "\n# one server holds", "\n"+
+		want = strings.Replace(want, "\n' > /tmp/n.conf", "\n"+
 			`# a replica of the auth service that answers nothing is dropped from the callout'"'"'s queue group within 80 s`+"\n"+
 			`ping_interval: "20s"`+"\n"+
 			"ping_max: 2\n"+
-			"# one server holds", 1)
+			"# one server holds the only copy of each store: a write is on disk before the server acknowledges it\n"+
+			"jetstream {\n  sync_interval: always\n}\n"+
+			"' > /tmp/n.conf", 1)
 		if stdout != want {
 			t.Errorf("stdout:\n%s\nwant:\n%s", stdout, want)
 		}

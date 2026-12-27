@@ -1,20 +1,13 @@
 package aws
 
 import (
-	"crypto/sha256"
-	_ "embed"
-	"encoding/hex"
 	"fmt"
 
-	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/core"
 )
-
-//go:embed secretsbroker_authority.sql
-var authorityBootstrapSQL string
 
 func (s *brokerSettings) resolveNats(args *SecretsBrokerArgs) error {
 	given := []struct {
@@ -45,6 +38,7 @@ func (s *brokerSettings) resolveNats(args *SecretsBrokerArgs) error {
 	if err := rendering.CheckNatsAudience("natsAudience", args.NatsAudience); err != nil {
 		return err
 	}
+	services := make([]rendering.NatsService, len(args.NatsServices))
 	for i, service := range args.NatsServices {
 		input := fmt.Sprintf("natsServices[%d]", i)
 		if err := rendering.CheckNatsService(input, service.Kind, service.MachineId); err != nil {
@@ -53,8 +47,11 @@ func (s *brokerSettings) resolveNats(args *SecretsBrokerArgs) error {
 		if service.RoleArn == nil {
 			return core.InputErrorf(input, "%s.roleArn is missing: each service is admitted as its own task role", input)
 		}
+		services[i] = rendering.NatsService{Kind: service.Kind, MachineID: service.MachineId}
 	}
-	return nil
+	var err error
+	s.natsServiceNames, err = rendering.NatsServiceNames(services)
+	return err
 }
 
 func (b *brokerBuild) natsSecretArns() []any {
@@ -81,44 +78,4 @@ func (b *brokerBuild) natsServices() pulumi.StringOutput {
 		}
 		return setting, nil
 	}).(pulumi.StringOutput)
-}
-
-func (b *brokerBuild) newAuthorityBootstrap() error {
-	if !b.s.nats {
-		return nil
-	}
-	s := b.s
-	logs, err := b.logGroup("authority-bootstrap-log-group", s.physical("authority-bootstrap"), 30, "-db")
-	if err != nil {
-		return err
-	}
-	container := s.logical("authority-bootstrap")
-	definitions := pulumi.All(logs.Name, b.db.endpoint, b.db.masterSecretArn, b.region).ApplyT(func(v []any) (string, error) {
-		bundle, err := regionCABundle(secretsBrokerType, v[3].(string))
-		if err != nil {
-			return "", err
-		}
-		return core.PyJSON([]core.Object{{
-			{Key: "name", Value: container},
-			{Key: "image", Value: s.databaseClientImage},
-			{Key: "essential", Value: true},
-			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
-			{Key: "command", Value: []string{brokerBootstrapScript(bundle, b.db.masterUsername, "postgres", authorityBootstrapSQL)}},
-			{Key: "environment", Value: []core.Object{environment("AGENT_SECRETS_DB_HOST", v[1].(string))}},
-			{Key: "secrets", Value: []core.Object{secretFrom("PGPASSWORD", v[2].(string)+":password::")}},
-			{Key: "logConfiguration", Value: awslogs(v[0].(string), v[3].(string), container)},
-		}}, core.PyJSONOptions{}), nil
-	}).(pulumi.StringOutput)
-	task, err := ecs.NewTaskDefinition(b.ctx, s.logical("authority-bootstrap-task"), fargateTask{
-		family: s.physical("authority-bootstrap"), cpu: "256", memory: "512",
-		executionRoleArn: b.bootstrapRole.Arn, containerDefinitions: definitions, tags: b.tags("-db"),
-	}.args(), withOpts(b.child, pulumi.DependsOn(b.bootstrapReads))...)
-	if err != nil {
-		return err
-	}
-	sum := sha256.Sum256([]byte(authorityBootstrapSQL))
-	b.authorityBootstrap, err = newRunOnce(b.ctx, s.logical("authority-bootstrap"), b.place(), task, logs, onceTask{containerName: container}, "15m",
-		pulumi.Array{task.Arn, b.db.endpoint, pulumi.String(hex.EncodeToString(sum[:]))},
-		withOpts(b.child, pulumi.DependsOn([]pulumi.Resource{task, b.bootstrap}))...)
-	return err
 }

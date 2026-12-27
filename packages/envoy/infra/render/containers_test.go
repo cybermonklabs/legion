@@ -116,14 +116,14 @@ func natsFlags(services ...string) []string {
 }
 
 const (
-	listenerRole  = "arn:aws:iam::000000000000:role/envoy/example-listener-task"
-	provisionRole = "arn:aws:iam::000000000000:role/envoy/example-provision-task"
+	listenerRole    = "arn:aws:iam::000000000000:role/envoy/example-listener-task"
+	roleServiceRole = "arn:aws:iam::000000000000:role/envoy/example-role-service-task"
 )
 
 func TestSecretsBrokerContainersRenderTheNatsAuthService(t *testing.T) {
-	containers := renderedContainers(t, brokerFlags(natsFlags("listener/example-machine="+listenerRole, "topology/-="+provisionRole)...)...)
+	containers := renderedContainers(t, brokerFlags(natsFlags("listener/example-machine="+listenerRole, "role-service/-="+roleServiceRole)...)...)
 	env := envOf(containers["agent-secrets-broker"])
-	require.Equal(t, "listener/example-machine/*="+listenerRole+" topology/-/*="+provisionRole, env["BROKER_NATS_SERVICES"])
+	require.Equal(t, "listener/example-machine/*="+listenerRole+" role-service/-/*="+roleServiceRole, env["BROKER_NATS_SERVICES"])
 	require.Equal(t, "https://example-account.tokens.sts.global.api.aws", env["BROKER_AWS_STS_ISSUER"])
 	require.Equal(t, "envoy-nats", env["BROKER_NATS_AWS_AUDIENCE"])
 	require.Equal(t, "postgres://agent_secrets_broker@postgres:5432/agent_secrets", env["BROKER_DATABASE_URL"])
@@ -144,29 +144,6 @@ func TestSecretsBrokerContainersRefusals(t *testing.T) {
 		},
 		{name: "an issuer that is no https URL", args: brokerFlags(append(natsFlags(), "--sts-issuer", "http://example")...), want: "refused: --sts-issuer"},
 		{name: "the hub alone", usage: true, args: brokerFlags("--nats-url", "nats://example-nats.internal.example:4222"), want: "--nats-url given without"},
-		{name: "services with no hub", usage: true, args: brokerFlags("--nats-service", "topology/-="+provisionRole), want: "--nats-service given without"},
+		{name: "services with no hub", usage: true, args: brokerFlags("--nats-service", "role-service/-="+roleServiceRole), want: "--nats-service given without"},
 	})
-}
-
-func TestRoleServiceProvisionContainersRenderTheProvisioningJob(t *testing.T) {
-	const address = "postgres://role_generation_provision@example.cluster-test.example-region-1.rds.amazonaws.com:5432/role_generation?sslmode=verify-full&sslrootcert=/etc/ssl/rds/global-bundle.pem"
-	const bucketsSeed = placeholderArn + "nats/buckets"
-	containers := renderedContainers(t, "role-service-provision-containers", "--image", exampleImage,
-		"--nats-url", "nats://example-nats.internal.example:4222", "--nats-audience", "envoy-nats", "--authority-address", address,
-		"--buckets-seed-secret-arn", bucketsSeed, "--region", "example-region-1", "--log-group", "/ecs/example-roles-provision")
-	require.Len(t, containers, 2)
-	require.Equal(t, false, containers["nats-token-writer"]["essential"])
-	job := containers["provision"]
-	require.Equal(t, []any{map[string]any{"name": "PROVISION_BUCKETS_NKEY_SEED", "valueFrom": bucketsSeed}}, job["secrets"])
-	lines := strings.Split(commandOf(job), "\n")
-	require.Len(t, lines, 5)
-	require.True(t, strings.HasPrefix(lines[1], `NATS_NKEY_SEED="$seed" envoy-infra buckets create --nats nats://example-nats.internal.example:4222 --replicas 1 `), lines[1])
-	require.Equal(t, "envoy-infra topology apply --servers nats://example-nats.internal.example:4222 --token-file /run/envoy-nats-token/token", lines[3])
-	require.Equal(t, "envoy-infra roles generation advance --object '"+address+"' --recovery-id bootstrap --create-at 1", lines[4])
-
-	_, stderr, code := run("role-service-provision-containers", "--image", exampleImage,
-		"--nats-url", "nats://example-nats.internal.example:4222", "--nats-audience", "envoy-nats", "--authority-address", address,
-		"--region", "example-region-1", "--log-group", "/ecs/example-roles-provision")
-	require.Equal(t, 2, code)
-	require.Contains(t, stderr, "--buckets-seed-secret-arn is required")
 }

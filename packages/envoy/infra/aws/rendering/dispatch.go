@@ -220,7 +220,7 @@ func DispatchContainerDefinitions(c DispatchContainers) string {
 		})
 	}
 	if c.NatsAudience != "" {
-		containers = append(containers, TokenWriter{Image: c.Image, Audience: c.NatsAudience, LogGroup: c.LogGroup, Region: c.Region, Essential: true}.container())
+		containers = append(containers, TokenWriter{Image: c.Image, Audience: c.NatsAudience, LogGroup: c.LogGroup, Region: c.Region}.container())
 	}
 	if t := c.Tailnet; t != nil {
 		containers = append(containers, TailnetSidecar(*t, c.LogGroup, c.Region, DispatchPort))

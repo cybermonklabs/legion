@@ -72,6 +72,11 @@ const (
 	ClaimActorUID          = "actor_uid"
 	ClaimOwner             = "owner"
 	ClaimBindingGeneration = "binding_generation"
+	// ClaimLegionOwner is the owner of a session whose name a project's Legion daemon holds. It is
+	// a key of its own beside ClaimOwner, an actor's: a reader refuses ClaimOwner without a binding
+	// generation as malformed, and a broker of an earlier release, which ignores a key that it does
+	// not know, would answer 500 for every token that held this owner under that key.
+	ClaimLegionOwner = "legion_owner"
 )
 
 // Claims are a token session's claims: every claim the broker writes into the OAuth library's
@@ -161,6 +166,10 @@ type Claims struct {
 	ActorUID          string   `json:"actor_uid,omitempty"`
 	Owner             string   `json:"owner,omitempty"`
 	BindingGeneration int64    `json:"binding_generation,omitempty"`
+	// LegionOwner is legion-<project token> for a session whose name a project's Legion daemon
+	// holds, as the token's trade read it from that daemon's exchange entry, and "" for every other
+	// (Authority).
+	LegionOwner string `json:"legion_owner,omitempty"`
 }
 
 // Actor is RFC 8693 Section 4.1's act claim: the party acting for the subject of a delegation, as

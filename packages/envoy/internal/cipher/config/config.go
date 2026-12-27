@@ -1112,6 +1112,19 @@ type Config struct {
 	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
 	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
 	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
+	// role-service, the role service, which takes each role send and hands it to a listener or
+	// webhook-listener entry of scope * (natsgrant.RoleService, natsgrant.RolePassListener): it
+	// takes no machine id, requires * and uses the CONNECT user role-service
+	// (natscred.RoleServiceUser);
+	// daemon takes - or, as its machine id, the identity by which the daemon sends to the role
+	// service: daemon/-/<scope> grants what a daemon needs today and no role send, and
+	// daemon/<identity>/<scope> adds that identity's own send subject and reply prefix
+	// (natsgrant.RoleDaemon). Before a daemon sends to the role service, its stack needs both that
+	// named entry and a row of the kind daemon with the same identity in the role service's
+	// ENVOY_ROLE_TRUSTED_SCOPES, whose scope says for which projects it may send. An identity is one
+	// subject token. A dispatch entry sends the same way under its machine id
+	// (natsgrant.RoleDispatch), and no two dispatch entries and no two daemon entries name one
+	// identity, since each would send as the other;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which

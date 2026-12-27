@@ -1,0 +1,134 @@
+package native
+
+import (
+	"bytes"
+	"encoding/json"
+	"math"
+	"strconv"
+)
+
+const notCanonical = "not the one text of what it holds"
+
+// TokenAnswer is the authority of a session's token: the object that the broker writes into the
+// token's answer and into its introspection. ContextID hashes all of it but ApproveOnly. Projects
+// holds each project key once, in the order of their bytes. Owner is "" where the session has none,
+// and its text then has no owner. BindingGeneration is 0 where the session has no binding.
+//
+// Its text is one JSON object with no white space, with the members scope, read_only, approve_only,
+// projects, owner and binding_generation in this order. One authority has one text.
+type TokenAnswer struct {
+	Scope             string
+	ReadOnly          bool
+	ApproveOnly       bool
+	Projects          []string
+	Owner             string
+	BindingGeneration uint64
+}
+
+// Authority is the part of a that a context id binds.
+func (a TokenAnswer) Authority() ContextAuthority {
+	return NewContextAuthority(a.Scope, a.ReadOnly, a.Projects, a.Owner, a.BindingGeneration)
+}
+
+// ContextID is the id of the authorization context that a gives session sid. ApproveOnly is no
+// input of it.
+func (a TokenAnswer) ContextID(sid string) (string, error) {
+	return ContextID(sid, a.Authority())
+}
+
+// MarshalJSON writes a as EncodeTokenAnswer does.
+func (a TokenAnswer) MarshalJSON() ([]byte, error) {
+	return EncodeTokenAnswer(a)
+}
+
+// UnmarshalJSON reads what DecodeTokenAnswer takes.
+func (a *TokenAnswer) UnmarshalJSON(data []byte) error {
+	read, err := DecodeTokenAnswer(data)
+	if err != nil {
+		return err
+	}
+	*a = read
+	return nil
+}
+
+func appendTokenAnswer(dst []byte, a TokenAnswer) []byte {
+	dst = append(dst, `{"scope":`...)
+	dst = appendJSONString(dst, a.Scope)
+	dst = append(dst, `,"read_only":`...)
+	dst = strconv.AppendBool(dst, a.ReadOnly)
+	dst = append(dst, `,"approve_only":`...)
+	dst = strconv.AppendBool(dst, a.ApproveOnly)
+	dst = append(dst, `,"projects":[`...)
+	for i, project := range a.Projects {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		dst = appendJSONString(dst, project)
+	}
+	dst = append(dst, ']')
+	if a.Owner != "" {
+		dst = append(dst, `,"owner":`...)
+		dst = appendJSONString(dst, a.Owner)
+	}
+	dst = append(dst, `,"binding_generation":`...)
+	dst = strconv.AppendUint(dst, a.BindingGeneration, 10)
+	return append(dst, '}')
+}
+
+// EncodeTokenAnswer is the text of a, which DecodeTokenAnswer takes back. It refuses an answer that
+// the decoder refuses, an unsorted project list among them.
+func EncodeTokenAnswer(a TokenAnswer) ([]byte, error) {
+	raw := appendTokenAnswer(nil, a)
+	if _, err := DecodeTokenAnswer(raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// DecodeTokenAnswer reads a token's authority. It refuses a missing, unknown or malformed member and
+// any text but the one that EncodeTokenAnswer writes for what it holds.
+func DecodeTokenAnswer(data []byte) (TokenAnswer, error) {
+	r := readRecord("token answer", data, 0)
+	a := readTokenAnswer(r)
+	if r.failed() == nil && !bytes.Equal(appendTokenAnswer(make([]byte, 0, len(data)), a), data) {
+		r.fail(notCanonical)
+	}
+	if err := r.failed(); err != nil {
+		return TokenAnswer{}, err
+	}
+	return a, nil
+}
+
+func readTokenAnswer(r *recordReader) TokenAnswer {
+	r.keys([]string{"scope", "read_only", "approve_only", "projects", "binding_generation"}, "owner")
+	a := TokenAnswer{
+		Scope:             r.visibleText("scope", TokenAnswerScopeMaxBytes, "a canonical scope"),
+		ReadOnly:          r.boolean("read_only"),
+		ApproveOnly:       r.boolean("approve_only"),
+		Projects:          readProjects(r, math.MaxInt),
+		BindingGeneration: r.integer("binding_generation", JSONSequenceMax),
+	}
+	if r.has("owner") {
+		a.Owner = r.matching("owner", ValidContextOwner, "a session's owner")
+	}
+	return a
+}
+
+func readProjects(r *recordReader, max int) []string {
+	values := r.array("projects")
+	if len(values) > max {
+		r.fail("projects holds more than %d keys", max)
+	}
+	projects := make([]string, 0, len(values))
+	for _, value := range values {
+		var project string
+		if json.Unmarshal(value, &project) != nil || !projectKeyPattern.MatchString(project) {
+			r.fail("projects holds no project key")
+		}
+		if n := len(projects); n > 0 && projects[n-1] >= project {
+			r.fail("projects is not sorted and unique")
+		}
+		projects = append(projects, project)
+	}
+	return projects
+}
