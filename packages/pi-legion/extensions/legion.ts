@@ -488,10 +488,6 @@ export default function legionExtension(pi: PiApi, recordSocket = RECORD_SOCKET)
     if (subagentEvent(context)) return;
     stallWatch?.executionEnded(event);
   });
-  pi.on("tool_result", async (event, context) => {
-    if (subagentEvent(context)) return;
-    stallWatch?.resultDelivered(event);
-  });
   const workspaceSaves = new Map<string, WorkspaceSaves>();
   const saveSessionId = (context: SessionContext): string =>
     process.env.LEGION_SESSION_ID ?? context.sessionManager.getSessionId();
@@ -506,6 +502,7 @@ export default function legionExtension(pi: PiApi, recordSocket = RECORD_SOCKET)
     return saves;
   };
   pi.on("tool_result", async (event, context) => {
+    if (!subagentEvent(context)) stallWatch?.resultDelivered(event);
     if (!canWrite(event.toolName)) return;
     const notice = currentWorkspaceSaves()?.wrote(saveSessionId(context), event.toolCallId);
     return notice === undefined ? undefined : { additionalContext: notice };
