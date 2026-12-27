@@ -1447,8 +1447,9 @@ func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string)
 // stamping the state the blocks are in beside them and clearing the marker that listed it in
 // that same statement (clearItemWindowsOwed, writeWindows). It writes no block row and no
 // reference: the index of this item's blocks stands, and only its windows are missing, so
-// everything it reads is read before it holds a transaction id, but for a direct post, whose row
-// lock gives it one at the start.
+// everything it reads is read before it holds a transaction id. A comment with no issue and no
+// document has no window: the store lets none owe one (comment_block_state_owner), so the arm
+// lists none.
 //
 // It is the one writer of an item's windows, and the delete of a post is the one other remover
 // of them (TombstoneItem). An index of the item's blocks records the blocks and leaves the
@@ -1492,9 +1493,8 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 // searching for what the issue is about reaches the reply written under it, and an ask's parts
 // under its question, which is what gives an option and an answer their meaning - "eu, for
 // latency" is found by a reader asking which region was chosen only through the question it
-// answers. A comment on a document and a direct post stand on no issue and have no
-// context: their blocks are embedded with their own text alone. found is false when the item is
-// gone.
+// answers. A comment on a document stands on no issue and has no context: its blocks are embedded
+// with their own text alone. found is false when the item is gone.
 //
 // A comment's two texts are one statement rather than two reads of the same row
 // by the same key: this path runs once per comment and ask write now that no write of
