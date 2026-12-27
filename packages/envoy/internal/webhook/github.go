@@ -291,7 +291,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
 		if ordinary || readiness {
 			input.EventID, input.TraceID = id.New(), id.New()
-			if options.bodies {
+			if options.bodies || event == "pull_request" {
 				if readiness && event == "repository_ruleset" {
 					input.BodyProjection = string(body)
 				} else {
