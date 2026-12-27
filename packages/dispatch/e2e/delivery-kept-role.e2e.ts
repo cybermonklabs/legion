@@ -2,7 +2,7 @@
  *  on the topic of a role whose role read says its project answers, read back on a message and a
  *  mention; the role read that decides it and the no-holder failure of a role whose project does
  *  not answer are the server's */
-import { roleToken } from "@legion/contracts";
+import { roleSubject, roleToken } from "@legion/contracts";
 
 import {
   getPublishedMessages,
@@ -62,7 +62,7 @@ test("a person's message to a role with no entry, of a project that answers, is 
       keep: true,
       message: body,
       source: "dispatch",
-      topic: `notifications.role.${token}`,
+      topic: roleSubject(LEGION_PROJECT.toUpperCase(), token),
     });
     expect(await getSentMessages()).toEqual([]);
   } finally {
@@ -95,7 +95,7 @@ test("a mention of a role with no entry, of a project that answers, is kept for 
     expect(published).toHaveLength(1);
     expect(published[0]).toMatchObject({
       dispatch_post: { id: comment.id, kind: "comment" },
-      topic: `notifications.role.${token}`,
+      topic: roleSubject(LEGION_PROJECT.toUpperCase(), token),
     });
     expect(await getSentMessages()).toEqual([]);
   } finally {

@@ -629,8 +629,9 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 		t.Fatalf("subscribe the role's holder: %v", err)
 	}
 	t.Cleanup(func() { _ = holderSub.Unsubscribe() })
+	roleTopic := contracts.RoleSubject(contracts.NoProject, outboxRoleLane)
 	lane := make(chan contracts.Envelope, 256)
-	laneSub, err := conn.Subscribe(contracts.RoleTopicPrefix+outboxRoleLane, func(msg *natsgo.Msg) {
+	laneSub, err := conn.Subscribe(contracts.RoleTopicPrefix+">", func(msg *natsgo.Msg) {
 		var item contracts.Envelope
 		if err := json.Unmarshal(msg.Data, &item); err == nil {
 			lane <- item
@@ -682,7 +683,7 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 	const marker, laneMarker = "test.outbox-producers-stopped", "test.outbox-producers-stopped-lane"
 	for subject, id := range map[string]string{
 		contracts.LegacyAgentSubject(outboxRoleHolder): marker,
-		contracts.RoleTopicPrefix + outboxRoleLane:     laneMarker,
+		roleTopic: laneMarker,
 	} {
 		data, err := json.Marshal(contracts.Envelope{DedupeKey: contracts.RoleForwardDedupePrefix + id, SourceEventID: id})
 		if err != nil {
@@ -698,7 +699,7 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 	received := collectEnvelopesThrough(t, forwards, marker)
 	perEvent := map[string]int{}
 	for _, item := range received {
-		if item.Topic != contracts.RoleTopicPrefix+outboxRoleLane {
+		if item.Topic != roleTopic {
 			t.Errorf("the holder received a forward of event %s on topic %q, want the role's", item.SourceEventID, item.Topic)
 		}
 		perEvent[item.SourceEventID]++

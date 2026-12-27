@@ -1100,7 +1100,7 @@ check_role_route_reaches_its_holder() {
     "$(jq -cn --arg s "$omp_session" --arg r "$role" '{route:("role:" + $r),actor:{id:$s,kind:"session"}}')" ||
     refuse "routing $issue to role:$role answered $api_status: $(head -c 300 "$answer")" || return 1
   watch_role_forwards "$omp_session" || return 1
-  reached="(published_at is not null)::text || ' ' || ('notifications.role.$role' = any(published_destinations))::text"
+  reached="(published_at is not null)::text || ' ' || ('notifications.role._.$role' = any(published_destinations))::text"
   marker=ess-roleroute-$RANDOM$RANDOM
   note "$issue is routed to role:$role, whose holder is the live $omp_session"
   dispatch_person POST "/api/v1/issues/$issue/comments" \

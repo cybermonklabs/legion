@@ -1,4 +1,5 @@
 import {
+  canonicalRole,
   type ExpectsReply,
   NO_LIVE_SESSION,
   parseRoleToken,
@@ -448,7 +449,7 @@ const server = Bun.serve({
           { status: 400 }
         );
       }
-      const role = published.topic.slice(ROLE_TOPIC_PREFIX.length);
+      const role = canonicalRole(published.topic.slice(ROLE_TOPIC_PREFIX.length)).name;
       const eventID = `publish-${state.publishes.length}`;
       const holder = liveHolder(role);
       const holderState = holder === undefined ? undefined : stateOf(holder.session_id);
