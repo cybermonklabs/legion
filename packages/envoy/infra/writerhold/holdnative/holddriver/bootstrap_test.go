@@ -174,6 +174,50 @@ func TestBootstrapPlacementDoesNotRetryAmbiguousOrOtherRefusals(t *testing.T) {
 	}
 }
 
+// Every later store of the setup is created again after the offline refusal alone, up to the
+// bootstrap's deadline, and any other answer ends it.
+func TestUntilPlacedCreatesAgainOnlyWhileAPeerIsOffline(t *testing.T) {
+	t.Parallel()
+	offline := &jetstream.APIError{Code: 400, ErrorCode: 10005, Description: "no suitable peers for placement, peer offline"}
+	storage := &nats.APIError{Code: 400, ErrorCode: 10005, Description: "no suitable peers for placement, insufficient storage"}
+	for _, row := range []struct {
+		name    string
+		answers []error
+		want    error
+	}{
+		{"offline twice, then placed", []error{offline, offline, nil}, nil},
+		{"offline, then another refusal", []error{offline, storage}, storage},
+		{"another refusal at once", []error{storage}, storage},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				s := &stack{bootstrapEnds: time.Now().Add(45 * time.Second)}
+				err := s.untilPlaced(t.Context(), "a bucket", func() error {
+					calls++
+					if answer := row.answers[calls-1]; answer != nil {
+						return fmt.Errorf("create: %w", answer)
+					}
+					return nil
+				})
+				if !errors.Is(err, row.want) || calls != len(row.answers) {
+					t.Fatalf("untilPlaced = %v after %d creates, want %v after %d", err, calls, row.want, len(row.answers))
+				}
+			})
+		})
+	}
+	t.Run("offline until the deadline", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			s := &stack{bootstrapEnds: start.Add(45 * time.Second)}
+			err := s.untilPlaced(t.Context(), "a bucket", func() error { return offline })
+			if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, offline) || took != 45*time.Second {
+				t.Fatalf("untilPlaced = %v after %s, want the deadline and the last refusal after 45s", err, took)
+			}
+		})
+	})
+}
+
 // The stage ends at its earliest absolute deadline, whichever that is: what earlier bootstrap work
 // left of the original deadline, the one first-create hang guard measured from the stage's start,
 // or the caller's limit. Typed offline refusals never extend it, no create starts at or after it,

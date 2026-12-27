@@ -67,6 +67,27 @@ func (s *stack) qualifyBootstrapPlacement(ctx context.Context, js nats.JetStream
 	return s.bootstrapError(err)
 }
 
+// untilPlaced runs create again while the server refuses its placement because it counts a peer as
+// offline, until bootstrapEnds. nats-server closes doubled routes after the metadata group has its
+// leader, and counts a peer as offline until it hears it on a route that stays.
+func (s *stack) untilPlaced(ctx context.Context, what string, create func() error) error {
+	placementCtx, cancel := context.WithDeadline(ctx, s.bootstrapEnds)
+	defer cancel()
+	var refused error
+	err := waitUntil(placementCtx, 150*time.Millisecond, "the placement of "+what, func() (bool, error) {
+		err := create()
+		if err == nil || !bootstrapPlacementOffline(err) {
+			return err == nil, err
+		}
+		refused = err
+		return false, nil
+	})
+	if err != nil && refused != nil {
+		return fmt.Errorf("%w; last offline placement refusal: %w", err, refused)
+	}
+	return err
+}
+
 // bootstrapPlacementOffline accepts only the pre-assignment refusal observed on
 // both pinned servers. A different 10005 reason may be a permanent configuration
 // error. A joined error is not this single refusal: another cause may be ambiguous.

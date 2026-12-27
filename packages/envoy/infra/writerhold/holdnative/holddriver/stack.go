@@ -1397,7 +1397,10 @@ func (s *stack) seedStreams(ctx context.Context) error {
 			if bucket == bus.InterestBucket {
 				continue
 			}
-			if _, err := bus.CreateCopiedBucket(ctx, nc, legacyJS, bucket, 3); err != nil {
+			if err := s.untilPlaced(ctx, bucket, func() error {
+				_, err := bus.CreateCopiedBucket(ctx, nc, legacyJS, bucket, 3)
+				return err
+			}); err != nil {
 				return fmt.Errorf("create copied bucket %s: %w", bucket, err)
 			}
 			if s.opts.omitCIState && bucket == bus.CIStateBucket {
@@ -1417,16 +1420,19 @@ func (s *stack) seedStreams(ctx context.Context) error {
 			if !stream.Protected && !(s.opts.seedMeasure && stream.Name == streamset.MeasureStream) {
 				continue
 			}
-			if err := streamset.Ensure(ctx, nc, legacyJS, stream); err != nil {
+			if err := s.untilPlaced(ctx, stream.Name, func() error { return streamset.Ensure(ctx, nc, legacyJS, stream) }); err != nil {
 				return fmt.Errorf("ensure stream %s: %w", stream.Name, err)
 			}
 			createdNames = append(createdNames, stream.Name)
 		}
 		if _, err := js.Stream(ctx, "KV_"+bus.SessionConsumersBucket); err != nil {
-			if _, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{
-				Bucket:   bus.SessionConsumersBucket,
-				Replicas: 3,
-				Storage:  jetstream.FileStorage,
+			if err := s.untilPlaced(ctx, bus.SessionConsumersBucket, func() error {
+				_, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{
+					Bucket:   bus.SessionConsumersBucket,
+					Replicas: 3,
+					Storage:  jetstream.FileStorage,
+				})
+				return err
 			}); err != nil {
 				return fmt.Errorf("create KV_%s: %w", bus.SessionConsumersBucket, err)
 			}
