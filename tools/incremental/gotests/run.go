@@ -300,16 +300,17 @@ func (p *process) outside(f *facts, root string, s marks.Seen) []any {
 		}
 		return []any{f.alone(question{kind: "variable", of: name})}
 	}
-	name = filepath.Clean(name)
-	if name == p.temp || strings.HasPrefix(name, p.temp+"/") {
-		return nil
-	}
-	if rel, err := filepath.Rel(root, name); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
-		name = rel
+	if name = plain(name); filepath.Clean(name) == name {
+		if name == p.temp || strings.HasPrefix(name, p.temp+"/") {
+			return nil
+		}
+		if rel, err := filepath.Rel(root, name); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+			name = rel
+		}
 	}
 	at := name
 	if !filepath.IsAbs(at) {
-		at = filepath.Join(root, at)
+		at = root + "/" + at
 	}
 	if info, err := os.Stat(at); err == nil && info.IsDir() {
 		return []any{f.alone(question{kind: "dir", of: name})}
@@ -317,6 +318,23 @@ func (p *process) outside(f *facts, root string, s marks.Seen) []any {
 		return nil
 	}
 	return []any{f.alone(question{kind: "file", of: name})}
+}
+
+// plain gives a path without its ".." where that names the same file. After a link, ".." leads to the parent
+// of what the link names, which the text does not say.
+func plain(name string) string {
+	clean := filepath.Clean(name)
+	if !strings.Contains(name, "..") {
+		return clean
+	}
+	was, err := os.Stat(name)
+	if err != nil {
+		return name
+	}
+	if is, err := os.Stat(clean); err != nil || !os.SameFile(was, is) {
+		return name
+	}
+	return clean
 }
 
 // inTurn runs these processes, at most jobs of them at the same time, and hands each to ended as it ends,

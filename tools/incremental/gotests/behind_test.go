@@ -149,3 +149,28 @@ func TestTheVersionChangesWithWhatMakesARecord(t *testing.T) {
 	h.args[1] = other
 	add("another rewriter")
 }
+
+// A ".." after a link leads to the parent of what the link names, and not to where the text says.
+func TestAPathThroughALinkNamesTheFileThatWasRead(t *testing.T) {
+	h := newHost(t)
+	h.write("far/deep/x", "x")
+	h.write("far/said.txt", "one")
+	h.write("said.txt", "another file")
+	if err := os.Symlink(filepath.Join("far", "deep"), filepath.Join(h.root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	h.write("link_test.go", "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestThroughALink(t *testing.T) {\n\tdata, err := os.ReadFile(\"link/../said.txt\")\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tt.Log(string(data))\n}\n")
+	h.settle()
+	h.settle()
+	if ran := h.settle(); ran["TestThroughALink"] != "" {
+		t.Fatalf("with no edit %v ran", ran)
+	}
+	h.write("said.txt", "still another file")
+	if ran := h.settle(); ran["TestThroughALink"] != "" {
+		t.Errorf("a file that the test did not read changed, and %v ran", ran)
+	}
+	h.write("far/said.txt", "two")
+	if ran := h.settle(); ran["TestThroughALink"] == "" {
+		t.Errorf("the file that the test read changed, and only %v ran", ran)
+	}
+}
