@@ -380,3 +380,26 @@ func TestNoConnectionBudgetRendersNeitherSetting(t *testing.T) {
 	requireOptionalEnv(t, env, "DISPATCH_CONNECTION_BUDGET", "")
 	requireOptionalEnv(t, env, "DISPATCH_CONNECTION_PROCESSES", "")
 }
+
+func TestTheConnectionBudgetKeepsBothBudgetAndBrokerAccountOnTheApp(t *testing.T) {
+	t.Parallel()
+	args := connectionBudgetArgs(2, false, fittingConnectionBudget(7*perPod))
+	args.MigrateStep = true
+	args.BrokerUrl = dispatchBrokerURL
+	args.BrokerProxyUrl = dispatchBrokerProxyURL
+	args.BrokerCaConfigMap = dispatchBrokerConfigMap
+	account := dispatchBrokerAccount
+	args.BrokerServiceAccount = &account
+
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	env := appEnv(t, m)
+	requireOptionalEnv(t, env, "DISPATCH_CONNECTION_BUDGET", strconv.Itoa(7*perPod))
+	requireOptionalEnv(t, env, "DISPATCH_CONNECTION_PROCESSES", "7")
+	requireOptionalEnv(t, env, "DISPATCH_BROKER_SERVICE_ACCOUNT", dispatchBrokerAccount)
+
+	job := containerEnv(t, podContainer(t, renderedPodTemplate(m.One(t, dispatchMigrateJobType)), "envoy-dispatch"))
+	requireOptionalEnv(t, job, "DISPATCH_CONNECTION_BUDGET", "")
+	requireOptionalEnv(t, job, "DISPATCH_CONNECTION_PROCESSES", "")
+	requireOptionalEnv(t, job, "DISPATCH_BROKER_SERVICE_ACCOUNT", "")
+}
