@@ -182,13 +182,17 @@ go_test(
     srcs = [
         "duplicate_window_test.go",
         "header_block_test.go",
+        "server_writes_test.go",
+        "stop_limit_test.go",
     ],
     data = [],  # keep
+    embed = [":testnats"],
     race = "on",  # keep
     deps = [
-        ":testnats",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
