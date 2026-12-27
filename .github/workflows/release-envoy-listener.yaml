@@ -275,8 +275,12 @@ jobs:
           for name in "${images[@]}"; do
             archive="$RUNNER_TEMP/oci/$name.oci.tar"
             test -f "$archive" && test ! -L "$archive" || exit 1
-            tar -xOf "$archive" index.json |
-              jq -es 'length == 1 and (.[0].manifests | length == 1 and (.[0].digest | test("\\Asha256:[0-9a-f]{64}\\z")))' >/dev/null
+            expected=$(tar -xOf "$archive" index.json |
+              jq -ers 'select(length == 1) | .[0].manifests | select(length == 1) |
+                .[0].digest | select(test("\\Asha256:[0-9a-f]{64}\\z"))')
+            skopeo copy --all --preserve-digests --digestfile "$RUNNER_TEMP/$name.digest" \
+              "oci-archive:$archive" "oci:$RUNNER_TEMP/$name-oci"
+            test "$(<"$RUNNER_TEMP/$name.digest")" = "$expected"
           done
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
@@ -289,19 +293,17 @@ jobs:
         run: |
           [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]
           publish() {
-            local image=$1 name archive digest stored ref
+            local image=$1 name digest stored ref
             shift
             ref="$image:test-$HEAD_SHA"
             local -a sources=()
             for name; do
-              archive="$RUNNER_TEMP/oci/$name.oci.tar"
-              digest=$(tar -xOf "$archive" index.json |
-                jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
+              digest=$(<"$RUNNER_TEMP/$name.digest")
               if (( $# == 1 )); then
-                skopeo copy --all --preserve-digests "oci-archive:$archive" "docker://$ref"
+                skopeo copy --all --preserve-digests "oci:$RUNNER_TEMP/$name-oci" "docker://$ref"
               else
                 sources+=("$image@$digest")
-                skopeo copy --all --preserve-digests "oci-archive:$archive" "docker://$image@$digest"
+                skopeo copy --all --preserve-digests "oci:$RUNNER_TEMP/$name-oci" "docker://$image@$digest"
               fi
             done
             if (( $# > 1 )); then

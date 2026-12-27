@@ -506,7 +506,8 @@ The `release.yaml`, `docs-pages.yaml` and `test-target.yaml` dispatches declare 
 To build test images without publishing them, run `gh workflow run release.yaml --ref <branch-or-tag>` on a ref other than `main`.
 Add `-f publish_test_images=worker` for the worker test tag, `-f publish_test_images=listener` for the Listener and loadtest tags, or `-f publish_test_images=all` for all three.
 The builds have no registry write permission.
-On a successful run, the "Publish the Envoy Listener release" workflow on `main` checks the request for that attempt and all requested image archives before it pushes any `test-<full commit SHA>` tag.
+On a successful run, the "Publish the Envoy Listener release" workflow on `main` checks the request for that attempt.
+It imports each requested image locally, including the referenced manifests, configurations and layers, and checks the digest before it pushes any `test-<full commit SHA>` tag.
 Read the selected digests in the `Publish test images · <full commit SHA>` run summary.
 Production releases run only on a push to `main`.
 Before switching to the ordered publisher, let earlier release runs finish.

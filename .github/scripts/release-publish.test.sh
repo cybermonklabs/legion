@@ -236,6 +236,7 @@ print("PASS: every publisher checksums the assets by bare name")
 
 
 def test_image_tags():
+    import gzip
     import io
     import tarfile
 
@@ -244,19 +245,54 @@ def test_image_tags():
     [step] = [s for s in listener["jobs"]["publish_test_images"]["steps"] if s.get("name") == "Publish test images"]
     [intent] = [s for s in listener["jobs"]["test_intent"]["steps"] if s.get("id") == "request"]
     [preflight] = [s for s in listener["jobs"]["publish_test_images"]["steps"] if s.get("id") == "preflight"]
-    repo, sha, digest = "example/project", "7" * 40, "sha256:" + "8" * 64
+    repo, sha = "example/project", "7" * 40
     root = work / "test-images"
     (root / "oci").mkdir(parents=True)
     names = ("envoy-amd64", "envoy-arm64", "loadtest-amd64", "loadtest-arm64", "worker")
+    blobs = {}
+
+    def descriptor(media_type, data):
+        content = data if isinstance(data, bytes) else json.dumps(data).encode()
+        checksum = hashlib.sha256(content).hexdigest()
+        blobs["blobs/sha256/" + checksum] = content
+        return {"size": len(content), "digest": "sha256:" + checksum,
+                "mediaType": "application/vnd.oci.image." + media_type}
+
+    data = bytes(1024)
+    layer = descriptor("layer.v1.tar+gzip", gzip.compress(data, mtime=0))
+    config = descriptor("config.v1+json", {
+        "os": "linux", "architecture": "amd64",
+        "rootfs": {"type": "layers", "diff_ids": ["sha256:" + hashlib.sha256(data).hexdigest()]},
+    })
+    manifest = descriptor("manifest.v1+json", {
+        "schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": config, "layers": [layer],
+    })
+    digest = manifest["digest"]
+    blobs["index.json"] = json.dumps({"schemaVersion": 2, "manifests": [manifest]}).encode()
+    blobs["oci-layout"] = b'{"imageLayoutVersion":"1.0.0"}'
+
+    def pack(path, missing=None):
+        with tarfile.open(path, "w") as archive:
+            for name, content in blobs.items():
+                if name == missing:
+                    continue
+                info = tarfile.TarInfo(name)
+                info.size = len(content)
+                archive.addfile(info, io.BytesIO(content))
+
+    pack(root / "complete.tar")
     for name in names:
-        index = json.dumps({"manifests": [{"digest": digest}]}).encode()
-        info = tarfile.TarInfo("index.json")
-        info.size = len(index)
-        with tarfile.open(root / "oci" / f"{name}.oci.tar", "w") as archive:
-            archive.addfile(info, io.BytesIO(index))
+        shutil.copyfile(root / "complete.tar", root / "oci" / f"{name}.oci.tar")
     for command in ("docker", "skopeo"):
         binary = work / "bin" / command
         binary.write_text("""#!/bin/bash
+if [[ ${0##*/} == skopeo && ${!#} == oci:* ]]; then
+  [[ $1 == copy && $2 == --all && $3 == --preserve-digests && $4 == --digestfile && $6 == oci-archive:* ]] || exit 2
+  cmp -s "$RUNNER_TEMP/complete.tar" "${6#oci-archive:}" || exit 18
+  printf '%s' "$DIGEST" > "$5"
+  exit
+fi
 printf '%s %s\\n' "${0##*/}" "$*" >> "$CALLS"
 if [ "${0##*/}" = docker ]; then
   case "$*" in
@@ -309,6 +345,13 @@ printf '%s\\n' "$ARTIFACTS"
         archive.rename(root / "missing")
         assert run(sha).returncode != 0 and not calls.read_text(), (name, calls.read_text())
         (root / "missing").rename(archive)
+    last = root / "oci/worker.oci.tar"
+    for part in (manifest, config, layer):
+        pack(last, part["digest"].replace("sha256:", "blobs/sha256/"))
+        result = run(sha, selection=request("test-publication-2-all"))
+        assert result.returncode == 18 and not calls.read_text(), (part, result, calls.read_text())
+    pack(last)
+    print("PASS: a rejected final manifest, config or layer stops the full set before any registry write")
     for selected, count, excluded in (("worker", 1, "/envoy"), ("listener", 4, "-worker")):
         result = run(sha, selection=request(f"test-publication-2-{selected}"))
         assert result.returncode == 0 and calls.read_text().count("skopeo copy ") == count, result
@@ -323,7 +366,7 @@ printf '%s\\n' "$ARTIFACTS"
     assert len(copies) == len(names), copies
     for name, dest in zip(names, (f"{listener}@{digest}", f"{listener}@{digest}", f"{loadtest}@{digest}",
                                   f"{loadtest}@{digest}", f"{worker}:test-{sha}")):
-        assert any(line.endswith(f"oci-archive:{root}/oci/{name}.oci.tar docker://{dest}")
+        assert any(line.endswith(f"oci:{root}/{name}-oci docker://{dest}")
                    for line in copies), copies
     writes = [line.split() for line in log if line.startswith("docker buildx imagetools create ")]
     assert len(writes) == 2, writes
