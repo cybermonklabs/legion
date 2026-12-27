@@ -286,7 +286,7 @@ func (p *program) instanceNode(fn *ssa.Function) *funcNode {
 		n = p.newFunc(origin.pkg, nil)
 		n.fn, n.decl, n.sig = fn, origin.decl, fn.Signature
 		n.takes, n.hidden = p.typePkgs(fn.TypeArgs()...)
-		p.markFunc(origin.pkg, fn)
+		p.markFuncs(origin.pkg, []*ssa.Function{fn})
 		p.setResults(n)
 		p.indexAnon(origin.pkg, n, fn.AnonFuncs)
 	}
@@ -553,7 +553,18 @@ func (p *program) localVars(pos token.Pos, t types.Type, fn *ssa.Function) []*ty
 			vars = append(vars, v)
 		}
 	}
-	return vars
+	if len(vars) > 0 || root.Origin() == nil {
+		return vars
+	}
+	for f := fn; f != nil; f = f.Parent() {
+		results := f.Signature.Results()
+		for i := range results.Len() {
+			if r := results.At(i); r.Pos() == pos && types.Identical(r.Type(), elem) {
+				return []*types.Var{p.ownLocal(root, r, elem)}
+			}
+		}
+	}
+	return nil
 }
 
 func (p *program) ownLocal(root *ssa.Function, v *types.Var, t types.Type) *types.Var {
@@ -569,6 +580,13 @@ func (p *program) markAddresses() {
 		if n.fn != nil {
 			p.markFunc(n.pkg, n.fn)
 		}
+	}
+}
+
+func (p *program) markFuncs(t *typedPkg, fns []*ssa.Function) {
+	for _, fn := range fns {
+		p.markFunc(t, fn)
+		p.markFuncs(t, fn.AnonFuncs)
 	}
 }
 
