@@ -103,6 +103,7 @@ def cache(args):
     use = int(ask(f"commits/{sha}/branches-where-head", "length")) > 0 or ask(
         f"compare/main...{sha}?per_page=1", ".status"
     ) in {"behind", "identical"}
+    write_json(args.output / "cache.json", {"tested_sha": sha, "shared_cache": use})
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         output.write(f"use={str(use).lower()}\n")
     print(f"shared build cache for {sha}: " + (
@@ -502,7 +503,7 @@ def read_bep_event(line):
     if "code" in finished.get("exitCode", {}):
         bep_integer(finished["exitCode"]["code"], "exitCode code", INT32_MIN, INT32_MAX)
     summary = event.get("testSummary", {})
-    for name in ("totalRunCount", "runCount", "shardCount"):
+    for name in ("totalRunCount", "runCount", "shardCount", "totalNumCached"):
         if name in summary:
             bep_integer(summary[name], f"testSummary {name}", 0, INT32_MAX)
     result = event.get("testResult", {})
@@ -668,6 +669,8 @@ def collect(args):
             errors.append(f"{label}: missing or non-passing test summary")
         if not attempts or summary.get("totalRunCount") != len(attempts):
             errors.append(f"{label}: missing test attempts")
+        if summary.get("totalNumCached", 0) > 0:
+            errors.append(f"{label}: summary counts a result that was reused, not executed")
         package, target = label[2:].split(":")
         seen = set()
         for identity, result in attempts:

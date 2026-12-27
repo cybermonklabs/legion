@@ -98,6 +98,14 @@ class TestTargetProof(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
+    def fake_tool(self, name, script):
+        tools = self.root / "tools"
+        tools.mkdir(exist_ok=True)
+        executable = tools / name
+        executable.write_text("#!/bin/sh\n" + script)
+        executable.chmod(0o755)
+        return str(tools) + os.pathsep + os.environ["PATH"]
+
     def prepare(self, labels=LABEL, tested_sha=None, request_id="fixture-request", succeeds=True):
         return self.command(
             "prepare", "--workflow-checkout", self.workflow,
@@ -172,13 +180,10 @@ class TestTargetProof(unittest.TestCase):
             if not converter.is_absolute():
                 workspace = Path(os.environ["TEST_SRCDIR"]) / os.environ.get("TEST_WORKSPACE", "_main") if "TEST_SRCDIR" in os.environ else HELPER.resolve().parents[2]
                 converter = workspace / converter
-            tools = self.root / "tools"
-            tools.mkdir(exist_ok=True)
-            executable = tools / "go"
-            executable.write_text('#!/bin/sh\n[ "$1 $2" = "tool test2json" ] || exit 2\nshift 2\nexec "$TEST_TARGET_TEST2JSON" "$@"\n')
-            executable.chmod(0o755)
-            self.enterContext(patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
-                                         TEST_TARGET_TEST2JSON=str(converter)))
+            path = self.fake_tool(
+                "go", '[ "$1 $2" = "tool test2json" ] || exit 2\nshift 2\nexec "$TEST_TARGET_TEST2JSON" "$@"\n'
+            )
+            self.enterContext(patch.dict(os.environ, PATH=path, TEST_TARGET_TEST2JSON=str(converter)))
         self.save_events(events)
         return events, report, graph
 
@@ -286,18 +291,16 @@ class TestTargetProof(unittest.TestCase):
 
     def test_only_a_commit_of_this_repository_gets_the_shared_cache(self):
         self.prepare()
-        tools = self.root / "gh-tools"
-        tools.mkdir()
-        gh = tools / "gh"
-        gh.write_text(
-            "#!/bin/sh\n"
+        path = self.fake_tool(
+            "gh",
             'case "$2" in\n'
-            '  repos/owner/repo/commits/$TESTED/branches-where-head) echo "$HEADS" ;;\n'
-            '  "repos/owner/repo/compare/main...$TESTED?per_page=1") echo "$STATUS" ;;\n'
+            '  repos/owner/repo/commits/$TESTED/branches-where-head) answer=$HEADS ;;\n'
+            '  "repos/owner/repo/compare/main...$TESTED?per_page=1") answer=$STATUS ;;\n'
             "  *) exit 1 ;;\n"
             "esac\n"
+            '[ "$answer" != refused ] || exit 1\n'
+            'echo "$answer"\n'
         )
-        gh.chmod(0o755)
         for name, heads, status, given in (
             ("the head of a branch", "1", "diverged", "use=true\n"),
             ("an earlier commit of main", "0", "behind", "use=true\n"),
@@ -305,18 +308,36 @@ class TestTargetProof(unittest.TestCase):
             ("a commit of a fork", "0", "diverged", "use=false\n"),
             ("a commit of a fork made on main", "0", "ahead", "use=false\n"),
             ("no answer about its branches", "", "behind", ""),
-            ("a refused question", "1", "behind", ""),
+            ("a refused question about its branches", "refused", "behind", ""),
+            ("a refused question about main", "0", "refused", ""),
         ):
             with self.subTest(name):
                 answer = self.root / "github-output"
                 answer.write_text("")
                 with patch.dict(
-                    os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"], HEADS=heads, STATUS=status,
-                    TESTED="0" * 40 if name == "a refused question" else self.tested_sha,
-                    GITHUB_REPOSITORY="owner/repo", GITHUB_OUTPUT=str(answer),
+                    os.environ, PATH=path, HEADS=heads, STATUS=status,
+                    TESTED=self.tested_sha, GITHUB_REPOSITORY="owner/repo", GITHUB_OUTPUT=str(answer),
                 ):
                     self.command("cache", "--output", self.output, succeeds=bool(given))
                 self.assertEqual(answer.read_text(), given)
+
+    def test_the_run_asks_bazel_to_reuse_no_test_result(self):
+        self.prepare()
+        path = self.fake_tool(
+            "bazel",
+            'case "$1" in\n'
+            '  query) echo "sh_test rule $ASKED" ;;\n'
+            '  info) echo "$RECORD.testlogs" ;;\n'
+            '  test) printf "%s\\n" "$@" > "$RECORD" ;;\n'
+            "  *) exit 1 ;;\n"
+            "esac\n",
+        )
+        record = self.root / "bazel-test-arguments"
+        with patch.dict(os.environ, PATH=path, ASKED=LABEL, RECORD=str(record)):
+            self.command("run", "--tested-checkout", self.tested, "--output", self.output)
+        arguments = record.read_text().splitlines()
+        self.assertIn("--nocache_test_results", arguments)
+        self.assertEqual(arguments[-1], LABEL)
 
     def test_evidence_mode_is_retained_and_invalid_mode_keeps_raw_inputs(self):
         self.prepare()
@@ -607,13 +628,20 @@ class TestTargetProof(unittest.TestCase):
     def test_a_reused_result_certifies_no_case_in_either_mode(self):
         for mode in ("target-exit", "go-cases"):
             events, files = self.request_fixture(mode)
+            next(event["testSummary"] for event in events if "testSummary" in event)["totalNumCached"] = 0
             self.save_events(events)
             self.collect()
-            for key in ("cachedLocally", "cachedRemotely"):
-                with self.subTest(mode=mode, key=key):
+            for payload, path, value in (
+                ("testResult", ("cachedLocally",), True),
+                ("testResult", ("executionInfo", "cachedRemotely"), True),
+                ("testSummary", ("totalNumCached",), 1),
+            ):
+                with self.subTest(mode=mode, path=path):
                     changed = json.loads(json.dumps(events))
-                    result = next(event["testResult"] for event in changed if "testResult" in event)
-                    (result if key == "cachedLocally" else result["executionInfo"])[key] = True
+                    field = next(event[payload] for event in changed if payload in event)
+                    for key in path[:-1]:
+                        field = field[key]
+                    field[path[-1]] = value
                     self.save_events(changed)
                     self.assertIn("was reused, not executed", self.collect(succeeds=False).stderr)
                     self.assert_refusal(files)
@@ -957,6 +985,8 @@ class TestTargetProof(unittest.TestCase):
             ("testSummary", ("totalRunCount",), None),
             ("testSummary", ("runCount",), "1"),
             ("testSummary", ("shardCount",), 1.5),
+            ("testSummary", ("totalNumCached",), -1),
+            ("testSummary", ("totalNumCached",), True),
             ("testResult", ("status",), ["PASSED"]),
             ("testResult", ("executionInfo", "strategy"), ["remote"]),
             ("testResult", ("executionInfo", "strategy"), None),
