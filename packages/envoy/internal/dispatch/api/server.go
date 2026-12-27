@@ -55,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
@@ -319,6 +320,10 @@ type Deps struct {
 	// redial, after which a notice sent while it had no connection is read again. Its handlers are
 	// registered before the hub runs. Nil is a server that hears none.
 	Notices *pglisten.Hub
+	// PrivacyAnswer is the process's check of whether anything is private or anyone limited. While it
+	// holds open, an open socket keeps its access until a notice of a change (refreshSocketAccess).
+	// Nil is a server that ends every socket's kept access at each refresh.
+	PrivacyAnswer *privacyanswer.Guard
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing at the first check that refuses the caller. The check
 	// reads the identity cache (IdentityCache) and a broker token's kept answer
@@ -732,6 +737,9 @@ type DepsInput struct {
 	// caller runs the hub after it builds the server, since a hub takes no registration once it
 	// runs (pglisten.Hub).
 	Notices *pglisten.Hub
+	// PrivacyAnswer is the process's check of whether anything is restricted; see
+	// Deps.PrivacyAnswer.
+	PrivacyAnswer *privacyanswer.Guard
 	// CredentialCheck replaces how often the document and live sockets resolve their caller again
 	// (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
 	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, under the test hooks).
@@ -942,6 +950,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SafeDeleteHooks:              input.SafeDeleteHooks,
 		BeforeDeliveryCommit:         input.BeforeDeliveryCommit,
 		Notices:                      input.Notices,
+		PrivacyAnswer:                input.PrivacyAnswer,
 		CredentialCheck:              check,
 		RouteRosterTTL:               input.RouteRosterTTL,
 		ListenerTakeoverWindow:       input.ListenerTakeoverWindow,
@@ -1505,10 +1514,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		s.settleNotices = newSettleNotices()
 		deps.Notices.Handle(model.DeliverySettledChannel, s.settleNotices.settled)
 		deps.Notices.OnConnected(s.settleNotices.connected)
-		invalidate := func(string) { s.socketAccess.Invalidate() }
-		deps.Notices.Handle(store.AccessChangedChannel, invalidate)
-		deps.Notices.Handle(events.SessionAccessChannel, invalidate)
+		deps.Notices.Handle(store.AccessChangedChannel, s.hearAccessChange)
+		deps.Notices.Handle(events.SessionAccessChannel, func(string) { s.socketAccess.Invalidate() })
 		deps.Notices.OnConnected(s.socketAccess.Invalidate)
+	}
+	if deps.PrivacyAnswer != nil {
+		deps.PrivacyAnswer.OnRestricted(s.restrictSocketAccess)
 	}
 	if deps.Store != nil {
 		s.startSocketAccessRefresh(lifetime)

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -280,5 +281,102 @@ func TestWholeDocumentReferencesRequireVisibleCitingAskParts(t *testing.T) {
 	}
 	if !sawVisible["artifact"] || !sawVisible[blockNode] {
 		t.Errorf("visible citing ask part edges = %v, want both artifact and %s", sawVisible, blockNode)
+	}
+}
+
+// Removing a document deletes its row and keeps its node, whose own keys decide who may learn that it is gone.
+func TestAGoneDocumentsNodeIsReadWithoutTheDocumentsRow(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	seed, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seed.Rollback(ctx)
+	createReferenceProject(t, seed, "HIDE")
+	createReferenceIssue(t, seed, "HIDE-1", "HIDE")
+	document, documentKey := createReferenceArtifact(t, seed, "HIDE-1", "HIDE", "scratch")
+	for _, statement := range []string{
+		`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('artifact', '` + documentKey + `', 'artifact', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)
+			on conflict (kind, id) do nothing`,
+		`delete from artifacts where id = '` + document + `'`,
+		`update graph_nodes set state = 'gone' where kind = 'artifact' and id = '` + documentKey + `'`,
+		`update projects set visibility = 'private', owner = 'alice' where key = 'HIDE'`,
+	} {
+		if _, err := seed.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if err := seed.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	request := storetest.Request(t, database)
+	for _, reader := range []struct {
+		person string
+		sees   []string
+		want   int
+	}{{"alice", []string{"HIDE"}, 1}, {"bob", nil, 0}} {
+		read := store.WithViewer(ctx, store.Viewer{Person: reader.person, Open: true, Sees: reader.sees})
+		var gone int
+		if err := request.Pool.QueryRow(read, `select count(*) from graph_nodes held
+			where held.kind = 'artifact' and held.id = $1 and `+VisibleGoneRow("held", "$2"),
+			documentKey, VisibilityArg(model.Actor{Kind: "user", ID: reader.person})).Scan(&gone); err != nil {
+			t.Fatal(err)
+		}
+		if gone != reader.want {
+			t.Errorf("%s, who sees %v, reads %d gone nodes, want %d", reader.person, reader.sees, gone, reader.want)
+		}
+	}
+}
+
+func TestANeedFindsTheBlockOfAProjectsDocument(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	seed, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seed.Rollback(ctx)
+	createReferenceProject(t, seed, "OPEN")
+	createReferenceProject(t, seed, "HIDE")
+	createReferenceIssue(t, seed, "OPEN-1", "OPEN")
+	for _, project := range []string{"OPEN", "HIDE"} {
+		document, documentKey := createReferenceArtifact(t, seed, "", project, "handbook")
+		if _, err := seed.Exec(ctx, `
+			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+			values ($1::uuid, 'build', $2 || '#build', 'plan_task', 'sha', 'excerpt', 1, now())`, document, documentKey); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, statement := range []string{
+		`insert into people (email, member_kind) values ('bob', 'full') on conflict (email) do update set member_kind = 'full'`,
+		`update projects set visibility = 'private', owner = 'alice' where key = 'HIDE'`,
+	} {
+		if _, err := seed.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if err := seed.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	request := storetest.Request(t, database)
+	write := store.WithOwnerRules(store.WithViewer(ctx, store.Viewer{Person: "bob", Open: true, Sees: []string{"OPEN"}}),
+		"the document writer", []store.OwnerRule{store.OwnerReadsAccess, store.OwnerWalksIssueTree})
+	task := &pmdoc.Node{Type: "plan_task", Attrs: pmdoc.Attrs{Block: pmdoc.BlockValues{
+		"needs": []string{"dispatch://OPEN/artifact/handbook#b-build", "dispatch://HIDE/artifact/handbook#b-build"},
+	}}}
+	_, found, err := BlockTargets(write, request.Pool, "", DocumentAddress{RefKey: "OPEN-1/plan-md", IssueKey: "OPEN-1"}, nil,
+		pmdoc.BlockPointers(task), model.Actor{Kind: "user", ID: "bob", Credential: &model.Credential{Scopes: model.Scopes}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target := found["OPEN/handbook#build"]; target.Document != "OPEN/handbook" || target.Issue != "" || !slices.Equal(target.Types, []string{"plan_task"}) {
+		t.Errorf("the task of the open project's document = %+v, want it found, on no issue; found %v", target, found)
+	}
+	if target, disclosed := found["HIDE/handbook#build"]; disclosed {
+		t.Errorf("the task of the hidden project's document = %+v, want it answered as one that no document holds", target)
 	}
 }

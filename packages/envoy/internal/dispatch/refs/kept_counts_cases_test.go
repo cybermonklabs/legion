@@ -842,7 +842,7 @@ func TestAReadCountsLivePastThePendingRowsItExpands(t *testing.T) {
 	}
 }
 
-func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
+func TestTheKeptAskCountReadsOnlyRelationsThatMarkItOrLeaveItToTheLiveStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
@@ -864,11 +864,12 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 		}
 	}
 	slices.Sort(relations)
-	markedRelations := slices.Concat(keptCountedRelations, keptSourceTables, keptUntrackedSourceTables)
-	slices.Sort(markedRelations)
-	markedRelations = slices.Compact(markedRelations)
-	if relations = slices.Compact(relations); !slices.Equal(relations, markedRelations) {
-		t.Fatalf("the count reads %v, and the kept count marks %v", relations, markedRelations)
+	marking := slices.Concat(keptCountedRelations, keptSourceTables)
+	known := slices.Concat(marking, keptUntrackedSourceTables)
+	slices.Sort(known)
+	known = slices.Compact(known)
+	if relations = slices.Compact(relations); !slices.Equal(relations, known) {
+		t.Fatalf("the count reads %v; a change of %v marks it, and a citation from a row of %v leaves it to the live statement", relations, marking, keptUntrackedSourceTables)
 	}
 	wantCalled := append(slices.Clone(keptCountCalled), keptSourceCalled()...)
 	slices.Sort(wantCalled)
@@ -881,7 +882,7 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	marking, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -892,8 +893,8 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 		}
 	}
 	slices.Sort(want)
-	if !slices.Equal(marking, want) {
-		t.Fatalf("the marking triggers in mode A are %v, want %v", marking, want)
+	if !slices.Equal(triggers, want) {
+		t.Fatalf("the marking triggers in mode A are %v, want %v", triggers, want)
 	}
 }
 

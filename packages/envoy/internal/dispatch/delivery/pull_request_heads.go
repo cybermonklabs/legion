@@ -532,15 +532,12 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if completes && !sameText(left, credited) {
 		return headWritten{}, markHeadNotStored(headIssueChanged(head.Repo, head.Number))
 	}
-	seeded := false
 	if !stored && head.attributionCheck != nil {
-		tag, err := tx.Exec(ctx, insertHeadForAttribution,
+		if _, err := tx.Exec(ctx, insertHeadForAttribution,
 			head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
-			head.EventAt, head.CheckedAt, AttributionRuleVersion, left, before.source)
-		if err != nil {
+			head.EventAt, head.CheckedAt, AttributionRuleVersion, left, before.source); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
-		seeded = tag.RowsAffected() != 0
 		if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
 			return headWritten{}, err
 		}
@@ -612,8 +609,10 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 		}
 	}
-	var followedRepos []string
 	if head.Reopened && head.EventAt != nil {
+		if err := lockRowsAheadOfDeliveries(ctx, tx, []string{head.Repo}, []int{head.Number}); err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
 		if _, err := tx.Exec(ctx, `
 			delete from delivery_pull_requests
 			where lower(repo) = lower($1) and number = $2
@@ -622,21 +621,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, markHeadNotStored(err)
 		}
 	} else if applied && head.AttributionComplete {
-		rows, err := tx.Query(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey)
-		if err != nil {
-			return headWritten{}, markHeadNotStored(err)
-		}
-		if followedRepos, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-			return headWritten{}, markHeadNotStored(err)
-		}
-	}
-	if applied || seeded {
-		if err := store.CopyKeys(ctx, tx, "pull_request_heads", map[string]any{"repo": head.Repo, "number": head.Number}); err != nil {
-			return headWritten{}, markHeadNotStored(err)
-		}
-	}
-	for _, repo := range followedRepos {
-		if err := store.CopyKeys(ctx, tx, "delivery_pull_requests", map[string]any{"repo": repo, "number": head.Number}); err != nil {
+		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
@@ -808,18 +793,18 @@ func writeHeadAttributionAndLinkRead(
 }
 
 var followHeadIssue = `
+	with moved as materialized (
+		select stored.repo, stored.number
+		from delivery_pull_requests stored
+		` + followedHeadJoin("stored") + `
+		where lower(stored.repo) = lower($1) and stored.number = $2 and h.repo = $1
+			and stored.issue_key is distinct from $3::text
+	)` + rowsAheadOfDeliveries + `
 	update delivery_pull_requests pr
 	set issue_key = $3::text, attribution_inputs_stale = true, attribution_gone_since = null, attribution_retry_after = null,
 		updated_at = greatest(clock_timestamp(), pr.updated_at + interval '1 microsecond')
-	from (
-		select stored.repo, stored.number, h.repo as head_repo
-		from delivery_pull_requests stored
-		` + followedHeadJoin("stored") + `
-		where lower(stored.repo) = lower($1) and stored.number = $2
-	) followed
-	where pr.repo = followed.repo and pr.number = followed.number and followed.head_repo = $1
-		and pr.issue_key is distinct from $3::text
-	returning pr.repo`
+	from moved, (select count(*) from runs) held
+	where pr.repo = moved.repo and pr.number = moved.number and pr.issue_key is distinct from $3::text`
 
 func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (*string, bool, error) {
 	var issue *string

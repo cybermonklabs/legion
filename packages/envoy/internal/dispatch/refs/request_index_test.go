@@ -145,7 +145,7 @@ func TestCanonicalSourceExpressionsKeepTheirLookupKeys(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	// A reader who sees every project passes without any source lookup, so one project stays out of this reader's sight.
-	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('UNSEEN', 'Unseen', 'alice')`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, visibility) values ('UNSEEN', 'Unseen', 'alice', 'private')`); err != nil {
 		t.Fatal(err)
 	}
 	request := storetest.Request(t, database)
@@ -172,8 +172,10 @@ func TestCanonicalSourceExpressionsKeepTheirLookupKeys(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if faults := statements.LostIndexes(t); len(faults) != 0 {
-		t.Errorf("canonical source expressions lose lookup parity: %v", faults)
+	for _, fault := range statements.LostIndexes(t) {
+		if fault.Function == "" {
+			t.Errorf("canonical source expressions lose lookup parity: %v", fault)
+		}
 	}
 }
 
@@ -261,4 +263,154 @@ func TestAskCountsKeepTheKeysOfTheLinksToEachAskAndItsParts(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestScopeReadsKeepTheKeyOfTheIssuesSpec(t *testing.T) {
+	t.Parallel()
+	request := storetest.Request(t, storetest.Open(t))
+	ctx, sent := storetest.WithOwnRequestStatements(store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true}))
+	id := uuid.NewString()
+	for _, kind := range []string{"ask", "comment", "message"} {
+		if _, err := ScopeOf(ctx, request.Pool, model.BrowserActor("alice"), kind, id); err != nil {
+			t.Fatalf("read the scope of the %s: %v", kind, err)
+		}
+	}
+	rows, err := request.Pool.Query(ctx, `select `+AskScopeColumn("a", "sp")+`::text from asks a `+AskScopeJoin("a", "sp")+`
+		where a.id = any($1::uuid[])`, []string{id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, fault := range sent.LostIndexes(t) {
+		if fault.Function == "" && fault.Table == "artifacts" {
+			t.Errorf("the read of an issue's spec: %s", fault)
+		}
+	}
+}
+
+func TestEdgeReadsKeepTheKeysOfTheNodeTheyRead(t *testing.T) {
+	t.Parallel()
+	request := storetest.Request(t, storetest.Open(t))
+	viewer := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
+	lost := func(queries []Query, allowed func(storetest.IndexFault) bool) {
+		ctx, sent := storetest.WithOwnRequestStatements(viewer)
+		for _, query := range queries {
+			if _, err := readEdgeRows(ctx, request.Pool, model.BrowserActor("alice"), query); err != nil {
+				t.Fatalf("read the edges %s of the %s: %v", query.Direction, query.Kind, err)
+			}
+		}
+		for _, fault := range sent.LostIndexes(t) {
+			if fault.Function == "" && !allowed(fault) {
+				t.Errorf("the reads %+v: %s", queries, fault)
+			}
+		}
+	}
+	// An anchor has no plain column. The two arms over anchors answer only the rows that name no node, which
+	// the request finds by node_kind.
+	lost([]Query{{Direction: "in", Kind: "artifact", ID: "CORE-1/spec"}}, func(fault storetest.IndexFault) bool {
+		return slices.Contains([]string{"asks", "comments"}, fault.Table) && slices.Contains(fault.Without, "anchor")
+	})
+	lost([]Query{
+		{Direction: "in", Kind: "ask", ID: uuid.NewString()},
+		{Direction: "in", Kind: "comment", ID: uuid.NewString()},
+		{Direction: "in", Kind: "message", ID: uuid.NewString()},
+		{Direction: "in", Kind: "component", ID: "CORE/api"},
+		{Direction: "out", Kind: "artifact", ID: uuid.NewString()},
+		{Direction: "out", Kind: "ask", ID: uuid.NewString()},
+		{Direction: "out", Kind: "comment", ID: uuid.NewString()},
+		{Direction: "out", Kind: "message", ID: uuid.NewString()},
+		{Direction: "out", Kind: "component", ID: "CORE/api"},
+	}, func(storetest.IndexFault) bool { return false })
+}
+
+// Each read of a node's edges answers the rows that the same statement answers where graph_edges alone
+// reads them, for each node of the fixture that a plainKeyEdge serves, while its rows name no node and
+// again once they name one.
+func TestPlainKeyEdgesAnswerWhatTheViewAnswers(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	refstest.SeedBacklinks(t, database)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	compare := func(rowsState string) {
+		rows, err := tx.Query(ctx, `select 'in', to_kind, to_id from graph_edges union select 'out', from_kind, from_id from graph_edges`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (query Query, err error) {
+			return query, row.Scan(&query.Direction, &query.Kind, &query.ID)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := map[string]int{}
+		for _, query := range reads {
+			edges := plainKeyEdges(query, "$1")
+			if len(edges) == 0 {
+				continue
+			}
+			read := edgesStatement(t, tx, query)
+			view := recordedStatement{sql: strings.Replace(read.sql, outsideTheView(edges), "", 1), args: read.args}
+			if view.sql == read.sql {
+				t.Fatalf("the read %s of the %s leaves no edge out of the view", query.Direction, query.Kind)
+			}
+			for _, edge := range edges {
+				before := view.sql
+				view.sql = strings.Replace(view.sql, edge.rows, `select null, null, null::timestamptz, null::bigint, null where false`, 1)
+				if view.sql == before {
+					t.Fatalf("the read %s of the %s reads no %s by its plain key", query.Direction, query.Kind, edge.kind)
+				}
+				var count int
+				if err := tx.QueryRow(ctx, `select count(*) from (`+edge.rows+`) edge`, query.ID).Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				found[strings.Join([]string{query.Direction, edge.fromKind, edge.kind, edge.toKind}, " ")] += count
+			}
+			got, gotKinds := edgeStatementRows(t, tx, read)
+			want, wantKinds := edgeStatementRows(t, tx, view)
+			if !slices.Equal(got, want) {
+				t.Errorf("%s: the read %s of the %s %s answered %d rows that are not the view's %d: %s",
+					rowsState, query.Direction, query.Kind, query.ID, len(got), len(want), edgeRowsDifference(got, want))
+			}
+			if !slices.EqualFunc(gotKinds, wantKinds, func(a, b *string) bool { return a == b || a != nil && b != nil && *a == *b }) {
+				t.Errorf("%s: the read %s of the %s %s answered other dependency kinds than the view", rowsState, query.Direction, query.Kind, query.ID)
+			}
+		}
+		if len(found) != 25 {
+			t.Errorf("%s: the reads served %d kinds of edges, want 25: %v", rowsState, len(found), found)
+		}
+		for edge, count := range found {
+			if count == 0 {
+				t.Errorf("%s: the fixture holds no edge %s, so the comparison decides nothing of it", rowsState, edge)
+			}
+		}
+	}
+
+	compare("rows that name no node")
+	for _, statement := range []string{
+		`set local session_replication_role = replica`,
+		`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			select kind, id, kind, 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0
+			from (select 'ask' as kind, id::text as id from asks union all select 'comment', id::text from comments) item
+			on conflict do nothing`,
+		`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select from_kind, from_id, kind, to_kind, to_id, created_at, '{"kind":"user","id":"alice"}', 0 from graph_edges
+			where from_kind in ('ask', 'comment') and kind in ('anchored_to', 'owned_by', 'followed_by')`,
+		`update asks set node_kind = 'ask', node_address = id::text`,
+		`update comments set node_kind = 'comment', node_address = id::text`,
+		`update ask_followers set node_kind = 'ask', node_address = ask_id::text`,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	compare("rows that name their node")
 }

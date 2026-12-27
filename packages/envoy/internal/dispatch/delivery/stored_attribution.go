@@ -70,20 +70,6 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	}); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
-	for _, j := range judged {
-		if j.write == writeMoveHead {
-			if err := store.CopyKeys(ctx, tx, "pull_request_heads", map[string]any{"repo": j.head.repo, "number": j.number}); err != nil {
-				return 0, fmt.Errorf("attribute stored pull requests: %w", err)
-			}
-		}
-	}
-	for _, j := range judged {
-		if j.write != writeNothing {
-			if err := store.CopyKeys(ctx, tx, "delivery_pull_requests", map[string]any{"repo": j.repo, "number": j.number}); err != nil {
-				return 0, fmt.Errorf("attribute stored pull requests: %w", err)
-			}
-		}
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
@@ -338,6 +324,9 @@ func lockWrittenDeliveryRows(ctx context.Context, tx pgx.Tx, judged []storedJudg
 	}
 	if len(repos) == 0 {
 		return nil
+	}
+	if err := lockRowsAheadOfDeliveries(ctx, tx, repos, numbers); err != nil {
+		return err
 	}
 	readAt := map[pullRequestKey]time.Time{}
 	rows, err := tx.Query(ctx, `

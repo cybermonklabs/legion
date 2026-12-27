@@ -179,6 +179,12 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		if !d.refresh(ctx) {
 			return false
 		}
+		if d.missesNewProject(event.Event) {
+			d.server.socketAccess.Invalidate()
+			if !d.refresh(ctx) {
+				return false
+			}
+		}
 		record, visible, err := d.workflowRecordReader(event.Event)
 		if err != nil {
 			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read the record event", err: err})
@@ -242,6 +248,14 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		after = event.Event.ID
 	}
 	return true
+}
+
+// missesNewProject reports whether event makes a project that the socket's open viewer lacks. The build of the release
+// before gives no notice of a new project, and nothing else renews an open viewer.
+func (d *socketEventDelivery) missesNewProject(event model.Event) bool {
+	reader, socket := model.SocketReader(d.ctx)
+	return socket && event.Type == "project.created" && reader.Viewer != nil &&
+		viewerSeesEveryRow(*reader.Viewer) && !slices.Contains(reader.Viewer.Sees, event.Project)
 }
 
 func liveEventNeedsProjection(event model.Event) bool {
@@ -329,11 +343,16 @@ func (d *socketEventDelivery) workflowRecordViewer(event model.Event) (model.Vie
 	if err != nil {
 		return model.Viewer{}, false, err
 	}
-	viewer, err := d.server.viewerOf(d.ctx, caller)
+	viewer, err := d.server.eventReaderViewer(d.ctx, caller)
 	if err != nil {
 		return model.Viewer{}, false, err
 	}
 	ctx := store.WithViewerSource(withHeldViewer(d.ctx, viewer), d.server.storeViewer)
+	if viewerSeesEveryRow(viewer) {
+		// The statement judges the credential itself. The row policy would only hide the records of a project that
+		// is newer than a kept viewer.
+		ctx = systemLogRead(d.ctx)
+	}
 	var visible bool
 	err = d.server.deps.Store.Pool.QueryRow(ctx, workflowRecordVisibilitySQL(access.ResolveArgumentSQL("$3"))+`select `+workflowRecordVisibleSQL+`
 		from events e left join issues i on i.key = e.issue_key
@@ -371,7 +390,7 @@ func (d *socketEventDelivery) eventViewer() (model.Viewer, error) {
 	if viewer.All || caller.Credential == nil {
 		return viewer, nil
 	}
-	return d.server.viewerOf(d.ctx, caller)
+	return d.server.eventReaderViewer(d.ctx, caller)
 }
 
 func (d *socketEventDelivery) refresh(ctx context.Context) bool {

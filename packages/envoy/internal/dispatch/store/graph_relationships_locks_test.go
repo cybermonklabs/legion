@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -130,6 +132,156 @@ func TestGraphSourceLocksOrderCommentsByCreationBeforeID(t *testing.T) {
 		t.Fatal(err)
 	}
 	finish()
+}
+
+func TestGraphSourceLocksTakeEveryKindInOneOrder(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	const (
+		held, unnamed = "97000000-0000-4000-8000-000000000011", "97000000-0000-4000-8000-000000000012"
+		second        = "97000000-0000-4000-8000-000000000010"
+	)
+	author := map[string]any{"kind": "user", "id": "source-writer"}
+	for index, id := range []string{held, unnamed} {
+		plant(t, database, "agent_sessions", map[string]any{"id": id})
+		plant(t, database, "artifacts", map[string]any{"id": id, "project_key": "EVERY", "issue_key": "EVERY-1", "slug": id, "ref_key": "EVERY-1/" + id, "kind": "doc"})
+		plant(t, database, "asks", map[string]any{"id": id, "issue_key": "EVERY-1", "author": author})
+		plant(t, database, "comments", map[string]any{"id": id, "issue_key": "EVERY-1", "author": author, "created_at": "2026-01-01T00:00:00Z"})
+		plant(t, database, "check_results", map[string]any{"id": id, "issue_key": "EVERY-1", "commit_sha": strings.Repeat("a", 40), "verdict": "fail"})
+		plant(t, database, "components", map[string]any{"project_key": "EVERY", "id": id})
+		plant(t, database, "handoffs", map[string]any{"id": id, "issue_key": "EVERY-1", "phase": "first", "version": index + 1})
+		plant(t, database, "messages", map[string]any{"id": id, "issue_key": "EVERY-1", "author": author})
+		plant(t, database, "graph_nodes", map[string]any{"kind": "issue", "id": id})
+	}
+	plant(t, database, "comments", map[string]any{"id": second, "issue_key": "EVERY-1", "author": author, "created_at": "2026-01-02T00:00:00Z"})
+	type source struct{ name, lock string }
+	row := func(table, id string) source {
+		return source{table + " " + id, "select from public." + table + " where id = '" + id + "' for update"}
+	}
+	order := []source{
+		{"the first use of an absent session", fmt.Sprintf("select pg_advisory_xact_lock(%d, hashtext('0-absent'))", SessionLockNamespace)},
+		row("agent_sessions", held), row("artifacts", held), row("asks", held), row("comments", held), row("comments", second),
+		row("check_results", held), row("components", held), row("handoffs", held), row("messages", held), row("graph_nodes", held),
+	}
+	id := uuid.MustParse(held)
+	inputs := GraphSourceLockInputs{
+		NodeKinds: []string{"component", "session", "session"}, NodeIDs: []string{"EVERY/" + held, held, "0-absent"}, NodeProjects: []*string{nil, nil, nil},
+		TupleFromKinds: []string{"issue"}, TupleFromIDs: []string{"EVERY-1"}, TupleKinds: []string{"mentions"},
+		TupleToKinds: []string{"comment"}, TupleToIDs: []string{second},
+		RefFromKinds: []string{"ask"}, RefFromIDs: []string{held}, RefToKinds: []string{"result"}, RefToIDs: []string{held},
+		DocumentIDs: []uuid.UUID{id}, DocumentToKinds: []string{"handoff"}, DocumentToIDs: []string{held},
+		AskIDs: []uuid.UUID{id}, AskToKinds: []string{""}, AskToIDs: []string{""},
+		CommentIDs: []uuid.UUID{id}, CommentToKinds: []string{"issue"}, CommentToIDs: []string{held},
+		MessageIDs: []uuid.UUID{id}, MessageToKinds: []string{""}, MessageToIDs: []string{""},
+	}
+	requireTaken := func(when string, of source, want bool) {
+		t.Helper()
+		probe, _ := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+		defer probe.Rollback(ctx)
+		if _, err := probe.Exec(ctx, `set local lock_timeout = '1ms'`); err != nil {
+			t.Fatal(err)
+		}
+		tag, err := probe.Exec(ctx, of.lock)
+		taken := ReadSQLState(err).Is(pgerrcode.LockNotAvailable)
+		if !taken && (err != nil || tag.RowsAffected() != 1) {
+			t.Fatalf("probe %s: %d rows, %v", of.name, tag.RowsAffected(), err)
+		}
+		if taken != want {
+			t.Errorf("%s, %s is locked: %t, want %t", when, of.name, taken, want)
+		}
+	}
+	for at, step := range order {
+		holder, holderPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+		if tag, err := holder.Exec(ctx, step.lock); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("hold %s: %d rows, %v", step.name, tag.RowsAffected(), err)
+		}
+		tx, pid := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+		writer := sessionWriter{name: "a lock of every kind", tx: tx, pid: pid, write: func(ctx context.Context, tx pgx.Tx) error {
+			return LockGraphSources(ctx, tx, OwnerStatesDerivedGraph, inputs)
+		}}
+		finish := writer.writeBehind(t, ctx, database, sessionWriter{name: "the holder of " + step.name, tx: holder, pid: holderPID})
+		for index, other := range order {
+			if index != at {
+				requireTaken("while the function waits for "+step.name, other, index < at)
+			}
+		}
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		finish()
+		for _, taken := range order {
+			requireTaken("after the function returned", taken, true)
+		}
+		for _, table := range []string{"agent_sessions", "artifacts", "asks", "comments", "check_results", "components", "handoffs", "messages", "graph_nodes"} {
+			requireTaken("after the function returned", row(table, unnamed), false)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestGraphSourceLocksTouchOnlyTheTablesThatTheirInputsName(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	const id = "97000000-0000-4000-8000-000000000021"
+	ids := []uuid.UUID{uuid.MustParse(id)}
+	node := func(kind, id string) GraphSourceLockInputs {
+		return GraphSourceLockInputs{NodeKinds: []string{kind}, NodeIDs: []string{id}, NodeProjects: []*string{nil}}
+	}
+	tuple := func(fromKind, toKind, toID string) GraphSourceLockInputs {
+		return GraphSourceLockInputs{
+			TupleFromKinds: []string{fromKind}, TupleFromIDs: []string{id}, TupleKinds: []string{"mentions"},
+			TupleToKinds: []string{toKind}, TupleToIDs: []string{toID},
+		}
+	}
+	for _, row := range []struct {
+		name   string
+		inputs GraphSourceLockInputs
+		tables []string
+	}{
+		{"no input", GraphSourceLockInputs{}, []string{}},
+		{"a node with no source", node("issue", "NAMED-1"), []string{}},
+		{"a session node", node("session", id), []string{"agent_sessions", "graph_nodes"}},
+		{"a document node", node("artifact", id), []string{"artifacts"}},
+		{"an ask node", node("ask", id), []string{"asks"}},
+		{"a comment node", node("comment", id), []string{"comments"}},
+		{"a result node", node("result", id), []string{"check_results"}},
+		{"a component node", node("component", "NAMED/"+id), []string{"components"}},
+		{"a handoff node", node("handoff", id), []string{"handoffs"}},
+		{"a message node", node("message", id), []string{"messages"}},
+		{"a block node of a comment", node("comment_block", "comment/"+id+"#b"), []string{"artifacts", "comments"}},
+		{"a value of an issue", tuple("issue", "value", "live"), []string{"graph_nodes"}},
+		{"a tuple to a component", tuple("issue", "component", "NAMED/"+id), []string{"components", "graph_nodes"}},
+		{"a reference to a handoff", GraphSourceLockInputs{
+			RefFromKinds: []string{"issue"}, RefFromIDs: []string{"NAMED-1"}, RefToKinds: []string{"handoff"}, RefToIDs: []string{id},
+		}, []string{"graph_nodes", "handoffs"}},
+		{"a document with no reference", GraphSourceLockInputs{DocumentIDs: ids, DocumentToKinds: []string{""}, DocumentToIDs: []string{""}}, []string{"artifacts"}},
+		{"an ask with no reference", GraphSourceLockInputs{AskIDs: ids, AskToKinds: []string{""}, AskToIDs: []string{""}}, []string{"asks"}},
+		{"a comment with no reference", GraphSourceLockInputs{CommentIDs: ids, CommentToKinds: []string{""}, CommentToIDs: []string{""}}, []string{"comments"}},
+		{"a message with a result", GraphSourceLockInputs{MessageIDs: ids, MessageToKinds: []string{"result"}, MessageToIDs: []string{id}}, []string{"check_results", "graph_nodes", "messages"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tx, _ := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+			if _, err := tx.Exec(ctx, graphSourceLockStatement, row.inputs.args()...); err != nil {
+				t.Fatal(err)
+			}
+			var tables []string
+			if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct held.relname::text order by held.relname::text), '{}')
+				from pg_locks l join pg_class held on held.oid = l.relation
+				where l.pid = pg_backend_pid() and held.relkind in ('r', 'p') and held.relnamespace = 'public'::regnamespace`).Scan(&tables); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(tables, row.tables) {
+				t.Errorf("the function locked the tables %v, want %v", tables, row.tables)
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 func TestGraphSourceLockFunctionRejectsTheReadLoginAndPublic(t *testing.T) {

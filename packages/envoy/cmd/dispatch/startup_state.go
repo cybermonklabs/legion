@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -67,6 +68,7 @@ type startupState struct {
 	presence       *streamPresence
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
+	privacyAnswer  *privacyanswer.Guard
 
 	database, requests        *store.Store
 	mergeWindow               []string

@@ -56,6 +56,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
@@ -280,6 +281,7 @@ type testServerOptions struct {
 	parentStatusRuleProjects     []string
 	listenerRosterUncached       bool
 	notices                      *pglisten.Hub
+	privacyAnswer                *privacyanswer.Guard
 	outboxPublisher              outbox.Publisher
 	ciRecords                    delivery.CIRecords
 	checkStatesCurrentHeadExpiry bool
@@ -554,6 +556,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		notices = newNoticeHub(database)
 	}
 	deps.Notices = options.notices
+	deps.PrivacyAnswer = options.privacyAnswer
 	if options.pageWaits != nil {
 		deps.Attributor.WithPageWaits(options.pageWaits)
 	}

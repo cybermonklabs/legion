@@ -261,9 +261,9 @@ type viewedStatement interface {
 	Exec() (pgconn.CommandTag, error)
 }
 
-type statementEnd func(failed error) error
+type viewedEnd func(failed error) error
 
-func (p *Pool) startViewed(ctx context.Context, settings *viewerSettings, sql string, args []any) (viewedStatement, statementEnd, error) {
+func (p *Pool) startViewed(ctx context.Context, settings *viewerSettings, sql string, args []any) (viewedStatement, viewedEnd, error) {
 	if queues(args) {
 		results, err := p.sendViewed(ctx, settings, []*pgx.QueuedQuery{{SQL: sql, Arguments: args}})
 		if err != nil {
@@ -361,7 +361,7 @@ func (p *Pool) queryViewed(ctx context.Context, settings *viewerSettings, sql st
 
 type viewedRows struct {
 	pgx.Rows
-	end     statementEnd
+	end     viewedEnd
 	release func()
 	ended   bool
 	err     error

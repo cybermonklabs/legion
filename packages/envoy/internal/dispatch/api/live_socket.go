@@ -110,7 +110,7 @@ func (s *server) liveSocketViewerOf(r *http.Request) (*http.Request, model.Viewe
 }
 
 func (s *server) liveSocketReader(ctx context.Context, socket *liveSocket) (model.Actor, <-chan struct{}, error) {
-	ctx, cancel := s.socketReadContext(ctx)
+	bounded, cancel := s.socketReadContext(ctx)
 	defer cancel()
 	caller := socket.caller
 	for {
@@ -122,15 +122,21 @@ func (s *server) liveSocketReader(ctx context.Context, socket *liveSocket) (mode
 			caller.Viewer = read.viewer
 			return caller, epoch, nil
 		}
-		viewer, err := s.socketViewer(ctx, caller, epoch)
-		if err != nil {
-			return model.Actor{}, nil, err
-		}
-		if epochEnded(epoch) {
-			if ctx.Err() != nil {
-				return model.Actor{}, nil, ctx.Err()
+		viewer, err := s.socketViewer(bounded, caller, epoch)
+		if err == nil && epochEnded(epoch) {
+			if err = bounded.Err(); err == nil {
+				continue
 			}
-			continue
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return model.Actor{}, nil, err
+			}
+			kept, keeps := s.keepSocketAccess(read.viewer)
+			if !keeps {
+				return model.Actor{}, nil, err
+			}
+			viewer, epoch = *read.viewer, kept
 		}
 		read = liveSocketRead{epoch, &viewer}
 		socket.readMu.Lock()

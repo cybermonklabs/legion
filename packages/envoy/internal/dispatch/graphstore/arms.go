@@ -25,7 +25,7 @@ func WriteArms(ctx context.Context, first int, nodes []Node, tuples []Tuple, cla
 	if err := store.RequireOwnerRule(ctx, store.OwnerStatesDerivedGraph); err != nil {
 		return "", nil, err
 	}
-	sql, params, _, err := writeArms(first, nodes, tuples, claims, true)
+	sql, params, _, err := writeArms(first, nodes, tuples, claims, true, store.GraphSourceLocksOmitted(ctx))
 	return sql, params, err
 }
 
@@ -33,10 +33,10 @@ func WriteArmsUncaused(ctx context.Context, first int, nodes []Node, tuples []Tu
 	if err := store.RequireOwnerRule(ctx, store.OwnerStatesDerivedGraph); err != nil {
 		return "", nil, Uncaused{}, err
 	}
-	return writeArms(first, nodes, tuples, claims, false)
+	return writeArms(first, nodes, tuples, claims, false, store.GraphSourceLocksOmitted(ctx))
 }
 
-func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states bool) (string, []any, Uncaused, error) {
+func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states, omitLocks bool) (string, []any, Uncaused, error) {
 	if err := checkBaseValues(nodes, tuples, claims); err != nil {
 		return "", nil, Uncaused{}, err
 	}
@@ -54,14 +54,16 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states b
 		arms = append(arms, arm(first+len(params)))
 		params = append(params, args...)
 	}
-	var locks store.GraphSourceLockInputs
-	if err := appendSourceLocks(&locks, nodes, len(tuples), func(index int) Tuple { return tuples[index] }, "", nil); err != nil {
-		return "", nil, Uncaused{}, err
-	}
 	lockFirst := first
-	params = append(params,
-		locks.NodeKinds, locks.NodeIDs, locks.NodeProjects,
-		locks.TupleFromKinds, locks.TupleFromIDs, locks.TupleKinds, locks.TupleToKinds, locks.TupleToIDs)
+	if !omitLocks {
+		var locks store.GraphSourceLockInputs
+		if err := appendSourceLocks(&locks, nodes, len(tuples), func(index int) Tuple { return tuples[index] }, "", nil); err != nil {
+			return "", nil, Uncaused{}, err
+		}
+		params = append(params,
+			locks.NodeKinds, locks.NodeIDs, locks.NodeProjects,
+			locks.TupleFromKinds, locks.TupleFromIDs, locks.TupleKinds, locks.TupleToKinds, locks.TupleToIDs)
+	}
 	if len(claims) > 0 {
 		args, err := claimParams(claims)
 		if err != nil {
@@ -69,7 +71,11 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states b
 		}
 		add(func(at int) string { return claimReadArms(at) }, args)
 	}
-	arms = append(arms, graphSourceLockArm(lockFirst, len(claims) > 0))
+	if omitLocks {
+		arms = append(arms, graphSourceLocksOmitted)
+	} else {
+		arms = append(arms, graphSourceLockArm(lockFirst, len(claims) > 0))
+	}
 	after := graphSourcesLocked
 	if len(nodes) > 0 {
 		args, err := nodeParams(nodes)
@@ -121,6 +127,8 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states b
 const nodesWrittenFirst = `(select count(*) from graph_nodes_written) >= 0`
 
 const graphSourcesLocked = `(select count(*) from graph_sources_locked) >= 0`
+
+const graphSourceLocksOmitted = `graph_sources_locked as (select 1)`
 
 func graphSourceLockArm(first int, claims bool) string {
 	parameter := func(offset int) string { return "$" + strconv.Itoa(first+offset) + "::text[]" }

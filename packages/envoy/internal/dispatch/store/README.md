@@ -374,6 +374,7 @@ In four load runs with one seed, one request mix and a 10-minute window, that co
 The append's upsert changes `last_event_id`, which those two indexes cover, so it is never heap-only: it writes an entry into each of the three, as a first insert does.
 
 Migration `20261203094525_events_issue_last_event` creates three functions and three statement triggers on `events`, which keep `issue_last_event` for an insert, a delete and a truncate of `events`.
+All three run as the tables' owner, as the functions that keep `issue_folds` and `issues_never_appended` do (`20261227153001_issue_list_maintenance`): a writer may not see an issue's newest event, and an id kept as the writer would be too low.
 No trigger covers an update of `events.issue_key`, which would move an event to another issue, and the delete trigger takes no lock of the issue, so a delete that races an append of the same issue can leave the row below the issue's newest event.
 No production statement updates `events.issue_key` or deletes an event.
 The `after insert` trigger (`referencing new table as appended`) writes, for each issue the statement inserted events of, the largest id it inserted for that issue, only where the issue has no row or a lower id.

@@ -53,6 +53,7 @@ create table public.pull_request_items (
 alter table only public.pull_request_items enable row level security;
 create policy dispatch_row_security on public.pull_request_items to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on public.pull_request_items using (not (select public.dispatch_request_role()));
+revoke select, insert, update, delete on public.pull_request_items from dispatch_app;
 
 create table public.pull_request_item_heads (
     repo text not null,
@@ -69,6 +70,7 @@ create index pull_request_item_heads_read_via_ref on public.pull_request_item_he
 alter table only public.pull_request_item_heads enable row level security;
 create policy dispatch_row_security on public.pull_request_item_heads to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on public.pull_request_item_heads using (not (select public.dispatch_request_role()));
+revoke select, insert, update, delete on public.pull_request_item_heads from dispatch_app;
 
 ` + itemClaimMarksSQL() + `
 
@@ -123,19 +125,19 @@ begin
         and (h.item_claim_issue_keys is distinct from v_keys or h.item_claims_unread is distinct from v_unread
             or h.item_own_claimed is distinct from v_own_claimed or h.item_words_unread is distinct from v_words_unread);
 
-    update public.delivery_pull_requests d
-    set item_claim_issue_keys = v_keys, item_claims_unread = v_unread,
-        item_own_claimed = v_own_claimed, item_words_unread = v_words_unread
-    where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number
-        and (d.item_claim_issue_keys is distinct from v_keys or d.item_claims_unread is distinct from v_unread
-            or d.item_own_claimed is distinct from v_own_claimed or d.item_words_unread is distinct from v_words_unread);
-
     update public.pull_request_items i
     set item_claim_issue_keys = v_keys, item_claims_unread = v_unread,
         item_own_claimed = v_own_claimed, item_words_unread = v_words_unread
     where i.repo = v_repo and i.number = p_number
         and (i.item_claim_issue_keys is distinct from v_keys or i.item_claims_unread is distinct from v_unread
             or i.item_own_claimed is distinct from v_own_claimed or i.item_words_unread is distinct from v_words_unread);
+
+    update public.delivery_pull_requests d
+    set item_claim_issue_keys = v_keys, item_claims_unread = v_unread,
+        item_own_claimed = v_own_claimed, item_words_unread = v_words_unread
+    where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number
+        and (d.item_claim_issue_keys is distinct from v_keys or d.item_claims_unread is distinct from v_unread
+            or d.item_own_claimed is distinct from v_own_claimed or d.item_words_unread is distinct from v_words_unread);
 end $$;
 
 create or replace function public.fill_pull_request_item_claims(p_repo text, p_number integer) returns void

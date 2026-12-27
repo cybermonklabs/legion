@@ -3,10 +3,13 @@ package refs
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -217,6 +220,186 @@ func hideArmEndpoint(t *testing.T, database *store.Store, kind, id string) {
 			_, err := tx.Exec(ctx, `update graph_nodes set subject_project = $3, owner = $4, subject_parties = $5
 				where kind = $1 and id = $2`, stored, node, project, owner, parties)
 			return err
+		})
+	})
+}
+
+// A person can type the address of something that does not exist. Such a mention stands for a reader from whom no project
+// is hidden, and stays out of sight for anybody else, to whom a missing row and a hidden one have to look alike.
+func TestAMentionOfNothingIsListedToAReaderOfEveryProjectAlone(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	seed, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seed.Rollback(ctx)
+	for _, project := range []string{"CITE", "KNOWN", "HIDE"} {
+		createReferenceProject(t, seed, project)
+		createReferenceIssue(t, seed, project+"-1", project)
+	}
+	document, documentKey := createReferenceArtifact(t, seed, "KNOWN-1", "KNOWN", "spec")
+	ask, comment, message := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	insertItemWithID(t, seed, ItemAsk, ask, "KNOWN-1")
+	insertItemWithID(t, seed, ItemComment, comment, "KNOWN-1")
+	insertItemWithID(t, seed, ItemMessage, message, "KNOWN-1")
+	result, handoff, lens, none := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	for _, row := range []struct {
+		sql  string
+		args []any
+	}{
+		{`update projects set visibility = 'private', owner = 'alice' where key = 'HIDE'`, nil},
+		{`insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+			values ($1::uuid, 'b1', $2 || '#b1', 'paragraph', 'sha', 'excerpt', 1, now())`, []any{document, documentKey}},
+		{`insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+			values ($1::uuid, 'b1', 'ask/' || $1 || '#b1', 0, 'paragraph', 'sha', 'excerpt', 1, now())`, []any{ask}},
+		{`insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+			values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 0, 'paragraph', 'sha', 'excerpt', 1, now())`, []any{comment}},
+		{`insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
+			values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 0, 'paragraph', 'sha', 'excerpt', now(), now())`, []any{message}},
+		{`insert into handoffs (id, issue_key, phase, version, body, author)
+			values ($1::uuid, 'KNOWN-1', 'plan', 1, '{}', '{"kind":"user","id":"alice"}')`, []any{handoff}},
+		{`insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
+			values ($1::uuid, 'KNOWN-1', 'KNOWN-1', $2::uuid, 'b1', 1, 'sha', '', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}')`, []any{result, document}},
+		{`set local session_replication_role = replica`, nil},
+		{`insert into components (project_key, id, title, prose, snapshot_id, source_id) values ('KNOWN', 'api', 'API', 'The API.', 1, 1)`, nil},
+		{`set local session_replication_role = origin`, nil},
+	} {
+		if _, err := seed.Exec(ctx, row.sql, row.args...); err != nil {
+			t.Fatalf("%s: %v", row.sql, err)
+		}
+	}
+	reserveForAuthor(t, seed, "lens", lens)
+
+	type standing int
+	const (
+		stands standing = iota
+		missing
+		hidden
+		reserved
+	)
+	targets := []struct {
+		kind, id string
+		standing standing
+	}{
+		{"issue", "KNOWN-1", stands}, {"issue", "KNOWN-9", missing}, {"issue", "HIDE-1", hidden},
+		{"artifact", documentKey, stands}, {"artifact", "KNOWN-1/none", missing},
+		{"ask", ask, stands}, {"ask", none, missing},
+		{"comment", comment, stands}, {"comment", none, missing},
+		{"message", message, stands}, {"message", none, missing},
+		{"component", "KNOWN/api", stands}, {"component", "KNOWN/none", missing},
+		{"result", result, stands}, {"result", none, missing},
+		{"project", "KNOWN", stands}, {"project", "NONE", missing}, {"project", "HIDE", hidden},
+		{"handoff", handoff, stands}, {"handoff", none, missing},
+		{"block", documentKey + "#b1", stands}, {"block", "KNOWN-1/none#b1", missing},
+		{"ask_block", "ask/" + ask + "#b1", stands}, {"ask_block", "ask/" + none + "#b1", missing},
+		{"comment_block", "comment/" + comment + "#b1", stands}, {"comment_block", "comment/" + none + "#b1", missing},
+		{"message_block", "message/" + message + "#b1", stands}, {"message_block", "message/" + none + "#b1", missing},
+		{"lens", lens, reserved},
+	}
+	for _, target := range targets {
+		insertReference(t, seed, "issue", "CITE-1", target.kind, target.id)
+	}
+	if err := seed.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	const listed = `select exists (select 1 from graph_edges
+		where from_kind = 'issue' and from_id = 'CITE-1' and to_kind = $1 and to_id = $2)`
+	every, outside := []string{"CITE", "HIDE", "KNOWN"}, []string{"CITE", "KNOWN"}
+	request := storetest.Request(t, database)
+	for _, reader := range []struct {
+		name   string
+		viewer store.Viewer
+		sees   map[standing]bool
+	}{
+		{"the author, who sees every project", store.Viewer{Person: "alice", Open: true, Sees: every},
+			map[standing]bool{stands: true, missing: true, hidden: true, reserved: true}},
+		{"a full member who sees every project", store.Viewer{Person: "bob", Open: true, Sees: every},
+			map[standing]bool{stands: true, missing: true, hidden: true}},
+		{"a limited member of every project", store.Viewer{Person: "bob", Sees: every},
+			map[standing]bool{stands: true, hidden: true}},
+		{"a full member outside one project", store.Viewer{Person: "bob", Open: true, Sees: outside}, map[standing]bool{stands: true}},
+		{"a limited member outside one project", store.Viewer{Person: "bob", Sees: outside}, map[standing]bool{stands: true}},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			read := store.WithViewer(ctx, reader.viewer)
+			who := VisibilityArg(model.Actor{Kind: "user", ID: reader.viewer.Person})
+			for _, target := range targets {
+				var edge, node bool
+				if err := request.Pool.QueryRow(read, listed, target.kind, target.id).Scan(&edge); err != nil {
+					t.Fatalf("read the edge to %s %s: %v", target.kind, target.id, err)
+				}
+				predicate, args := VisibleKind(target.kind, "$1::text", "$2"), []any{target.id}
+				if strings.Contains(predicate, "$2") {
+					args = append(args, who)
+				}
+				if err := request.Pool.QueryRow(read, `select `+predicate, args...).Scan(&node); err != nil {
+					t.Fatalf("read the visibility of %s %s: %v", target.kind, target.id, err)
+				}
+				if want := reader.sees[target.standing]; edge != want || node != want {
+					t.Errorf("%s %s: the view lists it=%t and VisibleKind answers %t, want %t of both", target.kind, target.id, edge, node, want)
+				}
+			}
+		})
+	}
+
+	t.Run("the view before this one", func(t *testing.T) {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		login := pgx.Identifier{"graph_read_" + strings.ReplaceAll(uuid.NewString(), "-", "")}.Sanitize()
+		if _, err := tx.Exec(ctx, `create role `+login+` nologin nosuperuser nobypassrls;
+			grant `+login+` to current_user with set true;
+			grant usage on schema public to `+login+`;
+			grant select on all tables in schema public to `+login+`;
+			grant dispatch_row_limited to `+login); err != nil {
+			t.Fatal(err)
+		}
+		asRole := func(role string, read func()) {
+			t.Helper()
+			if _, err := tx.Exec(ctx, `set local role `+role); err != nil {
+				t.Fatal(err)
+			}
+			read()
+			if _, err := tx.Exec(ctx, `set local role none`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rows := func() (edges []string) {
+			t.Helper()
+			asRole(login, func() {
+				if err := tx.QueryRow(ctx, `select array_agg(to_jsonb(g)::text order by to_jsonb(g)::text) from graph_edges g`).Scan(&edges); err != nil {
+					t.Fatalf("read the view as a login that is no request: %v", err)
+				}
+			})
+			return edges
+		}
+		after := rows()
+		down, err := fs.ReadFile(store.Migrations(), "migrations/20261227055638_shared_catalogue_graph_edges.down.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, string(down)); err != nil {
+			t.Fatalf("put the view before this one back: %v", err)
+		}
+		if before := rows(); len(before) < len(targets) || !slices.Equal(after, before) {
+			t.Errorf("a login that is no request reads %d edges, and read %d before, want the same rows", len(after), len(before))
+		}
+		asRole(store.RequestRole, func() {
+			if err := store.SetViewer(ctx, tx, store.Viewer{Person: "bob", Open: true, Sees: every}); err != nil {
+				t.Fatal(err)
+			}
+			var edge bool
+			if err := tx.QueryRow(ctx, listed, "issue", "KNOWN-9").Scan(&edge); err != nil {
+				t.Fatal(err)
+			}
+			if edge {
+				t.Error("the view before this one lists the mention of a missing issue, so this test shows no change")
+			}
 		})
 	})
 }

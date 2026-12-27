@@ -76,8 +76,8 @@ func (f itemConsumerFixture) branch(number int) string {
 	return "work"
 }
 
-// deliver stores the delivery row of pr and, for each pull request but #7104, the words that Dispatch read of it. The
-// store forgets those words where a row takes a new title without them.
+// deliver stores the delivery row of pr and, for each pull request but #7104, the words that Dispatch read of it. A new
+// title makes the store forget the words that the row held.
 func (f itemConsumerFixture) deliver(t *testing.T, pr delivery.DeliveryPullRequest) {
 	t.Helper()
 	pr.Repo, pr.Author, pr.IssueKey = itemConsumerRepo, "octocat", &f.visible

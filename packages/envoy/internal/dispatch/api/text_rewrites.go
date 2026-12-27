@@ -51,7 +51,7 @@ var askEditsAndRewriteStatement = `
 	with edits as materialized (
 		select e.id, e.created_at, e.payload
 		from events e
-		where e.type = 'ask.edited' and e.payload->>'id' = $1::text
+		where e.type = 'ask.edited' and ` + inboxsql.EventsOfAsks(`array[$1::text]`) + `
 	)
 	select e.payload->'previous', e.payload->'edited_by', e.created_at, e.payload->'rewrite',
 		r.state, r.started_at, r.finished_at, r.heartbeat_at, r.original, coalesce(r.reason, ''), coalesce(r.instructions, ''),

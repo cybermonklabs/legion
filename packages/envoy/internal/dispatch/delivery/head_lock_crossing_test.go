@@ -803,19 +803,17 @@ func TestADeployRecorderAMergeBotGroupAndAHeadsIssueMoveDoNotDeadlock(t *testing
 	ctx := testwait.Context(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	from, to := seedHeadIssue(t, ctx, pool, 55), seedGadgetsIssue(t, ctx, pool, 56)
-	if err := UpsertPullRequestHead(ctx, pool, nil, crossingHead(deliveryRepo, number, from, formerH0, formerHeadsAt(0))); err != nil {
+	deployed := fmt.Sprintf("%040d", runID)
+	if err := UpsertPullRequestHead(ctx, pool, nil, crossingHead(deliveryRepo, number, from, deployed, formerHeadsAt(0))); err != nil {
 		t.Fatalf("seed the head: %v", err)
 	}
 	base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
 	seedDeployRun(t, ctx, pool, runID, base, base.Add(time.Hour), DeliveryJobConclusionSuccess)
-	if _, err := pool.Exec(ctx, `update delivery_runs set pr_number = $1 where run_id = $2`, number, runID); err != nil {
-		t.Fatalf("name the pull request on the run: %v", err)
-	}
 	passAt := base.Add(2 * time.Hour)
 	group := mergebot.Group{
 		Repo: deliveryRepo, ID: uuid.New(), PassAt: passAt, Judgement: storetest.Judgement(t, pool, passAt), BaseSHA: formerH2,
 		Mode:    mergebot.ModeStage,
-		LeftOut: []mergebot.LeftOut{{Number: number, Head: formerH0, Reason: mergebot.LeftOutFromFork}},
+		LeftOut: []mergebot.LeftOut{{Number: number, Head: deployed, Reason: mergebot.LeftOutFromFork}},
 	}
 
 	hold := &statementHold{}
@@ -843,7 +841,7 @@ func TestADeployRecorderAMergeBotGroupAndAHeadsIssueMoveDoNotDeadlock(t *testing
 
 	database := &store.Store{Pool: pool}
 	go func() {
-		moved <- UpsertPullRequestHead(ctx, moverPool, events.NewBroker(), crossingHead(deliveryRepo, number, to, formerH0, formerHeadsAt(20)))
+		moved <- UpsertPullRequestHead(ctx, moverPool, events.NewBroker(), crossingHead(deliveryRepo, number, to, deployed, formerHeadsAt(20)))
 	}()
 	moveErr, moveEnded := storetest.WaitForQueuedBehindBackend(t, database, recorderPID, moverPID, moved)
 	go func() {

@@ -25,6 +25,7 @@ var systemUses = map[string]systemUse{
 	"RunIssueAskRepair":                   {1, "a background repair loop, which serves no request"},
 	"runParentStatusRepairAtBoot":         {1, "a pass at start-up, which serves no request"},
 	"register":                            {3, "marks the server's lifetime, on which its hubs and its detached work run"},
+	"server.refreshSocketAccess":          {1, "asks whether anything is private or anyone limited, once for every open socket, and answers that alone"},
 	"asSystemWork":                        {1, "marks a loop that cmd/dispatch runs (Background)"},
 	"server.background":                   {4, "marks each loop that cmd/dispatch runs (Background)"},
 	"server.relayIntent":                  {1, "the outbox relays a delivery that a write committed, for every recipient"},

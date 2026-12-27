@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	gws "github.com/gorilla/websocket"
 
@@ -31,12 +32,25 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
 		}
 	}
 	h.mu.Unlock()
+	var failed error
 	for _, sub := range pending {
-		check, cancel := h.server.socketReadContext(g.readContext())
-		viewer, err := h.server.socketViewer(check, sub.caller, epoch)
-		cancel()
-		if err != nil || epochEnded(epoch) {
-			return
+		epoch, kept := epoch, sub.caller.Viewer
+		var viewer model.Viewer
+		if failed == nil {
+			check, cancel := h.server.socketReadContext(g.readContext())
+			viewer, failed = h.server.socketViewer(check, sub.caller, epoch)
+			cancel()
+			if failed == nil && epochEnded(epoch) {
+				return
+			}
+		}
+		if failed != nil {
+			// One failed read answers for the rest: a wait for each caller's own would hold up every view.
+			current, keeps := h.server.keepSocketAccess(kept)
+			if !keeps {
+				continue
+			}
+			viewer, epoch = *kept, current
 		}
 		h.mu.Lock()
 		if g.conns[sub.conn][sub.id] != sub {
@@ -65,6 +79,9 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
 		sub.caller, sub.readerEpoch = reader, epoch
 		if spec.key == sub.view.spec.key {
 			sub.view.spec.reader, sub.view.spec.readerEpoch = &reader, epoch
+			if kept != nil && !slices.Equal(kept.Sees, viewer.Sees) {
+				h.markDirtyLocked(g, sub.view, h.clock.Now(), deliveryCauseSubscribe)
+			}
 			h.mu.Unlock()
 			continue
 		}
@@ -121,10 +138,11 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 		return socket.writeFrame(ctx, frame.wire)
 	}
 	server := frame.hub.server
-	check, cancel := server.socketReadContext(poolguard.ForConcurrentWorker(ctx))
+	worker := poolguard.ForConcurrentWorker(ctx)
+	check, cancel := server.socketReadContext(worker)
 	defer cancel()
 	for {
-		reader, epoch, err := server.liveSocketReader(check, socket)
+		reader, epoch, err := server.liveSocketReader(worker, socket)
 		if err != nil || reader.Viewer == nil {
 			socket.close(gws.CloseTryAgainLater, "")
 			return false
@@ -149,7 +167,7 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 			return false
 		}
 		if epochEnded(epoch) {
-			if check.Err() != nil {
+			if check.Err() != nil && !server.keepsSocketAccess(reader.Viewer) {
 				socket.close(gws.CloseTryAgainLater, "")
 				return false
 			}

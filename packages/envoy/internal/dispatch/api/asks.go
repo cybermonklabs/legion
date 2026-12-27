@@ -1193,7 +1193,7 @@ func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []st
 		with answer_events as materialized (
 			select e.id, e.payload, e.actor
 			from events e
-			where e.type = 'ask.answered' and e.payload->>'id' = any($1::text[])
+			where e.type = 'ask.answered' and ` + inboxsql.EventsOfAsks(`$1::text[]`) + `
 		)
 		select distinct on (` + answerEventKey + `) ` + columns + `
 		from answer_events e

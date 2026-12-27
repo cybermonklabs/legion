@@ -17,7 +17,7 @@ func (s *server) listCIReconcilePasses(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, passes)
+	WriteJSON(w, http.StatusOK, ciPassesFor(r.Context(), passes))
 }
 
 func (s *server) ciPassLiveWindow() time.Duration {
