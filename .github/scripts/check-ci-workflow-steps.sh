@@ -34,7 +34,8 @@ LINT_REPOSITORY = "bazel/go/lint_repository.bzl"
 BUILD = "Build and test"
 LINT_PASS = (
     """grep -qxE '//\\.\\.\\.|(@@?)?{}' "$selected" || match=$?\nif [[ $match == 1 ]]; then validate=true later=; fi\n""",
-    """if [[ $validate == false ]]; then\n  ci_lint_every_package "$status" "${{bazel_flags[@]}}" || status=$?\nfi\nexit "$status"\n""",
+    """\nif [[ $validate == false ]]; then\n""",
+    """\n  ci_lint_every_package "$status" "${{bazel_flags[@]}}" || status=$?\nfi\nexit "$status"\n""",
 )
 
 

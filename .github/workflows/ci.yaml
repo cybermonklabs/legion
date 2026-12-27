@@ -456,6 +456,8 @@ jobs:
             if [[ $status == 4 ]]; then status=0; fi
           fi
           if [[ $validate == false ]]; then
+            # The scripts above are the base's on a pull request, and one from before the lint pass has none.
+            if ! declare -F ci_lint_every_package > /dev/null; then source .github/scripts/ci-build-and-test.sh; fi
             ci_lint_every_package "$status" "${bazel_flags[@]}" || status=$?
           fi
           exit "$status"

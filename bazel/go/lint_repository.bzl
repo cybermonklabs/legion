@@ -14,7 +14,8 @@ Two things follow from that:
   its tests are selected (vet.bzl, nogo_receipt.bzl).
 
 The repository rule has no label as an attribute: bazel-diff follows one of the main repository. No
-target's hash holds this file, so an edit of it selects every target (ci-selection-inputs.py).
+target's hash holds this file, so an edit of it selects every target (ci-selection-inputs.py names it),
+and it loads no other file, whose edit nothing would see.
 
 The program does not depend on the fault that a control plants (//bazel/control), but its binary names
 the output directory it is built in. lint_program builds it once for all controls, so the lint of a

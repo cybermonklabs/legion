@@ -34,20 +34,24 @@ ci_bazel_run() {
 # <status>, and say how much of the lint ran. Return <status>, or the lint's own exit where <status> is 0.
 # An exit of 0 counts only with every target linted, and Bazel exits 4 where no test has the tag.
 ci_lint_every_package() {
-  local before=$1 lint=0 state=$state/lint
+  local before=$1 lint=0 tests=0 counted=0 every=$state/lint
   # Time to stop Bazel and to count, within the step's limit.
   local ci_bazel_deadline=$((ci_bazel_deadline - 30))
   shift
   # The record describes the lint only where the build and the tests passed.
-  if [[ $before != 0 ]]; then state+=-after-failure; fi
-  mkdir -p "$state"
-  ci_bazel_run test "$@" //... --build_tag_filters=-manual --test_tag_filters=lint-findings \
+  if [[ $before != 0 ]]; then every+=-after-failure; fi
+  mkdir -p "$every" "$every-tests"
+  # Two commands: a test command also builds the default outputs of each target it names.
+  state=$every ci_bazel_run build "$@" //... --build_tag_filters=-manual \
     --run_validations --output_groups=_validation \
     --build_event_json_file="$BEP_DIR/lint.json" \
     --execution_log_compact_file="$BEP_DIR/lint-exec.binpb.zst" || lint=$?
-  python3 "$script_dir/ci-lint-count.py" "$BEP_DIR/lint.json" "$lint" || lint=$?
+  state=$every-tests ci_bazel_run test "$@" //... --build_tests_only --test_tag_filters=lint-findings \
+    --build_event_json_file="$BEP_DIR/lint-tests.json" \
+    --execution_log_compact_file="$BEP_DIR/lint-tests-exec.binpb.zst" || tests=$?
+  python3 "$script_dir/ci-lint-count.py" "$BEP_DIR/lint.json" "$lint" "$BEP_DIR/lint-tests.json" "$tests" || counted=$?
   if [[ $before != 0 ]]; then return "$before"; fi
-  return "$lint"
+  return "$counted"
 }
 
 record() {
@@ -59,10 +63,18 @@ record() {
   fi
   local termination=not_started bep=$test_bep command='' status=''
   local args=(--producer "$1" --run-id "$2" --head-sha "${TESTED_SHA:-${CI_TEST_HEAD:?}}")
-  if [[ -d "$state/lint" && $(cat "$state/lint/test.exit" 2> /dev/null) != 0 ]]; then
-    state+=/lint
-    bep=$BEP_DIR/lint.json
-  fi
+  # Where the lint of every package failed after tests that passed, bep.json, which the merge bot reads,
+  # holds the lint's events and tests.json those of the tests.
+  local lint
+  for lint in lint lint-tests; do
+    if [[ -d "$state/$lint" && $(cat "$state/$lint"/*.exit 2> /dev/null) != 0 ]]; then
+      mv -- "$test_bep" "$BEP_DIR/tests.json"
+      if [[ -f "$BEP_DIR/$lint.json" ]]; then mv -- "$BEP_DIR/$lint.json" "$test_bep"; fi
+      state+=/$lint
+      build_bep=$test_bep
+      break
+    fi
+  done
   if [[ -s "$state/command" ]]; then
     command=$(<"$state/command")
     args+=(--command "$command")

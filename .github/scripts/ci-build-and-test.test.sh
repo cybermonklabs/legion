@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the lint of every package in `ci-build-and-test.sh`: what it returns after a build and test
-# that passed or failed, what it says of a pass that was cut off, lost its server or never started, and
-# which of the commands the failed-target record describes.
+# that passed or failed, what it says of a lint that was cut off, lost its server or never started, and
+# which of the commands the failed-target record and bep.json describe.
 #
 # Each case runs the real functions in a shell of their own, with a stand-in for Bazel that writes the
 # build event file that a pass of that kind leaves.
@@ -24,7 +24,7 @@ cat > "$work/bin/bazel" <<'PY'
 import json, os, signal, sys, time
 
 args, passed = sys.argv[1:], dict(a.split("=", 1) for a in sys.argv[2:] if "=" in a)
-kind = "lint" if "--output_groups=_validation" in args else args[0]
+kind = "lint" if "--output_groups=_validation" in args else "vet" if "--test_tag_filters=lint-findings" in args else args[0]
 mode = os.environ.get(kind.upper(), "pass")
 with open(os.environ["CALLS"], "a") as calls:
     calls.write(" ".join(args) + "\n")
@@ -43,7 +43,7 @@ def finish(code, name, ran):
     sys.exit(code)
 
 
-event("started", {}, started={"command": args[0]})
+event("started", {}, started={"command": args[0], "uuid": kind})
 if mode == "loading":
     sys.exit(37)
 labels = ["//a:a", "//a:b", "//a:arm"]
@@ -62,6 +62,8 @@ if mode == "crash":
 if mode == "finding":
     event("actionCompleted", {"label": "//a:b"}, action={"type": "ValidateNogo", "exitCode": 1})
 event("targetCompleted", {"label": "//a:b"}, completed={"success": mode != "finding"})
+if mode == "none":
+    finish(4, "NO_TESTS_FOUND", 0)
 if args[0] == "test":
     event("testSummary", {"label": "//a:b"}, testSummary={"overallStatus": "FAILED" if mode == "failed" else "PASSED"})
 if mode == "pass":
@@ -94,6 +96,11 @@ run() {
     bash "$script_dir/ci-build-and-test.sh" record producer run
 }
 
+# events: the command whose events bep.json holds after the record, as the stand-in names it.
+events() {
+  python3 -c 'import json, sys; print(json.loads(open(sys.argv[1]).readline())["started"]["uuid"])' "$root/bep/bep.json"
+}
+
 # recorded <field>: that field of the case's failed-target record.
 recorded() {
   python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))[sys.argv[2]]))' "$root/bep/ci-failed-targets.json" "$1"
@@ -106,52 +113,54 @@ echo "case: everything passes"
 run pass 60
 check "passes" "$(is "$status" 0)"
 check "says that the lint is whole" \
-  "$(contains "$out" "$complete, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 1 of 1 tests of findings passed (exit 0)")"
-check "runs the validations of every package and the tests of findings" \
-  "$(contains "$(sed -n 3p "$root/calls")" 'test --jobs=1 //... --build_tag_filters=-manual --test_tag_filters=lint-findings --run_validations --output_groups=_validation')"
-check "records the tests before it" "$(is "$(recorded command)|$(recorded tests_judged)|$(recorded failed_targets)" '"test"|1|[]')"
+  "$(contains "$out" "$complete, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 1 of 1 tests of findings passed (exits 0 and 0)")"
+check "runs the validations of every package" \
+  "$(contains "$(sed -n 3p "$root/calls")" 'build --jobs=1 //... --build_tag_filters=-manual --run_validations --output_groups=_validation')"
+check "runs the tests of findings" \
+  "$(contains "$(sed -n 4p "$root/calls")" 'test --jobs=1 //... --build_tests_only --test_tag_filters=lint-findings')"
+check "records the tests before it" "$(is "$(events)|$(recorded command)|$(recorded tests_judged)|$(recorded failed_targets)" 'test|"test"|1|[]')"
 
 echo "case: a finding where every test passed"
 run finding 60 LINT=finding
 check "fails with the lint's exit" "$(is "$status" 1)"
-check "counts it" "$(contains "$out" "::error::$complete, 1 of them with a finding or a failure below; 2 validations ran, 1 of them with findings; 1 of 1 tests of findings passed (exit 1)")"
-check "records the target" "$(is "$(recorded exit_code)|$(recorded event_file)|$(recorded failed_targets)" \
-  '1|"complete"|[{"configuration": null, "kind": "build_failure", "label": "//a:b", "status": "FAILED_TO_BUILD"}]')"
+check "counts it" "$(contains "$out" "::error::$complete, 1 of them with a finding or a failure below; 2 validations ran, 1 of them with findings; 1 of 1 tests of findings passed (exits 1 and 0)")"
+check "records the target" "$(is "$(events)|$(recorded exit_code)|$(recorded event_file)|$(recorded failed_targets)" \
+  'lint|1|"complete"|[{"configuration": null, "kind": "build_failure", "label": "//a:b", "status": "FAILED_TO_BUILD"}]')"
 
 echo "case: a finding that only a test reads"
-run vet 60 LINT=failed
+run vet 60 VET=failed
 check "fails with the lint's exit" "$(is "$status" 3)"
-check "counts it" "$(contains "$out" "::error::$complete, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 0 of 1 tests of findings passed (exit 3)")"
-check "records the test" "$(is "$(recorded exit_code)|$(recorded failed_targets)" \
-  '3|[{"configuration": null, "kind": "test_failure", "label": "//a:b", "status": "FAILED"}]')"
+check "counts it" "$(contains "$out" "::error::$complete, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 0 of 1 tests of findings passed (exits 0 and 3)")"
+check "records the test" "$(is "$(events)|$(recorded exit_code)|$(recorded failed_targets)" \
+  'vet|3|[{"configuration": null, "kind": "test_failure", "label": "//a:b", "status": "FAILED"}]')"
 
 echo "case: tests that failed, with and without a finding"
 for lint in pass finding; do
   run "tests-$lint" 60 TEST=failed LINT="$lint"
   check "$lint: fails with the tests' exit" "$(is "$status" 3)"
   check "$lint: the lint ran to its end" "$(contains "$out" "$complete")"
-  check "$lint: records the tests" "$(is "$(recorded command)|$(recorded exit_code)" '"test"|3')"
+  check "$lint: records the tests" "$(is "$(events)|$(recorded command)|$(recorded exit_code)" 'test|"test"|3')"
 done
 
 echo "case: a build that failed"
 run build 60 BUILD=finding
 check "fails with the build's exit" "$(is "$status" 1)"
 check "the lint ran to its end" "$(contains "$out" "$complete")"
-check "runs no test" "$(is "$(wc -l < "$root/calls")" 2)"
-check "records the build" "$(is "$(recorded command)|$(recorded exit_code)" '"build"|1')"
+check "runs no test but those of findings" "$(is "$(cut -d' ' -f1 "$root/calls" | tr '\n' ' ')" "build build test ")"
+check "records the build" "$(is "$(events)|$(recorded command)|$(recorded exit_code)" 'build|"build"|1')"
 
 echo "case: a lint that is cut off"
 run cut 36 LINT=slow
 check "fails" "$(is "$status" 124)"
 check "says how much ran" \
-  "$(contains "$out" "$partial ran out of time: 2 of 3 targets ended, 0 of them with a finding or a failure below; 1 validations ran, 0 of them with findings; 0 of 0 tests of findings passed (exit 124)")"
-check "records the time limit" "$(is "$(recorded command)|$(recorded termination)" '"test"|"timed_out"')"
+  "$(contains "$out" "$partial ran out of time: 2 of 3 targets ended, 0 of them with a finding or a failure below; 1 validations ran, 0 of them with findings; 0 of 0 tests of findings passed (exits 124 and 124)")"
+check "records the time limit" "$(is "$(events)|$(recorded command)|$(recorded termination)" 'lint|"build"|"timed_out"')"
 
 echo "case: a lint with no time left"
 run late 30
 check "fails" "$(is "$status" 124)"
-check "says that it did not start" "$(contains "$out" '::error::The lint of every package did not start: no target of it is known (exit 124)')"
-check "records the time limit" "$(is "$(recorded command)|$(recorded termination)" 'null|"timed_out"')"
+check "says that it did not start" "$(contains "$out" '::error::The lint of every package did not start: no target of it is known (exits 124 and 124)')"
+check "records the time limit" "$(is "$(recorded command)|$(recorded termination)|$(recorded event_file)" 'null|"timed_out"|"missing"')"
 
 echo "case: a lint whose server stops"
 run crash 60 LINT=crash
@@ -159,11 +168,16 @@ check "fails" "$(is "$status" 37)"
 check "says how much ran" "$(contains "$out" "$partial lost Bazel's server: 2 of 3 targets ended, 0 of them with a finding or a failure below; an unknown number of validations ran")"
 run loading 60 LINT=loading
 check "fails before the first target" "$(is "$status" 37)"
-check "says that it did not start" "$(contains "$out" '::error::The lint of every package did not start: no target of it is known (exit 37)')"
+check "says that it did not start" "$(contains "$out" '::error::The lint of every package did not start: no target of it is known (exits 37 and 0)')"
 
 echo "case: a lint that ends well and leaves targets out"
 run partial 60 LINT=partial
 check "fails" "$(is "$status" 1)"
-check "says how much ran" "$(contains "$out" "$partial left targets out: 0 of 3 targets ended")"
+check "says how much ran" "$(contains "$out" "$partial left something out: 0 of 3 targets ended")"
+
+echo "case: no test that reads findings"
+run none 60 VET=none
+check "fails with Bazel's exit" "$(is "$status" 4)"
+check "says so" "$(contains "$out" "$partial left something out: 3 of 3 targets ended, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 0 of 0 tests of findings passed (exits 0 and 4)")"
 
 summary "ci-build-and-test.sh"
