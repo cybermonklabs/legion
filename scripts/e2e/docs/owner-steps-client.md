@@ -15,10 +15,16 @@ bazel test //scripts:owner_steps_client_test
 ```
 
 Running `bash scripts/e2e/owner-steps-client.sh` also invokes this Bazel target.
-Bazel provides PostgreSQL, NATS, Dispatch and both client trees; the test does not fetch source or dependencies.
+Bazel provides PostgreSQL, NATS, Dispatch, the built `dispatch` CLI and both clients; the test does not fetch source or dependencies.
+Each client is a bundle that a build action makes inside the client's own tree ([`lib/bundle-owner-client.sh`](../lib/bundle-owner-client.sh)), so all the code it runs but the program itself is that tree's:
+`//scripts:owner_steps_client` holds this checkout's, and `//scripts:owner_steps_client_earlier` the pinned release's, built from that release's source and frozen install.
+A bundle holds its tree's contract fixtures beside it, since the client counts its contract from the fixtures of the nearest checkout above its own file.
 The driver is `TestOwnerStepsClientLive` (`internal/daemon/owner_steps_client_live_test.go`, `-tags e2e`), on the owner's rig (`ownerStepsRig`, in `internal/daemon/owner_steps_rig_test.go`) over six issues of one project of the run's own, with the project's `default_steps` named so the state the client reads carries the key.
-Each call is one run of `scripts/e2e/owner-steps-client.ts` under bun:
-it imports `packages/pi-shared` from the tree it is given, makes the call as `packages/pi-legion/src/tools.ts` and `packages/pi-shared/src/legion-phase-ops.ts` make it, and prints what the client answered or threw as one JSON line.
+Each call is one run of a client under bun.
+`scripts/e2e/owner-steps-client-calls.ts` is the program of both, with fixed imports of `packages/pi-shared`.
+`owner-steps-client.ts` is this checkout's entry, which adds the hosts' tools, and `owner-steps-client-earlier.ts` is the pinned release's, which has none, since the pinned install leaves the two plugins out.
+The program makes the call as `packages/pi-legion/src/tools.ts` and `packages/pi-shared/src/legion-phase-ops.ts` make it, and prints what the client answered or threw as one JSON line.
+The line also holds each contract that the client stated in `Legion-Plugin-Contract`, read off its requests, and the driver fails a call that stated any other than the daemon's own, or 371 for the pinned client.
 Its call `tool` runs a host's own `legion` tool with the call's arguments:
 for `omp`, `createLegionTool` (`packages/pi-legion/src/tools.ts`), whose `declare_wait` tells pi-shared's `createPhaseReminder` as `packages/pi-legion/extensions/legion.ts` wires it;
 for `claude`, `answerLegionTool` (`packages/claude-envoy/src/legion-tool.ts`), whose `declare_wait` tells the phase hook endpoint (`createPhaseHookEndpoint`, `packages/claude-envoy/src/legion-phase-hook.ts`).

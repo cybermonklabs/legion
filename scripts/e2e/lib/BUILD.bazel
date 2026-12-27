@@ -544,6 +544,7 @@ bun_script_test(
         "scripts/e2e/lib",
     ],
     data = glob(["**"]) + [
+        "//packages/claude-envoy:owner_client",
         "//packages/claude-envoy:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
@@ -551,7 +552,7 @@ bun_script_test(
         "//packages/dispatch:e2e_files",
         "//packages/pi-envoy:package.json",
         "//packages/pi-envoy:reads_scripts_e2e_lib",
-        "//packages/pi-legion:package.json",
+        "//packages/pi-legion:owner_client",
         "//packages/pi-legion:reads_scripts_e2e_lib",
         "//packages/pi-shared:test_support",
         "//packages/proof-editor:reads_scripts_e2e_lib",
@@ -781,6 +782,12 @@ exports_files(
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["bundle-owner-client.sh"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 # keep

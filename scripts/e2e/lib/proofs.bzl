@@ -34,6 +34,7 @@ and tmux, plus libpq for the loopback guard, so it too builds nothing and reache
 
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":composed-readers.bzl", "composed_readers")
+load(":owner-clients.bzl", "owner_clients")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
 _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
@@ -325,27 +326,22 @@ def live_proofs():
         services = ["postgres"],
         tools = ["jq", "loopback_libpq", "postgresql", "tmux"],
     )
-    owner_archive = "@dispatch_owner_source//:source.tar"
-    owner_install = "@dispatch_owner_source//:node_modules.tar"
+    owner_clients()
     daemon_proof_test(
         script = "owner-steps-client.sh",
         size = "medium",
         deadline = _DEADLINES["medium"],
         envoy = ["LEGION_TEST_BUILD_DISPATCH"],
         driver = "//packages/daemon/internal/daemon:owner_client_binary",
+        built_cli = True,
+        in_place = True,
         tools = ["gh", "git", "jq", "tmux"],
         data = [
-            owner_archive,
-            owner_install,
-            "e2e/owner-steps-client.ts",
-            "//packages/claude-envoy:owner_client",
-            "//packages/contracts:daemon_api_fixtures",
-            "//packages/pi-legion:owner_client",
-            "//packages/pi-shared:srcs",
+            ":owner_steps_client",
+            ":owner_steps_client_earlier",
         ],
         env = {
-            "LEGION_E2E_PREVIOUS_ARCHIVE": _runfile(owner_archive),
-            "LEGION_E2E_PREVIOUS_INSTALL": _runfile(owner_install),
+            "LEGION_E2E_PREVIOUS_CLIENT": _runfile(":owner_steps_client_earlier"),
+            "LEGION_E2E_PROOF_PROGRAMS": "$(rootpath :owner_steps_client)",
         },
-        cli = True,
     )

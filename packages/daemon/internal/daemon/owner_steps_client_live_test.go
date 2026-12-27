@@ -65,6 +65,8 @@ type clientOutcome struct {
 	Message string            `json:"message"`
 	Methods []string          `json:"methods"`
 	Told    []json.RawMessage `json:"told"`
+
+	Contracts []string `json:"contracts"`
 }
 
 func (o clientOutcome) String() string {
@@ -583,7 +585,7 @@ func (l *ownerStepsClientLive) olderClient() {
 	}
 	tree := os.Getenv("LEGION_E2E_PREVIOUS_CLIENT")
 	if !filepath.IsAbs(tree) {
-		t.Fatal("LEGION_E2E_PREVIOUS_CLIENT must name the extracted plugin checkout")
+		t.Fatal("LEGION_E2E_PREVIOUS_CLIENT must name the bundled client of the pinned commit")
 	}
 	printed := l.run(tree, "bash", "scripts/daemon-contract.sh")
 	contract, err := strconv.Atoi(printed)
@@ -625,8 +627,12 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	if err != nil {
 		t.Fatal(err)
 	}
+	program, contract := proofProgram(l.root, "owner-steps-client"), api.DaemonAPIVersion()
+	if tree != l.root {
+		program, contract = filepath.Join(tree, "owner-steps-client-earlier.js"), l.oldContract
+	}
 	ctx := testwait.Context(t)
-	cmd := exec.CommandContext(ctx, l.bun, filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
+	cmd := exec.CommandContext(ctx, l.bun, program)
 	cmd.WaitDelay = time.Second
 	cmd.Dir = l.workspaces[c.issue]
 	cmd.Env = append(slices.Clone(l.fixture.Env),
@@ -635,12 +641,12 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 		"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID="+c.session,
 		"DISPATCH_URL="+l.dispatch.base, "DISPATCH_TOKEN="+l.dispatch.token,
 		"LEGION_ISSUE="+c.issue, "LEGION_WORKSPACE="+l.workspaces[c.issue],
-		"OWNER_STEPS_CLIENT_REQUEST="+string(encoded), "OWNER_STEPS_CLIENT_ROOT="+tree)
+		"OWNER_STEPS_CLIENT_REQUEST="+string(encoded))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("bun owner-steps-client.ts %s (client of %s): %v (testwait.Context: %v); stdout %q; stderr %q", call, tree, err, ctx.Err(), out, stderr.String())
+		t.Fatalf("bun %s %s: %v (testwait.Context: %v); stdout %q; stderr %q", program, call, err, ctx.Err(), out, stderr.String())
 	}
 	var last string
 	for scanner := bufio.NewScanner(bytes.NewReader(out)); scanner.Scan(); {
@@ -650,7 +656,12 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	}
 	var outcome clientOutcome
 	if err := json.Unmarshal([]byte(last), &outcome); err != nil {
-		t.Fatalf("decode what owner-steps-client.ts %s printed, %q: %v (stderr %q)", call, out, err, stderr.String())
+		t.Fatalf("decode what bun %s %s printed, %q: %v (stderr %q)", program, call, out, err, stderr.String())
+	}
+	for _, stated := range outcome.Contracts {
+		if stated != strconv.Itoa(contract) {
+			t.Fatalf("bun %s %s stated the contract %s on a request, want its tree's, %d", program, call, stated, contract)
+		}
 	}
 	return outcome
 }
