@@ -32,28 +32,35 @@ const (
 
 func TestAParkAResultAndAResumeInAnyOrderLeaveOneCheckerOnTheLastLook(t *testing.T) {
 	t.Parallel()
-	for _, order := range [][]string{
-		{"park", "result", "resume"},
-		{"park", "resume", "result"},
-		{"result", "park", "resume"},
-		{"park", "result", "person's in_progress"},
-		{"park", "person's done"},
+	for _, tc := range []struct {
+		order   []string
+		resumes bool
+	}{
+		{order: []string{"park", "result", "resume"}, resumes: true},
+		{order: []string{"park", "resume", "result"}, resumes: true},
+		{order: []string{"result", "park", "resume"}, resumes: true},
+		{order: []string{"park", "result", "person's todo"}, resumes: true},
+		{order: []string{"park", "result", "person's in_progress"}},
+		{order: []string{"park", "person's done"}},
 	} {
-		t.Run(fmt.Sprint(order), func(t *testing.T) {
+		t.Run(fmt.Sprint(tc.order), func(t *testing.T) {
 			t.Parallel()
 			r := newParkOrderRig(t)
 			if got := r.launches(); got != 1 {
 				t.Fatalf("launches of the checker of %s on its last look = %d, want 1", parkOrderChild, got)
 			}
-			parked, resumed := false, false
-			for _, step := range order {
+			parked, resumed, startsAtPark := false, false, 0
+			for _, step := range tc.order {
 				r.restart()
 				switch step {
 				case "park":
 					r.moves("backlog")
 					r.drain()
 					r.lookBoundComes()
-					parked = true
+					if got := readIssue(t, r.pool, parkOrderChild).StoppedBy; got != parkOrderChild {
+						t.Fatalf("the controller's backlog of %s left it stopped by %q, want its stop recorded by itself", parkOrderChild, got)
+					}
+					parked, startsAtPark = true, r.startRows()
 				case "result":
 					r.fact(intake.DispatchResultChanged{Key: parkOrderChild, Seq: r.seq(), ResultID: "result-late", Check: "c-after", Verdict: "fail"})
 					r.drain()
@@ -61,10 +68,10 @@ func TestAParkAResultAndAResumeInAnyOrderLeaveOneCheckerOnTheLastLook(t *testing
 					r.moves("todo")
 					r.drain()
 					resumed = true
-				case "person's in_progress", "person's done":
+				case "person's todo", "person's in_progress", "person's done":
 					r.personMoves(strings.TrimPrefix(step, "person's "))
 					r.drain()
-					resumed = true
+					resumed = tc.resumes
 				}
 				if got := r.launches(); parked && !resumed && got != 1 {
 					t.Fatalf("launches of the checker of %s after %s, while parked = %d, want 1: a parked issue starts no checker", parkOrderChild, step, got)
@@ -76,9 +83,18 @@ func TestAParkAResultAndAResumeInAnyOrderLeaveOneCheckerOnTheLastLook(t *testing
 			r.restart()
 			r.drain()
 			check := readProductionCheck(t, r.pool, r.records, parkOrderChild)
-			if got := r.launches(); got != 2 || !check.Open() || !check.LookOpen || r.runsNothing() {
-				t.Fatalf("after %v and a restart between each two: launches = %d, the check = %+v, the checker runs nothing = %t; want 2 launches and the checker on an open look: an issue that waits with nothing left to wake it waits for ever",
-					order, got, check, r.runsNothing())
+			stoppedBy := readIssue(t, r.pool, parkOrderChild).StoppedBy
+			if !tc.resumes {
+				if got := r.launches(); got != 1 || !r.runsNothing() || stoppedBy != parkOrderChild || check.Looks != 2 || r.startRows() != startsAtPark {
+					t.Fatalf("after %v and a restart between each two: launches = %d, the checker runs nothing = %t, stopped by %q, the check = %+v, start rows %d (at the park %d); "+
+						"want the controller's stop held: one launch, nothing running, the stop and the check's looks kept, and no start granted",
+						tc.order, got, r.runsNothing(), stoppedBy, check, r.startRows(), startsAtPark)
+				}
+				return
+			}
+			if got := r.launches(); got != 2 || !check.Open() || !check.LookOpen || r.runsNothing() || stoppedBy != "" {
+				t.Fatalf("after %v and a restart between each two: launches = %d, the check = %+v, the checker runs nothing = %t, stopped by %q; want 2 launches, the checker on an open look and the stop cleared: an issue that waits with nothing left to wake it waits for ever",
+					tc.order, got, check, r.runsNothing(), stoppedBy)
 			}
 		})
 	}
@@ -219,7 +235,8 @@ func (r *parkOrderRig) personMoves(status string) {
 	if status == record.DoneStatus {
 		kind = "issue.closed"
 	}
-	r.fact(intake.DispatchIssue{Key: parkOrderChild, Seq: seq, Type: kind, Status: status, Title: parkOrderChild, Parent: parkOrderRoot, Rank: "V"})
+	r.fact(intake.DispatchIssue{Key: parkOrderChild, Seq: seq, Type: kind, Status: status, Title: parkOrderChild, Parent: parkOrderRoot, Rank: "V",
+		PersonActor: "a-person", StatusChanged: true})
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := r.records.Issue(ctx, tx, parkOrderChild)
 		if err != nil || issue == nil || issue.Outdates(record.EventSeq, seq) {
@@ -262,4 +279,14 @@ func (r *parkOrderRig) launches() int {
 func (r *parkOrderRig) runsNothing() bool {
 	machine, found := r.sup.Machine(r.token)
 	return !found || machine.Claim().RunsNothing()
+}
+
+func (r *parkOrderRig) startRows() int {
+	r.t.Helper()
+	var rows int
+	if err := r.pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`,
+		parkOrderChild).Scan(&rows); err != nil {
+		r.t.Fatalf("count the start rows of %s: %v", parkOrderChild, err)
+	}
+	return rows
 }
