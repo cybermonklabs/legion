@@ -2,7 +2,7 @@
 // third-party dependencies. It supports counters (with labels), seconds counters
 // (with series bound once and charged in milliseconds), histograms (with labels
 // and configurable buckets), gauges, gauge functions evaluated at scrape time,
-// groups of gauges computed in one call, and labelled gauge sets.
+// and labelled gauge sets whose series a function computes at scrape time.
 //
 // It also supports metrics whose labels take their values from fixed lists
 // that each hold Other (fixed.go): counters, gauges, gauge functions and
@@ -43,17 +43,16 @@ var LimitBuckets = []float64{
 }
 
 type Registry struct {
-	mu                  sync.RWMutex
-	counters            []*Counter
-	secondsCounters     []*SecondsCounter
-	histograms          []*Histogram
-	gauges              []*Gauge
-	gaugeFuncs          []*GaugeFunc
-	floatFuncs          []*floatGaugeFunc
-	gaugeSets           []*gaugeSet
-	gaugeGroups         []*gaugeGroup
-	metrics             []metric
-	optionalGaugeGroups []*optionalGaugeGroup
+	mu              sync.RWMutex
+	counters        []*Counter
+	secondsCounters []*SecondsCounter
+	histograms      []*Histogram
+	gauges          []*Gauge
+	gaugeFuncs      []*GaugeFunc
+	floatFuncs      []*floatGaugeFunc
+	gaugeSets       []*gaugeSet
+	gaugeGroups     []*gaugeGroup
+	metrics         []metric
 }
 
 type metric interface {
@@ -78,6 +77,7 @@ type Counter struct {
 }
 
 type counterEntry struct {
+	labels    [][2]string
 	formatted string
 	value     atomic.Int64
 }
@@ -108,13 +108,28 @@ func (c *Counter) Declare(labels ...[2]string) {
 	c.entry(labels)
 }
 
+// Samples returns each declared or counted series at its current count, for a gauge mirroring the
+// counter's series (Registry.NewGaugeSetFunc).
+func (c *Counter) Samples() []GaugeSample {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	samples := make([]GaugeSample, 0, len(c.series))
+	for _, e := range c.series {
+		samples = append(samples, GaugeSample{Labels: e.labels, Value: e.value.Load()})
+	}
+	return samples
+}
+
 func (c *Counter) entry(labels [][2]string) *counterEntry {
 	key := labelKey(labels)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.series[key]
 	if !ok {
-		e = &counterEntry{formatted: labelFormat(labels)}
+		e = &counterEntry{labels: slices.Clone(labels), formatted: labelFormat(labels)}
 		c.series[key] = e
 		c.names = addNames(c.names, labels)
 	}
@@ -303,23 +318,6 @@ func (r *Registry) NewOptionalGaugeFunc(name, help string, fn func() (int64, boo
 	r.mu.Unlock()
 }
 
-type optionalGaugeGroup struct {
-	names []string
-	helps []string
-	fn    func() ([]int64, bool)
-}
-
-// NewOptionalGaugeGroupFunc registers gauges computed in one call per scrape.
-// A false result omits every sample, without omitting the gauges' metadata.
-func (r *Registry) NewOptionalGaugeGroupFunc(names, helps []string, fn func() ([]int64, bool)) {
-	if len(names) != len(helps) {
-		panic(fmt.Sprintf("metrics: a gauge group of %d names has %d helps", len(names), len(helps)))
-	}
-	r.mu.Lock()
-	r.optionalGaugeGroups = append(r.optionalGaugeGroups, &optionalGaugeGroup{names: slices.Clone(names), helps: slices.Clone(helps), fn: fn})
-	r.mu.Unlock()
-}
-
 type floatGaugeFunc struct {
 	name string
 	help string
@@ -384,19 +382,11 @@ func (r *Registry) Text(names ...string) []byte {
 	return r.render(func(name string) bool { return slices.Contains(names, name) })
 }
 
-// TextWithPrefix is the exposition text of every metric whose name starts with prefix, exactly as
-// /metrics serves them, and evaluates no function of any other metric: what a reader that reads
-// every series of a family by its prefix is handed of it.
-func (r *Registry) TextWithPrefix(prefix string) []byte {
-	return r.render(func(name string) bool { return strings.HasPrefix(name, prefix) })
-}
-
 func (r *Registry) render(keep func(name string) bool) []byte {
 	r.mu.RLock()
 	counters, secondsCounters := slices.Clone(r.counters), slices.Clone(r.secondsCounters)
 	histograms, gauges := slices.Clone(r.histograms), slices.Clone(r.gauges)
 	gaugeFuncs, floatFuncs, gaugeSets, gaugeGroups, ms := slices.Clone(r.gaugeFuncs), slices.Clone(r.floatFuncs), slices.Clone(r.gaugeSets), slices.Clone(r.gaugeGroups), slices.Clone(r.metrics)
-	optionalGaugeGroups := slices.Clone(r.optionalGaugeGroups)
 	r.mu.RUnlock()
 
 	var w bytes.Buffer
@@ -496,22 +486,6 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 		}
 		m.write(&w)
 	}
-
-	for _, gg := range optionalGaugeGroups {
-		if !slices.ContainsFunc(gg.names, keep) {
-			continue
-		}
-		values, ok := gg.fn()
-		for i, name := range gg.names {
-			if !keep(name) {
-				continue
-			}
-			writeType(&w, name, gg.helps[i], "gauge")
-			if ok {
-				fmt.Fprintf(&w, "%s %d\n", name, values[i])
-			}
-		}
-	}
 	return w.Bytes()
 }
 
@@ -547,14 +521,9 @@ func (r *Registry) Series() []Series {
 	counters, secondsCounters := slices.Clone(r.counters), slices.Clone(r.secondsCounters)
 	histograms, gauges := slices.Clone(r.histograms), slices.Clone(r.gauges)
 	gaugeFuncs, floatFuncs, gaugeSets, gaugeGroups, ms := slices.Clone(r.gaugeFuncs), slices.Clone(r.floatFuncs), slices.Clone(r.gaugeSets), slices.Clone(r.gaugeGroups), slices.Clone(r.metrics)
-	optionalGaugeGroups := slices.Clone(r.optionalGaugeGroups)
 	r.mu.RUnlock()
 
-	capacity := len(counters) + len(secondsCounters) + len(histograms) + len(gauges) + len(gaugeFuncs) + len(floatFuncs) + len(gaugeSets) + len(gaugeGroups) + len(ms)
-	for _, group := range optionalGaugeGroups {
-		capacity += len(group.names)
-	}
-	list := make([]Series, 0, capacity)
+	list := make([]Series, 0, len(counters)+len(secondsCounters)+len(histograms)+len(gauges)+len(gaugeFuncs)+len(floatFuncs)+len(gaugeSets)+len(gaugeGroups)+len(ms))
 	for _, c := range counters {
 		c.mu.Lock()
 		labels := namedLabels(c.names)
@@ -599,11 +568,6 @@ func (r *Registry) Series() []Series {
 		s := m.series()
 		s.Labels = cloneLabels(s.Labels)
 		list = append(list, s)
-	}
-	for _, gg := range optionalGaugeGroups {
-		for _, name := range gg.names {
-			list = append(list, Series{Name: name, Type: "gauge", Fixed: true})
-		}
 	}
 	return list
 }

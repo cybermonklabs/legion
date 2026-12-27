@@ -8,7 +8,6 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 type ReviewDiff struct {
@@ -25,13 +24,14 @@ func (d ReviewDiff) Decision() string {
 }
 
 func ReadReviewPullDiff(ctx context.Context, start procgroup.Starter, git, dir, base, head, previous string) (ReviewDiff, error) {
-	if !reviewround.IsHead(base) || !reviewround.IsHead(head) {
-		return ReviewDiff{}, fmt.Errorf("review needs full base and head commit IDs, got %q and %q", base, head)
+	format, ok := reviewFormatOf(base, head)
+	if !ok {
+		return ReviewDiff{}, fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
 	}
-	if previous != "" && !reviewround.IsHead(previous) {
-		return ReviewDiff{}, fmt.Errorf("review needs a full previous commit ID, got %q", previous)
+	if previous != "" && !format.valid(previous) {
+		return ReviewDiff{}, fmt.Errorf("review needs a full previous commit ID of the head's object format, got %q", previous)
 	}
-	store, err := openReviewRead(ctx, start, git, dir)
+	store, err := openReviewRead(ctx, start, git, dir, format)
 	if err != nil {
 		return ReviewDiff{}, err
 	}
@@ -183,7 +183,7 @@ func (store *reviewObjectStore) parseTree(oid string, tree []byte) (map[string]r
 		if store.entries++; store.entries > store.limits.treeEntries {
 			return nil, reviewTooLarge("the tree entries this read parses", int64(store.limits.treeEntries), "entries")
 		}
-		name, mode, objectID, rest, err := nextReviewEntry(tree)
+		name, mode, objectID, rest, err := nextReviewEntry(tree, store.format)
 		if err != nil {
 			return nil, fmt.Errorf("review tree %s: %w", oid, err)
 		}

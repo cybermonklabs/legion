@@ -62,6 +62,7 @@ type Ledger struct {
 	askParts     map[string]refs.ItemIndex
 	askBlocks    map[string]map[string]model.Ask
 	owedAuthors  map[string]map[string]model.Actor
+	owedRows     map[string]queuedOwedRow
 	askAuthors   map[string]map[string]model.Actor
 	restored     []string
 	settledAsks  map[string]asks.Settled
@@ -292,6 +293,22 @@ func (l *Ledger) queuedAuthors(artifactID string, authors []pendingAuthor) {
 	}
 	for _, author := range authors {
 		mergeAuthor(owed, author.actor)
+	}
+}
+
+func (l *Ledger) queuedOwedRows(rooms []string, lastActor *model.Actor, setLastActor bool, person *model.Actor, setPerson bool) {
+	if l.owedRows == nil {
+		l.owedRows = make(map[string]queuedOwedRow, len(rooms))
+	}
+	for _, room := range rooms {
+		row := l.owedRows[room]
+		if setLastActor {
+			row.sourceSet, row.source = true, lastActor
+		}
+		if setPerson {
+			row.personSet, row.person = true, person
+		}
+		l.owedRows[room] = row
 	}
 }
 
@@ -744,8 +761,8 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 }
 
 func (l *Ledger) publishEvents() {
-	if len(l.events) > 0 {
-		l.service.events.Publish(l.events...)
+	for _, event := range l.events {
+		l.service.events.Publish(event)
 	}
 }
 
@@ -934,6 +951,7 @@ func (l *Ledger) Discard() {
 	l.askParts = nil
 	l.askBlocks = nil
 	l.owedAuthors = nil
+	l.owedRows = nil
 	l.askAuthors = nil
 	l.anchors = nil
 	l.approvals = nil

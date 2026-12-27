@@ -134,7 +134,7 @@ type appendPlan struct {
 }
 
 func (p *appendPlan) queue(what, sql string, args ...any) {
-	p.statements = append(p.statements, writeStatement{sql: sql, args: args, what: what})
+	p.add(writeStatement{sql: sql, args: args, what: what})
 }
 
 func (p *appendPlan) add(statement writeStatement) {
@@ -212,11 +212,9 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	if !owes {
 		return plan, nil
 	}
-	owedStatement, err := updateOwedStatement(room, owed)
-	if err != nil {
+	if err := queueOwedUpdates(ctx, tx, &plan, room, owed); err != nil {
 		return appendPlan{}, err
 	}
-	plan.add(owedStatement)
 	if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
 		return appendPlan{}, err
 	}

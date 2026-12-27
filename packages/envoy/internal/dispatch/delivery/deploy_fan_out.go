@@ -105,7 +105,9 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 	if err := tx.Commit(ctx); err != nil {
 		return 0, false, err
 	}
-	broker.Publish(recorded...)
+	for _, event := range recorded {
+		broker.Publish(event)
+	}
 	return len(recorded), true, nil
 }
 

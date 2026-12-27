@@ -55,6 +55,7 @@ var keyTable = []Key{
 	{&keyData{id: 13, name: "barrier", label: "barrier", form: twoKey, namespace: "1208004", scope: transaction, mode: sharedAndExclusive, sql: takeBarrier}},
 	{&keyData{id: 15, name: "engine", label: "engine", form: twoKey, namespace: engineNamespace, scope: transaction, mode: exclusive, sql: takeEngine}},
 	{&keyData{id: 14, name: "session_evidence_table", label: "session_evidence_table", form: oneFixed, namespace: `hashtext('public.legion_session_evidence')`, scope: transaction, mode: exclusive, sql: takeEvidenceTable}},
+	{&keyData{id: 16, name: "agentsession.workspace", label: "agentsession_workspace", form: twoKey, namespace: `hashtext('legion.agentsession.workspace')`, scope: transaction, mode: exclusive, sql: takeAgentSessionWorkspace}},
 }
 
 var (
@@ -73,6 +74,8 @@ var (
 	KeyEngine             = keyTable[12]
 	KeyEvidenceTable      = keyTable[13]
 )
+
+var KeyAgentSessionWorkspace = keyTable[14]
 
 func Keys() []Key { return slices.Clone(keyTable) }
 

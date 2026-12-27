@@ -20,6 +20,7 @@ type cursorFillCase struct {
 	name                                              string
 	fill                                              CursorFill
 	run                                               func(*Store, context.Context) (int64, error)
+	done                                              func(*Store, context.Context) (bool, error)
 	batch                                             int
 	beganLine, fillingLine, finishedLine, nothingLine string
 	tableVersion                                      int
@@ -72,7 +73,7 @@ func seedPriorityMembersLogged(t *testing.T, ctx context.Context, database *Stor
 var cursorFillCases = []cursorFillCase{
 	{
 		name: "priority_members", fill: PriorityMembersFill,
-		run: (*Store).FillPriorityMembers, batch: PriorityMembersBatch,
+		run: (*Store).FillPriorityMembers, done: (*Store).PriorityMembersFillDone, batch: PriorityMembersBatch,
 		beganLine:   priorityMembersFillBeganLine,
 		fillingLine: priorityMembersFillFillingLine, finishedLine: priorityMembersFillFinishedLine,
 		nothingLine:  priorityMembersFillNothingLine,
@@ -88,7 +89,7 @@ var cursorFillCases = []cursorFillCase{
 	},
 	{
 		name: "priority_members_fields", fill: PriorityMembersFieldsFill,
-		run: (*Store).FillPriorityMembersFields, batch: PriorityMembersBatch,
+		run: (*Store).FillPriorityMembersFields, done: (*Store).PriorityMembersFieldsFillDone, batch: PriorityMembersBatch,
 		beganLine:   priorityMembersFieldsFillBeganLine,
 		fillingLine: priorityMembersFieldsFillFillingLine, finishedLine: priorityMembersFieldsFillFinishedLine,
 		nothingLine: priorityMembersFieldsFillNothingLine,
@@ -96,7 +97,7 @@ var cursorFillCases = []cursorFillCase{
 	},
 	{
 		name: "priority_members_order", fill: PriorityMembersOrderFill,
-		run: (*Store).FillPriorityMembersOrder, batch: PriorityMembersBatch,
+		run: (*Store).FillPriorityMembersOrder, done: (*Store).PriorityMembersOrderFillDone, batch: PriorityMembersBatch,
 		beganLine:   priorityMembersOrderFillBeganLine,
 		fillingLine: priorityMembersOrderFillFillingLine, finishedLine: priorityMembersOrderFillFinishedLine,
 		nothingLine: priorityMembersOrderFillNothingLine,
@@ -104,7 +105,7 @@ var cursorFillCases = []cursorFillCase{
 	},
 	{
 		name: "issue_resolved", fill: IssueResolvedFill,
-		run: (*Store).FillIssueResolved, batch: IssueResolvedBatch,
+		run: (*Store).FillIssueResolved, done: (*Store).IssueResolvedFillDone, batch: IssueResolvedBatch,
 		beganLine:   issueResolvedFillBeganLine,
 		fillingLine: issueResolvedFillFillingLine, finishedLine: issueResolvedFillFinishedLine,
 		nothingLine:  issueResolvedFillNothingLine,
@@ -204,7 +205,7 @@ func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 			records := &logtest.Recorder{}
 			logtest.SetDefault(t, records)
 
-			if done, err := fill.fill.Done(ctx, database.Pool); err != nil || done {
+			if done, err := fill.done(database, ctx); err != nil || done {
 				t.Fatalf("%s.done = %t (%v) before the fill ran, want false", fill.fill.table, done, err)
 			}
 			processed, err := paced.Run(ctx, database)
@@ -214,7 +215,7 @@ func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 			if processed != issueCount {
 				t.Errorf("the %s fill processed %d issues, want %d", fill.name, processed, issueCount)
 			}
-			done, err := fill.fill.Done(ctx, database.Pool)
+			done, err := fill.done(database, ctx)
 			if err != nil {
 				t.Fatalf("read %s.done after the fill: %v", fill.fill.table, err)
 			}
@@ -310,7 +311,7 @@ func TestEachCursorFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
 			}()
 			nextPoll := poll.Now().Add(cursorFillXidPoll)
 			poll.AwaitArmedAt(t, "the "+fill.name+" fill to poll again while an older transaction is open", nextPoll)
-			if done, err := fill.fill.Done(ctx, database.Pool); err != nil || done {
+			if done, err := fill.done(database, ctx); err != nil || done {
 				t.Fatalf("%s.done = %t (%v) while a pre-migration transaction was still open, want false", fill.fill.table, done, err)
 			}
 			if fill.whileWaiting != nil {
@@ -345,7 +346,7 @@ func TestEachCursorFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
 			if fill.waited != nil {
 				fill.waited(t, ctx, database)
 			}
-			done, err := fill.fill.Done(ctx, database.Pool)
+			done, err := fill.done(database, ctx)
 			if err != nil {
 				t.Fatalf("read %s.done after the fill: %v", fill.fill.table, err)
 			}

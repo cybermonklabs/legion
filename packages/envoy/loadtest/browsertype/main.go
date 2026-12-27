@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -22,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/loadtest/signin"
 )
 
 const fragmentName = "prosemirror"
@@ -48,28 +46,17 @@ type result struct {
 }
 
 func main() {
-	code, _ := run(os.Args[1:], os.Stdout, os.Stderr)
-	os.Exit(code)
+	os.Exit(run(os.Args[1:]))
 }
 
-func run(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
-	flags := flag.NewFlagSet("browsertype", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	flags.Usage = func() {}
-	cfg, err := parseFlags(flags, args)
+func run(args []string) int {
+	cfg, err := parseFlags(args)
 	if errors.Is(err, flag.ErrHelp) {
-		flags.SetOutput(stdout)
-		printBrowserUsage(flags)
-		return 0, flags
+		return 0
 	}
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "browsertype: %v\n", err)
-		return 2, nil
-	}
-	people, err := signin.FromEnv()
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "browsertype: %v\n", err)
-		return 2, nil
+		fmt.Fprintf(os.Stderr, "browsertype: %v\n", err)
+		return 2
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -85,10 +72,7 @@ func run(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 			wg.Go(func() {
 				random := rand.New(rand.NewPCG(cfg.seed, uint64(index)))
 				header := http.Header{}
-				if err := people.Set(ctx, header, cfg.baseURL.String(), fmt.Sprintf("%s-%d", cfg.person, p), true); err != nil {
-					results[index].err = err
-					return
-				}
+				header.Set(identity.UserHeader, fmt.Sprintf("%s-%d", cfg.person, p))
 				typePeer(ctx, cfg, roomURL(cfg.baseURL, artifact), header, random, &results[index])
 			})
 		}
@@ -101,36 +85,26 @@ func run(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 		if r.err != nil {
 			failures, message, failed = 1, r.err.Error(), true
 		}
-		_, _ = fmt.Fprintf(stdout, "artifact=%s peer=%d sent=%d skipped=%d errors=%d error=%q\n", r.artifact, r.peer, r.sent, r.skipped, failures, message)
+		fmt.Printf("artifact=%s peer=%d sent=%d skipped=%d errors=%d error=%q\n", r.artifact, r.peer, r.sent, r.skipped, failures, message)
 	}
 	if failed {
-		return 1, nil
+		return 1
 	}
-	return 0, nil
+	return 0
 }
 
-func printBrowserUsage(flags *flag.FlagSet) {
-	_, _ = fmt.Fprint(flags.Output(), `Usage: browsertype -url URL (-artifact ID ... | -artifacts-file FILE) [flags]
-
-Connects browser peers to each document's websocket room and types in existing
-paragraphs until -duration, SIGINT or SIGTERM. About 80% of updates insert a letter,
-10% replace a short range, and 10% delete a short range. -protect excludes
-paragraphs containing the given text.
-
-The Dispatch test server must use DISPATCH_IDENTITY=header:X-Dispatch-User
-and DISPATCH_IDENTITY_HEADER_TRUSTED=1, or, with LOADTEST_SIGN_IN_ISSUER and
-LOADTEST_SIGN_IN_ROOTS set, Google sign-in through the stand-in issuer they name:
-each peer then signs its person in and carries the session's cookies.
-No positional arguments are taken.
-Prints one line per peer with its artifact, sent and skipped updates, and errors.
-Exits 1 if a peer failed to connect or ended early with an error, 2 on a usage error.
-
-Flags:
-`)
-	flags.PrintDefaults()
-}
-
-func parseFlags(flags *flag.FlagSet, args []string) (config, error) {
+func parseFlags(args []string) (config, error) {
+	flags := flag.NewFlagSet("browsertype", flag.ContinueOnError)
+	flags.Usage = func() {
+		fmt.Fprintf(flags.Output(), "Usage: browsertype -url URL (-artifact ID ... | -artifacts-file FILE) [flags]\n\n"+
+			"Connects -peers browser peers to each document's websocket room and types into its paragraphs at\n"+
+			"-rate keystrokes per second per peer until -duration ends or SIGINT/SIGTERM: about 80%% type one\n"+
+			"letter, 10%% replace a short range in one transaction, 10%% delete a short range. A paragraph whose\n"+
+			"text holds a -protect value is never edited. Prints one line per peer (artifact, peer, sent,\n"+
+			"skipped, errors, error); exits 1 when a peer failed to connect or ended early with an error, 2 on\n"+
+			"a usage error.\n\nFlags:\n")
+		flags.PrintDefaults()
+	}
 	var cfg config
 	var rawURL, artifactsFile, identityHeader string
 	var artifacts, protect stringList

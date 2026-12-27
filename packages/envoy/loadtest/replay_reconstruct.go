@@ -27,7 +27,36 @@ type reconstruction struct {
 	State         replayState
 	Window        []replayEvent
 	CreatedBefore map[string][]string
-	Origins       map[string]servedActorOrigin
+	Origins       map[string]replayOrigin
+}
+
+type wireIssue struct {
+	Title             *string      `json:"title"`
+	Status            string       `json:"status"`
+	Parent            *string      `json:"parent"`
+	Priority          *int         `json:"priority"`
+	Labels            []string     `json:"labels"`
+	Route             *string      `json:"route"`
+	Claim             *replayClaim `json:"claim"`
+	BlockedBy         []string     `json:"blocked_by"`
+	PrimaryArtifactID string       `json:"primary_artifact_id"`
+	CreatedAt         time.Time    `json:"created_at"`
+	CreatedBy         *replayActor `json:"created_by"`
+}
+
+type wireComment struct {
+	ID           string        `json:"id"`
+	Body         string        `json:"body"`
+	ArtifactID   *string       `json:"artifact_id"`
+	ReplyTo      *string       `json:"reply_to"`
+	ThreadRootID *string       `json:"thread_root_id"`
+	Anchor       *replayAnchor `json:"anchor"`
+	AskID        *string       `json:"ask_id"`
+	Resolved     bool          `json:"resolved"`
+	ResolvedAt   *string       `json:"resolved_at"`
+	ResolvedBy   *replayActor  `json:"resolved_by"`
+	CreatedAt    time.Time     `json:"created_at"`
+	DeletedAt    *time.Time    `json:"deleted_at"`
 }
 
 const deletedPostBody = "A post its author deleted since: the replay writes this text in its place."
@@ -39,6 +68,32 @@ func loggedBody(body string, deletedAt *time.Time) string {
 	return body
 }
 
+type wireAsk struct {
+	ID            string            `json:"id"`
+	Kind          string            `json:"kind"`
+	State         string            `json:"state"`
+	Question      string            `json:"question"`
+	Options       []replayAskOption `json:"options"`
+	Multiple      bool              `json:"multiple"`
+	Urgency       string            `json:"urgency"`
+	Author        replayActor       `json:"author"`
+	CreatedAt     time.Time         `json:"created_at"`
+	ArtifactID    *string           `json:"artifact_id"`
+	Anchor        *replayAnchor     `json:"anchor"`
+	BlockID       *string           `json:"block_id"`
+	BlockArtifact *struct {
+		ID string `json:"id"`
+	} `json:"block_artifact"`
+	Answer     *replayAskAnswer   `json:"answer"`
+	Approval   *replayAskApproval `json:"approval"`
+	Resolution *struct {
+		Kind   string      `json:"kind"`
+		Reason string      `json:"reason"`
+		Actor  replayActor `json:"actor"`
+		At     time.Time   `json:"at"`
+	} `json:"resolution"`
+}
+
 var commentStates = map[string]bool{
 	evCommentCreated: true, evCommentEdited: true, evCommentResolved: true,
 	evCommentReopened: true, evCommentAnchorRefreshed: true,
@@ -48,7 +103,7 @@ func buildState(project string, at, until time.Time, logs []issueLog, subset boo
 	rec := &reconstruction{
 		State:         replayState{Project: project, At: at, Until: until},
 		CreatedBefore: map[string][]string{},
-		Origins:       map[string]servedActorOrigin{},
+		Origins:       map[string]replayOrigin{},
 	}
 	originAt := map[string]time.Time{}
 	byNumber := map[int]replayIssue{}
@@ -80,7 +135,7 @@ func buildState(project string, at, until time.Time, logs []issueLog, subset boo
 		for n := 1; n <= maxNumber; n++ {
 			is, ok := byNumber[n]
 			if !ok {
-				is = replayIssue{servedIssue: servedIssue{Key: fmt.Sprintf("%s-%d", project, n), Number: n}}
+				is = replayIssue{Key: fmt.Sprintf("%s-%d", project, n), Number: n}
 			}
 			rec.State.Issues = append(rec.State.Issues, is)
 		}
@@ -96,7 +151,7 @@ func buildState(project string, at, until time.Time, logs []issueLog, subset boo
 }
 
 func replayIssueAt(lg issueLog, at, until time.Time, rec *reconstruction) (replayIssue, []replayEvent, error) {
-	is := replayIssue{servedIssue: servedIssue{Key: lg.Key, Number: lg.Number}}
+	is := replayIssue{Key: lg.Key, Number: lg.Number}
 	var window []replayEvent
 	comments := map[string]int{}
 	replyTo := map[string]string{}
@@ -105,16 +160,16 @@ func replayIssueAt(lg issueLog, at, until time.Time, rec *reconstruction) (repla
 	var askList []replayAsk
 	for _, ev := range lg.Events {
 		if commentStates[ev.Type] && ev.CreatedAt.Before(until) {
-			var c servedCommentEventPayload
-			if err := decodePayload(ev, &c); err != nil {
+			c, err := decodePayload[wireComment](ev)
+			if err != nil {
 				return is, nil, err
 			}
 			if ev.Type == evCommentCreated {
 				if c.ReplyTo != nil {
 					replyTo[c.ID] = *c.ReplyTo
 				}
-				if c.ThreadRootID != "" {
-					threadRoot[c.ID] = c.ThreadRootID
+				if c.ThreadRootID != nil {
+					threadRoot[c.ID] = *c.ThreadRootID
 				}
 			}
 		}
@@ -125,25 +180,25 @@ func replayIssueAt(lg issueLog, at, until time.Time, rec *reconstruction) (repla
 			continue
 		}
 		switch {
-		case ev.Type == evIssueCreated || ev.Type == evIssueUpdated || ev.Type == evIssueClosed:
-			var w servedIssueEventPayload
-			if err := decodePayload(ev, &w); err != nil {
+		case strings.HasPrefix(ev.Type, evPrefixIssue):
+			w, err := decodePayload[wireIssue](ev)
+			if err != nil {
 				return is, nil, err
 			}
-			is.servedIssue, is.Exists = w.servedIssue, true
-			is.Key, is.Number = lg.Key, lg.Number
-		case ev.Type == evIssueClaimed || ev.Type == evIssueReleased:
-			var w servedIssueClaimEventPayload
-			if err := decodePayload(ev, &w); err != nil {
-				return is, nil, err
-			}
-			is.Claim = w.Claim
-			if w.Status != "" {
-				is.Status = w.Status
+			if w.Title != nil {
+				is.Exists = true
+				is.Title, is.Status, is.Parent, is.Priority = *w.Title, w.Status, w.Parent, w.Priority
+				is.Labels, is.Route, is.Claim, is.BlockedBy = w.Labels, w.Route, w.Claim, w.BlockedBy
+				is.PrimaryArtifactID, is.CreatedAt, is.CreatedBy = w.PrimaryArtifactID, w.CreatedAt, w.CreatedBy
+			} else if ev.Type == evIssueClaimed || ev.Type == evIssueReleased {
+				is.Claim = w.Claim
+				if w.Status != "" {
+					is.Status = w.Status
+				}
 			}
 		case commentStates[ev.Type]:
-			var c servedCommentEventPayload
-			if err := decodePayload(ev, &c); err != nil {
+			c, err := decodePayload[wireComment](ev)
+			if err != nil {
 				return is, nil, err
 			}
 			i, ok := comments[c.ID]
@@ -152,39 +207,57 @@ func replayIssueAt(lg issueLog, at, until time.Time, rec *reconstruction) (repla
 					continue
 				}
 				comments[c.ID] = len(is.Comments)
-				is.Comments = append(is.Comments, replayComment{Actor: ev.Actor})
+				is.Comments = append(is.Comments, replayComment{
+					ID: c.ID, CreatedAt: c.CreatedAt, Actor: ev.Actor, ArtifactID: c.ArtifactID,
+					ReplyTo: c.ReplyTo, AskID: c.AskID,
+				})
 				i = len(is.Comments) - 1
 			}
 			cm := &is.Comments[i]
-			cm.servedComment, cm.Open = c.servedComment, !c.Resolved
-			cm.Body = loggedBody(c.Body, c.DeletedAt)
+			cm.Body, cm.Anchor, cm.DeletedAt = loggedBody(c.Body, c.DeletedAt), c.Anchor, c.DeletedAt
+			cm.Open, cm.ResolvedAt, cm.ResolvedBy = !c.Resolved, c.ResolvedAt, c.ResolvedBy
 			if !c.Resolved {
 				cm.ResolvedAt, cm.ResolvedBy = nil, nil
 			}
 		case strings.HasPrefix(ev.Type, evPrefixAsk):
-			var a servedAskEventPayload
-			if err := decodePayload(ev, &a); err != nil {
+			a, err := decodePayload[wireAsk](ev)
+			if err != nil {
 				return is, nil, err
 			}
 			if a.ID == "" || a.State == "" {
 				continue
 			}
+			ra := replayAsk{
+				ID: a.ID, Kind: a.Kind, State: a.State, Question: a.Question, Options: a.Options,
+				Multiple: a.Multiple, Urgency: a.Urgency, Author: a.Author, CreatedAt: a.CreatedAt,
+				ArtifactID: a.ArtifactID, Anchor: a.Anchor, BlockID: a.BlockID, Answer: a.Answer, Approval: a.Approval,
+			}
+			if a.BlockArtifact != nil {
+				ra.BlockArtifactID = &a.BlockArtifact.ID
+			}
+			if a.Resolution != nil {
+				ra.Resolution = &replayAskResolution{Kind: a.Resolution.Kind, Reason: a.Resolution.Reason, By: a.Resolution.Actor, At: a.Resolution.At}
+			}
 			if i, ok := asks[a.ID]; ok {
-				askList[i] = replayAsk{servedAsk: a.servedAsk}
+				askList[i] = ra
 			} else {
 				asks[a.ID] = len(askList)
-				askList = append(askList, replayAsk{servedAsk: a.servedAsk})
+				askList = append(askList, ra)
 			}
 		case ev.Type == evArtifactCreated:
-			var p artifactCreatedPayload
-			if err := decodePayload(ev, &p); err != nil {
+			p, err := decodePayload[struct {
+				Artifact struct {
+					ID string `json:"id"`
+				} `json:"artifact"`
+			}](ev)
+			if err != nil {
 				return is, nil, err
 			}
 			rec.CreatedBefore[lg.Key] = append(rec.CreatedBefore[lg.Key], p.Artifact.ID)
 		}
 	}
 	if !is.Exists {
-		return replayIssue{servedIssue: servedIssue{Key: lg.Key, Number: lg.Number}}, window, nil
+		return replayIssue{Key: lg.Key, Number: lg.Number}, window, nil
 	}
 	for _, a := range askList {
 		if a.State == "open" || a.State == "answered" || (a.State == "resolved" && a.BlockID != nil && a.Resolution != nil) {
@@ -210,8 +283,8 @@ func replayIssueAt(lg issueLog, at, until time.Time, rec *reconstruction) (repla
 		if !commentStates[ev.Type] && ev.Type != evCommentDeleted {
 			continue
 		}
-		var c servedCommentEventPayload
-		if err := decodePayload(ev, &c); err != nil {
+		c, err := decodePayload[wireComment](ev)
+		if err != nil {
 			return is, nil, err
 		}
 		switch ev.Type {
@@ -238,7 +311,7 @@ func replayIssueAt(lg issueLog, at, until time.Time, rec *reconstruction) (repla
 	return is, window, nil
 }
 
-func attachArtifacts(st *replayState, listings map[string][]servedArtifact, createdBefore map[string][]string, at time.Time) int {
+func attachArtifacts(st *replayState, listings map[string][]listedArtifact, createdBefore map[string][]string, at time.Time) int {
 	unlisted := 0
 	for i := range st.Issues {
 		is := &st.Issues[i]
@@ -252,10 +325,11 @@ func attachArtifacts(st *replayState, listings map[string][]servedArtifact, crea
 			if !ok || !la.CreatedAt.Before(at) {
 				continue
 			}
-			a := replayArtifact{servedArtifact: la, Version: v.Number, Size: v.Size, MIME: v.MIME,
-				VersionSizes: versionSizes(la.Versions, v.Number)}
-			a.Versions = nil
-			is.Artifacts = append(is.Artifacts, a)
+			is.Artifacts = append(is.Artifacts, replayArtifact{
+				ID: la.ID, Name: la.Name, Slug: la.Slug, Kind: la.Kind, Primary: la.Primary,
+				CreatedAt: la.CreatedAt, Version: v.Number, Size: v.Size, MIME: v.MIME,
+				VersionSizes: versionSizes(la.Versions, v.Number),
+			})
 		}
 		for _, id := range createdBefore[is.Key] {
 			if !listedIDs[id] {
@@ -273,8 +347,13 @@ func createdDocIDs(window []replayEvent) []string {
 		if ev.Type != evArtifactCreated {
 			continue
 		}
-		var p artifactCreatedPayload
-		if decodePayload(ev, &p) != nil || p.Artifact.Kind != "doc" || seen[p.Artifact.ID] {
+		var p struct {
+			Artifact struct {
+				ID   string `json:"id"`
+				Kind string `json:"kind"`
+			} `json:"artifact"`
+		}
+		if json.Unmarshal(ev.Payload, &p) != nil || p.Artifact.Kind != "doc" || seen[p.Artifact.ID] {
 			continue
 		}
 		seen[p.Artifact.ID] = true
@@ -295,8 +374,11 @@ func (f *replayFetcher) createdSpecs(ctx context.Context, window []replayEvent) 
 		if ev.Type != evIssueCreated {
 			continue
 		}
-		var p servedIssueEventPayload
-		_ = decodePayload(ev, &p)
+		var p struct {
+			Key               string `json:"key"`
+			PrimaryArtifactID string `json:"primary_artifact_id"`
+		}
+		_ = json.Unmarshal(ev.Payload, &p)
 		key := p.Key
 		if ev.IssueKey != nil {
 			key = *ev.IssueKey
@@ -320,7 +402,7 @@ func (f *replayFetcher) createdSpecs(ctx context.Context, window []replayEvent) 
 			if err != nil || !ok {
 				return err
 			}
-			var listing []servedArtifact
+			var listing []listedArtifact
 			if err := json.Unmarshal(body, &listing); err != nil {
 				return fmt.Errorf("%s artifacts: %w", k, err)
 			}
@@ -336,10 +418,10 @@ func (f *replayFetcher) createdSpecs(ctx context.Context, window []replayEvent) 
 	return specs, g.Wait()
 }
 
-func buildRoster(st replayState, window []replayEvent, origins map[string]servedActorOrigin) []replayRosterEntry {
+func buildRoster(st replayState, window []replayEvent, origins map[string]replayOrigin) []replayRosterEntry {
 	var out []replayRosterEntry
 	seen := map[string]bool{}
-	add := func(id, source string, origin *servedActorOrigin) {
+	add := func(id, source string, origin *replayOrigin) {
 		if id == "" || seen[id] {
 			return
 		}
@@ -429,13 +511,17 @@ func stateCounts(st replayState, window []replayEvent) replayCounts {
 		c.WindowByType[ev.Type]++
 		switch ev.Type {
 		case evCommentCreated:
-			var p servedCommentEventPayload
-			if decodePayload(ev, &p) == nil && p.Anchor != nil && docs[p.Anchor.ArtifactID] {
+			var p struct {
+				Anchor *replayAnchor `json:"anchor"`
+			}
+			if json.Unmarshal(ev.Payload, &p) == nil && p.Anchor != nil && docs[p.Anchor.ArtifactID] {
 				written[p.Anchor.ArtifactID] = true
 			}
 		case evArtifactVersion:
-			var p artifactVersionPayload
-			if decodePayload(ev, &p) == nil && docs[p.ArtifactID] {
+			var p struct {
+				ArtifactID string `json:"artifact_id"`
+			}
+			if json.Unmarshal(ev.Payload, &p) == nil && docs[p.ArtifactID] {
 				written[p.ArtifactID] = true
 			}
 		}
@@ -458,7 +544,7 @@ func stateCounts(st replayState, window []replayEvent) replayCounts {
 	return c
 }
 
-func versionSizes(versions []servedVersion, final int) []int {
+func versionSizes(versions []listedVersion, final int) []int {
 	out := make([]int, final)
 	for i := range out {
 		out[i] = -1
@@ -483,7 +569,7 @@ func versionSizesMissing(docs []*replayArtifact) int {
 	return n
 }
 
-func setBlockVersions(st *replayState, byID map[string]servedArtifact) {
+func setBlockVersions(st *replayState, byID map[string]listedArtifact) {
 	for i := range st.Issues {
 		is := &st.Issues[i]
 		final := map[string]int{}
@@ -492,14 +578,13 @@ func setBlockVersions(st *replayState, byID map[string]servedArtifact) {
 		}
 		for j := range is.Asks {
 			a := &is.Asks[j]
-			doc := a.blockDocument()
-			if a.BlockID == nil || doc == nil {
+			if a.BlockID == nil || a.BlockArtifactID == nil {
 				continue
 			}
 			first := func(at time.Time) int {
 				best := 0
-				for _, v := range byID[*doc].Versions {
-					if !v.CreatedAt.Before(at) && v.Number <= final[*doc] && (best == 0 || v.Number < best) {
+				for _, v := range byID[*a.BlockArtifactID].Versions {
+					if !v.CreatedAt.Before(at) && v.Number <= final[*a.BlockArtifactID] && (best == 0 || v.Number < best) {
 						best = v.Number
 					}
 				}
@@ -522,8 +607,7 @@ func dropResolvedOutsideText(st *replayState, texts map[string]string) {
 			if a.State != "resolved" {
 				return false
 			}
-			doc := a.blockDocument()
-			return doc == nil || !slices.Contains(askBlockIDs(texts[*doc]), *a.BlockID)
+			return a.BlockArtifactID == nil || !slices.Contains(askBlockIDs(texts[*a.BlockArtifactID]), *a.BlockID)
 		})
 	}
 }
@@ -537,18 +621,21 @@ func askBlockIDs(markdown string) []string {
 	return ids
 }
 
-func windowAnchor(ev replayEvent) (string, *servedAnchor) {
-	switch ev.Type {
-	case evCommentCreated:
-		var c servedCommentEventPayload
-		if decodePayload(ev, &c) == nil {
-			return c.ID, c.Anchor
-		}
-	case evAskOpened:
-		var a servedAskEventPayload
-		if decodePayload(ev, &a) == nil {
-			return a.ID, a.Anchor
-		}
+type windowAnchor struct {
+	ID     string        `json:"id"`
+	Anchor *replayAnchor `json:"anchor"`
+	Ask    *struct {
+		ID     string        `json:"id"`
+		Anchor *replayAnchor `json:"anchor"`
+	} `json:"ask"`
+}
+
+func (w windowAnchor) anchor() (string, *replayAnchor) {
+	if w.Anchor != nil {
+		return w.ID, w.Anchor
+	}
+	if w.Ask != nil && w.Ask.Anchor != nil {
+		return w.Ask.ID, w.Ask.Anchor
 	}
 	return "", nil
 }
@@ -568,14 +655,36 @@ func anchoredDocs(st *replayState, window []replayEvent) []string {
 		}
 	}
 	for _, ev := range window {
-		if _, a := windowAnchor(ev); a != nil && a.ArtifactID != "" {
-			set[a.ArtifactID] = true
+		if ev.Type != evCommentCreated && ev.Type != evAskOpened {
+			continue
+		}
+		var w windowAnchor
+		if json.Unmarshal(ev.Payload, &w) == nil {
+			if _, a := w.anchor(); a != nil && a.ArtifactID != "" {
+				set[a.ArtifactID] = true
+			}
 		}
 	}
 	return slices.Sorted(maps.Keys(set))
 }
 
-func buildBlockMap(version int, markdown string, served []servedArtifactBlock) (*replayBlockMap, int) {
+type servedBlock struct {
+	ID    string `json:"id"`
+	Type  string `json:"type"`
+	From  int    `json:"from"`
+	To    int    `json:"to"`
+	Table *struct {
+		Rows []struct {
+			ID    string `json:"id"`
+			Cells []struct {
+				ID   string `json:"id"`
+				Text string `json:"text"`
+			} `json:"cells"`
+		} `json:"rows"`
+	} `json:"table"`
+}
+
+func buildBlockMap(version int, markdown string, served []servedBlock) (*replayBlockMap, int) {
 	bm := &replayBlockMap{Version: version, Blocks: []replayBlock{}}
 	bad := 0
 	for _, s := range served {
@@ -588,7 +697,7 @@ func buildBlockMap(version int, markdown string, served []servedArtifactBlock) (
 			for _, r := range s.Table.Rows {
 				b.Inner = append(b.Inner, replayInnerBlock{ID: r.ID})
 				for _, c := range r.Cells {
-					b.Inner = append(b.Inner, replayInnerBlock(c))
+					b.Inner = append(b.Inner, replayInnerBlock{ID: c.ID, Text: c.Text})
 				}
 			}
 		}
@@ -610,7 +719,7 @@ func (f *replayFetcher) cachedOrUnavailable(ctx context.Context, rel, route, pat
 	return body, err == nil, err
 }
 
-func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, window []replayEvent, byID map[string]servedArtifact, texts map[string]string) (int, error) {
+func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, window []replayEvent, byID map[string]listedArtifact, texts map[string]string) (int, error) {
 	stateDocs := map[string]*replayArtifact{}
 	for i := range st.Issues {
 		for j := range st.Issues[i].Artifacts {
@@ -662,7 +771,7 @@ func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, win
 				}
 				markdown = string(b)
 			}
-			var served []servedArtifactBlock
+			var served []servedBlock
 			if err := json.Unmarshal(body, &served); err != nil {
 				return fmt.Errorf("artifact %s blocks: %w", id, err)
 			}
@@ -685,7 +794,7 @@ func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, win
 
 func countAnchorRules(st replayState, window []replayEvent, texts map[string]string) map[string]int {
 	counts := map[string]int{}
-	add := func(id string, a *servedAnchor) {
+	add := func(id string, a *replayAnchor) {
 		text, ok := texts[a.ArtifactID]
 		if !ok {
 			counts["no_text"]++
@@ -713,8 +822,11 @@ func countAnchorRules(st replayState, window []replayEvent, texts map[string]str
 		if ev.Type != evCommentCreated {
 			continue
 		}
-		if id, a := windowAnchor(ev); a != nil {
-			add(id, a)
+		var w windowAnchor
+		if json.Unmarshal(ev.Payload, &w) == nil {
+			if id, a := w.anchor(); a != nil {
+				add(id, a)
+			}
 		}
 	}
 	return counts

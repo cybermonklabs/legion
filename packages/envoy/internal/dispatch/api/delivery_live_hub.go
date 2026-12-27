@@ -164,7 +164,6 @@ type deliveryHub struct {
 	listenIdle, pingTimeout time.Duration
 	backoff                 func(attempt int) time.Duration
 	observe                 func(deliveryHubNote)
-	series                  deliveryHubSeries
 
 	running duty.Work
 

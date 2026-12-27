@@ -23,8 +23,12 @@ import (
 type logBuffer = logtest.Buffer
 
 func routeLines(logged *logBuffer, route string) []string {
+	return routeLinesIn(logged.String(), route)
+}
+
+func routeLinesIn(written, route string) []string {
 	var lines []string
-	for _, line := range accesslogtest.Lines(logged.String()) {
+	for _, line := range accesslogtest.Lines(written) {
 		if accesslogtest.Field(line, "route") == route {
 			lines = append(lines, line)
 		}

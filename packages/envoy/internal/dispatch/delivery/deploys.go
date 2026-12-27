@@ -162,7 +162,9 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 	if err := tx.Commit(ctx); err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
-	broker.Publish(written...)
+	for _, event := range written {
+		broker.Publish(event)
+	}
 	return deploy, true, nil
 }
 
@@ -296,6 +298,8 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
 	}
-	broker.Publish(written...)
+	for _, event := range written {
+		broker.Publish(event)
+	}
 	return len(candidates), nil
 }

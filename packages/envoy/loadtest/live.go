@@ -9,75 +9,45 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	dispatchlive "github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const liveSub = "events"
 
 type liveFrame struct {
-	at              int64
-	id              int64
-	created         int64
-	marker          int64
-	bytes           int64
-	outOfOrder      bool
-	replay          bool
-	ownerOutOfOrder bool
-	socket          int
+	at         int64
+	id         int64
+	created    int64
+	marker     int64
+	bytes      int64
+	outOfOrder bool
+	replay     bool
 }
 
 type liveFrames struct {
-	nonce       int64
-	prevID      int64
-	havePrev    bool
-	lastByOwner map[string]int64
-}
-
-type framedEvent struct {
-	ID         int64     `json:"id"`
-	IssueKey   *string   `json:"issue_key"`
-	ArtifactID *string   `json:"artifact_id"`
-	Project    string    `json:"project"`
-	Type       string    `json:"type"`
-	CreatedAt  time.Time `json:"created_at"`
+	nonce    int64
+	prevID   int64
+	havePrev bool
 }
 
 func (fs *liveFrames) frame(at, id int64, event []byte, idFromEvent bool) liveFrame {
 	f := liveFrame{at: at, id: id}
 	f.marker, _ = findMarker(event, fs.nonce)
-	var ev framedEvent
+	var ev struct {
+		ID        *int64    `json:"id"`
+		CreatedAt time.Time `json:"created_at"`
+	}
 	if json.Unmarshal(event, &ev) == nil {
-		if idFromEvent && ev.ID != 0 {
-			f.id = ev.ID
+		if idFromEvent && ev.ID != nil {
+			f.id = *ev.ID
 		}
 		if !ev.CreatedAt.IsZero() {
 			f.created = ev.CreatedAt.UnixNano()
-		}
-		if owner := eventOwner(ev); owner != "" {
-			if fs.lastByOwner == nil {
-				fs.lastByOwner = map[string]int64{}
-			}
-			last, seen := fs.lastByOwner[owner]
-			f.ownerOutOfOrder = seen && f.id <= last
-			fs.lastByOwner[owner] = max(last, f.id)
 		}
 	}
 	f.outOfOrder = fs.havePrev && f.id <= fs.prevID
 	fs.prevID, fs.havePrev = f.id, true
 	return f
-}
-
-func eventOwner(ev framedEvent) string {
-	switch {
-	case ev.IssueKey != nil && *ev.IssueKey != "":
-		return "issue:" + *ev.IssueKey
-	case ev.ArtifactID != nil && *ev.ArtifactID != "":
-		return "artifact:" + *ev.ArtifactID
-	case ev.Project != "":
-		return "project:" + ev.Project
-	}
-	return ""
 }
 
 func parseLiveID(s string) int64 {
@@ -91,6 +61,17 @@ func liveSubscribe(since int64) map[string]any {
 		frame["resume"] = map[string]string{"since": strconv.FormatInt(since, 10)}
 	}
 	return frame
+}
+
+type liveMessage struct {
+	Type           string          `json:"type"`
+	Sub            string          `json:"sub"`
+	ID             string          `json:"id"`
+	Event          json.RawMessage `json:"event"`
+	ReplayComplete bool            `json:"replay_complete"`
+	Reason         string          `json:"reason"`
+	Code           string          `json:"code"`
+	Message        string          `json:"message"`
 }
 
 func readLive(conn *websocket.Conn, nonce, since int64, now func() time.Time, onStart func(at int64, replayComplete bool), onFrame func(liveFrame)) (int64, error) {
@@ -108,23 +89,17 @@ func readLive(conn *websocket.Conn, nonce, since int64, now func() time.Time, on
 		}
 		at := now().UnixNano()
 		n += int64(len(data))
-		var m dispatchlive.LiveEventFrame
+		var m liveMessage
 		if json.Unmarshal(data, &m) != nil || m.Sub != liveSub {
 			continue
 		}
 		switch m.Type {
 		case "events_start":
-			var start dispatchlive.LiveEventsStart
-			if json.Unmarshal(data, &start) != nil {
-				continue
-			}
 			started = true
-			onStart(at, start.ReplayComplete)
+			onStart(at, m.ReplayComplete)
 		case "ended":
-			var ended dispatchlive.LiveEnded
-			_ = json.Unmarshal(data, &ended)
 			if !started {
-				return n, fmt.Errorf("the events subscription ended before it started (%s)", ended.Reason)
+				return n, fmt.Errorf("the events subscription ended before it started (%s)", m.Reason)
 			}
 			started = false
 			next := int64(0)
@@ -135,9 +110,7 @@ func readLive(conn *websocket.Conn, nonce, since int64, now func() time.Time, on
 				return n, err
 			}
 		case "error":
-			var refusal dispatchlive.LiveError
-			_ = json.Unmarshal(data, &refusal)
-			return n, fmt.Errorf("the events subscription was refused: %s: %s", refusal.Code, refusal.Message)
+			return n, fmt.Errorf("the events subscription was refused: %s: %s", m.Code, m.Message)
 		case "event":
 			f := fr.frame(at, parseLiveID(m.ID), m.Event, false)
 			f.bytes = int64(len(data))
@@ -166,7 +139,7 @@ type liveSummary struct {
 	FrameMsFromWriteResponse stat   `json:"live_frame_ms_from_write_response"`
 }
 
-func summarizeLive(frames []liveFrame, end int64, writes []writeRec, commits []commitRow) liveSummary {
+func summarizeLive(frames []liveFrame, writes []writeRec, commits []commitRow) liveSummary {
 	byMarker := commitsByMarker(commits)
 	type timed struct{ primaryID, response int64 }
 	committed := map[int64]timed{}
@@ -178,13 +151,9 @@ func summarizeLive(frames []liveFrame, end int64, writes []writeRec, commits []c
 			committed[w.Marker] = timed{primaryID: c.EventID, response: w.Response}
 		}
 	}
-	var out liveSummary
+	out := liveSummary{Frames: len(frames)}
 	var fromCreated, fromResponse []float64
 	for _, f := range frames {
-		if f.at >= end {
-			continue
-		}
-		out.Frames++
 		if f.outOfOrder {
 			out.OrderViolations++
 		}

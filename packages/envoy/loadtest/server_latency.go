@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -28,16 +29,17 @@ type routeKey struct{ method, route string }
 
 func (k routeKey) String() string { return k.method + " " + k.route }
 
-type latencyLine struct {
+type requestLine struct {
 	at time.Time
 	routeKey
 	status    int
 	elapsedMs int64
 	dbMs      int64
+	aborted   bool
 }
 
 func isRequestLine(line string) bool {
-	if strings.HasPrefix(strings.TrimSpace(line), "{") {
+	if isJSONLine(line) {
 		return strings.Contains(line, jsonRequestLineMarker)
 	}
 	for rest := line; ; {
@@ -91,29 +93,37 @@ func clipField(s string) string {
 	return s
 }
 
-func eachLatencyField(line string, fn func(key, value string, quoted bool) error) error {
-	if !strings.HasPrefix(strings.TrimSpace(line), "{") {
+type requestLineField struct {
+	key      string
+	optional bool
+}
+
+var requestLineFields = [...]requestLineField{{key: "time"}, {key: "method"}, {key: "route"}, {key: "status"},
+	{key: "elapsed_ms"}, {key: "db_ms"}, {key: "aborted", optional: true}}
+
+func eachRequestLineField(line string, fn func(key, value string, quoted bool) error) error {
+	if !isJSONLine(line) {
 		return eachField(line, fn)
 	}
-	fields, err := parseLineFields(line)
+	fields, err := jsonFields(line)
 	if err != nil {
 		return err
 	}
-	for _, field := range fields {
-		if err := fn(field.Key, field.Value, false); err != nil {
-			return err
+	for _, field := range requestLineFields {
+		if value, ok := fields[field.key]; ok {
+			if err := fn(field.key, value, false); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-var latencyLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms"}
-
-func parseLatencyLine(line string) (latencyLine, error) {
-	var r latencyLine
+func parseRequestLine(line string) (requestLine, error) {
+	var r requestLine
 	var have uint8
-	err := eachLatencyField(line, func(key, value string, quoted bool) error {
-		field := slices.Index(latencyLineFields[:], key)
+	err := eachRequestLineField(line, func(key, value string, quoted bool) error {
+		field := slices.IndexFunc(requestLineFields[:], func(f requestLineField) bool { return f.key == key })
 		if field < 0 {
 			return nil
 		}
@@ -138,6 +148,8 @@ func parseLatencyLine(line string) (latencyLine, error) {
 			r.elapsedMs, err = strconv.ParseInt(value, 10, 64)
 		case "db_ms":
 			r.dbMs, err = strconv.ParseInt(value, 10, 64)
+		case "aborted":
+			r.aborted, err = parseAborted(value)
 		}
 		if err != nil {
 			if key == "time" {
@@ -152,9 +164,9 @@ func parseLatencyLine(line string) (latencyLine, error) {
 		return r, err
 	}
 	var missing []string
-	for field, key := range latencyLineFields {
-		if have&(1<<field) == 0 {
-			missing = append(missing, key)
+	for field, f := range requestLineFields {
+		if !f.optional && have&(1<<field) == 0 {
+			missing = append(missing, f.key)
 		}
 	}
 	if len(missing) > 0 {
@@ -175,14 +187,14 @@ type routeLatency struct {
 	slow    int
 }
 
-func (rl *routeLatency) add(r latencyLine) {
+func (rl *routeLatency) add(r requestLine) {
 	rl.elapsed = append(rl.elapsed, r.elapsedMs)
 	rl.dbSum += r.dbMs
 	if rl.status == nil {
 		rl.status = map[int]int{}
 	}
 	rl.status[r.status]++
-	if r.status/100 == 5 {
+	if r.status/100 == 5 || r.aborted {
 		rl.fiveXX++
 	}
 	if r.status == 503 {
@@ -191,6 +203,11 @@ func (rl *routeLatency) add(r latencyLine) {
 	if r.elapsedMs >= slowRequestMs {
 		rl.slow++
 	}
+}
+
+func nearestRank(sorted []int64, p int) int64 {
+	rank := (p*len(sorted) + 99) / 100
+	return sorted[max(rank, 1)-1]
 }
 
 type malformedLine struct {
@@ -216,7 +233,7 @@ func readLatencyLog(r io.Reader, from, to time.Time) (latencyLog, error) {
 			out.other++
 			continue
 		}
-		req, err := parseLatencyLine(line)
+		req, err := parseRequestLine(line)
 		if !req.at.IsZero() && (req.at.Before(from) || (!to.IsZero() && req.at.After(to))) {
 			out.outside++
 			continue
@@ -379,10 +396,10 @@ func (row *latencyRow) judge() {
 		return
 	}
 	sorted := row.rl.elapsed
-	if p95 := nearestRank(sorted, 0.95); p95 > latencyP95LimitMs {
+	if p95 := nearestRank(sorted, 95); p95 > latencyP95LimitMs {
 		row.reasons = append(row.reasons, fmt.Sprintf("p95 %d ms > %d ms", p95, latencyP95LimitMs))
 	}
-	if p99 := nearestRank(sorted, 0.99); p99 > latencyP99LimitMs {
+	if p99 := nearestRank(sorted, 99); p99 > latencyP99LimitMs {
 		row.reasons = append(row.reasons, fmt.Sprintf("p99 %d ms > %s ms", p99, num(latencyP99LimitMs, 0)))
 	}
 	if 1000*row.rl.fiveXX > count {
@@ -426,7 +443,7 @@ func (row *latencyRow) cells(withSchedule bool) []string {
 	} else {
 		sorted := row.rl.elapsed
 		ms := func(v int64) string { return num(float64(v), 0) }
-		out = []string{n(count), ms(nearestRank(sorted, 0.50)), ms(nearestRank(sorted, 0.95)), ms(nearestRank(sorted, 0.99)),
+		out = []string{n(count), ms(nearestRank(sorted, 50)), ms(nearestRank(sorted, 95)), ms(nearestRank(sorted, 99)),
 			ms(sorted[count-1]), n(row.rl.slow), n(row.rl.fiveXX), n(row.rl.five03), num(float64(row.rl.dbSum)/float64(count), 1)}
 	}
 	if !withSchedule {
@@ -443,42 +460,18 @@ func (row *latencyRow) cells(withSchedule bool) []string {
 }
 
 func runServerLatency(args []string) error {
-	return serverLatency(args, os.Stdout)
+	return serverLatency(args, os.Stdout, os.Stderr)
 }
 
-func serverLatency(args []string, stdout io.Writer) error {
-	fs := newCommandFlagSet("server-latency", "-log <step>/dispatch.log -from <RFC 3339> [-to <RFC 3339>] [-routes <file>] [-scheduled <step>/summary.json]",
-		fmt.Sprintf(`Judges the server's own time per route from Dispatch's request lines in a step's dispatch.log:
-the one line each served request writes (msg="dispatch: request", internal/dispatch/accesslog).
-It reduces the lines whose time is in [-from, -to] by method and route pattern to a table: the
-count, p50, p95 and p99 of elapsed_ms by nearest rank, the max, the count of %s ms or more, the
-5xx and 503 counts, and the mean of db_ms. Each judged route passes with p95 at most %d ms, p99
-at most %s ms, and 1,000 x its 5xx at most its count.
-
--routes lists the routes the run must cover, one "<METHOD> <route pattern>" a line, as the request
-line names them (blank lines and # lines skipped). A listed route with no line fails the run, and
-a route it does not list is reported as "not listed" and not judged. Without -routes every route
-is judged. A request line that does not parse is counted, named by its line number, and fails the
-run; a line that is no request line is skipped and counted.
-
--scheduled reads the step's summary.json and needs -routes. Each mix line of requests.routes,
-keyed "<caller> GET <template>", is credited to the one listed route whose pattern its template's
-path (before its ?) matches segment by segment, a {...} segment of either matching any one
-segment; a mix line that matches no listed route, or several, fails the run and is credited to
-none. Beside each listed route the table gives the generator's scheduled, dropped, sent and
-answered counts and the server's 200s and 304s, and the route also fails where nothing was
-scheduled for it, where its 200s are more than 5%% below its schedule, where it answered any 304
-(the mix sends no If-None-Match), or where a sent request has no request line. A step that
-summary.json sets aside takes no verdict: each route's verdict is the set-aside reason.
-
-It prints the report, then exits 1 when the run fails or takes no verdict. polls-limits.sh judges
-each polls step with it.`, num(slowRequestMs, 0), latencyP95LimitMs, num(latencyP99LimitMs, 0)))
+func serverLatency(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("server-latency", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	logPath := fs.String("log", "", "the step's dispatch.log (required)")
 	fromText := fs.String("from", "", "the window's start, RFC 3339 (required): meta.json's window_start")
 	toText := fs.String("to", "", "the window's end, RFC 3339 (default: the log's end)")
 	routesPath := fs.String("routes", "", "the routes the run must cover, one `<METHOD> <route pattern>` a line; a route it does not list is not judged")
-	scheduledPath := fs.String("scheduled", "", "the step's summary.json: each listed route's schedule, summed over the mix lines whose path matches it, and set_aside (needs -routes)")
-	if err := parseCommandFlags(fs, args); err != nil {
+	scheduledPath := fs.String("scheduled", "", "the step's summary.json: each listed route's schedule, summed over the mix lines whose path matches it, and set_aside (needs --routes)")
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

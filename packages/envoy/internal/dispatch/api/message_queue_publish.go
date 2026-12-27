@@ -51,11 +51,10 @@ func (s *server) queueForUnknownSession(
 		}
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
-	deliveredAt := s.deps.Events.Now()
 	if duplicate {
-		return sendOutcome{duplicate: true, queued: true, destination: "session", deliveredAt: deliveredAt}, nil
+		return sendOutcome{duplicate: true, queued: true, destination: "session"}, nil
 	}
-	return sendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session", deliveredAt: deliveredAt}, nil
+	return sendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session"}, nil
 }
 
 var (

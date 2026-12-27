@@ -20,28 +20,29 @@ import (
 )
 
 type api struct {
-	base   string
-	token  string
-	client *http.Client
+	base        string
+	token       string
+	client      *http.Client
+	forms       *http.Client
+	conditional conditionalReads
 }
-
-const (
-	apiDialTimeout    = 5 * time.Second
-	apiRequestTimeout = 30 * time.Second
-)
 
 func newAPI(base, token string, maxIdle int) *api {
 	tr := &http.Transport{
-		DialContext:         (&net.Dialer{Timeout: apiDialTimeout}).DialContext,
+		DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
 		MaxIdleConns:        maxIdle,
 		MaxIdleConnsPerHost: maxIdle,
 		IdleConnTimeout:     90 * time.Second,
 	}
-	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: apiRequestTimeout}}
+	forms := tr.Clone()
+	forms.DisableCompression = true
+	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: 30 * time.Second},
+		forms: &http.Client{Transport: forms, Timeout: issueListTimeout}}
 }
 
 type who struct {
 	person string
+	token  string
 }
 
 type callResult struct {
@@ -56,6 +57,8 @@ type callResult struct {
 	conn              connInfo
 	err               error
 	connFailure       string
+	cut               bool
+	bytes             int64
 }
 
 type connInfo struct {
@@ -199,39 +202,32 @@ func (a *api) call(ctx context.Context, method, path string, w who, body any) ca
 }
 
 func (a *api) callKeyed(ctx context.Context, method, path string, w who, body any, key string) callResult {
-	return a.callJSON(ctx, method, path, w, body, key, sendOptions{})
-}
-
-func (a *api) callJSON(ctx context.Context, method, path string, w who, body any, key string, opts sendOptions) callResult {
 	if body == nil {
-		return a.send(ctx, method, path, w, "", nil, key, opts)
+		return a.callRawWithHeaders(ctx, method, path, w, "", nil, callHeaders{key: key})
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return callResult{err: err}
 	}
-	return a.send(ctx, method, path, w, "application/json", payload, key, opts)
+	return a.callRawWithHeaders(ctx, method, path, w, "application/json", payload, callHeaders{key: key})
 }
 
 func (a *api) callRaw(ctx context.Context, method, path string, w who, contentType string, payload []byte) callResult {
-	return a.callRawKeyed(ctx, method, path, w, contentType, payload, "")
+	return a.callRawWithHeaders(ctx, method, path, w, contentType, payload, callHeaders{})
 }
 
-func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string) callResult {
-	return a.send(ctx, method, path, w, contentType, payload, key, sendOptions{})
+func (a *api) callForm(ctx context.Context, path string, w who, form *routeForm) callResult {
+	return a.callRawWithHeaders(ctx, http.MethodGet, path, w, "", nil, callHeaders{form: form})
 }
 
-type sendOptions struct {
+type callHeaders struct {
+	key         string
 	ifNoneMatch string
-	anonymous   bool
-	credential  *callerCredential
+	userAgent   string
+	form        *routeForm
 }
 
-func (a *api) callMix(ctx context.Context, method, path string, w who, body any, opts sendOptions) callResult {
-	return a.callJSON(ctx, method, path, w, body, "", opts)
-}
-
-func (a *api) send(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string, opts sendOptions) callResult {
+func (a *api) callRawWithHeaders(ctx context.Context, method, path string, w who, contentType string, payload []byte, headers callHeaders) callResult {
 	var getConn, gotConn, wrote atomic.Int64
 	var connectErr atomic.Pointer[error]
 	var conn atomic.Pointer[connInfo]
@@ -261,36 +257,45 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 		return callResult{err: err}
 	}
 	req.Header.Set("Accept", "application/json")
+	routeCostTagReferences(req)
+	if headers.ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", headers.ifNoneMatch)
+	}
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
 	switch {
-	case opts.anonymous:
 	case w.person != "":
-		if err := setPerson(ctx, req.Header, a.base, w.person, isWrite(method)); err != nil {
-			return callResult{err: err}
-		}
-	case opts.credential != nil:
-		if err := opts.credential.present(req.Header, method, a.base+path); err != nil {
-			return callResult{err: err}
-		}
+		req.Header.Set("X-Dispatch-User", w.person)
+	case w.token != "":
+		req.Header.Set("Authorization", "Bearer "+w.token)
 	default:
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
-	if opts.ifNoneMatch != "" {
-		req.Header.Set("If-None-Match", opts.ifNoneMatch)
+	if headers.key != "" {
+		req.Header.Set(contracts.IdempotencyKeyHeader, headers.key)
 	}
-	if key != "" {
-		req.Header.Set(contracts.IdempotencyKeyHeader, key)
+	client := a.client
+	if headers.form != nil {
+		client = a.forms
+		headers.form.setHeaders(req.Header)
+	}
+	if headers.userAgent != "" {
+		req.Header.Set("User-Agent", headers.userAgent)
 	}
 	res := callResult{start: time.Now().UnixNano()}
-	resp, err := a.client.Do(req)
+	resp, err := client.Do(req)
 	if err == nil {
 		res.status = resp.StatusCode
 		res.etag = resp.Header.Get("ETag")
 		res.replayed = resp.Header.Get(contracts.IdempotencyReplayedHeader) == "?1"
 		res.attachment = isAttachment(resp.Header.Get("Content-Disposition"))
-		res.body, err = io.ReadAll(resp.Body)
+		if headers.form != nil {
+			res.body, res.bytes, err = headers.form.read(resp)
+			res.cut = err != nil
+		} else {
+			res.body, err = io.ReadAll(resp.Body)
+		}
 		_ = resp.Body.Close()
 	}
 	res.end = time.Now().UnixNano()
@@ -325,16 +330,8 @@ func (a *api) callRetry(ctx context.Context, method, path string, w who, body an
 }
 
 func (a *api) callRetryKeyed(ctx context.Context, method, path string, w who, body any, key string) callResult {
-	return retryCall(ctx, key, func() callResult { return a.callKeyed(ctx, method, path, w, body, key) })
-}
-
-func (a *api) callRetryRawKeyed(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string) callResult {
-	return retryCall(ctx, key, func() callResult { return a.callRawKeyed(ctx, method, path, w, contentType, payload, key) })
-}
-
-func retryCall(ctx context.Context, key string, call func() callResult) callResult {
 	for attempt := 0; ; attempt++ {
-		res := call()
+		res := a.callKeyed(ctx, method, path, w, body, key)
 		transient := res.transient() ||
 			(key != "" && res.status == http.StatusConflict && errorCode(res.body) == contracts.IdempotencyKeyInFlight)
 		if res.ok() || !transient || attempt >= 6 || ctx.Err() != nil {

@@ -18,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -40,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -761,9 +759,7 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 			t.Errorf("unset: Dispatch refused its start without naming %q:\n%s", named, output)
 		}
 	}
-	_, natsURL := testnats.Start(t)
-	withFallback := dispatchOptions{NATSURL: natsURL, Env: map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": "operator@example.com"}}
-	started := time.Now()
+	withFallback := dispatchOptions{Env: map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": "operator@example.com"}}
 	served := startDispatchProcessWith(t, database.Pool.Config().ConnString(), withFallback)
 	served.waitHealthy(t)
 	var owner string
@@ -793,7 +789,6 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 	if count := metricSample(t, string(served.call(t, http.MethodGet, "/metrics", "", http.StatusOK)), granted); count != 1 {
 		t.Errorf("the boot that granted STRAY an owner counted %v under %s, want 1", count, granted)
 	}
-	requireSendStampedAtItsCommit(t, served, "owner_topic", started)
 	served.Terminate(t)
 	served.WaitExit(t, "SIGTERM")
 	again := startDispatchProcessWith(t, database.Pool.Config().ConnString(), withFallback)

@@ -266,6 +266,7 @@ type projectArtifactsV2Query struct {
 	pageQuery
 	Issue          queryFilter[string] `query:"issue"`
 	Slug           string              `query:"slug"`
+	Reference      *string             `query:"reference"`
 	IncludeDeleted bool                `query:"include_deleted"`
 	Include        []string            `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
 }
@@ -289,9 +290,13 @@ func (list *artifactList) where(condition string) {
 	list.conditions = append(list.conditions, condition)
 }
 
+func (list *artifactList) standing() {
+	list.where("not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)")
+}
+
 func (list *artifactList) bySlugOrStanding(slug string) {
 	if slug == "" {
-		list.where("not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)")
+		list.standing()
 		return
 	}
 	placeholder := list.argument(slug)
@@ -408,6 +413,7 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	shape.list("include", query.Include)
 	shape.flag("include_deleted", query.IncludeDeleted)
 	shape.given("issue", query.Issue.Set)
+	shape.given("reference", query.Reference != nil)
 	shape.given("slug", query.Slug != "")
 	shape.page(query.pageQuery)
 	noteReadShape(r.Context(), shape)
@@ -422,10 +428,22 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	switch {
 	case query.Issue.None:
 		list.where("issue_key is null")
+		if query.Reference != nil {
+			list.where("session_id is null")
+		}
 	case query.Issue.Set:
 		list.where("issue_key = " + list.argument(query.Issue.Value))
 	}
-	list.bySlugOrStanding(query.Slug)
+	if query.Reference == nil {
+		list.bySlugOrStanding(query.Slug)
+	} else {
+		list.standing()
+		placeholder := list.argument(*query.Reference)
+		list.where("(id::text = " + placeholder + " or slug = " + placeholder + " or name = " + placeholder + ")")
+		if query.Slug != "" {
+			list.bySlugOrStanding(query.Slug)
+		}
+	}
 	if !query.IncludeDeleted {
 		list.live()
 	}
@@ -532,7 +550,7 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf}
+	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf, scopeFor: &who}
 	read.where("a.artifact_id = " + read.argument(artifact.ID))
 	if condition := askStateCondition(query.State, false); condition != "" {
 		read.where(condition)
@@ -607,15 +625,17 @@ type artifactCommentsV2Query struct {
 
 const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/comments"
 
-func (s *server) artifactCommentsV2ETag(artifactID string, basis commentListBasis, query pageQuery, trees bool) string {
+func (s *server) artifactCommentsV2ETag(who model.Actor, artifactID string, basis commentListBasis, query pageQuery, trees bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		artifactID, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
+	writeReader(hash, who)
 	return s.listETag(hash, trees)
 }
 
 func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
@@ -630,7 +650,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.artifactCommentsV2ETag(artifact.ID, basis, query, trees)
+	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
 	if answerNotModified(w, r, etag) {
 		return
 	}
@@ -638,7 +658,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
-	listed, err := s.commentPageV2(r.Context(), everyReader, owner, "", query)
+	listed, err := s.commentPageV2(r.Context(), everyReader, who, owner, "", query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

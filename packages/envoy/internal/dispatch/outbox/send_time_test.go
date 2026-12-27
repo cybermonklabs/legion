@@ -74,15 +74,14 @@ type timedRig struct {
 func newTimedRig(c clock.Clock) timedRig {
 	registry := metrics.New()
 	broker := events.NewBroker()
-	broker.TimeDelivery(events.NewLiveDelivery(registry, c))
 	deps := Deps{Broker: broker, SendTimes: NewSendTimes(registry), clock: c.Now}
 	return timedRig{clock: c, registry: registry, broker: broker, deps: deps}
 }
 
-func (r timedRig) committed(id int64, at time.Time) *batchEvent {
-	r.broker.Delivery().Heard("", fmt.Sprintf("%d:%d", at.UnixMicro(), id))
-	return &batchEvent{pendingEvent: pendingEvent{event: model.Event{ID: id}},
-		item: contracts.Envelope{EventID: fmt.Sprintf("dispatch-%d", id), SourceEventID: strconv.FormatInt(id, 10), DedupeKey: fmt.Sprintf("dispatch-%d", id)}}
+func eventCreated(id int64, at time.Time) *batchEvent {
+	key := fmt.Sprintf("dispatch-%d", id)
+	return &batchEvent{pendingEvent: pendingEvent{event: model.Event{ID: id, CreatedAt: at}},
+		item: contracts.Envelope{EventID: key, SourceEventID: strconv.FormatInt(id, 10), DedupeKey: key, IssuedAt: at.UnixMilli()}}
 }
 
 type heldSender struct {
@@ -162,7 +161,7 @@ func TestOutboxCountsEachReachedDestinationByKind(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC))
 	rig := newTimedRig(fake)
-	event := rig.committed(1, rig.clock.Now())
+	event := eventCreated(1, rig.clock.Now())
 	const topic, first, second, failing = "notifications.dispatch.issue.T-1.message.created", "notifications.agent.s1", "notifications.agent.s2", "notifications.agent.s3"
 	holder := contracts.LegacyAgentSubject(roleHolder)
 	sender := newHeldSender()
@@ -193,9 +192,9 @@ func TestOutboxCountsEachReachedDestinationByKind(t *testing.T) {
 	}
 }
 
-// A send's time is the moment the outbox reads its answer, less its own event's commit: of two
+// A send's time is the moment the outbox reads its answer, less its own event's created_at: of two
 // sends issued together, the second answered at once and the first held 5 s past it, each is
-// observed from its own commit to its own answer, and the second does not carry the first's wait.
+// observed from its own event to its own answer, and the second does not carry the first's wait.
 // The held send is a topic send in one row and a role's kept copy in the other, whose answer is
 // the stream's store of the copy. A forward the stream stored too late for its fence did reach the
 // stream, so it is observed though the outbox sends the event again.
@@ -215,7 +214,7 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(begin)
 			rig := newTimedRig(fake)
-			early, late := rig.committed(1, begin), rig.committed(2, begin.Add(2*time.Second))
+			early, late := eventCreated(1, begin), eventCreated(2, begin.Add(2*time.Second))
 			sender := newHeldSender()
 			done := runChains(rig.deps, sender, []*chain{oneSend(early, row.dest), oneSend(late, destination{subject: prompt})})
 			testwait.Receive(t, "the first send", sender.sent)
@@ -224,7 +223,7 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 			sender.answer(t, prompt, nil)
 			awaitObserved(t, rig, sendOwnerTopic, 1)
 			if _, sum, _ := sendSeries(t, rig.registry, sendOwnerTopic, "1"); sum != 1 {
-				t.Fatalf("the prompt send was observed at %v s, want 1 s, its own commit to its own answer", sum)
+				t.Fatalf("the prompt send was observed at %v s, want 1 s, its own event to its own answer", sum)
 			}
 			fake.Set(begin.Add(8 * time.Second))
 			sender.answer(t, row.subject, nil)
@@ -238,10 +237,10 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 		t.Parallel()
 		fake := clocktest.New(begin)
 		rig := newTimedRig(fake)
-		event := rig.committed(1, begin)
+		event := eventCreated(1, begin)
 		sender := newHeldSender()
 		forward := &roleForward{holder: roleHolder, resolvedAt: begin}
-		answer := forward.forward(rig.deps, sender, event.item, event.event.ID)
+		answer := forward.forward(rig.deps, sender, event.item)
 		subject := testwait.Receive(t, "the holder's forward to be sent", sender.sent)
 		fake.StepWall(roles.ForwardFenceAge + roleForwardAckTimeout + time.Minute)
 		sender.answer(t, subject, nil)
@@ -254,29 +253,32 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 	})
 }
 
-// A send is timed from its event's commit: one whose transaction was held open 10 s before its
-// commit and sent at once after it is observed under 1 s, and one sent 10 s after its commit at
-// 10 s.
-func TestOutboxSendTimeRunsFromTheCommit(t *testing.T) {
+// A send is timed from its event's created_at on the database's clock to the outbox's own clock, and
+// a process whose clock is behind the database's observes 0, never a time below it.
+func TestOutboxSendTimeIsNeverBelowZero(t *testing.T) {
 	t.Parallel()
 	begin := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
-	const held, prompt = "notifications.dispatch.issue.T-1.message.created", "notifications.dispatch.issue.T-2.message.created"
-	fake := clocktest.New(begin)
-	rig := newTimedRig(fake)
-	heldTransaction := rig.committed(3, begin.Add(10*time.Second))
-	sentLate := rig.committed(4, begin)
-	sender := newHeldSender()
-	done := runChains(rig.deps, sender, []*chain{oneSend(heldTransaction, destination{subject: held}), oneSend(sentLate, destination{subject: prompt})})
-	testwait.Receive(t, "the first send", sender.sent)
-	testwait.Receive(t, "the second send", sender.sent)
-	fake.Set(begin.Add(10 * time.Second))
-	sender.answer(t, prompt, nil)
-	awaitObserved(t, rig, sendOwnerTopic, 1)
-	fake.Set(begin.Add(10*time.Second + 500*time.Millisecond))
-	sender.answer(t, held, nil)
-	testwait.Receive(t, "the chains to finish", done)
-	if count, sum, under := sendSeries(t, rig.registry, sendOwnerTopic, "1"); count != 2 || sum != 10.5 || under != 1 {
-		t.Fatalf("observed %v sends summing %v s with %v at or under 1 s, want 0.5 s from the held transaction's commit and 10 s from the other's", count, sum, under)
+	const topic = "notifications.dispatch.issue.T-1.message.created"
+	for _, row := range []struct {
+		name    string
+		created time.Time
+		sum     float64
+	}{
+		{"an event created 10 s before", begin.Add(-10 * time.Second), 10},
+		{"an event whose created_at is ahead of the outbox's clock", begin.Add(2 * time.Second), 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTimedRig(clocktest.New(begin))
+			sender := newHeldSender()
+			done := runChains(rig.deps, sender, []*chain{oneSend(eventCreated(1, row.created), destination{subject: topic})})
+			testwait.Receive(t, "the send", sender.sent)
+			sender.answer(t, topic, nil)
+			testwait.Receive(t, "the chain to finish", done)
+			if count, sum, _ := sendSeries(t, rig.registry, sendOwnerTopic, "1"); count != 1 || sum != row.sum {
+				t.Fatalf("observed %v sends summing %v s, want one of %v s", count, sum, row.sum)
+			}
+		})
 	}
 }
 
@@ -289,8 +291,8 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 				t.Parallel()
 				fake := clocktest.New(begin)
 				rig := newTimedRig(fake)
-				event := rig.committed(1, begin)
-				intent := model.DeliveryIntent{ID: "intent", EventID: new(int64(1))}
+				event := eventCreated(1, begin)
+				intent := model.DeliveryIntent{ID: "intent", EventID: new(int64(1)), EventCreatedAt: &begin}
 				sent, release := make(chan struct{}), make(chan struct{})
 				releaseSend := sync.OnceFunc(func() { close(release) })
 				t.Cleanup(releaseSend)
@@ -302,8 +304,8 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 					if err := turn.Await(ctx); err != nil {
 						return model.IntentOutcome{}, err
 					}
-					fake.Advance(10 * time.Second)
-					fence.Delivered(kind, begin.Add(time.Second))
+					fake.Advance(time.Second)
+					fence.Delivered(kind)
 					fence.Answered()
 					close(sent)
 					<-release
@@ -356,8 +358,8 @@ func TestIntentSettlementWithoutASendObservesNoDestination(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newTimedRig(clocktest.New(begin))
-			event := rig.committed(1, begin)
-			intent := model.DeliveryIntent{ID: "no-send", EventID: new(int64(1))}
+			event := eventCreated(1, begin)
+			intent := model.DeliveryIntent{ID: "no-send", EventID: new(int64(1)), EventCreatedAt: &begin}
 			rig.deps.Intents = func(
 				_ context.Context, _ model.DeliveryIntent, _ *model.SendTurn, _ model.Fence,
 			) (model.IntentOutcome, error) {
@@ -379,9 +381,8 @@ func TestIntentSendTimeRejectsUnknownDestinationKinds(t *testing.T) {
 	t.Parallel()
 	begin := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
 	rig := newTimedRig(clocktest.New(begin))
-	rig.committed(1, begin)
-	fence := intentFence(rig.deps, uuid.Nil, model.DeliveryIntent{EventID: new(int64(1))})
-	fence.Delivered("notifications.agent.unbounded", begin.Add(time.Second))
+	fence := intentFence(rig.deps, uuid.Nil, model.DeliveryIntent{EventID: new(int64(1)), EventCreatedAt: &begin})
+	fence.Delivered("notifications.agent.unbounded")
 	for _, kind := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
 		if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != 0 {
 			t.Errorf("an unknown destination kind observed %v sends under %s", count, kind)
@@ -389,27 +390,65 @@ func TestIntentSendTimeRejectsUnknownDestinationKinds(t *testing.T) {
 	}
 }
 
-func TestIntentWithoutEventIDObservesNoSend(t *testing.T) {
+func TestIntentWithNoEventObservesNoSend(t *testing.T) {
 	t.Parallel()
-	begin := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
-	for _, stamped := range []bool{false, true} {
-		t.Run(fmt.Sprintf("event zero stamped %v", stamped), func(t *testing.T) {
-			t.Parallel()
-			rig := newTimedRig(clocktest.New(begin))
-			if stamped {
-				rig.committed(0, begin)
-			}
-			fence := intentFence(rig.deps, uuid.Nil, model.DeliveryIntent{ID: "adopted-no-event"})
-			fence.Delivered(sendSession, begin.Add(time.Second))
-			if waiting := rig.broker.Delivery().Waiting(); waiting != 0 {
-				t.Fatalf("an intent with no event id queued %d unstamped deliveries, want 0", waiting)
-			}
-			for _, kind := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
-				if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != 0 {
-					t.Errorf("an intent with no event id observed %v sends under %s", count, kind)
-				}
-			}
-		})
+	rig := newTimedRig(clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)))
+	fence := intentFence(rig.deps, uuid.Nil, model.DeliveryIntent{ID: "adopted-no-event"})
+	fence.Delivered(sendSession)
+	for _, kind := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+		if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != 0 {
+			t.Errorf("an intent with no event observed %v sends under %s", count, kind)
+		}
+	}
+}
+
+// An intent can be written long after its event: an adoption writes one for an attempt an older
+// build left. Both reads of an intent, the event's batch and the intent pass, give the event's
+// created_at beside the intent's own, and the send is timed from the event's.
+func TestAnIntentNewerThanItsEventIsTimedFromTheEvent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	event := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "left by an older build"},
+	})
+	var created time.Time
+	if err := database.Pool.QueryRow(ctx, `
+		update events set created_at = now() - interval '1 hour', published_at = now() where id = $1 returning created_at
+	`, event.ID).Scan(&created); err != nil {
+		t.Fatalf("age the event: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, connected_only, dedupe_id, state)
+		values ('message', gen_random_uuid(), 'session:s1', 1, $1, 'T-1', $2, 's1', 'direct', 'steer', false, 'newer-than-its-event', 'pending')
+	`, event.ID, event.Seq); err != nil {
+		t.Fatalf("write the intent: %v", err)
+	}
+	rig := newTimedRig(clocktest.New(created.Add(time.Hour)))
+	rig.deps.Store = database
+	found := &lookups{eventIntents: map[int64][]eventIntent{}}
+	if err := loadEventIntents(ctx, database.Pool, []int64{event.ID}, found); err != nil {
+		t.Fatalf("load the event's intents: %v", err)
+	}
+	due, err := bareOutbox(rig.deps, uuid.New()).loadDuePassIntents(ctx, false)
+	if err != nil {
+		t.Fatalf("load the pass's intents: %v", err)
+	}
+	batch := found.eventIntents[event.ID]
+	if len(batch) != 1 || len(due) != 1 {
+		t.Fatalf("the batch read %d intents and the pass %d, want one each", len(batch), len(due))
+	}
+	for reader, intent := range map[string]model.DeliveryIntent{"the event's batch": batch[0].intent, "the intent pass": due[0]} {
+		if intent.EventCreatedAt == nil || !intent.EventCreatedAt.Equal(created) || !intent.CreatedAt.After(created.Add(time.Minute)) {
+			t.Fatalf("%s read the event's created_at as %v and the intent's as %v, want %v and one an hour later", reader, intent.EventCreatedAt, intent.CreatedAt, created)
+		}
+		intentFence(rig.deps, uuid.Nil, intent).Delivered(sendSession)
+	}
+	if count, sum, _ := sendSeries(t, rig.registry, sendSession, "1"); count != 2 || sum != 2*time.Hour.Seconds() {
+		t.Fatalf("the two sends were observed %v times summing %v s, want 2 of an hour each", count, sum)
 	}
 }
 
@@ -432,7 +471,7 @@ func TestPostIntentCopiesThatSendNothingObserveNoDestination(t *testing.T) {
 			seedDelivery(t, database, comment, target, session, row.attempt)
 			rig := newTimedRig(clocktest.New(fixtureTime))
 			rig.deps.Store = database
-			c := oneSend(rig.committed(1, fixtureTime), destination{
+			c := oneSend(eventCreated(1, fixtureTime), destination{
 				subject: contracts.LegacyAgentSubject(session), postIntentComment: comment,
 				postIntentTargets: []string{target},
 			})
@@ -555,8 +594,8 @@ func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 
 // The publisher keeps its hold and its oldest-unsent gauge while its sends to NATS are held, so a
 // stalled delivery shows twice: the gauge served on /metrics rises past 10 while the send waits,
-// and once the send goes through it is observed at more than 10 s from its event's commit, to the
-// moment the outbox reads its answer on the broker's clock.
+// and once the send goes through it is observed at more than 10 s from its event's created_at, to
+// the moment the outbox reads its answer.
 func TestOutboxSendTimeShowsAStalledDelivery(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -569,10 +608,9 @@ func TestOutboxSendTimeShowsAStalledDelivery(t *testing.T) {
 	fake := clocktest.New(began)
 	registry := metrics.New()
 	broker := events.NewBroker()
-	broker.TimeDelivery(events.NewLiveDelivery(registry, fake))
 	publisher := &heldPublisher{}
 	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
-		Metrics: registry, SendTimes: NewSendTimes(registry)}))
+		Metrics: registry, SendTimes: NewSendTimes(registry), clock: fake.Now}))
 	outbox.unsent.clock = fake
 	stop := runOn(t, outbox)
 	defer stop()
@@ -586,17 +624,16 @@ func TestOutboxSendTimeShowsAStalledDelivery(t *testing.T) {
 	})
 	broker.Publish(event)
 	waitFor(t, "the event's sends made and held unanswered", func() bool { return len(publisher.sent()) > 0 })
-	committedAt := broker.Now()
 	gauge := float64(0)
 	for {
 		fake.Set(tick)
 		fake.AwaitArmedAt(t, "the gauge's tick after its read at "+tick.Format(time.RFC3339Nano), tick.Add(oldestUnsentReadEvery))
 		gauge = metricValue(t, registry, OldestUnsentMetric)
-		if tick.Sub(committedAt) >= 10*time.Second && gauge >= 11 {
+		if tick.Sub(event.CreatedAt) >= 10*time.Second && gauge >= 11 {
 			break
 		}
-		if tick.Sub(committedAt) > 35*time.Second {
-			t.Fatalf("the send held %s: /metrics serves %s at %v, want it at 11 or more while the send waits", tick.Sub(committedAt), OldestUnsentMetric, gauge)
+		if tick.Sub(event.CreatedAt) > 35*time.Second {
+			t.Fatalf("the send held %s: /metrics serves %s at %v, want it at 11 or more while the send waits", tick.Sub(event.CreatedAt), OldestUnsentMetric, gauge)
 		}
 		tick = tick.Add(oldestUnsentReadEvery)
 	}
@@ -614,91 +651,62 @@ func TestOutboxSendTimeShowsAStalledDelivery(t *testing.T) {
 }
 
 // A mention's fallback copy, which the fallback pass sends long after the scan held it back, is
-// observed once under session from its event's commit to its own answer: the pass's send, 4 s
-// after the commit on the broker's clock, is observed at 4 s.
-func TestAFallbackCopyIsTimedFromItsEventsCommit(t *testing.T) {
+// observed once under session from its event's created_at to its own answer: the pass's send, 4 s
+// after the event on the outbox's clock, is observed at 4 s.
+func TestAFallbackCopyIsTimedFromItsEvent(t *testing.T) {
 	t.Parallel()
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
-	begin := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
-	deliveries := clocktest.New(begin)
-	rig := newTimedRig(deliveries)
-	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: rig.broker, SendTimes: rig.deps.SendTimes}
+	registry := metrics.New()
+	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker(), SendTimes: NewSendTimes(registry)}
 	commentID := seedHeldFallbackCopy(ctx, t, deps)
-	var eventID int64
-	if err := database.Pool.QueryRow(ctx, `select max(id) from events where type = 'comment.created'`).Scan(&eventID); err != nil {
+	var created time.Time
+	if err := database.Pool.QueryRow(ctx, `select created_at from events where type = 'comment.created' order by id desc limit 1`).Scan(&created); err != nil {
 		t.Fatalf("read the comment's event: %v", err)
 	}
-	beforeCount, beforeSum, _ := sendSeries(t, rig.registry, sendSession, "1")
-	deliveries.Advance(4 * time.Second)
+	beforeCount, beforeSum, _ := sendSeries(t, registry, sendSession, "1")
+	deps.clock = clocktest.New(created.Truncate(time.Millisecond).Add(4 * time.Second)).Now
 	bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
 	if row := readHeldCopy(t, database, commentID, "notifications.agent.s1"); !row.published {
 		t.Fatalf("the fallback pass left s1's copy unpublished: %+v", row)
 	}
-	count, sum, _ := sendSeries(t, rig.registry, sendSession, "1")
+	count, sum, _ := sendSeries(t, registry, sendSession, "1")
 	if count-beforeCount != 1 || sum-beforeSum != 4 {
-		t.Fatalf("the fallback copy was observed %v times summing %v s under session, want once at 4 s from its event's commit", count-beforeCount, sum-beforeSum)
+		t.Fatalf("the fallback copy was observed %v times summing %v s under session, want once at 4 s from its event", count-beforeCount, sum-beforeSum)
 	}
 }
 
 // A copy whose hour on a role's kept lane ended is kept again by the expiry pass, an hour or more
-// after its event committed, and that keep is observed under role_kept: from the commit, its
-// whole age, while the timer of live deliveries still keeps the event's stamp; and as a delivery
-// whose stamp never came (unstampedSeconds, past the last bound) once a later stamp, arriving more
-// than an hour after it (stampKeep), has evicted it - not as a short time either way.
-func TestAnExpiredKeptCopysKeepIsTimedFromItsCommit(t *testing.T) {
+// after its event, and that keep is observed under role_kept at the event's whole age, not at the
+// short time since the pass read it.
+func TestAnExpiredKeptCopysKeepIsTimedFromItsEvent(t *testing.T) {
 	t.Parallel()
-	for _, evicted := range []bool{false, true} {
-		t.Run(fmt.Sprintf("its stamp evicted %v", evicted), func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			rig := newRoleRig(t)
-			role := fmt.Sprintf("expiry-timed-%v", evicted)
-			rig.silent(t, contracts.RoleTopicPrefix+role)
-			event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-			now := time.Now().Truncate(time.Microsecond)
-			deliveries := clocktest.New(now)
-			registry := metrics.New()
-			rig.broker.TimeDelivery(events.NewLiveDelivery(registry, deliveries))
-			committed := now.Add(-61 * time.Minute)
-			rig.broker.Delivery().Heard("", fmt.Sprintf("%d:%d", committed.UnixMicro(), event.ID))
-			deps := rig.deps()
-			deps.SendTimes = NewSendTimes(registry)
-			outbox := holding(t, deps)
-			outbox.scan(ctx, unfenced{})
-			lane := keptLane(t, rig.client, role)
-			if len(lane) != 1 {
-				t.Fatalf("role %s's kept lane holds %d copies after the scan, want 1", role, len(lane))
-			}
-			beforeCount, beforeSum, beforeUnder := sendSeries(t, registry, sendRoleKept, "60")
-			if evicted {
-				deliveries.Advance(61 * time.Minute)
-				rig.broker.Delivery().Heard("", fmt.Sprintf("%d:%d", deliveries.Now().UnixMicro(), event.ID+1000))
-			}
-			expire(t, rig.client, role, lane[0])
-			outbox.passKeptExpiries(ctx, unfenced{})
-			if lane := keptLane(t, rig.client, role); len(lane) != 2 {
-				t.Fatalf("role %s's kept lane holds %d copies after the expiry pass, want the copy kept again", role, len(lane))
-			}
-			if evicted {
-				deliveries.Advance(events.StampWait)
-			}
-			var count, sum, under float64
-			testwait.Until(t, "the keep again to be observed", func() (float64, bool) {
-				count, sum, under = sendSeries(t, registry, sendRoleKept, "60")
-				return count, count-beforeCount == 1
-			})
-			took, inTop := sum-beforeSum, under == beforeUnder
-			age := time.Since(committed).Seconds()
-			switch {
-			case !inTop:
-				t.Fatalf("the keep again was observed at %v s within the last bound, want past it: an hour or more from its commit", took)
-			case !evicted && (took < 61*60 || took > age):
-				t.Fatalf("the keep again was observed at %v s, want its age from the commit, between %v and %v s", took, 61*60, age)
-			case evicted && (took < events.StampWait.Seconds()-0.001 || took > events.StampWait.Seconds()+1):
-				t.Fatalf("the keep again of an event whose stamp was evicted was observed at %v s, want the timer's unstamped value, just past %v s", took, events.StampWait.Seconds())
-			}
-		})
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role = "expiry-timed"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	created := time.Now().Add(-61 * time.Minute).Truncate(time.Millisecond)
+	if _, err := rig.database.Pool.Exec(ctx, `update events set created_at = $2 where id = $1`, event.ID, created); err != nil {
+		t.Fatalf("age the event: %v", err)
+	}
+	registry := metrics.New()
+	deps := rig.deps()
+	deps.SendTimes = NewSendTimes(registry)
+	outbox := holding(t, deps)
+	outbox.scan(ctx, unfenced{})
+	lane := keptLane(t, rig.client, role)
+	if len(lane) != 1 {
+		t.Fatalf("role %s's kept lane holds %d copies after the scan, want 1", role, len(lane))
+	}
+	beforeCount, beforeSum, _ := sendSeries(t, registry, sendRoleKept, "60")
+	expire(t, rig.client, role, lane[0])
+	outbox.passKeptExpiries(ctx, unfenced{})
+	if lane := keptLane(t, rig.client, role); len(lane) != 2 {
+		t.Fatalf("role %s's kept lane holds %d copies after the expiry pass, want the copy kept again", role, len(lane))
+	}
+	count, sum, _ := sendSeries(t, registry, sendRoleKept, "60")
+	if took, age := sum-beforeSum, time.Since(created).Seconds(); count-beforeCount != 1 || took < 61*60 || took > age {
+		t.Fatalf("the keep again was observed %v times at %v s, want once at its event's age, between %v and %v s", count-beforeCount, took, 61*60, age)
 	}
 }

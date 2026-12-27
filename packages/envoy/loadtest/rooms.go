@@ -7,8 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 const roomConnectionsQuery = `
@@ -74,7 +72,7 @@ type dispatchRooms struct {
 type windowReading struct {
 	proxy                     *proxyStats
 	proxyErr                  string
-	rooms                     *docs.RoomFigures
+	rooms                     *dispatchRooms
 	roomsErr                  string
 	versionBytes, versionRows int64
 	versionsAt                time.Time
@@ -104,7 +102,7 @@ func readWindow(ctx context.Context, ep endpoints) windowReading {
 	} else if raw, ok := vars["dispatch_rooms"]; !ok {
 		r.roomsErr = notServed
 	} else {
-		var rooms docs.RoomFigures
+		var rooms dispatchRooms
 		if err := json.Unmarshal(raw, &rooms); err != nil {
 			r.roomsErr = "dispatch_rooms: " + err.Error()
 		} else {

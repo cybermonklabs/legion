@@ -140,6 +140,7 @@ type AppContextOptions struct {
 	ResultsGitHubTokenSource     githubapp.RepositoryTokenSource
 	OIDC                         api.ServiceTokenVerifier
 	GitHubRate                   *githubrate.Counter
+	GitHubConditional            *githubapp.ConditionalReads
 	BrokerTokens                 *ciphertoken.Verifier
 	AgentStream                  agentstream.Source
 	AgentPublisher               api.AgentPublisher
@@ -151,16 +152,18 @@ type AppContextOptions struct {
 	AgentSecretsTokenFile        string
 	IssueCreateScope             bool
 	OutageIssueProjects          []string
+	DeployRecorderRows           api.DeployRecorderRows
 	ProjectRepositoryReaders     []api.ServiceSubject
 	SessionMoveConsumers         []api.ServiceSubject
 	ExclusionRosterReaders       map[string]string
 	SearchHedgeAfter             time.Duration
+	IssueStreamBound             time.Duration
+	SearchAddedIssues            bool
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
 	PodView                      api.PodReader
 	LargeFileStorage             string
 	TestHooksEnabled             bool
-	TestRouteHooks               api.TestRouteHooks
 	BeforeDeliveryCommit         func(ctx context.Context, postKind, postID string) error
 	RouteRosterTTL               time.Duration
 	CredentialCheck              time.Duration
@@ -277,6 +280,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		GitHubTokenKeys:              opts.SigningKey,
 		GitHubOAuth:                  githubOAuth,
 		GitHubRate:                   opts.GitHubRate,
+		GitHubConditional:            opts.GitHubConditional,
 		OIDC:                         opts.OIDC,
 		BrokerTokens:                 opts.BrokerTokens,
 		AgentStream:                  opts.AgentStream,
@@ -285,16 +289,18 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentSecretsTokenFile:        opts.AgentSecretsTokenFile,
 		IssueCreateScope:             opts.IssueCreateScope,
 		OutageIssueProjects:          opts.OutageIssueProjects,
+		DeployRecorderRows:           opts.DeployRecorderRows,
 		ProjectRepositoryReaders:     opts.ProjectRepositoryReaders,
 		SessionMoveConsumers:         opts.SessionMoveConsumers,
 		ExclusionRosterReaders:       opts.ExclusionRosterReaders,
 		SearchHedgeAfter:             opts.SearchHedgeAfter,
+		IssueStreamBound:             opts.IssueStreamBound,
+		SearchAddedIssues:            opts.SearchAddedIssues,
 		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
 		Files:                        opts.Files,
 		PodView:                      opts.PodView,
 		LargeFileStorage:             opts.LargeFileStorage,
 		TestHooksEnabled:             opts.TestHooksEnabled,
-		TestRouteHooks:               opts.TestRouteHooks,
 		BeforeDeliveryCommit:         opts.BeforeDeliveryCommit,
 		RouteRosterTTL:               opts.RouteRosterTTL,
 		CredentialCheck:              opts.CredentialCheck,
@@ -691,7 +697,9 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	if database := r.ctx.apiDeps.Store; database != nil {
 		restricted, err := api.RestrictedMember(req.Context(), database, login)
 		if err != nil {
-			slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", err)
+			if !accesslog.ClosedByClient(w, err) {
+				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", docs.LoggedFault(err))
+			}
 			writeCodeError(w, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
 			return
 		}
@@ -706,7 +714,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := api.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
-		identity.WriteError(w, err)
+		writeSignInRefusal(w, req, err)
 		return "", false
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, login)

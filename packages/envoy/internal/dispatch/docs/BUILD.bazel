@@ -42,7 +42,6 @@ go_library(
         "compaction_sweep.go",
         "conditional_edit_queue.go",
         "copied_asks.go",
-        "copy_seed.go",
         "decided_wording.go",
         "decision_blocks.go",
         "decision_convert.go",
@@ -295,7 +294,6 @@ go_test(
         "conditional_edit_queue_test.go",
         "copied_asks_test.go",
         "copy_lock_order_test.go",
-        "copy_seed_test.go",
         "corpus_rooms_test.go",
         "created_document_event_test.go",
         "created_document_settlement_test.go",
@@ -453,7 +451,6 @@ go_test(
         "resident_render_drain_test.go",
         "resident_render_overtaken_test.go",
         "resident_render_test.go",
-        "retire_broker_test.go",
         "retire_preventions_test.go",
         "retire_settlement_test.go",
         "retire_socket_test.go",
@@ -565,12 +562,13 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = [
-        "testdata/trailing-space/alternating-lists.md",  # keep
-        "testdata/trailing-space/one-list.md",  # keep
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        # edits_test.go's R19 rows read these two made-up documents.
+        "testdata/trailing-space/alternating-lists.md",  # keep
+        "testdata/trailing-space/one-list.md",  # keep
     ],
     deadline = 300,  # keep
     embed = [":docs"],

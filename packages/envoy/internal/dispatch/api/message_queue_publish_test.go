@@ -17,10 +17,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -716,32 +714,22 @@ func TestASwitchToASessionNoStoreHoldsIsNotQueued(t *testing.T) {
 	}
 }
 
-func TestRelayIntentObservesSuccessfulSendsAtAcknowledgement(t *testing.T) {
+func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 	t.Parallel()
-	type deliveryObservation struct {
-		destination string
-		at          time.Time
-	}
-
 	t.Run("direct session send emits once at HTTP return and preserves OnAnswered", func(t *testing.T) {
 		t.Parallel()
-		start := time.Date(2026, time.December, 18, 9, 0, 0, 0, time.UTC)
-		ackAt := start.Add(4 * time.Second)
-		fake := clocktest.New(start)
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
 				_, _ = w.Write([]byte(`{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"]}`))
 			case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-				fake.Set(ackAt)
 				_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
 			default:
 				w.WriteHeader(http.StatusNotFound)
 			}
 		}))
 		testcleanup.Add(t, listener.Close)
-		handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
-		deps.Events.TimeDelivery(events.NewLiveDelivery(metrics.New(), fake))
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 
 		created := postAgentMessage(t, handler, "s1", map[string]any{"body": "Direct send", "delivery": "steer"}, "alice")
 		message := requireCreatedMessage(t, created)
@@ -750,19 +738,16 @@ func TestRelayIntentObservesSuccessfulSendsAtAcknowledgement(t *testing.T) {
 			t.Fatalf("pending intents = %+v (%v), want one", intents, err)
 		}
 
-		var observed []deliveryObservation
+		var observed []string
 		answered := 0
 		fence := model.Fence{
-			OnDelivered: func(destination string, at time.Time) {
+			OnDelivered: func(destination string) {
 				if answered != 0 {
 					t.Errorf("OnDelivered fired after OnAnswered")
 				}
-				observed = append(observed, deliveryObservation{destination: destination, at: at})
+				observed = append(observed, destination)
 			},
-			OnAnswered: func() {
-				answered++
-				fake.Advance(time.Hour)
-			},
+			OnAnswered: func() { answered++ },
 		}
 		outcome, err := served.background().RelayIntent(context.Background(), intents[0], nil, fence)
 		if err != nil || !outcome.Settled {
@@ -771,8 +756,8 @@ func TestRelayIntentObservesSuccessfulSendsAtAcknowledgement(t *testing.T) {
 		if answered != 1 {
 			t.Fatalf("OnAnswered fired %d times, want 1", answered)
 		}
-		if len(observed) != 1 || observed[0].destination != "session" || !observed[0].at.Equal(ackAt) {
-			t.Fatalf("observed = %+v, want one session delivery at %s", observed, ackAt)
+		if len(observed) != 1 || observed[0] != "session" {
+			t.Fatalf("reported %q, want one session delivery", observed)
 		}
 
 		observed, answered = nil, 0
@@ -807,7 +792,7 @@ func TestRelayIntentObservesSuccessfulSendsAtAcknowledgement(t *testing.T) {
 		observations, answered := 0, 0
 		_, err = served.background().RelayIntent(t.Context(), intents[0], nil, model.Fence{
 			Hold: func(context.Context, pgx.Tx) error { return refusal },
-			OnDelivered: func(destination string, _ time.Time) {
+			OnDelivered: func(destination string) {
 				observations++
 				if destination != "session" {
 					t.Errorf("destination = %q, want session", destination)
@@ -854,10 +839,6 @@ func TestRelayIntentObservesSuccessfulSendsAtAcknowledgement(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			start := time.Date(2026, time.December, 18, 10, 0, 0, 0, time.UTC)
-			listenerAckAt := start.Add(2 * time.Second)
-			queueAckAt := start.Add(5 * time.Second)
-			fake := clocktest.New(start)
 			sends := make(chan listenerwire.SendRequest, 1)
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
@@ -876,7 +857,6 @@ func TestRelayIntentObservesSuccessfulSendsAtAcknowledgement(t *testing.T) {
 					default:
 						t.Error("the relay sent the handoff more than once")
 					}
-					fake.Set(listenerAckAt)
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"event_id": "stored-1", "recipient": "ghost", "recipient_state": "gone",
 						"state": "stopped", "duplicate": tc.listenerDuplicate,
@@ -901,20 +881,18 @@ func TestRelayIntentObservesSuccessfulSendsAtAcknowledgement(t *testing.T) {
 				default:
 					t.Error("the relay queued the message more than once")
 				}
-				fake.Set(queueAckAt)
 				return tc.duplicate, tc.err
 			})
 			window := time.Nanosecond
 			if tc.retry {
 				window = time.Hour
 			}
-			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 				envoyURL:         listener.URL,
 				takeoverWindow:   window,
 				agentPublisher:   publisher,
 				noAgentPublisher: tc.noPublisher,
 			})
-			deps.Events.TimeDelivery(events.NewLiveDelivery(metrics.New(), fake))
 
 			created := postAgentMessage(t, handler, "ghost", map[string]any{"body": "Queue me", "delivery": "steer"}, "alice")
 			message := requireCreatedMessage(t, created)
@@ -923,9 +901,9 @@ func TestRelayIntentObservesSuccessfulSendsAtAcknowledgement(t *testing.T) {
 				t.Fatalf("pending intents = %+v (%v), want one", intents, err)
 			}
 
-			var observed []deliveryObservation
+			var observed []string
 			fence := model.Fence{
-				OnDelivered: func(destination string, at time.Time) {
+				OnDelivered: func(destination string) {
 					wantAnswered := 0
 					if len(observed) != 0 || !tc.handoff {
 						wantAnswered = 1
@@ -933,12 +911,9 @@ func TestRelayIntentObservesSuccessfulSendsAtAcknowledgement(t *testing.T) {
 					if answered != wantAnswered {
 						t.Errorf("delivery observation %d fired with OnAnswered count %d, want %d", len(observed)+1, answered, wantAnswered)
 					}
-					observed = append(observed, deliveryObservation{destination: destination, at: at})
+					observed = append(observed, destination)
 				},
-				OnAnswered: func() {
-					answered++
-					fake.Advance(time.Hour)
-				},
+				OnAnswered: func() { answered++ },
 			}
 			if tc.settleErr != nil {
 				fence.Hold = func(context.Context, pgx.Tx) error { return tc.settleErr }
@@ -962,12 +937,8 @@ func TestRelayIntentObservesSuccessfulSendsAtAcknowledgement(t *testing.T) {
 				t.Fatalf("OnDelivered=%+v OnAnswered=%d, want %d and 1", observed, answered, tc.wantCount)
 			}
 			for i, observation := range observed {
-				wantAt := queueAckAt
-				if tc.handoff && i == 0 {
-					wantAt = listenerAckAt
-				}
-				if observation.destination != "session" || !observation.at.Equal(wantAt) {
-					t.Errorf("observed[%d] = %+v, want session at %s", i, observation, wantAt)
+				if observation != "session" {
+					t.Errorf("delivery %d was reported as %q, want session", i+1, observation)
 				}
 			}
 			if tc.handoff {
@@ -1029,11 +1000,10 @@ func TestRelayIntentObservesSuccessfulSendsAtAcknowledgement(t *testing.T) {
 			_, _ = w.Write([]byte(`{"error":"listener boom"}`))
 		}))
 		testcleanup.Add(t, listener.Close)
-		handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 			envoyURL:         listener.URL,
 			noAgentPublisher: true,
 		})
-		deps.Events.TimeDelivery(events.NewLiveDelivery(metrics.New(), clocktest.New(time.Date(2026, time.December, 18, 11, 0, 0, 0, time.UTC))))
 
 		failedMsg := requireCreatedMessage(t, postAgentMessage(t, handler, "s1", map[string]any{"body": "Will fail", "delivery": "steer"}, "alice"))
 		deletedMsg := requireCreatedMessage(t, postAgentMessage(t, handler, "s1", map[string]any{"body": "Will delete", "delivery": "steer"}, "alice"))
@@ -1053,11 +1023,11 @@ func TestRelayIntentObservesSuccessfulSendsAtAcknowledgement(t *testing.T) {
 			if err != nil || len(intents) != 1 {
 				t.Fatalf("%s: pending intents = %+v (%v), want one", tc.name, intents, err)
 			}
-			var observed []deliveryObservation
+			var observed []string
 			answered := 0
 			fence := model.Fence{
-				OnDelivered: func(destination string, at time.Time) {
-					observed = append(observed, deliveryObservation{destination: destination, at: at})
+				OnDelivered: func(destination string) {
+					observed = append(observed, destination)
 				},
 				OnAnswered: func() { answered++ },
 			}

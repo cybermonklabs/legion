@@ -270,10 +270,8 @@ func TestRepositoryCommentConsumers(t *testing.T) {
 	checkRewrite(t, "packages/envoy/internal/session/sample.go",
 		"package session\n\n// Repair on the next\n// registration.\nfunc sample() {\n\t// Delete.\n}\n",
 		"package session\n\n// Repair on the next\n// registration.\nfunc sample() {\n}\n")
-	for _, path := range []string{"scripts/daemon-contract.sh", "scripts/dispatch/answers-check.sh"} {
-		checkRewrite(t, path, "#!/usr/bin/env bash\n# Help printed by the command.\nset -eu\n# Delete.\ntrue\n",
-			"#!/usr/bin/env bash\n# Help printed by the command.\nset -eu\ntrue\n")
-	}
+	checkRewrite(t, "scripts/daemon-contract.sh", "#!/usr/bin/env bash\n# Help printed by the command.\nset -eu\n# Delete.\ntrue\n",
+		"#!/usr/bin/env bash\n# Help printed by the command.\nset -eu\ntrue\n")
 }
 
 func TestPreservesShellLineNumbersAndStarlarkLineEndings(t *testing.T) {

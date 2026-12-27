@@ -419,7 +419,6 @@ type Registration struct {
 	mu       sync.Mutex
 	instance Instance
 	pool     *pgxpool.Pool
-	untrack  func()
 	stop     context.CancelFunc
 	stopped  chan struct{}
 	lost     chan error
@@ -458,9 +457,8 @@ type Precondition func(ctx context.Context, tx pgx.Tx) (bool, error)
 // (Registration.renew).
 //
 // The registry's statements, especially the heartbeat, run on a separate pool. Register opens it
-// from the shared pool's configuration, sets its size from [store.RegistryPoolSize], hands it to
-// pool's count of its pools (store.Pool.Track, under store.RegistryPoolName), and Deregister
-// closes it. A heartbeat queued behind requests waiting on a writer's lock can run
+// from the shared pool's configuration, sets its size from [store.RegistryPoolSize], and
+// Deregister closes it. A heartbeat queued behind requests waiting on a writer's lock can run
 // late, and missed heartbeats make a process that still serves look gone. Also, cmd/dispatch's
 // shutdown decides whether the database has stopped answering from the shared pool's
 // connections (store.Pool.Use): a heartbeat timing out there every few seconds hands a connection
@@ -484,8 +482,7 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance, check Pr
 		return nil, err
 	}
 	beating, stop := context.WithCancel(context.Background())
-	registration := &Registration{ID: id, instance: instance, pool: own, untrack: pool.Track(store.RegistryPoolName, own),
-		stop: stop, stopped: make(chan struct{}), lost: make(chan error, 1)}
+	registration := &Registration{ID: id, instance: instance, pool: own, stop: stop, stopped: make(chan struct{}), lost: make(chan error, 1)}
 	go registration.heartbeat(beating, clk)
 	return registration, nil
 }
@@ -782,7 +779,6 @@ func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
 	<-r.stopped
 	defer r.pool.Close()
-	defer r.untrack()
 	if err := deregister(ctx, r.pool, r.ID); err != nil {
 		return fmt.Errorf("deregister server process %s: %w", r.ID, err)
 	}

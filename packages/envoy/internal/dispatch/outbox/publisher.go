@@ -151,8 +151,8 @@ type Deps struct {
 	// "holder".
 	PublishFailures  *metrics.Counter
 	RoleForwardsHeld *metrics.Counter
-	// SendTimes times each send from its event's commit to the moment the outbox reads the send's
-	// answer (observeSend), and EventsPublished counts each event a record closes (recordBatch).
+	// SendTimes times each send from its event's created_at to the moment the outbox reads the
+	// send's answer (observeSend), and EventsPublished counts each event a record closes (recordBatch).
 	SendTimes       *SendTimes
 	EventsPublished *metrics.Counter
 	// Metrics is the registry New registers the gauges of the fallback copies held behind an
@@ -161,8 +161,8 @@ type Deps struct {
 	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
 	// arms to the earliest back-off of an unpublished event or of a held fallback copy
 	// (Outbox.nextRetry), the one the intent pass beside it arms to the moment it is next due -
-	// the earliest back-off of a delivery intent it can take, or the claim's lapse of an attempt
-	// an older build left (Outbox.nextIntentPass) - the NATS-loss grace (natsLossGrace), the
+	// the earliest back-off of a delivery intent it can take, or its next adoption
+	// (Outbox.intentPasses) - the NATS-loss grace (natsLossGrace), the
 	// standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
 	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
 	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
@@ -449,7 +449,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// here, the hold covering the window it opened; whether those answers may still be
 	// scheduled is the record's own check, on the database's clock (recordBatch).
 	settleAndRecord := func(owned []*batchEvent, releaseUnacknowledged bool) (settlement, error) {
-		acked := deps.Broker.Delivery().Now()
 		var outcomes []outcome
 		var settled []*batchEvent
 		var done settlement
@@ -493,9 +492,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		reached := deliveredGraph(settled, inARole, time.Now())
 		holds, err := recordBatch(record, deps, outcomes, holder, reached)
 		done.holds = holds
-		if err == nil && holds {
-			result.commitToAck.add(observeBusDeliveries(deps, settled, acked))
-		}
 		return done, err
 	}
 	// settleOwner settles, records and releases owner as soon as the last chain of its own has
@@ -621,11 +617,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// whose intents no chain of a batch sends, and one whose chains left its intents pending),
 	// and an event it published or whose owed keys it wrote may be the earlier event the copy
 	// rule held an intent of a later one behind (relayIntentLane). A batch that wakes it for
-	// neither costs it the pass's two reads and no more: the intents due now, through
-	// delivery_intents_pending, and the two moments it is next due for, each over the pending
-	// rows of a delivery table (loadDuePassIntents, nextIntentPass). The adoption is no part of
-	// that cost: it runs in the pass of the hold's first turn and in the pass its own timer
-	// starts, never in a pass a batch woke (intentPasses).
+	// neither costs it the pass's two reads: the intents due now and the moment it is next due
+	// for, both through delivery_intents_pending (loadDuePassIntents, nextIntentPass). The
+	// adoption adds its read to one pass in adoptEvery (intentPasses).
 	if deps.wakeIntents != nil {
 		deps.wakeIntents()
 	}
@@ -679,7 +673,6 @@ type batchResult struct {
 	blocked, fenced           bool
 	natsLost                  bool
 	excluded                  bool
-	commitToAck               commitToAck
 }
 
 // settlement is what one settle-and-record (publishBatch's settleAndRecord) came to: how many of
@@ -1320,6 +1313,9 @@ type destinations struct {
 	hasIntents    bool
 	intentTargets []string
 	commentID     string
+	// followers are the sessions the comment's thread reaches because they follow it, whose
+	// copies say so (destination.followsThread).
+	followers map[string]bool
 }
 
 // markPostIntentCopy marks dest, a copy of an event that has delivery intents, as one D4 decides
@@ -1573,11 +1569,18 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			}
 		}
 		addClaimantRoute(event, routing.claimant, d)
+		// From here a copy to a follower of the comment's thread says so, whether the spec's
+		// credit or the thread added it: leaving the thread stops it either way, where it would
+		// stop neither the route's copy nor the claimant's, added above.
+		credited := len(d.list)
 		if err := addPrimaryDocumentAuthors(event, routing, look, d); err != nil {
 			return d, err
 		}
 		if err := addAuthorRoutes(event, routing, look, d); err != nil {
 			return d, err
+		}
+		for index := credited; index < len(d.list); index++ {
+			d.list[index].followsThread = d.followers[d.list[index].id]
 		}
 	}
 	if err := addFollowerRoutes(event, look, d); err != nil {
@@ -2051,6 +2054,14 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				switch {
 				case !leave.keeps(recipient.sessionID):
 				case recipient.fromThread:
+					// A session that left the thread is kept here only for a mention of it that
+					// failed or is still out, so its copy does not say it follows.
+					if !leave.left[recipient.sessionID] {
+						if d.followers == nil {
+							d.followers = map[string]bool{}
+						}
+						d.followers[recipient.sessionID] = true
+					}
 					consider(recipient.sessionID)
 				default:
 					considerCredit(recipient.sessionID)

@@ -46,7 +46,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		SignInGroup:           strings.TrimSpace(env.get("DISPATCH_SIGNIN_GROUP")),
 		SignInDomain:          strings.TrimSpace(env.get("DISPATCH_SIGNIN_DOMAIN")),
 		NATSDisabled:          env.get("DISPATCH_NATS_DISABLED") == "1",
-		TestHooksEnabled:      testHooksOn(env),
+		TestHooksEnabled:      env.get("DISPATCH_TEST_HOOKS") == "1",
 		WebDist:               env.get("DISPATCH_WEB_DIST"),
 		FileStoreBucket:       strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")),
 		LargeFileStorage:      strings.TrimSpace(env.get(largeFileStorageVariable)),
@@ -117,6 +117,10 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
 	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
 	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
+	boot.IssueStreamBound, err = issueStreamBound(env)
+	problems.invalid("DISPATCH_ISSUE_STREAM_BOUND", err)
+	boot.SearchAddedIssues, err = settingOn(env, "DISPATCH_SEARCH_ADDED_ISSUES")
+	problems.invalid("DISPATCH_SEARCH_ADDED_ISSUES", err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	return boot
 }
@@ -269,6 +273,17 @@ func fillOff(env settingValues, name string) (bool, error) {
 	}
 }
 
+func settingOn(env settingValues, name string) (bool, error) {
+	switch value := env.get(name); value {
+	case "", "off":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
+	}
+}
+
 func searchHedgeAfter(env settingValues) (time.Duration, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_SEARCH_HEDGE_AFTER"))
 	if raw == "" {
@@ -277,6 +292,18 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 	value, err := time.ParseDuration(raw)
 	if err != nil || value <= 0 || value >= api.SearchStatementBound {
 		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, api.SearchStatementBound)
+	}
+	return value, nil
+}
+
+func issueStreamBound(env settingValues) (time.Duration, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_ISSUE_STREAM_BOUND"))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("DISPATCH_ISSUE_STREAM_BOUND=%q (expected a positive Go duration, such as 130s; leave it unset for the default %s)", raw, api.DefaultIssueStreamBound)
 	}
 	return value, nil
 }

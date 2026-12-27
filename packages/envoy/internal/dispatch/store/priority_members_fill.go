@@ -87,6 +87,18 @@ var PriorityMembersOrderFill = CursorFill{
 	progressEvery: cursorFillProgressEvery,
 }
 
+func (s *Store) PriorityMembersFillDone(ctx context.Context) (bool, error) {
+	return PriorityMembersFill.Done(ctx, s)
+}
+
+func (s *Store) PriorityMembersFieldsFillDone(ctx context.Context) (bool, error) {
+	return PriorityMembersFieldsFill.Done(ctx, s)
+}
+
+func (s *Store) PriorityMembersOrderFillDone(ctx context.Context) (bool, error) {
+	return PriorityMembersOrderFill.Done(ctx, s)
+}
+
 func (s *Store) FillPriorityMembers(ctx context.Context) (int64, error) {
 	return PriorityMembersFill.Run(ctx, s)
 }

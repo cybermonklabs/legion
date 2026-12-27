@@ -3,10 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -33,18 +31,16 @@ func (w *gatedWriter) Write(p []byte) (int, error) {
 
 func (w *gatedWriter) open() { w.opened.Do(func() { close(w.gate) }) }
 
-// The stop's last step writes every access line queued when it began before it writes the first
-// final metrics line: serveUntilStopped closes the access writer, which drains what stderr takes,
-// and only then runs the final step. Stderr here takes nothing until the access writer has been
-// closed (a probe line offered to it is dropped once it is), so the lines are all still queued
-// when the last step begins; a step that ran the final lines without waiting for the writer would
-// return before the test opens stderr, and one that abandoned the queued lines would lose them.
-func TestTheShutdownWritesEveryAccessLineBeforeTheFinalMetrics(t *testing.T) {
+// The stop's last step closes the access writer and waits for the lines queued when it began, so a
+// stop writes every one of them. Stderr here takes nothing until the access writer has been closed
+// (a probe line offered to it is dropped once it is), so the lines are all still queued when the
+// last step begins; a stop that did not wait for the writer would return before the test opens
+// stderr, and one that abandoned the queued lines would lose them.
+func TestTheShutdownWritesEveryQueuedAccessLine(t *testing.T) {
 	t.Parallel()
 	const queued = 20
 	database := storetest.Open(t)
 	registry := metrics.New()
-	accesslog.NewObserver(registry, nil)
 	log := &logtest.Buffer{}
 	stderr := &gatedWriter{gate: make(chan struct{}), log: log}
 	lines := accesslog.NewLines(stderr, registry, accessLineCap, accessByteCap)
@@ -63,12 +59,11 @@ func TestTheShutdownWritesEveryAccessLineBeforeTheFinalMetrics(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
-	final := finalMetricsStep(true, nil, registry, slog.New(slog.NewJSONHandler(log, nil)))
 	served := make(chan error, 1)
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
 		_, err := serveUntilStopped(ctx, cancel, server, startServing(cancel, server, listener), documentService, database.Pool,
-			func(time.Time) {}, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), lines, final)
+			func(time.Time) {}, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), lines)
 		served <- err
 	}()
 	cancel()
@@ -80,28 +75,18 @@ func TestTheShutdownWritesEveryAccessLineBeforeTheFinalMetrics(t *testing.T) {
 		}
 		_, _ = lines.Write([]byte("{\"message\":\"probe\"}\n"))
 		text := string(registry.Text(accesslog.LinesMetric))
-		return text, seriesCount(t, text, dropped) > 0
+		return text, metricSample(t, text, dropped) > 0
 	})
 	stderr.open()
-	if err := testwait.Receive(t, "the stop and its final lines", served); err != nil {
+	if err := testwait.Receive(t, "the stop", served); err != nil {
 		t.Fatalf("serveUntilStopped: %v", err)
 	}
 
-	written := logtest.JSONLines(t, log.String())
 	var accessLines []float64
-	lastAccess, firstFinal := -1, -1
-	for index, line := range written {
-		message, _ := line["message"].(string)
-		stopMessage, _ := line["msg"].(string)
-		switch {
-		case message == accesslog.Message:
+	for _, line := range logtest.JSONLines(t, log.String()) {
+		if line["message"] == accesslog.Message {
 			n, _ := line["n"].(float64)
 			accessLines = append(accessLines, n)
-			lastAccess = index
-		case strings.HasPrefix(stopMessage, finalMetricsMessage) || stopMessage == finalMetricsEnd:
-			if firstFinal < 0 {
-				firstFinal = index
-			}
 		}
 	}
 	if len(accessLines) != queued {
@@ -112,10 +97,7 @@ func TestTheShutdownWritesEveryAccessLineBeforeTheFinalMetrics(t *testing.T) {
 			t.Fatalf("the access lines were written in the order %v, want 0 to %d", accessLines, queued-1)
 		}
 	}
-	if firstFinal < 0 || firstFinal < lastAccess {
-		t.Fatalf("the first final metrics line is entry %d of the log and the last access line entry %d, want every access line first; the log:\n%s", firstFinal, lastAccess, log)
-	}
-	if text := string(registry.Text(accesslog.LinesMetric)); seriesCount(t, text, abandoned) != 0 {
+	if text := string(registry.Text(accesslog.LinesMetric)); metricSample(t, text, abandoned) != 0 {
 		t.Fatalf("the stop abandoned access lines that stderr took:\n%s", text)
 	}
 }

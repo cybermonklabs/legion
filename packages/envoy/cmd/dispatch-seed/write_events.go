@@ -180,8 +180,10 @@ func (r *seedRun) planIssueUpdates(events []eventRow) map[int]issueUpdate {
 		issue := events[position].index
 		updates = updates[:0]
 		for ; position < len(events) && events[position].owner == "issue" && events[position].index == issue; position++ {
-			if fillerTurn(position) == issueUpdateTurn && !opensIssue(events[position]) {
-				updates = append(updates, position)
+			if fillerTurn(position) == issueUpdateTurn {
+				if _, filed := r.legion.files(events[position]); !filed {
+					updates = append(updates, position)
+				}
 			}
 		}
 		status := r.plan.issues[issue].Status
@@ -304,13 +306,9 @@ func rankBefore(row string, steps int) string {
 	return key
 }
 
-func opensIssue(event eventRow) bool {
-	return event.owner == "issue" && event.seq == 1
-}
-
 func (r *seedRun) fillerEvent(position int, event eventRow, updates map[int]issueUpdate,
 	payloads map[string]model.IssueEventPayload) (string, string, error) {
-	if opensIssue(event) {
+	if _, filed := r.legion.files(event); filed {
 		payload, err := issueCreatedPayload(payloads[r.plan.issues[event.index].Key], event)
 		return "issue.created", payload, err
 	}
@@ -322,52 +320,6 @@ func (r *seedRun) fillerEvent(position int, event eventRow, updates map[int]issu
 		return "message.created", fillerMessagePayload(position), nil
 	}
 	return eventTurns[fillerTurn(position)].eventType, `{"seeded":true}`, nil
-}
-
-func issueCreatedPayload(payload model.IssueEventPayload, event eventRow) (string, error) {
-	payload.Status = model.IssueStatusTriage
-	payload.ClosedAt = nil
-	payload.UpdatedAt = event.createdAt
-	payload.ThreadLogins = nil
-	payload.Changed = createdFields(payload.Issue)
-	encoded, err := json.Marshal(payload.WithOwnerLastSeq(event.seq))
-	if err != nil {
-		return "", fmt.Errorf("encode the issue.created of issue %s: %w", payload.Key, err)
-	}
-	return string(encoded), nil
-}
-
-func createdFields(issue model.Issue) []string {
-	changed := []string{"title", "status", "rank"}
-	if issue.Priority != nil {
-		changed = append(changed, "priority")
-	}
-	if issue.Parent != nil {
-		changed = append(changed, "parent")
-	}
-	if len(issue.Labels) > 0 {
-		changed = append(changed, "labels")
-	}
-	if issue.Repo != nil || issue.ResolvedRepo != nil {
-		changed = append(changed, "repo")
-	}
-	if len(issue.BlockedBy) > 0 {
-		changed = append(changed, "blocked_by")
-	}
-	return changed
-}
-
-func (r *seedRun) eventActor(position int, event eventRow, sessions []string) string {
-	if opensIssue(event) {
-		if filing, filed := r.legion.files(event); filed {
-			return r.legion.titledActor(r.plan, filing.filer, filing.role, filing.role)
-		}
-		return seedActor
-	}
-	if actor, named := r.legion.actor(r.plan, position, event); named {
-		return actor
-	}
-	return fillerActor(position, sessions)
 }
 
 func fillerMessagePayload(position int) string {
@@ -391,16 +343,19 @@ func (r *seedRun) writeEvents(ctx context.Context) error {
 			rows := make([][]any, 0, to-from)
 			for index := from; index < to; index++ {
 				event := events[index]
-				var issueKey, projectKey, artifactID *string
+				var issueKey, projectKey, artifactID any
 				switch event.owner {
 				case "issue":
-					issueKey = &r.plan.issues[event.index].Key
+					issueKey = r.plan.issues[event.index].Key
 				case "artifact":
-					artifactID = &r.plan.documents[event.index].ID
+					artifactID = r.plan.documents[event.index].ID
 				default:
-					projectKey = &r.plan.projects[event.index].Key
+					projectKey = r.plan.projects[event.index].Key
 				}
-				actor := r.eventActor(index, event, sessions)
+				actor := fillerActor(index, sessions)
+				if legionActor, named := r.legion.actor(r.plan, index, event); named {
+					actor = legionActor
+				}
 				eventType, payload, err := r.fillerEvent(index, event, updates, payloads)
 				if err != nil {
 					return err

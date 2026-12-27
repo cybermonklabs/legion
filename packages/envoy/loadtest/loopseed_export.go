@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log"
 	"math/rand/v2"
 	"net/url"
 	"os"
@@ -429,10 +430,10 @@ func (f *loopSeedExportFlags) resolve() error {
 }
 
 func runLoopSeedExport(args []string) error {
-	fs := newCommandFlagSet("loop-seed-export", "-plan <file> (-pg <url> | -pg-file <file>) [flags]", "Reads the seed ID mapping from Postgres. Writes loopseed.seed.json with the IDs, quote rows and search terms for loadgen run -loop-seed.")
+	fs := flag.NewFlagSet("loop-seed-export", flag.ExitOnError)
 	var f loopSeedExportFlags
 	f.register(fs)
-	if err := parseCommandFlags(fs, args); err != nil {
+	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
 
@@ -463,7 +464,7 @@ func runLoopSeedExport(args []string) error {
 	if err != nil {
 		return err
 	}
-	lg := newLogger("loop-seed-export")
+	lg := log.New(os.Stderr, "loadgen loop-seed-export: ", 0)
 	writeJSONFile(f.out, ls, 0o644, lg)
 	lg.Printf("%d proposals of project %s, %d id-map rows, missing %s: %s",
 		len(ls.Proposals), ls.Project, len(ids), ls.Missing.summary(), f.out)

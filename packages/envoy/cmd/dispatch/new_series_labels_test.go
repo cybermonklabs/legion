@@ -20,6 +20,7 @@ import (
 )
 
 var newSeries = map[string]bool{
+	"envoy_dispatch_outbox_oldest_unsent_seconds":  false,
 	"envoy_dispatch_horizon_lag_seconds":           false,
 	"envoy_dispatch_db_xid_next":                   false,
 	"envoy_dispatch_db_xid_age":                    false,
@@ -37,7 +38,6 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_room_sync_sends_total":         false,
 	"envoy_dispatch_ci_oldest_unread_head_seconds": false,
 	"envoy_dispatch_ci_unread_undated_heads":       false,
-	"envoy_dispatch_db_pool_connections":           false,
 	"envoy_dispatch_webhook_projection_seconds":    true,
 	"envoy_dispatch_access_lines_total":            false,
 	"envoy_dispatch_db_table_bytes":                false,
@@ -45,11 +45,27 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_db_sizes_read_at_seconds":      false,
 }
 
-var newSeriesLabels = []string{"type", "destination", "kind", "channel", "pool", "state", "event", "projection", "outcome", "table", "index"}
+var newSeriesLabels = []string{"type", "destination", "kind", "channel", "event", "projection", "outcome", "table", "index"}
 
 type labelScale struct{ projects, issues, sessions, roles, people int }
 
 var identityValue = regexp.MustCompile(`(?i)\bLBL[A-Z]?(-[0-9]+)?\b|\blabels-session-[0-9]+\b|@example\.com|\blabels-role-[0-9]+\b|role:|notifications\.role\.`)
+
+func metricSample(t *testing.T, body, series string) float64 {
+	t.Helper()
+	for line := range strings.Lines(body) {
+		name, value, found := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		if !found || name != series {
+			continue
+		}
+		parsed, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			t.Fatalf("the sample %q: %v", line, err)
+		}
+		return parsed
+	}
+	return 0
+}
 
 func TestNewSeriesLabelsAreBounded(t *testing.T) {
 	t.Parallel()

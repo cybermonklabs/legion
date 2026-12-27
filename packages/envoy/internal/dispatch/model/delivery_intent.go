@@ -15,28 +15,64 @@ import (
 // by (comment, target, attempt), message_deliveries by (message, attempt) - and its post, target
 // and attempt are that row's.
 type DeliveryIntent struct {
-	ID            string
-	PostKind      string
-	PostID        string
-	Target        string
-	Attempt       int
-	EventID       *int64
-	EventOwner    string
-	EventSeq      int64
-	Addressee     string
-	Reason        string
+	// ID is the intent's own id, which names it in every reading and notice of it.
+	ID string
+	// PostKind is what the post is (IntentPostComment, IntentPostMessage, IntentPostBroadcast),
+	// and PostID the post: the comment, the message, or the broadcast's copy for one recipient.
+	PostKind string
+	PostID   string
+	// Target is the route as the attempt row names it, session:<id> or role:<name>, and Attempt
+	// the number of the attempt row the intent settles.
+	Target  string
+	Attempt int
+	// EventID is the post's event the intent is a destination of: the comment.created or the
+	// comment.edited that added the mention, or the message.created; nil only for an attempt an
+	// older build left whose event the relay found none of. EventOwner and EventSeq are that
+	// event's ordering key: the owner key events.Broker locks, and the event's seq in that owner
+	// (0 for an ownerless message's event, which its id orders).
+	EventID    *int64
+	EventOwner string
+	EventSeq   int64
+	// EventCreatedAt is that event's created_at, which can be earlier than the intent's own: an
+	// adoption writes the intent of an event long stored. It is nil where EventID is.
+	EventCreatedAt *time.Time
+	// Addressee is who the intent is for: a session id, or a role's token for a role: target.
+	Addressee string
+	// Reason is why the post goes to the addressee (IntentReasonMention, IntentReasonDirect,
+	// IntentReasonBroadcast).
+	Reason string
+	// Delivery is the mode the attempt goes in, and ConnectedOnly the attempt's own ask that only a
+	// running session take it.
 	Delivery      string
 	ConnectedOnly bool
-	DedupeID      string
-	State         string
+	// DedupeID is the idempotency key the send carries, the one every sender of the intent's
+	// attempt row sends it under: CommentMentionIdempotencyKey for a mention, and the message's id
+	// and mode for a message or a broadcast's copy. A Retry's attempt repeats the key of the
+	// attempt before it, so two intents can carry one.
+	DedupeID string
+	// State is where the relay has the intent (IntentPending and the settled states).
+	State string
+	// AttemptCount is how many times the relay has tried the intent, and NextAttemptAt when it
+	// tries it next; nil is as soon as it can.
 	AttemptCount  int
 	NextAttemptAt *time.Time
-	ClaimedAt     *time.Time
-	FirstTriedAt  *time.Time
-	LastError     *string
-	CreatedAt     time.Time
-	SettledAt     *time.Time
-	PastBound     bool
+	// ClaimedAt is the claim on the attempt row that the relay keeps while it holds the intent:
+	// the same value the attempt row's claimed_at carries.
+	ClaimedAt *time.Time
+	// FirstTriedAt is when the relay first tried the intent, written by the try that finds it
+	// null and never again, and nil while no try has run. The listener take-over window is
+	// counted from it (dispatch://INFRA-7343, plan v9's outcome table: "counted from the intent's
+	// first try"), which an intent held behind an earlier event of its owner reaches long after
+	// its creation.
+	FirstTriedAt *time.Time
+	// LastError is the text of the relay's last failed try, nil while none failed.
+	LastError *string
+	// CreatedAt is when the write committed the intent, and SettledAt when the relay settled it.
+	CreatedAt time.Time
+	SettledAt *time.Time
+	// PastBound is no column of delivery_intents: the outbox reads it from the database's clock
+	// when it selects an intent, and the relay checks the clock again before sending.
+	PastBound bool
 }
 
 // GivesUp reports whether the intent had reached its bound when the outbox read it.
@@ -132,9 +168,11 @@ type RelayFunc func(ctx context.Context, intent DeliveryIntent, turn *SendTurn, 
 // never for a relay that settles with no send - a deleted post, a mention an edit removed, an
 // attempt another sender finished. Nil does nothing, as in production.
 type Fence struct {
-	Hold        func(ctx context.Context, tx pgx.Tx) error
-	OnAnswered  func()
-	OnDelivered func(destination string, at time.Time)
+	Hold       func(ctx context.Context, tx pgx.Tx) error
+	OnAnswered func()
+	// OnDelivered is told of each send of the relay that its destination took, by the kind of the
+	// destination: session, role_forward or role_kept.
+	OnDelivered func(destination string)
 }
 
 // Lock runs f.Hold in tx, nil where f holds nothing.
@@ -152,11 +190,10 @@ func (f Fence) Answered() {
 	}
 }
 
-// Delivered reports a successful send at its acknowledgement time, before the relay settles it.
-// destination is session, role_forward or role_kept; a relay that sends nothing calls none.
-func (f Fence) Delivered(destination string, at time.Time) {
+// Delivered calls f.OnDelivered, where it is set.
+func (f Fence) Delivered(destination string) {
 	if f.OnDelivered != nil {
-		f.OnDelivered(destination, at)
+		f.OnDelivered(destination)
 	}
 }
 

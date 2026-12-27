@@ -86,8 +86,6 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAut
 	if err := tx.Commit(ctx); err != nil {
 		return false, ended, err
 	}
-	if len(invalidated) > 0 {
-		in.events.Publish(invalidated...)
-	}
+	in.events.Committed(invalidated...)
 	return true, ended, nil
 }

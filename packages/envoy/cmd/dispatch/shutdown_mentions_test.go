@@ -180,17 +180,17 @@ func TestAMentionRelayWithoutNATSObservesItsSendAfterTheListenerAcknowledges(t *
 		got := metricSample(t, observed, countSeries(kind))
 		if kind == "session" {
 			want++
-			got = seriesCount(t, observed, countSeries(kind))
+			got = metricSample(t, observed, countSeries(kind))
 		}
 		if got != want {
 			t.Errorf("after the listener ACK, %s = %g, want %g", countSeries(kind), got, want)
 		}
 	}
 	label := `{destination="session"`
-	sum := seriesCount(t, observed, outbox.SendTimeMetric+"_sum"+label+"}")
-	count := seriesCount(t, observed, outbox.SendTimeMetric+"_count"+label+"}")
-	finite := seriesCount(t, observed, outbox.SendTimeMetric+"_bucket"+label+`,le="60"}`)
-	all := seriesCount(t, observed, outbox.SendTimeMetric+"_bucket"+label+`,le="+Inf"}`)
+	sum := metricSample(t, observed, outbox.SendTimeMetric+"_sum"+label+"}")
+	count := metricSample(t, observed, outbox.SendTimeMetric+"_count"+label+"}")
+	finite := metricSample(t, observed, outbox.SendTimeMetric+"_bucket"+label+`,le="60"}`)
+	all := metricSample(t, observed, outbox.SendTimeMetric+"_bucket"+label+`,le="+Inf"}`)
 	if math.IsNaN(sum) || math.IsInf(sum, 0) || sum < heldFor.Seconds() || sum > time.Since(started).Seconds() || finite != count || all != count {
 		t.Errorf("the session send summed %g s, with %g within 60 s and %g total; want one finite timing between %s and %s",
 			sum, finite, all, heldFor, time.Since(started))

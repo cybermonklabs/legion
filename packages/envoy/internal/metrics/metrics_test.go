@@ -86,6 +86,44 @@ func TestADeclaredCounterReadsZeroBeforeItsFirstIncrement(t *testing.T) {
 	}
 }
 
+func TestACounterSuppliesItsDeclaredAndCountedSeriesToAGauge(t *testing.T) {
+	t.Parallel()
+	registry := New()
+	counter := registry.NewCounter("envoy_test_counts_total", "Events the test counts")
+	registry.NewGaugeSetFunc("envoy_test_counts", "Events the test counts", counter.Samples)
+	requireSamples := func(want ...string) {
+		t.Helper()
+		var got []string
+		for line := range strings.Lines(scrape(t, registry)) {
+			if strings.HasPrefix(line, "envoy_test_counts{") {
+				got = append(got, strings.TrimSpace(line))
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("the counter-backed gauge serves %q; want %q", got, want)
+		}
+	}
+	requireSamples()
+	labels := [][2]string{{"stream", "notifications"}, {"writer", "session"}}
+	counter.Declare(labels...)
+	labels[1][1] = "caller-reused-the-label-slice"
+	requireSamples(`envoy_test_counts{stream="notifications",writer="session"} 0`)
+	counter.Inc([2]string{"stream", "notifications"}, [2]string{"writer", "session"})
+	counter.Add(2, [2]string{"stream", "notifications"}, [2]string{"writer", "role"})
+	requireSamples(
+		`envoy_test_counts{stream="notifications",writer="role"} 2`,
+		`envoy_test_counts{stream="notifications",writer="session"} 1`)
+	counter.Declare([2]string{"stream", "notifications"}, [2]string{"writer", "session"})
+	counter.Inc([2]string{"stream", "notifications"}, [2]string{"writer", "role"})
+	requireSamples(
+		`envoy_test_counts{stream="notifications",writer="role"} 3`,
+		`envoy_test_counts{stream="notifications",writer="session"} 1`)
+	var unset *Counter
+	if samples := unset.Samples(); len(samples) != 0 {
+		t.Fatalf("an unset counter supplies %+v; want no gauge samples", samples)
+	}
+}
+
 func TestAFloatGaugeWritesNaNAsNaN(t *testing.T) {
 	var value atomic.Uint64
 	r := New()
@@ -167,29 +205,6 @@ func TestAGaugeGroupWritesEveryFamilyFromOneCallAtEachScrape(t *testing.T) {
 	}
 	if text := string(r.Text("envoy_test_stamp")); text != "# HELP envoy_test_stamp Call the test stamps\n# TYPE envoy_test_stamp gauge\nenvoy_test_stamp{call=\"this\"} 2\n" || calls.Load() != 2 {
 		t.Fatalf("a read of one family made %d calls in all and reads %q", calls.Load(), text)
-	}
-}
-
-// A read by prefix writes each metric whose name starts with the prefix, of every kind, exactly as
-// a scrape writes it, and leaves out every other metric without calling its function.
-func TestAReadByPrefixWritesEveryMetricOfThePrefixAndCallsNoOther(t *testing.T) {
-	t.Parallel()
-	r := New()
-	r.NewCounter("envoy_test_total", "Calls the test counts").Inc([2]string{"kind", "a"})
-	r.NewHistogram("envoy_test_seconds", "Waits the test times", []float64{1}).Observe(0.5)
-	r.NewGaugeFunc("envoy_test_held", "Rows the test holds", func() int64 { return 3 })
-	r.NewCounter("other_test_total", "Calls of another family").Inc()
-	var otherCalls atomic.Int64
-	r.NewGaugeFunc("other_test_held", "Rows of another family", func() int64 { otherCalls.Add(1); return 1 })
-	want := "# HELP envoy_test_total Calls the test counts\n# TYPE envoy_test_total counter\nenvoy_test_total{kind=\"a\"} 1\n" +
-		"# HELP envoy_test_seconds Waits the test times\n# TYPE envoy_test_seconds histogram\n" +
-		"envoy_test_seconds_bucket{le=\"1\"} 1\nenvoy_test_seconds_bucket{le=\"+Inf\"} 1\nenvoy_test_seconds_sum 0.5\nenvoy_test_seconds_count 1\n" +
-		"# HELP envoy_test_held Rows the test holds\n# TYPE envoy_test_held gauge\nenvoy_test_held 3\n"
-	if text := string(r.TextWithPrefix("envoy_test_")); text != want || otherCalls.Load() != 0 {
-		t.Fatalf("the read of envoy_test_ called the other family's function %d times and reads %q; want no call and %q", otherCalls.Load(), text, want)
-	}
-	if text := string(r.TextWithPrefix("absent_")); text != "" {
-		t.Errorf("the read of a prefix no metric has reads %q, want nothing", text)
 	}
 }
 
@@ -380,63 +395,4 @@ func TestADeclaredSeriesRendersAtZeroBeforeItsFirstRise(t *testing.T) {
 	}
 	var unset *Counter
 	unset.Declare(declared...)
-}
-
-// A gauge group's scrape writes every gauge of the group from one call of its function, so the
-// values of one scrape all come from the reading that call made, here the call's own number in
-// each value: gauges read one call apiece would carry three different numbers. Where the function
-// answers false the scrape names each gauge and writes no sample of any; a read of one gauge of the
-// group by name (Text) also calls the function once and writes that gauge alone.
-func TestOptionalGaugeGroupRendersOneCall(t *testing.T) {
-	t.Parallel()
-	var calls atomic.Int64
-	var known atomic.Bool
-	r := New()
-	r.NewOptionalGaugeGroupFunc(
-		[]string{"envoy_test_first", "envoy_test_second", "envoy_test_third"},
-		[]string{"First reading", "Second reading", "Third reading"},
-		func() ([]int64, bool) {
-			n := calls.Add(1)
-			return []int64{n, 10 * n, 100 * n}, known.Load()
-		})
-	const header = "# HELP envoy_test_first First reading\n# TYPE envoy_test_first gauge\n"
-	const second = "# HELP envoy_test_second Second reading\n# TYPE envoy_test_second gauge\n"
-	const third = "# HELP envoy_test_third Third reading\n# TYPE envoy_test_third gauge\n"
-
-	if body := scrape(t, r); body != header+second+third {
-		t.Fatalf("a scrape the function answers false for reads %q, want the three gauges named with no sample", body)
-	}
-	if n := calls.Load(); n != 1 {
-		t.Fatalf("the scrape called the group's function %d times, want once", n)
-	}
-
-	known.Store(true)
-	want := header + "envoy_test_first 2\n" + second + "envoy_test_second 20\n" + third + "envoy_test_third 200\n"
-	if body := scrape(t, r); body != want {
-		t.Fatalf("a scrape the function answers reads %q, want %q: every value from its second call", body, want)
-	}
-	if n := calls.Load(); n != 2 {
-		t.Fatalf("two scrapes called the group's function %d times, want twice", n)
-	}
-
-	if body := string(r.Text("envoy_test_second")); body != second+"envoy_test_second 30\n" {
-		t.Fatalf("the text of one gauge of the group reads %q, want that gauge alone from the third call", body)
-	}
-	if n := calls.Load(); n != 3 {
-		t.Fatalf("the read of one gauge by name brought the calls to %d, want 3", n)
-	}
-	if text := string(r.TextWithPrefix("envoy_test_second")); text != second+"envoy_test_second 40\n" || calls.Load() != 4 {
-		t.Fatalf("the prefix read made %d calls and reads %q, want the second gauge alone from call 4", calls.Load(), text)
-	}
-	if text := string(r.TextWithPrefix("absent_")); text != "" || calls.Load() != 4 {
-		t.Fatalf("an unrelated prefix made %d calls and reads %q, want no additional call or text", calls.Load(), text)
-	}
-	wantSeries := []Series{
-		{Name: "envoy_test_first", Type: "gauge", Fixed: true},
-		{Name: "envoy_test_second", Type: "gauge", Fixed: true},
-		{Name: "envoy_test_third", Type: "gauge", Fixed: true},
-	}
-	if got := r.Series(); !reflect.DeepEqual(got, wantSeries) || calls.Load() != 4 {
-		t.Fatalf("the inventory lists %+v after %d calls, want %+v without reading values", got, calls.Load(), wantSeries)
-	}
 }

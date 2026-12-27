@@ -198,21 +198,14 @@ func TestOpenDocsReadsBothFormsOfTheSocketLine(t *testing.T) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			match, err := parseFakeFilter(req.Filter)
-			if err != nil {
-				t.Errorf("parse outgoing Logging filter: %v", err)
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
+			if want := `(textPayload:"/ws/doc/{room}" OR jsonPayload.route="/ws/doc/{room}")`; !strings.Contains(req.Filter, want) {
+				t.Errorf("the outgoing Logging filter %s does not hold %s", req.Filter, want)
 			}
 			var page []map[string]any
 			for _, e := range entries {
-				at, err := time.Parse(time.RFC3339Nano, e.Timestamp)
-				if err != nil {
-					t.Errorf("fixture timestamp: %v", err)
-					http.Error(w, err.Error(), http.StatusBadRequest)
-					return
-				}
-				if match(loggingEntry{Timestamp: at, TextPayload: e.TextPayload, JSONPayload: e.JSONPayload}) {
+				var object struct{ Route string }
+				_ = json.Unmarshal(e.JSONPayload, &object)
+				if strings.Contains(e.TextPayload, openDocsDocRoute) || object.Route == openDocsDocRoute {
 					record := map[string]any{"timestamp": e.Timestamp, "resource": e.Resource}
 					if len(e.JSONPayload) > 0 {
 						record["jsonPayload"] = e.JSONPayload

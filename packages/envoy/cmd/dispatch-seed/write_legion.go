@@ -47,7 +47,7 @@ const (
 	roleReviewer    = "reviewer"
 )
 
-var legionClaimStates = []string{"launching", "shim_connected", "registered", "ready", "working", "suspended", "retired"}
+var legionClaimWords = []string{"starting", "running", "queued"}
 
 var legionPhaseCycle = []string{
 	legion.PhaseAdmitted, legion.PhasePlanning, legion.PhaseImplementing, legion.PhaseTesting,
@@ -55,7 +55,7 @@ var legionPhaseCycle = []string{
 	legion.PhaseReviewing, legion.PhaseAccepting, legion.PhaseMerging,
 }
 
-var legionWaitingReasons = []string{"", legion.WaitingReady, legion.WaitingSlot, legion.WaitingBlocked, legion.WaitingPerson}
+var legionWaitingReasons = []any{nil, legion.WaitingReady, legion.WaitingSlot, legion.WaitingBlocked, legion.WaitingPerson}
 
 type legionPlan struct {
 	first   int
@@ -180,7 +180,7 @@ func (l *legionPlan) settleStatuses(issues []issuePlan) {
 }
 
 func (l *legionPlan) files(event eventRow) (legionFiling, bool) {
-	if !opensIssue(event) {
+	if event.owner != "issue" || event.seq != 1 {
 		return legionFiling{}, false
 	}
 	filing, filed := l.filings[event.index]
@@ -188,6 +188,9 @@ func (l *legionPlan) files(event eventRow) (legionFiling, bool) {
 }
 
 func (l *legionPlan) actor(plan *seedPlan, position int, event eventRow) (string, bool) {
+	if filing, filed := l.files(event); filed {
+		return l.titledActor(plan, filing.filer, filing.role, filing.role), true
+	}
 	if event.owner != "issue" {
 		return "", false
 	}
@@ -218,6 +221,39 @@ func legionSessionID(w int, role string) string {
 
 func legionTitle(role, issue string) string {
 	return "Legion " + role + " · " + issue
+}
+
+func issueCreatedPayload(payload model.IssueEventPayload, event eventRow) (string, error) {
+	payload.Status = model.IssueStatusTriage
+	payload.ClosedAt = nil
+	payload.UpdatedAt = event.createdAt
+	payload.ThreadLogins = nil
+	payload.Changed = createdFields(payload.Issue)
+	encoded, err := json.Marshal(payload.WithOwnerLastSeq(event.seq))
+	if err != nil {
+		return "", fmt.Errorf("encode the issue.created of issue %s: %w", payload.Key, err)
+	}
+	return string(encoded), nil
+}
+
+func createdFields(issue model.Issue) []string {
+	changed := []string{"title", "status", "rank"}
+	if issue.Priority != nil {
+		changed = append(changed, "priority")
+	}
+	if issue.Parent != nil {
+		changed = append(changed, "parent")
+	}
+	if len(issue.Labels) > 0 {
+		changed = append(changed, "labels")
+	}
+	if issue.Repo != nil || issue.ResolvedRepo != nil {
+		changed = append(changed, "repo")
+	}
+	if len(issue.BlockedBy) > 0 {
+		changed = append(changed, "blocked_by")
+	}
+	return changed
 }
 
 func (r *seedRun) writeLegion(ctx context.Context) error {
@@ -339,8 +375,7 @@ func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 			role := claim * len(legionRoles) / claims
 			first := ceilDiv(role*claims, len(legionRoles))
 			last := ceilDiv((role+1)*claims, len(legionRoles))
-			field = legion.ClaimFieldPrefix + legionRoles[role]
-			value = strconv.Quote(claimState(claim-first, last-first))
+			field, value = claimObservation(legionRoles[role], claim-first, last-first)
 			claim++
 		}
 		rows = append(rows, []any{project, key, field, value, at})
@@ -351,16 +386,14 @@ func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 	return rows
 }
 
-func claimState(at, total int) string {
+func claimObservation(role string, at, total int) (field, value string) {
 	switch {
 	case total > 1 && at == total-1:
-		return legionClaimStates[6]
-	case at < 4:
-		return legionClaimStates[at]
-	case (at-4)%2 == 0:
-		return legionClaimStates[4]
+		return legion.ClaimFieldPrefix + role, strconv.Quote(legionClaimWords[2])
+	case at < 2:
+		return legion.ClaimFieldPrefix + role, strconv.Quote(legionClaimWords[at])
 	default:
-		return legionClaimStates[5]
+		return legion.InTurnFieldPrefix + role, strconv.FormatBool((at-2)%2 == 0)
 	}
 }
 
@@ -456,27 +489,21 @@ var (
 
 type workflowAttribute struct {
 	name  string
-	value json.RawMessage
+	value any
 	text  string
 }
 
 func textAttribute(name, value string) workflowAttribute {
-	return workflowAttribute{name, jsonString(value), value}
+	return workflowAttribute{name, value, value}
 }
 
 func numberAttribute(name string, value int64) workflowAttribute {
-	text := strconv.FormatInt(value, 10)
-	return workflowAttribute{name, json.RawMessage(text), text}
+	return workflowAttribute{name, value, strconv.FormatInt(value, 10)}
 }
 
 func momentAttribute(name string, value time.Time) workflowAttribute {
 	formatted := value.UTC().Format(time.RFC3339Nano)
-	return workflowAttribute{name, jsonString(formatted), formatted}
-}
-
-func jsonString(value string) json.RawMessage {
-	encoded, _ := json.Marshal(value)
-	return encoded
+	return workflowAttribute{name, formatted, formatted}
 }
 
 type workflowNode struct {
@@ -485,7 +512,7 @@ type workflowNode struct {
 }
 
 func newWorkflowNode(kind, id string, writer []byte, writes []workflowWrite) (workflowNode, error) {
-	attributes := map[string]json.RawMessage{}
+	attributes := map[string]any{}
 	var tuples [][]any
 	for _, write := range writes {
 		for _, attribute := range write.attributes {
@@ -677,14 +704,11 @@ func (r *seedRun) legionFactsRow(project string, w int, tuples legionTupleCounts
 	if err != nil {
 		return nil, fmt.Errorf("encode the phase hours of %s: %w", issue.Key, err)
 	}
-	var closedAt *time.Time
-	var reason *string
+	var closedAt, reason any
 	if worked.open {
-		if waiting := legionWaitingReasons[w%len(legionWaitingReasons)]; waiting != "" {
-			reason = &waiting
-		}
+		reason = legionWaitingReasons[w%len(legionWaitingReasons)]
 	} else {
-		closedAt = &end
+		closedAt = end
 	}
 	depth, children := int32(1), int32(0)
 	if tree.root == w {

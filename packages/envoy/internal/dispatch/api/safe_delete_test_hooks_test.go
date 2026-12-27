@@ -246,6 +246,11 @@ func TestTheSafeDeleteSwitchesTakeADocumentsIDAlone(t *testing.T) {
 	}
 }
 
+// The delete-mark hook writes the mark a delete writes, as a person: mark sets deleted_at and
+// deleted_by and raises delete_count by one, so the document reads 410 ARTIFACT_DELETED, and clear
+// clears the mark and keeps the count, so it reads again. A mark of a marked document and a clear
+// of a live one write nothing, as the delete and the restore of a marked document write nothing.
+// Another action, and an artifact that is no document, are refused and write nothing.
 func TestTheDeleteMarkHookRaisesTheCount(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()

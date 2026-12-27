@@ -69,8 +69,6 @@ type bootConfig struct {
 	BlockIndexTestWake            bool
 	CursorFillBatchSize           int
 	SettleDelay                   time.Duration
-	TestRouteHooks                api.TestRouteHooks
-	FinalMetricsLog               bool
 	SettlementResumePeriod        time.Duration
 	StreamKeepPeriod              time.Duration
 	MarkWait                      time.Duration
@@ -120,6 +118,7 @@ type bootConfig struct {
 	RateReadingBeforeReset        time.Duration
 	GitHubRatePublishPeriod       time.Duration
 	OIDCDiscoveryRetry            time.Duration
+	OIDCGiveUp                    clock.Deadline
 	ListenerRosterUncached        bool
 	EmbedderOff                   bool
 	CreateStaged                  bool
@@ -143,6 +142,7 @@ type bootConfig struct {
 	AgentSecretsTokenFile     string
 	IssueCreateScope          bool
 	OutageIssueProjects       []string
+	DeployRecorderRows        api.DeployRecorderRows
 	LegionStateTokenDir       string
 	LegionStateTokenURLs      map[string]string
 	ProofOrigins              []string
@@ -173,6 +173,8 @@ type bootConfig struct {
 	SearchFillOff             bool
 	TextTreeFillOff           bool
 	SearchHedgeAfter          time.Duration
+	IssueStreamBound          time.Duration
+	SearchAddedIssues         bool
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
 	Embedder                  embedderConfig
 	Decision                  decisionConfig

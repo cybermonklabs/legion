@@ -1,21 +1,25 @@
 #!/usr/bin/env bash
-# Check the loadtest image as the run's Job uses it: loadgen and cluster.sh answer their help on
-# stdout (so the static binary loads and cluster.sh sources /usr/local/common.sh), and kubectl and
-# jq run.
+# Start the commands that the loadtest Job uses without reaching a cluster or registry.
 set -euo pipefail
 image=${1:?usage: check-loadtest-image.sh IMAGE}
-help_names() {
-  local out
-  out=$(docker run --rm "$image" "$1" --help) || {
-    echo "::error::$1 --help exited $?, expected 0"
-    exit 1
-  }
-  grep -q -- "$2" <<<"$out" || {
-    echo "::error::$1 --help does not print '$2'"
-    exit 1
-  }
+
+run() {
+  docker run --rm --pull=never --network none "$image" "$@"
 }
+
+help_names() {
+  local command=$1 marker=$2 out status=0
+  out=$(run "$command" --help 2>&1) || status=$?
+  # Older loadtest refs print usage and exit 2. A missing binary or common.sh is not usage.
+  if [[ $status != 0 && $status != 2 ]] || ! grep -Fq -- "$marker" <<< "$out"; then
+    printf '::error::%s --help did not show %s (exit %s)\n' "$command" "$marker" "$status" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  printf '%s --help: PASS\n' "$command"
+}
+
 help_names loadgen 'usage: loadgen'
-help_names cluster.sh 'cluster.sh run-job'
-docker run --rm "$image" kubectl version --client
-docker run --rm "$image" jq --version
+help_names cluster.sh 'cluster.sh up'
+run kubectl version --client
+run jq --version

@@ -5,9 +5,6 @@ package main
 import (
 	"fmt"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The check c-map-head: the branch an architecture source imports moves back to a commit Dispatch
@@ -16,10 +13,7 @@ import (
 // move the version of the commit the branch stands at applies again, and the move stores no
 // version. Here the old job maps to two jobs at commit A and to one of them at commit C, and the
 // job only A's file names fails at the head, so A's file reads the check a fail and C's file reads
-// it a pass. The head's runs reach Dispatch's CI record whole, through the listener's CI copies
-// (serveHead), and the loopback GitHub is given none: the last step fails where a results read or
-// a settle reads CI at GitHub. The same events must leave a webhook projection sample from the
-// delivery intake and from the CI intake, since only a whole server hands each its timer.
+// it a pass.
 func TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackTo(t *testing.T) {
 	t.Parallel()
 	server := startRulesServer(t)
@@ -41,17 +35,6 @@ func TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackTo(t *test
 	server.openPullRequest(t, key, rulesRepo, 51, head)
 	server.serveHead(t, rulesRepo, head, 51, rulesCheckRun(5101, unitJob, "success", rulesActionsApp, rulesActionsAppSlug),
 		rulesCheckRun(5102, raceJob, "failure", rulesActionsApp, rulesActionsAppSlug))
-	for _, write := range []struct{ intake, event, projection string }{
-		{"delivery", "pr", "head"},
-		{"CI", "ci", "check_states_owed"},
-	} {
-		t.Run("the server times a write of its "+write.intake+" intake", func(t *testing.T) {
-			sample := fmt.Sprintf(`%s_count{event=%q,projection=%q}`, delivery.WebhookProjectionMetric, write.event, write.projection)
-			testwait.Eventually(t, "/metrics to serve "+sample, func() bool {
-				return metricSample(t, scrapeMetrics(t, server.process), sample) >= 1
-			})
-		})
-	}
 
 	t.Run("at commit A, whose file maps the old job to both jobs, the check reads the fail of go / race", func(t *testing.T) {
 		server.sync(t, "RRB", commitA)
@@ -80,9 +63,5 @@ func TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackTo(t *test
 		if len(versions) == 0 || mapID != versions[0].id || commit != commitA {
 			t.Errorf("ci_check_map_heads names version %d at %s, want A's version (%+v) at %s", mapID, commit, versions, commitA)
 		}
-	})
-
-	t.Run("GitHub was asked nothing for CI: dispatch results and the check states settler read Dispatch's record alone", func(t *testing.T) {
-		server.github.requireAskedNothingForCI(t)
 	})
 }

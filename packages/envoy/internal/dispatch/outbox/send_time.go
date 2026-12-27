@@ -3,11 +3,12 @@ package outbox
 import (
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// SendTimeMetric is the histogram of the time from an event's commit to the moment one of its
-// sends reached its destination, by the destination's kind.
+// SendTimeMetric is the histogram of the time from an event's created_at to the moment the outbox
+// reads that one of its sends reached its destination, by the destination's kind.
 const SendTimeMetric = "envoy_dispatch_outbox_send_seconds"
 
 // EventsPublishedMetric is the counter of the events whose record moved published_at from null to
@@ -27,12 +28,10 @@ type SendTimes struct {
 	ownerTopic, session, roleForward, roleKept *metrics.HistogramSeries
 }
 
-// NewSendTimes registers SendTimeMetric on registry, with metrics.LimitBuckets, whose last bound
-// keeps a send whose event's commit time never came in the +Inf bucket alone
-// (events.LiveDelivery.DeliveredOn).
+// NewSendTimes registers SendTimeMetric on registry.
 func NewSendTimes(registry *metrics.Registry) *SendTimes {
 	histogram := registry.NewHistogram(SendTimeMetric,
-		"The time from an event's commit, on the process that committed it, to the moment the outbox's send of it reached a destination, by the destination's kind: owner_topic, session, role_forward (a forward to a role's holder, a kept copy's handover among them) or role_kept (a copy kept on a role's kept lane). A send whose event's commit time did not arrive within 60 s is in the +Inf bucket.",
+		"The time from an event's created_at, the start of the transaction that wrote it, to the moment the outbox reads that a send of it reached a destination, by the destination's kind: owner_topic, session, role_forward (a forward to a role's holder, a kept copy's handover among them) or role_kept (a copy kept on a role's kept lane). What the transaction took to commit is in it, and it is never below 0.",
 		metrics.LimitBuckets)
 	series := func(kind string) *metrics.HistogramSeries {
 		return histogram.Series([2]string{"destination", kind})
@@ -63,9 +62,11 @@ func plainSendKind(subject string) string {
 	return sendSession
 }
 
-func (d Deps) observeSend(kind string, eventID int64, at time.Time) {
+func (d Deps) observeSend(kind string, created time.Time) {
 	if d.SendTimes == nil {
 		return
 	}
-	d.Broker.Delivery().DeliveredOn(d.SendTimes.series(kind), eventID, at)
+	d.SendTimes.series(kind).Observe(max(d.now().Sub(created), 0).Seconds())
 }
+
+func eventCreatedAt(item contracts.Envelope) time.Time { return time.UnixMilli(item.IssuedAt) }

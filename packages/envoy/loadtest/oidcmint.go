@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/url"
@@ -36,19 +37,19 @@ func (s *oidcMintSubjects) String() string { return "" }
 func (s *oidcMintSubjects) Set(value string) error {
 	subject, file, found := strings.Cut(value, "=")
 	if !found || file == "" {
-		return errors.New("argument is not <subject>=<file>")
+		return fmt.Errorf("%q is not <subject>=<file>", value)
 	}
 	rest, prefixed := strings.CutPrefix(subject, "system:serviceaccount:")
 	namespace, name, cut := strings.Cut(rest, ":")
 	if !prefixed || !cut || namespace == "" || name == "" || strings.Contains(name, ":") || strings.ContainsFunc(subject, func(r rune) bool { return r <= ' ' }) {
-		return errors.New("subject is not system:serviceaccount:<namespace>:<name>")
+		return fmt.Errorf("subject %q is not system:serviceaccount:<namespace>:<name>", subject)
 	}
 	for _, given := range *s {
 		if given.subject == subject {
-			return errors.New("the same subject is given twice")
+			return fmt.Errorf("subject %s is given twice", subject)
 		}
 		if given.file == file {
-			return errors.New("the same file is given twice")
+			return fmt.Errorf("file %s is given twice", file)
 		}
 	}
 	*s = append(*s, oidcMintSubject{subject: subject, file: file})
@@ -62,7 +63,7 @@ type oidcMintOptions struct {
 }
 
 func oidcMintArgs(args []string) (oidcMintOptions, error) {
-	fs := newCommandFlagSet("oidc-mint", "", "")
+	fs := flag.NewFlagSet("oidc-mint", flag.ContinueOnError)
 	issuer := fs.String("issuer", "", "the issuer URL every token names (iss), the listener's ENVOY_OIDC_ISSUER; its discovery document is served at <issuer>/.well-known/openid-configuration (required)")
 	audience := fs.String("audience", "", "the audience every token names (aud), the listener's ENVOY_OIDC_AUDIENCE (required)")
 	lifetime := fs.Duration("lifetime", 0, "how long each token lives from now (exp - iat) (required)")
@@ -74,7 +75,7 @@ func oidcMintArgs(args []string) (oidcMintOptions, error) {
 		fmt.Fprintln(fs.Output(), "public half, {\"kid\", \"x\", \"y\"}, which the issuer serves. The private key is never written.")
 		fs.PrintDefaults()
 	}
-	if err := parseCommandFlags(fs, args); err != nil {
+	if err := parseArgs(fs, args); err != nil {
 		return oidcMintOptions{}, err
 	}
 	switch {
@@ -103,6 +104,9 @@ func runOIDCMint(args []string) error {
 
 func oidcMintTo(args []string, stdout io.Writer) error {
 	opts, err := oidcMintArgs(args)
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

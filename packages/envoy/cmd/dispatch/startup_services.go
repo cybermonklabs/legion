@@ -5,7 +5,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
@@ -64,8 +64,6 @@ func (startup *startupState) prepareServices() {
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
 	broker := events.NewBroker()
-	liveDelivery := events.NewLiveDelivery(startup.met, clock.Real())
-	broker.TimeDelivery(liveDelivery)
 	broker.Count(startup.met)
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
@@ -89,7 +87,6 @@ func (startup *startupState) prepareServices() {
 	startup.requestIdentity = requestIdentity
 	startup.identityCache = identityCache
 	startup.broker = broker
-	startup.liveDelivery = liveDelivery
 	startup.documentService = documentService
 	startup.specForm = specForm
 }
@@ -138,6 +135,7 @@ func (startup *startupState) configureRuntime() {
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
 	go receipts.Run(ctx)
+	gitHubConditional := githubapp.NewConditionalReads()
 
 	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
@@ -168,6 +166,7 @@ func (startup *startupState) configureRuntime() {
 		AnswersLatency: answersLatency,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
+	built.GitHubConditional = gitHubConditional
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
 	if boot.MergeWindowWorkerURL != "" {
@@ -209,19 +208,6 @@ func (startup *startupState) configureRuntime() {
 	ciphertoken.RegisterGauges(met, "envoy_dispatch", "this process", func() *ciphertoken.Verifier { return brokerTokens })
 
 	built.Metrics = met
-	database.Pool.ObserveAcquires(met)
-	database.Pool.ObserveConnections(met)
-	liveDelivery := startup.liveDelivery
-	stamps, stopStamps := context.WithCancel(context.Background())
-	sender := &commitStampSender{pool: database.Pool}
-	var stamping sync.WaitGroup
-	stamping.Go(func() { commitStampListener(liveDelivery, database.Pool).Run(stamps) })
-	stamping.Go(func() { liveDelivery.SendCommits(stamps, sender.send) })
-	stopCommitStamps := func() {
-		stopStamps()
-		stamping.Wait()
-		sender.close()
-	}
 	shares := accesslog.NewShares(met, clock.Real())
 	built.Shares = shares
 	api.RegisterGitHubCalls(met, gitHubCalls)
@@ -231,10 +217,10 @@ func (startup *startupState) configureRuntime() {
 	startup.embedder = embedder
 	startup.gitHubCalls = gitHubCalls
 	startup.githubRatePublications = newGitHubRatePublications(met)
+	startup.gitHubConditional = gitHubConditional
 	startup.answersLatency = answersLatency
 	startup.serving = make(chan struct{})
 	startup.built = built
-	startup.stopCommitStamps = stopCommitStamps
 	startup.shares = shares
 }
 
@@ -293,13 +279,15 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.IssueCreateScope = boot.IssueCreateScope
 	built.OutageIssueProjects = boot.OutageIssueProjects
+	built.DeployRecorderRows = boot.DeployRecorderRows
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
+	built.IssueStreamBound = boot.IssueStreamBound
+	built.SearchAddedIssues = boot.SearchAddedIssues
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
-	built.TestRouteHooks = boot.TestRouteHooks
 	built.SafeDeleteHooks = boot.SafeDeleteHooks
 	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
 	built.RouteRosterTTL = boot.RouteRosterTTL

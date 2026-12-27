@@ -23,6 +23,8 @@ import (
 
 const unitCapPerProposal = 30
 
+const unitStartStream = 3
+
 const loopHeartbeat = 90 * time.Second
 
 const loopCallTimeout = 10 * time.Second

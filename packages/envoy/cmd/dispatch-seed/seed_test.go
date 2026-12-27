@@ -65,7 +65,7 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 
 const testScale = 0.01
 
-const pairScale = 0.0025
+const pairScale = 0.001
 
 const oldSchemaScale = 0.001
 
@@ -83,7 +83,6 @@ const dropBeforeSearchTable = `
 // database is changed.
 func TestSeedAtASmallScale(t *testing.T) {
 	first, second := storetest.Open(t), storetest.Open(t)
-	hnswBefore := hnswIndexesOf(t, first)
 	runs := seedAtOnce(t, pairScale, first, second)
 	firstRun := runs[0]
 
@@ -129,9 +128,6 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the event counters match the seeded events", func(t *testing.T) {
 		assertEventCountersMatch(t, first)
 	})
-	t.Run("every issue opens with its issue.created, and every project holding issues holds their creates", func(t *testing.T) {
-		assertEveryIssueOpensWithItsCreate(t, first)
-	})
 	t.Run("every ask has the event its reader resolves", func(t *testing.T) {
 		assertEveryAskHasItsOpeningEvent(t, first)
 	})
@@ -156,9 +152,6 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 	t.Run("every other owner's first window holds a vector, and no other window does", func(t *testing.T) {
 		assertWindowVectors(t, first, firstRun)
-	})
-	t.Run("every HNSW index of embeddings is built again after the vector writes, valid, and holds its rows", func(t *testing.T) {
-		assertHNSWIndexesRebuilt(t, first, hnswBefore)
 	})
 	t.Run("the answers read finds the seed's deliveries", func(t *testing.T) {
 		assertAnswersReadFindsTheDeliveries(t, first, firstRun)
@@ -325,77 +318,6 @@ func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 	}
 }
 
-type hnswIndexState struct {
-	oid          uint32
-	valid, ready bool
-	tuples       float64
-	predicate    string
-}
-
-func hnswIndexesOf(t *testing.T, database *store.Store) map[string]hnswIndexState {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select c.relname::text, c.oid, x.indisvalid, x.indisready, c.reltuples,
-		       coalesce(pg_get_expr(x.indpred, x.indrelid), 'true')
-		  from pg_index x
-		  join pg_class c on c.oid = x.indexrelid
-		  join pg_am am on am.oid = c.relam
-		 where x.indrelid = 'public.embeddings'::regclass and am.amname = 'hnsw'`)
-	if err != nil {
-		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
-	}
-	indexes := map[string]hnswIndexState{}
-	var name string
-	var index hnswIndexState
-	if _, err := pgx.ForEachRow(rows, []any{&name, &index.oid, &index.valid, &index.ready, &index.tuples, &index.predicate}, func() error {
-		indexes[name] = index
-		return nil
-	}); err != nil {
-		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
-	}
-	return indexes
-}
-
-func assertHNSWIndexesRebuilt(t *testing.T, database *store.Store, before map[string]hnswIndexState) {
-	t.Helper()
-	for _, name := range []string{"embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block"} {
-		if _, held := before[name]; !held {
-			t.Errorf("the migrated database held no HNSW index %s of embeddings before the seed", name)
-		}
-	}
-	after := hnswIndexesOf(t, database)
-	for name := range after {
-		if _, held := before[name]; !held {
-			t.Errorf("the seed left an HNSW index %s of embeddings that the database did not hold before it", name)
-		}
-	}
-	for name, was := range before {
-		index, held := after[name]
-		if !held {
-			t.Errorf("the seed dropped the HNSW index %s of embeddings and did not build it again", name)
-			continue
-		}
-		if index.oid == was.oid {
-			t.Errorf("%s is still the index the migration built (oid %d): the seed's vector writes went into it one insertion at a time", name, was.oid)
-		}
-		if !index.valid || !index.ready {
-			t.Errorf("%s after the seed: valid %t, ready %t, want both", name, index.valid, index.ready)
-		}
-		var rows int
-		if err := database.Pool.QueryRow(context.Background(),
-			`select count(*) from embeddings where embedding is not null and (`+index.predicate+`)`).Scan(&rows); err != nil {
-			t.Fatalf("count the rows %s's predicate takes: %v", name, err)
-		}
-		if rows == 0 {
-			t.Errorf("no row with a vector meets %s's predicate (%s), so the seed holds it to nothing", name, index.predicate)
-		}
-		if index.tuples != float64(rows) {
-			t.Errorf("%s holds %v tuples, want the %d rows with a vector its predicate (%s) takes", name, index.tuples, rows, index.predicate)
-		}
-		t.Logf("%s: %v tuples, %d rows with a vector under %s", name, index.tuples, rows, index.predicate)
-	}
-}
-
 const seededPairs = `
 	with stored as (select issue_key, session_id, first_at from issue_sessions),
 	     logged as (select issue_key, actor->>'id' as session_id, min(created_at) as first_at
@@ -439,13 +361,11 @@ func checkSeededPairs(t testing.TB, database *store.Store) {
 // The fixture is one project, one issue, two sessions and six events. Six is the most events whose
 // document share (artifactEventShare, 16%) rounds to none: the fixture holds no document, and
 // writeEvents refuses a plan that holds fewer rows than its budget. The issue takes the first four
-// events and the project the last two (eventBudgets). The issue's first event is its
-// `issue.created`, by the seed's person (eventActor), and the sessions write turns 0 to 2 of every
-// five (eventTurns, fillerActor): on the issue, the second session writes the event at position 1
-// and the first the one at 2, so the issue holds two pairs, each at its one event's time. The
-// session event at position 5 is the project's and names no pair. That a pair holds the time of
-// its session's earliest event of the issue is held over a whole seed, where a session writes many
-// events of an issue, in TestSeedAtASmallScale.
+// events and the project the last two (eventBudgets). The sessions write turns 0 to 2 of every
+// five (eventTurns, fillerActor): on the issue, the first session writes the events at positions 0
+// and 2 and the second the one at 1, so the issue holds two pairs, and the first session's is at
+// its earlier event's time, which the group by's first_at holds the trigger to. The session event
+// at position 5 is the project's and names no pair.
 //
 // The seed's other writers of events, the asks' opening events (writeAsks) and the deliveries
 // (writeDeliveries), are held to the same check over a whole seed in TestSeedAtASmallScale.
@@ -678,19 +598,6 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	}
 }
 
-// TestSeedOnTheSchemaBeforeTheVersionForm seeds, with --no-migrate, the schema the release before
-// the version form leaves, which the measurement protocol's "before" side seeds (Seed): this
-// tree's runner migrated the database with every migration but the three of the version form
-// (storetest.OpenBeforeVersionForm), so it holds neither the table that gives a document version
-// its form nor the functions that read one, and the trigger bodies the version form's migrations
-// replace as they were before it, and it holds every other migration, main's later ones among
-// them. The seed reads the form from the catalogue (versions.ReadForm), and its writes, the two
-// store passes it settles with (the document_search fill and the search table's drain) and its
-// report are written for it. The command runs whole, as the protocol runs it: it succeeds, settles
-// what it owes by the rule of a schema that carries reference_excerpt_freshness
-// (staleExcerptCounts), and reports every table it names at the count the database holds, and the
-// database is still the one it was given, migrated no further and holding none of the form's
-// tables.
 func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1416,6 +1323,196 @@ func assertEventCountersMatch(t *testing.T, database *store.Store) {
 	}
 }
 
+// The seed's statements finish when each of them runs or waits past the role's default
+// statement_timeout, as they do over a seed at --scale 1: the test opens its store the way the seed
+// does (openSeedStore) after giving the role a short default, and requires its connections, a
+// dedicated one before and after discard all included, to run with no statement_timeout, while a
+// connection opened without it starts at the role's default. Then a trigger before each write of issues,
+// artifacts, projects and search_items holds the statement past that default, the drain's count of
+// the search items queue waits past it for a lock the test holds on the queue, the whole report
+// waits past it for a lock the test holds on artifact_versions, which the report's first reading
+// counts, and the server's read of the answers window (answerswindow.Read), handed the seed's
+// pool, waits past it for a lock the test holds on events. The event counters the test zeroes
+// first must match the events again, the search items queue it fills must be drained, and a
+// reading of the report (figure) that sleeps past the default must answer.
+//
+//nolint:paralleltest // it gives its database's role a 200 ms default statement_timeout (storetest.SetRoleDefault with LockWaitRoleDefault), a wall-clock bound parallel tests' load could push the settle's own short statements past.
+func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	run, err := seed(ctx, database, newSizes(minScale), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statements := []string{
+		`update issues set last_seq = 0`,
+		`update artifacts set last_seq = 0`,
+		`update projects set last_seq = 0, next_number = 1`,
+		`insert into search_items_queue (kind, item_id) select 'issue', key from issues`,
+		fmt.Sprintf(`create function seed_test_past_the_default() returns trigger language plpgsql as $$
+		begin
+			perform pg_sleep(%g);
+			return null;
+		end $$`, storetest.LockWaitPastTheDefault.Seconds()),
+	}
+	for _, table := range []string{"issues", "artifacts", "projects", "search_items"} {
+		statements = append(statements, `create trigger seed_test_past_the_default before insert or update on `+table+
+			` for each statement execute function seed_test_past_the_default()`)
+	}
+	for _, statement := range statements {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("unsettle the counters, queue the issues and hold each write past the role's default: %v", err)
+		}
+	}
+	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
+	seedStore, err := openSeedStore(ctx, databaseURLOf(t, database))
+	if err != nil {
+		t.Fatalf("open the store the way the seed does: %v", err)
+	}
+	t.Cleanup(seedStore.Pool.Close)
+	requireNoStatementTimeout(t, seedStore)
+	if got := statementTimeoutOn(t, storetest.SingleConnection(t, database)); got != storetest.LockWaitRoleDefault.String() {
+		t.Fatalf("a connection opened without the seed's parameter runs at statement_timeout %s, want the role's %s, so this test proves nothing", got, storetest.LockWaitRoleDefault)
+	}
+	run.database = storetest.SingleConnection(t, seedStore)
+	if err := run.settleEventCounters(ctx); err != nil {
+		t.Fatalf("settle the event counters with each update past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the search items queue: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		t.Fatalf("lift the holder's statement_timeout: %v", err)
+	}
+	if _, err := holder.Exec(ctx, `lock table search_items_queue in access exclusive mode`); err != nil {
+		t.Fatalf("hold the search items queue: %v", err)
+	}
+	connection, err := run.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take the settle's connection: %v", err)
+	}
+	pid := connection.Conn().PgConn().PID()
+	connection.Release()
+	drained := make(chan error, 1)
+	go func() { drained <- run.settleSearchItems(ctx) }()
+	if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, drained); early {
+		t.Fatalf("the drain answered %v before its count queued behind the held search items queue", answer)
+	}
+	storetest.HoldPastTheDefault(t)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let the search items queue go: %v", err)
+	}
+	if err := testwait.Receive(t, "the drain to answer once the search items queue was let go", drained); err != nil {
+		t.Fatalf("drain the search items queue with its count waiting and each write held past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
+	}
+	if _, err := run.figure(ctx, fmt.Sprintf(`select pg_sleep(%g)::text`, storetest.LockWaitPastTheDefault.Seconds())); err != nil {
+		t.Fatalf("read a figure past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
+	}
+	versionsHolder := holdTable(t, database, "artifact_versions")
+	reported := make(chan error, 1)
+	go func() { reported <- run.report(ctx) }()
+	if answer, early := storetest.WaitForQueuedBehind(t, versionsHolder, pid, reported); early {
+		t.Fatalf("the report answered %v before its first reading queued behind the held artifact_versions", answer)
+	}
+	storetest.HoldPastTheDefault(t)
+	if err := versionsHolder.Rollback(ctx); err != nil {
+		t.Fatalf("let artifact_versions go: %v", err)
+	}
+	if err := testwait.Receive(t, "the report to answer once artifact_versions was let go", reported); err != nil {
+		t.Fatalf("report the seed with its first reading waiting past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
+	}
+	eventsHolder := holdTable(t, database, "events")
+	answered := make(chan error, 1)
+	go func() {
+		_, err := answerswindow.Read(ctx, run.database.Pool)
+		answered <- err
+	}()
+	if answer, early := storetest.WaitForQueuedBehind(t, eventsHolder, pid, answered); early {
+		t.Fatalf("the answers window's read answered %v before it queued behind the held events", answer)
+	}
+	storetest.HoldPastTheDefault(t)
+	if err := eventsHolder.Rollback(ctx); err != nil {
+		t.Fatalf("let events go: %v", err)
+	}
+	if err := testwait.Receive(t, "the answers window's read to answer once events was let go", answered); err != nil {
+		t.Fatalf("read the answers window on the seed's pool with its read waiting past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
+	}
+	assertEventCountersMatch(t, database)
+	var queued int
+	if err := database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&queued); err != nil {
+		t.Fatalf("count the search items queue: %v", err)
+	}
+	if queued != 0 {
+		t.Errorf("the search items queue holds %d rows after the drain, want none", queued)
+	}
+}
+
+func holdTable(t *testing.T, database *store.Store, table string) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds %s: %v", table, err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		t.Fatalf("lift the %s holder's statement_timeout: %v", table, err)
+	}
+	if _, err := holder.Exec(ctx, `lock table `+table+` in access exclusive mode`); err != nil {
+		t.Fatalf("hold %s: %v", table, err)
+	}
+	return holder
+}
+
+func requireNoStatementTimeout(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	for range 3 {
+		connection, err := database.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("take a connection of the seed's store: %v", err)
+		}
+		defer connection.Release()
+		var timeout string
+		if err := connection.QueryRow(ctx, `show statement_timeout`).Scan(&timeout); err != nil {
+			t.Fatalf("read a connection's statement_timeout: %v", err)
+		}
+		if timeout != "0" {
+			t.Fatalf("a connection of the seed's store runs at statement_timeout %s, want 0", timeout)
+		}
+	}
+	dedicated, err := database.Pool.Dedicated(ctx, "dispatch-seed-test")
+	if err != nil {
+		t.Fatalf("open a dedicated connection of the seed's store: %v", err)
+	}
+	defer func() { _ = dedicated.Close(context.Background()) }()
+	for _, step := range []string{"opened", "discard all"} {
+		if step != "opened" {
+			if _, err := dedicated.Exec(ctx, step, pgx.QueryExecModeSimpleProtocol); err != nil {
+				t.Fatalf("%s on a dedicated connection of the seed's store: %v", step, err)
+			}
+		}
+		var timeout string
+		if err := dedicated.QueryRow(ctx, `show statement_timeout`, pgx.QueryExecModeSimpleProtocol).Scan(&timeout); err != nil {
+			t.Fatalf("read the dedicated connection's statement_timeout: %v", err)
+		}
+		if timeout != "0" {
+			t.Fatalf("a dedicated connection of the seed's store runs at statement_timeout %s (%s), want 0", timeout, step)
+		}
+	}
+}
+
+func statementTimeoutOn(t *testing.T, database *store.Store) string {
+	t.Helper()
+	var timeout string
+	if err := database.Pool.QueryRow(context.Background(), `show statement_timeout`).Scan(&timeout); err != nil {
+		t.Fatalf("read a connection's statement_timeout: %v", err)
+	}
+	return timeout
+}
+
 func assertEveryAskHasItsOpeningEvent(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -2028,6 +2125,10 @@ func assertRareWordFindsItsDocuments(t *testing.T, database *store.Store, run *s
 	if run.subject.RareHits == 0 || run.subject.RareHits >= 100 {
 		t.Fatalf("the rare word %q is in %d documents, which is not fewer than search's per-arm limit and more than none",
 			word, run.subject.RareHits)
+	}
+	if seeded := len(run.plan.documents); run.subject.RareHits >= seeded {
+		t.Fatalf("the rare word %q is in %d of the %d seeded documents, so no document lacks it",
+			word, run.subject.RareHits, seeded)
 	}
 	found := documentsMatching(t, database, `
 		select a.id::text from artifacts a

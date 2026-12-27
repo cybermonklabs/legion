@@ -35,7 +35,6 @@ go_test(
     size = "small",
     srcs = [
         "corpus_test.go",
-        "help_test.go",
         "inputs_test.go",
     ],
     data = glob([

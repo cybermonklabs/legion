@@ -17,7 +17,6 @@ func runDispatch(startup *startupState) {
 	startup.prepareServices()
 	startup.prepareServiceTokens()
 	startup.configureRuntime()
-	defer startup.stopCommitStamps()
 	defer startup.gitHubCalls.ReceiptStream().Close()
 	startup.openLeasePool()
 	startup.reserveLeases()

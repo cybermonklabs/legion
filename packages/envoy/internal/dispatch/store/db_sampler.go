@@ -57,7 +57,7 @@ type dbSample struct {
 // reader takes each boundary's max over the processes, never their sum.
 //
 // DBXidNextMetric, DBXidAgeMetric, DBWALBytesMetric and DBSampledAtMetric are one group, written
-// from one read (metrics.Registry.NewOptionalGaugeGroupFunc), so a scrape never pairs one read's id
+// from one read (metrics.Registry.NewGaugeGroupFunc), so a scrape never pairs one read's id
 // with another's time. CIOldestUnreadHeadMetric and CIUnreadUndatedHeadsMetric serve the newest CI
 // reconcile pass that read its heads in the ciOwedFresh before the read: the read's time less the
 // oldest dated head it owed, 0 where it owed none, and nothing where it owed only undated heads,
@@ -75,15 +75,12 @@ type DBSampler struct {
 // reads nothing until Run.
 func NewDBSampler(pool *Pool, registry *metrics.Registry, interval time.Duration) *DBSampler {
 	s := &DBSampler{pool: pool, interval: interval, clock: clock.Real()}
-	registry.NewOptionalGaugeGroupFunc(
-		[]string{DBXidNextMetric, DBXidAgeMetric, DBWALBytesMetric, DBSampledAtMetric},
-		[]string{
-			"The transaction id the sampler's own read was assigned: the cluster's next id when it read",
-			"The age of the database's frozen transaction id (age(datfrozenxid)) at the sampler's read",
-			"The WAL position at the sampler's read, in bytes from the start of the WAL",
-			"The Unix time of the sampler's read on the database's clock, which the other database series were read at",
-		},
-		s.database)
+	registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
+		{Name: DBXidNextMetric, Help: "The transaction id the sampler's own read was assigned: the cluster's next id when it read"},
+		{Name: DBXidAgeMetric, Help: "The age of the database's frozen transaction id (age(datfrozenxid)) at the sampler's read"},
+		{Name: DBWALBytesMetric, Help: "The WAL position at the sampler's read, in bytes from the start of the WAL"},
+		{Name: DBSampledAtMetric, Help: "The Unix time of the sampler's read on the database's clock, which the other database series were read at"},
+	}, s.database)
 	registry.NewOptionalGaugeFunc(CIOldestUnreadHeadMetric,
 		"Seconds since the event of the oldest pull request head the last CI reconcile pass that read its heads owed a CI read, 0 where it owed none",
 		s.oldestUnreadHead)
@@ -136,12 +133,14 @@ func (s *DBSampler) current() *dbSample {
 	return read
 }
 
-func (s *DBSampler) database() ([]int64, bool) {
+func (s *DBSampler) database() [][]metrics.GaugeSample {
 	read := s.current()
 	if read == nil {
-		return nil, false
+		return nil
 	}
-	return []int64{read.xidNext, read.xidAge, read.walBytes, read.sampledAt.Unix()}, true
+	return [][]metrics.GaugeSample{
+		{{Value: read.xidNext}}, {{Value: read.xidAge}}, {{Value: read.walBytes}}, {{Value: read.sampledAt.Unix()}},
+	}
 }
 
 func (s *DBSampler) owed() *dbSample {

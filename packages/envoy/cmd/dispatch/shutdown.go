@@ -86,7 +86,7 @@ func startServing(cancel context.CancelFunc, server *http.Server, listener net.L
 
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
 	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
-	lines *accesslog.Lines, final func(complete bool)) (time.Time, error) {
+	lines *accesslog.Lines) (time.Time, error) {
 	var refused error
 	select {
 	case <-ctx.Done():
@@ -98,11 +98,8 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	armExit(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	complete := shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
+	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
 	lines.Close(max(0, min(accessDrainBound, time.Until(exitDeadline))))
-	if final != nil {
-		final(complete)
-	}
 	select {
 	case err := <-serveErr:
 		return exitDeadline, err
@@ -111,7 +108,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	}
 }
 
-func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) bool {
+func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -131,32 +128,28 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	}
 	waitBackground()
 	waitIntakes()
-	if !waitUntilIdle(drained, pool, probes) {
-		return false
+	if waitUntilIdle(drained, pool, probes) {
+		waitForOutbox(c, outboxStopped, exitDeadline)
+		deregister()
+		closePool(pool, probes)
 	}
-	stopped := waitForOutbox(c, outboxStopped, exitDeadline)
-	deregister()
-	closePool(pool, probes)
-	return stopped
 }
 
-func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) bool {
+func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {
 	if outboxStopped == nil {
-		return true
+		return
 	}
 	deadline, cancel := c.WithDeadline(context.Background(), by)
 	defer cancel()
 	select {
 	case <-outboxStopped:
-		return true
 	case <-deadline.Done():
 		select {
 		case <-outboxStopped:
-			return true
+			return
 		default:
 		}
 		slog.Warn("dispatch: close the pool with the events outbox still stopping", "deadline", by)
-		return false
 	}
 }
 

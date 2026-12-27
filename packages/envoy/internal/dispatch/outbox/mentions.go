@@ -1135,8 +1135,8 @@ func (c mentionComment) settleAbandoned(kind mentionKind, key string) (state men
 	}); err != nil {
 		return 0, err
 	}
-	if len(receipts) > 0 {
-		deps.Broker.Publish(receipts...)
+	for _, receipt := range receipts {
+		deps.Broker.Publish(receipt)
 	}
 	return state, nil
 }
@@ -1443,7 +1443,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 			slog.Error("dispatch outbox: decide fallback copy", "comment_id", held.commentID, "destination", held.destination, "error", err)
 			fail(held)
 		case decision == fallbackPublishes:
-			sent = append(sent, sentCopy{held: held, out: out, answer: out.send(ctx, deps, sender, held.eventID, handed)})
+			sent = append(sent, sentCopy{held: held, out: out, answer: out.send(ctx, deps, sender, handed)})
 		case decision == fallbackSettles:
 			records = append(records, fallbackRecord{held: held, settled: true})
 		case decision == fallbackWithdrawn:
@@ -1469,7 +1469,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 	for _, item := range sent {
 		err := awaitAnswer(ctx, item.answer)
 		if err == nil && item.out.forward == nil {
-			deps.observeSend(plainSendKind(item.out.item.Topic), item.held.eventID, deps.Broker.Now())
+			deps.observeSend(plainSendKind(item.out.item.Topic), eventCreatedAt(item.out.item))
 		}
 		probeFailed = probeFailed || errors.Is(err, errHandoverProbeFailed)
 		verdict := judgeSend(ctx, deps, err, item.out.forward, "fallback copy",
@@ -1540,14 +1540,14 @@ type fallbackSend struct {
 // forward's prefixed key, standing for the role's copy rather than that session's mention. A keep
 // stores the copy under the row's own key and every settled mention's key beside it, for the
 // role's next holder, where whoever forwards it on applies the same rule.
-func (s fallbackSend) send(ctx context.Context, deps Deps, sender bus.Sender, eventID int64, handed *keptHandovers) <-chan error {
+func (s fallbackSend) send(ctx context.Context, deps Deps, sender bus.Sender, handed *keptHandovers) <-chan error {
 	switch {
 	case s.forward == nil:
 		return sender.PublishAsync(s.item)
 	case s.forward.err != nil:
 		return failedAnswer(s.forward.err)
 	}
-	return s.forward.send(ctx, deps, sender, s.item, eventID, handed)
+	return s.forward.send(ctx, deps, sender, s.item, handed)
 }
 
 // decideFallbackCopy decides one claimed row by its key's attempts (publishFallbackCopies), and

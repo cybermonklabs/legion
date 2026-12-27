@@ -90,6 +90,9 @@ type destination struct {
 	// and records nothing.
 	postIntentComment string
 	postIntentTargets []string
+	// followsThread is whether this copy of a comment event goes to a session because it follows
+	// the comment's thread, which the copy says (followerFrame).
+	followsThread bool
 }
 
 const ownerTopicKey = "owner"
@@ -680,6 +683,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		if send.dest.dedupeKey != "" {
 			routed.DedupeKey = send.dest.dedupeKey
 		}
+		if send.dest.followsThread {
+			routed.Payload = followerFrame(routed.Payload)
+		}
 		// D4: for a copy of an event whose comment has delivery intents, evaluate the comment's
 		// mention attempts right now, after any mention intent ahead of it on this chain settled.
 		// The decision is made once and kept (chainSend.intentDecided), so the stand-in of a copy
@@ -712,7 +718,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
-			send.answer = forward.send(ctx, deps, sender, routed, send.event.event.ID, handed)
+			send.answer = forward.send(ctx, deps, sender, routed, handed)
 		}
 		inflight = append(inflight, c)
 	}
@@ -853,7 +859,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		send := c.sends[c.next]
 		send.launchedAhead = false
 		if err == nil && send.published != "" {
-			deps.observeSend(send.published, send.event.event.ID, deps.Broker.Now())
+			deps.observeSend(send.published, eventCreatedAt(send.event.item))
 		}
 		settle(index, err)
 	}
@@ -994,4 +1000,11 @@ func standInEnvelope(item contracts.Envelope) contracts.Envelope {
 	encoded, _ := json.Marshal(event)
 	item.Payload = string(encoded)
 	return item
+}
+
+// followerFrame is an event's frame as the copy sent to a follower of its comment's thread carries
+// it: the frame, a JSON object with at least one member (envelope, standInEnvelope), and
+// follows_thread, from which the recipient's card says why it got the comment.
+func followerFrame(frame string) string {
+	return strings.TrimSuffix(frame, "}") + `,"follows_thread":true}`
 }

@@ -47,17 +47,10 @@ func fillDocumentSearchBatchQuery(form versions.Form) string {
 `
 }
 
-func DocumentSearchFillDone(ctx context.Context, q Queryer) (bool, error) {
-	var done bool
-	if err := q.QueryRow(ctx, "select coalesce(done, false) from document_search_backfill").Scan(&done); err != nil {
-		return false, fmt.Errorf("read the document_search fill's progress: %w", err)
-	}
-	return done, nil
-}
 func (s *Store) FillDocumentSearch(ctx context.Context, form versions.Form) (int64, error) {
-	done, err := DocumentSearchFillDone(ctx, s.Pool)
-	if err != nil {
-		return 0, err
+	var done bool
+	if err := s.Pool.QueryRow(ctx, "select done from document_search_backfill").Scan(&done); err != nil {
+		return 0, fmt.Errorf("read the document_search fill's progress: %w", err)
 	}
 	if done {
 		return 0, nil

@@ -215,6 +215,13 @@ var ItemRowWriters = map[string]map[string]string{
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
 	},
+	"internal/dispatch/store/storetest/issuelistseed/issuelistseed.go": {
+		"writeBoard": issueListSeedException,
+	},
+	"internal/dispatch/store/storetest/listseed/listseed.go": {
+		"Seed":       listSeedException,
+		"seedPerson": listSeedException,
+	},
 	"internal/pgmigrate/baseline.go": {
 		"RecordBaseline": versionTableException,
 	},
@@ -226,35 +233,22 @@ var ItemRowWriters = map[string]map[string]string{
 		"CheckVersionsOfAnEarlierRunner": versionTableException,
 		"RunIdentityChecks":              versionTableException,
 	},
-	"loadtest/copy_multiply.go": {
-		"replicaInsertSQL":  copyScratchException,
-		"restoreOwedQueues": copyScratchException,
-		"shiftTableTimes":   copyScratchException,
-		"writeDeferred":     copyScratchException,
-	},
-	"loadtest/copy_private_ids.go": {
-		"dropOldKeyRows": copyScratchException,
-		"rewriteRows":    copyScratchException,
-	},
-	"loadtest/copy_private_text.go": {
-		"scrubPrivateNodeAttributes": copyScratchException,
-		"scrubPrivateValueTuples":    copyScratchException,
-	},
-	"loadtest/copy_rename.go": {
-		"renameWholeNames": copyScratchException,
-	},
-	"loadtest/copy_scrub.go": {
-		"keepPrivateKeptCols":     copyScratchException,
-		"keepPrivateRoleNames":    copyScratchException,
-		"reseedOneDocumentRoomTx": copyScratchException,
-		"scrubTableTextCols":      copyScratchException,
-	},
 }
 
 const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a command run from a " +
 	"shell, filling an empty database before any server is started on it, so while it writes " +
 	"there is no other writer for a lock to serialise it against; pointed at a database a " +
 	"server serves it would take the owner lock like every serving writer"
+
+const listSeedException = "none, and none to take: the list seed writes the asks, comments and " +
+	"messages of owners it creates itself in the same run, into the database of a list-page test " +
+	"or of the load stack's seed before the reads they measure, so no other writer names those " +
+	"owners while it writes"
+
+const issueListSeedException = "none, and none to take: the issue list seed writes its board's open " +
+	"asks on issues it creates itself in the same run, into the database of an issue-list test or " +
+	"of the load stack's seed before the reads they measure, so no other writer names those issues " +
+	"while it writes"
 
 const cursorFillException = "none, and none to take: its table is a boot fill's progress row " +
 	"(priority_members_fill, priority_members_fields_fill, priority_members_order_fill or " +
@@ -286,11 +280,6 @@ const relayClaimException = "none, and none to take: these build a claim stateme
 const baselineCutException = "none, and none to take: it writes a replay-varying cell of a " +
 	"scratch database the baseline cut made, or the baseline's statement that computes it again, " +
 	"never an item row, and no server runs it"
-
-const copyScratchException = "none, and none to take: the load test's copy writes these item " +
-	"rows into a scratch database no Dispatch process serves while its Dispatch runs no replica, " +
-	"so no second writer exists for an owner lock to serialise these against; run against a " +
-	"database a server serves, they would take the owner lock like every serving writer"
 
 type located struct {
 	at        token.Pos

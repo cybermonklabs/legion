@@ -31,7 +31,8 @@ type fakeGitHub struct {
 	mint          http.HandlerFunc
 	read          http.HandlerFunc
 	expiresIn     time.Duration
-	permissions   map[string]string
+	// permissions is what the installation grants; a mint grants what it asks of them.
+	permissions map[string]string
 }
 
 type limitedAnswer struct {

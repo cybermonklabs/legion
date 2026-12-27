@@ -95,7 +95,7 @@ func (f openDocsLogFilter) String() string {
 		parts = append(parts, fmt.Sprintf(`labels."k8s-pod/dispatch-loadtest/run"=%q`, f.RunID))
 	}
 	parts = append(parts,
-		routeFilter("", openDocsDocRoute),
+		fmt.Sprintf(`(textPayload:%q OR jsonPayload.route=%q)`, openDocsDocRoute, openDocsDocRoute),
 		fmt.Sprintf(`timestamp>=%q`, f.From.UTC().Format(time.RFC3339Nano)),
 		fmt.Sprintf(`timestamp<%q`, f.To.UTC().Format(time.RFC3339Nano)),
 	)
@@ -172,11 +172,7 @@ func openDocsParseLogfmt(line string) map[string]string {
 
 func openDocsParseAccessLine(entryTimestamp, pod, line string) (openDocsSocket, bool, error) {
 	fields := openDocsAccessFields(line)
-	message, hasMessage := fields["message"]
-	if !hasMessage {
-		message = fields["msg"]
-	}
-	if message != accesslog.Message || fields["route"] != openDocsDocRoute {
+	if fields["msg"] != accesslog.Message || fields["route"] != openDocsDocRoute {
 		return openDocsSocket{}, false, nil
 	}
 	path := fields["path"]
@@ -238,16 +234,12 @@ func openDocsAccessFields(line string) map[string]string {
 		}
 		line = text
 	}
-	if !strings.HasPrefix(strings.TrimSpace(line), "{") {
+	if !isJSONLine(line) {
 		return openDocsParseLogfmt(line)
 	}
-	members, err := parseLineFields(line)
+	fields, err := jsonFields(line)
 	if err != nil {
-		return map[string]string{}
-	}
-	fields := make(map[string]string, len(members))
-	for _, m := range members {
-		fields[m.Key] = m.Value
+		return nil
 	}
 	return fields
 }

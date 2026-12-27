@@ -386,7 +386,7 @@ func runLatencyFixture(t *testing.T, log string, routes []string, schedule *late
 		args = append(args, "--scheduled", write("summary.json", body))
 	}
 	var output bytes.Buffer
-	err := serverLatency(args, &output)
+	err := serverLatency(args, &output, io.Discard)
 	return output.String(), err
 }
 
@@ -432,11 +432,7 @@ func TestServerLatencyReadsBothFormsOfTheRequestLine(t *testing.T) {
 	const route = "GET /api/v1/references/questions"
 	var text strings.Builder
 	writeLatencyRequestLine(&text, route, 200, 12, 4)
-	raw, err := os.ReadFile(filepath.Join("testdata", "requestlines", "json", "question-map.line.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	jsonLine := strings.TrimSpace(string(raw))
+	jsonLine := accessJSON(time.Date(2026, 12, 18, 17, 42, 14, 0, time.UTC), "GET", "/api/v1/references/questions", 200, 82)
 	warning := `time=2026-12-18T17:42:15Z level=WARN msg="dispatch: request authenticated with a previous shared agent token" entry=2 address=192.0.2.1 user_agent=x path=/api/v1/whoami`
 	log := text.String() + jsonLine + "\n" + warning + "\n"
 	out, err := runLatencyFixture(t, log, []string{route}, nil)

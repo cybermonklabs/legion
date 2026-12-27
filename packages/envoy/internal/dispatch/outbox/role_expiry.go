@@ -117,8 +117,8 @@ func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, wri
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	if len(appended) > 0 {
-		deps.Broker.Publish(appended...)
+	for _, event := range appended {
+		deps.Broker.Publish(event)
 	}
 	return nil
 }
@@ -302,7 +302,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 				"event_id", held.eventID, "role", held.role, "holder", forward.holder, "holder_state", forward.heldState, "error", forward.err)
 			fail(held)
 		default:
-			sent = append(sent, sentKeep{held: held, forward: forward, answer: forward.send(ctx, deps, sender, item, held.eventID, handed)})
+			sent = append(sent, sentKeep{held: held, forward: forward, answer: forward.send(ctx, deps, sender, item, handed)})
 		}
 	}
 	for _, item := range sent {
