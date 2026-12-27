@@ -7,20 +7,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The statements of RefillIssueListTimes, in the order its transaction runs them.
 const (
-	// issueListTimesLockStatement holds every write of issues back until the refill commits, as the
-	// create trigger of migration 20261220171500 does for its fill, so no write lands between the
-	// read of issues and the commit, and a write that waited fires the triggers after it.
-	issueListTimesLockStatement = `lock table issues in share row exclusive mode`
-	// issueListTimesOrphansStatement deletes the rows whose key no issue holds: a delete or a key
-	// change of an issue that fired no trigger leaves one, since the foreign key's cascade is a
-	// trigger too.
+	issueListTimesLockStatement    = `lock table issues in share row exclusive mode`
 	issueListTimesOrphansStatement = `delete from issue_list_times t where not exists (select from issues i where i.key = t.key)`
-	// issueListTimesRefillStatement writes each issue's row again, as the trigger's upsert does:
-	// it inserts a missing row and updates one whose times differ, and leaves every other row as it
-	// is, so a table that kept up costs a read of both tables and no write.
-	issueListTimesRefillStatement = `insert into issue_list_times as t (key, updated_at, closed_at)
+	issueListTimesRefillStatement  = `insert into issue_list_times as t (key, updated_at, closed_at)
 select key, updated_at, closed_at from issues
 on conflict (key) do update set updated_at = excluded.updated_at, closed_at = excluded.closed_at
   where t.updated_at is distinct from excluded.updated_at or t.closed_at is distinct from excluded.closed_at`

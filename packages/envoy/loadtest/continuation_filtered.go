@@ -14,15 +14,6 @@ import (
 	"time"
 )
 
-// The cost run's filtered first-page groups (the check c-continuation-cost of
-// dispatch://INFRA-7641): each filter of continuationFilters on the largest list and on the
-// project's list, in sort=status and in sort=rank, and priority= and priority=none on the largest
-// list as the limited caller, continuationFilteredRequests first pages with continuation=true each,
-// one request at a time, every group after a wait for a quiet database and a reading of the pages
-// of issues. A group whose list holds more than one page makes a continuation with each first page
-// and meets the read limits; a first page that does not answer within the client's two minutes is
-// over them, and a group stops at its continuationFilteredUnanswered-th, so a form that never
-// answers costs the run minutes, not hours.
 const (
 	continuationFilteredRequests   = 50
 	continuationFilteredUnanswered = 2
@@ -30,11 +21,6 @@ const (
 	continuationLimitedList        = "limited"
 )
 
-// continuationFilter is one filter of the filtered groups: its name in each group's form, its
-// query, and the value the run chose from the database, which the report names. windowed marks a
-// filter that holds a time window (updated_from or closed_from), alone or with the label, whose
-// groups also read their total without continuation=true (readPlainTotal) and, where the largest
-// list's sort=status group holds at least half of the list, get a dirty group (windowDirtyGroups).
 type continuationFilter struct {
 	Name     string `json:"name"`
 	Query    string `json:"query"`
@@ -42,14 +28,6 @@ type continuationFilter struct {
 	windowed bool
 }
 
-// continuationFilteredGroup is one filtered group as the run sent it: its form (the User-Agent its
-// requests carry and the judge groups them by), its target, the caller that read it, the pages of
-// issues at its start, the count of keys its list holds (the largest total its first pages
-// answered) and each total they answered, how many first pages it sent, how many did not answer,
-// how many made a continuation, and how many answered a total above a page and made none. A group
-// of a time window also holds the total of the same request read without continuation=true right
-// after it (PlainTotal), which the plain list reads from issues and the continued one from
-// issue_list_times, or why that read gave none (PlainUnread).
 type continuationFilteredGroup struct {
 	Form          string             `json:"form"`
 	Target        string             `json:"target"`
@@ -65,26 +43,16 @@ type continuationFilteredGroup struct {
 	PlainUnread   string             `json:"total_without_continuation_unread,omitempty"`
 }
 
-// judged reports whether the read limits hold the group: a first page of it answered more keys
-// than a page, or did not answer, so its list's size is not known.
 func (g continuationFilteredGroup) judged() bool {
 	return g.Keys > continuationLimit || g.Unanswered > 0
 }
 
-// continuationLimitedCaller is the caller who may read only the project's list: its login, and the
-// counts of the issues it may and may not read, the largest list's total as it and as the run's
-// caller read it.
 type continuationLimitedCaller struct {
 	Caller     string `json:"caller"`
 	Readable   int    `json:"readable"`
 	Unreadable int    `json:"unreadable"`
 }
 
-// chooseFilters chooses each filter's value from the database and the route's own totals: the
-// label most issues hold, the priority level most issues resolve to, the priority whose list holds
-// the most issues, the updated_from that keeps nine in ten, one in two and one in ten issues, and
-// the closed_from that keeps every closed issue, one in two and one in ten issues
-// (continuationFilterValues), and answers the filters in the report's order.
 func (r *continuationCost) chooseFilters(ctx context.Context) ([]continuationFilter, error) {
 	values, err := r.db.filterValues(ctx)
 	if err != nil {
@@ -144,23 +112,16 @@ func (r *continuationCost) chooseFilters(ctx context.Context) ([]continuationFil
 	return append(filters, continuationFilter{Name: "route-no-holder", Query: "route_status=no_holder"}), nil
 }
 
-// filteredTarget is the target of a filtered group's first pages: list's path with the page's
-// limit, sort, the filter's query and continuation=true.
 func filteredTarget(list continuationList, sort string, filter continuationFilter) string {
 	return list.Path + "?" + strings.Join([]string{"limit=" + strconv.Itoa(continuationLimit), "sort=" + sort, filter.Query, "continuation=true"}, "&")
 }
 
-// filteredPlan is one filtered group to send: its form, its target, the caller who reads it, and
-// whether its filter holds a time window (continuationFilter.windowed).
 type filteredPlan struct {
 	form, target, caller string
 	client               *continuationClient
 	windowed             bool
 }
 
-// filteredGroups runs the filtered groups (the comment at the top of this file), each into
-// summary.json as it ends: first the limited caller's counts, where the run has one, then every
-// group of the run's caller, then the limited caller's.
 func (r *continuationCost) filteredGroups(ctx context.Context) error {
 	filters, err := r.chooseFilters(ctx)
 	if err != nil {
@@ -205,8 +166,6 @@ func (r *continuationCost) filteredGroups(ctx context.Context) error {
 	return nil
 }
 
-// sendFilteredGroup sends p's continuationFilteredRequests first pages once the database is
-// quiet, after a reading of the pages of issues, and keeps the group in summary.json.
 func (r *continuationCost) sendFilteredGroup(ctx context.Context, p filteredPlan) error {
 	if _, err := r.quiet(ctx, p.form); err != nil {
 		return err
@@ -256,13 +215,6 @@ func (r *continuationCost) sendFilteredGroup(ctx context.Context, p filteredPlan
 	return r.writeSummary("filtered-" + p.form)
 }
 
-// windowDirtyGroups runs, for each time-window filter, alone or with the label, whose group on the
-// largest list in sort=status read at least half of the list's issues, one more filtered group of
-// that window, form <its group's form>-dirty10, once a tenth of the pages of issues' heap are
-// dirtied and with no vacuum (dirtyIssues): a window that keeps most of the list reads most of the
-// heap, whose pages production's writes leave not all-visible between two autovacuums. Autovacuum
-// goes back on issues after each group as the migration set it, also where the group failed
-// (continuationCost.restore).
 func (r *continuationCost) windowDirtyGroups(ctx context.Context) error {
 	total := r.summary.Lists[0].FirstTotal
 	half := total/2 + total%2
@@ -287,21 +239,6 @@ func (r *continuationCost) windowDirtyGroups(ctx context.Context) error {
 	return nil
 }
 
-// addFilteredGroups adds to v a group of lines, by its form, for each filtered group of the run,
-// taking its lines from those counted outside the groups. A group fails, whatever its list's size,
-// where its lines do not account for the first pages it sent: each answered first page has exactly
-// one line, and a first page the client gave up on at its two minutes has one or none, since the
-// server writes a request's line when its handler ends, which can come after the client gave up and
-// after the log was read; so a group's lines number from its answered first pages to all it sent,
-// and the failure names both counts. A group fails where its first pages answered more than one
-// total, naming each, and for each first page that answered more keys than a page and made no
-// continuation. A group where any first page answered more keys than a page, or did not answer, is
-// held to the read limits and fails for each first page that did not answer; any other is shown
-// and judged by its total alone. A group with a first page answered another status than 200 fails,
-// naming each status's count, whatever its list's size: a group refused whole reads no key, so its
-// size would leave it unjudged. A group of a time window fails where the same request without
-// continuation=true gave no total or another one than its first pages, whatever its list's size. v
-// then passes only where every group it holds does.
 func (v *continuationVerdict) addFilteredGroups(lines []accessLine, groups []continuationFilteredGroup) {
 	byForm := map[string][]accessLine{}
 	for _, l := range lines {
@@ -347,8 +284,6 @@ func (v *continuationVerdict) addFilteredGroups(lines []accessLine, groups []con
 	v.settle()
 }
 
-// refusedAnswers names how many of a group's lines answered another status than 200, with the
-// count of each status they answered, or "" where every one answered 200.
 func refusedAnswers(lines []accessLine) string {
 	counts := map[int]int{}
 	refused := 0
@@ -368,13 +303,8 @@ func refusedAnswers(lines []accessLine) string {
 	return fmt.Sprintf("%d of its %d first pages answered a status other than 200: %s", refused, len(lines), strings.Join(each, ", "))
 }
 
-// continuationPlainTotalPrefix begins the form of a window group's read of its request without
-// continuation=true (readPlainTotal), so the judge counts that read in no group.
 const continuationPlainTotalPrefix = "total-"
 
-// readPlainTotal reads p's request once without continuation=true, right after its group, and
-// keeps in g the total it answers, or why it answered none: a status other than 200, or no answer
-// within the client's timeout.
 func (r *continuationCost) readPlainTotal(ctx context.Context, p filteredPlan, g *continuationFilteredGroup) error {
 	target, err := url.Parse(p.target)
 	if err != nil {

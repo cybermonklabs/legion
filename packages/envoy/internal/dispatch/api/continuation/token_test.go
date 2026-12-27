@@ -47,7 +47,6 @@ func TestAContinuationTokenRoundTripsAndRefusesEveryOtherShape(t *testing.T) {
 			t.Errorf("DecodeToken(%q) = %+v, %v; want %+v", text, got, err, sent)
 		}
 	}
-	// The expiry is kept to the microsecond, as the expires_at column it is compared with holds it.
 	nanos := Token{ID: id, Place: 7, Expires: expires.Add(999 * time.Nanosecond)}
 	if got, err := DecodeToken(nanos.Encode()); err != nil || !got.Expires.Equal(expires) {
 		t.Errorf("a token whose expiry holds nanoseconds decoded with expiry %v, %v; want %v, its microseconds", got.Expires, err, expires)
@@ -60,7 +59,6 @@ func TestAContinuationTokenRoundTripsAndRefusesEveryOtherShape(t *testing.T) {
 		return append(raw, make([]byte, max(0, size-len(raw)))...)[:size]
 	}
 	text := valid.Encode()
-	// The last character of 29 bytes carries 2 bits no byte holds; Encode writes them 0.
 	last := strings.IndexByte(base64URLAlphabet, text[len(text)-1])
 	refused := []struct{ name, text string }{
 		{"empty", ""},
@@ -84,5 +82,4 @@ func TestAContinuationTokenRoundTripsAndRefusesEveryOtherShape(t *testing.T) {
 	}
 }
 
-// base64URLAlphabet is base64url's 64 characters in the order of the values they stand for.
 const base64URLAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"

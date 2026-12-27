@@ -24,11 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 )
 
-// continuationFixture is the path of a file the built-server test of cmd/dispatch captured
-// (TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer) or capture-counters.sql wrote.
 func continuationFixture(name string) string { return filepath.Join("testdata", "continuation", name) }
 
-// readContinuationFixture reads one captured file, failing the test on an error.
 func readContinuationFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(continuationFixture(name))
@@ -38,17 +35,6 @@ func readContinuationFixture(t *testing.T, name string) []byte {
 	return b
 }
 
-// fakeContinuationLists serves the two lists as a Dispatch that keeps them would: a first page
-// with continuation=true answers its first limit keys and a Link rel="next" whose target holds a
-// page_token, beside another Link value, and each target it issued answers the next part of its
-// list; a first page with neither continuation nor page_token answers its first limit keys and no
-// rel="next", as a first page that keeps nothing does. unlinked names, by form, how many first
-// pages with continuation=true of that form answer no rel="next" either, as a server that made no
-// continuation would. shrinks names, by form, how many first pages with continuation=true of that
-// form answer the whole list; each after them answers a list of one page, as a list that lost
-// issues during its group would. It records the most requests in flight at once, each Authorization header,
-// each request's form (its User-Agent after loadgen-continuation/), the continuation each page of a
-// form made or read, in order, and each request that named no target it issued.
 type fakeContinuationLists struct {
 	totals   map[string]int
 	unlinked map[string]int
@@ -101,7 +87,6 @@ func (f *fakeContinuationLists) ServeHTTP(w http.ResponseWriter, r *http.Request
 	case token == "" && !query.Has("continuation"):
 		linked = false
 	case token != "" && f.issued[r.RequestURI]:
-		// The token is "c<id>/<place>==", which its target carries escaped.
 		_, err := fmt.Sscanf(token, "c%d/%d==", &id, &place)
 		if err != nil {
 			f.strangers = append(f.strangers, r.RequestURI)
@@ -178,7 +163,6 @@ func TestTheContinuationClientSendsOneRequestAtATimeAsOneCaller(t *testing.T) {
 	}
 }
 
-// capturedPage is one page the built-server test captured: its body and its headers.
 type capturedPage struct {
 	body    []byte
 	headers http.Header
@@ -261,7 +245,6 @@ func TestTheContinuationClientFollowsTheLinkOfEachCapturedPage(t *testing.T) {
 	}
 }
 
-// continuationGroupOf is the group of verdict named name, failing the test where it holds none.
 func continuationGroupOf(t *testing.T, verdict continuationVerdict, name string) continuationGroup {
 	t.Helper()
 	for _, group := range verdict.Groups {
@@ -335,7 +318,6 @@ func TestTheContinuationJudgeGroupsLinesByTheirContinuationField(t *testing.T) {
 	}
 }
 
-// counterFixture reads the captured windows of table-counters.tsv by name.
 func counterFixture(t *testing.T) map[string]counterWindow {
 	t.Helper()
 	readings, err := readCounterReadings(bytes.NewReader(readContinuationFixture(t, "table-counters.tsv")))
@@ -349,7 +331,6 @@ func counterFixture(t *testing.T) map[string]counterWindow {
 	return windows
 }
 
-// measured is window's page read, failing the test unless the window measured one.
 func measured(t *testing.T, window counterWindow) pageRead {
 	t.Helper()
 	read, again, err := window.measure()
@@ -359,7 +340,6 @@ func measured(t *testing.T, window counterWindow) pageRead {
 	return read
 }
 
-// cloneWindow is window with readings of their own, which the test changes.
 func cloneWindow(window counterWindow) counterWindow {
 	clone := window
 	for _, phase := range []*[]counterReading{&clone.Before, &clone.After} {
@@ -737,10 +717,6 @@ func TestTheContinuationJudgeHoldsIssueListTimesToOneRowForEachIssue(t *testing.
 	}
 }
 
-// scriptedQuietGate is a quiet gate over a fake reader and a fake clock that starts at start: each
-// read answers the next entry of reads, the statements it saw active (none for a quiet read), and
-// the last entry again once they run out; each sleep moves the clock on and returns at once. Its
-// lines go to out.
 func scriptedQuietGate(start time.Time, bound time.Duration, reads [][]string, out io.Writer) *quietGate {
 	clock, n := start, 0
 	return &quietGate{
@@ -756,7 +732,6 @@ func scriptedQuietGate(start time.Time, bound time.Duration, reads [][]string, o
 	}
 }
 
-// scriptReads is n reads that each see the statements active, or n quiet reads where it names none.
 func scriptReads(n int, active ...string) [][]string {
 	reads := make([][]string, n)
 	for i := range reads {
@@ -765,7 +740,6 @@ func scriptReads(n int, active ...string) [][]string {
 	return reads
 }
 
-// linesNaming is the lines of out that name phase.
 func linesNaming(out, phase string) []string {
 	var named []string
 	for line := range strings.Lines(out) {
@@ -794,8 +768,6 @@ func TestTheContinuationCostWaitsForAQuietDatabase(t *testing.T) {
 		drift = "select i.key from issues i where i.tasks_version is distinct from"
 	)
 	start := time.Date(2026, 12, 4, 7, 8, 38, 0, time.UTC)
-	// Three minutes of the feed read, ten quiet reads, one read of the drift reconcile (the 191st,
-	// 190 s in), then quiet: the 30th quiet read after it is the 221st, 220 s in.
 	busyThenQuiet := slices.Concat(scriptReads(180, feed), scriptReads(10), scriptReads(1, drift), scriptReads(30))
 	var said bytes.Buffer
 	gate := scriptedQuietGate(start, defaultQuietWait, slices.Concat(busyThenQuiet, scriptReads(5)), &said)
@@ -865,7 +837,6 @@ func TestTheContinuationCostWaitsForAQuietDatabase(t *testing.T) {
 	}
 }
 
-// readCostOutput reads the file name of the cost run's directory, failing the test on an error.
 func readCostOutput(t *testing.T, r *continuationCost, name string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(r.out, name))
@@ -899,7 +870,6 @@ func TestTheContinuationPhasesWaitForAQuietDatabaseInsideTheirContinuationsLife(
 		phases = append(phases, phase)
 		if late[phase] {
 			late[phase] = false
-			// Quiet only once the continuations the phase reads have run their life.
 			return time.Now().Add(continuation.Life), nil
 		}
 		return time.Now(), nil
@@ -939,17 +909,6 @@ func TestTheContinuationPhasesWaitForAQuietDatabaseInsideTheirContinuationsLife(
 	}
 }
 
-// fakeWindowDB is a fake of the database calls the cost run makes: each visibleCounts, largest,
-// boundary, counters, issuesPages, exec and autovacuum call is recorded in calls in the order it
-// ran (a statement exec runs as exec: and the statement), beside the fake server's requests. visibleCounts answers counts and largest size. boundary returns the current
-// boundary and moves it on every second read (one poll after the start read of a try). counters
-// answers the phase's reading of the try's scripted window (with opened as its boundary_us, so the
-// window opens cleanly) twice in a row, so settle settles on its second read. issuesPages and
-// autovacuum answer the entries of pages and autovacuums in turn, the last again once they run
-// out. exec answers dirtied rows for the
-// dirty statement, and fails a statement that has an entry in execErrs with it. wal records its
-// label and answers walBytes, which grows by fakeWALStep on each read. sizes answers an empty
-// reading.
 type fakeWindowDB struct {
 	costDatabase
 	mu              sync.Mutex
@@ -974,7 +933,6 @@ func (f *fakeWindowDB) record(call string) {
 	f.mu.Unlock()
 }
 
-// fakeWALStep is the WAL bytes the fake database adds between two reads of pg_stat_wal.
 const fakeWALStep = 819_200
 
 func (f *fakeWindowDB) wal(_ context.Context, at string) (walReading, error) {
@@ -1049,8 +1007,6 @@ func (f *fakeWindowDB) autovacuum(context.Context) (autovacuumReading, error) {
 	return reading, nil
 }
 
-// issueListTimes answers one row of issue_list_times for each issue the fake's projects hold, 64
-// bytes each.
 func (f *fakeWindowDB) issueListTimes(_ context.Context, at string) (issueListTimesReading, error) {
 	var issues int64
 	for _, c := range f.counts {
@@ -1186,8 +1142,6 @@ func TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt(t *testi
 		t.Errorf("a window that could not put autovacuum back on answered %+v and %v, want no read and a harness failure naming the reset and its cause", read, err)
 	}
 
-	// A cancelled ALTER can be one the server committed, so the window puts autovacuum back on
-	// after it fails too.
 	var offCalls []string
 	offCost := &continuationCost{
 		client: newContinuationClient(server.URL, "test-bearer-not-a-secret"),
@@ -1209,11 +1163,6 @@ func TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt(t *testi
 	}
 }
 
-// issuesCost is a cost run over db, a scripted quiet gate whose reads all see a quiet database and
-// fake, the fake Dispatch of the lists. db records each read of the gate as quiet-read and each
-// request of the server as request:<form>, beside its own calls. The gate's clock starts now,
-// since the timed phases hold the time it answers to the real time their continuations were made,
-// and each sleep of the gate or of the wait for an autovacuum moves it on.
 func issuesCost(t *testing.T, db *fakeWindowDB, fake *fakeContinuationLists) *continuationCost {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1234,7 +1183,6 @@ func issuesCost(t *testing.T, db *fakeWindowDB, fake *fakeContinuationLists) *co
 	}
 }
 
-// callRuns is calls with each run of one call that repeats written once as call×count.
 func callRuns(calls []string) []string {
 	var runs []string
 	for i := 0; i < len(calls); {
@@ -1302,10 +1250,6 @@ func TestTheContinuationPhasesReadTheIssuesPagesRightAfterTheirFirstWait(t *test
 	}
 }
 
-// dirtyScenario is a cost run on db and the fake Dispatch of totals that has made its first wait
-// (a later group's wait, a dirty or a rank group's, is then a later one) and holds the reading of
-// issues' pages at the start of first-issues, 10,000 pages of which 50 are not all-visible. It
-// answers the run and the calls db has recorded since that wait.
 func dirtyScenario(t *testing.T, db *fakeWindowDB, totals map[string]int) (*continuationCost, *[]string) {
 	t.Helper()
 	calls := new([]string)
@@ -1319,7 +1263,6 @@ func dirtyScenario(t *testing.T, db *fakeWindowDB, totals map[string]int) (*cont
 	return cost, calls
 }
 
-// The calls of a dirty group, each statement on issues as the fake database records it.
 var (
 	callAutovacuumOff   = "exec:" + continuationAutovacuumOffStatement
 	callDirty           = "exec:" + continuationDirtyStatement
@@ -1388,8 +1331,6 @@ func TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset(t *testing
 		}
 	}
 
-	// The group's first pages answer no link, so the group fails after its 200 requests; it is the
-	// last group, and sets no log setting and reads no autovacuum_count.
 	failed, failedCalls := dirtyScenario(t, &fakeWindowDB{pages: pages, dirtied: 1_000}, map[string]int{"/api/v2/issues": 100})
 	err := failed.dirtyGroup(ctx, continuationIssues, true)
 	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "first-issues-dirty10") {
@@ -1702,8 +1643,6 @@ func TestTheContinuationCheckpointPollNamesEachCheckpointItFound(t *testing.T) {
 	})
 
 	t.Run("a miss hidden behind two counts trailing pg_control is named from where the count last balanced", func(t *testing.T) {
-		// (A,1) (C,2) (D,3) (D,4): B completes unseen between A's sample and C's start, and C and D are
-		// each counted only after the sample that shows them, so B's deficit first shows at the fourth.
 		polled, err := poll(t, []reading{
 			{begin: 100, end: 100, start: 90, done: 5},
 			{begin: 104, end: 104, start: 103, done: 6},
@@ -1726,8 +1665,6 @@ func TestTheContinuationCheckpointPollNamesEachCheckpointItFound(t *testing.T) {
 	})
 
 	t.Run("a miss hidden behind a longer chain of trailing counts holds the poll until the count shows it", func(t *testing.T) {
-		// (A,1) (C,2) (D,3) (E,4) (E,5): one more trailing count than above, so the count still hides
-		// B at the fourth sample.
 		chain := []reading{
 			{begin: 100, end: 100, start: 90, done: 5},
 			{begin: 104, end: 104, start: 103, done: 6},
@@ -1752,9 +1689,6 @@ func TestTheContinuationCheckpointPollNamesEachCheckpointItFound(t *testing.T) {
 	})
 
 	t.Run("a count trailing pg_control past a repeated sample names the miss once the checkpointer sleeps", func(t *testing.T) {
-		// (A,1) (C,2) (C,2) (C,3): B completes unseen between A's sample and C's start, and C's count
-		// trails pg_control across the third sample while the checkpointer recycles WAL; only the
-		// fourth, which finds it asleep, holds C's count and so shows B's.
 		polled, err := poll(t, []reading{
 			{begin: 100, end: 100, start: 90, done: 5},
 			{begin: 104, end: 104, start: 103, done: 6},
@@ -2120,8 +2054,6 @@ func TestTheContinuationRankGroupReadsTheIssuesPagesAndItsWAL(t *testing.T) {
 	}
 }
 
-// nineFormsWithinTheLimits is access lines of the cost run's nine forms, each of 200 answers of
-// status 200 within the read limits, on the first line of the captured access log.
 func nineFormsWithinTheLimits(t *testing.T) []accessLine {
 	t.Helper()
 	template := strings.SplitN(string(readContinuationFixture(t, "access-log.txt")), "\n", 2)[0]

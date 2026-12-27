@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// writesFunction is a function as continuation-writes-capabilities.sql lists it: the named
-// extension's, in whatever schema holds it, by its name and argument types.
 type writesFunction struct{ source, name, arguments string }
 
 func (f writesFunction) String() string {
@@ -142,8 +140,6 @@ func writesFirstLine(text string) string {
 	return line
 }
 
-// writesFillVerbs gives a statement's format verbs the value the write phases give them: the
-// schema that holds pg_walinspect before a function of it.
 func writesFillVerbs(t *testing.T, statement, schema string) string {
 	t.Helper()
 	text := writesInspectVerb.ReplaceAllLiteralString(statement, schema+".pg_get_wal_")
@@ -153,11 +149,6 @@ func writesFillVerbs(t *testing.T, statement, schema string) string {
 	return text
 }
 
-// writesSentStatements is each query the write phases send, read from this package's source:
-// every SQL text that continuation_writes.go holds, or that a package function, a method of
-// continuationWrites or a package constant or variable it reaches holds. A statement whose first
-// word starts no query (a utility command, which calls no function) and the capability statement
-// itself are left out.
 func writesSentStatements(t *testing.T) []string {
 	t.Helper()
 	paths, err := filepath.Glob("*.go")

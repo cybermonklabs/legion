@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// movingKindsClock is a fake clock at start that moves to each wait as it is armed, so a wait of
-// the protocol ends at once with the clock at the moment it named.
 func movingKindsClock(t *testing.T, start time.Time) *clocktest.Fake {
 	t.Helper()
 	fake := clocktest.New(start)
@@ -30,8 +28,6 @@ func TestKindsGateWaitsForTheFirstQuietSpanOfTheWAL(t *testing.T) {
 	t.Parallel()
 	gate := walGate{Every: 10 * time.Second, Span: 30 * time.Second, Bound: 5, Limit: 600 * time.Second}
 	start := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
-	// reader reads the counts in turn, each at the time of the clock it waits on, and the last
-	// again; at holds when each was read, from start.
 	reader := func(records ...int64) (*clocktest.Fake, func(context.Context) (walCount, error), *[]time.Duration) {
 		fake := movingKindsClock(t, start)
 		var at []time.Duration
@@ -43,8 +39,6 @@ func TestKindsGateWaitsForTheFirstQuietSpanOfTheWAL(t *testing.T) {
 		}, &at
 	}
 
-	// 600 records in the span of the first four readings (20 a second), then 440 and 280 in the next
-	// two spans, and 120 in the span from the fourth reading to the seventh (4 a second).
 	fake, read, at := reader(0, 200, 400, 600, 640, 680, 720)
 	span, waited, err := gate.wait(context.Background(), fake, read)
 	if err != nil || len(*at) != 7 || span != (walSpan{Records: 120, Seconds: 30}) || waited != 60*time.Second {
@@ -78,8 +72,6 @@ func TestKindsSettleWaitsForTwoReadingsAlike(t *testing.T) {
 	t.Parallel()
 	s := flushSettle{Flush: 12 * time.Second, Every: 5 * time.Second, Limit: 60 * time.Second}
 	start := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
-	// reader reads the counts in turn and the last again; at holds when each was read on fake,
-	// from start.
 	reader := func(fake *clocktest.Fake, at *[]time.Duration, counts ...int) func(context.Context) (int, error) {
 		return func(context.Context) (int, error) {
 			c := counts[min(len(*at), len(counts)-1)]
@@ -126,9 +118,6 @@ func TestKindsPickTakesTheListedIssuesFirst(t *testing.T) {
 	}
 	write(`insert into people (email) values ('person-0')`)
 	write(`insert into projects (key, name, default_assignee) values ('P01', 'P01', 'person-0'), ('P02', 'P02', 'person-0')`)
-	// P01-1 is in progress, P01-2 done, P01-3 labelled legion, P01-4 a todo root with an open child
-	// (P01-5), P01-6 a backlog child, P01-7 a backlog root with no open child, P01-8 to P01-10 todo
-	// roots. P02 holds three open issues.
 	write(`insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, labels)
 		select v.key, split_part(v.key, '-', 1), split_part(v.key, '-', 2)::int, 'Issue ' || v.key, v.status,
 			'{"kind": "user", "id": "person-0"}', 'r' || split_part(v.key, '-', 2), v.parent, v.labels

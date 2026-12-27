@@ -8,7 +8,6 @@ import (
 	"io"
 )
 
-// refillIssueListTimesUsage is what `envoy-dispatch refill-issue-list-times -h` prints.
 const refillIssueListTimesUsage = `usage: envoy-dispatch refill-issue-list-times
 Writes issue_list_times again from issues (migration 20261220171500), in the database DATABASE_URL
 names: in one transaction that takes issues in SHARE ROW EXCLUSIVE mode, which holds every write of
@@ -24,9 +23,6 @@ It opens and migrates the database DATABASE_URL names, and can be run again at a
 that kept up it writes nothing.
 `
 
-// refillIssueListTimes runs `envoy-dispatch refill-issue-list-times`, the operator's run of
-// store.RefillIssueListTimes. It writes issue_list_times alone, never a document, so it installs no
-// block schema (openMigratedWithoutBlockSchema).
 func refillIssueListTimes(ctx context.Context, args []string, databaseURL string, out io.Writer) int {
 	flags := flag.NewFlagSet("refill-issue-list-times", flag.ContinueOnError)
 	flags.SetOutput(out)

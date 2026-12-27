@@ -205,8 +205,6 @@ go_test(
         "seedfinish_test.go",
         "stubembed_test.go",
     ],
-    # continuation_writes_functions_test.go reads the write phases' statements from the package's
-    # Go source.
     data = glob(["testdata/**"]) + glob(
         # keep
         ["*.go"],
@@ -214,21 +212,14 @@ go_test(
     ) + [
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/listener",  # keep
-        # heaponly_test.go and heaponly_kinds_test.go run this script's heap-only-judge mode and its
-        # kinds_summary, which source run-common.sh, and accesslog_issuelist_test.go its render.
         "job/issue-list-run.sh",  # keep
         "job/run-common.sh",  # keep
-        # continuation_run_test.go runs this script's bed mode and its copy mode's shell paths, the
-        # latter against a server of its own from the pinned PostgreSQL 18 (LOADTEST_PG_POSTGRES),
-        # and its phases' loadgen through stack.sh loadgen; seed_tree_test.go sources common.sh.
         "job/continuation-run.sh",  # keep
         ":common_scripts",  # keep
         "//bazel/postgres",  # keep
         "//bazel/postgres:bin_postgres",  # keep
     ],
     embed = [":loadtest_lib"],
-    # oidcmint_test.go runs the listener Bazel built, and issuelist_test.go the Dispatch, not a
-    # host go build of either (cmdtest's ENVOY_TEST_BINARIES).
     env = {
         "LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
         "ENVOY_TEST_BINARIES": json.encode([
@@ -248,8 +239,6 @@ go_test(
             },
         ]),
     },  # keep
-    # The issue list's seed tests write their corpora on the server its services start
-    # (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/bus",
@@ -283,15 +272,7 @@ go_test(
     ],
 )
 
-# The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
-# are here, not in BUILD files of their own directories:
-# loadtest_lib embeds vm/sample.sh and oidcmint_test.go reads cluster/manifests, which a package
-# boundary at either directory would cut off from this package. Each target's comment names the
-# test leg that runs it and what it tests; each runs through harness.sh, from a copy of its
-# runfiles under $TEST_TMPDIR, and each takes its paths from its own (BASH_SOURCE[0]).
 
-# common.sh, which each script under test sources, and the stack.sh its functions run, which
-# sources replay.sh and scripts/e2e/lib/nats-server.sh.
 # keep
 filegroup(
     name = "common_scripts",
@@ -304,10 +285,6 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
-# Job test-x86_64: cluster.sh's seven parts (fakes kubectl, gh and curl; no cluster): harness.sh
-# runs each part that --parts prints, spread over four shards, and hands the parts of a shard one
-# deadline, LEGION_PROOF_DEADLINE_MS, the shard's own timeout less 30 s. Part open-docs reads the
-# reading cluster.sh copies into the drive's pod.
 # keep
 harness_test(
     name = "cluster_test",
@@ -328,9 +305,6 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: vm.sh's seven parts (fakes ssh, docker, curl, psql, nc and loadgen; no VMs):
-# harness.sh runs each part that --parts prints, spread over four shards. vm.sh reads the route mix
-# a deployment file names by a bare name from this directory's committed mixes.
 # keep
 harness_test(
     name = "vm_test",
@@ -345,8 +319,6 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# cluster.sh, which stored_order_export_delta_test.go of //packages/envoy/internal/dispatch/store
-# sources.
 # keep
 exports_files(
     ["cluster/cluster.sh"],

@@ -8,8 +8,6 @@ import (
 	"strings"
 )
 
-// The query keys that page a list rather than filter it: offset and limit, the continuation the
-// first page asks for, and the token of a later page.
 const (
 	limitKey        = "limit"
 	offsetKey       = "offset"
@@ -71,8 +69,6 @@ func FilterDigest(query url.Values) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// without is query less the keys named, sharing query's value slices; query itself is left as it
-// is, since it is the decoder's own record of the request.
 func without(query url.Values, keys ...string) url.Values {
 	kept := make(url.Values, len(query))
 	for key, values := range query {

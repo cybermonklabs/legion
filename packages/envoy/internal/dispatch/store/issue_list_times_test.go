@@ -9,11 +9,8 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// issueListTimesVersion is the migration that creates issue_list_times, its trigger and its fill.
 const issueListTimesVersion = 20261220171500
 
-// issueListTimesMismatches counts the issues whose row of issue_list_times is missing or holds
-// another updated_at or closed_at, and the rows of issue_list_times whose issue is gone.
 func issueListTimesMismatches(t *testing.T, ctx context.Context, s *Store) int {
 	t.Helper()
 	var n int
@@ -26,8 +23,6 @@ func issueListTimesMismatches(t *testing.T, ctx context.Context, s *Store) int {
 	return n
 }
 
-// seedIssueListTimesProjects writes the projects PA and PB, and in PA one issue for each key with
-// its own updated_at, the first of them closed.
 func seedIssueListTimesProjects(t *testing.T, ctx context.Context, s *Store, keys ...string) {
 	t.Helper()
 	if _, err := s.Pool.Exec(ctx, `

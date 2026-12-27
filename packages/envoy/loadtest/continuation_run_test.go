@@ -29,8 +29,6 @@ import (
 
 const continuationRunScript = "job/continuation-run.sh"
 
-// writeFakeTools writes each tool of tools, a bash script body, as an executable in a new directory,
-// and answers that directory.
 func writeFakeTools(t *testing.T, tools map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -42,10 +40,6 @@ func writeFakeTools(t *testing.T, tools map[string]string) string {
 	return dir
 }
 
-// bedFixtures are what kubectl answers for the Job infra-7641-cost-x7k2p in builds: its two pods,
-// the earlier on no node, the later on gke-c4d-1 with the claims pgdata and scratch; the node, a
-// c4d-highmem-32; each claim's volume; and the cluster's storage classes, build-scratch among them,
-// whose type is dynamic, so only the disk names its type (bedDisks).
 var bedFixtures = map[string]string{
 	"-n builds get pods -l batch.kubernetes.io/job-name=infra-7641-cost-x7k2p -o json": `{"items": [
 		{"metadata": {"name": "infra-7641-cost-x7k2p-aaaaa", "creationTimestamp": "2026-12-21T08:00:00Z"}, "spec": {"volumes": []}, "status": {"phase": "Failed"}},
@@ -69,15 +63,11 @@ var bedFixtures = map[string]string{
 		{"metadata": {"name": "premium-rwo", "annotations": {"storageclass.kubernetes.io/is-default-class": "true"}}, "provisioner": "pd.csi.storage.gke.io", "parameters": {"type": "pd-ssd"}}]}`,
 }
 
-// bedDisks are what gcloud compute disks list answers for each claim's disk, as Compute Engine
-// writes its numbers: as strings.
 var bedDisks = map[string]string{
 	"--project example-project --filter=name=pvc-1111 AND zone:us-central1-a --format=json": `[{"name": "pvc-1111", "type": "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a/diskTypes/hyperdisk-balanced", "sizeGb": "60", "provisionedIops": "3600", "provisionedThroughput": "290"}]`,
 	"--project example-project --filter=name=pvc-2222 AND zone:us-central1-a --format=json": `[{"name": "pvc-2222", "type": "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a/diskTypes/hyperdisk-balanced", "sizeGb": "200", "provisionedIops": "4200", "provisionedThroughput": "440"}]`,
 }
 
-// bedResults is `dispatch results --issue INFRA-7159 --json` in the shape Dispatch answers it, with
-// c-copy, whose pass does not stand, between c-replay-judge and c-series, whose pass stands.
 const bedResults = `{"issue": "INFRA-7159", "verification_artifact_id": "079e3c3b-55de-4241-a198-cf35b8b848e0", "checks": [
   {"block_id": "c-replay-judge", "ref": "dispatch://INFRA-7159/artifact/verification-md#b-c-replay-judge", "issue_key": "INFRA-7159",
    "artifact_id": "079e3c3b-55de-4241-a198-cf35b8b848e0", "text": "The replay matches production's mix, and the judge fails a missed limit.",
@@ -107,7 +97,6 @@ const bedResults = `{"issue": "INFRA-7159", "verification_artifact_id": "079e3c3
      "commit_sha": "49cc2b3c2a89cca0ef62178d07f92131919a1908"}],
    "compared_with": [], "pass_stands": {"answer": "yes", "roles": ["tester"]}}]}`
 
-// bedResultsWith answers bedResults with edit applied to its check c-copy.
 func bedResultsWith(t *testing.T, edit func(check map[string]any)) string {
 	t.Helper()
 	var results map[string]any
@@ -126,9 +115,6 @@ func bedResultsWith(t *testing.T, edit func(check map[string]any)) string {
 	return string(raw)
 }
 
-// runBed runs continuation-run.sh bed with a kubectl answering fixtures, a dispatch answering results
-// and a gcloud that answers bedDisks and copies each file it is given into an uploads directory,
-// under env; it answers the uploads directory, the command's output and its exit status.
 func runBed(t *testing.T, fixtures map[string]string, results string, env []string, args ...string) (string, string, int) {
 	t.Helper()
 	answers := t.TempDir()
@@ -298,13 +284,8 @@ func TestTheContinuationBedRecordsWhatTheJobCannotRead(t *testing.T) {
 	}
 }
 
-// continuationPGBinEnv names the runfiles path of the pinned PostgreSQL 18's bin/postgres, which
-// the loadtest_test target supplies with the archive's tree; without it the copy tests take the
-// host's Debian install, as the Job's image has it.
 const continuationPGBinEnv = "LOADTEST_PG_POSTGRES"
 
-// continuationPGBin is the directory of initdb, pg_ctl and psql for the copy tests. The archive's
-// programs load its own libpq from lib/ beside bin/ (continuationPGEnv).
 func continuationPGBin() (string, error) {
 	rel, ok := os.LookupEnv(continuationPGBinEnv)
 	if !ok {
@@ -548,12 +529,6 @@ grant execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn),
 		if err == nil || strings.Contains(out, "private") {
 			t.Fatalf("malformed credential: err=%v output=%q", err, out)
 		}
-		// A second unencoded @ before the URL's path, a ? or # before its @, a / in a password (which
-		// can leave a port that is no number), an encoded : in a user, or a query's user=, host= or
-		// hostaddr= can put part of a credential into another field of libpq's reading, whose failed
-		// connection would print it. The parser refuses each form below before psql runs, with a
-		// status and a line of its own. Each URL's userinfo stays apart from its scheme, so no source
-		// line holds a URL with a password; an empty userinfo is a URL without one.
 		port := parsed.Port()
 		copyURL := func(userinfo, rest string) string {
 			if userinfo == "" {
@@ -583,8 +558,6 @@ grant execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn),
 				t.Errorf("psql ran on a URL that puts part of a credential into another field (%v)", err)
 			}
 		}
-		// psql's and libpq's own diagnostics can quote any field of the URL, and a statement can hold
-		// a credential, so a failed call prints none of them, only the step that called it.
 		tools := writeFakeTools(t, map[string]string{"psql": ": >\"$TEST_WORK/psql-ran\"\nexec " + shellword.Word(filepath.Join(bin, "psql")) + " \"$@\"\n"})
 		out, err, work := runContinuationShell(t, tools, copyURL("copy_credential", "LEAKHOST.invalid:"+port+"/postgres?sslmode=disable"), `
 probe_step() { pgfile_psql "$pgfile" -qAt -c "select 'LEAKSTATEMENT'"; }
@@ -690,8 +663,6 @@ grant insert on index_builds to copy_probe;`)
 		execute(`grant pg_checkpoint to copy_probe`)
 	})
 
-	// missingCapabilities runs the write phases' capability list as continuation-writes runs it,
-	// on a session of its own as the login connURL names.
 	missingCapabilities := func(t *testing.T, connURL string) []string {
 		t.Helper()
 		conn, err := pgx.Connect(ctx, connURL)

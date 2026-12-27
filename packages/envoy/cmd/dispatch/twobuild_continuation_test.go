@@ -1,9 +1,5 @@
 //go:build twobuild
 
-// The issue-list continuation half of the two-build suite: a continuation of GET /api/v2/issues
-// and GET /api/v2/projects/{key}/issues across the previous build and this tree on the database
-// both builds share (twobuild_harness_test.go holds the harness both builds start with).
-
 package main
 
 import (

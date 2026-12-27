@@ -40,19 +40,12 @@ const (
 )
 
 const (
-	// tokenVersion is the first byte of every token this package writes, the one version
-	// DecodeToken reads.
 	tokenVersion = 1
-	// tokenSize is a token's bytes: the version, the 16-byte id, the 4-byte place and the 8-byte
-	// expiry.
-	tokenSize = 1 + 16 + 4 + 8
+	tokenSize    = 1 + 16 + 4 + 8
 )
 
-// tokenEncoding is the encoding of a token's text: base64url with no padding, strict, so the 2 bits
-// of the last character that no byte holds are 0 and each token has one text.
 var tokenEncoding = base64.RawURLEncoding.Strict()
 
-// tokenTextSize is the length of a token's text, 39 characters.
 var tokenTextSize = tokenEncoding.EncodedLen(tokenSize)
 
 // Token is what a page_token names (dispatch://INFRA-7641/spec, "The token"): a continuation and a
@@ -60,14 +53,8 @@ var tokenTextSize = tokenEncoding.EncodedLen(tokenSize)
 // its owner, route, path and filters, so a changed place reads only another part of the caller's
 // own list, and a changed expiry is refused while the row stands.
 type Token struct {
-	// ID is the continuation's random 128-bit id, its issue_continuations row's id.
-	ID uuid.UUID
-	// Place is the place in the kept list of the first key of the page the token reads: the count
-	// of keys the pages before it answered.
-	Place uint32
-	// Expires is the continuation's expires_at, which a later page compares with the database's
-	// now() before it reads the row, so a token whose row the sweep has deleted still answers that
-	// its list has expired. The token keeps it to the microsecond, as the column holds it.
+	ID      uuid.UUID
+	Place   uint32
 	Expires time.Time
 }
 
@@ -91,8 +78,6 @@ func (t Token) Encode() string {
 // and the zero Token, every other text: one that is not base64url, padded, of other than 29
 // bytes, or whose version byte is not 1. The expiry it answers is in UTC.
 func DecodeToken(text string) (Token, error) {
-	// base64 skips a line break in its input, so only a text of the token's own length can be
-	// the text Encode wrote.
 	if len(text) != tokenTextSize {
 		return Token{}, ErrTokenInvalid
 	}

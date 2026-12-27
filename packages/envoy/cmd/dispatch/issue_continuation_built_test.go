@@ -29,13 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// issueContinuationCaptureDirEnv names a directory into which
-// TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer writes its captured fixtures for
-// the load client and judge (first, later and last pages, one 400 and one 410 with their headers
-// and access-log lines). Unset, the test writes nothing.
 const issueContinuationCaptureDirEnv = "ISSUE_CONTINUATION_CAPTURE_DIR"
 
-// continuationNextLinks returns every Link header value whose rel is "next".
 func continuationNextLinks(header http.Header) []string {
 	var found []string
 	for _, value := range header.Values("Link") {
@@ -46,8 +41,6 @@ func continuationNextLinks(header http.Header) []string {
 	return found
 }
 
-// continuationNextTarget is the target of the single Link: rel="next" value of a continued page
-// (continuationNextCursorTarget) and its page_token, decoded.
 func continuationNextTarget(t *testing.T, what string, answer httpAnswer) (string, continuation.Token) {
 	t.Helper()
 	target := continuationNextCursorTarget(t, what, answer)
@@ -63,8 +56,6 @@ func continuationNextTarget(t *testing.T, what string, answer httpAnswer) (strin
 	return target, token
 }
 
-// continuationNextCursorTarget parses the target of the single Link: rel="next" value of answer, a
-// changed_after page's, or a continued page's (continuationNextTarget).
 func continuationNextCursorTarget(t *testing.T, what string, answer httpAnswer) string {
 	t.Helper()
 	links := continuationNextLinks(answer.header)
@@ -78,7 +69,6 @@ func continuationNextCursorTarget(t *testing.T, what string, answer httpAnswer) 
 	return strings.TrimSuffix(strings.TrimPrefix(link, "<"), `>; rel="next"`)
 }
 
-// continuationReplaceToken replaces token's encoded value in target with replacement.
 func continuationReplaceToken(t *testing.T, target string, oldToken, newToken continuation.Token) string {
 	t.Helper()
 	oldPart := "page_token=" + oldToken.Encode()
@@ -88,7 +78,6 @@ func continuationReplaceToken(t *testing.T, target string, oldToken, newToken co
 	return strings.Replace(target, oldPart, "page_token="+newToken.Encode(), 1)
 }
 
-// continuationTargetWith sets key=value on target's query.
 func continuationTargetWith(t *testing.T, target, key, value string) string {
 	t.Helper()
 	parsed, err := url.Parse(target)
@@ -101,12 +90,6 @@ func continuationTargetWith(t *testing.T, target, key, value string) string {
 	return parsed.String()
 }
 
-// walkProjectSeed holds the keys and values written for project WALK: 120 issues with a 40-issue
-// subtree under root, 20 routed issues (standing unknown without a listener), 20 issues pinned by
-// the reader, and the named values the filtered walks read: label on 24 issues, the priority level
-// 1 of their own on 30 issues (priority), and advances, a priority that 16 issues state and 16
-// issues below them only inherit, so advances= keeps 32 issues and advances= with own=true the 16
-// that state it.
 type walkProjectSeed struct {
 	project  string
 	root     string
@@ -116,10 +99,6 @@ type walkProjectSeed struct {
 	advances string
 }
 
-// arrangeWalkProject inserts project WALK and its 120 issues by SQL alongside AccessTree and
-// arrangeChangedAfterPages's padding so every walk fits one limit=250 read while spanning more
-// than three pages at its walk limit. advances is a live priority of the corpus, which 16 of
-// WALK's issues state as prioritystore.Advance appends a relation, by owner.
 func arrangeWalkProject(t *testing.T, database *store.Store, owner, reader, advances string) walkProjectSeed {
 	t.Helper()
 	ctx := context.Background()
@@ -134,14 +113,6 @@ func arrangeWalkProject(t *testing.T, database *store.Store, owner, reader, adva
 	`, project, owner, total+1); err != nil {
 		t.Fatalf("insert project %s: %v", project, err)
 	}
-	// WALK-1 is the root of a 40-issue subtree (WALK-2..WALK-41: 20 backlog, 20 todo).
-	// WALK-42..WALK-61 are 20 routed open issues (10 backlog, 10 todo).
-	// WALK-62..WALK-81 are 20 pinned open issues (10 backlog, 10 todo) for reader.
-	// WALK-82..WALK-120 are 39 plain open issues (20 backlog, 19 todo); WALK-82..WALK-97 state
-	// advances, and WALK-98..WALK-113 hang one each under them, so they only inherit it.
-	// Every fifth issue carries label, and every fourth has priority 1 of its own, which
-	// WALK-98..WALK-113 under one of those inherit too.
-	// Ranks use base-62 prefix 'm' so PATCH {"rank": {"before": ...}} always has room ahead of them.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, route, labels, priority)
 		select
@@ -192,7 +163,6 @@ func arrangeWalkProject(t *testing.T, database *store.Store, owner, reader, adva
 	return walkProjectSeed{project: project, root: "WALK-1", all: all, label: label, priority: "1", advances: advances}
 }
 
-// continuationTablesCounts reads the row counts of both continuation tables.
 func continuationTablesCounts(t *testing.T, database *store.Store) (continuations, keyRows int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -204,8 +174,6 @@ func continuationTablesCounts(t *testing.T, database *store.Store) (continuation
 	return continuations, keyRows
 }
 
-// continuationTablesDigest reads a deterministic digest of every row of both continuation tables so
-// a refusal row can prove the request wrote nothing to either table.
 func continuationTablesDigest(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var digest string
@@ -221,8 +189,6 @@ func continuationTablesDigest(t *testing.T, database *store.Store) string {
 	return digest
 }
 
-// waitForBuiltAccessLine waits for the single msg="dispatch: request" line in process's output
-// carrying user_agent=userAgent and returns the raw line.
 func waitForBuiltAccessLine(t *testing.T, process *dispatchProcess, userAgent string) string {
 	t.Helper()
 	needle := "user_agent=" + userAgent
@@ -237,7 +203,6 @@ func waitForBuiltAccessLine(t *testing.T, process *dispatchProcess, userAgent st
 	})
 }
 
-// builtTotalText is a page's total as a failure names it: none where the page answered none.
 func builtTotalText(total *int) string {
 	if total == nil {
 		return "none"
@@ -418,8 +383,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 	})
 
 	t.Run("a cut token is refused 403 AS_OF_TOKEN_NOT_SERVED on first and later pages of both routes", func(t *testing.T) {
-		// Control: the built server accepts the broker-backed cut token on /api/v1/whoami and names
-		// its cut, so a 403 below proves the cut refusal rather than an auth failure.
 		whoami := sendBroker(t, "/api/v1/whoami")
 		if whoami.status != http.StatusOK || !strings.Contains(string(whoami.body), cutAt.Format(time.RFC3339)) {
 			t.Fatalf("cut token whoami control: %s, want 200 naming %s", whoami, cutAt.Format(time.RFC3339))
@@ -442,7 +405,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 				t.Fatalf("cut token on %s wrote to the continuation tables", firstPath)
 			}
 
-			// Create a live continuation as member, then present its Link target with the cut token.
 			liveFirst := sendAs(t, member, http.MethodGet, firstPath, "")
 			builtPage(t, "live first page for cut check", liveFirst)
 			laterTarget, _ := continuationNextTarget(t, "live first page for cut check", liveFirst)
@@ -458,9 +420,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		}
 	})
 
-	// Capture a clean 3-page walk (first page, later page, last page) and one 400 on WALK before
-	// the writer walks mutate WALK's counts; the 410 fixture is captured in row 7 below, and all
-	// five access-log lines are written together once every captured request has logged.
 	capturedUAs := []string{
 		"continuation-capture/first",
 		"continuation-capture/later",
@@ -502,8 +461,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		captureResponse(t, "refused-400", bad400)
 	})
 
-	// Check the changed_after rel="next" cursor link before the WALK writer walks append new
-	// events past arrangeChangedAfterPages's horizon.
 	t.Run("changed_after link on both routes", func(t *testing.T) {
 		readUntil := func(t *testing.T, target string, want func(builtIssuePage) bool) (httpAnswer, builtIssuePage) {
 			t.Helper()
@@ -519,7 +476,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			return last, builtPage(t, target, last)
 		}
 
-		// Incomplete page -> examined-none -> final-with-item following Link rel="next" on /api/v2/issues.
 		start := "/api/v2/issues?status=todo&limit=50&changed_after=" + strconv.FormatInt(changedRows.cursor, 10)
 		ans1, p1 := readUntil(t, start, func(p builtIssuePage) bool {
 			return p.Total == nil && p.ChangedThrough != nil && p.ChangedComplete != nil && !*p.ChangedComplete &&
@@ -551,7 +507,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			t.Fatalf("complete changed_after page carried rel=\"next\" %q, want none", links)
 		}
 
-		// Project route: incomplete page carries rel="next" naming its changed_through, complete empty carries none.
 		projIncomplete := "/api/v2/projects/" + corpus.PublicProject + "/issues?limit=50&changed_after=0"
 		projAns, projPage := readUntil(t, projIncomplete, func(p builtIssuePage) bool {
 			return len(p.Items) == 50 && p.ChangedThrough != nil && p.ChangedComplete != nil && !*p.ChangedComplete
@@ -570,7 +525,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		}
 	})
 
-	// Mint a read-only personal token for member (scopes: read and person) as twobuild_read_token_test.go does.
 	var mintedReadOnly struct {
 		Token string `json:"token"`
 	}
@@ -585,14 +539,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		t.Fatalf("read-only personal token whoami: %s, want 200 naming %s", roWhoami, model.ScopeRead)
 	}
 
-	// walkWriter makes concurrent HTTP mutations between pages of a walk on WALK, in the walk's sort:
-	// a status change and a rank move that each pull an unread issue into the pages already read (in
-	// the one board order, which reads no status, the status change leaves the issue's place), a
-	// create, a close, and under route_status or pinned an unroute or unpin. Under updated_to every
-	// write moves its issue's updated_at past the window's edge, so the moved issues leave the list.
-	// A closed window's list holds closed issues alone: there the status change reopens an unread
-	// issue, which leaves the list, the rank move moves a closed one, and the close closes an open
-	// issue the list does not hold.
 	type walkWriterState struct {
 		filters     url.Values
 		listTarget  string
@@ -644,11 +590,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			slices.Reverse(statuses)
 		}
 
-		// 1. Status change. In the status order, either way, move an unread open issue to the first
-		//    status but done of the walk's order whose issues, with those of every status before it,
-		//    stand in fewer than readCount places, pulling it across the boundary into the pages
-		//    already read. In the one board order, move an unread open issue to triage. Under a
-		//    closed window the issue is a closed one, which the move reopens out of the list.
 		if w.statusMoved == "" {
 			cur := standingPage()
 			target := ""
@@ -690,10 +631,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			}
 		}
 
-		// 2. Rank move: move an unread issue's rank beside the first issue of the pages already read
-		//    that it can stand beside, one of its own status in the status order or any in the one
-		//    board order: before it where the order's ranks run up, after it where they run down.
-		//    Under a closed window the issue is a closed one, which stays in the list.
 		if w.rankMoved == "" {
 			cur := standingPage()
 			read := cur.Items[:min(readCount, len(cur.Items))]
@@ -725,7 +662,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			}
 		}
 
-		// 3. Create an issue of the list over HTTP (matching the list's filters).
 		if w.created == "" {
 			creates++
 			payload := map[string]any{
@@ -734,8 +670,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 				"status":  "todo",
 				"force":   true,
 			}
-			// The create matches the walk's own filters: under the anchor, with the label, with the
-			// priority level, and stating the priority, which it then originates too.
 			if w.filters.Has("ancestor") {
 				payload["parent"] = walkSeed.root
 			}
@@ -777,8 +711,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			}
 		}
 
-		// 4. Close an unread open issue over HTTP, or under a closed window, whose list holds no
-		//    open issue but the one the status change reopened, an open issue of WALK outside it.
 		if w.closed == "" {
 			candidates := unread
 			if closedList {
@@ -799,8 +731,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			}
 		}
 
-		// 5. Under route_status or pinned, unroute or unpin an unread issue over HTTP so the walk
-		//    proves kept membership stays frozen while the issue's current state is served.
 		if needsAside(w) && w.aside == "" {
 			for i := len(unread) - 1; i >= 0; i-- {
 				cand := unread[i]
@@ -838,8 +768,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		updatedAt time.Time
 		closedAt  *time.Time
 	}
-	// walkTimes reads every issue of WALK with its times from the issues table, oldest updated_at
-	// first, then by number.
 	walkTimes := func(t *testing.T) []walkIssueTimes {
 		t.Helper()
 		rows, err := database.Pool.Query(ctx, `
@@ -873,20 +801,10 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		}
 		return it.closedAt != nil && it.closedAt.Before(bound)
 	}
-	// windowWrite is one write arrangeWindow made, the issue it wrote, and whether that issue's new
-	// times put it in the window.
 	type windowWrite struct {
 		what, key string
 		kept      bool
 	}
-	// arrangeWindow changes the title of an open issue of WALK, closes another and reopens a closed
-	// one over HTTP, and returns the bound of the window param, taken from the database's times so
-	// that each write moves its issue across the window's edge: into updated_from's, out of
-	// updated_to's, and under a closed window, whose edge no update moves, the closed issue in and
-	// the reopened one out. Both updated windows part WALK just after the oldest updated_at of a
-	// closed issue: a narrower updated_from would hold little but the triage and done issues earlier
-	// writers made, leaving its own writer no unread issue to move into triage. closed_from keeps
-	// sixteen closes, more than three pages of 4, and closed_to every close up to the one it writes.
 	arrangeWindow := func(t *testing.T, param string) (time.Time, []windowWrite) {
 		t.Helper()
 		const atTheEdge = 16
@@ -949,7 +867,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		}
 		return bound, written
 	}
-	// requireWindowList holds a window's list read whole to the times arrangeWindow wrote.
 	requireWindowList := func(t *testing.T, what string, kept []string, written []windowWrite) {
 		t.Helper()
 		for _, w := range written {
@@ -959,8 +876,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		}
 	}
 
-	// A window walk's case names its window, whose bound arrangeWindow takes just before the walk's
-	// recorded read.
 	walkCases := []struct {
 		name    string
 		filters url.Values
@@ -989,9 +904,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		{"closed_to=", url.Values{}, 4, false, readAsMember, "closed_to"},
 	}
 
-	// The two advances walks read different lists: WALK-98..WALK-113 only inherit the priority, so
-	// advances= keeps them and advances= with own=true does not. Each walk below records its own
-	// list just before its first page; this reads both before any writer has run.
 	t.Run("advances= and advances= with own=true read different lists", func(t *testing.T) {
 		lists := map[string][]string{}
 		for _, own := range []string{"", "&own=true"} {
@@ -1141,9 +1053,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		if _, err := database.Pool.Exec(ctx, `drop trigger `+trigger+` on issues`); err != nil {
 			t.Fatalf("drop %s: %v", trigger, err)
 		}
-		// The subtests after this one read issue_list_times through their continued pages. create
-		// trigger holds every write of issues back until its transaction commits, so the sync beside
-		// it leaves no issue's row behind.
 		t.Cleanup(func() {
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -1275,7 +1184,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		t.Logf("offset negative control: repeated=%v skipped=%v", repeated, skipped)
 	})
 
-	// Section 13 decision table (every row 1 through 18 on the built server).
 	t.Run("section 13 decision table on the built server", func(t *testing.T) {
 		issuesPath := "/api/v2/issues"
 		paPath := "/api/v2/projects/" + corpus.PublicProject + "/issues"
@@ -1341,7 +1249,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			lists[route.path] = firstPage(t, member, route.path, "limit=40")
 		}
 
-		// Row 1: malformed value beside page_token or continuation=true, and on hidden private project.
 		for _, route := range routes {
 			requireRefusal(t, 1, "offset=x beside page_token on "+route.name, member,
 				route.path+"?offset=x&page_token="+lists[route.path].token.Encode(), http.StatusBadRequest, apicode.InvalidOffset)
@@ -1351,12 +1258,10 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		requireRefusal(t, 1, "offset=x beside page_token on hidden project", outsider,
 			pbPath+"?offset=x&page_token="+lists[paPath].token.Encode(), http.StatusBadRequest, apicode.InvalidOffset)
 
-		// Row 2: project route, project caller may not see, with/without token.
 		for _, q := range []string{"page_token=" + lists[paPath].token.Encode(), "continuation=true&limit=5", "limit=5"} {
 			requireRefusal(t, 2, "hidden project "+q, outsider, pbPath+"?"+q, http.StatusNotFound, apicode.ProjectNotFound)
 		}
 
-		// Row 3: changed_after with continuation=true, with page_token, with page_token and offset.
 		for _, route := range routes {
 			tok := lists[route.path].token.Encode()
 			requireRefusal(t, 3, "changed_after+continuation=true on "+route.name, member, route.path+"?changed_after=0&continuation=true", http.StatusBadRequest, apicode.InvalidQuery)
@@ -1364,7 +1269,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			requireRefusal(t, 3, "changed_after+page_token+offset on "+route.name, member, route.path+"?changed_after=0&page_token="+tok+"&offset=0", http.StatusBadRequest, apicode.InvalidQuery)
 		}
 
-		// Row 4: changed_after with continuation=false answers 200 cursor page and writes no row.
 		for _, route := range routes {
 			before := continuationTablesDigest(t, database)
 			target := route.path + "?changed_after=0&continuation=false&limit=5"
@@ -1381,7 +1285,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			}
 		}
 
-		// Row 5: offset=0 beside page_token; offset=5 beside continuation=true; offset beside invalid token.
 		for _, route := range routes {
 			tok := lists[route.path].token.Encode()
 			requireRefusal(t, 5, "offset=0+page_token on "+route.name, member, route.path+"?offset=0&page_token="+tok, http.StatusBadRequest, apicode.PageTokenOffset)
@@ -1389,7 +1292,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			requireRefusal(t, 5, "offset=0+bad token on "+route.name, member, route.path+"?offset=0&page_token=not-a-token", http.StatusBadRequest, apicode.PageTokenOffset)
 		}
 
-		// Row 6: not base64url, 28 bytes, version byte 2.
 		validEncoded := lists[issuesPath].token.Encode()
 		rawBytes, err := base64.RawURLEncoding.DecodeString(validEncoded)
 		if err != nil {
@@ -1407,9 +1309,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			}
 		}
 
-		// Row 7: forged past expiry against live row, then expire stored row, wait for the 1 s
-		// sweep to delete the row and its key rows, and assert 410 again. Capture the first 410
-		// with its User-Agent for the fixtures.
 		captured410 := false
 		for _, route := range routes {
 			list := firstPage(t, member, route.path, "limit=40")
@@ -1435,17 +1334,12 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			requireRefusal(t, 7, "forged past expiry after 1s sweep deleted row on "+route.name, member, forgedTarget, http.StatusGone, apicode.PageTokenExpired)
 		}
 
-		// Row 8: live expiry and id that names no row.
 		for _, route := range routes {
 			list := lists[route.path]
 			ghost := continuation.Token{ID: uuid.New(), Place: list.token.Place, Expires: list.token.Expires}
 			requireRefusal(t, 8, "unknown live id on "+route.name, member, continuationReplaceToken(t, list.target, list.token, ghost), http.StatusBadRequest, apicode.PageTokenInvalid)
 		}
 
-		// Row 9: hold the row FOR KEY SHARE on one connection while a second connection commits
-		// the non-key update moving expires_at into the past so the 1 s sweep's DELETE waits
-		// instead of turning the 410 into a 400; assert 410 with the first page's original token;
-		// then release the lock and wait for the 1 s sweep to delete the row and its key rows.
 		for _, route := range routes {
 			list := firstPage(t, member, route.path, "limit=40")
 			holdTx, err := database.Pool.Begin(ctx)
@@ -1465,7 +1359,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			waitSwept(t, list.token.ID)
 		}
 
-		// Row 10: token whose expiry is not its row's expires_at.
 		for _, route := range routes {
 			list := lists[route.path]
 			later := list.token
@@ -1473,13 +1366,11 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			requireRefusal(t, 10, "mismatched future expiry on "+route.name, member, continuationReplaceToken(t, list.target, list.token, later), http.StatusBadRequest, apicode.PageTokenInvalid)
 		}
 
-		// Row 11: another route's token and another project path's token, from their own caller.
 		issuesTok, paTok := lists[issuesPath].token.Encode(), lists[paPath].token.Encode()
 		requireRefusal(t, 11, "issues token on project route", member, paPath+"?limit=40&page_token="+issuesTok, http.StatusBadRequest, apicode.PageTokenInvalid)
 		requireRefusal(t, 11, "project token on issues route", member, issuesPath+"?limit=40&page_token="+paTok, http.StatusBadRequest, apicode.PageTokenInvalid)
 		requireRefusal(t, 11, "PA token on PB route", member, pbPath+"?limit=40&page_token="+paTok, http.StatusBadRequest, apicode.PageTokenInvalid)
 
-		// Row 12: place 0, place equal to total, place above total.
 		for _, route := range routes {
 			list := lists[route.path]
 			for _, place := range []uint32{0, uint32(list.total), uint32(list.total) + 1} {
@@ -1490,9 +1381,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			}
 		}
 
-		// Row 13: another owner's token answers PAGE_TOKEN_CALLER before its row's other fields are
-		// compared: as sent, with changed filters, on another route, and with a place at or past the
-		// list's total, so another caller learns nothing of the list, its total included.
 		for _, route := range routes {
 			list := lists[route.path]
 			requireRefusal(t, 13, "other owner on "+route.name, owner, list.target, http.StatusBadRequest, apicode.PageTokenCaller)
@@ -1506,8 +1394,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		}
 		requireRefusal(t, 13, "issues token on project route from another caller", owner, paPath+"?limit=40&page_token="+issuesTok, http.StatusBadRequest, apicode.PageTokenCaller)
 
-		// Row 14: another filter value, moved alone added, repeated key values in another order, and
-		// a sort the first page did not send.
 		for _, route := range routes {
 			tok := firstPage(t, member, route.path, "status=done&status=todo&limit=5").token.Encode()
 			for _, q := range []string{"status=done&status=backlog", "status=done&status=todo&moved=true", "status=todo&status=done", "status=done&status=todo&sort=rank"} {
@@ -1515,7 +1401,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			}
 		}
 
-		// Row 17: continuation=true beside page_token answers the same page without writing a row.
 		for _, route := range routes {
 			list := lists[route.path]
 			before := continuationTablesDigest(t, database)
@@ -1532,15 +1417,12 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			}
 		}
 
-		// Rows 15, 16 and 18: access loss between pages. No HTTP route writes project access, so
-		// this deletes member's person row of PB from project_access by SQL on database.Pool.
 		pbList := firstPage(t, member, pbPath, "limit=5")
 		allList := firstPage(t, member, issuesPath, "limit=3")
 		secondAns := sendAs(t, member, http.MethodGet, allList.target, "")
 		builtPage(t, "row 15 second page before access loss", secondAns)
 		thirdTarget, _ := continuationNextTarget(t, "row 15 second page before access loss", secondAns)
 
-		// Find an unread page of allList that holds none of PB's issues.
 		var keptKeys []string
 		rows, err := database.Pool.Query(ctx, `select keys from issue_continuation_keys where continuation_id = $1::uuid order by chunk`, allList.token.ID.String())
 		if err != nil {
@@ -1574,7 +1456,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			t.Fatalf("remove %s from %s access list: %v (%d rows)", member, corpus.PrivateProject, err, tag.RowsAffected())
 		}
 
-		// Row 15: next page, page with no PB issues, page already read, and next page again.
 		requireRefusal(t, 15, "next page after access loss", member, thirdTarget, http.StatusGone, apicode.PageTokenExpired)
 		elsewhereTok := continuation.Token{ID: allList.token.ID, Place: uint32(elsewhere), Expires: allList.token.Expires}
 		requireRefusal(t, 15, "page holding no PB issues after access loss", member,
@@ -1582,7 +1463,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		requireRefusal(t, 15, "already-read page after access loss", member, allList.target, http.StatusGone, apicode.PageTokenExpired)
 		requireRefusal(t, 15, "next page again later after access loss", member, thirdTarget, http.StatusGone, apicode.PageTokenExpired)
 
-		// Row 16: after 410, a new first page with continuation=true succeeds with a new continuation.
 		for _, route := range routes {
 			fresh := firstPage(t, member, route.path, "limit=3")
 			if fresh.token.ID == allList.token.ID {
@@ -1590,13 +1470,9 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			}
 		}
 
-		// Row 18: project route's token after losing that project answers 404 PROJECT_NOT_FOUND.
 		requireRefusal(t, 18, "project route token after losing project", member, pbList.target, http.StatusNotFound, apicode.ProjectNotFound)
 	})
 
-	// Capture the access-log lines of the 5 captured requests (first, later, last, 400, 410) from
-	// the built server's output and verify each carries continuation=first|later and no page_token
-	// value.
 	t.Run("capture access-log lines for first, later, last, 400 and 410", func(t *testing.T) {
 		wantField := []string{
 			"continuation=" + accesslog.ContinuationFirst,

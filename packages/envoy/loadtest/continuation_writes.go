@@ -31,12 +31,10 @@ import (
 )
 
 const (
-	writesWarmup      = 10
-	writesQuietWindow = 60 * time.Second
-	writesQuietTries  = 5
-	writesHTTPTimeout = 60 * time.Second
-	// The inspection of a phase of 1,000 creates decodes every block reference of its WAL, which
-	// can outlast the 60 s every other statement of the run is held to.
+	writesWarmup         = 10
+	writesQuietWindow    = 60 * time.Second
+	writesQuietTries     = 5
+	writesHTTPTimeout    = 60 * time.Second
 	writesInspectTimeout = "10min"
 	writesCleanupTimeout = 25 * time.Second
 
@@ -44,29 +42,17 @@ const (
 	writesGiB      = 1 << 30
 )
 
-// writesGate is the quiet gate before the first phase and after a quiet window a background write
-// disturbed. Its bound, which each quiet window is held to too, is the WAL records a second that a
-// quiet database may still write: the checkpointer's and the server's own background.
 var writesGate = walGate{Every: 10 * time.Second, Span: 30 * time.Second, Bound: 10, Limit: time.Hour}
 
-// writesSettle reads Dispatch's backends only once they have flushed their table counters: 12 s
-// after the last request, then 5 s apart until two readings agree, for at most 60 s more.
 var writesSettle = flushSettle{Flush: 12 * time.Second, Every: 5 * time.Second, Limit: 60 * time.Second}
 
 var writesKinds = []string{"append", "status", "close", "rank", "create"}
 
-// writesDailyRates is each kind's writes a day in production's access log and event log of
-// 2026-12-02T21:00:00Z to 2026-12-03T21:00:00Z.
 var writesDailyRates = map[string]int64{
-	// The issue events of every type but those below.
 	"append": 111557,
-	// 4,722 issue.updated events that changed the status, and 455 updates of other fields, each of
-	// which moves updated_at once as a status change does.
 	"status": 5177,
-	// issue.closed events.
-	"close": 334,
-	"rank":  15,
-	// The access log's 201 answers of POST /api/v1/issues.
+	"close":  334,
+	"rank":   15,
 	"create": 467,
 }
 
@@ -77,7 +63,6 @@ var writesTables = []string{"issues", "issue_list_times", "events"}
 var writesTableFields = [8]string{"n_tup_ins", "n_tup_upd", "n_tup_hot_upd", "n_tup_del",
 	"vacuum_count", "autovacuum_count", "analyze_count", "autoanalyze_count"}
 
-// pg_stat_checkpointer's counters.
 var writesCheckpointFields = []string{"num_timed", "num_requested", "num_done"}
 
 var (
@@ -128,8 +113,6 @@ select json_build_object(
                from pg_stat_user_tables s join pg_class c on c.oid = s.relid
               where s.relid in ('public.issues'::regclass, 'public.issue_list_times'::regclass, 'public.events'::regclass)))`
 
-// writesRecordsStatement is a WAL range's records from pg_walinspect's schema %[1]s, in all and by
-// record type; each relation's are readWALRelations'.
 const writesRecordsStatement = `
 with records as materialized (
   select * from %[1]s.pg_get_wal_records_info($1::text::pg_lsn, $2::text::pg_lsn)
@@ -166,7 +149,6 @@ select json_build_object(
 const writesTriggersStatement = `alter table public.issues %[1]s trigger issues_issue_list_times_insert;
 alter table public.issues %[1]s trigger issues_issue_list_times_update`
 
-// The "where true" keeps the parser from reading "on conflict" as a join's condition.
 const writesSyncStatement = `
 with synced as (
   insert into public.issue_list_times as side (key, updated_at, closed_at)
@@ -189,9 +171,6 @@ select json_build_object('issues', count(*) filter (where i.status = 'done' and 
   from public.issues i left join public.issue_list_times s using (key)
  where i.key = any($1::text[])`
 
-// writesCapabilitiesStatement answers one row naming each capability the write phases need that
-// the login lacks; continuation-run.sh's copy_preflight runs the same file before a copy's boot.
-//
 //go:embed continuation-writes-capabilities.sql
 var writesCapabilitiesStatement string
 
@@ -359,7 +338,6 @@ type writesRecordType struct {
 	FPIRecords      int64  `json:"fpi_records"`
 }
 
-// writesSnapshot keeps the statistics rows whole as evidence; numbers in them are json.Number.
 type writesSnapshot struct {
 	Label              string                    `json:"label"`
 	Epoch              float64                   `json:"epoch"`
@@ -599,8 +577,6 @@ func (s *writesMetaSide) options() map[string]string {
 	return options
 }
 
-// refusal is the first reason the database cannot be measured: the side table and its triggers
-// must be those the report reads.
 func (m *writesMeta) refusal() error {
 	if !writesProductionLocale(m.LCCollate) || !writesProductionLocale(m.LCCtype) || m.LocaleProvider != "c" {
 		return errors.New("measurement requires libc en_US.UTF-8 collation and character classification")
@@ -623,14 +599,10 @@ func (m *writesMeta) refusal() error {
 	return nil
 }
 
-// writesProductionLocale says whether name is production's locale, en_US.UTF-8, in any spelling of
-// its encoding (en_US.UTF8, en_US.utf8): a copy keeps the name the server that made it wrote.
 func writesProductionLocale(name string) bool {
 	return strings.EqualFold(strings.ReplaceAll(name, "-", ""), "en_US.utf8")
 }
 
-// writesPhaseFigures is one phase's figures; p50, p95 and p99 are nearest-rank over its measured
-// writes.
 type writesPhaseFigures struct {
 	Phase             string  `json:"phase"`
 	Writes            int     `json:"writes"`
@@ -673,8 +645,6 @@ type writesReport struct {
 	DailyBytes float64            `json:"side_wal_bytes_a_day_at_ten_times"`
 }
 
-// reportWrites fills in each kind's side WAL a write, its share of the phase's WAL and its bytes a
-// day at ten times production's writes, and sums the days over the kinds. It judges nothing.
 func reportWrites(kinds []writesKindReport) writesReport {
 	var r writesReport
 	for _, k := range kinds {
@@ -692,8 +662,6 @@ func reportWrites(kinds []writesKindReport) writesReport {
 	return r
 }
 
-// writeWritesReport writes the report as Markdown: the kinds' latencies, the side table's WAL, and
-// last the line `continuation-writes: done`.
 func writeWritesReport(w io.Writer, r writesReport) error {
 	var b strings.Builder
 	b.WriteString("Each cell is p50 / p95 / p99 in ms, by nearest rank over the phase's measured writes.\n\n")
@@ -761,16 +729,6 @@ type continuationWrites struct {
 	summary writesSummary
 }
 
-// runContinuationWrites is `loadgen continuation-writes`: 1,000 writes of each kind (an event
-// append, a status change that does not close, a close, a rank change, a create) as person-0 on
-// issues of one project, one at a time, in three phases each, without the triggers of
-// issue_list_times, with them, and without them again, each after a CHECKPOINT and a quiet window;
-// the WAL of each phase by relation from pg_walinspect, kept by a temporary physical slot that the
-// run's session owns, so the WAL goes free with that session even where cleanup cannot run; and the
-// report of each kind's latencies and of the side table's WAL, which judges nothing. It exits with an
-// error only on a harness failure, and prints `continuation-writes: done` last on success. On every
-// way out, a TERM or an INT among them, it puts the triggers, the side table's autovacuum and its
-// rows back through fresh sessions within writesCleanupTimeout.
 func runContinuationWrites(args []string) error {
 	fs := flag.NewFlagSet("continuation-writes", flag.ExitOnError)
 	base := fs.String("url", "", "Dispatch's base URL on this machine's loopback, written to as person-0 (X-Dispatch-User)")
@@ -811,7 +769,6 @@ func runContinuationWrites(args []string) error {
 	} else if len(entries) > 0 {
 		return fmt.Errorf("-out %s is not empty: it would mix this run's evidence with an earlier run's", *out)
 	}
-	// pgx takes PGOPTIONS from the environment; the run's sessions hold only the settings it gives them.
 	if err := os.Unsetenv("PGOPTIONS"); err != nil {
 		return err
 	}
@@ -850,8 +807,6 @@ func runContinuationWrites(args []string) error {
 	return w.run(ctx)
 }
 
-// writesURLSecrets is dsn and the password it gives, decoded and escaped as a URL's user
-// information or query holds it, which nothing the run writes may hold.
 func writesURLSecrets(dsn string) ([]string, error) {
 	config, ok := parsePG(dsn)
 	if !ok || strings.ContainsAny(dsn, "\r\n") {
@@ -890,7 +845,6 @@ func (w *continuationWrites) cleanValue(v any) any {
 	return v
 }
 
-// cleanJSON is v as JSON with every string redacted.
 func (w *continuationWrites) cleanJSON(v any, indent bool) ([]byte, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -912,8 +866,6 @@ func (w *continuationWrites) cleanJSON(v any, indent bool) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// writesDecodeJSON decodes the one JSON value b holds, its numbers as json.Number where v leaves
-// their type open.
 func writesDecodeJSON(b []byte, v any) error {
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.UseNumber()
@@ -926,8 +878,6 @@ func writesDecodeJSON(b []byte, v any) error {
 	return nil
 }
 
-// keepFileErr keeps the first failure to write evidence, which persist answers: a run whose
-// evidence is incomplete is a harness failure.
 func (w *continuationWrites) keepFileErr(name string, err error) {
 	if err != nil && w.fileErr == nil {
 		w.fileErr = fmt.Errorf("write %s: %w", filepath.Join(w.out, name), err)
@@ -969,7 +919,6 @@ func (w *continuationWrites) persist() error {
 
 func writesEpoch(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }
 
-// A cancelled statement can close its session, so restoration uses fresh connections.
 func (w *continuationWrites) connect(ctx context.Context) (*pgx.Conn, error) {
 	config, err := pgx.ParseConfig(w.dsn)
 	if err != nil {
@@ -983,9 +932,6 @@ func (w *continuationWrites) connect(ctx context.Context) (*pgx.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connect to the Postgres -pg-file names: %s", w.redact(err.Error()))
 	}
-	// The before-boot credits of continuation-writes-capabilities.sql are copy_preflight's alone: a
-	// value of continuation.preflight that a role, database or URL option gives the session must
-	// credit nothing after the boot, so the session sets its own.
 	if _, err := conn.Exec(ctx, "set continuation.preflight = 'after-boot'"); err != nil {
 		_ = conn.Close(ctx)
 		return nil, fmt.Errorf("set continuation.preflight on the Postgres -pg-file names: %s", w.redact(err.Error()))
@@ -993,8 +939,6 @@ func (w *continuationWrites) connect(ctx context.Context) (*pgx.Conn, error) {
 	return conn, nil
 }
 
-// sql runs one labelled statement through run and keeps its time, its JSON answer or its error in
-// sql.jsonl.
 func (w *continuationWrites) sql(ctx context.Context, label string, run func(ctx context.Context) ([]byte, error)) ([]byte, error) {
 	w.sqlNumber++
 	started := time.Now()
@@ -1148,7 +1092,6 @@ func (w *continuationWrites) setup(ctx context.Context) error {
 	if v, ok := meta.Side.options()["autovacuum_enabled"]; ok {
 		w.originalAutovacuum = &v
 	}
-	// Session ownership releases retained WAL even if the process cannot run cleanup.
 	var slot any
 	if err := w.sqlJSON(ctx, "retain-wal", "select to_json(s) from pg_create_physical_replication_slot($1::text::name, true, true) s", &slot, w.slot); err != nil {
 		return err
@@ -1156,7 +1099,6 @@ func (w *continuationWrites) setup(ctx context.Context) error {
 	w.slotCreated = true
 	w.summary.OwnedReplicationSlot = w.slot
 	w.summary.WALSource = "pg_walinspect exact before-to-stable LSN ranges, retained by one connection-owned temporary physical slot"
-	// An autovacuum of the side table inside a phase would be charged to that phase's writes.
 	if w.originalAutovacuum == nil || *w.originalAutovacuum != "false" {
 		w.autovacuumChanged = true
 		if err := w.exec(ctx, "side-autovacuum-off", "alter table public.issue_list_times set (autovacuum_enabled = false)"); err != nil {
@@ -1207,7 +1149,6 @@ func (w *continuationWrites) snapshot(ctx context.Context, label string) (*write
 	return s, nil
 }
 
-// settled waits until Dispatch's backends have flushed their table counters (writesSettle).
 func (w *continuationWrites) settled(ctx context.Context, label string) (*writesSnapshot, *writesStable, error) {
 	stopped := w.clock.Now()
 	w.event("idle_for_http_backend_statistics", map[string]any{"label": label, "minimum_seconds": writesSettle.Flush.Seconds()})
@@ -1248,8 +1189,6 @@ func (w *continuationWrites) walQuiet(ctx context.Context) error {
 	return nil
 }
 
-// inspect reads the WAL from before to after with pg_walinspect: its records in all and by record
-// type, and by relation (readWALRelations), in one transaction under writesInspectTimeout.
 func (w *continuationWrites) inspect(ctx context.Context, label string, before, after *writesSnapshot) (*writesInspection, error) {
 	data := &writesInspection{ByRecordType: []writesRecordType{}, ByRelation: []walRelation{}}
 	if before.LSN != after.LSN {
@@ -1295,8 +1234,6 @@ func (w *continuationWrites) selectedState(ctx context.Context, label string) (*
 	return &s, nil
 }
 
-// target is the key of the issue a write of kind changes: the pick's Append issue for an append,
-// its Status issue for a status change and its Rank issue for a rank change.
 func (w *continuationWrites) target(kind string) string {
 	switch kind {
 	case "append":
@@ -1343,8 +1280,6 @@ func (w *continuationWrites) writeKind(ctx context.Context, phase, stage, kind s
 	return w.send(ctx, phase, stage, kind, index, method, path, payload)
 }
 
-// send sends one write and keeps it in http.jsonl, its latency from the request to the answer's
-// last byte, whatever its outcome.
 func (w *continuationWrites) send(ctx context.Context, phase, stage, kind string, index int, method, path string, payload map[string]any) (*writesHTTPEntry, error) {
 	w.httpNumber++
 	entry := &writesHTTPEntry{RequestNumber: w.httpNumber, Phase: phase, Stage: stage, Kind: kind, Index: index,
@@ -1371,8 +1306,6 @@ func (w *continuationWrites) send(ctx context.Context, phase, stage, kind string
 	return entry, nil
 }
 
-// exchange sends entry's request as person-0 (api.call) and keeps its status, its latency from the
-// request to the answer's last byte, and its answer.
 func (w *continuationWrites) exchange(ctx context.Context, entry *writesHTTPEntry) error {
 	res := w.api.call(ctx, entry.Method, entry.Path, who{person: "person-0"}, entry.Request)
 	entry.latency, entry.Status = time.Duration(res.end-res.start), res.status
@@ -1397,8 +1330,6 @@ func (w *continuationWrites) exchange(ctx context.Context, entry *writesHTTPEntr
 	return nil
 }
 
-// checkAnswer refuses an answer that does not prove the write it answers: a new comment, a new
-// issue of the project, a newly closed issue, or a change of the target issue's status or rank.
 func (w *continuationWrites) checkAnswer(kind, stage, path string, payload, answer map[string]any) error {
 	same := reflect.DeepEqual
 	switch kind {
@@ -1477,9 +1408,6 @@ func (w *continuationWrites) setTriggers(ctx context.Context, tx pgx.Tx, enabled
 	return err
 }
 
-// prepare puts the phase's arm in place outside the measured range: the triggers off while status
-// and rank go back to where every arm starts, then the triggers as the phase has them with the side
-// table synchronized in one transaction, and the warm-up.
 func (w *continuationWrites) prepare(ctx context.Context, phase, kind string, enabled bool) error {
 	w.event("prepare_arm", map[string]any{"phase": phase, "kind": kind, "trigger": enabled})
 	if err := w.exec(ctx, "trigger-off", fmt.Sprintf(writesTriggersStatement, "disable")); err != nil {
@@ -1522,8 +1450,6 @@ func (w *continuationWrites) prepare(ctx context.Context, phase, kind string, en
 	return nil
 }
 
-// quietWindow checkpoints and then watches the database for writesQuietWindow, until a window
-// writes at most writesGate's bound of WAL records a second and moves no table counter.
 func (w *continuationWrites) quietWindow(ctx context.Context, p *writesPhase) error {
 	for attempt := 1; ; attempt++ {
 		if err := w.exec(ctx, fmt.Sprintf("%s-checkpoint-%d", p.Phase, attempt), "checkpoint"); err != nil {
@@ -1559,8 +1485,6 @@ func (w *continuationWrites) quietWindow(ctx context.Context, p *writesPhase) er
 			p.Quiet = &writesQuiet{PgStatWAL: quiet, Exact: exact}
 			return nil
 		}
-		// Autovacuum of the rows the previous arm changed, or a periodic server pass, can land in
-		// the window; that background would be charged to this arm's writes, so wait it out.
 		if err := w.persist(); err != nil {
 			return err
 		}
@@ -1675,7 +1599,6 @@ func (w *continuationWrites) measure(ctx context.Context, ordinal int, kind stri
 	return failure
 }
 
-// recordLatencies keeps the latencies of every measured attempt, refusals among them.
 func (w *continuationWrites) recordLatencies(p *writesPhase, successes []*writesHTTPEntry) {
 	p.HTTP.StatusCounts = map[string]int{}
 	p.latencies = nil
@@ -1709,7 +1632,6 @@ func (w *continuationWrites) recordLatencies(p *writesPhase, successes []*writes
 	}
 }
 
-// writesWALPerWrite is raw over n writes, and raw less the background's rate over raw's span.
 func writesWALPerWrite(raw, background map[string]float64, rawSpan, backgroundSpan float64, n int) (plain, corrected map[string]float64) {
 	plain, corrected = map[string]float64{}, map[string]float64{}
 	for field, value := range raw {
@@ -1719,8 +1641,6 @@ func writesWALPerWrite(raw, background map[string]float64, rawSpan, backgroundSp
 	return plain, corrected
 }
 
-// walOfTable sums the records and bytes of the rows whose owning table is table: its heap, its
-// indexes, its TOAST table and the TOAST table's index.
 func walOfTable(rows []walRelation, table string) (records, bytes int64) {
 	for _, r := range rows {
 		if r.OwningTable != nil && *r.OwningTable == table {
@@ -1731,7 +1651,6 @@ func walOfTable(rows []walRelation, table string) (records, bytes int64) {
 	return records, bytes
 }
 
-// validate refuses a phase whose database does not hold what its successful writes say they did.
 func (w *continuationWrites) validate(ctx context.Context, p *writesPhase, successes []*writesHTTPEntry) error {
 	n := len(successes)
 	switch p.Kind {
@@ -1869,7 +1788,6 @@ func (w *continuationWrites) cleanup() {
 		closeCtx, closeCancel := context.WithTimeout(ctx, time.Second)
 		_ = w.conn.Close(closeCtx)
 		closeCancel()
-		// pgx can still be cancelling asynchronously after marking a connection closed.
 		_ = w.conn.PgConn().Conn().Close()
 	}
 	type action struct {
@@ -1895,10 +1813,8 @@ func (w *continuationWrites) cleanup() {
 		}})
 	}
 	if w.triggerAttempted {
-		// Commit trigger restoration before a full-table repair that can fail or time out.
 		actions = append(actions, action{"synchronize-side-rows", 10 * time.Second, func(ctx context.Context, conn *pgx.Conn) error {
 			return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-				// Without this lock a trigger can write a newer row than the repair's snapshot.
 				if _, err := tx.Exec(ctx, "lock table public.issues in share row exclusive mode"); err != nil {
 					return err
 				}

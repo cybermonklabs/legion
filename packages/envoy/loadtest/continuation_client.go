@@ -13,35 +13,26 @@ import (
 	"time"
 )
 
-// continuationList is one list the cost run times: GET /api/v2/issues, whose name is "issues", or
-// GET /api/v2/projects/{key}/issues of one project, whose name is continuationProjectName.
 type continuationList struct {
 	Name    string `json:"name"`
 	Path    string `json:"path"`
 	Project string `json:"project,omitempty"`
 }
 
-// continuationIssues is the largest list, every issue the caller sees.
 var continuationIssues = continuationList{Name: "issues", Path: "/api/v2/issues"}
 
-// newContinuationProjectList is the list of project key.
 func newContinuationProjectList(key string) continuationList {
 	return continuationList{Name: continuationProjectName, Path: "/api/v2/projects/" + url.PathEscape(key) + "/issues", Project: key}
 }
 
-// firstTarget is the target of the list's first page that keeps the list.
 func (l continuationList) firstTarget() string {
 	return l.Path + "?limit=" + strconv.Itoa(continuationLimit) + "&continuation=true"
 }
 
-// rankFirstTarget is firstTarget in the one board order, sort=rank.
 func (l continuationList) rankFirstTarget() string {
 	return l.firstTarget() + "&sort=rank"
 }
 
-// continuationClient sends the cost run's requests, one at a time, as one caller: each with that
-// caller's bearer (none where token is empty) and with its form as its User-Agent. afterEach,
-// where set, runs after each answered request with the count sent so far.
 type continuationClient struct {
 	base      string
 	token     string
@@ -50,10 +41,8 @@ type continuationClient struct {
 	afterEach func(ctx context.Context, sent int) error
 }
 
-// continuationClientTimeout is the most a request of the cost run waits for its answer.
 const continuationClientTimeout = 2 * time.Minute
 
-// newContinuationClient is a client of the Dispatch at base, whose pages share connections.
 func newContinuationClient(base, token string) *continuationClient {
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &continuationClient{
@@ -62,8 +51,6 @@ func newContinuationClient(base, token string) *continuationClient {
 	}
 }
 
-// continuationPage is one answer of a list's route: its status; a 200's total, keys and rel="next"
-// target; a refusal's code.
 type continuationPage struct {
 	Status int
 	Total  int
@@ -72,7 +59,6 @@ type continuationPage struct {
 	Code   string
 }
 
-// answer is the page's status as a report names it: the status, and a refusal's code.
 func (p continuationPage) answer() string {
 	if p.Code == "" {
 		return strconv.Itoa(p.Status)
@@ -80,9 +66,6 @@ func (p continuationPage) answer() string {
 	return strconv.Itoa(p.Status) + " " + p.Code
 }
 
-// get sends one GET of target, a path-absolute reference sent as it is, so a link's target reaches
-// the server unchanged, as form. No error it answers names target, whose page_token is the
-// caller's to keep: it names the form.
 func (c *continuationClient) get(ctx context.Context, target, form string) (continuationPage, error) {
 	var page continuationPage
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+target, nil)
@@ -126,7 +109,6 @@ func (c *continuationClient) get(ctx context.Context, target, form string) (cont
 		var refusal struct {
 			Code string `json:"code"`
 		}
-		// A body that is no refusal leaves the code empty, and the status says what there is.
 		_ = json.Unmarshal(body, &refusal)
 		page.Code = refusal.Code
 	}
@@ -139,9 +121,6 @@ func (c *continuationClient) get(ctx context.Context, target, form string) (cont
 	return page, nil
 }
 
-// nextLink is the target of the rel="next" link among h's Link values, "" where none names it.
-// Each value is a comma-separated list of `<target>; param; ...` (RFC 8288), and a value another
-// layer added beside the list's own is passed over.
 func nextLink(h http.Header) string {
 	for _, value := range h.Values("Link") {
 		rest := strings.TrimSpace(value)
@@ -171,9 +150,6 @@ func nextLink(h http.Header) string {
 	return ""
 }
 
-// continuationWalk is a walk of one continued list to its end: the first page's total, every key
-// in the order the pages answered them, the pages read, and the targets of the second page and of
-// the last ("" where the first page is the last).
 type continuationWalk struct {
 	Total  int
 	Keys   []string
@@ -182,7 +158,6 @@ type continuationWalk struct {
 	Last   string
 }
 
-// Counter measurements need a complete fresh walk so an early end cannot stand in for the last page.
 func (w continuationWalk) complete(expected int) error {
 	if w.Total != expected {
 		return fmt.Errorf("the walk read a total of %d, expected %d", w.Total, expected)
@@ -203,9 +178,6 @@ func (w continuationWalk) complete(expected int) error {
 	return nil
 }
 
-// walk reads a list from first, the target of its first page, by each page's rel="next" link to
-// the page that carries none, every page sent as form. A page other than 200 ends the walk with an
-// error naming its place and answer, and so does a walk of more pages than its total has keys.
 func (c *continuationClient) walk(ctx context.Context, first, form string) (continuationWalk, error) {
 	var w continuationWalk
 	for target := first; ; {
@@ -237,16 +209,11 @@ func (c *continuationClient) walk(ctx context.Context, first, form string) (cont
 	}
 }
 
-// continuationMade is one continuation a first page made: when its request was sent, and the
-// target of its second page.
 type continuationMade struct {
 	at     time.Time
 	second string
 }
 
-// firstPages sends continuationRequests first pages of list with continuation=true, each to target
-// (firstTarget, or rankFirstTarget), as form, and answers the continuations they made; a run of
-// them that made none is an error.
 func (c *continuationClient) firstPages(ctx context.Context, list continuationList, target, form string) ([]continuationMade, error) {
 	var made []continuationMade
 	for range continuationRequests {

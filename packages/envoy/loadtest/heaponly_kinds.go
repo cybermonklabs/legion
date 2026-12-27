@@ -20,41 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// The kinds phase of c-heap-only (job/issue-list-run.sh, heap_only_kinds): with no load, each kind
-// of write alone through Dispatch's HTTP API, one kind after another, so that c-heap-only's judge
-// tells their rows apart and its report their WAL. The script states the phase's bounds with their
-// reasons and hands them to `loadgen heap-only-kinds`, which runs the kinds protocol (kinds.go):
-// the pick of the issues, the quiet gate, a quiet window with no request, then each kind between
-// its reading before and its reading once its row counts settle, and with pg_walinspect each
-// phase's records. It writes the files the script's kinds_summary reads, in its -out: meta.json,
-// settle.jsonl (the quiet gate's readings), readings.jsonl (each phase's reading before it and
-// after it), after.jsonl (each kind's readings after its driver stopped), each reading with its
-// row counts (row_counts), writes.tsv and refused.txt (each write, and each one not answered 2xx
-// with the start of its answer) and walstats.jsonl.
-
-// heapOnlyWriteKinds are the phase's kinds of write in their order, each sent as the person -person
-// names in Dispatch's identity header, as the mix's writes by a person are (events.go, writer.do:
-// X-Dispatch-User, person-N), with no idempotency key, as they send none:
-//
-//	append  POST /api/v1/issues/{key}/comments {body}, a comment on the pick's Append issue: an
-//	        event append and its update of issues.
-//	create  POST /api/v1/issues {project, title}, an issue of the project titled "Kinds create"
-//	        and a word of letters of its own (kindsWord).
-//	status  PATCH /api/v1/issues/{key} {status}, the pick's Status issue from its status to the
-//	        other of todo and backlog and back, so each write changes it.
-//	rank    PATCH /api/v1/issues/{key} {rank: {after}} and then {rank: {before}}, the pick's Rank
-//	        issue after its Anchor and then before it, the request the web app's board sends for a
-//	        move (packages/dispatch/web, board-model.ts, moveIssue).
 var heapOnlyWriteKinds = []string{"append", "create", "status", "rank"}
 
-// heapOnlyKindsText is an append's comment, of about the length of the mix's (30 words).
 const heapOnlyKindsText = "The kinds phase writes this comment to read the write-ahead log of one event append and of its update of the issue row, alone, while Dispatch and Postgres carry no other load at all."
 
-// heapOnlyReadingStatement is one reading of the phase $1 at $2 (before, after, or a reading of
-// the gate): pg_stat_wal and the WAL location; the rows inserted, updated and HOT-updated
-// (n_tup_ins, n_tup_upd, n_tup_hot_upd) and the autovacuum and autoanalyze counts and time of
-// issues and of issue_last_event (null for a build without it); and the rows inserted into events.
-// Maintenance counters on either table do not identify the process that emitted WAL.
 const heapOnlyReadingStatement = `
 select json_build_object('phase', $1::text, 'when', $2::text, 'at', c.t, 'epoch', extract(epoch from c.t),
     'lsn', pg_current_wal_lsn()::text, 'records', w.wal_records, 'fpi', w.wal_fpi, 'bytes', w.wal_bytes,
@@ -70,9 +39,6 @@ select json_build_object('phase', $1::text, 'when', $2::text, 'at', c.t, 'epoch'
   from (select clock_timestamp() as t) c, pg_stat_wal w, pg_stat_user_tables s
  where s.relid = 'public.issues'::regclass`
 
-// heapOnlyWALStatsStatement is a phase's records from $1 to $2 by record type and by resource
-// manager (pg_get_wal_stats of pg_walinspect's schema %[1]s); its records by relation are
-// readWALRelations'.
 const heapOnlyWALStatsStatement = `
 select json_build_object(
   'by_record_type', (select coalesce(json_agg(json_build_object('record_type', "resource_manager/record_type", 'count', count,
@@ -86,8 +52,6 @@ const heapOnlyWalinspectSchemaStatement = `
 select coalesce((select n.nspname::text from pg_extension e join pg_namespace n on n.oid = e.extnamespace
                   where e.extname = 'pg_walinspect'), '')`
 
-// heapOnlyReading is the part of a reading (heapOnlyReadingStatement) the phase reads, and the line
-// the phase's files keep: the reading as the database wrote it, with its row counts (row_counts).
 type heapOnlyReading struct {
 	Epoch          float64           `json:"epoch"`
 	LSN            string            `json:"lsn"`
@@ -107,10 +71,6 @@ type heapOnlyRowsRead struct {
 	NTupHotUpd int64 `json:"n_tup_hot_upd"`
 }
 
-// heapOnlyRowCounts are the row counts of a reading that c-heap-only judges: the inserts, updates
-// and HOT updates of issues and of issue_last_event (null for a build without it) and the inserts
-// of events. Each reading's line carries them as row_counts, so the settle and the script's
-// kinds_summary read one definition.
 type heapOnlyRowCounts struct {
 	Issues         [3]int64  `json:"issues"`
 	Events         int64     `json:"events"`
@@ -137,9 +97,6 @@ func (c heapOnlyRowCounts) String() string {
 	return string(b)
 }
 
-// heapOnlyRelation is a relation's records of one record type as the phase's walstats.jsonl gives
-// them (by_relation), from a row of readWALRelations: its table is the table that owns it, and its
-// record type the resource manager's and the type's names, "Heap/HOT_UPDATE".
 type heapOnlyRelation struct {
 	Reltablespace int64   `json:"reltablespace"`
 	Reldatabase   int64   `json:"reldatabase"`
@@ -163,8 +120,6 @@ func heapOnlyRelations(rows []walRelation) []heapOnlyRelation {
 	return relations
 }
 
-// heapOnlyKindsMeta is meta.json: the phase's person, writes and bounds, whether pg_walinspect reads
-// it, the tables the script turned autovacuum off on, and each kind's request and issues.
 type heapOnlyKindsMeta struct {
 	Person string `json:"person"`
 	Writes int    `json:"writes"`
@@ -224,7 +179,6 @@ type heapOnlyKindsPhase struct {
 
 var heapOnlyKindsFiles = []string{"settle.jsonl", "readings.jsonl", "after.jsonl", "writes.tsv", "refused.txt", "walstats.jsonl"}
 
-// run runs the phase into k.dir, each of its files written anew.
 func (k *heapOnlyKindsPhase) run(ctx context.Context) error {
 	for _, name := range heapOnlyKindsFiles {
 		if err := os.WriteFile(filepath.Join(k.dir, name), nil, 0o644); err != nil {
@@ -290,9 +244,6 @@ func (k *heapOnlyKindsPhase) run(ctx context.Context) error {
 	return nil
 }
 
-// measure writes kind k.writes times between its reading before and, once its row counts settle,
-// its reading after: the second of the last two readings, each of which after.jsonl keeps, after
-// the line that notes when its driver stopped.
 func (k *heapOnlyKindsPhase) measure(ctx context.Context, kind string) error {
 	if err := k.readRange(ctx, kind, "before", "readings.jsonl"); err != nil {
 		return err
@@ -338,14 +289,10 @@ func (k *heapOnlyKindsPhase) read(ctx context.Context, phase, when, name string)
 	if err != nil {
 		return r, err
 	}
-	// row_counts goes inside the object the database built, before its closing brace, so the
-	// line keeps the reading as the database wrote it.
 	r.raw = slices.Concat(raw[:end], []byte(`, "row_counts" : `), counts, raw[end:])
 	return r, k.appendLine(name, r.raw)
 }
 
-// readRange reads phase at when into the file name and keeps its LSN as the start or the end of
-// the phase's range.
 func (k *heapOnlyKindsPhase) readRange(ctx context.Context, phase, when, name string) error {
 	r, err := k.read(ctx, phase, when, name)
 	if err != nil {
@@ -362,11 +309,6 @@ func (k *heapOnlyKindsPhase) readRange(ctx context.Context, phase, when, name st
 	return nil
 }
 
-// write sends the i-th write (from 0) of kind (heapOnlyWriteKinds) and appends
-// "KIND<TAB>I<TAB>STATUS<TAB>SECONDS" to writes.tsv, and a write not answered 2xx with the start of
-// its answer to refused.txt. A write whose request or answer failed in transport is STATUS 000
-// with the error in refused.txt, and the phase goes on: the script fails the run on any write not
-// answered 2xx once the phase has read every kind's evidence.
 func (k *heapOnlyKindsPhase) write(ctx context.Context, kind string, i int) error {
 	method, path := http.MethodPost, ""
 	var body map[string]any
@@ -398,9 +340,6 @@ func (k *heapOnlyKindsPhase) write(ctx context.Context, kind string, i int) erro
 	return k.appendText("refused.txt", fmt.Sprintf("%s write %d: %03d %s\n", kind, i+1, status, bytes.ReplaceAll(said, []byte("\n"), []byte(" "))))
 }
 
-// walStats appends phase's records from its reading before to its reading after to
-// walstats.jsonl: by record type and by resource manager (heapOnlyWALStatsStatement) and by
-// relation (readWALRelations).
 func (k *heapOnlyKindsPhase) walStats(ctx context.Context, phase string) error {
 	r := k.ranges[phase]
 	if r == nil || r[0] == "" || r[1] == "" {
@@ -466,8 +405,6 @@ func (k *heapOnlyKindsPhase) appendText(name, text string) error {
 	return errors.Join(err, f.Close())
 }
 
-// runHeapOnlyKinds is `loadgen heap-only-kinds`: c-heap-only's kinds phase (the comment at the top
-// of this file) against the Dispatch at -url on its database, with the bounds the script gives.
 func runHeapOnlyKinds(args []string) error {
 	fs := flag.NewFlagSet("heap-only-kinds", flag.ExitOnError)
 	base := fs.String("url", "", "Dispatch's base URL on this machine's loopback")

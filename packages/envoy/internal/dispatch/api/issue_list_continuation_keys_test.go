@@ -21,13 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
 
-// keptKeysListSize is the count of the generated list
-// TestTheKeyRowsOfAListPastTwentyThousandKeysHoldEachKeyInItsPlace keeps: two whole top-level
-// slices of issueContinuationWrite's cut (20,000 keys each), then one whole middle cut (2,500) and
-// 130 keys more, so its last key row is a short one.
 const keptKeysListSize = 2*80*continuation.ChunkSize + 10*continuation.ChunkSize + 130
 
-// keptKeysEnds names the first and the last of keys, for a failure that cannot print thousands.
 func keptKeysEnds(keys []string) string {
 	if len(keys) == 0 {
 		return "no key"
@@ -58,8 +53,6 @@ func TestTheKeyRowsOfAListPastTwentyThousandKeysHoldEachKeyInItsPlace(t *testing
 	for place := range list {
 		list[place] = fmt.Sprintf("KEEP-%06d", place+1)
 	}
-	// Every generated key shares the status, rank and created_at the status order reads first, so
-	// the list's order is its keys' own, which zero-padding makes their numbers' order.
 	param := nextParameters(0)
 	limit := param()
 	text := `with ` + issueContinuedFiltered(`generate_series(1, `+strconv.Itoa(keptKeysListSize)+`) as n`, "",
@@ -146,7 +139,6 @@ func TestAFirstPageOfExactlyItsLimitKeepsNothingAndOneMoreKeepsTheList(t *testin
 	send := signedInAs(handler, issuelistseed.Login(1))
 	projectPath := "/api/v2/projects/" + corpus.LargestProject + "/issues"
 
-	// readWhole is the list of path and query, read without continuation in one page of 250.
 	readWhole := func(t *testing.T, path string, query url.Values) []string {
 		t.Helper()
 		query = maps.Clone(query)
@@ -316,7 +308,6 @@ func TestALaterPageWhoseKeptIssueIsGoneAnswersThatItsListLostIt(t *testing.T) {
 		t.Fatalf("the second page before the delete: status=%d body=%s", before.Code, before.Body.String())
 	}
 	keys := pageKeys(decodeV2IssueListPage(t, before))
-	// An issue's parent_key does not cascade, so the deleted issue is one no issue hangs under.
 	var gone string
 	if err := database.Pool.QueryRow(ctx, `
 		select i.key from issues i
@@ -324,7 +315,6 @@ func TestALaterPageWhoseKeptIssueIsGoneAnswersThatItsListLostIt(t *testing.T) {
 		order by array_position($1::text[], i.key) limit 1`, keys).Scan(&gone); err != nil {
 		t.Fatalf("choose an issue of the second page %v that no issue hangs under: %v", keys, err)
 	}
-	// Neither an issue's events nor its pins cascade from its delete.
 	if err := pgx.BeginTxFunc(ctx, database.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		for _, statement := range []string{
 			`delete from events where issue_key = $1`,

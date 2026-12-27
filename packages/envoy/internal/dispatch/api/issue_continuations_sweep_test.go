@@ -8,16 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The sweep of the continued issue lists (sweepIssueContinuations): each pass of the maintenance
-// sweep deletes the continuations whose expires_at is at or before the database's now(), at most
-// 1,000 a pass, the oldest expires_at first, and the cascade deletes their key rows
-// (dispatch://INFRA-7641/spec, "Expiry").
-
-// seedIssueContinuations writes count continuations of GET /api/v2/issues into database, as a
-// first page with continuation=true keeps one: each of 251 keys in two key rows, of 250 keys and of
-// one, created 15 minutes before it expires, and the nth (from 0) expiring n seconds before now()
-// plus expiresIn on the database's clock, an interval Postgres reads ("-1 second", "15 minutes").
-// It answers their ids, the oldest expires_at first.
 func seedIssueContinuations(t *testing.T, database *store.Store, count int, expiresIn string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -53,9 +43,6 @@ func seedIssueContinuations(t *testing.T, database *store.Store, count int, expi
 	return ids
 }
 
-// requireIssueContinuationsLeft fails unless database holds the continuations of kept alone, in
-// that order, the oldest expires_at first, each with its two key rows, and no key row of a
-// continuation of gone.
 func requireIssueContinuationsLeft(t *testing.T, database *store.Store, label string, kept, gone []string) {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `

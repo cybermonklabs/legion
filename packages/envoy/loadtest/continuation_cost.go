@@ -24,11 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 )
 
-// continuationTimed is what the timed phases of one list read of it: its total and the pages of
-// its walk, the readings of pg_stat_wal before and after its first pages (zero where the phases
-// read none), how many of its timed first pages made a continuation, counted before any renewal,
-// and the phases whose continuations were made again because the database went quiet too late in
-// their life.
 type continuationTimed struct {
 	Total   int           `json:"total"`
 	Pages   int           `json:"pages"`
@@ -37,14 +32,10 @@ type continuationTimed struct {
 	Renewed []string      `json:"renewed,omitempty"`
 }
 
-// continuationLatestStart is the latest a timed phase that reads a continuation made at made may
-// start and still end inside its life: continuationPhaseReserve before it expires.
 func continuationLatestStart(made time.Time) time.Time {
 	return made.Add(continuation.Life - continuationPhaseReserve)
 }
 
-// quietAt waits through quiet before phase, where it is set, and answers when the database was
-// found quiet; where it is not set, now.
 func quietAt(ctx context.Context, quiet func(ctx context.Context, phase string) (time.Time, error), phase string) (time.Time, error) {
 	if quiet == nil {
 		return time.Now(), nil
@@ -52,23 +43,6 @@ func quietAt(ctx context.Context, quiet func(ctx context.Context, phase string) 
 	return quiet(ctx, phase)
 }
 
-// timeContinuationList runs the timed phases of list, one request at a time (README.md, "The
-// continuation cost run in a Job"): continuationRequests first pages with continuation=true (form
-// first-<list>), the second pages their links name (second-<list>), a walk of a new continuation
-// to its last page (walk-<list>, outside the nine groups), and that last page's link sent
-// continuationRequests times (last-<list>), each later page inside the life of the continuation
-// it reads, which the run refuses to cross. quiet, where set, waits before each of the three
-// timed phases until the database is quiet (continuationCost.quiet) and answers when it found it
-// so. pages, where set, runs right after the wait before the first pages, before the first
-// request, with the phase's name (first-<list>; continuationCost.readIssuesPages). Where the wait
-// is past the latest start of the continuations a phase reads (continuationLatestStart), they are
-// made again outside the nine groups, continuationRequests first pages (fresh-first-<list>) for
-// the second pages or a new walk for the last pages, and the database waited for again, so no
-// phase reads an expired list; timed.Renewed names each phase they were made again for. wal, where
-// set, reads pg_stat_wal before the first pages, once the database is quiet, and after them (after
-// set), and timed.WAL holds the two readings. timed.Made counts the timed first pages that answered
-// 200 with a link, before any renewal replaces their continuations, so the judge holds every one
-// of them to it (continuationVerdict.requireContinuations).
 func timeContinuationList(ctx context.Context, c *continuationClient, list continuationList, wal func(ctx context.Context, at string, after bool) (walReading, error),
 	quiet func(ctx context.Context, phase string) (time.Time, error), pages func(ctx context.Context, phase string) error) (continuationTimed, error) {
 	var timed continuationTimed
@@ -167,13 +141,6 @@ func (r *continuationCost) recordTimed(list *continuationListSummary, timed cont
 	return r.writeSummary("timed-" + list.Name)
 }
 
-// continuationCost is one cost run: its client, its session on the database (continuationDB,
-// through costDatabase), the gate that holds each timed phase until the database is quiet, the
-// clock it waits on between two reads (sleep, time.Sleep), where it writes, where the judge reads
-// the checkpoints from: the stack's PostgreSQL log directory (pgLogDir) or, for a database whose
-// log is not on this machine, a poll of pg_control (checkpoints) from the run's start to its judge,
-// neither where both are unset; and what it has read so far; summary holds its inputs, the
-// measured caller among them.
 type continuationCost struct {
 	client      *continuationClient
 	limited     *continuationClient
@@ -192,18 +159,11 @@ type continuationCost struct {
 	requests    int
 }
 
-// continuationLastPlace is the place of the last page of a list of total at continuationLimit, and
-// the chunk it lies in.
 func continuationLastPlace(total int) (place, chunk int) {
 	place = (total - 1) / continuationLimit * continuationLimit
 	return place, place / continuation.ChunkSize
 }
 
-// preflight reads, before any timing, the issues of each project the caller sees by SQL and the
-// caller's first page of each of the two lists without continuation, and stops unless the first
-// page's total of each equals its SQL count, and, where expectTotal is set (the seed's corpus), the
-// largest list's equals it, so a list of another size, whose last page lies in another chunk, is
-// never timed. It then reads issue_list_times beside issues (readIssueListTimes).
 func (r *continuationCost) preflight(ctx context.Context, expectTotal int) error {
 	counts, err := r.db.visibleCounts(ctx, r.summary.Caller)
 	if err != nil {
@@ -250,8 +210,6 @@ func (r *continuationCost) preflight(ctx context.Context, expectTotal int) error
 	return r.readIssueListTimes(ctx, "at the preflight")
 }
 
-// readIssueListTimes reads issue_list_times beside issues at the point of the run at, keeps the
-// reading in summary.json and prints it.
 func (r *continuationCost) readIssueListTimes(ctx context.Context, at string) error {
 	t, err := r.db.issueListTimes(ctx, at)
 	if err != nil {
@@ -262,8 +220,6 @@ func (r *continuationCost) readIssueListTimes(ctx context.Context, at string) er
 	return nil
 }
 
-// readWAL reads pg_stat_wal at the label at, where after is set once the server's backends have
-// flushed what they wrote (continuationSettle), keeps the reading in pg-stat-wal.tsv and answers it.
 func (r *continuationCost) readWAL(ctx context.Context, at string, after bool) (walReading, error) {
 	if after {
 		r.sleep(continuationSettle)
@@ -283,7 +239,6 @@ func (r *continuationCost) readWAL(ctx context.Context, at string, after bool) (
 	})
 }
 
-// readSizes reads the tables' sizes after each continuationSizeEvery requests into sizes.tsv.
 func (r *continuationCost) readSizes(ctx context.Context, _ int) error {
 	r.requests++
 	if r.requests%continuationSizeEvery != 0 {
@@ -308,7 +263,6 @@ func (r *continuationCost) readSizes(ctx context.Context, _ int) error {
 	})
 }
 
-// writeOut writes a file of the run's directory through write, whole, by a rename.
 func (r *continuationCost) writeOut(name string, write func(io.Writer) error) error {
 	path := filepath.Join(r.out, name)
 	f, err := os.CreateTemp(r.out, name+".*")
@@ -327,8 +281,6 @@ func (r *continuationCost) writeOut(name string, write func(io.Writer) error) er
 	return os.Rename(f.Name(), path)
 }
 
-// settle reads the counters into w's phase until two reads continuationSettle apart agree, at
-// most continuationSettleReads reads, and answers whether they settled.
 func (r *continuationCost) settle(ctx context.Context, w *counterWindow, phase string) (bool, error) {
 	var previous counterReading
 	for read := 1; read <= continuationSettleReads; read++ {
@@ -353,14 +305,6 @@ func (r *continuationCost) settle(ctx context.Context, w *counterWindow, phase s
 	return false, nil
 }
 
-// measureWindow measures the reads of the server's own executions of one request of target, sent
-// as name (measure-second-<list> or measure-last-<list>), outside every timed sample, with
-// autovacuum off on issue_continuations and issue_continuation_keys from before its first try to
-// after its last (continuationTablesAutovacuumOffStatement says why), and back on
-// as the migration leaves it at its end, whatever its tries answered. It arms that restore before
-// it turns autovacuum off, since a turn-off whose answer a cancel cut can still have committed. A
-// failure to turn it off or back on ends the run as a harness failure naming it, beside the failure
-// of its tries where they failed too.
 func (r *continuationCost) measureWindow(ctx context.Context, name, target string) (read pageRead, again []string, err error) {
 	defer func() {
 		if resetErr := r.restore(ctx, continuationTablesAutovacuumResetStatement); resetErr != nil {
@@ -374,15 +318,6 @@ func (r *continuationCost) measureWindow(ctx context.Context, name, target strin
 	return r.measureTries(ctx, name, target)
 }
 
-// measureTries is measureWindow's tries: at the start of each, before waiting for a maintenance
-// pass to end, it vacuums and analyzes issue_continuations and issue_continuation_keys on the
-// run's own database connection (outside any transaction block), so their counts are settled
-// before the window opens; then right after a maintenance pass has ended (the boundary of its
-// duty_passes row moved), a settled reading of the counters, the one request, and a settled
-// reading after it. A failure of the vacuum ends the run as a harness failure naming it. A window
-// that did not settle, or that counterWindow.measure says to measure again (a vacuum or an analyze
-// ending in it still among them), is measured again, at most continuationTries times; every
-// reading goes to table-counters.tsv.
 func (r *continuationCost) measureTries(ctx context.Context, name, target string) (pageRead, []string, error) {
 	var again []string
 	for try := 1; try <= continuationTries; try++ {
@@ -441,9 +376,6 @@ func (r *continuationCost) measureTries(ctx context.Context, name, target string
 	return pageRead{}, again, fmt.Errorf("the window %s was measured %d times and none measured its request: %s", name, continuationTries, strings.Join(again, "; "))
 }
 
-// quiet waits through the run's gate before phase (quietGate.wait), then writes summary.json and
-// report.md with the wait, one that reached the bound among them, and answers when it found the
-// database quiet.
 func (r *continuationCost) quiet(ctx context.Context, phase string) (time.Time, error) {
 	at, err := r.gate.wait(ctx, phase)
 	r.summary.QuietWaits = r.gate.waits
@@ -453,15 +385,6 @@ func (r *continuationCost) quiet(ctx context.Context, phase string) (time.Time, 
 	return at, err
 }
 
-// recordIssuesPages reads relpages and relallvisible of issues as they stand
-// (continuationDB.issuesPages), keeps the reading under phase in summary.json (issues_visibility,
-// one entry a phase) with the rows a dirty group updated (dirtied, 0 for no group), says so in one
-// line, writes summary.json and report.md, and answers it. Dispatch's boot on the reset's copy of
-// the seed updates every row of issues (its reconcile of task progress, `dispatch: reconciled
-// issue task progress issues=178440`), and the autovacuum settings that the migration
-// 20261221144802_issues_autovacuum gives issues keep the visibility map set between writes, so
-// these readings say how much of the heap an index-only scan of issues finds all-visible at each
-// phase.
 func (r *continuationCost) recordIssuesPages(ctx context.Context, phase string, dirtied int64) (issuesVisibility, error) {
 	pages, err := r.db.issuesPages(ctx)
 	if err != nil {
@@ -473,15 +396,11 @@ func (r *continuationCost) recordIssuesPages(ctx context.Context, phase string, 
 	return reading, r.writeSummary("issues-pages-" + phase)
 }
 
-// readIssuesPages is the reading at the start of a first-page phase, right after its wait for a
-// quiet database and before its first request (timeContinuationList's pages).
 func (r *continuationCost) readIssuesPages(ctx context.Context, phase string) error {
 	_, err := r.recordIssuesPages(ctx, phase, 0)
 	return err
 }
 
-// statement runs statement and answers the rows it affected; an error names the statement, its
-// whitespace folded.
 func (r *continuationCost) statement(ctx context.Context, statement string) (int64, error) {
 	rows, err := r.db.exec(ctx, statement)
 	if err != nil {
@@ -499,14 +418,6 @@ func (r *continuationCost) restore(ctx context.Context, statement string) error 
 	return nil
 }
 
-// dirtyShareError answers the harness failure of a dirty group whose update dirtied a share of
-// issues' pages outside dirtyShareMinPercent to dirtyShareMaxPercent of relpages (dirtied, the rows
-// it updated, one on each page it dirtied), or whose reading of issues' pages, dirty, then holds
-// fewer than dirtyShareMinPercent of relpages not all-visible, naming the shares, the bounds and,
-// where start (the reading at the start of the list's first-page phase) is set, its share; nil
-// otherwise. A page an append wrote since the last autovacuum of issues stays not all-visible
-// beside the pages the group dirties, so the share after the group is at least a tenth but can be
-// more: the group judges what it dirtied, not the state it found.
 func dirtyShareError(phase string, dirty issuesVisibility, start *issuesVisibility) error {
 	at := ""
 	if start != nil {
@@ -524,10 +435,6 @@ func dirtyShareError(phase string, dirty issuesVisibility, start *issuesVisibili
 	return nil
 }
 
-// dirtyIssues turns autovacuum off on issues, dirties a tenth of its heap's pages
-// (continuationDirtyStatement), analyzes it, reads and keeps the pages (recordIssuesPages) under
-// phase and refuses a group that dirtied outside 9% to 12% of them or left under 9% not all-visible
-// (dirtyShareError, naming start's share where it is set). It puts nothing back.
 func (r *continuationCost) dirtyIssues(ctx context.Context, phase string, start *issuesVisibility) error {
 	if _, err := r.statement(ctx, continuationAutovacuumOffStatement); err != nil {
 		return err
@@ -546,10 +453,6 @@ func (r *continuationCost) dirtyIssues(ctx context.Context, phase string, start 
 	return dirtyShareError(phase, dirty, start)
 }
 
-// dirtyFirstPages is the body of a dirty group: it dirties a tenth of issues' heap pages with
-// autovacuum off (dirtyIssues), waits through the gate (a later window, since the run has made
-// its first), and sends continuationRequests first pages of list as phase. It puts nothing back:
-// dirtyGroup does.
 func (r *continuationCost) dirtyFirstPages(ctx context.Context, list continuationList, phase string) error {
 	var start *issuesVisibility
 	if i := slices.IndexFunc(r.summary.IssuesVisibility, func(v issuesVisibility) bool { return v.Phase == "first-"+list.Name }); i >= 0 {
@@ -564,10 +467,6 @@ func (r *continuationCost) dirtyFirstPages(ctx context.Context, list continuatio
 	return r.groupFirstPages(ctx, list, list.firstTarget(), phase)
 }
 
-// rankFirstPages sends continuationRequests first pages of list with continuation=true in the one
-// board order (rankFirstTarget, form first-<list>-rank) once the database is quiet, with a reading
-// of the pages of issues at its start (readIssuesPages): each keeps the list in that order, which
-// the judge holds to the same read limits as the other groups.
 func (r *continuationCost) rankFirstPages(ctx context.Context, list continuationList) error {
 	phase := "first-" + list.Name + continuationRankSuffix
 	if _, err := r.quiet(ctx, phase); err != nil {
@@ -579,10 +478,6 @@ func (r *continuationCost) rankFirstPages(ctx context.Context, list continuation
 	return r.groupFirstPages(ctx, list, list.rankFirstTarget(), phase)
 }
 
-// groupFirstPages sends continuationRequests first pages of list to target as phase, between two
-// readings of pg_stat_wal (readWAL), and keeps under phase in summary.json (first_page_group_wal)
-// the WAL the group wrote, as a list's timed phases keep their first pages', and how many of its
-// first pages made a continuation.
 func (r *continuationCost) groupFirstPages(ctx context.Context, list continuationList, target, phase string) error {
 	before, err := r.readWAL(ctx, "before-"+phase, false)
 	if err != nil {
@@ -600,15 +495,6 @@ func (r *continuationCost) groupFirstPages(ctx context.Context, list continuatio
 	return r.writeSummary("wal-" + phase)
 }
 
-// dirtyGroup runs one more first-page group of list, form first-<list>-dirty10, once a tenth of
-// the pages of issues' heap are dirtied and with no vacuum (dirtyFirstPages), the judge holding it
-// to the limits of the other first-page groups: the state production's writes leave between two
-// autovacuums. It turns autovacuum off on issues alone for the group's
-// span and puts it back as the migration set it afterwards (continuationAutovacuumResetStatement),
-// also where the group failed, on a context that stays uncancelled. With last set, the run's last
-// group, it sets log_autovacuum_min_duration to 0 on issues before the reset and, once autovacuum
-// is back, waits for one autovacuum of issues from the dirty state (waitAutovacuum), taking the
-// setting off again at the end.
 func (r *continuationCost) dirtyGroup(ctx context.Context, list continuationList, last bool) error {
 	phase := "first-" + list.Name + continuationDirtySuffix
 	var before autovacuumReading
@@ -636,13 +522,6 @@ func (r *continuationCost) dirtyGroup(ctx context.Context, list continuationList
 	return err
 }
 
-// waitAutovacuum waits, once autovacuum is back on issues, until its autovacuum_count rises above
-// before's, reading it every continuationAutovacuumEvery and at most continuationAutovacuumWait
-// from the first read, on the gate's clock. It keeps in summary.json (issues_autovacuum) and
-// report.md how long it waited, the time the autovacuum started (last_autovacuum) and issues'
-// pages after the wait; the autovacuum's own elapsed time is in the PostgreSQL log, where
-// log_autovacuum_min_duration 0 has it written. A wait that reaches its bound is recorded as a
-// timeout, not as a failure; a read that fails is one.
 func (r *continuationCost) waitAutovacuum(ctx context.Context, before autovacuumReading) error {
 	start := r.gate.now()
 	result := issuesAutovacuum{CountBefore: before.Count}
@@ -675,16 +554,6 @@ func (r *continuationCost) waitAutovacuum(ctx context.Context, before autovacuum
 	return r.writeSummary("autovacuum-issues")
 }
 
-// run is the cost run (README.md, "The continuation cost run in a Job"): the preflight; for the
-// largest list and then the project's list, its timed phases, each after a wait for a quiet
-// database (quiet) and the first of them after a reading of the pages of issues
-// (readIssuesPages), the largest list's rank group (rankFirstPages) and the list's dirty group
-// (dirtyGroup), the last list's followed by the wait for one autovacuum of issues; the filtered
-// groups (filteredGroups) and the dirty groups of the time windows that keep at least half of the
-// largest list (windowDirtyGroups); only then, for each list in the same order, the measurements
-// of its pages' reads, whose windows vacuum the continuation tables (measureWindow), so no manual
-// VACUUM of any table comes before a timed phase or a dirty group; and the judge, which names each
-// group that a checkpoint fell in (markCheckpoints).
 func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	var stopPoll func() (checkpointsPolled, error)
 	if r.checkpoints != nil {
@@ -741,8 +610,6 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	}
 	for i := range r.summary.Lists {
 		list := &r.summary.Lists[i]
-		// A new continuation for the measurements, walked to its end, so each window reads a live
-		// one well inside its life.
 		walk, err := r.client.walk(ctx, list.firstTarget(), "measure-walk-"+list.Name)
 		if err != nil {
 			return err
@@ -809,9 +676,6 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	return writeContinuationVerdict(os.Stdout, verdict)
 }
 
-// loopbackBase is raw, a base URL, unless its host is not this machine's loopback: the cost run
-// writes a continuation with each of its 400 and more first pages and reads the database's
-// counters, so it runs only against a Dispatch it started, never a deployment.
 func loopbackBase(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -825,10 +689,6 @@ func loopbackBase(raw string) (string, error) {
 	return strings.TrimRight(raw, "/"), nil
 }
 
-// readRequiredCredentials reads creds in their order through readCredentials, the one reader of a
-// credential file, refusing first a credential whose file flag names no file: these commands take
-// each credential from its file alone, where readCredentials leaves such a credential to its value
-// form.
 func readRequiredCredentials(creds ...credentialFile) error {
 	for _, c := range creds {
 		if c.path == "" {
@@ -841,16 +701,6 @@ func readRequiredCredentials(creds ...credentialFile) error {
 	return nil
 }
 
-// runContinuationCost is `loadgen continuation-cost` (README.md, "The continuation cost run in a
-// Job"): the preflight; the timed phases of the largest list and then of the project's list, each
-// held until the database is quiet (quietGate), with a reading of the pages of issues at each
-// first-page phase, the largest list's first pages in the one board order after its phases
-// (rankFirstPages) and a dirty group of first pages after each list's phases (dirtyGroup of
-// continuationCost), the wait for one autovacuum of issues after the last; then the measurements
-// of each list; and the judge over the server's access log. It exits non-zero on a failed verdict,
-// after it printed the verdict's last line, and on any harness failure, a database that did not go
-// quiet within -quiet-wait and a dirty group whose share of pages not all-visible lay outside its
-// bounds among them, with no such line.
 func runContinuationCost(args []string) error {
 	fs := flag.NewFlagSet("continuation-cost", flag.ExitOnError)
 	base := fs.String("url", "", "Dispatch's base URL on this machine's loopback: the stack's, or the Job's own server's")

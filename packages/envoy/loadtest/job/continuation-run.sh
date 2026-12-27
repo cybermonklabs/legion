@@ -220,18 +220,15 @@
 # the deployment's heavy-work page says: the worker deletes the pod and its log seconds after the
 # Job ends, so the bucket and Cloud Logging keep what it said. Run bed once the Job's pod has a
 # node and before the Job ends: the claims it reads go with the pod.
+
 set -Eeuo pipefail
 
 job_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=run-common.sh
 . "$job_dir/run-common.sh" continuation-run CONTINUATION
 hex40='^[0-9a-f]{40}$'
-# A gs:// URI of one object: the bucket, then the object's path of one part or more; no spaces.
 gs_object='^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)+$'
 pg_bin=/usr/lib/postgresql/18/bin
-# How long each start of Dispatch waits for its /healthz (setup_stack): the boot of the reset's
-# copy of the 178,440-issue seed states the rows SQL wrote before it listens, [placeholder] 30 min
-# at most, past stack.sh's default of 120 s.
 continuation_healthz=1800
 built_test=TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer
 test_name='^Test[A-Za-z0-9_]+$'
@@ -240,94 +237,22 @@ cmd_rel=packages/envoy/cmd/dispatch
 
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
 
-# ---- render: the submitter's side ---------------------------------------------------------------
-
-# render_mode MODE: the mode's compute class, disk, deadline and size, which render fills the
-# manifest with. A number no run of its kind has measured is [placeholder], with the figures it was
-# estimated from; a measured number is [measured], with the run it was read from
-# (references/sizing.md).
 render_mode() {
   case $1 in
     cost | negative-control)
-      # class: build-nosandbox-c4d, the on-demand class without gVisor whose machines are C4D
-      # first, the family of the local-SSD runs (levers-9/run9r), with no local SSD: the run cannot
-      # resume, and one rerun from scratch would cost its whole run (references/sizing.md, "Which
-      # class"). build-nosandbox's local-SSD rules can place the pod on C3D.
-      # disk: network, PostgreSQL's data directory on network-attached SSD, the disk class
-      # production's database writes to. A first page extends issue_continuation_keys and flushes
-      # the WAL inside its key statement, so the disk's sync time is the first page's own cost, and
-      # a node-local SSD (pg_test_fsync's one 8 kB fdatasync 25 us) would hide it. The builds
-      # namespace admits an ephemeral claim of the build-scratch classes alone, so no pd-ssd
-      # claim: build-scratch's disk is Hyperdisk Balanced on a machine that attaches it, which
-      # every C4D machine does. disk_on_data_volume refuses a data directory on any other device.
-      # deadline: 5 h for negative-control and 8 h for cost, under the class's 86,400 s, for the
-      # builds (envoy-dispatch, the listener,
-      # loadgen, nats-server; [placeholder] about 10 min, estimated from INFRA-7548's load runs);
-      # the seed of 178,440 issues by SQL with seed-finish's vacuum analyze, [measured] 4,372 s in run
-      # negative-control-1 and 6,288 s in negative-control-4, whose events also keep
-      # issue_last_event; for cost the base server's build and the built-server test; the reset's
-      # copy of the template and the boot of Dispatch on it, at most continuation_healthz (30 min);
-      # continuation-cost's waits for a quiet database, at most -quiet-wait (45 min) in all; the
-      # timed phases: 400 first pages and the largest list's 200 in the one board order, each
-      # writing up to 714 key rows, [measured] at up to about 1.8 s in negative-control-1, 400 later
-      # pages and two walks of up to 714 pages per list; the two
-      # dirty first-page groups (an update of a tenth of issues' pages, an analyze, a wait and 200
-      # first pages each) and the wait of at most 10 minutes for one autovacuum of issues; the
-      # filtered groups and the window dirty groups, about 100 groups of a quiet wait and 50 first
-      # pages each; four windows of up to three tries, each up to a minute's wait for a pass and 22 s
-      # or more of settled readings; and for cost the write phases, five kinds of three phases of
-      # 1,000 writes, each after a checkpoint and a quiet minute, [measured] about 95 minutes on the
-      # local-SSD class (runs levers-9/run9w and run10c, setup and seed taken off).
-      # cpu: a timed run, whose CPU request equals its limit (references/timing.md): Postgres,
-      # NATS, the listener, Dispatch and loadgen share the pod, and loadgen sends one request at a
-      # time.
-      # memory: [placeholder] 32 GiB: Postgres's 1 GB of shared buffers, the seed's one
-      # transaction of 178,440 issues and their events, the page cache of the corpus and of the
-      # continuation tables, and the Go builds.
       class=build-nosandbox-c4d disk=network deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi
       [ "$1" != cost ] || deadline=28800
       ;;
     copy)
-      # class, cpu and memory: as cost, a timed run on the same builds; the database is the copy's.
-      # deadline: [placeholder] as cost without the seed and the built-server test, with the head's
-      # migrations on the copy and its largest list of up to about 178,000 issues read by the same
-      # phases, and with cost's write phases, [measured] about 95 minutes (cost's row): 6 h.
       class=default disk=claim deadline=21600 cpu_request=16 cpu_limit=16 memory=32Gi
       ;;
     tests)
-      # class: Spot: the run is cheap to rerun and ends well inside the time the Spot class's use
-      # rule gives a pod that cannot resume.
-      # deadline: [placeholder] about 1 h estimated: the internal/dispatch/api and cmd/dispatch test
-      # binaries, a few minutes each, the base server's build, and the named tests, each seeding its
-      # own database; 4 h is the most the Spot class's use rule gives a pod that cannot resume.
-      # cpu: [placeholder] 4 requested and 8 at most, as INFRA-7548's check-stream: the compiles,
-      # then the tests and the Job's Postgres.
-      # memory: [placeholder] check-stream's 16 GiB: the internal/dispatch/api test binary's compile
-      # (killed near the issue pod's 8 GiB limit without -N -l; about 2.5 GiB with them),
-      # the tests' servers and Postgres with gVisor's page cache.
       class=spot disk=claim deadline=14400 cpu_request=4 cpu_limit=8 memory=16Gi
       ;;
     *) return 1 ;;
   esac
 }
 
-# render MODE: prints the Job of MODE: continuation-job.yaml with each string that holds a ${NAME}
-# filled by yq's envsubst from the environment (an unset name is refused) and the mode's row of
-# render_mode, and its two deadlines made integers. For a timed mode (cost, negative-control, copy)
-# the same expression gives the pod template the label theorem.dev/cpu-qos "guaranteed", so the
-# manager's CPU-burst policy keeps the request its row sets equal to its limit, and deletes its
-# runtimeClassName, so Postgres and Dispatch are timed without gVisor's syscall cost
-# (references/timing.md); tests keeps gVisor. For a mode whose row sets disk=network (cost and
-# negative-control) it adds the volume pgdata, a 200Gi build-scratch claim mounted at /pgdata,
-# and the container's CONTINUATION_PG_DISK and CONTINUATION_PG_CLASS naming it, where
-# PostgreSQL's data directory goes (pg_disk); the rest of the run stays on the scratch claim. For
-# copy it sets the namespace
-# dispatch-scratch and adds the container's CONTINUATION_DATABASE_URL from the copy's Secret by
-# name and key. The container's own script names its variables without braces, so the render
-# leaves it alone; a ${NAME} left in the printed Job is refused. The SQL hooks
-# (CONTINUATION_SQL_BEFORE, CONTINUATION_SQL_AFTER) reach the container's env as given, empty where
-# unset; render refuses a hook that is not a gs:// URI of one object, and either hook for tests and
-# copy.
 render() {
   local mode=${1:-} class disk deadline cpu_request cpu_limit memory session title rendered issues="" api="" cmd="" caller="" sql_before="" sql_after="" hook
   render_mode "$mode" || {
@@ -411,30 +336,6 @@ render() {
   printf '%s\n' "$rendered"
 }
 
-# bed JOB [NAMESPACE]: the bed of the run of the Job JOB in NAMESPACE (default builds), read in the
-# submitter's pod once JOB's pod has a node, with kubectl on the cluster that runs that pod
-# (KUBECONFIG naming the worker that job-where names for a Job of builds, or cluster dispatch for
-# the copy's Job in dispatch-scratch) and the dispatch command: the part of the bed the Job cannot
-# read from inside its pod, which holds no Kubernetes credential and whose metadata server names no
-# machine type. It writes bed.json and bed.txt and copies both to the run's prefix,
-# CONTINUATION_BUCKET/CONTINUATION_RUN/, with the submitter's own Google identity:
-#   - when it read them, the pod and when it started, and the node it runs on with its instance
-#     type, machine family, zone and compute class (the node's labels);
-#   - each claim the pod mounts (the data volume pgdata of cost and negative-control, and the
-#     scratch claim): its PersistentVolume, the PV's CSI driver and volume handle, its storage
-#     class and that class's parameter type, and, for a zonal Compute Engine disk, the disk's own
-#     type, size, provisioned IOPS and throughput: a class whose type is dynamic, as build-scratch
-#     is, leaves the disk's type to the machine the pod lands on;
-#   - the cluster's storage classes, as `kubectl get storageclass` prints them, and each one's
-#     provisioner and parameters;
-#   - whether dispatch://INFRA-7159 records a copy of production's data, the check's first branch:
-#     its check c-copy as `dispatch results --issue INFRA-7159 --json` gives it at the reading, and
-#     whether a pass of it stands, its pass_stands.answer.
-# The Job records the rest of the bed itself: the data directory's device and pg_test_fsync on it
-# (disk.txt, pg_test_fsync.txt), the node's name and the container's CPUs and cgroup (run.txt). A
-# refused input, or a pod with no node yet, ends with 2, and a read that fails, or a reading of
-# INFRA-7159 that names no check c-copy or gives it no pass_stands.answer, with 1, each writing
-# nothing to the bucket; run it again once the pod is scheduled and its claims are bound.
 bed() {
   local job=${1:-} namespace=${2:-builds} dir pod node volume claim pv class handle tool file
   local -a refused=()
@@ -472,8 +373,6 @@ bed() {
     kubectl get storageclass "$class" -o json >"$dir/class.json" || bed_failed "kubectl could not read the storage class '$class'"
     handle=$(jq -r '.spec.csi.volumeHandle // ""' "$dir/pv.json")
     if [[ $handle =~ ^projects/([^/]+)/zones/([^/]+)/disks/([^/]+)$ ]]; then
-      # disks list, not describe: a submitter's account may list a project's disks without the
-      # compute.disks.get that describe needs.
       gcloud compute disks list --project "${BASH_REMATCH[1]}" --filter="name=${BASH_REMATCH[3]} AND zone:${BASH_REMATCH[2]}" --format=json >"$dir/disks.json" ||
         bed_failed "gcloud could not list the disk $handle"
       jq -e 'if length == 1 then .[0] else error("not one disk") end' "$dir/disks.json" >"$dir/disk.json" 2>/dev/null ||
@@ -531,20 +430,13 @@ bed() {
   printf 'continuation-run: bed: bed.json and bed.txt are in %s/%s/\n' "$CONTINUATION_BUCKET" "$CONTINUATION_RUN"
 }
 
-# bed_failed WHY: bed's end where a read failed.
 bed_failed() {
   printf 'continuation-run: bed: %s\n' "$*" >&2
   exit 1
 }
 
-# ---- the Job's side: its end, its logs, its bucket ---------------------------------------------
-
 active_runner="" active_tee="" active_writer="" stop_requested=false
 
-# runner_execd PID: waits, for at most 1000 polls 10 ms apart, until PID no longer runs this
-# shell's own command line, so until the runner logged_runner forked has exec'd stack.sh: until its
-# exec the fork keeps this shell's TERM handler, and a TERM that reaches it there is lost with that
-# handler.
 runner_execd() {
   local own tries=1000
   own=$(tr '\0' ' ' </proc/$$/cmdline) || return 0
@@ -553,9 +445,6 @@ runner_execd() {
   done
 }
 
-# stop_active_runner: stops the runner logged_runner started, where one runs, once it has exec'd
-# (runner_execd), and waits for it and then for the tee of its output, so the log holds the
-# runner's last line before the run's end copies it.
 stop_active_runner() {
   if [ -n "$active_runner" ]; then
     runner_execd "$active_runner"
@@ -579,17 +468,6 @@ on_stop() {
   exit 143
 }
 
-# logged_runner NAME ARG...: `stack.sh loadgen ARG...` in the background, which execs loadgen in
-# its place, so on_stop's TERM, sent once the fork has exec'd or runner_execd's polls run out, ends
-# stack.sh or reaches loadgen, with its output on this log as it comes and in $out/NAME.log through
-# a FIFO's tee; its status is the caller's to read. A TERM that comes before both process ids are
-# recorded waits for them, since on_stop stops only what they name; a handler, not an ignore, holds
-# it, because the children inherit an ignored signal. This shell opens the FIFO for reading and
-# writing before either child, so neither child's open waits and the tee ends once the runner and
-# this shell close their ends, also where the runner never opens its own (a failed fork, or a kill
-# from outside before its open); the runner writes through a write-only end of its own, so it gets
-# EPIPE where the tee dies rather than filling the FIFO. The callers read its status with ||, which
-# turns errexit off here, so a failed setup returns.
 logged_runner() {
   local name=$1 fifo=$work/$1.fifo rc=0
   shift
@@ -613,7 +491,6 @@ logged_runner() {
   return "$rc"
 }
 
-# stop_own_dispatch: stops the copy mode's own Dispatch, where it started one.
 stop_own_dispatch() {
   [ -n "${own_dispatch:-}" ] || return 0
   kill "$own_dispatch" 2>/dev/null || true
@@ -621,7 +498,6 @@ stop_own_dispatch() {
   own_dispatch=""
 }
 
-# stop_syncer: stops the minute-by-minute copy of cost/ to the bucket, where it runs.
 stop_syncer() {
   [ -n "${syncer:-}" ] || return 0
   kill "$syncer" 2>/dev/null || true
@@ -629,9 +505,6 @@ stop_syncer() {
   syncer=""
 }
 
-# pg_disk: where CONTINUATION_PG_DISK names a volume (render's disk=network), the stack's Postgres
-# directory, $LOADTEST_ROOT/pg, is a link to pg/ on it, made before stack.sh setup, so initdb puts
-# the data directory and its WAL there and everything else of the stack stays on the scratch.
 pg_disk() {
   [ -n "${CONTINUATION_PG_DISK:-}" ] || return 0
   findmnt --mountpoint "$CONTINUATION_PG_DISK" >/dev/null || fail "CONTINUATION_PG_DISK=$CONTINUATION_PG_DISK is no mount point: the Job holds no data volume there"
@@ -642,10 +515,6 @@ pg_disk() {
   fi
 }
 
-# disk_on_data_volume DEVICE: cost's and negative-control's check of their data directory
-# (disk_reading, run-common.sh) before the seed. render puts it on the volume pgdata, a
-# build-scratch claim (render_mode's disk), so a data directory on any other device fails here
-# rather than time first pages on another disk than the network-attached SSD the check names.
 disk_on_data_volume() {
   [ -n "${CONTINUATION_PG_DISK:-}" ] || return 0
   local want
@@ -655,7 +524,6 @@ disk_on_data_volume() {
   fi
 }
 
-# stop_started: what the run started that its end stops (run-common.sh's finish and on_exit).
 stop_started() {
   stop_active_runner
   drop_rank_index || note "could not drop disposable index public.$rank_index_name (rank-index-build.log)"
@@ -666,9 +534,6 @@ stop_started() {
   stop_test_pg
 }
 
-# sync_outputs DIR DEST: DIR to DEST (gcloud storage rsync) every minute until it is stopped, so each
-# file loadgen continuation-cost writes reaches the bucket within a minute of its write. Its sleep
-# is waited on, so a TERM ends it at once.
 sync_outputs() {
   trap - EXIT ERR
   trap 'exit 0' TERM
@@ -679,11 +544,6 @@ sync_outputs() {
   done
 }
 
-# ---- tests: the Job's own Postgres, the base server, test binaries, verdicts --------------------
-
-# run_tests BIN DIR NAME TEST...: TEST... in one run of the test binary BIN, from the package
-# directory DIR, against the Job's Postgres; its -test.v output to $out/NAME.test.log and the
-# bucket, and each test's verdict to $verdicts as "NAME<TAB>TEST<TAB>VERDICT".
 run_tests() {
   local bin=$1 dir=$2 name=$3 re t rc=0
   shift 3
@@ -702,8 +562,6 @@ run_tests() {
   note "$name: the test binary exited $rc; $(awk -F '\t' -v n="$name" '$1 == n { printf "%s %s; ", $2, $3 }' "$verdicts")"
 }
 
-# verdicts_of: the tests $verdicts holds sorted into failed (FAIL) and skipped (any other verdict
-# but PASS, with it), and a Markdown row for each into rows.
 verdicts_of() {
   local name t v
   while IFS=$'\t' read -r name t v; do
@@ -755,11 +613,6 @@ run_tests_mode() {
   finish 4 "$why (tests.md)"
 }
 
-# ---- cost, negative-control and copy ------------------------------------------------------------
-
-# apply_negative_control: job/continuation-negative-control.patch onto the clone, before anything
-# is built: refused by git apply --check, the mode ends with 4 and builds nothing. The head it
-# cloned, the patch's sha256 and the clone's git diff after the apply go to the bucket.
 apply_negative_control() {
   local patch=$job_dir/continuation-negative-control.patch
   [ -f "$patch" ] || fail "the head $head_commit holds no $patch"
@@ -775,9 +628,6 @@ apply_negative_control() {
   upload "$out/negative-control.txt" "$out/negative-control.diff" "$out/negative-control-apply.log"
 }
 
-# run_built_test: the built-server test of cmd/dispatch at the head against the Job's own Postgres
-# (the header says how), its fixtures captured into the bucket as continuation-fixtures.tgz, and
-# its verdict into built_verdict. The Job's Postgres stops after it.
 run_built_test() {
   local rc=0
   start_test_pg
@@ -793,10 +643,6 @@ run_built_test() {
   stop_test_pg
 }
 
-# measure_cost URL PGFILE TOKENFILE CALLER LOG [ARG...]: loadgen continuation-cost against the
-# Dispatch at URL, the database PGFILE names, as the caller whose token TOKENFILE holds, judging the
-# access log LOG, into $out/cost, which reaches the bucket each minute while it runs and once at its
-# end, naming the node the pod runs on; its output in $out/cost.log. It sets cost_rc to its status.
 measure_cost() {
   local url=$1 pgfile=$2 tokenfile=$3 caller=$4 log=$5
   shift 5
@@ -816,15 +662,6 @@ measure_cost() {
   }
 }
 
-# pgfile_psql PGFILE ARG...: psql on the database whose URL PGFILE holds. libpq itself parses the
-# URL, so psql connects with the same options it would read from it, and the options reach psql
-# through a private service file and the password through its environment: a command line is
-# readable by every process of the node. Nothing of psql's or libpq's own diagnostics reaches a
-# log, since they can quote any field of the URL, its password among them, nor the statement, which
-# can hold a credential of its own: a failure prints only its status or cause and the calls that led
-# to it. Before psql runs, with status 65, a URL is refused that does not parse, whose form can put
-# part of a credential into another field (the forms below), or whose values a libpq service file
-# cannot hold: a second guard beside the withheld diagnostics.
 pgfile_psql() (
   local pgfile=$1 service rc=0 calls
   shift
@@ -938,12 +775,6 @@ PY
   return "$rc"
 )
 
-# copy_preflight PGFILE: before anything boots on the copy PGFILE names or writes to it, in a
-# read-only transaction: a login that is no superuser is refused by that name alone, since copy mode
-# runs as the copy pod's POSTGRES_USER; a superuser's run is refused naming each need the server
-# does not meet, the write phases' (continuation-writes-capabilities.sql of the tree, which loadgen
-# continuation-writes checks again after the boot, here with a missing pg_walinspect, which the
-# write phases create, counted as held) and the copy's own.
 copy_preflight() {
   local pgfile=$1 missing capability writes=$src/packages/envoy/loadtest/continuation-writes-capabilities.sql
   [ -f "$writes" ] || fail "the tree at $head_commit holds no $writes; no copy change was attempted"
@@ -981,13 +812,6 @@ SQL
   fi
 }
 
-# writes_settings_keep PGFILE, writes_settings_restore: the values postgresql.auto.conf holds of
-# checkpoint_timeout and max_wal_size on the database PGFILE names, read before measure_writes moves
-# them and kept in writes-settings.tsv (in the bucket, an empty value for a setting it holds none
-# of); and after the write phases, and at every end of the run, each of them set to its value
-# again, or reset where it held none, and the configuration reloaded, so a copy's server keeps its
-# own settings. writes_settings_restore keeps what it kept until a restore succeeds, so a later end
-# of the run tries again, and its output goes to writes-settings.log.
 writes_settings_pgfile=""
 writes_settings_keep() {
   pgfile_psql "$1" -q -At -F $'\t' -c "select n.name, coalesce((select f.setting from pg_file_settings f
@@ -1014,23 +838,9 @@ writes_settings_restore() {
   writes_settings_pgfile=""
 }
 
-# measure_writes URL PGFILE PROJECT: the write phases after the reads, on the database the reads
-# ran on, which PGFILE names (loadgen continuation-writes, whose capabilities a copy's run checked
-# before its boot, copy_preflight): each kind's 1,000 writes on issues of PROJECT without the
-# triggers of issue_list_times, with them and without them again, into writes/, which reaches the
-# bucket within a minute of each write. It installs pg_walinspect, which gives each write's WAL by
-# relation, moves the time and WAL size of a timed checkpoint past the run, so the only checkpoints
-# are the CHECKPOINT each phase starts with, and puts both back after the phases
-# (writes_settings_keep), truncates the reads' continuations and vacuums issues. Its figures are
-# reports, which no term judges; a run that does not end with its `continuation-writes: done` line
-# ends the mode here with 4.
 measure_writes() {
   local url=$1 pgfile=$2 project=$3
   writes_settings_keep "$pgfile"
-  # The reads leave thousands of continuations, about 2 GB of key rows, which the maintenance sweep
-  # deletes 1,000 at a pass once they expire; those deletes and their vacuums write hundreds to
-  # thousands of WAL records a second, so no quiet window of a write phase holds. The reads are
-  # done: the continuations go, and a vacuum of issues takes the window dirty groups' dead rows.
   logged writes-setup pgfile_psql "$pgfile" -q \
     -c 'create extension if not exists pg_walinspect' -c "alter system set checkpoint_timeout = '30min'" \
     -c "alter system set max_wal_size = '16GB'" -c 'select pg_reload_conf()' \
@@ -1050,10 +860,6 @@ measure_writes() {
   fi
 }
 
-# cost_verdict [WHY...]: the end of a mode that measured: 3 with the judge's failure, or with each
-# WHY (a failed test) beside a passing judge; 4 where continuation-cost gave no verdict, naming its
-# last words; else a pass. The negative control ends with 3 only where the judge failed the growth
-# verdict of the largest list (cost/summary.json's judge.growth), and with 4 on any other verdict.
 cost_verdict() {
   local judge why
   judge=$(grep -E '^continuation-judge: (PASS|FAIL)' "$out/cost.log" | tail -n 1 || true)
@@ -1074,11 +880,6 @@ cost_verdict() {
   finish 0
 }
 
-# fetch_sql_hooks: the SQL files CONTINUATION_SQL_BEFORE and CONTINUATION_SQL_AFTER name, where
-# either is set, copied with the pod's own Google identity to $work/sql/before.sql and after.sql
-# before anything is built, so a URI that names no object the pod can read ends the run with 4
-# within a minute rather than after the seed; each file's URI and sha256 to $out/sql-hooks.txt and
-# the bucket. A run with neither writes nothing and says nothing.
 fetch_sql_hooks() {
   [ -n "$sql_before$sql_after" ] || return 0
   local name uri file
@@ -1096,12 +897,6 @@ fetch_sql_hooks() {
   upload "$out/sql-hooks.txt"
 }
 
-# run_sql_hook NAME PORT DB: the SQL hook NAME (before or after), where its variable is set: the
-# file fetch_sql_hooks copied, run by the image's psql on the database DB of the stack's Postgres at
-# PORT as its postgres user, with no psqlrc, ON_ERROR_STOP and -f, so each statement is a
-# transaction of its own unless the file opens one (create index concurrently works); its output
-# to $out/sql-NAME.log and the bucket. A statement that fails ends the run with 4, naming the file
-# and the log.
 run_sql_hook() {
   local name=$1 port=$2 db=$3 uri=sql_$1 rc=0
   uri=${!uri}
@@ -1114,12 +909,6 @@ run_sql_hook() {
   note "CONTINUATION_SQL_${name^^}: $uri ran on $db (sql-$name.log)"
 }
 
-# rank_index_build DATABASE PSQL...: a disposable index with the definition of
-# issues_rank_list_order, built concurrently by its migration's statement on DATABASE (its name in
-# the run's lines), which the psql command PSQL... connects to, after a checkpoint, so the WAL
-# bytes count each page's first write after it, as a build on a database in service writes it; its
-# bytes, the build's milliseconds and its WAL bytes go to rank-index-build.tsv. The serving index
-# stays, since a copy keeps serving its reads; stop_started drops the disposable one on every end.
 rank_index_name=""
 rank_index_psql=()
 rank_index_build() {
@@ -1148,7 +937,6 @@ rank_index_build() {
   note "disposable equivalent of issues_rank_list_order built on $database: $(tail -n 1 "$out/rank-index-build.tsv")"
 }
 
-# drop_rank_index: drops the index rank_index_build made, where one may stand.
 drop_rank_index() {
   [ -n "$rank_index_name" ] || return 0
   PGCONNECT_TIMEOUT=3 PGOPTIONS='-c statement_timeout=5000 -c lock_timeout=3000' "${rank_index_psql[@]}" \
@@ -1156,10 +944,6 @@ drop_rank_index() {
   rank_index_name=""
 }
 
-# issues_counters PSQL...: pg_stat_user_tables' n_tup_upd and n_tup_hot_upd of issues,
-# tab-separated, on the database the psql command PSQL... connects to. A backend reports its
-# counters within PGSTAT_IDLE_INTERVAL (10 s) of going idle, so they are read 11 s apart until two
-# readings agree, at most six times; counters that never agree are no reading.
 issues_counters() {
   local last="" reading try
   for try in 1 2 3 4 5 6; do
@@ -1176,10 +960,6 @@ issues_counters() {
   return 1
 }
 
-# issues_updates BEFORE PSQL...: the run's updates of issues on the database the timed phases ran
-# on, which the psql command PSQL... connects to, and how many of them were heap-only: its counters
-# (issues_counters) less BEFORE, their reading before the timed phases, since a copy's counters
-# hold every update since its restore; to issues-updates.tsv and the bucket.
 issues_updates() {
   local before=$1 after updates0 heap_only0 updates1 heap_only1
   shift
@@ -1192,14 +972,6 @@ issues_updates() {
   note "the run's updates of issues: $(tail -n 1 "$out/issues-updates.tsv")"
 }
 
-# setup_stack: stack.sh setup with the image's PostgreSQL 18 and Dispatch's GOMAXPROCS at the CPU
-# limit; envoy-dispatch at LOADTEST_DISPATCH_COMMIT, the head, for cost and copy, and from the
-# patched checkout for the negative control, whose build record must name the head and a dirty
-# tree. The build record goes to the bucket. Every start of Dispatch waits up to
-# continuation_healthz seconds for its /healthz (LOADTEST_DISPATCH_HEALTHZ_SECONDS): the reset's
-# copy of the seed holds 178,440 issues that SQL wrote, whose rows Dispatch's boot states before it
-# listens, which takes longer than stack.sh's default of 120 s. cost and negative-control set
-# LOADTEST_PG_LOCALE=en_US.UTF-8, production's collation; tests and copy leave it unset.
 setup_stack() {
   local built dirty want_dirty=false
   export LOADTEST_ROOT=$work/root LOADTEST_SRC=$src LOADTEST_PG_BINDIR=$pg_bin LOADTEST_GOMAXPROCS=$cpus
@@ -1221,7 +993,6 @@ setup_stack() {
   pg_disk
   logged setup "$lt/stack.sh" setup || fail "stack.sh setup failed (setup.log)"
   built=$(jq -r '.dispatch_commit // ""' "$LOADTEST_ROOT/bin/envoy-dispatch.json")
-  # `// ""` would read false as absent, so the value is read as its JSON text: true, false or null.
   dirty=$(jq -r '.build_dirty | tostring' "$LOADTEST_ROOT/bin/envoy-dispatch.json")
   [ "$built" = "$head_commit" ] || fail "stack.sh built Dispatch at '$built', not $head_commit (bin/envoy-dispatch.json)"
   [ "$dirty" = "$want_dirty" ] || fail "stack.sh built Dispatch with build_dirty $dirty, not $want_dirty (bin/envoy-dispatch.json)"
@@ -1229,10 +1000,6 @@ setup_stack() {
   upload "$out/setup.log" "$out/envoy-dispatch.json"
 }
 
-# restricted_member LOGIN PROJECT ADDED_BY PSQL...: LOGIN made a restricted member on PROJECT's
-# access list alone, listed by the user ADDED_BY, as access.AddPrincipal stores the row, through the
-# psql command PSQL..., which reads the statements from its input, where its variables are filled;
-# their output goes to limited-caller.log.
 restricted_member() {
   local login=$1 project=$2 added_by=$3
   shift 3
@@ -1244,15 +1011,11 @@ insert into project_access (project_key, principal_kind, principal, added_by, ad
 SQL
 }
 
-# limited_caller PORT: person-2 made a restricted member on P01's access list alone in the template
-# dispatch_seed (restricted_member), so the filtered groups have a caller who may read only the
-# largest project: fewer issues than it may not.
 limited_caller() {
   restricted_member person-2 P01 person-0 "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -d "postgres://postgres@127.0.0.1:$1/dispatch_seed?sslmode=disable" ||
     fail "could not make person-2 a restricted member of P01 (limited-caller.log)"
 }
 
-# run_cost: cost and negative-control (the header says each step).
 run_cost() {
   local pg_port dispatch_port before pgfile=$work/secrets/pg-url tokenfile=$work/secrets/token limitedfile=$work/secrets/limited
   fetch_sql_hooks
@@ -1275,7 +1038,6 @@ run_cost() {
   upload "$out/seed.log" "$out/seed.meta.json" "$out/issue-list-corpus.json" "$out/seed-issue-lists.log"
   jq -e --argjson n "$issues" '.profile == "production-at(\($n))" and .issues == $n and .largest_project == "P01"' "$out/issue-list-corpus.json" >/dev/null ||
     fail "the seeded corpus is not ProductionAt($issues) with P01 its largest project (issue-list-corpus.json)"
-  # dispatch_seed: the template stack.sh seed leaves and stack.sh reset copies to dispatch.
   check_stack_collation "$pg_port" dispatch_seed
   rank_index_build dispatch_seed "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -d "postgres://postgres@127.0.0.1:$pg_port/dispatch_seed?sslmode=disable"
   limited_caller "$pg_port"
@@ -1307,7 +1069,6 @@ run_cost() {
   cgroup_reading >"$out/cgroup-end.txt"
   upload "$out/cgroup-start.txt" "$out/cgroup-end.txt" "$out/wal-io.tsv"
   issues_updates "$before" pgfile_psql "$pgfile"
-  # dispatch: the database the timed phases ran on, quiet now, holding the run's continuations.
   run_sql_hook after "$pg_port" dispatch
   if [ "$mode" = cost ] && grep -qE '^continuation-judge: (PASS|FAIL)' "$out/cost.log"; then
     measure_writes "http://127.0.0.1:$dispatch_port" "$pgfile" P01
@@ -1317,9 +1078,6 @@ run_cost() {
   cost_verdict "${why[@]}"
 }
 
-# mint_token PORT LOGIN FILE: a personal agent token of LOGIN through POST /api/v1/me/agent-tokens
-# of the Dispatch at PORT, sent as LOGIN in the identity header, as seed-tokens mints the seed's,
-# into FILE; no line prints it.
 mint_token() {
   local answer
   answer=$(curl -sf -X POST -H "X-Dispatch-User: $2" -H 'Content-Type: application/json' \
@@ -1328,25 +1086,14 @@ mint_token() {
   jq -er .token <<<"$answer" >"$3" 2>/dev/null || fail "POST /api/v1/me/agent-tokens as $2 answered no token"
 }
 
-# copy_limited is the copy's limited caller: a login of no person of production, which the run
-# makes on the copy.
 copy_limited=continuation-limited
 
-# copy_limited_caller PORT PGFILE PROJECT FILE: the copy's limited caller, copy_limited, its token
-# minted (mint_token) into FILE while it is a full member, as the seed's person-2's is, and then made
-# a restricted member on PROJECT's access list alone on the copy (restricted_member), so the
-# filtered groups have a caller who may read only the largest project: fewer issues than it may not.
 copy_limited_caller() {
   mint_token "$1" "$copy_limited" "$4"
   restricted_member "$copy_limited" "$3" "$caller" pgfile_psql "$2" ||
     fail "could not make $copy_limited a restricted member of $3 on the copy (limited-caller.log)"
 }
 
-# run_copy: copy (the header says each step). The copy's database URL, the callers' tokens, the
-# server's agent token and the listener's bearer stay in files of mode 600 and in the environments
-# of the processes that read them; no command line that run_copy starts and no output line holds
-# one. Before the stack starts or anything is written to the copy, copy_preflight refuses a login
-# that is no superuser, and names each need a superuser's server does not meet.
 run_copy() {
   local port listener project before secrets=$work/secrets log=$out/dispatch.log started
   local pgfile=$secrets/pg-url tokenfile=$secrets/token limitedfile=$secrets/limited
@@ -1363,8 +1110,6 @@ run_copy() {
   jq -er .listener_token "$stack_json" >"$secrets/listener-token" || fail "stack.json records no listener token"
   port=$(jq -er .ports.dispatch "$stack_json") || fail "stack.json records no Dispatch port"
   listener=$(jq -er .ports.listener "$stack_json") || fail "stack.json records no listener port"
-  # The inner shell exports the secrets from their files and execs the server, so they are in its
-  # environment and in no command line.
   # shellcheck disable=SC2016 # the inner shell expands them.
   env -i HOME="$work/dispatch-home" TMPDIR="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home" \
     XDG_DATA_HOME="$work/dispatch-home" PATH=/usr/bin:/bin GOMAXPROCS="$cpus" \
@@ -1385,8 +1130,6 @@ run_copy() {
   upload "$out/healthz.json"
   rank_index_build "the copy" pgfile_psql "$pgfile"
   mint_token "$port" "$caller" "$tokenfile"
-  # The project's list is the copy's largest project, as continuation-cost would choose it for a
-  # caller who reads every project: the most issues, then the least key.
   project=$(pgfile_psql "$pgfile" -q -At -c 'select project_key from issues group by project_key order by count(*) desc, project_key collate "C" limit 1') ||
     fail "could not read the copy's largest project"
   [ -n "$project" ] || fail "the copy holds no issue"
@@ -1405,7 +1148,6 @@ run_copy() {
 }
 
 # ---- main --------------------------------------------------------------------------------------
-
 mode=${1:-}
 case $mode in
   help | -h | --help)
@@ -1447,8 +1189,6 @@ work=${CONTINUATION_WORK:-/scratch}
 test_timeout=${CONTINUATION_TEST_TIMEOUT:-2h}
 syncer="" own_dispatch="" built_verdict="" cost_rc=0 writes_rc=0 lt="" stack_json=""
 
-# Everything the run writes is on the scratch volume: Go's caches, the stack's root, the trees, the
-# Job's Postgres and gcloud's configuration, so nothing fills the container's own layer.
 export HOME=$work/home TMPDIR=$work/tmp GOCACHE=$work/go-build GOMODCACHE=$work/go-mod CLOUDSDK_CONFIG=$work/gcloud GOTOOLCHAIN=local
 mkdir -p -- "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" "$CLOUDSDK_CONFIG" "$work/out"
 out=$work/out

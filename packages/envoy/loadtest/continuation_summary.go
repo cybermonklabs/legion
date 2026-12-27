@@ -9,12 +9,6 @@ import (
 	"time"
 )
 
-// continuationCostSummary is summary.json: the run's inputs, the node its pod ran on, the
-// preflight's counts, the bound of the waits for a quiet database and each wait, the pages of
-// issues at the start of each first-page phase and dirty group, the autovacuum of issues the run
-// waited for, each list's figures, the sizes, issue_list_times beside issues, the checkpoints a
-// poll of pg_control found (checkpointsPolled), and the judge's verdict once it ran. It is written again as each phase ends, after each wait and after each
-// reading of issues' pages.
 type continuationCostSummary struct {
 	Phase                 string                      `json:"phase"`
 	Started               time.Time                   `json:"started"`
@@ -39,11 +33,6 @@ type continuationCostSummary struct {
 	Judge                 *continuationVerdict        `json:"judge,omitempty"`
 }
 
-// continuationListSummary is one list's figures: its SQL count and the first page's total, its
-// walk, the place and chunk of its last page, the WAL bytes of its first pages, how many of its
-// timed first pages made a continuation (continuationTimed.Made), the timed phases whose
-// continuations were made again (continuationTimed.Renewed), and what its second and last pages
-// read of the continuation.
 type continuationListSummary struct {
 	continuationList
 	SQLTotal        int           `json:"sql_total"`
@@ -59,10 +48,6 @@ type continuationListSummary struct {
 	MeasuredWindows []string      `json:"measured_again,omitempty"`
 }
 
-// groupWAL is one first-page group outside a list's timed phases (its sort=rank group and its
-// dirty group): the WAL it wrote, pg_stat_wal read before its first request and after its last,
-// and how many of its first pages made a continuation, all of which the run's verdict requires
-// (continuationsMade).
 type groupWAL struct {
 	Phase  string     `json:"phase"`
 	Before walReading `json:"before"`
@@ -71,25 +56,18 @@ type groupWAL struct {
 	Made   int        `json:"continuations_made"`
 }
 
-// pageReadPair is what one list's second and last pages read.
 type pageReadPair struct {
 	Second pageRead `json:"second"`
 	Last   pageRead `json:"last"`
 }
 
-// relationVisibility is one read of a table's pages in pg_class: relpages, the pages of its heap,
-// and relallvisible, those of them the visibility map marks all-visible, each as the table's last
-// vacuum or analyze set it.
 type relationVisibility struct {
 	Pages      int64 `json:"relpages"`
 	AllVisible int64 `json:"relallvisible"`
 }
 
-// notAllVisible is the pages of the reading that the visibility map does not mark all-visible.
 func (v relationVisibility) notAllVisible() int64 { return v.Pages - v.AllVisible }
 
-// share is the pages not all-visible as a report names them: their share of relpages and their
-// count, "10.56% (279 of 2794 pages)".
 func (v relationVisibility) share() string {
 	if v.Pages == 0 {
 		return "no pages"
@@ -97,16 +75,12 @@ func (v relationVisibility) share() string {
 	return fmt.Sprintf("%.2f%% (%d of %d pages)", 100*float64(v.notAllVisible())/float64(v.Pages), v.notAllVisible(), v.Pages)
 }
 
-// issuesVisibility is one reading of issues' pages (continuationCost.recordIssuesPages) at the
-// start of a phase, first-<list> or first-<list>-dirty10, and for a dirty group the rows its
-// update touched.
 type issuesVisibility struct {
 	Phase string `json:"phase"`
 	relationVisibility
 	RowsDirtied int64 `json:"rows_dirtied,omitempty"`
 }
 
-// line is the reading as report.md says it, one line a phase.
 func (v issuesVisibility) line() string {
 	dirtied := ""
 	if v.RowsDirtied > 0 {
@@ -116,10 +90,6 @@ func (v issuesVisibility) line() string {
 		v.Phase, dirtied, v.Pages, v.AllVisible, v.share())
 }
 
-// issuesAutovacuum is the one autovacuum of issues the run waited for after its last dirty group
-// (continuationCost.waitAutovacuum): whether the wait timed out, how long it took from the moment
-// autovacuum was back on issues, autovacuum_count before and after it, the time the autovacuum
-// started (last_autovacuum, nil on a timeout) and the pages of issues after the wait.
 type issuesAutovacuum struct {
 	TimedOut       bool               `json:"timed_out"`
 	WaitedMs       int64              `json:"waited_ms"`
@@ -129,7 +99,6 @@ type issuesAutovacuum struct {
 	After          relationVisibility `json:"after"`
 }
 
-// line is the wait as report.md says it.
 func (a issuesAutovacuum) line() string {
 	after := fmt.Sprintf("`issues` then held %d pages, %d of them all-visible", a.After.Pages, a.After.AllVisible)
 	if a.TimedOut {
@@ -144,7 +113,6 @@ func (a issuesAutovacuum) line() string {
 		a.CountBefore, a.CountAfter, a.WaitedMs, started, after)
 }
 
-// writeSummary writes summary.json and report.md as the run stands after phase.
 func (r *continuationCost) writeSummary(phase string) error {
 	r.summary.Phase = phase
 	b, err := json.MarshalIndent(r.summary, "", " ")
@@ -157,9 +125,6 @@ func (r *continuationCost) writeSummary(phase string) error {
 	return r.writeOut("report.md", r.writeReport)
 }
 
-// writeReport writes report.md: the run's inputs and data, its waits for a quiet database, its
-// readings of the pages of issues and the one autovacuum it waited for, each list's figures, the
-// sizes, and the judge's verdict once it ran.
 func (r *continuationCost) writeReport(w io.Writer) error {
 	var b strings.Builder
 	s := r.summary

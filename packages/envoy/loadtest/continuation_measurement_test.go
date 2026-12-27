@@ -116,7 +116,6 @@ func TestContinuationPeakSamplingIncludesTheLimitedCaller(t *testing.T) {
 	if err := cost.run(context.Background(), 0); err != nil {
 		t.Fatal(err)
 	}
-	// The hook starts after the two preflight reads; the later side-table read sends no HTTP.
 	want := db.requests - 2
 	if cost.requests != want || len(db.sampled) == 0 || db.sampled[len(db.sampled)-1] != want/continuationSizeEvery*continuationSizeEvery {
 		t.Fatalf("sampled %v with count %d after %d HTTP requests, want shared count %d", db.sampled, cost.requests, db.requests, want)

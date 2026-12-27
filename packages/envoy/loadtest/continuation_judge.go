@@ -16,38 +16,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
-// The judge's two groupings: by the cost run's forms (each line's User-Agent after
-// continuationAgent), or by the continuation field of production's lines.
 const (
 	continuationByForm         = "form"
 	continuationByContinuation = "continuation"
-	// continuationNoField counts, under --by continuation, the lines that carry no continuation
-	// field: an offset page, a page of another route.
-	continuationNoField = "no continuation field"
+	continuationNoField        = "no continuation field"
 )
 
-// continuationForms are the cost run's nine timed groups, in the report's order: each list's first
-// pages, its first pages on a heap a tenth of whose pages are dirtied (first-<list>-dirty10), the
-// largest list's first pages in the one board order (first-issues-rank), and each list's second
-// pages and its last pages.
 var continuationForms = []string{
 	"first-issues", "first-issues" + continuationDirtySuffix, "first-issues" + continuationRankSuffix, "second-issues", "last-issues",
 	"first-project", "first-project" + continuationDirtySuffix, "second-project", "last-project",
 }
 
-// continuationGroup is one group of lines held to the read limits of dispatch://INFRA-6722: its
-// lines, those of status 200, its 5xx (accessLine.fault), and the p50, p95 and p99 of elapsed_ms,
-// by nearest rank (nearestRank), the definition every percentile of this harness takes.
 type continuationGroup struct {
-	Name      string   `json:"name"`
-	Lines     int      `json:"lines"`
-	Status200 int      `json:"status_200"`
-	Faults    int      `json:"faults_5xx"`
-	P50Ms     int64    `json:"p50_ms"`
-	P95Ms     int64    `json:"p95_ms"`
-	P99Ms     int64    `json:"p99_ms"`
-	Failures  []string `json:"failures,omitempty"`
-	// Checkpoints distinguishes log-confirmed overlap from sampled possible overlap.
+	Name        string   `json:"name"`
+	Lines       int      `json:"lines"`
+	Status200   int      `json:"status_200"`
+	Faults      int      `json:"faults_5xx"`
+	P50Ms       int64    `json:"p50_ms"`
+	P95Ms       int64    `json:"p95_ms"`
+	P99Ms       int64    `json:"p99_ms"`
+	Failures    []string `json:"failures,omitempty"`
 	Checkpoints []string `json:"checkpoints,omitempty"`
 }
 
@@ -68,7 +56,6 @@ func newContinuationGroup(name string, lines []accessLine) continuationGroup {
 	return g
 }
 
-// judgeLatency adds the group's failures of p95 and p99 against the read limits, and of no line.
 func (g *continuationGroup) judgeLatency() {
 	if g.Lines == 0 {
 		g.Failures = append(g.Failures, "no line")
@@ -82,18 +69,12 @@ func (g *continuationGroup) judgeLatency() {
 	}
 }
 
-// judgeFaults adds the group's failure of more than one 5xx in 1,000.
 func (g *continuationGroup) judgeFaults() {
 	if g.Faults*limitFaultsPer > g.Lines {
 		g.Failures = append(g.Failures, fmt.Sprintf("%d 5xx in %d is over 1 in %d", g.Faults, g.Lines, limitFaultsPer))
 	}
 }
 
-// continuationGrowth is the growth verdict of one list: what its second and its last page read of
-// the continuation, and its failures, judged on the key table's reads alone (the header read is
-// one row on every page and stays its own figure): the last page reads at most two key rows and
-// at most one chunk row's bytes more than the second page. The counters count whole blocks, so a
-// chunk row's bytes are allowed as the whole blocks of 8,192 bytes they fill.
 type continuationGrowth struct {
 	List          string   `json:"list"`
 	Second        pageRead `json:"second"`
@@ -103,8 +84,6 @@ type continuationGrowth struct {
 	Failures      []string `json:"failures,omitempty"`
 }
 
-// judgeGrowth is list's growth verdict from its second and last pages' reads, chunkRowBytes the
-// bytes of the largest key row of its largest continuation.
 func judgeGrowth(list string, second, last pageRead, chunkRowBytes int64) continuationGrowth {
 	allowed := (max(chunkRowBytes, 1) + continuationBlockBytes - 1) / continuationBlockBytes * continuationBlockBytes
 	g := continuationGrowth{List: list, Second: second, Last: last, ChunkRowBytes: chunkRowBytes, AllowedBytes: allowed}
@@ -117,7 +96,6 @@ func judgeGrowth(list string, second, last pageRead, chunkRowBytes int64) contin
 	return g
 }
 
-// keyRows is n key rows, as a report says it.
 func keyRows(n int64) string {
 	if n == 1 {
 		return "1 key row"
@@ -125,8 +103,6 @@ func keyRows(n int64) string {
 	return strconv.FormatInt(n, 10) + " key rows"
 }
 
-// line is the growth verdict as the report says it: each page's reads of each table, and the
-// verdict.
 func (g continuationGrowth) line() string {
 	verdict := "pass"
 	if len(g.Failures) > 0 {
@@ -137,9 +113,6 @@ func (g continuationGrowth) line() string {
 		keyRows(g.Last.Keys.Rows), g.Last.Keys.Bytes, keysTable, g.Last.Header.Rows, g.Last.Header.Bytes, headerTable, verdict)
 }
 
-// judgeContinuationGrowth is the growth verdict of the largest list and of the project's list,
-// each from its measure-second-<list> and measure-last-<list> windows at their last try, which
-// must have measured its request. A list missing either window is a harness failure, not a pass.
 func judgeContinuationGrowth(windows []counterWindow, chunkRowBytes int64) ([]continuationGrowth, error) {
 	last := map[string]counterWindow{}
 	for _, w := range windows {
@@ -168,11 +141,6 @@ func judgeContinuationGrowth(windows []counterWindow, chunkRowBytes int64) ([]co
 	return growth, nil
 }
 
-// continuationVerdict is the judge's verdict over a file of access lines and, for the cost run,
-// its measurements: each group, the two groups together under --by continuation, the lines in no
-// group by their form or reason, each list's growth, its own failures outside the groups
-// (requireIssueListTimes), where the checkpoints its groups name were read from and whether a poll
-// of them stopped unsettled (checkpointPoll.run), and whether all of it passed.
 type continuationVerdict struct {
 	By                   string               `json:"by"`
 	Groups               []continuationGroup  `json:"groups"`
@@ -185,20 +153,6 @@ type continuationVerdict struct {
 	Passed               bool                 `json:"passed"`
 }
 
-// judgeContinuationLines groups lines and holds each group to the read limits. Under --by form
-// (the cost run's) the groups are its nine forms, each passing only with exactly
-// continuationRequests answers, every one of status 200, p95 at most 300 ms and p99 at most 1 s of
-// elapsed_ms; a line of another form of the run (its walks, its measurements, its preflight) is
-// counted outside the groups, and a line of no form of the run is passed over. The run sends at
-// most continuationRequests pages of each of the nine forms and stops at the first that does not
-// answer, before the judge, so a group's count of lines holds it to one line for each page sent: a
-// group with a line missing, or with every line missing, fails, naming its count. Under --by
-// continuation (production's) the groups are the first pages (continuation=first) and the later
-// pages (continuation=later), each held to p95 and p99 and to at most one 5xx in 1,000, as are the
-// two together; production's clients leave no count of the pages they sent, so these groups are
-// judged by their lines alone. A line with no continuation field, such as an offset page whose
-// query_keys name continuation, is in neither. The filtered groups, the limited caller's and the
-// time windows' dirty groups among them, are addFilteredGroups'.
 func judgeContinuationLines(lines []accessLine, by string) (continuationVerdict, error) {
 	v := continuationVerdict{By: by, Outside: map[string]int{}}
 	grouped := map[string][]accessLine{}
@@ -248,15 +202,11 @@ func judgeContinuationLines(lines []accessLine, by string) (continuationVerdict,
 	return v, nil
 }
 
-// addGrowth adds each list's growth verdict to v, which then passes only where they pass too.
 func (v *continuationVerdict) addGrowth(growth []continuationGrowth) {
 	v.Growth = append(v.Growth, growth...)
 	v.settle()
 }
 
-// continuationsMade answers, by its form, how many first pages of each first-page group of s made
-// a continuation: each list's timed first pages (first-<list>), counted before any renewal, and
-// each group outside the timed phases (first_page_group_wal).
 func (s continuationCostSummary) continuationsMade() map[string]int {
 	made := make(map[string]int, len(s.Lists)+len(s.GroupWAL))
 	for _, list := range s.Lists {
@@ -268,10 +218,6 @@ func (s continuationCostSummary) continuationsMade() map[string]int {
 	return made
 }
 
-// requireContinuations fails each group of v that made names where fewer than
-// continuationRequests of its first pages made a continuation: a renewal makes the second pages'
-// continuations again, so the second-page group's count alone does not show that every timed first
-// page made one. v then passes only where none did.
 func (v *continuationVerdict) requireContinuations(made map[string]int) {
 	for i := range v.Groups {
 		if n, ok := made[v.Groups[i].Name]; ok && n != continuationRequests {
@@ -281,8 +227,6 @@ func (v *continuationVerdict) requireContinuations(made map[string]int) {
 	v.settle()
 }
 
-// requireIssueListTimes fails v for each reading of issue_list_times whose rows are not the count
-// of issues: the triggers and the migration's fill keep one row for each issue.
 func (v *continuationVerdict) requireIssueListTimes(readings []issueListTimesReading) {
 	for _, t := range readings {
 		if t.Rows != t.Issues {
@@ -292,8 +236,6 @@ func (v *continuationVerdict) requireIssueListTimes(readings []issueListTimesRea
 	v.settle()
 }
 
-// settle sets Passed: the verdict holds no failure of its own, and every group, the two together
-// and every growth verdict passed.
 func (v *continuationVerdict) settle() {
 	v.Passed = len(v.Failures) == 0
 	for _, g := range v.Groups {
@@ -307,7 +249,6 @@ func (v *continuationVerdict) settle() {
 	}
 }
 
-// failures names what failed, for the verdict's last line.
 func (v continuationVerdict) failures() []string {
 	failed := slices.Clone(v.Failures)
 	for _, g := range v.Groups {
@@ -326,9 +267,6 @@ func (v continuationVerdict) failures() []string {
 	return failed
 }
 
-// writeContinuationVerdict writes the verdict as Markdown: a row for each group, the lines outside
-// the groups, each list's growth, and last the line `continuation-judge: PASS` or
-// `continuation-judge: FAIL: <what failed>`.
 func writeContinuationVerdict(w io.Writer, v continuationVerdict) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Grouped by %s; p50, p95 and p99 of elapsed_ms by nearest rank.\n\n", v.By)
@@ -378,7 +316,6 @@ func writeContinuationVerdict(w io.Writer, v continuationVerdict) error {
 	return err
 }
 
-// readContinuationLog reads the access lines of the file at path.
 func readContinuationLog(path string) ([]accessLine, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -392,14 +329,8 @@ func readContinuationLog(path string) ([]accessLine, error) {
 	return lines, nil
 }
 
-// errContinuationVerdict is the error of a judge, a cost run or a check that ran and failed, after
-// it printed its verdict.
 var errContinuationVerdict = errors.New("the verdict failed")
 
-// runContinuationJudge is `loadgen continuation-judge` (README.md, "The continuation cost run in a
-// Job"): the verdict over a file of access lines, by the cost run's forms or by production's
-// continuation field, with the cost run's measurements where -counters names them. It exits
-// non-zero on a failed verdict.
 func runContinuationJudge(args []string) error {
 	fs := flag.NewFlagSet("continuation-judge", flag.ExitOnError)
 	linesPath := fs.String("lines", "", "a file of Dispatch's access lines: a step's dispatch.log, or production's textPayload, one line each")

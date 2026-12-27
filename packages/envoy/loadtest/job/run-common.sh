@@ -1,14 +1,5 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # the script that sources this file sets each variable it reads (below)
-# run-common.sh: the Job's side that issue-list-run.sh and continuation-run.sh share: the run's
-# end, its logs and its bucket, the container's cgroup, the stack's PostgreSQL (its WAL's writes,
-# its data directory's disk and its collation), the Job's own Postgres and a test's verdict. Each
-# script sources it as `. run-common.sh NAME PREFIX [EXCLUDE...]`: NAME is the script's own name,
-# which begins each line it prints; PREFIX the prefix of its Job's environment (ISSUE_LIST or
-# CONTINUATION); each EXCLUDE a path under $work that logs.tgz leaves out beside the data directory
-# and the archives. The script defines stop_started (what the run started and stops at its end
-# before its logs are copied), and the functions read its mode, work, out, bucket, src, pg_bin,
-# cpus and LOADTEST_ROOT as it sets them.
 
 job_name=$1 env_prefix=$2
 logs_exclude=("${@:3}")
@@ -18,17 +9,13 @@ note() { printf '%s: %s\n' "$job_name" "$*" >&2; }
 finished=false
 err_line="" err_cmd=""
 
-# copy_logs: every log the run has written so far (the script's, the stack's and the Job's
-# Postgres's) to the run's prefix as logs.tgz, so the run's own words outlive the pod, whose disk
-# goes with it. A copy that fails is said and changes nothing else.
 copy_logs() {
   [ -n "${bucket:-}" ] && [ -d "${work:-}" ] || return 0
   local dirs=() d excludes=() x
   for d in out root/logs root/pg/log testpg; do [ ! -d "$work/$d" ] || dirs+=("$d"); done
   ((${#dirs[@]} > 0)) || return 0
   for x in "${logs_exclude[@]}"; do excludes+=("--exclude=$x"); done
-  # The results already in the bucket (the archives, the gzipped access log) and the data
-  # directories stay out.
+
   if tar -C "$work" --exclude='testpg/data' "${excludes[@]}" --exclude='*.tgz' --exclude='*.gz' -czf "$work/logs.tgz" "${dirs[@]}" 2>/dev/null &&
     gcloud storage cp --quiet "$work/logs.tgz" "$bucket/logs.tgz" >/dev/null 2>&1; then
     note "the logs are at $bucket/logs.tgz"
@@ -37,16 +24,12 @@ copy_logs() {
   fi
 }
 
-# stop_test_pg: stops the Job's own Postgres, where the mode started one.
 stop_test_pg() {
   [ -n "${test_pgdata:-}" ] || return 0
   "$pg_bin/pg_ctl" -D "$test_pgdata" -m fast -w stop >/dev/null 2>&1 || true
   test_pgdata=""
 }
 
-# finish STATUS [WHY]: the run's end: stops what the run started (stop_started), copies the logs,
-# and prints the last line, `pass` with STATUS 0, or `fail: WHY` with STATUS 3 (the check ran and
-# failed) or 4 (the harness could not run it), and exits STATUS.
 finish() {
   local status=$1 why=${2:-}
   finished=true
@@ -60,15 +43,11 @@ finish() {
   exit "$status"
 }
 
-# fail WHY: the harness could not run the check.
 fail() {
   note "FAILED: $*"
   finish 4 "$*"
 }
 
-# on_exit: a run that stopped before its finish: a command that failed outside a test of its
-# status, or a signal. It says where, and keeps a signal's status, so a reclaimed pod still counts
-# against backoffLimit rather than ending the Job.
 on_exit() {
   local rc=$?
   [ "$finished" = false ] || return 0
@@ -80,19 +59,13 @@ on_exit() {
   exit "$rc"
 }
 
-# set_end_traps: the traps that bring every end of the Job's side through on_exit, a signal's
-# among them, and record where a command failed.
 set_end_traps() {
   trap 'err_line=$LINENO err_cmd=$BASH_COMMAND' ERR
   trap on_exit EXIT
-  # The script is the container's PID 1 (exec bash), which ignores a signal it has no handler for:
-  # a Spot reclaim's SIGTERM ends it through on_exit, which copies logs.tgz, with 128 + 15, once the
-  # command it is running returns (bash runs a trap between commands).
+
   trap 'exit 143' TERM INT
 }
 
-# upload FILE...: each file to the run's prefix as it is made. A copy that fails ends the run: a run
-# whose results cannot leave the pod has failed (the bucket is where they outlive it).
 upload() {
   local f
   for f in "$@"; do
@@ -100,8 +73,6 @@ upload() {
   done
 }
 
-# logged NAME CMD...: CMD with its output on this log and in $out/NAME.log; its status is the
-# caller's to read.
 logged() {
   local name=$1
   shift
@@ -109,7 +80,6 @@ logged() {
   return "${PIPESTATUS[0]}"
 }
 
-# fetch_commit COMMIT: COMMIT in the clone, whole and alone (--depth 1), unless the clone holds it.
 fetch_commit() {
   git -C "$src" cat-file -e "$1^{commit}" 2>/dev/null && return 0
   local try
@@ -120,10 +90,6 @@ fetch_commit() {
   fail "could not fetch $1 from $(git -C "$src" remote get-url origin)"
 }
 
-# cgroup_reading: one line of the container's CPU quota and memory limit and peak as its cgroup
-# gives them (v2, else v1, which gVisor serves), beside what the manifest asked for (the Job's
-# <env_prefix>_CPU_REQUESTED and <env_prefix>_MEMORY_BYTES), and the size of /dev/shm, where the
-# stack's Postgres keeps the dynamic shared memory of its parallel queries.
 cgroup_reading() {
   local cpu mem peak c=/sys/fs/cgroup requested=${env_prefix}_CPU_REQUESTED memory=${env_prefix}_MEMORY_BYTES
   if [ -r "$c/cpu.max" ]; then
@@ -140,13 +106,8 @@ cgroup_reading() {
     "$(nproc)" "$(awk '/^MemTotal:/ { print $2, $3 }' /proc/meminfo)" "$(df -B1 --output=size /dev/shm 2>/dev/null | tail -n 1 | tr -d ' ' || echo -)"
 }
 
-# ---- the stack's PostgreSQL --------------------------------------------------------------------
-
 wal_io_sampler=""
 
-# wal_io_start PORT, wal_io_stop: pg_stat_io's WAL rows of the stack's PostgreSQL at PORT every 15 s
-# into $out/wal-io.tsv (stack.sh turns track_wal_io_timing on), so the WAL's writes and fsyncs, each
-# with its time, sit beside the run's latencies; wal_io_stop stops the sampler, where one runs.
 wal_io_start() {
   local sql="select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), backend_type, context,
   coalesce(writes, 0), coalesce(write_time, 0), coalesce(fsyncs, 0), coalesce(fsync_time, 0)
@@ -168,12 +129,6 @@ wal_io_stop() {
   wal_io_sampler=""
 }
 
-# disk_reading CHECK [LINE...]: the stack's data directory before the seed, into disk.txt and
-# pg_test_fsync.txt (in the bucket): the directory, the device and filesystem under it and their
-# use, each LINE (what the script knows of the volume), the node's block devices, the machine's
-# CPU, and pg_test_fsync there. Then CHECK, the script's own check, runs with the device under the
-# data directory and ends the run where it is not the disk the check names, so no phase is timed on
-# another disk.
 disk_reading() {
   local check=$1 pgdata=$LOADTEST_ROOT/pg/data dev
   shift
@@ -194,16 +149,6 @@ disk_reading() {
   "$check" "$dev"
 }
 
-# check_stack_collation PORT DB: DB's datcollate, datctype and datlocprovider on the stack's
-# Postgres at PORT, to collation-DB.tsv (a header line, then DB and the three) and the bucket;
-# anything but en_US.UTF-8 for both with the libc provider, production's collation, ends the run
-# with 4. en_US.UTF-8, en_US.utf8 and en_US.UTF8 each pass, so the check compares without case or
-# the hyphen: glibc loads the three as one locale, which sorts the same, and production's collation
-# is written en_US.UTF8, which a check of en_US.UTF-8 alone would refuse. No spelling glibc refuses,
-# such as en_us.utf8, can name a database's collation: PostgreSQL makes no database in it ("invalid
-# LC_COLLATE locale name"). A root reused from another run can hold a cluster or a seed made in
-# another locale, which setup does not rewrite, so each database a phase reads is checked, not the
-# request.
 check_stack_collation() {
   local port=$1 db=$2 collation collate ctype provider file=$out/collation-$2.tsv
   collation=$("$pg_bin/psql" -X -v ON_ERROR_STOP=1 -At -F $'\t' \
@@ -221,21 +166,6 @@ check_stack_collation() {
 
 test_pg_port=5432
 
-# start_test_pg: the Job's own PostgreSQL 18, an initdb of its own on 127.0.0.1 alone, started with
-# the settings every CI Postgres service starts with: the command line that
-# .github/scripts/postgres-service-settings.sh --command prints (`postgres -c ...`, the one source
-# each service's `command:` is held to), whose -c words reach the server through pg_ctl -o. It sets
-# test_db, the DISPATCH_TEST_DATABASE_URL of every test run, and records the server's version, its
-# extensions, the options it started with and each setting the server says came from its command
-# line. Dispatch's migrations create vector, so a server without pgvector is refused.
-# Its databases collate as CI's: the ci image's Postgres (a copy of pgvector's,
-# .github/ci-images.yaml) makes its cluster under en_US.utf8 with the libc provider, and tests of
-# the priority list read the order the database sorts in, which under C, byte order, puts web-ui
-# before webapp and under en_US.UTF-8 after it, so they pass in CI and failed here under C. The
-# image lists no en_US.UTF-8 among its locales, and its user cannot write /usr/lib/locale, so
-# localedef compiles that locale from the image's own sources into $work/locale, and initdb and the
-# server run with LOCPATH naming that directory, where glibc looks for it first. testpg.txt records
-# the database's datcollate, datctype and datlocprovider beside its settings.
 start_test_pg() {
   local version extensions settings collation ci=$src/.github/scripts/postgres-service-settings.sh options
   options=$(bash "$ci" --command) || fail "$ci --command printed no command line"
@@ -271,9 +201,6 @@ EOF
   upload "$out/testpg.txt"
 }
 
-# test_verdict LOG TEST: TEST's verdict from its own top-level line of the -test.v output LOG: PASS,
-# FAIL or SKIP; SKIP too for a pass when a subtest of it skipped; none when the run printed no
-# verdict of it (a panic, a timeout, or no such test).
 test_verdict() {
   awk -v t="$2" '
     $1 == "---" && $2 == "SKIP:" && index($3, t "/") == 1 { sub_skip = 1 }

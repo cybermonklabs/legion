@@ -29,10 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lockedBuffer is a log sink a handler's goroutines may write while the test reads it.
 type lockedBuffer = logtest.Buffer
 
-// capture sends the default logger's lines to a buffer for the test's lifetime.
 func capture(t *testing.T) *lockedBuffer {
 	t.Helper()
 	logged := &lockedBuffer{}
@@ -40,7 +38,6 @@ func capture(t *testing.T) *lockedBuffer {
 	return logged
 }
 
-// line is the one access-log line logged holds.
 func line(t *testing.T, logged *lockedBuffer) string {
 	t.Helper()
 	lines := accesslogtest.Lines(logged.String())
@@ -130,8 +127,6 @@ func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
 		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/crossing", nil))
 	}()
 	<-entered
-	// The text logger's completion time has millisecond precision. Release the request
-	// one tick past the cutoff so the actual logged completion is unambiguously after it.
 	cutoff := time.Now().Truncate(time.Millisecond).Add(time.Millisecond)
 	timer := time.NewTimer(time.Until(cutoff.Add(time.Millisecond)))
 	<-timer.C
@@ -273,12 +268,10 @@ func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 	}
 }
 
-// unwrapping is a writer layer that hands its writer on through Unwrap, as api's layers do.
 type unwrapping struct{ http.ResponseWriter }
 
 func (u unwrapping) Unwrap() http.ResponseWriter { return u.ResponseWriter }
 
-// hiding is a writer layer that hides what it wraps, as api.keyedAnswer does.
 type hiding struct{ http.ResponseWriter }
 
 // A request whose own context its client ended is marked closed through every layer that unwraps
@@ -383,7 +376,6 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 	}
 }
 
-// writerWithoutReadFrom is a response writer with no ReadFrom of its own.
 type writerWithoutReadFrom struct {
 	header http.Header
 	body   bytes.Buffer
@@ -616,7 +608,6 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 		NoteInboxGated(ctx, 0)
 		NoteInboxQuoted(ctx, 0)
 	}
-	// optional notes every field a read's line may carry beside the timings.
 	optional := func(ctx context.Context) {
 		NoteDirectSend(ctx, "message-1", "envelope-1")
 		NoteSearch(ctx, "0123456789abcdef", "keyword")
@@ -629,10 +620,8 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 		status         int
 		note           func(context.Context)
 		panics, closed bool
-		// before are fields the line carries ahead of the Inbox fields, and want is the run of
-		// Inbox fields the line ends with; an empty want is none of the five.
-		before []string
-		want   string
+		before         []string
+		want           string
 	}{
 		{name: "a person's 200, every field set with zero counts", kind: KindUser, status: http.StatusOK,
 			note: func(ctx context.Context) { optional(ctx); every(ctx) },
@@ -737,8 +726,6 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 	}
 }
 
-// timingResponseWriter keeps the headers of a 103 separately; httptest.ResponseRecorder treats
-// it as final. It also offers ReadFrom as the server's writer does.
 type timingResponseWriter struct {
 	*httptest.ResponseRecorder
 	early http.Header
@@ -1072,8 +1059,6 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 	}
 }
 
-// valueOf is the value of the field key of an access-log line as slog's text handler writes it,
-// unquoted where the handler quoted it, and whether the line carries the field at all.
 func valueOf(t *testing.T, line, key string) (string, bool) {
 	t.Helper()
 	match := regexp.MustCompile(`(?:^| )` + regexp.QuoteMeta(key) + `=("(?:[^"\\]|\\.)*"|[^ ]*)`).FindStringSubmatch(line)
@@ -1200,21 +1185,10 @@ func TestTheRecorderWritesTheContinuationPage(t *testing.T) {
 	}
 }
 
-// streamFields are the fields a streamed answer's line may carry: an answer that does not stream
-// carries none of them.
 var streamFields = []string{"stream_hold_start_ms", "stream_hold_ms", "stream_fetches", "first_byte_ms", "stream_end"}
 
-// streamStart is the moment each stand-in stream's request starts on its fake clock, and every
-// moment the stand-in reports is an offset from it, so the line's milliseconds are exact.
 var streamStart = time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
 
-// standInStream is a stream as the line sees it: a handler that says it streams, takes its
-// connection 2 ms into the request, fetches its first block 3 ms later, writes its first issue at
-// 10 ms and fetches again at 17 ms. Where rowsAfter, that fetch returned a row: the stream says
-// so, writes it and fetches its last, empty block at 21 ms, three fetches in all (B+1 rows or
-// more); else that fetch returned none and was its last, two in all (B rows, or fewer, in the one
-// block the first fetch read). It writes the list's end, gives its connection back at 24 ms and
-// returns at 30 ms. The moments are the fake's, which the line is timed on (HandlerFuncOn).
 func standInStream(fake *clocktest.Fake, rowsAfter bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		stream := StartStream(r.Context())
@@ -1241,10 +1215,6 @@ func standInStream(fake *clocktest.Fake, rowsAfter bool) http.HandlerFunc {
 	}
 }
 
-// abortingStream is a stream that ends early once its first issue is written and a later fetch
-// returned a row: end records the cause (or none) on the line, the stream gives its connection
-// back as every exit does, and it panics with http.ErrAbortHandler, so net/http drops the
-// connection and the client reads a body cut before its end.
 func abortingStream(fake *clocktest.Fake, end func(w http.ResponseWriter, r *http.Request, stream Stream)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		stream := StartStream(r.Context())
@@ -1263,9 +1233,6 @@ func abortingStream(fake *clocktest.Fake, end func(w http.ResponseWriter, r *htt
 	}
 }
 
-// serveStream serves one GET of target through HandlerFuncOn on fake with handler, on a context
-// the handler can end (cancel, its client's close), and answers the one line it wrote. A handler
-// that panics must panic with http.ErrAbortHandler, which reaches net/http.
 func serveStream(t *testing.T, logged *lockedBuffer, fake *clocktest.Fake, target string, handler func(cancel func()) http.HandlerFunc) string {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1302,8 +1269,6 @@ func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		handler func(fake *clocktest.Fake, cancel func()) http.HandlerFunc
-		// want are fields the line names with these values, present fields it names with any
-		// value, and absent fields it does not name.
 		want    map[string]string
 		present []string
 		absent  []string
@@ -1440,8 +1405,6 @@ func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
 					if !MarkClosedByClient(w) {
 						t.Error("a cancel before the stream's deadline was not taken for its client's close")
 					}
-					// The stream cuts its body, so net/http drops the connection rather than end it with
-					// a terminal chunk; the line still reads 499 and names no abort.
 					panic(http.ErrAbortHandler)
 				}
 			},
@@ -1494,8 +1457,6 @@ func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
 					t.Errorf("access-log line %q carries %s", got, key)
 				}
 			}
-			// The stream's fields come after the four timings, so status, elapsed_ms and bytes
-			// stay one run with them.
 			timings := strings.Index(got, " roster_wait_ms=")
 			for _, key := range streamFields {
 				if at := strings.Index(got, " "+key+"="); at >= 0 && at < timings {
@@ -1524,8 +1485,6 @@ func TestTheRequestLineShapesForTheJudge(t *testing.T) {
 		handler      func(fake *clocktest.Fake, cancel func()) http.HandlerFunc
 		carries      []string
 	}
-	// streamed is a stream of two blocks, the second fetch after its first write returning rows:
-	// end, where it is not nil, ends it early after that fetch as abortingStream does.
 	streamed := func(end func(w http.ResponseWriter, stream Stream, cancel func())) func(*clocktest.Fake, func()) http.HandlerFunc {
 		return func(fake *clocktest.Fake, cancel func()) http.HandlerFunc {
 			return func(w http.ResponseWriter, r *http.Request) {
@@ -1619,9 +1578,6 @@ func TestTheRequestLineShapesForTheJudge(t *testing.T) {
 	}
 }
 
-// flushFailing is a response writer whose flush fails with err once failing is set, the way a
-// connection that broke while the last bytes of an answer were written does. It counts the
-// flushes it was asked for.
 type flushFailing struct {
 	*httptest.ResponseRecorder
 	failing bool
@@ -1649,12 +1605,9 @@ func (w *flushFailing) FlushError() error {
 func TestAFailedLastFlushIsAnEarlyEndAndAClientsCloseIs499(t *testing.T) {
 	large := strings.Repeat("x", bufferBeforeChunkingSize+1)
 	for _, row := range []struct {
-		name string
-		// handler writes the answer, and fail makes the flush after it fail.
+		name    string
 		handler func(fail func(), cancel func()) http.HandlerFunc
-		// plain serves the request through a writer with no flush of its own.
-		plain bool
-		// flushes is how many flushes the writer was asked for.
+		plain   bool
 		flushes int
 		want    map[string]string
 		absent  []string

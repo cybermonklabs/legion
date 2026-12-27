@@ -174,43 +174,27 @@ PGDIR=$ROOT/pg
 PGDATA=$PGDIR/data
 STACK=$ROOT/stack.json
 PGBIN=$(pg_bindir)
-# Identify the server stack.json records (common.sh's recorded_pg_bindir) once, even when an
-# override selects another installation. A root whose stack.json records no pg_bindir uses the old
-# wheel path for stop/status cleanup only.
 POSTGRES_BINARY=$(
   bin=$PGBIN
   if [ -f "$STACK" ]; then
     bin=$(recorded_pg_bindir) || exit 1
     bin=${bin:-$PGDIR/venv/lib/python3.12/site-packages/pgserver/pginstall/bin}
   fi
-  # A native installation can expose the executable through a symlink.
   readlink -f -- "$bin/postgres" 2>/dev/null || printf '%s/postgres\n' "$bin"
 )
 SEED_META=$ROOT/seed.meta.json
 STACK_HOME=$ROOT/home
 PPROF_OVERLAY=$here/zz_loadtest_pprof.go.txt
-# The binaries a dispatch process may run: the stack's own and the replay seed's two builds.
 DISPATCH_BINARIES=("$BIN/envoy-dispatch" "$BIN/dispatch-seed" "$BIN/dispatch-seed-stock")
-# Processes in stop order, and in start order (envoy_proxy and dispatch are started by seed and
-# reset).
 PROCESSES=(dispatch envoy_proxy listener issuer nats proxy postgres)
-# Dispatch's token for the listener's audience, which dev-oidc-issuer writes beside the listener
-# (start_listener).
 ISSUER_TOKEN_FILE=$RUN/dispatch-listener-token
 START_ORDER=(postgres proxy nats listener envoy_proxy dispatch)
-# The stack.json port keys (PORT_KEYS), each one's environment variable (PORT_VAR) and the default
-# ports of this root, which follow LOADTEST_ROOT, are common.sh's (stack_ports).
 
-# The LINUX replay's commands (replay-seed-patch-check, replay-seed, replay-manifest,
-# replay-get, replay-prepare and `reset --replay`), their constants and their helpers.
 # shellcheck source=packages/envoy/loadtest/replay.sh
 source "$here/replay.sh"
-# build_nats_server, which setup builds the stack's nats-server with.
 # shellcheck source=scripts/e2e/lib/nats-server.sh
 source "$here/../../../scripts/e2e/lib/nats-server.sh"
 
-# base_env is every stack process's environment: a PATH and a HOME and XDG directories of the
-# stack's own, nothing inherited.
 base_env=(
   "PATH=/usr/local/bin:/usr/bin:/bin"
   "HOME=$STACK_HOME"
@@ -221,8 +205,6 @@ base_env=(
   "TMPDIR=$ROOT/tmp"
 )
 
-# recorded_pg_locale: the cluster's locale stack.json records (pg_locale), or C where it records
-# none, since setup made every cluster under C before it recorded one.
 recorded_pg_locale() {
   if [ -f "$STACK" ]; then
     jq -r '.pg_locale // "C"' "$STACK" || die "cannot read $STACK"
@@ -233,13 +215,9 @@ recorded_pg_locale() {
 
 PG_LOCALE=${LOADTEST_PG_LOCALE:-$(recorded_pg_locale)}
 PG_LOCPATH=$ROOT/locale
-# pg_env is the environment of initdb and postgres: base_env, and LOCPATH where the cluster's locale
-# is one setup compiled (compile_pg_locale).
 pg_env=("${base_env[@]}")
 case $PG_LOCALE in C | POSIX) ;; *) pg_env+=("LOCPATH=$PG_LOCPATH") ;; esac
 
-# check_pg_locale: refuse a LOADTEST_PG_LOCALE other than the locale of the cluster the root holds,
-# before a build or a database change: initdb runs once a root.
 check_pg_locale() {
   local recorded
   [ -f "$PGDATA/PG_VERSION" ] && [ -n "${LOADTEST_PG_LOCALE:-}" ] || return 0
@@ -248,9 +226,6 @@ check_pg_locale() {
     die "$PGDATA was initialized under $recorded, and LOADTEST_PG_LOCALE=$LOADTEST_PG_LOCALE asks for another locale. Unset LOADTEST_PG_LOCALE to use $recorded, or use a fresh LOADTEST_ROOT."
 }
 
-# compile_pg_locale: PG_LOCALE compiled by localedef from the machine's locale sources into
-# PG_LOCPATH, where it is not C or POSIX. Refuses a name that is not <language>_<territory>.UTF-8,
-# since the cluster's encoding is UTF8, and a locale localedef cannot compile.
 compile_pg_locale() {
   case $PG_LOCALE in C | POSIX) return 0 ;; esac
   [[ $PG_LOCALE =~ ^([A-Za-z]+_[A-Za-z]+)\.(UTF-8|utf8)$ ]] ||
@@ -260,8 +235,6 @@ compile_pg_locale() {
     die "localedef could not compile $PG_LOCALE into $PG_LOCPATH: $(tail -n 3 -- "$LOGS/localedef.out" | tr '\n' ' ')"
 }
 
-# check_cluster_locale: refuse a running cluster whose template1, which every database of the stack
-# is made from, has another provider, collation or ctype than libc PG_LOCALE.
 check_cluster_locale() {
   local found
   found=$(sql postgres "select datlocprovider::text || ' ' || datcollate || ' ' || datctype from pg_database where datname = 'template1'") ||
@@ -270,12 +243,6 @@ check_cluster_locale() {
     die "the stack's Postgres has template1 in '$found' (provider, collation, ctype), not libc $PG_LOCALE, which $STACK records"
 }
 
-# loadgen_env adds what loadgen needs: the root, the go toolchain for `loadgen tables`
-# (`go tool pprof`), this script's path and the run's lock token, for `loadgen run -restart-at`'s
-# `stack.sh restart-dispatch`, LOADTEST_NO_RESUME when it is set, and the two CPU lists, the
-# generator's as check_cpu_lists settled it, which `loadgen run` records and its restart-dispatch
-# pins Dispatch to, with the server list's CPU count (LOADTEST_SERVER_CPU_COUNT, server_cpu_count),
-# which `loadgen run` holds Dispatch's GOMAXPROCS to.
 loadgen_env() {
   local gobin
   gobin=$(command -v go || true)
@@ -289,10 +256,6 @@ loadgen_env() {
   [ -z "${LOADTEST_GENERATOR_CPUS:-}" ] || printf '%s\n' "LOADTEST_GENERATOR_CPUS=$LOADTEST_GENERATOR_CPUS"
 }
 
-# exec_loadgen replaces this shell with the stack's loadgen binary under the stack's environment,
-# from the root, pinned to LOADTEST_GENERATOR_CPUS when it is set: the top-level `stack.sh loadgen`
-# runs it, so a caller's signal to stack.sh reaches loadgen, and loadgen runs it in a subshell for
-# this script's own calls.
 exec_loadgen() {
   local envs pin
   mapfile -t envs < <(loadgen_env)
@@ -303,8 +266,6 @@ exec_loadgen() {
 
 loadgen() { (exec_loadgen "$@"); }
 
-# psql_db DB ARGS...: a psql client on the stack's Postgres, no ~/.psqlrc, no PG* from this shell.
-# The command dispatcher validates the data and installation before any caller reaches this.
 psql_db() {
   local db=$1 psql
   shift
@@ -313,10 +274,8 @@ psql_db() {
     -h 127.0.0.1 -p "$(port postgres)" -U postgres -d "$db" "$@"
 }
 
-# sql DB QUERY: one value per line, unaligned.
 sql() { psql_db "$1" -At -c "$2"; }
 
-# ---- stack.json --------------------------------------------------------------------------------------
 
 need_stack() { [ -f "$STACK" ] || die "$STACK does not exist; run stack.sh setup first"; }
 
@@ -325,7 +284,6 @@ port() {
   jq -er --arg n "$1" '.ports[$n]' "$STACK"
 }
 
-# recorded_ports: the ports stack.json records, "KEY PORT" a line, as stack_ports prints them.
 recorded_ports() {
   need_stack
   jq -r '(.ports // {}) | to_entries[] | "\(.key) \(.value)"' "$STACK"
@@ -333,7 +291,6 @@ recorded_ports() {
 
 stack_name() { jq -er .name "$STACK"; }
 
-# json_set FILE JQ_FILTER [jq args...]: rewrite a JSON file through a filter.
 json_set() {
   local file=$1 filter=$2
   shift 2
@@ -343,7 +300,6 @@ json_set() {
   mv -f -- "$tmp" "$file"
 }
 
-# stack_set JQ_FILTER [jq args...]: rewrite stack.json through a filter, owner-only.
 stack_set() {
   json_set "$STACK" "$@"
   chmod 600 "$STACK"
@@ -351,14 +307,6 @@ stack_set() {
 
 set_pid() { stack_set '.pids[$n] = $p' --arg n "$1" --argjson p "$2"; }
 
-# write_stack_json writes stack.json on the first setup, with this root's ports (stack_ports: the
-# defaults that follow LOADTEST_ROOT, below the machine's ephemeral range, each one overridden by its
-# LOADTEST_*_PORT). A later setup keeps the ports the file records and moves only those whose
-# variable this environment sets, and those inside the ephemeral range (port_in_ephemeral), which a
-# stack recorded before its blocks moved below that range holds: those take this root's default. So
-# a rerun with no port variable set keeps the stack's ports. It adds a port key that stack.json
-# lacks (one that a newer stack.sh added, such as metrics) even while the stack runs, but refuses
-# to move or drop a port stack.json holds while the stack runs. The name, tokens and pids are kept.
 write_stack_json() {
   local ports k p var defaults args=()
   defaults=$(stack_ports "$ROOT") || die "no block of the stack's ports fits below this machine's ephemeral range (common.sh, port_base, says why above)"
@@ -402,13 +350,9 @@ write_stack_json() {
   stack_set '.root = $root' --arg root "$ROOT"
 }
 
-# ---- processes ---------------------------------------------------------------------------------------
 
 pidfile() { printf '%s/%s.pid\n' "$RUN" "$1"; }
 
-# binary_of NAME: the executables a live process of that name may be running, one a line, so a pid
-# the kernel has reused for something else is never signalled. A dispatch process runs the stack's
-# envoy-dispatch or one of the replay seed's builds.
 binary_of() {
   case $1 in
     postgres) printf '%s\n' "$POSTGRES_BINARY" ;;
@@ -420,7 +364,6 @@ binary_of() {
   esac
 }
 
-# pid_of NAME: the pid in NAME's pidfile when that process is alive and runs one of NAME's binaries.
 pid_of() {
   local f pid exe
   f=$(pidfile "$1")
@@ -428,12 +371,9 @@ pid_of() {
   pid=$(cat -- "$f")
   [[ $pid =~ ^[0-9]+$ ]] || return 1
   [ -d "/proc/$pid" ] || return 1
-  # A binary rebuilt while its process runs shows as "<path> (deleted)".
   exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || return 1
   binary_of "$1" | grep -qxF -- "${exe% (deleted)}" || return 1
   if [ "$1" = postgres ]; then
-    # Native binaries are shared across roots. A reused pid running the same postgres executable
-    # is ours only when its command line still names this root's data directory.
     local args=() i owned=false
     mapfile -d '' -t args <"/proc/$pid/cmdline" 2>/dev/null || return 1
     for ((i = 0; i + 1 < ${#args[@]}; i++)); do
@@ -448,10 +388,6 @@ running() { pid_of "$1" >/dev/null; }
 
 port_open() { (: <"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 
-# spawn [--append] NAME LOG ENV_ARRAY CMD...: start CMD in its own session under `env -i` with the
-# named environment, its output to LOG (appended with --append, else LOG is truncated), and record
-# its pid in NAME's pidfile. CMD runs under `taskset -c LOADTEST_SERVER_CPUS` when that list is
-# set (server_cpus_check).
 spawn() {
   local append=false
   if [ "$1" = --append ]; then
@@ -468,13 +404,9 @@ spawn() {
   mkdir -p -- "$RUN" "$(dirname -- "$log")" "$ROOT/tmp"
   rm -f -- "$f"
   $append || : >"$log"
-  # The shell writes its own pid and execs CMD (through taskset, which execs it in turn), so the
-  # pidfile names CMD's process. Descriptor 9, the run lock (common.sh), is closed, so a stack
-  # process never holds the lock.
   # shellcheck disable=SC2016
   setsid -f env -i "${spawn_env[@]}" /bin/sh -c 'echo "$$" >"$0.tmp" && mv -f -- "$0.tmp" "$0" && exec "$@"' \
     "$f" "${pin[@]}" "$@" >>"$log" 2>&1 </dev/null 9>&-
-  # Wait until the pidfile names a process running NAME's binary (the shell has exec'd).
   local i
   for ((i = 0; i < 100; i++)); do
     running "$name" && return 0
@@ -484,12 +416,6 @@ spawn() {
   die "$name did not start; see $log"
 }
 
-# server_cpus_check NAME: every server process of the stack runs on one CPU list. stack.json's
-# server_cpus is the list the running processes started on; NAME (a process about to start, or
-# "stack.sh <command>" for a whole command, before it stops anything) is refused when another
-# stack process still runs and that list is not LOADTEST_SERVER_CPUS, since a reset restarts
-# Dispatch, NATS and the listener but leaves Postgres and the proxy running on the list they
-# started with. Otherwise LOADTEST_SERVER_CPUS becomes the stack's list.
 server_cpus_check() {
   local name=$1 p others="" recorded want=${LOADTEST_SERVER_CPUS:-}
   for p in "${PROCESSES[@]}"; do
@@ -502,8 +428,6 @@ server_cpus_check() {
   [ "$recorded" = "$want" ] || stack_set '.server_cpus = $c' --arg c "$want"
 }
 
-# wait_for WHAT SECONDS NAME LOG CMD...: poll CMD every 0.5 s until it succeeds; fail with LOG's tail
-# when NAME's process dies or the time runs out.
 wait_for() {
   local what=$1 seconds=$2 name=$3 log=$4
   shift 4
@@ -528,7 +452,6 @@ stop_one() {
     [ -f "$STACK" ] && set_pid "$name" 0
     return 0
   fi
-  # Postgres: SIGINT is its fast shutdown; the Go processes shut down on SIGTERM.
   local sig=TERM
   [ "$name" = postgres ] && sig=INT
   kill -s "$sig" "$pid" 2>/dev/null || true
@@ -546,34 +469,10 @@ stop_one() {
   set_pid "$name" 0
 }
 
-# port_holder PORT SECONDS: "pid N (command)" of each process of this PID namespace that holds a
-# socket listening on PORT, joined with ", ", each command line through common.sh's printable. It
-# reads the listening sockets' inodes from <proc>/net/tcp and <proc>/net/tcp6, falling back to
-# /proc/net when neither is readable, and looks for them among the descriptors in <proc>/<pid>/fd.
-# Here <proc> is ${proc_root:-/proc}: nothing sets proc_root, and a caller can give it a proc root
-# of just the processes it reads. A listener of another PID namespace (another Legion role of this
-# pod, which shares the network namespace) has its socket in /proc/net/tcp and no process here, so
-# the result is empty.
-#
-# Looking for an inode among the descriptors reads a link of every descriptor of every process on
-# the machine, so the look is one `find`, never a program per descriptor, and it is bounded to
-# SECONDS (common.sh's bounded_list): port_holder prints the holders it found and fails with 3
-# when the bound ended it.
-# A find failure prints its complaint and fails with 2 instead.
-#
-# Each table is read by one awk, front to back, as scripts/e2e/lib/rig.sh's listening_holders
-# reads it, never by bash's `read`: on a file it can seek, `read` takes a block and seeks back to
-# the end of its line, once for each row, and the kernel makes a /proc table again for every seek,
-# from its current sockets. Once sockets come and go the offset it seeks back to no longer starts
-# a row, so a row can be cut or missed.
 port_holder() {
   bounded_list "$2" port_holder_walk "$1"
 }
 
-# port_holder_walk PORT: one "pid N (command)" line for each process that holds a socket listening
-# on PORT (port_holder). mapfile collects matching descriptors from find before the loop prints
-# each holder line.
-# The subshell keeps the temporary file's cleanup traps out of the caller.
 port_holder_walk() (
   local proc=${proc_root:-/proc} hex file inode link pid cmd
   local listing err status=0 complaint= line rest
@@ -603,7 +502,6 @@ port_holder_walk() (
   local -a links=()
   # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
   listing=$(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -mindepth 1 -maxdepth 1 \( "${names[@]}" \) -print 2>"$err" || exit "$?") || status=$?
-  # Inline proc_walk_complaint's filter: bounded_list copies only this function and printable's helpers.
   while IFS= read -r line || [ -n "$line" ]; do
     rest=${line#*find: \'"$proc"/}
     [ "$rest" = "$line" ] || [[ ! $rest =~ ^[0-9]+(/[^\']*)?\':\ (Permission\ denied|No\ such\ file\ or\ directory)$ ]] || continue
@@ -626,20 +524,8 @@ port_holder_walk() (
   done
 )
 
-# PORT_HOLDER_SECONDS: check_port's bound on port_holder, the shortest wait any start gives its
-# service (wait_for 30, the proxies and NATS), so naming a port's holder never takes longer than
-# starting what will hold it.
 PORT_HOLDER_SECONDS=30
 
-# check_port NAME PORT_KEY: refuse a port another process holds, naming it when this PID namespace
-# can see it, and saying that it cannot when it cannot. A port this namespace cannot see is most
-# often another Legion role of the pod whose LOADTEST_ROOT hashed into this root's block of ports
-# (common.sh: a block out of 200, so about 1 pair of roots in 200 collides), and then all 10 ports
-# are the same, so the refusal names the block and both remedies. It says that only of a port this
-# root's block still sets: a port stack.json recorded under another block, or one a LOADTEST_*_PORT
-# overrides, is held by whoever holds it, which this root's block says nothing about. It refuses
-# first, whoever holds it, a port inside the machine's ephemeral range, which any outgoing
-# connection may take as its source port before this process binds it.
 check_port() {
   local name=$1 key=$2 p holders block cut="" look=0
   local remedy="or set ${PORT_VAR[$key]} to a port no one holds and rerun stack.sh setup with it set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup)"
@@ -686,11 +572,6 @@ start_postgres() {
   fi
   check_port postgres postgres
   local log=$LOGS/postgres.out
-  # The postmaster takes its port on the command line, so a changed LOADTEST_PG_PORT needs no initdb.
-  # Set the preload here for every owned start, regardless of the installation's sample config, and
-  # pg_textsearch's segment compression off, as production's Cloud SQL flag sets it: 1.5.1 cannot
-  # read a compressed posting block near a segment's end (timescale/pg_textsearch#584, fixed in
-  # 1.6.0), and an index holding one refuses every read until REINDEX.
   spawn postgres "$log" pg_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" \
     -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'
@@ -715,8 +596,6 @@ nats_named() {
   [ "$(curl -fsS --max-time 2 "http://127.0.0.1:$(port nats_monitor)/varz" | jq -r .server_name)" = "$(stack_name)" ]
 }
 
-# start_nats starts NATS on a fresh JetStream store, so every start begins with no streams, and
-# provisions it with the buckets a listener copies, which no listener creates.
 start_nats() {
   running nats && return 0
   check_port nats nats
@@ -734,20 +613,11 @@ start_nats() {
     die "fixturebuckets could not provision NATS on 127.0.0.1:$(port nats); see $LOGS/fixturebuckets.out"
 }
 
-# listener_up sends the listener's bearer on curl's standard input, in no command line.
 listener_up() {
   printf 'Authorization: Bearer %s' "$(jq -r .listener_token "$STACK")" |
     curl -fsS --max-time 2 -H @- "http://127.0.0.1:$(port listener)/v1/sessions"
 }
 
-# start_listener starts dev-oidc-issuer, the stand-in for Dispatch's service-account token issuer,
-# then the listener verifying its tokens. Dispatch presents the token the issuer writes and keeps
-# fresh (ISSUER_TOKEN_FILE) as its identity at the listener, the one the listener takes every
-# send's source dispatch and a send's role mark from (ENVOY_DISPATCH_PRINCIPAL): without it
-# Dispatch refuses every send before it calls the listener. The issuer serves a port the kernel
-# picks, which only the listener reads, and is stopped and started with it (stack.sh stop listener
-# stops both); its key lives in its memory, so a listener verifies only the tokens of the issuer
-# started beside it, and Dispatch reads the token file at each call.
 ISSUER_AUDIENCE=envoy-listener-loadtest
 ISSUER_PRINCIPAL=system:serviceaccount:loadtest:dispatch
 issuer_url() { grep -o 'issuer listening url=[^ ]*' "$LOGS/issuer.out" | tail -n1 | cut -d= -f2-; }
@@ -762,7 +632,6 @@ start_listener() {
   wait_for "dev-oidc-issuer to report its URL" 30 issuer "$LOGS/issuer.out" issuer_url
   set_pid issuer "$(pid_of issuer)"
   local log=$LOGS/listener.out
-  # internal/config/config.go Load: the listener's settings.
   # shellcheck disable=SC2034
   local listener_env=("${base_env[@]}"
     "PORT=$(port listener)"
@@ -783,8 +652,6 @@ dispatch_healthy() {
   curl -fsS --max-time 5 "http://127.0.0.1:$(port dispatch)/healthz" | jq -e '.ok and .nats'
 }
 
-# start_envoy_proxy RTT: the latency proxy in front of the listener that Dispatch's ENVOY_URL names
-# under LOADTEST_ENVOY_RTT. loadgen keeps the listener's own address.
 start_envoy_proxy() {
   local rtt=$1
   check_port envoy_proxy envoy_proxy
@@ -796,11 +663,6 @@ start_envoy_proxy() {
   note "envoy_proxy pid $(pid_of envoy_proxy) on 127.0.0.1:$(port envoy_proxy) toward the listener (rtt $rtt)"
 }
 
-# start_dispatch LOG [BINARY [DB [SECONDS]]]: BINARY (default $BIN/envoy-dispatch) on database DB
-# (default dispatch), through the latency proxy unless LOADTEST_PG_DIRECT=1, and with ENVOY_URL
-# through envoy_proxy when LOADTEST_ENVOY_RTT is set; waits up to SECONDS (default
-# LOADTEST_DISPATCH_HEALTHZ_SECONDS, else 120) for
-# /healthz to report ok and NATS.
 start_dispatch() {
   local log=$1 binary=${2:-$BIN/envoy-dispatch} db=${3:-dispatch} healthz_seconds=${4:-${LOADTEST_DISPATCH_HEALTHZ_SECONDS:-120}}
   [ -x "$binary" ] || die "no Dispatch binary at $binary; run stack.sh setup first"
@@ -812,9 +674,6 @@ start_dispatch() {
   launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz_seconds"
 }
 
-# launch_dispatch LOG PG_DIRECT ENVOY_RTT BINARY DB SECONDS [--append]: start BINARY on database DB
-# with the given Postgres path and listener path, record them, its log and its pid in stack.json
-# (restart-dispatch starts it again from that record), and wait up to SECONDS for /healthz.
 launch_dispatch() {
   local log=$1 direct=$2 rtt=$3 binary=$4 db=$5 healthz_seconds=$6 append=()
   [ "${7:-}" = --append ] && append=(--append)
@@ -835,20 +694,12 @@ launch_dispatch() {
     running envoy_proxy || die "the listener's latency proxy (envoy_proxy) is not running"
     envoy_port=$(port envoy_proxy)
   fi
-  # A build with a pprof.go of its own reads DISPATCH_PPROF_PORT; one without it carries stack.sh's
-  # overlay (build_dispatch_at), which reads LOADTEST_DISPATCH_PPROF_PORT.
   local pprof_var=DISPATCH_PPROF_PORT
   if [ -f "$binary.json" ] && [ "$(jq -r .dispatch_pprof_overlay "$binary.json")" = true ]; then
     pprof_var=LOADTEST_DISPATCH_PPROF_PORT
   fi
   local webdist=$ROOT/webdist
   mkdir -p -- "$webdist" "$STACK_HOME"
-  # scripts/e2e/dispatch-session-settings.sh's Dispatch, on the stack's ports and tokens. No
-  # DISPATCH_SIGNING_KEY: Dispatch keeps its key under the stack's HOME (XDG_DATA_HOME), so it is the
-  # same across steps. No AWS_*: no Bedrock calls. The 5 s sampler scrapes /metrics at
-  # DISPATCH_METRICS_ADDR. A build that does not read it serves nothing there, and each scrape
-  # is a failed read. The replay seed's build (35efd326) lacks pprof.go, so the overlay's
-  # LOADTEST_DISPATCH_PPROF_PORT stands in for DISPATCH_PPROF_PORT.
   # shellcheck disable=SC2034
   local dispatch_env=("${base_env[@]}"
     "DATABASE_URL=postgres://postgres@127.0.0.1:$pg_port/$db?sslmode=disable"
@@ -866,12 +717,6 @@ launch_dispatch() {
     "ENVOY_URL=http://127.0.0.1:$envoy_port"
     "ENVOY_TOKEN=$(jq -r .listener_token "$STACK")"
     "ENVOY_ACCOUNT_TOKEN_FILE=$ISSUER_TOKEN_FILE")
-  # LOADTEST_DISPATCH_ENV names a file of NAME=value lines appended to that environment, which is
-  # how the spec-loop stack points Dispatch at `loadgen stub-embed` (DISPATCH_EMBEDDER=azure, the
-  # DISPATCH_AZURE_* settings and SSL_CERT_FILE for the stub's own certificate), and how a lists
-  # run points it at `loadgen roster-front` (ENVOY_URL=http://127.0.0.1:<the front's port>): a line
-  # names a variable the list above sets too, and env(1) takes the later of the two. It is a file
-  # rather than a variable so a key never reaches another process's argv or environment listing.
   if [ -n "${LOADTEST_DISPATCH_ENV:-}" ]; then
     [ -r "$LOADTEST_DISPATCH_ENV" ] || die "LOADTEST_DISPATCH_ENV=$LOADTEST_DISPATCH_ENV is not readable"
     local line
@@ -889,24 +734,18 @@ launch_dispatch() {
   note "dispatch pid $(pid_of dispatch) ($binary, database $db, GOMAXPROCS $procs) on 127.0.0.1:$(port dispatch), pprof $(port pprof), metrics $(port metrics), postgres via port $pg_port, listener via port $envoy_port; log $log"
 }
 
-# ---- builds ------------------------------------------------------------------------------------------
 
-# resolve_commit REV: REV's full commit id in the checkout; refused, naming REV, when it names none.
 resolve_commit() {
   git -C "$SRC" rev-parse --verify --quiet "$1^{commit}" ||
     die "'$1' names no commit in $SRC"
 }
 
-# newest_migration ENVOY_DIR: the highest version prefix of a migration file in that tree, an
-# integer.
 newest_migration() {
   local file
   file=$(cd -- "$1/internal/dispatch/store/migrations" && printf '%s\n' [0-9]*.sql | sort -n | tail -n1)
   printf '%s\n' "$((10#${file%%_*}))"
 }
 
-# migration_versions ENVOY_DIR: every migration version in that tree, as a JSON array in ascending
-# order: the leading digits of each [0-9]*.up.sql name, as the runners read them.
 migration_versions() {
   local file
   for file in "$1"/internal/dispatch/store/migrations/[0-9]*.up.sql; do
@@ -915,10 +754,6 @@ migration_versions() {
   done | sort -n | jq -s -c .
 }
 
-# write_build_json BINARY ENVOY_DIR COMMIT TREE DIRTY PATCH PATCH_SHA256 OVERLAY: BINARY.json, the
-# build's record (an empty TREE, PATCH or PATCH_SHA256 is null). dispatch_src is ENVOY_DIR, the
-# packages/envoy tree the binary was built from, which seed --corpus runs cmd/dispatch-seed from
-# (common.sh dispatch_seed_tree).
 write_build_json() {
   local binary=$1 dir=$2
   jq -n --arg commit "$3" --arg tree "$4" --argjson dirty "$5" --arg patch "$6" --arg patch_sha "$7" \
@@ -932,10 +767,6 @@ write_build_json() {
       migrations: $migrations}' >"$binary.json"
 }
 
-# build_dispatch_at REV OUT [PATCH]: build cmd/dispatch of commit REV (PATCH applied) into OUT, and
-# write OUT.json. The tree is a `git archive` export of REV's packages/envoy under
-# $ROOT/dispatch-src/<commit>[-<first 12 hex of PATCH's sha256>], reused once marked .complete; a
-# tree without cmd/dispatch/pprof.go gets the pprof overlay. Sets BUILT_TREE to its packages/envoy.
 build_dispatch_at() {
   local rev=$1 out=$2 patch=${3:-} sha
   sha=$(resolve_commit "$rev") || exit 1
@@ -954,7 +785,6 @@ build_dispatch_at() {
     mkdir -p -- "$tree"
     git -C "$SRC" archive "$sha" packages/envoy | tar -x -C "$tree"
     if [ -n "$patch" ]; then
-      # The export is no repository: the ceiling keeps git apply from finding one above it.
       (cd -- "$tree" && GIT_CEILING_DIRECTORIES=$srcroot git apply -p1 "$patch") ||
         die "$patch does not apply to $sha"
     fi
@@ -972,8 +802,6 @@ build_dispatch_at() {
     "$patch_name" "$patch_sha" "$overlay"
 }
 
-# check_pg_bindir: inspect the selected native installation without installing or changing files.
-# Its own pg_config locates the extensions. A system pg_config can name another major's files.
 check_pg_bindir() {
   local tool share lib ext
   for tool in postgres initdb pg_config psql pg_dump pg_restore; do
@@ -992,7 +820,6 @@ check_pg_bindir() {
   fi
 }
 
-# ---- commands ----------------------------------------------------------------------------------------
 
 cmd_setup() {
   local commit=""
@@ -1073,9 +900,6 @@ cmd_start() {
   need_stack
   [ -f "$PGDATA/PG_VERSION" ] || die "no Postgres data directory at $PGDATA; run stack.sh setup first"
   check_pg_bindir
-  # Every port a stopped process needs is checked before anything starts (check_port): free here,
-  # and outside the range the kernel gives to outbound connections (a stack.json from before the
-  # port base moved below that range still records one inside it, until a setup moves it).
   local p k
   for p in "${START_ORDER[@]}"; do
     running "$p" && continue
@@ -1087,8 +911,6 @@ cmd_start() {
   start_listener
 }
 
-# build_commit prints the commit of the checkout envoy-dispatch is built from, and build_dirty
-# whether its tree has uncommitted changes, without touching the repository (no index refresh).
 build_commit() { git -C "$DISPATCH_SRC" rev-parse HEAD 2>/dev/null || echo unknown; }
 build_dirty() {
   local s
@@ -1103,10 +925,6 @@ cmd_build_info() { printf '%s %s\n' "$(build_commit)" "$(build_dirty)"; }
 
 db_exists() { [ "$(sql postgres "select count(*) from pg_database where datname = '$1'")" = 1 ]; }
 
-# extend_events DB N: clone the comment.created events of DB, in id order and round again when
-# needed, until its event log holds N rows. Each clone is a new row on its source's issue with that
-# issue's next sequence, published (so the outbox sends nothing), created now. It is test data: the
-# old backlog a browser tab coming back after an hour replays. Prints how many rows it added.
 extend_events() {
   local db=$1 n=$2
   sql "$db" "with src as (
@@ -1131,18 +949,13 @@ extend_events() {
     select count(*) from ins"
 }
 
-# seed_counts DB: the seed's row counts, as seed.meta.json records them; the counts are common.sh's
-# SEED_COUNTS_SQL, the same ones cluster.sh records.
 seed_counts() { sql "$1" "$SEED_COUNTS_SQL"; }
 
-# seed_database_url: the database the seed builds, reached directly, not through the latency proxy.
 seed_database_url() { printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=disable\n' "$(port postgres)"; }
 
-# seed_step NAME: one step of the seed's writes, whose order is common.sh's seed_writes.
 seed_step() {
   case $1 in
     start-dispatch)
-      # Its boot migrates the database the seed builds.
       LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log"
       ;;
     seed)
@@ -1167,32 +980,18 @@ seed_step() {
       sql dispatch "$chain_sql" >/dev/null || die "failed to link reply chains in dispatch database"
       ;;
     seed-lists)
-      # The list seed by SQL on the database Dispatch serves, and the people's agent tokens through
-      # Dispatch's own route, so each token is a row of the template.
       note "writing the list seed and the people's agent tokens; log $LOGS/seed-lists.log"
       loadgen seed-lists 2>&1 | tee "$LOGS/seed-lists.log" >&2
       ;;
     seed-issue-lists)
-      # The issue list's corpus by SQL on the database Dispatch serves, which its boot migrated,
-      # before the stack's own seed: issuelistseed.Production, the profile
-      # LOADTEST_ISSUE_LIST_PROFILE names (tenfold for the issue list's Job's v2-explain), or with
-      # the corpus issue-list-scale --issues N, ProductionAt(N). It keeps the corpus in
-      # $ROOT/issue-list-corpus.json, which the issue list's route mix reads.
       note "writing the issue list's corpus${2:+ (${*:2})}; log $LOGS/seed-issue-lists.log"
       loadgen seed-issue-lists ${LOADTEST_ISSUE_LIST_PROFILE:+-profile "$LOADTEST_ISSUE_LIST_PROFILE"} "${@:2}" 2>&1 | tee "$LOGS/seed-issue-lists.log" >&2
       ;;
     seed-tokens)
-      # The people's agent tokens through Dispatch's own route, so each token is a row of the
-      # template.
       note "minting the people's agent tokens; log $LOGS/seed-tokens.log"
       loadgen seed-tokens 2>&1 | tee "$LOGS/seed-tokens.log" >&2
       ;;
     seed-finish)
-      # loadgen seed-finish (seedfinish.go), while Dispatch still runs: it waits until the outbox
-      # has published every seed event, then until Dispatch's block-index backfill owes nothing
-      # (each wait at most 15 min), deletes the idempotency keys of the reference writes, runs
-      # vacuum analyze and installs the commit-time trigger. It reaches Postgres directly, not
-      # through the latency proxy.
       loadgen seed-finish -pg "$(seed_database_url)" ||
         die "loadgen seed-finish failed; see $LOGS/dispatch-seed.log"
       ;;
@@ -1224,8 +1023,6 @@ cmd_seed() {
   need_stack
   running postgres || die "Postgres is not running; stack.sh start first"
   if db_exists dispatch_seed && [ -f "$SEED_META" ] && [ "$force" = false ]; then
-    # A seed of another corpus than --corpus names is not the one asked for. A call that names no
-    # corpus, as run-step.sh's own does, takes whichever seed the template holds.
     local made
     made=$(jq -r '.corpus // ""' "$SEED_META")
     if [ -n "$corpus" ] && [ "$made" != "$corpus" ]; then
@@ -1255,11 +1052,6 @@ cmd_seed() {
     note "seed extended by $added events; $(jq -c . "$SEED_META")"
     return 0
   fi
-  # This drops the template, seed.meta.json, seed.json, the issue list's corpus file and
-  # polls-seed.json below, and reaches seed-refs only after loadgen seed (historically 14 to 27
-  # minutes on PG16). A loadgen older than the references (README.md, "Before and after across
-  # commits") knows no seed-refs and would exit 2 there, with the old seed already gone, so it is
-  # asked first, and so is each command of a corpus seed and seed-polls.
   loadgen seed-refs -h >/dev/null 2>&1 ||
     die "the loadgen at $BIN was built from a checkout that has no seed-refs; seed with a loadgen that has it, then run the older build on that seed"
   local command
@@ -1297,9 +1089,6 @@ cmd_seed() {
   seed_writes "$corpus" "$polls"
   trap - EXIT
 
-  # seed-finish deleted the idempotency keys, ran vacuum analyze and installed the commit-time
-  # trigger while Dispatch was up, so the clones below are the last rows the seed writes; they need
-  # their own analyze.
   local extension=null
   if [ -n "$min_events" ]; then
     note "extending the event log to $min_events rows (comment.created clones)"
@@ -1308,15 +1097,9 @@ cmd_seed() {
     sql dispatch 'vacuum analyze' >/dev/null
   fi
 
-  # migrations is every version the seed has applied, and migration the highest of them. A build is
-  # compared against the set (common.sh, seed_migration_check): a migration whose version is below
-  # one the seed already holds leaves the highest version where it was.
   local migration migrations
   migration=$(sql dispatch 'select max(version) from schema_migrations')
   migrations=$(sql dispatch "select coalesce(json_agg(version order by version), '[]'::json) from schema_migrations")
-  # The seed is made by the Dispatch in $BIN, which is the checkout's build only when setup ran
-  # without LOADTEST_DISPATCH_COMMIT, so the record names both: build_commit is the Dispatch
-  # checkout's, dispatch_commit and dispatch_build the binary's.
   [ -f "$BIN/envoy-dispatch.json" ] || die "no Dispatch build record at $BIN/envoy-dispatch.json; run stack.sh setup"
   jq -n --argjson migration "$migration" --argjson migrations "$migrations" --arg commit "$(build_commit)" \
     --argjson dirty "$(build_dirty)" --arg corpus "$corpus" \
@@ -1352,10 +1135,6 @@ cmd_reset() {
   start_dispatch "$log"
 }
 
-# cmd_restart_dispatch stops the running Dispatch by its pid and starts it again the way the last
-# reset (or seed) started it: the binary, the database, the Postgres path, the listener path and
-# the log that stack.json recorded, the log appended. The listener's latency proxy, when there is
-# one, keeps running.
 cmd_restart_dispatch() {
   need_stack
   local old log direct rtt binary db healthz started=$SECONDS
@@ -1373,12 +1152,6 @@ cmd_restart_dispatch() {
   note "restart-dispatch: pid $old -> $(pid_of dispatch) in $((SECONDS - started)) s"
 }
 
-# cmd_start_dispatch [LOG] starts Dispatch, which must not be running, as cmd_reset starts it after
-# its clone (start_dispatch: the stack's build, the Postgres path LOADTEST_PG_DIRECT names, the
-# listener path LOADTEST_ENVOY_RTT names, and the same /healthz wait), on the database stack.json
-# records as the one Dispatch last ran on (dispatch_db) as that database stands: no clone, and NATS
-# and the listener, with the sessions they hold, keep running. Its log is LOG, $LOGS/dispatch.log by
-# default, as reset's.
 cmd_start_dispatch() {
   [ $# -le 1 ] || die "start-dispatch takes at most one argument, its LOG; got $#"
   local log=${1:-$LOGS/dispatch.log} db
@@ -1400,8 +1173,6 @@ cmd_stop() {
   done
 }
 
-# cmd_status prints the stack's ports, which follow LOADTEST_ROOT, and the file that records them,
-# so two roots' stacks are told apart by their ports.
 cmd_status() {
   need_stack
   printf 'stack %s, root %s\nports     %s (%s)\n' "$(stack_name)" "$ROOT" "$(jq -c .ports "$STACK")" "$STACK"
@@ -1427,8 +1198,6 @@ cmd_status() {
 case ${1:-} in
   setup | start | seed | reset | restart-dispatch | start-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;
 esac
-# Refuse a different installation, data major or cluster locale before a build or a database change.
-# stop/status remain available without PostgreSQL installed and on legacy roots.
 case ${1:-} in
   setup | start | seed | reset | restart-dispatch | start-dispatch | replay-seed | replay-get | replay-prepare)
     check_pg_data "$PGBIN"
@@ -1439,9 +1208,6 @@ case ${1:-} in
   stop | status | build-info | '') ;;
   *) check_cpu_lists ;;
 esac
-# A command that starts stack processes is refused on another server list than the running
-# processes' before it stops any of them (a reset stops NATS, the listener and Dispatch first), and
-# one that starts Dispatch on a LOADTEST_GOMAXPROCS that is not that list's CPU count (gomaxprocs).
 case ${1:-} in
   start | seed | reset | restart-dispatch | start-dispatch | replay-seed | replay-get | replay-prepare)
     [ ! -f "$STACK" ] || server_cpus_check "stack.sh $1"

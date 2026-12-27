@@ -14,15 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// The kinds protocol: writes of one kind at a time through Dispatch's HTTP API, on issues of one
-// project, each kind between two readings of the database, so that the WAL and the row counts
-// between them are that kind's: the issues the writes go to (pickKindsIssues), the bodies of a
-// create and of a rank change (kindsCreateBody, kindsRankBody), the quiet gate before a
-// measurement (walGate), the wait for the statistics after a kind's last write (flushSettle), each
-// relation's WAL of a range (readWALRelations) and the word of a created issue's title
-// (kindsWord). Each command states its own bounds with their reasons.
-
-// kindsQuerier is the database a kinds statement runs on: a connection or a transaction.
 type kindsQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
@@ -33,11 +24,6 @@ type kindsIssue struct {
 	Status string `json:"status"`
 }
 
-// kindsPick is the issues a run writes on, of one project's open issues without the label legion,
-// those the run lists first and then the rest by number: Status, the first that is todo or
-// backlog, a root and with no open child, whose status a write moves to the other of the two,
-// which no rule of a parent's status refuses; then Append, Rank and Anchor, the next three. Each
-// kind has issues of its own, so a kind finds its issue as the one before it left it.
 type kindsPick struct {
 	Status kindsIssue `json:"status"`
 	Append kindsIssue `json:"append"`
@@ -68,7 +54,6 @@ with eligible as materialized (
 select json_build_object('status', (select row_to_json(s) from status_issue s),
   'others', (select json_agg(json_build_object('key', key, 'number', number, 'status', status) order by listed desc, number) from others))`
 
-// pickKindsIssues picks the issues of project that the writes go to (kindsPick), listed first.
 func pickKindsIssues(ctx context.Context, q kindsQuerier, project string, listed []string) (kindsPick, error) {
 	var raw []byte
 	if err := q.QueryRow(ctx, kindsPickStatement, project, listed).Scan(&raw); err != nil {
@@ -90,15 +75,10 @@ func pickKindsIssues(ctx context.Context, q kindsQuerier, project string, listed
 	return kindsPick{Status: *picked.Status, Append: picked.Others[0], Rank: picked.Others[1], Anchor: picked.Others[2]}, nil
 }
 
-// kindsCreateBody is the body of POST /api/v1/issues that creates an issue of project titled
-// "Kinds create" and a word no other issue holds, letters long, from seed (kindsWord).
 func kindsCreateBody(project, seed string, letters int) map[string]any {
 	return map[string]any{"project": project, "title": "Kinds create " + kindsWord(seed, letters)}
 }
 
-// kindsRankBody is the body of the i-th rank change (from 0) of PATCH /api/v1/issues/{key}: after
-// anchor for an even i and before it for an odd one, so each change moves the issue, as the web
-// app's board sends a move (packages/dispatch/web, board-model.ts, moveIssue).
 func kindsRankBody(i int, anchor string) map[string]any {
 	side := "before"
 	if i%2 == 0 {
@@ -107,22 +87,16 @@ func kindsRankBody(i int, anchor string) map[string]any {
 	return map[string]any{"rank": map[string]any{side: anchor}}
 }
 
-// walGate is the quiet gate before a measurement: the cluster's WAL records read every Every until
-// the readings of the last Span hold at most Bound records a second, for at most Limit, past which
-// the run fails, naming the rate the last span read, rather than measure on noise.
 type walGate struct {
 	Every, Span, Limit time.Duration
 	Bound              float64
 }
 
-// walCount is one reading of the cluster's WAL records (pg_stat_wal's wal_records) and when it was
-// read, in seconds since the epoch.
 type walCount struct {
 	Records int64
 	Epoch   float64
 }
 
-// walSpan is the WAL records of a gate's last span and its seconds.
 type walSpan struct {
 	Records int64
 	Seconds float64
@@ -130,8 +104,6 @@ type walSpan struct {
 
 func (s walSpan) rate() float64 { return float64(s.Records) / s.Seconds }
 
-// wait reads the WAL with read until a span is quiet, and answers that span and how long the gate
-// waited on c. A count below the one before it (pg_stat_wal reset) ends the wait with an error.
 func (g walGate) wait(ctx context.Context, c clock.Clock, read func(context.Context) (walCount, error)) (walSpan, time.Duration, error) {
 	back := int(g.Span / g.Every)
 	started := c.Now()
@@ -163,21 +135,12 @@ func (g walGate) wait(ctx context.Context, c clock.Clock, read func(context.Cont
 	}
 }
 
-// flushSettle is the wait for the statistics after a kind's last write. A backend adds its WAL
-// counts to pg_stat_wal, and its rows' counts to pg_stat_user_tables, when it reports its
-// statistics, at most once a second while it works and within 10 s once it is idle (PostgreSQL's
-// PGSTAT_IDLE_INTERVAL): so the first reading comes Flush after the last write, and then one every
-// Every until two in a row agree, for at most Limit after the first, past which the run fails,
-// naming the two that still differ.
 type flushSettle struct {
 	Flush, Every, Limit time.Duration
 }
 
-// errUnsettled ends a settle whose readings still moved past its Limit.
 var errUnsettled = errors.New("the readings still moved")
 
-// settle reads with read, as s says on c, until same holds two readings in a row alike, and
-// answers the last two.
 func settle[R any](ctx context.Context, s flushSettle, c clock.Clock, read func(context.Context) (R, error), same func(a, b R) (bool, error)) (previous, last R, err error) {
 	if err = c.Sleep(ctx, s.Flush); err != nil {
 		return previous, last, err
@@ -204,15 +167,6 @@ func settle[R any](ctx context.Context, s flushSettle, c clock.Clock, read func(
 	}
 }
 
-// walRelationsStatement is each relation's WAL of one record type in an LSN range, from
-// pg_walinspect's schema %[1]s: the records that hold a block of it (a record on two of its blocks
-// counts once, a record on two relations on each, and a record that holds no block, a commit, on
-// none), each record's whole length once for each relation it references, the block references
-// and the full-page images among them. A relation is its tablespace, database and relfilenode,
-// resolved (pg_filenode_relation) while the measured database still has it, and only for that
-// database or the shared catalogs (database 0), with the table that owns it, so an index's records
-// and a TOAST table's or TOAST index's count to their table; one of another database, or one the
-// database no longer has, keeps those three numbers and no name.
 const walRelationsStatement = `
 with blocks as materialized (
   select * from %[1]s.pg_get_wal_block_info($1::text::pg_lsn, $2::text::pg_lsn, false)
@@ -246,9 +200,6 @@ with blocks as materialized (
 select coalesce(json_agg(r order by reltablespace, reldatabase, relfilenode, resource_manager, record_type), '[]'::json)
   from related r`
 
-// walRelation is one relation's records of one record type (walRelationsStatement). Bytes counts
-// each record whole once for each relation it references, so two relations' rows can count one
-// record twice. PostgreSQL writes an oid in JSON as a string.
 type walRelation struct {
 	Reltablespace   int64   `json:"reltablespace,string"`
 	Reldatabase     int64   `json:"reldatabase,string"`
@@ -266,8 +217,6 @@ type walRelation struct {
 	FPIImages       int64   `json:"fpi_images"`
 }
 
-// readWALRelations reads each relation's WAL from from to to (walRelationsStatement), with
-// pg_walinspect's functions in the schema schema.
 func readWALRelations(ctx context.Context, q kindsQuerier, schema, from, to string) ([]walRelation, error) {
 	var raw []byte
 	if err := q.QueryRow(ctx, fmt.Sprintf(walRelationsStatement, pgx.Identifier{schema}.Sanitize()), from, to).Scan(&raw); err != nil {
@@ -280,10 +229,6 @@ func readWALRelations(ctx context.Context, q kindsQuerier, schema, from, to stri
 	return rows, nil
 }
 
-// kindsWord is n letters of the sha256 of seed, each hexadecimal digit made a letter (0 to 9 as a
-// to j, a to f as k to p): a word of a created issue's title that no other issue holds, so the
-// near-copy gate finds no issue it copies (api/duplicates.go: a text with fewer than three terms
-// another issue holds is not scored).
 func kindsWord(seed string, n int) string {
 	sum := sha256.Sum256([]byte(seed))
 	word := []byte(hex.EncodeToString(sum[:])[:n])

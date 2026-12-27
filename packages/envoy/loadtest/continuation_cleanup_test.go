@@ -75,10 +75,6 @@ func TestContinuationCheckpointReadCountsACompletedCheckpoint(t *testing.T) {
 	}
 }
 
-// checkpointTimeline is a database on which checkpoint `after` runs from the `starts`th of
-// readCheckpoint's statements, writes pg_control at the `written`th, is counted at the `counted`th
-// and sleeps again from the `sleeps`th, in the checkpointer's order
-// (continuationCheckpointerIdleStatement); pg_control and num_done answer `before` until then.
 type checkpointTimeline struct {
 	statements, starts, written, counted, sleeps int
 	before, after                                checkpointReading

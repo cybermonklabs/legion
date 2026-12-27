@@ -23,10 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// fakeKindsDatabase is the database the kinds phase reads, as a test's statement answers: the pick
-// of P01-4 (todo) and P01-1 to P01-3; a reading at the clock's time of the counters writes
-// moved, each reading itself one WAL record; pg_walinspect in public, and one relation and one
-// resource manager for each range.
 type fakeKindsDatabase struct {
 	mu       sync.Mutex
 	now      func() time.Time
@@ -86,9 +82,6 @@ func (db *fakeKindsDatabase) QueryRow(_ context.Context, sql string, args ...any
 	return fakeKindsRow{err: fmt.Errorf("the fake answers no statement %q", sql)}
 }
 
-// write moves the counters a write of kind moves: an append and a change of status or rank update
-// issues heap-only and issue_last_event and insert an event; a create inserts into issues,
-// issue_last_event and events. Each write is ten WAL records.
 func (db *fakeKindsDatabase) write(kind string) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
@@ -121,8 +114,6 @@ func TestHeapOnlyKindsWritesWhatKindsSummaryReads(t *testing.T) {
 	var mu sync.Mutex
 	var sent []string
 	written := map[string]int{}
-	// cut ends the request's connection, after the start of an answer that announces more body than
-	// it holds where answer is set, so the client reads a transport error.
 	cut := func(w http.ResponseWriter, answer string) {
 		conn, _, err := http.NewResponseController(w).Hijack()
 		if err != nil {
@@ -226,9 +217,6 @@ func TestHeapOnlyKindsWritesWhatKindsSummaryReads(t *testing.T) {
 		}
 		return v
 	}
-	// The gate read 0 to 3 records 10 s apart; the quiet window one record (its after reading's) in
-	// 60 s; each kind's range its two writes' 20 records and its two readings after; each reading
-	// after 12 s and 17 s after its driver stopped.
 	for path, want := range map[string]any{
 		"person": "person-0", "writes": 2.0, "walinspect": true, "quiet_s": 60.0, "flush_s": 12.0,
 		"gate.bound_per_s": 5.0, "gate.limit_s": 600.0, "gate.readings": 4.0, "gate.waited_s": 30.0,

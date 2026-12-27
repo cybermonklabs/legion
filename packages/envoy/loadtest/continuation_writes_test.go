@@ -28,9 +28,7 @@ func TestContinuationWritesPercentilesAreNearestRank(t *testing.T) {
 		latencies     []time.Duration
 		p50, p95, p99 time.Duration
 	}{
-		// Ranks 500, 950 and 990 of 1,000 writes, read from a list in falling order.
 		{"1,000 writes", ms(thousand...), 500 * time.Millisecond, 950 * time.Millisecond, 990 * time.Millisecond},
-		// ⌈0.95 × 20⌉ = 19: an index of ⌊0.95 × 20⌋ would read the 20th, an interpolation 19.05.
 		{"20 writes", ms(twenty...), 10 * time.Millisecond, 19 * time.Millisecond, 20 * time.Millisecond},
 		{"3 writes", ms(30, 10, 20), 20 * time.Millisecond, 30 * time.Millisecond, 30 * time.Millisecond},
 	} {
@@ -52,7 +50,6 @@ func TestContinuationWritesDailySideWALIsTenTimesProductionsDay(t *testing.T) {
 		kind("status", 1000, 1000, 4),
 		kind("close", 300000, 1000, 1200),
 		kind("rank", 200000, 1000, 800),
-		// Fewer writes than the others: its side WAL a write divides by its own.
 		kind("create", 200000, 500, 1600),
 	})
 	for i, want := range []struct {

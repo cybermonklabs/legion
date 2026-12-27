@@ -16,14 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 )
 
-// The patterns of the two lists of issues, which a continuation reads across pages
-// (dispatch://INFRA-7641/spec R1).
 const (
 	issueListPatternV2        = "/api/v2/issues"
 	projectIssueListPatternV2 = "/api/v2/projects/{key}/issues"
 )
 
-// issueListRoutesV2 is the two lists of issues as the table mounts them at /api/v2, by pattern.
 func issueListRoutesV2(t *testing.T) map[string]apiRoute {
 	t.Helper()
 	routes := map[string]apiRoute{}
@@ -38,8 +35,6 @@ func issueListRoutesV2(t *testing.T) map[string]apiRoute {
 	return routes
 }
 
-// decodedIssueListRequest is a GET of target as route's decoder reads it, the request a handler of
-// the list is handed.
 func decodedIssueListRequest(t *testing.T, route apiRoute, target string) *http.Request {
 	t.Helper()
 	request, err := decodeV2Request(httptest.NewRequest(http.MethodGet, target, nil), route)
@@ -49,7 +44,6 @@ func decodedIssueListRequest(t *testing.T, route apiRoute, target string) *http.
 	return request
 }
 
-// testPageToken is the token of a later page, as a first page's link names it.
 var testPageToken = continuation.Token{
 	ID: uuid.MustParse("0d6f2b8e-4c1a-4f3e-9b7d-2a5c8e1f4b60"), Place: 2,
 	Expires: time.Date(2026, 12, 4, 1, 37, 51, 123456000, time.UTC),
@@ -144,10 +138,6 @@ func TestTheNextLinkKeepsTheQueryButItsPagingKeys(t *testing.T) {
 	}
 }
 
-// digestFilterValues is two values of each filter of the lists of issues, each one the decoder
-// accepts, by query key. TestTheFilterDigestCoversEveryFilterAndMovedAndNoPagingKey reads the keys
-// the two rows' query types declare and fails for one this table does not hold, so a filter a
-// later change adds is covered by the digest or names itself.
 var digestFilterValues = map[string][2]string{
 	"status":        {"todo", "done"},
 	"parent":        {"P-1", "P-2"},
@@ -171,9 +161,6 @@ var digestFilterValues = map[string][2]string{
 	"sort":          {"status", "rank"},
 }
 
-// digestPagingKeys are the keys of the two lists that page them rather than filter them, which the
-// digest leaves out: the page's limit and offset, the first page's continuation and a later
-// page's page_token.
 var digestPagingKeys = []string{"limit", "offset", "continuation", "page_token"}
 
 // The filter digest is the SHA-256, in lower-case hex, of the request's query as the decoder
@@ -271,7 +258,6 @@ func TestTheFilterDigestCoversEveryFilterAndMovedAndNoPagingKey(t *testing.T) {
 	}
 }
 
-// cloneQueryValues is a copy of values whose value slices are its own.
 func cloneQueryValues(values url.Values) url.Values {
 	clone := make(url.Values, len(values))
 	for key, list := range values {

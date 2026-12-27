@@ -39,27 +39,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// continuationLiveRole is the role the continuation tests route issues to, which their fake
-// listener's roster lists, so those routes are live; continuationDeadRole is one it never lists,
-// so those routes stand no_holder.
 const (
 	continuationLiveRole = "continuation-live"
 	continuationDeadRole = "continuation-dead"
 )
 
-// continuationTrace is speedTrace (priority_speed_test.go), which keeps each statement of a counted
-// request (countedRead) in the order the request sent it, its BEGIN and COMMIT among them, with a
-// hook a test sets to run on the request's own connection before one of those statements is sent.
 type continuationTrace struct {
 	*speedTrace
 	mu   sync.Mutex
 	hook func(ctx context.Context, connection *pgx.Conn, sql string, arguments []any)
 }
 
-// setHook makes hook run before each statement of a counted request is sent, until it is set
-// again; nil runs none. A statement sent in a batch runs it before the batch is sent, so each
-// statement of a batch runs it with the connection as the batch found it. A hook that sends a
-// statement of its own on connection sets nil first, so its own statement runs no hook.
 func (c *continuationTrace) setHook(hook func(ctx context.Context, connection *pgx.Conn, sql string, arguments []any)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -92,18 +82,12 @@ func (c *continuationTrace) TraceBatchStart(ctx context.Context, connection *pgx
 	return c.speedTrace.TraceBatchStart(ctx, connection, data)
 }
 
-// peek answers the statements the trace has kept since its last take, leaving them kept: what a
-// request held on its way has sent so far.
 func (c *continuationTrace) peek() []speedStatement {
 	c.speedTrace.mu.Lock()
 	defer c.speedTrace.mu.Unlock()
 	return slices.Clone(c.speedTrace.sent)
 }
 
-// continuationRig is a server over database whose pool records every statement the database ran
-// (storetest.SentStatements) and whose requests' own statements a continuationTrace keeps. Its
-// listener, at the URL the rig is made with, is asked on every roster read: no stored answer is
-// ever fresh.
 type continuationRig struct {
 	database *store.Store
 	handler  http.Handler
@@ -123,14 +107,11 @@ func newContinuationRig(t *testing.T, database *store.Store, listenerURL string)
 	return &continuationRig{database: database, handler: handler, served: served, sent: sent, trace: trace}
 }
 
-// continuationAnswer is what the server answered one request of a continuation test and the
-// statements that request sent, in the order it sent them.
 type continuationAnswer struct {
 	resp       *httptest.ResponseRecorder
 	statements []speedStatement
 }
 
-// serve sends GET target as login on a context the rig's trace counts, and answers the response.
 func (rig *continuationRig) serve(t *testing.T, login, target string) *httptest.ResponseRecorder {
 	request := newDispatchRequest(t, http.MethodGet, target, nil, login)
 	request = request.WithContext(context.WithValue(request.Context(), countedRead{}, true))
@@ -139,8 +120,6 @@ func (rig *continuationRig) serve(t *testing.T, login, target string) *httptest.
 	return resp
 }
 
-// get sends GET target as login and answers the response with the statements the request sent,
-// which requireTraced holds to the statements the database ran.
 func (rig *continuationRig) get(t *testing.T, login, target string) continuationAnswer {
 	t.Helper()
 	rig.trace.take()
@@ -151,9 +130,6 @@ func (rig *continuationRig) get(t *testing.T, login, target string) continuation
 	return continuationAnswer{resp: resp, statements: statements}
 }
 
-// requireTraced fails unless each statement the database ran on the rig's pool since before that
-// names an issue table is one of statements, in the same order, and the database refused none: so
-// the trace a test judges holds every statement of the list that the request sent.
 func (rig *continuationRig) requireTraced(t *testing.T, target string, before int, statements []speedStatement) {
 	t.Helper()
 	if blind := rig.sent.Blind(); len(blind) > 0 {
@@ -178,9 +154,6 @@ func (rig *continuationRig) requireTraced(t *testing.T, target string, before in
 	}
 }
 
-// isBeginStatement, isCommitStatement, readsRouteRoster and namesContinuationTable tell a
-// transaction's bounds, a read of the stored roster (routeRosterQuery) and a statement of either
-// continuation table apart from the list's own statements.
 func isBeginStatement(sql string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(sql)), "begin")
 }
@@ -193,9 +166,6 @@ func readsRouteRoster(sql string) bool { return strings.Contains(sql, "route_ros
 
 func namesContinuationTable(sql string) bool { return strings.Contains(sql, "issue_continuation") }
 
-// listStatements are the texts of statements, in order, without a BEGIN, a COMMIT or a read of the
-// stored roster: the statements that read or write the list's data, which the rule of one read
-// compares (dispatch://INFRA-7641/spec, "The first page's statements").
 func listStatements(statements []speedStatement) []string {
 	var texts []string
 	for _, statement := range statements {
@@ -207,8 +177,6 @@ func listStatements(statements []speedStatement) []string {
 	return texts
 }
 
-// abbreviatedStatement is sql on one line, cut to 160 characters, for a failure to name a statement
-// by.
 func abbreviatedStatement(sql string) string {
 	line := strings.Join(strings.Fields(sql), " ")
 	if len(line) > 160 {
@@ -217,7 +185,6 @@ func abbreviatedStatement(sql string) string {
 	return line
 }
 
-// abbreviatedAll is each of texts abbreviated (abbreviatedStatement), one a line.
 func abbreviatedAll(texts []string) string {
 	lines := make([]string, len(texts))
 	for i, text := range texts {
@@ -226,7 +193,6 @@ func abbreviatedAll(texts []string) string {
 	return strings.Join(lines, "\n")
 }
 
-// countMatching is how many of statements match.
 func countMatching(statements []speedStatement, match func(string) bool) int {
 	count := 0
 	for _, statement := range statements {
@@ -237,8 +203,6 @@ func countMatching(statements []speedStatement, match func(string) bool) int {
 	return count
 }
 
-// nextLinkOf is the one Link value of resp with rel="next" and the page token its target names,
-// failing unless there is exactly one and its token decodes.
 func nextLinkOf(t testing.TB, resp *httptest.ResponseRecorder) (string, continuation.Token) {
 	t.Helper()
 	var next []string
@@ -265,7 +229,6 @@ func nextLinkOf(t testing.TB, resp *httptest.ResponseRecorder) (string, continua
 	return next[0], token
 }
 
-// requireNoNextLink fails unless resp carries no Link value with rel="next".
 func requireNoNextLink(t testing.TB, label string, resp *httptest.ResponseRecorder) {
 	t.Helper()
 	for _, value := range resp.Header().Values("Link") {
@@ -275,7 +238,6 @@ func requireNoNextLink(t testing.TB, label string, resp *httptest.ResponseRecord
 	}
 }
 
-// storedContinuation is an issue_continuations row and its key rows' keys, chunk by chunk.
 type storedContinuation struct {
 	owner, route, path, filters string
 	projects                    []string
@@ -284,8 +246,6 @@ type storedContinuation struct {
 	chunks                      [][]string
 }
 
-// readStoredContinuation reads the continuation id names and its key rows, failing where no row
-// has the id or its chunks are not 0, 1, 2 and on.
 func readStoredContinuation(t testing.TB, database *store.Store, id uuid.UUID) storedContinuation {
 	t.Helper()
 	ctx := context.Background()
@@ -319,16 +279,10 @@ func readStoredContinuation(t testing.TB, database *store.Store, id uuid.UUID) s
 	return stored
 }
 
-// keptKeys are the keys of stored's key rows, in their places.
 func (stored storedContinuation) keptKeys() []string {
 	return slices.Concat(stored.chunks...)
 }
 
-// readContinuedList is the list a first page with continuation=true answered and kept, read as
-// send reads it: the first page's total, and, where it carries a Link rel="next", the items of
-// every page the links name, each later page asking limit=250, which must be the keys its
-// continuation kept, read from its key rows, in their order; or the page's own items where it
-// carries none, a page that holds its whole list.
 func readContinuedList(t *testing.T, database *store.Store, send func(target string) *httptest.ResponseRecorder, first string) ([]v2IssueListTestItem, int) {
 	t.Helper()
 	resp := send(first)
@@ -359,7 +313,6 @@ func readContinuedList(t *testing.T, database *store.Store, send func(target str
 	return items, *page.Total
 }
 
-// requireNoContinuationRows fails unless neither continuation table holds a row.
 func requireNoContinuationRows(t testing.TB, label string, database *store.Store) {
 	t.Helper()
 	for _, table := range []string{"issue_continuations", "issue_continuation_keys"} {
@@ -374,7 +327,6 @@ func requireNoContinuationRows(t testing.TB, label string, database *store.Store
 	}
 }
 
-// pageKeys are page's item keys, in its order.
 func pageKeys(page v2IssueListTestPage) []string {
 	keys := make([]string, len(page.Items))
 	for i, item := range page.Items {
@@ -383,7 +335,6 @@ func pageKeys(page v2IssueListTestPage) []string {
 	return keys
 }
 
-// oracleKeys are the keys of issues that keep keeps, in issueListOrder (oracleCompareIssues).
 func oracleKeys(issues map[string]storedIssueMeta, keep func(storedIssueMeta) bool) []string {
 	var kept []storedIssueMeta
 	for _, issue := range issues {
@@ -399,17 +350,6 @@ func oracleKeys(issues map[string]storedIssueMeta, keep func(storedIssueMeta) bo
 	return keys
 }
 
-// continuationCorpus is AccessTree (issuelistseed) arranged so that each first-page read path
-// lists more than 250 issues where its filters allow: of its issues in key order, eight in nine
-// stand open (closed ones reopened by SQL), six in seven are routed to continuationLiveRole and the
-// rest to continuationDeadRole, four in five are pinned by the reader, Member, who sees both
-// projects; every leaf of Root's tree outside the subtree of the issue that states the corpus's
-// priority advanced states advanced too, so advances= of it keeps those leaves and that subtree and
-// advances= with own=true the leaves and the stating issue; level is the priority level the most
-// issues resolve to, for priority=; keys are 200 of Root's descendants, for key=; and ghRef, a
-// GitHub issue number, names two of Root's descendants, one linking the issue and one the pull
-// request of that number, the most one reference names (a URL links one issue), for ref=. stated
-// holds the live `advances` relations each issue states (loadStatedAdvances).
 type continuationCorpus struct {
 	issuelistseed.Corpus
 	issues   map[string]storedIssueMeta
@@ -449,8 +389,6 @@ func newContinuationCorpus(t *testing.T, database *store.Store) continuationCorp
 		}
 	}
 	corpus.subtree = oracleSubtree(stored, seeded.Root)
-	// advanced is the greatest priority an issue of the tree states, and every leaf of the tree
-	// outside the stating issue's subtree states it too.
 	var stating string
 	for key, priorities := range loadStatedAdvances(t, database) {
 		for _, priority := range priorities {
@@ -553,15 +491,10 @@ func newContinuationCorpus(t *testing.T, database *store.Store) continuationCorp
 	return corpus
 }
 
-// live reports whether issue's route stands live by the corpus's roster: open and routed to
-// continuationLiveRole, which route_status=live lists.
 func (c continuationCorpus) live(issue storedIssueMeta) bool {
 	return issue.ClosedAt == nil && issue.Route != nil && *issue.Route == "role:"+continuationLiveRole
 }
 
-// loadStatedAdvances reads the live `advances` relations each issue's own row states now, by
-// issue: each relation's newest tuple (prioritystore.AdvancesTupleRead), asserted, to a priority
-// whose node stands live, as the list's advances filter counts them.
 func loadStatedAdvances(t testing.TB, database *store.Store) map[string][]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -588,8 +521,6 @@ func loadStatedAdvances(t testing.TB, database *store.Store) map[string][]string
 	return stated
 }
 
-// oracleAncestors are the issues above key, the nearest first, at most refs.IssueDepthCap of them,
-// as every walk of the parent chain climbs.
 func oracleAncestors(issues map[string]storedIssueMeta, key string) []string {
 	var above []string
 	for parent := issues[key].Parent; parent != nil && len(above) < refs.IssueDepthCap; parent = issues[*parent].Parent {
@@ -598,23 +529,16 @@ func oracleAncestors(issues map[string]storedIssueMeta, key string) []string {
 	return above
 }
 
-// oracleResolvesTo reports whether the issue key resolves to the priority level (priority=level,
-// oracleResolvedPriority).
 func oracleResolvesTo(issues map[string]storedIssueMeta, key string, level int16) bool {
 	priority := oracleResolvedPriority(issues, key)
 	return priority != nil && *priority == level
 }
 
-// oracleResolvedPriority is the priority the issue key resolves to for a reader who may read every
-// issue (oracleReadablePriority).
 func oracleResolvedPriority(issues map[string]storedIssueMeta, key string) *int16 {
 	priority, _ := oracleReadablePriority(issues, key, func(storedIssueMeta) bool { return true })
 	return priority
 }
 
-// oracleAdvances reports whether the issue key passes the advances filter of the priorities named
-// matches, over stated (loadStatedAdvances): without own, where it or an issue above it states one;
-// with own=true, where it states one that no issue above it states.
 func oracleAdvances(issues map[string]storedIssueMeta, stated map[string][]string, key string, named func(string) bool, own bool) bool {
 	above := oracleAncestors(issues, key)
 	for _, priority := range stated[key] {
@@ -625,13 +549,6 @@ func oracleAdvances(issues map[string]storedIssueMeta, stated map[string][]strin
 	return !own && slices.ContainsFunc(above, func(a string) bool { return slices.ContainsFunc(stated[a], named) })
 }
 
-// pageItemRows sums, under planKind, the rows rep's scans read for the page's items themselves
-// (issueScanPageItem): own, the items' own rows of issues read through issues_pkey (alias i);
-// children, each item's children counted for progress through issues_parent_key (alias c), which
-// classifyIssueScan puts in the same part; blockers, each item's blockers' rows read through
-// issues_pkey for their projects (alias blocker), which it puts there too; and lastEvent, each
-// item's last_event_id read from issue_last_event by its key (issueLastEventIDColumn), which the
-// report puts in that part too.
 func pageItemRows(rep issueScanReport, planKind string) (own, children, blockers, lastEvent float64) {
 	scans := rep.Custom
 	if planKind == "generic" {
@@ -653,12 +570,6 @@ func pageItemRows(rep issueScanReport, planKind string) (own, children, blockers
 	return own, children, blockers, lastEvent
 }
 
-// keyStatementName is the inventory name (v2IssueListTextKey.name) of the key statement of a first
-// page with continuation=true over the set of the list's own filters prefix names (plain,
-// plain_project, ancestor, key or ancestor_key), pinned or not, in the form of filter terms its
-// priority=, advances= and own= filters need, or its routes form. own= counts beside advances= over
-// the plain list alone, since a set with ancestor= or key= tests it over the one term
-// filter_advances.
 func keyStatementName(prefix string, pinned, priority, advances, own, routes bool) string {
 	name := prefix
 	for _, part := range []struct {
@@ -672,9 +583,6 @@ func keyStatementName(prefix string, pinned, priority, advances, own, routes boo
 	return name + "_continued"
 }
 
-// isKeyStatementName reports whether name is the inventory name of a key statement or its routes
-// form in any order, which keyStatementName writes before its order's part (v2Order.name), rather
-// than of the statement that keeps a route_status read's kept keys.
 func isKeyStatementName(name string) bool {
 	for _, order := range v2Orders {
 		if base, ok := strings.CutSuffix(name, order.name()); ok && order != v2OrderStatus {
@@ -685,11 +593,6 @@ func isKeyStatementName(name string) bool {
 	return strings.HasSuffix(name, "_continued") && name != "route_status_continued"
 }
 
-// readKeyStatementPlan reads, on database, what the plan of the key statement text reads: the
-// relations it scans and the terms it plans apart, by name, each a walk (a recursive union) or a
-// term the statement reads more than once. The plan is the generic plan, EXPLAIN (GENERIC_PLAN)
-// sent as a simple query so that no value is bound, so no arm of a filter the text holds is folded
-// away for a request's values and every read the text can make is in it.
 func readKeyStatementPlan(t testing.TB, database *store.Store, text string) map[string]bool {
 	t.Helper()
 	connection, err := database.Pool.Acquire(t.Context())
@@ -713,10 +616,6 @@ func readKeyStatementPlan(t testing.TB, database *store.Store, text string) map[
 	return reads
 }
 
-// keyStatementFilterReads are the reads of the priority= and advances= filters that a key
-// statement's plan holds where its form needs them (requireKeyStatementReads): the relations the
-// stored form and the walking form's advances= scan, and the walking form's walks and the term of
-// the priorities its filter chain resolves.
 var keyStatementFilterReads = []string{
 	"issue_resolved", "priority_members", "priority_tuples",
 	"advances_above", "advances_spread", "filter_chain", "filter_priority", "priority_descent",
@@ -732,19 +631,6 @@ func filterReadsOf(reads map[string]bool) []string {
 	return held
 }
 
-// requireKeyStatementReads holds reads, what the plan of the key statement name names reads
-// (readKeyStatementPlan), to reading each filter of priority= and advances= its form needs from the
-// source the list read without continuation=true reads for the same request, and nothing of a
-// filter its form leaves out (dispatch://INFRA-7641/spec, "The first page's statements"). Over the
-// plain list the walking form's priority= walks down from the issues of the levels named
-// (priority_descent), and its advances= reads the relations the issues state (priority_tuples) and
-// walks down from the stating issues (advances_spread), or under own=true up from them
-// (advances_above). Over a set with ancestor= or key= either filter climbs the filter chain
-// (filter_chain), priority= reads the priority each chain resolves (filter_priority), and
-// advances= reads the relations stated. The stored form, the list's own read of the stored
-// membership, reads issue_resolved and priority_members, both filters' terms each gated by its
-// parameters, and none of the walking form's walks and relations. Which side of the stored rows
-// its priority= hashes is requireStoredPrioritySide's.
 func requireKeyStatementReads(t testing.TB, name string, reads map[string]bool) {
 	t.Helper()
 	priority, advances, own := strings.Contains(name, "_priority"), strings.Contains(name, "_advances"), strings.Contains(name, "_own")
@@ -770,14 +656,6 @@ func requireKeyStatementReads(t testing.TB, name string, reads map[string]bool) 
 	}
 }
 
-// requireStoredPrioritySide holds the stored key statement name names, run as its first page sent
-// it (statement) for a reader who sees every project, to hashing the side of the stored rows its
-// read of priority=level tests (prioritySideDrops): every row of issue_resolved whose priority is
-// level (priority_keys), or under drops every other row (priority_drop). Those are the rows of
-// issue_resolved its plan, run and measured, answers: for such a reader the arm of the side that
-// cuts no chain reads them, and the arms and walks of a reader whom a project's issues cut never
-// run. The run binds a fresh continuation id in place of the first page's, whose row stands, and
-// is rolled back.
 func requireStoredPrioritySide(t testing.TB, database *store.Store, name string, statement speedStatement, level int16, drops bool) {
 	t.Helper()
 	arguments := slices.Clone(statement.arguments)
@@ -803,15 +681,8 @@ func requireStoredPrioritySide(t testing.TB, database *store.Store, name string,
 	}
 }
 
-// transactionSettingsText is the statement a first page with continuation=true sends first in its
-// transaction: synchronous_commit off and plan_cache_mode force_custom_plan, for that transaction
-// alone. The tests hold its text rather than the server's constant, so a server that set them
-// otherwise, for the whole session among others, fails them.
 const transactionSettingsText = `select set_config('synchronous_commit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true)`
 
-// aroundKeyStatement is the key statement named name between the settings a first page sends it
-// under (settingsAroundKeyStatement): the plan pins around the index form, the planner's settings
-// around any other key statement of the plain list, and none under ancestor= or key=.
 func aroundKeyStatement(texts map[string]string, name string) []string {
 	switch {
 	case !strings.HasPrefix(name, "plain"):
@@ -823,14 +694,6 @@ func aroundKeyStatement(texts map[string]string, name string) []string {
 	}
 }
 
-// requireOneRead holds statements, those a first page with continuation=true sent, to reading the
-// list once (dispatch://INFRA-7641/spec, "The first page's statements"): between its BEGIN and its
-// COMMIT it sent transactionSettingsText, then want, in order, and nothing else; no
-// statement in the transaction writes but an insert into issue_continuations or
-// issue_continuation_keys, so the transaction its synchronous_commit off covers loses nothing else
-// to a crash; no statement before the BEGIN or after the COMMIT reads the issues or writes a
-// continuation; and under route_status (routeStatus) it read the roster once, before its BEGIN. It
-// reports through Errorf alone.
 func requireOneRead(t testing.TB, label string, statements []speedStatement, want []string, routeStatus bool) {
 	t.Helper()
 	begin := slices.IndexFunc(statements, func(s speedStatement) bool { return isBeginStatement(s.sent) })
@@ -908,24 +771,17 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 	byKeyText := texts["key_paged"]
 	reader, owner := corpus.Member, model.CanonicalLogin(corpus.Member)
 	advanced := func(priority string) bool { return priority == corpus.advanced }
-	// A row reads a page of 40 issues where its list holds more: a page of 20 under key=, whose 200
-	// keys some forms cut below 40, and under ref=, whose reference names two, a page of one.
 	const limit, keyLimit = 40, 20
 
 	type row struct {
-		name, label  string
-		path, route  string
-		query        url.Values
-		limit        int
-		routeStatus  bool
-		crossesChunk bool
-		keep         func(storedIssueMeta) bool
-		// compare orders the oracle's keys in the row's sort, where it sends one.
-		compare func(a, b storedIssueMeta) int
-		// stored reads over a database whose fills of priority_members and issue_resolved read
-		// done, where an unpinned priority= or advances= key statement reads the stored membership;
-		// drops has its priority= read test against priority_drop (prioritySideDrops), and a
-		// stored row without it against priority_keys.
+		name, label   string
+		path, route   string
+		query         url.Values
+		limit         int
+		routeStatus   bool
+		crossesChunk  bool
+		keep          func(storedIssueMeta) bool
+		compare       func(a, b storedIssueMeta) int
 		stored, drops bool
 	}
 	forms := []struct{ priority, advances, own bool }{
@@ -948,8 +804,6 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			limit: limit, crossesChunk: true,
 			keep: func(m storedIssueMeta) bool { return on.project == "" || m.Project == on.project },
 		})
-		// The index form binds status= ($2) as well as the project: the statuses that, most common
-		// first, hold more issues of the route than a page takes, leaving at least one status out.
 		inScope := map[string]int{}
 		for _, m := range corpus.issues {
 			if on.project == "" || m.Project == on.project {
@@ -984,8 +838,6 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 							limit = keyLimit
 						}
 						query := url.Values{"limit": {strconv.Itoa(limit)}}
-						// Without any other filter, a plain non-pinned non-route_status list takes
-						// the index form; add open=true to exercise the lean plain key statement.
 						openOnly := !set.ancestor && !set.key && !pinned && !form.priority && !form.advances && !routes
 						if openOnly {
 							query.Set("open", "true")
@@ -1028,8 +880,6 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			}
 		}
 	}
-	// The stored form, on both routes: each form of the filter terms that names priority= or
-	// advances=, unpinned and without route_status, over a database whose fills read done.
 	for _, on := range []struct {
 		path, route, project, name string
 	}{
@@ -1063,13 +913,6 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			}
 		}
 	}
-	// The time windows, which every key statement over the plain list reads from issue_list_times
-	// (issueListWindowsSide), on both routes and in the status and rank orders: updated_from of the
-	// corpus's newest tenth and updated_to of the nine tenths before it, and closed_from and
-	// closed_to of the halves of the corpus's closed issues, each fewer than a page of 40 and so read
-	// in pages of 10, each in the plain form; and each older half in the stored form with priority=,
-	// and updated_to in the routes form, whose one text every window reads and which no closed
-	// issue's live route reaches.
 	var closes []time.Time
 	for _, m := range corpus.issues {
 		if m.ClosedAt != nil {
@@ -1151,8 +994,6 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 	recordV2ChainFills(t, storedDatabase, true)
 	storedRig := newContinuationRig(t, storedDatabase, listenerURL)
 
-	// Each other order's key statements of the index form and of ancestor= on both routes: the same
-	// read once, its keys in that order.
 	for _, o := range []struct {
 		order   v2Order
 		sort    string
@@ -1200,8 +1041,6 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 		routesOf[r.name][r.route] = true
 	}
 	for _, name := range slices.Sorted(maps.Keys(texts)) {
-		// The status order's key statements: TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead
-		// reads each of them in every other order.
 		if !isKeyStatementName(name) || !strings.HasSuffix(name, "_continued") {
 			continue
 		}
@@ -1318,10 +1157,6 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 				requireStoredPrioritySide(t, database, r.name, answer.statements[sent], corpus.level, r.drops)
 			}
 
-			// The read by key is the one statement of the page that reads summaries: the key statement
-			// and the statement that keeps the kept keys name no summary term, and the read by key's own
-			// rows read through issues_pkey, and its rows of issue_last_event, are each at most the
-			// page's. Its replay writes nothing.
 			for _, text := range inTransaction {
 				for _, summary := range []string{"subjects_chain", "blockers", "open_asks"} {
 					if text != byKeyText && regexp.MustCompile(`\b`+summary+`\b`).MatchString(text) {
@@ -1352,7 +1187,6 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 	}
 }
 
-// v2ItemKeys are items' keys, in their order.
 func v2ItemKeys(items []v2IssueListTestItem) []string {
 	keys := make([]string, len(items))
 	for i, item := range items {
@@ -1361,8 +1195,6 @@ func v2ItemKeys(items []v2IssueListTestItem) []string {
 	return keys
 }
 
-// collectedFailures is a testing.TB that keeps each failure reported through Errorf rather than
-// failing the test, so a negative control can hold a check to failing what it must refuse.
 type collectedFailures struct {
 	testing.TB
 	failures []string
@@ -1374,15 +1206,6 @@ func (f *collectedFailures) Errorf(format string, args ...any) {
 
 func (f *collectedFailures) Helper() {}
 
-// requireNothingKept holds opted, a first page without continuation=true or with
-// continuation=false, beside plain, the same request without continuation, to the rule of a page
-// that keeps nothing and runs the list's statements of today (dispatch://INFRA-7641/spec, "The
-// first page"): the same items and total, no Link rel="next", no row in either continuation table,
-// and its list statements, those without a BEGIN, a COMMIT and a roster read, the plain request's,
-// text for text and in order; it sends no more BEGIN, COMMIT or roster read than the plain request,
-// no statement that names either continuation table and no key statement (keyStatements, the
-// builder's key statement texts that no list without continuation=true sends). It reports through
-// Errorf alone.
 func requireNothingKept(t testing.TB, label string, database *store.Store, opted, plain continuationAnswer, keyStatements map[string]bool) {
 	t.Helper()
 	if opted.resp.Code != http.StatusOK || plain.resp.Code != http.StatusOK {
@@ -1405,11 +1228,6 @@ func requireNothingKept(t testing.TB, label string, database *store.Store, opted
 	}
 }
 
-// requireNoKeptList holds answer, a first page that keeps nothing, to the parts of that rule that
-// need no other request to compare with: no Link rel="next", no row in either continuation table,
-// no statement that names either continuation table, no key statement (keyStatements) and no
-// statement of a continued first page's transaction settings (transactionSettingsText), which only
-// a page with continuation=true sends. It reports through Errorf alone.
 func requireNoKeptList(t testing.TB, label string, database *store.Store, answer continuationAnswer, keyStatements map[string]bool) {
 	t.Helper()
 	requireNoNextLink(t, label, answer.resp)
@@ -1430,7 +1248,6 @@ func requireNoKeptList(t testing.TB, label string, database *store.Store, answer
 	}
 }
 
-// requireSameAnswer fails unless opted answers the items and the total that plain answers.
 func requireSameAnswer(t testing.TB, label string, opted, plain continuationAnswer) {
 	t.Helper()
 	optedPage := decodeBody[v2IssueListTestPage](t, opted.resp)
@@ -1440,10 +1257,6 @@ func requireSameAnswer(t testing.TB, label string, opted, plain continuationAnsw
 	}
 }
 
-// keyStatementTexts are the builder's key statements (isKeyStatementName) and the statement that
-// keeps a route_status read's kept keys, without the texts a list without continuation=true sends
-// too: with both filters' terms, the routes form of a set with ancestor= or key= is that set's
-// routes text.
 func keyStatementTexts(texts map[string]string) map[string]bool {
 	listed := map[string]bool{}
 	for name, text := range texts {
@@ -1605,12 +1418,6 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 		if !ok {
 			t.Fatalf("the builder writes no ancestor_continued text, the key statement the control runs")
 		}
-		// An ancestor= page with route_status reads its candidates' keys and routes in a read-only
-		// transaction, which refuses the key statement's insert, so the hook runs the key statement
-		// beside that read on another connection of the server's pool. The request's context holds
-		// its connection, and the pool refuses a second one to it (poolguard.ErrNestedAcquire), so
-		// the statement runs under a counted context of its own, which the trace counts beside the
-		// request's statements; both bind the list's parameters ($1 to $19), then the anchor.
 		filters := "limit=5&ancestor=" + corpus.ThreeBelowRoot + "&route_status=" + model.RouteLive
 		routesText := v2IssueListBuiltByKey[v2IssueListTextKey{filters: v2IssueFilterSet{Ancestor: true}, routes: true}]
 		plain := rig.get(t, reader, "/api/v2/issues?"+filters)
@@ -1738,8 +1545,6 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 	reader := corpus.Member
 	const limit = 50
 
-	// commitBefore opens a transaction that runs writes, holds it open, and commits it just before
-	// the request sends its read by key, answering whether it did.
 	commitBefore := func(t *testing.T, writes ...func(pgx.Tx) error) *atomic.Bool {
 		t.Helper()
 		committed := &atomic.Bool{}
@@ -1766,10 +1571,6 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 		})
 		return committed
 	}
-	// requireSnapshot holds answer to the list want, as it stood before the write: the page its first
-	// keys, its total the count, and its kept keys the whole list; where inTransaction is not nil,
-	// to having read the list once with those statements between its BEGIN and its COMMIT; and where
-	// changed names an issue of the page, to answering it in status, its status before the write.
 	requireSnapshot := func(t *testing.T, answer continuationAnswer, want, inTransaction []string, changed, status string) {
 		t.Helper()
 		if answer.resp.Code != http.StatusOK {
@@ -1909,7 +1710,6 @@ func TestAChangedAfterReadLinksItsNextCursor(t *testing.T) {
 		{"/api/v2/issues", url.Values{"project": {"P02"}}},
 		{"/api/v2/projects/P02/issues", url.Values{}},
 	}
-	// queryOf is route's query with more.
 	queryOf := func(route url.Values, more url.Values) url.Values {
 		query := url.Values{}
 		for _, values := range []url.Values{route, more} {
@@ -1919,8 +1719,6 @@ func TestAChangedAfterReadLinksItsNextCursor(t *testing.T) {
 		}
 		return query
 	}
-	// requireLinked holds an incomplete page to its literal next target, which reads from its
-	// changed_through, and answers the page that target reads.
 	requireLinked := func(t *testing.T, resp *httptest.ResponseRecorder, path string, kept url.Values, page v2ChangedAfterTestPage) v2ChangedAfterTestPage {
 		t.Helper()
 		next := queryOf(kept, url.Values{"changed_after": {strconv.FormatInt(page.ChangedThrough, 10)}})
@@ -1990,10 +1788,8 @@ func TestAChangedAfterReadLinksItsNextCursor(t *testing.T) {
 	requireNoContinuationRows(t, "after the changed_after reads", database)
 }
 
-// pageSender sends GET target as one caller of a test's server and answers the response.
 type pageSender func(t *testing.T, target string) *httptest.ResponseRecorder
 
-// signedInAs is the pageSender of handler for login, signed in at a browser.
 func signedInAs(handler http.Handler, login string) pageSender {
 	return func(t *testing.T, target string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -2001,8 +1797,6 @@ func signedInAs(handler http.Handler, login string) pageSender {
 	}
 }
 
-// bearing is the pageSender of handler for a caller that presents token as its bearer, from address
-// with agent as its user agent, so two callers of one token are two callers on the wire.
 func bearing(handler http.Handler, token, address, agent string) pageSender {
 	return func(t *testing.T, target string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -2016,8 +1810,6 @@ func bearing(handler http.Handler, token, address, agent string) pageSender {
 	}
 }
 
-// presentingBrokerToken is the pageSender of rig for caller presenting token, which rig's stub
-// broker answers for, under DPoP with a fresh proof on each request.
 func presentingBrokerToken(rig *brokerTokenRig, caller *brokerCaller, token string) pageSender {
 	return func(t *testing.T, target string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -2025,22 +1817,16 @@ func presentingBrokerToken(rig *brokerTokenRig, caller *brokerCaller, token stri
 	}
 }
 
-// nextTargetOf is the target of resp's one rel="next" link and the page token it names, failing
-// unless there is exactly one and its token decodes (nextLinkOf).
 func nextTargetOf(t testing.TB, resp *httptest.ResponseRecorder) (string, continuation.Token) {
 	t.Helper()
 	link, token := nextLinkOf(t, resp)
 	return strings.TrimSuffix(strings.TrimPrefix(link, "<"), `>; rel="next"`), token
 }
 
-// hasNextLink reports whether resp carries a Link value with rel="next".
 func hasNextLink(resp *httptest.ResponseRecorder) bool {
 	return slices.ContainsFunc(resp.Header().Values("Link"), func(value string) bool { return strings.Contains(value, `rel="next"`) })
 }
 
-// withToken is target, a later page's target that names token, naming next in its place, its query
-// otherwise as it was: what a reader sends that re-encodes its token's place or expiry, or forges
-// another id.
 func withToken(t testing.TB, target string, token, next continuation.Token) string {
 	t.Helper()
 	named := "page_token=" + token.Encode()
@@ -2050,7 +1836,6 @@ func withToken(t testing.TB, target string, token, next continuation.Token) stri
 	return strings.Replace(target, named, "page_token="+next.Encode(), 1)
 }
 
-// targetWith is target with its query's key set to value.
 func targetWith(t testing.TB, target, key, value string) string {
 	t.Helper()
 	parsed, err := url.Parse(target)
@@ -2063,14 +1848,11 @@ func targetWith(t testing.TB, target, key, value string) string {
 	return parsed.String()
 }
 
-// continuedWalk is what a reader that follows a continued list's rel="next" links read: each
-// page's response and the items of every page, in order.
 type continuedWalk struct {
 	responses []*httptest.ResponseRecorder
 	items     []v2IssueListTestItem
 }
 
-// keys are the walk's item keys, in the order its pages answered them.
 func (walk continuedWalk) keys() []string {
 	keys := make([]string, len(walk.items))
 	for i, item := range walk.items {
@@ -2079,11 +1861,6 @@ func (walk continuedWalk) keys() []string {
 	return keys
 }
 
-// walkContinuedList reads first, a first page with continuation=true, as send, then each page the
-// rel="next" link of the page before it names, its target unchanged, until a page carries none.
-// Before each later page it calls between, where it is not nil, with the keys read so far. Each
-// page must answer 200, the first page's total, and as its offset the count of keys the pages
-// before it answered.
 func walkContinuedList(t *testing.T, send pageSender, first string, between func(read []string)) continuedWalk {
 	t.Helper()
 	var walk continuedWalk
@@ -2115,8 +1892,6 @@ func walkContinuedList(t *testing.T, send pageSender, first string, between func
 	}
 }
 
-// requireListRefusal fails unless resp answers status and code, with a body that holds no member of
-// the list (items, total, limit or offset), and carries no rel="next".
 func requireListRefusal(t *testing.T, label string, resp *httptest.ResponseRecorder, status int, code apicode.Code) {
 	t.Helper()
 	var body map[string]json.RawMessage
@@ -2135,8 +1910,6 @@ func requireListRefusal(t *testing.T, label string, resp *httptest.ResponseRecor
 	requireNoNextLink(t, label, resp)
 }
 
-// continuationTablesDigest is a digest of every row of both continuation tables, which a request
-// that keeps nothing leaves as it is.
 func continuationTablesDigest(t testing.TB, database *store.Store) string {
 	t.Helper()
 	var digest string
@@ -2150,9 +1923,6 @@ func continuationTablesDigest(t testing.TB, database *store.Store) string {
 	return digest
 }
 
-// expireContinuation moves the stored expires_at of the continuation id into the past by SQL, and
-// its created_at with it, which the table holds before its expires_at, so a later page that names
-// it answers that its list expired and the maintenance sweep deletes it.
 func expireContinuation(t *testing.T, database *store.Store, id uuid.UUID) {
 	t.Helper()
 	tag, err := database.Pool.Exec(t.Context(), `
@@ -2231,8 +2001,6 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 		t.Fatalf("Scale(120) holds %d open issues, %d closed, %d leaves and %d issues, want at least 30, 10, 73 and 99",
 			len(open), len(closed), len(leaves), len(all))
 	}
-	// advances is a live priority of the corpus that no issue states, so the walks' own relations
-	// alone decide its lists.
 	advances := ""
 	for _, priority := range corpus.Priorities {
 		if priority.Issues == 0 {
@@ -2242,11 +2010,6 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 	if advances == "" {
 		t.Fatalf("Scale(120) names no priority that no issue advances: %+v", corpus.Priorities)
 	}
-	// The routed issues are open, as route_status reads open issues alone, ten of them backlog and
-	// ten todo, so a boundary of their walks at limit=4 falls inside a status, where an unread
-	// issue's rank can move it into the pages already read; the pinned are ten other open issues and
-	// ten closed ones, so the writer finds an unread open issue to close after the pinned list's
-	// first page.
 	routed, pins := open[:20], slices.Concat(open[20:30], closed[:10])
 	anchor := leaves[0]
 	seedExec(t, database, "route twenty open issues to the live role", `update issues set route = $2 where key = any($1::text[])`, routed, "role:"+continuationLiveRole)
@@ -2258,11 +2021,6 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 		select $2, k, true from unnest($1::text[]) as k
 		on conflict (login, issue_key) do update set pinned = true`, pins, reader)
 	seedExec(t, database, "hang forty leaves under the anchor", `update issues set parent_key = $2 where key = any($1::text[])`, leaves[1:41], anchor)
-	// The named values of the priority=, advances= and label= walks, each kept by more than three
-	// pages of 4: walkLabel on every fifth issue, priority level 1 of their own on every fourth, and
-	// advances stated by sixteen leaves, each reopened so the writer finds an unread open issue of
-	// the own=true walk to close, under each of which another leaf hangs that only inherits it, so
-	// advances= keeps 32 issues and advances= with own=true the 16 that state it.
 	const walkLabel, walkPriority = "walk-label", "1"
 	var labelled, prioritised []string
 	for index, key := range all {
@@ -2292,11 +2050,6 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 	rig.broker.Says(readOnly, readOnlyToken(caller.jkt))
 	asReader := signedInAs(rig.handler, reader)
 
-	// betweenPages is the writer of one walk of the list of filters, whose keys are kept, read as
-	// send at listTarget, and what it changed between the walk's pages: the unread issue whose status
-	// it changed and the one whose rank it moved, each into a page already read, the issue it
-	// created, which must be wantCreated where that is not empty, the unread issue it closed, and
-	// under route_status or pinned the unread issue whose route it let lapse or that it unpinned.
 	type betweenPages struct {
 		filters                                        url.Values
 		send                                           pageSender
@@ -2304,31 +2057,17 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 		kept                                           []string
 		statusMoved, rankMoved, created, closed, aside string
 	}
-	// asides reports whether the writer of w also lets a route lapse or unpins an issue.
 	asides := func(w *betweenPages) bool { return w.filters.Has("route_status") || w.filters.Has("pinned") }
-	// done reports whether the writer of w has made every change it makes.
 	done := func(w *betweenPages) bool {
 		return w.statusMoved != "" && w.rankMoved != "" && w.created != "" && w.closed != "" && (w.aside != "" || !asides(w))
 	}
 	creates := 0
-	// write makes, between two pages of w's walk, once its pages have answered readCount of the kept
-	// keys, each change of w's writer it has not made yet and an unread issue allows now, as other
-	// writers would: it changes an unread issue's status to the first kept issue's where that orders
-	// it into the pages already read; it moves another unread issue's rank first (rank '!') where
-	// that orders it there; it creates an issue of the list through the API; it closes an unread
-	// open issue; and under route_status or pinned it lets another unread issue's route lapse or
-	// unpins it. A move is chosen over the list as it stands, which the API answers, each issue
-	// ordered by its stored columns (oracleCompareIssues), and held, once written, to the list as it
-	// stands, which must show the moved issue among the places already read. A change no unread
-	// issue allows at this boundary waits for the next.
 	write := func(t *testing.T, w *betweenPages, readCount int) {
 		t.Helper()
 		unread := w.kept[min(readCount, len(w.kept)):]
 		taken := func(key string) bool {
 			return key == w.statusMoved || key == w.rankMoved || key == w.closed || key == w.aside
 		}
-		// standing is the keys of the list as it stands, which issues created since the walk's first
-		// page are in and issues that left its filters are not.
 		standing := func() []string {
 			today := w.send(t, targetWith(t, w.listTarget, "limit", "250"))
 			if today.Code != http.StatusOK {
@@ -2336,8 +2075,6 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 			}
 			return pageKeys(decodeV2IssueListPage(t, today))
 		}
-		// moved is the last unread issue not yet taken that change changes and orders, in the list
-		// as it stands, into one of the places already read; "" for none.
 		moved := func(change func(*storedIssueMeta) bool) string {
 			issues, today := loadStoredIssues(t, database), standing()
 			for i := len(unread) - 1; i >= 0; i-- {
@@ -2361,8 +2098,6 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 			}
 			return ""
 		}
-		// standsRead holds key, which a write just moved, to one of the places already read of the
-		// list as it stands.
 		standsRead := func(key string) {
 			if place := slices.Index(standing(), key); place < 0 || place >= readCount {
 				t.Errorf("%s stands at place %d of the list as it stands, want one of the %d places already read", key, place, readCount)
@@ -2397,8 +2132,6 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 			creates++
 			create := map[string]any{"project": project, "force": true,
 				"title": fmt.Sprintf("Created by writer number %d while a reader pages", creates)}
-			// The create matches the walk's own filters: under the anchor, with the label, with the
-			// priority level, and stating the priority, which it then originates too.
 			if w.filters.Has("ancestor") {
 				create["parent"] = anchor
 			}
@@ -2478,9 +2211,6 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 		{"advances= with own=true", url.Values{"advances": {advances}, "own": {"true"}}, 4, asReader},
 		{"label=", url.Values{"label": {walkLabel}}, 4, asReader},
 	}
-	// The two advances walks read different lists, the inheriting leaves in the one and not the
-	// other; each walk below records its own list just before its first page, and this reads both
-	// before any writer has run.
 	t.Run("advances= and advances= with own=true read different lists", func(t *testing.T) {
 		lists := map[bool][]string{}
 		for _, own := range []bool{false, true} {
@@ -2617,19 +2347,10 @@ func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *te
 	})
 }
 
-// keyRowsRead is what one run of a later page's key statement read of issue_continuation_keys, by
-// EXPLAIN (ANALYZE, BUFFERS, SERIALIZE BINARY): the key rows its scans read, and the shared blocks
-// it read, those of its plan (the table's heap and index) and those of serializing its answer (the
-// keys arrays detoasted to be sent).
 type keyRowsRead struct {
 	rows, blocks float64
 }
 
-// readKeyRows runs statement, a key statement a later page sent, again with its arguments under
-// EXPLAIN (ANALYZE, BUFFERS, SERIALIZE BINARY, FORMAT JSON), in a transaction it rolls back, with
-// sequential scans off, as explaintest.AnalyzedPlan reads a plan: a test's table holds the key rows
-// of a few continuations, which a sequential scan reads whole, where a deployment's holds those of
-// every live continuation and is read by its primary key.
 func readKeyRows(t *testing.T, database *store.Store, statement speedStatement) keyRowsRead {
 	t.Helper()
 	ctx := t.Context()
@@ -2645,8 +2366,6 @@ func readKeyRows(t *testing.T, database *store.Store, statement speedStatement) 
 	if err := tx.QueryRow(ctx, `explain (analyze, buffers, serialize binary, format json) `+statement.sql, statement.arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain %s: %v", abbreviatedStatement(statement.sql), err)
 	}
-	// explaintest reads the plan's nodes; the blocks of serializing the answer stand beside the
-	// plan, in its Serialization, which explaintest does not read.
 	var serialized []struct {
 		Serialization struct {
 			SharedHit  float64 `json:"Shared Hit Blocks"`
@@ -2668,8 +2387,6 @@ func readKeyRows(t *testing.T, database *store.Store, statement speedStatement) 
 	return read
 }
 
-// sentKeyStatement is the one key statement (continuation.KeyRowsStatement) of statements, the
-// statements a later page sent.
 func sentKeyStatement(t *testing.T, label string, statements []speedStatement) speedStatement {
 	t.Helper()
 	var sent []speedStatement
@@ -2747,11 +2464,6 @@ func TestALaterPageMayChangeItsLimit(t *testing.T) {
 	}
 }
 
-// judgeKeyReads holds the reads of a later page's key statement at its list's second page and at
-// its last page to the bound of dispatch://INFRA-7641/spec ("The tables"): each reads one key row,
-// and the last page's shared blocks, of its plan and of serializing its answer, are at most the
-// second page's plus chunkBlocks, the blocks of one chunk row. It answers each failure, naming the
-// rows or blocks of each page, and none where both hold.
 func judgeKeyReads(second, last keyRowsRead, chunkBlocks float64) []string {
 	var failures []string
 	for _, page := range []struct {
@@ -2873,8 +2585,6 @@ func TestTheNextLinkStandsBesideAnotherLinkValue(t *testing.T) {
 		w.Header().Add("Link", serviceDesc)
 		handler.ServeHTTP(w, r)
 	}), issuelistseed.Login(1))
-	// requireLinks fails unless resp answers status and the outer value first, followed by its own
-	// rel="next" where next.
 	requireLinks := func(t *testing.T, label string, resp *httptest.ResponseRecorder, status int, next bool) {
 		t.Helper()
 		values := resp.Header().Values("Link")
@@ -2940,8 +2650,6 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		{"GET /api/v2/projects/{key}/issues", "/api/v2/projects/" + corpus.PublicProject + "/issues"},
 	}
 
-	// continued is a first page with continuation=true that rows stay after: its next target, the
-	// token that names, and its total.
 	type continued struct {
 		target string
 		token  continuation.Token
@@ -2957,8 +2665,6 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		target, token := nextTargetOf(t, resp)
 		return continued{target: target, token: token, total: *page.Total}
 	}
-	// refused sends target as login and holds its answer to row's refusal: status and code, no
-	// member of the list, no rel="next", and no write anywhere in the database.
 	refused := func(t *testing.T, row int, label, login, target string, status int, code apicode.Code) {
 		t.Helper()
 		label = fmt.Sprintf("row %d, %s", row, label)
@@ -3192,7 +2898,6 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		}
 	})
 
-	// Rows 15, 16 and 18 take Member off PB's access list, so they run last.
 	var lost continuation.Token
 	var lostTarget string
 	pbList := firstPage(t, member, pbPath, "limit=5")
@@ -3239,8 +2944,6 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 
 	t.Run("row 16: after a 410 a new first page keeps a new continuation", func(t *testing.T) {
 		for _, route := range routes {
-			// On GET /api/v2/issues the continuation that answered 410 is row 15's, whose reader
-			// lost PB; on the project route it is one whose stored expires_at passed.
 			gone, goneTarget := lost, lostTarget
 			if route.path != issuesPath {
 				list := firstPage(t, member, route.path, "limit=3")
@@ -3312,8 +3015,6 @@ func TestAContinuationBelongsToItsKeyOwner(t *testing.T) {
 	bySharedFirst := bearing(rig.handler, "agent-token", "192.0.2.21:40001", "continuation-test/first-caller")
 	bySharedSecond := bearing(rig.handler, "agent-token", "192.0.2.22:40002", "continuation-test/second-caller")
 
-	// begin reads the first page as send and answers its next target, failing unless the
-	// continuation's row names owner.
 	begin := func(t *testing.T, send pageSender, owner string) string {
 		t.Helper()
 		resp := send(t, first)
@@ -3326,7 +3027,6 @@ func TestAContinuationBelongsToItsKeyOwner(t *testing.T) {
 		}
 		return target
 	}
-	// reads holds send's read of target to the continuation's second page.
 	reads := func(t *testing.T, label string, send pageSender, target string) {
 		t.Helper()
 		resp := send(t, target)
@@ -3570,9 +3270,6 @@ func TestAContinuedFirstPageKeepsItsTransactionSettingsInsideItsTransaction(t *t
 	}
 }
 
-// planSettings are the settings a continued first page sets for its key statement alone
-// (settingsAroundKeyStatement): the three planner settings the plan pins turn off, work_mem and
-// random_page_cost.
 type planSettings struct {
 	seqScan        string
 	bitmapScan     string
@@ -3581,17 +3278,11 @@ type planSettings struct {
 	randomPageCost string
 }
 
-// observedPlanSettings is one statement a request sent on a connection together with the settings
-// the connection held right before that statement ran, or before the batch it was sent in.
 type observedPlanSettings struct {
 	sql      string
 	settings planSettings
 }
 
-// readPlanSettings reads enable_seqscan, enable_bitmapscan, enable_sort, work_mem and
-// random_page_cost on connection
-// using a context without countedRead, so the probe itself runs no trace hook and adds no
-// statement to speedTrace.
 func readPlanSettings(t testing.TB, ctx context.Context, connection *pgx.Conn) planSettings {
 	t.Helper()
 	var got planSettings
@@ -3603,17 +3294,6 @@ func readPlanSettings(t testing.TB, ctx context.Context, connection *pgx.Conn) p
 	return got
 }
 
-// requirePlanPins holds a continued first page to its key statement's settings
-// (dispatch://INFRA-7641/spec, "The first page's statements"): the statements it sent (sent, in
-// order) hold keyText in one batch after the transaction's settings (transactionSettingsText) and
-// set, and before restore, the statements of settingsAroundKeyStatement's answer for it, where ""
-// is none and no other statement of the request calls set_config; and every statement observed,
-// which the trace probed before it was sent, or before its batch, ran with baseline, the settings
-// the connection held before the transaction, so the read by key, the first statement after the
-// batch, ran with the values the restore put back. That set changes the settings it names and
-// restore puts back the earlier values is TestTheKeyStatementSettingsPutBackTheirEarlierValues's.
-// It reports through Errorf alone so a negative control can hold it to failing and naming the
-// statement.
 func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings, sent []speedStatement, keyText, set, restore string, baseline planSettings) {
 	t.Helper()
 	texts := make([]string, len(sent))
@@ -3763,9 +3443,6 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 	})
 }
 
-// requireSettingsPutBack runs set and restore in one transaction on connection, whose session
-// holds session, and holds the settings after set to want and after restore to session again. It
-// reports through Errorf alone so a negative control can hold it to failing.
 func requireSettingsPutBack(t testing.TB, ctx context.Context, connection *pgx.Conn, label, set, restore string, session, want planSettings) {
 	t.Helper()
 	tx, err := connection.Begin(ctx)
@@ -3825,9 +3502,6 @@ func TestTheKeyStatementSettingsPutBackTheirEarlierValues(t *testing.T) {
 	}
 }
 
-// requireContinuedIndexPlan holds plan, an analyzed generic plan of an index-form key statement,
-// to scanning issues by an Index Only Scan of wantIndex with no Seq Scan on issues and no Sort
-// node over issues. It reports through Errorf alone so a negative control can hold it to failing.
 func requireContinuedIndexPlan(t testing.TB, label string, plan json.RawMessage, wantIndex string) {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
@@ -3879,8 +3553,6 @@ func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T
 	ctx := t.Context()
 	database := storetest.Open(t)
 	corpus := newContinuationCorpus(t, database)
-	// Vacuum issues twice after analyze so the visibility map marks all pages all-visible, as
-	// vacuumV2PageCorpus does.
 	for _, stmt := range []string{`vacuum (analyze) issues`, `vacuum issues`} {
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
