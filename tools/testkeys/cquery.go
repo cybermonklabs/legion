@@ -178,7 +178,7 @@ func absolute(pkg, label string) string {
 // (bazel/go/wrapper.sh). A test with services runs a chain of rules, each with attributes of its own: a
 // timed_service_test names the service rule, which starts the servers and names the rule that sets up
 // the tools (bazel/go/test_pipeline.bzl). A part of another test shares that test's binary, so only
-// these rules say what the part passes. A shell rule that the arguments name can run the binary too.
+// these rules say what the part passes.
 func (g *graph) launched(root *configuredRule) (*launch, error) {
 	out := &launch{shards: 1}
 	for r := root; ; {
@@ -215,13 +215,11 @@ func (g *graph) launched(root *configuredRule) (*launch, error) {
 		switch {
 		case why != "":
 			return nil, errors.New(why)
-		case rule == nil:
-		case rule.isTest() && out.test != nil:
+		case rule == nil || !rule.isTest():
+		case out.test != nil:
 			return nil, fmt.Errorf("the arguments of %s name more than one Go test binary, %s and %s", root.label(), out.test.label(), rule.label())
-		case rule.isTest():
+		default:
 			out.test = rule
-		case rule.RuleClass == "sh_binary":
-			out.runners = append(out.runners, rule)
 		}
 	}
 	if out.test == nil {
@@ -230,9 +228,9 @@ func (g *graph) launched(root *configuredRule) (*launch, error) {
 	return out, nil
 }
 
-// named are the files of the checkout that a runner runs, or that its arguments and environment name. A
-// rule that these name, such as a tool or a Go program that checks the output, stays a name in the key.
-func (g *graph) named(r *configuredRule) (files []string, why string) {
+// named are the files of the checkout that a runner runs or that its arguments and environment name, and
+// the rules that these name: programs and tools that the test runs, and one that checks its output.
+func (g *graph) named(r *configuredRule) (files []string, rules []*configuredRule, why string) {
 	labels, why := g.files(r, "srcs")
 	texts := slices.Clone(r.attr("args").StringListValue)
 	for _, d := range r.attr("env").StringDictValue {
@@ -240,21 +238,109 @@ func (g *graph) named(r *configuredRule) (files []string, why string) {
 	}
 	pkg, _, _ := strings.Cut(r.Name, ":")
 	for _, m := range expansion.FindAllStringSubmatch(strings.Join(texts, "\n"), -1) {
-		label := absolute(pkg, m[1])
-		switch at := slices.IndexFunc(r.Inputs, func(in configured) bool { return in.Label == label }); {
-		case at < 0:
+		label, taken := absolute(pkg, m[1]), false
+		for _, in := range r.Inputs {
+			switch {
+			case in.Label != label:
+				continue
+			case in.Config == 0:
+				labels = append(labels, label)
+			case g.rules[in] != nil:
+				rules = append(rules, g.rules[in])
+			default:
+				why = cmp.Or(why, fmt.Sprintf("%s names %s, which a rule makes and cquery does not say which", r.label(), label))
+			}
+			taken = true
+		}
+		if !taken {
 			why = cmp.Or(why, fmt.Sprintf("%s names %s, which cquery does not show it take", r.label(), label))
-		case r.Inputs[at].Config == 0:
-			labels = append(labels, label)
 		}
 	}
 	for _, label := range labels {
-		if name, ours := strings.CutPrefix(strings.TrimPrefix(label, "@@"), "//"); ours {
-			dir, base, _ := strings.Cut(name, ":")
-			files = append(files, path.Join(dir, base))
+		if name, ours := sourceFile(label); ours {
+			files = append(files, name)
 		}
 	}
-	return files, why
+	return files, rules, why
+}
+
+// made are the rules that make the files an attribute leads to: a program among a test's data, which the
+// test can run with no word of it in the arguments or the environment, or a file that Bazel writes. The
+// files of the source tree among them are in no key, since a test reads those when it runs (README.md).
+func (g *graph) made(r *configuredRule, attr string) (rules []*configuredRule, why string) {
+	for _, label := range r.attr(attr).labels() {
+		in, open := g.follow(r, label)
+		from := []string{"srcs", "data"}
+		switch {
+		case in == nil:
+			from = nil
+		case in.RuleClass == "alias":
+			from = []string{"actual"}
+		case in.RuleClass != "filegroup" || in.attr("output_group").StringValue != "":
+			from, rules = nil, append(rules, in)
+		}
+		why = cmp.Or(why, open)
+		for _, name := range from {
+			held, open := g.made(in, name)
+			rules, why = append(rules, held...), cmp.Or(why, open)
+		}
+	}
+	return rules, why
+}
+
+// sourceFile is the path in the checkout of a file of this repository.
+func sourceFile(label string) (name string, ours bool) {
+	name, ours = strings.CutPrefix(strings.TrimPrefix(label, "@@"), "//")
+	dir, base, _ := strings.Cut(name, ":")
+	return path.Join(dir, base), ours
+}
+
+// shown are the kinds of this repository's rules of which cquery shows every file of this repository that
+// Bazel builds them from: each is at the end of an edge, or below bazel/go, which every key holds. Another
+// kind can bring a script or a program of its own, and the output leaves that out (--noimplicit_deps).
+var shown = map[string]bool{
+	"alias": true, "config_setting": true, "filegroup": true, "string_flag": true, "sh_binary": true,
+	"go_binary": true, "go_library": true, "go_test_binary": true, "go_srcs": true, "go_module_command": true,
+	"go_sdk_tool": true, "go_sdk_command": true, "go_coverage_test_binary": true,
+}
+
+// built is what Bazel builds these rules from, along every edge: the attributes of each rule of this
+// repository, and the files. The analysis of a test does not reach a program that the test starts, so any
+// edit to one is an edit to the test. modules says that a Go library of another module is among them. whys
+// says where the output does not show what a rule is built from.
+func (g *graph) built(rules []*configuredRule) (lines, files []string, modules bool, whys []string) {
+	seen := map[*configuredRule]bool{}
+	for queue := rules; len(queue) > 0; queue = queue[1:] {
+		r := queue[0]
+		if seen[r] {
+			continue
+		}
+		seen[r] = true
+		if ours := strings.HasPrefix(r.label(), "//"); ours {
+			said, unknown := r.whole()
+			lines = append(lines, said...)
+			if unknown != "" {
+				whys = append(whys, unknown)
+			}
+			if !shown[r.RuleClass] {
+				whys = append(whys, fmt.Sprintf("the test runs what %s makes, a %s, and testkeys does not know which files that kind of rule reads", r.label(), r.RuleClass))
+			} else if key := r.stamped(); key != "" {
+				whys = append(whys, fmt.Sprintf("Bazel stamps %s into %s from the workspace status, which testkeys does not read", key, r.label()))
+			}
+		} else if r.RuleClass == "go_library" {
+			modules = true
+		}
+		for _, in := range r.Inputs {
+			if rule := g.rules[in]; rule != nil {
+				queue = append(queue, rule)
+			} else if name, ours := sourceFile(in.Label); in.Config != 0 {
+				whys = append(whys, fmt.Sprintf("the test runs what %s is a part of, which takes %s, and cquery does not say which rule makes that", r.label(), in.Label))
+			} else if ours {
+				files = append(files, name)
+			}
+		}
+	}
+	return lines, files, modules, whys
 }
 
 // readBazelCquery reads the output of
@@ -377,14 +463,30 @@ func (g *graph) view(root *configuredRule, run *launch) *bazelView {
 	for _, r := range g.closure(run.test, "embed", "deps") {
 		libraries = append(libraries, read(r))
 	}
-	var named []string
+	var named, whys []string
+	var beside []*configuredRule
 	for _, r := range run.runners {
-		files, why := g.named(r)
+		files, rules, why := g.named(r)
 		out := r.queryRule
 		out.unread = why
-		ran, named = append(ran, &out), append(named, files...)
+		ran, named, beside = append(ran, &out), append(named, files...), append(beside, rules...)
 	}
+	for _, r := range slices.Concat(run.runners, []*configuredRule{run.test}, g.closure(run.test, "embed", "deps")) {
+		if strings.HasPrefix(r.label(), "//") {
+			rules, why := g.made(r, "data")
+			beside = append(beside, rules...)
+			if why != "" {
+				whys = append(whys, why)
+			}
+		}
+	}
+	beside = slices.DeleteFunc(beside, func(r *configuredRule) bool { return r == run.test || slices.Contains(run.runners, r) })
 	v := viewOf(read(run.test), embedded, libraries, ran)
-	v.named, v.shards = named, run.shards
+	lines, files, modules, open := g.built(beside)
+	v.settings = slices.Compact(slices.Sorted(slices.Values(append(v.settings, lines...))))
+	if whys = append(whys, open...); len(whys) > 0 && v.builds[ownPackage] == "" {
+		v.builds[ownPackage] = slices.Min(whys)
+	}
+	v.named, v.modules, v.shards = append(named, files...), modules, run.shards
 	return v
 }
