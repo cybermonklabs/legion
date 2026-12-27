@@ -602,6 +602,9 @@ GitHub release notes.
 Packing with the committed source manifest is refused by the prepack, because such a tarball would
 point OMP at an extension file it does not contain.
 
+The notices use Bun's recorded build inputs, not comments in the emitted JavaScript.
+The packaging check compares the notices with metadata captured from the same build inside the pack's Bash lifecycle, without requiring Node, and verifies that the captured bundles match the tarball.
+
 The bundle loads on two hosts: the Oh My Pi fork the repository pins (`.omp-pin`) and upstream Oh
 My Pi, which a person's own install may run. Each host serves an extension its own modules for
 `@oh-my-pi/*`, and refuses to load the whole extension when the bundle statically imports a name its
@@ -628,6 +631,11 @@ The probe writes the file while the host loads it; with an empty `HOME` the run 
 would refuse the probe too for one it does not serve; a subpath the bundle comes to import joins
 the probe first. Replace the host's `modules` with the file's lists and its `recorded` with the
 binary they came from.
+
+The prepack and `bun run build` build `extensions/envoy.ts` with the same flags, its whitespace
+minified (`--minify-whitespace`) and no source map: every identifier, function name and literal
+stays, so a stack trace from the plugin still names each function, but its line and column point
+into the minified `dist/envoy.js`. The Dispatch CLI's `dist/dispatch.js` is built unminified.
 
 ## The `dispatch` command
 
