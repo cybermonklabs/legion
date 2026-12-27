@@ -166,6 +166,7 @@ func newRecallRetentionFixture(t *testing.T) *recallRetentionFixture {
 	cp := &campaignCopy{Key: tableCopyPrepared, Role: campaignRolePrepare, Instance: "example-scratch-copy", Ready: &at, FrozenAt: &at, Multiple: 1,
 		Recall: &campaignCopyRecall{ServerCommit: testFullServerCommit}}
 	c.st.Dumps = []*campaignDump{{Index: 1, Snapshot: testCampaignSnapshot, ServerCommit: testFullServerCommit, Copies: []*campaignCopy{cp}}}
+	writeTestGraphKinds(t, c, 1)
 	f.host = &campaignJob{Name: "c-retain-host", Role: campaignRoleShape, Dump: 1, Wave: 1, Shape: "alone-32", Kind: shapeKindFirst,
 		State: jobSucceeded, Fetched: true, Resumed: true, CreatedAt: at, Dir: c.path("runs", "c-retain-host"),
 		Planned: &campaignPlannedRun{Shape: "alone-32", Kind: shapeKindFirst, Fleet: "sized", Job: "c-retain-host"}}

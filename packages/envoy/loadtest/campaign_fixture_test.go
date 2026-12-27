@@ -967,6 +967,18 @@ const (
 
 const testMeaningBounds = "-bound ask_part>10000 -bound issue>=5100\n{\"commit\": \"0123456789abcdef\", \"bounds\": {\"ask_part\": {\"key\": \"ask\", \"column\": \"embedding_prefix\", \"predicate\": \"kind = 'ask_part'\", \"bound\": 10000, \"large_when\": \">\"}, \"issue\": {\"key\": \"issue\", \"column\": \"embedding_prefix\", \"predicate\": \"kind = 'issue'\", \"bound\": 5100, \"large_when\": \">=\"}}}\n"
 
+func writeTestGraphKinds(t *testing.T, c *campaign, index int) {
+	t.Helper()
+	path := c.path("dumps", strconv.Itoa(index), "graph-kinds.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, record, _ := strings.Cut(testMeaningBounds, "\n")
+	if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type testCampaign struct {
 	t          *testing.T
 	state      string
