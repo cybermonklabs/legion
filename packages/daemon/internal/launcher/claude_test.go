@@ -600,6 +600,49 @@ func TestClaudeKeeperFreshStartDoesNotCreateTablesWhenOff(t *testing.T) {
 	}
 }
 
+func TestClaudeInitializeCannotApproveAnotherSessionsTranscript(t *testing.T) {
+	t.Parallel()
+	_, dsn := testdb.DSNFile(t, "legion_claude_confirm_resume")
+	const saved = `{"type":"user","sessionId":"` + claudeSession + `","message":{"role":"user","content":"original"}}` + "\n"
+	other := strings.Replace(saved, claudeSession, claudelaunch.NewSessionID(), 1)
+	for _, tc := range []struct {
+		name, local string
+		accepted    bool
+	}{
+		{"wrong conversation under the requested filename", other, false},
+		{"a different conversation appended after restore", saved + other, false},
+		{"no conversation", `{"type":"file-history-snapshot"}` + "\n", false},
+		{"matching conversation and metadata", saved + `{"type":"file-history-snapshot"}` + "\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := newKeeperRig(t, dsn)
+			c.k.transcript.path = c.transcript
+			if err := ompsessions.Replace(t.Context(), c.conn, c.transcript, ompsessions.Absent, []byte(saved), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			c.k.confirming.Store(true)
+			if err := c.k.restoreForStart(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(c.transcript, []byte(tc.local), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c.save()
+			c.wantRow(c.transcript, saved, "while initialization is unconfirmed")
+			if err := c.k.confirmResume(t.Context()); (err == nil) != tc.accepted {
+				t.Fatalf("confirm resume: %v; want accepted=%v", err, tc.accepted)
+			}
+			c.finish()
+			want := saved
+			if tc.accepted {
+				want = tc.local
+			}
+			c.wantRow(c.transcript, want, "after the last save")
+		})
+	}
+}
+
 type rowFault int
 
 const (

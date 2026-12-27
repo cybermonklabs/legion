@@ -153,6 +153,9 @@ func (m *manager) awaitHarness(ctx context.Context, active *child, mark startMar
 			waitReady = err != nil || !info.IsDir()
 		}
 		if !waitReady && m.runningHarness(active) != nil {
+			if active.keeper != nil && active.keeper.confirming.Load() {
+				return active.keeper.confirmResume(bounded)
+			}
 			return nil
 		}
 		select {

@@ -662,8 +662,8 @@ func TestPreparedResumeNeedsSuccessfulClaudeInitialization(t *testing.T) {
 				return
 			}
 			var frame struct{ Type, SessionID string }
-			if b.toShim.waiting() != 1 || json.NewDecoder(in).Decode(&frame) != nil || frame.Type != "ready" || frame.SessionID != sessionID {
-				t.Fatalf("no readiness for the resumed session: %+v", frame)
+			if b.toShim.waiting() != 1 || json.NewDecoder(in).Decode(&frame) != nil || frame.Type != "ready" || frame.SessionID != "" {
+				t.Fatalf("the bridge must report initialization without asserting the session's identity: %+v", frame)
 			}
 		})
 	}

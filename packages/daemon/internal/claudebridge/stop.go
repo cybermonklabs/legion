@@ -59,7 +59,7 @@ func (b *bridge) controlResponse(id, subtype string) {
 				b.startupErr = errors.New("Claude Code refused to initialize the resumed session")
 				return
 			}
-			b.emitRaw(map[string]any{"type": "ready", "sessionId": b.cfg.SessionID})
+			b.emitRaw(map[string]any{"type": "ready"})
 		}
 		b.initializeBound = nil
 		b.releaseStartup()

@@ -984,6 +984,13 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 	if err := keeper.openForStart(ctx, sessions, prepared == nil); err != nil {
 		return abandon(err)
 	}
+	confirmClaude := prepared != nil && resume.claude != "" && command.ResumeFile != ""
+	if confirmClaude {
+		if keeper == nil {
+			return abandon(errors.New("the prepared Claude Code resume has no transcript keeper"))
+		}
+		keeper.confirming.Store(true)
+	}
 	m.gitLocks.learn(ctx, shimwire.EnvValue(env, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})
 	env = testPGEnv(env, m.cfg.TestPostgres, m.cfg.fixedRoot())
@@ -1131,7 +1138,7 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 	m.mu.Unlock()
 	go keeper.run()
 	go m.wait(process.cmd, active)
-	if recovery != nil || prepared != nil && prepared.resume != (harnessResume{}) {
+	if confirmClaude || recovery != nil || prepared != nil && prepared.resume != (harnessResume{}) {
 		if err := m.awaitHarness(ctx, active, mark, command.AgentExecutable != "" || resume.claude != ""); err != nil {
 			select {
 			case <-active.done:

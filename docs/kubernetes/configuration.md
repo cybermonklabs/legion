@@ -95,8 +95,12 @@ For the first switch from an installed client, the launcher checks the running
 executable against the image's version and digest in `/opt/legion/harness-defaults/omp`
 or `/opt/legion/harness-defaults/claude`. A derived image that changes an installed
 client must update that file too. Each file holds the full version and the
-executable SHA-256 separated by a space. Claude Code must initialize the requested
-conversation successfully before a replacement is ready.
+executable SHA-256 separated by a space.
+
+Claude Code's initialization reply does not identify the conversation it loaded.
+Before accepting a prepared resume or saving changes to the session store, the
+launcher checks that the restored transcript is still in place and that its user
+and assistant messages belong to the recorded session.
 
 `LEGION_HARNESS_CACHE_URL` can name a deployment's internal cache. The image's
 `/opt/legion/bin/harness-runtime serve 13385` serves configured releases from

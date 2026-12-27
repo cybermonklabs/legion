@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -122,6 +124,7 @@ type claudeKeeper struct {
 	conn                  *ompsessions.Conn
 	tablesOff             bool
 	transcript, record    *keptFile
+	confirming            atomic.Bool
 	appendRow, replaceRow rowWrite
 	ctx                   context.Context
 	interrupt             context.CancelFunc
@@ -425,7 +428,54 @@ func (k *claudeKeeper) close() {
 	closeSessions(k.conn)
 }
 
+func (k *claudeKeeper) confirmResume(ctx context.Context) error {
+	f := k.transcript
+	file, err := rolefile.OpenRegular(unix.AT_FDCWD, f.path, f.path, unix.O_RDONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	dev, ino := fileID(info)
+	if !f.extends || dev != f.dev || ino != f.ino || info.Size() < f.saved {
+		return errors.New("the Claude Code transcript changed during resume")
+	}
+	decoder := json.NewDecoder(io.LimitReader(file, info.Size()))
+	found := false
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var entry struct {
+			Type      string `json:"type"`
+			SessionID string `json:"sessionId"`
+		}
+		if err := decoder.Decode(&entry); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return fmt.Errorf("read the resumed Claude Code transcript: %w", err)
+		}
+		if entry.Type == "user" || entry.Type == "assistant" {
+			if entry.SessionID != k.session {
+				return errors.New("the Claude Code transcript contains messages from a different session")
+			}
+			found = true
+		}
+	}
+	if !found {
+		return errors.New("the Claude Code transcript has no messages for the recorded session")
+	}
+	k.confirming.Store(false)
+	return nil
+}
+
 func (k *claudeKeeper) save(ctx context.Context) {
+	if k.confirming.Load() {
+		return
+	}
 	for _, f := range [...]*keptFile{k.transcript, k.record} {
 		if f.stopped {
 			continue
