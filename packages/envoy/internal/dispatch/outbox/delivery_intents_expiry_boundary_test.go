@@ -275,17 +275,18 @@ func TestAMessageForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
 	for _, published := range []bool{false, true} {
 		t.Run(fmt.Sprintf("events published before the outbox runs: %t", published), func(t *testing.T) {
 			t.Parallel()
-			const markedSession, switchSession, ordinarySession = "s-marked", "s-switch", "s-ordinary"
+			const markedSession, modelSession, effortSession, ordinarySession = "s-marked", "s-model", "s-effort", "s-ordinary"
 			listener := newStandInListener(t, map[string]string{
-				markedSession: answersStored, switchSession: answersStored, ordinarySession: answersStored,
+				markedSession: answersStored, modelSession: answersStored, effortSession: answersStored, ordinarySession: answersStored,
 			}, nil)
 			rig := newRelayRig(t, listener)
 			marked := createdID(t, "the message for a running session", dispatchAs(t, rig.handler, http.MethodPost,
 				"/api/v1/agents/"+markedSession+"/messages",
 				map[string]any{"body": "Only if you are running now.", "delivery": "steer", "connected_only": true}))
-			typed := rig.directMessage(t, switchSession, "/model claude-opus")
+			modelSwitch := rig.directMessage(t, modelSession, "/model claude-opus")
+			effortSwitch := rig.directMessage(t, effortSession, "/effort high")
 			ordinary := rig.directMessage(t, ordinarySession, "An ordinary message.")
-			posts := []string{marked, typed, ordinary}
+			posts := []string{marked, modelSwitch, effortSwitch, ordinary}
 			intents := make([]model.DeliveryIntent, len(posts))
 			for index, post := range posts {
 				intents[index] = requireCommittedIntents(t, rig.database, post, 1)[0]
@@ -303,11 +304,11 @@ func TestAMessageForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
 			}
 			t.Cleanup(runOn(t, New(rig.deps(t))))
 
-			got := awaitIntentSettled(t, rig.database, intents[2].ID)
-			if sends := listener.sendsUnder(intents[2].DedupeID); len(sends) != 1 || sends[0].answered != sendStored || got.State != model.IntentSent {
+			got := awaitIntentSettled(t, rig.database, intents[3].ID)
+			if sends := listener.sendsUnder(intents[3].DedupeID); len(sends) != 1 || sends[0].answered != sendStored || got.State != model.IntentSent {
 				t.Errorf("the ordinary message 30 hours old: sends = %v, intent = %+v; want one stored send", sends, got)
 			}
-			for index, name := range []string{"the message with connected_only", "the typed model switch"} {
+			for index, name := range []string{"the message with connected_only", "the typed model switch", "the typed thinking switch"} {
 				got := awaitIntentSettled(t, rig.database, intents[index].ID)
 				sends, attempt := listener.sendsUnder(intents[index].DedupeID), messageAttempt(t, rig.database, posts[index], 1)
 				if len(sends) != 0 || got.State != model.IntentFailed || got.LastError == nil ||
