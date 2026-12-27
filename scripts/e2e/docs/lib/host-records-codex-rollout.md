@@ -7,6 +7,7 @@ It reads complete newline-terminated rows and retains exact byte ranges for attr
 `readRollouts(codexHome)` scans `sessions` and `archived_sessions`, accepts rollout filenames with valid session metadata, and returns files in filename order.
 A suffixed filename's rollout ID is kept separately from its thread ID.
 `shownRows` accepts only response messages whose internal metadata identifies user text or hook additional context.
+It leaves out the plugin's own list of what people wrote in the last 72 hours, which a session's start prints for reference and which also names messages that the session took.
 `companionRows` finds completed `UserMessage` items and exposes their optional `client_id`.
 
 `conversation(all, thread)` follows `history_base` from the newest file and includes only user rows up to each ancestor's byte cutoff.

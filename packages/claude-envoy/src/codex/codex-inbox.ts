@@ -108,7 +108,8 @@ export async function discardWaiting(
   return removed
 }
 
-export const HOOK_CONTEXT_MAX_BYTES = 8_000
+/** Codex cuts the middle out of a longer context, and no row then shows a message that was cut. */
+export const HOOK_CONTEXT_MAX_BYTES = 10_000
 
 export async function takeInbox(
   directory: string,

@@ -12,6 +12,9 @@ Related fork hosts share the parent's home and queue watcher.
 
 Plugin installation uses the real marketplace commands and trusts discovered hooks through Codex's RPC.
 Start, resume, fork, `/new`, `/compact` and go back all use the real terminal.
+Codex runs there as the foreground job of a small Python parent, in a process group of its own, so that a schedule can stop it.
+tmux continues a pane's own process as soon as that one is stopped.
+A resume waits for the registration of a new plugin process through the [Claude host's helper](host-records-host.md).
 Each registered start checks the serving mode, SHA-256 of the running engine, NATS identity `session/<thread>` and listener `broker_token: true`.
 The host builds a private environment that forces broker trades and contains no inherited caller credentials or shared bearer fallback.
 
