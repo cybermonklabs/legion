@@ -35,7 +35,12 @@ import { codeSamples } from "./code-samples";
 import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { modelRequests, releaseModelCalls, setModelRules } from "./fake-model-helpers";
+import {
+  forgetModelRequests,
+  modelRequests,
+  releaseModelCalls,
+  setModelRules,
+} from "./fake-model-helpers";
 import { controlRow } from "./filters";
 import {
   binaryB,
@@ -287,6 +292,7 @@ function openDocument(page: Page, text: string): readonly Locator[] {
 async function openAnswerCard(page: Page): Promise<void> {
   const question = "What safeguards keep a canary rollout reliable?";
   try {
+    await forgetModelRequests();
     await setModelRules([
       {
         model: "stand-in-command-bar",
@@ -313,6 +319,7 @@ async function openAnswerCard(page: Page): Promise<void> {
     await expect(bar.getByTestId("going-answer")).toBeVisible();
   } finally {
     await releaseModelCalls();
+    await setModelRules([]);
   }
 }
 
