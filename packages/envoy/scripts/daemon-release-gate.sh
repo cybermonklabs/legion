@@ -557,15 +557,26 @@ for entry in loaded["entries"]:
 PY
 }
 
-config_value() {
-  gate_python "$1" "$work/stack.yaml" "${@:2}" <<'PY'
+read_image_setting() {
+  gate_python "$work/python.out" "$work/stack.yaml" "$1" "$image_reference" <<'PY'
+import re
 import sys
 
 import yaml
 
+
+class StackLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep=deep)
+        if len(mapping) != len(node.value):
+            raise yaml.YAMLError("duplicate mapping key")
+        return mapping
+
+
+path, setting, image_reference = sys.argv[1:]
 try:
-    with open(sys.argv[1], encoding="utf-8") as handle:
-        document = yaml.safe_load(handle) or {}
+    with open(path, encoding="utf-8") as handle:
+        document = yaml.load(handle, Loader=StackLoader)
 except UnicodeDecodeError:
     sys.exit("it is not UTF-8 text")
 except yaml.YAMLError as error:
@@ -575,10 +586,11 @@ if not isinstance(document, dict):
 config = document.get("config") or {}
 if not isinstance(config, dict):
     sys.exit("its config is not a mapping")
-for key in sys.argv[2:]:
-    if config.get(key):
-        print(config[key])
-        break
+if setting in config:
+    value = config[setting]
+    if not isinstance(value, str) or not re.fullmatch(image_reference, value):
+        sys.exit(f"{setting} is not an image reference")
+    print(value)
 PY
 }
 
@@ -872,7 +884,7 @@ image_pin() {
     unknown=$((unknown + 1))
     return 1
   fi
-  if ! config_value "$work/python.out" "$setting"; then
+  if ! read_image_setting "$setting"; then
     printf 'UNKNOWN: %s: cannot read %s at %s: %s\n' "$name" "$path" "$deployment_head" "$(first_line "$work/err")"
     unknown=$((unknown + 1))
     return 1
@@ -880,11 +892,6 @@ image_pin() {
   pin=$(<"$work/python.out")
   if [ -z "$pin" ]; then
     printf 'UNKNOWN: %s: %s at %s sets no %s\n' "$name" "$path" "$deployment_head" "$setting"
-    unknown=$((unknown + 1))
-    return 1
-  fi
-  if ! [[ $pin =~ $image_reference ]]; then
-    printf 'UNKNOWN: %s: %s at %s sets %s to %s, which is no image reference\n' "$name" "$path" "$deployment_head" "$setting" "$(printable "$pin")"
     unknown=$((unknown + 1))
     return 1
   fi

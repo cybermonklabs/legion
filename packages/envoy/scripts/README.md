@@ -1464,11 +1464,14 @@ Use the same repository as `--deployment` and at least one entry in `listeners`.
 Each entry supplies a unique lower-case pin name, a repository-relative YAML file and a fully qualified key in its `config` mapping.
 Use distinct names when the listener and server publish separately.
 The gate resolves the deployment head once and reads each file at that commit.
+The gate rejects duplicate YAML keys and checks the decoded image reference before passing it to the shell.
 Unreadable files, missing keys, invalid image references and an empty census return `UNKNOWN`.
 
 Include `vmHub` when the deployment has a program that can declare a virtual-machine NATS hub.
 The gate checks the deployment's Go source for a `NewNatsHub` call or a resource registration for `envoy-infra:gcp:NatsHub`.
 It compares the archive with the complete Git tree at the same commit, including linked Go sources and module inputs.
+The program needs a `go.mod` in its own directory or a parent directory inside the repository.
+Local `replace` and `use` paths in the module and workspace files along that path must stay inside the repository.
 A declared hub requires its listener pin.
 The gate skips that pin only when it can read the source and find no hub declaration.
 An incomplete archive, unreadable source or module input, or declared hub without a readable pin returns `UNKNOWN`.
@@ -1826,7 +1829,7 @@ What it reads, all of it read-only:
   `ENVOY_MACHINE_ID`. The listeners in the cluster are found by what they run, not by name: every
   container, in any namespace, of an image whose path ends `legion/envoy` that runs the image's own
   entrypoint (`envoy-listener`), on the bus the reading is about: the `NATS_URLS` of the
-  `envoy-listener` Deployment, or a `NATS_URLS` named with `--bus-alias`. A listener container on
+  configured listener Deployment, or a `NATS_URLS` named with `--bus-alias`. A listener container on
   another bus (a load-test stack's, on its own NATS) is named (`SKIP`), with its machine and its
   `NATS_URLS` (any user, password or token in it masked: `user:***@`, `***@`), and not read. Each
   is read from its pod's log: a listener logs the two metrics, as `/metrics` serves them, on a

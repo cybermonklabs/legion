@@ -222,11 +222,20 @@ class SessionPinTest(GateFixture):
         self.command("docker", f"""\
 case "$*" in
     *' {LAGGING_IMAGE} version') echo 'legion 1.0.0 commit {LAGGING_REVISION}' ;;
+    *"/opt/legion/$GATE_MISSING_CLIENT/package.json") exit 1 ;;
     *' {LAGGING_IMAGE} /opt/legion/pi-envoy/package.json') echo '{{"name":"@sjawhar/pi-envoy"}}' ;;
     *' {LAGGING_IMAGE} /opt/legion/claude-envoy/package.json') echo '{{"name":"@sjawhar/claude-envoy"}}' ;;
     *) exit 1 ;;
 esac
 """)
+        for client in ("pi-envoy", "claude-envoy"):
+            with self.subTest(missing=client):
+                self.environment["GATE_MISSING_CLIENT"] = client
+                incomplete = self.run_gate(*self.args, pins=False)
+                self.verdict(incomplete, 3, "UNKNOWN")
+                self.assertIn(f"UNKNOWN: interactive image: {LAGGING_IMAGE} carries no @sjawhar/{client}", incomplete.stdout)
+                self.assertNotIn("/compare/", self.requests())
+        self.environment["GATE_MISSING_CLIENT"] = ""
         behind = self.run_gate(*self.args, pins=False)
         self.verdict(behind, 1, "GATE SHUT")
         self.assertIn(f"GATE SHUT: interactive image (pi-envoy and claude-envoy) runs {LAGGING_REVISION}", behind.stdout)
@@ -354,6 +363,25 @@ class ListenerPinsTest(GateFixture):
                 self.verdict(result, 3, "UNKNOWN")
                 self.assertIn(f"UNKNOWN: one: {expected}", result.stdout)
 
+    def test_ambiguous_or_malformed_settings_never_reach_the_registry(self):
+        path = "stacks/one/settings.yaml"
+        setting = "example-one:pinImage"
+        self.pins([{"name": "one", "path": path, "setting": setting}])
+        for document in (
+            f'config:\n  {setting}: "{IMAGE}\\0"\n',
+            f'config:\n  {setting}: "{IMAGE}\\n"\n',
+            f"config:\n  {setting}: |\n    {IMAGE}\n",
+            f"config:\n  {setting}: {LAGGING_IMAGE}\n  '{setting}': {IMAGE}\n",
+            f"config: {{}}\nconfig:\n  {setting}: {IMAGE}\n",
+            f"config:\n  {setting}: true\n",
+        ):
+            with self.subTest(document=document):
+                self.repository({path: document.encode()})
+                result = self.run_gate()
+                self.verdict(result, 3, "UNKNOWN")
+                self.assertIn(f"UNKNOWN: one: cannot read {path}", result.stdout)
+                self.assertNotIn("imagetools", self.requests())
+
     def test_older_image_shuts_and_unreadable_image_is_unknown(self):
         self.repository({
             "stacks/one/settings.yaml": (
@@ -398,12 +426,13 @@ class VmHubTest(GateFixture):
             "listener": {"name": "vm", "path": "apps/vm/settings.yaml", "setting": "example-vm:listenerImage"},
         }
 
-    def vm_repository(self, program, settings):
+    def vm_repository(self, program, settings, module="apps/vm/go.mod", extra=None):
         files = {
             "stacks/one/settings.yaml": f"config:\n  example-one:pinImage: {IMAGE}\n".encode(),
-            "apps/vm/go.mod": b"module example.invalid/vm\n",
+            module: b"module example.invalid/deployment\n",
             "apps/vm/main.go": program,
         }
+        files.update(extra or {})
         if settings is not None:
             files["apps/vm/settings.yaml"] = settings
         self.repository(files)
@@ -411,6 +440,33 @@ class VmHubTest(GateFixture):
             [{"name": "one", "path": "stacks/one/settings.yaml", "setting": "example-one:pinImage"}],
             vmHub=self.hub,
         )
+
+    def test_program_in_parent_module_still_requires_a_declared_hub_pin(self):
+        for module in ("go.mod", "apps/go.mod"):
+            with self.subTest(module=module):
+                self.vm_repository(NO_HUB_PROGRAM, None, module)
+                absent = self.run_gate()
+                self.verdict(absent, 0, "GATE OPEN")
+                self.assertIn("NO VM HUB:", absent.stdout)
+
+                self.vm_repository(HUB_PROGRAM, None, module)
+                missing = self.run_gate()
+                self.verdict(missing, 3, "UNKNOWN")
+                self.assertIn("VM HUB: apps/vm/main.go", missing.stdout)
+                self.assertIn("cannot read example-org/example-deployment apps/vm/settings.yaml", missing.stdout)
+
+    def test_missing_or_escaping_parent_module_cannot_prove_absence(self):
+        for module, extra, reason in (
+            ("unrelated/go.mod", {}, "go.mod"),
+            ("go.mod", {"go.mod": b"module example.invalid/site\nreplace example.invalid/lib => ../lib\n"}, "outside this repository"),
+            ("go.mod", {"apps/go.work": b"use ../../lib\n"}, "outside this repository"),
+        ):
+            with self.subTest(module=module, extra=extra):
+                self.vm_repository(NO_HUB_PROGRAM, None, module, extra)
+                result = self.run_gate()
+                self.verdict(result, 3, "UNKNOWN")
+                self.assertIn(reason, result.stdout)
+                self.assertNotIn("NO VM HUB:", result.stdout)
 
     def test_declared_hub_reads_its_listener_pin(self):
         self.vm_repository(HUB_PROGRAM, f"config:\n  example-vm:listenerImage: {IMAGE}\n".encode())

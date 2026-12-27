@@ -81,7 +81,14 @@ def held(path, data):
 # Every Go file but the tests, and the go.mod and go.work files a local replace or use is read from,
 # by its path in the repository: GitHub's archive holds the repository under one top directory.
 program = sys.argv[3]
-modules = (f"{program}/go.mod", "go.work", f"{program}/go.work")
+modules = set()
+directory = program
+while True:
+    for filename in ("go.mod", "go.work"):
+        modules.add(posixpath.join(directory, filename))
+    if not directory:
+        break
+    directory = posixpath.dirname(directory)
 
 
 def wanted(name):
@@ -228,10 +235,10 @@ def local_paths(name):
             yield path
 
 
-if f"{program}/go.mod" not in sources:
-    fail(f"{program}/ holds no go.mod")
-for name in modules:
-    for path in local_paths(name) if name in sources else ():
+if not any(posixpath.basename(name) == "go.mod" for name in modules.intersection(sources)):
+    fail(f"neither {program}/ nor its parents hold a go.mod")
+for name in sorted(modules.intersection(sources)):
+    for path in local_paths(name):
         joined = posixpath.normpath(posixpath.join(posixpath.dirname(name), path))
         if path.startswith("/") or "\\" in path or joined == ".." or joined.startswith("../"):
             fail(f"{name} names {path}, a directory outside this repository")
