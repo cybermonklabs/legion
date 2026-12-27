@@ -116,9 +116,8 @@ func (l launch) shapeKey() podShapeKey {
 	return podShapeKey{kind: l.kind, sandbox: SandboxGVisor}
 }
 
-func (r *Runtime) storedShapeKey(u *unstructured.Unstructured, pod *corev1.Pod) podShapeKey {
-	label, _, _ := unstructured.NestedString(u.Object, "metadata", "labels", labelIssue)
-	where := r.sandboxConfig.ofIssueLabel(label)
+func (r *Runtime) storedShapeKey(issueLabel string, pod *corev1.Pod) podShapeKey {
+	where := r.sandboxConfig.ofIssueLabel(issueLabel)
 	return podShapeKey{kind: issuePod{}, sandbox: where, virtual: where == SandboxMicroVM && pod.Labels[labelWorkspace] == workspaceVirtual}
 }
 
@@ -267,20 +266,22 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
 	}
+	return r.podDrift(ctx, s, pod, roles, of)
+}
+
+// podDrift reads the drift of one pod of a Sandbox the caller holds. The record it judges against is
+// the Sandbox's own template, which is the one the pod was built from.
+func (r *Runtime) podDrift(ctx context.Context, s *sandbox, pod *corev1.Pod, roles []claim.Role, of string) (runtime.DriftReasons, error) {
 	var drifted runtime.DriftReasons
-	if !builtFromTemplate(pod, s.Spec.PodTemplate.Spec) {
-		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftUnreadableShape,
-			Text: "the pod is not built from the template its Sandbox records, so the recorded shape says nothing of it"})
-	}
-	shape := r.storedShapeKey(u, pod)
-	annotations, _, _ := unstructured.NestedStringMap(u.Object, "spec", "podTemplate", "metadata", "annotations")
+	shape := r.storedShapeKey(s.Labels[labelIssue], pod)
+	annotations := s.Spec.PodTemplate.Metadata.Annotations
 	if annotations[podShapeAnnotation] != r.podShapes[shape] {
 		drifted = append(drifted, r.shapeDrift(s, shape)...)
 	}
 	built := builtRoles(pod.Spec)
 	lacking := lackedRoles(built, roles)
 	drifted = append(drifted, rolesDrift(built, lacking)...)
-	drifted = append(drifted, r.leakCheckDrift(recordedLeakChecker(annotations, u.GetAnnotations(), string(pod.UID)))...)
+	drifted = append(drifted, r.leakCheckDrift(recordedLeakChecker(annotations, s.Annotations, string(pod.UID)))...)
 	if account, accountDrifted := accountDrift(pod, r.pod.ServiceAccount); accountDrifted {
 		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftAccount, Text: "account " + account + ", now " + serviceAccountOr(r.pod.ServiceAccount)})
 	}
@@ -308,7 +309,7 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 		lacked := slices.Contains(lacking, role)
 		facets := r.driftedFacets(pod, role, lacked)
 		if !lacked {
-			facet, err := r.slotGhOwnerDrift(ctx, pod, u.GetUID(), role, narrowed, owners, readHolders)
+			facet, err := r.slotGhOwnerDrift(ctx, pod, s.UID, role, narrowed, owners, readHolders)
 			if err != nil {
 				return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
 			}

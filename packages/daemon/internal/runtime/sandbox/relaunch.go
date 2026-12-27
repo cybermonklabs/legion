@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -208,9 +209,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		forced = "the issue's Sandbox has a disk shape that this launch does not render (" + string(replacement) + ")"
 	case moved:
 		forced = "a facet of the pod that is fixed for its life moved, so the launching role cannot start in that pod"
-	case s.Annotations[roundDisplacedAnnotation] == string(pod.UID):
+	case covered && s.Annotations[roundDisplacedAnnotation] == string(pod.UID):
 		forced, kind = "an update round decided to replace the pod, and its replacement waits for a launch", roundReplacement
-	case s.Annotations[displacedAnnotation] == string(pod.UID):
+	case covered && s.Annotations[displacedAnnotation] == string(pod.UID):
 		forced = "the daemon decided to replace the pod, and its eviction has not landed"
 	}
 	replace := forced != "" ||
@@ -233,12 +234,18 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if err != nil {
 			return fail("read its pod's launcher bindings", err)
 		}
-		if unbound == unboundLaunchers {
-			adopted, err := r.adoptSuccessor(bounded, s, pod, &l)
-			if err != nil {
-				return fail("adopt the pod in place of the one the daemon ended", err)
-			}
-			if adopted {
+		if covered && unbound == unboundLaunchers {
+			adopted, reasons, err := r.adoptSuccessor(bounded, s, pod, &l)
+			switch {
+			case err != nil:
+				return fail("judge the pod in place of the one the daemon ended", err)
+			case reasons.Breaks():
+				return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
+					Pod: r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+					Reason: fmt.Sprintf("pod %s stands in place of pod %s, which the daemon ended, and its own drift replaces it (%s); "+
+						"no role starts in it, and its update round decides it", pod.UID, s.Annotations[displacedAnnotation], reasons),
+				})
+			case adopted:
 				unbound = ""
 			}
 		}
@@ -271,14 +278,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				"pod", pod.Name, "uid", pod.UID, "claim", spec.Claim)
 			replace, kind = true, roundReplacement
 		}
-	}
-	if ended := s.Annotations[displacedAnnotation]; replace && live && covered && kind != roundReplacement && ended != "" &&
-		ended != string(pod.UID) && !builtFromTemplate(pod, s.Spec.PodTemplate.Spec) {
-		return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
-			Pod: r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
-			Reason: fmt.Sprintf("pod %s stands in place of pod %s, which the daemon ended, and is not built from the template its Sandbox records; "+
-				"no role starts in it, and its own update round replaces it", pod.UID, ended),
-		})
 	}
 	if !replace {
 		if lacks.Any() {
@@ -364,36 +363,71 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		resumed := s.mode() == modeSuspended
 		var ending types.UID
-		if !resumed && ownedBy(pod, s.UID) {
-			ending = pod.UID
-		}
-		if s, err = r.recordEnding(bounded, s, pod, live, kind); err != nil {
-			return fail("record the end of its previous pod on its sandbox", err)
-		}
 		old := map[types.UID]bool{}
-		if resumed {
+		if covered {
+			if !resumed && ownedBy(pod, s.UID) {
+				ending = pod.UID
+			}
+			if s, err = r.recordEnding(bounded, s, pod, live, kind); err != nil {
+				return fail("record the end of its previous pod on its sandbox", err)
+			}
+			if resumed {
+				if old, err = r.awaitPodGone(bounded, s, replacement == ""); err != nil {
+					return fail("wait out its previous pod", err)
+				}
+			}
+			if replacement != "" {
+				if ending != "" {
+					outcome, err := r.evictWithin(bounded, s.Name, ending)
+					if err == nil && outcome != runtime.Evicted {
+						err = fmt.Errorf("pod %s is %s, so nothing was evicted; the next try reads the pod in its place", ending, outcome)
+					}
+					if err != nil {
+						return fail("evict its previous pod", err)
+					}
+				}
+				if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement); err != nil {
+					return fail("replace its sandbox ("+string(replacement)+")", err)
+				}
+				if r.takeLostCreate(l.name) {
+					lostCreate = s.UID
+				}
+				tellTook()
+				resumed, ending = true, ""
+			}
+		} else {
+			// A pod no update round covers (the controller's) is replaced as it always was: its Sandbox is
+			// suspended and the pod waited out before the template is written. The project's grant to evict
+			// covers its workers alone, so no eviction is ever asked for such a pod.
+			switch {
+			case live:
+				suspended, err := r.suspendDisplacing(bounded, s, pod, kind)
+				if err != nil {
+					return fail("suspend its sandbox", err)
+				}
+				s = suspended
+			case s.mode() != modeSuspended:
+				if s, err = r.suspendRecordingEnd(bounded, s, pod); err != nil {
+					return fail("suspend its sandbox", err)
+				}
+			default:
+				if s, err = r.suspendOver(bounded, s, pod, daemonEnd{}); err != nil {
+					return fail("mark its kept volume for the reset", err)
+				}
+			}
 			if old, err = r.awaitPodGone(bounded, s, replacement == ""); err != nil {
 				return fail("wait out its previous pod", err)
 			}
-		}
-		if replacement != "" {
-			if ending != "" {
-				outcome, err := r.evictWithin(bounded, s.Name, ending)
-				if err == nil && outcome != runtime.Evicted {
-					err = fmt.Errorf("pod %s is %s, so nothing was evicted; the next try reads the pod in its place", ending, outcome)
+			if replacement != "" {
+				if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement); err != nil {
+					return fail("replace its sandbox ("+string(replacement)+")", err)
 				}
-				if err != nil {
-					return fail("evict its previous pod", err)
+				if r.takeLostCreate(l.name) {
+					lostCreate = s.UID
 				}
-			}
-			if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement); err != nil {
-				return fail("replace its sandbox ("+string(replacement)+")", err)
-			}
-			if r.takeLostCreate(l.name) {
-				lostCreate = s.UID
 			}
 			tellTook()
-			resumed, ending = true, ""
+			resumed = true
 		}
 		if s.Annotations[secretsReleasedAnnotation] != "" {
 			if s, err = r.annotate(bounded, s, map[string]*string{secretsReleasedAnnotation: nil}); err != nil {
@@ -416,6 +450,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				r.suspendFailedLaunch(ctx, spec.Claim, s)
 			}
 			return fail(step, err)
+		}
+		was := s.Spec.PodTemplate
+		if ending != "" {
+			if err := r.recordedPodStands(bounded, pod); err != nil {
+				return fail("write its pod template", err)
+			}
 		}
 		if err := r.writeLaunchTemplate(bounded, &l, s); err != nil {
 			return resumeFailed("write its pod template", err)
@@ -450,9 +490,29 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if err != nil {
 			return resumeFailed("wait for its new pod", err)
 		}
-		if !current && !builtFromTemplate(pod, running.Spec.PodTemplate.Spec) {
-			return fail("start its role", fmt.Errorf("pod %s of sandbox %s is not built from the template this launch wrote, so no role starts in it; it is kept, and the next try decides about it",
-				pod.UID, s.Name))
+		if !current {
+			inPlaceOf := "no pod"
+			if ending != "" {
+				inPlaceOf = "pod " + string(ending)
+			}
+			if !builtFromTemplate(pod, running.Spec.PodTemplate.Spec) {
+				if err := r.restoreTemplate(bounded, running, was); err != nil {
+					return fail("restore the template its pod in place was built from", err)
+				}
+				return fail("start its role", fmt.Errorf("pod %s of sandbox %s stands in place of %s and is not built from the template this launch wrote, "+
+					"so the template it read is restored as the record of that pod; no role starts, and the next try decides about the pod", pod.UID, s.Name, inPlaceOf))
+			}
+			reasons, err := r.podDrift(bounded, running, pod, l.roles, string(spec.Claim))
+			if err != nil {
+				return fail("read the drift of the pod in place of the one it recorded", err)
+			}
+			if reasons.Breaks() {
+				return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
+					Pod: r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+					Reason: fmt.Sprintf("pod %s stands in place of %s, which the daemon ended, and its own drift replaces it (%s); "+
+						"no role starts in it, and its update round decides it", pod.UID, inPlaceOf, reasons),
+				})
+			}
 		}
 		s = running
 		if err := r.bindLauncherSecrets(bounded, s, l.roles, string(pod.UID)); err != nil {
@@ -952,7 +1012,7 @@ func (r *Runtime) suspendFailedLaunch(ctx context.Context, token claim.Token, s 
 	defer cancel()
 	sent := *s
 	sent.Spec.OperatingMode = modeRunning
-	if _, err := r.suspendOver(suspending, &sent, r.storedPod(s.Name), true); err != nil {
+	if _, err := r.suspendOver(suspending, &sent, r.storedPod(s.Name), daemonEnd{storeOnly: true}); err != nil {
 		r.log.Error("sandbox runtime: could not suspend the sandbox of a failed launch", "claim", token, "err", err)
 	}
 }
@@ -1939,14 +1999,15 @@ func (r *Runtime) recordEnding(ctx context.Context, s *sandbox, pod *corev1.Pod,
 	annotations := map[string]*string{}
 	switch {
 	case live:
-		annotations = displacing(pod.UID, kind)
-		r.meanToEndPod(string(pod.UID), replacedAct(kind))
+		names := displacement{uid: pod.UID, kind: kind}
+		names.meanToEnd(ctx, r, s)
+		annotations = names.annotations()
 	case s.mode() != modeSuspended && ownedBy(pod, s.UID):
 		if end := runtime.PodEnd(pod.Status.Reason, pod.Status.Message); end != "" {
-			ended := string(pod.UID)
-			annotations[endedPodAnnotation], annotations[endedPodEndAnnotation] = &ended, &end
+			annotations = ownEnd{uid: pod.UID, end: end}.annotations()
+		} else {
+			r.meanToEndPod(string(pod.UID), daemonEvictedAct)
 		}
-		r.meanToEndPod(string(pod.UID), daemonEvictedAct)
 	}
 	if fault := volumeFault(s, pod); fault != "" {
 		annotations[volumeResetAnnotation] = &fault
@@ -1954,23 +2015,77 @@ func (r *Runtime) recordEnding(ctx context.Context, s *sandbox, pod *corev1.Pod,
 	return r.annotateChanged(ctx, s, annotations)
 }
 
-func (r *Runtime) suspendOver(ctx context.Context, s *sandbox, pod *corev1.Pod, storeOnly bool) (*sandbox, error) {
-	annotations := map[string]*string{}
+// suspendDisplacing and the suspension names below are main's, and they stay for a pod no update
+// round covers: the project's grant to evict names its workers alone.
+func (r *Runtime) suspendDisplacing(ctx context.Context, s *sandbox, pod *corev1.Pod, kind replacementKind) (*sandbox, error) {
+	return r.suspendOver(ctx, s, pod, displacement{uid: pod.UID, kind: kind})
+}
+
+type suspensionNames interface {
+	meanToEnd(ctx context.Context, r *Runtime, s *sandbox)
+	annotations() map[string]*string
+}
+
+type displacement struct {
+	uid  types.UID
+	kind replacementKind
+}
+
+func (d displacement) meanToEnd(_ context.Context, r *Runtime, _ *sandbox) {
+	r.meanToEndPod(string(d.uid), replacedAct(d.kind))
+}
+
+func (d displacement) annotations() map[string]*string { return displacing(d.uid, d.kind) }
+
+type ownEnd struct {
+	uid types.UID
+	end string
+}
+
+func (ownEnd) meanToEnd(context.Context, *Runtime, *sandbox) {}
+
+func (e ownEnd) annotations() map[string]*string {
+	ended, end := string(e.uid), e.end
+	return map[string]*string{endedPodAnnotation: &ended, endedPodEndAnnotation: &end}
+}
+
+type daemonEnd struct {
+	storeOnly bool
+}
+
+func (e daemonEnd) meanToEnd(ctx context.Context, r *Runtime, s *sandbox) {
+	if e.storeOnly {
+		r.meanToEndStoredPodOf(s, daemonSuspendedAct)
+		return
+	}
+	r.meanToEndPodOf(ctx, s, daemonSuspendedAct)
+}
+
+func (daemonEnd) annotations() map[string]*string { return map[string]*string{} }
+
+func (r *Runtime) suspendRecordingEnd(ctx context.Context, s *sandbox, pod *corev1.Pod) (*sandbox, error) {
+	var names suspensionNames = daemonEnd{}
+	if ownedBy(pod, s.UID) {
+		if end := runtime.PodEnd(pod.Status.Reason, pod.Status.Message); end != "" {
+			names = ownEnd{uid: pod.UID, end: end}
+		}
+	}
+	return r.suspendOver(ctx, s, pod, names)
+}
+
+func (r *Runtime) suspendOver(ctx context.Context, s *sandbox, pod *corev1.Pod, names suspensionNames) (*sandbox, error) {
+	annotations := names.annotations()
 	if fault := volumeFault(s, pod); fault != "" {
 		annotations[volumeResetAnnotation] = &fault
 	}
-	if s.mode() == modeSuspended {
-		return r.annotateChanged(ctx, s, annotations)
+	if s.mode() != modeSuspended {
+		names.meanToEnd(ctx, r, s)
+		if len(annotations) == 0 {
+			return r.sendSuspended(ctx, s)
+		}
+		return r.suspendAnnotating(ctx, s, annotations)
 	}
-	if storeOnly {
-		r.meanToEndStoredPodOf(s, daemonSuspendedAct)
-	} else {
-		r.meanToEndPodOf(ctx, s, daemonSuspendedAct)
-	}
-	if len(annotations) == 0 {
-		return r.sendSuspended(ctx, s)
-	}
-	return r.suspendAnnotating(ctx, s, annotations)
+	return r.annotateChanged(ctx, s, annotations)
 }
 
 func (r *Runtime) annotateChanged(ctx context.Context, s *sandbox, annotations map[string]*string) (*sandbox, error) {
@@ -1985,10 +2100,80 @@ func (r *Runtime) annotateChanged(ctx context.Context, s *sandbox, annotations m
 	return r.annotate(ctx, s, annotations)
 }
 
-func (r *Runtime) adoptSuccessor(ctx context.Context, s *sandbox, pod *corev1.Pod, l *launch) (bool, error) {
+// recordedPodStands fails the launch before it writes its template where the pod it recorded is
+// gone, another pod, or began to end since the launch read it, so the template a pod in its place
+// is built from stays the one the Sandbox records, and the sweep judges that pod against it.
+// A pod already ending when the launch read it is the one the launch replaces, and it does not fail
+// the launch: the controller names the pod after its Sandbox, so it cannot build a successor while
+// the recorded pod's object exists, ending or not, and such a pod adds no window beyond the one the
+// identity reading after a 409 or 404 covers. Failing closed on it would stall a pod stuck
+// Terminating (a finalizer, a lost node) for as long as it stays so.
+func (r *Runtime) recordedPodStands(ctx context.Context, read *corev1.Pod) error {
+	now, err := resend(ctx, r, "get pods "+read.Name, func() (*corev1.Pod, error) {
+		return r.kube.CoreV1().Pods(r.namespace).Get(ctx, read.Name, metav1.GetOptions{})
+	})
+	stands := ""
+	switch {
+	case fault.Kubernetes(fault.KubePodGet, err).Class == fault.Gone:
+		stands = "is gone"
+	case err != nil:
+		return fmt.Errorf("read the pod it replaces: %w", err)
+	case now.UID != read.UID:
+		stands = "is pod " + string(now.UID)
+	case now.DeletionTimestamp != nil && read.DeletionTimestamp == nil:
+		stands = "began to end"
+	}
+	if stands == "" {
+		return nil
+	}
+	return fmt.Errorf("the pod it recorded, %s, %s, so this launch writes nothing; the next try decides about the pod in its place", read.UID, stands)
+}
+
+// restoreTemplate puts back the template the launch read, where the pod that stands was built from
+// it and not from the template the launch wrote. The patch is fenced on the Sandbox's uid and on its
+// gateway-class mark, which it carries as it stands: it moves no mark and names no pod.
+func (r *Runtime) restoreTemplate(ctx context.Context, s *sandbox, was podTemplate) error {
+	for fenced := 0; ; fenced++ {
+		read, err := r.launchRead(ctx, s)
+		if err != nil {
+			return err
+		}
+		held := read.Spec.PodTemplate.Metadata
+		restored := was
+		restored.Metadata = podMetadata{
+			Labels:      carryKey(was.Metadata.Labels, held.Labels, labelGatewayClass),
+			Annotations: carryKey(was.Metadata.Annotations, held.Annotations, gatewayClassSeqAnnotation),
+		}
+		_, err = r.sendMark(ctx, read, append(markFence(read, markOf(read), false),
+			jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: restored}))
+		if err == nil || fenced > 2 || r.markAnswer(read, err, []any{"sandbox", read.Name, "uid", string(read.UID)}) != markFenced {
+			return err
+		}
+	}
+}
+
+func carryKey(into, from map[string]string, key string) map[string]string {
+	carried := maps.Clone(into)
+	value, held := from[key]
+	switch {
+	case held && carried == nil:
+		carried = map[string]string{key: value}
+	case held:
+		carried[key] = value
+	default:
+		delete(carried, key)
+	}
+	return carried
+}
+
+// adoptSuccessor answers for a pod that stands in place of one the daemon ended, whose launchers no
+// launch has bound. It is adopted where the drift the sweep reads over it replaces nothing: the
+// template the Sandbox records is the one it was built from, so the existing reasons judge it, and
+// ordinary compatible drift keeps it as it keeps any pod the daemon did not end.
+func (r *Runtime) adoptSuccessor(ctx context.Context, s *sandbox, pod *corev1.Pod, l *launch) (bool, runtime.DriftReasons, error) {
 	ended := s.Annotations[displacedAnnotation]
-	if ended == "" || ended == string(pod.UID) || !builtFromTemplate(pod, s.Spec.PodTemplate.Spec) {
-		return false, nil
+	if ended == "" || ended == string(pod.UID) {
+		return false, nil, nil
 	}
 	roles := templateRoles(s)
 	for _, role := range roles {
@@ -1996,20 +2181,24 @@ func (r *Runtime) adoptSuccessor(ctx context.Context, s *sandbox, pod *corev1.Po
 		secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, name, metav1.GetOptions{})
 		switch {
 		case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
-			return false, nil
+			return false, nil, nil
 		case err != nil:
-			return false, fmt.Errorf("read launcher secret %s: %w", name, err)
+			return false, nil, fmt.Errorf("read launcher secret %s: %w", name, err)
 		case !ownedBySandbox(secret.OwnerReferences, s.UID) || secret.Annotations[launcherPodUIDAnnotation] != ended:
-			return false, nil
+			return false, nil, nil
 		}
 	}
-	r.log.Info("sandbox runtime: adopting the pod built from the current template in place of the pod the daemon ended; its launchers are bound to it",
-		"sandbox", s.Name, "pod", pod.UID, "ended", ended, "claim", l.spec.Claim)
+	reasons, err := r.podDrift(ctx, s, pod, l.roles, string(l.spec.Claim))
+	if err != nil || reasons.Breaks() {
+		return false, reasons, err
+	}
+	r.log.Info("sandbox runtime: adopting the pod that stands in place of the pod the daemon ended; no drift of it replaces it, and its launchers are bound to it",
+		"sandbox", s.Name, "pod", pod.UID, "ended", ended, "drift", reasons.String(), "claim", l.spec.Claim)
 	if err := r.bindLauncherSecrets(ctx, s, roles, string(pod.UID)); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	unbound, err := r.launcherBound(ctx, s, pod, l)
-	return unbound == "", err
+	return unbound == "", nil, err
 }
 
 func (r *Runtime) suspendAnnotating(ctx context.Context, s *sandbox, annotations map[string]*string) (*sandbox, error) {

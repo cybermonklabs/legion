@@ -53,7 +53,7 @@ func (r *Runtime) SuspendIssue(ctx context.Context, issue, tree string, authoriz
 			}
 		}
 	}
-	if _, err := r.suspendOver(ctx, s, nil, false); err != nil {
+	if _, err := r.suspendOver(ctx, s, nil, daemonEnd{}); err != nil {
 		return fmt.Errorf("suspend issue %s: %w", issue, err)
 	}
 	if _, err := r.awaitPodGone(ctx, s, false); err != nil {

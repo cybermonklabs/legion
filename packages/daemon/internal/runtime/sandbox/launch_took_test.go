@@ -224,7 +224,7 @@ func suspendedKept(t *testing.T, failInit bool, options ...rigOption) (*rig, run
 			}}}
 		})
 	}
-	if _, err := g.r.suspendOver(g.ctx, g.sandbox(loc.Sandbox.Name), g.pod(loc.Sandbox.Name), false); err != nil {
+	if _, err := g.r.suspendOver(g.ctx, g.sandbox(loc.Sandbox.Name), g.pod(loc.Sandbox.Name), daemonEnd{}); err != nil {
 		t.Fatalf("suspend the issue's Sandbox: %v", err)
 	}
 	g.eventually("the suspended pod to go", func() bool { return g.r.storedPod(loc.Sandbox.Name) == nil })

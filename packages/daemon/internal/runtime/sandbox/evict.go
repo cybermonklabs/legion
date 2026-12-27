@@ -80,8 +80,23 @@ func (r *Runtime) evictWithin(ctx context.Context, name string, uid types.UID) (
 	}
 }
 
+// builtFromTemplate tells whether pod was built from template, where both could be: every value the
+// template sets is the pod's. Admission adds containers, env entries, volumes, mounts and default
+// resources, so what the pod carries beyond the template is not read. It decides only which template
+// the Sandbox keeps as the record of a pod; it never replaces one.
 func builtFromTemplate(pod *corev1.Pod, template corev1.PodSpec) bool {
-	return pod != nil && sameRender(pod.Spec.InitContainers, template.InitContainers) && sameRender(pod.Spec.Containers, template.Containers)
+	return pod != nil && serviceAccountOr(pod.Spec.ServiceAccountName) == serviceAccountOr(template.ServiceAccountName) &&
+		heldVolumes(pod.Spec.Volumes, template.Volumes) &&
+		sameRender(pod.Spec.InitContainers, template.InitContainers) && sameRender(pod.Spec.Containers, template.Containers)
+}
+
+func heldVolumes(built, rendered []corev1.Volume) bool {
+	for _, want := range rendered {
+		if !slices.ContainsFunc(built, func(v corev1.Volume) bool { return v.Name == want.Name }) {
+			return false
+		}
+	}
+	return true
 }
 
 func sameRender(built, rendered []corev1.Container) bool {
@@ -98,6 +113,23 @@ func sameRender(built, rendered []corev1.Container) bool {
 			if i := slices.IndexFunc(got.Env, func(e corev1.EnvVar) bool { return e.Name == env.Name }); i < 0 || got.Env[i].Value != env.Value {
 				return false
 			}
+		}
+		for _, mount := range want.VolumeMounts {
+			if !slices.ContainsFunc(got.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == mount.Name && m.MountPath == mount.MountPath }) {
+				return false
+			}
+		}
+		if !heldResources(got.Resources.Limits, want.Resources.Limits) || !heldResources(got.Resources.Requests, want.Resources.Requests) {
+			return false
+		}
+	}
+	return true
+}
+
+func heldResources(built, rendered corev1.ResourceList) bool {
+	for name, want := range rendered {
+		if got, ok := built[name]; !ok || got.Cmp(want) != 0 {
+			return false
 		}
 	}
 	return true

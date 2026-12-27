@@ -1,14 +1,17 @@
 kind: Changed
 body: |-
-  A pod is now replaced by evicting the one pod instance its caller recorded, never by
-  suspending its Sandbox, so a pod the cluster put in its place is never stopped. An update
-  round records its decision on the Sandbox with the recorded pod's UID and stops that
-  pod's roles through their launchers; the next launch writes the template and then evicts
-  that UID, which the API server refuses for any other pod. A disruption budget holds the
-  pod; a refusal is never followed by a suspension. The old pod now ends at the next launch
-  rather than at the round, and after a round over a pod with no process in it, the idle
-  pod keeps its node until that launch. The daemon needs create on pods/eviction for its
-  project's workers.
+  A worker's pod is now replaced by evicting the one pod instance its caller recorded, never
+  by suspending its Sandbox, so a pod the cluster put in its place is never stopped. An
+  update round records its decision on the Sandbox with the recorded pod's UID and stops
+  that pod's roles through their launchers; the next launch writes the template and then
+  evicts that UID, which the API server refuses for any other pod. A disruption budget holds
+  the pod; a refusal is never followed by a suspension. A pod the cluster put in the
+  recorded one's place is judged by the drift the sweep reads against the template it was
+  built from: compatible drift is adopted with no eviction, and drift that replaces it waits
+  for its own round. The controller's pod is still replaced by a suspension. The old pod now
+  ends at the next launch rather than at the round, and after a round over a pod with no
+  process in it, the idle pod keeps its node until that launch. The daemon needs create on
+  pods/eviction for its project's workers.
 time: 2026-12-27T00:39:22Z
 custom:
   Issue: INFRA-3570
