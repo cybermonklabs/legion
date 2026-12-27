@@ -88,6 +88,7 @@ go_test(
         "checkpoint_check_test.go",
         "checkpoint_invariant_test.go",
         "launch_model_check_test.go",
+        "lostchild_check_test.go",
         "model_rules_check_test.go",
         "model_test.go",
         "parentage_check_test.go",
@@ -116,6 +117,7 @@ go_test(
         "testdata/n7-aggregate/*.itf.json",
         "testdata/n7-aggregate-fixed/*.itf.json",
         "testdata/n7-launch/*.itf.json",
+        "testdata/n7-lostchild/*.itf.json",
         "testdata/n7-rows/*.itf.json",
         "testdata/n7-scripted/*.itf.json",
     ]),  # keep
