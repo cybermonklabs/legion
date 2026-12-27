@@ -664,7 +664,7 @@ go_test_part(
         name = name,
         size = "small",
         timeout = "short",
-        of = "api_norace_test",
+        of = "api_issue_list_filters_test",
         args = [
             "-test.run",
             anchored(tests),
