@@ -356,6 +356,10 @@ func (f *lookIDFixture) seedImplementing() {
 			HeadSHA: lookIDHead, Base: lookIDBranch, Failing: []string{},
 		})
 	})
+	f.write("the approved design the child's holders took", func(tx pgx.Tx) error {
+		return f.records.RaiseTold(ctx, tx, f.key, record.AudienceHolder, "",
+			[]record.NewsItem{{Step: f.rootGate.Step, To: *f.rootGate.ApprovedVersion}}, time.Now().UTC())
+	})
 	f.openLifecycle()
 	if _, err := f.st.AdmitClaim(ctx, supervise.Claim{
 		Token: f.token(claim.RoleImplementer), Project: f.project, Tree: f.root, Issue: f.key, Role: claim.RoleImplementer,
