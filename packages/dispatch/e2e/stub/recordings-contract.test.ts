@@ -115,11 +115,8 @@ function schemaPointer(root: string, route: string, method: string, code: string
 }
 
 interface TreeChecks {
-  readonly demandsByContract: readonly {
-    readonly contract: Contract;
-    readonly pairs: readonly string[];
-  }[];
   readonly fieldsByPair: ReadonlyMap<string, string>;
+  readonly pairsByContract: ReadonlyMap<Contract["id"], readonly string[]>;
   readonly storedTextFields: ReadonlySet<string>;
   readonly withTrees: Ajv2020;
 }
@@ -128,18 +125,11 @@ const TREED_WHERE: Readonly<Record<string, Record<string, unknown>>> = {
   "PriorityAct.value": { properties: { field: { const: "description" } }, required: ["field"] },
 };
 
-function demandingTrees(
-  node: unknown,
-  name: string,
-  demanded: Map<string, string>,
-  pairs: string[]
-): unknown {
+function demandingTrees(node: unknown, name: string, demanded: Map<string, string>): unknown {
   if (node === null || typeof node !== "object") return node;
-  if (Array.isArray(node)) return node.map((held) => demandingTrees(held, name, demanded, pairs));
+  if (Array.isArray(node)) return node.map((held) => demandingTrees(held, name, demanded));
   const copied: Record<string, unknown> = {};
-  for (const [key, held] of Object.entries(node)) {
-    copied[key] = demandingTrees(held, key, demanded, pairs);
-  }
+  for (const [key, held] of Object.entries(node)) copied[key] = demandingTrees(held, key, demanded);
   const properties = copied.properties;
   if (properties === null || typeof properties !== "object" || Array.isArray(properties)) {
     return copied;
@@ -155,7 +145,6 @@ function demandingTrees(
     const trees = one ? `${field}_tree` : `${field}_trees`;
     const pair = `${name}.${field}`;
     demanded.set(pair, field);
-    pairs.push(pair);
     const kinds = Object.hasOwn(TREE_PAIR_KINDS, pair) ? TREE_PAIR_KINDS[pair] : undefined;
     const holdsText = {
       properties: {
@@ -190,16 +179,18 @@ function demandingTrees(
 
 function treeChecksFor(active: readonly Contract[]): TreeChecks {
   const fieldsByPair = new Map<string, string>();
+  const pairsByContract = new Map<Contract["id"], readonly string[]>();
   const withTrees = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
-  const demandsByContract = active.map((contract) => {
-    const pairs: string[] = [];
-    const demanded = demandingTrees(contract.document, "", fieldsByPair, pairs);
+  for (const contract of active) {
+    const fields = new Map<string, string>();
+    const demanded = demandingTrees(contract.document, "", fields);
     withTrees.addSchema({ $id: `trees-${contract.id}`, ...(demanded as Record<string, unknown>) });
-    return { contract, pairs };
-  });
+    pairsByContract.set(contract.id, [...fields.keys()].sort());
+    for (const [pair, field] of fields) fieldsByPair.set(pair, field);
+  }
   return {
-    demandsByContract,
     fieldsByPair,
+    pairsByContract,
     storedTextFields: new Set(fieldsByPair.values()),
     withTrees,
   };
@@ -966,9 +957,9 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
 });
 
 describe("every committed recording answers the display tree of every stored text", () => {
-  for (const { contract, pairs } of treeChecks.demandsByContract) {
+  for (const contract of contracts) {
     test(`${contract.prefix} declares which stored texts carry a tree`, () => {
-      expect([...pairs].sort()).toEqual(TREE_PAIRS[contract.id]);
+      expect(treeChecks.pairsByContract.get(contract.id)).toEqual(TREE_PAIRS[contract.id]);
     });
   }
 

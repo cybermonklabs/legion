@@ -1,12 +1,7 @@
 kind: Changed
 body: |-
-  Dispatch's Going surfaces load their plain contract values from `@legion/contracts/going`,
-  and API errors read Stop no-answer causes synchronously without loading the response schema
-  barrel. Stop classification and Going behavior remain unchanged.
   Stub recordings derive display-tree requirements from both active API contracts and validate
   their conditional rules against that inventory. Count-filter checks declare their Design inputs.
-  Sign-in revoke tests check confirmation, a declined press and an accepted revoke without
-  pinning description wording or markup.
 time: 2026-12-26T07:42:35Z
 custom:
     Issue: INFRA-7284

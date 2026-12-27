@@ -22,72 +22,95 @@ for (const { name, valid, value } of noAnswer) {
     expect(result.success).toBe(valid);
     if (result.success) expect<unknown>(result.data).toEqual(value);
     expect(Object.hasOwn(expectedFixtureCauses, name)).toBe(true);
-    const expected = expectedFixtureCauses[name];
-    expect(readAgentInterruptNoAnswerCause(value)).toBe(expected);
-    expect(result.success ? result.data.cause : undefined).toBe(expected);
+    const expectedCause = expectedFixtureCauses[name];
+    expect(readAgentInterruptNoAnswerCause(value)).toBe(expectedCause);
+    expect(result.success ? result.data.cause : undefined).toBe(expectedCause);
   });
 }
 
-for (const [name, value, expected] of [
-  ["empty error", { code: "AGENT_NO_ANSWER", error: "", cause: "no_responder" }, "no_responder"],
-  [
-    "extra fields",
-    {
-      code: "AGENT_NO_ANSWER",
-      error: "no answer",
-      cause: "timeout",
-      status: 200,
-      extra: { field: true },
-    },
-    "timeout",
-  ],
-  ["missing error", { code: "AGENT_NO_ANSWER", cause: "no_responder" }, undefined],
-  [
-    "undefined error",
-    { code: "AGENT_NO_ANSWER", error: undefined, cause: "no_responder" },
-    undefined,
-  ],
-  ["null error", { code: "AGENT_NO_ANSWER", error: null, cause: "no_responder" }, undefined],
-  ["numeric error", { code: "AGENT_NO_ANSWER", error: 1, cause: "no_responder" }, undefined],
-  ["boolean error", { code: "AGENT_NO_ANSWER", error: false, cause: "no_responder" }, undefined],
-  ["object error", { code: "AGENT_NO_ANSWER", error: {}, cause: "no_responder" }, undefined],
-  ["array error", { code: "AGENT_NO_ANSWER", error: [], cause: "no_responder" }, undefined],
-  ["missing code", { error: "no answer", cause: "no_responder" }, undefined],
-  ["non-text code", { code: 409, error: "no answer", cause: "no_responder" }, undefined],
-  [
-    "case-mismatched code",
-    { code: "agent_no_answer", error: "no answer", cause: "no_responder" },
-    undefined,
-  ],
-  ["undefined cause", { code: "AGENT_NO_ANSWER", error: "no answer", cause: undefined }, undefined],
-  ["empty cause", { code: "AGENT_NO_ANSWER", error: "no answer", cause: "" }, undefined],
-  ["numeric cause", { code: "AGENT_NO_ANSWER", error: "no answer", cause: 1 }, undefined],
-  ["boolean cause", { code: "AGENT_NO_ANSWER", error: "no answer", cause: false }, undefined],
-  ["object cause", { code: "AGENT_NO_ANSWER", error: "no answer", cause: {} }, undefined],
-  ["array cause", { code: "AGENT_NO_ANSWER", error: "no answer", cause: ["timeout"] }, undefined],
-  ["empty object", {}, undefined],
-  ["array", [], undefined],
-  [
-    "array containing a response",
-    [{ code: "AGENT_NO_ANSWER", error: "no answer", cause: "unreadable" }],
-    undefined,
-  ],
-  [
-    "array with response fields",
-    Object.assign([], { code: "AGENT_NO_ANSWER", error: "no answer", cause: "no_responder" }),
-    undefined,
-  ],
-  ["null", null, undefined],
-  ["undefined", undefined, undefined],
-  ["string", "AGENT_NO_ANSWER", undefined],
-  ["number", 409, undefined],
-  ["boolean", true, undefined],
-  ["bigint", 1n, undefined],
-  ["symbol", Symbol("AGENT_NO_ANSWER"), undefined],
-] as const) {
+const noAnswerResponse = {
+  code: "AGENT_NO_ANSWER",
+  error: "no answer from session",
+  cause: "no_responder",
+};
+
+const projectionCases: readonly {
+  name: string;
+  value: unknown;
+  cause: "no_responder" | "timeout" | "unreadable" | undefined;
+}[] = [
+  { name: "empty error", value: { ...noAnswerResponse, error: "" }, cause: "no_responder" },
+  {
+    name: "extra fields",
+    value: { ...noAnswerResponse, cause: "timeout", future: { kept: true } },
+    cause: "timeout",
+  },
+  {
+    name: "null prototype",
+    value: Object.assign(Object.create(null), noAnswerResponse, { cause: "unreadable" }),
+    cause: "unreadable",
+  },
+  {
+    name: "missing error",
+    value: { code: "AGENT_NO_ANSWER", cause: "no_responder" },
+    cause: undefined,
+  },
+  { name: "undefined error", value: { ...noAnswerResponse, error: undefined }, cause: undefined },
+  { name: "null error", value: { ...noAnswerResponse, error: null }, cause: undefined },
+  { name: "numeric error", value: { ...noAnswerResponse, error: 0 }, cause: undefined },
+  { name: "boolean error", value: { ...noAnswerResponse, error: false }, cause: undefined },
+  { name: "object error", value: { ...noAnswerResponse, error: {} }, cause: undefined },
+  { name: "array error", value: { ...noAnswerResponse, error: [] }, cause: undefined },
+  {
+    name: "missing code",
+    value: { error: "no answer from session", cause: "no_responder" },
+    cause: undefined,
+  },
+  { name: "undefined code", value: { ...noAnswerResponse, code: undefined }, cause: undefined },
+  { name: "null code", value: { ...noAnswerResponse, code: null }, cause: undefined },
+  { name: "numeric code", value: { ...noAnswerResponse, code: 503 }, cause: undefined },
+  {
+    name: "case-mismatched code",
+    value: { ...noAnswerResponse, code: "agent_no_answer" },
+    cause: undefined,
+  },
+  {
+    name: "missing cause",
+    value: { code: "AGENT_NO_ANSWER", error: "no answer from session" },
+    cause: undefined,
+  },
+  { name: "undefined cause", value: { ...noAnswerResponse, cause: undefined }, cause: undefined },
+  { name: "empty cause", value: { ...noAnswerResponse, cause: "" }, cause: undefined },
+  { name: "numeric cause", value: { ...noAnswerResponse, cause: 0 }, cause: undefined },
+  { name: "boolean cause", value: { ...noAnswerResponse, cause: false }, cause: undefined },
+  { name: "object cause", value: { ...noAnswerResponse, cause: {} }, cause: undefined },
+  {
+    name: "array cause",
+    value: { ...noAnswerResponse, cause: ["no_responder"] },
+    cause: undefined,
+  },
+  { name: "null", value: null, cause: undefined },
+  { name: "undefined", value: undefined, cause: undefined },
+  { name: "string", value: "AGENT_NO_ANSWER", cause: undefined },
+  { name: "number", value: 503, cause: undefined },
+  { name: "bigint", value: 503n, cause: undefined },
+  { name: "symbol", value: Symbol("AGENT_NO_ANSWER"), cause: undefined },
+  { name: "function", value: () => noAnswerResponse, cause: undefined },
+  { name: "boolean", value: false, cause: undefined },
+  { name: "empty object", value: {}, cause: undefined },
+  { name: "array", value: [], cause: undefined },
+  { name: "array containing a response", value: [noAnswerResponse], cause: undefined },
+  {
+    name: "array with attached response fields",
+    value: Object.assign([], noAnswerResponse),
+    cause: undefined,
+  },
+];
+
+for (const { name, value, cause } of projectionCases) {
   test(`HTTP Stop no-answer cause projection: ${name}`, () => {
     const result = AgentInterruptNoAnswerResponseSchema.safeParse(value);
-    expect(readAgentInterruptNoAnswerCause(value)).toBe(expected);
-    expect(result.success ? result.data.cause : undefined).toBe(expected);
+    expect(readAgentInterruptNoAnswerCause(value)).toBe(cause);
+    expect(result.success ? result.data.cause : undefined).toBe(cause);
   });
 }

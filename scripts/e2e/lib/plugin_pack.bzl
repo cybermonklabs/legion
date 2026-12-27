@@ -6,7 +6,7 @@ PLUGIN_SOURCES = [
     "//:bun.lock",
     "//:package.json",
     "//packages/cipher-client:tree",
-    "//packages/contracts:files_all",
+    "//packages/contracts:all_files",
     "//packages/envoy-client:tree",
     "//packages/pi-envoy:tree",
     "//packages/pi-legion:tree",

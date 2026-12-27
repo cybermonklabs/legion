@@ -4,8 +4,8 @@ import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 
 type StandardButtonVariant = "primary" | "secondary" | "ghost";
-type BoxButtonVariant = StandardButtonVariant | "secondary-compact";
-export type ButtonVariant = BoxButtonVariant | "inline";
+type OwnLookVariant = "secondary-compact" | "link" | "link-danger";
+export type ButtonVariant = StandardButtonVariant | OwnLookVariant | "inline";
 
 const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {
   primary: "border-transparent bg-primary text-on-primary",
@@ -15,6 +15,14 @@ const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {
 
 const COMPACT_SECONDARY =
   "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:text-text-disabled";
+
+const TEXT_LINK = `${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer select-none items-center justify-center whitespace-nowrap text-sm font-medium not-aria-disabled:hover:underline aria-disabled:cursor-default aria-disabled:opacity-60`;
+
+const OWN_LOOK: Readonly<Record<OwnLookVariant, string>> = {
+  "secondary-compact": COMPACT_SECONDARY,
+  link: `${TEXT_LINK} text-primary dark:text-accent`,
+  "link-danger": `${TEXT_LINK} text-danger`,
+};
 
 export function buttonLook(variant: StandardButtonVariant, square: boolean): string {
   return `${CONTROL_TARGET} ${square ? CONTROL_SQUARE : `${CONTROL_FACE} px-3`} inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-2 whitespace-nowrap rounded-md border text-sm font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ${VARIANT[variant]}`;
@@ -44,7 +52,7 @@ type PressButtonProps = Omit<PressProps, "type" | "variant"> & { readonly childr
       }
     | {
         readonly square: false;
-        readonly variant?: BoxButtonVariant;
+        readonly variant?: StandardButtonVariant | OwnLookVariant;
         readonly presentation?: never;
         readonly surface?: never;
         readonly type?: "button" | "submit";
@@ -61,15 +69,21 @@ const INLINE_RETRY = {
   page: "font-medium underline aria-disabled:opacity-50 text-inline-ink hover:text-inline-ink hover:underline",
 } as const;
 
+function pressButtonLook(all: PressButtonProps): string {
+  if (all.variant === "inline") {
+    return all.presentation === "show-more"
+      ? "text-xs font-medium underline text-inline-muted aria-disabled:opacity-50"
+      : INLINE_RETRY[all.surface];
+  }
+  const variant = all.variant ?? "secondary";
+  if (variant === "primary" || variant === "secondary" || variant === "ghost") {
+    return buttonLook(variant, all.square);
+  }
+  return OWN_LOOK[variant];
+}
+
 export function PressButton(all: PressButtonProps) {
-  const look =
-    all.variant === "inline"
-      ? all.presentation === "show-more"
-        ? "text-xs font-medium underline text-inline-muted aria-disabled:opacity-50"
-        : INLINE_RETRY[all.surface]
-      : all.variant === "secondary-compact"
-        ? COMPACT_SECONDARY
-        : buttonLook(all.variant ?? "secondary", all.square);
+  const look = pressButtonLook(all);
   const {
     variant,
     presentation,
@@ -126,7 +140,7 @@ export type ButtonProps =
       readonly surface?: never;
     } & (
         | { readonly variant?: StandardButtonVariant; readonly icon?: IconName }
-        | { readonly variant: "secondary-compact"; readonly icon?: never }
+        | { readonly variant: OwnLookVariant; readonly icon?: never }
       ))
   | (Omit<PressProps, "type" | "variant"> &
       InlinePresentation & {
