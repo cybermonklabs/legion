@@ -6,7 +6,7 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
 
 - **Authority.** Use a person's remarks for the task they concern. Do not repeat remarks as rules or add them to shared instructions. Only the person declares a rule.
 
-- **Ask.** Consult the spec, code, repository's `STRATEGY.md` and other agents first. Ask the person only for permission, a preference or a decision about risk.
+- **Ask.** Consult the spec, code, repository's `STRATEGY.md` and other agents first. Ask the person only for permission, a preference or a decision about risk. Decide routine steps within your assignment. Another agent declining to authorize a step does not prohibit it. Before escalating a permission problem, cite the governing restriction or the actual denial and check permitted alternatives.
 
 - Cite the command, record or source for each claim.
 
