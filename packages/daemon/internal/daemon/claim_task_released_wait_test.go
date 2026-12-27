@@ -12,12 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t *testing.T) {
 	t.Parallel()
-	r := newTasksRig(t, false)
+	ticks := make(chan time.Time)
+	r := newTasksRigTicked(t, false, ticks)
 	r.giveTasksPlanWithInputCheck(implementerTesterReviewer)
 	r.openGate(phase.Implementing)
 	starts := r.takeStarts("a", "b")
@@ -35,8 +35,7 @@ func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t 
 
 	keepsSlot := func(when string) {
 		t.Helper()
-		since := time.Now()
-		testwait.Eventually(t, "an admission pass that began "+when, func() bool { return passBeganSince(t, r.logs.String(), since) })
+		controllerTick(t, r.st.Pool(), ticks)
 		var kept bool
 		if err := r.st.Pool().QueryRow(context.Background(),
 			`select released_for_wait_at is null and exists (select 1 from slots where issue = $1) from issues where key = $1`,

@@ -703,10 +703,11 @@ func KeptDaemonSubject(project, role string) string {
 }
 
 // KeptSessionPrefix begins the stored notices to sessions (KeptSessionSubject), which the role
-// service's storage identity alone writes, never a listener: contracts.KeptSessionSubjectPrefix. It lies under KeptTopicPrefix as KeptDaemonPrefix
-// does, so it is one of the listener's own lanes as well: no consumer filter this package computes
-// takes it, no session may register an interest reaching it, the publish route refuses a topic
-// under it, and the kept-role sweep walks none of it.
+// service's storage identity alone writes, never a listener: contracts.KeptSessionSubjectPrefix.
+// It lies under KeptTopicPrefix as KeptDaemonPrefix does, so it is one of the listener's own lanes
+// as well: no consumer filter this package computes takes it, no session may register an interest
+// reaching it, the publish route refuses a topic under it, and the kept-role sweep walks none of
+// it.
 const KeptSessionPrefix = contracts.KeptSessionSubjectPrefix
 
 // KeptSessionSubject is the subject of a stored notice to session sid of project:

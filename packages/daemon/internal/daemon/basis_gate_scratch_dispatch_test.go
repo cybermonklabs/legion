@@ -1005,7 +1005,12 @@ func TestBasisGateRefusals(t *testing.T) {
 	r.patch(parent.Key, asPerson, map[string]any{"title": parent.Key + " in merging"})
 	r.quiet(parent.Key)
 	testwait.Eventually(t, "an admission pass that began after P's record in merging was written", func() bool {
-		return passBeganSince(t, r.logs.String(), written)
+		for _, line := range loggedLines(t, r.logs.String(), "admission: pass") {
+			if began, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["began"])); err == nil && !began.Before(written) {
+				return true
+			}
+		}
+		return false
 	})
 	cases.refused("P recorded by the daemon in merging", call(), http.StatusConflict, "BASIS_ACCEPTED", "the daemon records "+parent.Key+" in merging")
 }
@@ -1047,15 +1052,7 @@ func (r *personHandoverRig) mustLinkAcross(child, parent string) {
 
 func (r *personHandoverRig) controllerTick(ticks chan<- time.Time) {
 	r.t.Helper()
-	before := controllerTicks(r.t, r.pool)
-	select {
-	case ticks <- time.Now():
-	case <-testwait.Context(r.t).Done():
-		r.t.Fatal("the daemon took no controller tick before testwait.Context ended")
-	}
-	testwait.Eventually(r.t, "the daemon to apply the controller tick", func() bool {
-		return controllerTicks(r.t, r.pool) > before
-	})
+	controllerTick(r.t, r.pool, ticks)
 }
 
 func (r *personHandoverRig) architectCall(path string, body map[string]any) (int, api.Failure) {
