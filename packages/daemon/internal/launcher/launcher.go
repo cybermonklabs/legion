@@ -990,6 +990,7 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 			return abandon(errors.New("the prepared Claude Code resume has no transcript keeper"))
 		}
 		keeper.confirming.Store(true)
+		keeper.rejected = prepared.rejected
 	}
 	m.gitLocks.learn(ctx, shimwire.EnvValue(env, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})
@@ -1150,6 +1151,9 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 				default:
 					oldStopped = false
 				}
+			}
+			if oldStopped && recovery != nil && keeper != nil {
+				recovery.rejected = keeper.stoppedTranscript()
 			}
 			return refuse(err)
 		}

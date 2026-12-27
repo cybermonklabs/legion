@@ -85,10 +85,11 @@ func startHarnessTool(env []string) string {
 }
 
 type preparedHarness struct {
-	request shimwire.LauncherPrepareHarness
-	file    *os.File
-	info    os.FileInfo
-	resume  harnessResume
+	request  shimwire.LauncherPrepareHarness
+	file     *os.File
+	info     os.FileInfo
+	resume   harnessResume
+	rejected *rejectedTranscript
 }
 
 type harnessResume struct {

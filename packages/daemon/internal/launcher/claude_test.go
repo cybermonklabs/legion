@@ -633,12 +633,77 @@ func TestClaudeInitializeCannotApproveAnotherSessionsTranscript(t *testing.T) {
 			if err := c.k.confirmResume(t.Context()); (err == nil) != tc.accepted {
 				t.Fatalf("confirm resume: %v; want accepted=%v", err, tc.accepted)
 			}
+			const finalWrite = `{"type":"last-prompt"}` + "\n"
+			if !tc.accepted {
+				appendTo(t, c.transcript, finalWrite)
+			}
 			c.finish()
 			want := saved
 			if tc.accepted {
 				want = tc.local
 			}
 			c.wantRow(c.transcript, want, "after the last save")
+			if !tc.accepted {
+				retry := newKeeperRig(t, dsn)
+				retry.k.session, retry.k.transcript.path = c.k.session, c.transcript
+				retry.k.confirming.Store(true)
+				retry.k.rejected = c.k.stoppedTranscript()
+				if err := retry.k.restoreForStart(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := retry.k.confirmResume(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				preserved, err := filepath.Glob(filepath.Join(filepath.Dir(c.transcript), ".legion-rejected-*", "transcript"))
+				if err != nil || len(preserved) != 1 || local(t, preserved[0]) != tc.local+finalWrite || local(t, c.transcript) != saved {
+					t.Fatalf("the two transcripts were not preserved independently: %v, %v", preserved, err)
+				}
+			}
+		})
+	}
+}
+
+func TestClaudeRecoveryLeavesUnprovenDivergenceAlone(t *testing.T) {
+	t.Parallel()
+	_, dsn := testdb.DSNFile(t, "legion_claude_conflict")
+	const row = `{"type":"assistant","sessionId":"` + claudeSession + `"}` + "\n"
+	for _, fault := range []string{"preexisting", "changed after refusal", "authoritative row moved", "no authoritative row"} {
+		t.Run(fault, func(t *testing.T) {
+			t.Parallel()
+			c := newKeeperRig(t, dsn)
+			c.k.transcript.path = c.transcript
+			c.k.confirming.Store(true)
+			if fault != "no authoritative row" {
+				if err := ompsessions.Replace(t.Context(), c.conn, c.transcript, ompsessions.Absent, []byte(row), time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wrong := strings.Replace(row, claudeSession, claudelaunch.NewSessionID(), 1)
+			if fault == "preexisting" || fault == "no authoritative row" {
+				write(t, c.transcript, wrong, time.Now())
+			} else {
+				if err := c.k.restoreForStart(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(c.transcript, []byte(wrong), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := c.k.confirmResume(t.Context()); err == nil || c.k.rejected == nil {
+					t.Fatalf("unrecognized conflict: %v", err)
+				}
+				c.k.rejected = c.k.stoppedTranscript()
+				if fault == "changed after refusal" {
+					wrong += "new data\n"
+					if err := os.WriteFile(c.transcript, []byte(wrong), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := ompsessions.Append(t.Context(), c.conn, c.transcript, int64(len(row)), []byte(row), time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := c.k.restoreForStart(t.Context()); err == nil || local(t, c.transcript) != wrong {
+				t.Fatalf("unproven local file was moved or accepted: %v", err)
+			}
 		})
 	}
 }

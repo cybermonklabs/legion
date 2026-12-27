@@ -101,6 +101,11 @@ Claude Code's initialization reply does not identify the conversation it loaded.
 Before accepting a prepared resume or saving changes to the session store, the
 launcher checks that the restored transcript is still in place and that its user
 and assistant messages belong to the recorded session.
+If a rejected generation changed the verified transcript in place, recovery
+keeps that file under `.legion-rejected-*/transcript` beside the journal and
+restores the original from the session store. If the stored session changed,
+the local file changed again or the original cannot be verified, the launcher
+refuses recovery rather than overwriting an unknown conversation.
 
 `LEGION_HARNESS_CACHE_URL` can name a deployment's internal cache. The image's
 `/opt/legion/bin/harness-runtime serve 13385` serves configured releases from

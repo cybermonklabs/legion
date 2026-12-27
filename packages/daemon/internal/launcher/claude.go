@@ -125,6 +125,8 @@ type claudeKeeper struct {
 	tablesOff             bool
 	transcript, record    *keptFile
 	confirming            atomic.Bool
+	restoredSum           [sha256.Size]byte
+	rejected              *rejectedTranscript
 	appendRow, replaceRow rowWrite
 	ctx                   context.Context
 	interrupt             context.CancelFunc
@@ -337,11 +339,30 @@ func (k *claudeKeeper) ensureTables(ctx context.Context, conn *ompsessions.Conn)
 
 func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 	row, ok, err := ompsessions.Read(ctx, k.conn, f.path)
+	confirm := f == k.transcript && k.confirming.Load()
+	if err == nil && !ok && confirm {
+		return shimwire.SessionGone
+	}
 	if err != nil || !ok {
 		return err
 	}
+	if confirm {
+		if err := k.checkMessages(ctx, bytes.NewReader(row)); err != nil {
+			return err
+		}
+		k.restoredSum = sha256.Sum256(row)
+		if rejected := k.rejected; rejected != nil {
+			if err := rejected.restore(f.path, row, k.restoredSum); err != nil {
+				return err
+			}
+			k.rejected = nil
+		}
+	}
 	f.saved, f.tail = int64(len(row)), lastWindow(row)
 	replace, extends, err := restoresFile(f.path, row)
+	if confirm && err == nil && !extends {
+		return errors.New("the local Claude Code transcript differs from the recorded session")
+	}
 	if err != nil || !extends {
 		return err
 	}
@@ -353,6 +374,9 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 	info, err := os.Lstat(f.path)
 	if err != nil {
 		return err
+	}
+	if confirm && (!info.Mode().IsRegular() || info.Size() != f.saved) {
+		return errors.New("the local Claude Code transcript has unrecorded changes")
 	}
 	f.extends = true
 	f.dev, f.ino = fileID(info)
@@ -428,6 +452,76 @@ func (k *claudeKeeper) close() {
 	closeSessions(k.conn)
 }
 
+type rejectedTranscript struct {
+	file     os.FileInfo
+	original [sha256.Size]byte
+	written  [sha256.Size]byte
+}
+
+func transcriptSum(file *os.File, size int64) (sum [sha256.Size]byte, err error) {
+	hash := sha256.New()
+	if _, err := io.CopyN(hash, io.NewSectionReader(file, 0, size), size); err != nil {
+		return sum, err
+	}
+	copy(sum[:], hash.Sum(nil))
+	return sum, nil
+}
+
+func (k *claudeKeeper) stoppedTranscript() *rejectedTranscript {
+	r := k.rejected
+	if r == nil {
+		return nil
+	}
+	file, err := rolefile.OpenRegular(unix.AT_FDCWD, k.transcript.path, k.transcript.path, unix.O_RDONLY, 0)
+	if err != nil {
+		return r
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !os.SameFile(r.file, info) || info.Size() <= r.file.Size() {
+		return r
+	}
+	if prefix, err := transcriptSum(file, r.file.Size()); err != nil || prefix != r.written {
+		return r
+	}
+	sum, err := transcriptSum(file, info.Size())
+	if err != nil {
+		return r
+	}
+	return &rejectedTranscript{file: info, original: r.original, written: sum}
+}
+
+func (r *rejectedTranscript) restore(path string, row []byte, original [sha256.Size]byte) error {
+	if original != r.original {
+		return errors.New("the recorded Claude Code session changed since the failed start")
+	}
+	file, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_RDONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !os.SameFile(r.file, info) || r.file.Size() != info.Size() {
+		return errors.New("the rejected transcript was replaced or resized")
+	}
+	sum, err := transcriptSum(file, info.Size())
+	if err != nil || sum != r.written {
+		return errors.New("the rejected transcript was changed")
+	}
+	dir, err := os.MkdirTemp(filepath.Dir(path), ".legion-rejected-*")
+	if err != nil {
+		return err
+	}
+	archive := filepath.Join(dir, "transcript")
+	if err := os.Rename(path, archive); err != nil {
+		return err
+	}
+	if moved, err := os.Lstat(archive); err != nil || !os.SameFile(info, moved) {
+		return fmt.Errorf("the transcript changed during recovery; preserved at %s", archive)
+	}
+	return installRestored(path, row, true)
+}
+
 func (k *claudeKeeper) confirmResume(ctx context.Context) error {
 	f := k.transcript
 	file, err := rolefile.OpenRegular(unix.AT_FDCWD, f.path, f.path, unix.O_RDONLY, 0)
@@ -440,10 +534,25 @@ func (k *claudeKeeper) confirmResume(ctx context.Context) error {
 		return err
 	}
 	dev, ino := fileID(info)
-	if !f.extends || dev != f.dev || ino != f.ino || info.Size() < f.saved {
+	if !f.extends || dev != f.dev || ino != f.ino {
 		return errors.New("the Claude Code transcript changed during resume")
 	}
-	decoder := json.NewDecoder(io.LimitReader(file, info.Size()))
+	err = k.checkMessages(ctx, io.LimitReader(file, info.Size()))
+	if err == nil && info.Size() < f.saved {
+		err = errors.New("the Claude Code transcript was shortened during resume")
+	}
+	if err != nil {
+		if sum, readErr := transcriptSum(file, info.Size()); readErr == nil && sum != k.restoredSum {
+			k.rejected = &rejectedTranscript{file: info, original: k.restoredSum, written: sum}
+		}
+		return err
+	}
+	k.confirming.Store(false)
+	return nil
+}
+
+func (k *claudeKeeper) checkMessages(ctx context.Context, reader io.Reader) error {
+	decoder := json.NewDecoder(reader)
 	found := false
 	for {
 		if err := ctx.Err(); err != nil {
@@ -468,7 +577,6 @@ func (k *claudeKeeper) confirmResume(ctx context.Context) error {
 	if !found {
 		return errors.New("the Claude Code transcript has no messages for the recorded session")
 	}
-	k.confirming.Store(false)
 	return nil
 }
 
@@ -655,6 +763,10 @@ func writeMarker(transcript string) error {
 }
 
 func writeRestored(path string, content []byte) error {
+	return installRestored(path, content, false)
+}
+
+func installRestored(path string, content []byte, exclusive bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -666,10 +778,12 @@ func writeRestored(path string, content []byte) error {
 	if closeErr := staged.Close(); err == nil {
 		err = closeErr
 	}
-	if err == nil {
+	if err == nil && exclusive {
+		err = os.Link(staged.Name(), path)
+	} else if err == nil {
 		err = os.Rename(staged.Name(), path)
 	}
-	if err != nil {
+	if err != nil || exclusive {
 		_ = os.Remove(staged.Name())
 	}
 	return err
