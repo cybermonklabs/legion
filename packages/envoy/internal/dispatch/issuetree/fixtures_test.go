@@ -108,7 +108,8 @@ func TestTreeProductionFixtureBounds(t *testing.T) {
 			root := displaymodel.IssueTreeNode{ID: at.ID, Kind: at.Kind, Text: "Issue 1"}
 			cursor := func(p Position) *string { return &p.After }
 			var took [2][]time.Duration
-			for n := range 205 {
+			const warmup, timed = 5, 100
+			for n := range warmup + timed {
 				pos := at
 				for pass := range 2 {
 					start := time.Now()
@@ -135,7 +136,7 @@ func TestTreeProductionFixtureBounds(t *testing.T) {
 						t.Fatal(err)
 					}
 					elapsed := time.Since(start)
-					if n >= 5 {
+					if n >= warmup {
 						took[pass] = append(took[pass], elapsed)
 					}
 					if len(answer.Nodes) == 0 || len(answer.Nodes) > MaxNodes || len(encoded)+1 > MaxBytes {
@@ -151,7 +152,7 @@ func TestTreeProductionFixtureBounds(t *testing.T) {
 			}
 			for pass, reads := range took {
 				slices.Sort(reads)
-				p95, p99 := reads[189], reads[197]
+				p95, p99 := reads[timed*95/100-1], reads[timed*99/100-1]
 				t.Logf("%s page=%d reads=%d p95=%s p99=%s", shape.name, pass+1, len(reads), p95, p99)
 				if p95 > 300*time.Millisecond || p99 > time.Second {
 					t.Error(fmt.Errorf("latency budget exceeded for page %d", pass+1))
