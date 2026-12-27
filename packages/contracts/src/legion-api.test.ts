@@ -293,6 +293,10 @@ const schemas: Record<string, z.ZodType> = {
   "controller-secret.json": LegionControllerSecretResponse,
   "controller-github-credential.json": LegionControllerCredentialResponse,
   "error.json": LegionErrorResponse,
+  "stale-plugin-refusals.json": z.strictObject({
+    stale: LegionErrorResponse,
+    unrecorded: LegionErrorResponse,
+  }),
   "operator-claim.json": LegionOperatorClaimResponse,
   "operator-failed-claim.json": LegionOperatorClaimResponse,
   "operator-claims.json": LegionOperatorClaimsResponse,

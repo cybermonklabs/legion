@@ -39,6 +39,7 @@ The release does five things, in this order:
    - While the project's episode is active, the daemon starts no role process in that project and hands no claim a task.
      An operation that would start a role can receive `409 PROJECT_RELEASED`.
      Tasks, notices, messages and starts that come due remain in the database while the release holds them.
+     An alert does not wait: a controller notice of an alert kind (`claim-write-refused`, `session-store-fault`, `worker-stalled`, `stall-stopped` or `core-obligation-alert`, `record.ClassAlert`) prompts no role and goes to the deployment's alert route while the release runs, which posts it where the route has a topic and logs it as undelivered where it has none (`record.HeldByProjectRelease`).
      A second project can continue to start work.
      `legion state --json` shows the release and its result as `projectRelease`.
      The completion notification goes to the daemon's recovery path, not to the controller.

@@ -70,7 +70,6 @@ dispatch_url: https://dispatch.internal.example
 dispatch_token_file: /var/run/legion/DISPATCH_TOKEN
 projects:
   LEGION:
-    slack_channels: [C0123ABCD, C0123ABCE]
     deploys:
       - {repo: sjawhar/legion, workflow: .github/workflows/release.yaml, step: Apply}
   WIDGETS:
@@ -538,7 +537,6 @@ func TestControllerSecretResponseGolden(t *testing.T) {
 	golden(t, "controller-secret.json", ControllerSecretResponse{
 		Secret:           "Q2FwYWJpbGl0eUZvclRoZUNvbnRyb2xsZXI",
 		DesignGateSteps:  []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
-		WatchedWorkflows: []WatchedWorkflow{},
 		RoleProfile:      "rebuilt",
 		RepositoryRole:   "# Controller\n\nAnswer each request in its thread.\n",
 		RepositorySkills: goldenRepositorySkills,
@@ -570,6 +568,10 @@ func TestControllerCredentialResponseGolden(t *testing.T) {
 func TestErrorResponseGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "error.json", claim.SameAgentRefusal)
+	golden(t, "stale-plugin-refusals.json", map[string]claim.Refusal{
+		"stale":      claim.StalePluginContract(426, 427),
+		"unrecorded": claim.StalePluginContract(0, 427),
+	})
 }
 
 func operatorClaim() OperatorClaim {
