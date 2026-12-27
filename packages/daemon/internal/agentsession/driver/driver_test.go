@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -1614,6 +1615,106 @@ func TestADefinitiveRefusalDoesNotClaimTheToolMayHaveRun(t *testing.T) {
 	}
 	if refusing.askedAbout("call_1") {
 		t.Errorf("the driver asked Reconcile about the refused call, which the executor proved never ran; it was asked about %v", refusing.asked)
+	}
+}
+
+// typedRefusal records whether a refusal reached the driver as executor.ErrNotStarted, which is
+// what tells the driver no process ran. Over HTTP the sentinel has to survive the wire.
+type typedRefusal struct {
+	executor.Commander
+	mu     sync.Mutex
+	errs   []error
+	missed []string
+}
+
+func (c *typedRefusal) Run(ctx context.Context, run executor.Run) error {
+	err := c.Commander.Run(ctx, run)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err != nil {
+		c.errs = append(c.errs, err)
+		if !errors.Is(err, executor.ErrNotStarted) {
+			c.missed = append(c.missed, err.Error())
+		}
+	}
+	return err
+}
+
+func (c *typedRefusal) refusals() (int, []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.errs), slices.Clone(c.missed)
+}
+
+// A call the executor rejects before it releases anything ends with one durable not_started
+// result, written through the executor's own door, and nothing ran: no tool_started, no
+// may_have_run, no process. The rejection here is a workspace directory that does not exist,
+// which the executor meets before the fork. Both layouts run, because the refusal is definitive
+// to the driver only while it keeps its type: in the split layout it crosses HTTP, and the test
+// fails if the client hands the driver an untyped error. The ambiguous contract is the opposite
+// one and keeps its own test, TestALostRecordShowsTheCallAsMayHaveRun.
+func TestAPreReleaseRejectionLeavesOneNotStartedResult(t *testing.T) {
+	t.Parallel()
+	for _, split := range []bool{false, true} {
+		t.Run(fmt.Sprintf("split=%t", split), func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, rigOptions{lease: 2 * time.Second})
+			r.agent("coder", "You code.")
+			r.ws.Dir = filepath.Join(t.TempDir(), "no-such-workspace")
+			r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+				if res := req.results(); len(res) > 0 {
+					return say("the tool said " + res[0].text), nil
+				}
+				return calls(toolCall{"call", "bash", `{"command":"touch ran"}`}), nil
+			}
+			commander := executor.Commander(r.exec)
+			if split {
+				handler, err := executor.Handler(r.exec, "token")
+				if err != nil {
+					t.Fatal(err)
+				}
+				listener, err := testport.ListenLoopback()
+				if err != nil {
+					t.Fatal(err)
+				}
+				server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: handler}}
+				server.Start()
+				t.Cleanup(server.Close)
+				commander = executor.NewClient(server.URL, "token", server.Client())
+			}
+			seen := &typedRefusal{Commander: commander}
+			r.start("driver", func(c *Config) {
+				c.Executor = func(context.Context, string) (executor.Commander, error) { return seen, nil }
+				c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) { return seen, nil }
+			})
+			sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+			r.send(sid, "d1", "run it")
+			r.await(sid, "turn 1 to end", turnEnded(1))
+			var results []event.ToolResult
+			var starts int
+			for _, ev := range r.events(sid) {
+				switch ev.Kind {
+				case event.KindToolStarted:
+					starts++
+				case event.KindToolResult:
+					results = append(results, decode[event.ToolResult](t, ev))
+				}
+			}
+			refusals, untyped := seen.refusals()
+			if refusals == 0 || len(untyped) != 0 {
+				t.Fatalf("the driver saw %d refusals, %d untyped (%v); want at least one, every one executor.ErrNotStarted",
+					refusals, len(untyped), untyped)
+			}
+			if len(results) != 1 || results[0].Status != event.StatusNotStarted {
+				t.Errorf("the rejected call's results are %+v; want one not_started", results)
+			}
+			if starts != 0 {
+				t.Errorf("the log holds %d tool_started events for a call rejected before the fork; want none", starts)
+			}
+			if _, err := os.Stat(filepath.Join(r.ws.Dir, "ran")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the tool left its mark in the workspace: %v; want no execution", err)
+			}
+		})
 	}
 }
 

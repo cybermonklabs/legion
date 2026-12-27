@@ -93,7 +93,11 @@ func (l driverWindowLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, 
 	return seqs, err
 }
 
+// executorWindowLog notes the log calls the executor makes inside the measured window. Every
+// other method of executor.Log passes through the embedded log untouched, so a method the
+// interface gains later needs no change here.
 type executorWindowLog struct {
+	executor.Log
 	log executor.Log
 	w   *startWindow
 }
@@ -160,7 +164,7 @@ func TestToolStartWireBudget(t *testing.T) {
 	if err := r.exec.Close(); err != nil {
 		t.Fatal(err)
 	}
-	r.execCfg.Log = executorWindowLog{log: executorLog, w: w}
+	r.execCfg.Log = executorWindowLog{Log: executorLog, log: executorLog, w: w}
 	r.openExecutor()
 	r.registerExecutor("http://127.0.0.1:1", "token")
 	r.agent("coder", "You code.")

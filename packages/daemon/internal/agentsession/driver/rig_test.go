@@ -31,9 +31,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const toolwrapBinEnv = "LEGION_TEST_TOOLWRAP"
+const (
+	toolwrapBinEnv = "LEGION_TEST_TOOLWRAP"
+	reaperBinEnv   = "LEGION_TEST_TOOLREAP"
+)
 
-var toolwrapBin string
+var (
+	toolwrapBin string
+	reaperBin   string
+)
 
 const driverDBPrefix = "legion_driver"
 
@@ -46,12 +52,19 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
-	path, cleanup, err := resolveToolwrap()
+	path, cleanup, err := resolveHelper(toolwrapBinEnv, executor.ToolwrapName, "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	toolwrapBin = path
+	reaper, reaperCleanup, err := resolveHelper(reaperBinEnv, executor.ReaperName, "github.com/sjawhar/legion/daemon/cmd/legion-toolreap")
+	if err != nil {
+		cleanup()
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	reaperBin = reaper
 	code := driverDB.Main(driverDBPrefix, func(ctx context.Context, dsn string) error {
 		l, err := sessionlog.Open(ctx, dsn, sessionlog.Config{})
 		if err != nil {
@@ -61,27 +74,30 @@ func TestMain(m *testing.M) {
 		_, err = l.Migrate(ctx)
 		return err
 	}, func() int { return testwait.Run(m) })
+	reaperCleanup()
 	cleanup()
 	os.Exit(code)
 }
 
-func resolveToolwrap() (string, func(), error) {
-	if named := os.Getenv(toolwrapBinEnv); named != "" {
+// resolveHelper finds a helper binary a test executor forks: the named one when the harness
+// supplies it, else one built into a temporary directory for this run.
+func resolveHelper(env, name, pkg string) (string, func(), error) {
+	if named := os.Getenv(env); named != "" {
 		if filepath.IsAbs(named) {
 			return named, func() {}, nil
 		}
 		path, err := testbuild.Runfile(os.Getenv("TEST_SRCDIR"), named)
 		return path, func() {}, err
 	}
-	dir, err := os.MkdirTemp("", "legion-toolwrap-")
+	dir, err := os.MkdirTemp("", name+"-")
 	if err != nil {
 		return "", nil, err
 	}
-	path := filepath.Join(dir, executor.ToolwrapName)
-	build := exec.Command("go", "build", "-o", path, "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap")
+	path := filepath.Join(dir, name)
+	build := exec.Command("go", "build", "-o", path, pkg)
 	if output, err := build.CombinedOutput(); err != nil {
 		_ = os.RemoveAll(dir)
-		return "", nil, fmt.Errorf("build %s: %v\n%s", executor.ToolwrapName, err, output)
+		return "", nil, fmt.Errorf("build %s: %v\n%s", name, err, output)
 	}
 	return path, func() { _ = os.RemoveAll(dir) }, nil
 }
@@ -127,7 +143,7 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatal(err)
 	}
 	r.execCfg = executor.Config{
-		ID: "driver-test", Dir: r.execDir, Toolwrap: toolwrapBin,
+		ID: "driver-test", Dir: r.execDir, Toolwrap: toolwrapBin, Reaper: reaperBin,
 		Resolve: registry.Resolver(), Log: l, Start: procgroup.NoReaper,
 		Grace: 300 * time.Millisecond, Poll: opts.poll, Logf: t.Logf,
 	}
