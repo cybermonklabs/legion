@@ -80,29 +80,19 @@ func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor,
 var interactionWithdrawalSequence = `coalesce(` + graphstore.RunEndingSQL("run.id") + `, ` + graphstore.RunNextSequenceSQL("run.id") + `)`
 
 var (
-	interactionFramesStatement = sync.OnceValue(func() string {
-		return interactionFramesQuery(nil)
-	})
-	heldInteractionFramesStatement = sync.OnceValue(func() string {
-		return interactionFramesQuery(func() string { return "$8" })
-	})
+	interactionFramesOf     = sync.OnceValue(func() string { return interactionFramesFor(nil) })
+	heldInteractionFramesOf = sync.OnceValue(func() string { return interactionFramesFor(func() string { return "$8" }) })
 )
 
-func interactionFramesQuery(viewer func() string) string {
-	return `
-		select (case when ` + graphstore.RunRowGoneSQL("run.id") + ` then null
+func interactionFramesFor(viewer func() string) string {
+	return `case when ` + graphstore.RunRowGoneSQL("run.id") + ` then null
 		when ` + graphstore.RunWithdrawnSQL("run.id") + ` or not (` + shortCardSourcesReadable("run.id", "$4", viewer) + `)
 		then jsonb_build_array(` + graphstore.FrameValueSQL(interactionWithdrawalSequence, "$6::text", "$7::jsonb") + `::jsonb)
 		else (select jsonb_agg(frame.to_id::jsonb order by (frame.to_id::jsonb ->> 'sequence')::integer, frame.seq)
 		      from graph_tuples frame
 		      where frame.from_kind = held.kind and frame.from_id = held.id and frame.kind = $5
 		        and frame.to_kind = '` + graphstore.KindValue + `' and frame.asserted)
-		end)::text
-		from graph_nodes held
-		cross join lateral (select ` + store.CanonicalUUID("held.id") + ` as id) run
-		where held.kind = $1 and held.id = $2 and held.state <> $3
-			and held.attributes->>'` + graphstore.AttributeSource + `' is distinct from '` + graphstore.InteractionSourceAgentRun + `'
-			and ` + VisibleKindRow(graphstore.KindInteraction, "held", "$4")
+		end`
 }
 
 // interactionFrames is the frames of the run whose uuid is id, for who, which a read of the run's
@@ -131,13 +121,19 @@ func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id
 	}
 	args := []any{graphstore.KindInteraction, id, graphstore.StateGone, VisibilityArg(who), graphstore.AttributeFrame,
 		graphstore.RunWithdrawal.Name, graphstore.RunWithdrawalData}
-	statement := interactionFramesStatement()
+	framesOf := interactionFramesOf()
 	if argument != nil {
 		args = append(args, argument)
-		statement = heldInteractionFramesStatement()
+		framesOf = heldInteractionFramesOf()
 	}
 	var frames *string
-	err = q.QueryRow(ctx, statement, args...).Scan(&frames)
+	err = q.QueryRow(ctx, `
+		select (`+framesOf+`)::text
+		from graph_nodes held
+		cross join lateral (select `+store.CanonicalUUID("held.id")+` as id) run
+		where held.kind = $1 and held.id = $2 and held.state <> $3
+			and held.attributes->>'`+graphstore.AttributeSource+`' is distinct from '`+graphstore.InteractionSourceAgentRun+`'
+			and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4"), args...).Scan(&frames)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
