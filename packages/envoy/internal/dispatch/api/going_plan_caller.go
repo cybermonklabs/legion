@@ -182,7 +182,11 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	}
 	resolved, err := goingplan.ResolveCreates(row, created)
 	if err != nil {
-		return skip(err.Error())
+		why, refused := goingplan.RefusalText(err)
+		if !refused {
+			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
+		}
+		return skip(why)
 	}
 	before, err := backend.Observe(ctx, row.Change())
 	if err != nil {

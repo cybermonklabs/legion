@@ -278,4 +278,9 @@ func TestE3SymbolicCreateDependencyStaysUnresolved(t *testing.T) {
 	if err == nil || len(calls) != 0 {
 		t.Fatalf("unresolved create dependency produced calls %+v or no refusal: %v", calls, err)
 	}
+	if _, err := ResolveCreates(row, map[int]string{}); err == nil {
+		t.Fatal("a row whose required create made no issue resolved")
+	} else if _, safe := RefusalText(err); !safe {
+		t.Fatalf("a row whose required create made no issue answered %v, want a Refusal of Dispatch's own words", err)
+	}
 }
