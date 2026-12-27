@@ -53,7 +53,7 @@ The object's keys, in this order:
 
 - `error`: `null`, or why the store could not be checked: `dsn_file` (the file is missing, unreadable, empty, too large or no regular file), `dsn_invalid` (the DSN does not parse, names several hosts, lacks a user, a database or, without the proxy, a host, names a service, a password file or a host address, or `PGSERVICE` selects a service that cannot be read), `connect`, `permission`, `timeout`, `schema`, `query` or `writer_unknown`.
 
-- `suspension_versions`: the migrations that take a claim's suspension or the mark of its stop, `20261223231252` and `20261225235258` to `20261225235305`, each with whether the store records it (`applied`) and its `history`: `not_applied`, `unavailable_history` where it was applied and nothing kept what it rewrote, or `captured` where the conversion of this release applied it and kept what it rewrote.
+- `suspension_versions`: the migrations that take a claim's suspension or the mark of its stop, `20261223231252` and `20261225235258` to `20261225235305`, each with whether the store records it (`applied`) and its `history`: `not_applied`, or `unavailable_history` where it was applied and nothing kept what it rewrote.
   The list is empty where the command could not read which migrations the store records.
 
 - `reported`: one `{migration, condition, rows, issues, out_of_workflow}` for each class the upgrade rewrites or deletes without losing stored work, and one for the rows of a refusing class that belong to an issue the workflow has left (`triage`, `icebox`, `backlog`, `done`), which never refuse.
@@ -66,14 +66,12 @@ Every check runs whatever another answers, so a refusal lists every finding the 
 The checks:
 
 - `writer_census` refuses where another project's daemon writes this database, by its live hold or writer lock, and is `unknown` with `writer_unknown` where the store names another project and nothing shows whether its daemon still runs.
-  A project whose writer `legion store retire-writer` retired, at the epoch the store still holds for it, is no finding; a later epoch of that project makes it `unknown` again.
 
 - `legacy_agent_waits` refuses on each running retro wait that `20261218200127_legacy_agent_waits` stops at.
 
 - `obsolete_holds` runs `packages/daemon/internal/store/obsolete_holds_precheck.sql` and refuses on each of its rows whose `rows` is not 0; [the rollback page of that migration](../rollbacks/20261223231252_obsolete_holds.md#when-the-upgrade-stops-at-this-migration) says how to end each hold.
 
 - `suspension_preservation` reads each class of every guarded migration the store does not record, and refuses on the six whose rows carry a stop or a hold that the upgrade would lose: `claim.suspended.operator`, `claim.suspended.controller`, `claim.suspended.kept_phase_task`, `claim.retired.stop_marked`, `claim.retired.start_outlived` and `hold.person`, counting only the rows of issues still in the workflow. Every other class, and the out-of-workflow rows of those six, go to `reported`.
-  None of the six refuses where this release converts the store, which keeps every such row: a store whose recorded versions this release all embeds, with a migration the conversion carries still pending, and no cutover row that reads `converted` or `native`. Their rows go to `reported` there, as every other class does.
 
 ## What to do with the answer
 
@@ -84,81 +82,3 @@ The checks:
 
 - Exit 3: do not upgrade; the store was not checked.
   `error` says what stopped the command: fix the file or the connection for `dsn_file`, `dsn_invalid`, `connect`, `permission` and `timeout`, and run again.
-  For `writer_unknown`, "Retiring the writer of a project that has stopped" below says what to do.
-
-## Retiring the writer of a project that has stopped
-
-Where the census answers `unknown` with `writer_unknown` because this database records another project and nothing shows whether that project's daemon still runs, retire its writer with the `legion` of the release you upgrade to:
-
-```sh
-legion store retire-writer --postgres-dsn-file <file> --project <OTHER_PROJECT>
-```
-
-Run it only after that project's daemon is stopped for good.
-It writes, so the DSN must name a login that may write this database.
-On a store this release has not converted yet, it first creates the `writer_retirements` table with the repair migration's own statement and nothing else of that migration, so the daemon that wrote the store keeps working.
-It takes the same flags as `precheck`, `--through-local-proxy` included.
-
-In one transaction the command takes that project's hold key and its writer gate, each without waiting:
-
-- Either one held is the evidence that the project still serves: the command refuses, writes nothing and exits 2.
-  `condition` names which of the two it found. Stop that daemon and run the command again.
-- Otherwise it takes the project's next leader epoch and records the retirement at that epoch, and exits 0.
-  A project with no `leader` row is retired at its first epoch.
-
-After it commits, a pool of that project that outlived its daemon fails its next write, and the census reads that project as gone.
-The upgrade's conversion and the downgrade each move that project's epoch on, and each records the retirement again at the new epoch, so the project stays gone through an upgrade, a downgrade and an upgrade again without a second `retire-writer`.
-A daemon of that project started afterwards takes a newer epoch, and the census reads it as unknown again.
-
-Standard output is one JSON object and a line feed, and standard error is empty:
-
-- `status`: `retired`, `refused` or `unknown`.
-- `project`: the project named on the command line.
-- `fenced_epoch`: the epoch the retirement fences, and 0 where it retired nothing.
-- `condition`: for a refusal, the evidence that the project is live; empty otherwise.
-- `error`: `null`, or the same codes `precheck` prints for a store it could not read.
-
-A malformed invocation exits 1 with one fixed usage text on standard error, as `precheck` does.
-
-## Going back after the upgrade
-
-`legion store downgrade` checks whether a release before this one can serve the store, and takes a store that this release converted from `6ca8f1c4` back to what `6ca8f1c4` reads.
-Run the `legion` of this release, while no daemon of the project, and no daemon of another project on the same database, runs, and before the target image starts:
-
-```sh
-legion store downgrade --postgres-dsn-file <file> --project <PROJECT> --to compat
-legion store downgrade --postgres-dsn-file <file> --project <PROJECT> --to 6ca8f1c4
-```
-
-It takes the same `--postgres-dsn-file`, `--project` and `--through-local-proxy` flags as `precheck`, and `--to`, which must be `compat` or `6ca8f1c4`.
-It connects within 5 seconds and ends within 15 minutes.
-
-- `--to compat` reads the store in one `REPEATABLE READ READ ONLY` transaction, in a session that cannot write, and writes nothing.
-  It is `clean` when the compatibility image embeds every version the store records, a `converted` or `native` cutover row stands with the admission contract that image sets, and no fenced start of the project is queued.
-  The compatibility image embeds the versions of `6ca8f1c4` and the 45 versions an upgrade from it applies, the repair migration `20261227053450` the newest of them.
-  Otherwise it is `refused`, and `lacking` lists each recorded version the image does not embed.
-  A fenced start is a queued supervise start whose payload holds `roundFence`; the compatibility image decodes no such member.
-
-- `--to 6ca8f1c4` writes, so the DSN must name a login that may write this database.
-  A `REPEATABLE READ READ ONLY` transaction first checks the store and writes nothing when it refuses.
-  It refuses where no `converted` cutover row stands, where a lossy migration was applied with nothing captured, where the project's daemon or another project's daemon holds its key, and where the store holds what `6ca8f1c4` cannot keep:
-  an open pause that holds the controller; owed work whose plugin contract is above 411, the newest `6ca8f1c4` knows; an issue in verifying over a task that is no longer its plan's sink; a carried change whose gate has not opened, with a task waiting on a need that passed; task work the task engine wrote (an import sent to Dispatch, a report, custody or a task launch); a standing claim hold that names a start it owes; a standing hold the downgrade cannot put back, a claim hold whose claim is no longer queued with the identity the hold captured or a person hold whose task a later plan version gave again; a fenced start of any project in the database, since the downgrade takes the whole database back; an effect that may have been sent and is not reconciled; and pending admission slot reservations.
-  It is `unknown` where the store records a version this release does not embed, or one with no way back, and with `writer_unknown` where the writer census cannot tell that another project's writer is gone, with a finding that names each such project: "Retiring the writer of a project that has stopped" above says what to do.
-  Then one transaction takes the conversion's locks, checks again, runs the way back of each version the store records beyond `6ca8f1c4`'s, newest first, puts back each held claim, held task, encoding, write mark and pause record the conversion captured and the store still owes, moves every project's leader epoch on, retires the repair and commits: all of it or none of it.
-  A claim a `claims stop` retired goes back retired, with its stop mark and stop time, where no start of it has run since the upgrade; a start written after the stop stays queued above that mark, so `6ca8f1c4` runs it once.
-  It leaves recorded each version whose schema `6ca8f1c4` reads as it is, and keeps `upgrade_cutover`, the capture tables and `writer_retirements` as an archive `6ca8f1c4` does not read.
-  A later upgrade finds the cutover row `reversed` and converts the store again.
-
-End what a refusal names with this release still serving, or keep the store on the compatibility image: a standing claim hold ends with the authorized resume of its claim (`POST /legion/v1/operator/claims/{token}/resume` with the operator token, or the controller's `POST /legion/v1/agents/resume` for a controller's hold), a person hold ends when a person resumes its issue in Dispatch, a fenced start ends when it runs, and task work the engine wrote stays with this release.
-
-Standard output is one JSON object and a line feed, and standard error is empty:
-
-- `status`: `clean` (`--to compat`), `downgraded` (`--to 6ca8f1c4`), `refused` or `unknown`; exit 0, 0, 2 and 3.
-- `project` and `target`: as the command line names them.
-- `reversed`: the versions whose schema the downgrade took back, in the order it ran them, the repair migration last.
-- `standing`: the versions it left recorded.
-- `lacking`: for `--to compat`, the recorded versions the compatibility image does not embed.
-- `findings`: a list, empty where nothing is named, with one `{migration, condition, rows, issues}` for each condition that refused or left the store unknown; a finding of a project's daemon, or of a project whose writer the census cannot read, lists the `projects`.
-- `error`: `null`, or the same codes `precheck` prints for a store it could not read.
-
-A malformed invocation, an unknown `--to` included, exits 1 with one fixed usage text on standard error, as `precheck` does.
