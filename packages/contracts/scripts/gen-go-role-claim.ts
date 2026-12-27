@@ -27,6 +27,7 @@ type ClaimProp = {
   required?: string[];
   additionalProperties?: ClaimProp | false;
   propertyNames?: ClaimProp;
+  anyOf?: ClaimProp[];
 };
 
 const READ_KEYWORDS: Record<string, true> = {
@@ -171,11 +172,29 @@ function valueChecks(access: string, path: string, prop: ClaimProp, optional: bo
   return checks;
 }
 
+function anyOfCheck(name: string, { anyOf, properties, required }: ClaimProp) {
+  if (anyOf === undefined) return [];
+  const keys = anyOf.map((branch) => {
+    const key = Object.keys(branch.properties ?? {})[0] ?? "";
+    if (!Bun.deepEquals(branch, { properties: { [key]: { minimum: 1 } } })) {
+      throw new Error(`${name} has an anyOf branch that is more than one field's minimum of 1`);
+    }
+    if (properties?.[key]?.type !== "integer" || !required?.includes(key)) {
+      throw new Error(`${name}'s anyOf names ${key}, which is no required integer`);
+    }
+    return key;
+  });
+  const zeros = keys.map((key) => `v.${goName(key)} == 0`).join(" && ");
+  const message = JSON.stringify(`${keys.join(" or ")} must be at least 1`);
+  return [`\tif ${zeros} {\n\t\treturn fmt.Errorf(${message})\n\t}`];
+}
+
 function renderShape(name: string, shape: ClaimProp) {
   if (shape.type !== "object" || shape.properties === undefined) {
     throw new Error(`${name} is no object shape`);
   }
-  requireReadKeywords(shape, name);
+  const { anyOf: _anyOf, ...object } = shape;
+  requireReadKeywords(object, name);
   if (shape.additionalProperties !== false) {
     throw new Error(`${name} takes keys it does not name, which no reader of it refuses`);
   }
@@ -196,7 +215,7 @@ ${fields.join("\n")}
 }
 
 func (v ${name}) validate() error {
-${[...checks, "\treturn nil"].join("\n")}
+${[...checks, ...anyOfCheck(name, shape), "\treturn nil"].join("\n")}
 }`;
 }
 

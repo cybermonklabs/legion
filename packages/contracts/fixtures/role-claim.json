@@ -299,8 +299,34 @@
       "refused": true
     },
     {
-      "name": "an answer at holder epoch 0",
-      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":0,\"projects\":{}}",
+      "name": "an answer at holder epoch 0 of a lease's generation, the holder the role's first lease took over",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":1,\"holder_epoch\":0,\"projects\":{}}",
+      "decoded": {
+        "protocol": 1,
+        "holder": { "session": "ses_infra_holder", "client_instance_id": "" },
+        "holder_generation": 1,
+        "holder_epoch": 0,
+        "projects": {}
+      }
+    },
+    {
+      "name": "an answer at holder epoch 0 of generation 0, where the epoch is a clock reading",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":0,\"holder_epoch\":0,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer at a holder epoch below 0 of a lease's generation",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":1,\"holder_epoch\":-1,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer at a holder epoch between 0 and 1 of a lease's generation",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":1,\"holder_epoch\":0.5,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer of a lease's generation that leaves holder_epoch out",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":1,\"projects\":{}}",
       "refused": true
     },
     {

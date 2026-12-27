@@ -7,7 +7,9 @@ body: |-
   read. A reader keeps both as they came. `src/role-claim.ts` declares a role claim's request and
   answer (`RoleClaimRequestSchema`, `RoleClaimAnswerSchema`), which `scripts/gen-go.ts` renders as
   `schemas/role-claim.schema.json` and as the Go `listenerwire.RoleClaimRequest` and
-  `RoleClaimAnswer`, with shared vectors in `fixtures/role-claim.json`. The subject-project reader
+  `RoleClaimAnswer`, with shared vectors in `fixtures/role-claim.json`. An answer takes
+  `holder_epoch` 0 where `holder_generation` is at least 1, and refuses it at generation 0, where
+  the epoch is a clock reading. The subject-project reader
   names the project of `notifications.envoy.kept.daemon.<PROJECT>.<role>` and
   `notifications.envoy.kept.session.<project>.<sid>` from the token after `daemon.` or `session.`
   alone, and none for such a subject without both tokens. `fixtures/role-notices/` holds the

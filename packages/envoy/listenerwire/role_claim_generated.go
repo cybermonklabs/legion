@@ -49,9 +49,6 @@ func (v RoleClaimAnswer) validate() error {
 	if v.HolderGeneration > 9007199254740991 {
 		return fmt.Errorf("holder_generation must be at most 9007199254740991")
 	}
-	if v.HolderEpoch == 0 {
-		return fmt.Errorf("holder_epoch must be at least 1")
-	}
 	if v.HolderEpoch > 9007199254740991 {
 		return fmt.Errorf("holder_epoch must be at most 9007199254740991")
 	}
@@ -62,6 +59,9 @@ func (v RoleClaimAnswer) validate() error {
 		if err := value.validate(); err != nil {
 			return fmt.Errorf("projects.%s: %w", key, err)
 		}
+	}
+	if v.HolderGeneration == 0 && v.HolderEpoch == 0 {
+		return fmt.Errorf("holder_generation or holder_epoch must be at least 1")
 	}
 	return nil
 }
