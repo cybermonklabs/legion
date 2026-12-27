@@ -1,15 +1,12 @@
 package api
 
 import (
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -43,37 +40,6 @@ func TestTheRelatedChecksKeywordLegMatchesSearchItemsAndNotTheItemsOwnColumn(t *
 	if got := relatedOwnerKeys(suggestions.Related); !slices.Equal(got, []string{indexed}) {
 		t.Fatalf("the check of %q offers %v (%+v), want %s alone: its row of search_items holds the word, and %s's own column alone holds it",
 			word, got, suggestions, indexed, stale)
-	}
-}
-
-// TestTheRelatedChecksKeywordLegOffersNoAuthorOnlyItemOfAnotherPerson: the check's keyword leg
-// reads search_items under the visibility test of a reader who proves no author (relatedSearch),
-// so of two issues alice filed with one title, the one she keeps to herself is offered to bob by
-// no keyword match, and its twin, which every reader of the project reads, is. The control is the
-// same check before the one is kept to her: it offers both, so the fixture matches the check's
-// text.
-func TestTheRelatedChecksKeywordLegOffersNoAuthorOnlyItemOfAnotherPerson(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
-	createSuggestionProject(t, handler, "TWINS")
-	const title = "Zymurgy ledger totals drift each quarter"
-	shared := createSearchIssue(t, handler, "TWINS", title, "")
-	kept := createSearchIssue(t, handler, "TWINS", title, "")
-	offered := func(what string) []string {
-		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/TWINS/related",
-			map[string]any{"title": "Zymurgy ledger totals", "keywords_only": true}, "bob")
-		if response.Code != http.StatusOK {
-			t.Fatalf("bob's check %s: status=%d body=%s", what, response.Code, response.Body.String())
-		}
-		return relatedOwnerKeys(decodeBody[displaymodel.Suggestions](t, response).Related)
-	}
-	if got := offered("before either issue is kept to its author"); !slices.Contains(got, shared) || !slices.Contains(got, kept) {
-		t.Fatalf("the check offers %v before either issue is kept to its author, want both %s and %s", got, shared, kept)
-	}
-	reserveForItsAuthor(t, database, graphstore.KindIssue, kept)
-	if got := offered("once " + kept + " is kept to its author"); !slices.Equal(got, []string{shared}) {
-		t.Fatalf("the check offers %v once %s is kept to alice, want %s alone", got, kept, shared)
 	}
 }
 

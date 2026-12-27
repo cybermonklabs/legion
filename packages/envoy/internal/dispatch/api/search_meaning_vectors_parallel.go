@@ -82,8 +82,7 @@ const meaningShareReserve = time.Second
 
 // The costs the queue orders its items by, highest first, as measured times spread them: a walk of an
 // issue or ask graph, of a message graph, and an exact read per 1,000 copies by the reach's
-// uncapped estimate. A document or comment item and the read of the rows of no project are
-// unmeasured and go first.
+// uncapped estimate. A document or comment item is unmeasured and goes first.
 const (
 	meaningWalkCost         = 10.0
 	meaningMessageWalkCost  = 25.0
@@ -328,11 +327,10 @@ type meaningRow struct {
 }
 
 // meaningArmRows is what one arm's items handed up: each walked slice's rows by project, the exact
-// reads' rows, the rows of no project, the projects read exactly, and the arm's candidate
-// statement's answer.
+// reads' rows, the projects read exactly, and the arm's candidate statement's answer.
 type meaningArmRows struct {
 	walks         map[string][]meaningRow
-	exact, none   []meaningRow
+	exact         []meaningRow
 	exactProjects []string
 	answer        string
 }
@@ -379,10 +377,8 @@ type meaningQueue struct {
 	window   searchWindow
 	form     searchProjectScope
 	cutItems map[*meaningVectorArmKind]*[meaningCandidatesItem + 1]meaningItemStatement
-	// readProjects is the projects the reach reads, nil for every project, and noProject whether
-	// the arms with a read of the rows of no project make it.
+	// readProjects is the projects the reach reads, nil for every project.
 	readProjects []string
-	noProject    bool
 	onePro       bool
 	deadline     time.Time
 	clock        clock.Clock
@@ -472,15 +468,14 @@ func (s *server) meaningHelperMarks(ctx context.Context, parameters searchParame
 }
 
 // newMeaningQueue is a queue over arms for a search like parameters, of the present where cutItems
-// is nil and at a cut otherwise, whose reach reads readProjects (nil for every project) and the
-// rows of no project where noProject, and whose every item runs within deadline, measured on
-// parameters' bound clock.
-func (s *server) newMeaningQueue(parameters searchParameters, arms []*meaningVectorArmKind, readProjects []string, noProject bool, deadline time.Time, identity string, cutItems map[*meaningVectorArmKind]*[meaningCandidatesItem + 1]meaningItemStatement) *meaningQueue {
+// is nil and at a cut otherwise, whose reach reads readProjects (nil for every project), and
+// whose every item runs within deadline, measured on parameters' bound clock.
+func (s *server) newMeaningQueue(parameters searchParameters, arms []*meaningVectorArmKind, readProjects []string, deadline time.Time, identity string, cutItems map[*meaningVectorArmKind]*[meaningCandidatesItem + 1]meaningItemStatement) *meaningQueue {
 	q := &meaningQueue{
 		s: s, parameters: parameters, arms: arms, cutItems: cutItems,
 		window: searchSince, form: parameters.projectScope(),
-		readProjects: readProjects, noProject: noProject,
-		onePro: parameters.project != "", deadline: deadline, clock: parameters.boundClock(), identity: identity,
+		readProjects: readProjects,
+		onePro:       parameters.project != "", deadline: deadline, clock: parameters.boundClock(), identity: identity,
 		rows: map[*meaningVectorArmKind]*meaningArmRows{},
 	}
 	if parameters.until != nil {
@@ -760,8 +755,7 @@ func meaningUndo(ctx context.Context, conn meaningConn, savepoint string) error 
 
 // build makes the queue from the reach's slices, or with failed none at all, marked reach_failed:
 // a walk item for each walked slice, a cold walk for each cold issue, ask or message slice, an exact
-// item for each slice read exactly and for each issue, ask or message slice whose graph is missing,
-// and a read of the rows of no project for each arm that has one where the search reads them. A
+// item for each slice read exactly and for each issue, ask or message slice whose graph is missing. A
 // cold or missing document or comment slice is left out and marked. In a filtered search, each
 // document or comment slice not read exactly waits instead for its kind's one count pass, which
 // build queues and whose answer queues the slice's item (recordPass), once the search has taken
@@ -823,13 +817,6 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 			q.queueFirstSearches(arm, pass)
 		}
 	}
-	if q.noProject && !failed {
-		for _, arm := range q.arms {
-			if arm.none != nil {
-				q.queue(&meaningItem{kind: meaningNoneItem, arm: arm})
-			}
-		}
-	}
 	q.changed.Broadcast()
 }
 
@@ -848,7 +835,7 @@ func (q *meaningQueue) queue(item *meaningItem) {
 // cost is what item is expected to take, in milliseconds (meaningWalkCost and the costs beside it).
 func (q *meaningQueue) cost(item *meaningItem) float64 {
 	switch {
-	case item.kind == meaningNoneItem, item.kind == meaningCandidatesItem, !item.arm.exactWhenUnwalkable:
+	case item.kind == meaningCandidatesItem, !item.arm.exactWhenUnwalkable:
 		return math.MaxFloat64
 	case item.kind == meaningWalkItem && item.arm.graph.Key == "message":
 		return meaningMessageWalkCost
@@ -1372,7 +1359,7 @@ func (q *meaningQueue) settle(ctx context.Context, role meaningRole, item *meani
 // for an arm that reads such a slice exactly and the mark graph_held for one that leaves it out; a
 // short item for a walk that handed up fewer rows than its limit, of an arm that tests that; a
 // short item's exact rows in place of its walk's where its count found more rows than the walk
-// handed up; an exact read's rows; the rows of no project; and a candidate statement's answer. In
+// handed up; an exact read's rows; and a candidate statement's answer. In
 // a filtered search it keeps a pass's answer and queues its dependent slices' items (recordPass),
 // a code read's rows as its slice's walk rows, ranked by their Hamming distance as a walk's are,
 // and a filtered walk's rows with the mark filter_budget where they fall short (markFiltered).
@@ -1429,8 +1416,6 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 	case meaningExactItem:
 		rows.exact = append(rows.exact, read...)
 		rows.exactProjects = append(rows.exactProjects, item.project)
-	case meaningNoneItem:
-		rows.none = read
 	case meaningCodeItem:
 		rows.walks[item.project] = read
 	}
@@ -1443,8 +1428,8 @@ func meaningRowOrder(a, b meaningRow) int {
 }
 
 // merge, under q's lock once every item of round 1 has ended, queues each arm's candidate
-// statement: of each window the arm's items handed up it keeps one row, an exact read's or the read
-// of no project's over a walk's, since those carry the full distance; it keeps the walk rows of
+// statement: of each window the arm's items handed up it keeps one row, an exact read's over a
+// walk's, since it carries the full distance; it keeps the walk rows of
 // every slice nearest by their walk distance up to the arm's merge depth, and the exact rows up to
 // the arm's candidate limit, since no more of them can reach its answer. An arm whose items handed
 // up nothing answers no rows and runs no statement.
@@ -1458,19 +1443,18 @@ func (q *meaningQueue) merge() {
 		exact := slices.Clone(rows.exact)
 		slices.SortFunc(exact, meaningRowOrder)
 		exact = meaningRowsOnce(exact, nil)
-		none := meaningRowsOnce(rows.none, exact)
 		exact = exact[:min(len(exact), searchWindowCandidates)]
 		var walk []meaningRow
 		for _, walked := range rows.walks {
 			walk = append(walk, walked...)
 		}
 		slices.SortFunc(walk, meaningRowOrder)
-		walk = meaningRowsOnce(walk, slices.Concat(rows.exact, rows.none))
+		walk = meaningRowsOnce(walk, rows.exact)
 		walk = walk[:min(len(walk), q.mergeDepth(arm))]
-		if len(walk)+len(exact)+len(none) == 0 {
+		if len(walk)+len(exact) == 0 {
 			continue
 		}
-		q.queue(&meaningItem{kind: meaningCandidatesItem, arm: arm, own: q.candidateArguments(arm, walk, exact, none)})
+		q.queue(&meaningItem{kind: meaningCandidatesItem, arm: arm, own: q.candidateArguments(walk, exact)})
 	}
 }
 
@@ -1487,14 +1471,13 @@ func meaningRowsOnce(rows, taken []meaningRow) []meaningRow {
 	})
 }
 
-// candidateArguments is what arm's candidate statement binds after searchMeaningQueryArguments'
+// candidateArguments is what an arm's candidate statement binds after searchMeaningQueryArguments'
 // own (meaningItemArm.statement): at the present the kept walk rows' projects, ids and owners, the
-// projects they come from, the kept exact rows' projects, ids, owners and distances, and for an arm
-// with a read of the rows of no project those rows as jsonb; at a cut the kept walk rows' objects
-// as jsonb, and every other kept row's.
-func (q *meaningQueue) candidateArguments(arm *meaningVectorArmKind, walk, exact, none []meaningRow) []any {
+// projects they come from, and the kept exact rows' projects, ids, owners and distances; at a cut
+// the kept walk rows' objects as jsonb, and every other kept row's.
+func (q *meaningQueue) candidateArguments(walk, exact []meaningRow) []any {
 	if q.cutItems != nil {
-		return []any{meaningRawRows(walk), meaningRawRows(slices.Concat(exact, none))}
+		return []any{meaningRawRows(walk), meaningRawRows(exact)}
 	}
 	walkProjects, walkIDs, walkOwners := make([]string, len(walk)), make([]string, len(walk)), make([]string, len(walk))
 	for index, row := range walk {
@@ -1506,11 +1489,7 @@ func (q *meaningQueue) candidateArguments(arm *meaningVectorArmKind, walk, exact
 	for index, row := range exact {
 		exactProjects[index], exactIDs[index], exactOwners[index], distances[index] = row.project, row.ID, row.Owner, row.Distance
 	}
-	arguments := []any{walkProjects, walkIDs, walkOwners, append([]string{}, projects...), exactProjects, exactIDs, exactOwners, distances}
-	if arm.none != nil {
-		arguments = append(arguments, meaningRawRows(none))
-	}
-	return arguments
+	return []any{walkProjects, walkIDs, walkOwners, append([]string{}, projects...), exactProjects, exactIDs, exactOwners, distances}
 }
 
 // meaningRawRows is rows' objects as one jsonb array.
@@ -1539,13 +1518,12 @@ func (q *meaningQueue) answers(arms []*meaningVectorArmKind) []any {
 }
 
 // reach is how the queue's arms reached the search's projects, as the page's own-window legs read
-// it (meaningVectorReached): each arm's walked slices whose rows its merge read, the slices it read
-// exactly, and whether it read the rows of no project. The page's gate is true: each walk checked
-// its own graph (meaningGraphCheckSQL).
+// it (meaningVectorReached): each arm's walked slices whose rows its merge read, and the slices it
+// read exactly. The page's gate is true: each walk checked its own graph (meaningGraphCheckSQL).
 func (q *meaningQueue) reach() meaningVectorReach {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	reach := meaningVectorReach{walked: map[int][]string{}, exact: map[int][]string{}, noProject: q.noProject && !q.reachFailed}
+	reach := meaningVectorReach{walked: map[int][]string{}, exact: map[int][]string{}}
 	for arm, rows := range q.rows {
 		for _, project := range slices.Sorted(maps.Keys(rows.walks)) {
 			reach.walked[arm.search] = append(reach.walked[arm.search], project)

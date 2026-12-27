@@ -86,7 +86,7 @@ func graphs(t *testing.T, database *store.Store) {
 // graph's hnsw.ef_search and sorts off (meaningQueue.runItem).
 func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchParameters, arm *meaningVectorArmKind, kind meaningItemKind, project string) (explaintest.Statement, []string) {
 	t.Helper()
-	q := w.served.newMeaningQueue(parameters, []*meaningVectorArmKind{arm}, nil, false,
+	q := w.served.newMeaningQueue(parameters, []*meaningVectorArmKind{arm}, nil,
 		parameters.boundClock().Now().Add(searchStatementBound), w.embedder.Identity(), nil)
 	q.setVector(t.Context(), queryVector())
 	item := &meaningItem{kind: kind, arm: arm, project: project}
@@ -185,7 +185,8 @@ func (w *vectorArmWorld) markedAnswer(t *testing.T, target string, answer uninde
 // recorded resident, on a server that reads no slice exactly (forceMeaningVectorWalk): each
 // document and comment slice is cold and left out, so they find neither (searchOwnWindowLegs reads
 // the windows of keyword candidates alone) and are marked meaning_partial, and still name +vectors,
-// since the queue ran.
+// since the queue ran. A search narrowed by an author or a date finds both without a graph: its
+// count pass reads the few windows that pass the filter exactly.
 func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 	t.Parallel()
 	const project = "VARM"
@@ -195,20 +196,27 @@ func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 	v1 := func(query url.Values) string { return "/api/v1/search/results?" + query.Encode() }
 	v2 := func(query url.Values) string { return "/api/v2/search-results?" + query.Encode() }
 	several := []string{project, "OTHER"}
-	rows := []struct{ name, target, shape string }{
-		{"every project", v1(url.Values{"q": {searchAtCutQuery}}), searchShapeMeaningEvery},
-		{"one project, the fill done", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}}), searchShapeMeaningScoped},
-		{"one project, narrowed by an author", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}, "author": {"alice"}}), searchShapeMeaningJoined},
-		{"several projects", v2(url.Values{"q": {searchAtCutQuery}, "project": several}), searchShapeMeaningScoped},
-		{"one project to a date window's end", v2(url.Values{"q": {searchAtCutQuery}, "project": {project}, "to": {end}}), searchShapeMeaningJoined},
-		{"comments and documents alone", v1(url.Values{"q": {searchAtCutQuery}, "kind": {"comment", "document"}}), searchShapeMeaningEvery},
+	rows := []struct {
+		name, target, shape string
+		filtered            bool
+	}{
+		{"every project", v1(url.Values{"q": {searchAtCutQuery}}), searchShapeMeaningEvery, false},
+		{"one project, the fill done", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}}), searchShapeMeaningScoped, false},
+		{"one project, narrowed by an author", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}, "author": {"alice"}}), searchShapeMeaningJoined, true},
+		{"several projects", v2(url.Values{"q": {searchAtCutQuery}, "project": several}), searchShapeMeaningScoped, false},
+		{"one project to a date window's end", v2(url.Values{"q": {searchAtCutQuery}, "project": {project}, "to": {end}}), searchShapeMeaningJoined, true},
+		{"comments and documents alone", v1(url.Values{"q": {searchAtCutQuery}, "kind": {"comment", "document"}}), searchShapeMeaningEvery, false},
 	}
 	for _, row := range rows {
-		want := row.shape + searchShapeVectors
+		wantShape, wantMark := row.shape+searchShapeVectors, contracts.SearchDegradedMeaningPartial
+		var wantComments, wantDocuments []string
+		if row.filtered {
+			wantComments, wantDocuments, wantMark = []string{w.comment}, []string{w.document}, ""
+		}
 		comments, documents, shape, degraded := w.meaningMarked(t, row.target)
-		if len(comments) != 0 || len(documents) != 0 || shape != want || degraded != contracts.SearchDegradedMeaningPartial {
-			t.Fatalf("control: %s with no resident graph answered the comments %v and documents %v with shape %q marked %q, want none, %q and meaning_partial",
-				row.target, comments, documents, shape, degraded, want)
+		if !slices.Equal(comments, wantComments) || !slices.Equal(documents, wantDocuments) || shape != wantShape || degraded != wantMark {
+			t.Fatalf("control: %s with no resident graph answered the comments %v and documents %v with shape %q marked %q, want %v, %v, %q and %q",
+				row.target, comments, documents, shape, degraded, wantComments, wantDocuments, wantShape, wantMark)
 		}
 	}
 	w.prewarm(t, project)
@@ -360,39 +368,6 @@ func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T)
 	}
 }
 
-// inNoProjectRead is statement with old in arm's read of its rows of no project (<name>_none, its
-// none item's) written as new. Each arm with such a read writes it in the same text, so a control of
-// one arm's read changes it there and not another arm's. It fails t unless the statement holds that
-// read once and the read holds old once.
-func inNoProjectRead(t *testing.T, statement string, arm *meaningVectorArmKind, old, new string) string {
-	t.Helper()
-	opener := arm.name + "_none as materialized ("
-	if held := strings.Count(statement, opener); held != 1 {
-		t.Fatalf("the statement opens %s's read of no project %d times, want 1", arm.name, held)
-	}
-	start := strings.Index(statement, opener)
-	end := strings.Index(statement[start:], "\n),\n")
-	if end < 0 {
-		t.Fatalf("%s's read of no project does not end", arm.name)
-	}
-	read := statement[start : start+end]
-	if held := strings.Count(read, old); held != 1 {
-		t.Fatalf("%s's read of no project holds %q %d times, want 1", arm.name, old, held)
-	}
-	return statement[:start] + strings.Replace(read, old, new, 1) + statement[start+end:]
-}
-
-// inNoProjectItem is a rewrite of the queue's item statements (server.meaningItemRewrite) that
-// plants inNoProjectRead's change in arm's none item and leaves every other item as it is.
-func inNoProjectItem(t *testing.T, arm *meaningVectorArmKind, old, new string) func(string) string {
-	return func(statement string) string {
-		if !strings.HasPrefix(statement, "/* meaning "+meaningItemMarker[meaningNoneItem]+" "+arm.graph.Key+" ") {
-			return statement
-		}
-		return inNoProjectRead(t, statement, arm, old, new)
-	}
-}
-
 // TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning holds the own-window legs to
 // giving a keyword candidate of a walked project the meaning of its own windows exactly where its
 // kind's vector arm cannot find it (searchOwnWindowLegs), and to one meaning row for it either way.
@@ -529,20 +504,12 @@ func TestAVectorArmLeavesOutADeletedDocument(t *testing.T) {
 	}
 }
 
-// TestAMeaningSearchOfEveryProjectFindsNoDirectPost holds the comment arm's read of the comments of
-// no project (meaningVectorCommentArm's none) to leaving out a direct post: a comments row with
-// neither an issue nor a document, which a later release writes for each message it moves into a
-// comment (INFRA-9373's release 1), and which this build may serve beside that release while it
-// rolls out. The post's windows are the nearest the query of any, and the reader is open, so the
-// post passes the owner rule of a row on no file (access.OwnedRowClause: a conversation that names
-// no party passes an open viewer while no project is private). The post holds the no-project
-// fixture's word and not the query's, so no keyword arm reaches it and the meaning arm is the one
-// path the search can find it by.
-//
-// Two controls. A comment on a conversation's file, a document of no project, is still found by the
-// same search, so the read keeps the comments of no project that have an owner. And the same search
-// with the read's test that the comment has a document taken out finds the post, so the post passes
-// every other test of the read for this reader, and that test is what keeps it out.
+// TestAMeaningSearchOfEveryProjectFindsNoDirectPost holds a meaning search of every project to
+// leaving out a direct post: a comments row with neither an issue nor a document, which a later
+// release writes and which this build may serve beside that release while it rolls out. The post's
+// windows are the nearest the query of any, the reader is open, and the post holds none of the
+// query's words, so the meaning arm is the one path the search could find it by. The control is the
+// world's comment, farther from the query, which the same search finds by meaning alone.
 func TestAMeaningSearchOfEveryProjectFindsNoDirectPost(t *testing.T) {
 	t.Parallel()
 	const project = "VDPO"
@@ -558,39 +525,17 @@ func TestAMeaningSearchOfEveryProjectFindsNoDirectPost(t *testing.T) {
 	const post = "00000000-0000-4000-8000-000000000931"
 	seedExec(t, w.database, "a direct post: a comment of no issue and no document",
 		`insert into comments (id, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Zebraquill wording here.')`, post)
-	file := seedConversationFileComment(t, w.database)
-	for _, seed := range []struct {
-		comment    string
-		similarity float64
-		windows    int
-	}{{post, 0.99, 3}, {file, 0.97, 1}} {
-		seedExec(t, w.database, "embed the comment of no project "+seed.comment+", nearer the query than every readable window",
-			`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers)
-			 select 'comment_block', 'comment/' || $1 || '#b1~' || g, 'Zebraquill wording here.', 'h', 'h', $2::vector, $3, now(), array['b1']
-			   from generate_series(1, $4::int) g`, seed.comment, embed.Literal(angledVector(seed.similarity, 5)), w.embedder.Identity(), seed.windows)
-	}
+	seedExec(t, w.database, "embed the direct post nearer the query than every readable window",
+		`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers)
+		 select 'comment_block', 'comment/' || $1 || '#b1~' || g, 'Zebraquill wording here.', 'h', 'h', $2::vector, $3, now(), array['b1']
+		   from generate_series(1, 3) g`, post, embed.Literal(angledVector(0.99, 5)), w.embedder.Identity())
 	reader := model.Viewer{Open: true, Sees: []string{project}}
 	answer := twinRead(t, w.database, w, reader, "", nil)
-	if !slices.Contains(answer.items, "comment/"+file) {
-		t.Errorf("control: a search of every project answered %v, without the comment %s on a conversation's file, a document of no project", answer.items, file)
+	if !slices.Contains(answer.items, "comment/"+w.comment) {
+		t.Errorf("control: a search of every project answered %v, without the comment %s", answer.items, w.comment)
 	}
 	if slices.Contains(answer.items, "comment/"+post) {
 		t.Errorf("a search of every project answered the direct post %s, a comment of no issue and no document, among %v", post, answer.items)
-	}
-	// Control: the read without its test that the comment has a document.
-	where := meaningVectorCommentArm.none.where(searchParam(searchMeaningSeenParam))
-	unguarded := strings.Replace(where, "c.artifact_id is not null and ", "", 1)
-	without := func(statement string) string {
-		if !strings.HasPrefix(statement, "/* meaning "+meaningItemMarker[meaningNoneItem]+" comment ") {
-			return statement
-		}
-		if count := strings.Count(statement, where); count != 1 {
-			t.Fatalf("control: the no-project item holds the read's tests %d times, want 1", count)
-		}
-		return strings.Replace(statement, where, unguarded, 1)
-	}
-	if unread := twinRead(t, w.database, w, reader, "", without); !slices.Contains(unread.items, "comment/"+post) {
-		t.Errorf("control: without the read's test that a comment has a document the search answered %v, without the direct post %s, so the post fails another test and the check reads nothing", unread.items, post)
 	}
 }
 

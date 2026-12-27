@@ -750,7 +750,7 @@ func presentQueueArguments(t testing.TB, ctx context.Context, served *server, da
 	}
 	var queue *meaningQueue
 	if arms := meaningQueueArms(parameters, served.deps.MeaningVectors != nil, filled); len(arms) > 0 {
-		queue = served.newMeaningQueue(parameters, arms, meaningVectorReadProjects(parameters), meaningVectorReadsNoProject(parameters),
+		queue = served.newMeaningQueue(parameters, arms, meaningVectorReadProjects(parameters),
 			parameters.boundClock().Now().Add(searchStatementBound), identity, nil)
 		if err := queue.join(ctx, tx, vector); err != nil {
 			t.Fatalf("run the meaning queue of %q: %v", parameters.text, err)

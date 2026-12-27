@@ -496,7 +496,6 @@ A recount by hand leaves `relists` and `relisted_word` as they are, so they coun
 The walk names each such project it fills, with both: as it begins, in one line `dispatch: the search word counts walk recounts a project that a statement listed again for a count it found wrong` for each listed project whose `relists` is above 0, and at its end in its `dispatch: the search word counts walk finished` line, as `relisted`.
 `api.RunSearchWordCountsFill` walks under the lease `search-word-counts-fill` whenever a project is listed and the search items fill is done, looking every minute.
 On its first look that finds no project listed, at its start and again after each look that found one listed, it logs `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` with `relists`, the sum of every project's `relists` (`Store.SearchWordCountsRelists`), so that one line says both that every project is filled and whether a statement has ever relisted one.
-The term picker reads the nodes reserved for their author live, through `graph_nodes_hidden`, the partial index of the nodes whose visibility is not `project` (migration `20261207023303`).
 
 **The file text table holds the text of each uploaded file's latest version.**
 Migration `20261224024523_file_text` creates `file_text`, one row for each artifact of kind `file` that an issue or a project owns and that has a version, keyed by the artifact with a foreign key that its delete cascades to.
@@ -662,7 +661,7 @@ Migration `0072` still builds `embeddings_cosine` on a new database, and is not 
 
 **`embeddings_cosine` is retired.**
 It is the HNSW graph of the vectors of every kind in `embeddings`, which migration `0072` builds.
-No statement of this release reads it: the issue, ask and message meaning arms read `meaning_vectors`, or `embeddings` exactly ([Meaning vectors](#meaning-vectors)); no meaning statement holds a comment or document arm over `embeddings`'s graphs, since a search at a past time finds those kinds by their words alone ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md)) and a search of the present reads them from `meaning_vectors` ("The meaning queue"), the comments of no project exactly from `embeddings`, in an order no index serves.
+No statement of this release reads it: the issue, ask and message meaning arms read `meaning_vectors`, or `embeddings` exactly ([Meaning vectors](#meaning-vectors)); no meaning statement holds a comment or document arm over `embeddings`'s graphs, since a search at a past time finds those kinds by their words alone ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md)) and a search of the present reads them from `meaning_vectors` ("The meaning queue").
 Once it is dropped, those three per-kind graphs are the only HNSW indexes of `embeddings`.
 
 The release that drops it deploys in this order:
@@ -830,7 +829,7 @@ The runs, their scripts and logs: `gs://theorem-build-io/out/INFRA-8556/r5-recal
 
 The default partition can hold multiple projects and has no HNSW graph; no search arm walks it: a slice of a project whose rows are there is read exactly where it is within its kind's exact-read bound, and where it is larger, read exactly by the issue, ask and message arms and left out, marked `meaning_partial` with the cause `graph_missing`, by the document and comment arms (`store.MeaningReachMissing`).
 The searchable document, comment, message and ask block kinds are registered as resolved kinds in `refs/visibility.go`; `graphstore/author.go`'s `CheckVisibilityAdmitted` does not admit author-only visibility for them.
-Each graph kind lists the visibilities its graph leaves out (`store.MeaningGraphKind.LeavesOut`, none today), and `api.TestNoMeaningGraphKindAdmitsAVisibilityItsGraphDoesNotLeaveOut` fails where the store admits, for a node kind a graph serves, a visibility other than `project` that the graph does not leave out.
+A server refuses to start where the store admits, for a node kind that a graph or the word counts hold, a visibility other than `project` (`api.indexesSplittingReaders`).
 
 The background fill walks existing embeddings in key order and records its cursor in `meaning_vectors_fill`.
 It locks no source row: a row lock marks the tuple and clears its page's all-frozen bit, which the next vacuum of `embeddings` would then read again.
@@ -998,7 +997,6 @@ Each slice is one item, or none:
 - A short read, after an issue, ask or message walk that handed up fewer rows than its depth: a count of the rows that pass the walk's tests, at most one more than the walk handed up, which reads no vector, and where it finds more, the slice's exact read in the walk's place.
   The document and comment arms keep a short walk's rows: at ten times, a whole-slice read sorts tens of millions of copies.
 
-- For a search that names no project, the read of the rows of no project, the asks and comments on an agent conversation's file, exactly from `embeddings`, their owner's rule tested before the read's limit.
 
 A slice whose graph is cold or missing is walked within a budget, read exactly or left out ("A cold or missing graph", below).
 Once every item has ended, Go merges each kind's walks by their walk distance and keeps D of them, 400 issues, ask parts or message blocks and 3,000 document or comment blocks, or the one-project depth, and keeps the exact reads' rows up to the arm's 1,000 candidates; one candidate statement for each kind then reads the kept walk rows by key in their own partitions for their full distance and projects the arm's rows, which the page statement binds as jsonb (`meaningQueue.merge`, `meaningArmsBoundSQL`).

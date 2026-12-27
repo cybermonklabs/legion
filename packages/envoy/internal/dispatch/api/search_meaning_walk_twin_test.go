@@ -562,8 +562,7 @@ func walkTwinHiddenFilled(t testing.TB, base storetest.Filled) storetest.Filled 
 
 // writeWalkTwinHiddenRows writes, as alice, walkTwinHiddenPassing issues, documents and comments
 // and walkTwinItems answered questions and messages in PRIV, which the readers may not read, each
-// nearer the query than any readable row, and a comment of no project on another session's
-// conversation file, whose windows are nearer still. It answers each as "<kind> <id>".
+// nearer the query than any readable row. It answers each as "<kind> <id>".
 func writeWalkTwinHiddenRows(t testing.TB, handler http.Handler, database *store.Store, deps Deps, served *server) []string {
 	t.Helper()
 	var host string
@@ -587,13 +586,8 @@ func writeWalkTwinHiddenRows(t testing.TB, handler http.Handler, database *store
 		hidden = append(hidden, "comment "+comment)
 	}
 	settleWalkTwin(t, served, deps, database)
-	file := seedConversationFileComment(t, database)
-	seedExec(t, database, "embed the conversation file's comment, nearer the query than every readable window",
-		`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers)
-		 select 'comment_block', 'comment/' || $1 || '#b1~' || g, 'Concealed wording.', 'h', 'h', $2::vector, $3, now(), array['b1']
-		   from generate_series(1, $4::int) g`, file, embed.Literal(angledVector(0.99, 5)), walkTwinEmbedder{}.Identity(), searchWindowCandidates+1)
 	appendWalkTwinSharedHidden(t, database)
-	return append(hidden, "comment "+file)
+	return hidden
 }
 
 // walkTwinAnswer is one meaning answer as the walk-twin checks compare it: exact must equal the

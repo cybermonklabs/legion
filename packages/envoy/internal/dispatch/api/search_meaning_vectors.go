@@ -31,9 +31,7 @@ import (
 // before the limit at hnsw.max_scan_tuples 1, marked filter_budget where the walk comes back short
 // of what the pass proved (meaningFilteredSQL, meaningQueue.markFiltered). Neither arm reads a
 // whole large slice exactly or a short walk's slice again (exactWhenUnwalkable, exactWhenShort): at
-// ten times a whole-slice read sorts tens of millions of copies. A comment of no project, one on an
-// agent conversation's file, has no copy in any partition: a search of every project reads such
-// comments exactly from embeddings, its owner rule tested before any limit.
+// ten times a whole-slice read sorts tens of millions of copies.
 //
 // Each item joins each window to its owner, its source embeddings row and q inside its read, so a
 // window the reader may not see, one whose owner is in another project than the partition's (a move
@@ -76,9 +74,6 @@ var (
 	meaningVectorCommentArm = meaningVectorArmKind{
 		name: "meaning_comment", kind: refs.ItemComment.WindowKind(), search: searchCommentKind,
 		graph: meaningGraphKind("comment"), relations: []string{"comments", "issues", "artifacts", "projects", "session_projects_filled"},
-		noneColumns: []meaningColumn{{"issue_key", "text"}, {"artifact_id", "uuid"}, {"anchor", "jsonb"}, {"id", "uuid"},
-			{"window_id", "text"}, {"covers", "text[]"}, {"issue_title", "text"}, {"issue_status", "text"},
-			{"owner_project", "text"}, {"owner_slug", "text"}, {"owner_name", "text"}, {"updated_at", "timestamptz"}},
 		selection: `c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, c.created_at) as updated_at`,
 		reads:    meaningVectorCommentReads,
@@ -88,25 +83,6 @@ var (
 			return searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window)
 		},
 		projection: searchMeaningCommentJoinedProjection + ",\n",
-		none: &meaningVectorNoProjectRead{
-			reads: `
-    join lateral (select * from comments c where c.id = ` + windowItemUUID + ` limit 1) c on true
-    left join lateral (select * from issues i where i.key = c.issue_key limit 1) i on true
-    left join lateral (select * from artifacts a where a.id = c.artifact_id limit 1) a on true
-    left join lateral (select * from projects p where p.key = a.project_key limit 1) p on true`,
-			// A comment of no project is one on a document of none, a file of an agent's
-			// conversation. c.artifact_id is not null leaves out a direct post, a comment of no issue
-			// and no document, which a later release writes once it drops comments_one_owner and which
-			// this build may serve beside it. a.project_key is null alone does not: such a comment
-			// joins no artifact, and the null row's project_key is null too, so the owner rule would
-			// read the post as a conversation that names no party, which an open reader passes.
-			where: func(credential string) string {
-				return `c.deleted_at is null and c.issue_key is null and c.artifact_id is not null and a.project_key is null
-     and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
-     and ` + refs.VisibleKind("comment", "c.id::text", credential) + `
-     and ` + searchOwnWindowComment.blocksSeen("e", "c", credential)
-			},
-		},
 		rowsJoins: `
           left join lateral (select s.search from search_items s where s.kind = 'comment' and s.id = c.id::text limit 1) s on true`,
 		rowsCounted: `count(e.covers) + count(i.updated_at) + count(a.slug) + count(p.key) + count(s.search)`,
@@ -222,18 +198,6 @@ func meaningVectorArmFinds(own searchOwnWindowKind, arm *meaningVectorArmKind, p
                               and ` + own.blocksSeen("e", own.blockRow, credential)
 }
 
-// meaningVectorNoProjectFinds is meaningVectorArmFinds for a leg's row l of no project, which the
-// arm reads from embeddings (meaningVectorNoProjectRead): l holds a window of the search's model
-// whose source holds the vector of its current text and whose blocks the reader may see. The leg's
-// keyword read tested l's owner rule already.
-func meaningVectorNoProjectFinds(own searchOwnWindowKind, credential string) string {
-	return `select from embeddings e
-                            where e.kind = '` + own.windowKind + `' and split_part(e.id, '#', 1) = ` + own.ownerKey + `
-                              and e.embedding is not null and e.model = $11
-                              and ` + meaningVectorTestNeutral("e.embedded_hash = e.content_hash") + `
-                              and ` + own.blocksSeen("e", own.blockRow, credential)
-}
-
 // meaningVectorRowsSQL reads, for the next $4 windows of arm's kind after the window $3 of the
 // partition of the project at $1, every row a search with the arms reads for each window beside the
 // partition: the window's source embeddings row, the owner's rows, the owner's graph_nodes row and
@@ -257,7 +221,7 @@ select (select count(*) from v), (select max(v.id) from v), (select ` + arm.rows
 
 // with is r, the reach of the issue, ask and message arms read before the fill, beside the meaning
 // queue's reach of the document and comment arms (meaningQueue.reach): the two reach disjoint kinds,
-// and what the page binds is their union, the rows of no project read where either reads them.
+// and what the page binds is their union.
 func (r meaningVectorReach) with(forms meaningVectorReach) meaningVectorReach {
 	union := func(own, theirs map[int][]string) map[int][]string {
 		if len(theirs) == 0 {
@@ -272,7 +236,7 @@ func (r meaningVectorReach) with(forms meaningVectorReach) meaningVectorReach {
 	}
 	return meaningVectorReach{
 		walked: union(r.walked, forms.walked), exact: union(r.exact, forms.exact), skipped: union(r.skipped, forms.skipped),
-		noProject: r.noProject || forms.noProject, failed: r.failed || forms.failed,
+		failed: r.failed || forms.failed,
 	}
 }
 
@@ -288,12 +252,12 @@ func (s *server) meaningVectorsMayRun(parameters searchParameters) bool {
 // meaningVectorReachColumns is the typed columns of what the arms reach, at the parameters p places
 // them, that the page statement's meaning_vector_graphs names (meaningArmsBoundSQL): for each arm in
 // meaningVectorArmKinds' order its walked projects and its exact projects, which the own-window legs
-// read (meaningVectorReached), then whether the rows of no project are read.
+// read (meaningVectorReached).
 func meaningVectorReachColumns(p meaningVectorParams) []string {
 	var columns []string
 	for _, arm := range meaningVectorArmKinds {
 		columns = append(columns, searchParam(p.walked(arm))+"::text[] as "+arm.name+"_walked",
 			searchParam(p.exact(arm))+"::text[] as "+arm.name+"_exact")
 	}
-	return append(columns, searchParam(p.noProject())+"::boolean as no_project")
+	return columns
 }

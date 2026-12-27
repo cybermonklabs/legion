@@ -676,12 +676,12 @@ func writeSearchMeaningForms(texts *searchMeaningForms, k searchKinds, exclude s
 		if binds == searchMeaningBindsForms {
 			armsBound, inline = meaningVectorFormArms, searchMeaningKindArms(seen, form.scope, form.window, meaningKinds, vectors)
 		}
-		bound := meaningArmsBoundSQL(vectors, vectors.noProject()+1, armsBound)
+		bound := meaningArmsBoundSQL(vectors, vectors.next(), armsBound)
 		page := searchBM25MeaningPage(form.projects, form.window, k, k, exclude, p.withVectors(missing), missing)
 		*form.text = opener + bound + inline + page
 		// A page that holds no arm and no own-window leg reads none of the meaning leg's three ($9 to
 		// $11), which PostgreSQL then cannot type; the page binds those null (searchMeaningPageUnread).
-		if unread := searchParamsUnread(*form.text, vectors.noProject()+1+len(armsBound)); len(unread) > 0 {
+		if unread := searchParamsUnread(*form.text, vectors.next()+len(armsBound)); len(unread) > 0 {
 			*form.text = opener + bound + strings.TrimSuffix(meaningArmsUnreadSQL(unread), "\n") + ",\n" + inline + page
 			searchMeaningPageUnread.Store(*form.text, unread)
 		}
@@ -711,7 +711,9 @@ func searchParam(number int) string {
 }
 
 var (
-	searchRowKinds   = refs.KindsOf("issue", "artifact", string(refs.ItemAsk), string(refs.ItemComment), string(refs.ItemMessage))
+	searchRowNodeKinds = []string{"issue", "artifact", string(refs.ItemAsk), string(refs.ItemComment), string(refs.ItemMessage)}
+
+	searchRowKinds   = refs.KindsOf(searchRowNodeKinds...)
 	searchBlockKinds = refs.KindsOf(refs.BlockNodeKind, refs.ItemAsk.BlockKind(), refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind())
 )
 
@@ -1249,9 +1251,6 @@ func searchOwnWindowLegs(kinds searchKinds, seen, vectorParams int, extra ...str
 		if arm := meaningVectorArmOf[own.kind]; vectorParams != 0 && arm != nil {
 			p := meaningVectorParams{first: vectorParams}
 			found = "(" + meaningVectorReached(arm, own.project, p) + " and exists (" + meaningVectorArmFinds(own, arm, p, credential) + "))"
-			if arm.none != nil {
-				found = "(" + found + "\n                     or (" + meaningVectorNoProjectReached(own.project, p) + " and exists (" + meaningVectorNoProjectFinds(own, credential) + ")))"
-			}
 		}
 		legs.WriteString(searchOwnWindowLeg(own, credential, found, extra))
 		names.WriteString("\n  union all select * from " + searchOwnWindowLegName(own))
@@ -2101,7 +2100,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 				scope = meaningOneProject
 			}
 			statement, cutUnread = searchAsOfMeaningBoundQuery(*parameters.versions, parameters.ranksFirstAtACut(), parameters.kinds)
-			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(reached), meaningVectorReadsNoProject(reached), deadline, identity,
+			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(reached), deadline, identity,
 				searchAsOfMeaningItems(searchAsOfLiteral(*parameters.versions), scope, labelsFilled, parameters.kinds))
 		}
 	} else {
@@ -2113,7 +2112,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 			if vectorsFilled {
 				statements = set.bound
 			}
-			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(parameters), meaningVectorReadsNoProject(parameters), deadline, identity, nil)
+			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(parameters), deadline, identity, nil)
 		}
 		several := parameters.projectScope() == searchSeveralProjects
 		filled := false

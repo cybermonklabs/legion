@@ -134,8 +134,7 @@ func armsTarget(route string, query url.Values) string {
 // in the same order, for a spread of searches: a small project, read exactly; a large one, whose
 // comments the arm walks through the partition's graph; one narrowed by an author (the joined
 // form); both projects named (a search of several projects, every project there is); a search
-// naming no project, which also reads the comments of no project; and a search of documents alone
-// and one of comments alone. Each runs twice, with two sets of words: once with conn 0 held off the
+// naming no project; and a search of documents alone and one of comments alone. Each runs twice, with two sets of words: once with conn 0 held off the
 // shared queue, and once with conn 0 alone
 // (server.meaningArmsInline), the reference; the two answers, as runMeaningSearch scanned them,
 // must be equal. The world's comment and document share no word with the first words, so only the
@@ -397,7 +396,7 @@ func testColdBudgetDropRecordsTheFullCountAndABoundedSample(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	parameters := searchParameters{text: "cold queue", limit: searchDefaultLimit, clock: fake, viewer: everyProjectViewer}
 	q := served.newMeaningQueue(parameters, []*meaningVectorArmKind{meaningVectorIssueArm, meaningVectorAskArm, meaningVectorMessageArm},
-		nil, false, fake.Now().Add(time.Minute), "", nil)
+		nil, fake.Now().Add(time.Minute), "", nil)
 	q.started = fake.Now()
 	fake.Advance(time.Second + time.Nanosecond)
 	var dropped [][2]string

@@ -359,7 +359,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 	for _, cutArm := range searchAsOfCutArms(cut, scope, seen) {
 		present := cutArm.present
 		written[present.search] = cutArm.prelude + searchMeaningVectorArmAt(cutArm.arm, searchSince, searchMeaningSeenParam,
-			vectors.exact(present), vectors.noProject(), vectors)
+			vectors.exact(present), vectors)
 	}
 	arms := kinds | searchMeaningUnindexedKinds
 	graphs := ""
@@ -396,9 +396,7 @@ func searchAsOfMeaningItems(cut string, scope meaningProjectScope, labelled bool
 			seen: searchMeaningSeenParam, cut: cut, labelled: labelled, projected: cutArm.present.name, columns: cutArm.columns}
 		var statements [meaningCandidatesItem + 1]meaningItemStatement
 		for kind := range statements {
-			if meaningItemKind(kind) != meaningNoneItem || cutArm.arm.none != nil {
-				statements[kind] = arm.statement(meaningItemKind(kind))
-			}
+			statements[kind] = arm.statement(meaningItemKind(kind))
 		}
 		items[cutArm.present] = &statements
 	}
@@ -443,7 +441,7 @@ func searchAsOfCutArms(cut string, scope meaningProjectScope, seen int) [3]searc
 		`meaning_issue_candidates as (
   select * from meaning_issue_cut_candidates order by distance limit $7
 ),
-`+searchMeaningIssueProjection, "", searchAsOfIssueProject("t.item"))
+`+searchMeaningIssueProjection, searchAsOfIssueProject("t.item"))
 	askProject := " and " + searchAsOfAsksOfEveryProject
 	messageProject := project(searchAsOfIssueProject("m.issue_key"))
 	if scope == meaningOneProject {
@@ -463,7 +461,7 @@ func searchAsOfCutArms(cut string, scope meaningProjectScope, seen int) [3]searc
 			searchAsOfKeptIssues("ask", cut, `w.kept->>'issue_key' as issue_key, null::uuid as artifact_id, null::uuid as block_artifact_id,
          null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name`)+`,
-`+searchMeaningAskProjection, `(t.kept->>'project_key') is null`, `(t.kept->>'project_key')`)}
+`+searchMeaningAskProjection, `(t.kept->>'project_key')`)}
 	message := searchAsOfCutArm{present: meaningVectorMessageArm, columns: postColumns,
 		prelude: searchAsOfHiddenItems("meaning_message_hidden", "message", seen) + searchAsOfItemMap("meaning_message_items", "m.id",
 			`jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)`, `
@@ -474,11 +472,11 @@ func searchAsOfCutArms(cut string, scope meaningProjectScope, seen int) [3]searc
 		arm: searchAsOfArm(meaningVectorMessageArm, "meaning_message_cut", postSelection,
 			searchAsOfPostTest("meaning_message_items", "meaning_message_hidden", searchAsOfEntryIssueAtCut(cut)+searchAsOfPostFilters("messages", cut)),
 			searchAsOfKeptIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`)+`,
-`+searchMeaningMessageProjection, "", searchAsOfIssueProject(`(t.kept->>'issue_key')`))}
+`+searchMeaningMessageProjection, searchAsOfIssueProject(`(t.kept->>'issue_key')`))}
 	return [...]searchAsOfCutArm{issue, ask, message}
 }
 
-func searchAsOfArm(present *meaningVectorArmKind, name, selection, cutReads, projection, none, projectAtCut string) *meaningVectorArmKind {
+func searchAsOfArm(present *meaningVectorArmKind, name, selection, cutReads, projection, projectAtCut string) *meaningVectorArmKind {
 	k := &meaningVectorArmKind{
 		name: name, kind: present.kind, search: present.search, graph: present.graph,
 		exactWhenUnwalkable: present.exactWhenUnwalkable, exactWhenShort: present.exactWhenShort,
@@ -487,9 +485,6 @@ func searchAsOfArm(present *meaningVectorArmKind, name, selection, cutReads, pro
 		filters:  func(searchWindow) string { return "" },
 		atCut:    func(string, string) string { return "t.kept is not null" },
 		cutReads: cutReads, projection: projection, projectAtCut: projectAtCut,
-	}
-	if none != "" {
-		k.none = &meaningVectorNoProjectRead{where: func(string) string { return none }}
 	}
 	return k
 }

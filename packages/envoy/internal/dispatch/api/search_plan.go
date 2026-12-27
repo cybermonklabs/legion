@@ -52,7 +52,7 @@ type SearchPlan struct {
 	Items []SearchPlanItem
 }
 
-// SearchPlanItem is one item of a search's meaning queue: its kind (walk, exact, short, none or
+// SearchPlanItem is one item of a search's meaning queue: its kind (walk, exact, short or
 // candidates), its graph kind and project, the settings its batch sets before it as name = value,
 // its statement and arguments, and EXPLAIN (ANALYZE, FORMAT JSON) of it under those settings.
 type SearchPlanItem struct {
@@ -172,7 +172,7 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 	if !request.KeywordsOnly {
 		var queue *meaningQueue
 		if len(arms) > 0 {
-			queue = explaining.newMeaningQueue(parameters, arms, meaningVectorReadProjects(parameters), meaningVectorReadsNoProject(parameters), deadline, request.Embedder, nil)
+			queue = explaining.newMeaningQueue(parameters, arms, meaningVectorReadProjects(parameters), deadline, request.Embedder, nil)
 			queue.explain = true
 			if err := queue.join(ctx, tx, request.Vector); err != nil {
 				return SearchPlan{}, fmt.Errorf("explain a search: run its meaning queue: %w", err)

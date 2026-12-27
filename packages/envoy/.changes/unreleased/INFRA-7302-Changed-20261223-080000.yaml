@@ -19,8 +19,7 @@ body: |-
   leaves out a row that qualifies, or whose graph a rebuild swapped while the search read it, gives
   way to an exact read of that slice.
   Go merges each kind's walks, and one statement a kind reads the kept rows by key for their full
-  distance. Asks and comments of no project are read exactly from `embeddings`, under their
-  owner's rule, before the read's limit. An issue, ask or message slice whose graph is not built is
+  distance. An issue, ask or message slice whose graph is not built is
   read exactly, and one whose graph is built and not recorded warm is walked only within its share
   of the search's deadline and a cold budget of 1 s a search; a document or comment slice whose
   graph is cold, missing or swapped is left out, and the answer is marked

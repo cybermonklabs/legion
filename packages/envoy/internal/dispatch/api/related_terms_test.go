@@ -474,42 +474,6 @@ func requireQueuedIssue(t *testing.T, database *store.Store, key, lexeme string)
 	}
 }
 
-// TestRelatedTermsCountARowReservedForItsAuthorForItsAuthorAlone: a row whose node is reserved for
-// its author counts in its author's pick and in no other reader's. With "Quillwort survey"
-// reserved for alice, her pick counts "quillwort" at df 1 and bob's leaves the word out over one
-// item fewer; so it stays while a queue row names the issue.
-func TestRelatedTermsCountARowReservedForItsAuthorForItsAuthorAlone(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	handler, database, srv := relatedTermsServer(t)
-	createSuggestionProject(t, handler, "RESERVE")
-	reserved := createSearchIssue(t, handler, "RESERVE", "Quillwort survey", "")
-	createSearchIssue(t, handler, "RESERVE", "Harbour lantern rota", "")
-	drainSearchItems(t, ctx, database)
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		return reserveSearchItemNode(ctx, tx, "issue", reserved)
-	}); err != nil {
-		t.Fatalf("reserve %s's node for %s: %v", reserved, searchItemsAuthor.ID, err)
-	}
-	const text = "quillwort harbour"
-	requireAuthorAlone := func(when string) {
-		t.Helper()
-		author := pickIn(t, srv, "RESERVE", text, relatedExclusion{}, searchItemsAuthor, dropUnheldTerms)
-		reader := pickIn(t, srv, "RESERVE", text, relatedExclusion{}, searchItemsReader, dropUnheldTerms)
-		if term, ok := pickedTerm(author, "quillwort"); !ok || term.DF != 1 {
-			t.Errorf("%s, %s's pick = %+v, want 'quillwort' at df 1: the node is reserved for her", when, searchItemsAuthor.ID, author.Terms)
-		}
-		if _, ok := pickedTerm(reader, "quillwort"); ok || reader.Items != author.Items-1 {
-			t.Errorf("%s, %s's pick = %+v over %d items, want no 'quillwort' over one item fewer than %s's %d",
-				when, searchItemsReader.ID, reader.Terms, reader.Items, searchItemsAuthor.ID, author.Items)
-		}
-	}
-	requireAuthorAlone("with the issue as the worker wrote it")
-	seedExec(t, database, "a queue row naming the reserved issue",
-		`insert into search_items_queue (kind, item_id) values ('issue', $1)`, reserved)
-	requireAuthorAlone("with a queue row naming the issue")
-}
-
 // TestRelatedTermsAreTheKeptCountsLessTheCheckedIssuesRows: a pick counts each word as the kept
 // counts do, less the checked issue's own rows of search_items, over every item of the project. The
 // issue "Quixotic rollout plan" says "quixotic" on its row, its spec's and a comment's. A retitle

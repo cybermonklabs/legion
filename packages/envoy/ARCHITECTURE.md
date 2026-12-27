@@ -224,7 +224,7 @@ The three share one module, which pins their dependency versions, and one image;
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - The search word counts the term picker reads (`search_word_counts` and `search_word_projects`, migration `20261219040000`) are kept per project, and rest on three facts.
-  A row of a project is readable by exactly the readers of the project, apart from a node reserved for its author: `internal/dispatch/access/items.go` reduces each owned row, document and message to the project test, and no access is per document.
+  A row of a project is readable by exactly the readers of the project, apart from a node reserved for its author, which no kind of `search_items` takes: `internal/dispatch/access/items.go` reduces each owned row, document and message to the project test, and no access is per document.
   For each project that is not on the counts' not-filled list, the counts equal an aggregate of its `search_items` rows at every commit, since statement triggers on `search_items` keep them in the transaction of each statement that writes it, whichever build or step runs it.
   The counts follow a write when the search items worker takes it, and lag it until then: they only weigh the words a check searches by, so no answer names or returns an item from them.
   Every writer of `search_items` takes `lockSearchItemsQuery`, and none runs in a person's or an agent's write; so a change that adds an input of the read's filter, a rule that hides a row of a project from some of its readers, or a writer of those columns adds its queue row, the pick's live read of it, or the lock in the same pull request.
@@ -234,9 +234,9 @@ The three share one module, which pins their dependency versions, and one image;
   The related-item check's arms and its cross-project leg walk the same graphs, as items of a meaning queue, each on one connection of its own.
   With `DISPATCH_MEANING_VECTOR_ARMS` off, or until the meaning vector fill records itself done, the issue, ask and message arms read `embeddings` exactly and walk no graph.
   This rests on the fact the word counts rest on: a row of a project is readable by exactly the readers of the project, apart from a node reserved for its author, which no searchable kind takes; `TestEachItemClausePassesAProjectRowByItsProjectAlone` (`internal/dispatch/access`) fails an item clause that tests a row of a project by anything but its project.
-  A change that admits, for a node kind a graph serves, a visibility that splits a project's readers names that visibility in the graph's `LeavesOut`, with the column of `meaning_vectors` that keeps such rows out of the graph, in the same pull request.
-  Until it does, `api.Register` refuses to start the server and names each graph, node kind and visibility that splits a project's readers (`meaningGraphsSplittingReaders`, `internal/dispatch/api/meaning_graph_readers.go`); `TestNoMeaningGraphKindAdmitsAVisibilityItsGraphDoesNotLeaveOut` starts a server with such a visibility admitted and sees it refused.
-  The ask and comment arms read the windows of no project exactly, under their owner's rule, before their limit; an arm at a past time tests the cut inside its walk, before its limit.
+  A change that admits a visibility that splits a project's readers for a node kind that a graph or the word counts hold keeps such rows out of them in the same pull request.
+  Until it does, `api.Register` refuses to start the server and names each index, node kind and visibility that splits a project's readers (`indexesSplittingReaders`, `internal/dispatch/api/split_readers.go`).
+  An arm at a past time tests the cut inside its walk, before its limit.
 
 - Each Dispatch process has one extended-budget place for filtered meaning work, `filtered` in the API's `meaningSlots` (`internal/dispatch/api/server.go`); the search's own meaning queue bounds that work's time, and no other component or scheduler admits or runs it.
   A search of the present filtered by status, author or a written time, with a document or comment slice above its kind's exact-read bound, tries to take the place once, without waiting, before its first count pass, and that one try serves both kinds.

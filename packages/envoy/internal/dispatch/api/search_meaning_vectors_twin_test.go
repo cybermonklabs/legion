@@ -8,9 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -32,7 +29,7 @@ import (
 //   - The control leaves one hidden copy in the subject's graph, and the comparison must name it.
 
 // twinRead answers what reader reads from the meaning statement that binds every arm's rows, of a
-// search of project ("" for every project, which also reads the comments of no project) on database:
+// search of project ("" for every project) on database:
 // the queue runs as runMeaningSearch runs it, on the world's server, which walks every graph
 // recorded resident (forceMeaningVectorWalk), and database's every graph is recorded resident
 // first (markMeaningVectorGraphsResident), so the subject and its twin walk the same graphs. rewrite,
@@ -51,46 +48,6 @@ func twinRead(t *testing.T, database *store.Store, w *vectorArmWorld, reader mod
 	defer func() { w.served.meaningItemRewrite = nil }()
 	arguments := presentQueueArguments(t, ctx, w.served, database, parameters, statement, queryVector(), w.embedder.Identity())
 	return readStatementAnswer(t, ctx, database, statement, arguments, searchScanSettings(searchMeaningScan, searchStatementBound))
-}
-
-// twinPlan answers the executed plan of the comment arm's read of its rows of no project, its none
-// item, for reader on database, under the meaning scan's settings and the forced walk's, which offer
-// the planner every graph that could serve its order, with rewrite applied to the statement where it
-// is not nil.
-func twinPlan(t *testing.T, database *store.Store, w *vectorArmWorld, reader model.Viewer, rewrite func(string) string) string {
-	t.Helper()
-	ctx := context.Background()
-	parameters := searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, viewer: reader}
-	item, settings := w.meaningItemOf(t, parameters, &meaningVectorCommentArm, meaningNoneItem, "")
-	if rewrite != nil {
-		item.SQL = rewrite(item.SQL)
-	}
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for _, setting := range append(settings, "set local enable_sort = off", "set local enable_bitmapscan = off") {
-		if _, err := tx.Exec(ctx, setting); err != nil {
-			t.Fatal(err)
-		}
-	}
-	rows, err := tx.Query(ctx, "explain (analyze, costs off, timing off) "+item.SQL, item.Args...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var plan []string
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			t.Fatal(err)
-		}
-		plan = append(plan, line)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return strings.Join(plan, "\n")
 }
 
 // twinCopies is every live copy of the partitions of projects, by kind, id and vector, in order.
@@ -153,15 +110,10 @@ func (w *vectorArmWorld) hiddenComment(t *testing.T, windows int) string {
 //     walk on both sides alike.
 //   - "a comment added in a project the reader may not read": the subject writes it, embedded and
 //     copied into that project's partition and graph; the twin never holds it.
-//   - "a comment of no project the reader may not read": 1,001 windows, more than the arm reads
-//     (searchWindowCandidates), of a comment on another session's conversation file; the twin never
-//     holds it.
 //
 // Each has its control. The deletes' control puts one hidden copy back into the subject's
 // partition, as a hide that missed it would leave it, and the comparison must name the walked
-// copies. The no-project case's control tests the owner rule after the read's limit (the rule
-// dropped from the read, and the reader's hidden items removed from the answer afterwards), and
-// the readable comment the hidden windows then push out must make the answers differ.
+// copies.
 func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -233,87 +185,6 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 		if difference := twinDifference(twinRead(t, w.database, w, both, "", nil),
 			twinRead(t, twin, w, both, "", nil), "", ""); !strings.Contains(difference, "comment/"+added) {
 			t.Errorf("control: a reader of both projects reads %q of difference, want the added comment %s named", difference, added)
-		}
-	})
-	t.Run("a comment of no project the reader may not read", func(t *testing.T) {
-		t.Parallel()
-		w := newVectorArmWorld(t, "VTWE")
-		graphs(t, w.database)
-		w.prewarm(t, "VTWE")
-		reader := model.Viewer{Sees: []string{"VTWE"}}
-		walked := []string{"VTWE"}
-		awaitBackgroundWrites(t, w.served)
-		twin := storetest.Twin(t, w.database)
-		hidden := seedConversationFileComment(t, w.database)
-		windows := searchWindowCandidates + 1
-		seedExec(t, w.database, "embed the conversation file's comment, nearer the query than every readable window",
-			`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers)
-			 select 'comment_block', 'comment/' || $1 || '#b1~' || g, 'Zebraquill wording here.', 'h', 'h', $2::vector, $3, now(), array['b1']
-			   from generate_series(1, $4::int) g`, hidden, embed.Literal(angledVector(0.99, 5)), w.embedder.Identity(), windows)
-		subjectAnswer, twinAnswer := twinRead(t, w.database, w, reader, "", nil), twinRead(t, twin, w, reader, "", nil)
-		if difference := twinDifference(subjectAnswer, twinAnswer, twinCopies(t, w.database, walked), twinCopies(t, twin, walked)); difference != "" {
-			t.Errorf("with %d windows of a comment of no project the reader may not read, the reader's reading differs from the twin's: %s", windows, difference)
-		}
-		if !slices.Contains(subjectAnswer.items, "comment/"+w.comment) {
-			t.Fatalf("the reader read %v, without the readable comment %s, so this compares nothing", subjectAnswer.items, w.comment)
-		}
-		// Control: the reader's tests after the limit. The read of the comments of no project drops
-		// every test of the reader's access - the owner rule, the comment's node and its blocks'
-		// sight (meaningVectorCommentArm's no-project tests) - and the hidden comment is removed from
-		// the answer afterwards, as tests applied past the read's limit remove it; its windows take
-		// every place of the read first. Those tests are the none item's only read of the acting
-		// credential, which the item still binds, so the control keeps one test of it that is always
-		// true: a bound parameter no statement reads has no type, and PostgreSQL refuses it.
-		seen := searchParam(searchMeaningSeenParam)
-		tests := meaningVectorCommentArm.none.where(seen)
-		drop := func(statement string) string {
-			if !strings.HasPrefix(statement, "/* meaning "+meaningItemMarker[meaningNoneItem]+" comment ") {
-				return statement
-			}
-			if count := strings.Count(statement, tests); count != 1 {
-				t.Fatalf("control: the no-project item holds the read's access tests %d times, want 1", count)
-			}
-			return strings.Replace(statement, tests, "c.deleted_at is null and c.issue_key is null and c.artifact_id is not null and a.project_key is null"+
-				" and ("+seen+"::text is null or "+seen+"::text is not null)", 1)
-		}
-		// The read of the comments of no project is exact: it walks no graph of every project's
-		// vectors (embeddings_cosine; the issue, ask and message arms walk their own kinds' graphs,
-		// embeddings_cosine_<kind>). That graph is retired (store.RetiredIndexes), so no database a test
-		// opens holds it: this one builds it again, as a rollback's rebuild does, so the check reads a
-		// planner that could walk it. Its control orders the read by the bare distance, which the
-		// planner serves with embeddings_cosine under the walk's settings, an approximate walk that
-		// left out planted windows and made this control's outcome turn on the walk.
-		rebuildRetiredIndexes(t, w.database)
-		const shared = "using embeddings_cosine on embeddings"
-		if plan := twinPlan(t, w.database, w, reader, nil); strings.Contains(plan, shared) {
-			t.Errorf("the no-project read walks embeddings_cosine, the graph of every project's vectors:\n%s", plan)
-		}
-		exactOrder := "order by (e.embedding <=> $9::vector) + 0\n   " + searchWindowLimit
-		bare := func(statement string) string {
-			return inNoProjectRead(t, statement, &meaningVectorCommentArm, exactOrder, "order by e.embedding <=> $9::vector\n   "+searchWindowLimit)
-		}
-		if plan := twinPlan(t, w.database, w, reader, bare); !strings.Contains(plan, shared) {
-			t.Errorf("control: ordered by the bare distance the no-project read walks no embeddings_cosine, so the plan check reads nothing:\n%s", plan)
-		}
-		late := twinRead(t, w.database, w, reader, "", drop)
-		var reachable int
-		if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from embeddings e
-			join comments c on c.id = split_part(split_part(e.id, '#', 1), '/', 2)::uuid
-			left join artifacts a on a.id = c.artifact_id
-			where e.kind = 'comment_block' and e.project_key is null and e.embedding is not null and e.model = $1
-			  and e.embedded_hash = e.content_hash and c.deleted_at is null and c.issue_key is null and c.artifact_id is not null and a.project_key is null`,
-			w.embedder.Identity()).Scan(&reachable); err != nil {
-			t.Fatal(err)
-		}
-		if reachable < windows {
-			t.Fatalf("control: only %d windows of the comment of no project pass the read's own tests, want %d, so it cannot take the read's places", reachable, windows)
-		}
-		if !slices.Contains(late.items, "comment/"+hidden) {
-			t.Errorf("control: with the reader's tests after the limit the read answered %v, without the hidden comment %s", late.items, hidden)
-		}
-		late.items = slices.DeleteFunc(late.items, func(item string) bool { return item == "comment/"+hidden })
-		if slices.Contains(late.items, "comment/"+w.comment) {
-			t.Errorf("control: with the reader's tests after the limit the reader still read the readable comment %s among %v; the hidden windows did not take the read's places", w.comment, late.items)
 		}
 	})
 }

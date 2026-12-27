@@ -49,12 +49,12 @@ func (p meaningVectorParams) walked(arm *meaningVectorArmKind) int {
 	return p.first + 2*slices.Index(p.bound(), arm)
 }
 func (p meaningVectorParams) exact(arm *meaningVectorArmKind) int { return p.walked(arm) + 1 }
-func (p meaningVectorParams) noProject() int                      { return p.first + 2*len(p.bound()) }
+func (p meaningVectorParams) next() int                           { return p.first + 2*len(p.bound()) }
 
 // meaningVectorArmKind supplies one kind's owner joins, visibility and filters to the items of a
 // meaning queue (meaningItemArm.statement) and to the exact read a statement holds inline
 // (searchMeaningVectorArmAt), which binds the project arrays of the arms meaningVectorParams
-// places, and the no-project flag, where it places them.
+// places.
 type meaningVectorArmKind struct {
 	name, kind string
 	// search is the kind's place in searchIndexedKinds; a statement binds what the arm reaches at
@@ -66,7 +66,6 @@ type meaningVectorArmKind struct {
 	readable   string
 	filters    func(window searchWindow) string
 	projection string
-	none       *meaningVectorNoProjectRead
 	// exactWhenUnwalkable makes a meaning queue read a slice exactly where the arm would otherwise
 	// leave it out: with no graph a search may walk, or one held or moved since the reach read it
 	// (meaningQueue.build, meaningQueue.record). The arm then never leaves a project out, at the
@@ -86,8 +85,8 @@ type meaningVectorArmKind struct {
 	// project at the cut. Only an arm written at a cut (meaningVectorParams.cut, meaningItemArm.cut)
 	// reads it, inside each read before its limit.
 	atCut func(cut, credential string) string
-	// cutReads is joined after q in each read of an arm written at a cut, the walk, the count, the
-	// exact read and the read of no project, where the window's source row is e: the laterals that
+	// cutReads is joined after q in each read of an arm written at a cut, the walk, the count and
+	// the exact read, where the window's source row is e: the laterals that
 	// test the window's item at the cut once for each window, which atCut and selection read.
 	cutReads string
 	// projectAtCut is the project of a window's item at a cut, an expression over the window's
@@ -105,10 +104,6 @@ type meaningVectorArmKind struct {
 	// its column and operator class order the arm's walk item, and its bounds and depths, as the
 	// server tunes them (server.meaningGraphKinds), size its items in the meaning queue.
 	graph store.MeaningGraphKind
-	// noneColumns types the selection of the arm's read of the rows of no project (none), which a
-	// no-project item hands up as jsonb and the arm's candidate statement reads back; and an arm at
-	// a cut types its whole selection so, since every item at a cut hands up its rows as jsonb.
-	noneColumns []meaningColumn
 	// relations are the tables the arm's reads name beside meaning_vectors, embeddings and
 	// graph_nodes, which the first helper of a meaning queue locks before any item
 	// (meaningQueueLocks), so an item a lock wait ends on another connection runs there.
@@ -184,21 +179,6 @@ func meaningWalkVector(graph store.MeaningGraphKind, vector []float32) string {
 	return string(bits)
 }
 
-// meaningVectorNoProjectRead is a kind's exact read of its windows of no project, from embeddings
-// e, whose label (project_key) is null: reads joins the window's owner from e, and where holds
-// every test the owner must pass - that the row has an owner, and its owner rule for a row of no
-// project among them - so that a row the reader may not read takes no place in the read's limit.
-// The read orders by the distance plus 0, an expression no index serves: ordered by the bare
-// distance, the planner served it with embeddings_cosine, the HNSW graph of every project's
-// vectors, an approximate walk that returned 997 of 1,001 windows on
-// TestAHiddenRowChangesNoReadersMeaningResults's fixture and that rows of other projects could
-// steer. That graph is retired (store.RetiredIndexes) and a process drops it once it serves; the
-// order keeps the read exact through a rollback, whose rebuild builds it again.
-type meaningVectorNoProjectRead struct {
-	reads string
-	where func(credential string) string
-}
-
 // meaningVectorArmKinds is every vector arm in its binding order: the issue, ask and message arms
 // (searchMeaningVectorArms), then the document and comment arms (meaningVectorFormArms). It is one
 // variable built from both lists: Go initializes a package
@@ -222,13 +202,12 @@ func (arm *meaningVectorArmKind) rankedIn(kinds searchKinds) bool {
 // searchMeaningVectorArm builds a registered kind's arm at its own place in the statement
 // (meaningVectorParams), as searchMeaningVectorArmAt writes it.
 func searchMeaningVectorArm(k *meaningVectorArmKind, window searchWindow, seen int, p meaningVectorParams) string {
-	return searchMeaningVectorArmAt(k, window, seen, p.exact(k), p.noProject(), p)
+	return searchMeaningVectorArmAt(k, window, seen, p.exact(k), p)
 }
 
 // searchMeaningVectorArmAt builds the arm a statement holds inline, which reads exactly every
-// project it reads, with those projects at parameter exact and the no-project flag at noProject: a
-// registered arm's places (searchMeaningVectorArm), or a statement's own for an arm outside
-// meaningVectorArmKinds, such as the related-item check's cross-project leg. It walks no graph: a
+// project it reads, with those projects at parameter exact: a registered arm's place
+// (searchMeaningVectorArm), or a statement's own for an arm outside meaningVectorArmKinds, such as the related-item check's cross-project leg. It walks no graph: a
 // walk is an item of a meaning queue (meaningItemArm.statement). At the present it reads its
 // projects' rows of embeddings, each with the owner and project meaning_vectors_sync would copy it
 // under (meaning_vectors_owner), since no queue reads the kind and meaning_vectors may not hold
@@ -243,7 +222,7 @@ func searchMeaningVectorArm(k *meaningVectorArmKind, window searchWindow, seen i
 // embeddings, each row its own source row, so no copy is scanned and no row probed again; until the
 // project_key fill is done it also reads the rows labelled with no project whose item at the cut is
 // of one of those projects.
-func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen, exact, noProject int, p meaningVectorParams) string {
+func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen, exact int, p meaningVectorParams) string {
 	credential := searchParam(seen)
 	tests := `
      and ` + k.live(credential) + `
@@ -285,9 +264,8 @@ func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen
 		// project_key fill labels it, and only its owner says which project it is of. A set's
 		// statements of the present hold one form of the arm whatever the fill's progress, so the
 		// read always takes the rows labelled with none too, in a scan of their own beside the scan
-		// of its projects' rows, and keeps each whose owner is of a project it reads, so a row of an
-		// item of no project stays the read of no project's. Once the fill is done that scan reads
-		// the rows of items of no project alone.
+		// of its projects' rows, and keeps each whose owner is of a project it reads, so once the
+		// fill is done that scan keeps no row.
 		copies += "\n           union all\n" + present("w.project_key is null and o.project_key = any("+exactProjects+")")
 		// Keep scoring above the disjoint scans so both feed one distance projection.
 		copies = `select w.project_key, w.kind, w.id, w.owner_id, w.model, (w.embedding <=> $9::vector) + 0 as distance
@@ -299,8 +277,7 @@ func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen
 		// is of. The exact read takes those rows too, in a scan of their own beside the scan of its
 		// projects' rows, so each scan's index condition binds the kind and its labels, and the two
 		// read no row twice. It keeps a row labelled with none only where its item is of a project
-		// the read reads, so a row of no project stays the read of no project's: each window is read
-		// by one read.
+		// the read reads.
 		copies += "\n           union all\n" + copiesOf("v.project_key is null")
 		if k.projectAtCut != "" {
 			exactWhere = "(v.project_key is not null or " + k.projectAtCut + " = any(" + exactProjects + "))"
@@ -316,28 +293,8 @@ func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen
    ` + searchWindowLimit + `
 ),
 `
-	union := "select * from " + k.name + "_exact"
-	if k.none != nil {
-		noneAtCut := ""
-		if p.cut != "" {
-			noneAtCut = "\n     and e.embedded_at <= " + p.cut + " and " + k.atCut(p.cut, credential)
-		}
-		reads += k.name + `_none as materialized (
-  select ` + k.selection + `,
-         e.embedding <=> $9::vector as distance
-    from embeddings e` + k.none.reads + `, q` + k.cutReads + `
-   where ` + searchParam(noProject) + `::boolean and e.kind = '` + k.kind + `' and e.project_key is null
-     and e.embedding is not null and e.model = $11
-     and ` + meaningVectorTestNeutral("e.embedded_hash = e.content_hash") + noneAtCut + `
-     and ` + k.none.where(credential) + k.filters(window) + `
-   order by (e.embedding <=> $9::vector) + 0
-   ` + searchWindowLimit + `
-),
-`
-		union += "\n   union all select * from " + k.name + "_none"
-	}
 	return reads + k.name + `_candidates as (
-  select * from (` + union + `) u
+  select * from ` + k.name + `_exact
    order by distance
    ` + searchWindowLimit + `
 ),
@@ -379,7 +336,6 @@ func meaningVectorGraphs(p meaningVectorParams) string {
 		columns = append(columns, searchParam(p.walked(arm))+"::text[] as "+arm.name+"_walked",
 			searchParam(p.exact(arm))+"::text[] as "+arm.name+"_exact")
 	}
-	columns = append(columns, searchParam(p.noProject())+"::boolean as no_project")
 	return `meaning_vector_graphs as materialized (
   select ` + strings.Join(columns, ", ") + `
 ),
@@ -392,18 +348,16 @@ const meaningVectorGraphsGate = `(select current from meaning_vector_graphs)`
 
 // meaningVectorReach is how a statement's arms reach the projects it reads: for each kind they
 // rank, by its place in searchIndexedKinds, the projects walked and the projects read exactly, the
-// projects skipped, whether the arms read the rows of no project (a search of every project), and
-// whether reading it failed. A page binds it for its own-window legs (meaningVectorReached), from
+// projects skipped, and whether reading it failed. A page binds it for its own-window legs (meaningVectorReached), from
 // the arms it holds inline, which read every project exactly (meaningVectorReachBeforeFill), and its
 // meaning queue's (meaningQueue.reach).
 type meaningVectorReach struct {
 	walked, exact, skipped map[int][]string
-	noProject, failed      bool
+	failed                 bool
 }
 
 // argumentsOf is what a statement binds where meaningVectorParams places the arrays of arms: each
-// arm's walked and exact projects, an empty list where it reaches none, then whether the rows of no
-// project are read.
+// arm's walked and exact projects, an empty list where it reaches none.
 func (r meaningVectorReach) argumentsOf(arms []*meaningVectorArmKind) []any {
 	list := func(projects []string) []string {
 		if projects == nil {
@@ -411,11 +365,11 @@ func (r meaningVectorReach) argumentsOf(arms []*meaningVectorArmKind) []any {
 		}
 		return projects
 	}
-	arguments := make([]any, 0, 2*len(arms)+1)
+	arguments := make([]any, 0, 2*len(arms))
 	for _, arm := range arms {
 		arguments = append(arguments, list(r.walked[arm.search]), list(r.exact[arm.search]))
 	}
-	return append(arguments, r.noProject)
+	return arguments
 }
 
 // meaningVectorReadProjects is the projects a search reads, of the present or at a cut: its one
@@ -442,21 +396,6 @@ func meaningVectorReadProjects(parameters searchParameters) []string {
 		return nil
 	}
 	return readable(parameters.viewer.Sees)
-}
-
-// meaningVectorReadsNoProject reports whether a search's vector arms read the rows of no project:
-// a search that names no project, ranking a kind whose arm has such a read
-// (meaningVectorArmKind.none), whatever its caller may read.
-func meaningVectorReadsNoProject(parameters searchParameters) bool {
-	if parameters.projectScope() == searchSeveralProjects || parameters.project != "" {
-		return false
-	}
-	for _, arm := range meaningVectorArmKinds {
-		if arm.none != nil && arm.rankedIn(parameters.kinds) {
-			return true
-		}
-	}
-	return false
 }
 
 // meaningVectorsFilled answers whether a search reads its vector arms' copies from meaning_vectors:
@@ -486,14 +425,12 @@ const meaningVectorsFillReadFailedLine = "dispatch search: read whether the mean
 // meaning_vectors_fill has not recorded itself done (meaningVectorsFilled): each arm of a kind the
 // set ranks reads every project the search reads exactly, from embeddings
 // (searchMeaningVectorArmAt), and walks none, since no partition has a graph yet. A search of
-// every project reads each project q holds; the rows of no project are read as after the fill
-// (meaningVectorReadsNoProject).
+// every project reads each project q holds.
 func meaningVectorReachBeforeFill(ctx context.Context, q store.Queryer, parameters searchParameters) (meaningVectorReach, error) {
 	var reach meaningVectorReach
 	if !parameters.kinds.hasVectorArm() {
 		return reach, nil
 	}
-	reach.noProject = meaningVectorReadsNoProject(parameters)
 	projects := meaningVectorReadProjects(parameters)
 	if projects == nil {
 		rows, err := q.Query(ctx, `select key from public.projects order by key`)
@@ -521,27 +458,18 @@ func meaningVectorReachBeforeFill(ctx context.Context, q store.Queryer, paramete
 // meaningVectorReached is true of a candidate whose project, as the expression project writes it
 // from the candidate's row l, is one arm reaches: one it walks, while those walks start
 // (meaningVectorGraphsGate), or one it reads exactly. It is the own-window legs' test of a
-// candidate whose windows they may leave to an arm (searchOwnWindowLegs), beside
-// meaningVectorNoProjectReached for a candidate of no project. It reads the gate's CTE
-// (meaningVectorGraphs), which the statement writes before its arms.
+// candidate whose windows they may leave to an arm (searchOwnWindowLegs). It reads
+// the gate's CTE (meaningVectorGraphs), which the statement writes before its arms.
 func meaningVectorReached(arm *meaningVectorArmKind, project string, p meaningVectorParams) string {
 	return "((coalesce(" + project + " = any(" + searchParam(p.walked(arm)) + "::text[]), false) and " + meaningVectorGraphsGate + ")" +
 		" or coalesce(" + project + " = any(" + searchParam(p.exact(arm)) + "::text[]), false))"
-}
-
-// meaningVectorNoProjectReached is true of a candidate of no project, as the expression project
-// writes it, where the statement binds the arms' read of the rows of no project on; only an arm
-// with that read (meaningVectorArmKind.none) asks it.
-func meaningVectorNoProjectReached(project string, p meaningVectorParams) string {
-	return "(" + project + " is null and " + searchParam(p.noProject()) + "::boolean)"
 }
 
 const meaningVectorReadFailedLine = "dispatch search: reading how the meaning arms reach their projects failed, so the search ranks without them, marked degraded"
 
 // meaningItemKind is what one item of a search's meaning queue reads (meaningQueue): the walk of
 // one slice's graph, the exact read of one slice, the short read after a walk that handed up fewer
-// rows than its limit, the read of the rows of no project, one arm's candidate statement after
-// the merge, and in a filtered search a kind's count pass and the exact read of a dependent
+// rows than its limit, one arm's candidate statement after the merge, and in a filtered search a kind's count pass and the exact read of a dependent
 // slice's counted codes (meaningFilteredSQL). No item at a cut is a pass or a code read, so a
 // cut's items stop at the candidate statement.
 type meaningItemKind int
@@ -550,7 +478,6 @@ const (
 	meaningWalkItem meaningItemKind = iota
 	meaningExactItem
 	meaningShortItem
-	meaningNoneItem
 	meaningCandidatesItem
 	meaningPassItem
 	meaningCodeItem
@@ -558,7 +485,7 @@ const (
 
 // meaningItemMarker names each item kind in the comment that opens its statement, which a test's
 // tracer and pg_stat_activity read: /* meaning walk issue */ and so on.
-var meaningItemMarker = [...]string{"walk", "exact", "short", "none", "candidates", "pass", "code"}
+var meaningItemMarker = [...]string{"walk", "exact", "short", "candidates", "pass", "code"}
 
 // meaningItemStatement is one item kind's statement for one arm: its text, the first parameter it
 // binds after searchMeaningQueryArguments' own, and each parameter its text reads nowhere, which
@@ -645,12 +572,9 @@ func meaningItemRows(cte string) string {
 //   - The short read (own: the project, the rows the walk handed up) counts the copies that pass
 //     the walk's tests, at most one more than the walk handed up, and reads the slice exactly where
 //     it found more; its flag is that choice.
-//   - The read of the rows of no project reads them exactly from embeddings, under the owner's rule,
-//     before its limit, with the arm's selection.
 //   - The candidate statement (own at the present: the kept walk rows' projects, ids and owners,
-//     the projects they come from, the kept exact rows' projects, ids, owners and distances, and for
-//     an arm with a read of the rows of no project those rows as jsonb; at a cut the kept walk rows'
-//     objects and every other kept row's) reads each kept walk row's full vector by its partition's
+//     the projects they come from, and the kept exact rows' projects, ids, owners and distances; at
+//     a cut the kept walk rows' objects and every other kept row's) reads each kept walk row's full vector by its partition's
 //     primary key, the partitions pruned to the walk rows' projects, keeps the arm's candidates of
 //     those and the other kept rows by distance, and answers the arm's projection as jsonb in the
 //     page's column shape (meaningArmRow). It applies no test again: each item applied every test
@@ -746,35 +670,9 @@ func (a meaningItemArm) statement(kind meaningItemKind) meaningItemStatement {
 ),
 `
 		answer = "select " + flag + ", " + meaningItemRows(k.name+"_exact")
-	case meaningNoneItem:
-		selection := "e.id as meaning_id, " + k.selection + ",\n         e.embedding <=> $9::vector as meaning_distance"
-		atCut := ""
-		if a.cut != "" {
-			selection = "e.id as meaning_id, null::text as meaning_project, " + k.selection + ",\n         e.embedding <=> $9::vector as meaning_distance"
-			atCut = "\n     and e.embedded_at <= " + a.cut + " and " + k.atCut(a.cut, credential)
-		}
-		body = k.name + `_none as materialized (
-  select ` + selection + `
-    from embeddings e` + k.none.reads + `, q` + k.cutReads + `
-   where e.kind = '` + k.kind + `' and e.project_key is null
-     and e.embedding is not null and e.model = $11
-     and ` + meaningVectorTestNeutral("e.embedded_hash = e.content_hash") + atCut + `
-     and ` + k.none.where(credential) + k.filters(a.window) + `
-   order by (e.embedding <=> $9::vector) + 0
-   ` + searchWindowLimit + `
-),
-`
-		answer = "select true, " + meaningItemRows(k.name+"_none")
 	case meaningCandidatesItem:
 		if a.cut == "" {
 			own = 8
-			none := ""
-			if k.none != nil {
-				own = 9
-				none = `
-    union all
-    select * from jsonb_to_recordset(` + param(8) + `::jsonb) as n(` + meaningColumnsSQL(k.noneColumns) + `, meaning_distance float8)`
-			}
 			body = `meaning_keyed as (
   select w.project_key, w.id, w.owner_id, m.embedding <=> $9::vector::halfvec(1536) as distance
     from unnest(` + param(0) + `::text[], ` + param(1) + `::text[], ` + param(2) + `::text[]) as w(project_key, id, owner_id)
@@ -786,11 +684,9 @@ func (a meaningItemArm) statement(kind meaningItemKind) meaningItemStatement {
   select * from unnest(` + param(4) + `::text[], ` + param(5) + `::text[], ` + param(6) + `::text[], ` + param(7) + `::float8[]) as x(project_key, id, owner_id, distance)
 ),
 ` + k.name + `_candidates as (
-  select * from (
-    select ` + k.selection + `, v.distance
-      from (select * from meaning_keyed order by distance ` + searchWindowLimit + `) v` + k.reads + source + `, q` + none + `
-  ) u
-   order by distance
+  select ` + k.selection + `, v.distance
+    from (select * from meaning_keyed order by distance ` + searchWindowLimit + `) v` + k.reads + source + `, q
+   order by v.distance
    ` + searchWindowLimit + `
 ),
 ` + k.projection

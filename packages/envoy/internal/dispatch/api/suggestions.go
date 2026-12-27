@@ -940,7 +940,7 @@ func (s *server) runRelatedMeaningQueue(
 	bound, _ := s.searchBounds(ctx)
 	clock := parameters.boundClock()
 	deadline := clock.Now().Add(bound)
-	queue := s.newMeaningQueue(parameters, arms, projects, false, deadline, identity, nil)
+	queue := s.newMeaningQueue(parameters, arms, projects, deadline, identity, nil)
 	if err := queue.join(ctx, tx, vector); err != nil {
 		return nil, err
 	}

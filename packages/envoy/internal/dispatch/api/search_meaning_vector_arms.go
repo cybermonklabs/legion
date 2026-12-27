@@ -9,9 +9,7 @@ import (
 // test, its project rule and q's three filters, all applied inside each walk and exact read, before
 // their limits. A copy passes only while its owner's project is the partition's (live), so a stale
 // copy of an owner that left the project answers nothing, though it can still take a place in the
-// graph's walk. The ask arm alone reads windows of no project, an ask on an agent conversation's
-// file, exactly from embeddings, under its owner's rule (access.OwnedRowClause) before that read's
-// limit.
+// graph's walk.
 var (
 	meaningVectorIssueArm = &meaningVectorArmKind{
 		name: "meaning_issue", kind: "issue", search: searchIssueKind, exactWhenUnwalkable: true, exactWhenShort: true,
@@ -31,9 +29,6 @@ var (
 	meaningVectorAskArm = &meaningVectorArmKind{
 		name: "meaning_ask", kind: "ask_part", search: searchAskKind, exactWhenUnwalkable: true, exactWhenShort: true,
 		graph: meaningGraphKind("ask"), relations: []string{"asks", "issues", "artifacts", "projects", "document_blocks", "session_projects_filled"},
-		noneColumns: []meaningColumn{{"issue_key", "text"}, {"artifact_id", "uuid"}, {"block_artifact_id", "uuid"}, {"anchor", "jsonb"},
-			{"id", "uuid"}, {"block_id", "text"}, {"window_id", "text"}, {"covers", "text[]"}, {"issue_title", "text"},
-			{"issue_status", "text"}, {"owner_project", "text"}, {"owner_slug", "text"}, {"owner_name", "text"}, {"updated_at", "timestamptz"}},
 		selection: `k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, ` + askBlockNodeSQL + ` as block_id, e.id as window_id, e.covers,
          i.title as issue_title, i.status as issue_status,
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at`,
@@ -46,13 +41,6 @@ var (
 			return searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window)
 		},
 		projection: searchMeaningAskProjection,
-		none: &meaningVectorNoProjectRead{
-			reads: meaningVectorAskOwners(windowItemUUID),
-			where: func(credential string) string {
-				return `coalesce(i.project_key, a.project_key) is null and ` + searchOwnedReadable("null::text", "a.session_id") + `
-     and ` + refs.VisibleKind("ask", "k.id::text", credential)
-			},
-		},
 	}
 	meaningVectorMessageArm = &meaningVectorArmKind{
 		name: "meaning_message", kind: "message_block", search: searchMessageKind, exactWhenUnwalkable: true, exactWhenShort: true,
@@ -93,7 +81,7 @@ var searchMeaningVectorArms = []*meaningVectorArmKind{meaningVectorIssueArm, mea
 // meaningVectorBindings is what a statement that ranks a vector arm binds where
 // meaningVectorParams places every registered arm's arrays: the reach's arguments, which, where the
 // reach reaches nothing (a search of no project its caller may read), are every arm's empty project
-// lists and no rows of no project, so its arms read nothing.
+// lists, so its arms read nothing.
 func meaningVectorBindings(reach meaningVectorReach) []any {
 	return reach.argumentsOf(meaningVectorArmKinds)
 }

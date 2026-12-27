@@ -25,11 +25,6 @@ type MeaningGraphKind struct {
 	L, D int
 	// OneProjectDepth is L, D and hnsw.ef_search in a search of one project.
 	OneProjectDepth int
-	// LeavesOut lists the graphstore visibilities whose rows the graph never holds. A visibility
-	// that splits a project's readers and that the store admits for one of NodeKinds must be here,
-	// with the column that marks it in meaning_vectors, or a reader could reach rows it may not read
-	// through the graph.
-	LeavesOut []string
 	// FilteredExactWindows is T: the most windows a code read of a filtered slice of the kind
 	// ranks, where the slice's complete count is at most T. Zero on a kind with no filtered slice.
 	FilteredExactWindows int64

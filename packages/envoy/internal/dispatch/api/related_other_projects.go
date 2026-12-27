@@ -75,19 +75,19 @@ func relatedOtherProjectsAnswer(depth string) string {
 }
 
 func relatedOtherProjectsStatement() string {
-	p := meaningVectorParams{first: 1, arms: searchMeaningVectorArms}
+	p := meaningVectorParams{first: 2, arms: searchMeaningVectorArms}
 	ask := meaningVectorAskArm
 	if !slices.Contains(p.arms, ask) {
 		panic("the cross-project leg binds the ask arm's reach, and the ask arm is not among searchMeaningVectorArms")
 	}
-	arm := searchMeaningVectorArmAt(relatedOtherProjectsArm, searchSince, 12, p.exact(ask), p.noProject(), p)
-	return `with q as materialized (select $8::text as asking_project, $13::jsonb as viewer),
-` + meaningVectorGraphs(p) + strings.TrimSuffix(arm, ",\n") + "\n" + relatedOtherProjectsAnswer("$14")
+	arm := searchMeaningVectorArmAt(relatedOtherProjectsArm, searchSince, 12, p.exact(ask), p)
+	return `with q as materialized (select $1::text as asking_project, $13::jsonb as viewer),
+` + meaningVectorGraphs(p) + strings.TrimSuffix(arm, ",\n") + "\n" + relatedOtherProjectsAnswer("$8")
 }
 
 func relatedOtherProjectsArguments(reach meaningVectorReach, vector []float32, project, identity string, viewer model.Viewer) []any {
-	return append(reach.argumentsOf(searchMeaningVectorArms), project, embed.Literal(vector), searchMeaningFloor, identity,
-		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer), contracts.SearchKindDepth)
+	return slices.Concat([]any{project}, reach.argumentsOf(searchMeaningVectorArms), []any{contracts.SearchKindDepth, embed.Literal(vector),
+		searchMeaningFloor, identity, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer)})
 }
 
 func relatedOtherProjectsScope(viewer model.Viewer) searchParameters {

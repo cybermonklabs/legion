@@ -469,11 +469,9 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 }
 
 // TestAKeywordCandidatesOwnWindowsGiveWayOnlyToAnArmThatReachesIt holds the own-window legs' test
-// of a candidate whose windows give way to its kind's vector arm (meaningVectorReached,
-// meaningVectorNoProjectReached), over what a page that binds its arms' rows binds in their place
-// (meaningArmsBoundSQL): a candidate of a walked project while the page's gate is open, or of a
-// project read exactly, and a candidate of no project only where the statement reads the rows of no
-// project. A walked project's candidate keeps its own windows where the gate is closed.
+// of a candidate whose windows give way to its kind's vector arm (meaningVectorReached), over what a
+// page that binds its arms' rows binds in their place (meaningArmsBoundSQL): a candidate of a walked
+// project while the page's gate is open, or of a project read exactly. A walked project's candidate keeps its own windows where the gate is closed.
 func TestAKeywordCandidatesOwnWindowsGiveWayOnlyToAnArmThatReachesIt(t *testing.T) {
 	// Not parallel: it replaces the package variable meaningVectorArmKinds, which every search
 	// statement of the package reads.
@@ -485,41 +483,35 @@ func TestAKeywordCandidatesOwnWindowsGiveWayOnlyToAnArmThatReachesIt(t *testing.
 	meaningVectorArmKinds = []*meaningVectorArmKind{arm, other}
 	testcleanup.Add(t, func() { meaningVectorArmKinds = saved })
 	p := meaningVectorParams{first: 1}
-	query := `with ` + meaningArmsBoundSQL(p, p.noProject()+1, nil) + `candidates(project) as (values ('VLKA'::text), ('VLKB'), ('OTHER'), (null))
-select coalesce(project, '(none)'), ` + meaningVectorReached(arm, "project", p) + `, ` + meaningVectorNoProjectReached("project", p) + `
+	query := `with ` + meaningArmsBoundSQL(p, p.next(), nil) + `candidates(project) as (values ('VLKA'::text), ('VLKB'), ('OTHER'), (null))
+select coalesce(project, '(none)'), ` + meaningVectorReached(arm, "project", p) + `
   from candidates`
-	read := func(walked, exact []string, noProject, gate bool) (reached, noProjectReached map[string]bool) {
+	read := func(walked, exact []string, gate bool) map[string]bool {
 		t.Helper()
-		rows, err := db.Pool.Query(ctx, query, walked, exact, []string{}, []string{}, noProject, gate)
+		rows, err := db.Pool.Query(ctx, query, walked, exact, []string{}, []string{}, gate)
 		if err != nil {
 			t.Fatalf("read the give-way rule: %v", err)
 		}
-		reached, noProjectReached = map[string]bool{}, map[string]bool{}
+		reached := map[string]bool{}
 		var project string
-		var byArm, byNoProject bool
-		if _, err := pgx.ForEachRow(rows, []any{&project, &byArm, &byNoProject}, func() error {
-			reached[project], noProjectReached[project] = byArm, byNoProject
+		var byArm bool
+		if _, err := pgx.ForEachRow(rows, []any{&project, &byArm}, func() error {
+			reached[project] = byArm
 			return nil
 		}); err != nil {
 			t.Fatalf("read the give-way rule: %v", err)
 		}
-		return reached, noProjectReached
+		return reached
 	}
-	reached, noProject := read([]string{"VLKA"}, []string{"VLKB"}, false, true)
+	reached := read([]string{"VLKA"}, []string{"VLKB"}, true)
 	if want := map[string]bool{"VLKA": true, "VLKB": true, "OTHER": false, "(none)": false}; !maps.Equal(reached, want) {
 		t.Errorf("with VLKA walked and VLKB read exactly, candidates gave way as %v, want %v", reached, want)
 	}
-	if slices.Contains(slices.Collect(maps.Values(noProject)), true) {
-		t.Errorf("with no read of the rows of no project, candidates gave way to it as %v", noProject)
-	}
-	reached, _ = read([]string{"VLKA"}, []string{"VLKB"}, false, false)
+	reached = read([]string{"VLKA"}, []string{"VLKB"}, false)
 	if want := map[string]bool{"VLKA": false, "VLKB": true, "OTHER": false, "(none)": false}; !maps.Equal(reached, want) {
 		t.Errorf("with the page's gate closed, candidates gave way as %v, want %v: a walk that does not start reaches nothing", reached, want)
 	}
-	reached, noProject = read([]string{}, []string{}, true, true)
-	if want := map[string]bool{"VLKA": false, "VLKB": false, "OTHER": false, "(none)": true}; !maps.Equal(noProject, want) {
-		t.Errorf("with the rows of no project read, candidates gave way to that read as %v, want %v", noProject, want)
-	}
+	reached = read([]string{}, []string{}, true)
 	if slices.Contains(slices.Collect(maps.Values(reached)), true) {
 		t.Errorf("with no project walked or read exactly, candidates gave way as %v", reached)
 	}
@@ -529,17 +521,16 @@ select coalesce(project, '(none)'), ` + meaningVectorReached(arm, "project", p) 
 // (meaningQueue.build): a slice read exactly is an exact item; a walked slice is a walk item; a cold
 // slice is a cold walk for an arm that reads an unwalkable slice exactly
 // (meaningVectorArmKind.exactWhenUnwalkable: the issue, ask and message arms), and is left out,
-// marked graph_cold, for the document and comment arms; a missing graph is an exact item for the
-// first and left out, marked graph_missing, for the others; and each arm with a read of the rows of
-// no project queues that read where the search makes it. The control is a reach that failed: no item
-// but the mark reach_failed, and no read of the rows of no project.
+// marked graph_cold, for the document and comment arms; and a missing graph is an exact item for
+// the first and left out, marked graph_missing, for the others. The control is a reach that failed:
+// no item but the mark reach_failed.
 func TestTheQueueTakesEachSliceByItsState(t *testing.T) {
 	t.Parallel()
 	slice := func(arm *meaningVectorArmKind, project string, state store.MeaningReachState) meaningSlice {
 		return meaningSlice{arm: arm, project: project, reach: store.MeaningReach{State: state, Copies: 7000}}
 	}
 	queueOf := func(failed bool) *meaningQueue {
-		q := (&server{}).newMeaningQueue(searchParameters{}, meaningVectorArmKinds, nil, true, time.Now().Add(time.Minute), "test", nil)
+		q := (&server{}).newMeaningQueue(searchParameters{}, meaningVectorArmKinds, nil, time.Now().Add(time.Minute), "test", nil)
 		var read []meaningSlice
 		if !failed {
 			for _, arm := range []*meaningVectorArmKind{meaningVectorIssueArm, &meaningVectorDocumentArm} {
@@ -577,10 +568,8 @@ func TestTheQueueTakesEachSliceByItsState(t *testing.T) {
 }
 
 // TestTheReachReadsTheProjectsItsSearchReads holds the projects a search's reach reads
-// (meaningVectorReadProjects) to the ones the search names and its caller may read, every project
-// for a caller of every project, and the rows of no project (meaningVectorReadsNoProject) to a search
-// that names no project and ranks a kind whose arm has such a read: asks or comments. The control is
-// a search of every project leaving out both, which reads none.
+// (meaningVectorReadProjects) to the ones the search names and its caller may read, and every
+// project for a caller of every project.
 func TestTheReachReadsTheProjectsItsSearchReads(t *testing.T) {
 	t.Parallel()
 	search := func(change func(*searchParameters)) searchParameters {
@@ -598,19 +587,12 @@ func TestTheReachReadsTheProjectsItsSearchReads(t *testing.T) {
 	}
 	every := search(nil)
 	equal("a search of every project reads the projects its caller may read", meaningVectorReadProjects(every), []string{"VLKA", "VLKB"})
-	equal("a search of every project reads the rows of no project", meaningVectorReadsNoProject(every), true)
 	one := search(func(p *searchParameters) { p.project = "VLKA" })
 	equal("a search of one project reads only it", meaningVectorReadProjects(one), []string{"VLKA"})
-	equal("a search of one project reads no rows of no project", meaningVectorReadsNoProject(one), false)
 	several := search(func(p *searchParameters) { p.projects, p.viewer.Sees = []string{"VLKB", "VLKA"}, []string{"VLKA"} })
 	equal("a search of several projects reads only those its caller may read", meaningVectorReadProjects(several), []string{"VLKA"})
-	equal("a search of several projects reads no rows of no project", meaningVectorReadsNoProject(several), false)
 	equal("a caller who may read no project reaches no project", meaningVectorReadProjects(search(func(p *searchParameters) { p.viewer.Sees = nil })), []string{})
 	equal("a caller who reads every project reads every project", meaningVectorReadProjects(search(func(p *searchParameters) { p.viewer = model.Viewer{All: true} })), []string(nil))
-	equal("a search leaving out comments still reads the asks of no project",
-		meaningVectorReadsNoProject(search(func(p *searchParameters) { p.kinds = 1 << searchCommentKind })), true)
-	equal("control: a search leaving out asks and comments reads no rows of no project",
-		meaningVectorReadsNoProject(search(func(p *searchParameters) { p.kinds = 1<<searchCommentKind | 1<<searchAskKind })), false)
 }
 
 // TestVectorArmsReadEmbeddingsExactlyUntilTheFillRecordsDone holds the arms' source rule: until
@@ -822,23 +804,23 @@ func TestAWalkThatComesBackShortNeedsTheUnlabelledRows(t *testing.T) {
 // TestAnExactReadBeforeTheFillReadsEachUnlabelledRowOnce holds the items at a cut before the
 // project_key fill is done (meaningItemArm.labelled false), whose exact read also takes the rows
 // labelled with no project, to reading each such row once: the row of VLKB, which the exact item
-// reads, is the exact item's; the row of VLKA, whose walk hands up its copy, stays the walk's; and
-// the row of no project stays the read of no project's. The item each row stands for, and that
+// reads, is the exact item's, and the row of VLKA, whose walk hands up its copy, stays the walk's.
+// The item each row stands for, and that
 // item's project at the cut, are a table of the test's, which the arm reads
 // (meaningVectorArmKind.projectAtCut). The control drops that test of the item's project: the
-// walk's row and the row of no project are then read twice.
+// walk's row is then read twice.
 func TestAnExactReadBeforeTheFillReadsEachUnlabelledRowOnce(t *testing.T) {
 	t.Parallel()
 	db := vectorPartsDatabase(t)
 	ctx := t.Context()
 	if _, err := db.Pool.Exec(ctx, `create table vector_parts_items (id text primary key, project text);
-		insert into vector_parts_items values ('walked', 'VLKA'), ('exact', 'VLKB'), ('ownerless', null)`); err != nil {
+		insert into vector_parts_items values ('walked', 'VLKA'), ('exact', 'VLKB')`); err != nil {
 		t.Fatal(err)
 	}
 	for axis, window := range []struct {
 		id     string
 		cosine float64
-	}{{"walked", 0.9}, {"exact", 0.8}, {"ownerless", 0.7}} {
+	}{{"walked", 0.9}, {"exact", 0.8}} {
 		if _, err := db.Pool.Exec(ctx, `insert into public.embeddings
 			(kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
 			values ('issue', $1, $1, 'same', 'same', 'test', $2::vector, '2025-01-01T00:00:00Z')`,
@@ -851,20 +833,18 @@ func TestAnExactReadBeforeTheFillReadsEachUnlabelledRowOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	var unlabelled int
-	if err := db.Pool.QueryRow(ctx, `select count(*) from public.embeddings where kind = 'issue' and project_key is null`).Scan(&unlabelled); err != nil || unlabelled != 3 {
-		t.Fatalf("the fixture holds %d rows labelled with no project (%v), want 3", unlabelled, err)
+	if err := db.Pool.QueryRow(ctx, `select count(*) from public.embeddings where kind = 'issue' and project_key is null`).Scan(&unlabelled); err != nil || unlabelled != 2 {
+		t.Fatalf("the fixture holds %d rows labelled with no project (%v), want 2", unlabelled, err)
 	}
 	project := "(select i.project from vector_parts_items i where i.id = e.id)"
 	read := func(projectAtCut string) []string {
 		t.Helper()
 		arm := vectorPartsProbeArm("probe")
-		arm.none = &meaningVectorNoProjectRead{where: func(string) string { return project + " is null" }}
 		arm.projectAtCut = projectAtCut
 		var ids []string
 		for _, item := range []explaintest.Statement{
 			vectorPartsItem(t, arm, meaningWalkItem, vectorPartsCut, false, vectorPartsModel, vectorPartsWalk("VLKA", 10)...),
 			vectorPartsItem(t, arm, meaningExactItem, vectorPartsCut, false, vectorPartsModel, "VLKB"),
-			vectorPartsItem(t, arm, meaningNoneItem, vectorPartsCut, false, vectorPartsModel),
 		} {
 			_, rows := vectorPartsRun(t, vectorPartsTx(t, db), item)
 			ids = append(ids, rows...)
@@ -872,7 +852,7 @@ func TestAnExactReadBeforeTheFillReadsEachUnlabelledRowOnce(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
-	want := []string{"exact", "ownerless", "walked"}
+	want := []string{"exact", "walked"}
 	check := func(tb testing.TB, ids []string) {
 		if !slices.Equal(ids, want) {
 			tb.Errorf("the slices' items read %v, want each row labelled with no project once: %v", ids, want)
@@ -881,7 +861,7 @@ func TestAnExactReadBeforeTheFillReadsEachUnlabelledRowOnce(t *testing.T) {
 	check(t, read(project))
 	dropped := read("")
 	explaintest.RequireControlFails(t, "the items before the project_key fill", "with no test of its item's project on a row labelled with none",
-		"an exact read that leaves the walk's and the no-project read's rows to them from one that reads them again", nil, func(tb testing.TB) {
+		"an exact read that leaves the walk's row to it from one that reads it again", nil, func(tb testing.TB) {
 			check(tb, dropped)
 		})
 }
@@ -896,7 +876,7 @@ func TestAFullWalkTakesNoCountAndNoExactRead(t *testing.T) {
 	arm := vectorPartsProbeArm("probe")
 	shortItems := func(handed int) []*meaningItem {
 		t.Helper()
-		q := (&server{}).newMeaningQueue(searchParameters{}, []*meaningVectorArmKind{arm}, nil, false, time.Now().Add(time.Minute), vectorPartsModel, nil)
+		q := (&server{}).newMeaningQueue(searchParameters{}, []*meaningVectorArmKind{arm}, nil, time.Now().Add(time.Minute), vectorPartsModel, nil)
 		rows := make([]string, handed)
 		for index := range rows {
 			id := strconv.Itoa(index)
