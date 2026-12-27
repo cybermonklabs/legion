@@ -194,6 +194,12 @@ func composedWholeIssueDeliveryWithIdentity(t *testing.T, name string, changePla
 		t.Fatal("whole-issue delivery must release work while the producer remains open")
 	}
 	if repositoryID > 0 {
+		// Positive counterpart of the waiting-child no-delivery read: the same attempt surface shows credit on this delivered source.
+		credited := []string{a.start.Attempt}
+		if !changePlan {
+			credited = append(credited, b.start.Attempt)
+		}
+		requireStandaloneCreditVisible(f, "delivered-source-credit", producer.Key, credited...)
 		f.requireDeliverySurvivesReplay(producer.Key, first, firstReport, firstFacts, a, siblingWorker, qualifiedWorker, blockedWorker)
 	}
 	starts := []composedWorkerStart{a.start, b.start, independent.start, siblingWorker.start, qualifiedWorker.start, blockedWorker.start}

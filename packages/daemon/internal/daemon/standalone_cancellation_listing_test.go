@@ -70,8 +70,12 @@ func TestCancelledDoneKeepsLegacyDeliveryBlockerThroughListing(t *testing.T) {
 					status, seq, cancelledSeq, closeSeq, tc.cancelledAt)
 			}
 
-			unfinished := blockers.Unfinished(readBlockers(), dependent.Key)
-			slotted := slices.Contains(tickSlotted(t, rig.direct), dependent.Key)
+			rows := readBlockers()
+			unfinished := blockers.Unfinished(rows, dependent.Key)
+			slotList := tickSlotted(t, rig.direct)
+			slotted := slices.Contains(slotList, dependent.Key)
+			// readBlockers fails unless both the blocker and the dependent rows are read; the slot claim is about that dependent.
+			t.Logf("CAPACITY_NOTICE_SUBJECT claim=listing-dependent-slot case=%s size=%d slots=%d", tc.name, len(rows), len(slotList))
 			var expected []string
 			if tc.cancelledAt != 0 {
 				expected = []string{blocker}

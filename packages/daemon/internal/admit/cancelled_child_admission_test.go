@@ -49,8 +49,13 @@ func TestCancelledDoneKeepsLegacyDeliveryBlockerThroughIntake(t *testing.T) {
 				t.Fatalf("mirror read status=%s sequence=%d cancelled-sequence=%d, want done at %d with cancellation sequence %d",
 					status, mirroredSequence, cancelledSequence, closeObservationSequence, wantSequence)
 			}
-			slotted := slices.ContainsFunc(slots(t, rig.pool), func(slot record.Slot) bool { return slot.Issue == dependent })
-			waiting := slices.Contains(waitingLine(t, rig.pool, testProject, nil), dependent)
+			current, line := slots(t, rig.pool), waitingLine(t, rig.pool, testProject, nil)
+			t.Logf("CAPACITY_NOTICE_SUBJECT claim=intake-dependent-slot case=%s size=%d waiting=%d", tc.name, len(current), len(line))
+			if len(current) == 0 {
+				t.Fatalf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=intake-dependent-slot case=%s: the seeded tree holds no slot", tc.name)
+			}
+			slotted := slices.ContainsFunc(current, func(slot record.Slot) bool { return slot.Issue == dependent })
+			waiting := slices.Contains(line, dependent)
 			if slotted == tc.cancelled || waiting != tc.cancelled {
 				t.Errorf("%s after close of %s: slotted=%t waiting=%t, want slotted=%t waiting=%t", dependent, ownerChild, slotted, waiting, !tc.cancelled, tc.cancelled)
 			}

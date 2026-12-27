@@ -346,8 +346,19 @@ func r36FoldRetained(f *composedOutside, w composedWorker, originalSlot dispatch
 		len(f.workerRuntimes[f.other].launchesFor(w.start.Issue)) != launchCount {
 		f.t.Fatalf("the fold changed the original outside attempt, binding, process, or launch count: %+v %+v %+v", slot, attempt, local)
 	}
+	// The no-new-request read is meaningful only if the trace since mark holds this check's own workflow read.
+	landed := f.proxy.landedSince(mark)
+	snapshotRoute := "/api/v2/issues/" + w.start.Issue + "/workflow"
+	sawRead := slices.ContainsFunc(landed, func(r proxyRecord) bool {
+		return r.Method == http.MethodGet && r.Route == snapshotRoute && r.Status == http.StatusOK
+	})
+	f.t.Logf("CAPACITY_NOTICE_SUBJECT claim=retained-grant-proxy-trace attempt=%s size=%d saw_snapshot_read=%t", w.start.Attempt, len(landed), sawRead)
+	if !sawRead {
+		f.t.Fatalf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=retained-grant-proxy-trace attempt=%s: %d proxy records since mark %d, none is the GET %s this check made",
+			w.start.Attempt, len(landed), mark, snapshotRoute)
+	}
 	prefix := "/api/v2/issues/" + w.start.Issue + "/tasks/" + url.PathEscape(w.start.Task) + "/"
-	if slices.ContainsFunc(f.proxy.landedSince(mark), func(r proxyRecord) bool {
+	if slices.ContainsFunc(landed, func(r proxyRecord) bool {
 		return r.Method == http.MethodPost && strings.HasPrefix(r.Route, prefix) && (strings.HasSuffix(r.Route, "/take") || strings.Contains(r.Route, "/release/"))
 	}) {
 		f.t.Fatalf("the fold produced a new take or release request for the original outside grant %s", w.start.Attempt)
