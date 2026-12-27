@@ -366,8 +366,10 @@ func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string
 	down := make(chan struct{})
 	go func() {
 		defer close(down)
-		srv.Shutdown()
-		srv.WaitForShutdown()
+		measureStop(s.name, func() {
+			srv.Shutdown()
+			srv.WaitForShutdown()
+		})
 	}()
 	began := time.Now()
 	var expired <-chan time.Time
