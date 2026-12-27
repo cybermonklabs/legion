@@ -58,3 +58,11 @@ test("a paragraph longer than a chunk stays one chunk", () => {
   const text = `${line}\n`.repeat(2_000);
   expect(markdownChunks(text)).toEqual([text]);
 });
+
+test("each later chunk carries the file's link definitions", () => {
+  const body = Array.from({ length: 12 }, (_, index) => block(`Heading ${index}`)).join("\n");
+  const text = `${body}\n[home]: https://example.invalid/home\n\n${block("Last")}`;
+  const chunks = markdownChunks(text);
+  expect(chunks.length).toBeGreaterThan(1);
+  for (const chunk of chunks) expect(chunk).toContain("[home]: https://example.invalid/home");
+});

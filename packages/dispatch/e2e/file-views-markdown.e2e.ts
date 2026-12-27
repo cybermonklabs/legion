@@ -97,6 +97,54 @@ test("Markdown formatting stops just above one MiB", async ({ browser }) => {
   });
 });
 
+// SLOW(>=2s): draws a file whose chunk boundary falls between its marked blocks.
+test("a long Markdown file keeps its formatting across a chunk boundary", async ({ browser }) => {
+  test.setTimeout(180_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Markdown chunk boundary" });
+  const filler = `${"word ".repeat(1_000).trim()}\n`;
+  const head = `# Long notes\n\nA [home page][home] and *emphasis* and \`inline code\`.\n\n${filler}\n`;
+  const middle = `${filler}\n`.repeat(12);
+  const tail = [
+    "## Across the boundary\n",
+    "A soft\nwrapped\nparagraph with *emphasis across\nthe lines* and `inline\ncode`.\n",
+    "<b>raw html stays text</b>\n",
+    "- list one\n\n- list two\n",
+    "[home]: https://example.invalid/home\n",
+    "## The end marker\n",
+  ].join("\n");
+  const file = await uploadIssueFile(issue.key, {
+    name: "long.md",
+    contentType: "text/plain",
+    bytes: new TextEncoder().encode(`${head}${middle}${tail}`),
+  });
+  await withAlice(browser, async (page) => {
+    await page.goto(filePage(issue.key, file.artifact.slug));
+    const view = page.getByRole("region", { name: "long.md version 1" });
+    await expect(view.getByRole("heading", { name: "Long notes" })).toBeVisible();
+    await expect(view.getByRole("link", { name: "home page" })).toHaveAttribute(
+      "href",
+      "https://example.invalid/home"
+    );
+    const end = view.getByRole("heading", { name: "The end marker" });
+    await expect.poll(async () => {
+      await page.keyboard.press("End");
+      await page.mouse.wheel(0, 20_000);
+      return end.count();
+    }).toBeGreaterThan(0);
+    await expect(end).toBeVisible();
+    const boundary = view.getByRole("heading", { name: "Across the boundary" });
+    await expect(boundary).toBeVisible();
+    await expect(view.getByText("raw html stays text", { exact: true })).toHaveCount(1);
+    await expect(view.locator("b")).toHaveCount(0);
+    await expect(view.locator("em", { hasText: "emphasis across" })).toHaveCount(1);
+    await expect(view.locator("code", { hasText: "inline" })).toHaveCount(1);
+    await expect(view.locator("li")).toHaveCount(2);
+    const paragraphs = await view.locator("p", { hasText: "wrapped" }).count();
+    expect(paragraphs).toBe(1);
+  });
+});
+
 // SLOW(>=2s): opens synthetic project and conversation uploads.
 test("project and conversation Markdown files are formatted", async ({ browser }) => {
   const session = sessionIds.planner;
