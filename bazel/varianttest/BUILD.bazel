@@ -1,4 +1,5 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//packages/envoy/cmd/dispatch:server_variants.bzl", "dispatch_planted_migration_builds")
 load(":analysis.bzl", "refused_test", "variant")
 
@@ -71,3 +72,6 @@ refused_test(
     message = "migrations/nested/0002_nested.up.sql below it",
     target_under_test = ":nested_migration",
 )
+
+# keep
+all_files()
