@@ -285,7 +285,7 @@ for (const section of sections) {
     }
   });
 
-  test("Revoke hands the focus on once its write lands", async () => {
+  test(`${section.heading}: Revoke hands the focus on once its write lands`, async () => {
     const user = userEvent.setup();
     const write = Promise.withResolvers<void>();
     const stubs = section.stub(() => write.promise);
