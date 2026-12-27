@@ -114,7 +114,7 @@ func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) e
 	}
 	ctx, cancel := hangGuard(withWaitClock(ctx, c.ownClock()), guard)
 	defer cancel()
-	return run(withReadLimit(context.WithValue(ctx, keeperStepKey{}, true)))
+	return run(withReadLimit(context.WithValue(ctx, durableWaitKey{}, RequestTimeout)))
 }
 
 func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string, replicas int) {
@@ -220,7 +220,7 @@ func (c *Client) awaitKeeper() {
 }
 
 func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) ([]string, error) {
-	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	info, err := readNotificationStream(ctx, logger, js)
 	if err != nil {
 		return nil, err
 	}

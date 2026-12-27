@@ -365,18 +365,42 @@ func requireStartWaitsForTheLeader(t *testing.T, options ...ConnectOption) {
 	answerWithoutLeader(t, conn, js, leaderless)
 
 	creates.Misdirect(0, 1, leaderless)
-	reads.Misdirect(0, 2, leaderless)
+	const leaderlessReads = 5
+	reads.Misdirect(0, leaderlessReads, leaderless)
 	requireRetentionHeld(t, holdRetention(client), logs)
-	if sends := reads.Sent(); sends < 3 {
-		t.Fatalf("reads of the durable sent = %d, want at least 3: a start goes on only once the durable it made has a leader", sends)
+	if sends := reads.Sent(); sends <= leaderlessReads {
+		t.Fatalf("reads of the durable sent = %d, want more than %d: a start goes on only once the durable it made has a leader", sends, leaderlessReads)
 	}
 	if waited := logs.recordsWithMsg(t, "envoy nats durable has no leader yet, waiting"); len(waited) != 1 {
 		t.Fatalf("the wait for the leader logged %v, want one line, at its first miss", waited)
 	}
 }
 
-func TestASwitchOfTheRetentionKeepsWhatANewerBuildWroteWhileItsReadWasLost(t *testing.T) {
+func TestASwitchOfTheRetentionKeepsWhatWasWrittenWhileItsReadWasLost(t *testing.T) {
 	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		write     func(*nats.StreamConfig)
+		uncovered int
+	}{
+		{"by a newer build", func(stream *nats.StreamConfig) {
+			stream.Metadata[streamGenerationKey] = strconv.Itoa(streamConfigGeneration + 1)
+			stream.MaxAge += time.Hour
+			stream.Subjects = append(stream.Subjects, "notifications.newer.>")
+		}, 0},
+		{"by hand, a subject that no durable covers", func(stream *nats.StreamConfig) {
+			stream.Subjects = append(stream.Subjects, "notifications.handmade.>")
+		}, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireSwitchKeepsWhatWasWritten(t, row.write, row.uncovered)
+		})
+	}
+}
+
+func requireSwitchKeepsWhatWasWritten(t *testing.T, write func(*nats.StreamConfig), uncovered int) {
+	t.Helper()
 	start := time.Now()
 	fake := clocktest.New(start)
 	_, uri := testnats.Start(t)
@@ -392,17 +416,21 @@ func TestASwitchOfTheRetentionKeepsWhatANewerBuildWroteWhileItsReadWasLost(t *te
 	relay.Arm(1)
 	held := holdRetention(client)
 	awaitSent(t, relay, 1, "the switch's read of the retention durable, which the relay drops")
-	newer := readStream(t, js, Stream).Config
-	newer.Metadata[streamGenerationKey] = strconv.Itoa(streamConfigGeneration + 1)
-	newer.MaxAge += time.Hour
-	if _, err := js.UpdateStream(&newer); err != nil {
-		t.Fatalf("write the stream as a newer build: %v", err)
+	written := readStream(t, js, Stream).Config
+	write(&written)
+	if _, err := js.UpdateStream(&written); err != nil {
+		t.Fatalf("write the stream while the switch waits: %v", err)
 	}
 	moveToUnlessEnded(t, fake, start.Add(firstReadLimit), "the lost read's limit", held.ended)
 	requireRetentionHeld(t, held, logs)
 	got := readStream(t, js, Stream).Config
-	if generation := MetadataGeneration(got.Metadata, streamGenerationKey); generation != streamConfigGeneration+1 || got.MaxAge != newer.MaxAge || got.Retention != newer.Retention {
-		t.Fatalf("the stream after the switch is generation %d with max age %s and %s retention, want the newer build's %d, %s and %s", generation, got.MaxAge, got.Retention, streamConfigGeneration+1, newer.MaxAge, newer.Retention)
+	generation, want := MetadataGeneration(got.Metadata, streamGenerationKey), MetadataGeneration(written.Metadata, streamGenerationKey)
+	if generation != want || got.MaxAge != written.MaxAge || got.Retention != written.Retention || !slices.Equal(got.Subjects, written.Subjects) {
+		t.Fatalf("the stream after the switch is generation %d with max age %s, %s retention and subjects %v, want what was written: %d, %s, %s and %v",
+			generation, got.MaxAge, got.Retention, got.Subjects, want, written.MaxAge, written.Retention, written.Subjects)
+	}
+	if warned := logs.recordsWithMsg(t, "envoy nats stream retention not switched: no retention durable covers these subjects of the stream"); len(warned) != uncovered {
+		t.Fatalf("the switch logged %v, want %d lines on subjects that no durable covers", warned, uncovered)
 	}
 }
 

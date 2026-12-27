@@ -205,9 +205,10 @@ func TestAKeeperPassAsksASlowHubOnceForEachRead(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	hub := startSlowHub(t, RetentionDurable)
-	client, logs := ownerBeforeItsRetention(t, hub.url, fake)
+	client, logs := ownerBeforeItsRetentionWith(t, hub.url, answered(t, WithClock(fake), WithKeepInterval(time.Hour))...)
 	requireRetentionHeld(t, holdRetention(client), logs)
 	hub.slowDown(t, fake, delay, &hub.reads)
+	made := hub.creates.relay.Sent()
 
 	cfg := *client.streamConfig
 	passed := runCall(func() (struct{}, error) { client.keepPass(&cfg, nil); return struct{}{}, nil })
@@ -221,6 +222,9 @@ func TestAKeeperPassAsksASlowHubOnceForEachRead(t *testing.T) {
 	if asked := hub.reads.asked.Load(); asked != 2 {
 		t.Fatalf("the pass asked for the retention durable %d times, want 2: once in each of its two steps", asked)
 	}
+	if creates := hub.creates.relay.Sent() - made; creates != 0 {
+		t.Fatalf("the pass sent %d creates for a durable that stands, want none", creates)
+	}
 }
 
 func TestAKeeperPassMakesItsDurableOnASlowHubWithOneCreate(t *testing.T) {
@@ -229,7 +233,7 @@ func TestAKeeperPassMakesItsDurableOnASlowHubWithOneCreate(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	hub := startSlowHub(t, RetentionDurable)
-	client, logs := ownerBeforeItsRetention(t, hub.url, fake)
+	client, logs := ownerBeforeItsRetentionWith(t, hub.url, answered(t, WithClock(fake), WithKeepInterval(time.Hour))...)
 	requireRetentionHeld(t, holdRetention(client), logs)
 	if err := hub.js.DeleteConsumer(Stream, RetentionDurable); err != nil {
 		t.Fatalf("delete the durable that the pass makes again: %v", err)
