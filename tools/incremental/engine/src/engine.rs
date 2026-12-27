@@ -1539,38 +1539,82 @@ impl<'a> Engine<'a> {
     }
 
     /// Adds the answer for all to each note whose answer depends on the asker, where the asker has a standpoint. It is asked
-    /// later than the run. That makes no difference for what a unit of this build made since then: all that this unit needed
-    /// was settled before it ran, so what it can see is the same. After any other change the answer for all is left out, and
-    /// the asker is asked the next time.
+    /// later than the run, and the two belong together only if the asker would get the same answer now as in its run. A unit
+    /// that ended since then can make another one of it only for a unit that needs it. So the answer for all is left out in
+    /// a record of which anything else is not the same now, and where the unit needs one now that was not settled before it
+    /// was decided, as after an edit since the units were listed. The asker is then asked the next time.
     fn add_for_all(&mut self, records: &mut [Record]) -> Result<()> {
         let lacks = |record: &&mut Record| record.standpoint.is_some() && record.of.is_none();
         let mut records: Vec<&mut Record> = records.iter_mut().filter(lacks).collect();
         let facts = &self.store.facts;
-        let lists = records.iter().flat_map(|record| &record.notes).map(|list| (list.as_ptr(), list.clone()));
-        let lists: Map<*const NoteNo, Notes> = lists.collect();
-        let questions = lists.values().flat_map(|list| list.iter()).map(|note| facts.notes.get(*note).question);
+        let notes = records.iter().flat_map(|record| record.notes.iter().flat_map(|list| list.iter()));
+        let notes: Set<NoteNo> = notes.copied().collect();
+        let of_plugin = |question: &QuestionNo| {
+            matches!(facts.questions.get(*question), Question::Own(..) | Question::Asks(_) | Question::MayKeep(_))
+        };
+        let questions = notes.iter().map(|note| facts.notes.get(*note).question).filter(of_plugin);
         let mut questions: Vec<QuestionNo> = questions.collect::<Set<_>>().into_iter().collect();
-        questions.retain(|question| matches!(facts.questions.get(*question), Question::Own(..)));
         questions.sort_unstable();
-        if questions.is_empty() {
-            return Ok(());
-        }
-        let Some(at) = self.pending_at else { return Ok(()) };
+        let has_own = questions.iter().any(|question| matches!(facts.questions.get(*question), Question::Own(..)));
+        let Some(at) = self.pending_at.filter(|_| has_own) else { return Ok(()) };
+        let listed = self.number(Question::Units(None));
         let now = self.now()?;
         self.today.begin(now, self.ended());
-        self.find(None, &questions)?;
+        self.find(None, &[&questions[..], &[listed]].concat())?;
+        let units: Vec<Unit> = self.read(listed)?.unwrap_or_default();
+        let needs = self.needs_settled(&units);
+        let others: Set<NoteNo> = notes.into_iter().filter(|note| !self.is_the_same_now(*note)).collect();
+        records.retain(|record| {
+            let turn = self.held.get(&record.unit).map(|held| held.turn);
+            let needs = needs.get(record.unit.as_str()).copied().flatten();
+            needs.zip(turn).is_some_and(|(needs, turn)| needs < turn)
+                && !record.notes.iter().flat_map(|list| list.iter()).any(|note| others.contains(note))
+        });
         let mut seen = Map::default();
         let (today, from) = self.sources();
         questions.retain(|question| today.since(&from, (None, *question), at, Made::All, &mut seen) == Since::Same);
         let steady: Set<QuestionNo> = questions.into_iter().collect();
-        let with = lists.into_iter().map(|(place, list)| {
-            (place, with_for_all(&self.today, &mut self.store.facts, &list, |question| steady.contains(&question)))
-        });
-        let with: Map<*const NoteNo, Notes> = with.collect();
+        let mut with: Map<*const NoteNo, Notes> = Map::default();
         for list in records.iter_mut().flat_map(|record| &mut record.notes) {
-            *list = with[&list.as_ptr()].clone();
+            let with = with.entry(list.as_ptr()).or_insert_with(|| {
+                with_for_all(&self.today, &mut self.store.facts, list, |question| steady.contains(&question))
+            });
+            *list = with.clone();
         }
         Ok(())
+    }
+
+    /// Whether this note is what is found now, for all. Of an answer that depends on the asker it says nothing.
+    fn is_the_same_now(&self, note: NoteNo) -> bool {
+        let note = self.store.facts.notes.get(note);
+        match self.today.for_all(note.question) {
+            Some(found) => found.by_asker || found.answer == note.answer,
+            None => self.answer_now(note.question).is_ok_and(|now| now == note.answer),
+        }
+    }
+
+    /// The turn by which all was settled that each of these units needs. `None` where nobody knows: something of it is not
+    /// settled or not among these units, or it makes units of its own, or some need each other.
+    fn needs_settled<'u>(&self, units: &'u [Unit]) -> HashMap<&'u str, Option<u64>> {
+        let by_name: HashMap<&str, &Unit> = units.iter().map(|unit| (unit.unit.as_str(), unit)).collect();
+        let mut turns = HashMap::with_capacity(units.len());
+        let mut open: Vec<(&Unit, bool)> = units.iter().map(|unit| (unit, false)).collect();
+        while let Some((unit, are_known)) = open.pop() {
+            if are_known {
+                let turn = |need: &String| {
+                    let one = by_name.get(need.as_str()).filter(|one| !one.makes)?;
+                    Some(self.settled.get(need)?.turn.max(turns.get(one.unit.as_str()).copied().flatten()?))
+                };
+                let last = unit.needs.iter().map(turn).try_fold(0, |last, turn| Some(turn?.max(last)));
+                turns.insert(unit.unit.as_str(), last);
+            } else if !turns.contains_key(unit.unit.as_str()) {
+                turns.insert(unit.unit.as_str(), None);
+                open.push((unit, true));
+                let needs = unit.needs.iter().filter_map(|need| by_name.get(need.as_str()));
+                open.extend(needs.map(|need| (*need, false)));
+            }
+        }
+        turns
     }
 }
 
