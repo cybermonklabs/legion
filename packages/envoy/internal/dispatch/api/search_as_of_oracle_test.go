@@ -184,7 +184,7 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // cut: its walk by rules 1 to 4 of the walk's acceptance (cutWalksHold), and its reads by rule 6,
 // no more blocks under the head's statement than under main's (cutReadsHold). It reads both
 // statements in the same database, in the same run and under the same scan settings
-// (cutReadsArmBlocks). Counting whole arms includes both the ordered walk and the tests of windows
+// (cutReadsSampler). Counting whole arms includes both the ordered walk and the tests of windows
 // that fail before the LIMIT. It runs the cases of cutReadsEachCase: no item, one in twenty and one
 // in two changed after the cut, each for every reader and for a reader who may see few. With
 // nothing changed and every reader, it plants the two controls of rule 6 that read every arm
@@ -196,10 +196,8 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
 	database, cut := built.database, built.cut
-	parameters := searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
-		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), (&fakeEmbedder{}).Identity())
-	liveArgs := append(slices.Clip(args), meaningVectorBindings(testMeaningVectorReach(t, t.Context(), database, parameters))...)
+	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
+		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, queryVector(), (&fakeEmbedder{}).Identity())
 	liveSQL, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +206,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	live, main := explaintest.Statement{SQL: liveSQL, Args: liveArgs}, explaintest.Statement{SQL: mainSQL, Args: args}
+	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args}
 	raw := cutWalkRawCounts(t, database, cut, live)
 	sampler := cutReadsSampler{database: database}
 	cutReadsEachCase(t, database, func(t *testing.T, c cutReadsCase) {
@@ -456,8 +454,8 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 			if controls && slices.ContainsFunc(filtered, func(search cutSearch) bool { return search.name == other.name }) {
 				cutControlPostFilters(t, database, other, arms, cut, caseLabel)
 			}
-			if statusFiltered {
-				cutControlReadsVersion(t, sampler, other.live, cut, controls, caseLabel)
+			if controls && statusFiltered {
+				cutControlReadsVersion(t, sampler, other.live, cut, caseLabel)
 			}
 			headReads, _ := cutReadsHold(t, sampler, other.live, other.main, caseLabel)
 			if statusFiltered {
@@ -659,10 +657,8 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 		t.Fatalf("bind main's statement of %s to the cut: %v", query.Encode(), err)
 	}
 	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), identity)
-	liveArgs := append(slices.Clip(args), meaningVectorBindings(testMeaningVectorReach(t, t.Context(), database,
-		parameters.meaningVectorReachAtACut(filled)))...)
 	search := cutSearch{name: name, query: query,
-		live: explaintest.Statement{SQL: live, Args: liveArgs}, main: explaintest.Statement{SQL: main, Args: args}}
+		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args}}
 	project := parameters.project
 	if scope == meaningEveryProject {
 		project = ""
@@ -985,12 +981,8 @@ func cutWalkRead(t *testing.T, sql, kind string) (readied, walk string) {
 	if kind == "issue" {
 		columns = "id || ':' || distance::text"
 	}
-	if candidates := "meaning_" + kind + "_cut_candidates"; strings.Contains(sql, candidates+" as (") {
-		walk = "select " + columns + " from " + candidates
-		if kind == "issue" {
-			walk += " limit $7"
-		}
-		return sql, walk
+	if strings.Contains(sql, cutWalkOpener(kind)) {
+		sql, from = cutWalkHoisted(t, sql, kind), "meaning_"+kind+"_walk"
 	}
 	return sql, "select " + columns + " from " + from
 }
@@ -1007,8 +999,24 @@ func cutWalkDistancesRead(t *testing.T, kind string, rows []string) []string {
 	return rows
 }
 
+func cutWalkOpener(kind string) string {
+	return "meaning_" + kind + "_candidates as (\n  with meaning_" + kind + "_walk as materialized ("
+}
+
 func cutWalkTest(kind string) string {
 	return "x.kind = '" + searchMeaningArmKinds[kind] + "' and x.embedding is not null"
+}
+
+func cutWalkHoisted(t *testing.T, sql, kind string) string {
+	t.Helper()
+	candidates, walk, issues := "meaning_"+kind+"_candidates", "meaning_"+kind+"_walk", "meaning_"+kind+"_issues"
+	opener := cutWalkOpener(kind)
+	closer := "\n  ),\n  " + issues + " as materialized ("
+	if strings.Count(sql, opener) != 1 || strings.Count(sql, closer) != 1 {
+		t.Fatalf("the meaning statement no longer holds %s as a member of %s's own WITH list", walk, candidates)
+	}
+	sql = strings.Replace(sql, opener, walk+" as materialized (", 1)
+	return strings.Replace(sql, closer, "\n  ),\n  "+candidates+" as (\n  with "+issues+" as materialized (", 1)
 }
 
 func cutWalkRepresentativesOf(kind string) string {
@@ -1646,17 +1654,12 @@ func cutControlBeforeFill(t *testing.T, database *store.Store, search cutSearch,
 func cutControlEventlessIssue(t *testing.T, database *store.Store, search cutSearch, arms map[string]cutWalkArm, cut asof.Cut, label string) {
 	t.Helper()
 	test := searchAsOfEntryIssueAtCut(cut.Literal())
-	planted := search.live
-	count := 0
-	for _, kind := range []string{"ask", "message"} {
-		before, read, after := cutReadsExactRead(t, planted.SQL, kind, label)
-		count += strings.Count(read, test)
-		planted.SQL = before + strings.ReplaceAll(read, test, "true") + after
-	}
-	if count != 2 {
+	if count := strings.Count(search.live.SQL, test); count != 2 {
 		t.Fatalf("%s: the head's statement holds %d of the post windows' test that the issue exists at the cut, want 2, one in the ask arm and one in the message arm: the control has nothing to plant on",
 			label, count)
 	}
+	planted := search.live
+	planted.SQL = strings.ReplaceAll(planted.SQL, test, "true")
 	cutControlPostArms(t, database, search, arms, planted, label, func(kind string) string {
 		return "made the " + kind + " arm's test that a post's issue exists at the cut true"
 	})
@@ -1668,12 +1671,11 @@ func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch
 	planted := search.live
 	for _, of := range []struct{ kind, table string }{{"ask", "asks"}, {"message", "messages"}} {
 		filters := searchAsOfPostFilters(of.table, at)
-		before, read, after := cutReadsExactRead(t, planted.SQL, of.kind, label)
-		if count := strings.Count(read, filters); count != 1 {
+		if count := strings.Count(planted.SQL, filters); count != 1 {
 			t.Fatalf("%s: the head's statement holds %d of the status and updated_since filters of the %s arm's held, want 1: the control has nothing to plant on",
 				label, count, of.kind)
 		}
-		planted.SQL = before + strings.Replace(read, filters, "", 1) + after
+		planted.SQL = strings.Replace(planted.SQL, filters, "", 1)
 	}
 	cutControlPostArms(t, database, search, arms, planted, label, func(kind string) string {
 		return "took the status and updated_since filters out of the " + kind + " arm's held"
@@ -1747,16 +1749,12 @@ func cutReadsCostProblems(t *testing.T, head, main map[string]cutReadsArm, label
 func cutReadsVersionProblem(t *testing.T, head map[string]cutReadsArm, kind, label string) string {
 	t.Helper()
 	arm := head[searchMeaningArmKinds[kind]]
-	t.Logf("VERSION READS %s arm=%s version_reads=%.0f leaving_row_filters=%.0f windows_tested=%.0f exact_tested=%.0f", label, kind, arm.versionReads, arm.filtered, arm.checked, arm.exactTested)
-	if !arm.filterFound || !arm.versionFound {
-		t.Fatalf("%s: the %s arm's plan holds a row-filter step %t and a read of its version %t, want both: the bound on its version reads compares nothing\n%s",
-			label, kind, arm.filterFound, arm.versionFound, arm.reads)
-	}
-	if arm.versionReads > 0 && arm.versionReads <= arm.filtered {
+	t.Logf("VERSION READS %s arm=%s version_reads=%.0f checked=%.0f", label, kind, arm.versionReads, arm.checked)
+	if arm.versionReads > 0 && arm.versionReads < arm.checked {
 		return ""
 	}
-	return fmt.Sprintf("the %s arm reads its version %.0f times under the head's statement at the cut, for the %.0f rows that leave its row filters, want at least one version read and at most one for each such row",
-		kind, arm.versionReads, arm.filtered)
+	return fmt.Sprintf("the %s arm reads its version %.0f times for %.0f windows it checks under the head's statement at the cut, want at least one version read and fewer than the windows checked",
+		kind, arm.versionReads, arm.checked)
 }
 
 func cutReadsVersionHolds(t *testing.T, head map[string]cutReadsArm, kind, label string) {
@@ -1872,12 +1870,11 @@ func cutControlReadsExtraScan(t *testing.T, sampler cutReadsSampler, head explai
 	label += " control of rule 6 with an extra scan of embeddings in each arm's walk"
 	planted := head
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
-		before, read, after := cutReadsExactRead(t, planted.SQL, kind, label)
-		walk := "and v.kind = '" + searchMeaningArmKinds[kind] + "' and v.model = $11"
-		if count := strings.Count(read, walk); count != 1 {
+		walk := cutWalkTest(kind)
+		if count := strings.Count(planted.SQL, walk); count != 1 {
 			t.Fatalf("%s: the head's statement holds %d of the %s arm's walk test %q, want 1: the control has nothing to plant on", label, count, kind, walk)
 		}
-		planted.SQL = before + strings.Replace(read, walk, walk+" and "+cutReadsPlantedScan, 1) + after
+		planted.SQL = strings.Replace(planted.SQL, walk, walk+" and "+cutReadsPlantedScan, 1)
 	}
 	reads := sampler.armBlocks(t, planted)
 	problems := cutReadsCostProblems(t, reads, mainReads, label)
@@ -1889,12 +1886,11 @@ func cutControlReadsExtraScan(t *testing.T, sampler cutReadsSampler, head explai
 func cutControlReadsDoubledCheck(t *testing.T, sampler cutReadsSampler, head explaintest.Statement, headReads map[string]cutReadsArm, label string) {
 	t.Helper()
 	label += " control of the read count with the issue arm's check made twice for each window"
-	visibility := "e.id not in (select h.id from meaning_issue_hidden h)"
-	before, read, tail := cutReadsExactRead(t, head.SQL, "issue", label)
-	_, after, _ := strings.Cut(read, cutReadsCheckAnchor(visibility))
+	visibility := searchAsOfVisibleItem("issue", "e.id", searchMeaningSeenParam)
+	_, after, _ := strings.Cut(head.SQL, cutReadsCheckAnchor(visibility))
 	check, _, found := strings.Cut(after, " end as kept")
 	planted := head
-	planted.SQL = before + cutReadsPlantBeforeCheck(t, read, visibility, check+" twice", label) + tail
+	planted.SQL = cutReadsPlantBeforeCheck(t, head.SQL, visibility, check+" twice", label)
 	if !found || !strings.HasPrefix(check, "(select ") || !strings.HasSuffix(check, ")") {
 		t.Fatalf("%s: the issue arm's walk holds no check, a scalar subquery, between its test of a window's visibility and the end of kept: the control has nothing to plant on", label)
 	}
@@ -1908,45 +1904,22 @@ func cutControlReadsDoubledCheck(t *testing.T, sampler cutReadsSampler, head exp
 	}
 }
 
-func cutControlReadsVersion(t *testing.T, sampler cutReadsSampler, head explaintest.Statement, cut asof.Cut, mustReject bool, label string) {
+func cutControlReadsVersion(t *testing.T, sampler cutReadsSampler, head explaintest.Statement, cut asof.Cut, label string) {
 	t.Helper()
 	label += " control with the issue's version read before the row filters"
-	visibility := "e.id not in (select h.id from meaning_issue_hidden h)"
+	visibility := searchAsOfVisibleItem("issue", "e.id", searchMeaningSeenParam)
 	probe := searchAsOfVersionAt("issue", "e.id", "n.body", cut.Literal())
-	before, read, after := cutReadsExactRead(t, head.SQL, "issue", label)
 	planted := head
-	planted.SQL = before + cutReadsPlantBeforeCheck(t, read, visibility, probe, label) + after
+	planted.SQL = cutReadsPlantBeforeCheck(t, head.SQL, visibility, probe, label)
 	reads := sampler.armBlocks(t, planted)
-	arm := cutReadsArmOf(t, reads, "issue")
 	problem := cutReadsVersionProblem(t, reads, "issue", label)
-	rejects := arm.exactTested > 0 && arm.checked > arm.filtered
-	switch {
-	case !rejects && mustReject:
-		t.Errorf("%s: the exact read tests %.0f windows and the row filters keep %.0f of the %.0f the issue arm tests, so the control cannot fail the bound, and this case must reject a window its exact read tests",
-			label, arm.exactTested, arm.filtered, arm.checked)
-	case !rejects:
-		t.Logf("%s: the exact read tests %.0f windows and the row filters keep %.0f of the %.0f the issue arm tests, so the control cannot fail the bound here; problem %q",
-			label, arm.exactTested, arm.filtered, arm.checked, problem)
-	case problem != "":
+	arm := reads[searchMeaningArmKinds["issue"]]
+	if problem != "" && arm.checked > 0 && arm.versionReads >= arm.checked {
 		t.Logf("%s: the control read the issue's version before the row filters, and the checker found it: %s", label, problem)
-	default:
-		t.Errorf("%s: the control read the issue's version before the row filters, and the checker did not find it: the copy reads %.0f versions for %.0f windows tested, of which %.0f leave the row filters",
-			label, arm.versionReads, arm.checked, arm.filtered)
+		return
 	}
-}
-
-func cutReadsExactRead(t *testing.T, sql, kind, label string) (before, read, after string) {
-	t.Helper()
-	opener := "meaning_" + kind + "_cut_exact as materialized ("
-	before, rest, found := strings.Cut(sql, opener)
-	if !found {
-		t.Fatalf("%s: the statement holds no exact read of the %s arm", label, kind)
-	}
-	read, after, found = strings.Cut(rest, "\n),\n")
-	if !found {
-		t.Fatalf("%s: the exact read of the %s arm has no closing CTE boundary", label, kind)
-	}
-	return before + opener, read, "\n),\n" + after
+	t.Errorf("%s: the control read the issue's version before the row filters, and the checker did not find versionReads >= checked: the copy reads %.0f versions for %.0f windows checked; problem %q",
+		label, arm.versionReads, arm.checked, problem)
 }
 
 func cutReadsCheckAnchor(visibility string) string {

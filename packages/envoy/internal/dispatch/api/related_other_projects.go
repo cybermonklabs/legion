@@ -4,21 +4,16 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-var relatedOtherProjectsBeforeFillSQL = relatedOtherProjectsStatement()
 
 var relatedOtherProjectsBoundSQL = `with ` + relatedOtherProjectsArm.name + ` as (
   select * from jsonb_to_recordset($1::jsonb) as a(` + meaningArmColumns + `)
@@ -67,48 +62,8 @@ func relatedOtherProjectsAnswer(depth string) string {
 `
 }
 
-func relatedOtherProjectsStatement() string {
-	p := meaningVectorParams{first: 2, arms: searchMeaningVectorArms}
-	ask := meaningVectorAskArm
-	if !slices.Contains(p.arms, ask) {
-		panic("the cross-project leg binds the ask arm's reach, and the ask arm is not among searchMeaningVectorArms")
-	}
-	arm := searchMeaningVectorArmAt(relatedOtherProjectsArm, searchSince, 12, p.exact(ask), p)
-	return `with q as materialized (select $1::text as asking_project, $13::jsonb as viewer),
-` + meaningVectorGraphs(p) + strings.TrimSuffix(arm, ",\n") + "\n" + relatedOtherProjectsAnswer("$8")
-}
-
-func relatedOtherProjectsArguments(reach meaningVectorReach, vector []float32, project, identity string, viewer model.Viewer) []any {
-	return slices.Concat([]any{project}, reach.argumentsOf(searchMeaningVectorArms), []any{contracts.SearchKindDepth, embed.Literal(vector),
-		searchMeaningFloor, identity, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer)})
-}
-
 func relatedOtherProjectsScope(viewer model.Viewer) searchParameters {
 	return searchParameters{kinds: searchNoKind &^ (1 << searchAskKind), viewer: viewer}
-}
-
-func relatedOtherProjectsReachOf(ctx context.Context, q store.Queryer, project string, viewer model.Viewer) (meaningVectorReach, error) {
-	reach, err := meaningVectorReachBeforeFill(ctx, q, relatedOtherProjectsScope(viewer))
-	if err != nil {
-		return meaningVectorReach{}, err
-	}
-	return relatedOtherProjectsLeftOut(reach, project), nil
-}
-
-func relatedOtherProjectsLeftOut(reach meaningVectorReach, project string) meaningVectorReach {
-	others := func(reached map[int][]string) map[int][]string {
-		var kept map[int][]string
-		for kind, projects := range reached {
-			if projects = slices.DeleteFunc(slices.Clone(projects), func(reached string) bool { return reached == project }); len(projects) > 0 {
-				if kept == nil {
-					kept = map[int][]string{}
-				}
-				kept[kind] = projects
-			}
-		}
-		return kept
-	}
-	return meaningVectorReach{walked: others(reach.walked), exact: others(reach.exact), skipped: others(reach.skipped)}
 }
 
 func relatedOtherProjectsOf(ctx context.Context, q store.Queryer, project string, viewer model.Viewer) ([]string, error) {
@@ -142,7 +97,7 @@ func (s *server) relatedOtherProjects(
 			return nil, err
 		}
 	}
-	vectorsFilled := s.meaningVectorsFilled(ctx)
+	armsRun := s.meaningVectorArmsRun(ctx)
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return nil, err
@@ -151,14 +106,10 @@ func (s *server) relatedOtherProjects(
 	if ctx, viewer, err = snapshotViewerOf(ctx, tx); err != nil {
 		return nil, err
 	}
-	if vectorsFilled && s.deps.MeaningVectors != nil {
+	if armsRun {
 		return s.relatedOtherProjectsQueued(ctx, tx, vector, project, identity, viewer)
 	}
-	reach, err := relatedOtherProjectsReachOf(ctx, tx, project, viewer)
-	if err != nil {
-		return nil, fmt.Errorf("read the projects the cross-project leg reaches: %w", err)
-	}
-	return relatedOtherProjectsRead(ctx, tx, relatedOtherProjectsBeforeFillSQL, relatedOtherProjectsArguments(reach, vector, project, identity, viewer))
+	return relatedOtherProjectsRead(ctx, tx, relatedOtherProjectsSQL, relatedOtherProjectsArguments(vector, project, identity, viewer))
 }
 
 func (s *server) relatedOtherProjectsQueued(

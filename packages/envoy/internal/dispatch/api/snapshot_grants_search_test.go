@@ -187,7 +187,7 @@ func (h *betweenTheStagesReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 			return context.WithValue(ctx, relatedMatchKey{}, true)
 		}
 		_, _ = testwait.ReceiveInHelper("betweenTheStagesReads", "the cross-project leg to read its grants", h.acted)
-	case relatedOtherProjectsBeforeFillSQL:
+	case relatedOtherProjectsSQL:
 		if h.leg {
 			h.run()
 		}
