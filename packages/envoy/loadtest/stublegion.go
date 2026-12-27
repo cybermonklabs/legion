@@ -342,6 +342,9 @@ type stubLegion struct {
 func newStubLegion(opts stubLegionOptions, lg *log.Logger) *stubLegion {
 	s := &stubLegion{opts: opts, states: map[string]*stubLegionState{}, byToken: map[string]string{}, lg: lg,
 		publishing: stubLegionPublishing{Mode: stubLegionWindow}, changed: make(chan struct{})}
+	if opts.hold {
+		s.publishing = stubLegionPublishing{Mode: stubLegionHold}
+	}
 	for _, p := range opts.projects {
 		s.states[p.Project] = newStubLegionState(p.Project, p.Issues)
 	}
@@ -576,6 +579,7 @@ type stubLegionOptions struct {
 	draws                        *stubDraws[stubLegionAnswer]
 	answerTime                   standIn
 	describe                     bool
+	hold                         bool
 }
 
 func stubLegionScheduleOf(p stubLegionProject, multiple float64, r *mathrand.Rand) stubLegionSchedule {
@@ -591,8 +595,9 @@ func stubLegionArgs(args []string) (stubLegionOptions, error) {
 	multiple := fs.Float64("multiple", 1, "how many times each project's day the stand-in publishes, more than 0, until POST "+stubLegionPublishingRoute+" sets otherwise")
 	dispatchURL := fs.String("dispatch-url", "http://127.0.0.1:8766", "the dispatch_url every state's settings carry, which Dispatch requires of a good read")
 	describe := fs.Bool("describe", false, "print the answer time the stand-in applies, as stand-ins.json names it, and each project's day as the sample gives it, and exit")
+	hold := fs.Bool("hold", false, "publish nothing until POST "+stubLegionPublishingRoute+" sets a mode, as for servers started again with no load")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-legion -sample <file> -token-file <path> -nats <url> [-listen <addr>] [-multiple <m>] [-dispatch-url <url>] [-describe]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-legion -sample <file> -token-file <path> -nats <url> [-listen <addr>] [-multiple <m>] [-dispatch-url <url>] [-hold] [-describe]")
 		_, _ = fmt.Fprintln(fs.Output(), "Serves over http the whole read of each project's Legion daemon the sample names, after the time")
 		_, _ = fmt.Fprintln(fs.Output(), "and at the size drawn from its whole reads of the named day, and publishes its state events of the day")
 		_, _ = fmt.Fprintln(fs.Output(), "and a gap for each of its whole reads, -multiple times: point each project's Legion setting at it.")
@@ -620,7 +625,7 @@ func stubLegionArgs(args []string) (stubLegionOptions, error) {
 	if err != nil {
 		return stubLegionOptions{}, fmt.Errorf("-sample: %w", err)
 	}
-	opts := stubLegionOptions{listen: *listen, dispatchURL: *dispatchURL, natsURL: *natsURL, multiple: *multiple, describe: *describe}
+	opts := stubLegionOptions{listen: *listen, dispatchURL: *dispatchURL, natsURL: *natsURL, multiple: *multiple, describe: *describe, hold: *hold}
 	if opts.projects, opts.draws, opts.answerTime, err = stubLegionSample(sample); err != nil {
 		return stubLegionOptions{}, fmt.Errorf("-sample %s: %w", *samplePath, err)
 	}

@@ -81,13 +81,6 @@ func TestGonePodRestartsLeaveOnlyItsRoleUnmeasured(t *testing.T) {
 	}
 }
 
-func shown[T any](p *T) any {
-	if p == nil {
-		return nil
-	}
-	return *p
-}
-
 // TestTheWorstRollAtTheDefaultPoolsDoesNotFitTheInstance: two Deployments of 2 replicas each, at
 // the default pools' 87 and 123 connections a pod, roll with 5 pods each (2 new, 1 surge, 2 old in
 // their grace period): 5 × 87 + 5 × 123 = 1,050 connections, past the 628 the instance leaves

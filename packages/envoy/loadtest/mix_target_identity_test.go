@@ -66,15 +66,11 @@ func TestReplayResultsExcludeDetachedAncestors(t *testing.T) {
 
 func TestReplayAnswerFamiliesSurviveSpentOriginals(t *testing.T) {
 	t.Parallel()
-	c := writeTargetCopy(t)
+	c, rec := multipliedTargetCopy(t, 10)
 	ctx := context.Background()
-	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, c.database), copyOptions{Multiple: 10, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
-	if err != nil {
-		t.Fatal(err)
-	}
 	const mount = "POST /api/v1/asks/{id}/answer"
 	route := targetRoute(mount, mixPersonKind, landing)
-	mr, d := c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: []mixRoute{route}}, *rec)
+	mr, d := c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: []mixRoute{route}}, rec)
 	d.s.opt.phaseCopies = 1
 	for arrival := uint64(1); arrival <= 2; arrival++ {
 		reqs, held := d.drawCopies(arrival)
@@ -82,7 +78,7 @@ func TestReplayAnswerFamiliesSurviveSpentOriginals(t *testing.T) {
 			t.Fatalf("one-copy arrival %d did not answer an original: %+v %v", arrival, reqs, held)
 		}
 	}
-	mr, d = c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: []mixRoute{route}}, *rec)
+	mr, d = c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: []mixRoute{route}}, rec)
 	pool := mr.setup.pools.targets[mount]
 	if len(pool.held) != 18 {
 		t.Fatalf("a fresh pool holds %d answers after the two originals were spent, want the 18 eligible replicas", len(pool.held))
@@ -200,16 +196,12 @@ func TestReplayFedRetrosKeepTheirLogicalReplicaFamilies(t *testing.T) {
 
 func TestReplayMissingPinnedRefusalStaysUnsent(t *testing.T) {
 	t.Parallel()
-	c := writeTargetCopy(t)
+	c, rec := multipliedTargetCopy(t, 2)
 	ctx := context.Background()
-	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, c.database), copyOptions{Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if _, err := c.database.Pool.Exec(ctx, `update issues set claimed_by = null, claimed_at = null where key = 'ED-6'`); err != nil {
 		t.Fatal(err)
 	}
-	mr, d := c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: []mixRoute{targetRoute("POST /api/v1/issues/{key}/claim", accesslog.KindSession, refused)}}, *rec)
+	mr, d := c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: []mixRoute{targetRoute("POST /api/v1/issues/{key}/claim", accesslog.KindSession, refused)}}, rec)
 	d.s.pin = 2
 	if req, ok := d.draw(rand.New(rand.NewPCG(3, 9))); ok {
 		t.Fatalf("replica 1's absent refusal escaped its pin: %+v", req)
@@ -357,14 +349,9 @@ func TestReplayPinnedTargetsDoNotChangeFamily(t *testing.T) {
 
 func TestReplayPinnedArrivalsUseOtherUnspentFamilies(t *testing.T) {
 	t.Parallel()
-	c := writeTargetCopy(t)
-	ctx := context.Background()
-	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, c.database), copyOptions{Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	c, rec := multipliedTargetCopy(t, 2)
 	route := targetRoute("POST /api/v1/asks/{id}/answer", mixPersonKind, landing)
-	mr, d := c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: []mixRoute{route}}, *rec)
+	mr, d := c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: []mixRoute{route}}, rec)
 	d.s.opt.phaseCopies = 2
 	for range 2 {
 		reqs, held := d.drawCopies(7)
@@ -382,12 +369,7 @@ func TestReplayPinnedArrivalsUseOtherUnspentFamilies(t *testing.T) {
 
 func TestReplayPinnedArrivalDoesNotRedrawAfterItsOnlyMemberIsSpent(t *testing.T) {
 	t.Parallel()
-	c := writeTargetCopy(t)
-	ctx := context.Background()
-	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, c.database), copyOptions{Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	c, rec := multipliedTargetCopy(t, 2)
 	originals := []string{
 		c.value(t, `select id::text from asks where issue_key = 'ED-1' and state = 'open' order by id limit 1`),
 		c.value(t, `select id::text from asks where issue_key = 'ED-1' and state = 'open' order by id desc limit 1`),
@@ -398,7 +380,7 @@ func TestReplayPinnedArrivalDoesNotRedrawAfterItsOnlyMemberIsSpent(t *testing.T)
 	}
 	route := targetRoute("POST /api/v1/asks/{id}/answer", mixPersonKind, landing)
 	route.Keys = []mixKeySpread{{Hole: "id", Distinct: 1, Top: []mixKeyWeight{{Key: originals[0], Weight: 1}}}}
-	mr, d := c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: []mixRoute{route}}, *rec)
+	mr, d := c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: []mixRoute{route}}, rec)
 	d.s.opt.phaseCopies = 2
 	reqs, held := d.drawCopies(7)
 	if !held[0] || held[1] || pathID(route.Route, reqs[0].path) != originals[0] {

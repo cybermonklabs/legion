@@ -323,7 +323,7 @@ func boxBusy(ctx context.Context, window time.Duration) (float64, bool) {
 	return (busy1 - busy0) / (total1 - total0), true
 }
 
-func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.Logger) {
+func (s *sampler) loop(ctx context.Context, window knownWindow, lg *log.Logger) {
 	var pg *pgx.Conn
 	pgErrs := readErrors{name: "sampler: postgres", lg: lg}
 	pprofErrs := readErrors{name: "sampler: pprof", lg: lg}
@@ -349,7 +349,10 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 		natsErrs.done()
 		<-heapsDone
 	}()
-	inWindow := func(at time.Time) bool { return !at.Before(winStart) && !at.After(winEnd.Add(sampleInterval)) }
+	inWindow := func(at time.Time) bool {
+		_, winEnd, ok := window(at)
+		return ok && !at.After(winEnd.Add(sampleInterval))
+	}
 	ticks := clock.NewTicker(clk, sampleInterval, true)
 	defer func() { ticks.Stop() }()
 	self := os.Getpid()
@@ -646,8 +649,8 @@ func natsJsz(mon string) map[string]float64 {
 	return map[string]float64{"js_streams": v.Streams, "js_consumers": v.Consumers, "js_messages": v.Messages, "js_api_total": v.API.Total, "js_api_errors": v.API.Errors}
 }
 
-func xidRate(ctx context.Context, url string, from, to time.Time, lg *log.Logger) (*float64, error) {
-	r, err := readXIDRate(ctx, url, from, to)
+func xidRate(ctx context.Context, url string, from, to time.Time, until func(context.Context, time.Time) bool, lg *log.Logger) (*float64, error) {
+	r, err := readXIDRate(ctx, url, from, to, until)
 	if err != nil {
 		err = fmt.Errorf("xid probe: %w", err)
 		lg.Print(err)
@@ -656,14 +659,14 @@ func xidRate(ctx context.Context, url string, from, to time.Time, lg *log.Logger
 	return &r, nil
 }
 
-func readXIDRate(ctx context.Context, url string, from, to time.Time) (float64, error) {
+func readXIDRate(ctx context.Context, url string, from, to time.Time, until func(context.Context, time.Time) bool) (float64, error) {
 	conn, err := pgx.Connect(ctx, url)
 	if err != nil {
 		return 0, err
 	}
 	defer conn.Close(context.Background())
 	read := func(at time.Time) (xid int64, readAt time.Time, err error) {
-		if !sleepUntil(ctx, at) {
+		if !until(ctx, at) {
 			return 0, time.Time{}, fmt.Errorf("the step ended before the read at %s: %w", at.UTC().Format(time.RFC3339), context.Cause(ctx))
 		}
 		if err := conn.QueryRow(ctx, `select pg_snapshot_xmax(pg_current_snapshot())::text::bigint`).Scan(&xid); err != nil {

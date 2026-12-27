@@ -56,17 +56,17 @@ func TestTheCopySignsPeopleInWithGoogleAtTheStandIn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(body), "hostAliases:") {
+		entries := manifestHostAliases.FindAllStringSubmatch(string(body), -1)
+		if !slices.ContainsFunc(entries, func(e []string) bool { return strings.TrimSpace(e[2]) == issuer.Hostname() }) {
 			continue
 		}
 		aliased = append(aliased, filepath.Base(path))
-		entries := manifestHostAliases.FindAllStringSubmatch(string(body), -1)
-		if len(entries) != 1 || entries[0][1] != `"__SIGN_IN_ISSUER_IP__"` || strings.TrimSpace(entries[0][2]) != issuer.Hostname() {
+		if len(entries) != 1 || entries[0][1] != `"__SIGN_IN_ISSUER_IP__"` {
 			t.Errorf("%s's host aliases are %q, want the one entry resolving %s to the stand-in's cluster IP (__SIGN_IN_ISSUER_IP__)", filepath.Base(path), entries, issuer.Hostname())
 		}
 	}
 	if !slices.Equal(aliased, []string{"dispatch.yaml"}) {
-		t.Errorf("the manifests holding host aliases are %v, want dispatch.yaml's Dispatch pods alone", aliased)
+		t.Errorf("the manifests resolving %s are %v, want dispatch.yaml's Dispatch pods alone", issuer.Hostname(), aliased)
 	}
 
 	service, err := os.ReadFile(filepath.Join("cluster", "manifests", "stub-identity.yaml"))

@@ -231,7 +231,12 @@ func TestMergesJSONGivesTheInstantOfTheLastPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeNATS()
-	publisher := <-connected
+	var publisher *nats.Conn
+	select {
+	case publisher = <-connected:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the publisher connection callback did not finish")
+	}
 	refused := false
 	sent := 0
 	var firstTaken, finalTaken *time.Time

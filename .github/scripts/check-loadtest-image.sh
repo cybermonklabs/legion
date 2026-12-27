@@ -23,3 +23,4 @@ help_names loadgen 'usage: loadgen'
 help_names cluster.sh 'cluster.sh up'
 run kubectl version --client
 run jq --version
+run psql --version

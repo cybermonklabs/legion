@@ -1076,6 +1076,28 @@ check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
 check "asks one query, of every rule" "$(is "$(cat "$work/pass.log")" '//...')"
 
+echo "case: the package-wide compiled-test API returns names filtered by tags and race"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go PYTHONDONTWRITEBYTECODE=1 python3 - "$dir" <<'PY'
+import sys
+
+from go_name_lists import built_tests
+
+package = sys.argv[1]
+base = frozenset({"TestA", "TestB", "TestC", "TestD", "TestE", "TestPackOne", "TestPackTwo"})
+expected = {
+    (package, (), False): base | {"TestPlainOnly"},
+    (package, (), True): base,
+    (package, ("smoke",), True): base | {"TestSmoke"},
+}
+actual = built_tests(set(expected))
+print(actual == expected, all(isinstance(names, frozenset) for names in actual.values()),
+      set().union(*actual.values()) == base | {"TestPlainOnly", "TestSmoke"})
+PY
+) || status=$?
+check "returns flat immutable names for each real compiled build and a union of names" \
+  "$(is "$status:$out" '0:True True True')"
+
 echo "case: a rig's test, a test outside //packages and //tools and no Go test class are no targets"
 defaults
 ghost=(go_test auto - "$pkg:all_files" -test.run '^(TestGhostTarget)$$')

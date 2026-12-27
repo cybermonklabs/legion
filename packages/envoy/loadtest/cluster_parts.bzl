@@ -46,6 +46,8 @@ CLUSTER_TEST_PARTS = [
     "open-docs",
     "open-docs-beside",
     "replay-mix",
+    "replay-mix-schedule-refusals",
+    "replay-mix-scheduled",
     "replay-mix-pod",
     "replay-mix-fault-delay",
     "replay-mix-fault-plant",

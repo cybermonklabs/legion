@@ -149,8 +149,6 @@ func TestTheReplayDecodesOnlyFieldsOfTheServersShapes(t *testing.T) {
 	}
 }
 
-// The field check names a field a record reads that the server's shape does not carry, at its
-// path, as F-dispatch-server-444 found: a comment answer read for a payload's thread_root_id.
 func TestReadsBeyondNamesAFieldTheServerDoesNotCarry(t *testing.T) {
 	t.Parallel()
 	type reply struct {

@@ -1,6 +1,9 @@
 package main
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 const copyRecordFile = "copy.json"
 
@@ -76,6 +79,15 @@ func (r *copyRecord) markReady(at time.Time) {
 	}
 }
 
+func (r *copyRecord) setReady(at time.Time) error {
+	if r.ReadyAt != nil {
+		return fmt.Errorf("copy.json's ready_at is %s already: a copy records the time it is ready once, so %s is not written",
+			r.ReadyAt.UTC().Format(time.RFC3339Nano), at.UTC().Format(time.RFC3339Nano))
+	}
+	r.ReadyAt = &at
+	return nil
+}
+
 const (
 	copySourceDump    = "dump"
 	copySourceSeed    = "seed"
@@ -89,6 +101,9 @@ type copySource struct {
 	DumpPrefix           string     `json:"dump_prefix,omitempty"`
 	ManifestSHA256       string     `json:"manifest_sha256,omitempty"`
 	ReleaseLastMigration string     `json:"release_last_migration,omitempty"`
+	SeedDumpSHA256       string     `json:"seed_dump_sha256,omitempty"`
+	SeedManifest         string     `json:"seed_manifest,omitempty"`
+	SeedIssue            string     `json:"seed_issue,omitempty"`
 	RestoredAt           *time.Time `json:"restored_at,omitempty"`
 }
 

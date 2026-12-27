@@ -1,7 +1,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: runner
+  name: __P__runner
   namespace: __NAMESPACE__
   # No session label here: the session label charges compute to its session and belongs on the
   # pod, not on the Job object, which incurs no cost. The run label alone lets down delete the Job.
@@ -11,7 +11,7 @@ metadata:
     dispatch-loadtest/role: runner
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 43200
+  activeDeadlineSeconds: __RUNNER_DEADLINE__
   template:
     metadata:
       labels:

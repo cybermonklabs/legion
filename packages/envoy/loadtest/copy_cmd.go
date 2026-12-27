@@ -40,6 +40,8 @@ type copyOptions struct {
 	ProbeNonce       string
 	Rank             bool
 	RankSide         string
+	DeferReady       bool
+	MarkReady        time.Time
 	ServerURL        string
 	TokenFile        string
 	ServiceUser      string
@@ -93,6 +95,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	}
 	if opts.Rank {
 		return runCopyRank(ctx, database, opts, logger)
+	}
+	if !opts.MarkReady.IsZero() {
+		return runCopyMarkReady(opts, logger)
 	}
 	if opts.MakeRankCopy || opts.DropRankCopy {
 		database.Pool.Close()
@@ -327,11 +332,28 @@ func runCopyRank(ctx context.Context, database *store.Store, opts copyOptions, l
 		rec.Checks = &copyChecks{Largest: largest, Sizes: sizes}
 		logger.Printf("c-copy largest verdict: %s", largest.verdict())
 		logger.Printf("c-copy sizes verdict: %s", sizes.verdict())
-		rec.markReady(time.Now().UTC())
+		if !opts.DeferReady {
+			rec.markReady(time.Now().UTC())
+		}
 		logCopyTimes(logger, rec)
 	default:
 		return nil, fmt.Errorf("unsupported -rank-side %q: must be auto, clone, or copy", opts.RankSide)
 	}
+	if err := saveCopyRecord(opts.OutDir, rec, logger); err != nil {
+		return nil, err
+	}
+	return rec, nil
+}
+
+func runCopyMarkReady(opts copyOptions, logger *log.Logger) (*copyRecord, error) {
+	rec, err := readCopyRecordFile(opts.OutDir)
+	if err != nil {
+		return nil, fmt.Errorf("-mark-ready reads the copy's copy.json: %w", err)
+	}
+	if err := rec.setReady(opts.MarkReady); err != nil {
+		return nil, err
+	}
+	logCopyTimes(logger, rec)
 	if err := saveCopyRecord(opts.OutDir, rec, logger); err != nil {
 		return nil, err
 	}
@@ -431,6 +453,7 @@ type copyCLIConfig struct {
 	dsnFile           string
 	target            string
 	checkTarget       bool
+	restoreCreate     bool
 	checkComplete     bool
 	makeRankCopy      bool
 	dropRankCopy      bool
@@ -460,6 +483,8 @@ type copyCLIConfig struct {
 	probeNonce        string
 	rank              bool
 	rankSide          string
+	deferReady        bool
+	markReady         string
 	serverURL         string
 	tokenFile         string
 	serviceUser       string
@@ -495,7 +520,11 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
   -probe-projects  Create the probe projects through Dispatch and record expected counts in copy.json.
   -rank            Rank the largest issues through Dispatch and update copy.json. The copy's
                    ranking (-rank-side copy) ends the copy's build: it records the time the copy
-                   is ready in copy.json's ready_at, once, and prints it with the other two times.
+                   is ready in copy.json's ready_at, once, and prints it with the other two times;
+                   with -defer-ready, for a build that goes on past it, it leaves ready_at unwritten.
+  -mark-ready      Write T into copy.json's ready_at under -out as the time the copy is ready, at the
+                   end of a build that went on past its ranking; a ready_at already written is
+                   refused, naming it.
 
 The source is the dump loadgen restore loaded into the target, whose snapshot and build start (the
 restore's start) the restore recorded; a target no restore loaded is a seed, or a database outside
@@ -513,6 +542,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.StringVar(&cfg.dsnFile, "dsn-file", "", "file holding the target Postgres DSN (required)")
 	copyTargetFlags(fs, cfg, "cloudsql")
 	fs.BoolVar(&cfg.checkTarget, "check-target", false, "run only the target guard and exit without writing")
+	fs.BoolVar(&cfg.restoreCreate, "restore-create", false, "the restore's create step on a new scratch instance, with -check-target and -target cloudsql alone: the guard also takes postgres as the current database, on an instance that holds no dispatch database")
 	fs.BoolVar(&cfg.checkComplete, "check-complete", false, "run only the completeness check of -copy-id's public.loadtest_copy_progress rows and exit without writing")
 	fs.BoolVar(&cfg.makeRankCopy, "make-rank-copy", false, "make the ranking copy dispatch_rank from the target, after dropping any left there")
 	fs.BoolVar(&cfg.dropRankCopy, "drop-rank-copy", false, "drop the ranking copy dispatch_rank")
@@ -535,6 +565,8 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.StringVar(&cfg.probeNonce, "probe-nonce", "", "optional fixed nonce for probeb<nonce> and probepop<nonce>")
 	fs.BoolVar(&cfg.rank, "rank", false, "rank the largest issues through -server and update copy.json")
 	fs.StringVar(&cfg.rankSide, "rank-side", "auto", "ranking side for -rank: auto, clone, or copy")
+	fs.BoolVar(&cfg.deferReady, "defer-ready", false, "with -rank: leave copy.json's ready_at unwritten, for a copy whose build goes on past its ranking; -mark-ready writes it at the build's end")
+	fs.StringVar(&cfg.markReady, "mark-ready", "", "write this RFC3339 time into -out's copy.json as the time the copy is ready, once: a ready_at already written is refused")
 	fs.StringVar(&cfg.serverURL, "server", "", "Dispatch server base URL (required for -probe-projects and -rank)")
 	fs.StringVar(&cfg.tokenFile, "token-file", "", "optional file holding the service bearer token for -server")
 	fs.StringVar(&cfg.serviceUser, "service-user", copyDefaultServiceUser, "the person -server is read and written as when -token-file is empty: the X-Dispatch-User header's value, or the person signed in with "+signin.IssuerEnv+" set")
@@ -588,6 +620,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		ProbeNonce:      strings.TrimSpace(cfg.probeNonce),
 		Rank:            cfg.rank,
 		RankSide:        strings.TrimSpace(cfg.rankSide),
+		DeferReady:      cfg.deferReady,
 		ServerURL:       strings.TrimSpace(cfg.serverURL),
 		TokenFile:       strings.TrimSpace(cfg.tokenFile),
 		ServiceUser:     strings.TrimSpace(cfg.serviceUser),
@@ -595,14 +628,22 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		MaxMultiple:     cfg.maxMultiple,
 	}
 
+	markReady := strings.TrimSpace(cfg.markReady) != ""
 	modeCount := 0
-	for _, mode := range []bool{cfg.checkTarget, cfg.checkComplete, cfg.makeRankCopy, cfg.dropRankCopy, cfg.probeProjects, cfg.rank} {
+	for _, mode := range []bool{cfg.checkTarget, cfg.checkComplete, cfg.makeRankCopy, cfg.dropRankCopy, cfg.probeProjects, cfg.rank, markReady} {
 		if mode {
 			modeCount++
 		}
 	}
 	if modeCount > 1 {
-		return nil, copyOptions{}, errors.New("pass at most one of -check-target, -check-complete, -make-rank-copy, -drop-rank-copy, -probe-projects, or -rank")
+		return nil, copyOptions{}, errors.New("pass at most one of -check-target, -check-complete, -make-rank-copy, -drop-rank-copy, -probe-projects, -rank, or -mark-ready")
+	}
+	if cfg.deferReady && !cfg.rank {
+		return nil, copyOptions{}, errors.New("-defer-ready goes with -rank: it leaves ready_at unwritten at the copy's ranking")
+	}
+
+	if cfg.restoreCreate && !cfg.checkTarget {
+		return nil, copyOptions{}, errors.New("-restore-create goes with -check-target alone: it is the guard of the restore's create step, which writes nothing through loadgen copy")
 	}
 
 	if cfg.checkTarget || cfg.makeRankCopy || cfg.dropRankCopy {
@@ -612,6 +653,17 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		if opts.CopyID == "" {
 			return nil, copyOptions{}, errors.New("-copy-id is required for -check-complete")
 		}
+		return target, opts, nil
+	}
+	if markReady {
+		at, err := time.Parse(time.RFC3339, strings.TrimSpace(cfg.markReady))
+		if err != nil {
+			return nil, copyOptions{}, fmt.Errorf("-mark-ready %q: %w", cfg.markReady, err)
+		}
+		if opts.OutDir == "" {
+			return nil, copyOptions{}, errors.New("-out is required for -mark-ready: the directory of the copy's copy.json")
+		}
+		opts.MarkReady = at.UTC()
 		return target, opts, nil
 	}
 	if cfg.probeProjects || cfg.rank {
@@ -701,12 +753,16 @@ func buildCopyTargetFromConfig(cfg copyCLIConfig, dsn string) (copyTarget, error
 			Instance:       strings.TrimSpace(cfg.instance),
 			ProdAddress:    strings.TrimSpace(cfg.prodAddress),
 			InstancePrefix: strings.TrimSpace(cfg.instancePrefix),
+			RestoreCreate:  cfg.restoreCreate,
 		}
 		if _, err := target.hostAddr(); err != nil {
 			return nil, err
 		}
 		return target, nil
 	case "incluster":
+		if cfg.restoreCreate {
+			return nil, errors.New("-restore-create is for -target cloudsql alone: a copy pod's Postgres holds its dispatch from the start")
+		}
 		if strings.TrimSpace(cfg.namespace) == "" {
 			return nil, errors.New("-namespace is required for -target incluster")
 		}

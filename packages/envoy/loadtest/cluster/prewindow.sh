@@ -94,7 +94,7 @@ replay_background() {
   background_cancels
   note "replay-mix $name: counting each background loop's owed work at the window's $phase (loadgen background -phase $phase -multiple $m)"
   runner_start -C "$JOB_SECRETS" "$job" /work/loadgen background -phase "$phase" -multiple "$m" \
-    -out "/work/steps/$name/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://nats.$NS.svc:4222" ${BACKGROUND_CANCELS[@]+"${BACKGROUND_CANCELS[@]}"}
+    -out "/work/steps/$name/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://${P}nats.$NS.svc:4222" ${BACKGROUND_CANCELS[@]+"${BACKGROUND_CANCELS[@]}"}
   rc=$(runner_wait "$job" "$BACKGROUND_SECONDS" "$RUN_DIR/steps/$name")
   [ "$rc" != 0 ] || return 0
   note "replay-mix $name: loadgen background -phase $phase ended with $rc, so the report has no $phase count; see $RUN_DIR/steps/$name/$job.log"
@@ -108,16 +108,16 @@ replay_phase_count() {
     before)
       replicas=$(dispatch_replicas) || die "replay-mix $name: reading the run's Dispatch Deployments from state.json for step 0 failed"
       while read -r d n; do [ "$d" = "$DISPATCH_WORKER" ] || pods=$((pods + n)); done <<<"$replicas"
-      args=(-url "http://dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token" -copy "$COPY_DIR/copy.json" -api-pods "$pods"
+      args=(-url "http://${P}dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token" -copy "$COPY_DIR/copy.json" -api-pods "$pods"
         -embed-pending "${OPT[embed-pending]}" -embed-floor "$PHASE_EMBED_FLOOR")
       wait=$BACKGROUND_BEFORE_SECONDS
       ;;
-    drain) args=(-url "http://dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token") ;;
+    drain) args=(-url "http://${P}dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token") ;;
     start) args=(-before "$step/$BACKGROUND_BEFORE_FILE" -held "$step/$BACKGROUND_HELD_FILE" -phase-record "$step/$PREWINDOW_FILE") ;;
   esac
   note "replay-mix $name: the pre-window phase's count at $phase (loadgen background -phase $phase -multiple ${OPT[background-multiple]})"
   runner_start -C "$JOB_SECRETS" "$job" /work/loadgen background -phase "$phase" -multiple "${OPT[background-multiple]}" ${args[@]+"${args[@]}"} \
-    -out "$step/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://nats.$NS.svc:4222" ${BACKGROUND_CANCELS[@]+"${BACKGROUND_CANCELS[@]}"}
+    -out "$step/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://${P}nats.$NS.svc:4222" ${BACKGROUND_CANCELS[@]+"${BACKGROUND_CANCELS[@]}"}
   rc=$(runner_wait "$job" "$wait" "$RUN_DIR/steps/$name")
   [ "$rc" = 0 ] || {
     replay_settler_log "$name"
@@ -163,7 +163,7 @@ replay_webhooks_start() {
   shift 5
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
   note "replay-mix $name: starting the webhook sender (loadgen webhooks $*) for $duration at the hour $hour of the named day's deliveries"
-  runner_start -w "$secrets" "$job" /work/loadgen webhooks -listener "http://listener.$NS.svc:9020/webhook/github" \
+  runner_start -w "$secrets" "$job" /work/loadgen webhooks -listener "http://${P}listener.$NS.svc:9020/webhook/github" \
     -secret-file "$secrets/github-webhook-secret" -rates "/work/steps/$name/webhook-rates.json" -heads "$COPY_DIR/seeded-heads.json" \
     -copy "$COPY_DIR/copy.json" -mix "/work/steps/$name/${OPT[mix]##*/}" -subscribed "/work/steps/$name/$PR_SUBSCRIBERS_FILE" -hour "$hour" -duration "$duration" "$@" -out "$out"
 }
@@ -173,8 +173,8 @@ replay_pr_subscribers_start() {
   [ -z "${OPT[background-multiple]:-}" ] || multiple_flag=(-multiple "${OPT[background-multiple]}")
   endpoints "$job"
   note "replay-mix $name: subscribing the copy's sessions to production's peak of subscribed pull requests on the seeded heads (loadgen pr-subscribers${multiple_flag[*]:+ ${multiple_flag[*]}})"
-  runner_start -C "$JOB_SECRETS" "$job" /work/loadgen pr-subscribers -listener "http://listener.$NS.svc:9020" \
-    -listener-token-file "$JOB_SECRETS/listener-token" -nats "nats://nats.$NS.svc:4222" -heads "$COPY_DIR/seeded-heads.json" \
+  runner_start -C "$JOB_SECRETS" "$job" /work/loadgen pr-subscribers -listener "http://${P}listener.$NS.svc:9020" \
+    -listener-token-file "$JOB_SECRETS/listener-token" -nats "nats://${P}nats.$NS.svc:4222" -heads "$COPY_DIR/seeded-heads.json" \
     -copy "$COPY_DIR/copy.json" ${multiple_flag[@]+"${multiple_flag[@]}"} -out "/work/steps/$name/$PR_SUBSCRIBERS_FILE"
   for ((try = 0; try < PR_SUBSCRIBERS_TRIES; try++)); do
     if kube_read exec "$RUNNER_POD" -c runner -- test -s "/work/steps/$name/$PR_SUBSCRIBERS_FILE" >/dev/null 2>&1; then
@@ -414,7 +414,7 @@ prewindow_rooms_start() {
     return 1
   }
   prewindow_probe_start rooms "$DRIVE_POD" drive /work/phase-rooms.sock
-  drive_exec -i sh -c "$DRIVE_START" sh "$secrets" /work/loadgen open-docs -url "http://dispatch.$NS.svc:8766" \
+  drive_exec -i sh -c "$DRIVE_START" sh "$secrets" /work/loadgen open-docs -url "http://${P}dispatch.$NS.svc:8766" \
     -multiple "$m" -docs /work/phase-rooms-docs.txt -fallback /work/phase-rooms-fallback.txt \
     -token-file "$secrets/dispatch-token" -warmup "$DRIVE_BESIDE_WARMUP" -duration "${duration}s" -updates-per-minute 1 -out /work/out -phase-probe /work/phase-rooms.sock <<<"$token" || {
     note "replay-mix $name: the open-documents drive was not started in its pod $DRIVE_POD"
@@ -473,7 +473,7 @@ replay_prewindow() {
     die "replay-mix $name: the pre-window phase stopped at step 3: the open-documents drive did not hold the copy's documents (above; its log is $dir/$PREWINDOW_ROOMS_DIR/open-docs.log)"
   endpoints "phase-$name"
   [ -z "${OPT[merges-per-day]:-}" ] ||
-    merges=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json" -github-fake "http://github-fake.$NS.svc:9022")
+    merges=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json" -github-fake "http://${P}github-fake.$NS.svc:9022")
   [ -z "${OPT[webhook-rates]:-}" ] || phase_parts=(-step-parts webhooks)
   note "replay-mix $name: step 3: replaying the mix's writes for $t, each $m times (loadgen run -source mix -phase-copies $m)"
   stub_legion_publishing "$name" "phase&copies=$m&for=$t"

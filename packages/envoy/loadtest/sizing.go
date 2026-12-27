@@ -14,6 +14,25 @@ import (
 	"time"
 )
 
+var memoryQuantitySuffixes = []struct {
+	suffix string
+	factor float64
+}{
+	{"Ki", 1 << 10}, {"Mi", 1 << 20}, {"Gi", 1 << 30}, {"Ti", 1 << 40},
+	{"k", 1e3}, {"K", 1e3}, {"M", 1e6}, {"G", 1e9}, {"T", 1e12},
+}
+
+func parseMemoryQuantity(q string) (float64, error) {
+	q = strings.TrimSpace(q)
+	for _, s := range memoryQuantitySuffixes {
+		if n, ok := strings.CutSuffix(q, s.suffix); ok {
+			v, err := strconv.ParseFloat(n, 64)
+			return v * s.factor, err
+		}
+	}
+	return strconv.ParseFloat(q, 64)
+}
+
 const (
 	sizingCPUShare = 0.6
 	sizingMaxSurge = 1

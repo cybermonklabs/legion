@@ -729,10 +729,9 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 			if len(meta.PK) == 0 {
 				_, err = tx.Exec(ctx, fmt.Sprintf(`create table loadtest_copy.%s as select * from %s`, src, quoteIdent(table)))
 			} else {
-				_, err = tx.Exec(ctx, fmt.Sprintf(`create table loadtest_copy.%s as select %s from %s`, src, quotedList(meta.PK), quoteIdent(table)))
-				if err == nil {
-					_, err = tx.Exec(ctx, fmt.Sprintf(`alter table loadtest_copy.%s add primary key (%s)`, src, quotedList(meta.PK)))
-				}
+				pk := quotedList(meta.PK)
+				_, err = tx.Exec(ctx, fmt.Sprintf(`create table loadtest_copy.%s as select %s from %s; alter table loadtest_copy.%s add primary key (%s)`,
+					src, pk, quoteIdent(table), src, pk))
 			}
 			if err != nil {
 				return fmt.Errorf("source rows of %s: %w", table, err)
@@ -867,24 +866,53 @@ func shiftTableTimes(ctx context.Context, tx pgx.Tx, table string, sets []string
 	if err != nil {
 		return fmt.Errorf("read the triggers of %s: %w", table, err)
 	}
-	for _, trigger := range triggers {
-		if _, err := tx.Exec(ctx, fmt.Sprintf("alter table %s disable trigger %s", quoteIdent(table), quoteIdent(trigger.Name))); err != nil {
-			return fmt.Errorf("disable trigger %s of %s for the shift: %w", trigger.Name, table, err)
+	if len(triggers) == 0 {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("update %s set %s", quoteIdent(table), strings.Join(sets, ", ")), shift); err != nil {
+			return fmt.Errorf("shift times of %s: %w", table, err)
 		}
+		return nil
 	}
-	if _, err := tx.Exec(ctx, fmt.Sprintf("update %s set %s", quoteIdent(table), strings.Join(sets, ", ")), shift); err != nil {
-		return fmt.Errorf("shift times of %s: %w", table, err)
+	batch := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, 0, 2*len(triggers)+1)}
+	ident := quoteIdent(table)
+	for _, trigger := range triggers {
+		batch.Queue(fmt.Sprintf("alter table %s disable trigger %s", ident, quoteIdent(trigger.Name)))
 	}
+	batch.Queue(fmt.Sprintf("update %s set %s", quoteIdent(table), strings.Join(sets, ", ")), shift)
 	for _, trigger := range triggers {
 		mode := "enable"
 		if trigger.Enabled == "A" {
 			mode = "enable always"
 		}
-		if _, err := tx.Exec(ctx, fmt.Sprintf("alter table %s %s trigger %s", quoteIdent(table), mode, quoteIdent(trigger.Name))); err != nil {
-			return fmt.Errorf("enable trigger %s of %s after the shift: %w", trigger.Name, table, err)
+		batch.Queue(fmt.Sprintf("alter table %s %s trigger %s", ident, mode, quoteIdent(trigger.Name)))
+	}
+	br := tx.SendBatch(ctx, batch)
+	var firstErr error
+	for i := range batch.QueuedQueries {
+		if _, err := br.Exec(); err != nil && firstErr == nil {
+			var preprocessing pgx.ErrPreprocessingBatch
+			if errors.As(err, &preprocessing) {
+				for j, query := range batch.QueuedQueries {
+					if query.SQL == preprocessing.SQL() {
+						i = j
+						break
+					}
+				}
+				err = preprocessing.Unwrap()
+			}
+			switch {
+			case i < len(triggers):
+				firstErr = fmt.Errorf("disable trigger %s of %s for the shift: %w", triggers[i].Name, table, err)
+			case i == len(triggers):
+				firstErr = fmt.Errorf("shift times of %s: %w", table, err)
+			default:
+				firstErr = fmt.Errorf("enable trigger %s of %s after the shift: %w", triggers[i-len(triggers)-1].Name, table, err)
+			}
 		}
 	}
-	return nil
+	if err := br.Close(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return firstErr
 }
 
 func (meta *copyTableMeta) column(name string) copyColumn {

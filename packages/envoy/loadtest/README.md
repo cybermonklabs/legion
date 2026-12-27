@@ -206,6 +206,8 @@ Browser typing, an option of a manual step or replay, needs a copy brought up wi
 Keep run commands in the PID namespace that started the copy. Use `status` to inspect the lock and `hold` to keep an idle copy for later steps.
 If a worker dies, a stale heartbeat does not prove abandonment. Confirm that the run is abandoned before using `down --run ID` to delete its resources.
 
+The sampler stops its role loops, pod lookups and exec streams before exiting after heartbeat loss or a TERM from `down`, including timeout-wrapped calls in other process groups.
+
 ## VM deployment
 
 Use the [example deployment file](vm/deployment.example.json) to prepare a private configuration for a provisioned VM and Cloud SQL test deployment.
@@ -233,17 +235,20 @@ Reports are collected under `LOADTEST_VM_ROOT` on the worker; `down` stops the c
 
 This workflow separates copying the data, replaying the workload, and judging the run.
 
-**The copy.** A CronJob in the deployment repo dumps production's `dispatch` database at one snapshot with credentials masked, plus an ordered SHA-256 manifest.
-`cluster.sh restore --dump-bucket <bucket> --dump-prefix dumps/<snapshot>/` loads it into the copy's Postgres pod (production's major version, CPU and memory) as ServiceAccount `dispatch-copy-restore` (`--restore-service-account`), mounting only that prefix read-only via Cloud Storage FUSE CSI.
+**The copy.** A fenced CronJob in the deployment repository dumps production's `dispatch` database at one snapshot with every credential column masked, plus an ordered SHA-256 manifest under its own prefix.
+`cluster.sh restore --dump-bucket <bucket> --dump-prefix dumps/<snapshot>/` loads it into the copy's Postgres pod (production's major version, CPU and memory) as ServiceAccount `dispatch-copy-restore` (`--restore-service-account`), the namespace's only bucket reader, mounting only that prefix read-only via Cloud Storage FUSE CSI.
 `loadgen restore` refuses manifest/part mismatches, snapshots over 24 h old, or missing Postgres extensions before loading, creating extensions before tables.
 `cluster.sh copy` multiplies rows per project by `--multiple` (or the smallest multiple reaching 10× per item kind; `cluster.sh --help`), scrubs private text, renames private project keys (recorded renamed in *copy.json*), and ranks source and copy; each replica holds its own workflow plans and runs.
 *copy.json* records the dump, restore start, multiple and its rule, and ready time.
-Outside the pod, `--recovery-point` and `--build-start` supply those times; `start --reuse-copy` restarts a finished copy.
+On an unrestored database outside the pod, `--recovery-point` and `--build-start` supply the snapshot and build start; `start --reuse-copy` restarts a finished copy.
 See `cluster.sh restore --help`, `cluster.sh copy --help`, `stack.sh loadgen restore -h` and `stack.sh loadgen copy -h`.
 
 **Where each run goes.** Runs execute as Jobs in `dispatch-scratch` under `dispatch-scratch-runner` (`cluster.sh --help`, including EndpointSlices) with no Google identity; only the restore Job reads the dump bucket.
-The deployment's controller submits manifests from `cluster.sh run-job`, never in a developer's or issue's pod.
+`cluster.sh run-job` submits each manifest as the account that runs it; the Cloud SQL shape campaign (`cloudsql-shapes.md`) runs it from INFRA's issue pod as `legion-infra-worker`, which RoleBinding `dispatch-scratch` admits.
 Production data goes to no shared build namespace or bucket; single-machine checks without it (`stack.sh`) run in the build namespace.
+Campaign recall checks require `-recall-launcher` with `-recall-command` and the launcher's three original `-recall-input` files.
+The [campaign guide](cloudsql-shapes.md#prepared-recall-binding-and-retained-claims) describes the prepared build, session bounds and retained private evidence.
+Hand-run `cluster.sh recall` commands keep their existing forms.
 
 1. Fetch the day's mix with read-only telemetry access, not the workload API. Use a worker with metadata-server Google credentials; the stack wrapper clears credential environment variables.
 
@@ -259,7 +264,7 @@ Production data goes to no shared build namespace or bucket; single-machine chec
 
 2. Set `mix_file` to the mix JSON and export `LEGION_ISSUE` for the lock. Pin Job, Dispatch and listener images by digest. `run-job` prints `tenfold`'s manifest. Its ConfigMap holds local inputs and stand-in sample fields that `loadgen sample-filter` keeps and the stand-in reads.
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
-   `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`. Cloud SQL uses `--recovery-point` and `--build-start`, or `--reuse-copy`; `--seed` replaces the restore with synthetic data.
+   `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`, on Cloud SQL too ([shapes](cloudsql-shapes.md)), where `--recovery-point` and `--build-start`, or `--reuse-copy`, may replace the restore; `--seed` swaps in synthetic data.
    `<up's flags>` here stand for up's flags and the stub embedder's: `--embed-sample FILE` or `--embed-no-record WHY --stub-embed-latency D`, and `--stub-embed-documents-latency D`.
    Set the rate from `loadgen replay-plan -source mix`: `tenfold.rate_multiple` reaches 3,340 offered requests/s in `tenfold.hour`, rounded up to one decimal. The judge checks `load.rate_multiple`; `cluster.sh tenfold --help` gives the flags.
    `-schedule FILE -schedule-start-minute N` (`--schedule` in `cluster.sh`) runs minute k of the window at `factor[N + k]` times the hour's mean (`loadgen run -h`).
@@ -499,6 +504,8 @@ For the generator examples, run the local setup first to build its binary.
 Run the tests from `packages/envoy`, as CI does.
 The cluster and VM tests run one part at a time; `--parts` lists them.
 Each part of a `cluster_parts*.bzl` list, which `cluster_part_lists.bzl` registers, is a one-shard Bazel target, `cluster_<part>_test`.
+The campaign's command, scheduling, rulings, recall, storage and catalog checks have separate `loadtest_campaign*_test` targets.
+Neighbour seed and drive targets share helper-only fixtures; profile and comparison cases run in `loadtest_shape_report_test`.
 `go test -run '^TestLoadgen' ./loadtest/` holds every `loadgen` command to a help that describes it and each of its flags.
 
 ```bash

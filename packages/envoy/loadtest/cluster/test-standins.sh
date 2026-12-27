@@ -114,7 +114,7 @@ start=$(grep '^stub-embed-si ' "$fake/runner-starts") || fail "replay-mix starte
   fail "the stub embedder does not answer at --embed-no-record's fallback with its words, and each document embedding call at --stub-embed-documents-latency: $start"
 grep -qE -- "^-n $ns cp $run_dir/steps/si/stand-ins.json [^ ]+:/work/steps/si/stand-ins.json " "$fake/kubectl.log" ||
   fail "replay-mix did not put stand-ins.json into the runner's step directory"
-grep -q 'job-files .* rollout.json stand-ins.json ' "$fake/kubectl.log" || fail "replay-mix did not ship stand-ins.json with the step's files"
+grep -qE '^si [^ ]+ .* stand-ins\.json( |$)' "$fake/job-files-runs" || fail "replay-mix did not ship stand-ins.json with the step's files: $(cat "$fake/job-files-runs")"
 FAKE_SERVED_NO_ABANDONED=stub-broker \
   run_cluster replay-mix --namespace "$ns" sn --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 ((RC == 0)) || fail "replay-mix with a stand-in that counts no abandoned call exited $RC: $(cat "$tmp/out")"
@@ -298,8 +298,8 @@ dispatch=$(doc_of Deployment dispatch)
 grep -qzF $'      hostAliases:\n        - ip: "10.96.0.77"\n          hostnames: [accounts.google.com]\n' <<<"$dispatch" ||
   fail "the copy's Dispatch pods do not resolve accounts.google.com to the stand-in's cluster IP: $(grep -A2 hostAliases <<<"$dispatch")"
 aliased=$(awk '/^---$/ { if (a && !(d && k)) print n; a = d = k = 0; n = ""; next } /^kind: Deployment$/ { k = 1 } /^  name: / && n == "" { n = $2 }
-  /- name: envoy-dispatch$/ { d = 1 } /^ *hostAliases:$/ { a = 1 } END { if (a && !(d && k)) print n }' "$fake/applied.yaml" "$fake/created.yaml" "$fake/jobs.yaml" 2>/dev/null || true)
-[ -z "$aliased" ] || fail "objects other than the Dispatch Deployments carry host aliases: $aliased"
+  /- name: envoy-dispatch$/ { d = 1 } /^ *hostnames: \[accounts\.google\.com\]$/ { a = 1 } END { if (a && !(d && k)) print n }' "$fake/applied.yaml" "$fake/created.yaml" "$fake/jobs.yaml" 2>/dev/null || true)
+[ -z "$aliased" ] || fail "objects other than the Dispatch Deployments resolve accounts.google.com: $aliased"
 for want in '- name: DISPATCH_SIGNIN_ISSUER|  value: https://accounts.google.com' '- name: DISPATCH_SIGNIN_CLIENT_ID|  value: dispatch-copy' \
   '- name: DISPATCH_SIGNIN_DOMAIN|  value: example.com' '- name: SSL_CERT_DIR|  value: /var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store'; do
   grep -A1 -xF -- "            ${want%%|*}" <<<"$dispatch" | grep -qxF -- "            ${want#*|}" ||

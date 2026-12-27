@@ -235,7 +235,12 @@ func TestTheDriversLastSentIsTheLastAcceptedPublicationsWrite(t *testing.T) {
 	}
 	defer closeNATS()
 	defer release()
-	publisher := <-connected
+	var publisher *nats.Conn
+	select {
+	case publisher = <-connected:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the publisher connection callback did not finish")
+	}
 	send := func(name string) nats.PubAckFuture {
 		t.Helper()
 		future, err := publish(&nats.Msg{Subject: "merge.writes." + name, Data: []byte(name)})

@@ -1,0 +1,49 @@
+# catalog.yaml: the Job whose one pod reads Cloud SQL's SKU list from the Cloud Billing Catalog API
+# (cluster.sh catalog): loadgen catalog-fetch of the loadtest image writes it as one file, which
+# loadgen job-files then frames into the pod's log, where cluster.sh reads it back. It runs as the
+# restore identity's ServiceAccount, whose Google service account the Catalog answers: it answers 401
+# to a federated workload identity token, such as the issue pod's. The pod resolves
+# cloudbilling.googleapis.com to Google's private API address, as the scratch-instance tool's resolves
+# sqladmin.googleapis.com. A Job of one pod (backoffLimit 0, restartPolicy Never) whose name is
+# cluster.sh's call's own and the framed lines' run id; cluster.sh reads its pod's log, then deletes it.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __CATALOG_JOB__
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/role: catalog
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: __CATALOG_DEADLINE__
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: dispatch-loadtest
+        dispatch-loadtest/role: catalog
+        theorem.dev/omp-session: __OMP_SESSION__
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      serviceAccountName: __RESTORE_SERVICE_ACCOUNT__
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 5
+      hostAliases:
+        - ip: 199.36.153.8
+          hostnames: [cloudbilling.googleapis.com]
+      containers:
+        - name: catalog
+          image: __CATALOG_IMAGE__
+          command: [sh, -c, 'set -e; mkdir -p /tmp/catalog; /usr/local/bin/loadgen catalog-fetch -out /tmp/catalog/catalog.json; exec /usr/local/bin/loadgen job-files -step /tmp/catalog -run "$1" catalog.json', sh, __CATALOG_JOB__]
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+              ephemeral-storage: 1Gi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+              ephemeral-storage: 1Gi

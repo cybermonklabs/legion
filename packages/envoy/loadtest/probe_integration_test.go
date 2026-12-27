@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,18 +21,40 @@ import (
 
 const probeTestNonce = "deadbeef1234"
 
+var probeTemplateRecords sync.Map
+
 func newProbeServer(t *testing.T) (*store.Store, *httptest.Server, copyProbe) {
 	t.Helper()
-	database := storetest.Open(t)
-	rec := &copyRecord{}
-	rec.Census.Sizes.Clone.IssueBytes = copyDistribution{P50: 400, P95: 2000, Max: 3000}
-	rec.Census.Sizes.Clone.VersionsPerDocument = copyDistribution{P50: 3}
+	const key = "loadtest-probe-projects"
+	database := storetest.OpenFilled(t, storetest.Filled{Key: key, Fill: func(ctx context.Context, database *store.Store) error {
+		handler, stop := newStoppableCopyTestServer(t, database)
+		defer stop()
+		srv := httptest.NewServer(handler)
+		defer srv.Close()
+		rec := &copyRecord{}
+		rec.Census.Sizes.Clone.IssueBytes = copyDistribution{P50: 400, P95: 2000, Max: 3000}
+		rec.Census.Sizes.Clone.VersionsPerDocument = copyDistribution{P50: 3}
+		if err := writeProbeProjects(ctx, database, rec, srv.Client(), srv.URL, nil, probeTestNonce); err != nil {
+			return err
+		}
+		raw, err := json.Marshal(rec.Probe)
+		if err != nil {
+			return err
+		}
+		probeTemplateRecords.Store(key, raw)
+		return nil
+	}})
+	raw, ok := probeTemplateRecords.Load(key)
+	if !ok {
+		t.Fatal("the probe template has no copy probe record")
+	}
+	var pr copyProbe
+	if err := json.Unmarshal(raw.([]byte), &pr); err != nil {
+		t.Fatal(err)
+	}
 	srv := httptest.NewServer(newCopyTestServer(t, database))
 	t.Cleanup(srv.Close)
-	if err := writeProbeProjects(context.Background(), database, rec, srv.Client(), srv.URL, nil, probeTestNonce); err != nil {
-		t.Fatalf("writeProbeProjects: %v", err)
-	}
-	return database, srv, rec.Probe
+	return database, srv, pr
 }
 
 func newTestProbe(t *testing.T, mode probeMode, srv *httptest.Server, pr copyProbe) *probe {

@@ -1,0 +1,72 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __RECALL_JOB__
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RECALL_RUN__
+    dispatch-loadtest/role: recall-contract
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: __RECALL_DEADLINE__
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: dispatch-loadtest
+        dispatch-loadtest/run: __RECALL_RUN__
+        dispatch-loadtest/role: recall-contract
+        theorem.dev/omp-session: __OMP_SESSION__
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: contract
+          image: __RECALL_IMAGE__
+          command:
+            - /bin/sh
+            - -c
+            - |
+              waited=0
+              while [ ! -e /work/check/ready ] && [ "$waited" -lt __RECALL_COPY_WAIT__ ]; do
+                sleep 1
+                waited=$((waited + 1))
+              done
+              [ -e /work/check/ready ] || exit 125
+              case $(uname -m) in
+                x86_64) arch=amd64 ;;
+                aarch64 | arm64) arch=arm64 ;;
+                *) arch=unknown ;;
+              esac
+              printf 'ARCH|%s\n' "$arch"
+              [ "$arch" = "__RECALL_GOARCH__" ] || exit 126
+              exec bash "__RECALL_SOURCE__/meaning-recall-check.sh" contract "__RECALL_STAGE__"
+          resources:
+            requests:
+              cpu: "1"
+              memory: 1Gi
+              ephemeral-storage: 1Gi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+              ephemeral-storage: 1Gi
+          volumeMounts:
+            - name: originals
+              mountPath: "__RECALL_SOURCE__"
+              readOnly: true
+            - name: stage
+              mountPath: "__RECALL_STAGE__"
+            - name: check
+              mountPath: /work/check
+      volumes:
+        - name: originals
+          configMap:
+            name: __RECALL_SOURCE_CONFIGMAP__
+        - name: stage
+          emptyDir: {}
+        - name: check
+          emptyDir: {}

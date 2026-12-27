@@ -86,11 +86,16 @@ var (
 
 func manifestValues(t *testing.T, name string) map[string]string {
 	t.Helper()
+	return envValues(manifestText(t, name))
+}
+
+func manifestText(t *testing.T, name string) string {
+	t.Helper()
 	body, err := os.ReadFile(filepath.Join("cluster", "manifests", name))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return envValues(string(body))
+	return strings.ReplaceAll(string(body), "__P__", "")
 }
 
 func envValues(body string) map[string]string {
@@ -154,11 +159,8 @@ func TestTheCopysLegionDaemonsAndFileStoreAreTheStandIns(t *testing.T) {
 	t.Parallel()
 	for _, manifest := range []string{"dispatch.yaml", "dispatch-migrate.yaml"} {
 		values := manifestValues(t, manifest)
-		body, err := os.ReadFile(filepath.Join("cluster", "manifests", manifest))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, m := range manifestFlowValue.FindAllStringSubmatch(string(body), -1) {
+		body := manifestText(t, manifest)
+		for _, m := range manifestFlowValue.FindAllStringSubmatch(body, -1) {
 			values[m[1]] = m[2]
 		}
 		for _, setting := range copyStandInSettings {
@@ -168,7 +170,7 @@ func TestTheCopysLegionDaemonsAndFileStoreAreTheStandIns(t *testing.T) {
 		}
 		for _, mount := range []string{"mountPath: /var/run/secrets/legion-state", "secretName: stub-legion-tokens\n            optional: true",
 			"mountPath: /var/run/secrets/stub-file-store", "secretName: stub-file-store-account", "mountPath: /var/run/stub-file-store", "name: stub-file-store-cert"} {
-			if !strings.Contains(string(body), mount) {
+			if !strings.Contains(body, mount) {
 				t.Errorf("%s holds no %q, which a setting of copyStandInSettings names", manifest, mount)
 			}
 		}
@@ -214,7 +216,7 @@ const copyTestNamespace = "loadtest"
 
 func copyUpState(image, hex string) string {
 	return fmt.Sprintf(`{"namespace": %[3]q, "run": "lt-20261220t000000-abcd", "storage_class": "premium-rwo",
-  "oidc_issuer": "http://oidc-issuer.%[3]s.svc:8080", "database": "incluster", "migrate_step": false, "session": null, "sign_in_issuer_ip": "10.96.0.77",
+  "oidc_issuer": "http://oidc-issuer.%[3]s.svc:8080", "database": "incluster", "migrate_step": false, "session": null, "sign_in_issuer_ip": "10.96.0.77", "file_store_ip": "10.96.0.78",
   "images": {"dispatch": %[1]q, "listener": %[1]q, "postgres": %[1]q, "socat": %[1]q, "runner": %[1]q},
   "postgres": {"tier": "db-custom-16-61440", "cpu": "16", "memory": "60Gi", "volume": "100Gi",
     "settings": {"max_connections": "1000", "shared_buffers": "20480MB", "effective_cache_size": "45GB", "work_mem": "4MB",

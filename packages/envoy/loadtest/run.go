@@ -59,6 +59,10 @@ type runConfig struct {
 	events                           float64
 	requests                         float64
 	warmup                           time.Duration
+	warmupMin                        time.Duration
+	warmupEndFile                    string
+	windowEndFile                    string
+	endFilePoll                      time.Duration
 	duration                         time.Duration
 	grace                            time.Duration
 	mix                              eventMix
@@ -183,6 +187,20 @@ Schedule and recovery:
   updates land on (%d<<32) + i. Live socket i uses (%d<<32) + i for reconnect jitter.
   A loop-only step draws writes with -loop-event-mix if set, or -event-mix otherwise.
 
+Warm-up and window end:
+  The window opens -warmup after the generators start. With -warmup-end-file it
+  opens at the first look for that file, every %s from -warmup-min on, that
+  finds it, or at -warmup if no look does. The window ends -duration after it
+  opens; with -window-end-file at the first look for that file, as often from
+  the opening on, that finds it, if that comes first. Everything keyed to the
+  window follows its actual start and end: the -schedule factors, the in-window
+  counts and rates, the probes and samplers, and meta.json's window. Under
+  -window-end-file the step takes no CPU profile, since a profile request is
+  fixed at the window's length when it starts. summary.json's warmup records
+  start, end, ended_by (file or bound), min_s and max_s, and its window ended_by
+  (file or duration) and end. Neither end file can be used with -source replay,
+  -editors or -unit-starts, whose schedules are fixed at the start.
+
 Set-aside rule:
   The step is neither a pass nor a failure if either generator sends more than
   %s over its schedule in any measured second (minimum denominator %d).
@@ -255,15 +273,18 @@ Other environment:
 `, replayReadEventLimit, replayReadEventLimit, replaySearchLimit,
 		recoveryWindow, percent(recoveryMinSuccess), percent(recoveryMinCommitted), recoveryMaxP99Ratio,
 		eventStream, requestStream, unitStartStream, loopEventStream, loopRequestStream,
-		editorUpdateStreams, editorPositionStreams, socketJitterStreams,
+		editorUpdateStreams, editorPositionStreams, socketJitterStreams, endFilePoll,
 		percent(overScheduleLimit), minJudgedSchedule, lateTolerance, sampleInterval, num(float64(lostPairLimit), 0)))
 	var ef endpointFlags
 	ef.register(fs)
 	events := fs.Float64("events", -1, "events per second, the step's total over both populations (required; 0 starts no event generator)")
 	sessions := fs.Int("sessions", -1, "sessions (required)")
 	requests := fs.Float64("requests", -1, "requests per second, the step's total over both populations (required; 0 starts no request generator)")
-	warmup := fs.Duration("warmup", 30*time.Second, "warm-up before the measured window")
-	duration := fs.Duration("duration", 180*time.Second, "measured window; must be greater than 0 and -restart-at even when a replay measures its own window")
+	warmup := fs.Duration("warmup", 30*time.Second, "warm-up before the measured window; with -warmup-end-file, the longest warm-up")
+	warmupMin := fs.Duration("warmup-min", 0, "with -warmup-end-file, the shortest warm-up: the first look for the file is this long after the start; 0 to -warmup")
+	warmupEndFile := fs.String("warmup-end-file", "", fmt.Sprintf("a file whose appearance ends the warm-up: looked for every %s from -warmup-min on, the window opening at the first look that finds it, or at -warmup", endFilePoll))
+	duration := fs.Duration("duration", 180*time.Second, "measured window; must be greater than 0 and -restart-at even when a replay measures its own window; with -window-end-file, the longest window")
+	windowEndFile := fs.String("window-end-file", "", fmt.Sprintf("a file whose appearance ends the window: looked for every %s from the window's opening on, the window ending at the first look that finds it, or at -duration", endFilePoll))
 	grace := fs.Duration("grace", 20*time.Second, "wait for late deliveries once the generators finish")
 	mixFlag := fs.String("event-mix", defaultEventMix, "event mix of the baseline population, drawn from seed.json: a preset ("+eventMixPresetNames()+") or kind=weight,... (a step whose only population is the loop's draws it with this mix too, unless it names -loop-event-mix)")
 	loopMixFlag := fs.String("loop-event-mix", loopEventMix, "event mix of the loop population, drawn from the loop seed, when the step drives both (-seed with -loop-seed), or when the step's only population is the loop's and the step names it: a preset ("+eventMixPresetNames()+") or kind=weight,...; it applies only with -loop-seed")
@@ -462,6 +483,22 @@ Other environment:
 		return fmt.Errorf("-human must be between 0 and 1")
 	case *warmup < 0 || *grace < 0 || *duration <= 0:
 		return fmt.Errorf("-warmup and -grace must be 0 or more, -duration more than 0")
+	case *warmupMin < 0:
+		return fmt.Errorf("-warmup-min must be 0 or more, not %s", *warmupMin)
+	case *warmupMin > *warmup:
+		return fmt.Errorf("-warmup-min %s is more than -warmup %s: -warmup is the longest warm-up", *warmupMin, *warmup)
+	case *warmupEndFile != "" && replay:
+		return fmt.Errorf("-warmup-end-file cannot be used with -source replay: the replay's window is fixed at the step's start")
+	case *warmupEndFile != "" && *editors > 0:
+		return fmt.Errorf("-warmup-end-file cannot be used with -editors: the editors' schedule is fixed at the step's start")
+	case *warmupEndFile != "" && *unitStarts > 0:
+		return fmt.Errorf("-warmup-end-file cannot be used with -unit-starts: the unit sessions' schedule is fixed at the step's start")
+	case *windowEndFile != "" && replay:
+		return fmt.Errorf("-window-end-file cannot be used with -source replay: the replay's window is fixed at the step's start")
+	case *windowEndFile != "" && *editors > 0:
+		return fmt.Errorf("-window-end-file cannot be used with -editors: the editors' schedule is fixed at the step's start")
+	case *windowEndFile != "" && *unitStarts > 0:
+		return fmt.Errorf("-window-end-file cannot be used with -unit-starts: the unit sessions' schedule is fixed at the step's start")
 	case *natsConns < 1:
 		return fmt.Errorf("-nats-conns must be at least 1")
 	case *live < -1:
@@ -652,7 +689,8 @@ Other environment:
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
 		baselineEvents: *baselineEvents, baselineRequests: *baselineRequests,
 		sessions: *sessions, events: *events, requests: *requests,
-		warmup: *warmup, duration: *duration, grace: *grace, mix: mix, routes: routes,
+		warmup: *warmup, warmupMin: *warmupMin, warmupEndFile: *warmupEndFile, windowEndFile: *windowEndFile, endFilePoll: endFilePoll,
+		duration: *duration, grace: *grace, mix: mix, routes: routes,
 		loopFactor: *loopFactor, generatorRole: *generatorRole,
 		human: *human, live: *live, liveResume: *liveResume, liveStale: *liveStale,
 		restartAt: *restartAt, stackSh: stackSh, mentionFrac: *mentionFrac, mentions: *mentions,
@@ -824,6 +862,8 @@ type summary struct {
 	Config          summaryConfig        `json:"config"`
 	Events          eventsSummary        `json:"events"`
 	Requests        requestsSummary      `json:"requests"`
+	Warmup          warmupRecord         `json:"warmup"`
+	Window          windowRecord         `json:"window"`
 	Populations     []populationSummary  `json:"populations,omitempty"`
 	Resources       *resourcesSummary    `json:"resources"`
 	CommitOrderLock lockSummary          `json:"commit_order_lock"`
@@ -1009,30 +1049,28 @@ func execute(cfg runConfig, sf seedFile) error {
 
 	ed := st.startEditors(ctx)
 	st.openWindow(time.Now())
-	meta.Start, meta.WindowStart, meta.WindowEnd = st.start, st.winStart, st.winEnd
-	writeJSONFile(filepath.Join(cfg.out, "meta.json"), meta, metaMode, lg)
-	lg.Printf("window %s to %s", st.winStart.UTC().Format(time.RFC3339), st.winEnd.UTC().Format(time.RFC3339))
+	go st.warm.watch(ctx)
+	go st.windowEnd.watch(ctx)
+	if cfg.warmupEndFile != "" {
+		lg.Printf("warm-up: %s to %s, ending at the first look for %s, every %s from its minimum on, that finds it",
+			cfg.warmupMin, cfg.warmup, cfg.warmupEndFile, cfg.endFilePoll)
+	}
+	if cfg.windowEndFile != "" {
+		lg.Printf("window: %s at the longest, ending at the first look for %s, every %s from its opening on, that finds it",
+			cfg.duration, cfg.windowEndFile, cfg.endFilePoll)
+	}
+	winCtx, endWindow := context.WithCancel(ctx)
+	defer endWindow()
+	go func() {
+		if _, ok := st.windowEnd.wait(ctx); ok {
+			if _, by := st.windowEnd.endedAs(); by == endedByFile {
+				endWindow()
+			}
+		}
+	}()
 
 	live := st.startDashboard(ctx, dashURL, a)
 	accessProbe := st.startAccessProbe(ctx)
-	var githubFake chan githubFakeWindow
-	if cfg.githubFake != "" {
-		githubFake = make(chan githubFakeWindow, 1)
-		go func() {
-			githubFake <- readGitHubFakeWindow(ctx, shortClient, cfg.githubFake, st.winStart, st.winEnd, sleepUntil)
-		}()
-	}
-	if merges != nil {
-		merges.publish(ctx, st.winStart, st.winEnd)
-	}
-	var staged chan struct{}
-	if cfg.attributionStage > 0 {
-		staged = make(chan struct{})
-		go func() {
-			defer close(staged)
-			st.stageAttributionAtWindow(ctx)
-		}()
-	}
 	var generators []<-chan struct{}
 	for _, p := range st.pops {
 		p.wr = newWriter(a, p.sf, p.loop, nonce, lg)
@@ -1051,12 +1089,42 @@ func execute(cfg runConfig, sf seedFile) error {
 	var mixSockets, mixMessages *sync.WaitGroup
 	if st.mix != nil {
 		generators = append(generators, st.startLiveOpens(ctx, live, st.pops[0].reqs.recs))
-		mixSockets, mixMessages = st.startDocSockets(ctx), st.startMessages(ctx, a)
+		mixSockets = st.startDocSockets(ctx)
 	}
 	if ed != nil {
 		ed.startTyping(ctx, st)
 	}
-	pr := st.startProbes(ctx, ns.pulls)
+	pr := st.startProbes(ctx, winCtx, ns.pulls)
+
+	if winStart, _ := st.warm.wait(ctx); st.winStart.IsZero() {
+		st.setWindow(winStart)
+	}
+	meta.Start, meta.WindowStart, meta.WindowEnd = st.start, st.winStart, st.winEnd
+	writeJSONFile(filepath.Join(cfg.out, "meta.json"), meta, metaMode, lg)
+	lg.Printf("window %s to %s: the warm-up ended after %s, by its %s", st.winStart.UTC().Format(time.RFC3339), st.winEnd.UTC().Format(time.RFC3339),
+		st.winStart.Sub(st.start).Round(time.Second), st.warm.record().EndedBy)
+	var githubFake chan githubFakeWindow
+	if cfg.githubFake != "" {
+		githubFake = make(chan githubFakeWindow, 1)
+		go func() {
+			githubFake <- readGitHubFakeWindow(ctx, shortClient, cfg.githubFake, st.winStart, st.winEnd, st.windowEnd.waitUntil)
+		}()
+	}
+	if merges != nil {
+		merges.publish(winCtx, st.winStart, st.winEnd)
+	}
+	var staged chan struct{}
+	if cfg.attributionStage > 0 {
+		staged = make(chan struct{})
+		go func() {
+			defer close(staged)
+			st.stageAttributionAtWindow(ctx)
+		}()
+	}
+	if st.mix != nil {
+		mixMessages = st.startMessages(ctx, a)
+	}
+	st.startWindowProbes(ctx, winCtx, pr)
 	var unitsDone <-chan struct{}
 	if lp != nil {
 		unitsDone = lp.runUnits(ctx, st.start, st.winStart, st.winEnd)
@@ -1126,6 +1194,9 @@ func execute(cfg runConfig, sf seedFile) error {
 	if lp != nil {
 		lp.stop()
 	}
+	st.windowEnded(&meta)
+	_, endedBy := st.windowEnd.endedAs()
+	lg.Printf("window ended at %s, by its %s", st.winEnd.UTC().Format(time.RFC3339), endedBy)
 
 	sum := st.buildSummary(ns, lp, reg, live, ed, pr, liveSocketsOpen)
 	sum.BoxBusyBefore, sum.BoxBusyGate = meta.BoxBusyBefore, meta.BoxBusyGate
@@ -1174,6 +1245,7 @@ type step struct {
 	marker                  atomic.Int64
 	inflight                atomic.Int64
 	start, winStart, winEnd time.Time
+	warm, windowEnd         *spanEnd
 	consumers               streamConsumers
 	restart                 *restarter
 	replay                  *replayRun
@@ -1297,26 +1369,246 @@ func issueTopicOf(key string) string { return "notifications.dispatch.issue." + 
 
 func (st *step) openWindow(start time.Time) {
 	st.start = start
-	st.winStart = start.Add(st.cfg.warmup)
-	st.winEnd = st.winStart.Add(st.cfg.duration)
+	st.warm = newWarmupGate(start, st.cfg.warmupMin, st.cfg.warmup, st.cfg.warmupEndFile, st.cfg.endFilePoll)
+	st.windowEnd = newWindowEnd(st.warm, st.cfg.duration, st.cfg.windowEndFile, st.cfg.endFilePoll)
 	if st.cfg.restartAt > 0 {
-		st.restart = &restarter{stackSh: st.cfg.stackSh, at: st.winStart.Add(st.cfg.restartAt), done: make(chan struct{}),
-			sum: restartSummary{AtS: st.cfg.restartAt.Seconds()}}
+		st.restart = &restarter{stackSh: st.cfg.stackSh, done: make(chan struct{}), sum: restartSummary{AtS: st.cfg.restartAt.Seconds()}}
+	}
+	if winStart, ok := st.warm.ended(); ok {
+		st.setWindow(winStart)
+	}
+}
+
+func (st *step) setWindow(winStart time.Time) {
+	st.winStart, st.winEnd = winStart, winStart.Add(st.cfg.duration)
+	if st.restart != nil {
+		st.restart.at = winStart.Add(st.cfg.restartAt)
 	}
 	if st.mix != nil {
 		st.mix.winEnd = st.winEnd.UnixNano()
 	}
 }
 
-func (st *step) framesUntil() time.Time { return st.winEnd.Add(st.cfg.receiptDeadline) }
+func (st *step) windowEnded(meta *metaFile) {
+	if end, ok := st.windowEnd.ended(); ok {
+		st.winEnd = end
+	}
+	meta.WindowEnd = st.winEnd
+	if st.mix != nil {
+		st.mix.winEnd = st.winEnd.UnixNano()
+	}
+}
+
+func (st *step) framesUntil() time.Time {
+	end := st.winEnd
+	if st.windowEnd != nil {
+		if ended, ok := st.windowEnd.ended(); ok {
+			end = ended
+		}
+	}
+	return end.Add(st.cfg.receiptDeadline)
+}
 
 func (st *step) ratePlan(base float64) []rateSegment {
 	return ratePlan(base, st.start, st.winStart, st.cfg.schedule)
 }
 
-func (st *step) inWindow(t time.Time) bool { return inWindow(t, st.winStart, st.winEnd) }
+func (st *step) schedulePlan(base float64, start, winStart, _ time.Time) []rateSegment {
+	return ratePlan(base, start, winStart, st.cfg.schedule)
+}
+
+type knownWindow func(t time.Time) (winStart, winEnd time.Time, ok bool)
+
+func (st *step) windowAt(t time.Time) (winStart, winEnd time.Time, ok bool) {
+	if st.warm == nil {
+		return st.winStart, st.winEnd, !t.Before(st.winStart)
+	}
+	if winStart, ok = st.warm.endBy(t); !ok {
+		return time.Time{}, time.Time{}, false
+	}
+	winEnd, _ = st.windowEnd.endBy(t)
+	return winStart, winEnd, true
+}
+
+func (st *step) inWindow(t time.Time) bool {
+	winStart, winEnd, ok := st.windowAt(t)
+	return ok && inWindow(t, winStart, winEnd)
+}
 
 func inWindow(t, winStart, winEnd time.Time) bool { return !t.Before(winStart) && t.Before(winEnd) }
+
+const endFilePoll = 10 * time.Second
+
+const (
+	endedByFile           = "file"
+	warmupEndedByBound    = "bound"
+	windowEndedByDuration = "duration"
+)
+
+type warmupRecord struct {
+	Start   time.Time `json:"start"`
+	End     time.Time `json:"end,omitzero"`
+	EndedBy string    `json:"ended_by,omitempty"`
+	MinS    float64   `json:"min_s"`
+	MaxS    float64   `json:"max_s"`
+}
+
+type windowRecord struct {
+	EndedBy string    `json:"ended_by,omitempty"`
+	End     time.Time `json:"end,omitzero"`
+}
+
+type spanEnd struct {
+	after           *spanEnd
+	start           time.Time
+	minimum, length time.Duration
+	every           time.Duration
+	file            string
+	boundBy         string
+	opened          chan struct{}
+	mu              sync.Mutex
+	end             time.Time
+	endedBy         string
+}
+
+func newWarmupGate(start time.Time, minimum, maximum time.Duration, file string, every time.Duration) *spanEnd {
+	g := &spanEnd{start: start, minimum: minimum, length: maximum, every: every, file: file, boundBy: warmupEndedByBound, opened: make(chan struct{})}
+	if file == "" {
+		g.open(start.Add(maximum), false)
+	}
+	return g
+}
+
+func newWindowEnd(warm *spanEnd, length time.Duration, file string, every time.Duration) *spanEnd {
+	return &spanEnd{after: warm, length: length, every: every, file: file, boundBy: windowEndedByDuration, opened: make(chan struct{})}
+}
+
+func (g *spanEnd) startBy(t time.Time) (time.Time, bool) {
+	if g.after == nil {
+		return g.start, !t.Before(g.start)
+	}
+	return g.after.endBy(t)
+}
+
+func (g *spanEnd) watch(ctx context.Context) {
+	if _, ok := g.ended(); ok {
+		return
+	}
+	start := g.start
+	if g.after != nil {
+		var ok bool
+		if start, ok = g.after.wait(ctx); !ok {
+			return
+		}
+	}
+	bound := start.Add(g.length)
+	if g.file != "" {
+		for at := start.Add(g.minimum); at.Before(bound); at = at.Add(g.every) {
+			if !sleepUntil(ctx, at) {
+				return
+			}
+			if _, err := os.Stat(g.file); err == nil {
+				g.open(bound, true)
+				return
+			}
+		}
+	}
+	if sleepUntil(ctx, bound) {
+		g.open(bound, false)
+	}
+}
+
+func (g *spanEnd) open(bound time.Time, byFile bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.end, g.endedBy = bound, g.boundBy
+	if now := time.Now(); byFile && now.Before(bound) {
+		g.end, g.endedBy = now, endedByFile
+	}
+	close(g.opened)
+}
+
+func (g *spanEnd) ended() (time.Time, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.end, !g.end.IsZero()
+}
+
+func (g *spanEnd) endedAs() (time.Time, string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.end, g.endedBy
+}
+
+func (g *spanEnd) endBy(t time.Time) (time.Time, bool) {
+	if end, ok := g.ended(); ok {
+		return end, !t.Before(end)
+	}
+	start, ok := g.startBy(t)
+	if !ok {
+		return time.Time{}, false
+	}
+	bound := start.Add(g.length)
+	return bound, !t.Before(bound)
+}
+
+func (g *spanEnd) wait(ctx context.Context) (time.Time, bool) {
+	select {
+	case <-g.opened:
+		return g.ended()
+	case <-ctx.Done():
+		return time.Time{}, false
+	}
+}
+
+func (g *spanEnd) waitBefore(ctx context.Context, t time.Time) bool {
+	if _, ended := g.endBy(t); ended {
+		return false
+	}
+	timer := time.NewTimer(time.Until(t))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+	case <-g.opened:
+		if _, ended := g.endBy(t); ended || !sleepUntil(ctx, t) {
+			return false
+		}
+	}
+	_, ended := g.endBy(t)
+	return !ended
+}
+
+func (g *spanEnd) waitUntil(ctx context.Context, t time.Time) bool {
+	if end, ended := g.endBy(t); ended {
+		t = end
+	}
+	timer := time.NewTimer(time.Until(t))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	case <-g.opened:
+		if end, _ := g.ended(); end.Before(t) {
+			t = end
+		}
+		return sleepUntil(ctx, t)
+	}
+}
+
+func (g *spanEnd) record() warmupRecord {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return warmupRecord{Start: g.start, End: g.end, EndedBy: g.endedBy, MinS: g.minimum.Seconds(), MaxS: g.length.Seconds()}
+}
+
+func (g *spanEnd) window() windowRecord {
+	end, by := g.endedAs()
+	return windowRecord{EndedBy: by, End: end}
+}
 
 func (st *step) startAccessProbe(ctx context.Context) *probe {
 	if st.cfg.probe == "" || st.mix == nil {
@@ -1337,9 +1629,9 @@ type dashboard struct {
 
 func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboard {
 	d := &dashboard{frames: newCollector[liveFrame](1 << 14), refetch: refetchRoutes(st.cfg.routes), head: &eventHead{url: st.cfg.ep.pg}}
-	from, until := st.winStart, st.framesUntil()
 	onFrame := func(f liveFrame) {
-		if inWindow(time.Unix(0, f.at), from, until) {
+		at := time.Unix(0, f.at)
+		if winStart, winEnd, ok := st.windowAt(at); ok && inWindow(at, winStart, winEnd.Add(st.cfg.receiptDeadline)) {
 			d.frames.add(f)
 		}
 	}
@@ -1417,15 +1709,89 @@ func openLoop(ctx context.Context, rngSeed, stream uint64, plan []rateSegment, w
 	})
 }
 
+func (st *step) openLoop(ctx context.Context, stream uint64, base float64, planOf func(base float64, start, winStart, winEnd time.Time) []rateSegment, pace *pacer, fire func(r *rand.Rand, at time.Time, in bool)) {
+	warm, closing := st.warm, st.windowEnd
+	if warm == nil {
+		openLoop(ctx, st.cfg.rngSeed, stream, planOf(base, st.start, st.winStart, st.winEnd), st.winStart, st.winEnd, fire)
+		return
+	}
+	window := func(winStart time.Time) []rateSegment {
+		winEnd := winStart.Add(st.cfg.duration)
+		pace.open(winStart, winEnd)
+		return planOf(base, st.start, winStart, winEnd)
+	}
+	winStart, known := warm.ended()
+	if known && st.cfg.windowEndFile == "" {
+		openLoop(ctx, st.cfg.rngSeed, stream, window(winStart), winStart, winStart.Add(st.cfg.duration), fire)
+		return
+	}
+	defer func() {
+		if end, ok := closing.ended(); ok {
+			pace.endAt(end)
+		}
+	}()
+	if base <= 0 {
+		if winStart, ok := warm.wait(ctx); ok {
+			window(winStart)
+			if st.cfg.windowEndFile != "" {
+				closing.wait(ctx)
+			}
+		}
+		return
+	}
+	r := rand.New(rand.NewPCG(st.cfg.rngSeed, stream))
+	plan := []rateSegment{{from: st.start, rate: base}}
+	if known {
+		plan = window(winStart)
+	}
+	next, e := st.start, r.ExpFloat64()
+	at, ok := nextArrival(plan, next, e)
+	for ok && warm.waitBefore(ctx, at) {
+		if winStart, ended := warm.ended(); ended && !known {
+			pace.open(winStart, winStart.Add(st.cfg.duration))
+		}
+		fire(r, at, false)
+		next, e = at, r.ExpFloat64()
+		at, ok = nextArrival(plan, next, e)
+	}
+	if !ok || ctx.Err() != nil {
+		return
+	}
+	if !known {
+		if winStart, known = warm.wait(ctx); !known {
+			return
+		}
+		plan = window(winStart)
+		at, ok = nextArrival(plan, next, e)
+	}
+	for ; ok && closing.waitBefore(ctx, at); at, ok = nextArrival(plan, at, r.ExpFloat64()) {
+		if end, ended := closing.ended(); ended {
+			pace.endAt(end)
+		}
+		fire(r, at, true)
+	}
+}
+
+func (st *step) newPacer() *pacer {
+	if st.warm == nil {
+		return newPacer(st.start, st.winStart, st.winEnd)
+	}
+	winStart, ok := st.warm.ended()
+	if !ok {
+		winStart = st.start.Add(st.cfg.warmup)
+	}
+	return newPacer(st.start, winStart, winStart.Add(st.cfg.duration))
+}
+
 func (st *step) runEvents(ctx context.Context, p *population) (done <-chan struct{}) {
 	p.writes = newCollector[writeRec](1 << 14)
-	p.eventPace = newPacer(st.start, st.winStart, st.winEnd)
+	p.eventPace = st.newPacer()
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
 		var wg sync.WaitGroup
 		defer wg.Wait()
-		openLoop(ctx, st.cfg.rngSeed, p.eventStream, st.ratePlan(p.events), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
+		st.openLoop(ctx, p.eventStream, p.events, st.schedulePlan, p.eventPace, func(r *rand.Rand, at time.Time, in bool) {
 			p.eventPace.record(at, time.Now())
 			plan := planEvent(r, p, st.cfg, st.marker.Add(1))
 			wg.Go(func() {
@@ -1463,14 +1829,14 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 	load = &requestLoad{
 		recs:   newCollector[reqRec](1 << 16),
 		routes: map[string]routeSchedule{},
-		pace:   newPacer(st.start, st.winStart, st.winEnd),
+		pace:   st.newPacer(),
 	}
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
 		var wg sync.WaitGroup
 		defer wg.Wait()
-		openLoop(ctx, st.cfg.rngSeed, p.requestStream, st.ratePlan(p.requests), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
+		st.openLoop(ctx, p.requestStream, p.requests, st.schedulePlan, load.pace, func(r *rand.Rand, at time.Time, in bool) {
 			load.pace.record(at, time.Now())
 			rt, path, id := st.requestRead(p, r)
 			if in {
@@ -1531,6 +1897,7 @@ func (st *step) requestRead(p *population, r *rand.Rand) (*route, string, who) {
 type probes struct {
 	smp                        *sampler
 	smpDone                    chan struct{}
+	accDone                    chan struct{}
 	lp                         *lockProbe
 	ls                         *lockSampler
 	acc                        *acceptSampler
@@ -1543,27 +1910,34 @@ type probes struct {
 	throttleStart, throttleEnd cpuThrottle
 }
 
-func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
-	p := &probes{smp: newSampler(st.cfg.ep), smpDone: make(chan struct{}), lp: &lockProbe{}, ls: &lockSampler{},
+func (st *step) startProbes(ctx, winCtx context.Context, pulls *pullSpy) *probes {
+	p := &probes{smp: newSampler(st.cfg.ep), smpDone: make(chan struct{}), accDone: make(chan struct{}), lp: &lockProbe{}, ls: &lockSampler{},
 		acc: newAcceptSampler(st.cfg.ep.dispatch), xs: &xactSampler{tr: newXactTracker(st.cfg.xactInterval)}}
 	p.smp.pulls = pulls
 	p.smp.heapSamples = st.cfg.heapSamples
-	p.wg.Go(func() { p.acc.loop(ctx, st.start, st.winStart, st.winEnd, st.lg) })
+	go func() {
+		defer close(p.accDone)
+		p.acc.loop(winCtx, st.start, st.start.Add(st.cfg.warmup+st.cfg.duration), st.windowAt, st.lg)
+	}()
 	go func() {
 		defer close(p.smpDone)
-		p.smp.loop(ctx, st.winStart, st.winEnd, st.lg)
+		p.smp.loop(ctx, st.windowAt, st.lg)
 	}()
+	return p
+}
+
+func (st *step) startWindowProbes(ctx, winCtx context.Context, p *probes) {
 	lockFrom := st.winStart.Add(lockProbeDelay)
 	if lockFrom.After(st.winEnd) {
 		lockFrom = st.winStart
 	}
 	pg := st.cfg.ep.pg
-	p.wg.Go(func() { p.lp.loop(ctx, pg, lockFrom, st.winEnd, st.lg) })
-	p.wg.Go(func() { p.ls.loop(ctx, pg, lockFrom, st.winEnd, st.lg) })
+	p.wg.Go(func() { p.lp.loop(winCtx, pg, lockFrom, st.winEnd, st.lg) })
+	p.wg.Go(func() { p.ls.loop(winCtx, pg, lockFrom, st.winEnd, st.lg) })
 	if st.cfg.xactInterval > 0 {
-		p.wg.Go(func() { p.xs.loop(ctx, pg, "dispatch", st.winStart, st.winEnd, st.lg) })
+		p.wg.Go(func() { p.xs.loop(winCtx, pg, "dispatch", st.winStart, st.winEnd, st.lg) })
 	}
-	p.wg.Go(func() { p.xidsPerS, p.xidErr = xidRate(ctx, pg, st.winStart, st.winEnd, st.lg) })
+	p.wg.Go(func() { p.xidsPerS, p.xidErr = xidRate(ctx, pg, st.winStart, st.winEnd, st.windowEnd.waitUntil, st.lg) })
 	p.wg.Go(func() { st.profile(ctx) })
 	p.wg.Go(func() {
 		if !sleepUntil(ctx, st.winStart) {
@@ -1571,7 +1945,7 @@ func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
 		}
 		p.throttleStart = readCPUThrottle(cgroupCPURoot)
 		p.roomsStart = readWindow(ctx, st.cfg.ep)
-		if !sleepUntil(ctx, st.winEnd) {
+		if !st.windowEnd.waitUntil(ctx, st.winEnd) {
 			return
 		}
 		p.throttleEnd = readCPUThrottle(cgroupCPURoot)
@@ -1581,7 +1955,6 @@ func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
 		p.rs = &roomSampler{}
 		p.wg.Go(func() { p.rs.loop(ctx, pg, st.winStart, st.winEnd, st.lg) })
 	}
-	return p
 }
 
 func (p *probes) wait() {
@@ -1589,26 +1962,36 @@ func (p *probes) wait() {
 	p.wg.Wait()
 }
 
-func (p *probes) waitSampler() { <-p.smpDone }
+func (p *probes) waitSampler() {
+	<-p.smpDone
+	<-p.accDone
+}
 
 func (st *step) profile(ctx context.Context) {
 	if !sleepUntil(ctx, st.winStart) {
 		return
 	}
-	from := st.winStart
-	if st.restart != nil {
-		select {
-		case <-st.restart.done:
-		case <-ctx.Done():
+	pprof, out := st.cfg.ep.pprof, st.cfg.out
+	if st.cfg.windowEndFile != "" {
+		st.lg.Printf("cpu profile: none under -window-end-file, whose end a request fixed at the window's length would run past")
+		if !st.windowEnd.waitUntil(ctx, st.winEnd) {
 			return
 		}
-		from = time.Now()
-	}
-	pprof, out := st.cfg.ep.pprof, st.cfg.out
-	if secs := int(math.Ceil(st.winEnd.Sub(from).Seconds())); secs > 0 {
-		fetchTo(pprof+"/debug/pprof/profile?seconds="+strconv.Itoa(secs), filepath.Join(out, "cpu.pprof"), st.winEnd.Sub(from)+60*time.Second, st.lg)
 	} else {
-		st.lg.Printf("cpu profile: none, the restart ended after the window")
+		from := st.winStart
+		if st.restart != nil {
+			select {
+			case <-st.restart.done:
+			case <-ctx.Done():
+				return
+			}
+			from = time.Now()
+		}
+		if secs := int(math.Ceil(st.winEnd.Sub(from).Seconds())); secs > 0 {
+			fetchTo(pprof+"/debug/pprof/profile?seconds="+strconv.Itoa(secs), filepath.Join(out, "cpu.pprof"), st.winEnd.Sub(from)+60*time.Second, st.lg)
+		} else {
+			st.lg.Printf("cpu profile: none, the restart ended after the window")
+		}
 	}
 	if st.replay != nil {
 		select {
@@ -1646,7 +2029,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			watcherCount[p.sf.Issues[i].Key] = len(subscribed)
 		}
 	}
-	durS := cfg.duration.Seconds()
+	durS := st.winEnd.Sub(st.winStart).Seconds()
 	receipts := ns.receipts.snapshot()
 	var windows []sessionWindow
 	if lp != nil {
@@ -1657,6 +2040,8 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 	events, lost := join.join()
 	sum := summary{
 		Config:   st.summaryConfig(),
+		Warmup:   st.warm.record(),
+		Window:   st.windowEnd.window(),
 		Events:   events,
 		Requests: summarizeRequests(reqs, dropped, st.routeSchedules(), cfg.requests*cfg.schedule.meanFactor(), durS),
 		Sessions: sessionsSummary{
