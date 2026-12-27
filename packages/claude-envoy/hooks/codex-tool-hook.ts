@@ -23,6 +23,8 @@ import {
 import { recordTakenMessage } from "../src/taken-messages"
 import { readUpdateAnsweredMark } from "../src/update-answered-marker"
 
+const GIVES_UP_AT_A_LOCK = AbortSignal.abort()
+
 async function managedParent(sessionID: string) {
   const home = process.env["CODEX_HOME"]
   const markerFile = process.env["LEGION_CODEX_THREAD_FILE"]
@@ -42,6 +44,7 @@ async function managedParent(sessionID: string) {
     claimToken: binding.claimToken,
     generation,
     updateDirectory: `${markerFile}.update`,
+    signal: GIVES_UP_AT_A_LOCK,
   }
 }
 

@@ -1462,13 +1462,15 @@ function startCodexThreadRuntime(
       marker !== undefined &&
       managedSession === bound.session_id &&
       bound.codex_home === process.env["CODEX_HOME"]
-        ? () =>
-            codexRelayPhaseSource(
+        ? async () => ({
+            ...(await codexRelayPhaseSource(
               bound.codex_home,
               bound.session_id,
               marker,
               Number(process.env["LEGION_GENERATION"]),
-            )
+            )),
+            signal: stopping.signal,
+          })
         : undefined
     const keepManagedHandoff = async ({ inbox, entry }: CodexInboxHandoff): Promise<boolean> => {
       if (phaseRole === undefined) return false
