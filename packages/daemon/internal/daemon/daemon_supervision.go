@@ -241,7 +241,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PodStarts:           podStarts(cfg, p.podStartClock, p.podLoadSettle),
 		PluginContract:      api.DaemonAPIVersion(),
 		PluginRelaunchable:  p.pluginRelaunchable,
-		NoPluginInstall:     noPluginInstall(cfg),
+		NoPluginInstall:     noPluginInstallWithAdmission(cfg, p.codexIssues),
 		ProjectReleaseHolds: p.release.held,
 		PaneDataDirs:        paneDataDirs(rt, cfg),
 	}

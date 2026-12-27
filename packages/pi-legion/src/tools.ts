@@ -1043,6 +1043,10 @@ export function createLegionTool(deps: {
         "already (POD_CHANGING), and while a limit of the project holds the round back (POD_UPDATE_LIMITED, which " +
         "names the limit). Those refused requests open nothing: NO_CLAIM leaves no pod to replace, NO_POD names what " +
         "must change before you ask again, and POD_CHANGING and POD_UPDATE_LIMITED say when to ask again. A request " +
+        "with a `codex_issues` selection that differs from the issue's recorded admission opens no round " +
+        "(POD_UPDATE_ADMISSION_CONFLICT). The refusal says which selection restores agreement. A retained disk " +
+        "with incompatible storage settings also prevents a round (POD_UPDATE_DISK_INCOMPATIBLE). The pod and disk " +
+        "stay in place. Restore compatible settings before you ask again. A request " +
         "that a sweep of the update rounds keeps waiting past 30 seconds opens nothing either (POD_UPDATE_BUSY, whose " +
         "sentence says when to ask again). The daemon answers only once a claim of the issue records the round. It refuses a round " +
         "that no claim records in time (POD_UPDATE_NOT_RECORDED), and answers 500 POD_UPDATE_FAILED where it cannot " +

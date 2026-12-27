@@ -17,9 +17,11 @@ A fact passes through one pipeline:
 - Supervision (`internal/supervise`) starts, watches and stops the agents the record calls for, through a runtime (tmux or Agent Sandbox) and each agent's `legion worker-shim`, which dials the daemon's worker stream.
   The Codex bridge starts or resumes the claim's exact native thread over a private Unix socket, shared with Codex Envoy's queued delivery path.
   A claim-wide lock stays held by the bridge and native app server until both stop. After interrupted registration, the bridge can resume the recorded thread or retry an empty home. It saves an interrupted first rollout write outside the sessions directory before retrying.
-  Codex shell tools use a Linux sandbox that masks the bridge's authority socket, the role's private capability, and the gateway token. The parent role service and model provider read the credentials outside that shell sandbox.
+  Codex shell tools use a Linux sandbox that masks the bridge's authority socket, the role's private capability, the gateway token, and the retained phase receipts. The parent role service and model provider read their credentials outside that shell sandbox.
   A Codex implementation turn ends independently of the phase, which advances only through the daemon's existing handoff route.
-  Queued turns report their provider outcomes through the claim API. The supervisor orders them with direct prompt results from the shim.
+  The bridge waits for the phase lifecycle's acknowledgment of each event. A failed write, a missing acknowledgment or a lifecycle exit ends the bridge after bounded settlement of any current prompt, so the worker can resume the same native thread.
+  Queued turns report numbered provider outcomes through the claim API. The supervisor orders them with direct prompt results from the shim and defers wait-expiry or design news while the exact retired assignment can still be restored.
+  Wait news names an exact wait. An update-ask delivery leaves that wait standing only when the daemon recognizes the claim's issued key, including its once-forwarded form.
 
 - Clients carry the daemon's own writes out to other services, among them Dispatch, the Envoy listener and GitHub.
 
@@ -249,8 +251,24 @@ A fact passes through one pipeline:
   Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
   Stopping a run does not save the working copy or change its pull request's place in the merge queue.
 
+- First admission fixes whether an issue uses the exact-issue Codex opt-in.
+  Later selection changes cannot switch an admitted issue's implementer backend.
+  A selection conflict holds restart and ends the round over a confirmed live pod while keeping that pod.
+  If the original pod is gone, terminal or terminating, the owning daemon queues the report of its work before ending the round. A terminal or terminating pod can still have a bound scratch disk. An unread pod status or a failed report write keeps the round open.
+  The first scoped role launch fixes ownership of the retained volume.
+  An incompatible storage class or size blocks recovery while that disk remains retained.
+  If a replacement detects this mismatch before taking the pod, the update round ends and frees its slot for other issues.
+  Automatic updates wait for compatible storage before opening another round.
+  Cleanup of an old tree preserves the scoped disk when the issue has another live home.
+  Task text follows the receiving pod's recorded checkout.
+  For a scoped issue, the daemon waits for the ready owner's verified checkout before saving the first acceptance notice.
+  Before displacing a live pod that needs a new clone, the daemon checks the destination repository cache. This includes replacement for a changed worker stream and relabelling a carried issue for its new tree.
+  A role that needs a different checkout waits for that pod's update round before it starts.
+
 - An admitted issue keeps its pod until a person or the controller changes its status: no pod is released for idle time.
-  The daemon closes the pod of a child that left the workflow while its tree runs on only once a read of the workspace finds no unpushed work; the close deletes the pod and its volume, so durable work belongs in pushed commits or Dispatch.
+  If a child leaves the workflow while its tree runs on, the daemon closes its pod only after a workspace check finds no unpushed work.
+  Closing removes the volume unless the scoped-disk rule above applies.
+  Work that must survive volume deletion belongs in pushed commits or Dispatch.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A prompt's result that the store did not take stays with the claim's machine, and a rebuild of the machine keeps it.
   The machine writes it only once the decision on that prompt's acknowledgement or refusal has run: in the same transaction as a later delivery write, which records the prompt's outcome, or alone at the end of a decision that makes no delivery write once the row holds the machine's state.

@@ -308,7 +308,19 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 		} else {
 			l.kept = &kept
-			if err := l.keepWorkspace(); err != nil {
+			physicalRepo := l.spec.Repository
+			if l.spec.KeepIssueVolume && !kept.virtual {
+				if from, named := fetchRepository(pod); named && from != physicalRepo {
+					if !r.renames.Same(from.String(), physicalRepo.String()) {
+						return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
+							Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+							Reason: fmt.Sprintf("pod %s holds the retained checkout of %s and the role needs a checkout of %s", pod.Name, from, l.spec.Repository),
+						})
+					}
+					physicalRepo = from
+				}
+			}
+			if err := l.keepWorkspace(physicalRepo); err != nil {
 				return fail("locate the workspace its kept pod was built with", err)
 			}
 		}
@@ -359,6 +371,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if replace {
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
+		}
+		if live && kind == launchReplacement {
+			if err := r.checkScopedDisplacementCache(bounded, l, s, pod); err != nil {
+				return fail("check the repository cache for its replacement", err)
+			}
 		}
 		taken := r.launchTaken(bounded, l, s, pod, kind, replacement, took, live)
 		if taken != nil && r.launchTakes != nil {
@@ -540,7 +557,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
 		return fail("start through its authenticated launcher", errors.Join(err, r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)))
 	}
-	if l.kept != nil && len(l.kept.leftOut) > 0 {
+	if len(l.codexArms.notCarried) > 0 {
+		r.log.Warn("sandbox runtime: Codex starts without the Oh My Pi overlays its assigned experiment arms require",
+			"issue", spec.Issue, "role", spec.Role, "generation", spec.Generation, "pod", pod.UID,
+			"leftOut", l.codexArms.leftOut, "notCarried", l.codexArms.notCarried)
+	} else if l.kept != nil && len(l.kept.leftOut) > 0 {
 		r.log.Warn("sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod is replaced",
 			"issue", spec.Issue, "role", spec.Role, "generation", spec.Generation, "pod", pod.UID,
 			"leftOut", l.kept.leftOut, "notCarried", l.kept.notCarried, "record", l.kept.overlaysRecord)
@@ -1034,6 +1055,17 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 					}
 					return nil, conflict
 				}
+				if ownsScopedVolume(s) {
+					reading, cancel := call(ctx)
+					pod, err := r.apiPod(reading, s.Name)
+					cancel()
+					if err != nil {
+						return nil, fmt.Errorf("read the pod of sandbox %s before relabelling it: %w", s.Name, err)
+					}
+					if err := r.checkScopedDisplacementCache(ctx, l, s, pod); err != nil {
+						return nil, err
+					}
+				}
 				r.meanToEndPodOf(ctx, s, "the daemon suspended the pod's sandbox to relabel it for its issue's new tree")
 				ops = append(ops, suspendedMode)
 			}
@@ -1116,7 +1148,7 @@ func (r *Runtime) checkScopedDisk(s *sandbox) error {
 	disks := IssueDisks{Sandbox: r.sandboxConfig, StorageClass: r.storageClass, Volume: r.volumeSize}
 	want := disks.templatesFor(r.project, s.Labels[labelIssue], false, true)
 	if change := diskShapeChange(s.Spec.VolumeClaimTemplates, want); change != "" {
-		return fmt.Errorf("preserve the issue's kept volume: the configured disk cannot reuse its existing claim (%s)", change)
+		return fmt.Errorf("preserve the issue's kept volume: %w (%s)", runtime.ErrScopedVolumeIncompatible, change)
 	}
 	return nil
 }

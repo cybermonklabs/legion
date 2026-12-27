@@ -38,7 +38,7 @@ func (s launchGatedStore) AdmitClaim(ctx context.Context, c supervise.Claim) (su
 		return supervise.Claim{}, fmt.Errorf("admit %s: %w", c.Token, errProjectReleased)
 	}
 	if _, err := s.codexIssues.checkClaim(ctx, c); err != nil {
-		return supervise.Claim{}, err
+		return supervise.Claim{}, refuseScopedCodexAdmission("admit the claim", err)
 	}
 	return s.Store.AdmitClaim(ctx, c)
 }

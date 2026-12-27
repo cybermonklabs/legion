@@ -156,7 +156,6 @@ func readCodexIssues(value *yaml.Node, key string, file *fileConfig) error {
 	if value.Kind != yaml.SequenceNode || value.Tag != "!!seq" {
 		return fmt.Errorf("%s must be a list of exact issue keys from project, such as [DEMO-123]", key)
 	}
-	issues := make([]string, 0, len(value.Content))
 	for index, node := range value.Content {
 		if node.Kind != yaml.ScalarNode || node.Tag != "!!str" {
 			return fmt.Errorf("%s entry %d must be a string", key, index+1)
@@ -166,15 +165,12 @@ func readCodexIssues(value *yaml.Node, key string, file *fileConfig) error {
 		if !claim.IsProjectKey(project) || !claim.IsIssueKey(issue) || strings.HasPrefix(number, "0") {
 			return fmt.Errorf("%s entry %d must be an exact issue key, such as DEMO-123", key, index+1)
 		}
-		if earlier := slices.Index(issues, issue); earlier >= 0 {
-			if tokenShaped(issue) {
-				return fmt.Errorf("%s entry %d names the issue entry %d names", key, index+1, earlier+1)
-			}
-			return fmt.Errorf("%s names %s twice", key, issue)
-		}
-		issues = append(issues, issue)
 	}
-	file.CodexIssues = issues
+	issues, err := readIssueKeys(value, key)
+	if err != nil {
+		return err
+	}
+	file.CodexIssues = append([]string{}, issues...)
 	return nil
 }
 
