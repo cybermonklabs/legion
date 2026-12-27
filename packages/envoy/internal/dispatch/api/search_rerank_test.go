@@ -335,7 +335,7 @@ func TestSearchRerankKeepsNamedKeyConditions(t *testing.T) {
 
 func TestSearchRerankKeepsNamedKeysAndOwnersAhead(t *testing.T) {
 	t.Parallel()
-	page := searchPage{SearchResponse: displaymodel.SearchResponse{Limit: 6}}
+	page := searchPage{SearchResponse: displaymodel.SearchResponse{Limit: 6}, ownKeys: []string{"KEY-1"}}
 	page.Results = []displaymodel.SearchResult{
 		{Kind: "issue", ID: "KEY-1", Href: "/issues/KEY-1"},
 		{Kind: "issue", ID: "OWN-1", Href: "/issues/OWN-1", Rank: 0.045},
@@ -357,7 +357,7 @@ func TestSearchRerankKeepsNamedKeysAndOwnersAhead(t *testing.T) {
 			return []int{4, 3, 2}, nil
 		}),
 	}
-	if err := ranker.finishPage(t.Context(), searchParameters{limit: 6, ownKeys: []string{"KEY-1"}}, &page); err != nil || page.RerankFallback != "" {
+	if err := ranker.finishPage(t.Context(), searchParameters{limit: 6}, &page); err != nil || page.RerankFallback != "" {
 		t.Fatalf("provider may omit positions; got error %v, fallback %q", err, page.RerankFallback)
 	}
 	got := make([]string, len(page.Results))

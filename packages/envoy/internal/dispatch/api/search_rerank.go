@@ -23,6 +23,7 @@ type searchPage struct {
 	displaymodel.SearchResponse
 	inputs     []rerank.Input
 	passageIDs []string
+	ownKeys    []string
 	reordered  bool
 }
 
@@ -51,7 +52,7 @@ func (r SearchReranking) finishPage(ctx context.Context, params searchParameters
 	switch {
 	case !time.Now().Before(deadline), errors.Is(err, context.DeadlineExceeded):
 		outcome = searchOutcomeTimedOut
-	case err != nil, !applySearchRerank(page, positions, params.ownKeys):
+	case err != nil, !applySearchRerank(page, positions, page.ownKeys):
 		outcome = searchOutcomeFailed
 	}
 	if outcome != "reranked" {

@@ -2002,7 +2002,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		return searchPage{}, searchEndedAt(err, bound)
 	}
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return searchPage{}, searchEndedAt(err, bound)
 	}
 	statement := parameters.keywordStatement()
 	arguments := searchQueryArguments(ctx, parameters)
@@ -2030,6 +2030,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	if err != nil {
 		return searchPage{}, searchEndedAt(err, bound)
 	}
+	response.ownKeys = parameters.ownKeys
 	response.Query.Broadened = broadened
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
@@ -2069,7 +2070,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		return searchPage{}, searchEndedAt(err, bound)
 	}
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return searchPage{}, searchEndedAt(err, bound)
 	}
 	var statement, shape string
 	if parameters.versions != nil {
@@ -2144,6 +2145,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if err != nil {
 		return searchPage{}, searchEndedAt(err, bound)
 	}
+	response.ownKeys = parameters.ownKeys
 	response.Query.Broadened = read.broadened
 	if s.searchScanned != nil {
 		s.searchScanned(response.SearchResponse)
