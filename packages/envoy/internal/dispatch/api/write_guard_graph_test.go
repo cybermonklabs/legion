@@ -38,7 +38,9 @@ func (fn *lockFunction) guardSite() guardSite {
 func (s *writeGuardGraph) undeclared(sites iter.Seq[guardSite]) []guardSite {
 	declared := map[guardSite]bool{}
 	for _, fn := range s.functions {
-		declared[fn.guardSite()] = true
+		if !s.testPackages[fn.path] {
+			declared[fn.guardSite()] = true
+		}
 	}
 	var out []guardSite
 	for site := range sites {
