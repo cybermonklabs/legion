@@ -171,7 +171,9 @@ func TestARefusedReleaseWriteOfAnUnrecordedChildLeavesNoTodoDispatchDidNotTake(t
 	if err := a.store.Pool().QueryRow(ctx, `select coalesce(max(id), 0) from outbox`).Scan(&before); err != nil {
 		t.Fatalf("read the newest outbox row: %v", err)
 	}
-	a.statuses.writeBackErr = &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: "INVALID_STATUS", Message: "todo is refused for this issue"}
+	// Dispatch refuses the keyed write and names its key back (Echoed): a refusal it stored, so the
+	// write never lands. A 4xx that names no key back is unsettled, and its asker rightly stays.
+	a.statuses.writeBackErr = &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: "INVALID_STATUS", Message: "todo is refused for this issue", Echoed: true}
 	if recorder := a.release(child); recorder.Code == http.StatusOK {
 		t.Fatalf("release of %s with its write refused = %d %s, want the refusal answered", child, recorder.Code, recorder.Body)
 	}
