@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -426,6 +427,37 @@ func requireWrittenLinks(t *testing.T, seed writtenLinkSeed) {
 		whole, err := Edges(ctx, seed.database.Pool, recordedReader(t, seed.database.Pool, privateAuthor), Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: written.issue})
 		if err != nil {
 			t.Fatalf("read the whole list of %s: %v", written.issue, err)
+		}
+		if written.row == "55555555-5555-4555-8555-555555555551" {
+			for _, who := range []model.Actor{privateAuthor, privateReader} {
+				reader := recordedReader(t, seed.database.Pool, who)
+				frozen, err := main2847aebbClosure(t, ctx, seed.database.Pool, reader, written.issue, referencedByOrigins)
+				if err != nil {
+					t.Fatalf("frozen main read as %s: %v", reader.ID, err)
+				}
+				for _, link := range frozen.LinkedFrom {
+					if link.Node.ID == written.row {
+						version := -1
+						if link.Node.ParentVersion != nil {
+							version = *link.Node.ParentVersion
+						}
+						t.Logf("PROBE main2847aebb %s %s %s: parent %+v version %d issue_key %v", reader.ID, written.name, written.issue, link.Node.Parent, version, link.Node.IssueKey)
+					}
+				}
+				ours, err := Edges(ctx, seed.database.Pool, reader, Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: written.issue})
+				if err != nil {
+					t.Fatalf("whole read as %s: %v", reader.ID, err)
+				}
+				for _, edge := range ours {
+					if edge.Node.ID == written.row {
+						version := -1
+						if edge.Node.ParentVersion != nil {
+							version = *edge.Node.ParentVersion
+						}
+						t.Logf("PROBE ours %s %s %s: parent %+v version %d issue_key %v", reader.ID, written.name, written.issue, edge.Node.Parent, version, edge.Node.IssueKey)
+					}
+				}
+			}
 		}
 		if at := slices.IndexFunc(whole, func(edge Edge) bool { return edge.Node.ID == written.row }); written.absent && at >= 0 ||
 			!written.absent && written.row != "" && (at < 0 || written.pinned && whole[at].Node.ParentVersion == nil) {
