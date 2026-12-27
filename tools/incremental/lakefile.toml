@@ -1,12 +1,12 @@
-name = "safe-reuse"
-defaultTargets = ["SafeReuse", "SafeReuseCheck"]
+name = "incremental"
+defaultTargets = ["Incremental", "IncrementalCheck"]
 
 [leanOptions]
 autoImplicit = false
 warningAsError = true
 
 [[lean_lib]]
-name = "SafeReuse"
+name = "Incremental"
 
 [[input_file]]
 name = "cases"
@@ -14,5 +14,5 @@ path = "cases.json"
 text = true
 
 [[lean_lib]]
-name = "SafeReuseCheck"
+name = "IncrementalCheck"
 needs = ["cases"]

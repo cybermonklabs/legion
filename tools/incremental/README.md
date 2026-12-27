@@ -1,17 +1,20 @@
-# Safe reuse
+# Incremental
 
 A tool that builds, tests or compiles can keep each result and use it again later.
-This package says when that is safe, and proves it: a result that is used again is the one that a run today would give.
+This package says when that gives the right result, and proves it: a result that is used again is the one that a run today would give.
 
 While work runs, its tool notes each thing that the work looks at and what it finds: a file and its content, a setting, a file that is not there.
 The tool uses an earlier result again only when everything in its notes is found the same today.
 If something could not be noted, the work runs again.
 
+The field is incremental computation, and the method is called dynamic, fine-grained dependencies.
+[Caching Function Calls Using Precise Dependencies](https://vesta.sourceforge.net/doc/pubs/pldi-00-04-20.pdf) (Heydon, Levin and Yu, PLDI 2000) states this rule in words in its section 3, for the Vesta build system.
+
 ## What to read
 
-`SafeReuse/Rule.lean` holds the rule, what it relies on and what is proved of it.
+`Incremental/Rule.lean` holds the rule, what it relies on and what is proved of it.
 It is the only file that a person has to read to know what is claimed.
-`SafeReuse/RuleProof.lean` holds the proofs.
+`Incremental/RuleProof.lean` holds the proofs.
 
 The questions, the answers and the results are the caller's own types.
 Nothing here records, looks anything up, stores or runs.
@@ -46,14 +49,18 @@ Its first key says how to read them.
 
 `lake build` in this directory checks the proofs, that each statement has one, that none needs an axiom beyond those of Lean's own library, and that the rule gives the verdict of each case.
 
-Another Lake package takes the rule with this in its `lakefile.toml`, and `import SafeReuse`:
+`Incremental` needs nothing but Lean, and its files are `module`s, so a `module` can import them.
+Another Lake package takes it with this in its `lakefile.toml`, and `import Incremental`:
 
 ```toml
 [[require]]
-name = "safe-reuse"
+name = "incremental"
 git = "https://github.com/cybermonklabs/legion"
-subDir = "tools/safe-reuse"
+subDir = "tools/incremental"
 rev = "<commit>"
 ```
 
-`SafeReuse` needs nothing but Lean, and its files are `module`s, so a `module` can import them.
+Lake then clones all of this repository.
+A project that does not want that copies `Incremental/Rule.lean` and `Incremental/RuleProof.lean` as they are.
+Beside the copy it writes the commit they came from and the SHA-256 of each file, and one of its own tests compares the files with those hashes, so nobody changes the copy in place.
+To update, it copies both files from a newer commit and writes the new hashes.

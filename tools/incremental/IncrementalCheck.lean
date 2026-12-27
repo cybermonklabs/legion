@@ -1,24 +1,24 @@
-import SafeReuse
+import Incremental
 import Lean.Data.Json
 import Lean.Elab.Command
 
 /-!
 The build of this file fails where
 
-- a statement of `SafeReuse.Rule` has no proof, or its proof needs an axiom that Lean's own library does not;
+- a statement of `Incremental.Rule` has no proof, or its proof needs an axiom that Lean's own library does not;
 - `Tool.check` gives another verdict than a case of `cases.json`;
 - a mistake in `cases.json` does not make the rule use a result that it should not.
 
-The end shows one piece of work for which everything that `ListSafe` assumes is true.
+The end shows one piece of work for which everything that `ListSound` assumes is true.
 -/
 
-open Lean SafeReuse
+open Lean Incremental
 
-namespace SafeReuseCheck
+namespace IncrementalCheck
 
-/-- A statement is a definition of `SafeReuse.Rule` that is a proposition by itself. -/
+/-- A statement is a definition of `Incremental.Rule` that is a proposition by itself. -/
 def statements (env : Environment) : List Name :=
-  match env.getModuleIdx? `SafeReuse.Rule with
+  match env.getModuleIdx? `Incremental.Rule with
   | none => []
   | some rule => env.constants.map₁.fold (init := []) fun names name info =>
     if env.getModuleIdxFor? name == some rule && info.isDefinition && info.type.isProp then name :: names else names
@@ -141,7 +141,7 @@ def work : Task String Answer Bool :=
 
 def world (question : String) : Answer := if question = "a" then .text "1" else .absent
 
-/-- `work` ran when `a` was the same as today. The rule uses its result, and `list_safe` gives that a run today would
+/-- `work` ran when `a` was the same as today. The rule uses its result, and `list_sound` gives that a run today would
 give it too. -/
 example : tool.check [("a", some (.text "1")), ("b", some .absent)] [⟨none, #[("a", some (.text "1"))]⟩] =
     some (.reuse 0) ∧ work.run world = true := by
@@ -154,10 +154,10 @@ example : tool.check [("a", some (.text "1")), ("b", some .absent)] [⟨none, #[
     intro question answer h
     simp only [List.mem_cons, Prod.mk.injEq, Option.some.injEq, List.not_mem_nil, or_false] at h
     rcases h with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> simp [world]
-  obtain ⟨_, _, same⟩ := list_safe tool (fun _ => true) work _ _ world found (fun entry h _ => by
+  obtain ⟨_, _, same⟩ := list_sound tool (fun _ => true) work _ _ world found (fun entry h _ => by
     simp only [List.mem_singleton] at h
     subst h
     exact ⟨[("a", .text "1")], .ask _ _ _ _ _ (.done true), by simp [tool]⟩) 0 reuse
   exact same
 
-end SafeReuseCheck
+end IncrementalCheck

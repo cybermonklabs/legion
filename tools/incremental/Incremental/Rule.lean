@@ -4,13 +4,13 @@ module
 While a piece of work runs, its tool notes each thing the work looks at and what it finds. An earlier result is
 used again only when everything it looked at is found the same today.
 
-This file is what a person reads: the rule, what the rule relies on, and what is proved of it. `SafeReuse.RuleProof`
+This file is what a person reads: the rule, what the rule relies on, and what is proved of it. `Incremental.RuleProof`
 holds the proofs. The questions, the answers and the results are the caller's own types, and nothing here knows what
 they mean.
 -/
 
 @[expose] public section
-namespace SafeReuse
+namespace Incremental
 
 /-- How a tool's own data is read. An `Entry` is an earlier result with its notes, and a `Note` is one thing its run
 looked at, with what it found. -/
@@ -141,7 +141,7 @@ def Tool.CameFrom (tool : Tool Entry Note Question Answer Reason) (result : Entr
 /-! ## What is proved -/
 
 /-- **A result that is used again is the one a run today would give.** -/
-def Safe : Prop :=
+def Sound : Prop :=
   ∀ {Entry Note Question Answer Reason Result : Type} [DecidableEq Answer]
     (tool : Tool Entry Note Question Answer Reason) (result : Entry → Result) (task : Task Question Answer Result)
     (entries : List Entry) (today : Question → Option Answer) (world : Question → Answer),
@@ -150,7 +150,7 @@ def Safe : Prop :=
 
 /-- **The same for a list.** The caller's duty is now about the list, and nothing is assumed of two answers to one
 question. -/
-def ListSafe : Prop :=
+def ListSound : Prop :=
   ∀ {Entry Note Question Answer Reason Result : Type} [DecidableEq Question] [DecidableEq Answer]
     (tool : Tool Entry Note Question Answer Reason) (result : Entry → Result) (task : Task Question Answer Result)
     (entries : List Entry) (found : List (Question × Option Answer)) (world : Question → Answer),
@@ -164,7 +164,7 @@ def RefusedExact : Prop :=
     (tool : Tool Entry Note Question Answer Reason) (found : List (Question × Option Answer)) (entries : List Entry),
     tool.check found entries = none ↔ ∃ question a b, (question, a) ∈ found ∧ (question, b) ∈ found ∧ a ≠ b
 
-/-- For each list that is not refused there is a world in which the caller does its duty. So `ListSafe` says something
+/-- For each list that is not refused there is a world in which the caller does its duty. So `ListSound` says something
 of every list that the rule takes. -/
 def DutyCanBeDone : Prop :=
   ∀ {Entry Note Question Answer Reason : Type} [DecidableEq Question] [DecidableEq Answer] [Nonempty Answer]
@@ -206,4 +206,4 @@ def RecorderNeeded : Prop :=
   ∃ (tool : Tool Unit Unit Unit Bool Unit) (work : (Unit → Bool) → Bool) (before world : Unit → Bool)
     (today : Unit → Option Bool), FoundIn world today ∧ tool.decide today [()] = .reuse 0 ∧ work world ≠ work before
 
-end SafeReuse
+end Incremental

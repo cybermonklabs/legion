@@ -1,11 +1,11 @@
 module
 
-public import SafeReuse.Rule
+public import Incremental.Rule
 
-/-! The proofs of what `SafeReuse.Rule` states. -/
+/-! The proofs of what `Incremental.Rule` states. -/
 
 public section
-namespace SafeReuse
+namespace Incremental
 
 variable {Entry Note Question Answer Reason Result : Type}
 
@@ -162,7 +162,7 @@ theorem changed_exact : ChangedExact := by
   unfold Tool.failure
   cases tool.excluded entry <;> simp [Tool.firstChanged_some]
 
-theorem safe : Safe := by
+theorem sound : Sound := by
   intro _ _ _ _ _ _ _ tool result task entries today world found came i reuse
   obtain ⟨⟨entry, at_i, usable⟩, _⟩ := (reuse_exact tool today entries i).mp reuse
   obtain ⟨asked, ran, noted⟩ := came entry (List.mem_of_getElem? at_i) usable.1
@@ -174,11 +174,11 @@ theorem safe : Safe := by
   cases ha
   exact found _ _ ht
 
-theorem list_safe : ListSafe := by
+theorem list_sound : ListSound := by
   intro _ _ _ _ _ _ _ _ tool result task entries found world true_today came i reuse
   unfold Tool.check at reuse
   split at reuse
-  · exact safe tool result task entries (listed found) world (fun q a h => true_today q a (listed_some h)) came i
+  · exact sound tool result task entries (listed found) world (fun q a h => true_today q a (listed_some h)) came i
       (Option.some.inj reuse)
   · cases reuse
 
@@ -212,4 +212,4 @@ theorem recorder_needed : RecorderNeeded :=
     fun world => world (), fun _ => false, fun _ => true, fun _ => none, by simp [FoundIn],
     by simp [Tool.decide, Tool.decideFrom, Tool.failure, Tool.firstChanged], by decide⟩
 
-end SafeReuse
+end Incremental
