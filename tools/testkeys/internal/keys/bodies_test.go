@@ -405,6 +405,7 @@ func TestRefused(t *testing.T) {
 	wrap := func(name string, f func(t *testing.T)) { t.Run(name, f) }
 	wrap("wrapped", one)
 	testWrap(t, "given", one)
+	valueWrap(t, "valued", func(t *testing.T) int { return 1 })
 	table[0](t)
 	t.Run(t.Name(), func(t *testing.T) { t.Run("below computed", one) })
 	t.Run("own", one)
@@ -417,6 +418,12 @@ func TestAgain(t *testing.T) {
 }
 
 func testWrap(t *testing.T, name string, f func(t *testing.T)) { t.Run(name, f) }
+
+type label string
+
+func valueWrap(t *testing.T, name label, f func(t *testing.T) int) {
+	t.Run(string(name), func(t *testing.T) { t.Log(f(t)) })
+}
 
 func TestBeside(t *testing.T) {
 	for range 2 {
@@ -459,6 +466,7 @@ func TestAConstantNameWithoutAKeySaysWhy(t *testing.T) {
 		line(`"value"`) + "value":                   "a value of the method Run registers it, and the source does not say of which test",
 		line(`"wrapped"`) + "wrapped":               "it is given to wrap with the code of a subtest, and the source does not say what that registers",
 		line(`"given"`) + "given":                   "it is given to testWrap with the code of a subtest, and the source does not say what that registers",
+		line(`"valued"`) + "valued":                 "it is given to valueWrap with the code of a subtest, and the source does not say what that registers",
 		// Two registrations beside the loop have the name, so the loop's stands under its place.
 		line(`"same", one) // in the loop`) + "same": "a loop registers it, so the source does not say how often, and TestBeside/same is the key of others",
 	}

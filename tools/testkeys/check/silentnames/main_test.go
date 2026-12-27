@@ -30,6 +30,13 @@ func TestA(t *testing.T) {
 func TestB(t *testing.T) { t.Run("only in B", one) }
 
 func helper(t *testing.T) { t.Run("helped", one) }
+
+func BenchmarkA(b *testing.B) { b.Run("a benchmark", nil) }
+
+func TestLocal(t *testing.T) {
+	const name = "a constant of TestLocal alone"
+	t.Log(name)
+}
 `
 
 const all = `TestA	0

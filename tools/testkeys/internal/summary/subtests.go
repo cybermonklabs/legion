@@ -325,8 +325,8 @@ func (a *analysis) sites(root ast.Node) []Site {
 	return out
 }
 
-// givenNames are the constant strings among the arguments of a call that also gets a function which
-// a test runs as a subtest.
+// givenNames are the constant strings among the arguments of a call that also gets a function of a
+// test alone, whatever it returns: such a function can be the code of a subtest.
 func (a *analysis) givenNames(call *ast.CallExpr) []string {
 	var names []string
 	body := false
@@ -335,7 +335,10 @@ func (a *analysis) givenNames(call *ast.CallExpr) []string {
 		if tv.Value != nil && tv.Value.Kind() == constant.String {
 			names = append(names, constant.StringVal(tv.Value))
 		}
-		body = body || tv.Type != nil && isTestFunc(tv.Type)
+		if tv.Type != nil {
+			sig, ok := tv.Type.Underlying().(*types.Signature)
+			body = body || ok && sig.Params().Len() == 1 && isTesting(sig.Params().At(0).Type(), "T")
+		}
 	}
 	if !body {
 		return nil
