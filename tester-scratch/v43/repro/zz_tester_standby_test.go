@@ -1,68 +1,88 @@
 package outbox
 
 import (
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// confirmsBetweenReads is a connection that reports two changes: pending, and then confirmed at the
-// moment between the watcher's wake and its next ConnectionChanged.
-type confirmsBetweenReads struct {
+// confirmsAsItIsRead is a connection whose ConnectionChanged answers every caller the channel that
+// is current. Once armed, it is pending, and the next Connected answers false and is confirmed
+// before it returns, with no change after that. A caller of ConnectionChanged that comes between
+// waits for that read, at most a second, as a goroutine that was not scheduled yet does.
+type confirmsAsItIsRead struct {
 	Publisher
-	connected atomic.Bool
-	reads     atomic.Int32
-	pending   chan struct{}
-	settled   chan struct{}
-	beforeTwo func()
+	mu        sync.Mutex
+	changed   chan struct{}
+	confirmed chan struct{}
+	connected bool
+	armed     bool
+	asked     int
+	read      int
 }
 
-func (p *confirmsBetweenReads) Connected() bool { return p.connected.Load() }
+func (p *confirmsAsItIsRead) change() {
+	close(p.changed)
+	p.changed = make(chan struct{})
+}
 
-func (p *confirmsBetweenReads) ConnectionChanged() <-chan struct{} {
-	switch p.reads.Add(1) {
-	case 1:
-		return p.pending
-	case 2:
-		p.beforeTwo()
-		p.connected.Store(true)
+func (p *confirmsAsItIsRead) Connected() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.read++
+	if p.connected {
+		return true
 	}
-	return p.settled
+	if p.armed {
+		p.armed, p.connected = false, true
+		p.change()
+		close(p.confirmed)
+	}
+	return false
+}
+
+func (p *confirmsAsItIsRead) ConnectionChanged() <-chan struct{} {
+	p.mu.Lock()
+	armed := p.armed
+	p.mu.Unlock()
+	if armed {
+		select {
+		case <-p.confirmed:
+		case <-time.After(time.Second):
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.asked++
+	return p.changed
 }
 
 func TestAStandbyWhoseConnectionConfirmsBetweenTheWatchersReadsTakesTheHold(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
 	box := scene.outbox
-	var parks atomic.Int64
-	box.afterStandbyWait = func() {
-		if len(box.standbyWake) == 0 {
-			parks.Add(1)
-		}
-	}
 	listening := make(chan struct{}, 1)
 	box.afterListening = notify(listening)
-	connection := &confirmsBetweenReads{Publisher: scene.publisher, pending: make(chan struct{}), settled: make(chan struct{})}
-	var parked int64
-	connection.beforeTwo = func() {
-		testwait.Until(t, "the standby waiting again after the pending report", func() (int64, bool) { now := parks.Load(); return now, now > parked })
-	}
+	connection := &confirmsAsItIsRead{Publisher: scene.publisher, changed: make(chan struct{}), confirmed: make(chan struct{})}
 	box.deps.Publisher = connection
+	written := scene.append(t, 3, 0, 0, 0)
 	stop := runOn(t, box)
 	defer stop()
 	testwait.Receive(t, "the outbox listening", listening)
-	testwait.Until(t, "the standby waiting while its connection is not confirmed", func() (int64, bool) { now := parks.Load(); return now, now > 0 && len(box.standbyWake) == 0 })
-	time.Sleep(200 * time.Millisecond)
-	parked = parks.Load()
-	close(connection.pending)
-	testwait.Until(t, "the connection confirmed", func() (bool, bool) { now := connection.Connected(); return now, now })
+	testwait.Until(t, "the connection watched, and read as unconnected", func() (int, bool) {
+		connection.mu.Lock()
+		defer connection.mu.Unlock()
+		return connection.read, connection.asked > 0 && connection.read > 0
+	})
+	time.Sleep(300 * time.Millisecond)
+	connection.mu.Lock()
+	connection.armed = true
+	connection.change()
+	connection.mu.Unlock()
+	testwait.Receive(t, "the connection confirmed as the standby read it", connection.confirmed)
 
-	written := scene.append(t, 3, 0, 0, 0)
-	for _, event := range written {
-		scene.broker.Publish(event)
-	}
 	published := func() bool {
 		for _, event := range written {
 			if publishedAt(t, scene.database, event.ID) == nil {
@@ -71,12 +91,18 @@ func TestAStandbyWhoseConnectionConfirmsBetweenTheWatchersReadsTakesTheHold(t *t
 		}
 		return true
 	}
-	for end := time.Now().Add(15 * time.Second); time.Now().Before(end) && !published(); {
+	start := time.Now()
+	for end := start.Add(15 * time.Second); time.Now().Before(end) && !published(); {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if !published() {
-		t.Errorf("15s after the connection was confirmed and 3 events were committed, nothing is published: the standby still waits, with Connected %t", connection.Connected())
-		box.signalStandby()
-		waitFor(t, "control: the events published once the standby is woken by hand", published)
+	if published() {
+		t.Logf("the %d waiting events published within %s of the confirmation", len(written), time.Since(start).Round(time.Millisecond))
+		return
 	}
+	t.Errorf("15s after the connection was confirmed, none of the waiting events is published: the standby still waits, with Connected %t", connection.Connected())
+	connection.mu.Lock()
+	connection.change()
+	connection.mu.Unlock()
+	waitFor(t, "control: the events published once the connection changes once more", published)
+	t.Log("control: one more change of the connection published them")
 }

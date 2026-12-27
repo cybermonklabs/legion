@@ -1,0 +1,20 @@
+== as pushed
+aced53b6
+    zz_tester_standby_test.go:102: 15s after the connection was confirmed, none of the waiting events is published: the standby still waits, with Connected true
+    zz_tester_standby_test.go:107: control: one more change of the connection published them
+--- FAIL: TestAStandbyWhoseConnectionConfirmsBetweenTheWatchersReadsTakesTheHold (18.77s)
+    zz_tester_standby_test.go:102: 15s after the connection was confirmed, none of the waiting events is published: the standby still waits, with Connected true
+    zz_tester_standby_test.go:107: control: one more change of the connection published them
+--- FAIL: TestAStandbyWhoseConnectionConfirmsBetweenTheWatchersReadsTakesTheHold (16.89s)
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/outbox	37.290s
+FAIL
+== with the fix as described
+aced53b6
+    zz_tester_standby_test.go:99: the 3 waiting events published within 1.184s of the confirmation
+--- PASS: TestAStandbyWhoseConnectionConfirmsBetweenTheWatchersReadsTakesTheHold (16.43s)
+    zz_tester_standby_test.go:99: the 3 waiting events published within 1.838s of the confirmation
+--- PASS: TestAStandbyWhoseConnectionConfirmsBetweenTheWatchersReadsTakesTheHold (13.79s)
+    zz_tester_standby_test.go:99: the 3 waiting events published within 1.086s of the confirmation
+--- PASS: TestAStandbyWhoseConnectionConfirmsBetweenTheWatchersReadsTakesTheHold (10.02s)
+ok  	github.com/sjawhar/envoy/internal/dispatch/outbox	43.020s

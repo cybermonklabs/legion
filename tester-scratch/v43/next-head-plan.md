@@ -99,3 +99,17 @@ Expected fixes: the standby's wake-up (reviewer's item 1), the weakened order te
 Slips not to repeat:
 - Take go.lock for every pod test. x10 ran without it beside drive-reply, and that start took 58.5 s (5 s of it NATS).
 - One /readyz 503 in drive-novar at 21:26:24, body not kept. 160 samples on fresh databases, no load: all 200. Under load: see ready-load.out. The drives now need to print /readyz's body.
+
+### From the implementer's message of 21:37Z
+
+- New in the push, on the architect's word: a batch whose close nats.go refuses on a live connection is closed again every second (it used to keep its subscription until that connection ended). This is internal/bus, so run, not carry: every bus case and control, natsgrant, containment, c-burst's pod test. c-stream only if stream.go or the listener's writer changed.
+- Attack it: does the retry end with the connection's life, on Stop and at the process's end (no goroutine left)? Does a refused close hold up the lane's next batch, or a commit's answer? Does the subscription count fall back once nats.go accepts the close?
+- c-burst's pair: the retry runs only after a refused close. Read the diff for any cost on the path of a batch that closes normally.
+- The standby takes ConnectionChanged itself before Connected, and the watcher wakes the holder alone. Check the holder side for the same missed change: a connection lost and back between the watcher's wake and its next call (natsLossGrace), and a holder in serve.
+- standby.sh head must pass; its rewritten stub gives each caller the current channel.
+- x10 must fail the repaired order test (its control in the implementer's words: topic.sends[0]).
+- outbox_machine_id_test.go now starts a whole Dispatch without the id. Run my whole-start test only if theirs does not drive a grant without the row.
+
+### c-burst's feedback pair (architect, 21:44Z)
+
+The pair at 8df3c00b failed a second time before its window, in INFRA-7159's harness. The next pair runs on #12926's next head, so nothing is carried from 8df3c00b and the source comparisons above are not needed. Give the rest of the round without waiting for it; c-burst stays open until its reports are in. In each report still read: the head it was built from, the window from the pod, allow_batched true, ENVOY_MACHINE_ID set, no stopped batch, no lost outbox connection, no change of holder during the measured events.
