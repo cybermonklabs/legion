@@ -1951,7 +1951,6 @@ func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{})
 	rig.listener.webhook("acme", "widgets", 90, eachHeadH1, checkStatesJob, 7, "completed", "success", "2026-12-01T09:00:00Z")
-	time.Sleep(20 * time.Millisecond)
 	rig.listener.webhook("Acme", "Widgets", 90, eachHeadH1, "lint", 9, "completed", "success", "2026-12-01T09:00:00Z")
 	earliest, latest := rig.listener.expiresAt("acme", "widgets", 90, eachHeadH1), rig.listener.expiresAt("Acme", "Widgets", 90, eachHeadH1)
 	if !earliest.Before(latest) {
