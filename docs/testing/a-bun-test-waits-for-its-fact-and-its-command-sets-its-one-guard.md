@@ -12,6 +12,20 @@
   A shell process a row starts can take that same deadline as `Date.now() + Math.floor(timeLeft())`.
   Its fact loops compare epoch milliseconds with `LEGION_PROOF_DEADLINE_MS`, so the shared wait's margin leaves time for their diagnostic before the case guard ends the process (`controller-p0-run.test.ts`).
 
+- Every Bun run that Bazel starts also loads `bazel/bun/row-alarm.ts`, which the runner adds on the `--preload` line that adds `bazel/bun/case-caps.ts`, so no target has to name it.
+  A row that starts after `LEGION_DEADLINE_END` fails with `this row started after the end of the target's budget (LEGION_DEADLINE_END), so it was not run`.
+  If the process still runs 1 s after that end (or 1 s after the file loads, if that is later), the alarm fails the run before the TERM: with `still running 1 s after the target's end: <title>, <title>` while row bodies run, and with `no row's body was running 1 s after the target's end: a hook or the clean-up still runs` while none does, so a hung `beforeAll`, `afterEach` or `afterAll`, and a passing run whose clean-up goes on past that moment, fail too.
+  `case-caps.ts` keeps an entry for each row body while it runs, which it removes when the body ends or calls its done callback, so the alarm names the rows by title.
+  It also removes it when the row's own limit passes, where Bun fails the row and its body never settles, but only where it knows that limit: the row's own timeout, else the `--timeout` the runner passed (`LEGION_BUN_TIMEOUT_MS`), raised by any `setDefaultTimeout` a test file calls.
+  Every process below the runner inherits that variable, so it trusts the figure only in the Bun the runner started, whose PID the runner exports as `LEGION_BUN_TIMEOUT_PID` (it starts Bun by `exec`), and in that Bun's `--parallel` workers, its children whose command line holds `--test-worker`; a `bun test` a row starts names a `--timeout` of its own.
+  Anywhere else, where a preload of the package's `bunfig.toml` could have raised the limit unseen, or where no runner set it, the limit is unknown and the entry stays until the body ends: a row Bun failed at its limit then stays listed, since its body still pends, where a guessed limit could unlist a row that still hangs and make the alarm blame a hook.
+  A sequential row fails by its own name; a concurrent row is named in the alarm's message only, since Bun cannot fail it there.
+  A row Bun already failed at its own limit leaves the list where that limit is known, and stays in it, named again, where it is not.
+  Under `--parallel` each worker process loads the preload and has an alarm of its own, and a worker still alive 1 s after its alarm exits with status 1, so that Bun prints its words before the TERM.
+  A synchronous call that never returns holds the event loop, so no alarm runs and Bazel's TERM ends the target, as it did before.
+  The row-deadline preload, `@legion/test-fixtures/row-deadline`, is another file: its marks give the shared wait each row's start, and a package loads it through its `bunfig.toml` or its command, as below.
+  A `bun test` a person runs by hand loads neither the runner's preloads nor its end.
+
 - Outside `packages/dispatch/e2e` and `packages/dispatch/web/src`, the sleep rule's Bazel tests (the test `sleep_rule` of each package that holds such a file, which `packages/test-fixtures/sleep-rule/sleep_rule.bzl` declares, and `//packages/test-fixtures/sleep-rule:policy`) report each real-clock sleep in a `*.test.ts`, `*.test.tsx` or `*.e2e.ts` file, with its file and line:
   `Bun.sleep`, `Bun.sleepSync`, `realTime` of `@legion/test-fixtures/fake-clock`, `waitForTimeout`, and a promise that only waits for `setTimeout`.
   The rule reads the test file alone, so a sleep inside a helper of another module, such as `span` and `quiet` of `@legion/test-fixtures/wait`, is not reported where a test calls it.
