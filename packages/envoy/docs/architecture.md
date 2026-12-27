@@ -2504,9 +2504,12 @@ A daemon with the record also reads its project's subject, `private.<PROJECT>.no
 It uses the retained stream identity and sequence from `/etc/legion-wake-trust/wake-trust.json`; it does not choose a boundary at boot.
 The daemon records the two copies as one event and holds the same boundary across restarts and give-up replay.
 It takes the project's privacy from that mount at each start, not from the committed boundary.
-When that privacy moves the project durable to the other subject, a daemon on fixed consumer names deletes the durable and creates it again on that subject from the first sequence after the boundary, and each wake it already applied is dropped by its event identity; a daemon on fresh consumer names holds no delete, so it keeps project wake intake closed and logs the refusal at ERROR.
-With a committed boundary and no mount that matches it, the daemon keeps project wake intake closed and logs both records at ERROR.
-A refused mount that still names a privacy points the closed durable at that privacy's subject without reading it, so the project's wakes wait there and the lane's stall alert sees them.
+If the mounted privacy differs from an existing reader's subject, the daemon refuses the move in either naming mode, logs both subject families at ERROR, and points the same closed durable at the mounted subject without consuming from it, changing its floor or deleting it.
+The durable retains its reader subject in metadata so a restart cannot mistake that pointing for a completed move.
+A privacy change waits for the eligibility-gated delete grant and the fixed-name alternator; the daemon sends no consumer delete for it.
+With a committed boundary and no matching mount, the daemon keeps project wake intake closed and logs both records at ERROR.
+A mount that names the current stream and a valid but conflicting boundary can point the closed durable at its privacy's subject; an invalid mount cannot choose the filter.
+A missing durable restarts at the original boundary plus one unless a stored acknowledgement floor belongs to the same stream and filter.
 
 ### Followed-topic wakes
 

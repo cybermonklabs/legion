@@ -129,9 +129,8 @@ type Consumers struct {
 
 	wake jetstream.Consumer
 
-	names       consumerNaming
-	projectWake atomic.Pointer[projectWake]
-	// Boot and the project wake loop set this only after finding no wake trust record mounted.
+	names                    consumerNaming
+	projectWake              atomic.Pointer[projectWake]
 	waitingForWakeTrustMount bool
 
 	progress struct{ dispatch, github, wake *consumerProgress }
@@ -210,7 +209,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: now}
 	consumers.progress.wake = &consumerProgress{name: WakeConsumerName(spec.Project), opened: now}
 	if _, err := consumers.openProjectWake(ctx, stream.CachedInfo()); err != nil {
-		spec.Logger.Error("intake: project wake intake refused", "error", err)
+		consumers.logWakeTrustRefusal(ctx, err)
 	}
 	deletePreviousConsumers(ctx, stream, spec)
 	opened = true
@@ -376,8 +375,13 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 		}
 	}
 	created := existing.CachedInfo().Config
-	if spec.WakeTrustFile != "" && projectWakeFilterMoved(spec.Project, created, config) {
-		return recreateProjectWake(ctx, js, stream, pool, spec, remade, created, config)
+	if config.Durable == projectWakeConsumerName(spec.Project) {
+		update, refusal := projectWakeUpdate(created, config)
+		if update == nil {
+			return existing, refusal
+		}
+		consumer, err := stream.UpdateConsumer(ctx, *update)
+		return consumer, errors.Join(refusal, err)
 	}
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
 	return stream.UpdateConsumer(ctx, config)
@@ -410,19 +414,12 @@ func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool 
 
 func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	logger := spec.Logger
-	if spec.WakeTrustFile != "" && config.Durable == projectWakeConsumerName(spec.Project) {
-		current, err := js.Stream(ctx, notificationStream)
+	if config.Durable == projectWakeConsumerName(spec.Project) {
+		start, err := projectWakeStart(ctx, js, pool, config)
 		if err != nil {
 			return nil, err
 		}
-		floor, err := wakeFloor(ctx, pool, current.CachedInfo(), config.Durable)
-		if err != nil {
-			return nil, err
-		}
-		if floor > 0 {
-			config.OptStartSeq = max(floor+1, config.OptStartSeq)
-			config.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
-		}
+		config.OptStartSeq = start
 	}
 	if config.OptStartSeq > 0 {
 		if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {

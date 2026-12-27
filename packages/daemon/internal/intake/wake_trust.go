@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"os"
 	"strings"
@@ -17,7 +18,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -93,9 +93,10 @@ func (r WakeTrustRecord) validate(project string, info *jetstream.StreamInfo) er
 var errNoWakeTrustMount = errors.New("a project wake boundary is committed, but no wake trust record is mounted to give the project's privacy, so project wake intake stays closed")
 
 type wakeTrustRefusal struct {
-	committed WakeTrustRecord
-	mounted   *WakeTrustRecord
-	reason    error
+	committed      WakeTrustRecord
+	mounted        *WakeTrustRecord
+	mountedPrivacy bool
+	reason         error
 }
 
 func (r *wakeTrustRefusal) Error() string {
@@ -146,7 +147,8 @@ func wakeTrustFor(ctx context.Context, pool store.TxPool, project, file string, 
 	case input == nil:
 		return WakeTrustRecord{}, errNoWakeTrustMount
 	case input.Sequence != record.Sequence:
-		return WakeTrustRecord{}, &wakeTrustRefusal{committed: record, mounted: mounted, reason: errors.New("wake trust record differs from the committed boundary")}
+		return WakeTrustRecord{}, &wakeTrustRefusal{committed: record, mounted: mounted, mountedPrivacy: true,
+			reason: errors.New("wake trust record differs from the committed boundary")}
 	}
 	record.Private = input.Private
 	return record, nil
@@ -164,7 +166,7 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 		return nil, nil
 	}
 	var refused *wakeTrustRefusal
-	if errors.As(err, &refused) && refused.mounted != nil {
+	if errors.As(err, &refused) && refused.mountedPrivacy {
 		closed := refused.committed
 		closed.Private = refused.mounted.Private
 		if _, _, pointErr := c.openProjectWakeDurable(ctx, closed); pointErr != nil {
@@ -176,6 +178,10 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 	}
 	consumer, subject, err := c.openProjectWakeDurable(ctx, trust)
 	if err != nil {
+		var changed *wakePrivacyRefusal
+		if errors.As(err, &changed) {
+			return nil, &wakeTrustRefusal{committed: trust, mounted: &trust, reason: err}
+		}
 		return nil, err
 	}
 	name := projectWakeConsumerName(trust.Project)
@@ -201,55 +207,89 @@ func (c *Consumers) openProjectWakeDurable(ctx context.Context, trust WakeTrustR
 	return consumer, subject, nil
 }
 
-func projectWakeFilterMoved(project string, held, config jetstream.ConsumerConfig) bool {
-	return config.Durable == projectWakeConsumerName(project) && held.FilterSubject != config.FilterSubject
+const wakeReaderSubject = "legion_wake_reader_subject"
+
+type wakePrivacyRefusal struct{ from, to string }
+
+func (r *wakePrivacyRefusal) Error() string {
+	return "project wake privacy changed while the previous reader still exists"
 }
 
-const projectWakeDeleteBound = 10 * time.Second
-
-func recreateProjectWake(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures,
-	held, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update wake_ack_floors set stream_seq = $3 where consumer = $1 and stream_id = $2 and stream_seq > $3`,
-			config.Durable, consumernames.StreamIdentity(stream.CachedInfo()), int64(config.OptStartSeq-1))
-		return err
-	}); err != nil {
-		return nil, fmt.Errorf("lower the stored floor of %s to its boundary before its subject moves: %w", config.Durable, err)
+func projectWakeUpdate(held, wanted jetstream.ConsumerConfig) (*jetstream.ConsumerConfig, error) {
+	reader := held.Metadata[wakeReaderSubject]
+	if reader == "" {
+		reader = held.FilterSubject
 	}
-	deleting, cancel := context.WithTimeout(ctx, projectWakeDeleteBound)
-	err := stream.DeleteConsumer(deleting, config.Durable)
-	cancel()
-	if err != nil && fault.NATS(fault.NATSConsumerDelete, err).Class != fault.Gone {
-		return nil, fmt.Errorf("delete %s (%s) to move it to subject family %s, which NATS does not answer when the daemon's NATS user lacks the grant: %w",
-			config.Durable, consumerDeleteSubject(config.Durable), projectWakeFamily(config.FilterSubject), err)
+	if reader != wanted.FilterSubject {
+		refused := &wakePrivacyRefusal{from: reader, to: wanted.FilterSubject}
+		if held.FilterSubject == wanted.FilterSubject && held.Metadata[wakeReaderSubject] == reader {
+			return nil, refused
+		}
+		held.Metadata = maps.Clone(held.Metadata)
+		if held.Metadata == nil {
+			held.Metadata = make(map[string]string, 1)
+		}
+		held.Metadata[wakeReaderSubject] = reader
+		held.FilterSubject = wanted.FilterSubject
+		return &held, refused
 	}
-	spec.Logger.Warn("intake: the project wake durable's privacy changed, so it was deleted and is created again on the other subject from the first sequence after the boundary; each wake it already applied is dropped by its event identity",
-		"consumer", config.Durable, "from_family", projectWakeFamily(held.FilterSubject), "to_family", projectWakeFamily(config.FilterSubject), "start", config.OptStartSeq)
-	return createConsumer(ctx, js, stream, pool, spec, remade, config)
+	if held.FilterSubject == wanted.FilterSubject && held.AckPolicy == wanted.AckPolicy && held.AckWait == wanted.AckWait &&
+		held.Metadata[wakeReaderSubject] == "" {
+		return nil, nil
+	}
+	held.FilterSubject, held.AckPolicy, held.AckWait = wanted.FilterSubject, wanted.AckPolicy, wanted.AckWait
+	held.Metadata = maps.Clone(held.Metadata)
+	delete(held.Metadata, wakeReaderSubject)
+	return &held, nil
 }
 
-// An absent mount neither establishes nor revokes a boundary, and project wake intake waits for a mount to give the project's privacy.
+func (c *Consumers) logWakeTrustRefusal(ctx context.Context, err error) {
+	var fields [12]slog.Attr
+	attrs := append(fields[:0], slog.Any("error", err))
+	var record *wakeTrustRefusal
+	if errors.As(err, &record) {
+		attrs = append(attrs, slog.String("committed_project", record.committed.Project),
+			slog.String("committed_stream", record.committed.Stream), slog.String("committed_stream_id", record.committed.StreamID),
+			slog.Uint64("committed_boundary", record.committed.Sequence))
+		if m := record.mounted; m != nil {
+			attrs = append(attrs, slog.String("mounted_project", m.Project), slog.String("mounted_stream", m.Stream),
+				slog.String("mounted_stream_id", m.StreamID), slog.Uint64("mounted_last_sequence", m.Sequence), slog.Bool("mounted_private", m.Private))
+		}
+	}
+	var privacy *wakePrivacyRefusal
+	if errors.As(err, &privacy) {
+		attrs = append(attrs, slog.String("from_family", projectWakeFamily(privacy.from)),
+			slog.String("to_family", projectWakeFamily(privacy.to)))
+	}
+	c.spec.Logger.LogAttrs(ctx, slog.LevelError, "intake: project wake intake refused", attrs...)
+}
+
 func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) error {
 	if p := c.projectWake.Load(); p != nil {
 		return c.consumeConsumer(ctx, p.consumer, p.progress, handlers)
 	}
 	c.spec.Logger.Info("intake: shared wake intake only; waiting to open the project wake durable")
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
+	const initial = 5 * time.Second
+	delay := initial
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-ticker.C:
+		case <-timer.C:
 		}
 		project, err := c.retryProjectWake(ctx)
 		if err != nil {
-			c.spec.Logger.Error("intake: project wake intake refused", "error", err)
-			continue
+			c.logWakeTrustRefusal(ctx, err)
+			delay = min(2*delay, 30*time.Second)
+		} else {
+			delay = initial
 		}
 		if project != nil {
 			return c.consumeConsumer(ctx, project.consumer, project.progress, handlers)
 		}
+		timer.Reset(delay)
 	}
 }
 
@@ -323,14 +363,24 @@ func (c *Consumers) projectWakeEvidence(ctx context.Context, p *projectWake, met
 	return p.trust.StreamID, nil
 }
 
-func wakeFloor(ctx context.Context, pool store.TxPool, stream *jetstream.StreamInfo, consumer string) (uint64, error) {
+func projectWakeStart(ctx context.Context, js jetstream.JetStream, pool store.TxPool, config jetstream.ConsumerConfig) (uint64, error) {
+	stream, err := js.Stream(ctx, notificationStream)
+	if err != nil {
+		return 0, err
+	}
+	floor, err := wakeFloor(ctx, pool, stream.CachedInfo(), config.Durable, config.FilterSubject)
+	return max(config.OptStartSeq, floor+1), err
+}
+
+func wakeFloor(ctx context.Context, pool store.TxPool, stream *jetstream.StreamInfo, consumer, subject string) (uint64, error) {
 	id := consumernames.StreamIdentity(stream)
 	if id == "" {
 		return 0, nil
 	}
 	floor, err := store.ReadOnly(ctx, pool, "read wake acknowledgement floor", func(ctx context.Context, tx pgx.Tx) (uint64, error) {
 		var seq int64
-		err := tx.QueryRow(ctx, `select stream_seq from wake_ack_floors where consumer = $1 and stream_id = $2`, consumer, id).Scan(&seq)
+		err := tx.QueryRow(ctx, `select stream_seq from wake_ack_floors where consumer = $1 and stream_id = $2 and filter_subject = $3`,
+			consumer, id, subject).Scan(&seq)
 		return uint64(seq), err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -362,20 +412,22 @@ func (c *Consumers) saveWakeFloors(ctx context.Context, seen map[string]uint64) 
 		c.spec.Logger.Warn("intake: cannot read wake acknowledgement floor", "consumer", name, "error", err)
 		return
 	}
+	if consumer.Config.FilterSubject != p.subject || consumer.Config.Metadata[wakeReaderSubject] != "" {
+		return
+	}
 	floor, key := consumer.AckFloor.Stream, name+"/"+id
 	if floor <= seen[key] || floor > info.State.LastSeq || floor >= math.MaxInt64 {
 		return
 	}
-	switch names := c.names.(type) {
-	case *durableNames:
+	err = store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into wake_ack_floors (consumer, stream_id, stream_seq, filter_subject) values ($1, $2, $3, $4)
+			on conflict (consumer, stream_id) do update set stream_seq = excluded.stream_seq, filter_subject = excluded.filter_subject
+			where wake_ack_floors.filter_subject <> excluded.filter_subject or wake_ack_floors.stream_seq < excluded.stream_seq`,
+			name, id, int64(floor), p.subject)
+		return err
+	})
+	if names, ok := c.names.(*durableNames); ok && err == nil {
 		err = names.recordLastFloor(ctx, name, consumer.Name, consumer)
-	case *fixedNaming:
-		err = store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `insert into wake_ack_floors (consumer, stream_id, stream_seq) values ($1, $2, $3)
-				on conflict (consumer, stream_id) do update set stream_seq = greatest(wake_ack_floors.stream_seq, excluded.stream_seq)`,
-				name, id, int64(floor))
-			return err
-		})
 	}
 	if err != nil {
 		c.spec.Logger.Warn("intake: cannot save wake acknowledgement floor", "consumer", name, "error", err)

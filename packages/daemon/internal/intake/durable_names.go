@@ -242,9 +242,32 @@ func (d *durableNames) close() {
 func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
 	logical := config.Durable
 	defer d.opened(logical)()
-	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{
-		Create: d.create(config), First: d.first, InitialSequence: config.OptStartSeq,
-	})
+	req := consumernames.CreateRequest{Create: d.create(config), First: d.first, InitialSequence: config.OptStartSeq}
+	projectWake := logical == projectWakeConsumerName(d.project)
+	if projectWake {
+		var limit uint64
+		req.Lower = config.OptStartSeq
+		req.First = func(ctx context.Context) (consumernames.Start, error) {
+			if limit == 0 {
+				start, err := projectWakeStart(ctx, d.own, d.pool, config)
+				if err != nil {
+					return consumernames.Start{}, err
+				}
+				limit = start
+			}
+			return consumernames.Start{Seq: limit}, nil
+		}
+		create := req.Create
+		req.Create = func(ctx context.Context, name string, reserved consumernames.Start) (*jetstream.ConsumerInfo, error) {
+			allowed, err := req.First(ctx)
+			if err != nil {
+				return nil, err
+			}
+			seq := min(allowed.Seq, max(reserved.Seq, config.OptStartSeq))
+			return create(ctx, name, consumernames.Start{Seq: seq})
+		}
+	}
+	sel, created, err := d.names.Ensure(ctx, logical, req)
 	if err != nil {
 		d.drop(sel.Record)
 		return nil, d.failed(logical, sel, consumernames.OperationCreate, err)
@@ -269,10 +292,20 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 	if err != nil {
 		return nil, d.failed(logical, sel, operationUpdate, err)
 	}
-	if projectWakeFilterMoved(d.project, info.Config, config) {
-		_, err := durableServer{d}.Delete(ctx, current)
-		return nil, d.failed(logical, sel, consumernames.OperationDelete,
-			fmt.Errorf("move %s to subject family %s, which needs its delete and a new create: %w", current, projectWakeFamily(config.FilterSubject), err))
+	if projectWake {
+		update, refusal := projectWakeUpdate(info.Config, config)
+		switch {
+		case update != nil:
+			consumer, err := js.UpdateConsumer(ctx, notificationStream, *update)
+			if err != nil {
+				err = d.failed(logical, sel, operationUpdate, err)
+			}
+			return consumer, errors.Join(refusal, err)
+		case refusal != nil:
+			return nil, refusal
+		default:
+			return js.Consumer(ctx, notificationStream, current)
+		}
 	}
 	selected := d.physicalConfig(config, current)
 	selected.DeliverPolicy, selected.OptStartSeq, selected.OptStartTime = info.Config.DeliverPolicy, info.Config.OptStartSeq, info.Config.OptStartTime

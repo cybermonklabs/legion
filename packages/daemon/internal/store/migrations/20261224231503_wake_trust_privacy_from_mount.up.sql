@@ -1,11 +1,6 @@
--- 20261224231503_wake_trust_privacy_from_mount.up.sql — the committed wake trust row stops holding
--- the project's privacy (INFRA-9380).
---
--- The daemon takes a project's privacy from the wake trust record mounted at each start, and moves
--- its project wake durable to the subject that privacy names (internal/intake's wakeTrustFor). A
--- privacy stored beside the boundary would win over a project that turned private after its
--- boundary was committed, and keep that project's private wakes off its durable. The row keeps the
--- boundary alone: the stream identity and its sequence, which no statement updates.
+-- Take privacy from the mount, not from the immutable wake boundary.
+-- A filtered consumer can acknowledge past a message on the other subject.
+-- A floor without a known filter cannot authorize skipping that message.
 --
 -- The way back below lets the release before this one read and insert the column again. It gives
 -- every row false, so it serves a rollback while no project is private: that release reads a
@@ -15,6 +10,8 @@
 -- begin;
 -- alter table wake_trust add column private boolean not null default false;
 -- alter table wake_trust alter column private drop default;
+-- alter table wake_ack_floors drop column filter_subject;
 -- delete from schema_version where version = 20261224231503;
 -- commit;
 alter table wake_trust drop column private;
+alter table wake_ack_floors add column filter_subject text not null default '';
