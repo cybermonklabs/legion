@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Saved-mix phase plans count write arrivals once per replica and report no polling,
+  message or socket traffic. Supplied unstamped-delivery counts survive missing
+  scrape baselines without making their latency histograms measured. Copied delta
+  versions rebuild their search vectors through the versions accessor. Cluster
+  manifest checks select Kubernetes objects by kind and name rather than comments.
+time: 2026-12-23T20:18:00Z
+custom:
+  Issue: pr6800

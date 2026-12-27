@@ -26,6 +26,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_RUM_SITE":               rumSiteReachesIntake,
 	"DISPATCH_RUM_ENV":                rumSettingReachesShell("DISPATCH_RUM_ENV", "env"),
 	"DISPATCH_TEST_RUM_INTAKE_ORIGIN": rumTestOriginReachesOnlyTheForward,
+	"DISPATCH_TEST_ROUTE_DELAY":       TestTheRouteDelayHookDelaysOnlyItsRoute,
+	"DISPATCH_TEST_PLANT_ITEM":        TestThePlantHookAddsTheItemToOnlyItsRoute,
+	"DISPATCH_FINAL_METRICS_LOG":      TestTheFinalMetricsLogSettingTurnsOnTheFinalLines,
 	"DISPATCH_API_V1_END": func(t *testing.T) {
 		want := time.Date(2027, time.January, 1, 9, 0, 0, 0, time.FixedZone("", 9*60*60))
 		boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": " 2027-01-01T09:00:00+09:00 "})

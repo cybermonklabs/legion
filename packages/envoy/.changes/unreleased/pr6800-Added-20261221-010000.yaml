@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  The load test's cluster copy holds production's streams on its NATS hub: the file store is
+  production's rule over the topology's file streams, each hub pod's claim is sized from the run's
+  own multiples, pre-window phase and window, `tenfold`, `up` and `replay-mix` refuse a run the
+  quota or the claims cannot hold, and a store watch stops the run past 80% of a claim, naming the
+  pod, with each claim's peak in the report. Under `--github-fake`, `loadgen pr-subscribers` holds
+  the named day's peak of sessions subscribed to pull requests, the webhook sender's deliveries owe
+  their merge-state reads at that day's shares, `loadgen background` counts the merge-state records
+  whose read is due, and the judge counts live sessions without the subscribers.
+  `loadgen judge -named-changes FILE` names each change the run's build lacks, decided by
+  `git merge-base --is-ancestor` against the build's commit, and says so on each line over its
+  routes; REPORT.md gives each line's reason.
+time: 2026-12-21T01:00:00Z
+custom:
+    Issue: pr6800

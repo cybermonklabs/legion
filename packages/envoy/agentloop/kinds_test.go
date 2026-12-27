@@ -380,7 +380,7 @@ func TestAzureAnthropicSendsTheDeploymentNameAndTheBearerToken(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("%d model calls, want 1", len(got))
 	}
-	if got[0].path != "/anthropic/v1/messages" {
+	if got[0].path != "/anthropic"+AnthropicMessagesPath {
 		t.Errorf("the call went to %s, want the Messages path under /anthropic", got[0].path)
 	}
 	if auth := got[0].header.Get("Authorization"); auth != "Bearer the-azure-token" {

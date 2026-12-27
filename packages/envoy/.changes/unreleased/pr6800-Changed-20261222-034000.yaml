@@ -1,0 +1,56 @@
+kind: Changed
+body: |-
+  The load test's run on a copy of the seed sends every route of the named day's mix. `loadgen seed`
+  gives one issue in four two handoffs, a plan, a step run, an unrated retro run and an uploaded
+  file, through the server's routes; on a seed's copy the replay draws its handoff reads from the
+  seed's issues and its upload sizes from the seed's uploads, and `summary.json`'s `mix.uploads`
+  names which (`of`). For a run with `--merges-per-day`, once the copy's Dispatch serves,
+  `loadgen delivery-settings` gives a copy that holds no delivery settings, a seed's or
+  production's, those that deploy theorem-labs/agent-infra, through the server's own route, so the
+  merges driver starts there; its record, kept beside the copy, says so to each run on it, and the
+  report's `hub.views` line says the copy was given settings that are not production's. The
+  pre-window phase's setup wait gives the compaction sweep's documents the
+  server's own hold before it judges that a loop drains nothing. The window's pod listings read
+  the API's PodList, whose resourceVersion the deleted-pod watch starts from, and the run's log
+  holds Service dispatch's EndpointSlices, each endpoint's pod, read apart from the Deployments and
+  pods. The replay opens `GET /ws/live` inside the window at the mix's rate times the rate
+  multiple, each open closing one standing socket of its viewer, and `summary.json`'s
+  `mix.live_sockets` counts the window's opens and closes; each socket is owed only the frames of
+  events written while it was subscribed and answered before the window's end, and the sockets read
+  frames for `-receipt-deadline` after that end, which `mix.frames.read_after_window_s` and the
+  `effects.missed_frames` line state. Beside `effects.json` the run writes
+  `effects-faults.json`, which the Job's log carries: each lost and doubled write, with when its
+  answer arrived, and each event a live socket missed, with its type, its write, the sockets owed
+  it and those that got it, and its row of the copy's events table. Each time line of a route that
+  calls the file store or the secrets broker says that its time holds that stand-in's answer, and
+  that answer's source.
+  The copy keeps `merge_bot_pull_request_claims` once, scrubbing a claim of a private issue; each
+  run makes its own Web Push key, never production's; and the copy's NATS file store is 225Gi,
+  production's rule for the topology's streams with the webhook intake's. Dispatch's check states
+  settler logs a warning with the issue, the repository, the head and the error when it cannot read
+  a head's CI record, where it settled the issue again later with nothing logged. A raise of the
+  check states settler that the copy holds too little done work for first logs what its count
+  counted: the issues due now and later by failures, samples, and the heads of the issues with
+  failures with their keys in the copy's CI-record bucket; and a failed count of the pre-window
+  phase first prints the settler's failures from every Dispatch pod's log since the phase began.
+  The pre-window phase drains the check states settler last in step 1, until no mark of it is due,
+  since every Dispatch pod settles and the other drains feed it, and reads its R after that; its
+  raise marks every issue a trigger can mark, not only the issues that hold check states. A
+  replayed handoff counts as committed: the commit trigger reads its marker from the handoff that
+  its handoff.recorded event names, where it had counted every handoff lost. A cluster run records
+  the image each Dispatch pod ran, as the cluster reports it, and `loadgen judge` names the run's
+  Dispatch image and its commit from it and the step's images.json, so `-named-changes` judges the
+  run; where the pods ran different images or images.json names none of them, it says so and
+  refuses. The copy replicates each version's delta form with its version, replacing each string
+  insert of a private document's delta with generated text of the same length and computing its
+  hash again so the version still reads; it omits the merge bot's runner-event positions, applied
+  keys, parked messages and failures and the server processes' version forms, and takes a project
+  controller's status sessions as the identities its sessions are. After the multiply the copy
+  reads each replica's delta versions as the server does and refuses the run, naming each, where
+  one does not read. The GitHub fake answers a token mint that names repositories, by name or id,
+  as GitHub does, with a selection of those alone, and refuses one naming a repository its
+  installation does not hold, so the merge window's check token and the merge-group cancel's
+  tokens mint on a copy.
+time: 2026-12-22T03:40:00Z
+custom:
+    Issue: pr6800

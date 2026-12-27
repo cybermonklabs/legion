@@ -487,7 +487,8 @@ func readCommits(ctx context.Context, pgURL string, nonce int64, markers []int64
 		tags[i] = markerTag(nonce, m)
 	}
 	rows, err := conn.Query(ctx, `
-		select event_id, type, marker, pg_xact_commit_timestamp(xmin)
+		select event_id, type, marker,
+		       case when current_setting('track_commit_timestamp') = 'on' then pg_xact_commit_timestamp(xmin) end
 		from public.loadtest_event_commits where marker = any($1)`, tags)
 	if err != nil {
 		return nil, fmt.Errorf("read public.loadtest_event_commits (is commit-trigger.sql installed?): %w", err)

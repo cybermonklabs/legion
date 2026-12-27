@@ -56,13 +56,11 @@ func (s *Service) retiredWriteRefusal(ctx context.Context, tx pgx.Tx, artifactID
 
 var errRetirementReason = errors.New("docs: a retirement needs a reason")
 
-var retirementEvents = events.NewBroker()
-
-func RetireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor model.Actor, reason string) (Retirement, error) {
-	return retireDocument(ctx, tx, artifactID, actor, reason, nil)
+func RetireDocument(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, actor model.Actor, reason string) (Retirement, error) {
+	return retireDocument(ctx, tx, broker, artifactID, actor, reason, nil)
 }
 
-func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor model.Actor, reason string, prior *documentRetirement) (Retirement, error) {
+func retireDocument(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, actor model.Actor, reason string, prior *documentRetirement) (Retirement, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		return Retirement{}, errRetirementReason
@@ -114,7 +112,7 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err != nil {
 		return Retirement{}, err
 	}
-	event, err := retirementEvents.Append(ctx, tx, documentAskEvent(owner, artifactID, model.DocumentRetiredEventType, actor,
+	event, err := broker.Append(ctx, tx, documentAskEvent(owner, artifactID, model.DocumentRetiredEventType, actor,
 		model.DocumentRetiredEventPayload{
 			ArtifactID: artifactID, RefKey: refKey, Name: owner.Name, Role: role, Reason: reason,
 			SupersededApproval: superseded, VersionsThrough: versionsThrough,

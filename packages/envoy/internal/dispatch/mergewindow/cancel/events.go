@@ -73,20 +73,27 @@ func deref[T any](p *T) T {
 	return *p
 }
 
-const (
-	insertEvent = `
+const insertEvent = `
 		insert into merge_group_cancel_events (delivery_key, source_guid, repo, workflow, action,
 			head_ref, head_sha, base_ref, base_sha, reason, issued_at, received_at, next_due_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10, ''), $11, $12, $12)
 		on conflict (delivery_key, workflow) do nothing`
-	reopenEvent = `
+
+// Reopened is the predicate of a merge_group_cancel_events row, named by alias, that RecordEvent
+// opens again when a delivery of its key comes again for its workflow: one decided failed or handed
+// off. A delivery of a key and workflow no row holds opens a new event, and one of any other row
+// changes nothing.
+func Reopened(alias string) string {
+	return alias + `.outcome in ('` + string(OutcomeFailed) + `', '` + string(OutcomeHandedOff) + `')`
+}
+
+var reopenEvent = `
 		update merge_group_cancel_events
 		set issued_at = $3, received_at = $4, next_due_at = $4,
 			first_snapshot_at = null, first_branch_sha = null, first_base_sha = null,
 			second_snapshot_at = null, second_branch_sha = null, second_base_sha = null,
 			decided_at = null, outcome = null
-		where delivery_key = $1 and workflow = $2 and outcome in ('` + string(OutcomeFailed) + `', '` + string(OutcomeHandedOff) + `')`
-)
+		where delivery_key = $1 and workflow = $2 and ` + Reopened("merge_group_cancel_events")
 
 func RecordEvent(ctx context.Context, db DB, d Delivery, receivedAt time.Time) (Recorded, error) {
 	var recorded Recorded

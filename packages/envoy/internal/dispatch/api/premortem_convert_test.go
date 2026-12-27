@@ -212,7 +212,7 @@ func (r premortemRig) convert(entries []PremortemEntry, dryRun bool) (PremortemR
 		r.t.Fatalf("begin the conversion: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	report, events, err := ConvertPremortem(ctx, tx, PremortemConverter, PremortemConverter, r.issue, r.slug, entries, dryRun)
+	report, events, err := ConvertPremortem(ctx, tx, testRetirements, PremortemConverter, PremortemConverter, r.issue, r.slug, entries, dryRun)
 	if err != nil {
 		return PremortemReport{}, err
 	}

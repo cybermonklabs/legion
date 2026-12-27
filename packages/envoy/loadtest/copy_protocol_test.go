@@ -1,0 +1,634 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/legionclaim"
+)
+
+func copyProtocolDaemon(t *testing.T, database *store.Store, project string) func(method, path string, body any) {
+	t.Helper()
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "credentials")
+	if err := mintMixCredentials(ctx, newStoreTestCopyTarget(t, database), copyRecord{
+		Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: project, Issues: 1}},
+	}, dir, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "introspections.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answers map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &answers); err != nil {
+		t.Fatal(err)
+	}
+	const account = "dispatch-account"
+	broker := httptest.NewServer((&stubBroker{
+		token: account, introspections: answers, latency: time.Millisecond, lg: log.New(io.Discard, "", 0),
+	}).handler())
+	t.Cleanup(broker.Close)
+	var handler http.Handler
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
+	t.Cleanup(server.Close)
+	verifier, err := ciphertoken.New(ciphertoken.Options{
+		BrokerURL: broker.URL,
+		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", writeSecretFile(t, dir, "account", []byte(account))),
+		Origins:   []string{server.URL},
+		Replay:    dpopreplay.NewDPoPProofs(database.Pool),
+		Address:   func(*http.Request) string { return "127.0.0.1" },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler = newAgentTestServerWith(t, database, func(in *dispatchapi.DepsInput) { in.BrokerTokens = verifier })
+	credentials, err := readMixCredentials(mixReplayOptions{
+		brokerKeyFile:          filepath.Join(dir, "broker-key.pem"),
+		daemonBrokerTokensFile: filepath.Join(dir, "daemon-broker-tokens.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon := credentials[daemonCredentialKey(project)]
+	if daemon == nil {
+		t.Fatal("the credential fixture minted no project daemon")
+	}
+	return func(method, path string, body any) {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequestWithContext(ctx, method, server.URL+path, strings.NewReader(string(raw)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		if err := daemon.present(request.Header, request.Method, request.URL.String()); err != nil {
+			t.Fatal(err)
+		}
+		response, err := server.Client().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode/100 != 2 {
+			t.Fatalf("%s %s -> %d: %s", method, path, response.StatusCode, answer)
+		}
+	}
+}
+
+func copyProtocolRead(t *testing.T, handler http.Handler, path, person string, out any) {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodGet, path, nil)
+	request.Header.Set("X-Dispatch-User", person)
+	answer := httptest.NewRecorder()
+	handler.ServeHTTP(answer, request)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("GET %s -> %d: %s", path, answer.Code, answer.Body.String())
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), out); err != nil {
+		t.Fatalf("decode GET %s: %v", path, err)
+	}
+}
+
+//nolint:paralleltest // The broker verifier uses http.DefaultTransport.
+func TestH26PrivateRetroRatingEventIsScrubbed(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const step, marker = "2c758016-982b-48da-b840-37be788d1e72", "H26RetroPrivateReasonQuokkaZebra"
+	const reason = marker + " delayed the rollout."
+	writeSmallCopySource(t, database, "RTR", 1)
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'RTR'`); err != nil {
+		t.Fatal(err)
+	}
+	var eventID int64
+	t.Run("write through the daemon API", func(t *testing.T) {
+		send := copyProtocolDaemon(t, database, "RTR")
+		path := "/api/v1/issues/RTR-1/steps/" + step
+		send(http.MethodPut, path, map[string]any{
+			"task": "default", "step": 0, "kind": "retro", "role": "retro", "generation": 1, "started_at": "2026-12-01T11:00:00Z",
+		})
+		send(http.MethodPut, path+"/rating", map[string]any{"rating": 3, "rating_reason": reason})
+		var ownerless bool
+		var raw []byte
+		if err := database.Pool.QueryRow(ctx, `select id, issue_key is null and artifact_id is null and project_key is null, payload
+			from events where type = 'step.recorded' and payload->>'id' = $1 and payload->'changed' ? 'rating_reason'`, step).
+			Scan(&eventID, &ownerless, &raw); err != nil {
+			t.Fatal(err)
+		}
+		var event model.StepRecordedEventPayload
+		if err := json.Unmarshal(raw, &event); err != nil {
+			t.Fatal(err)
+		}
+		if !ownerless || event.Issue != "RTR-1" || event.RatingReason == nil || *event.RatingReason != reason {
+			t.Fatalf("the HTTP rating did not write the ownerless private event: ownerless=%t %s", ownerless, raw)
+		}
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	record, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 1, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := record.PrivateProjects[0] + "-1"
+	var raw []byte
+	if err := database.Pool.QueryRow(ctx, `select payload from events where id = $1`, eventID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var event model.StepRecordedEventPayload
+	if err := json.Unmarshal(raw, &event); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(string(raw)), strings.ToLower(marker)) || event.Issue != issue || event.ID != step ||
+		event.Rating == nil || *event.Rating != 3 || event.RatingReason == nil || len(*event.RatingReason) != len(reason) {
+		t.Errorf("the copied rating event lost its typed state or kept private prose: %s", raw)
+	}
+	var owner, nodeReason string
+	if err := database.Pool.QueryRow(ctx, `select p.owner, n.attributes->>'rating_reason'
+		from workflow_nodes n
+		join workflow_tuples tie on tie.from_kind = n.kind and tie.from_id = n.id and tie.kind = 'part_of' and tie.to_kind = 'issue' and tie.asserted
+		join issues i on i.key = tie.to_id
+		join projects p on p.key = i.project_key
+		where n.kind = 'step' and n.id = $1 and tie.to_id = $2`, step, issue).Scan(&owner, &nodeReason); err != nil {
+		t.Fatalf("the copied retro is not part of %s: %v", issue, err)
+	}
+	var read model.IssueSteps
+	copyProtocolRead(t, newCopyTestServer(t, database), "/api/v1/issues/"+issue+"/steps", owner, &read)
+	if len(read.Tasks) != 1 || len(read.Tasks[0].Steps) != 1 || read.Tasks[0].Steps[0].RatingReason == nil ||
+		*read.Tasks[0].Steps[0].RatingReason != nodeReason || strings.Contains(strings.ToLower(nodeReason), strings.ToLower(marker)) {
+		t.Errorf("the steps read of the copy answers %+v, want the retro's scrubbed reason %q", read, nodeReason)
+	}
+}
+
+func TestH26GoingFrameCopyPreservesConsumerReadback(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const marker = "H26GoingFrameSentinelQuokka"
+	question, answer := "Where is "+marker+"?", "The answer is "+marker+"."
+	writeSmallCopySource(t, database, "GOP", 1)
+	var run, noModel string
+	t.Run("write", func(t *testing.T) {
+		if err := database.Pool.QueryRow(ctx, `insert into going_requests (author, project, words, ends_at)
+			values ('{"kind":"user","id":"alice"}'::jsonb, '', $1, now() + interval '1 hour') returning id::text`, question).Scan(&run); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(ctx, `insert into going_events (request_id, sequence, name, data) values
+			($1::uuid, 1, 'text', jsonb_build_object('text', $2::text)),
+			($1::uuid, 2, 'end', jsonb_build_object('words', 4, 'items', 0))`, run, answer); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if written, err := graphstore.WriteRun(ctx, tx, run); err != nil || !written.Held || written.Nodes == 0 {
+			t.Fatalf("WriteRun = %+v, %v", written, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		handler := newAgentTestServer(t, database)
+		var made struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(editTestOK(t, handler, http.MethodPost, "/api/v2/going-requests", "alice", map[string]any{"words": question}), &made); err != nil {
+			t.Fatal(err)
+		}
+		noModel = made.ID
+		stream := httptest.NewRequest(http.MethodGet, "/api/v2/going-requests/"+noModel+"/stream", nil)
+		stream.Header.Set("X-Dispatch-User", "alice")
+		streamed := httptest.NewRecorder()
+		handler.ServeHTTP(streamed, stream)
+		if streamed.Code != http.StatusOK {
+			t.Fatalf("the no-model run's stream answered %d: %s", streamed.Code, streamed.Body.String())
+		}
+		if streamed.Header().Get("Content-Type") != "text/event-stream" ||
+			!strings.Contains(streamed.Body.String(), "event: error\n") ||
+			!strings.Contains(streamed.Body.String(), `"code":"NO_MODEL_CONFIGURED"`) {
+			t.Fatalf("the no-model run's stream did not carry its error frame: %s", streamed.Body.String())
+		}
+		var before struct {
+			Node model.GraphNode `json:"node"`
+		}
+		copyProtocolRead(t, handler, "/api/v2/references?to=dispatch://interaction/"+run, "alice", &before)
+		if before.Node.Text != question || len(before.Node.Frames) != 2 || before.Node.Frames[0].Data["text"] != answer {
+			t.Fatalf("the source's references read answers %+v", before.Node)
+		}
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 1, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	handler := newCopyTestServer(t, database)
+	for id, names := range map[string][]string{run: {"text", "end"}, noModel: {"error"}} {
+		var reader string
+		if err := database.Pool.QueryRow(ctx, `select made_by->>'id' from graph_nodes where kind = 'interaction' and id = $1`, id).Scan(&reader); err != nil {
+			t.Fatal(err)
+		}
+		var read struct {
+			Node model.GraphNode `json:"node"`
+		}
+		copyProtocolRead(t, handler, "/api/v2/references?to=dispatch://interaction/"+id, reader, &read)
+		if len(read.Node.Frames) != len(names) {
+			t.Fatalf("the copy's references read of %s holds %d frames, want %d", id, len(read.Node.Frames), len(names))
+		}
+		for i, frame := range read.Node.Frames {
+			if frame.Sequence != i+1 || frame.Name != names[i] {
+				t.Errorf("frame %d of %s = %+v, want sequence %d and name %s", i, id, frame, i+1, names[i])
+			}
+			var stored []byte
+			if err := database.Pool.QueryRow(ctx, `select data from going_events where request_id = $1::uuid and sequence = $2`, id, frame.Sequence).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			var streamed map[string]any
+			if err := json.Unmarshal(stored, &streamed); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := json.Marshal(frame.Data)
+			want, _ := json.Marshal(streamed)
+			if string(got) != string(want) || strings.Contains(strings.ToLower(string(got)), strings.ToLower(marker)) {
+				t.Errorf("the references read answers %s for a frame whose stream row is %s, want the same payload without the private words", got, want)
+			}
+			var canonical bool
+			if err := database.Pool.QueryRow(ctx, `select count(*) = 1 and bool_and(t.to_id = `+
+				graphstore.FrameValueSQL("e.sequence", "e.name", "e.data")+`)
+				from graph_tuples t join going_events e on e.request_id::text = t.from_id
+				and e.sequence = (t.to_id::jsonb->>'sequence')::integer
+				where t.from_kind = 'interaction' and t.from_id = $1 and t.kind = 'frame' and t.to_kind = 'value'
+				and t.asserted and e.sequence = $2`, id, frame.Sequence).Scan(&canonical); err != nil {
+				t.Fatal(err)
+			}
+			if !canonical {
+				t.Errorf("%s's frame %d differs from the canonical stream projection", id, frame.Sequence)
+			}
+		}
+		if id == noModel && read.Node.Frames[0].Data["code"] != "NO_MODEL_CONFIGURED" {
+			t.Errorf("the no-model frame's code = %v, want NO_MODEL_CONFIGURED", read.Node.Frames[0].Data["code"])
+		}
+	}
+}
+
+//nolint:paralleltest // The broker verifier uses http.DefaultTransport.
+func TestH26PrivatePlanAndObservedRoleKeepTheirConsumerIdentity(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const project, issue, role = "RLS", "RLS-1", "release"
+	const plan, run = "38e24502-274c-41db-b2c3-2fb213ee7b18", "b123182f-485c-41ed-bd4f-f338fa2e8ae2"
+	writeSmallCopySource(t, database, project, 1)
+	at := time.Now().UTC().Add(-time.Hour)
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = $1`, project); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("write the plan and its run", func(t *testing.T) {
+		send := copyProtocolDaemon(t, database, project)
+		send(http.MethodPut, "/api/v1/issues/"+issue+"/plans/"+plan, map[string]any{
+			"generation": 1, "source": "default",
+			"tasks": []workflowstore.PlanTask{{ID: "work", Steps: []string{role + ":ship+tester"}}},
+		})
+		send(http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+run, map[string]any{
+			"task": "work", "step": 1, "kind": "step", "role": role, "generation": 1, "result": "passed",
+			"started_at": at.Format(time.RFC3339Nano), "ended_at": at.Add(time.Minute).Format(time.RFC3339Nano),
+		})
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	state := legion.State{Issues: map[string]legion.Issue{issue: {
+		Key: issue, Phase: legion.PhaseStep, StepRole: role,
+		Workers: map[string]legion.Worker{role: {Claim: legion.Claim{State: "working"}}},
+	}}}
+	for _, observed := range state.Observations() {
+		if observed.IssueKey != issue {
+			continue
+		}
+		if _, err := database.Pool.Exec(ctx, `insert into legion_observations (project, issue_key, field, value, observed_at) values ($1, $2, $3, $4::jsonb, $5)`,
+			project, issue, observed.Field, string(observed.Value), at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into issue_facts (project_key, issue_key, bars, idle_by_role, growth) values ($1, $2,
+		'{"release":{"hours":2,"segments":{"idle":1}},"planner":{"hours":3}}', '{"release":1,"planner":2}',
+		'{"bars.release.hours":1,"bars.release.segments.idle":1,"idle_by_role.release":1}')`, project, issue); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("write the verification check", func(t *testing.T) {
+		copyTestPost(t, newCopyTestServer(t, database), "/api/v1/issues/"+issue+"/artifacts",
+			`{"name":"verification.md","content":":::check{#release-check surface=\"cli\" run=\"go test\" negative_control=\"Break it.\"}\nThe release behaves as requested.\n:::\n"}`)
+	})
+	var artifact, result string
+	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and role = 'verification'`, issue).Scan(&artifact); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Pool.QueryRow(ctx, `insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id,
+		check_version, check_sha256, role, commit_sha, verdict, actor, check_subject, check_program)
+		values ($1, $1, $2::uuid, 'release-check', 1, 'digest', $3, repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}', '', '') returning id::text`,
+		issue, artifact, role).Scan(&result); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into check_states (issue_key, repo, head_sha, check_block_id, check_artifact_id, check_version, state, roles, event_seq)
+		values ($1, 'example/repo', repeat('a', 40), 'release-check', $2::uuid, 1, 'yes', array['release', 'tester'], 1)`, issue, artifact); err != nil {
+		t.Fatal(err)
+	}
+	checkEvent, err := json.Marshal(model.CheckStateChangedEventPayload{
+		Issue: issue, CheckArtifactID: &artifact, Repo: "example/repo", Head: strings.Repeat("a", 40),
+		Checks: []string{"release-check"}, Check: new("release-check"), CheckVersion: new(1), State: new("yes"),
+		Roles: []string{role, "tester"}, Results: []string{result}, Serial: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into events (seq, type, actor, payload, notify, issue_key, published_at)
+		select coalesce(max(seq), 0) + 1, 'check.state_changed', '{"kind":"system","id":"check-states"}', $2::jsonb, false, $1, now()
+		from events where issue_key = $1`, issue, string(checkEvent)); err != nil {
+		t.Fatal(err)
+	}
+
+	_, ids, err := scrubPrivateData(ctx, database, nil, 31, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copiedProject := ids.key(project)
+	key := copiedProject + "-1"
+	var image, owner string
+	if err := database.Pool.QueryRow(ctx, `select n.attributes->>'role', p.owner from workflow_nodes n
+		join issues i on i.key = n.attributes->>'issue'
+		join projects p on p.key = i.project_key
+		where n.kind = 'step' and n.id = $1`, run).Scan(&image, &owner); err != nil {
+		t.Fatal(err)
+	}
+	if image == role || len(image) != len(role) {
+		t.Fatalf("the run's role reads %q after the scrub, want a made-up word of %s's length", image, role)
+	}
+
+	var steps model.IssueSteps
+	copyProtocolRead(t, newCopyTestServer(t, database), "/api/v1/issues/"+key+"/steps", owner, &steps)
+	if len(steps.Tasks) != 1 || len(steps.Tasks[0].Planned) != 2 || !strings.HasPrefix(steps.Tasks[0].Planned[0].Name, image+":") ||
+		steps.Tasks[0].Planned[0].State != "passed" || steps.Tasks[0].Planned[1].Name != "tester" {
+		t.Errorf("the steps read joins the plan and its run as %+v, want the renamed role's keyed step passed and tester not started", steps)
+	}
+
+	current, err := legion.ReadIssue(ctx, database.Pool, copiedProject, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.State.Phase != legion.PhaseStep || !slices.Equal(current.State.Working(), []string{image}) {
+		t.Errorf("the board reads phase %q with %v working, want %q with %s", current.State.Phase, current.State.Working(), legion.PhaseStep, image)
+	}
+	population, err := metrics.ReadProject(ctx, database.Pool, copiedProject, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := population.Issues[key]
+	if observed == nil {
+		t.Fatalf("the metrics population holds no issue %s", key)
+	}
+	phases, _ := population.Phases(observed)
+	if !slices.ContainsFunc(phases, func(span metrics.PhaseSpan) bool { return span.Phase == legion.PhaseStep && span.Role == image }) {
+		t.Errorf("the timeline of %s holds %+v, want a step span of role %s", key, phases, image)
+	}
+
+	var barsRaw, idleRaw, growthRaw []byte
+	if err := database.Pool.QueryRow(ctx, `select bars, idle_by_role, growth from issue_facts where issue_key = $1`, key).Scan(&barsRaw, &idleRaw, &growthRaw); err != nil {
+		t.Fatal(err)
+	}
+	var bars map[string]metrics.BarPart
+	var idle map[string]float64
+	var growth metrics.Growth
+	for _, held := range []struct {
+		raw []byte
+		out any
+	}{{barsRaw, &bars}, {idleRaw, &idle}, {growthRaw, &growth}} {
+		if err := json.Unmarshal(held.raw, held.out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grown := metrics.IssueFacts{Bars: bars, IdleByRole: idle}.Grown(growth, time.Hour)
+	if len(bars) != 2 || bars[image].Hours != 2 || bars["planner"].Hours != 3 ||
+		grown.Bars[image].Hours != 3 || grown.Bars[image].Segments.Idle != 2 || grown.IdleByRole[image] != 2 {
+		t.Errorf("the metric keys changed meaning: bars %s, idle %s, growth %s grow to %+v", barsRaw, idleRaw, growthRaw, grown)
+	}
+
+	var stored []string
+	var storedResultRole string
+	var eventRaw []byte
+	if err := database.Pool.QueryRow(ctx, `select roles from check_states where issue_key = $1`, key).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select role from check_results where id = $1::uuid`, result).Scan(&storedResultRole); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select payload from events where issue_key = $1 and type = 'check.state_changed'`, key).Scan(&eventRaw); err != nil {
+		t.Fatal(err)
+	}
+	var event model.CheckStateChangedEventPayload
+	if err := json.Unmarshal(eventRaw, &event); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{image, "tester"}
+	if !slices.Equal(stored, want) || !slices.Equal(event.Roles, want) || storedResultRole != image {
+		t.Errorf("the settled roles read %v, the event's %v and the result's %q, want %v and %s", stored, event.Roles, storedResultRole, want, image)
+	}
+	var events []struct {
+		Type    string                              `json:"type"`
+		Payload model.CheckStateChangedEventPayload `json:"payload"`
+	}
+	copyProtocolRead(t, newCopyTestServer(t, database), "/api/v1/issues/"+key+"/events", owner, &events)
+	found := false
+	for _, served := range events {
+		if served.Type != "check.state_changed" {
+			continue
+		}
+		found = true
+		if served.Payload.Issue != key || !slices.Equal(served.Payload.Roles, want) {
+			t.Errorf("the event read lost the renamed check identity: %+v", served.Payload)
+		}
+	}
+	if !found {
+		t.Fatal("the issue event read returned no check.state_changed event")
+	}
+}
+
+//nolint:paralleltest // The broker verifier uses http.DefaultTransport.
+func TestH26HolderCopiesKeepTheCompleteProvedSessionSet(t *testing.T) {
+	for _, private := range []bool{false, true} {
+		t.Run(fmt.Sprintf("private=%t", private), func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := context.Background()
+			writeSmallCopySource(t, database, "HLD", 1)
+			visibility := map[bool]string{false: "public", true: "private"}[private]
+			if _, err := database.Pool.Exec(ctx, `update projects set proven_sessions = true, visibility = $1 where key = 'HLD'`, visibility); err != nil {
+				t.Fatal(err)
+			}
+			t.Run("publish the proved complete set", func(t *testing.T) {
+				send := copyProtocolDaemon(t, database, "HLD")
+				send(http.MethodPut, "/api/v2/issues/HLD-1/role-holder-session-set", map[string]any{"holders": []map[string]any{
+					{"role": "release", "session": "ses-winner", "claim": "legion-hld-hld-1-release", "works_step": true},
+					{"role": "release", "session": "ses-other", "claim": "legion-hld-hld-1-assistant"},
+				}})
+			})
+			if t.Failed() {
+				t.FailNow()
+			}
+			record, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			project := "HLD"
+			if private {
+				project = record.PrivateProjects[0]
+			}
+			var owner, sourceRole string
+			if err := database.Pool.QueryRow(ctx, `select p.owner, h.role from projects p join issue_role_holders h on h.issue_key = $1 || '-1' where p.key = $1`, project).Scan(&owner, &sourceRole); err != nil {
+				t.Fatal(err)
+			}
+			if (sourceRole == "release") == private {
+				t.Errorf("the copied holder role reads %q with private=%t", sourceRole, private)
+			}
+			type holder struct {
+				role, session, claim string
+				works, proved        bool
+			}
+			var claimAgents []string
+			for replica := range 2 {
+				key := replicaKey(t, project+"-1", 1, replica)
+				rows, err := database.Pool.Query(ctx, `select role, session, claim, works_step, daemon_proven from issue_role_session_holders
+					where issue_key = $1 order by works_step desc`, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (holder, error) {
+					var h holder
+					err := row.Scan(&h.role, &h.session, &h.claim, &h.works, &h.proved)
+					return h, err
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(held) != 2 {
+					t.Fatalf("%s holds %d sessions in the complete set, want 2: %+v", key, len(held), held)
+				}
+				agents := make([]string, len(held))
+				for index, h := range held {
+					claimProject, claimIssue, agent, ok := legionclaim.CutClaimToken(h.claim)
+					agents[index] = agent
+					if h.role != sourceRole || !h.proved || !ok || claimProject != strings.ToLower(project) || claimIssue != key ||
+						(index == 0 && (!h.works || agent != sourceRole)) || (index == 1 && h.works) {
+						t.Errorf("%s's holder %+v lost its role, claim or proof: claim names %s %s %s (%t)", key, h, claimProject, claimIssue, agent, ok)
+					}
+					if replica == 1 && !strings.HasSuffix(h.session, "-r1") {
+						t.Errorf("%s's replica session reads %q, want the replica's -r1 form", key, h.session)
+					}
+				}
+				if replica == 0 {
+					claimAgents = agents
+					if private && (agents[1] == "" || agents[1] == "assistant") {
+						t.Errorf("the nonwinning private claim keeps its original agent: %v", agents)
+					}
+				} else if !slices.Equal(agents, claimAgents) {
+					t.Errorf("the replica's claims name agents %v, want the source's %v", agents, claimAgents)
+				}
+				var fold string
+				if err := database.Pool.QueryRow(ctx, `select session from issue_role_holders where issue_key = $1 and role = $2`, key, sourceRole).Scan(&fold); err != nil {
+					t.Fatal(err)
+				}
+				if fold != held[0].session {
+					t.Errorf("%s's fold names %s, want the session that works the step, %s", key, fold, held[0].session)
+				}
+				var read struct {
+					Holders []json.RawMessage `json:"holders"`
+				}
+				copyProtocolRead(t, newCopyTestServer(t, database), "/api/v2/issues/"+key+"/role-holder-session-set", owner, &read)
+				if len(read.Holders) != 2 {
+					t.Errorf("%s's role-holder-session-set answers %d holders, want 2", key, len(read.Holders))
+				}
+			}
+		})
+	}
+}
+
+func TestH26OccupiedUniqueKeptValuesAreRenamedAsAPermutation(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "PRM", 1)
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'PRM'`); err != nil {
+		t.Fatal(err)
+	}
+	for letter := 'a'; letter <= 'z'; letter++ {
+		word := string(letter)
+		if _, err := database.Pool.Exec(ctx, `insert into handoffs (issue_key, phase, version, body, author) values ('PRM-1', $1, 1, $1, '{"kind":"user","id":"alice"}')`, word); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(ctx, `insert into issue_role_holders (issue_key, role, session) values ('PRM-1', $1, 'ses-' || $1)`, word); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := keepPrivateKeptCols(ctx, database.Pool, []string{"PRM"}, 17); err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range []struct{ table, key, source string }{
+		{"handoffs", "phase", "body"},
+		{"issue_role_holders", "role", "session"},
+	} {
+		rows, err := database.Pool.Query(ctx, `select `+read.key+`, `+read.source+` from `+read.table+` where issue_key = 'PRM-1' order by 1`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+			var pair [2]string
+			err := row.Scan(&pair[0], &pair[1])
+			return pair, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(held) != 26 {
+			t.Fatalf("%s holds %d rows after the rename, want 26", read.table, len(held))
+		}
+		images := map[string]bool{}
+		for _, pair := range held {
+			source := strings.TrimPrefix(pair[1], "ses-")
+			if len(pair[0]) != 1 || pair[0] == source {
+				t.Errorf("%s's %s %q reads %q after the rename, want a different one-letter word", read.table, read.key, source, pair[0])
+			}
+			images[pair[0]] = true
+		}
+		if len(images) != 26 {
+			t.Errorf("%s's %ss read as %d distinct words after the rename, want 26", read.table, read.key, len(images))
+		}
+	}
+}

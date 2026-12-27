@@ -276,7 +276,7 @@ func TestSearchTableFillCompleteFromTheMigration(t *testing.T) {
 			t.Fatalf("the fill's record = (%q, %q, done %v, completed_at set %v), want done with completed_at and no cursor",
 				kind, id, done, completed)
 		}
-		if done, err := store.SearchItemsFillDone(ctx); err != nil || !done {
+		if done, err := SearchItemsFillDone(ctx, store.Pool); err != nil || !done {
 			t.Fatalf("SearchItemsFillDone = %v, %v; want true", done, err)
 		}
 		seedSearchItemsProject(t, store)

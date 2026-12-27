@@ -44,9 +44,9 @@ const fillEmbeddingProjectKeysBatchQuery = `
 	)
 	select (select count(project_key) from labelled), (select done from moved)`
 
-func (s *Store) EmbeddingProjectKeyFillDone(ctx context.Context) (bool, error) {
+func EmbeddingProjectKeyFillDone(ctx context.Context, q Queryer) (bool, error) {
 	var done bool
-	if err := s.Pool.QueryRow(ctx, "select done from embeddings_project_key_backfill").Scan(&done); err != nil {
+	if err := q.QueryRow(ctx, "select coalesce(done, false) from embeddings_project_key_backfill").Scan(&done); err != nil {
 		return false, fmt.Errorf("read whether the embeddings project_key fill is finished: %w",
 			progressRowGone(ErrEmbeddingProjectKeyProgressGone, err))
 	}

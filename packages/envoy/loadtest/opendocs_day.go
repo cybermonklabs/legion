@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -32,31 +31,69 @@ func openDocsDayRun(args []string) error {
 }
 
 func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps) error {
-	fs := flag.NewFlagSet("open-docs-day", flag.ExitOnError)
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen open-docs-day -from <t> -to <t> -out DIR [flags]")
-		fs.PrintDefaults()
-	}
+	fs := newCommandFlagSet("open-docs-day", "-project <p> -from <t> -to <t> [-view <view>] [-lines-out <file>] [-memory-out <file>] [-dispatch-url <url> -token-file <file> -mix-out <file> -reading-link <link>] -out <dir>",
+		`Turns one production day into series.json (kind day), the form open-docs-judge reads, with
+peak.json and, with -dispatch-url, the reading file that open-docs holds open.
 
-	project := fs.String("project", "", "GCP project id (required when calling Cloud Logging without -view, or Cloud Monitoring)")
-	fromStr := fs.String("from", "", "day start timestamp (RFC 3339, required)")
-	toStr := fs.String("to", "", "day end timestamp (RFC 3339, required)")
-	closeMargin := fs.Duration("close-margin", 36*time.Hour, "how far past -to to read socket closes")
-	view := fs.String("view", "", "whole Cloud Logging view name projects/<p>/locations/global/buckets/<b>/views/<v>")
+It reads the document sockets' access lines from Cloud Logging (the container -container in the
+namespace -namespace, from -from to -close-margin past -to, since a socket writes its line when it
+closes; the project's _Default bucket keeps a line 30 days, and -view names the deployment's
+longer request-log view for an older day) or from an extract (-lines). It reads each pod's memory
+from Cloud Monitoring (kubernetes.io/container/memory/used_bytes with memory_type=non-evictable as
+the working set, kubernetes.io/container/memory/limit_bytes as the limit, and
+kubernetes.io/container/restart_count, from -from to -to) or from an extract (-memory). It keeps
+the sockets whose close is in [-from, -to + -close-margin) and that opened before -to. Its Google
+calls use the default credentials of the machine it runs on.
+
+A document is open while at least one /ws/doc/{room} socket with status 101 to it is open, and it
+counts once however many sockets and processes hold it. A socket is open from time - elapsed_ms to
+time of its line; a refused upgrade (401, 503) is no socket. Documents are read each `+openDocsDayDocCadence.String()+` from
+-from, memory each `+openDocsDayMemoryCadence.String()+` (Cloud Monitoring's points). An entry that copies another is
+dropped: in Cloud Logging one with the same timestamp, pod and text; in an extract, the same line.
+With -dispatch-url it reads the size of each document open at the peak as of the peak (GET
+/api/v1/artifacts/{id}, the newest version created at or before it) and writes the reading file.
+
+It prints "peak: <n> documents at <t> (<k> sockets; by_process <n> at <t>; instant_max <n> at <t>;
+quietest_hour <t> peak <n>)", then the files it wrote.
+
+peak.json:
+  documents, at, sockets  the highest reading (the first on a tie), its instant, the sockets open
+  by_process   count and at: the highest reading when a document counts once for each process
+               that holds a socket to it
+  instant_max  documents and at: the highest count at any instant, between the readings too
+  quietest_hour  from and peak: the hour from -from whose highest reading is the lowest
+  open         each document open at the peak: room (its artifact id) and sockets
+The reading file (-mix-out): day; rule; source (log, query, view_after_30_days, sizes);
+readings_s; peak (documents, at, sockets); rows (one per document open at the peak, largest first:
+bytes and sockets, no id); bands (size bands under 4 KiB, 4-16 KiB, 16-64 KiB, 64-256 KiB, 256 KiB
+or more, and socket bands 1, 2, 3, 4-6, 7 or more, each with label, min, max, documents, share
+(percent, by largest remainder so a kind sums to 100.0) and for a size band sockets); reading.
+The line extract (-lines-out, -lines) is one JSON object a line, {timestamp, time, pod, room,
+status, elapsed_ms, caller}, of every socket-route line read, copies included, gzip when its name
+ends in .gz. The memory extract (-memory-out, -memory) holds source, window, metrics, and
+working_set, limit and restart_count, each a list of {pod, points} of [time, value] pairs.`)
+
+	project := fs.String("project", "", "GCP project id (required to read Cloud Logging without -view, and Cloud Monitoring without -memory)")
+	fromStr := fs.String("from", "", "the day's start, RFC 3339 (required)")
+	toStr := fs.String("to", "", "the day's end, RFC 3339 (required), after -from by a whole number of "+openDocsDayDocCadence.String()+" cadences; the readings run from -from to one cadence before -to")
+	closeMargin := fs.Duration("close-margin", 36*time.Hour, "how far past -to to read socket closes; 0 or more")
+	view := fs.String("view", "", "whole Cloud Logging view name projects/<p>/locations/global/buckets/<b>/views/<v>, read in place of the project")
 	linesPath := fs.String("lines", "", "read socket lines from JSONL extract file (gzip or plain) instead of Cloud Logging")
-	memoryPath := fs.String("memory", "", "read pod memory from extract JSON file instead of Cloud Monitoring")
-	namespace := fs.String("namespace", "dispatch", "Kubernetes namespace")
-	container := fs.String("container", openDocsRunContainer, "Kubernetes container name")
+	memoryPath := fs.String("memory", "", "read pod memory from extract JSON file instead of Cloud Monitoring; only the window's points count, as from Cloud Monitoring")
+	namespace := fs.String("namespace", "dispatch", "Kubernetes namespace, for Cloud Logging and Cloud Monitoring")
+	container := fs.String("container", openDocsRunContainer, "Kubernetes container name, for Cloud Logging and Cloud Monitoring")
 	apiBase := fs.String("api", "", "override Google API base URL (test servers; sends no token)")
-	dispatchURL := fs.String("dispatch-url", "", "Dispatch base URL for fetching document sizes at the peak")
-	tokenFile := fs.String("token-file", "", "file holding the Dispatch bearer token (never printed)")
+	dispatchURL := fs.String("dispatch-url", "", "Dispatch base URL for fetching document sizes at the peak (requires -mix-out)")
+	tokenFile := fs.String("token-file", "", "file holding the Dispatch bearer token, for the size reads (never printed)")
 	mixOut := fs.String("mix-out", "", "output path for the reading file (requires -dispatch-url)")
-	readingLink := fs.String("reading-link", "", "reading document link recorded in the reading file")
+	readingLink := fs.String("reading-link", "", "reading document link recorded in the reading file as reading")
 	linesOut := fs.String("lines-out", "", "write every socket-route line read to this extract file")
 	memoryOut := fs.String("memory-out", "", "write the memory extract read to this file")
 	outDir := fs.String("out", "", "output directory for series.json and peak.json (required)")
 
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 
 	if *fromStr == "" || *toStr == "" {
 		return fmt.Errorf("-from and -to are required")

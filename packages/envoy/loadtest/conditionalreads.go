@@ -53,13 +53,13 @@ func (a *api) sendRoute(ctx context.Context, rt *route, path string, reader who)
 		return a.call(ctx, http.MethodGet, path, reader, nil), false
 	}
 	key := conditionalKey{route: rt.Name, path: path, person: reader.person}
-	headers := callHeaders{userAgent: conditionalUnvalidatedAgent}
+	opts := sendOptions{userAgent: conditionalUnvalidatedAgent}
 	if etag := a.conditional.validator(key); etag != "" {
-		headers = callHeaders{ifNoneMatch: etag, userAgent: conditionalAgent}
+		opts = sendOptions{ifNoneMatch: etag, userAgent: conditionalAgent}
 	}
-	res := a.callRawWithHeaders(ctx, http.MethodGet, path, reader, "", nil, headers)
+	res := a.send(ctx, http.MethodGet, path, reader, "", nil, "", opts)
 	a.conditional.retain(key, res)
-	return res, headers.ifNoneMatch != ""
+	return res, opts.ifNoneMatch != ""
 }
 
 type conditionalPrime struct {
@@ -88,6 +88,9 @@ type conditionalPrimeRead struct {
 }
 
 func (a *api) primeConditionalRoutes(ctx context.Context, st *step) error {
+	if st.cfg.replay != nil || st.cfg.mixReplay != nil {
+		return nil
+	}
 	type key struct {
 		rt *route
 		k  conditionalKey
@@ -163,7 +166,7 @@ func (a *api) primeConditionalRoutes(ctx context.Context, st *step) error {
 		}
 	}
 	path := filepath.Join(st.cfg.out, "conditional-prime.json")
-	if err := writePGJSON(path, out); err != nil {
+	if err := writeIndentedJSON(path, out); err != nil {
 		return err
 	}
 	st.lg.Printf("conditional priming (before the load's clock, not measured): %d GET-IF keys; first pass %s to %s statuses %v; second pass %s to %s, %d with a validator, statuses %v; %d keys hold no ETag; %s",

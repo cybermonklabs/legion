@@ -202,7 +202,7 @@ func runAcrossARetirement[R any](t *testing.T, database *store.Store, document, 
 	if running := statementOf(t, database, pid); !strings.Contains(running, "as owner_lock") {
 		t.Fatalf("%s, on backend %d, waits behind the owner lock of %s running %q, want the owner lock's statement", waiter, pid, document, running)
 	}
-	if _, err := RetireDocument(ctx, holder, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, holder, testRetirements, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire %s while %s waits on its owner lock: %v", document, waiter, err)
 	}
 	if err := holder.Commit(ctx); err != nil {
@@ -220,7 +220,7 @@ func retireCommitted(t *testing.T, database *store.Store, document string) {
 		t.Fatalf("begin the retirement of %s: %v", document, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, tx, testRetirements, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire %s: %v", document, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

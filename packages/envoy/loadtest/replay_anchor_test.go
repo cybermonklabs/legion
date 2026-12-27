@@ -88,6 +88,12 @@ func TestChooseAnchorBranches(t *testing.T) {
 	if c := chooseAnchor(anchorDoc, nil, "p2", "second paragraph sentence", false, false, 1, "d", "c7"); c.Branch != ruleNoBlockMap {
 		t.Fatalf("no block map: %s", c.Branch)
 	}
+	boxed := "::::callout{#outer}\nThe outer note holds a sentence long enough to quote.\n\n:::callout{#inner}\n\n## The inner heading of the note\n\n" +
+		"The inner note holds a sentence long enough to quote.\n:::\n\nThe outer note goes on after the inner block.\n::::\n\n" +
+		"The paragraph after the block is the one to anchor.\n"
+	if c := chooseAnchor(boxed, nil, "", "", false, false, 1, "d", "c8"); c.Branch != ruleNoBlockMap || !slices.Equal(c.Candidates, []string{"The paragraph after the block is the one to anchor."}) {
+		t.Fatalf("no block map, a paragraph after a typed block that holds another: %+v", c)
+	}
 	q, branch, err := substituteAnchor(anchorDoc, bm, "gone", "", 1, "d", "w1")
 	if err != nil || branch != ruleNearest || !strings.Contains(bm.Blocks[2].Text, q) {
 		t.Fatalf("substituteAnchor: %q %s %v", q, branch, err)
@@ -208,6 +214,16 @@ func TestChooseRunFitsTheRestoreBody(t *testing.T) {
 	start, end = chooseRun(text, len(one)+len(two), enc-1)
 	if text[start:end] != "Intro.\n\n"+one {
 		t.Fatalf("bounded under the escaped section's %d encoded bytes: run %q", enc, text[start:end])
+	}
+	after := "## After\n\n" + strings.Repeat("plain words. ", 10) + "\n"
+	inner := "## The inner heading of the note\n\n" + strings.Repeat("inner words. ", 7) + "\n:::\n::::\n\n"
+	need := len(after) - 10
+	if len(inner) < need || len(inner) >= len(after) {
+		t.Fatalf("the inner heading's text runs %d bytes, want from %d to %d so that a section starting there would be the run", len(inner), need, len(after)-1)
+	}
+	text = "Intro.\n\n## Box\n\n::::callout{#outer}\nThe outer note holds a sentence long enough to quote.\n\n:::callout{#inner}\n\n" + inner + after
+	if start, end = chooseRun(text, need, 1<<20); text[start:end] != after {
+		t.Fatalf("after a typed block that holds another with a heading inside: run %q, want the section after the block", text[start:end])
 	}
 }
 

@@ -127,7 +127,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		config.MaxConnIdleTime = maxConnIdleTime
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
-	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	config.ConnConfig.Tracer = namedPool(withCommitHooks(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))), SharedPoolName, &acquireTimes{})
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)

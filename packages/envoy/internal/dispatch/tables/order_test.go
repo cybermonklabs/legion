@@ -129,6 +129,7 @@ func TestWhichPackagesAreTestSupport(t *testing.T) {
 		{"testlimits", dispatchDir + "/testlimits", true},
 		{"benchtime", dispatchDir + "/benchtime", true},
 		{"tests3", EnvoyTree + "/internal/tests3", true},
+		{"gosource", EnvoyTree + "/internal/gosource", true},
 		{"a package below a test-support package", dispatchDir + "/store/storetest/lockstep", true},
 		{"a package below testlimits", dispatchDir + "/testlimits/zzsub", true},
 		{"a package below loadtest", EnvoyTree + "/loadtest/vm", true},

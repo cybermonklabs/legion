@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The load-test stack's VACUUM ANALYZE statements (`stack.sh seed --min-events`, `replay-seed` and
+  `replay-prepare`) turn `statement_timeout` off in their own psql session,
+  so the 30 s default that Dispatch's migration gives its role in the migrated database no longer
+  bounds them. That session sets `client_connection_check_interval` to 1 s, the value Dispatch's
+  search uses, so a maintenance statement ends once its psql is gone. `cluster.sh replay-prepare`
+  runs its VACUUM ANALYZE in a session whose `statement_timeout` is its `kubectl exec` bound
+  (`COPY_EXEC_SECONDS`, 300 s), so Postgres ends the statement when the exec's bound ends it.
+  Every other session keeps the role default. A failed, cancelled or stopped maintenance statement
+  still fails its command, and `replay-prepare` then writes no prepared-template receipt.
+time: 2026-12-26T23:45:15Z
+custom:
+  Issue: INFRA-7159

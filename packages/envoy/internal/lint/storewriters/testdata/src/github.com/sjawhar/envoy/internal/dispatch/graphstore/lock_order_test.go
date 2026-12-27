@@ -8,6 +8,12 @@ func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) { // allowed: a driver t
 	}
 }
 
+func TestCopiedRunFramesTakeOnlyTheirFrameRows(t *testing.T) {
+	if Write(nil) != nil {
+		t.Fatal("no write")
+	}
+}
+
 // steps is a type whose method shares the driver's name.
 type steps struct{}
 

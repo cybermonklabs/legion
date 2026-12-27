@@ -1812,9 +1812,7 @@ const PullRequestHeadBatch = 200
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
 	heads, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
-		where read_via is null
-		  and ((state = 'open' and checked_at is null)
-		    or (state = 'merged' and checked_at is null))
+		where `+StaleHeadUnread+`
 		order by repo, number
 		limit $1
 	`, limit)
@@ -1827,10 +1825,7 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 	}
 	rejudged, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
-		where read_via is null
-		  and ((state = 'open' and attribution_rule < $1 and checked_at is not null)
-		    or (state = 'open' and attribution_rule = $1 and checked_at is not null and attribution_complete and read_inputs_digest is null)
-		    or (state = 'merged' and attribution_rule < $1 and checked_at is not null))
+		where `+StaleHeadBelowRule("$1")+`
 		order by state <> 'open', checked_at, repo, number
 		limit $2
 	`, AttributionRuleVersion, rejudge)
@@ -1838,6 +1833,22 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 		return nil, err
 	}
 	return append(heads, rejudged...), nil
+}
+
+// StaleHeadUnread is the predicate of a pull_request_heads row the reconcile reads because no read
+// has reached it since its last write (ListStalePullRequestHeads): an open or merged row with no
+// read_via and no checked_at.
+const StaleHeadUnread = `read_via is null
+		  and ((state = 'open' and checked_at is null)
+		    or (state = 'merged' and checked_at is null))`
+
+// StaleHeadBelowRule selects heads requiring reconciliation because their attribution rule is
+// old or a completed open-head attribution has no recorded read inputs.
+func StaleHeadBelowRule(rule string) string {
+	return `read_via is null
+		  and ((state = 'open' and attribution_rule < ` + rule + ` and checked_at is not null)
+		    or (state = 'open' and attribution_rule = ` + rule + ` and checked_at is not null and attribution_complete and read_inputs_digest is null)
+		    or (state = 'merged' and attribution_rule < ` + rule + ` and checked_at is not null))`
 }
 
 // RejudgedHeadsPerPass is how many rows one reconcile pass offers under the rule-version clause

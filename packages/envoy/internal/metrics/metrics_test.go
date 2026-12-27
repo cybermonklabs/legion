@@ -170,6 +170,29 @@ func TestAGaugeGroupWritesEveryFamilyFromOneCallAtEachScrape(t *testing.T) {
 	}
 }
 
+// A read by prefix writes each metric whose name starts with the prefix, of every kind, exactly as
+// a scrape writes it, and leaves out every other metric without calling its function.
+func TestAReadByPrefixWritesEveryMetricOfThePrefixAndCallsNoOther(t *testing.T) {
+	t.Parallel()
+	r := New()
+	r.NewCounter("envoy_test_total", "Calls the test counts").Inc([2]string{"kind", "a"})
+	r.NewHistogram("envoy_test_seconds", "Waits the test times", []float64{1}).Observe(0.5)
+	r.NewGaugeFunc("envoy_test_held", "Rows the test holds", func() int64 { return 3 })
+	r.NewCounter("other_test_total", "Calls of another family").Inc()
+	var otherCalls atomic.Int64
+	r.NewGaugeFunc("other_test_held", "Rows of another family", func() int64 { otherCalls.Add(1); return 1 })
+	want := "# HELP envoy_test_total Calls the test counts\n# TYPE envoy_test_total counter\nenvoy_test_total{kind=\"a\"} 1\n" +
+		"# HELP envoy_test_seconds Waits the test times\n# TYPE envoy_test_seconds histogram\n" +
+		"envoy_test_seconds_bucket{le=\"1\"} 1\nenvoy_test_seconds_bucket{le=\"+Inf\"} 1\nenvoy_test_seconds_sum 0.5\nenvoy_test_seconds_count 1\n" +
+		"# HELP envoy_test_held Rows the test holds\n# TYPE envoy_test_held gauge\nenvoy_test_held 3\n"
+	if text := string(r.TextWithPrefix("envoy_test_")); text != want || otherCalls.Load() != 0 {
+		t.Fatalf("the read of envoy_test_ called the other family's function %d times and reads %q; want no call and %q", otherCalls.Load(), text, want)
+	}
+	if text := string(r.TextWithPrefix("absent_")); text != "" {
+		t.Errorf("the read of a prefix no metric has reads %q, want nothing", text)
+	}
+}
+
 func TestALabelValueIsEscapedAsTheTextFormatRequires(t *testing.T) {
 	for _, row := range []struct{ name, value, want string }{
 		{"a backslash", `projects/1/secrets/a\b`, `projects/1/secrets/a\\b`},

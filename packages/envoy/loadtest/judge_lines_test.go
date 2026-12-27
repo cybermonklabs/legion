@@ -1,0 +1,671 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestThe5xxShareIsJudgedForEachFamilyKindAndEachRouteOverAThousandADay: the comments family's
+// writes answer 5 of 1,000 requests 5xx, over 1 in 1,000, while its 100,000 reads answer none, so
+// the family together (5 in 101,000) would pass. The judge holds the writes apart and fails them,
+// passes the reads, and holds the write route of more than 1,000 a day alone too; a route of 1,000
+// a day gets no 5xx line of its own.
+func TestThe5xxShareIsJudgedForEachFamilyKindAndEachRouteOverAThousandADay(t *testing.T) {
+	t.Parallel()
+	const comments = "/api/v1/issues/{key}/comments"
+	delta := map[string]float64{}
+	httpObs(delta, "GET", comments, "2xx", slices.Repeat([]float64{0.1}, 100_000)...)
+	httpObs(delta, "POST", comments, "2xx", slices.Repeat([]float64{0.1}, 995)...)
+	httpObs(delta, "POST", comments, "5xx", slices.Repeat([]float64{0.1}, 5)...)
+	ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta},
+		Families:   []routeClass{{familyComments, kindRead}, {familyComments, kindWrite}},
+		RouteDaily: map[string]int64{"POST " + comments: 28_530, "GET " + comments: 1000}})
+	for id, want := range map[string]measureState{
+		"family.comments.write.5xx_rate":                    measureFail,
+		"family.comments.read.5xx_rate":                     measurePass,
+		"route.POST /api/v1/issues/{key}/comments.5xx_rate": measureFail,
+	} {
+		if m := measureByID(t, ms, id); m.State != want || !m.Gated {
+			t.Errorf("%s is %s (gated %t), want a gated %s", id, m.State, m.Gated, want)
+		}
+	}
+	if hasMeasure(ms, "route.GET /api/v1/issues/{key}/comments.5xx_rate") {
+		t.Error("a route of 1,000 a day has a 5xx line of its own")
+	}
+}
+
+// TestTheMeasuresOfAnEntryTheReplaySentShortAreUnmeasured: an entry the replay sent under 95% of
+// its offer leaves every measure over its route's series unmeasured, naming it: its family and
+// kind's, its route's and the global 5xx share; a family of no short entry is judged. judge-input
+// takes the short entries from summary.json's unmeasured_entries and refuses one its plan lacks.
+func TestTheMeasuresOfAnEntryTheReplaySentShortAreUnmeasured(t *testing.T) {
+	t.Parallel()
+	const comments = "/api/v1/issues/{key}/comments"
+	delta := map[string]float64{}
+	httpObs(delta, "GET", comments, "2xx", slices.Repeat([]float64{0.1}, 1000)...)
+	httpObs(delta, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 1000)...)
+	short := shortEntry{Entry: "GET " + comments, Method: "GET", Route: comments, Offered: 100, Sent: 80}
+	ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta},
+		Families:     []routeClass{{familyComments, kindRead}, {familyIssueRead, kindRead}},
+		RouteDaily:   map[string]int64{"GET " + comments: 5000},
+		ShortEntries: []shortEntry{short}})
+	for _, id := range []string{"family.comments.read.p95", "family.comments.read.p99", "family.comments.read.5xx_rate",
+		"route.GET /api/v1/issues/{key}/comments.p95", "route.GET /api/v1/issues/{key}/comments.5xx_rate", measureErrorsAll5xx} {
+		if m := measureByID(t, ms, id); m.State != measureUnmeasured || !strings.Contains(m.Reason, "sent 80 of 100") {
+			t.Errorf("%s is %s (%q), want unmeasured naming the short entry", id, m.State, m.Reason)
+		}
+	}
+	if s := measureStateOf(t, ms, "family.issue-read.read.p95"); s != measurePass {
+		t.Errorf("a family of no short entry is %s, want a pass", s)
+	}
+
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, "summary.json", summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}, UnmeasuredEntries: []string{issueReadPlanned.Name}}})
+	if j := readAssembledInput(t, dir); len(j.ShortEntries) != 1 || j.ShortEntries[0].Sent != issueReadPlanned.Sent || j.ShortEntries[0].Route != issueReadPlanned.Route {
+		t.Errorf("judge-input's short entries %+v, want the issue read sent %d", j.ShortEntries, issueReadPlanned.Sent)
+	}
+	writeJudgeStepJSON(t, dir, "summary.json", summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}, UnmeasuredEntries: []string{"GET /nowhere"}}})
+	if err := runJudgeInput([]string{"-step", dir}); err == nil || !strings.Contains(err.Error(), "GET /nowhere") {
+		t.Errorf("an unmeasured entry the plan lacks gave %v, want a refusal naming it", err)
+	}
+}
+
+// TestAPartTheRunRanWhoseFileIsMissingIsUnmeasured: a run whose summary.json names its parts and
+// whose step holds none of their files gives each part's lines unmeasured, naming the file: the
+// probe's, the merges driver's, the effects', the pod restarts', the GitHub fake's and the lock
+// waits', and the one line each of the layout, the rollout, the background counts, the pre-window
+// phase, the webhook sender and the stand-ins has for its file. A run that names none of them, with
+// no such file, has no line of theirs, and so no pods.restarts read as 0.
+func TestAPartTheRunRanWhoseFileIsMissingIsUnmeasured(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	for _, f := range []string{probeFile, pgStatementsFileName, podsWindowStartFile, podsWindowEndFile} {
+		if err := os.Remove(filepath.Join(dir, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeJudgeStepJSON(t, dir, "summary.json", summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}},
+		Parts: []string{partProbe, partMerges, partEffects, partPodRestarts, partGitHubFake, partPGStatements,
+			partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns}})
+	readAssembledInput(t, dir)
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := runJudgeMeasures(in)
+	for id, file := range map[string]string{
+		"probe.events.leaks":  probeFile,
+		measureHubDirtyAgeP99: mergesFile,
+		measureEffectsLost:    effectsInputFile,
+		measurePodsRestarts:   podsWindowStartFile,
+		measureFakeUnhandled:  githubFakeFile,
+		measureDBLockWaits:    pgStatementsFileName,
+		"part.layout":         layoutFileName,
+		"part.rollout":        rolloutFileName,
+		"part.background":     backgroundEndFile,
+		"part.phase":          prewindowFile,
+		"part.webhooks":       webhooksFile,
+		"part.stand_ins":      standInsFileName,
+	} {
+		m := measureByID(t, ms, id)
+		if m.State != measureUnmeasured || !strings.Contains(m.Reason, file) {
+			t.Errorf("%s is %s (%q), want unmeasured naming %s", id, m.State, m.Reason, file)
+		}
+		if m.Gated != (id != measureDBLockWaits) {
+			t.Errorf("%s is gated %t", id, m.Gated)
+		}
+	}
+
+	bare := judgeInputFixture(t)
+	for _, f := range []string{podsWindowStartFile, podsWindowEndFile, pgStatementsFileName} {
+		if err := os.Remove(filepath.Join(bare, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readAssembledInput(t, bare)
+	in, _, err = readJudgeInput(bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms = runJudgeMeasures(in)
+	for _, id := range []string{measurePodsRestarts, measureDBLockWaits} {
+		if hasMeasure(ms, id) {
+			t.Errorf("a run that names no part of its own has a %s line", id)
+		}
+	}
+}
+
+// TestTheRestartsOfTheWindowAreEachContainersRiseBetweenTheTwoListings: a container whose restart
+// count rose between the window's start and end restarted in the window, with its last run's
+// reason; one that held its count did not; a pod that started in the window counts its whole count;
+// a pod of the start gone by the end is named, not counted, and leaves the line unmeasured where no
+// container restarted, since its restarts after the start are not read.
+func TestTheRestartsOfTheWindowAreEachContainersRiseBetweenTheTwoListings(t *testing.T) {
+	t.Parallel()
+	var start, end kubePodList
+	if err := json.Unmarshal([]byte(`{"items":[
+		{"metadata":{"name":"api-a"},"status":{"containerStatuses":[{"name":"envoy-dispatch","restartCount":1},{"name":"pprof","restartCount":0}]}},
+		{"metadata":{"name":"api-b"},"status":{"containerStatuses":[{"name":"envoy-dispatch","restartCount":0}]}},
+		{"metadata":{"name":"old"},"status":{"containerStatuses":[{"name":"envoy-dispatch","restartCount":0}]}}]}`), &start); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"items":[
+		{"metadata":{"name":"api-a"},"status":{"containerStatuses":[{"name":"envoy-dispatch","restartCount":3,"lastState":{"terminated":{"reason":"OOMKilled"}}},{"name":"pprof","restartCount":0}]}},
+		{"metadata":{"name":"api-b"},"status":{"containerStatuses":[{"name":"envoy-dispatch","restartCount":0}]}},
+		{"metadata":{"name":"new"},"status":{"containerStatuses":[{"name":"envoy-dispatch","restartCount":1,"lastState":{"terminated":{"reason":"Error"}}}]}}]}`), &end); err != nil {
+		t.Fatal(err)
+	}
+	r := podRestartsOf(start, end)
+	want := []containerRestart{{Pod: "api-a", Container: "envoy-dispatch", Restarts: 2, Reason: oomKilledReason}, {Pod: "new", Container: "envoy-dispatch", Restarts: 1, Reason: "Error"}}
+	if r.Restarts != 3 || !slices.Equal(r.Containers, want) || !slices.Equal(r.Gone, []string{"old"}) {
+		t.Errorf("restarts %+v, want 3 in %+v and old gone", r, want)
+	}
+	if m := r.measure(); m.State != measureFail || !strings.Contains(m.Reason, "OOMKilled") || !strings.Contains(m.Reason, "old") {
+		t.Errorf("pods.restarts %+v, want a fail naming the OOM kill and the gone pod", m)
+	}
+	kept := kubePodList{Items: start.Items[:2]}
+	gone := podRestartsOf(start, kept)
+	if m := gone.measure(); m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, "old") {
+		t.Errorf("pods.restarts of no restart beside the gone pod old is %+v, want unmeasured naming it", m)
+	}
+	if m := podRestartsOf(start, start).measure(); m.State != measurePass || m.Value == nil || *m.Value != 0 {
+		t.Errorf("pods.restarts of two equal listings is %+v, want a pass at 0", m)
+	}
+}
+
+// TestOnePodListingAloneLeavesTheRestartsUnmeasured: a step that holds the pods at one end of the
+// window and not the other is judged, its pods.restarts one line, unmeasured, naming the listing it
+// lacks, whether or not the run named its pod_restarts part.
+func TestOnePodListingAloneLeavesTheRestartsUnmeasured(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []string{podsWindowStartFile, podsWindowEndFile} {
+		for _, parts := range [][]string{nil, {partPodRestarts}} {
+			dir := judgeInputFixture(t)
+			if err := os.Remove(filepath.Join(dir, missing)); err != nil {
+				t.Fatal(err)
+			}
+			writeJudgeStepJSON(t, dir, "summary.json", summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}}, Parts: parts})
+			readAssembledInput(t, dir)
+			in, _, err := readJudgeInput(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var lines []measure
+			for _, m := range runJudgeMeasures(in) {
+				if m.ID == measurePodsRestarts {
+					lines = append(lines, m)
+				}
+			}
+			if len(lines) != 1 || lines[0].State != measureUnmeasured || !lines[0].Gated || !strings.Contains(lines[0].Reason, missing) {
+				t.Errorf("a step without %s (parts %v) has the pods.restarts lines %+v, want one gated line unmeasured naming it", missing, parts, lines)
+			}
+		}
+	}
+}
+
+// TestTheJudgesExitStatusTellsAVerdictFromAJudgeThatJudgedNothing: loadgen judge exits 1 for a
+// failed gated measure and 2 for an unmeasured one, and 3 for a step it cannot read and 4 for a
+// flag it refuses, so no status of a judge that judged nothing reads as a verdict.
+func TestTheJudgesExitStatusTellsAVerdictFromAJudgeThatJudgedNothing(t *testing.T) {
+	t.Parallel()
+	step := func(in judgeInputJSON) string {
+		dir := t.TempDir()
+		writeJudgeStepJSON(t, dir, judgeInputFile, in)
+		return dir
+	}
+	failed := step(judgeInputJSON{Window: windowSeries{Delta: map[string]float64{}}, Restarts: &podRestarts{Restarts: 1}})
+	unmeasured := step(judgeInputJSON{Window: windowSeries{Delta: map[string]float64{}}, Restarts: &podRestarts{},
+		Unwritten: unwrittenPartLines(partEffects, "no effects.json")})
+	for _, c := range []struct {
+		name string
+		args []string
+		want int
+	}{
+		{"a failed measure", []string{"judge", "-step", failed}, exitFailed},
+		{"an unmeasured measure", []string{"judge", "-step", unmeasured}, exitUnmeasured},
+		{"a step with no judge input", []string{"judge", "-step", t.TempDir()}, exitJudgeInputError},
+		{"no -step", []string{"judge"}, exitJudgeUsage},
+		{"an unknown flag", []string{"judge", "-nosuch"}, exitJudgeUsage},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code, _ := runLoadgen(c.args, &stdout, &stderr); code != c.want {
+			t.Errorf("%s: loadgen judge exits %d, want %d (stderr %q)", c.name, code, c.want, &stderr)
+		}
+	}
+}
+
+// TestTheLiveSessionsAreTheListenersAtTheWindowsEnd: the load lines read the sessions the
+// listener lists at the window's end, not the registrations the run made, and a run that could not
+// read them has its live-sessions lines unmeasured with the reason, never a count, beside the
+// reason of a loadgen pr-subscribers record that cannot say how many of its sessions it held.
+func TestTheLiveSessionsAreTheListenersAtTheWindowsEnd(t *testing.T) {
+	t.Parallel()
+	sum := summary{Mix: &mixRecord{Sessions: 23_000}, Sessions: sessionsSummary{Registered: 30_000, ActiveAtWindowEnd: new(int64(22_000))}}
+	f := loadFactsOf(metaFile{}, sum, mixDocument{}, winStart, winStart.Add(time.Hour))
+	if f.SessionsHeld == nil || *f.SessionsHeld != 22_000 {
+		t.Errorf("sessions held %v, want the listener's 22,000, not the 30,000 registrations", shown(f.SessionsHeld))
+	}
+	sum.Sessions.ActiveAtWindowEnd, sum.Sessions.ActiveError = nil, "GET listener/metrics: connection refused"
+	ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Load: loadFactsOf(metaFile{}, sum, mixDocument{}, winStart, winStart.Add(time.Hour)), Floors: floorsTenfold})
+	for _, id := range []string{measureLoadLiveSessions, measureLoadSessionsScheduled} {
+		if m := measureByID(t, ms, id); m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, "connection refused") {
+			t.Errorf("%s with no reading is %+v, want unmeasured with the reason", id, m)
+		}
+	}
+	unread := loadFactsOf(metaFile{}, sum, mixDocument{}, winStart, winStart.Add(time.Hour))
+	unread.Subscribers, unread.SubscribersReason = prSubscribersHeld(prSubscribersRecord{Sessions: make([]prSubscriberRecord, 740)}, winStart.Add(time.Hour))
+	ms = runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Load: unread, Floors: floorsTenfold})
+	for _, id := range []string{measureLoadLiveSessions, measureLoadSessionsScheduled} {
+		m := measureByID(t, ms, id)
+		for _, want := range []string{"connection refused", "holds no end of loadgen pr-subscribers"} {
+			if m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, want) {
+				t.Errorf("%s with no reading and a subscribers record of no end is %+v, want unmeasured saying %q", id, m, want)
+			}
+		}
+	}
+}
+
+// TestTheLiveSessionsLeaveOutThePullRequestSubscribers: loadgen pr-subscribers' sessions are no
+// session of the mix, whose population stands for production's whole, so a step whose record says
+// it held N sessions to the window's end judges both live-sessions lines on the listener's count
+// less N, each reason giving the count, N and the result; a step with no subscribers judges the
+// listener's count. A record that cannot say how many it held at the window's end (a heartbeat the
+// listener refused) and a run that ran the part with no record leave both lines unmeasured, saying
+// why, never a count.
+func TestTheLiveSessionsLeaveOutThePullRequestSubscribers(t *testing.T) {
+	t.Parallel()
+	judge := func(t *testing.T, parts []string, rec *prSubscribersRecord) (measure, measure) {
+		t.Helper()
+		dir := judgeInputFixture(t)
+		writeJudgeStepJSON(t, dir, "summary.json", summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}, Sessions: 23_000},
+			Sessions: sessionsSummary{ActiveAtWindowEnd: new(int64(23_740))}, Parts: parts})
+		if rec != nil {
+			writeJudgeStepJSON(t, dir, prSubscribersFile, *rec)
+		}
+		readAssembledInput(t, dir)
+		in, _, err := readJudgeInput(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms := runJudgeMeasures(in)
+		return measureByID(t, ms, measureLoadLiveSessions), measureByID(t, ms, measureLoadSessionsScheduled)
+	}
+	ended := winStart.Add(24 * time.Hour)
+	held := prSubscribersRecord{PullRequests: 2400, Sessions: make([]prSubscriberRecord, 740), Ended: &ended,
+		Delivery: &sessionDeliverySummary{ConsumerSessions: 740}}
+	live, share := judge(t, []string{partPRSubscribers}, &held)
+	if live.Value == nil || *live.Value != 23_000 || share.Value == nil || *share.Value != 1 {
+		t.Errorf("with 740 subscribers held of the listener's 23,740 the lines are %s and %s, want 23,000 and 1", fmtFloatPtr(live.Value), fmtFloatPtr(share.Value))
+	}
+	for _, m := range []measure{live, share} {
+		for _, want := range []string{"23000", "the listener's 23740 live sessions", "less the 740 of loadgen pr-subscribers"} {
+			if !strings.Contains(m.Reason, want) {
+				t.Errorf("%s's reason %q does not say %q", m.ID, m.Reason, want)
+			}
+		}
+	}
+	if live, _ := judge(t, nil, nil); live.Value == nil || *live.Value != 23_740 {
+		t.Errorf("with no subscribers the live sessions are %s, want the listener's 23,740", fmtFloatPtr(live.Value))
+	}
+	refused := held
+	refused.HeartbeatErrors = 3
+	for name, c := range map[string]struct {
+		rec  *prSubscribersRecord
+		want string
+	}{
+		"a refused heartbeat": {&refused, "refused 3 of loadgen pr-subscribers' heartbeats"},
+		"no record":           {nil, "the step holds no " + prSubscribersFile},
+	} {
+		live, share := judge(t, []string{partPRSubscribers}, c.rec)
+		for _, m := range []measure{live, share} {
+			if m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, c.want) {
+				t.Errorf("%s: %s is %+v, want unmeasured saying %q", name, m.ID, m, c.want)
+			}
+		}
+	}
+}
+
+// TestTheCycleLineOfARunWithNoLinkIsReportedUngated: the replay sends no blocked_by write, so a run
+// with no link reports effects.cross_project_cycles ungated with its reason, and a run with a
+// cross-project cycle fails it gated; loadgen effects prints a line with no value without failing
+// on it.
+func TestTheCycleLineOfARunWithNoLinkIsReportedUngated(t *testing.T) {
+	t.Parallel()
+	none := measureByID(t, evaluateEffects(effectsInput{Writes: []effectsWrite{{Kind: "comment", DBCount: 1}}}), measureEffectsCycles)
+	if none.Gated || none.State != measureUnmeasured || !strings.Contains(none.Reason, "blocked_by") {
+		t.Errorf("no link: %+v, want an ungated unmeasured line naming blocked_by", none)
+	}
+	cycle := []effectsLink{{FromProject: "A", FromKey: "A-1", ToProject: "B", ToKey: "B-1"}, {FromProject: "B", FromKey: "B-1", ToProject: "A", ToKey: "A-1"}}
+	if m := measureByID(t, evaluateEffects(effectsInput{Links: cycle}), measureEffectsCycles); !m.Gated || m.State != measureFail {
+		t.Errorf("a cross-project cycle: %+v, want a gated fail", m)
+	}
+	dir := t.TempDir()
+	writeJudgeStepJSON(t, dir, effectsInputFile, effectsInput{Writes: []effectsWrite{{Kind: "comment", DBCount: 1}}})
+	if err := runEffects([]string{"-step", dir}); err == nil || !strings.Contains(err.Error(), measureEffectsGaps) {
+		t.Errorf("loadgen effects on a run with no issue created answered %v, want the unmeasured gated lines named", err)
+	}
+}
+
+// TestTheResultsFamilyIsJudgedOverBothRoutes: one observation over the p95 or the p99 limit on
+// either results route alone fails the family's measure, so the family is not judged on one route.
+func TestTheResultsFamilyIsJudgedOverBothRoutes(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		id, route string
+		from, to  float64
+	}{
+		{measureResultsP95, resultsV1, 0.3, 0.5}, {measureResultsP95, resultsV2, 0.3, 0.5},
+		{measureResultsP99, resultsV1, 1, 2.5}, {measureResultsP99, resultsV2, 1, 2.5},
+	} {
+		delta := resultsWindow()
+		moveObs(delta, "GET", c.route, "2xx", c.from, "2xx", c.to)
+		if s := measureStateOf(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, ResultsMix: true}), c.id); s != measureFail {
+			t.Errorf("one observation of %s over %s's limit: %s is %s, want a fail", c.route, c.id, c.id, s)
+		}
+	}
+}
+
+// TestTheHubStoreLinesGiveEachClaimsPeakReportedNotGated: a run that ran its hub_store part has one
+// reported line for each hub pod, its claim's peak use in GiB against the store watch's 80% of the
+// claim, with the claim, the peak's time and the claim's sizing from the run's inputs in its
+// reason; a pod no read reached is unmeasured, naming its failed reads; a step without
+// hub-store.json has each pod's line unmeasured, naming the file; and no line of them decides the
+// verdict.
+func TestTheHubStoreLinesGiveEachClaimsPeakReportedNotGated(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, "summary.json", summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}}, Parts: []string{partHubStore}})
+	size, under, over := int64(122406567936), int64(85684596736), int64(97925255168)
+	writeJudgeStepJSON(t, dir, hubStoreFile, hubStoreRecord{StopPct: 80, PollSeconds: 20, Sizing: &hubStoreSizing{WriteBytesPerSecond: 1351454,
+		RateMultiple: 10, BackgroundMultiple: 10, PhaseSeconds: 3600, WarmupSeconds: 30, WindowSeconds: 3600, NeedBytes: 97710124200, ClaimBytes: size}, Pods: []hubStorePod{
+		{Pod: "nats-0", SizeBytes: &size, PeakUsedBytes: &under, PeakAt: "2026-12-20T10:00:00Z", Readings: 400},
+		{Pod: "nats-1", SizeBytes: &size, PeakUsedBytes: &over, PeakAt: "2026-12-20T11:00:00Z", Readings: 400},
+		{Pod: "nats-2", Errors: 400, LastError: "df of /data in nats-2 failed (exit 1): container not found"},
+	}})
+	readAssembledInput(t, dir)
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := runJudgeMeasures(in)
+	for _, c := range []struct {
+		pod    string
+		state  measureState
+		value  string
+		reason []string
+	}{
+		{"nats-0", measurePass, "79.80", []string{"peak 79.8 GiB of the 114.0 GiB claim (70.0%) at 2026-12-20T10:00:00Z", "80%",
+			"the claim, 114 GiB, was sized for the run's writes, 1351454 B/s × (10 × (30 + 3600 s) + 10 × 3600 s of pre-window phase) = 91.0 GiB"}},
+		{"nats-1", measureFail, "91.20", []string{"peak 91.2 GiB of the 114.0 GiB claim (80.0%) at 2026-12-20T11:00:00Z"}},
+		{"nats-2", measureUnmeasured, "", []string{"no reading of nats-2's data volume", "400 reads failed", "container not found"}},
+	} {
+		m := measureByID(t, ms, "nats.store."+c.pod+".peak")
+		if m.Gated || m.State != c.state || m.Unit != unitGiB {
+			t.Errorf("%s's line is %+v, want reported (not gated), %s, in GiB", c.pod, m, c.state)
+		}
+		if got := fmtFloatPtr(m.Value); c.value != "" && (m.Value == nil || strconv.FormatFloat(*m.Value, 'f', 2, 64) != c.value) {
+			t.Errorf("%s's peak is %s GiB, want %s", c.pod, got, c.value)
+		}
+		if c.value != "" && (m.Limit == nil || strconv.FormatFloat(*m.Limit, 'f', 2, 64) != "91.20") {
+			t.Errorf("%s's limit is %s, want 80%% of its 114 GiB claim, 91.20 GiB", c.pod, fmtFloatPtr(m.Limit))
+		}
+		for _, want := range c.reason {
+			if !strings.Contains(m.Reason, want) {
+				t.Errorf("%s's reason %q does not say %q", c.pod, m.Reason, want)
+			}
+		}
+	}
+	if _, named := reportExit(ms); slices.ContainsFunc(named, func(id string) bool { return strings.HasPrefix(id, "nats.store.") }) {
+		t.Errorf("the verdict names a hub store line: %v", named)
+	}
+
+	if err := os.Remove(filepath.Join(dir, hubStoreFile)); err != nil {
+		t.Fatal(err)
+	}
+	readAssembledInput(t, dir)
+	if in, _, err = readJudgeInput(dir); err != nil {
+		t.Fatal(err)
+	}
+	ms = runJudgeMeasures(in)
+	for _, pod := range hubStorePods {
+		m := measureByID(t, ms, "nats.store."+pod+".peak")
+		if m.Gated || m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, hubStoreFile) {
+			t.Errorf("with no %s, %s's line is %+v, want reported unmeasured naming the file", hubStoreFile, pod, m)
+		}
+	}
+}
+
+// The bus_stream part's line, reported, names the run's bus stream, its allow_batched and how it was
+// set, its allow_atomic and its dispatch.stream-generation metadata as the copy's NATS gave them:
+// each as the stream info holds it, and absent, never false, where it holds none; allow_batched
+// "set by the run's setup" where bus-stream.json says up --bus-allow-batched set it
+// (allow_batched_set_by_setup), "as made" otherwise, true included. A step without
+// bus-stream.json has the line unmeasured, naming the file.
+func TestTheBusStreamLineNamesAllowBatchedAndHowItWasSet(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}}, Parts: []string{partBusStream}})
+	line := func(raw string) measure {
+		t.Helper()
+		_ = os.Remove(filepath.Join(dir, busStreamFile))
+		if raw != "" {
+			if err := os.WriteFile(filepath.Join(dir, busStreamFile), []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		readAssembledInput(t, dir)
+		in, _, err := readJudgeInput(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms := runJudgeMeasures(in)
+		if _, named := reportExit(ms); slices.Contains(named, measureBusStream) {
+			t.Errorf("the verdict names the bus stream line: %v", named)
+		}
+		return measureByID(t, ms, measureBusStream)
+	}
+	const of = "the bus stream ENVOY_NOTIFICATIONS as the copy's NATS gave it once the copy was up: "
+	for _, c := range []struct{ raw, want string }{
+		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":true,"metadata":{"dispatch.stream-generation":"9","_nats.ver":"2.15.4"}},"state":{"messages":4},"allow_batched_set_by_setup":true}`,
+			of + "allow_batched true, set by the run's setup; allow_atomic absent; dispatch.stream-generation 9"},
+		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":true,"allow_atomic":false,"metadata":{"dispatch.stream-generation":"9"}},"state":{"messages":4}}`,
+			of + "allow_batched true, as made; allow_atomic false; dispatch.stream-generation 9"},
+		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":false,"allow_atomic":true,"metadata":{"dispatch.stream-generation":"9"}},"state":{"messages":4}}`,
+			of + "allow_batched false, as made; allow_atomic true; dispatch.stream-generation 9"},
+		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3},"state":{"messages":4}}`,
+			of + "allow_batched absent, as made; allow_atomic absent; dispatch.stream-generation absent"},
+	} {
+		if m := line(c.raw); m.Gated || m.State != measurePass || m.Reason != c.want {
+			t.Errorf("from %s the line is %+v, want reported: %q", c.raw, m, c.want)
+		}
+	}
+	if m := line(""); m.Gated || m.State != measureUnmeasured || !strings.Contains(m.Reason, busStreamFile) {
+		t.Errorf("with no %s the line is %+v, want reported unmeasured naming the file", busStreamFile, m)
+	}
+}
+
+func ciLaneLine(t *testing.T, dir, raw string) (measure, []string) {
+	t.Helper()
+	_ = os.Remove(filepath.Join(dir, ciLaneFile))
+	if raw != "" {
+		if err := os.WriteFile(filepath.Join(dir, ciLaneFile), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readAssembledInput(t, dir)
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := runJudgeMeasures(in)
+	_, named := reportExit(ms)
+	return measureByID(t, ms, measureCILaneMode), named
+}
+
+func ciLaneFixture(t *testing.T) string {
+	t.Helper()
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}}, Parts: []string{partCILane}})
+	return dir
+}
+
+const (
+	ciLaneWindowServing  = `"window":{"at":"2026-12-24T10:30:00Z","mode":"serving","check_runs":true}`
+	ciLaneMain           = "8badd79155ba78e2fa01a3d4a4b10ad1c3a7d75b"
+	ciLaneBackfillCommit = "e3ca0b8513e3ca0b8513e3ca0b8513e3ca0b8513"
+	ciLaneHead           = "fae26a71d2fae26a71d2fae26a71d2fae26a71d2"
+	ciLaneBackfillJSON   = `"backfill":{"started_at":"2026-12-24T09:12:00Z","ended_at":"2026-12-24T10:02:30Z","heads_listed":1300,"heads_written":1234,"objects_published":5678,` +
+		`"last_line":"ci-backfill: started 2026-12-24T09:12:00Z","spacing":"50ms","fake_core_limit":250000,"fake_core_limit_after":15000,` +
+		`"commit":"` + ciLaneBackfillCommit + `","image":"ghcr.io/cybermonklabs/legion/envoy@sha256:bb","pod":"ci-backfill","measured_commit":"` + ciLaneMain + `","head":"` + ciLaneHead + `"}`
+)
+
+func TestTheCILaneLineNamesTheModeTheSwitchAndTheBackfill(t *testing.T) {
+	t.Parallel()
+	dir := ciLaneFixture(t)
+	line := func(raw string) measure {
+		t.Helper()
+		m, named := ciLaneLine(t, dir, raw)
+		if slices.Contains(named, measureCILaneMode) {
+			t.Errorf("the verdict names the CI lane line: %v", named)
+		}
+		return m
+	}
+	const why = "--ci-lane serve, and the copy serves the CI lane as restored, from its latest control, generation 3"
+	switched := `{"copied":{"generation":3,"op":"activate","serving":true},"switched":true,"why":"` + why + `","suspended":4,"activated":5,`
+	fromBackfill := "envoy-dispatch of backfill commit " + ciLaneBackfillCommit + " (image ghcr.io/cybermonklabs/legion/envoy@sha256:bb), the measured build's commit " + ciLaneMain +
+		" plus head " + ciLaneHead + "'s spacing hook, in a pod of its own, ci-backfill"
+	own := "the measured build's own envoy-dispatch (commit " + ciLaneMain + ", image ghcr.io/cybermonklabs/legion/envoy@sha256:aa) in its pod dispatch-5d9c"
+	inPod := strings.NewReplacer(`"commit":"`+ciLaneBackfillCommit, `"commit":"`+ciLaneMain, "envoy@sha256:bb", "envoy@sha256:aa", `"pod":"ci-backfill"`, `"pod":"dispatch-5d9c"`,
+		`,"head":"`+ciLaneHead+`"`, "").Replace(ciLaneBackfillJSON)
+	for _, c := range []struct{ backfill, build string }{{ciLaneBackfillJSON, fromBackfill}, {inPod, own}} {
+		m := line(switched + c.backfill + `,` + ciLaneWindowServing + `}`)
+		want := "serving at the window (2026-12-24T10:30:00Z); the run switched it (" + why + "): suspended the copy's activation at generation 4, " +
+			"activated generation 5, ran the full backfill from 2026-12-24T09:12:00Z to 2026-12-24T10:02:30Z (50m30s, counted in run.ready_to_start_hours) with " + c.build + ", " +
+			"each installation's calls at least 50ms apart against the GitHub fake's core rate limit of 250000 (15000 again after it), " +
+			"which wrote 1234 heads of the 1300 it listed (5678 objects published), and served it"
+		if m.Gated || m.State != measurePass || m.Reason != want || m.Value == nil || *m.Value != 1234 || m.Unit != unitCount {
+			t.Errorf("from a run that switched the lane the line is %+v, want reported, its value the 1234 heads written: %q", m, want)
+		}
+	}
+	for _, c := range []struct{ raw, want string }{
+		{`{"copied":{"generation":3,"op":"activate","serving":false},"switched":false,"window":{"at":"2026-12-24T10:30:00Z","mode":"legacy","check_runs":false}}`,
+			"legacy at the window (2026-12-24T10:30:00Z); the run did not switch it: the copy's latest control as restored is generation 3 (activate), serving false"},
+		{`{"copied":null,"switched":false,"window":{"at":"2026-12-24T10:30:00Z","mode":"legacy","check_runs":null}}`,
+			"legacy at the window (2026-12-24T10:30:00Z); the run did not switch it: the build holds no CI lane (no ci_lane_serving), so its results routes read GitHub"},
+	} {
+		if m := line(c.raw); m.Gated || m.State != measurePass || m.Reason != c.want || m.Value != nil {
+			t.Errorf("from %s the line is %+v, want reported with no value: %q", c.raw, m, c.want)
+		}
+	}
+	for _, c := range []struct{ raw, want string }{
+		{"", ciLaneFile},
+		{`{"copied":null,"switched":false}`, "holds no read of the lane as the window opened"},
+		{`{"copied":null,"switched":true,"why":"--ci-lane serve","activated":1,` + ciLaneWindowServing + `}`, "holds no reason, activation or backfill with its start and end"},
+		{`{"copied":null,"switched":true,"why":"--ci-lane serve","activated":1,` + strings.Replace(ciLaneBackfillJSON, `"spacing":"50ms",`, "", 1) + `,` + ciLaneWindowServing + `}`,
+			"holds no spacing of the backfill's calls or no core rate limit the GitHub fake answered during and after it"},
+		{`{"copied":null,"switched":true,"why":"--ci-lane serve","activated":1,` + strings.Replace(ciLaneBackfillJSON, `"fake_core_limit":250000,`, "", 1) + `,` + ciLaneWindowServing + `}`,
+			"holds no spacing of the backfill's calls or no core rate limit the GitHub fake answered during and after it"},
+		{`{"copied":null,"switched":true,"why":"--ci-lane serve","activated":1,` + strings.Replace(ciLaneBackfillJSON, `"pod":"ci-backfill",`, "", 1) + `,` + ciLaneWindowServing + `}`,
+			"names no commit, image or pod of the backfill's envoy-dispatch, or no commit of the measured build"},
+		{`{"copied":null,"switched":true,"why":"--ci-lane serve","activated":1,` + strings.Replace(ciLaneBackfillJSON, `,"head":"`+ciLaneHead+`"`, "", 1) + `,` + ciLaneWindowServing + `}`,
+			"names no head whose spacing hook that commit carries"},
+		{`{"copied":null,"switched":false,"window":{"at":"2026-12-24T10:30:00Z","mode":"event"}}`, `"event", neither legacy nor serving`},
+	} {
+		if m := line(c.raw); m.Gated || m.State != measureUnmeasured || !strings.Contains(m.Reason, c.want) {
+			t.Errorf("from %q the line is %+v, want reported unmeasured saying %q", c.raw, m, c.want)
+		}
+	}
+}
+
+// TestTheCILaneLineFailsAWindowModeTheSetupDidNotChoose: a run whose setup switched the lane to
+// serving and whose window read legacy, or whose setup left it legacy and whose window read serving,
+// measured another mode than it set up, so the line fails and the verdict names it.
+func TestTheCILaneLineFailsAWindowModeTheSetupDidNotChoose(t *testing.T) {
+	t.Parallel()
+	dir := ciLaneFixture(t)
+	for _, c := range []struct{ raw, want string }{
+		{`{"copied":{"generation":2,"op":"suspend","serving":false},"switched":true,"why":"--ci-lane serve","activated":3,` + ciLaneBackfillJSON +
+			`,"window":{"at":"2026-12-24T10:30:00Z","mode":"legacy","check_runs":true}}`,
+			"legacy at the window (2026-12-24T10:30:00Z), and the run's setup left the lane serving (switched true): the window measured another mode than the run set up"},
+		{`{"copied":{"generation":2,"op":"suspend","serving":false},"switched":false,` + ciLaneWindowServing + `}`,
+			"serving at the window (2026-12-24T10:30:00Z), and the run's setup left the lane legacy (switched false): the window measured another mode than the run set up"},
+	} {
+		m, named := ciLaneLine(t, dir, c.raw)
+		if !m.Gated || m.State != measureFail || m.Reason != c.want || !slices.Contains(named, measureCILaneMode) {
+			t.Errorf("from %s the line is %+v (verdict naming %v), want failed and gated, the verdict naming it: %q", c.raw, m, named, c.want)
+		}
+	}
+}
+
+func TestUnreadEvidenceProducesNamedLines(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		part, file, id, raw string
+	}{
+		{partPodRestarts, podsWindowEndFile, measurePodsRestarts, `{"items":`},
+		{partPGStatements, pgStatementsFileName, measureDBLockWaits, `{"statements":[]}`},
+		{partProbe, probeFile, "probe.events.leaks", `[]`},
+		{partEffects, effectsInputFile, measureEffectsLost, `{"broken":`},
+		{partMerges, mergesFile, measureHubMergesUnacked, `{"broken":`},
+		{partGitHubFake, githubFakeFile, measureFakeUnhandled, `{"broken":`},
+		{partLayout, layoutFileName, "part.layout", `{"broken":`},
+		{partRollout, rolloutFileName, "part.rollout", `{}`},
+		{partBackground, backgroundStartFile, "part.background", `{"phase":"start","multiple":1,"loops":[]}`},
+		{partWebhooks, webhooksFile, "part.webhooks", `{}`},
+		{partRollout, rolloutFileName, "part.rollout", `{"broken":`},
+		{partBackground, backgroundStartFile, "part.background", `{"broken":`},
+		{partPhase, prewindowFile, "part.phase", `{"broken":`},
+		{partWebhooks, webhooksFile, "part.webhooks", `{"broken":`},
+		{partStandIns, standInsFileName, "part.stand_ins", `{"broken":`},
+		{partBusStream, busStreamFile, measureBusStream, `{"broken":`},
+		{partBusStream, busStreamFile, measureBusStream, `{"state":{"messages":4}}`},
+		{partCILane, ciLaneFile, measureCILaneMode, `{"broken":`},
+	} {
+		t.Run(c.part, func(t *testing.T) {
+			dir := judgeInputFixture(t)
+			if err := os.WriteFile(filepath.Join(dir, c.file), []byte(c.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writeJudgeStepJSON(t, dir, summaryFileName, summary{Parts: []string{c.part}})
+			readAssembledInput(t, dir)
+			in, _, err := readJudgeInput(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := measureByID(t, runJudgeMeasures(in), c.id)
+			if m.State != measureUnmeasured || !strings.Contains(m.Reason, c.file) {
+				t.Errorf("%s from %s is %+v, want unmeasured naming the unread file", c.id, c.file, m)
+			}
+		})
+	}
+}
+
+func TestAnUnreadStandInDoesNotHideOtherStandIns(t *testing.T) {
+	t.Parallel()
+	for _, broken := range []string{
+		`"not a stand-in"`,
+		`{"answer_time":"fallback","latency":"1s","why":"no sample","served":{"alive":true,"answered":5,"refused":0}}`,
+		`{"answer_time":"fallback","latency":"1s","why":"no sample","served":{"alive":true,"answered":"five","refused":0,"abandoned":0,"failed_publishes":0}}`,
+	} {
+		dir := judgeInputFixture(t)
+		raw := `{"unread":` + broken + `,"other":{"answer_time":"fallback","latency":"1s","why":"no sample","served":{"alive":true,"answered":5,"refused":0,"abandoned":0,"failed_publishes":0}}}`
+		if err := os.WriteFile(filepath.Join(dir, standInsFileName), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		j := readAssembledInput(t, dir)
+		ms := standInMeasures(judgeInput{StandIns: j.StandIns})
+		if m := measureByID(t, ms, "standin.unread.served"); m.State != measureUnmeasured {
+			t.Errorf("the unread stand-in is %+v, want unmeasured", m)
+		}
+		if m := measureByID(t, ms, "standin.other.served"); m.State != measurePass {
+			t.Errorf("the other stand-in is %+v, want pass", m)
+		}
+	}
+}

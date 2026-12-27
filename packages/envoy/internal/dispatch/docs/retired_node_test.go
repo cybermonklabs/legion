@@ -38,7 +38,7 @@ func TestARetiredDocumentsNodeStaysGoneThroughTheDecisionsStep(t *testing.T) {
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, document, DecisionStepActor, "Its sections are decisions of the spec now."); err != nil {
+	if _, err := RetireDocument(ctx, tx, testRetirements, document, DecisionStepActor, "Its sections are decisions of the spec now."); err != nil {
 		t.Fatalf("retire the decisions document: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -203,6 +204,19 @@ func (startup *startupState) configureRuntime() {
 	ciphertoken.RegisterGauges(met, "envoy_dispatch", "this process", func() *ciphertoken.Verifier { return brokerTokens })
 
 	built.Metrics = met
+	database.Pool.ObserveAcquires(met)
+	liveDelivery := events.NewLiveDelivery(met, clock.Real())
+	broker.TimeDelivery(liveDelivery)
+	stamps, stopStamps := context.WithCancel(context.Background())
+	sender := &commitStampSender{pool: database.Pool}
+	var stamping sync.WaitGroup
+	stamping.Go(func() { commitStampListener(liveDelivery, database.Pool).Run(stamps) })
+	stamping.Go(func() { liveDelivery.SendCommits(stamps, sender.send) })
+	stopCommitStamps := func() {
+		stopStamps()
+		stamping.Wait()
+		sender.close()
+	}
 	shares := accesslog.NewShares(met, clock.Real())
 	built.Shares = shares
 	api.RegisterGitHubCalls(met, gitHubCalls)
@@ -215,6 +229,8 @@ func (startup *startupState) configureRuntime() {
 	startup.answersLatency = answersLatency
 	startup.serving = make(chan struct{})
 	startup.built = built
+	startup.liveDelivery = liveDelivery
+	startup.stopCommitStamps = stopCommitStamps
 	startup.shares = shares
 }
 
@@ -281,6 +297,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SearchAddedIssues = boot.SearchAddedIssues
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
+	built.TestRouteHooks = boot.TestRouteHooks
 	built.SafeDeleteHooks = boot.SafeDeleteHooks
 	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
 	built.RouteRosterTTL = boot.RouteRosterTTL
