@@ -79,14 +79,17 @@ exports_files(
 
 # keep
 exports_files(
-    ["compose-2.12.2_test.sh"],
-    visibility = ["//visibility:private"],
+    ["compose-refusal.sh"],
+    visibility = [
+        "//scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
 )
 
 # keep
 exports_files(
-    ["compose-refusal.sh"],
-    visibility = ["//scripts:__pkg__"],
+    ["compose-2.12.2_test.sh"],
+    visibility = ["//visibility:private"],
 )
 
 all_files()

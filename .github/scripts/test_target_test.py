@@ -148,6 +148,14 @@ class TestTargetProof(unittest.TestCase):
         self.assertNotIn("forbidden diagnostic source opened", result.stderr)
         return result
 
+    def fake_tool(self, name, script):
+        tools = self.root / "tools"
+        tools.mkdir(exist_ok=True)
+        executable = tools / name
+        executable.write_text("#!/bin/sh\n" + script)
+        executable.chmod(0o755)
+        return str(tools) + os.pathsep + os.environ["PATH"]
+
     def prepare(self, labels=LABEL, tested_sha=None, request_id="fixture-request", succeeds=True, process=False):
         return self.command(
             "prepare", "--workflow-checkout", self.workflow,
@@ -225,13 +233,10 @@ class TestTargetProof(unittest.TestCase):
             if not converter.is_absolute():
                 workspace = Path(os.environ["TEST_SRCDIR"]) / os.environ.get("TEST_WORKSPACE", "_main") if "TEST_SRCDIR" in os.environ else HELPER.resolve().parents[2]
                 converter = workspace / converter
-            tools = self.root / "tools"
-            tools.mkdir(exist_ok=True)
-            executable = tools / "go"
-            executable.write_text('#!/bin/sh\n[ "$1 $2" = "tool test2json" ] || exit 2\nshift 2\nexec "$TEST_TARGET_TEST2JSON" "$@"\n')
-            executable.chmod(0o755)
-            self.enterContext(patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
-                                         TEST_TARGET_TEST2JSON=str(converter)))
+            path = self.fake_tool(
+                "go", '[ "$1 $2" = "tool test2json" ] || exit 2\nshift 2\nexec "$TEST_TARGET_TEST2JSON" "$@"\n'
+            )
+            self.enterContext(patch.dict(os.environ, PATH=path, TEST_TARGET_TEST2JSON=str(converter)))
         self.save_events(events)
         return events, report, graph
 
@@ -336,6 +341,80 @@ class TestTargetProof(unittest.TestCase):
             self.assertEqual(item["evidence"], "UNVERIFIED")
             self.assertEqual((self.output / item["report"]).read_bytes(), content)
         return proof
+
+    def test_only_a_commit_of_this_repository_gets_the_shared_cache(self):
+        self.prepare()
+        path = self.fake_tool(
+            "gh",
+            'case "$2" in\n'
+            '  repos/owner/repo/commits/$TESTED/branches-where-head) answer=$HEADS ;;\n'
+            '  "repos/owner/repo/compare/main...$TESTED?per_page=1") answer=$COMPARISON ;;\n'
+            "  *) exit 1 ;;\n"
+            "esac\n"
+            '[ "$answer" != refused ] || exit 1\n'
+            'echo "$answer"\n'
+        )
+        def branch(**changed):
+            return {"name": "topic", "commit": {"sha": self.tested_sha}, "protected": False} | changed
+
+        for name, heads, comparison, given in (
+            ("the head of a branch", [branch()], {"status": "diverged"}, True),
+            ("an earlier commit of main", [], {"status": "behind"}, True),
+            ("the tip of main", [], {"status": "identical"}, True),
+            ("a commit of a fork", [], {"status": "diverged"}, False),
+            ("a commit of a fork made on main", [], {"status": "ahead"}, False),
+            ("a refused question about its branches", "refused", {"status": "behind"}, None),
+            ("no answer about its branches", "", {"status": "behind"}, None),
+            ("an object in place of its branches", {"message": "moved"}, {"status": "behind"}, None),
+            ("a list of something else than branches", [None], {"status": "behind"}, None),
+            ("a branch with no name", [{"commit": {"sha": self.tested_sha}}], {"status": "behind"}, None),
+            ("a branch whose name is null", [branch(name=None)], {"status": "behind"}, None),
+            ("a branch whose name is empty", [branch(name="")], {"status": "behind"}, None),
+            ("a branch whose name is a list", [branch(name=[])], {"status": "behind"}, None),
+            ("a branch with no commit", [{"name": "topic"}], {"status": "behind"}, None),
+            ("a branch whose commit is a text", [branch(commit=self.tested_sha)], {"status": "behind"}, None),
+            ("a branch at another commit", [branch(commit={"sha": self.workflow_sha})], {"status": "behind"}, None),
+            ("a branch beside something else", [branch(), {"message": "moved"}], {"status": "behind"}, None),
+            ("a refused question about main", [], "refused", None),
+            ("no answer about main", [], "", None),
+            ("a list in place of the comparison", [], [], None),
+            ("a comparison with no status", [], {}, None),
+            ("an unknown standing against main", [], {"status": "merged"}, None),
+        ):
+            with self.subTest(name):
+                answer, decision = self.root / "github-output", self.output / "cache.json"
+                answer.write_text("")
+                decision.unlink(missing_ok=True)
+                heads, comparison = (item if isinstance(item, str) else json.dumps(item) for item in (heads, comparison))
+                with patch.dict(
+                    os.environ, PATH=path, HEADS=heads, COMPARISON=comparison,
+                    TESTED=self.tested_sha, GITHUB_REPOSITORY="owner/repo", GITHUB_OUTPUT=str(answer),
+                ):
+                    self.command("cache", "--output", self.output, succeeds=given is not None)
+                if given is None:
+                    self.assertEqual(answer.read_text(), "")
+                    self.assertFalse(decision.exists())
+                else:
+                    self.assertEqual(answer.read_text(), f"use={str(given).lower()}\n")
+                    self.assertEqual(json.loads(decision.read_text()), {"tested_sha": self.tested_sha, "shared_cache": given})
+
+    def test_the_run_asks_bazel_to_reuse_no_test_result(self):
+        self.prepare()
+        path = self.fake_tool(
+            "bazel",
+            'case "$1" in\n'
+            '  query) echo "sh_test rule $ASKED" ;;\n'
+            '  info) echo "$RECORD.testlogs" ;;\n'
+            '  test) printf "%s\\n" "$@" > "$RECORD" ;;\n'
+            "  *) exit 1 ;;\n"
+            "esac\n",
+        )
+        record = self.root / "bazel-test-arguments"
+        with patch.dict(os.environ, PATH=path, ASKED=LABEL, RECORD=str(record)):
+            self.command("run", "--tested-checkout", self.tested, "--output", self.output)
+        arguments = record.read_text().splitlines()
+        self.assertIn("--nocache_test_results", arguments)
+        self.assertEqual(arguments[-1], LABEL)
 
     def test_evidence_mode_is_retained_and_invalid_mode_keeps_raw_inputs(self):
         self.prepare()
@@ -623,16 +702,30 @@ class TestTargetProof(unittest.TestCase):
                     self.assertEqual(len(proof["report_evidence"][label]), 1)
                 self.assertTrue((self.output / "test-reports/example/proof_test/run-1-shard-1-attempt-1/go-events.jsonl").is_file())
 
-    def test_go_cases_refuse_unbound_reused_and_changed_outputs(self):
+    def test_a_reused_result_certifies_no_case_in_either_mode(self):
+        for mode in ("target-exit", "go-cases"):
+            events, files = self.request_fixture(mode)
+            next(event["testSummary"] for event in events if "testSummary" in event)["totalNumCached"] = 0
+            self.save_events(events)
+            self.collect()
+            for payload, path, value in (
+                ("testResult", ("cachedLocally",), True),
+                ("testResult", ("executionInfo", "cachedRemotely"), True),
+                ("testSummary", ("totalNumCached",), 1),
+            ):
+                with self.subTest(mode=mode, path=path):
+                    changed = json.loads(json.dumps(events))
+                    field = next(event[payload] for event in changed if payload in event)
+                    for key in path[:-1]:
+                        field = field[key]
+                    field[path[-1]] = value
+                    self.save_events(changed)
+                    self.assertIn("was reused, not executed", self.collect(succeeds=False).stderr)
+                    self.assert_refusal(files)
+
+    def test_go_cases_refuse_unbound_and_changed_outputs(self):
         events, report, graph = self.go_fixture()
         variants = []
-        for key in ("cachedLocally", "cachedRemotely"):
-            changed = json.loads(json.dumps(events))
-            if key == "cachedLocally":
-                changed[1]["testResult"][key] = True
-            else:
-                changed[1]["testResult"]["executionInfo"][key] = True
-            variants.append((key, changed, "reused"))
         changed = json.loads(json.dumps(events))
         changed[-2]["id"]["targetCompleted"]["configuration"] = {"id": "wrong-config"}
         variants.append(("configuration", changed, "configured/completed"))
@@ -969,6 +1062,8 @@ class TestTargetProof(unittest.TestCase):
             ("testSummary", ("totalRunCount",), None),
             ("testSummary", ("runCount",), "1"),
             ("testSummary", ("shardCount",), 1.5),
+            ("testSummary", ("totalNumCached",), -1),
+            ("testSummary", ("totalNumCached",), True),
             ("testResult", ("status",), ["PASSED"]),
             ("testResult", ("executionInfo", "strategy"), ["remote"]),
             ("testResult", ("executionInfo", "strategy"), None),
@@ -1004,7 +1099,7 @@ class TestTargetProof(unittest.TestCase):
             events, files = self.request_fixture(mode)
             for payload, path, value in variants:
                 duration_field = path[0] in {"testAttemptDurationMillis", "testAttemptDuration"}
-                if duration_field != (mode == "go-cases"):
+                if path[0] != "totalNumCached" and duration_field != (mode == "go-cases"):
                     continue
                 with self.subTest(evidence=mode, payload=payload, path=path, value=value):
                     changed = json.loads(json.dumps(events))
