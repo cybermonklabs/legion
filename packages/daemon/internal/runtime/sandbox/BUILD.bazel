@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
 # gazelle:build_tags e2e
@@ -11,6 +11,7 @@ go_library(
         "claude_plugins.go",
         "cleanup.go",
         "clients.go",
+        "codex.go",
         "drift.go",
         "end_reading.go",
         "gateway_class.go",
@@ -100,6 +101,18 @@ go_library(
     ],
 )
 
+POSTGRES_TESTS = [
+    "TestABuildWritesTheSlotOfAClaimWhoseRoleNamesNoAppAsOneNoClaimRunsIn",
+    "TestAKeptPodTheStoreCannotRecordStartsNoRoleUntilItCan",
+    "TestAKeptPodsStartRecordsThePodAndMarksTheNextPodOfItsVolume",
+    "TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart",
+    "TestALaunchOfAClaimWhoseRoleNamesNoAppIsRefusedNamingTheRole",
+    "TestChildIssueSuspensionKeepsItsParentRunning",
+    "TestIssueSuspensionReadmissionResumesTheRetainedSession",
+    "TestStoredPlanSlotCountDoesNotGrowRoleContainerMounts",
+    "TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey",
+]
+
 go_test(
     name = "sandbox_test",
     size = "small",  # keep
@@ -115,6 +128,7 @@ go_test(
         "claude_plugins_test.go",
         "cleanup_test.go",
         "client_rate_test.go",
+        "codex_test.go",
         "comparison_rows_test.go",
         "controller_owner_upgrade_test.go",
         "controller_test.go",
@@ -248,6 +262,10 @@ go_test(
         "workspace_read_claim_test.go",
         "workspace_work_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(POSTGRES_TESTS),
+    ],  # keep
     check = ":memory_guard_kill_retry_check",  # keep
     data = glob(["testdata/**"]) + [
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
@@ -260,9 +278,9 @@ go_test(
     env = {
         "LEGION_TEST_SANDBOX_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
     },  # keep
-    services = ["postgres"],  # keep
     shards = 4,  # keep
     tags = [
+        "cpu:4",
         "resources:memory:2100",
         "x86_64",
     ],  # keep
@@ -355,6 +373,23 @@ go_test(
         "@io_k8s_client_go//testing",
         "@io_k8s_client_go//tools/clientcmd",
         "@io_k8s_client_go//util/flowcontrol",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "sandbox_postgres_test",
+    of = "sandbox_test",
+    args = [
+        "-test.run",
+        anchored(POSTGRES_TESTS),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tools = [
+        "git",
+        "jj",
     ],
 )
 
