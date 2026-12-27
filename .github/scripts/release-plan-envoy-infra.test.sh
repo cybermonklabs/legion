@@ -19,7 +19,7 @@ export GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
 export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false
 export GIT_CONFIG_KEY_1=tag.gpgSign GIT_CONFIG_VALUE_1=false
 export GOTOOLCHAIN=local GOENV=off GOPROXY=off GOSUMDB=off GOFLAGS=-mod=readonly
-export GONOPROXY= GOPRIVATE= GOINSECURE=
+export GONOPROXY='' GOPRIVATE='' GOINSECURE=''
 unset GOWORK
 mkdir "$work/bin"
 cat > "$work/bin/gh" <<'SH'
@@ -60,28 +60,32 @@ for layout in workspace root root-off; do
     metadata=go.mod
   fi
   git -C "$repo" init -q -b main
+  git init -q --bare "$work/$layout-origin.git"
+  git -C "$repo" remote add origin "$work/$layout-origin.git"
   git -C "$repo" add .
   git -C "$repo" commit -qm 'chore: release fixture'
   git -C "$repo" tag envoy-infra-v1.2.3
+  git -C "$repo" push -q origin refs/tags/envoy-infra-v1.2.3
   printf 'unrelated\n' > "$repo/docs/unrelated.md"
   git -C "$repo" add docs/unrelated.md
   git -C "$repo" commit -qm 'feat: unrelated documentation'
 
   for change in unrelated dependency metadata; do
     case $change in
-      unrelated) want=$'skip=true\nversion=\nprevious=1.2.3\nnotes=false' ;;
+      unrelated) want=$'skip=true\nsuperseded=false\nversion=\nprevious=1.2.3\nnotes=false' ;;
       dependency)
         printf 'package shared\nconst Value = "changed dependency"\n' > "$repo/packages/envoy/shared/shared.go"
         git -C "$repo" add packages/envoy/shared/shared.go
         git -C "$repo" commit -qm 'feat: linked package changes'
-        want=$'skip=false\nversion=1.3.0\nprevious=1.2.3\ntag=envoy-infra-v1.3.0\nnotes=false'
+        want=$'skip=false\nsuperseded=false\nversion=1.3.0\nprevious=1.2.3\ntag=envoy-infra-v1.3.0\nnotes=false'
         ;;
       metadata)
         git -C "$repo" tag -f envoy-infra-v1.2.3 >/dev/null
+        git -C "$repo" push -q -f origin refs/tags/envoy-infra-v1.2.3
         printf '\n// metadata-only change\n' >> "$repo/$metadata"
         git -C "$repo" add "$metadata"
         git -C "$repo" commit -qm 'fix: module metadata changes'
-        want=$'skip=false\nversion=1.2.4\nprevious=1.2.3\ntag=envoy-infra-v1.2.4\nnotes=false'
+        want=$'skip=false\nsuperseded=false\nversion=1.2.4\nprevious=1.2.3\ntag=envoy-infra-v1.2.4\nnotes=false'
         ;;
     esac
     status=0
