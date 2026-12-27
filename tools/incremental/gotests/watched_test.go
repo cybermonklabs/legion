@@ -240,6 +240,19 @@ func TestAWatchedProcessOfManyTestsSharesWhatItUsed(t *testing.T) {
 	}
 }
 
+// The first is the example of tools/incremental/observer/README.md.
+func TestTheNameInAMarkIsWrittenAsTheRecorderReadsIt(t *testing.T) {
+	for unit, want := range map[string]string{
+		"//pkg:target":          "%2F%2Fpkg%3Atarget",
+		"a.b/c_d-e[race] TestÜ": "a.b%2Fc_d-e%5Brace%5D%20Test%C3%9C",
+		"%2F":                   "%252F",
+	} {
+		if got := markName(unit); got != want {
+			t.Errorf("%q is written %s, want %s", unit, got, want)
+		}
+	}
+}
+
 // The free space of the disk is in no record, and the plug-in does not answer for it.
 func TestATestThatAsksForFreeSpaceIsNotKept(t *testing.T) {
 	w := watch(t, map[string]string{
