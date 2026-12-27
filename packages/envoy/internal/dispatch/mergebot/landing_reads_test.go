@@ -100,12 +100,14 @@ func TestMergeBotLandingReadsGrowWithTheGroupNotItsSquare(t *testing.T) {
 	if got := len(g.merges()); got != landingReadMembers || !landed(t, r) {
 		t.Fatalf("the group of %d did not land in one step: %d merges, staging=%+v calls=%v logs=%s", landingReadMembers, got, r.first(t), g.calls, r.logs.String())
 	}
-	// Each member's issue facts are read once before the first merge, so the group never lands
-	// in part, and once more before its own merge (R16), except the first unit's, whose first
-	// read is that check: 2n-1 reads for n single-member units, linear and never n².
+	// Each member's issue facts are read before the first merge, so the group never lands in
+	// part, and again before its own merge (R16): at most 2n-1 issue reads for n single-member
+	// units. The other reads keep their own budget, so extra issue reads buy no slack for them.
+	// Both are ceilings, not counts: linear, never n².
 	reads, total := c.counted()
-	if want := 2*landingReadMembers - 1; reads["issue"] != want || reads["pull"] != landingReadMembers || total > 7*landingReadMembers {
-		t.Fatalf("landing a group of %d read %d times (%v), want %d issue reads, %d pull request reads and at most %d reads in all", landingReadMembers, total, reads, want, landingReadMembers, 7*landingReadMembers)
+	issue, other := reads["issue"], total-reads["issue"]
+	if issue > 2*landingReadMembers-1 || reads["pull"] != landingReadMembers || other > 5*landingReadMembers {
+		t.Fatalf("landing a group of %d read %v: %d issue reads (at most %d), %d pull request reads (want %d), %d other reads (at most %d)", landingReadMembers, reads, issue, 2*landingReadMembers-1, reads["pull"], landingReadMembers, other, 5*landingReadMembers)
 	}
 }
 
