@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `legion store precheck --postgres-dsn-file <file> --project <KEY> [--through-local-proxy]` reads a
+  daemon's store in one read-only transaction and prints one JSON object: exit 0 when an upgrade to
+  this release loses nothing, 2 when it would, 3 when it could not check, and 1 for a malformed
+  invocation. It reads the database address only from the file, needs no `legion.yaml`, and prints
+  no connection detail or server error. It refuses another project's daemon writing the same
+  database, a legacy agent wait that `20261218200127` would refuse, the obsolete holds
+  `20261223231252` would refuse, and each stored stop that a pending migration of this release would
+  lose (an operator's or controller's suspension, a suspended claim's kept phase task, a `claims
+  stop` mark, an outlived start, a person's hold); it lists every other row a pending migration
+  rewrites under `reported`. The daemon's boot runs the same checks before its first pending
+  migration and stops before any schema change when they refuse or cannot read the store.
+time: 2026-12-27T05:44:56Z
+custom:
+  Issue: INFRA-3570
