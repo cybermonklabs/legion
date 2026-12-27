@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
