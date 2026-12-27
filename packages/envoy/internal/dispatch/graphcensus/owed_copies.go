@@ -9,8 +9,9 @@ import (
 
 // CopiesOwed is what a database still owes of a build that wrote no delivery intents.
 // FallbackCopies is how many copies of a mention that build held back and never settled, which
-// nothing sends. CommentEvents is how many unpublished comment events have a mention attempt with
-// no delivery intent, which the outbox publishes as any other event.
+// nothing sends. CommentEvents is how many new comments' unpublished events have a mention attempt
+// with no delivery intent, which the outbox publishes as any other event. A later event of such a
+// comment, its edit say, is owed to nobody: that build held back a copy of the new comment alone.
 type CopiesOwed struct {
 	FallbackCopies int64
 	CommentEvents  int64
@@ -20,7 +21,7 @@ const copiesOwedBeforeIntentsQuery = `
 	select (select count(*) from comment_fallback_copies where settled_at is null),
 	       (select count(*) from events e
 	        where e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
-	          and e.type like 'comment.%'
+	          and e.type = 'comment.created'
 	          and exists (
 	              select 1 from comment_deliveries d
 	              where d.comment_id = (e.payload ->> 'id')::uuid
