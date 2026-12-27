@@ -3,10 +3,11 @@
 # <dir>/summary.md, and to the job's step summary, then one verdict line a site over its runs, and
 # exits 1 unless each run of each site did what the control expects of it: at base, a start that
 # Docker refused on every port its walk tried; at head, the outcome the site's row names (pass, or
-# a refusal by name), with no host port asked of Docker or published, no step of Docker's
-# allocator on the probed addresses, no container of Testcontainers' reaper, Ryuk, created, and no
-# container left under the name the row's leftover gives; at planted, a test that failed because
-# Docker refused the host port of the Ryuk container it started.
+# a refusal by name: a run log that names the row's variable, with no container of the site
+# created), with no host port asked of Docker or published, no step of Docker's allocator on the
+# probed addresses, no container of Testcontainers' reaper, Ryuk, created, and no container left
+# under the name the row's leftover gives; at planted, a test that failed because Docker refused
+# the host port of the Ryuk container it started.
 # Usage: summarize.sh <evidence dir> <arms>
 set -euo pipefail
 
@@ -67,6 +68,13 @@ ryuk() {
   } | sort -u | wc -l
 }
 
+# created <run dir>: the containers created on the run's daemon but the forcing's probes, each
+# create watch-containers.sh kept.
+created() {
+  [ -f "$1/containers/events.txt" ] || { echo 0; return; }
+  awk '$2 == "create" && $4 !~ /^row113-probe-/' "$1/containers/events.txt" | wc -l
+}
+
 # recorded_after <run dir>: whether watch-containers.sh kept the create of the probe force-ports.sh
 # runs after the test, so that its record spans the test.
 recorded_after() {
@@ -88,8 +96,8 @@ test_run() {
     | if length == 0 then "no-result" elif any then "cached" else "ran" end' "$1/bep.json"
 }
 
-table="| Site | Arm | Run | Form | Exit | P | Held | Allocator steps | Daemon retries | Asked | Published | Ryuk | Test | Verdict | First allocator line |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+table="| Site | Arm | Run | Form | Exit | P | Held | Allocator steps | Daemon retries | Asked | Published | Created | Ryuk | Test | Verdict | First allocator line |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
 failed=0
 # The runs of each arm and site that held, keyed <arm>/<site>.
 declare -A held_runs=()
@@ -118,6 +126,7 @@ for arm in $arms; do
         grep -m 1 . "$dir/allocator-lines.txt" 2> /dev/null || true)
       asked_ports=0
       published_ports=0
+      created_count=0
       ryuk_created=0
       run=-
       reasons=()
@@ -132,6 +141,7 @@ for arm in $arms; do
       else
         asked_ports=$(asked "$dir")
         published_ports=$(published "$dir")
+        created_count=$(created "$dir")
         ryuk_created=$(ryuk "$dir")
         run=$(test_run "$dir")
         bindings "$dir" > "$dir/bindings.txt"
@@ -164,14 +174,16 @@ for arm in $arms; do
               reasons+=("it left containers named $leftover: $(paste -sd, "$dir/leftover.txt")")
             fi
           fi
-          case "$(field head "$site_dir/site.env")" in
+          head_outcome=$(field head "$site_dir/site.env")
+          case "$head_outcome" in
             pass)
               [ "$exit_status" = 0 ] || reasons+=("it failed (exit $exit_status)")
               [ "$run" = ran ] || reasons+=("Bazel did not run the test: $run")
               ;;
-            refuse)
+            refuse:?*)
               [ "$exit_status" != 0 ] || reasons+=("it passed where it should refuse by name")
-              grep -q LEGION_E2E_PG_DSN "$dir/run.log" || reasons+=("its refusal does not name LEGION_E2E_PG_DSN")
+              grep -qF -- "${head_outcome#refuse:}" "$dir/run.log" || reasons+=("its refusal does not name ${head_outcome#refuse:}")
+              [ "$created_count" = 0 ] || reasons+=("it created $created_count containers")
               ;;
             *) reasons+=("its row names no head outcome") ;;
           esac
@@ -186,7 +198,7 @@ for arm in $arms; do
         failed=1
       fi
       line=${line:0:240}
-      table+=$'\n'"| $site | $arm | $n | ${form:--} | $exit_status | ${P:--} | ${held:--} | ${consumed:--} | $retries | $asked_ports | $published_ports | $ryuk_created | $run | ${verdict//|/\\|} | ${line//|/\\|} |"
+      table+=$'\n'"| $site | $arm | $n | ${form:--} | $exit_status | ${P:--} | ${held:--} | ${consumed:--} | $retries | $asked_ports | $published_ports | $created_count | $ryuk_created | $run | ${verdict//|/\\|} | ${line//|/\\|} |"
     done
   done
 done
@@ -215,8 +227,8 @@ for site in $ROW113_SITES; do
       base_part="BASE $kept/$runs refused through Docker's allocator"
     elif [ "$arm" = planted ]; then
       planted_part="PLANTED $kept/$runs refused at the reaper's host port"
-    elif [ "$(field head "$root/head/$site/site.env")" = refuse ]; then
-      head_part="HEAD $kept/$runs refusing by name with nothing published and no Ryuk container"
+    elif [[ $(field head "$root/head/$site/site.env") == refuse:?* ]]; then
+      head_part="HEAD $kept/$runs refusing by name, naming $(field head "$root/head/$site/site.env" | cut -d: -f2-), with no container created"
     else
       head_part="HEAD $kept/$runs passing with nothing published and no Ryuk container"
     fi
