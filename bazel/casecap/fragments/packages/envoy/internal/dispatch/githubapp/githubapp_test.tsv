@@ -107,7 +107,6 @@
 ["TestDispatchMintsOnlyItsTokenSet"]	300
 ["TestEachCallIsBoundedByTheClientsRequestTimeout"]	300
 ["TestEachGitHubLimitAnswerIsClassifiedAndWaitedAsGitHubAsks"]	300
-["TestEachReadOfASHA256RepositoryTakesItsCommits"]	300
 ["TestEveryListingReadsTheNextPageItsLinkNames"]	300
 ["TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt"]	300
 ["TestFileAtRefsReadsAFileAtTheBoundWhoseTextEscapesSixfold"]	300
