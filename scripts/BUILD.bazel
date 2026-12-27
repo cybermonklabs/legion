@@ -550,6 +550,11 @@ exports_files(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
+exports_files(
+    ["e2e/envoy-role-proof.sh"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
 filegroup(
     name = "fetch_ci_tool",
     srcs = [

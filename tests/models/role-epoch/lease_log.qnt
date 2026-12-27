@@ -64,9 +64,10 @@ module lease_log {
   // whether its sender was answered, whether its decision still owes a write, which a pass makes
   // through its project's slot, and whether the record is ended, which a lossy recovery leaves as it
   // is. The state is "accepting" until the send is completed from its stored copy, then "open", then
-  // the kind of its decision.
+  // the kind of its decision. bound marks a record that never named its own copy: a recovery found
+  // the decision of an accepting record whose copy was gone, and its place is the marker alone.
   type Record = {
-    project: str, seq: int, history: int, original: Position, generation: int, state: str, uncertain: bool, answered: bool, owed: bool, ended: bool,
+    project: str, seq: int, history: int, original: Position, generation: int, state: str, uncertain: bool, answered: bool, owed: bool, ended: bool, bound: bool,
   }
   // A stamp value: kind "none", "moving" (with its generation) or "serving" (with its generation
   // and the nonce of the attempt that put it).
@@ -75,9 +76,9 @@ module lease_log {
   // the answered writes it holds, and the revision its lease key had when a move copied past it.
   type Keys = { lease: bool, complete: bool, writes: Set[int], rev: int }
   // The lease bucket's records and generation keys, its stamp and the sequence that the stamp's last
-  // put took, the last sequence of its stream (which a restore rolls back), and the counters of
-  // nonces and publication ids.
-  type Bucket = { records: int -> Record, generations: int -> Keys, stamp: Stamp, stampRev: int, seq: int, nonce: int, pubs: int }
+  // put took, the last sequence of its stream (which a restore rolls back), the counters of nonces
+  // and publication ids, and the publications whose records were purged, whose keys show it.
+  type Bucket = { purged: Set[int], records: int -> Record, generations: int -> Keys, stamp: Stamp, stampRev: int, seq: int, nonce: int, pubs: int }
   // A stored message on the role's mailbox subject: kind "data" (a copy), "marker" (an expiry
   // gap marker), "bound" (a current-history lost marker under an expiry's own id) or "loss" (one
   // under the id of a loss or of a refusal whose copy is gone), with its project and publication, its
@@ -86,8 +87,8 @@ module lease_log {
   // sequence a loss marker's GapDigest uses, and the stream history that stored it, which a restore
   // keeps.
   type Entry = { kind: str, project: str, pub: int, age: int, ttl: str, present: bool, indexed: bool, gapSeq: int, history: int }
-  // A sender notice, with where the mailbox stood when it was stored, as the stores' times order it.
-  type Notice = { pub: int, nonce: int, reason: str, readState: str, at: Position }
+  // A sender notice, with the place of the send's own copy that it states, or NOWHERE.
+  type Notice = { pub: int, nonce: int, reason: str, readState: str, original: Position }
   // A refusal's dead-letter record, which names the refused copy itself and who refused it.
   type DeadLetter = { pub: int, seq: int, history: int, by: Refuser }
   // The role's mailbox subject: its stream history, the tail that history started from (0 for the
@@ -180,6 +181,7 @@ module lease_log {
   var ledger: Ledger
   var outcome: Outcome
 
+  pure val NOWHERE: Position = { seq: 0, history: 0 }
   pure val NO_OWNER: Owner = { attempt: "", session: "", seq: 0 }
   pure val NOBODY: Refuser = { holder: "", pair: NO_PAIR }
   pure val EMPTY_SLOT: Slot = { kind: "", seq: 0, pub: 0, readState: "", nonce: 0, marker: false, notice: false, by: NOBODY }
@@ -244,11 +246,12 @@ module lease_log {
   })
   // A marker under the id of a decision of kind on pub is stored, of this send or of an earlier one:
   // the stream answers another one under that id as its duplicate.
-  pure def markedAs(m: Mailbox, pub: int, kind: str): bool = markersOf(m, pub, kind, { seq: 0, history: 0 }) != Set()
-  // The sender notices of pub that are no older than the send whose copy lay at original.
-  pure def noticesOf(m: Mailbox, pub: int, original: Position): Set[Notice] = m.notices.filter(n => n.pub == pub and notBefore(n.at, original))
-  // The place of pub's own copy, or the start of the stream where the bucket holds no record.
-  pure def originalOf(b: Bucket, pub: int): Position = if (b.records.keys().contains(pub)) b.records.get(pub).original else { seq: 0, history: 0 }
+  pure def markedAs(m: Mailbox, pub: int, kind: str): bool = markersOf(m, pub, kind, NOWHERE) != Set()
+  // The sender notices of pub that state the copy at original. A notice that states another copy, or
+  // none, is of no known send.
+  pure def noticesOf(m: Mailbox, pub: int, original: Position): Set[Notice] = m.notices.filter(n => n.pub == pub and n.original == original and original != NOWHERE)
+  // The place of pub's own copy, or NOWHERE where the bucket holds no record that names it.
+  pure def originalOf(b: Bucket, pub: int): Position = if (b.records.keys().contains(pub) and not(b.records.get(pub).bound)) b.records.get(pub).original else NOWHERE
   // The dead-letter records of pub's copy that lay at original: one at most.
   pure def deadLettersOf(m: Mailbox, pub: int, original: Position): Set[DeadLetter] =
     m.deadLetters.filter(x => x.pub == pub and x.seq == original.seq and x.history == original.history)
@@ -293,5 +296,5 @@ module lease_log {
   pure def markerEntry(p: str, pub: int, kind: str, gapSeq: int, history: int): Entry =
     { kind: kind, project: p, pub: pub, age: 0, ttl: "never", present: true, indexed: true, gapSeq: gapSeq, history: history }
   pure def openRecord(p: str, s: int, history: int): Record =
-    { project: p, seq: s, history: history, original: { seq: s, history: history }, generation: 1, state: "open", uncertain: false, answered: false, owed: false, ended: false }
+    { project: p, seq: s, history: history, original: { seq: s, history: history }, generation: 1, state: "open", uncertain: false, answered: false, owed: false, ended: false, bound: false }
 }

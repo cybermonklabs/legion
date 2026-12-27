@@ -83,6 +83,7 @@ module lease_replica {
   pure val EMPTY_MAILBOX: Mailbox = { history: 1, base: 0, tail: 0, entries: Map(), notices: Set(), deadLetters: Set() }
   pure val EMPTY_HOST: Host = { position: PROJECTS.mapBy(_ => 0), log: [], ranges: Set() }
   pure val FIRST_BUCKET: Bucket = {
+    purged: Set(),
     records: Map(),
     generations: Map(1 -> { lease: true, complete: true, writes: Set(), rev: 0 }),
     stamp: FIRST_STAMP,

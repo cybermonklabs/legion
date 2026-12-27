@@ -1,12 +1,13 @@
 // Recovery of retained evidence: the stream restored below old messages, the lease bucket
 // recreated empty or restored with the stream, then reconciliation while admission waits, in this
-// order. Each pending decision whose copy is gone keeps its reason and notice id and gets one
-// piece of current-history evidence: a lost marker, which becomes the decision's coordinate, or its
-// own sequence where its project keeps an undecided copy. Each record then keeps the decision that
-// it holds or that a marker, a dead-letter record or a sender notice names, owed where a write of
-// it is missing; a record whose copy is gone and that nothing names is lost. Each orphan copy gets
-// its record back with unknown read state, and is looked at as a record is. Only then does the role
-// serve, and each owed decision waits for its project's free slot and for the earlier copies. A
+// order. Each orphan copy, a received one too, gets its record back with unknown read state. Each
+// record keeps the decision that it holds or that a marker, a dead-letter record or a sender notice
+// names, owed where a write of it is missing: first the records whose copy is kept, so that the
+// evidence of the others knows which copies are undecided, and after the pending decisions the
+// refusals, whose markers no position may carry past another's. A decision whose copy is gone keeps
+// its reason and notice id and gets one piece of current-history evidence: a lost marker, which
+// becomes its coordinate, or its own sequence where its project keeps an undecided copy. A
+// completed record whose copy is gone and that nothing names is lost. Only then does the role serve, and each owed decision waits for its project's free slot and for the earlier copies. A
 // retry of a publication whose record and copy were both lost is decided fresh under the new
 // generation.
 module lease_recovery {
@@ -40,8 +41,9 @@ module lease_recovery {
   pure def passed(pr: Project, s: int): bool = s <= pr.handled or covers(pr.range, s)
   // The lease shows the message at s decided.
   pure def decidedAt(pr: Project, s: int): bool = passed(pr, s) or s <= pr.floor or (pr.slot.kind != "" and pr.slot.seq == s)
-  // The current history keeps a copy of p that the lease does not show decided.
-  pure def undecidedKept(l: Lease, m: Mailbox, p: str): bool = presentData(m, p).exists(s => not(decidedAt(l.projects.get(p), s)))
+  // The current history keeps a copy of p that neither the lease nor its record's owed decision
+  // shows decided.
+  pure def undecidedKept(l: Lease, m: Mailbox, b: Bucket, p: str): bool = presentData(m, p).exists(s => not(decidedAt(l.projects.get(p), s)) and owedKind(b, m, s) == "")
   // The current history keeps pub's copy that lay at original.
   pure def copyKept(m: Mailbox, pub: int, original: Position): bool =
     isData(m, original.seq) and m.entries.get(original.seq).present and m.entries.get(original.seq).pub == pub and m.entries.get(original.seq).history == original.history
@@ -55,11 +57,12 @@ module lease_recovery {
   // decision: its own sequence stands, and no marker above the tail may carry the floor or the
   // position past the undecided copy. A loss names no sequence and always takes a marker. A marker
   // that an earlier send of the publication left serves too: the stream answers another one under
-  // its id as a duplicate.
-  pure def placeOf(l: Lease, m: Mailbox, p: str, pub: int, kind: str, s: int): Placed = {
-    val held = markersOf(m, pub, kind, { seq: 0, history: 0 })
-    val own = kind != "lost" and s <= m.base and undecidedKept(l, m, p)
-    if (held != Set()) { store: "", at: if (m.entries.get(maxOf(held)).kind != "marker" and (not(own) or maxOf(held) == s)) maxOf(held) else 0 }
+  // its id as a duplicate. Sequence 0 is a decision whose record names no copy: it has no sequence
+  // of its own to keep, so any marker under its id is its coordinate.
+  pure def placeOf(l: Lease, m: Mailbox, b: Bucket, p: str, pub: int, kind: str, s: int): Placed = {
+    val held = markersOf(m, pub, kind, NOWHERE)
+    val own = kind != "lost" and s > 0 and s <= m.base and undecidedKept(l, m, b, p)
+    if (held != Set()) { store: "", at: if (s == 0 or (m.entries.get(maxOf(held)).kind != "marker" and (not(own) or maxOf(held) == s))) maxOf(held) else 0 }
     else if (own) { store: if (kind == "expired") "marker" else "", at: 0 }
     else { store: if (kind == "expired") "bound" else "loss", at: m.tail + 1 }
   }
@@ -73,7 +76,7 @@ module lease_recovery {
     val pr = l.projects.get(p)
     val sl = pr.slot
     if (sl.kind == "" or (sl.kind != "lost" and (passed(pr, sl.seq) or (isData(m, sl.seq) and m.entries.get(sl.seq).pub == sl.pub)))) IN_PLACE
-    else placeOf(l, m, p, sl.pub, sl.kind, sl.seq)
+    else placeOf(l, m, b, p, sl.pub, sl.kind, sl.seq)
   }
   // The pending decision d moves to its marker, which the slot or the record does not name yet.
   pure def slotMoves(m: Mailbox, b: Bucket, sl: Slot, d: Placed): bool = {
@@ -85,30 +88,40 @@ module lease_recovery {
     d.store != "" or slotMoves(m, b, l.projects.get(p).slot, d)
   }
 
-  // The decision that another store names for the open record of pub, or "".
-  pure def namedElsewhere(m: Mailbox, b: Bucket, pub: int): str = {
-    val original = b.records.get(pub).original
-    val kept = copyKept(m, pub, original)
-    val told = noticesOf(m, pub, original).map(n => n.reason)
-    if (markersOf(m, pub, "expired", original) != Set()) "expired"
-    else if (deadLettersOf(m, pub, original) != Set()) "refused"
+  // No decision of pub is in its record yet.
+  pure def undecided(r: Record): bool = Set("open", "accepting").contains(r.state)
+  // The record of pub names no copy: its send was not completed, and the copy is gone.
+  pure def placeless(m: Mailbox, b: Bucket, pub: int): bool = {
+    val r = b.records.get(pub)
+    r.bound or (r.state == "accepting" and not(copyKept(m, pub, r.original)))
+  }
+  // The decision that another store names for the undecided record of pub, or "". A dead-letter
+  // record names only a copy, so it tells of a send whose copy the record or a notice names.
+  pure def namedElsewhere(l: Lease, m: Mailbox, b: Bucket, pub: int): str = {
+    val r = b.records.get(pub)
+    val pr = l.projects.get(r.project)
+    val kept = copyKept(m, pub, r.original)
+    val told = noticesOf(m, pub, r.original).map(n => n.reason)
+    if (markersOf(m, pub, "expired", r.original) != Set()) "expired"
+    else if (deadLettersOf(m, pub, r.original) != Set() and not(placeless(m, b, pub))) "refused"
     else if (told.contains("lost") and not(kept)) "lost"
     else if (told.contains("expired")) "expired"
     else if (told.contains("refused")) "refused"
-    else if (markersOf(m, pub, "lost", original) != Set() and not(kept)) "lost"
+    else if (markersOf(m, pub, "lost", r.original) != Set() and not(kept)) "lost"
+    else if (not(placeless(m, b, pub)) and (covers(pr.range, r.original.seq) or (kept and r.original.seq <= pr.floor and not(passed(pr, r.original.seq))))) "expired"
     else ""
   }
   // The decision that recovery keeps or makes for the record of pub, or "" where its project's slot
-  // holds it, a receipt settled it, its copy is kept undecided, or its send is not completed yet,
-  // which the service goes on with once it serves.
+  // holds it, a receipt settled it, its copy is kept undecided, or its send is not completed yet and
+  // nothing names a decision, which the service goes on with once it serves.
   pure def decisionOf(l: Lease, m: Mailbox, b: Bucket, pub: int): str = {
     val r = b.records.get(pub)
     val sl = l.projects.get(r.project).slot
-    val named = namedElsewhere(m, b, pub)
-    if ((sl.kind != "" and sl.pub == pub) or Set("accepting", "handled", "cancelled").contains(r.state)) ""
-    else if (r.state != "open") r.state
+    val named = namedElsewhere(l, m, b, pub)
+    if ((sl.kind != "" and sl.pub == pub) or Set("handled", "cancelled").contains(r.state)) ""
+    else if (not(undecided(r))) r.state
     else if (named != "") named
-    else if (copyKept(m, pub, r.original)) ""
+    else if (r.state == "accepting" or copyKept(m, pub, r.original)) ""
     else "lost"
   }
   // Who a refusal of pub's copy names: the refuser of its stored dead-letter record.
@@ -118,7 +131,7 @@ module lease_recovery {
   pure def nonceOf(m: Mailbox, b: Bucket, g: Ledger, pub: int, kind: str): int = {
     val r = b.records.get(pub)
     val told = noticesOf(m, pub, r.original).filter(n => n.reason == kind).map(n => n.nonce)
-    if (r.state != "open") decisionOn(g, pub).nonce
+    if (not(undecided(r))) decisionOn(g, pub).nonce
     else if (told != Set()) maxOf(told)
     else if (markersOf(m, pub, kind, r.original) != Set()) maxOf(g.decisions.filter(d => d.pub == pub and d.kind == kind).map(d => d.nonce))
     else b.nonce + 1
@@ -127,11 +140,14 @@ module lease_recovery {
     val r = b.records.get(pub)
     val kind = decisionOf(l, m, b, pub)
     val pr = l.projects.get(r.project)
-    if (kind == "" or (kind == "lost" and r.state == "lost" and passed(pr, r.seq)) or (kind != "lost" and (copyKept(m, pub, r.original) or passed(pr, r.seq)))) IN_PLACE
-    else placeOf(l, m, r.project, pub, kind, r.seq)
+    val passedAlready = passed(pr, r.seq) and not(r.state == "accepting" and placeless(m, b, pub))
+    if (kind == "" or (kind == "lost" and r.state == "lost" and passedAlready) or (kind != "lost" and (copyKept(m, pub, r.original) or passedAlready))) IN_PLACE
+    else placeOf(l, m, b, r.project, pub, kind, if (placeless(m, b, pub)) 0 else r.seq)
   }
   // The record of pub as recovery leaves it. A decision is owed until its place in the lease, its
-  // notice and, for an expiry above the handled position, its marker are there.
+  // notice and, for an expiry above the handled position, its marker are there. A decision that the
+  // descriptor covers was told before its copy was removed, and owes nothing again, and neither does
+  // one whose copy no record names, once its sender was told.
   pure def recovered(l: Lease, m: Mailbox, b: Bucket, g: Ledger, pub: int): Record = {
     val r = b.records.get(pub)
     val pr = l.projects.get(r.project)
@@ -139,22 +155,33 @@ module lease_recovery {
     val d = recordPlace(l, m, b, pub)
     val at = if (d.at > 0) positionOf(m, d) else { seq: r.seq, history: r.history }
     val nonce = nonceOf(m, b, g, pub, kind)
-    val untold = not(noticesOf(m, pub, r.original).exists(n => n.nonce == nonce))
+    val untold = not(m.notices.exists(n => n.pub == pub and n.reason == kind and (n.nonce == nonce or n.original == r.original)))
+    val bound = placeless(m, b, pub)
     val unmarked = kind == "expired" and copyKept(m, pub, r.original) and not(passed(pr, r.seq)) and markersOf(m, pub, kind, r.original) == Set()
+    val owed = if (kind == "lost") untold
+      else not(covers(pr.range, at.seq) or (bound and (not(untold) or kind == "refused"))) and (untold or r.owed or undecided(r) or not(decidedAt(pr, at.seq)) or unmarked)
     if (kind == "") r
-    else {
-      ...r, state: kind, seq: at.seq, history: at.history, ended: r.ended or kind == "lost",
-      owed: untold or (kind != "lost" and (r.owed or r.state == "open" or not(decidedAt(pr, at.seq)) or unmarked)),
-    }
+    else { ...r, state: kind, seq: at.seq, history: at.history, ended: r.ended or kind == "lost" or not(owed), bound: bound, owed: owed }
   }
 
+  // The turn of the record of pub: 0 with a decision and a kept copy, 1 with a refusal whose copy is
+  // gone, and 2 for every other.
+  pure def turnOf(l: Lease, m: Mailbox, b: Bucket, pub: int): int =
+    if (decisionOf(l, m, b, pub) == "") 2 else if (copyKept(m, pub, b.records.get(pub).original)) 0 else if (decisionOf(l, m, b, pub) == "refused") 1 else 2
+
   // The work of each class, which recovery takes class by class and, within a class, in the
-  // service's order: projects by name, records by publication, copies by sequence.
+  // service's order: projects by name, records by turn and publication, copies by sequence.
   pure def recordDue(l: Lease, m: Mailbox, b: Bucket, g: Ledger, pub: int): bool = recordPlace(l, m, b, pub).store != "" or recovered(l, m, b, g, pub) != b.records.get(pub)
-  pure def orphanAt(l: Lease, m: Mailbox, b: Bucket, s: int): bool =
-    isData(m, s) and m.entries.get(s).present and not(passed(l.projects.get(m.entries.get(s).project), s)) and not(b.records.keys().contains(m.entries.get(s).pub))
+  // A decided copy whose record was purged owes nothing and gets none back.
+  pure def orphanAt(l: Lease, m: Mailbox, b: Bucket, s: int): bool = {
+    val e = m.entries.get(s)
+    isData(m, s) and e.present and not(b.records.keys().contains(e.pub)) and not(b.purged.contains(e.pub) and decidedAt(l.projects.get(e.project), s))
+  }
   pure def slotLeft(l: Lease, m: Mailbox, b: Bucket): bool = PROJECTS.exists(p => slotDue(l, m, b, p))
   pure def recordLeft(l: Lease, m: Mailbox, b: Bucket, g: Ledger): bool = b.records.keys().exists(pub => recordDue(l, m, b, g, pub))
+  // The record of another publication comes before pub's, or before every one of turn t.
+  pure def recordAhead(l: Lease, m: Mailbox, b: Bucket, g: Ledger, t: int, pub: int): bool =
+    b.records.keys().exists(q => recordDue(l, m, b, g, q) and (turnOf(l, m, b, q) < t or (turnOf(l, m, b, q) == t and q < pub)))
   pure def orphanLeft(l: Lease, m: Mailbox, b: Bucket): bool = m.entries.keys().exists(s => orphanAt(l, m, b, s))
 
   // The host's positions clamped to the recovered tail t, so it delivers the new history's markers.
@@ -198,7 +225,7 @@ module lease_recovery {
       ...now,
       lease: if (retained) l else ABSENT_LEASE,
       mailbox: { ...mailbox, entries: mailbox.entries.keys().filter(s => mailbox.entries.get(s).present).mapBy(s => mailbox.entries.get(s)) },
-      bucket: { ...bucket, records: Map() },
+      bucket: { ...bucket, purged: Set(), records: Map() },
       world: advanced(world, g),
       ledger: { ...ledger, erased: ledger.erased.union(ledger.decisions) },
       replicas: { ...replicas, recovering: true },
@@ -224,7 +251,7 @@ module lease_recovery {
       grant({
         ...now,
         lease: { ...clamped(back.lease, m, t), pair: { generation: g, count: back.lease.pair.count }, rev: lease.rev + 1 },
-        bucket: { ...bucket, records: back.bucket.records.keys().mapBy(pub => {
+        bucket: { ...bucket, purged: back.bucket.purged, records: back.bucket.records.keys().mapBy(pub => {
           val r = back.bucket.records.get(pub)
           { ...r, uncertain: r.uncertain or not(r.ended) }
         }) },
@@ -248,6 +275,8 @@ module lease_recovery {
     val moves = slotMoves(mailbox, bucket, sl, d)
     all {
       replicas.recovering,
+      not(orphanLeft(lease, mailbox, bucket)),
+      not(recordAhead(lease, mailbox, bucket, ledger, 1, 0)),
       slotDue(lease, mailbox, bucket, p),
       not(PROJECTS.exists(q => PROJECT_RANK.get(q) < PROJECT_RANK.get(p) and slotDue(lease, mailbox, bucket, q))),
       d.store == "" or mailbox.tail < MAX_SEQ,
@@ -276,15 +305,16 @@ module lease_recovery {
     val nonce = nonceOf(mailbox, bucket, ledger, pub, kind)
     all {
       replicas.recovering,
-      not(slotLeft(lease, mailbox, bucket)),
+      not(orphanLeft(lease, mailbox, bucket)),
+      turnOf(lease, mailbox, bucket, pub) == 0 or not(slotLeft(lease, mailbox, bucket)),
       recordDue(lease, mailbox, bucket, ledger, pub),
-      not(bucket.records.keys().exists(q => q < pub and recordDue(lease, mailbox, bucket, ledger, q))),
+      not(recordAhead(lease, mailbox, bucket, ledger, turnOf(lease, mailbox, bucket, pub), pub)),
       d.store == "" or mailbox.tail < MAX_SEQ,
       commit({
         ...now,
         mailbox: withEvidence(mailbox, r.project, pub, d),
         bucket: { ...bucket, nonce: max2(bucket.nonce, nonce), records: bucket.records.set(pub, recovered(lease, mailbox, bucket, ledger, pub)) },
-        ledger: if (r.state == "open") decidedAs(ledger, { ...decision(pub, r.project, kind, if (kind == "refused") "" else "unknown", nonce), by: refuserOf(mailbox, bucket, pub, kind) }) else ledger,
+        ledger: if (undecided(r)) decidedAs(ledger, { ...decision(pub, r.project, kind, if (kind == "refused") "" else "unknown", nonce), by: refuserOf(mailbox, bucket, pub, kind) }) else ledger,
         outcome: { ...outcomeOf("reconcileRecord", kind, lease), project: r.project, seq: r.seq, pub: pub },
       }),
     }
@@ -296,8 +326,6 @@ module lease_recovery {
     val e = mailbox.entries.get(s)
     all {
       replicas.recovering,
-      not(slotLeft(lease, mailbox, bucket)),
-      not(recordLeft(lease, mailbox, bucket, ledger)),
       orphanAt(lease, mailbox, bucket, s),
       not(mailbox.entries.keys().exists(t => t < s and orphanAt(lease, mailbox, bucket, t))),
       commit({
@@ -346,7 +374,7 @@ module lease_recovery {
             readState: d.readState,
             nonce: d.nonce,
             marker: if (r.state == "refused") deadLettersOf(mailbox, pub, r.original) != Set() else markedAs(mailbox, pub, r.state),
-            notice: noticesOf(mailbox, pub, r.original).exists(n => n.nonce == d.nonce),
+            notice: mailbox.notices.exists(n => n.pub == pub and n.nonce == d.nonce),
             by: d.by,
           },
         }),
@@ -356,8 +384,9 @@ module lease_recovery {
   }
 
   // A sender retries a publication it got an answer for: the answer from its record when the
-  // copy is stored or a lost marker stands in for it, a loss when recovery ended the record lost,
-  // and a fresh decision when recovery lost both record and copy.
+  // copy is stored or a lost marker stands in for it, a loss when recovery ended the record lost and
+  // that loss's notice is stored, no answer before it is, and a fresh decision when recovery lost
+  // both record and copy.
   action retrySend(pub: int): bool = {
     val previous = if (bucket.records.keys().contains(pub)) bucket.records.get(pub) else { ...openRecord("", 0, 0), generation: 0 }
     val p = if (previous.project != "") previous.project else ledger.answers.get(pub).project
@@ -370,6 +399,10 @@ module lease_recovery {
         ...now,
         bucket: { ...bucket, records: bucket.records.setBy(pub, r => { ...r, answered: true }) },
         outcome: { ...outcomeOf("retrySend", "stored", lease), project: p, seq: seqOf(mailbox, pub), pub: pub, generation: lease.pair.generation },
+      })
+      else if (previous.state == "lost" and previous.owed) commit({
+        ...now,
+        outcome: { ...outcomeOf("retrySend", "unavailable", lease), project: p, pub: pub },
       })
       else if (previous.state == "lost") commit({
         ...now,

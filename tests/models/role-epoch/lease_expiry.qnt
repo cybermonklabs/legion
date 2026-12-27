@@ -131,7 +131,7 @@ module lease_expiry {
       sl.kind != "refused" or pr.handled >= sl.seq,
       commit({
         ...now,
-        mailbox: if (mailbox.notices.exists(n => n.pub == sl.pub and n.nonce == sl.nonce)) mailbox else { ...mailbox, notices: mailbox.notices.union(Set({ pub: sl.pub, nonce: sl.nonce, reason: sl.kind, readState: sl.readState, at: { seq: mailbox.tail, history: mailbox.history } })) },
+        mailbox: if (mailbox.notices.exists(n => n.pub == sl.pub and n.nonce == sl.nonce)) mailbox else { ...mailbox, notices: mailbox.notices.union(Set({ pub: sl.pub, nonce: sl.nonce, reason: sl.kind, readState: sl.readState, original: originalOf(bucket, sl.pub) })) },
         lease: slotSeen(lease, p, { ...sl, notice: true }),
         outcome: { ...outcomeOf("storeNotice", sl.kind, lease), project: p, seq: sl.seq, pub: sl.pub },
       }),

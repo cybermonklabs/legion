@@ -119,7 +119,7 @@ module lease_retention {
       PROJECTS.forall(p => lease.projects.get(p).slot.pub != pub),
       commit({
         ...now,
-        bucket: { ...bucket, records: bucket.records.keys().exclude(Set(pub)).mapBy(k => bucket.records.get(k)) },
+        bucket: { ...bucket, purged: bucket.purged.union(Set(pub)), records: bucket.records.keys().exclude(Set(pub)).mapBy(k => bucket.records.get(k)) },
         outcome: { ...outcomeOf("purgeAdmission", "purged", lease), project: r.project, seq: r.seq, pub: pub },
       }),
     }

@@ -982,9 +982,6 @@ func (r *recovery) identify(s SendRecord, original *StoredCopy, retained bool) (
 	}
 	if d.Reason == NoticeLost && d.Origin == "" {
 		d.Origin = LossRecovery
-		if s.State == SendAccepting {
-			d.Origin = LossOldRecord
-		}
 	}
 	if d.Reason == NoticeRefused {
 		if letter == nil && original == nil && sent != nil && sent.Original != nil {

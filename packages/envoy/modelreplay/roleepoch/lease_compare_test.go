@@ -172,9 +172,10 @@ func (w *lrWorld) codeRecord(pub int64, m record, code rolelease.SendRecord) (ro
 		return want, err
 	}
 	want.Message, want.Source = "", &source
-	if m.Original != (position{Seq: m.Seq, History: m.History}) {
+	if m.Original != (position{Seq: m.Seq, History: m.History}) && !m.Bound {
 		want.Original = &original
 	}
+	want.MarkerOnly = m.Bound && m.State != "lost"
 	if m.Ended {
 		want.State = rolelease.SendSettled
 	}
@@ -184,7 +185,10 @@ func (w *lrWorld) codeRecord(pub int64, m record, code rolelease.SendRecord) (ro
 	case "open", "handled", "cancelled":
 		return want, nil
 	case "lost":
-		want.State, want.Copy, want.Original = rolelease.SendEnded, nil, &original
+		want.State, want.Copy = rolelease.SendEnded, nil
+		if !m.Bound {
+			want.Original = &original
+		}
 		want.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonLost}
 	}
 	if pending && !m.Owed {
@@ -205,7 +209,7 @@ func (w *lrWorld) codeRecord(pub int64, m record, code rolelease.SendRecord) (ro
 		}
 	}
 	if m.State == "lost" {
-		want.Decision.Evidence = &at
+		want.Decision.Origin, want.Decision.Evidence = rolelease.LossRecovery, &at
 	}
 	return want, nil
 }
@@ -368,8 +372,22 @@ func (w *lrWorld) compareDeadLetters(d *lrDiff, m []deadLetter) {
 	}
 }
 
+func lrStated(p *rolelease.StreamPosition) string {
+	if p == nil {
+		return "none"
+	}
+	return fmt.Sprintf("%s:%d", p.StreamID, p.Sequence)
+}
+
+func (w *lrWorld) statedCopy(n notice) *rolelease.StreamPosition {
+	if n.Original == (position{}) {
+		return nil
+	}
+	return &rolelease.StreamPosition{StreamID: lrStream(n.Original.History), Sequence: uint64(n.Original.Seq)}
+}
+
 func (w *lrWorld) compareNotices(d *lrDiff, m []notice) {
-	type codeNotice struct{ pub, nonce, reason, readState string }
+	type codeNotice struct{ pub, nonce, reason, readState, original string }
 	var code []codeNotice
 	for _, c := range w.notes.Stored() {
 		rest, ok := strings.CutPrefix(c.MsgID, "role-expired:")
@@ -377,12 +395,12 @@ func (w *lrWorld) compareNotices(d *lrDiff, m []notice) {
 			continue
 		}
 		pub, nonce, _ := strings.Cut(rest, ":")
-		var body map[string]string
+		var body lrNoticeBody
 		if err := json.Unmarshal(c.Body, &body); err != nil {
 			d.add("the notice %s has the body %q", c.MsgID, c.Body)
 			continue
 		}
-		code = append(code, codeNotice{pub: pub, nonce: nonce, reason: body["reason"], readState: body["read_state"]})
+		code = append(code, codeNotice{pub: pub, nonce: nonce, reason: body.Reason, readState: body.ReadState, original: lrStated(body.Original)})
 	}
 	if len(code) != len(m) {
 		d.add("%d sender notices %+v, the model's %d %+v", len(code), code, len(m), m)
@@ -394,7 +412,7 @@ func (w *lrWorld) compareNotices(d *lrDiff, m []notice) {
 			reason = "recipient_refused"
 		}
 		found := slices.ContainsFunc(code, func(c codeNotice) bool {
-			return c.pub == lrPub(n.Pub) && c.reason == reason && c.readState == n.ReadState && w.nonces.match(n.Nonce, c.nonce)
+			return c.pub == lrPub(n.Pub) && c.reason == reason && c.readState == n.ReadState && c.original == lrStated(w.statedCopy(n)) && w.nonces.match(n.Nonce, c.nonce)
 		})
 		if !found {
 			d.add("no sender notice matches the model's %+v among %+v", n, code)

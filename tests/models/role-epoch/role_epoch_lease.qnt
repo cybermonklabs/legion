@@ -83,9 +83,9 @@ module role_epoch_lease_steps {
         8 -> copyEntry("b", 5, 0),
       ),
       notices: Set(
-        { pub: 1, nonce: 1, reason: "expired", readState: "unread", at: { seq: 2, history: 1 } },
-        { pub: 2, nonce: 2, reason: "expired", readState: "unread", at: { seq: 4, history: 1 } },
-        { pub: 4, nonce: 4, reason: "expired", readState: "unread", at: { seq: 7, history: 1 } },
+        { pub: 1, nonce: 1, reason: "expired", readState: "unread", original: { seq: 1, history: 1 } },
+        { pub: 2, nonce: 2, reason: "expired", readState: "unread", original: { seq: 3, history: 1 } },
+        { pub: 4, nonce: 4, reason: "expired", readState: "unread", original: { seq: 6, history: 1 } },
       ),
     }
     val l = {
@@ -146,8 +146,8 @@ module role_epoch_lease_steps {
       entries: stored.keys().mapBy(s => { ...stored.get(s), present: s > 4 }),
       deadLetters: Set({ pub: 2, seq: 2, history: 1, by: FIRST_HOLDER }),
       notices: Set(
-        { pub: 1, nonce: 1, reason: "expired", readState: "unread", at: { seq: 7, history: 1 } },
-        { pub: 2, nonce: 2, reason: "refused", readState: "", at: { seq: 7, history: 1 } },
+        { pub: 1, nonce: 1, reason: "expired", readState: "unread", original: { seq: 1, history: 1 } },
+        { pub: 2, nonce: 2, reason: "refused", readState: "", original: { seq: 2, history: 1 } },
       ),
     }
     val settled = {
@@ -190,8 +190,8 @@ module role_epoch_lease_steps {
       entries: copies([("a", 1), ("a", 1), ("b", 0), ("a", 0), ("b", 0)]).setBy(4, _ => markerEntry("a", 2, "marker", 4, 1)),
       deadLetters: Set({ pub: 3, seq: 3, history: 1, by: FIRST_HOLDER }),
       notices: Set(
-        { pub: 2, nonce: 1, reason: "expired", readState: "unread", at: { seq: 4, history: 1 } },
-        { pub: 3, nonce: 2, reason: "refused", readState: "", at: { seq: 4, history: 1 } },
+        { pub: 2, nonce: 1, reason: "expired", readState: "unread", original: { seq: 2, history: 1 } },
+        { pub: 3, nonce: 2, reason: "refused", readState: "", original: { seq: 3, history: 1 } },
       ),
     }
     val l = { ...HOLDER_LEASE, projects: Map("a" -> { ...FRESH_PROJECT, handled: 1, floor: 2 }, "b" -> { ...FRESH_PROJECT, handled: 3 }) }
@@ -252,8 +252,8 @@ module role_epoch_lease_steps {
       entries: copies([("a", 1), ("a", 1), ("a", 0), ("a", 0), ("b", 0), ("b", 0), ("a", 0)])
         .setBy(3, _ => markerEntry("a", 1, "marker", 3, 1)).setBy(4, _ => markerEntry("a", 2, "marker", 4, 1)),
       notices: Set(
-        { pub: 1, nonce: 1, reason: "expired", readState: "unread", at: { seq: 3, history: 1 } },
-        { pub: 2, nonce: 2, reason: "expired", readState: "unread", at: { seq: 4, history: 1 } },
+        { pub: 1, nonce: 1, reason: "expired", readState: "unread", original: { seq: 1, history: 1 } },
+        { pub: 2, nonce: 2, reason: "expired", readState: "unread", original: { seq: 2, history: 1 } },
       ),
     }
     val l = { ...HOLDER_LEASE, projects: Map("a" -> { ...FRESH_PROJECT, floor: 2 }, "b" -> FRESH_PROJECT) }
