@@ -27,7 +27,7 @@ const SearchItemsQueueBatch = 500
 
 // SearchItemsQueueBatchTarget is how long a batch of the worker may hold the search items lock
 // before the next one takes fewer rows (NextTimedBatch). It is the two seconds in which an item's
-// row is to follow a person's commit at p95 (SearchItemsFillBatchTarget): a batch that holds the
+// row is to follow a person's commit at p95 (BM25CountsFillBatchTarget): a batch that holds the
 // lock longer makes every row behind it late. It is a fifteenth of RoleStatementTimeout, so that
 // limit ends the next batch only where its rows are many times larger than the last one's.
 const SearchItemsQueueBatchTarget = 2 * time.Second
@@ -185,7 +185,7 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 		if len(ids) == 0 {
 			continue
 		}
-		read, err := readSearchItems(ctx, tx, source, source.byIDsQuery, ids)
+		read, err := readSearchItems(ctx, tx, source, ids)
 		if err != nil {
 			return batch, err
 		}

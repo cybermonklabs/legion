@@ -192,7 +192,10 @@ describe("a setup that fails after install_model_route", () => {
       `ARG OMP_SHA256=${pinDigest}\nFROM scratch AS tools\nARG OMP_SHA256\n`
     );
     for (const file of ["install-key-file-model-route.sh", "model-endpoint.sh", "omp-home.sh"]) {
-      cpSync(path.join(root, "scripts/e2e/lib", file), path.join(co, "scripts/e2e/lib", file));
+      writeFileSync(
+        path.join(co, "scripts/e2e/lib", file),
+        readFileSync(path.join(root, "scripts/e2e/lib", file))
+      );
     }
     appendFileSync(
       path.join(co, "scripts/e2e/lib/omp-home.sh"),
@@ -1372,39 +1375,41 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
       written: readdirSync(services),
     };
   }
-  const host = (name: string) =>
-    `SKILL_SCENARIOS_POSTGRES_URL must name 127.0.0.1, localhost or ::1: libpq reads the host ${name}, and each run creates a database there`;
-  const sslpassword =
-    "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: pg_sql takes only the password out of the URL it gives psql, so psql's arguments, which every user of this machine can read, would hold the passphrase";
 
-  // If this test fails because it is brittle, delete it.
   test("refuses a URL the runs cannot use before psql runs or the URL is written", () => {
-    for (const [url, refusal, before = ""] of [
-      ["postgres://u:p@db.example:5432/postgres", host("db.example")],
-      ["postgres://localhost?x:p@evil.example:5432/postgres", host("evil.example")],
+    const password = fixtureSecret("pw");
+    const passphrase = fixtureSecret("phrase");
+    const notLoopback =
+      "must name 127.0.0.1, localhost or ::1: libpq reads a different host, and each run creates a database there";
+    const holdsPassphrase = "holds an sslpassword parameter";
+    for (const [url, refusal] of [
+      [`postgres://u:${password}@db.example:5432/postgres`, notLoopback],
+      [`postgres://localhost?x:${password}@evil.example:5432/postgres`, notLoopback],
       [
-        "host=127.0.0.1 port=5432 user=u password=p dbname=postgres",
-        "SKILL_SCENARIOS_POSTGRES_URL is not a postgres:// or postgresql:// URL: the batch names the server in its notes and in each run's dispatch.json, and it can take a password out of a URL alone, never out of a key=value connection string",
-      ],
-      ["postgres://u:p@127.0.0.1:5432/postgres?sslmode=require&sslpassword=x", sslpassword],
-      ["postgresql://u@localhost:5432/postgres?%73slpassword=x&sslmode=require", sslpassword],
-      [
-        "postgres://u@127.0.0.1:5432/post@gres",
-        "SKILL_SCENARIOS_POSTGRES_URL is a URL pg-url.sh refuses, for the reason on the line above: pg_sql and safe_url take its password out with pg-url.sh, so the batch could neither reach that server nor name it",
-        "-: refused a Postgres URL: an @ sits between the first / and the ? (the URL is not printed)\n",
+        `host=127.0.0.1 port=5432 user=u password=${password} dbname=postgres`,
+        "is not a postgres:// or postgresql:// URL",
       ],
       [
-        "postgres://u@localhost:5432/postgres?application_name=x%0A",
-        "SKILL_SCENARIOS_POSTGRES_URL gives application_name U+000A, a character that does not print: it reaches the rewritten connection string, where a caller writes that string into a file, and this refusal prints no value that holds one",
+        `postgres://u:${password}@127.0.0.1:5432/postgres?sslmode=require&sslpassword=${passphrase}`,
+        holdsPassphrase,
       ],
-    ]) {
-      expect({ url, ...up(url) }).toEqual({
-        url,
-        code: 1,
-        stderr: `${before}skill-scenarios: ${refusal}\n`,
-        psqlRan: false,
-        written: [],
-      });
+      [
+        `postgresql://u:${password}@localhost:5432/postgres?%73slpassword=${passphrase}&sslmode=require`,
+        holdsPassphrase,
+      ],
+      [`postgres://u@127.0.0.1:5432/post@${password}`, "is a URL pg-url.sh refuses"],
+      [
+        `postgres://u:${password}@localhost:5432/postgres?application_name=x%0A`,
+        "gives application_name a character that does not print",
+      ],
+    ] as const) {
+      const result = up(url);
+      expect({ url, code: result.code }).toEqual({ url, code: 1 });
+      expect(result.stderr).toContain(`SKILL_SCENARIOS_POSTGRES_URL ${refusal}`);
+      expect(result.psqlRan).toBe(false);
+      expect(result.written).toEqual([]);
+      expect(result.stderr).not.toContain(password);
+      expect(result.stderr).not.toContain(passphrase);
     }
   });
 
