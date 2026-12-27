@@ -15,7 +15,6 @@ import (
 
 const (
 	compatibleBasePredecessorVariable = "DISPATCH_COMPATIBLE_BASE_PREDECESSOR_BUILD"
-	compatibleBasePredecessor         = "3df67c9d443f9a8a79ec569d45daf52cc5e87565"
 
 	predecessorFloor    json.Number = "0"
 	compatibleBaseFloor json.Number = "1"
@@ -95,7 +94,7 @@ func requireFloorPage[T comparable](t *testing.T, process *dispatchProcess, path
 func TestTwoBuildsRecordRaiseAndAnswerTheirBuildFloors(t *testing.T) {
 	t.Parallel()
 	predecessor := openPinnedBuild(t, compatibleBasePredecessorVariable, compatibleBasePredecessor,
-		"compatible-base predecessor", "compatibleBasePredecessor")
+		"compatible-base predecessor", "COMPATIBLE_BASE_PREDECESSOR_COMMIT of packages/envoy/scripts/dispatch-build-pins.txt")
 	builds := newTwoBuildsOf(t, predecessor)
 	dispatchSlots.reserve(t, 3)
 	database := builds.database
