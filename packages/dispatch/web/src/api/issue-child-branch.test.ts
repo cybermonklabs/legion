@@ -34,7 +34,10 @@ describe("the child branches a live event reads again", () => {
       payload: { child_key: "CORE-3" },
     } as DispatchEvent;
     refreshQueries(client, refreshChildIssuePages(removed));
-    const changed = client.getQueryCache().getAll().filter((query) => query.state.isInvalidated);
+    const changed = client
+      .getQueryCache()
+      .getAll()
+      .filter((query) => query.state.isInvalidated);
     expect(changed.map(({ queryKey }) => queryKey)).toEqual([
       [...childBranchKey, "ROOT-1", "ROOT-1"],
     ]);
