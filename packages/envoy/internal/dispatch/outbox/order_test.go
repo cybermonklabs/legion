@@ -60,9 +60,9 @@ func holdRow(t *testing.T, database *store.Store, holder uuid.UUID) {
 // fresh holder.
 func writePublisherHold(ctx context.Context, database *store.Store, holder uuid.UUID) error {
 	_, err := database.Pool.Exec(ctx, `
-		insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + interval '1 hour')
-		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at
-	`, publisherHold, holder)
+		insert into duty_holds (name, holder, expires_at, token_write) values ($1, $2, now() + interval '1 hour', $3)
+		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at, token_write = excluded.token_write
+	`, publisherHold, holder, unfenced{}.TakeID())
 	return err
 }
 

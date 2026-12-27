@@ -1052,6 +1052,7 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 // fenceAfterFirstSend is a publisher hold whose deadline passes as the batch's first envelope is
 // sent, as a process that froze mid-batch past its deadline finds when it resumes.
 type fenceAfterFirstSend struct {
+	unfenced
 	recordingPublisher
 	passed atomic.Bool
 }

@@ -53,7 +53,8 @@ type routing struct {
 const readBatchSQL = `
 	with held as materialized (
 		select exists (
-			select from duty_holds where name = $6 and holder = $7 and expires_at > clock_timestamp()
+			select from duty_holds
+			where name = $6 and holder = $7 and token_write = $8 and expires_at > clock_timestamp()
 		) as mine
 	), fresh as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
@@ -139,7 +140,7 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
 	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix,
-		publisherHold, holder)
+		publisherHold, holder, deps.take)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
 	}
@@ -220,6 +221,17 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 	rows.Close()
 	if err := rows.Err(); err != nil && !stopped {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
+	}
+	if len(pending) == 0 {
+		var held bool
+		if err := deps.Store.Pool.QueryRow(ctx, `
+			select exists (select from duty_holds where name = $1 and holder = $2 and token_write = $3)
+		`, publisherHold, holder, deps.take).Scan(&held); err != nil {
+			return nil, false, fmt.Errorf("read the publisher hold's take: %w", err)
+		}
+		if !held {
+			return nil, false, errNotTheHolder
+		}
 	}
 	return pending, stopped, nil
 }

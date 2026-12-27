@@ -394,6 +394,7 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 }
 
 type holdPassingDuringAcknowledgement struct {
+	unfenced
 	*bus.Client
 	sends   int64
 	written atomic.Int64

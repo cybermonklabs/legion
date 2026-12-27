@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -247,8 +248,8 @@ func TestAPausedHolderReadsNothingOnceItsHoldIsAnothers(t *testing.T) {
 	if paused.pastDeadline(pausedHold) {
 		t.Fatal("setup: the paused holder's own clock says that its hold has passed")
 	}
-	if end := paused.scan(t.Context(), pausedHold); end != (scanEnd{}) {
-		t.Fatalf("the paused holder's scan ended %+v", end)
+	if end := paused.scan(t.Context(), pausedHold); !end.fenced {
+		t.Fatalf("the paused holder's scan ended %+v, want it fenced by its read", end)
 	}
 	if calls, singles := scene.publisher.snapshot(); len(calls) != 0 || len(singles) != 0 {
 		t.Fatalf("the paused holder sent %d batches and %d single publishes beside its successor", len(calls), len(singles))
@@ -264,16 +265,7 @@ func TestAPausedHolderReadsNothingOnceItsHoldIsAnothers(t *testing.T) {
 func TestAnEventWhoseRecordFailedGoesAloneAtTheNextScan(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
-	if _, err := scene.database.Pool.Exec(t.Context(), `
-		create function refuse_mark() returns trigger language plpgsql as $$
-		begin
-			if new.published_at is not null then raise exception 'the record fails'; end if;
-			return new;
-		end $$;
-		create trigger refuse_mark before update on events for each row execute function refuse_mark();
-	`); err != nil {
-		t.Fatalf("make the record fail: %v", err)
-	}
+	allow := scene.refuseMarks(t)
 	written := scene.append(t, 20, 0, 0, 0)
 	run := scene.scan(t)
 	testwait.Receive(t, "the pass whose record fails to return", run.done)
@@ -282,9 +274,7 @@ func TestAnEventWhoseRecordFailedGoesAloneAtTheNextScan(t *testing.T) {
 	}
 	scene.requireCovered(t, 40)
 	scene.requireUnmarked(t, written)
-	if _, err := scene.database.Pool.Exec(t.Context(), `drop trigger refuse_mark on events`); err != nil {
-		t.Fatal(err)
-	}
+	allow()
 	scene.scan(t).await(t)
 	scene.requireSentAlone(t, 1, written)
 	scene.assertStored(t, written, "")
@@ -312,33 +302,143 @@ func TestAnEventWhoseSinglePublishWentUnansweredGoesAlone(t *testing.T) {
 	scene.assertStored(t, append(first, fresh...), "")
 }
 
+func (s *laneScene) refuseMarks(t *testing.T) (allow func()) {
+	t.Helper()
+	if _, err := s.database.Pool.Exec(t.Context(), `
+		create function refuse_mark() returns trigger language plpgsql as $$
+		begin
+			if new.published_at is not null then raise exception 'the record fails'; end if;
+			return new;
+		end $$;
+		create trigger refuse_mark before update on events for each row execute function refuse_mark();
+	`); err != nil {
+		t.Fatalf("make the records fail: %v", err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := s.database.Pool.Exec(t.Context(), `drop trigger refuse_mark on events`); err != nil {
+			t.Fatalf("let the records succeed: %v", err)
+		}
+	}
+}
+
+func (s *laneScene) successorOffTheProxy(t *testing.T) (*laneScene, *duty.Hold) {
+	t.Helper()
+	client, err := bus.Connect([]string{s.url})
+	if err != nil {
+		t.Fatalf("connect the successor's publisher: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	next := *s
+	next.publisher = &laneRecordingPublisher{Publisher: client}
+	deps := s.outbox.deps
+	deps.Publisher = next.publisher
+	next.outbox = New(deps)
+	hold := takeHold(t, next.outbox)
+	if end := next.outbox.readPriorSends(t.Context()); end != "" {
+		t.Fatalf("the successor's read of the events before its take ended %q", end)
+	}
+	return &next, hold
+}
+
 func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	t.Parallel()
+	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(laneAckWait(5*time.Minute)))
+	allow := scene.refuseMarks(t)
+	held := scene.proxy.Withhold(laneSubjects()[1], "lane-event-005-only")
+	defer held.Drop()
+	written := scene.append(t, 5, 0, 0, 0)
+	late := scene.scan(t)
+	testwait.Receive(t, "the commit of the first holder's batch held at the proxy", held.Held())
+	lapseHold(t, scene.database, scene.outbox.instance)
+	next, hold := scene.successorOffTheProxy(t)
+	if end := next.outbox.scan(t.Context(), hold); !end.failed {
+		t.Fatalf("the successor's scan whose record was refused ended %+v, want it failed", end)
+	}
+	next.requireSentAlone(t, 0, written)
+	scene.assertStored(t, written, "")
+	allow()
+	held.Release()
+	testwait.Receive(t, "the first holder's scan to return", late.done)
+	scene.requireCovered(t, 10)
+	if !late.end.fenced {
+		t.Fatalf("the first holder's scan ended %+v, want it fenced by its record", late.end)
+	}
+	scene.requireUnmarked(t, written)
+	if end := next.outbox.scan(t.Context(), hold); end != (scanEnd{}) {
+		t.Fatalf("the successor's next scan ended %+v", end)
+	}
+	calls, singles := next.publisher.snapshot()
+	if len(calls) != 0 || len(singles) != 2*len(laneSubjects())*len(written) {
+		t.Fatalf("the successor made %d batches and %d single publishes, want each of the %d events alone on each subject twice", len(calls), len(singles), len(written))
+	}
+	scene.assertStored(t, written, "")
+	scene.assertPublishedWithoutAttempts(t, written)
+}
+
+func TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T) {
+	t.Parallel()
 	scene := newLaneScene(t)
-	stale := scene.outbox
 	held := scene.proxy.WithholdPublishAck(bus.Stream, 40)
 	defer held.Drop()
+	first := takeHold(t, scene.outbox)
 	written := scene.append(t, 20, 0, 0, 0)
-	run := scene.scan(t)
-	testwait.Receive(t, "the stale holder's batch stored with its commit's answer withheld", held.Held())
-	lapseHold(t, scene.database, stale.instance)
-	current := New(stale.deps)
-	hold := takeHold(t, current)
+	ended := make(chan scanEnd, 1)
+	go func() { ended <- scene.outbox.scan(t.Context(), first) }()
+	testwait.Receive(t, "the batch of the first take stored with its commit's answer withheld", held.Held())
+	again := takeHold(t, scene.outbox)
+	if first.TakeID() == again.TakeID() {
+		t.Fatal("setup: the process's two takes share one id")
+	}
 	held.Release()
-	testwait.Receive(t, "the stale holder's scan to return", run.done)
-	if !run.end.fenced {
-		t.Fatalf("the stale holder's scan ended %+v, want it fenced by its record", run.end)
+	if end := testwait.Receive(t, "the first take's scan", ended); !end.fenced {
+		t.Fatalf("the first take's scan ended %+v, want it fenced by its record", end)
 	}
 	scene.requireCovered(t, 40)
 	scene.requireUnmarked(t, written)
-	ctx, stop := context.WithCancel(t.Context())
-	defer stop()
-	ended := make(chan holdEnd, 1)
-	go func() { ended <- current.publish(ctx, hold) }()
-	scene.waitForMarks(t, written)
-	stop()
-	testwait.Receive(t, "the current holder's turn to end", ended)
+	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
+		t.Fatalf("the second take's read of the events before it ended %q", end)
+	}
+	if end := scene.outbox.scan(t.Context(), again); end != (scanEnd{}) {
+		t.Fatalf("the second take's scan ended %+v", end)
+	}
 	scene.requireSentAlone(t, 1, written)
+	scene.assertStored(t, written, "")
+	scene.assertPublishedWithoutAttempts(t, written)
+}
+
+func TestAnEarlierTakeThatLandsLateEndsTheTurn(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	hold := takeHold(t, scene.outbox)
+	takeHold(t, scene.outbox)
+	written := scene.append(t, 20, 0, 0, 0)
+	var holder uuid.UUID
+	if err := scene.database.Pool.QueryRow(t.Context(), `
+		select holder from duty_holds where name = $1 and expires_at > clock_timestamp()
+	`, publisherHold).Scan(&holder); err != nil || holder != scene.outbox.instance {
+		t.Fatalf("setup: the hold's row names %s live (%v), want the process %s itself", holder, err, scene.outbox.instance)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ended := make(chan holdEnd, 1)
+	go func() { ended <- scene.outbox.publish(ctx, hold) }()
+	testwait.Until(t, "the turn ending, or a send of it", func() (int, bool) {
+		calls, singles := scene.publisher.snapshot()
+		return len(calls) + len(singles), len(ended) == 1 || len(calls)+len(singles) > 0
+	})
+	cancel()
+	if end := testwait.Receive(t, "the turn to end", ended); end != holdLost {
+		t.Fatalf("the turn whose take was written over ended %q, want %q", end, holdLost)
+	}
+	if calls, singles := scene.publisher.snapshot(); len(calls) != 0 || len(singles) != 0 {
+		t.Fatalf("the turn sent %d batches and %d single publishes, want none", len(calls), len(singles))
+	}
+	scene.requireUnmarked(t, written)
+	stop := runOn(t, New(scene.outbox.deps))
+	defer stop()
+	scene.waitForMarks(t, written)
+	scene.requireSentAlone(t, 0, written)
 	scene.assertStored(t, written, "")
 }
 

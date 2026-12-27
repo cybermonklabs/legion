@@ -199,6 +199,7 @@ type Deps struct {
 
 	batches *batchCapability
 	prior   *priorSends
+	take    uuid.UUID
 	// clock is the role-forward clock: it judges a resolution's fence and the
 	// stream's acknowledgement (roleForward.forward), and sets the timestamp
 	// on a kept copy (roleForward.keep). Nil uses time.Now. A test can move it
@@ -293,9 +294,11 @@ func (d Deps) countRoleForwardHeld(holderState string) {
 }
 
 // fence is what a batch checks before each act it may make only while this process holds the
-// publisher hold: the hold's loss deadline (duty.Hold.Deadline).
+// publisher hold: the hold's loss deadline (duty.Hold.Deadline), and the id of the take it holds by
+// (duty.Hold.TakeID).
 type fence interface {
 	Deadline() time.Time
+	TakeID() uuid.UUID
 }
 
 func failedAnswer(err error) <-chan error {
@@ -364,6 +367,10 @@ func lostToContextEnd(ctx context.Context, err error) bool {
 // schedules nothing beside the process that took it.
 func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (batchResult, error) {
 	pending, stopped, excluded, err := readBatch(ctx, deps, holder)
+	if errors.Is(err, errNotTheHolder) {
+		slog.Error("dispatch outbox: the publisher hold is no longer this turn's, so the batch read nothing", "holder", holder)
+		return batchResult{fenced: true}, nil
+	}
 	if err != nil {
 		return batchResult{}, err
 	}
@@ -1078,17 +1085,20 @@ func deferPastWindow(events []*batchEvent) []outcome {
 }
 
 // recordBatch writes what each event of a batch came to, in one statement and so all of it or
-// none, and reports whether holder still held the publisher hold when it did. What is true whoever
-// holds the hold is written regardless: the destinations an event reached by a send of its own are
-// added to its published_destinations, those NATS refused for good are merged into its refused_destinations
+// none, and reports whether the turn's take (Deps.take) still held the publisher hold when it did.
+// The statement compares the take and not only holder, since the database can run a record late,
+// after holder has taken the hold again: a turn that has ended schedules nothing for a later one,
+// and leaves its events as they were read. What is true whoever holds the hold is written
+// regardless: the destinations an event reached by a send of its own are added to its
+// published_destinations, those NATS refused for good are merged into its refused_destinations
 // with their errors and kept out of published_destinations, and an event that reached or was
 // refused at every destination is marked published, its publish_error cleared. A destination a fast
 // batch's answer covered (outcome.batched) is added, and an event that holds one marked, only while
-// the hold is holder's and has not lapsed: the next holder sends it again, alone. A back-off
-// (next_attempt_at on the database's clock, the attempt count and publish_error), a hold-back
-// (next_attempt_at alone, the earlier of its delay out and its until), a release, and what the
-// event still owes (owed_keys, from outcome.owed, and beside it owed_seq, the owner's last_seq the
-// batch read, from outcome.owedSeq) are written only while the hold is holder's and has not lapsed,
+// that take holds the hold and it has not lapsed: the next take sends the event again, alone. A
+// back-off (next_attempt_at on the database's clock, the attempt count and publish_error), a
+// hold-back (next_attempt_at alone, the earlier of its delay out and its until), a release, and what
+// the event still owes (owed_keys, from outcome.owed, and beside it owed_seq, the owner's last_seq
+// the batch read, from outcome.owedSeq) are written only while that take holds it too,
 // checked in the same statement, so a process that lost the hold mid-batch schedules nothing
 // beside the holder that took it and leaves the owed keys to that holder's record: a record it
 // skipped is one whose owed_seq the owner's next event leaves behind, which holds a mention's copy
@@ -1170,7 +1180,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	// added to or dropped from the record statement would otherwise misnumber every $n the
 	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
-		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject, batched, reachedBatched}
+		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject, batched, reachedBatched, deps.take}
 	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, reached.claims)
 	if err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
@@ -1185,7 +1195,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		return deps.Store.Pool.QueryRow(ctx, `
 		with event_record_hold as (
 			select exists (
-				select 1 from duty_holds where name = $1 and holder = $2 and expires_at > now()
+				select 1 from duty_holds where name = $1 and holder = $2 and token_write = $21 and expires_at > now()
 			) as mine
 		), outcome as (
 			select o.*, o.state = 'published' and (h.mine or not o.batched) as marked
