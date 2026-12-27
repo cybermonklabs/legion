@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The role-epoch model test and its replay against the code run in separate
-  test targets, each under its own 60-second limit. Both keep every seed,
-  trace, property, planted fault and coverage assertion.
-time: 2026-12-27T04:17:00Z
-custom:
-  Issue: INFRA-9590
