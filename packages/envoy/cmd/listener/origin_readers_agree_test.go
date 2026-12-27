@@ -1,7 +1,8 @@
 package main
 
 import (
-	"reflect"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,28 +41,22 @@ func agreementOrigins(previous string) []string {
 	return origins
 }
 
+func subjectReading(subject string) string {
+	form, isForm := contracts.PerSessionFormOf(subject)
+	project, repository, named := contracts.SubjectProject(subject)
+	return fmt.Sprintf("%t %+v %q %q %t %q %q", isForm, form, project, repository, named, contracts.SubjectProjects(subject), sessionNamedBy(subject))
+}
+
+type firsts map[string]bool
+
+func (f firsts) add(kind, value string) bool {
+	key := kind + " " + value
+	first := !f[key]
+	f[key] = true
+	return first
+}
+
 type agreementBody struct{ source, payload string }
-
-type agreementOrigin struct{ named, read string }
-
-func originsRead(own string, named []string) []agreementOrigin {
-	var origins []agreementOrigin
-	for _, origin := range named {
-		read := bus.KeepOf(own, natsgo.Header{native.HeaderOriginSubject: {origin}}).Origin
-		if read != own {
-			origins = append(origins, agreementOrigin{named: origin, read: read})
-		}
-	}
-	return origins
-}
-
-func scopeFromOrigin(scope copyScope, origin string) copyScope {
-	if scope.source == "dispatch" {
-		return copyScopeOf(scope.reader, scope.subject, origin, scope.data)
-	}
-	scope.origin = origin
-	return scope
-}
 
 func agreementItems(t *testing.T, reader, previous string, bodies []agreementBody) []contracts.Envelope {
 	t.Helper()
@@ -101,7 +96,9 @@ func agreementItems(t *testing.T, reader, previous string, bodies []agreementBod
 
 // The size rule of the bus decides that a copy may lose its origin, and the private-project rule and the
 // edge rule judge the copy without it, each by code of its own: a copy that one of them withholds for its
-// origin must be one whose origin the size rule keeps.
+// origin must be one whose origin the size rule keeps. The three rules read an origin through
+// subjectReading alone, so the test judges each origin with the first copy of every topic, role project
+// and payload, and each copy with the first origin of every reading, and leaves out the other pairs.
 func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 	t.Parallel()
 	const reader, previous = "ses_agreement_reader", "ses_agreement_previous"
@@ -110,7 +107,8 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 		"ACME": {repositories: []string{"acme/pub"}, readAt: at},
 	}}
 	text := agreementBody{"agent", "text"}
-	origins := originsRead(own, agreementOrigins(previous))
+	origins, seen := agreementOrigins(previous), firsts{}
+	readings := slices.DeleteFunc(slices.Clone(origins), func(origin string) bool { return !seen.add("origin", subjectReading(origin)) })
 	for _, rule := range []struct {
 		name      string
 		bodies    []agreementBody
@@ -126,29 +124,25 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 	} {
 		t.Run(rule.name, func(t *testing.T) {
 			t.Parallel()
-			decided, compared, wrong := false, false, 0
-			for i, item := range agreementItems(t, reader, previous, rule.bodies) {
+			decided, wrong, shown := false, 0, firsts{}
+			for _, item := range agreementItems(t, reader, previous, rule.bodies) {
 				data := marshalListenerEnvelope(t, item)
-				scope := copyScopeOf(reader, own, own, data)
-				if rule.withholds(scope) {
+				if rule.withholds(copyScopeOf(reader, own, own, data)) {
 					continue
 				}
-				sample := i % len(origins)
-				compare := origins[sample : sample+1]
-				if !compared && scope.source != "dispatch" {
-					compare, compared = origins, true
+				claim, _ := contracts.RoleClaimOf(item.Role)
+				newTopic, newRole, newPayload := shown.add("topic", item.Topic), shown.add("role", claim.Project), shown.add("payload", item.Payload)
+				judged := readings
+				if newTopic || newRole || newPayload {
+					judged = origins
 				}
-				for _, origin := range compare {
-					if !reflect.DeepEqual(scopeFromOrigin(scope, origin.read), copyScopeOf(reader, own, origin.read, data)) {
-						t.Fatalf("the scope of a copy with topic %s, role %q and source %s, given the origin %s after it was read, is not the scope read with that origin", item.Topic, item.Role, item.Source, origin.read)
-					}
-				}
-				for _, origin := range origins {
-					keeps := bus.OriginNamesMore(origin.named, item)
+				for _, origin := range judged {
+					keeps := bus.OriginNamesMore(origin, item)
 					if keeps && decided {
 						continue
 					}
-					if !rule.withholds(scopeFromOrigin(scope, origin.read)) {
+					read := bus.KeepOf(own, natsgo.Header{native.HeaderOriginSubject: {origin}}).Origin
+					if !rule.withholds(copyScopeOf(reader, own, read, data)) {
 						continue
 					}
 					if keeps {
@@ -157,12 +151,9 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 					}
 					if wrong++; wrong <= 10 {
 						t.Errorf("a copy from origin %s with topic %s, role %q, source %s and payload %.60s is withheld with its origin and shown without it, and the size rule may drop it",
-							origin.named, item.Topic, item.Role, item.Source, item.Payload)
+							origin, item.Topic, item.Role, item.Source, item.Payload)
 					}
 				}
-			}
-			if !compared {
-				t.Error("no copy was compared with the full read of every origin")
 			}
 			if !decided || wrong > 10 {
 				t.Errorf("an origin that the size rule keeps decides a copy: %t; origins that it may drop decide %d copies; want true and none", decided, wrong)
