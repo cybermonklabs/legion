@@ -252,6 +252,21 @@ func testHookDeadline(env settingValues, name string, testHooksEnabled bool, tar
 	return nil
 }
 
+func testHookCount(env settingValues, name string, testHooksEnabled bool, target *int) error {
+	if strings.TrimSpace(env.get(name)) == "" {
+		return nil
+	}
+	if !testHooksEnabled {
+		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	value, err := positiveSetting(env, name)
+	if err != nil {
+		return err
+	}
+	*target = value
+	return nil
+}
+
 func testHookURL(env settingValues, name string, testHooksEnabled bool, target *string) error {
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
