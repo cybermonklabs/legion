@@ -134,6 +134,7 @@ The selector, [`squawk-migrations.sh`](../../../scripts/squawk-migrations.sh), u
 A finding fails CI.
 The root [`.squawk.toml`](../../../../../.squawk.toml) owns the rules and disabled-rule reasons.
 A reviewed statement-local exception uses Squawk's `-- squawk-ignore <rule>` comment beside that statement.
+The exception for a removal, a rename or a change of type also names a release ([Rolling releases](#rolling-releases)).
 
 What the pre-merge check refuses in a landed Dispatch migration, a change of a statement or a directive line whatever its replaces lines, is in [`pgmigrate`'s documentation](../../pgmigrate/doc.go), "Checking edits before merge": a change of behaviour is a new migration.
 
@@ -262,6 +263,25 @@ Ship the contraction no earlier than the following release, once no running buil
   Apply the narrowing in a later release.
 
 - An index the release before reads is dropped no earlier than the release after the one that stops reading it, and by the store once the process serves rather than by a migration ([Retired indexes](#retired-indexes)).
+
+**A migration that removes or renames a table or a column, or changes a column's type, names the release that stopped using it.**
+Write that release in a comment line directly above the Squawk waiver, and the waiver directly above the clause that it covers.
+For example:
+
+```sql
+alter table issues
+  -- legion-envoy-v45.0.0 stopped using issues.old_rank.
+  -- squawk-ignore ban-drop-column
+  drop column old_rank;
+```
+
+Squawk reads all that follows `squawk-ignore` on its line as names of rules, so the release cannot stand on that line.
+Squawk does not read a `do` block or the body of a function, so write each removal as a statement of its own.
+The reviewer checks that the named release has already shipped.
+In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the previous release on the new schema, and that release reads its main pages and writes a project and an issue there.
+The previous release is the pinned one (`PREVIOUS_RELEASE_COMMIT`), and it can be older than the newest release.
+So the author of the removal also runs `dispatch_twobuild_previous_test` [against the newest release](../../../cmd/dispatch/compatibility-testing.md), and names the result on the pull request.
+Neither test uses every table and column, so a pass does not prove that no use is left.
 
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.

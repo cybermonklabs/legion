@@ -1559,6 +1559,9 @@ server that takes over after another dies starts from what is left.
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one
   closed after this run waits for the next start or `migrate` run.
 
+An upgrade can remove or rename a table or column.
+Saved SQL, your own database tools and a secrets broker that uses Dispatch's tables are not checked and can break.
+
 A new version rolls into the running one: every migration Dispatch ships is written to leave the
 version before it able to read and write the database, so both can run against it while the roll
 lasts ([Running more than one copy](#running-more-than-one-copy)). A change that cannot be

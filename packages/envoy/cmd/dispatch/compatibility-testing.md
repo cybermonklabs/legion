@@ -10,6 +10,8 @@ To compare against a different release, set `TWO_BUILDS_PREVIOUS` to its full co
 Without that override, Bazel reads `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt`.
 
 Use `//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test` to run both sides from this tree.
+CI runs the small `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` on a pull request.
+It starts the previous release on this tree's schema, creates a project and an issue through that release, and reads its main pages.
 See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) for the release roles.
 
 ## Forward repair
