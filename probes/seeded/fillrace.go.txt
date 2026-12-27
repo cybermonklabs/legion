@@ -1,0 +1,48 @@
+
+// probeFill leaves the clone as a template whose server stopped before its first fill batch does,
+// then holds the previous build's fill back (held), turns it off (off) or leaves it alone (empty).
+func probeFill(t *testing.T, builds *twoBuilds) map[string]string {
+	t.Helper()
+	mode := os.Getenv("PROBE_FILL")
+	count := func(when string) {
+		var cursors, rows int
+		if err := builds.database.Pool.QueryRow(context.Background(), `select (select count(*) from search_text_versions_fill), (select count(*) from search_text_versions)`).Scan(&cursors, &rows); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("PROBE %q %s: %d cursor rows, %d keyword rows", mode, when, cursors, rows)
+	}
+	count("the clone")
+	probeRelease = func() {}
+	if mode == "" {
+		return nil
+	}
+	if _, err := builds.database.Pool.Exec(context.Background(), `delete from search_text_versions_spec; delete from search_text_versions; delete from search_text_versions_fill`); err != nil {
+		t.Fatal(err)
+	}
+	count("emptied")
+	switch mode {
+	case "off":
+		return map[string]string{"DISPATCH_SEARCH_FILL": "off"}
+	case "held":
+		held, err := builds.database.Pool.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := held.Exec(context.Background(), `lock table search_text_versions_fill in exclusive mode`); err != nil {
+			t.Fatal(err)
+		}
+		released := make(chan struct{})
+		probeRelease = func() {
+			count("at the first poll")
+			go func() {
+				defer close(released)
+				time.Sleep(3 * time.Second)
+				_ = held.Rollback(context.Background())
+			}()
+			t.Cleanup(func() { <-released })
+		}
+	}
+	return nil
+}
+
+var probeRelease func()
