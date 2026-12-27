@@ -380,9 +380,11 @@ func (write *runReportWrite) resolveReportPull(pull *report.ResultPullRequest, l
 	placement := launch.Placement
 	if heldRepositoryID == 0 {
 		return workflowstore.ReportPullIdentity{}, pendingReportPull(pull, fmt.Sprintf(
-			"its launch recorded no GitHub IDs, and Dispatch holds no repository ID for %s from this attempt's receipts or from %s's attributed pull requests. "+
-				"A pull request of %s attributed to %s, recorded with its IDs from GitHub's pull_request webhook (/webhook/github), supplies one; "+
-				"Dispatch records it at the pull request's next GitHub event, such as a push, an edit or a redelivery of its webhook",
+			"its launch recorded no GitHub IDs, and the evidence that would confirm them is missing: Dispatch holds no repository ID for %s "+
+				"from this attempt's receipts or from %s's attributed pull requests under that name. A pull request of %s attributed to %s "+
+				"and recorded with its IDs under that name supplies it; GitHub's pull_request webhook (/webhook/github) records one at the "+
+				"pull request's next new event, such as a push or an edit. After a rename GitHub's new events arrive under the new "+
+				"name and supply nothing here",
 			placement.Repository, write.issue, placement.Repository, write.issue))
 	}
 	read := write.pullRead
@@ -406,10 +408,14 @@ func (write *runReportWrite) resolveReportPull(pull *report.ResultPullRequest, l
 		return workflowstore.ReportPullIdentity{}, conflictingReportPull(pull, fmt.Sprintf("GitHub's answer names a different repository from the one Dispatch holds for %s", placement.Repository))
 	}
 	id := read.id
-	if !id.Known() && ownPull && observed.Known() && observed.Attributed && observed.RepositoryID == heldRepositoryID {
+	if !id.Known() && !read.missing && ownPull && observed.Known() && observed.Attributed && observed.RepositoryID == heldRepositoryID {
 		id = observed
 	}
-	if !id.Known() {
+	switch {
+	case !id.Known() && read.missing:
+		return workflowstore.ReportPullIdentity{}, pendingReportPull(pull,
+			"GitHub answers that the pull request does not exist, while Dispatch holds an observation of it, so the report stays pending")
+	case !id.Known():
 		return workflowstore.ReportPullIdentity{}, pendingReportPull(pull,
 			"its launch recorded no GitHub IDs, and neither GitHub nor an attributed observation of the pull request the launch named supplies both")
 	}
