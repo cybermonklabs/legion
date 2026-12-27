@@ -1398,8 +1398,8 @@ harness_test(
     size = "small",
     timeout = "short",
     src = "dispatch-twobuild-release-one-parts.test.sh",
-    args = ["$(rootpath //tools/bazelci/cmd/tagged-tests)"] + RELEASE_ONE_TWOBUILD,
-    data = glob(["*_test.go"]) + ["//tools/bazelci/cmd/tagged-tests"],
+    args = ["$(rootpath //tools/tagged-tests)"] + RELEASE_ONE_TWOBUILD,
+    data = glob(["*_test.go"]) + ["//tools/tagged-tests"],
     deadline = 60,
 )
 
