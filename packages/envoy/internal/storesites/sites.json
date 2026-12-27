@@ -1009,28 +1009,6 @@
     },
     {
       "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "(*Client).LastStoredSequence",
-      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
-      "store": "ENVOY_NOTIFICATIONS",
-      "ordinal": 0,
-      "verbs": [
-        "INFO"
-      ],
-      "reached": [
-        {
-          "process": "dispatch-listener",
-          "settings": {},
-          "use": "read"
-        },
-        {
-          "process": "webhook-listener",
-          "settings": {},
-          "use": "read"
-        }
-      ]
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "(*Client).NotificationSequenceMissing",
       "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
       "store": "ENVOY_NOTIFICATIONS",
@@ -1999,6 +1977,33 @@
       "ordinal": 0,
       "verbs": [
         "NAMES"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).storedEndOnce",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestRead",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
       ],
       "reached": [
         {
@@ -4240,7 +4245,7 @@
     {
       "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "requestStoredMessage",
-      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestRead",
       "store": "ENVOY_NOTIFICATIONS",
       "ordinal": 0,
       "verbs": [

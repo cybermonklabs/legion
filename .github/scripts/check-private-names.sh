@@ -636,8 +636,10 @@ parallel_prefilter() {
   # Overlap input reads on the read-only tree. Separate each slot's paths and diagnostics so
   # simultaneous writes cannot mix records or break the masking of a path in an error message.
   # A worker reports a search error as exit 1 so xargs waits for all workers before we read.
+  # 1,000 files a batch: a disk under Linux's BFQ scheduler serves a new process first, and soon no
+  # longer. A search of a few long batches then waits behind the disk's other readers.
   # shellcheck disable=SC2016 # the batch's own shell expands its arguments and status
-  sanitized xargs -0 -r -P "${#outputs[@]}" --process-slot-var=PRIVATE_NAME_SCAN_SLOT \
+  sanitized xargs -0 -r -n 1000 -P "${#outputs[@]}" --process-slot-var=PRIVATE_NAME_SCAN_SLOT \
     env -u SHELLOPTS -u BASHOPTS sh -c '
       case $PRIVATE_NAME_SCAN_SLOT in 0 | 1 | 2 | 3) ;; *) exit 1 ;; esac
       output=$1.$PRIVATE_NAME_SCAN_SLOT; shift
