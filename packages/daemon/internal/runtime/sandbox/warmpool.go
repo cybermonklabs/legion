@@ -486,7 +486,7 @@ func (r *Runtime) readyGuests(repo ghrepo.Repository) []*sandbox {
 // half, the secrets and the launcher's adoption, is completeAdoption's, which every launch into an
 // adopted warm pod's live pod runs.
 func (r *Runtime) adoptGuest(ctx context.Context, l *launch) (func(), error) {
-	if !r.adopts(*l) {
+	if l.runsCodex() || !r.adopts(*l) {
 		return nil, nil
 	}
 	if s, err := r.storedSandbox(l.name); err != nil || s != nil {
