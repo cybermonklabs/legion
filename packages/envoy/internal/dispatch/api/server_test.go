@@ -266,6 +266,7 @@ type testServerOptions struct {
 	claimWalkStatement           string
 	claimWalkBound               time.Duration
 	relay                        bool
+	boundedRelayWait             bool
 	processLiveWindow            time.Duration
 	afterIssueLoad               func(ctx context.Context, key string)
 	relatedBound                 time.Duration
@@ -526,7 +527,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
-		Clock:                    options.clock,
+		Clock:                    relayWaitClock(t, options),
 		Logger:                   cmp.Or(options.logger, logs),
 		CIEvidence:               options.ciEvidence,
 		DispatchChecks:           options.dispatchChecks,
