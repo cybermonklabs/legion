@@ -1,0 +1,11 @@
+diff --git a/packages/daemon/cmd/legion-harness/harness.go b/packages/daemon/cmd/legion-harness/harness.go
+--- a/packages/daemon/cmd/legion-harness/harness.go
++++ b/packages/daemon/cmd/legion-harness/harness.go
+@@ -41,6 +41,7 @@ func newHarnessRoot(stdout, stderr io.Writer) *cobra.Command {
+ 	for _, newCommand := range harnessCommands {
+ 		cmd.AddCommand(newCommand(stdout, stderr))
+ 	}
++	cmd.AddCommand(&cobra.Command{Use: "todo", Run: func(*cobra.Command, []string) {}})
+ 	cmd.CompletionOptions.DisableDefaultCmd = true
+ 	cmd.SetOut(stdout)
+ 	cmd.SetErr(stderr)

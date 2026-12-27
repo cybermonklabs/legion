@@ -157,6 +157,8 @@ type Store struct {
 	sweepAt sweepCursor
 }
 
+// New answers a store on db, which is the broker store's pool (store.Open): its connections open
+// at read committed, which the store's writes need where the database's default is another level.
 func New(db *pgxpool.Pool) *Store {
 	return &Store{pool: db}
 }
@@ -1035,11 +1037,23 @@ func (s *Store) Secret(ctx context.Context) ([]byte, error) {
 	if _, err := rand.Read(fresh); err != nil {
 		return nil, fmt.Errorf("generate OAuth provider secret: %w", err)
 	}
-	if _, err := s.db(ctx).Exec(ctx, `insert into oauth_provider_secret (secret) values ($1) on conflict do nothing`, fresh); err != nil {
+	if err := s.storeProviderSecret(ctx, fresh); err != nil {
 		return nil, fmt.Errorf("store OAuth provider secret: %w", err)
 	}
 	if secret, err = s.issuerSigner(ctx); err != nil {
 		return nil, fmt.Errorf("read the OAuth issuer signer: %w", err)
 	}
 	return secret, nil
+}
+
+func (s *Store) storeProviderSecret(ctx context.Context, secret []byte) error {
+	const insert = `insert into oauth_provider_secret (secret) values ($1) on conflict do nothing`
+	if tx, ok := TxFrom(ctx); ok {
+		_, err := tx.Exec(ctx, insert, secret)
+		return err
+	}
+	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, insert, secret)
+		return err
+	})
 }

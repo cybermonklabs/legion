@@ -110,6 +110,13 @@ bun_build(
 
 _CONSUMER_SHARDS = 4
 
+_CONSUMER_SHARD_CPUS = [
+    8,
+    5,
+    9,
+    8,
+]
+
 [
     bun_script_test(
         name = "consumer_browser_shard_%d" % shard,
@@ -142,10 +149,9 @@ _CONSUMER_SHARDS = 4
         ],
         tags = [
             "browser",
-            "cpu:16",
+            "cpu:%d" % _CONSUMER_SHARD_CPUS[shard - 1],
             "e2e-lane:design-consumer",
             "e2e-shard:%d" % shard,
-            "exclusive-if-local",
             "x86_64",
         ],
         tools = [

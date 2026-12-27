@@ -23,6 +23,8 @@ alias(
 
 _FIXTURE = "//packages/envoy/internal/dispatch/telemetry/telemetrytest:clickhouse/"
 
+_STATE_TOOL = "//packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storestate"
+
 _SERVER_DATA = [
     "config.xml",
     "users.xml",
@@ -35,6 +37,15 @@ _SERVER_DATA = [
 sh_binary(
     name = "run_clickhouse",
     srcs = ["run-clickhouse.sh"],
+)
+
+sh_binary(
+    name = "run_timeline_clickhouse",
+    srcs = ["run-timeline-clickhouse.sh"],
+    data = [":run_clickhouse"],
+    env = {
+        "TIMELINE_CLICKHOUSE_LAUNCHER": "$(rlocationpath :run_clickhouse)",
+    },
 )
 
 sh_binary(
@@ -100,10 +111,18 @@ clickhouse_state(
     fill = "//packages/envoy/internal/dispatch/telemetry:testdata/ci-wait-volume/fill.sql",
 )
 
+clickhouse_state(
+    name = "state_github_use_volume",
+    fill = "//packages/envoy/internal/dispatch/telemetry:github_use_history_fill",
+)
+
 [
     itest_service(
         name = name,
-        data = _SERVER_DATA + ([state] if state else []),
+        data = _SERVER_DATA + ([
+            state,
+            _STATE_TOOL,
+        ] if state else []),
         env = {
             "CLICKHOUSE": "$(rlocationpath :clickhouse)",
             "CLICKHOUSE_CONFIG": "$(rlocationpath :config.xml)",
@@ -133,15 +152,16 @@ clickhouse_state(
                 "raft",
             ),
             "CLICKHOUSE_STATE": "$(rlocationpath %s)" % state if state else "",
+            "CLICKHOUSE_STATE_TOOL": "$(rlocationpath %s)" % _STATE_TOOL if state else "",
             "LEGION_REPLICA": replica,
             "MALLOC_CONF": "dirty_decay_ms:0,percpu_arena:disabled,narenas:2",
         },
-        exe = ":run_clickhouse",
+        exe = ":run_timeline_clickhouse" if name == "server_volume_timeline" else ":run_clickhouse",
         health_check = ":clickhouse_ready",
         health_check_args = [named_port(
             ":" + name,
             "http",
-        )],
+        )] + (["restored"] if state else []),
         health_check_timeout = "90s",
         hygienic = False,
         named_ports = [
@@ -164,11 +184,13 @@ clickhouse_state(
         ("server_migrated", "858993459", "", ":state_migrated"),
         ("server_volume_migrated", "1717986918", "", ":state_migrated"),
         ("server_volume_ci_wait_volume", "1717986918", "", ":state_ci_wait_volume"),
+        ("server_volume_github_use", "1717986918", "", ":state_github_use_volume"),
         ("server_before_starting_state", "858993459", "", ":state_before_starting_state"),
         ("server_before_unknown_intervals", "858993459", "", ":state_before_unknown_intervals"),
         ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts"),
         ("replica_1", "858993459", "clickhouse-1", ""),
         ("replica_2", "858993459", "clickhouse-2", ""),
+        ("server_volume_timeline", "1717986918", "", ":state_migrated"),
     ]
 ]
 
