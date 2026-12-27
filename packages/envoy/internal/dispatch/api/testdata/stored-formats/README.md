@@ -92,9 +92,5 @@ Each line gives the fixture, the tag, the tag's commit, the (manifest, renderer)
 
 ## The recorded answers
 
-`<fixture>/answers.json` holds the answers of that fixture's base commit to its document, and `TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase` (`stored_formats_test.go`) holds this build's answers to them.
-Every fixture, `f01` to `f29`, uses main at `79e323e8396cfffc336fbd26dc0c10b41e657698`.
 The test stores the three rows over the versions a server of its own writes, reads them through each read that serves or parses a stored version, and writes each id and time the server makes as a placeholder; it compares every other member of each answer whole.
-The answers are recorded in `git archive 79e323e8396cfffc336fbd26dc0c10b41e657698 packages/envoy`, from its `packages/envoy`, with every fixture's unchanged `rows.jsonl` and `DISPATCH_TEST_DATABASE_URL` naming an isolated test Postgres server: `GOWORK=off GOMAXPROCS=2 go test -p 2 -parallel 2 -count=1 -run '^TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase$/^f[0-9]+$' ./internal/dispatch/api/ -update-stored-formats`.
-Every `<fixture>/answers.json` from that run is then copied back here.
-They are recorded at that one base because an answer of the base belongs in the base's recorded answers rather than in a list of members the test leaves out.
+For each ask entry of `f03` to `f29`, the expected answer also holds `question_document`, the document that the reader resolves the ask's text against.
