@@ -329,10 +329,7 @@ func KeptLandingChange(t testing.TB, h http.Handler, repo, base, below, head str
 	made := landingCommitKey{parent: l.parent, tree: l.tree}
 	commits, _ := r.landingCommits.lookupBatch([]landingCommitKey{made})
 	change, ok := commits[made]
-	if !ok {
-		t.Fatal("the kept landing has no materialized commit")
-	}
-	return change, true
+	return change, ok
 }
 
 func ShortCircuitHits(h http.Handler) int64 {
