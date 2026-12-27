@@ -315,6 +315,12 @@ CONTAINER_PARTS = {
     "telemetry_containers_blocker_waits_test": [
         "TestTheStoredBlockerWaitsEqualTheLiveViews",
     ],
+    "telemetry_containers_public_view_isolation_test": [
+        "TestAReadersConditionsSeeNoHiddenRowOfARepositoryPublicView",
+    ],
+    "telemetry_containers_public_view_isolation_projects_test": [
+        "TestAReadersConditionsSeeNoHiddenRowOfAProjectPublicView",
+    ],
 }
 
 # keep
@@ -323,6 +329,8 @@ _PART_BUDGETS = {
     "telemetry_containers_8_test": ("small", 60),
     "telemetry_containers_blocked_by_edges_test": ("small", 60),
     "telemetry_containers_blocker_waits_test": ("small", 60),
+    "telemetry_containers_public_view_isolation_test": ("small", 60),
+    "telemetry_containers_public_view_isolation_projects_test": ("small", 60),
     "telemetry_containers_check_attempts_timeline_test": ("small", 60),
     "telemetry_containers_check_private_project_test": ("small", 60),
     "telemetry_containers_check_private_result_intervals_test": ("small", 60),
@@ -385,6 +393,8 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_9_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocked_by_edges_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocker_waits_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_public_view_isolation_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_public_view_isolation_projects_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempts_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempts_timeline_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_private_project_test": _EXPANDED_MIGRATED_CLICKHOUSE,
@@ -485,6 +495,7 @@ go_test(
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
         "projection_by_kind_time_test.go",
+        "public_view_isolation_test.go",
         "repository_ci_test.go",
         "review_rounds_test.go",
         "snapshot_update_test.go",
