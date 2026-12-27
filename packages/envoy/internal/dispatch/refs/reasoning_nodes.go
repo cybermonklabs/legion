@@ -182,7 +182,7 @@ func (r *placementReader) riskBlock(kindExpr, idExpr string) string {
 
 func (r *placementReader) parentHeld(kindExpr, idExpr string) string {
 	return `(case when ` + documentBlockAddress(kindExpr, idExpr) + ` then ` +
-		unhiddenKind(BlockNodeKind, idExpr, r.seen) + ` and ` + placedBlockReadable(idExpr, r.seen, r.viewer) + `
+		placedBlockReadable(idExpr, r.seen, r.viewer) + `
 		else ` + tiedParentHeld(kindExpr, idExpr, r.seen, r.viewer) + ` end)`
 }
 
