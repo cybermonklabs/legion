@@ -136,37 +136,33 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			}
 		}
 		t.Run("restricted-credentials", func(t *testing.T) {
-			judge := readOnlyToken(caller.jkt)
-			judge.Service = "dispatch-judge"
-			rig.broker.Says("document-judge", judge)
-			publisher := readOnlyToken(caller.jkt)
-			publisher.Service = "legion-full-suite-publisher"
-			rig.broker.Says("document-publisher", publisher)
-			for _, restricted := range []struct {
+			const invocation = "/api/v2/me/invocations/restricted"
+			unproven := rig.serve(brokerRequest(t, http.MethodGet, invocation, nil, "DPoP "+token, ""))
+			if unproven.Code != http.StatusUnauthorized || gateRefusalOf(unproven).Code != "BROKER_TOKEN_PROOF_INVALID" {
+				t.Errorf("GET %s with no proof = %d %s, want 401 BROKER_TOKEN_PROOF_INVALID", invocation, unproven.Code, unproven.Body)
+			}
+			for _, service := range []struct {
 				name, code string
 				status     int
-				request    func(string) *http.Request
 			}{
-				{"missing-proof", "BROKER_TOKEN_PROOF_INVALID", http.StatusUnauthorized, func(path string) *http.Request {
-					return brokerRequest(t, http.MethodGet, path, nil, "DPoP "+token, "")
-				}},
-				{"judge", "UNAUTHORIZED", http.StatusUnauthorized, func(path string) *http.Request {
-					return caller.presenting(t, http.MethodGet, path, "document-judge", nil)
-				}},
-				{"publisher", "READ_ONLY_TOKEN", http.StatusForbidden, func(path string) *http.Request {
-					return caller.presenting(t, http.MethodGet, path, "document-publisher", nil)
-				}},
+				{"dispatch-judge", "UNAUTHORIZED", http.StatusUnauthorized},
+				{"legion-full-suite-publisher", "READ_ONLY_TOKEN", http.StatusForbidden},
 			} {
-				paths := []string{OpenAPIV2Path, "/api/v2/me/invocations/restricted"}
-				if restricted.name != "publisher" {
-					paths = paths[1:]
-				}
-				for _, path := range paths {
-					response := rig.serve(restricted.request(path))
-					if response.Code != restricted.status || gateRefusalOf(response).Code != restricted.code {
-						t.Errorf("%s on GET %s = %d %s, want %d %s", restricted.name, path, response.Code, response.Body, restricted.status, restricted.code)
+				t.Run(service.name, func(t *testing.T) {
+					answer := readOnlyToken(caller.jkt)
+					answer.Service = service.name
+					rig.broker.Says(service.name, answer)
+					read := func(path string) *httptest.ResponseRecorder {
+						return rig.serve(caller.presenting(t, http.MethodGet, path, service.name, nil))
 					}
-				}
+					if document := read(OpenAPIV2Path); document.Code != http.StatusOK || !bytes.Equal(document.Body.Bytes(), public[0].Body.Bytes()) {
+						t.Errorf("GET %s = %d %d bytes, want the public document's 200 and %d identical bytes", OpenAPIV2Path, document.Code, document.Body.Len(), public[0].Body.Len())
+					}
+					requireInvocationRead(t, read(invocation), "restricted", nil, []string{}, []string{}, []*int{})
+					if me := read("/api/v2/me"); me.Code != service.status || gateRefusalOf(me).Code != service.code {
+						t.Errorf("GET /api/v2/me = %d %s, want %d %s", me.Code, me.Body, service.status, service.code)
+					}
+				})
 			}
 		})
 	})

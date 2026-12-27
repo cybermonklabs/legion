@@ -398,6 +398,8 @@ A service whose verifier does not set the switch answers such a token `401`, and
 A caller-introspection route tells a caller what its own credential may do.
 Its row states `CallerIntrospection` (`routeRow.CallerIntrospection`).
 Delegated, results, deploy, approve-only and read-only tokens, including those with a cut, reach its handler.
+So do the read-only tokens of the `dispatch-judge` and `legion-full-suite-publisher` services, which every other route refuses outside the few reads each service has of its own.
+The broker mints each of these two tokens read-only and, for the judge, with no project; Dispatch refuses one of any other form on this route too, the judge's with `401 UNAUTHORIZED` and the publisher's with `403 READ_ONLY_TOKEN`.
 Such a route answers a token that carries a cut with no cut, and refuses an `as_of` key `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route that declares none does.
 The mark changes neither the route's authentication requirement nor its resource kind, so such a route that is not public still answers a request with no credential `401`.
 [`callerIntrospectionRoutes`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/read_classes.go) defines which routes may state it, and `readClassRefusals` refuses any such route that also declares `CreatesCredential` or `CreatesCredentialStates`.

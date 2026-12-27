@@ -386,6 +386,11 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 		rig.broker.Says(name, answer)
 		return func(path string) *http.Request { return caller.presenting(t, http.MethodGet, path, name, nil) }
 	}
+	reader := func(service string) ciphertoken.Introspection {
+		answer := readOnlyToken(caller.jkt)
+		answer.Service = service
+		return answer
+	}
 	cut := asof.CutAt(databaseClock(t, database).Add(-time.Hour))
 	rig.broker.SaysRaw("inv-delegated", delegationWireAnswer(t, caller.jkt, "s1"))
 	for _, owner := range []struct{ login, digit string }{
@@ -398,10 +403,26 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 		{`delegation:"s1":"legion-daemon:ACME"`, "A"},
 		{"service:" + deploysTokenService, "B"},
 		{deploysTokenSession, "C"},
+		{"service:dispatch-judge", "1"},
+		{"service:legion-full-suite-publisher", "2"},
 	} {
 		seedInvocationReadOwner(t, database, owner.login, id, strings.Repeat(owner.digit, 64))
 	}
 	seedInvocationReadOwner(t, database, "another-owner", "private-to-another-owner", strings.Repeat("b", 64))
+	private := map[string]string{
+		"dispatch-judge": "private-to-the-judge", "legion-full-suite-publisher": "private-to-the-publisher",
+	}
+	for service, invocation := range private {
+		seedInvocationReadOwner(t, database, "service:"+service, invocation, strings.Repeat("b", 64))
+	}
+	limits := map[string]struct {
+		token, code string
+		status      int
+	}{
+		"deploys-only":                {"inv-deploy", "DEPLOYS_ONLY_TOKEN", http.StatusForbidden},
+		"dispatch-judge":              {"inv-judge", "UNAUTHORIZED", http.StatusUnauthorized},
+		"legion-full-suite-publisher": {"inv-publisher", "READ_ONLY_TOKEN", http.StatusForbidden},
+	}
 	for _, credential := range []struct {
 		name, digit string
 		request     func(string) *http.Request
@@ -421,10 +442,13 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 		}},
 		{"service token", "e", bearer(issuer.mint(t, serviceTokenAudience))},
 		{"deploys-only", "B", broker("inv-deploy", deploysOnlyToken(caller.jkt))},
+		{"dispatch-judge", "1", broker("inv-judge", reader("dispatch-judge"))},
+		{"legion-full-suite-publisher", "2", broker("inv-publisher", reader("legion-full-suite-publisher"))},
 	} {
 		before := invocationStorageSnapshot(t, database)
 		var domainBefore map[string]string
-		if credential.name == "deploys-only" {
+		limit, limited := limits[credential.name]
+		if limited {
 			awaitBackgroundWrites(t, rig.served)
 			domainBefore = databaseFingerprint(t, database)
 		}
@@ -440,20 +464,26 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 			if strings.Contains(response.Body.String(), "private-response") || strings.Contains(response.Body.String(), "private-header") {
 				t.Fatalf("invocation read released a stored answer: %s", response.Body)
 			}
-			for _, absent := range []string{strings.ToLower(id), "unknown", "private-to-another-owner"} {
+			unheld := []string{strings.ToLower(id), "unknown", "private-to-another-owner"}
+			for service, invocation := range private {
+				if service != credential.name {
+					unheld = append(unheld, invocation)
+				}
+			}
+			for _, absent := range unheld {
 				requireInvocationRead(t, rig.serve(credential.request("/api/v2/me/invocations/"+absent+"?step_key=unsent")), absent, nil, []string{"unsent"}, []string{"none"}, []*int{nil})
 			}
-			if credential.name == "deploys-only" {
+			if limited {
 				for _, target := range []struct {
 					method, path string
 					body         any
 				}{
 					{http.MethodGet, "/api/v2/issues/" + issue.Key, nil},
-					{http.MethodPost, "/api/v2/issues/" + issue.Key + "/comments", map[string]any{"body": "deploy support reads grant no comment write"}},
+					{http.MethodPost, "/api/v2/issues/" + issue.Key + "/comments", map[string]any{"body": "an invocation read grants no comment write"}},
 				} {
-					refused := rig.serve(caller.presenting(t, target.method, target.path, "inv-deploy", target.body))
-					if why := notTheGatesRefusal(refused, "DEPLOYS_ONLY_TOKEN", ""); why != "" {
-						t.Errorf("%s %s %s, want 403 DEPLOYS_ONLY_TOKEN", target.method, target.path, why)
+					refused := rig.serve(caller.presenting(t, target.method, target.path, limit.token, target.body))
+					if refused.Code != limit.status || gateRefusalOf(refused).Code != limit.code || refused.Header().Get("WWW-Authenticate") != "" {
+						t.Errorf("%s %s = %d %s %v, want %d %s with no challenge", target.method, target.path, refused.Code, refused.Body, refused.Header(), limit.status, limit.code)
 					}
 				}
 			}
@@ -467,7 +497,7 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 					delete(domainBefore, table)
 					delete(domainAfter, table)
 				}
-				assertUnchanged(t, "deploy-token invocation reads and refused domain requests", domainBefore, domainAfter)
+				assertUnchanged(t, credential.name+" invocation reads and refused domain requests", domainBefore, domainAfter)
 			}
 		})
 	}
