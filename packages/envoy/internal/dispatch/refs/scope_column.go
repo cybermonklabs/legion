@@ -168,7 +168,7 @@ func (scope loaderScopeAccess) commentWalk(start string) string {
 		resolved as (
 			select case
 			         when e.blocked then null::uuid
-			         when e.own_doc is not null then case when e.own_visible then e.own_doc end
+			         when e.own_doc is not null then case when e.own_visible then e.own_doc else (select substitute_spec.id from artifacts substitute_spec where substitute_spec.issue_key = e.issue_key and substitute_spec.is_primary) end
 			         when e.reply_to is not null then null::uuid
 			         when e.spec_doc is not null then case when e.spec_visible then e.spec_doc end
 			       end as doc_id
