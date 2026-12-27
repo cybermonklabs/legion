@@ -88,7 +88,7 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 ## Build and deploy
 
 Each plugin's bundle inlines this package; nothing builds it alone.
-A change here releases pi-envoy, pi-legion and claude-envoy, whose version arguments in `.github/workflows/release.yaml` name it.
+A change here releases pi-envoy, pi-legion and claude-envoy, whose entries in `.github/release-version-args.json` name it.
 
 ## Where to start
 

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The settings guard's test knows the two test-support packages that read the environment. The CI-wait telemetry tests start on a migrated ClickHouse server, which keeps them under their time cap.
+time: 2026-12-27T15:50:00Z
+custom:
+  Issue: INFRA-7352

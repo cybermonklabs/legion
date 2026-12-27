@@ -262,7 +262,12 @@ func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T)
 
 	own := "legion-update-ask:" + string(worker.token) + ":71:1797665400123456"
 	before := "legion-update-ask:" + string(worker.token) + ":71"
-	for _, key := range []string{own, "envoy.role.forward." + own, before, "envoy.role.forward." + before} {
+	counted := own + ":r2"
+	if kept, err := store.PublishedNoticeKeyKept(t.Context(), h.store.Pool(), counted); err != nil || kept {
+		t.Fatalf("the non-Codex control key %q must be unissued, got kept %t, error %v", counted, kept, err)
+	}
+	for _, key := range []string{own, "envoy.role.forward." + own, before, "envoy.role.forward." + before,
+		counted, "envoy.role.forward." + counted} {
 		if answer := news(key); !answer.UpdateAsk || answer.Ended {
 			t.Fatalf("the claim's own update ask under %q = %+v, want it answered as an update ask with the wait not ended", key, answer)
 		}
@@ -306,17 +311,28 @@ func TestCodexWaitNewsExemptsOnlyIssuedUpdateAskKeys(t *testing.T) {
 
 	ctx, pool := t.Context(), h.store.Pool()
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	run := storedWorkerRun(t, worker)
-	const id = "the-check"
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutRunWait(ctx, tx, run.Ref, worker.token, record.RunWait{
-			ID: id, WaitingOn: "the check result", WakeAt: at.Add(time.Hour),
-			DeclaredAt: at, Session: worker.session, TakenEntry: run.Entry.Entry,
-		})
-	}); err != nil {
+	issued := record.UpdateAskKey(token, 71, at)
+	countedBase := record.UpdateAskKey(token, 73, at)
+	countedIssued := countedBase + ":r2"
+	other, err := claim.AgentToken(testProject, issue, "implementer-2")
+	if err != nil {
 		t.Fatal(err)
 	}
-	news := func(key string) WaitNewsResponse {
+	otherIssued := record.UpdateAskKey(other, 73, at) + ":r2"
+	for _, key := range []string{issued, countedIssued, otherIssued} {
+		if err := store.KeepPublishedNoticeKey(ctx, pool, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unissued := record.UpdateAskKey(token, 72, at)
+	unissuedCount := countedBase + ":r3"
+	for _, key := range []string{unissued, countedBase, unissuedCount} {
+		_, valid := record.CanonicalUpdateAskKey(token, key)
+		if kept, err := store.PublishedNoticeKeyKept(ctx, pool, key); err != nil || kept || !valid {
+			t.Fatalf("the control key %q must be valid and unissued, got valid %t, kept %t, error %v", key, valid, kept, err)
+		}
+	}
+	news := func(t *testing.T, id, key string) WaitNewsResponse {
 		t.Helper()
 		response := h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
 			ClaimToken: token, SessionID: session, Secret: registered.Secret, WaitID: id, DeliveryKey: key,
@@ -329,30 +345,46 @@ func TestCodexWaitNewsExemptsOnlyIssuedUpdateAskKeys(t *testing.T) {
 		return answer
 	}
 
-	issued := record.UpdateAskKey(token, 71, at)
-	if err := store.KeepPublishedNoticeKey(ctx, pool, issued); err != nil {
-		t.Fatal(err)
-	}
-	unissued := record.UpdateAskKey(token, 72, at)
-	_, valid := record.CanonicalUpdateAskKey(token, unissued)
-	if kept, err := store.PublishedNoticeKeyKept(ctx, pool, unissued); err != nil || kept || !valid {
-		t.Fatalf("the control key %q must be valid and unissued, got kept %t, error %v", unissued, kept, err)
-	}
 	const forwarded = "envoy.role.forward."
-	for _, key := range []string{issued, forwarded + issued} {
-		if answer := news(key); answer != (WaitNewsResponse{UpdateAsk: true}) {
-			t.Fatalf("issued update ask %q = %+v, want the wait to stand", key, answer)
-		}
-		if wait := storedWorkerRun(t, worker).Wait; wait == nil || wait.ID != id || wait.EndedAt != nil {
-			t.Fatalf("issued update ask %q left the stored wait %+v, want %q standing", key, wait, id)
-		}
-	}
-	if answer := news(forwarded + unissued); answer != (WaitNewsResponse{Ended: true}) {
-		t.Fatalf("valid unissued update key = %+v, want ordinary news that ends the wait", answer)
-	}
-	if wait := storedWorkerRun(t, worker).Wait; wait == nil || wait.ID != id || wait.EndedAt == nil ||
-		wait.EndCause != "news reached the session" {
-		t.Fatalf("unissued update key left the stored wait %+v, want %q ended by news", wait, id)
+	for i, tc := range []struct {
+		name, key string
+		updateAsk bool
+	}{
+		{name: "issued base", key: issued, updateAsk: true},
+		{name: "issued forwarded base", key: forwarded + issued, updateAsk: true},
+		{name: "issued counted attempt", key: countedIssued, updateAsk: true},
+		{name: "issued forwarded counted attempt", key: forwarded + countedIssued, updateAsk: true},
+		{name: "unissued forwarded base", key: forwarded + unissued},
+		{name: "unissued count of issued logical key", key: unissuedCount},
+		{name: "unissued forwarded count of issued logical key", key: forwarded + unissuedCount},
+		{name: "issued other claim", key: otherIssued},
+		{name: "issued forwarded other claim", key: forwarded + otherIssued},
+		{name: "arbitrary wrapper", key: "arbitrary." + countedIssued},
+		{name: "forwarded arbitrary wrapper", key: forwarded + "arbitrary." + countedIssued},
+		{name: "repeated forward wrapper", key: forwarded + forwarded + countedIssued},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := fmt.Sprintf("the-check-%d", i)
+			standingRunWait(t, h, worker, id, at.Add(time.Hour))
+			if wait := storedWorkerRun(t, worker).Wait; wait == nil || wait.ID != id || wait.EndedAt != nil {
+				t.Fatalf("the control wait is %+v, want %q standing before news", wait, id)
+			}
+			want := WaitNewsResponse{UpdateAsk: tc.updateAsk, Ended: !tc.updateAsk}
+			if answer := news(t, id, tc.key); answer != want {
+				t.Fatalf("news under %q = %+v, want %+v", tc.key, answer, want)
+			}
+			wait := storedWorkerRun(t, worker).Wait
+			if wait == nil || wait.ID != id {
+				t.Fatalf("news under %q left the stored wait %+v, want %q", tc.key, wait, id)
+			}
+			if tc.updateAsk {
+				if wait.EndedAt != nil || wait.EndCause != "" || wait.EndedBy != "" {
+					t.Fatalf("issued update ask %q ended its stored wait: %+v", tc.key, wait)
+				}
+			} else if wait.EndedAt == nil || wait.EndCause == "" || wait.EndedBy != "news:"+id {
+				t.Fatalf("ordinary news under %q left the stored wait %+v, want %q ended by its own news", tc.key, wait, id)
+			}
+		})
 	}
 }
 
