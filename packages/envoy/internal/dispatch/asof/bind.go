@@ -19,7 +19,7 @@ func (e *RefusedError) Error() string {
 // Schema names the columns beyond this build's own that the database of a read at a cut holds.
 // The zero value is a database that holds none of them.
 type Schema struct {
-	// PostMapping reports that release 1's mapping of a post's two sides is there:
+	// PostMapping reports that the later release's mapping of a post's two sides is there:
 	// message_deliveries.comment_target and comment_attempt, and comment_deliveries.post_attempt,
 	// which one migration adds together.
 	PostMapping bool

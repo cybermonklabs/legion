@@ -267,8 +267,8 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 // copies that own a destination of one (loadMentionDeliveries, two statements), comment recipients
 // (loadCommentRecipients), primary document authors (loadPrimaryDocumentAuthors), the leaves of
 // the batch's threads (loadThreadLeaves) and the delivery intents of the batch's events
-// (loadEventIntents, dispatch://INFRA-7343), which one read of the catalog precedes (readWitness). Each read is
-// the per-id read the outbox made before, over a set of ids: the same rows, in the same order for
+// (loadEventIntents), which one read of the catalog precedes (readWitness). Each read is the per-id
+// read the outbox made before, over a set of ids: the same rows, in the same order for
 // each id. Every kind but the issues' is a uuid, read and answered in its canonical form
 // (validIDs, canonicalID); an id that is no uuid is never sent to Postgres, which would refuse the
 // whole statement over it, and is recorded failed, as the per-id read failed on it before - but a
@@ -280,7 +280,7 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 // (editOnlyIDs, lookups.readings).
 //
 // A read of ask followers, thread root authors, message authors, mention deliveries or the
-// delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343) that fails
+// delivery intents of the batch's events (loadEventIntents) that fails
 // fails the batch, which is then left unrecorded and read again. A recipient read - document
 // credits, comment recipients, primary document authors or thread leaves - that Postgres refuses
 // is run again

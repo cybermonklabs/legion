@@ -204,7 +204,7 @@ func CommentHistoryRowsAtCut(cut string) string { return Schema{}.CommentHistory
 func MessageHistoryRowsAtCut(cut string) string { return Schema{}.MessageHistoryRowsAtCut(cut) }
 
 // CommentHistoryRowsAtCut is the package's CommentHistoryRowsAtCut on a database of s. With
-// PostMapping it counts the comment's and the message's edits and deletes, since release 1's mirror
+// PostMapping it counts the comment's and the message's edits and deletes, since the later release's mirror
 // keeps the history row of each on both sides of the post.
 func (s Schema) CommentHistoryRowsAtCut(cut string) string {
 	events, rewrites := postRecords(s.PostMapping, commentStateEvents, commentRewriteList)

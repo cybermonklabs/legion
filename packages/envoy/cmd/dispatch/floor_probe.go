@@ -102,7 +102,7 @@ func release1Armed(ctx context.Context, database *store.Store) (bool, error) {
 	}
 	var armed bool
 	if err := database.Pool.QueryRow(ctx, `select coalesce((select armed from public.mirror_carry_armed), false)`).Scan(&armed); err != nil {
-		return false, fmt.Errorf("read release 1's activation: %w", err)
+		return false, fmt.Errorf("read the later release's activation: %w", err)
 	}
 	return armed, nil
 }
