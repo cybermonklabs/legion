@@ -222,7 +222,8 @@ func TestRunnerKeepsObligations(t *testing.T) {
 			{"the point is taken outside the refused commit", runnerFault{change: takesPointsOutside(0)}, errObligationMoved},
 		}},
 		{"a restart between a table effect and its result keeps the obligation", restartBetweenActAndResult, []runnerControl{
-			{"the restart drops the queued table effect", runnerFault{lose: losing(`delete from outbox where kind in ('notice', 'controller_notice', 'core_outage') and payload->'obligation' is not null`)}, errActDropped},
+			{"the restart drops the queued table effect", runnerFault{lose: losing(`delete from outbox where kind in ('notice', 'core_outage') and payload->'obligation' is not null
+				or kind = 'dispatch_message' and payload->>'body' like 'Obligation % remains open at its alert point;%'`)}, errActDropped},
 		}},
 		{"one downtime across every point keeps the obligation", downtimeAcrossEveryPoint, []runnerControl{
 			{"the boot delivers only the first due point", runnerFault{change: deliversOnlyTheFirstPoint}, errPointMissed},
@@ -595,9 +596,8 @@ func (r *rig) acts(id composed.ID) acts {
 			a.owner++
 		}
 	}
-	prefix := fmt.Sprintf("Obligation %s %s episode %d remains open at its alert point;", ref.Kind, ref.Subject, ref.Episode)
 	for _, n := range payloads[record.MessagePost](r, record.OutboxKindDispatchMessage) {
-		if strings.HasPrefix(n.Body, prefix) {
+		if strings.HasPrefix(n.Body, alertPrefix(ref)) {
 			a.alert++
 		}
 	}
@@ -607,6 +607,10 @@ func (r *rig) acts(id composed.ID) acts {
 		}
 	}
 	return a
+}
+
+func alertPrefix(ref record.ObligationRef) string {
+	return fmt.Sprintf("Obligation %s %s episode %d remains open at its alert point;", ref.Kind, ref.Subject, ref.Episode)
 }
 
 type obligationPoint struct {

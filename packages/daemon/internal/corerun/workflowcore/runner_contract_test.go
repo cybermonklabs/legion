@@ -663,7 +663,7 @@ func (r *rig) asked(key string, id core.EffectID) (core.Time, bool) {
 
 var actKinds = map[string]record.OutboxKind{
 	string(composed.PointWork):   record.OutboxKindNotice,
-	string(composed.PointAlert):  record.OutboxKindControllerNotice,
+	string(composed.PointAlert):  record.OutboxKindDispatchMessage,
 	string(composed.PointOutage): record.OutboxKindCoreOutage,
 }
 
@@ -681,11 +681,12 @@ func (r *rig) actRows(id composed.ID, kind record.OutboxKind) []queuedAct {
 	for _, row := range collect[queuedAct](r, `select id, payload from outbox where issue = $1 and kind = $2 order by id`, issueKey, string(kind)) {
 		var payload struct {
 			Obligation *record.ObligationRef `json:"obligation"`
+			Body       string                `json:"body"`
 		}
 		if err := json.Unmarshal(row.Payload, &payload); err != nil {
 			r.t.Fatal(err)
 		}
-		if payload.Obligation != nil && *payload.Obligation == ref {
+		if payload.Obligation != nil && *payload.Obligation == ref || kind == record.OutboxKindDispatchMessage && strings.HasPrefix(payload.Body, alertPrefix(ref)) {
 			named = append(named, row)
 		}
 	}
