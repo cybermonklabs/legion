@@ -8,6 +8,8 @@ ISOLATED = {
 }
 
 # keep
+MESSAGE_ID_READER_TEST = "TestTheMessageIDReaderGrantsSurviveBothMigrationOrders"
+
 RANKERS = {
     "postgres": (
         "store_bm25_ranker_test",
@@ -68,7 +70,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + [
+        anchored(ISOLATED.values() + [MESSAGE_ID_READER_TEST] + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -208,6 +210,22 @@ go_test(
     )
     for service, (name, tests) in RANKERS.items()
 ]
+
+# keep
+go_test_part(
+    name = "store_message_id_reader_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored([MESSAGE_ID_READER_TEST]),
+    ],
+    deadline = 45,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
 
 # keep
 filegroup(

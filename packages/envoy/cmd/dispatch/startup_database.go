@@ -258,11 +258,20 @@ func explainMigrateError(err error) error {
 		return nil
 	}
 	s := store.ReadSQLState(err)
-	if s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`) {
+	switch {
+	case s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`):
 		return fmt.Errorf(
 			"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
 				"run as the cluster's master role, must install the vector extension before Dispatch boots "+
 				"against this database for the first time - not something retrying the migration fixes)",
+			err,
+		)
+	case s.Is(pgerrcode.InsufficientPrivilege) && s.PgError().Message == "permission denied to create role":
+		return fmt.Errorf(
+			"%w (this database's own migration role cannot CREATE ROLE, and the read role dispatch_reader does not exist "+
+				"yet; the deployment's bootstrap, run as the cluster's master role, must make it before Dispatch boots - on "+
+				"AWS, apply the Dispatch component version whose bootstrap makes it before moving the image to this "+
+				"release; not something retrying the migration fixes)",
 			err,
 		)
 	}
