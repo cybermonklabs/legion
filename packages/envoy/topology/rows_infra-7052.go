@@ -234,18 +234,17 @@ func notificationMaxMsgSize() *OwedLimit {
 	}
 }
 
-func mailboxMaxMsgSize(notifications Store) *OwedLimit {
-	declared, owed := notifications.Config().MaxMsgSize, []string(nil)
-	if notifications.MaxMsgSizeOwed != nil {
-		declared, owed = notifications.MaxMsgSizeOwed.Floor, notifications.MaxMsgSizeOwed.Owed
+func mailboxMaxMsgSize(notifications Store) (declared int32, owed *OwedLimit) {
+	const beyondSource = fanoutCopyGrowth + int32(RequestInfoHeaderMaxBytes) - int32(FastBatchRequestInfoHeaderMaxBytes)
+	source := notifications.MaxMsgSizeOwed
+	if source == nil {
+		return notifications.Config().MaxMsgSize + beyondSource, nil
 	}
-	sourceLimit := declared - int32(FastBatchRequestInfoHeaderMaxBytes)
-	return &OwedLimit{
-		Floor: sourceLimit + fanoutCopyGrowth + int32(RequestInfoHeaderMaxBytes),
-		Owed: append(slices.Clone(owed),
-			"INFRA-8535: the encoded upper bound of the role copy's wrapper, from each field's maximum, the role service's per-copy growth ("+messageSizesSource+")"),
-		Source: fmt.Sprintf("ENVOY_NOTIFICATIONS' source limit plus the largest per-copy growth of any copy writer: fan-out's rebuilt copy header with `Nats-TTL: 72h`, 4,803 + 65 × %d = %d B at %s, "+
-			"or the role copy's wrapper growth where that is larger, and the header the copy's import adds (RequestInfoHeaderMaxBytes), which a three-copy stream counts before it removes it (INFRA-7052's architect, Envoy 2026-12-24: 78fab55a; %s)", fanoutContextCap, fanoutCopyGrowth, fanoutContextCapSource, messageSizesSource),
+	return 0, &OwedLimit{
+		Floor: source.Floor + beyondSource,
+		Owed:  slices.Clone(source.Owed),
+		Source: fmt.Sprintf("ENVOY_NOTIFICATIONS' source limit plus the growth of fan-out's copy, its rebuilt header with `Nats-TTL: 72h`, 4,803 + 65 × %d = %d B at %s, "+
+			"and the header the copy's import adds (RequestInfoHeaderMaxBytes), which a three-copy stream counts before it removes it (INFRA-7052's architect, Envoy 2026-12-24: 78fab55a; %s)", fanoutContextCap, fanoutCopyGrowth, fanoutContextCapSource, messageSizesSource),
 	}
 }
 
@@ -291,6 +290,7 @@ func rowsINFRA7052() []Store {
 		MaxMsgSizeOwed:     notificationMaxMsgSize(),
 		Source:             "dispatch://INFRA-7052/spec#b-storage-bytes: ⌈10 × the 7-day maximum ÷ 0.5⌉ over testdata/measured-2026-12-10.json; age, duplicate window and consumer cap from internal/bus's streamCfg; subjects internal/bus.StreamCarriedSubjects and the captures of dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\", the held ones only by the held streams update; max_msgs_per_subject -1, allow_atomic absent and allow_batched declared, owed to the held streams update; max_msg_size owed to production's measurement of the largest retained source (MaxMsgSizeOwed)",
 	}
+	mailboxMsgSize, mailboxMsgSizeOwed := mailboxMaxMsgSize(notifications)
 	return []Store{
 		notifications,
 		{
@@ -298,6 +298,7 @@ func rowsINFRA7052() []Store {
 				Name:        MailboxStream,
 				Subjects:    []string{"notifications.envoy.mailbox.>"},
 				Retention:   nats.LimitsPolicy,
+				MaxMsgSize:  mailboxMsgSize,
 				Discard:     nats.DiscardNew,
 				Storage:     nats.FileStorage,
 				Replicas:    Replicas,
@@ -315,8 +316,8 @@ func rowsINFRA7052() []Store {
 			WriteRule:      "session and role mailbox copies and writer fences; Nats-TTL controls expiry, the role service deletes settled or compacted role copies and old writer-fence versions, and fan-out deletes older mailbox-fence versions",
 			BackedUp:       true,
 			Sizing:         mailboxSizing(),
-			MaxMsgSizeOwed: mailboxMaxMsgSize(notifications),
-			Source:         "dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\": ENVOY_MAILBOXES' duplicate window of exactly 72 hours and the republish of notifications.envoy.mailbox.session.> to envoy.live.session.>; dispatch://INFRA-7053/spec v39 (Shared identities/subjects, Fan-out storage and recovery, Role mail); direct reads off, purge denied and backup from dispatch://INFRA-7053/comment/1b2b81a3-51de-4b23-91b5-35a44c74c8a8; max_msg_size the source limit plus the largest per-copy growth (MaxMsgSizeOwed)",
+			MaxMsgSizeOwed: mailboxMsgSizeOwed,
+			Source:         "dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\": ENVOY_MAILBOXES' duplicate window of exactly 72 hours and the republish of notifications.envoy.mailbox.session.> to envoy.live.session.>; dispatch://INFRA-7053/spec v39 (Shared identities/subjects, Fan-out storage and recovery, Role mail); direct reads off, purge denied and backup from dispatch://INFRA-7053/comment/1b2b81a3-51de-4b23-91b5-35a44c74c8a8; max_msg_size the source limit plus the growth of fan-out's copy",
 		},
 		{
 			Stream: &nats.StreamConfig{

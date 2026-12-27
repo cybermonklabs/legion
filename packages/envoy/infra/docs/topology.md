@@ -41,8 +41,8 @@ as owed.
 The `max_msg_size` of `ENVOY_NOTIFICATIONS`, owed to production's measurement of its largest
 retained source and at least 87,791 B plus the header an import adds to a fast batch's message
 (`topology.FastBatchRequestInfoHeaderMaxBytes`), and of `ENVOY_MAILBOXES`, that source limit plus
-the largest per-copy growth of a copy writer and the header its own import adds
-(`topology.RequestInfoHeaderMaxBytes`), makes both rows unresolved too:
+the growth of fan-out's copy and the header its own import adds
+(`topology.RequestInfoHeaderMaxBytes`), makes both rows unresolved until it is measured:
 `apply` makes neither, keeps the `max_msg_size` of one the hub holds and prints it owed, as
 `check` does, `list --json` names it under `maxMsgSizeOwed` with its floor and the issues that owe
 it, the record owes it as `unresolved`, and on a fixture hub `apply` and `deny-check` take

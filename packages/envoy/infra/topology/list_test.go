@@ -122,7 +122,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	}
 	require.Equal(t, map[string]listedOwed{
 		topology.Stream:        {Floor: 87_791 + int32(topology.FastBatchRequestInfoHeaderMaxBytes), OwedBy: []string{"INFRA-7052"}},
-		topology.MailboxStream: {Floor: 93_114 + int32(topology.RequestInfoHeaderMaxBytes), OwedBy: []string{"INFRA-7052", "INFRA-8535"}},
+		topology.MailboxStream: {Floor: 93_114 + int32(topology.RequestInfoHeaderMaxBytes), OwedBy: []string{"INFRA-7052"}},
 	}, owedSizes, "the owed max_msg_sizes the listing names, each with its floor and owners")
 }
 
