@@ -278,9 +278,6 @@ type askRepairHookAnswer struct {
 }
 
 func (s *server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if err := s.refuseMissingIssueOnPool(r.Context(), key); err != nil {
 		s.writeHandlerError(w, r, err)

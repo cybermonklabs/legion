@@ -37,7 +37,7 @@ func clusteredPlainInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"namespace":        property.New("envoy"),
 		"name":             property.New("envoy-nats"),
-		"serviceName":      property.New("envoy-nats"),
+		"serviceName":      property.New("example-nats"),
 		"natsImage":        property.New(natsImage),
 		"reloaderImage":    property.New(reloaderImage),
 		"exporterImage":    property.New(exporterImage),
@@ -62,7 +62,7 @@ func clusteredPlainInputs() map[string]property.Value {
 func requireClusteredOutputs(t *testing.T, resp p.ConstructResponse, tailnet bool) {
 	t.Helper()
 	want := map[string]string{
-		"serviceUrl":      "nats://envoy-nats.envoy.svc.cluster.local:4222",
+		"serviceUrl":      "nats://example-nats.envoy.svc.cluster.local:4222",
 		"statefulSetName": "envoy-nats",
 	}
 	if tailnet {

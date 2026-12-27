@@ -204,6 +204,40 @@ describe("inbound delivery policy", () => {
 });
 
 describe("renderInbound dispatch events", () => {
+  test("a comment copy sent for following its thread names the command that leaves it", () => {
+    const root = "11111111-1111-4111-8111-111111111111";
+    const why = (followsThread: boolean | undefined): unknown => {
+      const raw = JSON.stringify(
+        envelope({
+          source: "dispatch",
+          payload: JSON.stringify({
+            id: 9,
+            issue_key: "CORE-1",
+            seq: 9,
+            type: "comment.created",
+            actor: { kind: "user", id: "alice" },
+            notify: true,
+            created_at: "2026-09-12T00:00:00Z",
+            payload: {
+              id: "comment-2",
+              issue_key: "CORE-1",
+              body: "Which hour?",
+              reply_to: root,
+            },
+            follows_thread: followsThread,
+          }),
+        })
+      );
+      const card = decode(renderInbound(raw, reader).content) as {
+        envoy: { dispatch: { why?: unknown } };
+      };
+      return card.envoy.dispatch.why;
+    };
+
+    expect(why(true)).toContain(`dispatch unfollow --comment ${root}`);
+    expect(why(undefined)).toBeUndefined();
+  });
+
   test("renders ask.answered as the answer alone: no ask row, no restated owner", () => {
     const rendered = renderInbound(dispatchEvent("ask.answered", answeredAsk), reader);
     const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
