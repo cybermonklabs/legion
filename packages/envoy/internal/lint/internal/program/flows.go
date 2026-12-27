@@ -116,7 +116,7 @@ func (b *builder) indexFlows() {
 			return true
 		})
 		for _, c := range n.calls {
-			for at, argument := range c.args.all(info) {
+			for at, argument := range c.args.withReceiver(info) {
 				expression := argument.expr
 				if expression == nil && isFunction(argument.typ) {
 					expression = c.expr.Args[0]

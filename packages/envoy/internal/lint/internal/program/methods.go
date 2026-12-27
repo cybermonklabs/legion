@@ -35,15 +35,15 @@ func (b *builder) databaseMethod(selector *ast.SelectorExpr) (databaseMethod, bo
 		return databaseMethod{}, false
 	}
 	parameters := method.Signature().Params()
-	if parameters.Len() == 0 || !isContext(parameters.At(0).Type()) {
-		return databaseMethod{}, false
-	}
 	found := databaseMethod{
 		statement: slices.Contains(statementMethods, method.Name()),
 		begin:     poolBegin(selection.Recv(), method.Name()),
 	}
 	receiver := method.Signature().Recv().Type()
 	if !types.IsInterface(receiver) {
+		if parameters.Len() == 0 || !isContext(parameters.At(0).Type()) {
+			return databaseMethod{}, false
+		}
 		found.pool = namedPath(receiver)
 		found.name = found.pool + "." + method.Name()
 		return found, slices.Contains(PoolStatementReceivers, found.pool)

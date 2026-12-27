@@ -162,20 +162,26 @@ type suppliedArguments struct {
 }
 
 func (args suppliedArguments) all(info *types.Info) iter.Seq2[int, supplied] {
+	return args.from(info, args.offset)
+}
+
+func (args suppliedArguments) withReceiver(info *types.Info) iter.Seq2[int, supplied] {
+	return args.from(info, 0)
+}
+
+func (args suppliedArguments) from(info *types.Info, first int) iter.Seq2[int, supplied] {
 	return func(yield func(int, supplied) bool) {
 		if args.tuple != nil {
-			for at := args.offset; at < args.tuple.Len(); at++ {
+			for at := first; at < args.tuple.Len(); at++ {
 				if !yield(at-args.offset, supplied{typ: args.tuple.At(at).Type()}) {
 					return
 				}
 			}
 			return
 		}
-		if args.offset >= len(args.expressions) {
-			return
-		}
-		for at, expression := range args.expressions[args.offset:] {
-			if !yield(at, supplied{expr: expression, typ: info.TypeOf(expression)}) {
+		for at := first; at < len(args.expressions); at++ {
+			expression := args.expressions[at]
+			if !yield(at-args.offset, supplied{expr: expression, typ: info.TypeOf(expression)}) {
 				return
 			}
 		}
@@ -384,7 +390,7 @@ func (b *builder) resolveCall(c *call) {
 		c.variable = object.Origin()
 	}
 	c.args = b.arguments(c.expr)
-	for at, argument := range c.args.all(info) {
+	for at, argument := range c.args.withReceiver(info) {
 		for _, passed := range b.functionValue(argument.expr) {
 			c.passed = append(c.passed, passed)
 			c.passedAt = append(c.passedAt, at)

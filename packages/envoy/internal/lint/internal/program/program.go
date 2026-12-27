@@ -143,7 +143,8 @@ type Value struct {
 }
 
 // Call's argument indices follow its called signature, excluding a direct method expression's
-// receiver. Parameters is that signature's parameter count, or -1 when no signature is available.
+// receiver, which PassedAt, HandedAt and Returning give as -1. Parameters is that signature's
+// parameter count, or -1 when no signature is available.
 type Call struct {
 	At         Pos
 	Names      Value
