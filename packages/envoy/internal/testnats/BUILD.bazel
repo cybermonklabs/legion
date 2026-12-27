@@ -183,3 +183,27 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
     ],
 )
+
+go_test(
+    name = "live_owner_test",
+    size = "medium",
+    srcs = ["live_owner_test.go"],
+    deps = [
+        ":testnats",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "killed_owner_test",
+    size = "medium",
+    srcs = ["killed_owner_test.go"],
+    deps = [":testnats"],
+)
+
+go_test(
+    name = "later_start_test",
+    size = "medium",
+    srcs = ["later_start_test.go"],
+    deps = [":testnats"],
+)
