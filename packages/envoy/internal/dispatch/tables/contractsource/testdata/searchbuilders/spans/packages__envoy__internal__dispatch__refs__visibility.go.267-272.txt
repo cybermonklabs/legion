@@ -1,0 +1,6 @@
+const VisibilityMarker = "/* visibility predicate: "
+
+// VisibilityKinds is every node kind the registry holds a predicate for, sorted.
+func VisibilityKinds() []string {
+	return slices.Sorted(maps.Keys(nodeRegistry))
+}

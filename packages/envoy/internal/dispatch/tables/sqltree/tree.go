@@ -161,6 +161,20 @@ func ResolveFunction[T any](name FunctionName, public map[string]T) (T, bool) {
 	return fn, ok
 }
 
+// ReadsText reports a function of PostgreSQL that runs SQL from its argument, or reads the tables
+// that its argument names.
+func ReadsText(name string) bool {
+	if name == "ts_stat" || name == "ts_rewrite" || strings.HasPrefix(name, "dblink") {
+		return true
+	}
+	for _, source := range []string{"query", "cursor", "table", "schema", "database"} {
+		if strings.HasPrefix(name, source+"_to_xml") {
+			return true
+		}
+	}
+	return false
+}
+
 // ObjectCall is the kind of the one index or sequence that a function of PostgreSQL's own writes.
 func ObjectCall(name FunctionName) pg.ObjectType {
 	if name.Schema != "" && name.Schema != "pg_catalog" {

@@ -1,0 +1,3 @@
+func searchBM25AnyWord(text string) string {
+	return `replace(plainto_tsquery('english', ` + text + `)::text, ' & ', ' | ')::tsquery`
+}

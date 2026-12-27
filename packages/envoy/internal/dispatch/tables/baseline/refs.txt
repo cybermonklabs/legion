@@ -21,6 +21,7 @@ dynamic func ItemIndexing.queueBlocks sites=4 writes=
 dynamic func ItemIndexing.queueRecordIndexed sites=1 writes=
 dynamic func ItemIndexing.queueStateLock sites=2 writes=
 dynamic func ItemsOwedWindows sites=1 writes=
+dynamic func KeptCounts.begin sites=1 writes= pr=14672
 dynamic func KeptCounts.expand sites=1 writes=
 dynamic func KeptCounts.fillNext sites=1 writes=
 dynamic func KeptCounts.trustedStorage sites=1 writes=
@@ -198,6 +199,7 @@ place func ItemIndexing.queueRecordIndexed sites=2 writes=refs_decisions_forms_o
 place func ItemIndexing.queueStateLock sites=2 writes=
 place func ItemsOwedWindows sites=1 writes=
 place func KeepUnchangedVersion sites=1 writes=
+place func KeptCounts.begin sites=1 writes= pr=14672
 place func KeptCounts.count sites=2 writes=backlink_counts,backlink_marks
 place func KeptCounts.expand sites=6 writes=backlink_count_epochs,backlink_pending
 place func KeptCounts.fillNext sites=1 writes=

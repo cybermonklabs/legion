@@ -557,18 +557,16 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	boardFilters := q != "" || filters.OpenAsks || filters.Unread || filters.Roots || takeable || unclaimed
 	if inSQL && !boardFilters && len(projects) == 0 && keys == nil && len(advances) == 1 && !noAdvances && !anyAdvances {
 		decoded, _ := decodedV2(r)
-		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority {
-			if source, served := s.priorityPageSource(r.Context()); served {
-				issues, total, _, ok := s.readPriorityPage(w, r, source, priority, open, &issuePage{limit: filters.Limit, offset: filters.Offset})
-				if !ok {
-					return
-				}
-				WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
+		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority && s.servesPriorityPage(r.Context()) {
+			issues, total, _, ok := s.readPriorityPage(w, r, priority, open, &issuePage{limit: filters.Limit, offset: filters.Offset})
+			if !ok {
 				return
 			}
+			WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
+			return
 		}
 	}
-	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+	source := listingSource(len(advances) > 0 || noAdvances || anyAdvances)
 	listQuery := listingTextsV2.selectText(filters.Pinned, inSQL, source)
 	var listed *routeRoster
 	var argument []byte
@@ -975,7 +973,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees, nil)
+	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1158,6 +1156,9 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	s.putIssueStepFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
 		held := body
 		held.stepRecordInput = stepHeld(body.stepRecordInput, stored)
+		if body.StartOrdinal != nil {
+			held.StartOrdinal = stored.StartOrdinal
+		}
 		return putChangesNothing(body, held, noSetterRecorded, "")
 	})
 }

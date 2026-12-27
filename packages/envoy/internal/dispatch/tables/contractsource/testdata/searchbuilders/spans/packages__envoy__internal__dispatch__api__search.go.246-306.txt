@@ -1,0 +1,61 @@
+var (
+	windowOwnerUUID = store.CanonicalUUID(`split_part(e.id, '#', 1)`)
+	windowItemUUID  = windowItemUUIDOf("e")
+)
+
+func windowItemUUIDOf(alias string) string {
+	return store.CanonicalUUID("split_part(split_part(" + alias + ".id, '#', 1), '/', 2)")
+}
+
+var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
+  -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
+  -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
+  -- built from (asks_search: the question, then ask_search_suffix's option labels and
+  -- descriptions, answer text and selected labels), so its snippet shows what the query matched,
+  -- with the answer read from the ask's node (askSearchTextOf, which says why the vector is the
+  -- row's).
+  left join lateral (
+    select case r.kind
+      when 'issue' then r.issue_title
+      when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
+      when 'comment' then (select ` + searchStatusCommentBodySQL("c.body", "c.author", searchViewer) + ` from comments c where c.id = r.id::uuid)
+      when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
+      when 'message' then (select m.body from messages m where m.id = r.id::uuid)
+    end as text
+  ) txt on true
+`
+
+const (
+	searchHeadlineSelectSQL = `ts_headline('english', src.text, q.tsq,
+         'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
+       src.text, sel.start_sel, sel.stop_sel, sel.is_free,
+       src.window_start, origin.text as origin_text, origin.pieces as origin_pieces`
+	searchSentinelLateralSQL = `  -- The pair of private-use characters the headline is cut and read with (searchHeadlineSelectSQL).
+  left join lateral (
+    select p.start_sel, p.stop_sel,
+           coalesce(strpos(src.text, p.start_sel) = 0 and strpos(src.text, p.stop_sel) = 0, false) as is_free
+      from (values (1, U&'\E000', U&'\E001'), (2, U&'\E002', U&'\E003'), (3, U&'\E004', U&'\E005'),
+                   (4, U&'\E006', U&'\E007'), (5, U&'\E008', U&'\E009'), (6, U&'\E00A', U&'\E00B'),
+                   (7, U&'\E00C', U&'\E00D'), (8, U&'\E00E', U&'\E00F')) as p(ord, start_sel, stop_sel)
+     order by is_free desc, p.ord
+     limit 1
+  ) sel on true
+`
+)
+
+const searchPartsSelectSQL = `case when ` + searchPartsGateSQL + `
+            then ts_headline('english',
+                             regexp_replace(p.text, '([[:alnum:]])[.:/](?=[[:alnum:]])', '\1 ', 'g'),
+                             (select q.tsq from q),
+                             'StartSel=' || p.start_sel || ', StopSel=' || p.stop_sel || ', ' || $5)
+       end as headline_parts,
+       case when ` + searchPartsGateSQL + `
+            then regexp_replace(p.text, '([[:alnum:]])[.:/](?=[[:alnum:]])', '\1 ', 'g')
+       end as text_parts`
+
+const searchPartsGateSQL = `p.is_free and strpos(p.headline, p.start_sel) = 0
+       and p.text ~ '[[:alnum:]][.:/][[:alnum:]]'
+       and exists (select from regexp_matches((select q.tsq from q)::text, '''([^'']+)''', 'g') as lexeme(word)
+                    where strpos(lower(p.text), lexeme.word[1]) > 0
+                       or lexeme.word[1] like '%i'
+                          and strpos(lower(p.text), left(lexeme.word[1], -1) || 'y') > 0)`

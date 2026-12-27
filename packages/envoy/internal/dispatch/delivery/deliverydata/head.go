@@ -107,7 +107,9 @@ type CommitKeys struct {
 // MergedAt is when a merged pull request merged, as GitHub gave it (pull_request_heads.merged_at),
 // and nil where Dispatch holds no time of its merge; AttributionRule is the rule that last judged
 // the row (AttributionRuleVersion). The results read orders an issue's merged pull requests by the
-// two (MergeTime): the newest is the one that merged last.
+// two (MergeTime): the newest is the one that merged last. CIReadWholeSHA is the commit the row's
+// whole-read request names (pull_request_heads.ci_read_whole_sha, CIWholeRead), "" where it names
+// none: a request names the head only where it equals HeadSHA.
 type AttributedHead struct {
 	Repo            string
 	Number          int
@@ -124,6 +126,15 @@ type AttributedHead struct {
 	MergedAt        *time.Time
 	AttributionRule int
 	MergeRank       int
+	CIReadWholeSHA  string
+}
+
+// CIWholeRead is one whole-read request: pull request Number of Repo, named in any case, at the
+// commit SHA.
+type CIWholeRead struct {
+	Repo   string
+	Number int
+	SHA    string
 }
 
 // ApplicabilityBranch is the branch a check can name in the pull request's repository.

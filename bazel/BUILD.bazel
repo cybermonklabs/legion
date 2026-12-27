@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 exports_files(
     [
@@ -9,6 +9,11 @@ exports_files(
         "fetch-main-history.sh",
     ],
     visibility = ["//visibility:public"],
+)
+
+exports_files(
+    ["dispatch-contract.sh"],
+    visibility = ["//packages/envoy:__pkg__"],
 )
 
 exports_files(
@@ -36,14 +41,32 @@ exports_files(
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
-harness_test(
+tool_harness_test(
     name = "change_base_test",
     size = "small",
     src = "change-base.test.sh",
     data = [
         "change-base.sh",
+        "change-base-archive.sh",
+        "stage-change-base.py",
         "//bazel/sh:test-lib.sh",
     ],
+    tools = [
+        "git",
+        "tar",
+    ],
+)
+
+tool_harness_test(
+    name = "dispatch_contract_test",
+    size = "small",
+    src = "dispatch-contract.test.sh",
+    data = [
+        "change-base-archive.sh",
+        "dispatch-contract.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = ["tar"],
 )
 
 harness_test(
@@ -99,8 +122,26 @@ tool_harness_test(
         "change-base-archive.sh",
         "stage-change-base.py",
         "stage_change_base_test.py",
+        "//:MODULE.bazel",
     ],
-    tools = ["tar"],
+    tools = [
+        "git",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "check_inventory_test",
+    size = "small",
+    src = "check-inventory.test.sh",
+    data = [
+        "bazel_patterns.py",
+        "check-inventory.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
 )
 
 all_files()

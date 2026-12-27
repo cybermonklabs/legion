@@ -1,0 +1,1 @@
+var _ = declareNodeKind("comment_block", resolvedKind(loadCommentBlockNodes))

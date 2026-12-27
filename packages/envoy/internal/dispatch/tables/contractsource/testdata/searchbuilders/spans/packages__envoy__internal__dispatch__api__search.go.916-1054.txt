@@ -1,0 +1,139 @@
+func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
+	issue := searchMeaningIssueArm(scope, window, seen)
+	document := `meaning_document_candidates as (
+  select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
+         coalesce(i.updated_at, ds.created_at) as updated_at,
+         e.embedding <=> $9::vector as distance
+    from embeddings e
+    join lateral (select * from artifacts a where a.id = ` + windowOwnerUUID + ` limit 1) a on true
+    left join issues i on i.key = a.issue_key
+    join projects p on p.key = a.project_key
+    join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
+   where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11` + scope.candidateProject("p.key") + `
+     and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+     and ` + searchJoinedReadable("p.key") + `
+     and ` + refs.VisibleKind("artifact", "a.ref_key", searchParam(seen)) +
+		searchRowFilters("i.status", "a.created_by", "ds.created_at", window) + `
+   order by distance
+   ` + searchWindowLimit + `
+),
+` + searchMeaningDocumentProjection
+	comment := searchMeaningCommentArm(scope, window, seen) + ",\n"
+	label := ""
+	if !scope.joined() {
+		label = "\n     and " + searchLabelReadable("e.project_key", true)
+	}
+	ask := searchMeaningCandidates("meaning_ask", `
+  select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, `+askBlockNodeSQL+` as block_id, e.id as window_id, e.covers,
+         i.title as issue_title, i.status as issue_status,
+         p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
+         e.embedding <=> $9::vector as distance
+    from embeddings e
+    join lateral (select * from asks k where k.id = `+windowItemUUID+` limit 1) k on true
+    left join issues i on i.key = k.issue_key
+    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    left join projects p on p.key = a.project_key, q
+   where e.kind = 'ask_part' and e.embedding is not null and e.model = $11`+scope.candidateProject("coalesce(i.project_key, p.key)")+`
+     and `+searchJoinedReadableOrNone("coalesce(i.project_key, p.key)")+label+`
+     and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
+		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window),
+		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningAskProjectionWhere(searchMeaningAskOwnerRule)
+	message := searchMeaningCandidates("meaning_message", `
+  select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
+         e.embedding <=> $9::vector as distance
+    from embeddings e
+    join lateral (select * from messages m where m.id = `+windowItemUUID+` limit 1) m on true
+    join issues i on i.key = m.issue_key, q
+   where e.kind = 'message_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
+     and `+searchJoinedReadable("i.project_key")+label+`
+     and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
+		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window),
+		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningMessageProjection
+	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message})
+}
+
+func searchMeaningCandidates(name, selection, distance, depth string) string {
+	walk, full := name+"_walk", name+"_walk_full"
+	return walk + ` as materialized (` + selection + `
+   order by ` + distance + `
+   limit ` + depth + `
+),
+` + full + ` as materialized (
+  select case when n = ` + depth + ` then true else n = (
+    select count(*) from (` + selection + `
+     limit walked.n + 1
+    ) exact_scope
+  ) end as complete
+    from (select count(*) as n from ` + walk + `) walked
+),
+` + name + `_candidates as (
+  select * from ` + walk + ` where (select complete from ` + full + `)
+  union all
+(select scored.* from (` + selection + `
+     and not (select complete from ` + full + `)
+     offset 0
+  ) scored
+   order by scored.distance + 0
+   limit ` + depth + `)
+),
+`
+}
+
+func joinMeaningSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]string) string {
+	var sql strings.Builder
+	for index, arm := range arms {
+		if kinds&(1<<index) == 0 {
+			sql.WriteString(arm)
+		}
+	}
+	return sql.String()
+}
+
+const searchMeaningSimilarity = `1 - distance`
+
+var (
+	searchMeaningIssueProjection = `meaning_issue as (
+  select 'issue' as kind, 'meaning' as list, issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, id, null::text as block_id,
+         null::text as window_id, null::text[] as covers,
+         issue_title, issue_status, null::text as owner_project, null::text as owner_slug, null::text as owner_name, updated_at,
+         false as own, ` + searchMeaningSimilarity + ` as r
+    from meaning_issue_candidates where ` + searchMeaningSimilarity + ` >= $10
+),
+`
+	searchMeaningDocumentProjection = `meaning_document as (
+  select distinct on (meaning_document_candidates.id) 'document' as kind, 'meaning' as list, issue_key, case when issue_key is null then id else null::uuid end, id, id::text, null::text,
+         window_id, covers,
+         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
+         false, ` + searchMeaningSimilarity + ` as r
+    from meaning_document_candidates where ` + searchMeaningSimilarity + ` >= $10
+   order by meaning_document_candidates.id, r desc, window_id
+),
+`
+	searchMeaningAskProjection     = searchMeaningAskProjectionWhere("")
+	searchMeaningMessageProjection = `meaning_message as (
+  select distinct on (meaning_message_candidates.id) 'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
+         window_id, covers,
+         issue_title, issue_status, null::text, null::text, null::text, updated_at,
+         false, ` + searchMeaningSimilarity + ` as r
+    from meaning_message_candidates where ` + searchMeaningSimilarity + ` >= $10
+   order by meaning_message_candidates.id, r desc, window_id
+),
+`
+)
+
+func searchMeaningAskProjectionWhere(extra string) string {
+	return `meaning_ask as (
+  select distinct on (meaning_ask_candidates.id) 'ask' as kind, 'meaning' as list, issue_key, case when issue_key is null then coalesce(artifact_id, block_artifact_id) else null::uuid end,
+         coalesce(artifact_id, block_artifact_id, ` + store.CastableUUID(`anchor->>'artifact_id'`) + `), id::text, block_id,
+         window_id, covers,
+         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
+         false, ` + searchMeaningSimilarity + ` as r
+    from meaning_ask_candidates where ` + searchMeaningSimilarity + ` >= $10` + extra + `
+   order by meaning_ask_candidates.id, r desc, window_id
+),
+`
+}
+
+var searchMeaningAskOwnerRule = `
+     and (owner_project is not null or issue_key is not null or ` +
+	access.ItemOwnerClause("issue_key", "coalesce(artifact_id, block_artifact_id)", searchViewer) + `)`

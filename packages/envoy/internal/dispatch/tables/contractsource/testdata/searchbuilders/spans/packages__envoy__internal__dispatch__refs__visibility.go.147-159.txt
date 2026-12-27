@@ -1,0 +1,13 @@
+func deriveRegistryLists() {
+	nodeKinds = registryKinds(func(entry nodeKind) bool { return entry.load != nil })
+	credentialComparedKinds = registryKinds(func(entry nodeKind) bool { return entry.visibility.compares == comparesCredential })
+	var rewrites strings.Builder
+	for _, kind := range VisibilityKinds() {
+		if stored := nodeRegistry[kind].visibility.storedKind; stored != "" {
+			rewrites.WriteString(` when '` + kind + `' then '` + stored + `'`)
+		}
+	}
+	registrySQL.kinds = store.QuoteLiterals(VisibilityKinds())
+	registrySQL.credentialCompared = store.QuoteLiterals(credentialComparedKinds)
+	registrySQL.storedRewrites = rewrites.String()
+}

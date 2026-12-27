@@ -1,2 +1,4 @@
+untyped decl sqlQueryWords sites=1 writes=
+untyped decl statementWords sites=1 writes=
 untyped func Read sites=3 writes=
-untyped func unreadableQueryUses sites=2 writes=
+untyped func composedReader.keyword sites=1 writes=

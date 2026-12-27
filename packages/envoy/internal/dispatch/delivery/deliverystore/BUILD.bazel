@@ -15,6 +15,7 @@ go_library(
         "ci_intake_window.go",
         "ci_merged_heads.go",
         "ci_repair_apps.go",
+        "ci_whole_reads.go",
         "deploy_attribution.go",
         "deploy_fan_out.go",
         "deployed.go",

@@ -253,6 +253,11 @@ func captureIntakeLogs(t *testing.T) func() []map[string]any {
 	t.Helper()
 	var buffer lockedBuffer
 	tuningFor(t).log = slog.New(slog.NewJSONHandler(&buffer, nil))
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the intake's log:\n%s", buffer.String())
+		}
+	})
 	return func() []map[string]any { return loggedRecords(&buffer) }
 }
 

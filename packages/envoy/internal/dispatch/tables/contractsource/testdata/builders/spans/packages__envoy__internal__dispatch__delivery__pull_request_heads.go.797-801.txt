@@ -1,0 +1,5 @@
+const headLaidColumns = `head_sha, base_ref, state, issue_key, event_at, checked_at, head_ref, merge_commit_sha, merged_at, attribution_rule, attribution_complete, read_via`
+
+type headComparisons struct {
+	headColumn, stateColumn, merged string
+}

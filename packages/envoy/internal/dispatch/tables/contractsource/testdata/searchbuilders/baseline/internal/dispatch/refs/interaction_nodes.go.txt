@@ -1,0 +1,8 @@
+package refs
+
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+)
+
+var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadInteractionNodes))
+

@@ -1,0 +1,3 @@
+func authoredKind(load nodeLoader) nodeKind {
+	return nodeKind{load: load, visibility: nodeVisibility{compares: comparesAuthor}, authorOnly: true, stated: true}
+}

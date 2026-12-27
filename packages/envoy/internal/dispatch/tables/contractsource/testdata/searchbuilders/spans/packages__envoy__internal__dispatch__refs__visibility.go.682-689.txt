@@ -1,0 +1,8 @@
+func authorIsOfRow(alias, param string) string {
+	proved := graphstore.AuthorIsSQL(alias+`.made_by`, param)
+	if len(credentialComparedKinds) == 0 {
+		return proved
+	}
+	return `(case when ` + graphstore.AddressKindSQL(alias+`.kind`, alias+`.id`) + ` in (` + registrySQL.credentialCompared + `) then ` +
+		comparesCredential.authorIs(alias, param) + ` else ` + proved + ` end)`
+}

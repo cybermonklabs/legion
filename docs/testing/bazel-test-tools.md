@@ -142,7 +142,15 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `postgresql_server` declares the checksum-pinned PostgreSQL 18 server tree of `//bazel/postgres` (`bazel/postgres/extensions.bzl`: PostgreSQL 18.7 with pgvector and pg_textsearch merged in), for a test that starts its own server, as the launcher's `TestPGDisk` tests do.
   The wrapper puts the tree's `bin/` first on `PATH` and sets `PGBIN` to it, and the tree is in the test's data, so its files are inputs of the test's key.
-  It and `postgresql` each set `PGBIN`, so a target names one of them: `tool_attributes` refuses a target that names both.
+  It, `postgresql` and `dispatch_script_postgres` each set `PGBIN`, so a target names one of them: `tool_attributes` refuses a target that names two.
+
+- `dispatch_script_postgres` declares two server trees of `//bazel/postgres` for `aws_natslive_test`, which runs the bootstrap, the backup and the restore of `aws:Dispatch` as rendered.
+  `PGBIN` names PostgreSQL 17 with pgvector and `pg_textsearch`, whose control files are trusted, because the test's master login, like Aurora's, is no superuser.
+  `PGBIN16` names PostgreSQL 16, the server that the bootstrap must stop at.
+
+- `dispatch_script_postgres` gives the rendered AWS script tests pinned PostgreSQL 17.12 clients and a matching server with pgvector 0.8.7 and pg_textsearch 1.5.1 in `PGBIN`, plus PostgreSQL 16 in `PGBIN16` for the refused-upgrade control.
+  Both complete trees are test inputs.
+  The loaded PostgreSQL 17 fixture marks both extensions trusted; it is separate from the plain PostgreSQL 17 service.
 
 - `source_tree` declares no file: the wrapper copies the target's declared files out of the runfiles' main tree, links dereferenced, into `$TEST_TMPDIR/checkout` and names it `LEGION_TEST_CHECKOUT`, which `testcheckout.Find` and `bazel/sh/checkout.sh` read in place of the live checkout, so a go command builds, lists or vets there what the target declares and nothing else.
 

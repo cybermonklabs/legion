@@ -1,0 +1,13 @@
+type nodeVisibility struct {
+	// storedKind is the kind `graph_nodes` keys the kind's nodes by, and is empty for every kind
+	// the store keys under its own name. Only a finding of a lens differs: graph_edges and every
+	// reference name it lens_block, at its own id `lens/<uuid>#<block id>`, and the store holds
+	// it as a node of kind block at that same id (graphstore.KindLensBlock), so a predicate keyed
+	// on lens_block would find no row and answer the finding to everyone (storedAsBlock).
+	storedKind string
+	// compares is what the predicate compares the author of a node reserved for that author
+	// with: the author the acting credential proved, the zero value, which resolvedKind,
+	// unresolvedKind and authoredKind state; or the whole acting credential, which
+	// credentialAuthoredKind states.
+	compares comparison
+}

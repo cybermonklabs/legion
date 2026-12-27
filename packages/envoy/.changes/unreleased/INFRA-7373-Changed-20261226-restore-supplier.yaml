@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  AWS Dispatch's backup and restore, and autodeploy's backup, print that an archive which needs
+  user objects kept in the restore target loses schema-migration compatibility support. The
+  loader's help, `card-questions.sh`, the reference of the settings and the AWS and Google Cloud
+  guides say what the schema checks do not protect: a saved SQL statement, a custom database
+  client or wrapper, and a broker override whose effect the sources do not show.
+time: 2026-12-26T17:51:56Z
+custom:
+  Issue: INFRA-7373

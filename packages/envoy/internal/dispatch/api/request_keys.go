@@ -1179,6 +1179,7 @@ func (s *server) settleRequestKey(
 	defer cancel()
 	headers := maps.Clone(answer.Header())
 	filterKeyedHeaders(headers)
+	delete(headers, tokenExpiresHeader)
 	headers = withSuccessorValues(r, headers)
 	if response != nil {
 		if answer.recipients != nil {

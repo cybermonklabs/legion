@@ -1,9 +1,12 @@
 dynamic func Evaluator.removeOwnLabels sites=1 writes=
 dynamic func PruneJournal sites=1 writes=
+dynamic func execBulkLeaseWrite sites=1 writes= pr=14672
+dynamic func execLeaseWrite sites=1 writes= pr=14672
 dynamic func publicationJournal.exec sites=1 writes=
 dynamic func publicationJournal.query sites=1 writes=
 dynamic func publicationJournal.storeVerdict sites=1 writes=
 import package . sites=5 writes=
+place decl invalidateCompletedInput sites=1 writes=merge_window_passes pr=14672
 place func CheckPublisher.Publish sites=1 writes=check_run_verdicts
 place func Evaluator.beginGiveWayMint sites=1 writes=merge_window_passes
 place func Evaluator.decide sites=4 writes=merge_window_decision_inputs,merge_window_decisions,merge_window_events
@@ -22,6 +25,8 @@ place func Evaluator.undecided sites=1 writes=
 place func Evaluator.writeLabels sites=2 writes=merge_window_label_writes,pull_request_window_facts
 place func PruneJournal sites=3 writes=merge_window_dispatch_changes,merge_window_events
 place func boundPeerReads sites=1 writes=
+place func execBulkLeaseWrite sites=1 writes= pr=14672
+place func execLeaseWrite sites=1 writes= pr=14672
 place func liveGroupHeads sites=1 writes=
 place func lockPostBudget sites=1 writes=
 place func publicationJournal.beginPublication sites=2 writes=merge_window_post_attempts,merge_window_verdicts

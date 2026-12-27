@@ -34,8 +34,21 @@ Its key holds the two sets of migrations and no commit, so a new base with the s
 CI never sets them, and the Bazel target inherits neither.
 Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
 A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
+For a graph predicate whose history contains only schema attribute values with no source event, the comparison uses each value's position in that history in place of its global `seq`.
+It preserves the sequence numbers on other graph facts, including findings that use the sequence to order their presentation within a lens.
 `schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied, or, for a file that a baseline among the migrations both orders share covers, the applied text that baseline pins, since the seeded database started from that baseline.
-A difference fails the test and names the pair and its two files, with the schemas' diff or the first table and row that differ; where no pair alone differs, it names every pair, with the difference of the whole orders.
+A failure reports the whole migration set's schema difference or the first differing row of each differing table.
+For a schema comparison, a replay whose prefixes leave different schemas applies the remaining migrations in the same order to both databases.
+The test names the pair if the resulting schema dumps match the corresponding whole-set dumps.
+This attributes the schema difference alone. When the schemas differ, the test does not compare row contents.
+A difference that depends on a third migration can remain unattributed.
+For example, a later `CREATE TABLE u (LIKE t)` can copy a different column type if the added migration changes `t` before the copy.
+For a row comparison, the shorter replay must match both digests of every differing table.
+Later changes to the contents of a differing table in both orders can leave a row difference unattributed.
+The replay tries pairs with newer merged versions first, logs each result, and stops starting new pairs after two minutes or when the test must give up to leave time for cleanup.
+Cleanup failures are reported separately from replay results.
+The replay uses the run-varying columns learned from the whole set, so a table dropped by a later migration can still show a clock difference during a replay.
+For example, `20261217064910_drop_search_items_bm25_counts.up.sql` drops `search_items_bm25_fill` before `runVaryingOf` can classify its `completed_at` column.
 The seed writes each table after every table its foreign keys take a parent row from, but a key whose columns the table's entry gives in every row orders nothing (`seedWritesKey`).
 Among the tables whose parents are written, it takes first tier 0, a table with a non-internal INSERT trigger, then tier 1, a table that a tier-0 table needs through those keys at any depth, then tier 2, the rest, and within a tier the first by name (`seedOrder`).
 Every table that a table of tier 0 or 1 needs is in tier 0 or 1 too, so every table of those tiers comes before every table of tier 2.
@@ -106,7 +119,11 @@ Correcting the connection does not move or remove objects left by an earlier par
 It refuses a null `current_schema()` but can pass on an existing non-public schema, so check the effective schema separately.
 
 After migrations succeed, `cmd/dispatch/extension_log.go`'s `logExtensionVersions` logs `dispatch: pg_textsearch` with the default version (`offered`) and the installed version (`installed`), or `none` for an absent version.
-Migration `20261208053027_pg_textsearch` creates the extension if absent and leaves an existing installation at its current version.
+The store creates the extension `pg_textsearch`, not a migration: each boot creates it where the server loads the library, and leaves an existing installation at its current version (`decideSearchRanking` in `search_ranking.go`).
+The runner leaves the statement `create extension if not exists pg_textsearch` out of the files that hold it (`20261208053027_pg_textsearch` and the baseline) and records each file at its own checksum, so a run succeeds on a server that does not offer the extension.
+It also runs `20261220063613_vector_0_8_7` so that a login that may not update the extension `vector` leaves it at the version the database holds (`withVectorUpdateWhereAllowed`).
+A database that holds the extension on a server that does not load the library is refused before any migration (`TextsearchNotLoadedError`).
+The table `search_builtin_ranking` holds a row once a boot has ranked with PostgreSQL's built-in text search, and only that row makes a later boot with BM25 answer from the built-in read until every search index is built ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md#moving-a-database-to-bm25)).
 A failed catalog read logs a warning and does not stop startup.
 
 ## Table ownership and schema changes
@@ -180,7 +197,8 @@ go run ./internal/dispatch/tables/cmd/sqllint -baseline-add-files <file-list> -p
 ```
 
 Run `go run ./internal/dispatch/tables/cmd/sqllint -check` to check exactness locally.
-The command checks exactness against the working tree; `bazel test --config=ci //packages/envoy/internal/dispatch/tables/sqllint:sqllint_test` also compares the list with the change base.
+The command checks exactness against the working tree.
+To compare the list with the change base too, run `//packages/envoy/internal/dispatch/tables/sqllint:sqllint_test` with a base, as the header of `bazel/change_base.bzl` shows; without one, that test also checks exactness alone.
 CI supplies the pull request number through `LEGION_PULL_REQUESTS`; without a number, a run admits no numbered additions.
 
 ### Typed statements and transaction boundaries
@@ -266,6 +284,51 @@ A Squawk exception stays statement-local with `-- squawk-ignore <rule>` beside t
 File-wide `-- squawk-ignore-file` directives are refused.
 A contraction of a table or column added after the pinned previous release (unless added by the same change) is refused until the previous-release pin moves.
 `//packages/envoy:contract_migrations` refuses any contraction still used by operational SQL, views or functions of the pinned previous release or the change base.
+A write of `cmd/dispatch-seed` that marks a finished fill is no such use.
+Its build actions generate typed execution summaries and independent coverage from each historical tree with that tree's module dependencies.
+The comparison consumes those declared artifacts without compiling either tree again.
+The pinned release's summary changes only with the pin, the reader and the Go toolchain, so CI's cache holds it.
+The base's summary is built only where the change adds a migration; without one there is no contraction, and nothing reads it.
+The Go reader takes every program of this module that opens the store, and finds them itself in each tree.
+It leaves out one that makes its own test database, which no check reads, and one that needs a build tag, whose source is searched like any other.
+It follows each statement that they run back to the texts that build it, and refuses where a part that is no number and no quoted value can come from outside the build.
+Missing or mismatched source, build, dependency, driver or coverage inputs refuse the contraction.
+Historical source archives retain symbolic-link text and the canonical target bytes at their original paths.
+A protected link must resolve wholly inside that archive; missing targets, cycles and unsupported file types refuse the comparison.
+Migration aliases are refused rather than silently omitted.
+Every other source of both trees, but one that only such a test-database program holds, is searched for the name that goes away, in any case, in quotes and inside a longer name: scripts, SQL files, web code, build files, images, workflows, and the code blocks and inline code of documents.
+The search leaves out the comments of programs and scripts, the names of files and targets in a build file or an image, the schema and its records, history, and a source that only tests reach.
+A test's directory does not prove that alone: a script that a workflow, a deployment or a document outside the tests starts counts wherever it stands, except in a `testdata` directory, which Go keeps for tests and the search leaves out.
+It also leaves out a few sources by their path, each with its reason in `tables/contractstore/search.go`: the evaluations and measurements that work on a database that they make or copy, and `packages/dispatch/e2e/reset.ts`, which empties its whole database and has to name every table.
+The refusal names the file and the line; remove the use there, release, and then contract.
+A place where a table's name is open, such as a `vacuum` of the table that an argument names, or a selector of `pg_dump` with a wildcard or a variable, refuses the contraction of every table that the name can be.
+A selector that takes every table of a schema refuses none, because it needs no table by name.
+Write such a name as a constant or a list of constants, or read it from the catalog.
+The rule reads the commands in a document too, so describe an open command there in words.
+A parameter that a Go statement casts to `regclass` is such a name too, so its value must be a constant that the reader can follow, or a name read from `pg_class` and quoted with `pgx.Identifier`.
+The query that a parameter gives to `ts_stat` must be a constant that the reader can follow.
+A statement from a setting or a command that no source writes, such as a plan that a deployment's variable holds, refuses every contraction.
+So does a restore of an archive whose list of entries no source writes, or whose database is named by a command or by a setting that no source writes, other than `DATABASE_URL` and the broker's.
+In a shell script, an argument that is the whole statement or file of `psql`, or the database of a restore, is the person's own and refuses nothing.
+A bare key of a JavaScript object counts as a written table name, because a program can list the keys.
+A column also needs every whole row of its table (`select *`, `to_jsonb(t)`, an insert with no column list) gone.
+A Go program that does not import the store, does not name `DATABASE_URL` and runs no PostgreSQL client works on another product's database, and so does `psql "$BROKER_DATABASE_URL"`.
+Saved external SQL statements are outside this guarantee, regardless of age, author or origin.
+The loader's `sql` and `version` JSONL format is unchanged; loading a saved plan creates no provenance review or compatibility exception.
+SQL that a source of either compared revision writes stays protected, also where its bytes match a saved external statement.
+
+Catalog-driven operations use upstream PostgreSQL behavior for the shipped clients.
+This assumption does not establish the contents of a custom image or wrapper.
+Fixed SQL, inclusion selectors, generated operations, the archive entries that a restore requires and analyzed database targets remain checked.
+Dispatch's SQL stays protected for its configured database input, including an existing server or renamed database.
+Separate configured Dispatch and broker inputs do not prove physical database separation.
+A client call targets another product's database only where a source establishes that; any other target counts as Dispatch's.
+
+Restore reconstructs the archive's own schema and retained rows rather than adapting its historical object inventory to the current catalog.
+A supported archive supplies every user object its SQL needs, includes `TABLE DATA public issues`, and meets the role, extension, server and client prerequisites.
+It may omit source rows when its own constraints still hold.
+Archives that need user objects retained in the restore target lose schema-migration compatibility support, even when the restore command accepts them.
+The executable reconstruction proof is separate from the previous-release startup, read and write proof.
 `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` boots the pinned previous release on the head schema and requires a write case in `cmd/dispatch/twobuild_previous_schema_test.go` for each contracted table that stays in the schema.
 
 ## Migration guardrails
@@ -623,11 +686,10 @@ A row's vector is the vector today's arm of its kind matches, copied as it stand
 A trigger on `issues`, `artifacts`, `document_search`, `comments`, `asks` and `messages` writes at most one queue row inside the person's transaction; a message with no issue, which no arm searches, writes none.
 A statement that queued a row notifies `dispatch_events` with the empty payload at its commit (migration `20261222175301_search_items_queue_notify`), the notification every event insert sends, which Postgres folds into one per transaction; the worker (`api.RunSearchItemsWorker`) wakes on it, at most once a second.
 The worker's batch (`Store.DrainSearchItemsQueue`) takes the oldest queue rows, reads each item's current row from the live tables, and writes the row, or deletes it where no arm searches the item any more, so an item's row follows its write within a second or two.
-The fill (`Store.FillSearchItems`) writes the rows of the items stored before those triggers, once: it walks the five kinds in key order in committed batches, resumes from the cursor in `search_items_fill`, and records the fill done with `completed_at` after the message kind.
-The migration records the fill done itself on a database that holds no searchable item.
-Both writers take one transaction-scoped advisory lock before they read, so a row written from an older read never lands over one written from a newer read.
-A fill batch reads at most `SearchItemsFillBatch` items: a pass starts at one item and each kind at one item again, and the size doubles after a batch that held that lock under half of `SearchItemsFillBatchTarget` and scales down by the target over the time held after a batch past it, since a worker batch waits behind the fill batch that holds it.
-[Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md) says how a search of the present reads the table through its bm25, GIN and btree indexes (`../api/search_bm25.go`), when it refuses until the fill is recorded done, and what it answers while any of those indexes is still being built.
+Each batch takes one transaction-scoped advisory lock before it reads, so a row written from an older read never lands over one written from a newer read.
+This release no longer runs the one-time fill recorded by `search_items_fill` or reads that record while serving.
+Its historical migrations still write the record, and the previous release still reads it during a roll, so the table stays until a later release.
+[Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md) says how a search of the present reads the table through its bm25, GIN and btree indexes (`../api/search_bm25.go`), and what it answers while any of those indexes is still being built.
 
 **The file text table holds the text of each uploaded file's latest version.**
 Migration `20261224024523_file_text` creates `file_text`, one row for each artifact of kind `file` that an issue or a project owns and that has a version, keyed by the artifact with a foreign key that its delete cascades to.
@@ -663,6 +725,7 @@ Rolled back past the release that added them, the triggers stay and write marks 
 
 **The search indexes are built after the migrations, not by one.**
 The indexes a search of the present reads on `search_items` are a list in Go (`search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
+A database that ranks with PostgreSQL's built-in text search needs the GIN and btree indexes alone, and builds only those.
 Built by the migration runner they held the boot:
 at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
 And pg_textsearch 1.5.1 builds a `bm25` index serially under one LWLock it holds for the whole scan of the table (`src/access/build.c`), so Postgres holds every interrupt until the scan ends:
@@ -823,8 +886,10 @@ Single-word scores stay right, and so do the scores a search computes from text.
 An update that changes only columns no index holds (`project_key`, `issue_key`, `author`, `node_kind`, `node_id`) makes such a chain: harmless to an index that exists, it harms only the next build.
 A spill or a merge on its own never brings the defect back, and a `REINDEX` reads the same heap and does.
 
-So after `store.BuildSearchIndexes` builds a bm25 index over a `search_items` that held a row when its first bm25 build of the call began, it logs `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` at ERROR, with the index, the defect's title and this section; a build that runs on past the process's stop logs it as the process leaves the build to its backend.
+Version 1.7.0 fixes the defect.
+So after `store.BuildSearchIndexes`, with a pg_textsearch below 1.7.0, builds a bm25 index over a `search_items` that held a row when its first bm25 build of the call began, it logs `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` at ERROR, with the index, the defect's title and this section; a build that runs on past the process's stop logs it as the process leaves the build to its backend.
 The repair is a repack: `pg_repack` (version 1.5.2 on Cloud SQL) copies the rows to a new heap, which has no HOT chains, builds every index there, and swaps the tables.
+On a server that offers no `pg_repack`, rewrite the table with `VACUUM FULL` ([below](#a-server-without-pg_repack)).
 
 Before it:
 
@@ -854,6 +919,19 @@ It takes about as long as building every search index (above) plus the copy.
 Stopped mid-way, it leaves the table's rows and indexes as they were, but its trigger stays on `search_items` and copies every write into its log table until it is cleared; a later run that finds it says so (`the table "search_items" already has a trigger called repack_trigger`).
 `drop extension pg_repack cascade` then `create extension pg_repack` clears it; dropping the trigger takes `ACCESS EXCLUSIVE` on `search_items`, so run it under `set lock_timeout = '1s'` and try again until it goes through, rather than queue every search behind it.
 After it, the scores of multi-word queries on the bm25 indexes equal the scores from text, and the indexes stay so until the next build over a heap with such chains.
+
+### A server without pg_repack
+
+`VACUUM FULL` writes the live rows to a new heap, which has no HOT chains, and builds every index of the table on it.
+It holds `ACCESS EXCLUSIVE` on `search_items` from its start to its end, so every search and every write of an item waits: run it in a maintenance window, with Dispatch stopped.
+It needs free disk for a second copy of the table and its indexes, and no index on `search_items` may be `INVALID`.
+
+```
+PGOPTIONS='-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=1GB -c statement_timeout=0' \
+psql "$DATABASE_URL" -c 'vacuum full public.search_items'
+```
+
+Dispatch's own login may run it, since it owns the table.
 
 ## Meaning vectors
 

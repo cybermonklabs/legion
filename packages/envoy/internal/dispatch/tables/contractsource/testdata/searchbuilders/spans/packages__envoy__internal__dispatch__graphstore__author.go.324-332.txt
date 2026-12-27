@@ -1,0 +1,9 @@
+func AdmitAuthorOnly(kinds ...string) {
+	for _, kind := range kinds {
+		if _, admitted := authorOnlyKinds[kind]; admitted {
+			panic("graphstore: the node kind " + kind + " is admitted as one that takes a node reserved for its author twice: " +
+				"the read registry's flag is the one place that admits it")
+		}
+		authorOnlyKinds[kind] = struct{}{}
+	}
+}

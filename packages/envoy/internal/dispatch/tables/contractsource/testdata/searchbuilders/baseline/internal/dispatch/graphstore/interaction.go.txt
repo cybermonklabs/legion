@@ -1,0 +1,10 @@
+package graphstore
+
+const (
+	AttributeEndsAt = "ends_at"
+	AttributeFrame  = "frame"
+	AttributeSource = "source"
+)
+
+const InteractionSourceAgentRun = "going_runs"
+

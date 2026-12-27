@@ -5,6 +5,7 @@ dynamic func ThreadLogins sites=1 writes=
 dynamic func lockEventOwner sites=1 writes=
 place decl StallHolderSQL sites=1 writes=
 place decl markSQL sites=1 writes=
+place decl observedWritersXmax sites=1 writes= pr=14672
 place decl oldestEventWriterSQL sites=1 writes=
 place decl openedEventIDsStatement sites=1 writes=
 place decl persistHorizonSQL sites=1 writes=event_horizon

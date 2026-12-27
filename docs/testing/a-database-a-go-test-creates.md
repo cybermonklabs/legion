@@ -91,8 +91,8 @@ When `paralleltest` recognizes a `t.Setenv` or `t.Chdir` call, it exempts the te
 Eight run at once (`storeTestParallelism`).
 
 A timer of the store's own code that a test waits past runs on a clock the test sets to a `clocktest.Fake` and moves: the store's clock or the clock a health probe is given (`HealthyOn`, `HealthyOnBy`).
-The store's clock is the Clock of `Store.locking`, which pgmigrate reads itself (a nil Clock as `clock.Real()`) and which `clk()` reads the same way for `lockMigrations`' pause, the held time a search items fill batch answers and the `issue_sessions` fill's retry pause alone.
-On it run the runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis, `lockMigrations`' pause between two tries of the migration key, the time a search items fill batch answers it held the shared lock (`fillSearchItemsBatch`) and the `issue_sessions` fill's retry pause after a batch's nowait lock failed (`fillIssueSessionsBatch`).
+The store's clock is the Clock of `Store.locking`, which pgmigrate reads itself (a nil Clock as `clock.Real()`) and which `clk()` reads the same way for `lockMigrations`' pause and the held time a BM25 counts fill batch answers.
+On it run the runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis, `lockMigrations`' pause between two tries of the migration key and the time a BM25 counts fill batch answers it held the shared lock (`fillBM25CountsBatch`).
 No test waits out the key's pauses on the real clock.
 Where several runners wait for the key at once, the test moves the fake past their pauses only while no session holds the key (`receiveEveryRunnerMovingPastTheKeyPauses`): the holder's bound on the restore of a failed concurrent build's settings runs on the same clock, and a move past it ends the restore and fails the boot; a migration that succeeded restores with no bound.
 The store's runner runs under one lock discipline (`Store.locking`, a `pgmigrate.Locking` of the store's clock, its lock timeout and its index build lock timeout), whose zero value every store `Open` returns keeps; a test gives the one store it runs a shorter lock timeout only where no verdict depends on how short it is, and a test whose verdict depends on it, one that reads that a wait lasted the timeout before it gave up, keeps production's 5 s.
@@ -116,7 +116,8 @@ So the first test of a package that opens a database pays for one clone only.
 When each test binary made a template of its own, that first test paid 3.8 to 8.5 s for it in CI's envoy-go job.
 Each binary writes one line to stderr for the template: `storetest: Open's template <name> on <host:port> found in <d>`, `… made in <d>`, or `storetest: Open's template on <host:port> could not be made after <d>: <error>`.
 A template that cannot be made does not stop the binary, and each test that asks for it fails with the error.
-A run of one test by name looks for the template even if the test opens no database, unless the test runner requests lazy templates.
+A run of one test by name looks for the template even if the test opens no database, unless its `TestMain` or the test runner requests lazy templates.
+The listener's `TestMain` requests lazy templates so parts that open no database build no template.
 The build comparisons set `DISPATCH_TEST_LAZY_TEMPLATES=1` because none of their selected tests uses Open's template or either filled template.
 The reference excerpt comparisons clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.
 

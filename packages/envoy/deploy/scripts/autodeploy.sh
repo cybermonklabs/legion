@@ -8,7 +8,7 @@ COMPOSE_DIR="${COMPOSE_DIR:-$REPO/packages/envoy/deploy/compose}"
 BACKUPS="${BACKUPS:-/home/ubuntu/tmp/dispatch-backups}"
 IMAGE="${IMAGE:-ghcr.io/cybermonklabs/legion/envoy}"
 COMPOSE_FILE="$COMPOSE_DIR/dispatch.compose.yml"
-PG_DUMP_IMAGE="${PG_DUMP_IMAGE:-postgres:16.11-alpine}"
+PG_DUMP_IMAGE="${PG_DUMP_IMAGE:-postgres:18.7-alpine}"
 SCHEMA_READ_DEADLINE="${SCHEMA_READ_DEADLINE:-60}"
 
 case "$#" in
@@ -472,6 +472,7 @@ deploy() {
     fi
   fi
   dump="$BACKUPS/pre-${sha:0:12}-$(date -u +%Y%m%dT%H%M%SZ).dump"
+  log "Archives that need user objects retained in the restore target lose schema-migration compatibility support, even when the restore command accepts them."
   # shellcheck disable=SC2016 # $DATABASE_URL expands in the container's shell, from its environment
   if ! pg_client 0 'pg_dump -Fc "$DATABASE_URL"' >"$dump"; then
     log "backup failed; not deploying $sha"

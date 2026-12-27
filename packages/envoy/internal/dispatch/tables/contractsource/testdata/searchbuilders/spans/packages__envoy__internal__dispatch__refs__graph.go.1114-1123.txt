@@ -1,0 +1,10 @@
+type resolvedNode struct {
+	model.GraphNode
+	text         string
+	textSum      string
+	refKey       string
+	wholeText    bool
+	askPart      string
+	documentName string
+	status       string
+}

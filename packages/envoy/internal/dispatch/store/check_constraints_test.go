@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -97,9 +98,9 @@ var checkKinds = map[string]checkClass{
 	"delivery_intents.delivery_intents_post_kind_check":            words("model.IntentPostKinds", goWords(&model.IntentPostKinds), false),
 	"delivery_intents.delivery_intents_reason_check":               words("model.IntentReasons", goWords(&model.IntentReasons), false),
 	"delivery_intents.delivery_intents_state_check":                words("model.IntentStates", goWords(&model.IntentStates), false),
-	"delivery_run_jobs.delivery_run_jobs_conclusion_check":         words("delivery.DeliveryJobConclusions", goWords(&deliverydata.DeliveryJobConclusions), true),
-	"delivery_runs.delivery_runs_conclusion_check":                 words("delivery.DeliveryRunConclusions", goWords(&deliverydata.DeliveryRunConclusions), true),
-	"delivery_runs.delivery_runs_kind_check":                       words("delivery.DeliveryRunKinds", goWords(&deliverydata.DeliveryRunKinds), false),
+	"delivery_run_jobs.delivery_run_jobs_conclusion_check":         words("deliverydata.DeliveryJobConclusions", goWords(&deliverydata.DeliveryJobConclusions), true),
+	"delivery_runs.delivery_runs_conclusion_check":                 words("deliverydata.DeliveryRunConclusions", goWords(&deliverydata.DeliveryRunConclusions), true),
+	"delivery_runs.delivery_runs_kind_check":                       words("deliverydata.DeliveryRunKinds", goWords(&deliverydata.DeliveryRunKinds), false),
 	"design_gates.design_gates_step_check":                         reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "The decisions step leaves retired design_gates rows in place. This build's reads ignore them.", "decisions"), // kept for one release: check-narrowings
 	"embedding_window_states.embedding_window_states_kind_check":   words("embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds, false),
 	"github_connections.github_connections_state_check":            words("store.GitHubConnectionStates: the states the store's statements write and its readers compare against", goWords(&store.GitHubConnectionStates), false),
@@ -422,6 +423,7 @@ var checkKinds = map[string]checkClass{
 	"request_keys.request_keys_check1":                                                rowInvariant,
 	"route_roster.route_roster_id_check":                                              singleton,
 	"route_roster_session_projects.route_roster_session_projects_id_check":            singleton,
+	"search_builtin_ranking.search_builtin_ranking_singleton_check":                   singleton,
 	"search_coverage_filled.search_coverage_filled_id_check":                          singleton,
 	"search_items_bm25_terms.search_items_bm25_terms_elements":                        rowInvariant,
 	"search_items_bm25_terms_fill.search_items_bm25_terms_fill_singleton_check":       singleton,
@@ -454,6 +456,14 @@ var checkKinds = map[string]checkClass{
 	"word_questions.word_questions_verdict":                                           rowInvariant,
 	"word_questions.word_questions_verdict_check":                                     onlySQL("RecordDefineUse writes asks_word_meaning as a SQL literal; the other verdicts are reserved for event classification, and no Go constants or predicate govern the verdict set"),
 	"word_records_cursor.word_records_cursor_singleton_check":                         singleton,
+	"workflow_run_launches.workflow_run_launches_launch_check":                        numericInvariant,
+	"workflow_run_launches.workflow_run_launches_place_check":                         numericInvariant,
+	"workflow_run_launches.workflow_run_launches_session_check":                       canonicalText,
+	"workflow_run_launches.workflow_run_launches_start_no_check":                      numericInvariant,
+	"workflow_run_launch_seals.workflow_run_launch_seals_launch_check":                numericInvariant,
+	"workflow_run_reports.workflow_run_reports_check":                                 rowInvariant,
+	"workflow_run_reports.workflow_run_reports_rating_pair":                           rowInvariant,
+	"workflow_run_reports.workflow_run_reports_state_check":                           words("report.Receipt.Status's enum", enumWords[report.Receipt]("Status"), false),
 	"write_suggestions.write_suggestions_check":                                       rowInvariant,
 	"write_suggestions.write_suggestions_check1":                                      rowInvariant,
 	"write_suggestions.write_suggestions_check2":                                      rowInvariant,

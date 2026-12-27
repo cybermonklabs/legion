@@ -7,8 +7,8 @@ import (
 
 const headLaidColumns = `head_sha, base_ref, state, issue_key, event_at, checked_at, head_ref, merge_commit_sha, merged_at, attribution_rule, attribution_complete, read_via`
 
-const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `) as not materialized (
-		select repo, number, ` + headLaidColumns + ` from public.pull_request_heads)`
+const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `, ci_read_whole_sha) as not materialized (
+		select repo, number, ` + headLaidColumns + `, ci_read_whole_sha from public.pull_request_heads)`
 const storedHeadsWith = "with recursive " + storedHeadsRelation + "\n"
 
 const answerParameters2 = `answers as materialized (select
@@ -89,14 +89,14 @@ const overlayApplies = `(` + overlayGuard + `)`
 const answeredHeadFold = `answer_places as materialized (
 	select array_agg(answer.next_place order by answer.place) as next_places from answered_heads answer
 ), laid_heads (repo, number, next_place, found, head_code, state_code, ` + headLaidColumns + `,
-	stored_head_sha, stored_base_ref, stored_state, stored_issue_key, stored_head_ref, stored_merge_commit_sha, stored_read_via) as (
+	stored_head_sha, stored_base_ref, stored_state, stored_issue_key, stored_head_ref, stored_merge_commit_sha, stored_read_via, ci_read_whole_sha) as (
 	select coalesce(stored.repo, answer.repo), answer.number, answer.place, stored.repo is not null,
 		coalesce((select code.head_code from unnest(` + answerHead + `, ` + answerHeadCode + `) as code (head_sha, head_code)
 			where code.head_sha = stored.head_sha limit 1), 0),
 		case stored.state when 'open' then ` + string(rune('0'+deliverydata.HeadStateOpenCode)) + ` when 'closed' then ` + string(rune('0'+deliverydata.HeadStateClosedCode)) + ` when 'merged' then ` + string(rune('0'+deliverydata.HeadStateMergedCode)) + ` else 0 end,
 		0::bigint, 0::bigint, 0::bigint, 0::bigint, stored.event_at, stored.checked_at,
 		0::bigint, 0::bigint, stored.merged_at, stored.attribution_rule, stored.attribution_complete, 0::bigint,
-		stored.head_sha, stored.base_ref, stored.state, stored.issue_key, stored.head_ref, stored.merge_commit_sha, stored.read_via
+		stored.head_sha, stored.base_ref, stored.state, stored.issue_key, stored.head_ref, stored.merge_commit_sha, stored.read_via, stored.ci_read_whole_sha
 	from answered_heads answer
 	left join lateral (
 		select spelled.* from public.pull_request_heads spelled
@@ -121,7 +121,7 @@ const answeredHeadFold = `answer_places as materialized (
 		case when not stored.found then excluded.attribution_complete when ` + overlayApplies + ` then excluded.attribution_complete else stored.attribution_complete end,
 		case when not stored.found then excluded.read_via when ` + overlayApplies + ` then case when excluded.has_read_via then excluded.read_via else stored.read_via end else stored.read_via end,
 		stored.stored_head_sha, stored.stored_base_ref, stored.stored_state, stored.stored_issue_key,
-		stored.stored_head_ref, stored.stored_merge_commit_sha, stored.stored_read_via
+		stored.stored_head_ref, stored.stored_merge_commit_sha, stored.stored_read_via, stored.ci_read_whole_sha
 	from laid_heads stored
 	cross join lateral (select
 		stored.next_place as head_sha, stored.next_place as base_ref, stored.next_place as state, stored.next_place as issue_key,
@@ -138,9 +138,9 @@ const answeredHeadFold = `answer_places as materialized (
 		` + answerHasVia + `[stored.next_place] as has_read_via
 	) excluded
 	where stored.next_place <> 0
-), pull_request_heads (repo, number, ` + headLaidColumns + `) as not materialized (
-	select repo, number, ` + headLaidColumns + ` from (
-		select repo, number, ` + headLaidColumns + `, false as laid from public.pull_request_heads
+), pull_request_heads (repo, number, ` + headLaidColumns + `, ci_read_whole_sha) as not materialized (
+	select repo, number, ` + headLaidColumns + `, ci_read_whole_sha from (
+		select repo, number, ` + headLaidColumns + `, ci_read_whole_sha, false as laid from public.pull_request_heads
 		union all
 		select laid.repo, laid.number,
 			case laid.head_sha when 0 then laid.stored_head_sha else ` + answerHead + `[laid.head_sha] end,
@@ -152,7 +152,7 @@ const answeredHeadFold = `answer_places as materialized (
 			case laid.merge_commit_sha when 0 then laid.stored_merge_commit_sha else ` + answerMerge + `[laid.merge_commit_sha] end,
 			laid.merged_at, laid.attribution_rule, laid.attribution_complete,
 			case laid.read_via when 0 then laid.stored_read_via else case when ` + answerHasVia + `[laid.read_via] then ` + answerVia + `[laid.read_via] end end,
-			true from laid_heads laid where laid.next_place = 0
+			laid.ci_read_whole_sha, true from laid_heads laid where laid.next_place = 0
 	) heads
 	where heads.laid or (heads.repo, heads.number) not in (
 		select laid.repo, laid.number from laid_heads laid where laid.next_place = 0

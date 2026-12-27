@@ -1,0 +1,12 @@
+type Actor struct {
+	Kind       string       `json:"kind"`
+	ID         string       `json:"id"`
+	Origin     *ActorOrigin `json:"origin,omitempty"`
+	Owner      *string      `json:"owner,omitempty"`
+	Service    *string      `json:"service,omitempty"`
+	Project    *string      `json:"project,omitempty"`
+	Act        *ActorAct    `json:"act,omitempty"`
+	Proven     bool         `json:"proven,omitempty"`
+	Credential *Credential  `json:"-"`
+	Viewer     *Viewer      `json:"-"`
+}

@@ -305,12 +305,12 @@ func windowReviewer(login string) string { return strings.TrimSuffix(login, "[bo
 // Before the reconcile's first complete read the default branch is unknown: every approved,
 // queued, reviews-unread or queue-unread row is then a subject, and no chain is walked. Each pull
 // request's facts are those of its current head (readWindowPullRequests). Beside them it answers
-// the open merge groups, the merge queue the last queue read recorded (merge_window_queues), and
-// the code owners the reconcile last read, with each pull request's files (readWindowCodeOwners). It
-// closes each cursor before asking for the next, so it works on a transaction too. It reads no pull
-// request's linking issue (WindowPullRequest.linkedFrom) and takes no approval check, so it answers
-// every repository as one in review mode: Attributor.LoadWindowSnapshot reads the same rows with
-// both (readWindow).
+// the open merge groups with the CI serving mode (WindowRead.EventCIEvidence), the merge queue the
+// last queue read recorded (merge_window_queues), and the code owners the reconcile last read, with
+// each pull request's files (readWindowCodeOwners). It closes each cursor before asking for the
+// next, so it works on a transaction too. It reads no pull request's linking issue
+// (WindowPullRequest.linkedFrom) and takes no approval check, so it answers every repository as one
+// in review mode: Attributor.LoadWindowSnapshot reads the same rows with both (readWindow).
 func ReadWindow(ctx context.Context, q store.Queryer, repo string) (deliverydata.WindowRead, error) {
 	return readWindow(ctx, q, repo, mergewindow.ApprovalCheck{}, false, false)
 }
@@ -353,7 +353,7 @@ func readWindow(ctx context.Context, q store.Queryer, repo string, check mergewi
 	if err := readWindowCodeOwners(ctx, q, &read, repo); err != nil {
 		return read, err
 	}
-	if read.MergeGroups, err = deliverystore.ReadWindowGroups(ctx, q, repo); err != nil {
+	if read.MergeGroups, read.EventCIEvidence, err = deliverystore.ReadWindowGroups(ctx, q, repo); err != nil {
 		return read, err
 	}
 	var entries []deliverydata.WindowQueueEntry
@@ -471,7 +471,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, repo string, l
 					return nil, fmt.Errorf("read legacy checks of #%d at %s: %w", p.Head.Number, *row.ChecksHead, err)
 				}
 				f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
-				f.CheckRuns, f.StatusContexts = legacyWindowCheckRuns(view), windowStatusContexts(view)
+				f.CheckRuns = legacyWindowCheckRuns(view)
 				for _, run := range view.CheckRuns {
 					f.Runs = append(f.Runs, cievents.RunRef{ID: int64(run.ID), Name: run.Name, Conclusion: run.Conclusion})
 				}

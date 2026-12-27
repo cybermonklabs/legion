@@ -38,6 +38,9 @@ It is generated from `envoy-dispatch settings`, whose rows are declared in
 `packages/envoy/cmd/dispatch/settings_<feature>.go`.
 For a separate release step with `DISPATCH_MIGRATE_STEP=on`, follow [Migrations](#migrations).
 
+`DATABASE_URL` selects the PostgreSQL database Dispatch uses.
+Dispatch's source-generated SQL stays protected for its configured database input, but broker overrides or Dispatch–broker dependencies whose effects the two compared source revisions do not establish are outside schema-migration compatibility support, even when runtime accepts them.
+
 To rotate the shared agent token without locking agents out, set `DISPATCH_AGENT_TOKEN` to the
 new value followed by the old one, separated by a space, until every agent has moved, then set
 the new value alone.
@@ -351,10 +354,10 @@ with Docker, Bun, and Go installed:
    It runs a container named `dispatch-pg` on `127.0.0.1:55432` from a pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
    PostgreSQL 18 is the version Dispatch's tests and dev databases run.
    It starts or reuses that container when it is already there.
-   Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.
-   A migration creates each of the three extensions.
-   A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
+   Dispatch needs PostgreSQL 17 or later, with `vector` and `btree_gin` (a contrib extension that PostgreSQL includes), which its migrations create.
+   Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not, or is still moving to BM25; the boot creates the extension itself where the server loads it in `shared_preload_libraries` and Dispatch's login may create it, and logs which ranking it took ([Ranking without pg_textsearch](/legion/dispatch/server/search/#ranking-without-pg_textsearch)).
    On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+   With `pg_textsearch` below 1.6.0, also set `pg_textsearch.compress_segments` to `off` before starting Dispatch.
    The server also starts with `-c max_prepared_transactions=10`, since Dispatch's event horizon tests prepare transactions.
    A `dispatch-pg` made from another image or PostgreSQL major is refused, with the commands that dump its databases and restore them into a new container on the right one.
    So is one whose server does not preload both `pg_stat_statements` and `pg_textsearch` or reports `max_prepared_transactions` below 10, a stopped one created without `-c pg_textsearch.compress_segments=off`, which the script does not start, and a running one whose server reports `pg_textsearch.compress_segments` as anything but `off`: pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end.
@@ -506,10 +509,8 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass document-search-fill`, `pass session-titles-fill`, `pass version-counts-fill` (while
-  this build's receipt is missing), `pass issue-sessions-fill` (while its progress row remains or
-  its table is missing, with or without a dashboard build), `pass decisions-phase-1` (while this
-  build's receipt is missing), `pass parent-status-repair` (with a project in
+  `pass version-counts-fill`, `pass task-run-starts-fill` and `pass decisions-phase-1`
+  (while this build's receipt is missing), `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
 - `assets` when this version's dashboard build or its asset links are not stored.
@@ -807,8 +808,9 @@ reading lists the App's installations, reads first the ones in a counter's last 
 one `github_rate_reading` line for each live one to stderr. An installation GitHub lists as
 suspended has no line, since GitHub mints no token of it; the server logs `dispatch: skipped a
 suspended GitHub App installation` once for it. The line is JSON, though the rest of the log is
-text, so a log store such as Cloud Logging keeps its fields. A reading costs each live installation
-one REST core call, and one more when the server lists the installation's repositories again: at
+text, so a log store such as Cloud Logging keeps its fields. A reading sends each live installation
+one REST core request; an unchanged answer returned as `304` costs no rate-limit point.
+It sends one more request when the server lists the installation's repositories again: at
 its first reading, and after GitHub no longer has the repository it read before. It holds:
 
 - `program` (`dispatch`), `process` (the server's host name), `process_started_at` (when the
@@ -1385,11 +1387,10 @@ files and configuration that its servers will use:
    again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
-   release passes in this order: the `document_search` fill, the `session_titles` fill, the
-   `artifact_version_counts` fill, the `issue_sessions` fill, the decisions step's first phase, the
-   parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
-   project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
-   outside the anchor artifact index, zero included. After the release passes, it builds the
+   release passes in this order: the `artifact_version_counts` fill, the readable task-run starts
+   fill, the decisions step's first phase, the parent status repair (with a project in
+   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the dashboard assets'
+   publication and pruning. It logs how many asks are outside the anchor artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
    leaves them to the new servers, which build them in the background once they are ready; a
    failed build is logged and does not fail `migrate`. A failed migration, pass, count,
@@ -1404,8 +1405,7 @@ files and configuration that its servers will use:
    again, beside the boot repairs, so it reopens a listed issue that a server of the earlier list
    closed over an open one before that run; one closed after it waits for the next start or
    `migrate` run.
-   It waits for every prerequisite, the finished `issue_sessions` fill included even when its web
-   dist has no `index.html`, before it builds the application or starts the Legion facts
+   It waits for every prerequisite before it builds the application or starts the Legion facts
    consumer. To check the database prerequisites without starting a server, run
    `envoy-dispatch migrate wait` with the same image and configuration. It reads the
    prerequisites every two seconds without running them, exits 0 once they are complete, and
@@ -1435,19 +1435,44 @@ A failed build in a step-off server leaves its migration pending and does not pr
 Do not start a release that defers these indexes while an earlier release is still building them during startup.
 Before rolling back to a release that builds them at startup, wait until all their migration versions are recorded.
 
+This version reads what ten one-time fills of earlier releases wrote as complete, and runs none of them.
+Before you upgrade an existing database, run this query on it.
+If it does not answer `0`, keep the database on `legion-envoy-v45.3.0`, or a later release that still runs the fills, until it does.
+A database running an older release must first upgrade to `legion-envoy-v45.3.0` and wait for `0` before upgrading further.
+A failed query, including one whose fill tables do not exist yet, does not confirm completion.
+If this version already runs on a database that an earlier release created, and the query answers above `0`, run a release that still runs the fills until it answers `0`, then return to this version.
+Restoring a backup taken before the fills finished leaves the same gap under this release, and the auto-deployer starts the newest image without asking.
+
+```sql
+select (select count(*) from session_titles_backfill)
+     + (select count(*) from issue_sessions_fill)
+     + case when exists (select from document_search_backfill where done) then 0 else 1 end
+     + case when exists (select from embeddings_project_key_backfill where done) then 0 else 1 end
+     + case when exists (select from search_items_fill where done) then 0 else 1 end
+     + case when exists (select from issue_resolved_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_fields_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_order_fill where done) then 0 else 1 end
+     + case when exists (select from search_coverage_filled) then 0 else 1 end as unfinished;
+```
+
+Otherwise searches, issue lists, priorities, session names, the Legion board and Legion facts leave out or misreport the rows a fill had not reached.
+A database this version creates has no older rows and needs no fill, whatever the query answers.
+
+`migrate` also fails when it cannot count the asks outside `asks_anchor_artifact_id`; a start with
+the step off only logs a warning for that count.
+
 What the release passes leave, and how each one fails:
 
-- The `document_search` fill takes about 35 seconds on a production-shaped database, and a later
-  run reads its one progress row and stops. `migrate` also fails when it cannot count the asks
-  outside `asks_anchor_artifact_id`; a start with the step off only logs a warning for that count.
 - The `artifact_version_counts` fill stores the version count of each document that has none, in
   batches of up to 1,000 documents. A document with no stored count is counted when it is read, so
   the fill changes no answer. No table can say when the fill is done, because a document made
   later with no version also has no stored count, so the pass records a receipt in
   `release_pass_receipts` for this build, as the decisions step's first phase does.
-- The `issue_sessions` fill commits batches of up to 5,000 events, keeps its cursor in
-  `issue_sessions_fill` and deletes that row after its last batch. The Legion facts consumer and
-  the Legion board read the table, so neither starts before the fill ends.
+- The readable task-run starts fill records, for each plan task in a stored document version,
+  the first version of its current run in `artifact_version_forms.task_run_starts`.
+  It defers unreadable versions and records a `task-run-starts-fill` receipt in
+  `release_pass_receipts` for this build, including when nothing was owed.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not

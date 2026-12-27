@@ -1,0 +1,3 @@
+func issueProjectSQL(keyExpr string) string {
+	return `(select clause_issue.project_key from issues clause_issue where clause_issue.key = ` + keyExpr + `)`
+}

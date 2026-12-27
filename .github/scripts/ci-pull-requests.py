@@ -24,6 +24,7 @@ def numbers(base, head, pull_request, directory="."):
             found.add(int(match[1]))
     return sorted(found)
 
+
 def main(args):
     if len(args) != 3:
         raise ValueError("usage: ci-pull-requests.py <base> <head> <pull-request-or-empty>")

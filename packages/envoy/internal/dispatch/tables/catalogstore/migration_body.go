@@ -4,17 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
-	"strings"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 	pgquery "github.com/wasilibs/go-pgquery"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
-
-var formatArgument = regexp.MustCompile(`%([0-9]+\$)?[-0-9*]*[sIL%]`)
 
 // WalkMigrationBody reads SQL on paths that an empty migration database need not execute.
 func WalkMigrationBody(stmt *pg.Node, source string, visitSQL func(string) error, visitTree func(protoreflect.Message) error) error {
@@ -117,46 +113,11 @@ func migrationExecute(expression string) (string, error) {
 	if len(targets) != 1 {
 		return "", errors.New("EXECUTE needs one expression")
 	}
-	value := targets[0].GetResTarget().GetVal()
-	if text, ok := constantString(value); ok {
-		return text, nil
-	}
-	call := value.GetFuncCall()
-	if call == nil {
-		return "", errors.New("EXECUTE needs constant text or a constant format template with a fixed table")
-	}
-	name, ok := sqltree.CallName(call)
-	if !ok || name.Name != "format" || name.Schema != "" && name.Schema != "pg_catalog" || len(call.Args) == 0 {
-		return "", errors.New("EXECUTE needs constant text or a constant format template with a fixed table")
-	}
-	template, ok := constantString(call.Args[0])
-	if !ok {
-		return "", errors.New("EXECUTE format template is not constant")
-	}
-	sample := formatArgument.ReplaceAllStringFunc(template, func(argument string) string {
-		switch argument[len(argument)-1] {
-		case '%':
-			return "%"
-		case 'I':
-			return "__owner_format_identifier__"
-		case 'L':
-			return "'1'"
-		default:
-			return "1"
-		}
-	})
-	parsed, err := pgquery.Parse(sample)
+	sql, err := sqltree.ConstantQuery(targets[0].GetResTarget().GetVal())
 	if err != nil {
-		return "", fmt.Errorf("EXECUTE template has no readable fixed table: %w", err)
+		return "", fmt.Errorf("EXECUTE %w", err)
 	}
-	err = sqltree.Walk(parsed.ProtoReflect(), func(node protoreflect.Message) error {
-		if relation, ok := node.Interface().(*pg.RangeVar); ok &&
-			(strings.Contains(relation.Relname, "__owner_format_identifier__") || strings.Contains(relation.Schemaname, "__owner_format_identifier__")) {
-			return errors.New("EXECUTE format template takes its table from a placeholder")
-		}
-		return nil
-	})
-	return sample, err
+	return sql, nil
 }
 
 // MigrationRowLocks returns relations explicitly locked by the function's constant SQL.

@@ -1,0 +1,1 @@
+var _ = declareNodeKind("component", resolvedKind(loadComponentNodes))

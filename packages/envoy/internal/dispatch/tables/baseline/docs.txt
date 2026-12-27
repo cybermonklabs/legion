@@ -8,6 +8,7 @@ dynamic func ReadLegacySourceView sites=1 writes=
 dynamic func Service.ReconcileBlockIndex sites=1 writes=
 dynamic func Service.anchorBlockCandidates sites=1 writes=
 dynamic func Service.backfillAnchorBlock sites=2 writes=
+dynamic func Service.beginWholeVersion sites=1 writes= pr=14672
 dynamic func Service.documentRooms sites=1 writes=
 dynamic func Service.indexOwedDocument sites=1 writes=
 dynamic func Service.latestDocumentVersion sites=1 writes=
@@ -20,6 +21,7 @@ dynamic func Service.recordedMarkRefs sites=2 writes=
 dynamic func Service.refreshAnchors sites=1 writes=
 dynamic func Service.rejectLiveTableAnchors sites=1 writes=
 dynamic func Service.rejectUnindexedTableMarks sites=1 writes=
+dynamic func Service.runTaskProgressTransaction sites=1 writes= pr=14672
 dynamic func Service.snapshotTaskProgress sites=1 writes=
 dynamic func Service.storedText sites=1 writes=
 dynamic func Service.windowDocument sites=1 writes=
@@ -130,6 +132,7 @@ place decl retiredDecisionsOwed sites=1 writes=
 place decl roomQueryMembersStatement sites=1 writes=
 place decl roomSyncMembersStatement sites=1 writes=
 place decl rowMarkersSQL sites=1 writes=
+place decl settlementEditSourceQuery sites=1 writes=
 place decl stampTaskProgress sites=1 writes=issue_task_progress_rules
 place decl takePruneCheckpointStatement sites=1 writes=doc_checkpoints
 place decl taskProgressOweAbove sites=1 writes=task_progress_owed
@@ -184,6 +187,7 @@ place func Service.admitConditionalEdit sites=2 writes=doc_conditional_edit_queu
 place func Service.anchorBlockCandidates sites=1 writes=
 place func Service.backfillAnchorBlock sites=2 writes=
 place func Service.backfillBlockIDs sites=1 writes=
+place func Service.beginWholeVersion sites=1 writes= pr=14672
 place func Service.checkCompaction sites=1 writes=
 place func Service.checkTheEventLogUnderTheCursor sites=1 writes=
 place func Service.documentRooms sites=1 writes=
@@ -215,6 +219,7 @@ place func Service.restoreIssueDecisions sites=4 writes=
 place func Service.restoreWordings sites=2 writes=asks
 place func Service.resumeOwedSettlements sites=2 writes=doc_settlements_pending
 place func Service.roomsOwingSettlement sites=1 writes=
+place func Service.runTaskProgressTransaction sites=1 writes= pr=14672
 place func Service.sendDueEditNotices sites=1 writes=
 place func Service.sendEditNotice sites=3 writes=document_edit_notices
 place func Service.settleRoomWithin sites=1 writes=
@@ -258,6 +263,7 @@ place func documentRetired sites=1 writes=
 place func documentRetirement.putBack sites=1 writes=artifact_retirements
 place func eachUpdateThrough sites=1 writes=
 place func execStep sites=1 writes=
+place func extendTaskRunsFromBlockIndex sites=2 writes=
 place func extendTaskRunsFromPage sites=1 writes=
 place func firstVersionAuthors sites=1 writes=
 place func foldStoredOrder sites=1 writes=

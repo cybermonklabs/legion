@@ -615,6 +615,8 @@ type searchStatements struct {
 	bm25ReadUntil             [searchBM25Paths]string
 	bm25ReadSeveralUntil      [searchBM25Paths]string
 	bm25ReadNames             [searchBM25Paths]bool
+	builtinRead               [searchSeveralProjects + 1][searchUntil + 1]string
+	builtinReadNames          bool
 	bm25Count                 string
 	bm25CountSeveral          string
 	bm25CountUntil            string
@@ -625,7 +627,7 @@ var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
 
 func (k searchKinds) statements() *searchStatements {
 	pair := &searchStatementsByKinds[k]
-	pair.once.Do(func() { pair.build(k, 0) })
+	pair.once.Do(func() { pair.build(k, 0, false) })
 	return pair
 }
 
@@ -634,27 +636,28 @@ var searchStatementsAround sync.Map
 type searchStatementsAroundKey struct {
 	kinds   searchKinds
 	missing store.SearchIndexSet
+	builtin bool
 }
 
-func (k searchKinds) statementsAround(missing store.SearchIndexSet) *searchStatements {
-	if missing == 0 {
+func (k searchKinds) statementsAround(missing store.SearchIndexSet, builtin bool) *searchStatements {
+	if missing == 0 && !builtin {
 		return k.statements()
 	}
-	key := searchStatementsAroundKey{kinds: k, missing: missing}
+	key := searchStatementsAroundKey{kinds: k, missing: missing, builtin: builtin}
 	if built, ok := searchStatementsAround.Load(key); ok {
 		return built.(*searchStatements)
 	}
 	built := &searchStatements{}
-	built.build(k, missing)
+	built.build(k, missing, builtin)
 	kept, _ := searchStatementsAround.LoadOrStore(key, built)
 	return kept.(*searchStatements)
 }
 
 func (p searchParameters) statements() *searchStatements {
-	return p.kinds.statementsAround(p.missingIndexes)
+	return p.kinds.statementsAround(p.missingIndexes, p.builtin)
 }
 
-func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet) {
+func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet, builtin bool) {
 	exclude := k.exclusion()
 	k = k.candidateKinds()
 	keyword := func(projects searchProjectScope, window searchWindow, seen int) string {
@@ -665,11 +668,19 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.keywordSeveral = keyword(searchSeveralProjects, searchSince, searchSeenParam)
 	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
 	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
-	for path := range searchBM25Paths {
-		pair.bm25Read[path], pair.bm25ReadNames[path] = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path, searchBM25ProductionDepths)
-		pair.bm25ReadSeveral[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing, path, searchBM25ProductionDepths)
-		pair.bm25ReadUntil[path], _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing, path, searchBM25ProductionDepths)
-		pair.bm25ReadSeveralUntil[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing, path, searchBM25ProductionDepths)
+	if builtin {
+		for projects := range pair.builtinRead {
+			for window := range pair.builtinRead[projects] {
+				pair.builtinRead[projects][window], pair.builtinReadNames = searchBuiltinReadSQL(searchProjectScope(projects), searchWindow(window), k, missing)
+			}
+		}
+	} else {
+		for path := range searchBM25Paths {
+			pair.bm25Read[path], pair.bm25ReadNames[path] = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path, searchBM25ProductionDepths)
+			pair.bm25ReadSeveral[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing, path, searchBM25ProductionDepths)
+			pair.bm25ReadUntil[path], _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing, path, searchBM25ProductionDepths)
+			pair.bm25ReadSeveralUntil[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing, path, searchBM25ProductionDepths)
+		}
 	}
 	count := func(projects searchProjectScope, window searchWindow) string {
 		if missing.Has(searchBM25CountIndex) {
@@ -822,7 +833,7 @@ func (s *server) beginMeaningRead(ctx context.Context, parameters searchParamete
 }
 
 func (p searchParameters) readScan(scan []string) []string {
-	if p.versions != nil {
+	if p.versions != nil || p.builtin {
 		return scan
 	}
 	return append(slices.Clip(scan), searchBM25ReadPlanSettings)
@@ -1230,7 +1241,7 @@ func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen 
      and ` + searchReadable("i.project_key") + `
      and ` + refs.VisibleKind("issue", "e.id", searchParam(seen)) + `
      and (select ` + unfiltered + ` from q)
-     and (not (select complete from meaning_issue_walk_full) or not ` + searchLabelFillDone + `)
+     and not (select complete from meaning_issue_walk_full)
    order by (e.embedding <=> $9::vector) + 0
    limit $7
 ),
@@ -1603,12 +1614,12 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	defer func() { trace.settle(ctx, response, err) }()
 	if parameters.versions == nil {
 		indexStep := trace.start(searchStepIndexes)
-		missing, err := s.prepareSearchOfThePresent(ctx)
+		read, err := s.prepareSearchOfThePresent(ctx)
 		if err != nil {
 			return displaymodel.SearchResponse{}, err
 		}
-		parameters.missingIndexes = missing
-		if missing != 0 {
+		parameters.builtin, parameters.missingIndexes = read.Builtin, read.Missing
+		if read.Missing != 0 {
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}
 		if parameters.engine == nil {
@@ -1620,14 +1631,9 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}
 	}
 	step := trace.start(searchStepKeys)
-	keys, err := s.searchOwnIssueKeys(ctx, parameters.text, parameters.numberScope())
-	step.endWith(ctx, err)
-	if err != nil {
-		return displaymodel.SearchResponse{}, err
-	}
-	parameters.ownKeys = keys
+	keys, _ := searchKeyForms(parameters.text)
+	step.end(searchOutcomeOK)
 	if len(keys) == 0 {
-		parameters.ownKeys = searchKeysIn(parameters.queryReading().words)
 		const nodesSQL = "select numnode(websearch_to_tsquery('english', " + searchWebsearchText + "))"
 		var nodes int
 		step := trace.start(searchStepNumnode)
@@ -1940,6 +1946,9 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
+	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
 	statement := parameters.keywordStatement()
 	arguments := searchQueryArguments(ctx, parameters)
 	broadened := false
@@ -2004,28 +2013,19 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
+	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
 	var statement, shape string
 	if parameters.versions != nil {
-		filled := false
-		if parameters.project != "" {
-			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
-			}
-		}
-		statement, shape = meaningStatementAtACut(parameters, filled)
+		statement, shape = meaningStatementAtACut(parameters)
 	} else {
 		filtered := parameters.filtered()
 		statements := parameters.statements()
 		several := parameters.projectScope() == searchSeveralProjects
-		filled := false
-		if !filtered && parameters.namesProjects() {
-			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
-			}
-		}
-		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
+		statement, shape = meaningStatementFor(statements, parameters.project, filtered)
 		if several {
-			statement, shape = meaningStatementForSeveral(statements, filled, filtered)
+			statement, shape = meaningStatementForSeveral(statements, filtered)
 		}
 		if parameters.until != nil {
 			statement, shape = statements.meaningJoinedUntil, searchShapeMeaningJoined
@@ -2086,64 +2086,31 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	return response, nil
 }
 
-func meaningStatementFor(statements *searchStatements, project string, filled, filtered bool) (statement, shape string) {
+func meaningStatementFor(statements *searchStatements, project string, filtered bool) (statement, shape string) {
 	switch {
 	case filtered:
 		return statements.meaningJoined, searchShapeMeaningJoined
 	case project == "":
 		return statements.meaningEvery, searchShapeMeaningEvery
-	case filled:
-		return statements.meaningScoped, searchShapeMeaningScoped
 	default:
-		return statements.meaningJoined, searchShapeMeaningJoined
+		return statements.meaningScoped, searchShapeMeaningScoped
 	}
 }
 
-func meaningStatementForSeveral(statements *searchStatements, filled, filtered bool) (statement, shape string) {
-	if filled && !filtered {
-		return statements.meaningSeveral, searchShapeMeaningScoped
+func meaningStatementForSeveral(statements *searchStatements, filtered bool) (statement, shape string) {
+	if filtered {
+		return statements.meaningSeveralJoined, searchShapeMeaningJoined
 	}
-	return statements.meaningSeveralJoined, searchShapeMeaningJoined
+	return statements.meaningSeveral, searchShapeMeaningScoped
 }
 
-func meaningStatementAtACut(parameters searchParameters, filled bool) (statement, shape string) {
+func meaningStatementAtACut(parameters searchParameters) (statement, shape string) {
 	versions, ranksFirst := *parameters.versions, parameters.ranksFirstAtACut()
-	if parameters.project != "" && filled {
+	if parameters.project != "" {
 		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOfScoped
 	}
 	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOf
 }
-
-func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (bool, error) {
-	read, err := tx.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	var done bool
-	_, err = read.Exec(ctx, embeddingProjectKeysFilledLockWait)
-	if err == nil {
-		err = read.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done)
-	}
-	if endErr := endEmbeddingProjectKeysFilledRead(ctx, read); endErr != nil {
-		return false, errors.Join(endErr, err)
-	}
-	if err != nil {
-		s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
-			"error", err)
-		return false, nil
-	}
-	return done, nil
-}
-
-func endEmbeddingProjectKeysFilledRead(ctx context.Context, read pgx.Tx) error {
-	return store.RollbackAndRelease(ctx, read)
-}
-
-const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '200ms'`
-
-const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key_backfill`
-
-const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
 
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
 	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}

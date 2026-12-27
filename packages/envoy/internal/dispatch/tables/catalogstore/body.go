@@ -92,7 +92,7 @@ func (b *body) call(fn *pg.FuncCall) error {
 			} else if i != 0 {
 				continue
 			}
-			if value, ok := constantString(arg); ok {
+			if value, ok := sqltree.ConstantString(arg); ok {
 				b.notifies[value] = struct{}{}
 				return nil
 			}

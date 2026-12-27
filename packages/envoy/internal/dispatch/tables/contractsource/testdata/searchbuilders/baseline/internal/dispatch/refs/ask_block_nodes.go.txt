@@ -1,0 +1,4 @@
+package refs
+
+var _ = declareNodeKind("ask_block", resolvedKind(loadAskBlockNodes))
+

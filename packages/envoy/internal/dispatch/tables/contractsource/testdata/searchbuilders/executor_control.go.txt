@@ -1,0 +1,18 @@
+package api
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+type fixtureExecutor interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func fixtureArbitraryExecutor(ctx context.Context, receiver fixtureExecutor, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & (1<<11 - 1))
+	return receiver.QueryRow(ctx, pair.keyword)
+}

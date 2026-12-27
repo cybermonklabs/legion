@@ -1,0 +1,57 @@
+func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds searchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
+	return searchBM25Top(p) + searchKindsCTE(searchBM25Legs(projects, window, kinds), exclude, p.seen) + `ranked as (
+  select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
+    from kinds
+),
+legs as (
+  select * from ranked where pos <= $7
+),
+` + searchBM25FusedPage(projects, window, kinds, p, missing)
+}
+
+func searchBM25FusedPage(projects searchProjectScope, window searchWindow, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
+	addIssues := kinds&(1<<searchIssueKind) == 0
+	return searchBM25Fused(addIssues, window) + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPresentPageAndTail(p.seen)
+}
+
+const searchBM25LegsUnique = `legs_unique as (
+  (select distinct on (kind, id) kind, issue_key, owner_artifact_id, artifact_id, id, block_id, covers,
+          issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at
+     from legs
+    order by kind, id, (window_id is null), r desc)
+  union all
+  select 'issue' as kind, b.issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id,
+         b.issue_key as id, null::text as block_id, null::text[] as covers,
+         b.issue_title, b.issue_status, null::text as owner_project, null::text as owner_slug, null::text as owner_name, b.updated_at
+    from documents_best b
+    join fused f on f.kind = 'issue' and f.id = b.issue_key
+   where not exists (select 1 from fused_lists l where l.kind = 'issue' and l.id = b.issue_key)
+),
+`
+
+func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds searchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
+	var arms strings.Builder
+	arms.WriteString(searchBM25Legs(projects, window, kinds))
+	for index, kind := range searchIndexedKinds {
+		if meaningKinds&(1<<index) == 0 {
+			arms.WriteString("\n  union all select *, null::jsonb as issue_author from meaning_")
+			arms.WriteString(kind)
+		}
+	}
+	must := searchParam(p.must)
+	return searchBM25Top(p) + searchKindsCTE(arms.String(), exclude, p.seen) + `ranked as (
+  select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
+    from kinds k
+   where k.list <> 'meaning' or ` + must + ` = ''
+      or exists (select from search_items s
+                  where s.kind = k.kind and s.id = k.id
+                    and s.search @@ ` + must + `::tsquery)
+),
+` + searchOwnWindowLegs(kinds, p.seen, "issue_author") + searchBM25FusedPage(projects, window, kinds, p, missing)
+}
+
+const searchFlagWordsText = `regexp_replace($1, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v(!&|<])(--[-]*[!&|()<]*[^- \t\n\r\f\v"!&|()<](?:[^ \t\n\r\f\v"]*[^ \t\n\r\f\v"!&|()<])?)([()!&|<]*)(?=[ \t\n\r\f\v"]|$)', '\1"\2"\3', 'g')`
+
+const searchColonWordsText = `regexp_replace(` + searchFlagWordsText + `, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v])([-(!&|<]*)([^ \t\n\r\f\v"]*:[^ \t\n\r\f\v"]*[^ \t\n\r\f\v"!&|()<:])([)!&|<:]*)(?=[ \t\n\r\f\v"]|$)', '\1\2"\3"\4', 'g')`
+
+const searchWebsearchText = `regexp_replace(` + searchColonWordsText + `, '(^|[ \t\n\r\f\v!&|()<"])(?<=^[^"]*(?:"[^"]*"[^"]*)*)((?:or|oR|Or)(?:[^-_[:alnum:] \t\n\r\f\v!&|()<"][^ \t\n\r\f\v!&|()<"]*)?)(?=[ \t\n\r\f\v!&|()<"]|$)', '\1"\2"', 'g')`

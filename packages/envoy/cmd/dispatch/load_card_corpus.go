@@ -39,6 +39,10 @@ writes, holds one JSON object a line, in the order they are written:
 
 It migrates the database first and installs the store's block schema, as the server does at boot.
 
+A saved SQL plan can fail after a migration drops, renames or changes a table or column. Schema-migration checks protect operational SQL producers in the compared source revisions, not saved plans of any age or origin. Regenerate the plan from the current producer before loading it.
+
+Schema-migration checks assume the PostgreSQL tools shipped with Dispatch. If you use a custom image or a wrapper, these checks do not protect it from schema changes. A migration can break its database operations.
+
 A refused load leaves none of the plan's rows, though a sequence a step moved keeps its value, as it
 does in any rolled-back transaction. These checks guard the harness's own plan, not SQL written to
 evade them.

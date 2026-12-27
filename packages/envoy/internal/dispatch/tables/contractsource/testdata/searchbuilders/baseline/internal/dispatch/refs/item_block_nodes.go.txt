@@ -1,0 +1,6 @@
+package refs
+
+var _ = declareNodeKind("comment_block", resolvedKind(loadCommentBlockNodes))
+
+var _ = declareNodeKind("message_block", resolvedKind(loadMessageBlockNodes))
+

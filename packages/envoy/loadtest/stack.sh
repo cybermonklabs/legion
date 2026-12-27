@@ -31,8 +31,10 @@
 #                           (its log to LOG) and wait for /readyz on those builds, then /healthz.
 #   stack.sh reset --replay [LOG]
 #                           the same from this build's prepared replay template (replay-prepare;
-#                           refused without one), and before Dispatch starts, `loadgen replay-checksum
-#                           -db dispatch` into $LOADTEST_ROOT/replay/last-reset.json.
+#                           refused without one or, for builds holding any retired-fill creator,
+#                           while its retired fills are not confirmed finished),
+#                           and before Dispatch starts, `loadgen replay-checksum -db dispatch`
+#                           into $LOADTEST_ROOT/replay/last-reset.json.
 #   stack.sh restart-dispatch
 #                           stop Dispatch by its pid and start it again as the last reset or seed did
 #                           (same database and listener path, its log appended), with the same
@@ -79,7 +81,9 @@
 #                           of bin/envoy-dispatch.json's dispatch_binary_sha256): from
 #                           dispatch_replay_seed, migrated by this build's Dispatch, its block-index
 #                           backfill done, quiet, vacuumed (replay/prepared/<key>.json). Reused once
-#                           made; the 3 most recently used are kept.
+#                           made; the 3 most recently used are kept. Builds holding any retired-fill
+#                           creator require the seed or cached template's fills to be confirmed
+#                           finished; the refusal says how to finish them with an earlier release.
 #
 # A Dispatch built from another commit (build_dispatch_at) is built in a `git archive` export of that
 # commit's packages/envoy under $LOADTEST_ROOT/dispatch-src/<commit>[-<patch sha256, 12 hex>], with
@@ -87,7 +91,8 @@
 # cmd/dispatch/zz_loadtest_pprof.go, which serves pprof on LOADTEST_DISPATCH_PPROF_PORT. Every
 # Dispatch binary has a <binary>.json beside it: dispatch_commit, dispatch_tree, build_dirty, patch,
 # patch_sha256, dispatch_pprof_overlay, dispatch_binary_sha256, go_version, newest_migration and
-# migrations (every version in that tree).
+# migrations (every version in that tree). No seed is reused while bin/envoy-dispatch.json holds a
+# dispatch_binary_sha256 other than bin/envoy-dispatch's; stack.sh setup writes both again.
 #
 # Environment: LOADTEST_ROOT (default ${TMPDIR:-/tmp}/dispatch-loadtest); LOADTEST_SRC (default: the
 # checkout holding this script); LOADTEST_DISPATCH_SRC (default LOADTEST_SRC: the checkout
@@ -912,7 +917,16 @@ build_dirty() {
 
 cmd_build_info() { printf '%s %s\n' "$(build_commit)" "$(build_dirty)"; }
 
-db_exists() { [ "$(sql postgres "select count(*) from pg_database where datname = '$1'")" = 1 ]; }
+db_exists() {
+  local got
+  got=$(sql postgres "select count(*) from pg_database where datname = '$1'") ||
+    die "asking Postgres whether it holds database $1 failed; database presence is unknown. Run the command again once Postgres answers"
+  case $got in
+    0) return 1 ;;
+    1) return 0 ;;
+    *) die "Postgres returned '${got:-nothing}' for database $1's presence, not 0 or 1; database presence is unknown" ;;
+  esac
+}
 
 extend_events() {
   local db=$1 n=$2
@@ -958,6 +972,9 @@ cmd_seed() {
   need_stack
   running postgres || die "Postgres is not running; stack.sh start first"
   if db_exists dispatch_seed && [ -f "$SEED_META" ] && [ "$force" = false ]; then
+    local build_versions
+    build_versions=$(stack_build_migration_versions) || exit 1
+    seed_template_check sql dispatch_seed "$build_versions"
     if [ "$polls" = true ]; then
       if [ ! -f "$ROOT/polls-seed.json" ] || [ "$(jq -r '.polls // false' "$SEED_META")" != true ]; then
         die "existing seed at $SEED_META was created without --polls; reseed with stack.sh seed --force --polls"
@@ -1059,6 +1076,9 @@ cmd_reset() {
   need_stack
   running postgres || die "Postgres is not running; stack.sh start first"
   db_exists dispatch_seed || die "no template database dispatch_seed; stack.sh seed first"
+  local build_versions
+  build_versions=$(stack_build_migration_versions) || exit 1
+  seed_template_check sql dispatch_seed "$build_versions"
   stop_one dispatch
   stop_one listener
   sql postgres 'drop database if exists dispatch' >/dev/null

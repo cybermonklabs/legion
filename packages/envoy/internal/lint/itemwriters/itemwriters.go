@@ -7,7 +7,6 @@ import (
 	"path"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -19,7 +18,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "itemwriters",
-	Doc:      "reports a function of a non-test file that writes a comment, a message, an ask or one of their block-state rows, or a table the rule cannot read, and that itemwriters.ItemRowWriters does not name, an entry whose function writes none, and a store CursorFill of a non-test file whose table itemwriters.CursorFillTables does not name, or a table of that list no CursorFill names",
+	Doc:      "reports a function of a non-test file that writes a comment, a message, an ask or one of their block-state rows, or a table the rule cannot read, and that itemwriters.ItemRowWriters does not name, and an entry whose function writes none",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }
@@ -208,9 +207,6 @@ var ItemRowWriters = map[string]map[string]string{
 		"freezeVarying":    baselineCutException,
 		"recomputeVarying": baselineCutException,
 	},
-	"internal/dispatch/store/cursor_fill.go": {
-		"batch": cursorFillException,
-	},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
@@ -232,18 +228,6 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 	"shell, filling an empty database before any server is started on it, so while it writes " +
 	"there is no other writer for a lock to serialise it against; pointed at a database a " +
 	"server serves it would take the owner lock like every serving writer"
-
-const cursorFillException = "none, and none to take: its table is a boot fill's progress row " +
-	"(priority_members_fill, priority_members_fields_fill, priority_members_order_fill or " +
-	"issue_resolved_fill), no item row, and the batch's other writes are the fill's own statements " +
-	"(priority_members_recompute, issue_resolved_recompute, the fields fill's update of " +
-	"priority_members' rows and its last batch's delete of the rows whose issue is gone, or the " +
-	"order fill's update of priority_members' rows), which write priority_members or " +
-	"issue_resolved, no item row either"
-
-var CursorFillTables = []string{"priority_members_fill", "priority_members_fields_fill", "priority_members_order_fill", "issue_resolved_fill"}
-
-const cursorFillPackage = report.ModulePath + "/internal/dispatch/store"
 
 const versionTableException = "none, and none to take: the table is a migration runner's " +
 	"version table, which the store's runner names at run time (schema_migrations, " +
@@ -274,7 +258,6 @@ func run(pass *analysis.Pass) (any, error) {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	answered := map[string]map[string]bool{}
 	files := map[string]*ast.File{}
-	var sources []*ast.File
 	for _, file := range folded.Files {
 		if file.Test {
 			continue
@@ -284,7 +267,6 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		files[site.Path] = file.Syntax
-		sources = append(sources, file.Syntax)
 		var writes []located
 		for _, statement := range file.Statements() {
 			if writesAnItemRow(statement.Text) {
@@ -308,9 +290,6 @@ func run(pass *analysis.Pass) (any, error) {
 			answered[entry][write.function] = true
 		}
 	}
-	if pass.Pkg.Path() == cursorFillPackage {
-		reportCursorFills(pass, sources)
-	}
 	within, ok := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/")
 	if !ok {
 		return nil, nil
@@ -328,95 +307,6 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 	return nil, nil
-}
-
-const cursorFillRule = "CursorFill.batch updates its fill's progress row by a table it names at run time, which no rule reads, " +
-	"so itemwriters and projectionwrites admit it for the fills itemwriters.CursorFillTables declares alone. Name the table " +
-	"there once its progress row and the tables its recompute and last statements write are shown to be no item row " +
-	"(cursorFillException) and no projected table (projectionwrites.RuntimeTableSites)"
-
-func reportCursorFills(pass *analysis.Pass, files []*ast.File) {
-	declared := map[string]bool{}
-	for _, file := range files {
-		ast.Inspect(file, func(node ast.Node) bool {
-			literal, ok := node.(*ast.CompositeLit)
-			if !ok || literal.Type == nil {
-				return true
-			}
-			for _, fill := range cursorFillLiterals(literal, literal.Type) {
-				table, spelled := cursorFillTable(fill)
-				switch {
-				case !spelled:
-					report.Reportf(pass, fill.Pos(), "a CursorFill whose table is no string literal. %s", cursorFillRule)
-				case !slices.Contains(CursorFillTables, table):
-					report.Reportf(pass, fill.Pos(), "a CursorFill on table %q, which itemwriters.CursorFillTables does not declare. %s", table, cursorFillRule)
-				default:
-					declared[table] = true
-				}
-			}
-			return true
-		})
-	}
-	for _, table := range CursorFillTables {
-		if !declared[table] {
-			report.Absence(pass, token.NoPos, "itemwriters.CursorFillTables names %s, and no CursorFill of internal/dispatch/store declares it: take it out of the list", table)
-		}
-	}
-}
-
-func cursorFillLiterals(literal *ast.CompositeLit, typ ast.Expr) []*ast.CompositeLit {
-	if namesCursorFill(typ) {
-		return []*ast.CompositeLit{literal}
-	}
-	var fills []*ast.CompositeLit
-	elided := func(element, elementType ast.Expr) {
-		if inner, ok := element.(*ast.CompositeLit); ok && inner.Type == nil {
-			fills = append(fills, cursorFillLiterals(inner, elementType)...)
-		}
-	}
-	for _, element := range literal.Elts {
-		pair, keyed := element.(*ast.KeyValueExpr)
-		switch typ := typ.(type) {
-		case *ast.ArrayType:
-			if keyed {
-				element = pair.Value
-			}
-			elided(element, typ.Elt)
-		case *ast.MapType:
-			if keyed {
-				elided(pair.Key, typ.Key)
-				elided(pair.Value, typ.Value)
-			}
-		}
-	}
-	return fills
-}
-
-func namesCursorFill(typ ast.Expr) bool {
-	if pointer, ok := typ.(*ast.StarExpr); ok {
-		typ = pointer.X
-	}
-	name, ok := typ.(*ast.Ident)
-	return ok && name.Name == "CursorFill"
-}
-
-func cursorFillTable(literal *ast.CompositeLit) (string, bool) {
-	for _, element := range literal.Elts {
-		field, ok := element.(*ast.KeyValueExpr)
-		if !ok {
-			continue
-		}
-		if key, ok := field.Key.(*ast.Ident); !ok || key.Name != "table" {
-			continue
-		}
-		value, ok := field.Value.(*ast.BasicLit)
-		if !ok || value.Kind != token.STRING {
-			return "", false
-		}
-		table, err := strconv.Unquote(value.Value)
-		return table, err == nil
-	}
-	return "", false
 }
 
 func ownName(function string) string {

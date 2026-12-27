@@ -12,6 +12,14 @@ body: |-
   foreign-key actions remain allowed. A contraction names a released schema contract and
   must pass static checks of the previous release's and base's SQL, including ON CONFLICT
   assignment targets and whole-row reads, plus a previous-release boot, read and write test.
+  Historical SQL execution summaries and independent coverage bind to each build's original
+  sources and dependencies. Every other source of both trees is searched for the name that goes
+  away. An open table name, a statement that no source writes, a missing execution and a changed
+  artifact identity refuse the contraction instead of appearing unused.
+  Historical archives retain the full comparison-base source tree, executable modes and
+  symbolic-link text, bind links to their in-tree canonical targets, retain aliased operational
+  SQL and refuse omitted targets or migration aliases. Batched raw Git object requests reduce
+  archive staging waits without changing the produced archive bytes.
 time: 2026-12-25T16:55:00Z
 custom:
   Issue: INFRA-7373

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -246,7 +247,25 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if inputs.artifact == "" {
 		return read, nil
 	}
-	results, reader, err := s.readIssueChecks(store.WithoutAttempt(ctx), key, noCommitNamed, nil, nil, nil)
+	ctx = store.WithoutAttempt(ctx)
+	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, nil, nil, resultsView{})
+	if reader != nil && len(reader.wholeReads) > 0 {
+		flushErr := func() error {
+			tx, beginErr := pool.Begin(ctx)
+			if beginErr != nil {
+				return beginErr
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if execErr := deliverystore.RequestCIWholeReads(ctx, tx, reader.wholeReads); execErr != nil {
+				return execErr
+			}
+			return tx.Commit(ctx)
+		}()
+		if flushErr != nil {
+			read.refusal = flushErr
+			return read, nil
+		}
+	}
 	if err != nil {
 		read.refusal = err
 		return read, nil

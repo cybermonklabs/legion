@@ -2875,7 +2875,7 @@ func TestAReconcileErrorHeardDuringTheFirstRecomputesReadReachesThePage(t *testi
 // and the first recompute's read, of an error recorded before the first subscribe, whose verdict,
 // set silently, must name them. In that row the listener's dials are held until the verdict has
 // been read, so no read after a LISTEN sets it first. Each row then records a GitHub event
-// (delivery.RecordEventAt), which writes last_event_at alone, so its notification carries the
+// (deliverystore.RecordEventAt), which writes last_event_at alone, so its notification carries the
 // standing error cut and changes nothing of the verdict: the page must be sent nothing.
 func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.T) {
 	t.Parallel()

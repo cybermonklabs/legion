@@ -1,0 +1,3 @@
+func FindingIDSQL(idExpr string) string {
+	return `(` + idExpr + ` like '` + KindLens + `/%')`
+}

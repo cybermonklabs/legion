@@ -54,29 +54,29 @@ type PullRequestReview struct {
 // GitHub's review decision as the reconcile's last read answered it at the head row's head, ""
 // where no read at that head answered it.
 type WindowFacts struct {
-	HeadSHA                                                                     string
-	Draft                                                                       *bool
-	Queued                                                                      bool
-	QueueHead                                                                   string
-	QueueStay                                                                   bool
-	FailedChecks, PassedChecks, RunningChecks, SuccessfulChecks, StatusContexts []string
-	EventCIEvidence                                                             bool
-	NotPassedChecks                                                             map[string]string
-	CheckRuns                                                                   []mergewindow.CheckRun
-	ChecksHead                                                                  string
-	StackHead, StackBase                                                        string
-	StackNumber                                                                 *int
-	StackBaseRef                                                                *string
-	Unread                                                                      []string
-	UnreadCauses                                                                map[string]string
-	Mergeable                                                                   string
-	MergeableReadAt                                                             time.Time
-	ReviewDecision                                                              string
-	Labels                                                                      []string
-	GitHubReadiness                                                             *mergewindow.GitHubReadiness
-	ApprovalCheck                                                               *WindowApprovalCheckRead
-	ApprovalCheckAnswered                                                       int64
-	Runs                                                                        []cievents.RunRef
+	HeadSHA                                                     string
+	Draft                                                       *bool
+	Queued                                                      bool
+	QueueHead                                                   string
+	QueueStay                                                   bool
+	FailedChecks, PassedChecks, RunningChecks, SuccessfulChecks []string
+	EventCIEvidence                                             bool
+	NotPassedChecks                                             map[string]string
+	CheckRuns                                                   []mergewindow.CheckRun
+	ChecksHead                                                  string
+	StackHead, StackBase                                        string
+	StackNumber                                                 *int
+	StackBaseRef                                                *string
+	Unread                                                      []string
+	UnreadCauses                                                map[string]string
+	Mergeable                                                   string
+	MergeableReadAt                                             time.Time
+	ReviewDecision                                              string
+	Labels                                                      []string
+	GitHubReadiness                                             *mergewindow.GitHubReadiness
+	ApprovalCheck                                               *WindowApprovalCheckRead
+	ApprovalCheckAnswered                                       int64
+	Runs                                                        []cievents.RunRef
 }
 
 // AddCause associates an unread fact with the stored read failure.
@@ -155,16 +155,18 @@ type WindowPullRequest struct {
 // before the first read recorded one). ApprovalCheck is the deployment's approval check the read
 // took the pull requests' approval evidence by (Attributor.LoadWindowSnapshot), Name "" where it
 // took none, as ReadWindow does. CodeOwners is the reconcile's last read of the repository's code
-// owners, nil where none is recorded.
+// owners, nil where none is recorded. EventCIEvidence is whether the read took its CI evidence in
+// the event serving mode (cievents.Serving), which a read with no pull request answers too.
 type WindowRead struct {
-	Repository    *WindowRepository
-	PullRequests  []WindowPullRequest
-	MergeGroups   []string
-	Queue         []mergewindow.QueueEntry
-	QueueReadAt   *time.Time
-	ApprovalCheck mergewindow.ApprovalCheck
-	CodeOwners    *WindowCodeOwners
-	ClaimsOnly    bool
+	Repository      *WindowRepository
+	PullRequests    []WindowPullRequest
+	MergeGroups     []string
+	Queue           []mergewindow.QueueEntry
+	QueueReadAt     *time.Time
+	ApprovalCheck   mergewindow.ApprovalCheck
+	CodeOwners      *WindowCodeOwners
+	EventCIEvidence bool
+	ClaimsOnly      bool
 }
 
 // WindowCodeOwners is the reconcile's last read of a repository's code owners

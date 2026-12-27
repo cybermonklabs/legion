@@ -1,11 +1,8 @@
 package contractstore
 
 import (
+	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
 	"path"
 	"regexp"
 	"slices"
@@ -13,500 +10,229 @@ import (
 	"strings"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
-	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/catalogstore"
+	"github.com/sjawhar/envoy/internal/dispatch/tables/contractsource"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 	pgquery "github.com/wasilibs/go-pgquery"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
+// Use is one use of what a change takes away. Statement says which text a shared execution runs, and
+// Composed marks text that source builds, which can use the target rather than always does. Written
+// marks a text that only writes the target's name, where nothing reads it as a statement.
 type Use struct {
-	Source string
-	Change Change
+	Source    string
+	Change    Change
+	Statement string
+	Composed  bool
+	Written   bool
+}
+
+func (use Use) String() string {
+	source, verb := use.Source, "still uses"
+	if use.Statement != "" {
+		source += ", which runs " + use.Statement + ","
+	}
+	if use.Composed {
+		verb = "can spell"
+	}
+	if use.Written {
+		verb = "writes the name of"
+	}
+	return fmt.Sprintf("%s %s %s (%s)", source, verb, use.Change.Target(), use.Change.Kind)
 }
 
 var psqlParameter = regexp.MustCompile(`:'[A-Za-z_][A-Za-z0-9_]*'`)
-var sqlStart = regexp.MustCompile(`(?i)\b(select|values|table|with|insert|update|delete|merge|copy|truncate)\b`)
-var sqlFormat = regexp.MustCompile(`%(?:\[[0-9]+\])?[-+# 0-9.]*[a-zA-Z]`)
-var sqlFragmentToken = regexp.MustCompile(`(?s)--[^\n]*|/\*.*?(?:\*/|$)|'(?:[^']|'')*(?:'|$)|"(?:[^"]|"")*(?:"|$)|[A-Za-z_][A-Za-z_0-9$]*|[^\s]`)
-var sqlIdentifier = regexp.MustCompile(`^(?:"(?:[^"]|"")*"|[a-z_][a-z_0-9$]*)$`)
 
-const dynamicSQL = "__dispatch_contract_dynamic__"
-
+// Uses asks the PostgreSQL tree about one target, retaining ambiguous column references and
+// whole-row dependencies rather than choosing an arbitrary table for them.
 func Uses(sql string, change Change) (bool, error) {
+	uses, err := relationUses(sql)
+	return err == nil && takes(uses, change), err
+}
+
+func takes(uses []sqltree.RelationUse, change Change) bool {
+	return slices.ContainsFunc(uses, func(use sqltree.RelationUse) bool {
+		return use.Table == change.Table && (change.Column == "" || use.AllColumns || slices.Contains(use.Columns, change.Column))
+	})
+}
+
+func relationUses(sql string) ([]sqltree.RelationUse, error) {
 	sql = psqlParameter.ReplaceAllString(sql, "'contract_value'")
 	parsed, err := pgquery.Parse(sql)
 	if err != nil {
-		return false, err
+		return nil, err
+	}
+	var uses []sqltree.RelationUse
+	add := func(tree protoreflect.Message) error {
+		more, err := sqltree.RelationUses(tree)
+		uses = append(uses, more...)
+		return err
 	}
 	for _, statement := range parsed.Stmts {
-		used, err := usesTree(statement.Stmt.ProtoReflect(), change)
-		if err != nil || used {
-			return used, err
+		if statement.Stmt.GetCreateFunctionStmt() == nil && statement.Stmt.GetDoStmt() == nil {
+			if err := add(statement.Stmt.ProtoReflect()); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		source := sql[statement.StmtLocation:]
+		if statement.StmtLen != 0 {
+			source = source[:statement.StmtLen]
+		}
+		if err := catalogstore.WalkBody(statement.Stmt, source, func(nested string) error {
+			more, err := relationUses(nested)
+			uses = append(uses, more...)
+			return err
+		}, add); err != nil {
+			return nil, err
 		}
 	}
-	return false, nil
+	return uses, nil
 }
 
-func usesTree(tree protoreflect.Message, change Change) (bool, error) {
-	aliases := map[string]bool{}
-	tableUsed := false
-	err := sqltree.Walk(tree, func(node protoreflect.Message) error {
-		if relation, ok := node.Interface().(*pg.RangeVar); ok && relation.Relname == change.Table && (relation.Schemaname == "" || relation.Schemaname == "public") {
-			tableUsed = true
-			aliases[relation.Relname] = true
-			if relation.Alias != nil {
-				aliases[relation.Alias.Aliasname] = true
-			}
-		}
-		return nil
-	})
-	if err != nil || !tableUsed {
-		return false, err
-	}
-	if change.Column == "" {
-		return true, nil
-	}
-	columnUsed := false
-	err = sqltree.Walk(tree, func(node protoreflect.Message) error {
-		switch n := node.Interface().(type) {
-		case *pg.ColumnRef:
-			fields := n.Fields
-			if len(fields) == 0 {
-				return nil
-			}
-			last := fields[len(fields)-1]
-			if last.GetAStar() != nil {
-				columnUsed = columnUsed || len(fields) == 1 || aliases[fields[len(fields)-2].GetString_().GetSval()]
-			} else if last.GetString_().GetSval() == change.Column {
-				columnUsed = columnUsed || len(fields) == 1 || aliases[fields[len(fields)-2].GetString_().GetSval()]
-			} else if len(fields) == 1 && aliases[last.GetString_().GetSval()] {
-				columnUsed = true
-			}
-		case *pg.InsertStmt:
-			if n.Relation != nil && n.Relation.Relname == change.Table {
-				if len(n.Cols) == 0 {
-					columnUsed = true
-				}
-				for _, col := range n.Cols {
-					if target := col.GetResTarget(); target != nil && target.Name == change.Column {
-						columnUsed = true
-					}
-				}
-				for _, col := range n.OnConflictClause.GetTargetList() {
-					if target := col.GetResTarget(); target != nil && target.Name == change.Column {
-						columnUsed = true
-					}
-				}
-			}
-		case *pg.UpdateStmt:
-			if n.Relation != nil && n.Relation.Relname == change.Table {
-				for _, col := range n.TargetList {
-					if target := col.GetResTarget(); target != nil && target.Name == change.Column {
-						columnUsed = true
-					}
-				}
-			}
-		case *pg.MergeWhenClause:
-			for _, col := range n.TargetList {
-				if target := col.GetResTarget(); target != nil && target.Name == change.Column {
-					columnUsed = true
-				}
-			}
-		case *pg.IndexElem:
-			columnUsed = columnUsed || n.Name == change.Column
-		case *pg.JoinExpr:
-			for _, item := range n.UsingClause {
-				if item.GetString_().GetSval() == change.Column {
-					columnUsed = true
-				}
-			}
-		case *pg.CopyStmt:
-			if n.Relation != nil && n.Relation.Relname == change.Table {
-				if len(n.Attlist) == 0 {
-					columnUsed = true
-				}
-				for _, item := range n.Attlist {
-					if item.GetString_().GetSval() == change.Column {
-						columnUsed = true
-					}
-				}
-			}
-		}
-		return nil
-	})
-	return columnUsed, err
+func targetIs(relation *pg.RangeVar, table string) bool {
+	return relation != nil && relation.Relname == table && (relation.Schemaname == "" || relation.Schemaname == "public")
 }
 
 func SnapshotUses(snapshot Snapshot, changes []Change) ([]Use, error) {
 	var uses []Use
-	for name, sql := range snapshot.Views {
-		for _, change := range changes {
-			used, err := Uses(sql, change)
+	for kind, definitions := range map[string]map[string]string{"view": snapshot.Views, "function": snapshot.Functions} {
+		for name, sql := range definitions {
+			read, err := relationUses(sql)
 			if err != nil {
-				return nil, fmt.Errorf("view %s: %w", name, err)
+				return nil, fmt.Errorf("%s %s: %w", kind, name, err)
 			}
-			if used {
-				uses = append(uses, Use{Source: "view " + name, Change: change})
-			}
-		}
-	}
-	for name, definition := range snapshot.Functions {
-		parsed, err := pgquery.Parse(definition)
-		if err != nil || len(parsed.Stmts) != 1 {
-			return nil, fmt.Errorf("function %s: cannot parse definition: %v", name, err)
-		}
-		visit := func(sql string) error {
 			for _, change := range changes {
-				used, err := Uses(sql, change)
-				if err != nil {
-					return err
-				}
-				if used {
-					uses = append(uses, Use{Source: "function " + name, Change: change})
+				if takes(read, change) {
+					uses = append(uses, Use{Source: kind + " " + name, Change: change})
 				}
 			}
-			return nil
-		}
-		err = catalogstore.WalkBody(parsed.Stmts[0].Stmt, definition, visit, func(tree protoreflect.Message) error {
-			for _, change := range changes {
-				used, err := usesTree(tree, change)
-				if err != nil {
-					return err
-				}
-				if used {
-					uses = append(uses, Use{Source: "function " + name, Change: change})
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, fmt.Errorf("function %s: %w", name, err)
 		}
 	}
 	sortUses(uses)
 	return uses, nil
 }
 
-type parsedGo struct {
-	name string
-	file *ast.File
-}
-
-func SourceUses(repo fs.FS, changes []Change) ([]Use, error) {
-	if len(changes) == 0 {
-		return nil, nil
-	}
-	var uses []Use
-	byDir := map[string][]parsedGo{}
-	var dirs []string
-	err := fs.WalkDir(repo, "packages/envoy", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			if entry.Name() == "testdata" || strings.HasSuffix(entry.Name(), "test") || entry.Name() == "migrations" || name == "packages/envoy/infra" {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || tables.IsTestSupport(path.Dir(name)) {
-			return nil
-		}
-		data, err := fs.ReadFile(repo, name)
-		if err != nil {
-			return err
-		}
-		file, err := parser.ParseFile(token.NewFileSet(), name, data, parser.ParseComments|parser.SkipObjectResolution)
-		if err != nil {
-			return err
-		}
-		dir := path.Dir(name)
-		if _, ok := byDir[dir]; !ok {
-			dirs = append(dirs, dir)
-		}
-		byDir[dir] = append(byDir[dir], parsedGo{name: name, file: file})
-		return nil
-	})
-	if err != nil {
+// ArtifactUses consumes only execution facts from verified coverage. A query that did not parse,
+// an unresolved receiver or a missing execution never turns into an absence of dependencies.
+func ArtifactUses(artifact contractsource.Artifact, changes []Change) ([]Use, error) {
+	if err := contractsource.VerifySummary(artifact.Summary, artifact.Coverage); err != nil {
 		return nil, err
 	}
-	slices.Sort(dirs)
-	var readErr error
-	check := func(source, sql string) {
-		if !sqlStart.MatchString(sql) {
-			return
-		}
-		var fragments []string
-		fragmented := false
-		for _, change := range changes {
-			used, err := Uses(sql, change)
-			if used && seedMark(source, sql, change) {
-				continue
-			}
-			if err != nil || strings.Contains(sql, dynamicSQL) {
-				if !fragmented {
-					fragments = sourceSQLTokens(sqlFormat.ReplaceAllString(sql, dynamicSQL))
-					fragmented = true
-				}
-				if unreadableQueryUses(fragments, change) && readErr == nil {
-					readErr = fmt.Errorf("%s: cannot verify %s because an operational query is incomplete or dynamic. Make the full query statically readable before contracting this target", source, change.Target())
-				}
-				continue
-			}
-			if used {
-				uses = append(uses, Use{Source: source, Change: change})
-			}
-		}
+	if len(artifact.Summary.Unknown) != 0 {
+		return nil, fmt.Errorf("unresolved execution coverage: %s", strings.Join(artifact.Summary.Unknown, "; "))
 	}
-	for _, dir := range dirs {
-		files := byDir[dir]
-		consts := packageStringConsts(files)
-		for _, parsed := range files {
-			ast.Inspect(parsed.file, func(node ast.Node) bool {
-				if expr, ok := node.(ast.Expr); ok {
-					if sql, complete := stringConstant(expr, consts, 0); complete || sqlStart.MatchString(sql) {
-						check(parsed.name, sql)
-						return false
-					}
-				}
-				return true
-			})
-			if readErr != nil {
-				return nil, readErr
+	var uses []Use
+	var failures []error
+	texts := siteTexts{composed: composedTexts{}, statements: map[string]statementUses{}}
+	for _, site := range artifact.Summary.Sites {
+		source := fmt.Sprintf("%s:%d (%s)", site.Location.File, site.Location.Line, site.Location.Function)
+		if len(site.Unknown) != 0 {
+			failures = append(failures, fmt.Errorf("%s: unresolved SQL execution: %s", source, strings.Join(site.Unknown, "; ")))
+			continue
+		}
+		for _, change := range changes {
+			found, err := texts.siteUses(site, change)
+			if err != nil {
+				failures = append(failures, fmt.Errorf("%s: cannot verify %s because an operational query is incomplete or unresolved: %w", source, change.Target(), err))
 			}
-			for _, comments := range parsed.file.Comments {
-				for _, comment := range comments.List {
-					patterns, ok := strings.CutPrefix(comment.Text, "//go:embed ")
-					if !ok {
-						continue
-					}
-					for _, pattern := range strings.Fields(patterns) {
-						pattern = strings.TrimPrefix(strings.Trim(pattern, "\"`"), "all:")
-						if isSchemaEmbed(pattern) {
-							continue
-						}
-						matches, err := fs.Glob(repo, path.Join(dir, pattern))
-						if err != nil {
-							return nil, err
-						}
-						for _, match := range matches {
-							if err := walkEmbeddedSQL(repo, match, check); err != nil {
-								return nil, err
-							}
-						}
-					}
-				}
-			}
-			if readErr != nil {
-				return nil, readErr
+			for _, use := range found {
+				use.Source = source
+				uses = append(uses, use)
 			}
 		}
 	}
 	sortUses(uses)
-	return slices.Compact(uses), nil
+	return slices.Compact(uses), errors.Join(failures...)
 }
 
-func isSchemaEmbed(pattern string) bool {
-	cleaned := path.Clean(pattern)
-	return cleaned == "migrations" || strings.HasPrefix(cleaned, "migrations/") ||
-		strings.Contains(cleaned, "/migrations") || cleaned == "schema" || strings.HasPrefix(cleaned, "schema/")
+// SiteUses reports whether a resolved execution can use what the change takes away.
+func SiteUses(site contractsource.Site, change Change) (bool, error) {
+	uses, err := siteTexts{composed: composedTexts{}, statements: map[string]statementUses{}}.siteUses(site, change)
+	return len(uses) != 0, err
 }
 
-func walkEmbeddedSQL(repo fs.FS, target string, check func(source, sql string)) error {
-	info, err := fs.Stat(repo, target)
-	if err != nil {
-		return err
+type composedTexts map[*[][]contractsource.TextPart]composedText
+
+type composedText struct {
+	reader *composedReader
+	err    error
+}
+
+func (texts composedTexts) uses(rules contractsource.Composition, change Change) (bool, error) {
+	if len(rules) == 0 {
+		return false, fmt.Errorf("composed SQL has no text")
 	}
-	if !info.IsDir() {
-		if !strings.HasSuffix(target, ".sql") || strings.HasSuffix(target, ".up.sql") || strings.HasSuffix(target, ".down.sql") {
-			return nil
+	text, read := texts[&rules[0]]
+	if !read {
+		text.reader, text.err = readComposed(rules)
+		texts[&rules[0]] = text
+	}
+	if text.err != nil && cannotSpell(rules, change.Table, text.err) {
+		return false, nil
+	}
+	return text.err == nil && text.reader.uses(change.Table, change.Column), text.err
+}
+
+type statementUses struct {
+	uses []sqltree.RelationUse
+	err  error
+}
+
+type siteTexts struct {
+	composed   composedTexts
+	statements map[string]statementUses
+}
+
+func (texts siteTexts) statement(sql string) ([]sqltree.RelationUse, error) {
+	read, known := texts.statements[sql]
+	if !known {
+		read.uses, read.err = relationUses(sql)
+		texts.statements[sql] = read
+	}
+	return read.uses, read.err
+}
+
+func (texts siteTexts) siteUses(site contractsource.Site, change Change) ([]Use, error) {
+	if len(site.Unknown) != 0 {
+		return nil, fmt.Errorf("unresolved SQL execution: %s", strings.Join(site.Unknown, "; "))
+	}
+	var uses []Use
+	for _, dependency := range site.Dependencies {
+		if dependency.Table == change.Table && (change.Column == "" || dependency.AllColumns || slices.Contains(dependency.Columns, change.Column)) {
+			uses = append(uses, Use{Change: change})
+			break
 		}
-		data, err := fs.ReadFile(repo, target)
+	}
+	for _, sql := range site.Statements {
+		read, err := texts.statement(sql)
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("%s: %w", excerpt(sql), err)
 		}
-		check(target, string(data))
-		return nil
+		if takes(read, change) && !seedMark(site.Location.File, sql, change) {
+			uses = append(uses, Use{Change: change, Statement: excerpt(sql)})
+		}
 	}
-	return fs.WalkDir(repo, target, func(name string, entry fs.DirEntry, err error) error {
+	for _, composed := range site.Composed {
+		statement := "the text that " + composed.At + " builds"
+		found, err := texts.composed.uses(composed.Text, change)
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("%s: %w", statement, err)
 		}
-		if entry.IsDir() {
-			if entry.Name() == "migrations" || entry.Name() == "schema" || entry.Name() == "testdata" {
-				return fs.SkipDir
-			}
-			return nil
+		if found {
+			uses = append(uses, Use{Change: change, Statement: statement, Composed: true})
 		}
-		if !strings.HasSuffix(name, ".sql") || strings.HasSuffix(name, ".up.sql") || strings.HasSuffix(name, ".down.sql") {
-			return nil
-		}
-		data, err := fs.ReadFile(repo, name)
-		if err != nil {
-			return err
-		}
-		check(name, string(data))
-		return nil
-	})
+	}
+	return uses, nil
 }
 
-func packageStringConsts(files []parsedGo) map[string]ast.Expr {
-	consts := map[string]ast.Expr{}
-	for _, parsed := range files {
-		for _, decl := range parsed.file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.CONST {
-				continue
-			}
-			for _, spec := range gen.Specs {
-				value, ok := spec.(*ast.ValueSpec)
-				if !ok {
-					continue
-				}
-				for i, name := range value.Names {
-					if i < len(value.Values) {
-						consts[name.Name] = value.Values[i]
-					}
-				}
-			}
-		}
+func excerpt(sql string) string {
+	words := []rune(strings.Join(strings.Fields(sql), " "))
+	if len(words) > 90 {
+		words = append(words[:87], []rune("...")...)
 	}
-	return consts
-}
-
-func stringConstant(expr ast.Expr, consts map[string]ast.Expr, depth int) (string, bool) {
-	if depth > 16 {
-		return dynamicSQL, false
-	}
-	switch n := expr.(type) {
-	case *ast.BasicLit:
-		if n.Kind == token.STRING {
-			s, err := strconv.Unquote(n.Value)
-			return s, err == nil
-		}
-	case *ast.Ident:
-		if rhs, ok := consts[n.Name]; ok {
-			return stringConstant(rhs, consts, depth+1)
-		}
-	case *ast.BinaryExpr:
-		if n.Op == token.ADD {
-			a, ok := stringConstant(n.X, consts, depth+1)
-			b, other := stringConstant(n.Y, consts, depth+1)
-			return a + b, ok && other
-		}
-	case *ast.ParenExpr:
-		return stringConstant(n.X, consts, depth+1)
-	case *ast.CallExpr:
-		if called, ok := n.Fun.(*ast.SelectorExpr); ok && called.Sel.Name == "Sprintf" && len(n.Args) > 0 {
-			if format, ok := stringConstant(n.Args[0], consts, depth+1); ok {
-				return sqlFormat.ReplaceAllString(format, dynamicSQL), false
-			}
-		}
-	}
-	return dynamicSQL, false
-}
-
-func sourceSQLTokens(sql string) []string {
-	var tokens []string
-	scan, err := pgquery.Scan(sql)
-	if err == nil {
-		for _, token := range scan.Tokens {
-			switch token.Token {
-			case pg.Token_SCONST, pg.Token_USCONST, pg.Token_BCONST, pg.Token_XCONST,
-				pg.Token_C_COMMENT, pg.Token_SQL_COMMENT:
-				continue
-			}
-			tokens = append(tokens, sql[token.Start:token.End])
-		}
-	} else {
-		for _, token := range sqlFragmentToken.FindAllString(sql, -1) {
-			if strings.HasPrefix(token, "'") || strings.HasPrefix(token, "--") || strings.HasPrefix(token, "/*") {
-				continue
-			}
-			tokens = append(tokens, token)
-		}
-	}
-	for i, token := range tokens {
-		if !strings.HasPrefix(token, `"`) {
-			tokens[i] = strings.ToLower(token)
-		}
-	}
-	return tokens
-}
-
-func unreadableQueryUses(tokens []string, change Change) bool {
-	start := 0
-	for start < len(tokens) && tokens[start] == "(" {
-		start++
-	}
-	if start == len(tokens) {
-		return false
-	}
-	switch tokens[start] {
-	case "select", "values", "table", "with", "insert", "update", "delete", "merge", "copy", "truncate":
-	default:
-		return false
-	}
-	name := func(token string) string {
-		if len(token) > 1 && strings.HasPrefix(token, `"`) && strings.HasSuffix(token, `"`) {
-			return strings.ReplaceAll(token[1:len(token)-1], `""`, `"`)
-		}
-		return token
-	}
-	tableUsed, dynamicTable := false, false
-	columnUsed, star, dynamic := change.Column == "", false, false
-	fromList := false
-	relationEnd := -1
-	for i, token := range tokens {
-		if i <= relationEnd {
-			continue
-		}
-		columnUsed = columnUsed || name(token) == change.Column
-		dynamic = dynamic || strings.Contains(token, dynamicSQL)
-		if token == "*" && i > 0 {
-			switch tokens[i-1] {
-			case "select", "distinct", "all", ",", ".":
-				star = true
-			}
-		}
-		relation := false
-		switch token {
-		case "from", "join":
-			relation, fromList = true, true
-		case "update", "into", "copy", "truncate", "table":
-			relation, fromList = true, false
-		case ",":
-			relation = fromList
-		case "where", "on", "using", "group", "having", "order", "limit", "offset", "returning", "union", "intersect", "except", ";":
-			fromList = false
-		}
-		if !relation {
-			continue
-		}
-		at := i + 1
-		for at < len(tokens) && (tokens[at] == "only" || tokens[at] == "lateral") {
-			at++
-		}
-		if at == len(tokens) || !sqlIdentifier.MatchString(tokens[at]) {
-			continue
-		}
-		schema, table := "", name(tokens[at])
-		for at+2 < len(tokens) && tokens[at+1] == "." && sqlIdentifier.MatchString(tokens[at+2]) {
-			schema, table = table, name(tokens[at+2])
-			at += 2
-		}
-		relationEnd = at
-		if schema != "" && schema != "public" && !strings.Contains(schema, dynamicSQL) {
-			continue
-		}
-		if strings.Contains(table, dynamicSQL) {
-			dynamicTable = true
-		} else if table == change.Table {
-			tableUsed = true
-		}
-	}
-	return (tableUsed || dynamicTable) && (columnUsed || star || dynamic)
+	return strconv.Quote(string(words))
 }
 
 func seedMark(source, sql string, change Change) bool {
@@ -518,8 +244,11 @@ func seedMark(source, sql string, change Change) bool {
 		return false
 	}
 	for _, statement := range parsed.Stmts {
-		insert := statement.Stmt.GetInsertStmt()
-		if insert == nil || insert.Relation == nil || insert.Relation.Relname != change.Table {
+		insert, update := statement.Stmt.GetInsertStmt(), statement.Stmt.GetUpdateStmt()
+		switch {
+		case insert != nil && targetIs(insert.Relation, change.Table):
+		case update != nil && targetIs(update.Relation, change.Table) && len(update.FromClause) == 0:
+		default:
 			return false
 		}
 	}
@@ -536,4 +265,48 @@ func sortUses(uses []Use) {
 		}
 		return strings.Compare(a.Change.Column, b.Change.Column)
 	})
+}
+
+func judged(artifact contractsource.Artifact) Judged {
+	var programs []string
+	for _, pattern := range artifact.Summary.Inputs.Build.Patterns {
+		programs = append(programs, path.Join(ModuleRoot, pattern))
+	}
+	sites := map[string]bool{}
+	for _, site := range artifact.Summary.Sites {
+		place := fmt.Sprintf("%s:%d", site.Location.File, site.Location.Line)
+		whole, seen := sites[place]
+		sites[place] = len(site.Unknown) == 0 && (whole || !seen)
+	}
+	return Judged{Texts: judgedText(artifact), Programs: programs, Sites: sites}
+}
+
+// ModuleRoot is the directory of the module that the Go reader reads.
+const ModuleRoot = "packages/envoy"
+
+func judgedText(artifact contractsource.Artifact) string {
+	seen := map[string]bool{}
+	var written strings.Builder
+	add := func(text string) {
+		if text != "" && !seen[text] {
+			seen[text] = true
+			written.WriteString(text)
+			written.WriteByte('\n')
+		}
+	}
+	for _, site := range artifact.Summary.Sites {
+		for _, statement := range site.Statements {
+			add(statement)
+		}
+		for _, composed := range site.Composed {
+			for _, choices := range composed.Text {
+				for _, choice := range choices {
+					for _, part := range choice {
+						add(part.Text)
+					}
+				}
+			}
+		}
+	}
+	return written.String()
 }

@@ -1,0 +1,62 @@
+func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead string, compare headComparisons) (rules []string, guard, facts string) {
+	rowState, writeState := "stored."+compare.stateColumn, "excluded."+compare.stateColumn
+	headDiffers := "excluded." + compare.headColumn + " <> stored." + compare.headColumn
+	stateDiffers := writeState + " <> " + rowState
+	writeMerged := writeState + " = " + compare.merged
+	isRead := "true"
+	if fromEvent != "" {
+		isRead = "not " + fromEvent
+	}
+	readConflict := headReadConflict(isRead, writeMerged, headDiffers, stateDiffers)
+	guard = headWriteApplies + " and " + headWriteKeepsMerge(rowState+" = "+compare.merged, writeMerged)
+	state := "excluded.state"
+	checked := "case when " + readConflict + " then null else excluded.checked_at end"
+	facts = "case when " + readConflict + " then stored.facts_at else excluded.checked_at end"
+	rule := "case when excluded.checked_at is null then stored.attribution_rule else excluded.attribution_rule end"
+	headSHA, baseRef, headRef := "excluded.head_sha", "excluded.base_ref", "excluded.head_ref"
+	readVia := "case when " + hasReadVia + " then excluded.read_via else stored.read_via end"
+	if fromEvent != "" {
+		readVia = "case when " + fromEvent + " then null when " + hasReadVia + " then excluded.read_via else stored.read_via end"
+		noNewer := "(" + fromEvent + " and not coalesce(excluded.event_at > stored.event_at, false))"
+		unordered := "(" + noNewer + " and " + stateDiffers + " and " + writeState + " <> " + compare.merged + ")"
+		state = "case when " + unordered + " then 'open' else excluded.state end"
+		moved := "(" + noNewer + " and " + headDiffers + ")"
+		checked = "case when " + unordered + " or " + moved + " or " + readConflict + " then null when " + noNewer + " then stored.checked_at else excluded.checked_at end"
+		facts = "case when " + unordered + " or " + moved + " or " + readConflict + " then stored.facts_at when " + noNewer + " then stored.facts_at else excluded.checked_at end"
+		rule = "case when " + noNewer + " or excluded.checked_at is null then stored.attribution_rule else excluded.attribution_rule end"
+		if replacedHead != "" {
+			replaced := headCopyOfReplaced(fromEvent, replacedHead, compare.headColumn)
+			headSHA = "case when " + replaced + " then stored.head_sha else excluded.head_sha end"
+			baseRef = "case when " + replaced + " then stored.base_ref else excluded.base_ref end"
+			headRef = "case when " + replaced + " then stored.head_ref else excluded.head_ref end"
+		}
+	}
+	return []string{
+		headSHA, baseRef, state,
+		"case when " + complete + " then excluded.issue_key else stored.issue_key end",
+		"coalesce(excluded.event_at, stored.event_at)",
+		checked,
+		headRef,
+		"case when " + hasMerge + " then excluded.merge_commit_sha else stored.merge_commit_sha end",
+		"coalesce(excluded.merged_at, stored.merged_at)",
+		rule,
+		complete,
+		readVia,
+	}, guard, facts
+}
+
+func headCopyOfReplaced(fromEvent, replacedHead, headColumn string) string {
+	return "(" + fromEvent + " and not coalesce(excluded.event_at > stored.event_at, false) and coalesce(excluded." +
+		headColumn + " = " + replacedHead + ", false))"
+}
+
+func headReadConflict(isRead, merged, headDiffers, stateDiffers string) string {
+	return "(" + isRead + " and excluded.event_at = stored.event_at and not " + merged +
+		" and (" + headDiffers + " or " + stateDiffers + "))"
+}
+
+func headWriteKeepsMerge(storedMerged, excludedMerged string) string {
+	return "not (" + storedMerged + " and not " + excludedMerged + ")"
+}
+
+const headWriteApplies = `(excluded.event_at is null or stored.event_at is null or excluded.event_at >= stored.event_at)`

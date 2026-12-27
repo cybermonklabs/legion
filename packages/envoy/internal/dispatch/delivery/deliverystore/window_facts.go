@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -68,7 +69,8 @@ var windowBaseForcePush = store.NewStatement("delivery.windowBaseForcePush", `wi
 var windowRepositoryRead = store.NewStatement("delivery.windowRepositoryRead", `select repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 	required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
 	required_reviewers, reviews_read, coalesce(private, false), github_readiness_complete_at from merge_window_repositories where repo = $1`, store.Read)
-var windowGroupsRead = store.NewStatement("delivery.windowGroupsRead", `select head_sha from merge_window_merge_groups where repo = $1 and destroyed_at is null order by head_sha`, store.Read)
+var windowGroupsRead = store.NewStatement("delivery.windowGroupsRead", `select array(select head_sha from merge_window_merge_groups
+	where repo = $1 and destroyed_at is null order by head_sha), `+cievents.ServingSelect, store.Read)
 var windowQueueRead = store.NewStatement("delivery.windowQueueRead", `select read_at, entries from merge_window_queues where repo = $1`, store.Read)
 var windowReviewsRead = store.NewStatement("delivery.windowReviewsRead", `select r.number, r.reviewer, r.review_id, r.state, r.commit_sha, r.submitted_at, r.state in ('APPROVED', 'CHANGES_REQUESTED') and not r.write_access
 	from pull_request_reviews r join pull_request_heads h on lower(h.repo) = lower(r.repo) and h.number = r.number where r.repo = $1 and h.state = 'open' order by r.number, r.reviewer`, store.Read)
@@ -155,16 +157,12 @@ func ReadWindowRepository(ctx context.Context, db any, repo string) (*deliveryda
 	r.Rules.Read, r.Rules.MergeQueue = queue != nil, queue != nil && *queue
 	return &r, err
 }
-func ReadWindowGroups(ctx context.Context, db any, repo string) ([]string, error) {
-	rows, err := store.RunOn(db).QueryStatement(ctx, windowGroupsRead, repo)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
-		var head string
-		err := row.Scan(&head)
-		return head, err
-	})
+
+// ReadWindowGroups answers the heads of the repository's open merge groups and whether the CI
+// evidence is served in the event mode.
+func ReadWindowGroups(ctx context.Context, db any, repo string) (groups []string, eventCIEvidence bool, err error) {
+	err = store.RunOn(db).QueryRowStatement(ctx, windowGroupsRead, repo).Scan(&groups, &eventCIEvidence)
+	return groups, eventCIEvidence, err
 }
 func ReadWindowQueue(ctx context.Context, db any, repo string) (*time.Time, []deliverydata.WindowQueueEntry, error) {
 	var at *time.Time

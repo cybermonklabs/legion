@@ -256,6 +256,14 @@ func TestAForksCIRecordMarksTheIssueOfTheParentsPullRequestItReads(t *testing.T)
 			})
 		})
 	}
+	recordMarks := func(owe bool) int {
+		return marks(func() error {
+			return deliverystore.RecordCIRecordWrite(ctx, pool, checkstore.Debt{}, forkRepo, 70, sha, readAt, time.Hour, owe)
+		})
+	}
+	if got := recordMarks(true); got != 1 {
+		t.Errorf("a write of the fork's record of #70 marked %s %d times, want once", issue, got)
+	}
 	if got := commitMarks(forkRepo, sha); got != 1 {
 		t.Errorf("a change of the fork's record at %s marked %s %d times, want once", sha, issue, got)
 	}
@@ -267,6 +275,9 @@ func TestAForksCIRecordMarksTheIssueOfTheParentsPullRequestItReads(t *testing.T)
 	}
 	if got := settledMarks("other/fork", 70); got != 0 {
 		t.Errorf("the settlement of other/fork#70 marked %s %d times, want none: the row is read through %s", issue, got, forkRepo)
+	}
+	if got := recordMarks(false); got != 0 {
+		t.Errorf("a write of the fork's record of #70 that owes no mark marked %s %d times, want none", issue, got)
 	}
 	if got := commitMarks("other/fork", sha); got != 0 {
 		t.Errorf("a change of other/fork's record at %s marked %s %d times, want none: the row is read through %s", sha, issue, got, forkRepo)

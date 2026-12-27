@@ -1,0 +1,1 @@
+func AuthorKeySQL(column string) string { return authorSQL(column) }

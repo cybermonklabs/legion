@@ -1,0 +1,27 @@
+package refs
+
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+)
+
+type nodeScopes int
+
+var _ = declareNodeKind(graphstore.KindPerson, resolvedKind(loadStoreNodes))
+var _ = declareNodeKind(graphstore.KindSession, resolvedKind(loadStoreNodes))
+var _ = declareNodeKind(graphstore.KindRole, resolvedKind(loadStoreNodes))
+var _ = declareNodeKind(graphstore.KindPage, resolvedKind(loadStoreNodes))
+
+var _ = declareNodeKind("issue", resolvedKind(loadIssueNodes))
+
+var _ = declareNodeKind("artifact", resolvedKind(loadArtifactNodes))
+
+var _ = declareNodeKind("block", resolvedKind(loadBlockNodes))
+
+var _ = declareNodeKind("ask", resolvedKind(loadAskNodes))
+
+var _ = declareNodeKind("comment", resolvedKind(loadCommentNodes))
+
+var _ = declareNodeKind("message", resolvedKind(loadMessageNodes))
+
+var _ = declareNodeKind("component", resolvedKind(loadComponentNodes))
+

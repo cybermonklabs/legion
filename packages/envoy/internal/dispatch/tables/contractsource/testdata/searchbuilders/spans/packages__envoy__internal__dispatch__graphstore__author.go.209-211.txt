@@ -1,0 +1,3 @@
+func AuthorIsSQL(column, param string) string {
+	return `coalesce(` + AuthorKeySQL(column) + ` = ` + BoundAuthorKeySQL(param) + `, false)`
+}

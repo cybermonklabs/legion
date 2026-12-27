@@ -1,0 +1,9 @@
+func ownEvents(key, id, types string, dated bool) string {
+	proof := ""
+	if dated {
+		proof = " and e.created_at > '-infinity'"
+	}
+	return `select e.id, e.type, e.created_at, e.payload, e.actor from public.events e
+			where e.payload->>'` + key + `' = ` + id + `::text and e.type in ` + types + proof + `
+			offset 0`
+}

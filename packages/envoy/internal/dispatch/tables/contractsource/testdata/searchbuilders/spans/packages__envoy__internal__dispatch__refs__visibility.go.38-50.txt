@@ -1,0 +1,13 @@
+type nodeKind struct {
+	// load reads the kind's nodes. It is nil for a kind no read of the graph resolves
+	// (unresolvedKind), and such a kind is no key of nodeKinds.
+	load nodeLoader
+	// visibility is the kind's rule: which of its nodes a read answers (VisibleKind).
+	visibility nodeVisibility
+	authorOnly bool
+	// stated is true of an entry one of the constructors made, which is every entry whose
+	// predicate someone stated: the zero value of nodeVisibility is a predicate in its own
+	// right, the rule most kinds take, so the entry carries whether it was chosen rather than
+	// defaulted. init refuses the registry over an entry whose stated is false.
+	stated bool
+}

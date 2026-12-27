@@ -109,6 +109,8 @@ func TestScanSQLSites(t *testing.T) {
 		{"method expression SQL offset", "alphastore", "store.go", `import "context";import "github.com/jackc/pgx/v5";func New(ctx context.Context,c *pgx.Conn){(*pgx.Conn).Prepare(c,ctx,"statement","delete from entry_log")}`, []string{"owner"}},
 		{"interface method expression SQL offset", "alphastore", "store.go", `import "context";type runner interface{Exec(context.Context,string,...any)error};func New(ctx context.Context,r runner){runner.Exec(r,ctx,"delete from entry_log")}`, []string{"owner"}},
 		{"method value dynamic", "alphastore", "store.go", `import "github.com/jackc/pgx/v5/pgxpool";func New(p *pgxpool.Pool){_ = p.Exec}`, []string{"dynamic"}},
+		{"prepared statement name is not SQL", "alphastore", "store.go", `import "context";import "github.com/jackc/pgx/v5/pgconn";func New(ctx context.Context,c *pgconn.PgConn,name string){c.ExecPrepared(ctx,name,nil,nil,nil)}`, nil},
+		{"prepared execution method value", "alphastore", "store.go", `import "github.com/jackc/pgx/v5/pgconn";func New(c *pgconn.PgConn){_ = c.ExecPrepared}`, nil},
 		{"wire SQL", "api", "api.go", `import "context";import "github.com/jackc/pgx/v5/pgxpool";func New(ctx context.Context,p *pgxpool.Conn,sql string){p.Conn().PgConn().Exec(ctx,sql)}`, []string{"import", "place", "dynamic"}},
 		{"ordinary prose not SQL", "api", "api.go", `func New(){_="could not select an issue";_="select from where"}`, nil},
 	} {

@@ -1,9 +1,11 @@
+dynamic func execOneStatement sites=1 writes= pr=14672
 dynamic func listBackfillHeads sites=1 writes=
 dynamic func readProjects sites=1 writes=
 dynamic func runLoadPlan sites=1 writes=
 dynamic func searchFillTableHoldsRow sites=1 writes=
 import package . sites=13 writes=
 owner func ciPurge sites=1 writes=ci_event_gaps
+owner func fillLoadedTaskRunStarts sites=2 writes=artifact_version_forms
 place decl backfillAllHeads sites=1 writes=
 place decl backfillOpenHeads sites=1 writes=
 place decl currentProjectVisibilitiesStatement sites=1 writes=
@@ -14,6 +16,8 @@ place func ciBackfillRun.awaitApplied sites=1 writes=
 place func ciLaneStatus sites=1 writes=
 place func ciPurge sites=1 writes=ci_event_gaps
 place func currentProjectVisibilities sites=1 writes=
+place func execOneStatement sites=1 writes= pr=14672
+place func fillLoadedTaskRunStarts sites=2 writes=artifact_version_forms
 place func laneAdmits sites=1 writes=
 place func laneStartOwed sites=1 writes=
 place func listBackfillHeads sites=3 writes=

@@ -1,0 +1,5 @@
+	missing := SearchIndexSet(1)<<len(searchIndexes) - 1
+	for _, name := range valid {
+		missing &^= searchIndexBit(name)
+	}
+	return missing, nil

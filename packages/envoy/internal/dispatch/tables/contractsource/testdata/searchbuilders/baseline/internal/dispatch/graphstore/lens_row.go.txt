@@ -1,0 +1,4 @@
+package graphstore
+
+const AttributeArtifactID = "artifact_id"
+
