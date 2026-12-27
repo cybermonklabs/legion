@@ -37,13 +37,18 @@ keep() { # <name> <testlogs directory>
   [ "$raw" -gt 0 ] || { echo "PROBE UNKNOWN: $name kept no raw file, so no test named what it ran"; status=1; }
 }
 
-for pair in "cistore //packages/envoy/internal/cistore:cistore_test packages/envoy/internal/cistore/cistore_test" \
-  "api //packages/envoy/internal/dispatch/api:api_test packages/envoy/internal/dispatch/api/api_test"; do
+# Each shard of a wrapped go_test is a target of its own (<name>_shard_<n>, test_pipeline.bzl:33),
+# so naming the target alone runs shard 1 and no other, which is what the first attempt did.
+for pair in "cistore //packages/envoy/internal/cistore cistore_test packages/envoy/internal/cistore" \
+  "api //packages/envoy/internal/dispatch/api api_test packages/envoy/internal/dispatch/api"; do
   set -- $pair
-  name=$1 label=$2 logs=$testlogs/$3
+  name=$1 package=$2 target=$3 logs=$testlogs/$4
+  bazel query "filter(\"^$package:${target}(_shard_[0-9]+)?$\", $package:all)" 2>/dev/null | sort > "$RUNNER_TEMP/$name.shards"
+  echo "PROBE $name: $(wc -l < "$RUNNER_TEMP/$name.shards") shard targets"
+  [ -s "$RUNNER_TEMP/$name.shards" ] || { echo "PROBE UNKNOWN: the query named no shard of $package:$target"; status=1; continue; }
   start=$SECONDS
   bazel test --config=ci --nocache_test_results --nozip_undeclared_test_outputs \
-    --//bazel/go:record=true --local_test_jobs=3 -k "$label" > "$out/$name.log" 2>&1
+    --//bazel/go:record=true --local_test_jobs=3 -k --target_pattern_file="$RUNNER_TEMP/$name.shards" > "$out/$name.log" 2>&1
   code=$?
   echo "PROBE $name: bazel test exit $code in $((SECONDS - start)) s"
   grep -E '^(INFO: Build completed|ERROR|Executed|//.* (FAILED|TIMEOUT|PASSED))' "$out/$name.log" | cut -c1-300 | head -20
