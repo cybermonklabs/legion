@@ -148,6 +148,25 @@ func TestProjectReleaseWaitsForTheFinalWorkspaceSave(t *testing.T) {
 		})
 	})
 	t.Run("stored at the stop deadline", testProjectReleaseSaveStopDeadline)
+	t.Run("a bound spent before any read adds no save note", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			pods := &projectSavePods{
+				releasePods: &releasePods{sandboxes: []runtime.ProjectSandbox{{Issue: "LEGION-208", PodUID: "uid-208"}}},
+				probe: func(issue, pod string) (string, string, error) {
+					t.Fatalf("read the final save status of %s pod %s after the release bound", issue, pod)
+					return "", "", nil
+				},
+			}
+			release := &projectReleaser{reread: time.Second}
+			start := time.Now()
+			// A pod with no virtual workspace reaches this wait too: a note here would claim a save
+			// that nothing read.
+			reason := release.waitForWorkspaceSave(t.Context(), pods, "LEGION-208", "uid-208", start.Add(-time.Second))
+			if elapsed := time.Since(start); elapsed != 0 || reason != "" {
+				t.Fatalf("a release whose bound had passed waited %s and noted %q", elapsed, reason)
+			}
+		})
+	})
 	t.Run("cancellation stops a pending wait", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())

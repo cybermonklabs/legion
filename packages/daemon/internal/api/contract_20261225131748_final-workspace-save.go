@@ -1,7 +1,8 @@
 package api
 
-// 20261225131748 final-workspace-save: an activity report may carry the result of an
-// unrecorded final workspace save so the daemon can tell which session still has work.
+// 20261225131748 final-workspace-save: an activity report may carry the result of a final
+// workspace save that vwsd did not record. The daemon keeps it on the claim as a receipt; no
+// daemon decision reads it yet (project release reads the launcher's live save status instead).
 const finalWorkspaceSaveContract = 20261225131748
 
 func init() {

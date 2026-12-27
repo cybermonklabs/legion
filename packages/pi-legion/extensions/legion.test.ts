@@ -1022,6 +1022,19 @@ describe.skipIf(skip)("a final workspace save", () => {
     );
   }
 
+  /**
+   * A final save: its save member (Request field 10, tag 0x52) starts with the reason SHUTDOWN
+   * (field 1, value 4), whatever wait it asks for.
+   */
+  function isFinalSave(request: Buffer): boolean {
+    for (let at = request.indexOf(0x52); at >= 0; at = request.indexOf(0x52, at + 1)) {
+      let length = at + 1; // the member's length, a varint
+      while ((request[length] ?? 0) >= 0x80) length++;
+      if (request[length + 1] === 0x08 && request[length + 2] === 0x04) return true;
+    }
+    return false;
+  }
+
   async function toolResults(
     pane: ClaimPane,
     toolCallId: string,
@@ -1162,9 +1175,7 @@ describe.skipIf(skip)("a final workspace save", () => {
       expect(requests.some((request) => request.includes(Buffer.from("unsaved-write")))).toBe(
         false
       );
-      expect(requests.some((request) => request.includes(Buffer.from("20c0a907", "hex")))).toBe(
-        false
-      );
+      expect(requests.some(isFinalSave)).toBe(false);
       expect(finalReports(pane)).toEqual([]);
     });
   }
@@ -1229,6 +1240,7 @@ describe.skipIf(skip)("a final workspace save", () => {
       await finished;
     }
     expect(requests).toHaveLength(2);
+    expect(isFinalSave(requests[1])).toBe(true);
     expect(requests[1].includes(Buffer.from("20c0a907", "hex"))).toBe(true);
     expect(reports).toEqual([
       expect.objectContaining({
@@ -1273,6 +1285,7 @@ describe.skipIf(skip)("a final workspace save", () => {
     stop();
     expect(elapsed).toBeLessThan(ompShutdownLimitMs);
     expect(requests).toHaveLength(3);
+    expect(isFinalSave(requests[2])).toBe(true);
     expect(requests[2].includes(Buffer.from("20c0a907", "hex"))).toBe(true);
     expect(daemon.signals).toHaveLength(1);
     expect(daemon.signals[0]?.aborted).toBe(true);
@@ -1284,6 +1297,62 @@ describe.skipIf(skip)("a final workspace save", () => {
         context: expect.objectContaining({ state: "local", error: expect.any(String) }),
       })
     );
+  }, 7_000);
+
+  test("an older daemon that refuses the final save field gets a warning, and shutdown still ends in time", async () => {
+    const { socket } = await recordSocket([enabled, local]);
+    const refusal = 'invalid request body: json: unknown field "finalSave"';
+    const pane = await bootPane({
+      role: "implementer",
+      workspace,
+      recordSocket: socket,
+      // An older daemon decodes strictly: it refuses only a body that carries the field it lacks.
+      extraRoutes: (url, body) =>
+        url.pathname === "/legion/v1/claims/activity" &&
+        typeof body === "object" &&
+        body !== null &&
+        "finalSave" in body
+          ? Response.json({ error: refusal }, { status: 400 })
+          : undefined,
+    });
+    const started = performance.now();
+    const { warnings } = await loggedWarnings(async () =>
+      hook(pane.handlers, "session_shutdown")({}, pane.context)
+    );
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(finalReports(pane)).toEqual([
+      expect.objectContaining({ finalSave: { state: "local", detail: "save: local" } }),
+    ]);
+    expect(warnings).toContainEqual(
+      expect.objectContaining({
+        context: expect.objectContaining({
+          state: "local",
+          detail: "save: local",
+          error: expect.stringContaining('unknown field "finalSave"'),
+        }),
+      })
+    );
+  }, 7_000);
+
+  test("shutdown reports vwsd's own local answer when it comes late but inside the reply wait", async () => {
+    // The answer comes 700 ms after the request, inside the 1 s reply wait, on the real clock.
+    const late = Promise.withResolvers<string>();
+    const { socket, requests } = await recordSocket([enabled, late.promise], () => {
+      if (requests.length === 2) setTimeout(() => late.resolve(local), 700);
+    });
+    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
+    const started = performance.now();
+    await hook(pane.handlers, "session_shutdown")({}, pane.context);
+    const elapsed = performance.now() - started;
+    // vwsd's answer, not the plugin's own line for a reply that did not come in time.
+    expect(finalReports(pane)).toEqual([
+      expect.objectContaining({
+        claimToken: pane.claimToken,
+        finalSave: { state: "local", detail: "save: local" },
+      }),
+    ]);
+    expect(elapsed).toBeGreaterThanOrEqual(650);
+    expect(elapsed).toBeLessThan(2_000);
   }, 7_000);
 
   test("reports a recorded shutdown with an omitted workspace path as incomplete", async () => {
@@ -1346,7 +1415,7 @@ describe.skipIf(skip)("a final workspace save", () => {
       await shutdown({}, pane.context);
       await shutdown({}, pane.context);
       expect(requests).toHaveLength(3);
-      expect(requests[2].includes(Buffer.from("0804", "hex"))).toBe(true);
+      expect(isFinalSave(requests[2])).toBe(true);
       expect(requests[2].includes(Buffer.from("20c0a907", "hex"))).toBe(true);
       expect(finalReports(pane)).toEqual(
         state === "recorded"
@@ -1376,6 +1445,7 @@ describe.skipIf(skip)("a final workspace save", () => {
       hook(pane.handlers, "session_shutdown")({}, moved)
     );
     expect(requests).toHaveLength(2);
+    expect(isFinalSave(requests[1])).toBe(true);
     expect(requests[1].includes(Buffer.from("20c0a907", "hex"))).toBe(true);
     expect(finalReports(pane)).toEqual([]);
     expect(warnings).toContainEqual(
@@ -1393,7 +1463,7 @@ describe.skipIf(skip)("a final workspace save", () => {
     const { socket, requests } = await recordSocket([disabled, enabled, recorded, recorded]);
     const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
     await hook(pane.handlers, "session_shutdown")({}, pane.context);
-    expect(requests.some((request) => request.includes(Buffer.from("20c0a907", "hex")))).toBe(true);
+    expect(requests.some(isFinalSave)).toBe(true);
     expect(finalReports(pane)).toEqual([]);
   });
 });

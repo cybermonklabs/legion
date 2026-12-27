@@ -1738,6 +1738,18 @@ test("every request the plugin sends parses and names its required fields", () =
       `${name} refuses a missing required field`
     ).toBeFalse();
   }
+  // The daemon refuses a recorded receipt (a recorded save needs none), so the contract does too.
+  for (const finalSave of [
+    { state: "recorded", detail: "The workspace head is recorded" },
+    { state: "pending", detail: "The workspace head did not record" },
+    { state: "local", detail: "" },
+    { state: "local", detail: "The workspace head did not record", scratch: true },
+  ]) {
+    expect(
+      LegionActivityRequest.safeParse({ ...activityRequest, finalSave }).success,
+      JSON.stringify(finalSave)
+    ).toBeFalse();
+  }
 });
 
 test("a review assignment refuses an empty field, a head that is no full commit ID and no pull request", () => {

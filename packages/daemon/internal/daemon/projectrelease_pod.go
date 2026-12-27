@@ -447,13 +447,19 @@ func (r *projectReleaser) waitForWorkspaceSave(ctx context.Context, reader runti
 	defer bound.Stop()
 	reread := time.NewTicker(r.reread)
 	defer reread.Stop()
-	detail := "no final workspace save state was confirmed"
+	// Each probe that finds the save not done sets detail. Every pod on the sandbox runtime reaches
+	// this wait, a pod with no virtual workspace included, so a bound that passed before any probe
+	// read anything adds no note.
+	detail := ""
 	for {
 		if current, known := reader.IssuePod(issue); known && (current == "" || current != pod) {
 			return ""
 		}
 		left := deadline.Sub(clock.Now())
 		if left <= 0 {
+			if detail == "" {
+				return ""
+			}
 			return "the final workspace save was unconfirmed at the release bound: " + detail
 		}
 		probe, cancel := context.WithTimeout(ctx, left)
