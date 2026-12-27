@@ -45,12 +45,12 @@ def listener_order_test_parts(name, cases):
 def listener_order_norace_test_parts(name, cases):
     go_test_part(
         name = name,
-        size = "small",
-        timeout = "short",
+        size = "enormous",
+        timeout = "eternal",
         tags = ["cpu:4", "resources:memory:5000"],
         of = "listener_test",
         args = ["-test.run", anchored(cases[:1])],
-        deadline = 60,
+        deadline = 3300,
         race = "off",
         services = [],
         shared_inner = True,
@@ -58,12 +58,12 @@ def listener_order_norace_test_parts(name, cases):
     for index in range(1, len(cases)):
         go_test_part(
             name = "%s_shard_%d" % (name, index + 1),
-            size = "small",
-            timeout = "short",
+            size = "enormous",
+            timeout = "eternal",
             tags = ["cpu:4", "resources:memory:5000"],
             of = name,
             args = ["-test.run", anchored([cases[index]])],
-            deadline = 60,
+            deadline = 3300,
             services = [],
             shared = True,
         )

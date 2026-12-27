@@ -10,7 +10,7 @@ import (
 
 const (
 	walkTick    = 10
-	walkChoices = 3
+	walkChoices = 4
 
 	walkAlikeChoices = 2
 	walkAlikeOrders  = 5000
