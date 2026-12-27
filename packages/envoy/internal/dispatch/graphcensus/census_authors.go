@@ -404,10 +404,9 @@ func recordedSessions(authors string) string {
 // names. The rows are a comment mention's target, a message's target and an issue's route as they
 // stand now. The events are the route every issue event recorded the issue under, the target
 // every message event recorded, the target of each mention a comment's create or edit event named,
-// and each role an answer's text named (an ask.answered event's named_targets), which none of those
-// rows holds. A node is history and never goes, so an issue routed to one role and then re-routed
-// to another still owes the first its node and its page: issues.route names only the second, and
-// the issue's own events name both.
+// and each role an answer's text named (an ask.answered event's named_targets). A node is history
+// and never goes, so an issue routed to one role and then re-routed to another still owes the first
+// its node and its page: issues.route names only the second, and the issue's own events name both.
 //
 // It is one definition read by two: the census's role and page row side (roleNames)
 // and the backfill's role pass (backfillRoles), so the roles the backfill gives a node are
