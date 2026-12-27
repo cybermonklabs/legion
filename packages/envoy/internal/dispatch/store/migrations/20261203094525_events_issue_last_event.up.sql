@@ -22,6 +22,9 @@
 --     from the newest event down to the lowest id it needs, once for the whole statement, which for
 --     an id drawn from the sequence passes only the events of writers beside it. Where every issue
 --     of the statement has its row, as after each append of this build, it reads no event.
+--     The planner does not know that lowest id and expects a third of events above it, so where the
+--     rows lie far from the order of their ids it would read the whole table; enable_seqscan is off
+--     in the function to keep the read on the primary key.
 --   - after delete (referencing old table as removed): reads again the largest remaining event id
 --     of each issue the statement deleted events of, writes it where it moved, and deletes the
 --     issue's row where no event remains, so deleting an issue's newest event moves the row to the
@@ -35,7 +38,8 @@
 -- statement reads an existing row of events. The rows of the events stored before the triggers
 -- are written outside migrations by store.FillIssueLastEventIDs at boot, before the server
 -- listens.
-create function events_issue_last_event_insert() returns trigger language plpgsql as $$
+create function events_issue_last_event_insert() returns trigger language plpgsql
+  set enable_seqscan = off as $$
 begin
   with inserted as materialized (
     select a.issue_key, max(a.id) as id

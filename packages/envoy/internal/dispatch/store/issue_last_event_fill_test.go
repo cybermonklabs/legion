@@ -376,17 +376,21 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		assertSecondFillNoOp(t, ctx, s)
 	})
 
-	t.Run("an earlier build's append reads no older event of its issue, and none once the issue has its row", func(t *testing.T) {
+	t.Run("an earlier build's append reads no older event of its issue, however far the rows lie from the order of their ids, and none once the issue has its row", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
 		s := openMigratedTestStore(t, latestVersion)
 		seedProject(t, ctx, s)
 		k1 := seedIssue(t, ctx, s, 1)
 		if _, err := s.Pool.Exec(ctx, `
-			insert into events (issue_key, seq, type, actor, payload, notify)
-			select $1, seq, 'issue.updated', '{"kind":"user","id":"alice"}', '{}', false from generate_series(1, 5000) seq
+			insert into events (id, issue_key, seq, type, actor, payload, notify)
+			select seq, $1, seq, 'issue.updated', '{"kind":"user","id":"alice"}', '{}', false
+			from generate_series(1, 5000) seq order by md5(seq::text)
 		`, k1); err != nil {
 			t.Fatalf("seed the events of %s: %v", k1, err)
+		}
+		if _, err := s.Pool.Exec(ctx, `select setval('events_id_seq', 5000)`); err != nil {
+			t.Fatalf("set the events sequence past the seeded ids: %v", err)
 		}
 		unfillLastEventIDs(t, ctx, s, k1)
 		if _, err := s.Pool.Exec(ctx, `analyze events`); err != nil {
