@@ -305,8 +305,8 @@ func (s *server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Reque
 	s.unsubscribeSession(w, r, actor, documentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
 }
 
-var unsubscribeOfAnotherSessionRefusal = apicode.Refusal{
-	Condition: apicode.UnsubscribeOfAnotherSession, Code: apicode.OAuthScopeRequired,
+var unsubscribeUnprovenRefusal = apicode.Refusal{
+	Condition: apicode.UnsubscribeUnproven, Code: apicode.OAuthScopeRequired,
 }
 
 func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, bool) {
@@ -319,9 +319,10 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 		return s.actingPerson(w, r)
 	}
 	sessionID := r.PathValue("session_id")
+	proven := credentialProvesSession(caller)
 	asTheSession, sessionErr := bearerSessionActor(r, caller, named)
 	switch {
-	case sessionErr == nil && asTheSession.ID == sessionID:
+	case proven && sessionErr == nil && asTheSession.ID == sessionID:
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
 		acting, ok := s.actingPerson(w, r)
@@ -331,6 +332,12 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 		return actSessionFromBody(w, r, acting, named)
 	case sessionErr != nil:
 		s.writeHandlerError(w, r, sessionErr)
+		return model.Actor{}, false
+	case !proven:
+		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
+			"Session %s is only named by this credential and not proven by it, so this removal is refused. "+
+				"End the subscription in the agent's own program, or ask a person to unsubscribe the agent on the page.",
+			asTheSession.ID))
 		return model.Actor{}, false
 	default:
 		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(

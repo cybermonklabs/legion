@@ -3372,8 +3372,8 @@ func queryNames(raw, key string) bool {
 // `person` scope, the refusal below is a backstop the gate makes unreachable. On the calls whose
 // row declares no scope — `GET /api/v1/issues?pinned=true` (issue_queries.go), a reword of
 // another session's ask (asks.go), a follow for another session (ask_followers.go) and a removal
-// of another session's subscription (subscriptionRemover, subscribers.go) — it is the only check
-// of the scope, and those calls must not lose it.
+// of the subscription of a session that the credential does not prove (subscriptionRemover,
+// subscribers.go) — it is the only check of the scope, and those calls must not lose it.
 //
 // The actor it hands back is the person and not the agent beside them. Every route this opens
 // reads the person from actor.ID (inbox.go, agent_tokens.go, ask_transitions.go), and three

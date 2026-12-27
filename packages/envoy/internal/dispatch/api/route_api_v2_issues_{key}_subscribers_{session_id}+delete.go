@@ -8,9 +8,10 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
-		Description: "Ask a session's own program to end the session's subscription to an issue: a session removes its " +
-			"own subscription with no scope, a bearer that proves no session naming itself in actor, and removing " +
-			"another session's needs the person scope, 403 OAUTH_SCOPE_REQUIRED. It is a request: one " +
+		Description: "Ask a session's own program to end the session's subscription to an issue. A person asks it for any " +
+			"session, at a browser or with a credential that holds the person scope; a session asks it for itself alone, " +
+			"with a credential that proves the session and needs no scope. Every other credential that names a session in " +
+			"actor is refused with 403 OAUTH_SCOPE_REQUIRED, before the Envoy listener is asked. It is a request: one " +
 			"subscription.remove_requested without pending: true is appended on the issue, the topics scoped to this " +
 			"issue alone are then removed from the session's Envoy interests, and the answer is 202 with the write's " +
 			"recipients in write_recipients, also " +
@@ -28,6 +29,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusAccepted, Response: unsubscribeAnswer{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue, SessionPath: "session_id",
-		Refusals: unsubscribeRefusals(undeclaredKeyRefusal, issueMissingRefusal, unsubscribeOfAnotherSessionRefusal),
+		Refusals: unsubscribeRefusals(undeclaredKeyRefusal, issueMissingRefusal, unsubscribeUnprovenRefusal),
 	}
 })

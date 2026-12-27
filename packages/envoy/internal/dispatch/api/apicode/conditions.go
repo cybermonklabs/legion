@@ -220,9 +220,9 @@ var (
 	SessionNotSubscribed = Condition{"session not subscribed"}
 	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
 	TopicNotRemovable = Condition{"topic not removable"}
-	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
-	// request acts as, from a credential that does not hold the person scope.
-	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
+	// UnsubscribeUnproven is the unsubscription of a session by a credential that neither proves
+	// that session nor holds the person scope.
+	UnsubscribeUnproven = Condition{"unsubscription by a credential that neither proves the session nor holds the person scope"}
 	// UnsubscribeFromEarlierPage is an unsubscription from a page that names its build and not the
 	// unsubscribe-request capability: that page would say "unsubscribed" for a request.
 	UnsubscribeFromEarlierPage = Condition{"unsubscription from a page that predates requests"}

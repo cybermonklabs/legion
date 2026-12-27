@@ -74,9 +74,11 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": {
 		{Name: "a page that names its build and not the capability", Change: refusalHeader(contracts.DispatchWebBuildHeader, earlierPageBuild), Code: apicode.EarlierPageRefused},
+		{Name: "the shared token naming the session", Change: refusalUnprovenSession, Code: apicode.OAuthScopeRequired},
 	},
 	"DELETE /api/v2/issues/{key}/subscribers/{session_id}": {
 		{Name: "a page that names its build and not the capability", Change: refusalHeader(contracts.DispatchWebBuildHeader, earlierPageBuild), Code: apicode.EarlierPageRefused},
+		{Name: "the shared token naming the session", Change: refusalUnprovenSession, Code: apicode.OAuthScopeRequired},
 	},
 	"GET /api/v2/artifacts/{id}/versions/{number}": {
 		{Name: "the blocks of a version holding an element a newer build wrote", Change: refusalStoredVersion(tourNewerContentVersion), Code: apicode.DocNewerContent},
@@ -399,6 +401,12 @@ func refusalQueryReplaced(name, value string) func(*testing.T, *routeTour, tourR
 
 func refusalAsBob(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 	request.As = tourPerson("bob")
+	return request
+}
+
+func refusalUnprovenSession(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	request.As = tourBearer("agent-token")
+	request.Body = map[string]any{"actor": map[string]any{"kind": "session", "id": request.Path["session_id"]}}
 	return request
 }
 
