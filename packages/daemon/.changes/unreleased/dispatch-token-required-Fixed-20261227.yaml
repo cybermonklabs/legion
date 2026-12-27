@@ -1,0 +1,6 @@
+kind: Fixed
+body: |
+  The generated configuration reference accepts `dispatch_token_file`'s required condition and states that brokered tmux needs no shared token file only when Codex is selected and no launcher uses a backend other than Codex or Oh My Pi. Runtime validation is unchanged.
+time: 2026-12-27T06:23:25Z
+custom:
+  Issue: INFRA-9239
