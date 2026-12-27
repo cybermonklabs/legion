@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -561,5 +562,30 @@ func (f *composedOutside) reviewPassGitHubReview(listener *statesListener, pull 
 			and (case when $3 then $4 = any(dismissed_review_ids) else review_seen = $4 end)
 	)`, composedSourceRepo, pull.number, action == "dismissed", review.ID).Scan(&observed); err != nil || !observed {
 		f.t.Fatalf("daemon receipt %s did not store the exact GitHub review %d: %v", delivery, review.ID, err)
+	}
+}
+
+// awaitCIApplied waits until Dispatch's CI intake has applied each delivery, and fails the test
+// where it parked one. Its first home, forward_count_live_test.go, went with the daemon's GitHub
+// reads; this proof's CI evidence still goes through Dispatch's own intake.
+func awaitCIApplied(t *testing.T, database string, deliveries []string) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), database)
+	if err != nil {
+		t.Fatalf("connect to Dispatch's database: %v", err)
+	}
+	defer conn.Close(context.Background())
+	type applied struct{ applied, parked int }
+	got := testwait.Until(t, "Dispatch's CI intake to apply "+strings.Join(deliveries, ", "), func() (applied, bool) {
+		var read applied
+		err := conn.QueryRow(t.Context(), `select
+			(select count(distinct a.delivery_id) from applied_deliveries a
+				where a.delivery_id = any($1) and a.effect like 'ci\_%'
+				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect)),
+			(select count(*) from ci_event_parked p where p.delivery = any($1))`, deliveries).Scan(&read.applied, &read.parked)
+		return read, err == nil && (read.applied == len(deliveries) || read.parked > 0)
+	})
+	if got.parked > 0 {
+		t.Fatalf("Dispatch's CI intake parked %d of the deliveries %v; see ci_event_parked in its database", got.parked, deliveries)
 	}
 }
