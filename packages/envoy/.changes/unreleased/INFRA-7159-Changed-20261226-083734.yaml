@@ -10,6 +10,7 @@ body: |-
   Answer the merge window's nullable pull-request edit timestamp in the GitHub fake.
   Preserve the server's attribution words when scrubbing private identifiers.
   Keep the CI backfill test-hook setting visible to the component settings inventory.
+  Remove retired Delivery reads and session-group writes from the replay route inventory.
 time: 2026-12-26T08:37:34Z
 custom:
   Issue: INFRA-7159
