@@ -207,7 +207,7 @@ func (s *Store) list(ctx context.Context, prefix string, of func(Entry) bool) ([
 		if found.Key != prefix+entry.SessionID || !of(entry) {
 			s.log.Warn("legion agent registry passed over an entry that names another key than the one it is stored under",
 				slog.String("key", found.Key), slog.String("session_id", entry.SessionID),
-				slog.String("issue", entry.Issue), slog.String("role_token", entry.RoleToken))
+				slog.String("issue", entry.Issue))
 			return nil
 		}
 		entries = append(entries, entry)

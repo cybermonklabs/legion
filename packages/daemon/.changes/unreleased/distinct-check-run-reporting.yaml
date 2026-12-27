@@ -20,6 +20,3 @@ body: |-
   Historical session fixtures copy their completed event and output-chunk history
   in bounded batches before the driver starts, preserving checkpoint coverage and
   released session metadata without per-event database round trips.
-  The daemon tests' in-memory claim store leaves a claim's step to its own writer, as
-  the database does, and the running-task fixture gives its waiting task the
-  implementer that a plan needs.

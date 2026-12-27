@@ -531,6 +531,7 @@ filegroup(
         "src/errors.ts",
         "src/go-space.ts",
         "src/shell-quote.ts",
+        "src/zod-schema-api.ts",
     ],
     visibility = ["//docs/site:__pkg__"],
 )

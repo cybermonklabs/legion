@@ -24,8 +24,7 @@ body: |-
   settlement, so the listener and Dispatch deploy in either order.
   The NATS auth-callout expiry test declares its pinned container image, so it
   runs on the isolated test Docker instead of pulling an undeclared image.
-  Workflow-event folding preserves the workflow name for every listed pull request,
-  and count-filter checks receive their existing design-module dependency.
+  Workflow-event folding preserves the workflow name for every listed pull request.
   The block-index drain helper of the API checks wakes the next pass while work is
   owed, instead of waiting for the 30-second tick.
   An API check names the type of each value that a search binds.

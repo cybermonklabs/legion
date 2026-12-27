@@ -618,10 +618,14 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	state := strings.ToLower(fact.State)
 	decides := fact.Decides() || dismissal
 	if decides {
-		if why, seen := earlierRound(fact, entry, byApp, s.walk.Wait); why != "" {
+		raised, err := e.store.EntryRaisedAt(ctx, tx, entry)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if why, seen := earlierRound(fact, entry, raised, byApp, s.walk.Wait); why != "" {
 			e.logOnCommit(ctx, "workflow: a review of a round that is over decides nothing: "+why, "issue", issue.Key, "pull_request", pr.Number,
 				"author", fact.Author, "state", state, "submitted_at", fact.SubmittedAt, "submitted_entry", submission(fact).Entry,
-				"entry", entry.Entry.Entry, "entry_raised_at", entry.StartedAt)
+				"entry", entry.Entry.Entry, "entry_raised_at", raised, "run_started_at", entry.StartedAt)
 			if seen {
 				return intake.Result{}, e.seeReview(ctx, tx, pr, fact)
 			}
@@ -906,7 +910,16 @@ func (e *Engine) applyDirectReview(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	if err != nil {
 		return false, err
 	}
-	if raised := entry.StartedAt; !kept.Order.SubmittedAt.IsZero() && !raised.IsZero() && kept.Order.SubmittedAt.Before(raised.Add(-answerSkew)) {
+	submitted, err := e.store.SubmittedReviewOf(ctx, tx, pr.Repo, kept.Order.ID)
+	if err != nil {
+		return false, err
+	}
+	if submitted != nil {
+		raised, err := e.store.EntryRaisedAt(ctx, tx, entry)
+		if err != nil || askedBefore(*submitted, raised) {
+			return false, err
+		}
+	} else if started := entry.StartedAt; !kept.Order.SubmittedAt.IsZero() && !started.IsZero() && kept.Order.SubmittedAt.Before(started.Add(-answerSkew)) {
 		return false, nil
 	}
 	own, err := e.scopePullRequestRow(ctx, tx, s)
@@ -975,22 +988,23 @@ func reviewedCommitStays(review intake.PullRequestReview, entry record.Run) stri
 	return ""
 }
 
-func earlierRound(review intake.PullRequestReview, entry record.Run, byApp bool, wait record.StepWait) (why string, seen bool) {
+func askedBefore(submitted record.SubmittedReview, raised time.Time) bool {
+	return !submitted.RecordedAt.IsZero() && submitted.RecordedAt.Before(raised)
+}
+
+func earlierRound(review intake.PullRequestReview, entry record.Run, raised time.Time, byApp bool, wait record.StepWait) (why string, seen bool) {
 	if byApp && wait == record.StepWaitAgent {
 		return fmt.Sprintf("a step of its task waits for its agent, so no round has begun since the reviewer's run stood at entry %d, the round the review is of", entry.Entry.Entry), true
 	}
-	raised := entry.StartedAt
-	if review.SubmittedAt.IsZero() || raised.IsZero() || !review.SubmittedAt.Before(raised.Add(-answerSkew)) {
+	if submitted := submission(review); askedBefore(submitted, raised) {
+		return fmt.Sprintf("its reviewer asked for it at %s, before entry %d was raised at %s",
+			submitted.RecordedAt, entry.Entry.Entry, raised), false
+	}
+	started := entry.StartedAt
+	if byApp || review.SubmittedAt.IsZero() || started.IsZero() || !review.SubmittedAt.Before(started.Add(-answerSkew)) {
 		return "", false
 	}
-	if !byApp {
-		return fmt.Sprintf("it was submitted at %s, before entry %d was raised at %s", review.SubmittedAt, entry.Entry.Entry, raised), false
-	}
-	if submitted := submission(review).Entry; submitted != 0 && submitted != entry.Entry.Entry {
-		return fmt.Sprintf("it was submitted at entry %d, at %s, before entry %d was raised at %s",
-			submitted, review.SubmittedAt, entry.Entry.Entry, raised), false
-	}
-	return "", false
+	return fmt.Sprintf("it was submitted at %s, before entry %d was raised at %s", review.SubmittedAt, entry.Entry.Entry, started), false
 }
 
 func reviewFresh(pr record.PullRequest, review intake.PullRequestReview) bool {
