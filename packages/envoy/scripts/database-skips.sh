@@ -19,7 +19,8 @@ github.com/sjawhar/envoy/internal/dispatch/api TestThePrioritiesReadCorpusAnswer
 github.com/sjawhar/envoy/internal/dispatch/api TestThePrioritiesReadCostDoesNotGrowWithTheIssues measures a tenfold fixture only with DISPATCH_PRIORITIES_HEAVY=1 in a build Job, which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestThePrioritiesReadAtTenTimesTheMembers measures unloaded tenfold latency only with DISPATCH_PRIORITIES_HEAVY=1 in a build Job, which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestAnAppendWaitsAtMostOneFillBatchWithThePairStored is a measurement of minutes, run only with DISPATCH_APPEND_COST=1, which CI leaves unset (api_norace_test reads this line; api_test skips the test, which its race binary does not compile)
-github.com/sjawhar/envoy/internal/dispatch/api TestRecordTheResultsCIParityURLs records the ci.url values of testdata/results_ci_parity.json, run only with DISPATCH_RECORD_GOLDENS=1 at ciParityURLBase, which CI leaves unset'
+github.com/sjawhar/envoy/internal/dispatch/api TestRecordTheResultsCIParityURLs records the ci.url values of testdata/results_ci_parity.json, run only with DISPATCH_RECORD_GOLDENS=1 at ciParityURLBase, which CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadsOnCorpus is a restored-corpus buffer-read comparison run by scripts/search-reads-compare.sh with DISPATCH_BENCH_DATABASE_URL, which CI leaves unset'
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
