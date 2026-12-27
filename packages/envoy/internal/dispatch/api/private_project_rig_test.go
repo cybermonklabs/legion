@@ -481,6 +481,40 @@ func TestIssueAnswersNameNoPrivateUnmetBlocker(t *testing.T) {
 	}
 }
 
+func TestAnEligibilityChangeNamesDispatchAndNotTheBlockersCloser(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	blocker := rig.issue(t, privateTestProject, "Private blocker its own project closes", nil)
+	dependent := rig.issue(t, brokerTestProject, "Visible dependent of the private blocker", map[string]any{"blocked_by": []string{blocker}})
+	rig.makePrivate(t)
+	requireTaken(t, "close the private blocker as a member of its project",
+		rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+blocker, map[string]any{"status": "done"}), http.StatusOK)
+	type event struct {
+		Type    string          `json:"type"`
+		Actor   model.Actor     `json:"actor"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/issues/" + dependent + "/events"
+		response := rig.send(t, scopedToken, http.MethodGet, path, nil)
+		requireTaken(t, "read the dependent's events", response, http.StatusOK)
+		var rows []event
+		if version == "v1" {
+			rows = decodeBody[[]event](t, response)
+		} else {
+			rows = decodeBody[struct{ Items []event }](t, response).Items
+		}
+		at := slices.IndexFunc(rows, func(row event) bool { return row.Type == model.IssueEligibilityChangedEventType })
+		if at < 0 {
+			t.Fatalf("%s holds no %s after the close of %s: %s", path, model.IssueEligibilityChangedEventType, blocker, response.Body)
+		}
+		if got := rows[at].Actor; got.Kind != parentStatusRuleActor.Kind || got.ID != parentStatusRuleActor.ID {
+			t.Errorf("%s shows its %s by %s %q, want Dispatch's own actor %s %q: the closer is a person of the hidden blocker's project",
+				path, model.IssueEligibilityChangedEventType, got.Kind, got.ID, parentStatusRuleActor.Kind, parentStatusRuleActor.ID)
+		}
+	}
+}
+
 func TestIssueWriteAnswersConcealPrivateParentAndPriority(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
