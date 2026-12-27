@@ -89,6 +89,7 @@ def vet_twin(name, attrs):
 
 _PLATFORMS = "//command_line_option:platforms"
 _TAGS = "@rules_go//go/config:tags"
+_ORIGINAL_TAGS = "@rules_go//go/private/rules:original_tags"
 _RACE = "@rules_go//go/config:race"
 
 _PLATFORM_LABELS = {
@@ -99,17 +100,24 @@ def _variants_impl(settings, attr):
     configurations = {}
     for platform, tag_sets in attr.variants.items():
         for tags in tag_sets:
+            effective_tags = sorted(tags.split(",")) if tags else []
+            original_tags = settings[_ORIGINAL_TAGS]
+            if platform == "host" and effective_tags and not settings[_TAGS] and not original_tags:
+                # Match a tagged Go target from the untagged host configuration.
+                # rules_go restores these tags on edges such as generated sources and runfiles.
+                original_tags = json.encode(settings[_TAGS])
             configurations[platform + ":" + tags] = {
                 _PLATFORMS: settings[_PLATFORMS] if platform == "host" else [_PLATFORM_LABELS[platform]],
                 _RACE: False,
-                _TAGS: sorted(tags.split(",")) if tags else [],
+                _TAGS: effective_tags,
+                _ORIGINAL_TAGS: original_tags,
             }
     return configurations
 
 _variants = transition(
     implementation = _variants_impl,
-    inputs = [_PLATFORMS],
-    outputs = [_PLATFORMS, _RACE, _TAGS],
+    inputs = [_PLATFORMS, _TAGS, _ORIGINAL_TAGS],
+    outputs = [_PLATFORMS, _RACE, _TAGS, _ORIGINAL_TAGS],
 )
 
 _VetInputs = provider(fields = ["findings"])
