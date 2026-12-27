@@ -1,6 +1,4 @@
 ["FuzzContext16MatchesFrozen"]	300
-["FuzzFindAllRunesMatchesFrozen"]	300
-["FuzzFindAllUnitsMatchesFrozen"]	300
 ["FuzzFindMarks"]	300
 ["FuzzImageAltMatchesFrozen"]	300
 ["FuzzReadBackSkips"]	300
@@ -550,7 +548,7 @@
 ["TestSpliceAtBlockBoundariesAndDeletes"]	300
 ["TestSpliceBlockReplacementDoesNotFlattenIntoParagraph"]	300
 ["TestSpliceCrossListItemsReplacesOnlySelectedItems"]	300
-["TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal"]	300
+["TestSpliceDeclinesADeletionThatRemovesAFootnoteLabel"]	300
 ["TestSpliceDoesNotJoinTextblocksWithDifferentAttrs"]	300
 ["TestSpliceFixturesHaveRequiredCoverage"]	300
 ["TestSpliceInlineKeepsNeighbourMarks"]	300

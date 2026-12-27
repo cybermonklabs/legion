@@ -36,7 +36,9 @@ type VersionBlocks struct {
 // versionFlags is what a version's render says of every block's bytes at once. Each set flag is a
 // reason a block's bytes in the version do not stand for that block alone, under the cause an
 // agent edit's splice of that render declines with (AgentSplice): the narrowed rule's "verbatim
-// text" for a flagged block, and the cause of a render no splice continues for every other.
+// text" for a flagged block, "a rule first or becoming first" for a render whose first block is a
+// rule (versionRuleFirst), which the render spells from the whole document, and the cause of a
+// render no splice continues for every other.
 type versionFlags uint8
 
 const (
@@ -54,6 +56,7 @@ const (
 	// versionOpensFrontMatter: the first block opens front matter its own bytes leave open, which
 	// every later line can end, so no block's bytes read alone.
 	versionOpensFrontMatter
+	versionRuleFirst
 )
 
 var errVersionBlocks = errors.New("pmdoc: the version's blocks do not decode")
@@ -94,16 +97,22 @@ func (l *Layout) versionFlags() versionFlags {
 	if l.carriesState {
 		flags |= versionCarriesState
 	}
+	if l.wholeCause == causeRuleFirst {
+		flags |= versionRuleFirst
+	}
 	return flags
 }
 
 // standAloneCause is the cause a load ahead of a version declines for where the render flags
 // say a block's bytes do not stand alone: what an agent edit's splice of that render declines with
-// (AgentSplice), "the rendering is not one a splice continues" for a render no splice continues
-// (finish), and "verbatim text" for one holding a flagged block, which counts only where the load
-// measures a block from the version's bytes (readsOtherwise).
+// (AgentSplice), "a rule first or becoming first" for a render whose first block is a rule,
+// "the rendering is not one a splice continues" for another render no splice continues (finish),
+// and "verbatim text" for one holding a flagged block, which counts only where the load measures a
+// block from the version's bytes (readsOtherwise).
 func (flags versionFlags) standAloneCause(readsOtherwise bool) string {
 	switch {
+	case flags&versionRuleFirst != 0:
+		return causeRuleFirst
 	case flags&(versionCarriesState|versionSpansCutShort|versionBlankEmptyCode|versionOpensFrontMatter) != 0:
 		return causeNotSpliceable
 	case readsOtherwise && flags&versionReadsOtherwise != 0:

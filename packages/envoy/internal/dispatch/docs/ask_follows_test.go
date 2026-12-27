@@ -21,7 +21,7 @@ func TestAnAskOpenedBesideARepairIsCausedByItsOwnEvent(t *testing.T) {
 	var reconciled settlementReconciliation
 	repaired := model.Event{Type: "block.repaired", Payload: model.BlockRepairedEventPayload{BlockID: "ask-0"}}
 	open := model.Ask{ID: "ask-row-0", State: "open"}
-	if !reconciled.repairAsk(block, "ask-0", askReadableWrite(false, open, ""), &repaired) {
+	if !reconciled.repairAsk(block, "ask-0", askReadableWrite(pmdoc.CurrentSchemaContext(), false, open, ""), &repaired) {
 		t.Fatal("the repair taking the forged answerer off changed nothing")
 	}
 	opened := model.Ask{ID: "ask-row-1", State: "open"}
@@ -52,7 +52,7 @@ func TestAnAskOpenedBesideAWithheldAnswerIsCausedByItsOwnEvent(t *testing.T) {
 	}
 	answered := model.Ask{ID: "ask-row-0", State: "answered",
 		Answer: &model.AskAnswer{User: "alice", Selected: []string{}, Text: &text, At: at}}
-	if !askReadableWriteWithheld(answered, "")(block) {
+	if !askReadableWriteWithheld(pmdoc.CurrentSchemaContext(), answered, "")(block) {
 		t.Fatal("writing the withheld answer changed nothing in the block")
 	}
 	before, err := renderTree(tree)
@@ -62,7 +62,7 @@ func TestAnAskOpenedBesideAWithheldAnswerIsCausedByItsOwnEvent(t *testing.T) {
 
 	var reconciled settlementReconciliation
 	repaired := model.Event{Type: "block.repaired", Payload: model.BlockRepairedEventPayload{BlockID: "ask-0"}}
-	if !reconciled.repairAskInStep(block, "ask-0", true, answered, "", &repaired) {
+	if !reconciled.repairAskInStep(pmdoc.CurrentSchemaContext(), block, "ask-0", true, answered, "", &repaired) {
 		t.Fatal("the repair writing the answer back changed nothing")
 	}
 	opened := model.Ask{ID: "ask-row-1", State: "open"}

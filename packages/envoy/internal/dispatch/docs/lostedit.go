@@ -232,13 +232,9 @@ func (c *lossCheck) lostInFragment(fragment *crdt.YXmlFragment) ([]int, error) {
 	if c == nil || fragment == nil {
 		return nil, nil
 	}
-	written := make(map[string]struct{}, len(c.inserted))
-	for block := range c.inserted {
-		written[block] = struct{}{}
-	}
-	held, err := pmdoc.AuthoredTextRuns(fragment, c.client, c.since, written)
+	held, err := c.held(fragment)
 	if err != nil {
-		return nil, documentSchemaError(err)
+		return nil, err
 	}
 	missing := c.inserted.Missing(held)
 	if len(missing) == 0 {
@@ -255,6 +251,52 @@ func (c *lossCheck) lostInFragment(fragment *crdt.YXmlFragment) ([]int, error) {
 	}
 	sort.Ints(lost)
 	return lost, nil
+}
+
+func (c *lossCheck) held(fragment *crdt.YXmlFragment) (pmdoc.AuthoredText, error) {
+	written := make(map[string]struct{}, len(c.inserted))
+	for block := range c.inserted {
+		written[block] = struct{}{}
+	}
+	held, err := pmdoc.AuthoredTextRuns(fragment, c.client, c.since, written)
+	if err != nil {
+		return nil, documentSchemaError(err)
+	}
+	return held, nil
+}
+
+func keepOwnDeletionsOut(write *liveWrite, fragment *crdt.YXmlFragment, change func() error) error {
+	check := write.loss
+	if check == nil {
+		return change()
+	}
+	before, err := check.held(fragment)
+	if err != nil {
+		return err
+	}
+	if err := change(); err != nil {
+		return err
+	}
+	if write.loss != check {
+		return nil
+	}
+	after, err := check.held(fragment)
+	if err != nil {
+		return err
+	}
+	own := before.Without(after)
+	if len(own) == 0 {
+		return nil
+	}
+	inserted := check.inserted.Without(own)
+	if len(inserted) == 0 {
+		write.loss = nil
+		return nil
+	}
+	kept := *check
+	kept.inserted = inserted
+	write.loss = &kept
+	return nil
 }
 
 type ErrEditLost struct {

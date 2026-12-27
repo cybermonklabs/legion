@@ -75,7 +75,7 @@ func TestUpdateDocumentBlocksPairsAMinutesValueByItsPlaceInTheDocument(t *testin
 			t.Fatalf("%s: validating the edit: %v", row.name, err)
 		}
 		whole := docs[0].TransactE(func(txn *crdt.Transaction) error { return UpdateDocument(txn, frags[0], want, held) })
-		blocks := docs[1].TransactE(func(txn *crdt.Transaction) error { return UpdateDocumentBlocks(txn, frags[1], want, runs) })
+		blocks := docs[1].TransactE(func(txn *crdt.Transaction) error { return UpdateDocumentBlocks(txn, frags[1], want.Sparse(), runs) })
 		restore()
 		if (whole != nil) != row.refuse {
 			t.Errorf("%s: UpdateDocument answers %v; want a refusal: %v", row.name, whole, row.refuse)

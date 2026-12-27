@@ -130,7 +130,7 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		"an open node showing a selection":                       {"open", askNodeOf(t, `:::ask{#open urgency="med" multiple="false" state="open" selected="[&#x22;Two&#x22;]"}`+"\n"+openBody), false},
 		"an open node showing a forged answerer alone":           {"open", askNodeOf(t, `:::ask{#open urgency="med" multiple="false" answered_by="mallory"}`+"\n"+openBody), false},
 	} {
-		if agrees := askAgreesWithItsNode(test.node, rows[test.id], rows[test.id]); agrees != test.agrees {
+		if agrees := askAgreesWithItsNodeForSchema(pmdoc.CurrentSchemaContext(), test.node, rows[test.id], rows[test.id]); agrees != test.agrees {
 			t.Errorf("%s: agrees with its node = %v, want %v (attributes %#v)", name, agrees, test.agrees, test.node.Attrs)
 		}
 	}
@@ -150,7 +150,7 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		"a copy showing its selection without its words":       {askNodeOf(t, copyOf+` selected="[&#x22;East&#x22;]"}`+"\n"+ownBody), false},
 		"a copy settlement could not read":                     {withAttr(askNodeOf(t, copyOf+"}\n"+ownBody), "invalid", `ask block "own" has an empty question`), false},
 	} {
-		if agrees := copyAgreesWithItsSource(test.node, copiedSource{ask: rows["own"], document: source}, rows["own"]); agrees != test.agrees {
+		if agrees := copyAgreesWithItsSource(pmdoc.CurrentSchemaContext(), test.node, copiedSource{ask: rows["own"], document: source}, rows["own"]); agrees != test.agrees {
 			t.Errorf("%s: agrees with its source = %v, want %v (attributes %#v)", name, agrees, test.agrees, test.node.Attrs)
 		}
 	}
@@ -167,25 +167,25 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		"a decided block showing resolved":                       {askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="resolved"}`+"\n"+ownBody), false},
 		"a decided block showing the node open with an answerer": {askNodeOf(t, `:::ask{#own urgency="low" multiple="false" answered_by="alice"}`+"\n"+ownBody), false},
 	} {
-		if agrees := askAgreesWithItsNode(test.node, rows["own"], behind); agrees != test.agrees {
+		if agrees := askAgreesWithItsNodeForSchema(pmdoc.CurrentSchemaContext(), test.node, rows["own"], behind); agrees != test.agrees {
 			t.Errorf("%s, its node behind its row: agrees with its node = %v, want %v (attributes %#v)", name, agrees, test.agrees, test.node.Attrs)
 		}
 	}
-	if !copyAgreesWithItsSource(askNodeOf(t, `:::ask{#own urgency="low" multiple="false" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
+	if !copyAgreesWithItsSource(pmdoc.CurrentSchemaContext(), askNodeOf(t, `:::ask{#own urgency="low" multiple="false" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
 		copiedSource{ask: rows["own"], document: source}, behind) {
 		t.Error("a copy showing its provenance and no state, its source's node open behind its row: disagrees with its source, want it to agree")
 	}
-	if copyAgreesWithItsSource(askNodeOf(t, `:::ask{#own urgency="low" multiple="false" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
+	if copyAgreesWithItsSource(pmdoc.CurrentSchemaContext(), askNodeOf(t, `:::ask{#own urgency="low" multiple="false" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
 		copiedSource{ask: rows["own"], document: source}, rows["own"]) {
 		t.Error("a copy showing its provenance and no state, its source answered on its node and its row: agrees with its source, want it to disagree")
 	}
 	reopened := rows["own"]
 	reopened.State, reopened.Answer = asks.StateOpen, nil
-	if !copyAgreesWithItsSource(askNodeOf(t, `:::ask{#own urgency="low" multiple="false" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
+	if !copyAgreesWithItsSource(pmdoc.CurrentSchemaContext(), askNodeOf(t, `:::ask{#own urgency="low" multiple="false" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
 		copiedSource{ask: reopened, document: source}, rows["own"]) {
 		t.Error("a copy showing its provenance and no state, its source reopened on its row and answered on its node: disagrees with its source, want it to agree")
 	}
-	if copyAgreesWithItsSource(askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="resolved" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
+	if copyAgreesWithItsSource(pmdoc.CurrentSchemaContext(), askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="resolved" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
 		copiedSource{ask: reopened, document: source}, rows["own"]) {
 		t.Error("a copy showing resolved, its source reopened on its row and answered on its node: agrees with its source, want it to disagree")
 	}
@@ -615,7 +615,7 @@ func TestAForgedAnsweredBlockOnTheSocketCarriesNoApproval(t *testing.T) {
 	if invalid, _ := forged.Attrs.Block["invalid"].(string); !strings.Contains(invalid, "empty question") {
 		t.Fatalf("forged block invalid = %q, want settlement to have flagged its empty question", invalid)
 	}
-	for _, name := range pmdoc.ServerAttributesInMarkdown(forged.Type) {
+	for _, name := range pmdoc.CurrentSchemaContext().ServerAttributesInMarkdown(forged.Type) {
 		if value, held := forged.Attrs.Block[name]; held {
 			t.Errorf("the forged block keeps %s=%v in the live tree, want none of the seven on a fleet of one build", name, value)
 		}

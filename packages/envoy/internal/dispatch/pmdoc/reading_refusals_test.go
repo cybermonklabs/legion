@@ -102,11 +102,11 @@ func TestEveryReadingRefusalIsClassed(t *testing.T) {
 			}
 			replaced := document(doc.Children[0], paragraph("A replacement paragraph."), doc.Children[2])
 			runs := changedRuns(len(doc.Children), []int{1})
-			got, wantVerdict := layout.RefuseMisreadWrite(doc, replaced, runs), RefuseMisreadWrite(doc, replaced)
+			got, wantVerdict := layout.RefuseMisreadWrite(sparseDocument(doc), sparseDocument(replaced), runs), RefuseMisreadWrite(doc, replaced)
 			if !sameRefusal(got, wantVerdict) {
 				t.Errorf("the write verdict of the fixture replaced answers %v; the whole verdict %v", got, wantVerdict)
 			}
-			if errors.Is(err, ErrTablePadding) && layout.WriteReadsBackFromBlocks(doc, replaced, runs) {
+			if errors.Is(err, ErrTablePadding) && layout.WriteReadsBackFromBlocks(sparseDocument(doc), sparseDocument(replaced), runs) {
 				t.Errorf("the write verdict of the fixture replaced decides from the blocks; the padding of the document before it passes the read-back's budget (%v)", err)
 			}
 		})
@@ -159,10 +159,10 @@ func TestEveryReadingRefusalIsClassed(t *testing.T) {
 		} {
 			before := renderingOf(t, write.before)
 			runs := changedRuns(2, []int{1})
-			if before.layout.WriteReadsBackFromBlocks(write.before, write.after, runs) {
+			if before.layout.WriteReadsBackFromBlocks(sparseDocument(write.before), sparseDocument(write.after), runs) {
 				t.Errorf("%s: the write verdict decides from the blocks; the tables before or after the edit pad past the read-back's budget together", write.name)
 			}
-			got, want := before.layout.RefuseMisreadWrite(write.before, write.after, runs), RefuseMisreadWrite(write.before, write.after)
+			got, want := before.layout.RefuseMisreadWrite(sparseDocument(write.before), sparseDocument(write.after), runs), RefuseMisreadWrite(write.before, write.after)
 			if !sameRefusal(got, want) || (got != nil) != write.refused {
 				t.Errorf("%s: the write verdict answers %v; the whole verdict %v (refused: %v)", write.name, got, want, write.refused)
 			}

@@ -1672,7 +1672,7 @@ func TestAStoredAskAttributeIsStrippedBySplice(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(context.Background()) }()
-			stripped, err := storableVersionTree(context.Background(), tx, artifactID, tree)
+			stripped, err := currentStorableVersionTree(tx, artifactID, tree)
 			if err != nil {
 				t.Fatal(err)
 			}

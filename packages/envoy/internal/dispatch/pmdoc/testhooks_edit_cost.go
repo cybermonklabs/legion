@@ -260,7 +260,7 @@ func readTouchedBlock(markdown string, layout *Layout, index int) ([]*Node, bool
 // document layout was recorded with, that leaves it as it stands: the whole judgment's cause, or
 // "" where the blocks decide the verdict.
 func (editCostPrimitives) StoredVerdictCause(layout *Layout, doc *Node) string {
-	_, cause := layout.StoredVerdictFromBlocks(layout, doc, doc)
+	_, cause := layout.StoredVerdictFromBlocks(layout, sparseDocument(doc), sparseDocument(doc))
 	return cause
 }
 
@@ -328,7 +328,8 @@ func (editCostPrimitives) AgentSplice(markdown string, offsets []BlockOffset, la
 
 // LayoutSince is the document's since from the layout's per-block values.
 func (editCostPrimitives) LayoutSince(doc *Node, layout *Layout) int {
-	return layout.Since(doc)
+	since, _ := layout.Since(sparseDocument(doc))
+	return since
 }
 
 // BlockMentions is the union of each top-level block's mention candidates, located and resolved
@@ -456,7 +457,7 @@ func (editCostPrimitives) SparseLiveIndex(node *Node) (int, bool, bool) {
 // SparseRuns is the change from the live document of liveBlocks blocks to the sparse document
 // doc, as the runs and blocks every per-block primitive takes.
 func (editCostPrimitives) SparseRuns(doc *Node, liveBlocks int) ([]BlockRun, []*Node) {
-	return SparseRuns(doc, liveBlocks)
+	return sparseRuns(doc, liveBlocks)
 }
 
 // SparseStamp is the stamp of the sparse document sparse against the live document's census: the
@@ -467,7 +468,7 @@ func (editCostPrimitives) SparseStamp(doc *crdt.Doc, fragment *crdt.YXmlFragment
 		if census, err = NewLiveFinder(txn, fragment).BlockIDCensus(); err != nil {
 			return
 		}
-		stamped, err = EnsureBlockIDsSparse(sparse, census)
+		stamped, err = EnsureBlockIDsSparse(sparseDocument(sparse), census)
 	})
 	return stamped, err
 }
@@ -480,7 +481,7 @@ func (editCostPrimitives) SparseRepeatedBlockID(doc *crdt.Doc, fragment *crdt.YX
 		if census, err = NewLiveFinder(txn, fragment).BlockIDCensus(); err != nil {
 			return
 		}
-		err = RepeatedBlockIDSparse(live, next, named, census)
+		err = RepeatedBlockIDSparse(sparseDocument(live), sparseDocument(next), named, census)
 	})
 	return err
 }
@@ -489,7 +490,7 @@ func (editCostPrimitives) SparseRepeatedBlockID(doc *crdt.Doc, fragment *crdt.YX
 // each and its attributes, as a walk of the document's nodes over their marks gives them.
 func (editCostPrimitives) StreamedMarks(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (types []string, attrs []MarkAttrs, err error) {
 	doc.Transact(func(txn *crdt.Transaction) {
-		_, err = StreamDocumentTokenAndMarks(txn, fragment, touched, blocks, func(markType string, markAttrs MarkAttrs) {
+		_, err = StreamDocumentTokenAndMarks(txn, fragment, touched, blocks, nil, func(markType string, markAttrs MarkAttrs) {
 			types = append(types, markType)
 			attrs = append(attrs, cloneMarkAttrs(markAttrs))
 		})
@@ -497,11 +498,12 @@ func (editCostPrimitives) StreamedMarks(doc *crdt.Doc, fragment *crdt.YXmlFragme
 	return types, attrs, err
 }
 
-// StreamedMarkCount is the same pass with a visitor that keeps nothing: how many marks it read
-// and its token, which is what the pass itself costs beside the visitor's own work.
+// StreamedMarkCount is the pass an agent edit takes its token and its anchor marks from
+// (AnchorMark), with a visitor that keeps nothing: how many marks it read and its token, which is
+// what the pass itself costs beside the visitor's own work.
 func (editCostPrimitives) StreamedMarkCount(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (marks int, token string, err error) {
 	doc.Transact(func(txn *crdt.Transaction) {
-		token, err = StreamDocumentTokenAndMarks(txn, fragment, touched, blocks, func(string, MarkAttrs) { marks++ })
+		token, err = StreamDocumentTokenAndMarks(txn, fragment, touched, blocks, AnchorMark, func(string, MarkAttrs) { marks++ })
 	})
 	return marks, token, err
 }
@@ -523,7 +525,7 @@ func (editCostPrimitives) ReadsBack(before *Node, layout *Layout, after *Node, r
 
 // MisreadVerdict is the write's refusal, from the touched blocks.
 func (editCostPrimitives) MisreadVerdict(before *Node, layout *Layout, after *Node, runs []BlockRun) error {
-	return layout.RefuseMisreadWrite(before, after, runs)
+	return layout.RefuseMisreadWrite(sparseDocument(before), sparseDocument(after), runs)
 }
 
 // WholeWork runs run and answers how many times it entered RefuseMisreadWrite's whole check and

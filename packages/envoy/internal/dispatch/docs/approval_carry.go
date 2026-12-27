@@ -75,7 +75,7 @@ func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifact
 // with pmdoc.StandIn nodes. Comparisons that need those nodes read them from the state this
 // transaction's write left, inside one speculation that restores it (readTopLevelBlocks).
 // Each block is read once, even when several comparisons request it.
-func (s *Service) carryBlockReader(ctx context.Context, artifactID string, tree *pmdoc.Node) func(tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
+func (s *Service) carryBlockReader(ctx context.Context, artifactID string, tree *pmdoc.SparseDocument) func(tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
 	read := map[int]*pmdoc.Node{}
 	return func(tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
 		var unread map[int]struct{}
@@ -113,7 +113,7 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 		return err
 	}
 	logger := ledgerFrom(ctx).logger()
-	rendered := renderedTree{tree: tree, markdown: markdown, schema: pmdoc.CurrentSchemaContext()}
+	rendered := renderedTree{tree: pmdoc.WholeDocument(tree), markdown: markdown, schema: pmdoc.CurrentSchemaContext()}
 	held := false
 	if ledger := ledgerFrom(ctx); ledger != nil {
 		if written, ok := ledger.wholeTexts[artifactID]; ok && written.markdown == markdown {
@@ -124,7 +124,7 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 		if tree, err = rendered.schema.ParseRendering(markdown); err != nil {
 			return skipUnreadableVersion(logger, artifactID, number, err)
 		}
-		rendered.tree = tree
+		rendered.tree = pmdoc.WholeDocument(tree)
 	}
 	ctx = withSchemaContext(ctx, rendered.schema)
 	return carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, rendered, nil, *newest, origins, decisionStepCases{}, eventSink(ctx))
@@ -135,7 +135,7 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 		return nil
 	}
 	initial, schema := captureCarryRendering(ctx, rendered)
-	tree := initial.tree
+	tree, _ := initial.tree.Whole()
 	shown, agrees, err := asksAgreeWithTheirNodesForSchema(ctx, tx, artifactID, initial, read, schema)
 	if err != nil || !agrees {
 		return err
@@ -192,7 +192,8 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 			return nodes
 		}
 	}
-	input.version, input.approverAnswered = tree, approverAnswers(shown, newest)
+	input.setVersion(initial.tree)
+	input.approverAnswered = approverAnswers(shown, newest)
 	input.decided, input.steps = decidedAskBlocks(shown), steps
 	input.markdown, input.offsets, input.layout, input.read = rendered.markdown, rendered.offsets, rendered.layout, read
 	input.write = joinedLiveWrite(ctx, artifactID)
@@ -266,7 +267,7 @@ func asksAgreeWithTheirNodesForSchema(ctx context.Context, tx pgx.Tx, artifactID
 			continue
 		}
 		source, copied := read.sources[id]
-		if !copied || !copyAgreesWithItsSource(node, source, onItsNode(source.ask, answers)) {
+		if !copied || !copyAgreesWithItsSource(schema, node, source, onItsNode(source.ask, answers)) {
 			return versionAsks{}, false, nil
 		}
 	}
@@ -378,10 +379,6 @@ func answeredAskBlocksForSchema(ctx context.Context, tx pgx.Tx, shown versionAsk
 	return answered, nil
 }
 
-func closesWithReadings(node *pmdoc.Node) bool {
-	return closesWithReadingsForSchema(pmdoc.CurrentSchemaContext(), node)
-}
-
 func closesWithReadingsForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node) bool {
 	_, admitted := schema.TypedContent(node)
 	return len(admitted) > 0
@@ -396,26 +393,22 @@ func holdsDecision(tree *pmdoc.Node) bool {
 	return held
 }
 
-func versionAskNodes(rendered renderedTree, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)) (map[string]*pmdoc.Node, bool, error) {
-	return versionAskNodesForSchema(rendered, read, pmdoc.CurrentSchemaContext())
-}
-
 func versionAskNodesForSchema(rendered renderedTree, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error), schema pmdoc.SchemaContext) (map[string]*pmdoc.Node, bool, error) {
 	if rendered.layout != nil {
 		nodes, readable := rendered.layout.CarryAskNodes()
 		return nodes, readable, nil
 	}
-	if !holdsUnreadBlock(rendered.tree) {
-		nodes, readable := askNodesForSchema(schema, rendered.tree)
+	if whole, err := rendered.tree.Whole(); err == nil {
+		nodes, readable := askNodesForSchema(schema, whole)
 		return nodes, readable, nil
 	}
-	blocks := renderedAskBlocks(rendered.offsets)
+	blocks := renderedAskBlocks(schema, rendered.offsets)
 	if len(blocks) == 0 {
 		return nil, true, nil
 	}
 	placed, tops := topLevelBlocksOf(rendered.offsets, blocks)
-	if tops != len(rendered.tree.Children) {
-		return nil, false, fmt.Errorf("the carry placed the version's ask blocks among %d top-level blocks, against the tree's %d", tops, len(rendered.tree.Children))
+	if tops != rendered.tree.Blocks() {
+		return nil, false, fmt.Errorf("the carry placed the version's ask blocks among %d top-level blocks, against the tree's %d", tops, rendered.tree.Blocks())
 	}
 	holders := make(map[string]int, len(blocks))
 	var unread map[int]struct{}
@@ -428,7 +421,7 @@ func versionAskNodesForSchema(rendered renderedTree, read func(tops map[int]stru
 			return nil, false, fmt.Errorf("the carry placed no top-level block for the version's ask block %s", block.id)
 		}
 		holders[block.id] = top
-		if rendered.tree.Children[top].Unfilled() {
+		if _, read := rendered.tree.Block(top); !read {
 			if unread == nil {
 				unread = make(map[int]struct{}, len(blocks))
 			}
@@ -447,8 +440,8 @@ func versionAskNodesForSchema(rendered renderedTree, read func(tops map[int]stru
 	}
 	nodes := make(map[string]*pmdoc.Node, len(holders))
 	for id, top := range holders {
-		holder := rendered.tree.Children[top]
-		if holder.Unfilled() {
+		holder, read := rendered.tree.Block(top)
+		if !read {
 			holder = filled[top]
 		}
 		node := askBlockNodeOf(holder, id)
@@ -460,22 +453,18 @@ func versionAskNodesForSchema(rendered renderedTree, read func(tops map[int]stru
 	return nodes, true, nil
 }
 
-func copyAgreesWithItsSource(node *pmdoc.Node, source copiedSource, onNode model.Ask) bool {
+func copyAgreesWithItsSource(schema pmdoc.SchemaContext, node *pmdoc.Node, source copiedSource, onNode model.Ask) bool {
 	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
 		return false
 	}
-	return showsItsAsksState(node, source.ask, onNode, source.document)
-}
-
-func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode model.Ask) bool {
-	return askAgreesWithItsNodeForSchema(pmdoc.CurrentSchemaContext(), node, ask, onNode)
+	return showsItsAsksState(schema, node, source.ask, onNode, source.document)
 }
 
 func askAgreesWithItsNodeForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node, ask, onNode model.Ask) bool {
 	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
 		return false
 	}
-	if !showsItsAsksState(node, ask, onNode, "") {
+	if !showsItsAsksState(schema, node, ask, onNode, "") {
 		return false
 	}
 	if ask.State == asks.StateOpen {
@@ -485,17 +474,17 @@ func askAgreesWithItsNodeForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node,
 	return err == nil && block.asks(model.NewAskEditPrevious(ask))
 }
 
-func showsItsAsksState(node *pmdoc.Node, ask, onNode model.Ask, copied string) bool {
-	return !withoutStoredAskAttributes(attributesOf(node)) ||
+func showsItsAsksState(schema pmdoc.SchemaContext, node *pmdoc.Node, ask, onNode model.Ask, copied string) bool {
+	return !withoutStoredAskAttributes(schema)(attributesOf(node)) ||
 		// kept for one release: stored-ask-state
-		!keptAskState(onNode, copied)(attributesOf(node)) ||
+		!keptAskState(schema, onNode, copied)(attributesOf(node)) ||
 		// kept for one release: stored-ask-state
 		// kept for one release: catch-up
-		!keptAskState(ask, copied)(attributesOf(node)) ||
+		!keptAskState(schema, ask, copied)(attributesOf(node)) ||
 		// kept for one release: roll-window-attributes
-		!rollWindowAskAttributesWithheld(ask, copied)(attributesOf(node)) ||
+		!rollWindowAskAttributesWithheld(schema, ask, copied)(attributesOf(node)) ||
 		// kept for one release: roll-window-attributes
-		!rollWindowAskAttributes(true, ask, copied)(attributesOf(node))
+		!rollWindowAskAttributes(schema, true, ask, copied)(attributesOf(node))
 }
 
 func attributesOf(node *pmdoc.Node) *pmdoc.Node {

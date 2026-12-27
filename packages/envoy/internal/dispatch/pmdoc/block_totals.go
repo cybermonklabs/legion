@@ -19,9 +19,10 @@ import (
 // those counts answers from the totals, and one whose kept blocks are not keeps its whole path.
 
 // DocumentTotals is what the records of every top-level block of a document's rendering sum to
-// and count (blockRecord): the sums the verdicts over a whole document take, and the number of
-// blocks that are not plain in each way those verdicts ask about. A version stores them, so the
-// next edit of that rendering takes them without measuring a block it does not touch.
+// and count (blockRecord): the sums the verdicts over a whole document take, the number of blocks
+// that are not plain in each way those verdicts ask about, and the number that need each schema
+// version. A version stores them, so the next edit of that rendering takes them without measuring
+// a block it does not touch.
 type DocumentTotals struct {
 	// Blocks is how many top-level blocks the rendering holds.
 	Blocks int64 `json:"blocks"`
@@ -58,6 +59,11 @@ type DocumentTotals struct {
 	// staged-element check of a sparse write reads of the blocks it left unread (heldUncreatable).
 	Uncreatable         int64           `json:"uncreatable"`
 	UncreatableElements []ElementBlocks `json:"uncreatable_elements,omitempty"`
+	// Since is how many blocks need each schema version (DocumentSince of the block as written),
+	// ordered by version, with no version that no block needs: the largest is the version every
+	// block of the rendering needs, which the schema version of the version written of it takes
+	// (Layout.Since). The counts sum to Blocks.
+	Since []SinceBlocks `json:"since"`
 }
 
 // ElementBlocks is how many top-level blocks of a document hold Element.
@@ -66,10 +72,25 @@ type ElementBlocks struct {
 	Blocks  int64   `json:"blocks"`
 }
 
-// clone is t with a list of elements of its own, so a copy's counts move without moving t's.
+// SinceBlocks is how many top-level blocks of a document need schema version Since.
+type SinceBlocks struct {
+	Since  int32 `json:"since"`
+	Blocks int64 `json:"blocks"`
+}
+
+// clone is t with lists of counts of its own, so a copy's counts move without moving t's.
 func (t DocumentTotals) clone() DocumentTotals {
 	t.UncreatableElements = slices.Clone(t.UncreatableElements)
+	t.Since = slices.Clone(t.Since)
 	return t
+}
+
+func (t DocumentTotals) sinceCounted() bool {
+	blocks := int64(0)
+	for _, count := range t.Since {
+		blocks += count.Blocks
+	}
+	return blocks == t.Blocks
 }
 
 // add adds to t what one block's record counts, where sign is 1, or takes it away, where sign is
@@ -111,17 +132,30 @@ func (t *DocumentTotals) add(block measuredBlock, written bool, sign int64) {
 	if len(t.UncreatableElements) == 0 {
 		t.UncreatableElements = nil
 	}
+	at, found := slices.BinarySearchFunc(t.Since, block.since, func(count SinceBlocks, since int32) int { return cmp.Compare(count.Since, since) })
+	if !found {
+		t.Since = slices.Insert(t.Since, at, SinceBlocks{Since: block.since})
+	}
+	t.Since[at].Blocks += sign
+	if t.Since[at].Blocks == 0 {
+		t.Since = slices.Delete(t.Since, at, at+1)
+	}
+	if len(t.Since) == 0 {
+		t.Since = nil
+	}
 }
 
-// compareElementBlocks orders a count by its element: kind, block, attribute.
+// compareElementBlocks orders a count by its element: kind, block, attribute, name.
 func compareElementBlocks(count ElementBlocks, element Element) int {
-	return cmp.Or(cmp.Compare(count.Element.Kind, element.Kind), cmp.Compare(count.Element.Block, element.Block), cmp.Compare(count.Element.Attribute, element.Attribute))
+	return cmp.Or(cmp.Compare(count.Element.Kind, element.Kind), cmp.Compare(count.Element.Block, element.Block), cmp.Compare(count.Element.Attribute, element.Attribute), cmp.Compare(count.Element.Name, element.Name))
 }
 
 // measuredBlock is what MeasureBlocks measures of one top-level block that the totals count:
-// its record, its stored readings and the uncreatable elements it holds.
+// its record, the schema version it needs, its stored readings and the uncreatable elements it
+// holds.
 type measuredBlock struct {
 	record   blockRecord
+	since    int32
 	stored   blockStored
 	elements []Element
 }
@@ -154,13 +188,13 @@ func (l *Layout) DocumentTotals() (DocumentTotals, bool) {
 		return DocumentTotals{}, false
 	}
 	if records := l.measuredRecords(); records != nil {
-		if len(records.blocks) != len(l.ends) {
+		if len(records.blocks) != len(l.ends) || len(records.since) != len(l.ends) {
 			return DocumentTotals{}, false
 		}
 		var totals DocumentTotals
 		stored, elements := 0, 0
 		for index, record := range records.blocks {
-			block := measuredBlock{record: record}
+			block := measuredBlock{record: record, since: records.since[index]}
 			for stored < len(records.stored) && int(records.stored[stored].block) < index {
 				stored++
 			}
@@ -287,10 +321,11 @@ func (c SchemaContext) MeasureOwnedTotals(layout *Layout, markdown string, read 
 // WithDocumentTotals is a copy of l for one edit, holding totals as the totals of its blocks'
 // records, into which that edit measures the blocks it reads (MeasureBlock) and from which its
 // verdicts take every other block's share. It answers l itself where l's records are measured,
-// which every verdict reads as they stand, and where totals count another number of blocks than
-// l records, which are then the totals of another rendering.
+// which every verdict reads as they stand, where totals count another number of blocks than l
+// records, which are then the totals of another rendering, and where totals count the schema
+// versions of another number of blocks than they count, which are then no rendering's.
 func (l *Layout) WithDocumentTotals(totals DocumentTotals) *Layout {
-	if l == nil || l.measuredRecords() != nil || totals.Blocks != int64(len(l.ends)) {
+	if l == nil || l.measuredRecords() != nil || totals.Blocks != int64(len(l.ends)) || !totals.sinceCounted() {
 		return l
 	}
 	next := *l
@@ -352,7 +387,7 @@ func measureOneBlock(index int, written *Node, own string, keys FootnoteLabelKey
 func (m *compiledManifest) measureOneBlock(index int, written *Node, own string, keys FootnoteLabelKeys) measuredBlock {
 	records := &blockRecords{}
 	stored, _ := m.appendMeasured(records, index, written, own, keys, blockCarry{})
-	block := measuredBlock{record: records.blocks[0], stored: stored}
+	block := measuredBlock{record: records.blocks[0], since: records.since[0], stored: stored}
 	if len(records.uncreatable) > 0 {
 		block.elements = records.uncreatable[0].elements
 	}

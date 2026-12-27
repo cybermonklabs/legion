@@ -95,11 +95,8 @@ func TaskItemAt(doc *Node, position int) bool {
 // set to checked. It copies the path to that item and shares every node off it with doc, as an
 // operation on a document does (pathCopy): doc is left as it was, and a block of a sparse document
 // no edit read stays the stand-in it is.
-func SetTaskChecked(doc *Node, position int, checked bool) (*Node, error) {
-	return CurrentSchemaContext().SetTaskChecked(doc, position, checked)
-}
-
-func (c SchemaContext) SetTaskChecked(doc *Node, position int, checked bool) (*Node, error) {
+func (c SchemaContext) SetTaskChecked(sparse *SparseDocument, position int, checked bool) (*SparseDocument, error) {
+	doc := sparse.node()
 	path := taskItemPathAt(doc, position)
 	if path == nil {
 		return nil, fmt.Errorf("%w: task item at position %d", ErrTargetNotFound, position)
@@ -112,7 +109,7 @@ func (c SchemaContext) SetTaskChecked(doc *Node, position int, checked bool) (*N
 	if err := c.manifest.validateChanged(out, path[0]); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return sparseDocument(out), nil
 }
 
 func taskItemPathAt(doc *Node, position int) []int {

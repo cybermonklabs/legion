@@ -45,10 +45,6 @@ func ServerAttributes(name string) []string {
 	return active.Load().serverAttributes[name]
 }
 
-func ServerAttributesInMarkdown(name string) []string {
-	return active.Load().markdownServerAttributes[name]
-}
-
 func typedBlock(name string) (BlockTypeSchema, bool) {
 	return active.Load().typedBlock(name)
 }

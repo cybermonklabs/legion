@@ -482,15 +482,18 @@ func (c *liveWriteCounts) releasesByCause() map[string]uint64 {
 	return counts
 }
 
-// releaseLiveOperation logs one release of a live operation with its cause and counts it, and
-// answers errForkReleased, the 503 its caller retries on. about are the log's extra key and
-// value pairs, the block an operation may no longer touch among them.
+// releaseLiveOperation logs one release of a live operation with its cause and counts it, marks
+// its write released, so the write's later operations, its version and its commit answer the
+// release too and nothing of it commits, and answers errForkReleased, the 503 its caller retries
+// on. about are the log's extra key and value pairs, the block an operation may no longer touch
+// among them.
 func (s *Service) releaseLiveOperation(write *liveWrite, cause string, about ...any) error {
 	if counter := s.liveWrites.counter(cause); counter != nil {
 		counter.Add(1)
 	}
 	s.log().Info("dispatch: release a live write's operation",
 		append([]any{"room", write.artifactID, "cause", cause}, about...)...)
+	write.released = true
 	return errForkReleased
 }
 

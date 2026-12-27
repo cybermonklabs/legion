@@ -45,7 +45,7 @@ type sparseBatch struct {
 	// read in place of walking the blocks the batch did not read.
 	census pmdoc.BlockIDCensus
 	// doc is the document the batch starts from: one stand-in for each live top-level block.
-	doc *pmdoc.Node
+	doc *pmdoc.SparseDocument
 	// layout is the layout of the rendering the write holds of that document, which the
 	// per-block read-back verdicts are taken over, and nil where the write holds none. Where it is
 	// an edit's copy holding totals (pmdoc.Layout.WithDocumentTotals), each block the batch reads
@@ -134,7 +134,7 @@ func (s *Service) newSparseBatch(write *liveWrite, txn *crdt.Transaction, fragme
 		return nil, fmt.Errorf("%w: the document holds %d top-level children and %d block bounds",
 			pmdoc.ErrStandIn, children, bounds)
 	}
-	batch.doc = &pmdoc.Node{Type: "doc", Children: batch.stand}
+	batch.doc = pmdoc.NewSparseDocument(batch.stand)
 	s.countSparseBatchRead(write)
 	if layout.TransactionReaderRefused() {
 		done := write.wholeRenderAt("ReadUnshared", wholeCauseRefusedContent)
@@ -171,10 +171,10 @@ func (b *sparseBatch) fill(index int) error {
 	if index < 0 || index >= len(b.stand) {
 		return fmt.Errorf("%w: block %d of %d", pmdoc.ErrStandIn, index, len(b.stand))
 	}
-	stand := b.stand[index]
-	if !stand.Unfilled() {
+	if _, read := b.doc.Block(index); read {
 		return nil
 	}
+	stand := b.stand[index]
 	element := b.elements[index]
 	if element == nil {
 		return fmt.Errorf("%w: top-level child %d is no element", pmdoc.ErrStandIn, index)
@@ -214,15 +214,15 @@ func (b *sparseBatch) fillAll() error {
 }
 
 // runs is the change from the live document to doc, a tree the batch's operations left, as every
-// per-block primitive takes it (pmdoc.SparseRuns).
-func (b *sparseBatch) runs(doc *pmdoc.Node) ([]pmdoc.BlockRun, []*pmdoc.Node) {
-	return pmdoc.SparseRuns(doc, b.blocks())
+// per-block primitive takes it (pmdoc.SparseDocument.Runs).
+func (b *sparseBatch) runs(doc *pmdoc.SparseDocument) ([]pmdoc.BlockRun, []*pmdoc.Node) {
+	return doc.Runs(b.blocks())
 }
 
 // finder locates an operation's targets over the document as the batch then stands: the blocks
 // the operations before it touched as they left them, every other block streamed from the live
 // document (pmdoc.NewSubstitutedFinder). It reads no block of its own.
-func (b *sparseBatch) finder(doc *pmdoc.Node) *pmdoc.LiveFinder {
+func (b *sparseBatch) finder(doc *pmdoc.SparseDocument) *pmdoc.LiveFinder {
 	runs, blocks := b.runs(doc)
 	return b.schema.NewSubstitutedFinder(b.txn, b.fragment, runs, blocks)
 }
@@ -232,14 +232,17 @@ func (b *sparseBatch) finder(doc *pmdoc.Node) *pmdoc.LiveFinder {
 // the document as the batch stands (pmdoc.LiveFinder.BlockIndexes), which reads no block.
 //
 // A range lying in no top-level node is the locator's own refusal, which the operation answers.
-func (b *sparseBatch) fillRange(doc *pmdoc.Node, r pmdoc.Range) error {
+func (b *sparseBatch) fillRange(doc *pmdoc.SparseDocument, r pmdoc.Range) error {
 	first, last, err := b.finder(doc).BlockIndexes(r)
 	if err != nil {
 		return err
 	}
-	for index := first; index <= last && index < len(doc.Children); index++ {
-		live, stands := doc.Children[index].LiveIndex()
-		if !stands || !doc.Children[index].Unfilled() {
+	for index := first; index <= last && index < doc.Blocks(); index++ {
+		if _, read := doc.Block(index); read {
+			continue
+		}
+		live, stands := doc.LiveIndex(index)
+		if !stands {
 			continue
 		}
 		if err := b.fill(live); err != nil {
@@ -258,7 +261,7 @@ func (b *sparseBatch) fillRange(doc *pmdoc.Node, r pmdoc.Range) error {
 // the refusal every lookup by id gives, so the caller dresses it as it dresses the
 // refusal of the pmdoc call it was about to make. A pmdoc call answering pmdoc.ErrStandIn is this
 // layer's fault - a block it was told to read and did not - and is never read as a miss.
-func (b *sparseBatch) fillBlock(doc *pmdoc.Node, blockID string, last bool) error {
+func (b *sparseBatch) fillBlock(doc *pmdoc.SparseDocument, blockID string, last bool) error {
 	if blockID == "" {
 		return pmdoc.ErrTargetNotFound
 	}
@@ -272,10 +275,10 @@ func (b *sparseBatch) fillBlock(doc *pmdoc.Node, blockID string, last bool) erro
 	if !held {
 		return pmdoc.ErrTargetNotFound
 	}
-	if index < 0 || index >= len(doc.Children) {
-		return fmt.Errorf("%w: block %q stands at %d of %d", pmdoc.ErrStandIn, blockID, index, len(doc.Children))
+	if index < 0 || index >= doc.Blocks() {
+		return fmt.Errorf("%w: block %q stands at %d of %d", pmdoc.ErrStandIn, blockID, index, doc.Blocks())
 	}
-	live, stands := doc.Children[index].LiveIndex()
+	live, stands := doc.LiveIndex(index)
 	if !stands {
 		return nil
 	}
@@ -283,11 +286,11 @@ func (b *sparseBatch) fillBlock(doc *pmdoc.Node, blockID string, last bool) erro
 }
 
 // holdsBlockID reports whether any node of doc the batch holds carries blockID: a block it read
-// or one an operation wrote. An unfilled stand-in carries no attribute of its own and the walk
-// does not enter it (pmdoc.Walk), so a block the batch has not read is never taken for a holder.
-func holdsBlockID(doc *pmdoc.Node, blockID string) bool {
+// or one an operation wrote. A block the batch has not read is never taken for a holder
+// (pmdoc.SparseDocument.WalkRead).
+func holdsBlockID(doc *pmdoc.SparseDocument, blockID string) bool {
 	found := false
-	pmdoc.Walk(doc, func(node *pmdoc.Node) bool {
+	doc.WalkRead(func(node *pmdoc.Node) bool {
 		if id := node.ID(); id == blockID {
 			found = true
 			return false
@@ -297,15 +300,15 @@ func holdsBlockID(doc *pmdoc.Node, blockID string) bool {
 	return found
 }
 
-// blockIDOfStandIn is the block id the live document carries at the top-level index block stands
-// for, and "" for a node that stands for none: the read-back names an untouched block it must
-// place a move against without reading it (blockIDNamer).
-func (b *sparseBatch) blockIDOfStandIn(block *pmdoc.Node) string {
-	index, stands := block.LiveIndex()
+// blockIDOfStandIn is the block id the live document carries at the top-level index the block at
+// index of doc stands for, and "" for a block that stands for none: the read-back names an
+// untouched block it must place a move against without reading it (blockIDNamer).
+func (b *sparseBatch) blockIDOfStandIn(doc *pmdoc.SparseDocument, index int) string {
+	live, stands := doc.LiveIndex(index)
 	if !stands {
 		return ""
 	}
-	return b.blockIDOfLive(index)
+	return b.blockIDOfLive(live)
 }
 
 // blockIDOfLive is the block id the live document's top-level block index carries, and "" where
@@ -345,11 +348,13 @@ func (b *sparseBatch) blockIDOfLive(index int) string {
 // It is what the stored-state guard weighs against the room's commits
 // (Service.refuseStoredStateConflict) and what the lost-write record reads the authored runs of
 // (recordInsertedText).
-func (b *sparseBatch) touchedBlocks(doc *pmdoc.Node, runs []pmdoc.BlockRun) operationTouch {
+func (b *sparseBatch) touchedBlocks(doc *pmdoc.SparseDocument, runs []pmdoc.BlockRun) operationTouch {
 	out := operationTouch{ids: map[string]struct{}{}}
-	name := func(block *pmdoc.Node) {
-		if id := block.ID(); id != "" {
-			out.ids[id] = struct{}{}
+	name := func(index int) {
+		if block, read := doc.Block(index); read {
+			if id := block.ID(); id != "" {
+				out.ids[id] = struct{}{}
+			}
 		}
 	}
 	var idless []int
@@ -371,9 +376,7 @@ func (b *sparseBatch) touchedBlocks(doc *pmdoc.Node, runs []pmdoc.BlockRun) oper
 			}
 		case pmdoc.BlockChanged:
 			for range run.Blocks {
-				if index < len(doc.Children) {
-					name(doc.Children[index])
-				}
+				name(index)
 				if !b.liveCarriesID(live) {
 					idless = append(idless, live)
 				}
@@ -383,9 +386,7 @@ func (b *sparseBatch) touchedBlocks(doc *pmdoc.Node, runs []pmdoc.BlockRun) oper
 		default:
 			out.children = true
 			for range run.Blocks {
-				if index < len(doc.Children) {
-					name(doc.Children[index])
-				}
+				name(index)
 				index++
 			}
 		}
@@ -541,7 +542,7 @@ func touchedTopLevel(before, after *pmdoc.Node, idless idlessBlocks) operationTo
 //
 // A block the runs read as changed is one the operation's path copy made a node of its own,
 // which the recorder holds in `copied`; an inserted block is new and no copy of anything.
-func (b *sparseBatch) fillWritten(doc *pmdoc.Node) error {
+func (b *sparseBatch) fillWritten(doc *pmdoc.SparseDocument) error {
 	runs, _ := b.runs(doc)
 	index := 0
 	for _, run := range runs {
@@ -551,19 +552,20 @@ func (b *sparseBatch) fillWritten(doc *pmdoc.Node) error {
 			index += run.Blocks
 		default:
 			for range run.Blocks {
-				if index >= len(doc.Children) {
+				if index >= doc.Blocks() {
 					index++
 					continue
 				}
-				block := doc.Children[index]
-				if block.Unfilled() {
-					live, stands := block.LiveIndex()
+				block, read := doc.Block(index)
+				if !read {
+					live, stands := doc.LiveIndex(index)
 					if !stands {
 						return fmt.Errorf("%w: block %d of the change stands for none", pmdoc.ErrStandIn, index)
 					}
 					if err := b.fill(live); err != nil {
 						return err
 					}
+					block, _ = doc.Block(index)
 				}
 				if run.Edit == pmdoc.BlockChanged {
 					id := block.ID()
@@ -655,10 +657,10 @@ type sparseLocator struct {
 	finder  *pmdoc.LiveFinder
 	counted *int
 	batch   *sparseBatch
-	doc     *pmdoc.Node
+	doc     *pmdoc.SparseDocument
 }
 
-func (b *sparseBatch) locator(doc *pmdoc.Node) sparseLocator {
+func (b *sparseBatch) locator(doc *pmdoc.SparseDocument) sparseLocator {
 	return sparseLocator{finder: b.finder(doc), counted: new(int), batch: b, doc: doc}
 }
 
@@ -703,7 +705,7 @@ func (l sparseLocator) spelled(r pmdoc.Range, needle string) (pmdoc.Range, pmdoc
 	if err := l.batch.fillRange(l.doc, r); err != nil {
 		return pmdoc.Range{}, pmdoc.Spelling{}, err
 	}
-	at, ok := pmdoc.ContainingTextblock(l.doc, r.From)
+	at, ok := l.doc.ContainingTextblock(r.From)
 	if !ok {
 		return pmdoc.Range{}, pmdoc.Spelling{}, fmt.Errorf("%w: streamed markdown match has no textblock", pmdoc.ErrSchema)
 	}
@@ -734,11 +736,12 @@ func (b *sparseBatch) token() (string, error) {
 	return token, nil
 }
 
-// tokenWithMarks is token with every mark the document's text carries handed to visit in the
-// same pass (pmdoc.StreamDocumentTokenAndMarks), which is how the anchor weigh sums the marks of
-// a document whose blocks the edit did not read.
+// tokenWithMarks is token with every anchor mark the document's text carries (pmdoc.AnchorMark)
+// handed to visit in the same pass (pmdoc.StreamDocumentTokenAndMarks), which is how the anchor
+// weigh sums the marks of a document whose blocks the edit did not read; a run carrying no anchor
+// mark is decoded for nothing.
 func (b *sparseBatch) tokenWithMarks(visit pmdoc.MarkVisitor) (string, error) {
-	token, err := b.schema.StreamDocumentTokenAndMarks(b.txn, b.fragment, nil, nil, visit)
+	token, err := b.schema.StreamDocumentTokenAndMarks(b.txn, b.fragment, nil, nil, pmdoc.AnchorMark, visit)
 	if err != nil {
 		return "", documentSchemaError(err)
 	}
@@ -749,21 +752,22 @@ func (b *sparseBatch) tokenWithMarks(visit pmdoc.MarkVisitor) (string, error) {
 // spliceRead is the block the splice asks for by its index in the document the batch left: a
 // block it wrote, or one it never read, which is read here and counted (pmdoc.Layout.AgentSplice
 // renders a kept block again where the change flipped its list-marker flag).
-func (b *sparseBatch) spliceRead(after *pmdoc.Node) func(index int) (*pmdoc.Node, error) {
+func (b *sparseBatch) spliceRead(after *pmdoc.SparseDocument) func(index int) (*pmdoc.Node, error) {
 	return func(index int) (*pmdoc.Node, error) {
-		if index < 0 || index >= len(after.Children) {
+		if index < 0 || index >= after.Blocks() {
 			return nil, pmdoc.ErrSchema
 		}
-		block := after.Children[index]
-		if block.Unfilled() {
-			live, stands := block.LiveIndex()
-			if !stands {
-				return nil, pmdoc.ErrStandIn
-			}
-			if err := b.fill(live); err != nil {
-				return nil, err
-			}
+		if block, read := after.Block(index); read {
+			return block, nil
 		}
+		live, stands := after.LiveIndex(index)
+		if !stands {
+			return nil, pmdoc.ErrStandIn
+		}
+		if err := b.fill(live); err != nil {
+			return nil, err
+		}
+		block, _ := after.Block(index)
 		return block, nil
 	}
 }

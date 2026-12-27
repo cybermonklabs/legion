@@ -1025,7 +1025,7 @@ func TestRefreshAnchorsClosesRowsBeforeUpdating(t *testing.T) {
 	`, "00000000-0000-4000-8000-000000000005", commentAnchor); err != nil {
 		t.Fatalf("create anchored comment: %v", err)
 	}
-	if err := service.refreshAnchors(context.Background(), tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := service.refreshAnchors(context.Background(), tx, artifactID, pmdoc.WholeDocument(liveTree(t, service, artifactID)), model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("refresh anchors after closing rows: %v", err)
 	}
 

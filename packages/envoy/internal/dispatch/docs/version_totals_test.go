@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The rows that seed a version's totals (seedVersionTotals) store them in this tree, whose versions
@@ -200,6 +201,68 @@ func TestAnAgentEditStoresTheTotalsOfTheRenderingItWrites(t *testing.T) {
 	}
 	if want.Tasks != 2 || want.Checked != 1 || want.Padding == 0 && want.ReadSpanless == 0 && want.ReadWritten == 0 && want.Nodes == 0 {
 		t.Errorf("the measured totals %+v do not count the fixture's two task items, one checked, and its table: the comparison is of nothing", want)
+	}
+}
+
+// A cold agent edit of a rendering whose totals a version stored, which reads only the block it
+// replaces, stores with its version the schema version the whole render of the document it writes
+// needs, though a block it never read holds an element of a later version than every block it
+// read: the totals it carries count the blocks needing each version. It reads nothing whole.
+func TestACarriedTotalsEditStoresTheWholeRendersSchemaVersion(t *testing.T) {
+	t.Parallel()
+	service, artifactID := editCostRoom(t, "Intro paragraph names the work.\n\n:::plan_task{#t1 owner=\"ops\" merges=\"true\"}\nShip the plan.\n:::\n\nTail paragraph closes it.\n")
+	indexSeededVersion(t, service, artifactID)
+	stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+	seedVersionTotals(t, service, artifactID)
+	closeDocumentRoom(t, service, artifactID)
+	var cold, carried bool
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		outcome, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Intro paragraph names", With: "Intro paragraph states"}}, editCostActor, nil)
+		if write := joinedLiveWrite(ctx, artifactID); write != nil && write.pointRendering != nil {
+			cold, carried = write.cold, write.pointRendering.layout.HoldsDocumentTotals()
+		}
+		if err != nil || !outcome.Changed {
+			return fmt.Errorf("the edit answered %v, changed %t", err, outcome.Changed)
+		}
+		_, err = service.SnapshotVersion(ctx, artifactID, editCostActor)
+		return err
+	}); err != nil {
+		t.Fatalf("the edit: %v", err)
+	}
+	if !cold || !carried {
+		t.Fatalf("the edit was cold %t and started from a layout holding carried totals %t; want both", cold, carried)
+	}
+	work, held := readBlockWork(t, service)
+	if !held {
+		t.Fatal("this tree's document service records no block work")
+	}
+	editWorkNoWhole(t, "the edit of a rendering whose totals are stored", work)
+	tree, err := serviceTree(service, artifactID)
+	if err != nil {
+		t.Fatalf("read the edited document: %v", err)
+	}
+	markdown, _, layout, err := pmdoc.RenderWithLayout(tree)
+	if err != nil {
+		t.Fatalf("render the edited document whole: %v", err)
+	}
+	if err := layout.MeasureBlocks(markdown, func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil }); err != nil {
+		t.Fatalf("measure the whole render's blocks: %v", err)
+	}
+	want, err := layout.Since(pmdoc.WholeDocument(tree))
+	if err != nil {
+		t.Fatalf("the whole render's schema version: %v", err)
+	}
+	if read := pmdoc.DocumentSince(&pmdoc.Node{Type: tree.Type, Attrs: tree.Attrs, Children: tree.Children[:1]}); read >= want {
+		t.Fatalf("the block the edit read needs version %d and the whole document %d: the fixture's unread task raises nothing", read, want)
+	}
+	var got int
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select coalesce(`+versions.SchemaVersionOf("v")+`, 0) from artifact_versions v
+		where v.artifact_id = $1 order by v.number desc limit 1`, artifactID).Scan(&got); err != nil {
+		t.Fatalf("read the schema version of the edit's version: %v", err)
+	}
+	if got != want {
+		t.Errorf("the edit's version stores schema version %d; the whole render of its document needs %d", got, want)
 	}
 }
 
@@ -521,4 +584,125 @@ func TestTheBlockIndexBackfillsTheTotalsOfAVersionWrittenBeforeThem(t *testing.T
 	if again := reconcileBlockIndex(t, service, ""); again.Totals != 0 {
 		t.Errorf("the next tick measured the totals of %d documents, want none once every one holds them", again.Totals)
 	}
+}
+
+// An operation that measured the owed index of the rendering it read, then panicked after its
+// change with nothing recorded, leaves its write owing no block index: the write reads the
+// document afresh, and where a version stored the totals of the rendering it reads then, the
+// write's version is indexed in its own request, as the version of such a rendering is, and not
+// left to the block-index reconciliation as an owed index of more blocks than a write indexes.
+func TestAnAbandonedOperationLeavesItsWriteOwingNoIndex(t *testing.T) {
+	t.Parallel()
+	service, artifactID := versionTotalsRoom(t)
+	markdown, totals := measuredTotalsOf(t, service, artifactID)
+	if err := deleteTreeTotals(t, service.store.Pool, artifactID); err != nil {
+		t.Fatalf("clear the stored totals of document %s: %v", artifactID, err)
+	}
+	service.blockIndexBound = 1
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		service.SetAfterSpeculativeMutationForTest(func() { panic("the operation panics after its owed measure") })
+		_, panicked := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Intro paragraph names", With: "Intro paragraph states"}}, editCostActor, nil)
+		service.SetAfterSpeculativeMutationForTest(nil)
+		if panicked == nil || !strings.Contains(panicked.Error(), "document mutation panicked") {
+			return fmt.Errorf("the first operation answered %v, want its panic", panicked)
+		}
+		tx, _ := txFromContext(ctx)
+		storeTotalsRow(t, tx, artifactID, markdown, totals)
+		if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Tail paragraph closes it.", With: "Tail paragraph ends it."}}, editCostActor, nil); err != nil {
+			return fmt.Errorf("the second operation: %w", err)
+		}
+		_, err := service.SnapshotVersion(ctx, artifactID, editCostActor)
+		return err
+	}); err != nil {
+		t.Fatalf("the write whose first operation panicked: %v", err)
+	}
+	if versionTotalsIndexOwed(t, service, artifactID) {
+		t.Error("the write's version left its block index owed: the abandoned operation's owed measure outlived it")
+	}
+}
+
+// The block-index reconciliation that pays the index an agent edit left owed - an edit of a
+// rendering no version stored totals of, past the blocks a write indexes in its own request -
+// measures none of the totals that edit's version stored: it counts no whole render at
+// versionTotalsWholeSite, from a resident room and from the store, and the totals of the version's
+// rendering stay the ones the edit stored. A version whose totals no row holds is measured there
+// once, and its totals are stored.
+func TestTheOwedIndexPassMeasuresNoTotalsTheEditStored(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name              string
+		resident, dropped bool
+	}{
+		{"from the store", false, false},
+		{"from a resident room", true, false},
+		{"from the store, the version's totals dropped", false, true},
+		{"from a resident room, the version's totals dropped", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := versionTotalsRoom(t)
+			if err := deleteTreeTotals(t, service.store.Pool, artifactID); err != nil {
+				t.Fatalf("clear the stored totals of document %s: %v", artifactID, err)
+			}
+			service.blockIndexBound = 1
+			if _, err := editCostApply(service, artifactID, []model.EditOp{{Op: "replace", Find: "Intro paragraph names", With: "Intro paragraph states"}}, nil); err != nil {
+				t.Fatalf("the edit answered %v, want it taken", err)
+			}
+			if !versionTotalsIndexOwed(t, service, artifactID) {
+				t.Fatal("the edit paid its owed block index in its own request, want it left to the reconciliation")
+			}
+			markdown, want := measuredTotalsOf(t, service, artifactID)
+			if row.dropped {
+				if err := deleteTreeTotals(t, service.store.Pool, artifactID); err != nil {
+					t.Fatalf("clear the stored totals of document %s: %v", artifactID, err)
+				}
+			} else if _, stored := storedTotals(t, service, artifactID, markdown); !stored {
+				t.Fatalf("the edit's version stored no totals of its rendering %q", markdown)
+			}
+			if row.resident {
+				readPointLoadRoom(t, service, artifactID)
+			} else {
+				closeDocumentRoom(t, service, artifactID)
+			}
+			service.startBlockWork()
+			if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
+				t.Fatalf("the reconciliation indexed %d documents, want the edited one (%+v)", tick.Documents, tick)
+			}
+			if versionTotalsIndexOwed(t, service, artifactID) {
+				t.Fatal("the block index is still owed after the reconciliation")
+			}
+			work, held := readBlockWork(t, service)
+			if !held {
+				t.Fatal("this tree's document service records no block work")
+			}
+			measures := 0
+			for _, whole := range work.Whole {
+				if whole.Site == versionTotalsWholeSite {
+					measures++
+				}
+			}
+			wantMeasures := 0
+			if row.dropped {
+				wantMeasures = 1
+			}
+			if measures != wantMeasures {
+				t.Errorf("the reconciliation measured the version's totals %d times (%+v), want %d", measures, work.Whole, wantMeasures)
+			}
+			if got, stored := storedTotals(t, service, artifactID, markdown); !stored || !reflect.DeepEqual(got, want) {
+				t.Errorf("after the reconciliation the stored totals are %+v (%t); a measure of the version's rendering sums to %+v", got, stored, want)
+			}
+		})
+	}
+}
+
+func versionTotalsIndexOwed(t *testing.T, service *Service, artifactID string) bool {
+	t.Helper()
+	var owed bool
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select version is null or store_owed_at is not null
+		from document_block_versions where artifact_id = $1
+	`, artifactID).Scan(&owed); err != nil {
+		t.Fatalf("read whether the block index of %s is owed: %v", artifactID, err)
+	}
+	return owed
 }

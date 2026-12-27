@@ -162,7 +162,7 @@ func TestAnAnchorInsideATypedBlockPlacesTheBlocksThere(t *testing.T) {
 				t.Fatalf("%s left the ask holding %q, want %q", test.name, shape, want)
 			}
 			pmdoc.EnsureBlockIDs(next)
-			if err := validateEditedAskBlocks(tree, next); err == nil || !strings.Contains(err.Error(), "holds a paragraph after its options") {
+			if err := validateEditedAskBlocks(pmdoc.WholeDocument(tree), pmdoc.WholeDocument(next)); err == nil || !strings.Contains(err.Error(), "holds a paragraph after its options") {
 				t.Fatalf("the ask check answered %v for %s, want its refusal of the paragraph after the options", err, test.name)
 			}
 		}
@@ -366,13 +366,21 @@ func routeAnswer(tree *pmdoc.Node, op model.EditOp) (*pmdoc.Node, EditOutcome, e
 	if err != nil {
 		return nil, EditOutcome{}, err
 	}
-	pmdoc.EnsureBlockIDs(batch.tree)
+	whole, err := batch.tree.Whole()
+	if err != nil {
+		return nil, EditOutcome{}, err
+	}
+	pmdoc.EnsureBlockIDs(whole)
 	outcome, written, err := batch.outcome(1)
 	if err != nil {
 		return nil, EditOutcome{}, err
 	}
+	valid, err := written.Whole()
+	if err != nil {
+		return nil, EditOutcome{}, err
+	}
 	if outcome.Changed {
-		markdown, offsets, err := documentMarkdownValidWithOffsets(written)
+		markdown, offsets, err := documentMarkdownValidWithOffsets(valid)
 		if err != nil {
 			return nil, EditOutcome{}, err
 		}
@@ -380,7 +388,7 @@ func routeAnswer(tree *pmdoc.Node, op model.EditOp) (*pmdoc.Node, EditOutcome, e
 			return nil, EditOutcome{}, err
 		}
 	}
-	return written.Node(), outcome, nil
+	return valid.Node(), outcome, nil
 }
 
 func blockShape(node *pmdoc.Node) []string {

@@ -111,16 +111,41 @@ func (e *tokenEncoder) node(dst []byte, n *Node) ([]byte, error) {
 }
 
 func (e *tokenEncoder) nodeMarks(dst []byte, marks []Mark) ([]byte, error) {
-	dst = append(dst, `,"marks":[`...)
-	var err error
 	e.marks, e.markRanges = e.marks[:0], e.markRanges[:0]
 	for _, mark := range marks {
-		start := len(e.marks)
-		if e.marks, err = e.mark(e.marks, mark); err != nil {
+		start := len(e.entries)
+		e.entries = mark.Attrs.appendEntries(e.entries, mark.Type, tokenAttrsOnly)
+		if err := e.encodeMark(mark.Type, start); err != nil {
 			return dst, err
 		}
-		e.markRanges = append(e.markRanges, tokenRange{start: start, end: len(e.marks)})
 	}
+	return e.writeMarks(dst), nil
+}
+
+// encodeMark appends to the encoder's marks the encoding of one mark of type typ, whose attribute
+// entries stand in its entries from start, and the range that encoding takes.
+func (e *tokenEncoder) encodeMark(typ string, start int) error {
+	from := len(e.marks)
+	e.marks = append(e.marks, `{"type":`...)
+	e.marks = appendTokenString(e.marks, typ)
+	e.filterEntries(start, func(entry attrEntry) bool {
+		return entry.kind != tokenBoxed || entry.value != nil
+	})
+	if len(e.entries) > start {
+		e.marks = append(e.marks, `,"attrs":`...)
+		var err error
+		if e.marks, err = e.object(e.marks, start); err != nil {
+			return err
+		}
+	}
+	e.marks = append(e.marks, '}')
+	e.markRanges = append(e.markRanges, tokenRange{start: from, end: len(e.marks)})
+	return nil
+}
+
+// writeMarks writes the marks encodeMark encoded, in the order of their encodings.
+func (e *tokenEncoder) writeMarks(dst []byte) []byte {
+	dst = append(dst, `,"marks":[`...)
 	slices.SortFunc(e.markRanges, func(left, right tokenRange) int {
 		return bytes.Compare(e.marks[left.start:left.end], e.marks[right.start:right.end])
 	})
@@ -130,25 +155,7 @@ func (e *tokenEncoder) nodeMarks(dst []byte, marks []Mark) ([]byte, error) {
 		}
 		dst = append(dst, e.marks[encoded.start:encoded.end]...)
 	}
-	return append(dst, ']'), nil
-}
-
-func (e *tokenEncoder) mark(dst []byte, mark Mark) ([]byte, error) {
-	dst = append(dst, `{"type":`...)
-	dst = appendTokenString(dst, mark.Type)
-	start := len(e.entries)
-	e.entries = mark.Attrs.appendEntries(e.entries, mark.Type, tokenAttrsOnly)
-	e.filterEntries(start, func(entry attrEntry) bool {
-		return entry.kind != tokenBoxed || entry.value != nil
-	})
-	if len(e.entries) > start {
-		dst = append(dst, `,"attrs":`...)
-		var err error
-		if dst, err = e.object(dst, start); err != nil {
-			return dst, err
-		}
-	}
-	return append(dst, '}'), nil
+	return append(dst, ']')
 }
 
 func (e *tokenEncoder) pushNodeEntries(nodeType string, attrs Attrs) (start int) {

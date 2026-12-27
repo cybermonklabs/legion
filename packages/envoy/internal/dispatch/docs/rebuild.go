@@ -143,21 +143,22 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if err == nil {
 			prior = latestTree
 		}
-		checks := checkBlockNodes(tree)
-		introduced := introducedCIChecks(checks, prior)
+		written, held := pmdoc.WholeDocument(tree), pmdoc.WholeDocument(prior)
+		checks := checkBlockNodes(written)
+		introduced := introducedCIChecks(checks, held)
 		if err := refuseCICheckText(introduced); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
-		if err := refuseCheckBranches(checks, prior); err != nil {
+		if err := refuseCheckBranches(checks, held); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
-		if err := refuseBlockPointers(ctx, tx, artifactID, tree, prior, offsets); err != nil {
+		if err := refuseBlockPointers(ctx, tx, artifactID, written, held, offsets); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 		if err := refuseCICheckBlocks(ctx, tx, artifactID, introduced); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
-		if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, tree, prior); err != nil {
+		if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, written, held); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 	}
@@ -190,7 +191,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	written, err := s.writeVersionTx(ctx, tx, artifactID, renderedTree{tree: tree, markdown: canonical, offsets: offsets, tasks: tasks, schema: schema, state: seedState}, actor, &versionWrite{
+	written, err := s.writeVersionTx(ctx, tx, artifactID, renderedTree{tree: pmdoc.WholeDocument(tree), markdown: canonical, offsets: offsets, tasks: tasks, schema: schema, state: seedState}, actor, &versionWrite{
 		authors: actorSlice(capture.authors),
 		capture: &capture,
 	})

@@ -217,12 +217,16 @@ func readingOutline(blocks []*pmdoc.Node) string {
 	return strings.Join(parts, " | ")
 }
 
-func readingAnswer(tree *pmdoc.Node, err error) string {
+func readingAnswer(tree *pmdoc.SparseDocument, err error) string {
 	var doesNotFit *ErrInsertDoesNotFit
 	var invalid *ErrInvalidOp
 	switch {
 	case err == nil:
-		return readingOutline(tree.Children)
+		whole, err := tree.Whole()
+		if err != nil {
+			return err.Error()
+		}
+		return readingOutline(whole.Children)
 	case errors.As(err, &doesNotFit):
 		return "INSERT_DOES_NOT_FIT"
 	case errors.As(err, &invalid):
@@ -630,7 +634,7 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 				}
 				again, refused := applyOperations(tree, ops)
 				if refused == nil {
-					refused = validateEditedAskBlocks(tree, again.tree)
+					refused = validateEditedAskBlocks(pmdoc.WholeDocument(tree), again.tree)
 				}
 				if refused != nil {
 					t.Errorf("the refusal names %s: %q, and the edit sent again on it is refused: %v", anchor[1], "block:"+anchor[2], refused)
@@ -1358,7 +1362,7 @@ func TestADeleteKeepsABlockAnEarlierMoveLandedInsideItsTypedBlock(t *testing.T) 
 		t.Fatalf("move, then delete = %v, want both applied", err)
 	}
 	want := strings.Replace(before, requirement, "", 1)
-	if markdown, err := renderTree(batch.tree); err != nil || markdown != want {
+	if markdown, err := renderTree(wholeTree(t, batch.tree)); err != nil || markdown != want {
 		t.Fatalf("after the move and the delete = %q, %v; want %q", markdown, err, want)
 	}
 }

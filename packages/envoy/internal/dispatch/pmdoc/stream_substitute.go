@@ -81,11 +81,17 @@ func (v elementView) id() string {
 // changed or inserted run's taken from blocks, and a deleted run's left out. The positions it
 // reports are the new document's, counted as the position walk counts them, and the only nodes it
 // holds are the ones the change brought: no block of the live document is read.
+//
+// With no fragment it walks held, nodes its caller holds, from the position start, reporting the
+// events a walk of the same blocks streamed from a live document reports: a whole tree a finder
+// matches its quotes in is read by the same walk a live document is.
 type blockWalk struct {
 	fragment *crdt.YXmlFragment
 	// runs and blocks are the change, as NewSubstitutedFinder takes it.
 	runs   []BlockRun
 	blocks []*Node
+	held   []*Node
+	start  int
 
 	// enterElement and leaveElement bracket each element with its ProseMirror range, as liveWalk's
 	// do. openTextNode, textChunk and closeTextNode bracket each text node, with the inline markup
@@ -116,6 +122,10 @@ type blockWalk struct {
 // run walks the document and answers the first refusal a read, the change or a hook gave.
 func (w *blockWalk) run() error {
 	w.live = &liveWalk{intoLeaves: w.intoLeaves}
+	if w.fragment == nil {
+		w.live.pos = w.start
+		return w.insert(w.held)
+	}
 	if w.enterElement != nil {
 		w.live.enterElement = func(e *crdt.YXmlElement, pos int) error { return w.enter(elementView{live: e}, pos) }
 	}

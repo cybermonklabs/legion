@@ -228,7 +228,7 @@ func boundWholeVersionIndex(ctx context.Context, tx pgx.Tx) (end func() error, e
 	}, nil
 }
 
-func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
+func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.SparseDocument, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	return s.indexVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, &renderedTree{tree: tree}, false, settled, publicationSeq)
 }
 
@@ -250,10 +250,10 @@ func (s *Service) indexVersion(ctx context.Context, tx pgx.Tx, artifactID string
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	var tree *pmdoc.Node
+	var sparse *pmdoc.SparseDocument
 	var recorded *pmdoc.Layout
 	if rendered != nil {
-		tree, recorded = rendered.tree, rendered.layout
+		sparse, recorded = rendered.tree, rendered.layout
 	}
 	// The document's own edges, read here because the derived scan stands on them: they say
 	// whether the blocks the index names hold every mention the document cites. The
@@ -268,8 +268,8 @@ func (s *Service) indexVersion(ctx context.Context, tx pgx.Tx, artifactID string
 	if rendered != nil {
 		offsets = rendered.offsets
 	}
-	pointers := blockPointers(blocks, tree)
-	tree, err = s.versionTree(ctx, artifactID, markdown, blocks, tree, offsets, recorded)
+	pointers := blockPointers(blocks, sparse)
+	tree, err := s.versionTree(ctx, artifactID, markdown, blocks, sparse, offsets, recorded)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -399,13 +399,13 @@ func scannedBlocks(markdown string, blocks []pmdoc.BlockOffset, scan []int) scan
 	return read
 }
 
-func blockPointers(blocks []pmdoc.BlockOffset, tree *pmdoc.Node) []refs.Pointer {
+func blockPointers(blocks []pmdoc.BlockOffset, tree *pmdoc.SparseDocument) []refs.Pointer {
 	if len(blocks) == 0 || !pmdoc.HasLinkKinds() {
 		return nil
 	}
 	var found []pmdoc.BlockPointer
-	if tree != nil && !holdsUnreadBlock(tree) {
-		found = pmdoc.BlockPointers(tree)
+	if whole, err := tree.Whole(); err == nil && whole != nil {
+		found = pmdoc.BlockPointers(whole)
 	} else {
 		found = blockPointersOfBlocks(blocks)
 	}
@@ -418,8 +418,9 @@ func blockPointers(blocks []pmdoc.BlockOffset, tree *pmdoc.Node) []refs.Pointer 
 
 // versionTree supplies the typed-node pass's inputs. A sparse version takes the layout's
 // immutable facts, including ask wording for copied-answer matching, without reading live blocks.
-// A rendering with no layout reads the top-level holders the edit left unread instead.
-func (s *Service) versionTree(ctx context.Context, artifactID, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) (*pmdoc.Node, error) {
+// A rendering with no layout reads the top-level holders the edit left unread instead
+// (typedHolders).
+func (s *Service) versionTree(ctx context.Context, artifactID, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.SparseDocument, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) (*pmdoc.Node, error) {
 	if tree == nil {
 		// blockPointers reads block[] links straight from blocks when tree is nil
 		// (blockPointersOfBlocks), so a version with no tree parses markdown only
@@ -435,8 +436,12 @@ func (s *Service) versionTree(ctx context.Context, artifactID, markdown string, 
 		}
 		return read, nil
 	}
-	if !holdsUnreadBlock(tree) || !refs.HoldsTypedBlocks(blocks) {
-		return tree, nil
+	whole, err := tree.Whole()
+	if err == nil {
+		return whole, nil
+	}
+	if !refs.HoldsTypedBlocks(blocks) {
+		return typedHolders(tree, nil), nil
 	}
 	if facts, measured := layout.TypedFactsTree(); measured {
 		return facts, nil
@@ -448,26 +453,35 @@ func (s *Service) versionTree(ctx context.Context, artifactID, markdown string, 
 		if offset.Type != "decision" && offset.Type != "reading" && !pmdoc.TypeWaitsOnPerson(offset.Type) {
 			continue
 		}
-		if top < 0 || top >= len(tree.Children) {
+		if top < 0 || top >= tree.Blocks() {
 			return nil, fmt.Errorf("%w: a typed block's offset names no top-level block", pmdoc.ErrStandIn)
 		}
-		if tree.Children[top].Unfilled() {
+		if _, read := tree.Block(top); !read {
 			unread[top] = struct{}{}
 		}
 	}
-	if len(unread) == 0 {
-		return tree, nil
+	var read map[int]*pmdoc.Node
+	if len(unread) > 0 {
+		if read, err = s.readTopLevelBlocks(ctx, joinedLiveWrite(ctx, artifactID), tree, unread); err != nil {
+			return nil, err
+		}
 	}
-	read, err := s.readTopLevelBlocks(ctx, joinedLiveWrite(ctx, artifactID), tree, unread)
-	if err != nil {
-		return nil, err
+	return typedHolders(tree, read), nil
+}
+
+// typedHolders is a tree for the typed-node pass alone, as pmdoc.Layout.TypedFactsTree is: the
+// top-level blocks of tree the edit read and those of read, in document order. It leaves out each
+// block neither holds, which holds no typed block (versionTree reads each one that does).
+func typedHolders(tree *pmdoc.SparseDocument, read map[int]*pmdoc.Node) *pmdoc.Node {
+	holders := &pmdoc.Node{Type: "doc", Children: make([]*pmdoc.Node, 0, tree.Blocks())}
+	for index := range tree.Blocks() {
+		if block, held := tree.Block(index); held {
+			holders.Children = append(holders.Children, block)
+		} else if block := read[index]; block != nil {
+			holders.Children = append(holders.Children, block)
+		}
 	}
-	owned := *tree
-	owned.Children = slices.Clone(tree.Children)
-	for index, block := range read {
-		owned.Children[index] = block
-	}
-	return &owned, nil
+	return holders
 }
 
 // blockPointersOfBlocks is what pmdoc.BlockPointers lists over the tree a version was rendered

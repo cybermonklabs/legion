@@ -56,11 +56,11 @@ func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDo
 // does, and judges a `minutes` value by its block's place in the whole document it stores
 // (heldMinutes): where a written block holds such an element or such a value, it reads the held
 // document once (heldInFragment), and otherwise reads no block it does not write.
-func UpdateDocumentBlocks(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, runs []BlockRun) error {
-	if err := updateShape(txn, frag, want.doc); err != nil {
+func UpdateDocumentBlocks(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidSparseDocument, runs []BlockRun) error {
+	if err := updateShape(txn, frag, want.valid.doc); err != nil {
 		return err
 	}
-	children := want.doc.Children
+	children := want.valid.doc.Children
 	held := 0
 	frag.EachChild(func(int, crdt.XMLNode) bool {
 		held++

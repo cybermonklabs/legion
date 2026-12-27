@@ -127,7 +127,7 @@ func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 	parts["transaction reader"] += sliceBytesForTest(l.readerRefused) + sliceBytesForTest(l.readerErrors)
 	partial := 0
 	if l.partial != nil {
-		partial = int(unsafe.Sizeof(*l.partial)) + sliceBytesForTest(l.partial.totals.UncreatableElements) +
+		partial = int(unsafe.Sizeof(*l.partial)) + sliceBytesForTest(l.partial.totals.UncreatableElements) + sliceBytesForTest(l.partial.totals.Since) +
 			len(l.partial.blocks)*int(unsafe.Sizeof(0)+unsafe.Sizeof(measuredBlock{})) + sliceBytesForTest(l.partial.rerendered)
 	}
 	parts["partial records"] = partial

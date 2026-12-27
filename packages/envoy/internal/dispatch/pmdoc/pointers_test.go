@@ -389,7 +389,7 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			calls = 0
-			err := CheckBlockPointers(test.tree, test.prior, resolve)
+			err := CheckBlockPointers(sparseDocument(test.tree), sparseDocument(test.prior), resolve)
 			if calls > 1 {
 				t.Fatalf("CheckBlockPointers looked its targets up %d times, want at most once", calls)
 			}
@@ -421,10 +421,10 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 		}
 		return BlockWriting{Document: "CORE/handbook-md"}, found, nil
 	}
-	if err := CheckBlockPointers(claim(handbook), nil, project); err != nil {
+	if err := CheckBlockPointers(WholeDocument(claim(handbook)), nil, project); err != nil {
 		t.Fatalf("a project document pointing at a requirement of its own = %v, want accepted", err)
 	}
-	outside := CheckBlockPointers(claim(requirement), nil, project)
+	outside := CheckBlockPointers(WholeDocument(claim(requirement)), nil, project)
 	if !errors.Is(outside, ErrBlockPointer) {
 		t.Fatalf("a project document pointing outside itself = %v, want refused", outside)
 	}
@@ -441,12 +441,12 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 			text.TargetID(pointers[0].Target): {Types: []string{"requirement", "callout"}, Document: "CORE-1/spec", Issue: "CORE-1"},
 		}, nil
 	}
-	if err := CheckBlockPointers(claim(requirement), nil, shared); !errors.Is(err, ErrBlockPointer) {
+	if err := CheckBlockPointers(WholeDocument(claim(requirement)), nil, shared); !errors.Is(err, ErrBlockPointer) {
 		t.Fatalf("a target holding a requirement and a callout = %v, want refused", err)
 	}
 	// A pointer with no targets points at any block, so nothing is looked up for it.
 	useTestBlockSchema(t, anyBlock)
-	if err := CheckBlockPointers(claim(callout), nil, func([]BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
+	if err := CheckBlockPointers(WholeDocument(claim(callout)), nil, func([]BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 		return BlockWriting{}, nil, errors.New("looked up a pointer with no targets")
 	}); err != nil {
 		t.Fatalf("a pointer with no targets = %v, want accepted", err)
@@ -512,7 +512,7 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = CheckBlockPointers(tree, nil, func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
+			err = CheckBlockPointers(WholeDocument(tree), nil, func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 				target := BlockTarget{
 					Types: []string{"plan_task"}, Document: c.target + "/spec",
 					Issue: c.target, InIssueTree: c.inIssueTree,

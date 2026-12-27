@@ -18,12 +18,14 @@ package docs
 //	  "outcome_changed": true, "outcome_token": "<EditOutcome.Token>",
 //	  "outcome_token_json": "<the post-edit tree's TokenJSON bytes>",
 //	  "read_back": {"applied": 1, "unchanged": [], "written": "...", "added_ask_blocks": []},
-//	  "tasks_done": 1, "tasks_total": 2, "tasks_version": 2
+//	  "tasks_done": 1, "tasks_total": 2, "tasks_version": 2,
+//	  "lost_ops": null, "blocks": null, "tuples": null, "broken": null
 //	}
 //
 // The task columns are the issue's stored task progress after the edit, read for a shape that is
 // its issue's primary document, the one document whose version writes that progress
-// (RecordTaskProgress), and null for every other shape.
+// (RecordTaskProgress), and null for every other shape. The lost_ops, blocks, tuples and broken
+// columns are the generated replay's (edit_replay_generated_test.go), null in every row of this one.
 //
 // The ids: each shape is seeded through pmdoc.ParseWithBlockIDs with a generator of its own that
 // mints `seed-%08d` from 1, so both trees seed the same ids; the edits mint from
@@ -85,6 +87,10 @@ type replayRow struct {
 	TasksDone        *int            `json:"tasks_done"`
 	TasksTotal       *int            `json:"tasks_total"`
 	TasksVersion     *int            `json:"tasks_version"`
+	LostOps          json.RawMessage `json:"lost_ops"`
+	Blocks           json.RawMessage `json:"blocks"`
+	Tuples           json.RawMessage `json:"tuples"`
+	Broken           []string        `json:"broken"`
 }
 
 // replayReadBack is the read-back column: what ApplyOps answered beside its token.

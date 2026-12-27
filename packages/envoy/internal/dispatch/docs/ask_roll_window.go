@@ -117,11 +117,11 @@ func answersLeftTheMarkdown() int {
 }
 
 // kept for one release: stored-ask-state
-func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool {
+func keptAskState(schema pmdoc.SchemaContext, ask model.Ask, copied string) func(*pmdoc.Node) bool {
 	if ask.State == asks.StateOpen {
 		ask.State = ""
 	}
-	return rollWindowAskWrite(ask, copied, false)
+	return rollWindowAskWrite(schema, ask, copied, false)
 }
 
 // kept for one release: stored-ask-state
@@ -179,31 +179,31 @@ func shownAsks(ctx context.Context, tx pgx.Tx, twoBuilds bool, read blockAsks) (
 	return func(ask model.Ask) model.Ask { return keptFromItsNode(ask, nodes) }, nil
 }
 
-func fleetAskAttributes(twoBuilds bool, ask model.Ask, copied string) func(*pmdoc.Node) bool {
+func fleetAskAttributes(schema pmdoc.SchemaContext, twoBuilds bool, ask model.Ask, copied string) func(*pmdoc.Node) bool {
 	// kept for one release: roll-window-attributes
 	if twoBuilds {
-		return rollWindowAskAttributes(true, ask, copied)
+		return rollWindowAskAttributes(schema, true, ask, copied)
 	}
 	// kept for one release: stored-ask-state
-	return keptAskState(ask, copied)
+	return keptAskState(schema, ask, copied)
 }
 
 // kept for one release: roll-window-attributes
-func rollWindowAskAttributes(twoBuilds bool, ask model.Ask, copied string) func(*pmdoc.Node) bool {
+func rollWindowAskAttributes(schema pmdoc.SchemaContext, twoBuilds bool, ask model.Ask, copied string) func(*pmdoc.Node) bool {
 	if !twoBuilds {
 		return nil
 	}
-	return rollWindowAskWrite(ask, copied, true)
+	return rollWindowAskWrite(schema, ask, copied, true)
 }
 
 // kept for one release: roll-window-attributes
-func rollWindowAskAttributesWithheld(ask model.Ask, copied string) func(*pmdoc.Node) bool {
-	return rollWindowAskWrite(ask, copied, false)
+func rollWindowAskAttributesWithheld(schema pmdoc.SchemaContext, ask model.Ask, copied string) func(*pmdoc.Node) bool {
+	return rollWindowAskWrite(schema, ask, copied, false)
 }
 
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
-func rollWindowAskWrite(ask model.Ask, copied string, words bool) func(*pmdoc.Node) bool {
+func rollWindowAskWrite(schema pmdoc.SchemaContext, ask model.Ask, copied string, words bool) func(*pmdoc.Node) bool {
 	var desired pmdoc.BlockValues
 	view := pmdoc.AskOfValues(&desired)
 	if ask.State != "" {
@@ -229,7 +229,7 @@ func rollWindowAskWrite(ask model.Ask, copied string, words bool) func(*pmdoc.No
 	}
 	return func(node *pmdoc.Node) bool {
 		changed := false
-		for _, name := range pmdoc.ServerAttributesInMarkdown(node.Type) {
+		for _, name := range schema.ServerAttributesInMarkdown(node.Type) {
 			want, wanted := desired[name]
 			got, held := node.Attrs.Block[name]
 			if !wanted {
@@ -308,15 +308,17 @@ func withoutIndexes[T any](items []T, dropped map[int]bool) []T {
 	return kept
 }
 
-func withoutStoredAskAttributes(node *pmdoc.Node) bool {
-	changed := false
-	for _, name := range pmdoc.ServerAttributesInMarkdown(node.Type) {
-		if _, held := node.Attrs.Block[name]; held {
-			delete(node.Attrs.Block, name)
-			changed = true
+func withoutStoredAskAttributes(schema pmdoc.SchemaContext) func(*pmdoc.Node) bool {
+	return func(node *pmdoc.Node) bool {
+		changed := false
+		for _, name := range schema.ServerAttributesInMarkdown(node.Type) {
+			if _, held := node.Attrs.Block[name]; held {
+				delete(node.Attrs.Block, name)
+				changed = true
+			}
 		}
+		return changed
 	}
-	return changed
 }
 
 // kept for one release: stored-ask-state
@@ -331,8 +333,8 @@ func holdsKeptAskAttribute(node *pmdoc.Node) bool {
 }
 
 // kept for one release: stored-ask-state
-func askBlocksWithAnAsk(ctx context.Context, tx pgx.Tx, document string, tree *pmdoc.Node) (map[string]bool, error) {
-	blocks, _ := readableAskBlocks(tree)
+func askBlocksWithAnAsk(ctx context.Context, tx pgx.Tx, document string, schema pmdoc.SchemaContext, tree *pmdoc.Node) (map[string]bool, error) {
+	blocks, _ := readableAskBlocks(schema, tree)
 	read, err := readBlockAsks(ctx, tx, document, nil, blocks, readCopiedAskSources)
 	if err != nil {
 		return nil, err
@@ -347,15 +349,15 @@ func askBlocksWithAnAsk(ctx context.Context, tx pgx.Tx, document string, tree *p
 	return withAsk, nil
 }
 
-func askReadableWrite(twoBuilds bool, ask model.Ask, copied string) func(*pmdoc.Node) bool {
+func askReadableWrite(schema pmdoc.SchemaContext, twoBuilds bool, ask model.Ask, copied string) func(*pmdoc.Node) bool {
 	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
-	return askReadableWith(fleetAskAttributes(twoBuilds, ask, copied))
+	return askReadableWith(fleetAskAttributes(schema, twoBuilds, ask, copied))
 }
 
 // kept for one release: roll-window-attributes
-func askReadableWriteWithheld(ask model.Ask, copied string) func(*pmdoc.Node) bool {
-	return askReadableWith(rollWindowAskAttributesWithheld(ask, copied))
+func askReadableWriteWithheld(schema pmdoc.SchemaContext, ask model.Ask, copied string) func(*pmdoc.Node) bool {
+	return askReadableWith(rollWindowAskAttributesWithheld(schema, ask, copied))
 }
 
 func askReadableWith(keep func(*pmdoc.Node) bool) func(*pmdoc.Node) bool {

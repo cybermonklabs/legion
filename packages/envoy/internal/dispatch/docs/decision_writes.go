@@ -43,7 +43,7 @@ func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error
 					return fmt.Errorf("the decisions document of %s is outside the Proof schema, so the decisions step cannot read its sections", r.issue)
 				}
 				// kept for one release: stored-ask-state
-				withAsk, err := reads.withAsk(tree)
+				withAsk, err := reads.withAsk(current.SchemaContext(), tree)
 				if err != nil {
 					return err
 				}
@@ -62,7 +62,7 @@ func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error
 						return false
 					}
 					live.Children = next.Children
-					withoutAsklessAskAttributes(live, withAsk)
+					withoutAsklessAskAttributes(current.SchemaContext(), live, withAsk)
 					return true
 				})
 				return err
@@ -145,7 +145,7 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 				return fmt.Errorf("the spec of %s is outside the Proof schema, so the decisions step cannot write into it", r.issue)
 			}
 			// kept for one release: stored-ask-state
-			withAsk, err := reads.withAsk(current.Node())
+			withAsk, err := reads.withAsk(current.SchemaContext(), current.Node())
 			if err != nil {
 				return err
 			}
@@ -157,7 +157,7 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 						return false
 					}
 				}
-				changed := r.writePresent(r.spec.id, live, r.present[r.spec.id], withAsk)
+				changed := r.writePresent(current.SchemaContext(), r.spec.id, live, r.present[r.spec.id], withAsk)
 				pointerLine, headingAdded = "", false
 				if len(added) > 0 {
 					headingAdded = !hasDecisionsPart(live)
@@ -219,12 +219,13 @@ func (r *issueRestore) creditSectionAuthors(ctx context.Context, document string
 }
 
 // kept for one release: decisions-step
-func (r *issueRestore) writePresent(document string, live *pmdoc.Node, edits *presentEdits, withAsk map[string]bool) bool {
+func (r *issueRestore) writePresent(schema pmdoc.SchemaContext, document string, live *pmdoc.Node, edits *presentEdits, withAsk map[string]bool) bool {
 	changed := false
 	added := map[string][]string{}
 	written := map[string]bool{}
+	stored := withoutStoredAskAttributes(schema)
 	pmdoc.Walk(live, func(node *pmdoc.Node) bool {
-		if !pmdoc.TypeWaitsOnPerson(node.Type) {
+		if !schema.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		id := node.ID()
@@ -251,7 +252,7 @@ func (r *issueRestore) writePresent(document string, live *pmdoc.Node, edits *pr
 				changed = true
 			}
 		}
-		strip := withoutStoredAskAttributes
+		strip := stored
 		// kept for one release: stored-ask-state
 		if withAsk[id] {
 			strip = withoutUnkeptAskAttributes
@@ -267,17 +268,18 @@ func (r *issueRestore) writePresent(document string, live *pmdoc.Node, edits *pr
 }
 
 // kept for one release: decisions-step
-func withoutAsklessAskAttributes(tree *pmdoc.Node, withAsk map[string]bool) bool {
+func withoutAsklessAskAttributes(schema pmdoc.SchemaContext, tree *pmdoc.Node, withAsk map[string]bool) bool {
 	changed := false
+	stored := withoutStoredAskAttributes(schema)
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if !pmdoc.TypeWaitsOnPerson(node.Type) {
+		if !schema.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		// kept for one release: stored-ask-state
 		if withAsk[node.ID()] {
 			return true
 		}
-		if withoutStoredAskAttributes(node) {
+		if stored(node) {
 			changed = true
 		}
 		return true
@@ -319,12 +321,12 @@ func (r *issueRestore) writePresentDocuments(ctx context.Context) error {
 					return fmt.Errorf("%s is outside the Proof schema, so the decisions step cannot write into it", document.address)
 				}
 				// kept for one release: stored-ask-state
-				withAsk, err := reads.withAsk(current.Node())
+				withAsk, err := reads.withAsk(current.SchemaContext(), current.Node())
 				if err != nil {
 					return err
 				}
 				_, err = rewriteInTransaction(joinedLiveWrite(ctx, id), txn, func(live *pmdoc.Node) bool {
-					return r.writePresent(id, live, edits, withAsk)
+					return r.writePresent(current.SchemaContext(), id, live, edits, withAsk)
 				})
 				return err
 			})
@@ -385,6 +387,10 @@ func withDecisionsPartBlocks(children, blocks []*pmdoc.Node, pointer func(*pmdoc
 
 // kept for one release: decisions-step
 func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBlock, nodes map[string]askNodeAnswer) (*pmdoc.Node, error) {
+	schema, err := schemaContextOf(ctx)
+	if err != nil {
+		return nil, err
+	}
 	decided := model.NewAskEditPrevious(restore.row)
 	attrs := pmdoc.Attrs{BlockID: pmdoc.Some(restore.id)}
 	values := pmdoc.AskOfValues(&attrs.Block)
@@ -405,7 +411,7 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 	readings = append(slices.Clone(readings), restore.readings...)
 	kept := func(block *pmdoc.Node) *pmdoc.Node {
 		// kept for one release: stored-ask-state
-		keptAskState(onItsNode(restore.row, nodes), "")(block)
+		keptAskState(schema, onItsNode(restore.row, nodes), "")(block)
 		return block
 	}
 	source := restore.held
@@ -585,6 +591,10 @@ func (r *issueRestore) blockPointer(address string) (string, bool) {
 
 // kept for one release: decisions-step
 func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock) (*pmdoc.Node, error) {
+	schema, err := schemaContextOf(ctx)
+	if err != nil {
+		return nil, err
+	}
 	attrs := restore.moved.Attrs
 	attrs.Block = maps.Clone(attrs.Block)
 	attrs.BlockID = pmdoc.Some(restore.id)
@@ -602,7 +612,7 @@ func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock)
 		restore.shape = restoredShape{added: pointers}
 	}
 	// kept for one release: stored-ask-state
-	blocks, _ := readableAskBlocks(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}})
+	blocks, _ := readableAskBlocks(schema, &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}})
 	read, err := readBlockAsks(ctx, r.tx, r.spec.id, nil, blocks, readCopiedAskSources)
 	if err != nil {
 		return nil, err
@@ -616,12 +626,12 @@ func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock)
 		if err != nil {
 			return nil, err
 		}
-		keptAskState(keptFromItsNode(source.ask, nodes), source.document)(node)
+		keptAskState(schema, keptFromItsNode(source.ask, nodes), source.document)(node)
 	// kept for one release: stored-ask-state
 	case indexed:
 		withoutUnkeptAskAttributes(node)
 	default:
-		withoutStoredAskAttributes(node)
+		withoutStoredAskAttributes(schema)(node)
 	}
 	return movedAskBlock(node, restore)
 }

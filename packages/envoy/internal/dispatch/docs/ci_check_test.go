@@ -67,7 +67,7 @@ func settleBrowserWrite(t *testing.T, service *Service, artifactID string) {
 func liveCIChecks(t *testing.T, service *Service, artifactID string) map[string]string {
 	t.Helper()
 	checks := map[string]string{}
-	for _, node := range checkBlockNodes(liveTree(t, service, artifactID)) {
+	for _, node := range checkBlockNodes(pmdoc.WholeDocument(liveTree(t, service, artifactID))) {
 		check := CheckBlockOf(node)
 		checks[check.BlockID] = check.CICheck
 	}
@@ -151,7 +151,7 @@ func TestACICheckRepairLandsOnlyOnTheCheckItJudged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse the settled document: %v", err)
 	}
-	judged := CheckAttributesOf(checkBlockNodes(read)[0])
+	judged := CheckAttributesOf(checkBlockNodes(pmdoc.WholeDocument(read))[0])
 	reconciled := settlementReconciliation{repairs: []blockRepair{{blockID: "c1", blockType: "check", set: deleteJudgedCICheck(judged)}}}
 
 	for _, test := range []struct {
@@ -192,7 +192,7 @@ func TestAChangeOfACheckMarkAloneDoesNotJudgeTheChecksCICheckAgain(t *testing.T)
 		if err != nil {
 			t.Fatalf("parse the write adding %s: %v", marks, err)
 		}
-		introduced := introducedCIChecks(checkBlockNodes(tree), prior)
+		introduced := introducedCIChecks(checkBlockNodes(pmdoc.WholeDocument(tree)), pmdoc.WholeDocument(prior))
 		if len(introduced) != 0 {
 			t.Errorf("a write that adds %s to a check left breaking a rule introduces %v, want no block", marks, introduced)
 		}
@@ -205,7 +205,7 @@ func TestAChangeOfACheckMarkAloneDoesNotJudgeTheChecksCICheckAgain(t *testing.T)
 		t.Fatalf("parse the write changing the run: %v", err)
 	}
 	var invalid *ErrInvalidCICheck
-	if err := refuseCICheckText(introducedCIChecks(checkBlockNodes(tree), prior)); !errors.As(err, &invalid) || invalid.BlockID != "c1" {
+	if err := refuseCICheckText(introducedCIChecks(checkBlockNodes(pmdoc.WholeDocument(tree)), pmdoc.WholeDocument(prior))); !errors.As(err, &invalid) || invalid.BlockID != "c1" {
 		t.Errorf("a write that changes the run of a check left breaking a rule = %v, want ErrInvalidCICheck naming c1", err)
 	}
 }
@@ -235,7 +235,7 @@ func TestRepositoryApplicabilityForOrdinaryChecks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = refuseCICheckText(introducedCIChecks(checkBlockNodes(tree), nil))
+			err = refuseCICheckText(introducedCIChecks(checkBlockNodes(pmdoc.WholeDocument(tree)), nil))
 			if test.invalid == "" {
 				if err != nil {
 					t.Fatalf("valid applicability refused: %v", err)
@@ -275,7 +275,7 @@ func TestRepositoryApplicabilityForOrdinaryChecks(t *testing.T) {
 	}, "\n"), model.Actor{Kind: "user", ID: "bob"})
 	settleBrowserWrite(t, service, document)
 	checks := map[string]CheckAttributes{}
-	for _, node := range checkBlockNodes(liveTree(t, service, document)) {
+	for _, node := range checkBlockNodes(pmdoc.WholeDocument(liveTree(t, service, document))) {
 		checks[node.ID()] = CheckAttributesOf(node)
 	}
 	for _, id := range []string{"ordinary", "ci", "broken-ci"} {
@@ -319,7 +319,7 @@ func TestAWriteThatIntroducesACICheckNamingCIOKIsRefused(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse a check naming %q: %v", test.ciCheck, err)
 		}
-		err = refuseCICheckText(introducedCIChecks(checkBlockNodes(tree), nil))
+		err = refuseCICheckText(introducedCIChecks(checkBlockNodes(pmdoc.WholeDocument(tree)), nil))
 		if !test.refused {
 			if err != nil {
 				t.Errorf("a check naming %q = %v, want it taken", test.ciCheck, err)
@@ -340,21 +340,21 @@ func TestAWriteThatIntroducesACICheckNamingCIOKIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse the write: %v", err)
 	}
-	if err := refuseCICheckText(introducedCIChecks(checkBlockNodes(edited), prior)); err != nil {
+	if err := refuseCICheckText(introducedCIChecks(checkBlockNodes(pmdoc.WholeDocument(edited)), pmdoc.WholeDocument(prior))); err != nil {
 		t.Errorf("an edit beside a ci-ok check the document held = %v, want it taken", err)
 	}
 	reworded, err := pmdoc.Parse(ciCheckOf("c1", `negative_control="Break a unit test." ci_check="ci-ok"`))
 	if err != nil {
 		t.Fatalf("parse the write changing the negative control: %v", err)
 	}
-	if err := refuseCICheckText(introducedCIChecks(checkBlockNodes(reworded), prior)); err != nil {
+	if err := refuseCICheckText(introducedCIChecks(checkBlockNodes(pmdoc.WholeDocument(reworded)), pmdoc.WholeDocument(prior))); err != nil {
 		t.Errorf("a new negative control on a ci-ok check the document held = %v, want it taken", err)
 	}
 	renamed, err := pmdoc.Parse(ciCheckOf("c1", control+`ci_check="ci-ok (dispatch)"`))
 	if err != nil {
 		t.Fatalf("parse the write renaming the ci_check: %v", err)
 	}
-	if err := refuseCICheckText(introducedCIChecks(checkBlockNodes(renamed), prior)); err == nil || err.Error() != ciOKRefusal("ci-ok (dispatch)") {
+	if err := refuseCICheckText(introducedCIChecks(checkBlockNodes(pmdoc.WholeDocument(renamed)), pmdoc.WholeDocument(prior))); err == nil || err.Error() != ciOKRefusal("ci-ok (dispatch)") {
 		t.Errorf("a ci-ok check renamed to ci-ok (dispatch) = %v, want %q", err, ciOKRefusal("ci-ok (dispatch)"))
 	}
 }

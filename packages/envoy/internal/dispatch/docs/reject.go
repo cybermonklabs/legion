@@ -29,7 +29,7 @@ func rejectedInsert(tree *pmdoc.Node, id string) (*pmdoc.Node, error) {
 		if err != nil {
 			return nil, rejectSpliceRefusal(err)
 		}
-		found, err := matchedBlocks(valid, span)
+		found, err := matchedBlocks(valid, len(next.Children), span)
 		if err != nil {
 			return nil, rejectSpliceRefusal(err)
 		}

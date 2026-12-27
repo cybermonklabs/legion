@@ -87,11 +87,11 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			keptEditor = &st.credit.actor
 		}
 		if st.reconciliation.answeredGone || st.versioned != st.reconciled {
-			if err := holdRoomRemovals(ctx, tx, room, st.versioned, st.credit.authors); err != nil {
+			if err := holdRoomRemovals(ctx, tx, room, renderedAskBlockIDs(pmdoc.WholeDocument(st.versioned), nil), st.credit.authors); err != nil {
 				return settleDone, st.abandon(err)
 			}
 		}
-		result, writeErr := s.writeVersionTx(ctx, tx, room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets, tasks: tasks, schema: st.schema, state: st.versionedState}, st.credit.versionActor(), &versionWrite{
+		result, writeErr := s.writeVersionTx(ctx, tx, room, renderedTree{tree: pmdoc.WholeDocument(st.versioned), markdown: markdown, offsets: offsets, tasks: tasks, schema: st.schema, state: st.versionedState}, st.credit.versionActor(), &versionWrite{
 			authors:          st.credit.authors,
 			capture:          &st.credit.capture,
 			docUpdateVersion: &st.snapshotCursor,
@@ -225,7 +225,7 @@ func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, 
 		if err := oweDocumentIndex(ctx, st.tx, st.room, s.markingRule); err != nil {
 			return nil, false, err
 		}
-		rendered := renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}
+		rendered := renderedTree{tree: pmdoc.WholeDocument(st.versioned), markdown: markdown, offsets: offsets}
 		_, indexed, err := s.indexDocument(ctx, st.tx, st.room, version.Number, version.CreatedAt, markdown, rendered, &st.reconciliation.sources, true)
 		if err != nil {
 			return nil, false, fmt.Errorf("index version %d of %s, whose text cites a question its settlement opened: %w", version.Number, st.room, err)
@@ -256,11 +256,12 @@ func (st *settlement) indexCitingBlocks(ctx context.Context, version model.Versi
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
-	tree, err := s.versionTree(ctx, room, markdown, offsets, st.versioned, offsets, nil)
+	versioned := pmdoc.WholeDocument(st.versioned)
+	tree, err := s.versionTree(ctx, room, markdown, offsets, versioned, offsets, nil)
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
-	facts, err := refs.DecisionFacts(ctx, tx, room, record, offsets, tree, blockPointers(offsets, tree), typedSources(ctx, tx, room, tree, &st.reconciliation.sources))
+	facts, err := refs.DecisionFacts(ctx, tx, room, record, offsets, tree, blockPointers(offsets, versioned), typedSources(ctx, tx, room, tree, &st.reconciliation.sources))
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}

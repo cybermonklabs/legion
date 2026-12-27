@@ -100,7 +100,11 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 	if err != nil {
 		return Anchored{}, err
 	}
-	anchored, err := readAnchored(ledgerFrom(ctx).writtenRendering(artifactID).tree, mark.Kind, mark.ID)
+	tree, err := ledgerFrom(ctx).writtenRendering(artifactID).tree.Whole()
+	if err != nil {
+		return Anchored{}, err
+	}
+	anchored, err := readAnchored(tree, mark.Kind, mark.ID)
 	if errors.Is(err, ErrAnchorMissing) {
 		return Anchored{}, fmt.Errorf("%w: written mark %q is missing", ErrDocSchema, mark.ID)
 	}
@@ -318,7 +322,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			if err != nil {
 				return pmdoc.ValidDocument{}, err
 			}
-			written := editBatch{tree: next, operations: 1}
+			written := editBatch{tree: pmdoc.WholeDocument(next), operations: 1}
 			if err := recordInsertedText(ctx, artifactID, id, !accept, fragment, since, nil, written.writes, func() error {
 				updateErr := pmdoc.UpdateDocument(txn, fragment, nextValid, tree)
 				if refused != nil && errors.Is(updateErr, pmdoc.ErrSchema) {

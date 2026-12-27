@@ -122,7 +122,7 @@ type refreshedAnchors struct {
 	orphaned []bool
 }
 
-func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor) error {
+func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.SparseDocument, actor model.Actor) error {
 	anchors, err := s.openAnchoredMarks(ctx, tx, artifactID)
 	if err != nil {
 		return err
@@ -240,13 +240,13 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 // of that tree would miss every untouched mark and orphan it. openAnchoredMarks reads the keys
 // under the owner's lock before this speculation. streamAnchorMarks then answers them from
 // one streamed pass over the write's state, retaining anchored text but reading no block.
-func (s *Service) anchorMarks(ctx context.Context, artifactID string, tree *pmdoc.Node, keys []pmdoc.MarkRef) (map[pmdoc.MarkRef]pmdoc.MarkFound, error) {
+func (s *Service) anchorMarks(ctx context.Context, artifactID string, tree *pmdoc.SparseDocument, keys []pmdoc.MarkRef) (map[pmdoc.MarkRef]pmdoc.MarkFound, error) {
 	if len(keys) == 0 {
 		// Nothing runs where no anchor is open, whatever tree the caller holds.
 		return nil, nil
 	}
-	if !holdsUnreadBlock(tree) {
-		return pmdoc.FindMarks(tree, keys), nil
+	if whole, err := tree.Whole(); err == nil {
+		return pmdoc.FindMarks(whole, keys), nil
 	}
 	write := joinedLiveWrite(ctx, artifactID)
 	if write == nil {
@@ -279,22 +279,6 @@ func (s *Service) streamAnchorMarks(ctx context.Context, write *liveWrite, keys 
 		return nil, err
 	}
 	return found, nil
-}
-
-// holdsUnreadBlock reports whether tree is a sparse document holding a top-level block no read
-// filled (pmdoc.StandIn): a walk of such a tree reads none of that block's content. A stand-in
-// stands nowhere but a document's own children, so this reads those children and nothing under
-// them, and every tree outside an agent edit's batch answers false in one pass over them.
-func holdsUnreadBlock(tree *pmdoc.Node) bool {
-	if tree == nil {
-		return false
-	}
-	for _, child := range tree.Children {
-		if child.Unfilled() {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Service) anchorRefreshEvent(

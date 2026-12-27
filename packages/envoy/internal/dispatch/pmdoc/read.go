@@ -3,7 +3,6 @@ package pmdoc
 import (
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -250,7 +249,7 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 }
 
 func sameYTextRunAttrs(a, b crdt.Attributes) bool {
-	return maps.EqualFunc(a, b, reflect.DeepEqual)
+	return maps.EqualFunc(a, b, sameYValue)
 }
 
 func attrsFromY(typ string, raw any, own bool) (MarkAttrs, error) {

@@ -122,11 +122,11 @@ func TestBlockRecordsKeepLeadingContentMarks(t *testing.T) {
 		stand := StandIn(index, nodeSize(before.Children[index]))
 		sparseBefore.Children[index], sparseAfter.Children[index] = stand, stand
 	}
-	verdict, cause := next.StoredVerdictFromBlocks(from, sparseBefore, sparseAfter)
+	verdict, cause := next.StoredVerdictFromBlocks(from, sparseDocument(sparseBefore), sparseDocument(sparseAfter))
 	if cause != "" || verdict.Refusal != nil || whole.Refusal != nil || verdict.Block != whole.Block || !slices.Equal(verdict.Excused, whole.Excused) {
 		t.Fatalf("sparse verdict %+v (%q), whole %+v", verdict, cause, whole)
 	}
-	piece, err := now.ParseSparseFragment("\ufeff# Literal", true, "", NewWriteBudget(), sparseAfter)
+	piece, err := now.ParseSparseFragment("\ufeff# Literal", true, "", NewWriteBudget(), sparseDocument(sparseAfter))
 	if err != nil || len(piece.Children) != 1 || piece.Children[0].Type != "paragraph" || TextContent(piece) != "\ufeff# Literal" {
 		t.Fatalf("sparse fragment loses its content mark: %v", err)
 	}

@@ -196,14 +196,14 @@ func parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.Write
 	return uploadedInput(pmdoc.ParseFragmentHolding(markdown, opensDocument, budget, live))
 }
 
-func opensDocument(tree *pmdoc.Node, position int) bool {
+func opensDocument(tree *pmdoc.SparseDocument, position int) bool {
 	if position == 0 {
 		return true
 	}
 	if position != 1 {
 		return false
 	}
-	at, ok := pmdoc.ContainingTextblock(tree, position)
+	at, ok := tree.ContainingTextblock(position)
 	return ok && len(at.Ancestors) == 1
 }
 

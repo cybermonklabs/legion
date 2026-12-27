@@ -189,7 +189,7 @@ func TestStoredVerdictFromBlocksMatchesRefuseMisreadStored(t *testing.T) {
 			t.Fatalf("%s base: %v", name, err)
 		}
 		compare := func(label string, layout *Layout, sparseBefore, sparseAfter *Node) {
-			verdict, cause := layout.StoredVerdictFromBlocks(from, sparseBefore, sparseAfter)
+			verdict, cause := layout.StoredVerdictFromBlocks(from, sparseDocument(sparseBefore), sparseDocument(sparseAfter))
 			if cause != "" {
 				switch cause {
 				case "unmeasured blocks", "doc attributes", "folded labels", "spans past budget", "refused block", "refusal candidate", "unaligned blocks":
@@ -320,7 +320,7 @@ func TestStoredVerdictFromBlocksMatchesRefuseMisreadStored(t *testing.T) {
 		}
 		if totals.Reads == 0 {
 			_, copy := totalsCopy(t, shape.name, doc, totals, blockChange{})
-			if _, cause := copy.StoredVerdictFromBlocks(copy, doc, doc); cause != "unaligned blocks" {
+			if _, cause := copy.StoredVerdictFromBlocks(copy, WholeDocument(doc), WholeDocument(doc)); cause != "unaligned blocks" {
 				t.Fatalf("%s: the totals count no read node, and the stored verdict answers %q; want the whole alignment", shape.name, cause)
 			}
 		}

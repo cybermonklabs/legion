@@ -14,11 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// What each version records of the Yjs state its text was rendered from
-// (document_version_states), and the totals a room loaded ahead of the latest version takes from
-// it. A room loaded from stored state that holds changes no version holds - a person's browser
-// edits stored and never settled, then the room unloaded and loaded again - renders a markdown no
-// version stored the totals of. The latest version's row names its state vector and delete set:
+// What a document's latest version records of the Yjs state its text was rendered from
+// (document_version_states, one row for each document), and the totals a room loaded ahead of that
+// version takes from it. A room loaded from stored state that holds changes no version holds - a
+// person's browser edits stored and never settled, then the room unloaded and loaded again -
+// renders a markdown no version stored the totals of. The latest version's row names its state
+// vector and delete set:
 // the items inserted since the vector and the deletes outside the set name the top-level blocks
 // changed since (crdt.YXmlFragment.ChildrenHolding), one walk of the fragment's children places
 // each in the version and in the load (crdt.YXmlFragment.EachChildItem), and the version's
@@ -29,10 +30,10 @@ import (
 //
 // The row's other half is what the version's render recorded of its blocks (pmdoc.VersionBlocks)
 // and the ordinals of the blocks whose stored text a writer's transform made other than the
-// rendering of the state, which the load counts as changed. A version with no row - one written
-// before the table existed - leaves a load ahead of it no totals: the agent edit that follows
-// measures every block, counted with the cause "no version state", until a version with a row is
-// written.
+// rendering of the state, which the load counts as changed. A latest version the document's row
+// does not record - one written before the table existed - leaves a load ahead of it no totals:
+// the agent edit that follows measures every block, counted with the cause "no version state",
+// until a version with a row is written.
 
 // wholeCauseNoVersionState marks the measure of every block an agent edit makes where its room
 // loaded ahead of a latest version that records no state (document_version_states), or a state that
@@ -41,7 +42,7 @@ import (
 const wholeCauseNoVersionState = "no version state"
 
 // totalsWholeSite is the site the agent edit counts its measure of every block at, where the room
-// it reads holds no totals for a cause other than an owed block index (layoutRendering.totalsCause).
+// it reads holds no totals for a cause other than an owed block index (layoutRendering.indexHeld).
 const totalsWholeSite = "measureTotals"
 
 // versionState is what a version write records of the Yjs state the version's text was rendered
@@ -122,14 +123,14 @@ func (s *Service) writeVersionState(ctx context.Context, write *liveWrite) (*ver
 }
 
 // storeVersionState stores, with version number of artifactID, the state row of its text markdown
-// (versionStateRowOf), where it has one.
+// (versionStateRowOf), where it has one, as the document's one row (versionStateUpsert).
 func storeVersionState(ctx context.Context, tx pgx.Tx, artifactID string, number int, markdown string, layout *pmdoc.Layout, state *versionState) error {
 	return storeVersionRows(ctx, tx, artifactID, number, nil, versionStateRowOf(markdown, layout, state))
 }
 
-// versionStateRow is a document_version_states row a version's write stores: the versionState its
-// write took of the state its text was rendered from, and what the layout of that rendering
-// recorded of its blocks (pmdoc.VersionBlocks.Encode).
+// versionStateRow is the document_version_states row a version's write stores as its document's
+// one row: the versionState its write took of the state its text was rendered from, and what the
+// layout of that rendering recorded of its blocks (pmdoc.VersionBlocks.Encode).
 type versionStateRow struct {
 	state         *versionState
 	ends, spreads []byte
@@ -152,11 +153,11 @@ func versionStateRowOf(markdown string, layout *pmdoc.Layout, state *versionStat
 	return &versionStateRow{state: state, ends: ends, spreads: spreads, flags: flags}
 }
 
-// versionStateInsert stores a versionStateRow, its parameters as versionStateRow.appendArgs orders
-// them.
+// versionStateInsert stores a versionStateRow as its document's one row (versionStateUpsert), its
+// parameters as versionStateRow.appendArgs orders them.
 const versionStateInsert = `
 		insert into document_version_states (artifact_id, version, renderer_version, state_vector, delete_set, block_ends, spread_blocks, transformed_blocks, render_flags)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)` + versionStateUpsert
 
 // versionStateInsertAfterTotals is versionStateInsert as versionRowsInsert sends it after the
 // totals' insert, whose parameters come first (versionTotalsRow.appendArgs): the document, the
@@ -164,7 +165,18 @@ const versionStateInsert = `
 // follow as versionStateRow.appendArgsAfterTotals orders them.
 const versionStateInsertAfterTotals = `
 		insert into document_version_states (artifact_id, version, renderer_version, state_vector, delete_set, block_ends, spread_blocks, transformed_blocks, render_flags)
-		values ($1, $6, $5, $8, $9, $10, $11, $12, $13)`
+		values ($1, $6, $5, $8, $9, $10, $11, $12, $13)` + versionStateUpsert
+
+// versionStateUpsert ends each insert of a versionStateRow: the row its document holds already
+// takes the inserted version's where it records an earlier version, and is left as it is where it
+// records that version or a later one, so an earlier version's write never replaces a later
+// version's state.
+const versionStateUpsert = `
+		on conflict (artifact_id) do update
+		   set version = excluded.version, renderer_version = excluded.renderer_version, state_vector = excluded.state_vector,
+		       delete_set = excluded.delete_set, block_ends = excluded.block_ends, spread_blocks = excluded.spread_blocks,
+		       transformed_blocks = excluded.transformed_blocks, render_flags = excluded.render_flags, written_at = excluded.written_at
+		 where document_version_states.version < excluded.version`
 
 // appendArgs appends to args the parameters of versionStateInsert for row, stored with version
 // number of artifactID.
@@ -305,7 +317,7 @@ func readLoadTotals(ctx context.Context, q store.Queryer, artifactID, markdown s
 func totalsAheadOf(ctx context.Context, q store.Queryer, artifactID string, doc *crdt.Doc, tree *pmdoc.Node, rendering *layoutRendering, latest latestVersionState) (*layoutRendering, error) {
 	declined := func(cause string) (*layoutRendering, error) {
 		out := *rendering
-		out.totalsCause = cause
+		out.totalsCause, out.indexHeld = cause, true
 		return &out, nil
 	}
 	switch {

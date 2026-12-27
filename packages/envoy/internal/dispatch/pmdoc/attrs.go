@@ -390,6 +390,21 @@ type attrEntry struct {
 
 func valueAs[T any](v any) (T, bool) { out, ok := v.(T); return out, ok }
 
+// appendTokenEntry appends the entry the token writes of an attribute holding value: a string or a
+// number unboxed, any other value as it stands.
+func appendTokenEntry[T any](dst []attrEntry, name string, value T) []attrEntry {
+	e := attrEntry{name: name}
+	switch held := any(value).(type) {
+	case string:
+		e.kind, e.text = tokenString, held
+	case float64:
+		e.kind, e.number = tokenNumber, held
+	default:
+		e.value = value
+	}
+	return append(dst, e)
+}
+
 func coreNumber(v any) (float64, bool) {
 	switch n := v.(type) {
 	case float64:
@@ -459,6 +474,10 @@ const (
 	// (Attrs.appendDisplayEntries), so the display tree writes a node's attributes with no map
 	// built for them.
 	displayAttrEntries
+	// rawTokenEntries appends, from a live mark's raw attributes, the entries tokenAttrsOnly
+	// appends of the attributes a decode of them gives, a value its declaration does not decode
+	// among them as the carried value it would be, with nothing decoded into a mark.
+	rawTokenEntries
 )
 
 type attrVisit struct {
@@ -529,18 +548,31 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 		case attrNull:
 			v.emitEntry(entry)
 		}
+	case rawTokenEntries:
+		raw, ok := v.raw[decl.name]
+		if !ok || raw == nil {
+			return
+		}
+		decoded, ok := decode(raw)
+		if !ok {
+			v.entries = append(v.entries, attrEntry{name: decl.name, value: raw})
+			return
+		}
+		// A string, a float64 or a bool a declaration decodes is the raw value itself, which the
+		// entry takes as it stands rather than boxing the decoded copy again.
+		switch held := raw.(type) {
+		case string:
+			v.entries = append(v.entries, attrEntry{name: decl.name, kind: tokenString, text: held})
+		case float64:
+			v.entries = append(v.entries, attrEntry{name: decl.name, kind: tokenNumber, number: held})
+		case bool:
+			v.entries = append(v.entries, attrEntry{name: decl.name, value: raw})
+		default:
+			v.entries = appendTokenEntry(v.entries, decl.name, decoded)
+		}
 	case tokenAttrsOnly:
 		if attr.state == attrHeld {
-			e := attrEntry{name: decl.name}
-			switch value := any(attr.value).(type) {
-			case string:
-				e.kind, e.text = tokenString, value
-			case float64:
-				e.kind, e.number = tokenNumber, value
-			default:
-				e.value = attr.value
-			}
-			v.entries = append(v.entries, e)
+			v.entries = appendTokenEntry(v.entries, decl.name, attr.value)
 		}
 	case mapAttrs:
 		if attr.state == attrHeld {
@@ -1199,6 +1231,56 @@ func sameRawAttrValue(a, b any) bool {
 
 func sameRawAttrMap(a, b map[string]any) bool {
 	return (a == nil) == (b == nil) && maps.EqualFunc(a, b, sameRawAttrValue)
+}
+
+func sameYValue(a, b any) bool {
+	switch av := a.(type) {
+	case nil:
+		return b == nil
+	case string:
+		bv, ok := b.(string)
+		return ok && av == bv
+	case bool:
+		bv, ok := b.(bool)
+		return ok && av == bv
+	case float64:
+		bv, ok := b.(float64)
+		return ok && av == bv
+	case int64:
+		bv, ok := b.(int64)
+		return ok && av == bv
+	case map[string]any:
+		bv, ok := b.(map[string]any)
+		if !ok || (av == nil) != (bv == nil) || len(av) != len(bv) {
+			return false
+		}
+		if reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer() {
+			return true
+		}
+		for key, value := range av {
+			other, held := bv[key]
+			if !held || !sameYValue(value, other) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		bv, ok := b.([]any)
+		if !ok || (av == nil) != (bv == nil) || len(av) != len(bv) {
+			return false
+		}
+		if len(av) > 0 && &av[0] == &bv[0] {
+			return true
+		}
+		for index := range av {
+			if !sameYValue(av[index], bv[index]) {
+				return false
+			}
+		}
+		return true
+	default:
+		return reflect.DeepEqual(a, b)
+	}
 }
 
 func sameAttrMap[M ~map[string]any](a, b M, ignored func(string) bool, same func(any, any) bool) bool {

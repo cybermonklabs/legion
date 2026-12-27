@@ -120,10 +120,10 @@ func TestALayoutMeasuresItsBlocksOnTheFirstReadThatNeedsThem(t *testing.T) {
 	if wholeErr != nil || readErr != nil || stands || readDifference(document(whole.Children[2]), document(read...), skip{}) != "" {
 		t.Errorf("the server's read of block 2 of an unmeasured layout answers %v (%v), its records saying it reads at its place: %v; want the whole parse's block %v (%v), and no record", read, readErr, stands, whole.Children[2], wholeErr)
 	}
-	if _, cause := layout.StoredVerdictFromBlocks(layout, doc, doc); cause != "unmeasured blocks" {
+	if _, cause := layout.StoredVerdictFromBlocks(layout, WholeDocument(doc), WholeDocument(doc)); cause != "unmeasured blocks" {
 		t.Errorf("the stored verdict of an unmeasured layout answers the cause %q; want the whole judgment of its unmeasured blocks", cause)
 	}
-	if layout.WriteReadsBackFromBlocks(doc, doc, changedRuns(len(doc.Children), []int{2})) {
+	if layout.WriteReadsBackFromBlocks(WholeDocument(doc), WholeDocument(doc), changedRuns(len(doc.Children), []int{2})) {
 		t.Error("the write verdict of an unmeasured layout decides from its blocks")
 	}
 
@@ -277,7 +277,7 @@ func TestBlocksThatHoldNoBlockReadAsTheWholeParse(t *testing.T) {
 			}
 		}
 		whole, wholeErr := RefuseMisreadStored(row.doc, markdown, row.doc, markdown)
-		verdict, cause := layout.StoredVerdictFromBlocks(layout, row.doc, row.doc)
+		verdict, cause := layout.StoredVerdictFromBlocks(layout, WholeDocument(row.doc), WholeDocument(row.doc))
 		if cause == "" && (wholeErr != nil || whole.Refusal != nil || verdict.Refusal != nil || verdict.Block != whole.Block || !slices.Equal(verdict.Excused, whole.Excused)) {
 			t.Errorf("%s (%q): the stored verdict from the blocks answers %+v; the whole judgment %+v (%v)", row.name, markdown, verdict, whole, wholeErr)
 		}

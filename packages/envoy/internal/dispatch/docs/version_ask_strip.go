@@ -22,8 +22,9 @@ import (
 // exactly the inputs the strip's choice turns on, so the choice costs the document's ask blocks
 // and nothing more: no block is read, no tree is walked and no document is rendered where no ask
 // block's strip would change it. Where one would, that block alone is read, stripped and spliced
-// into the rendering (pmdoc.Layout.Splice), so the version's bytes are the bytes a whole render
-// of the stripped tree writes and every other block is neither read nor rendered.
+// into the rendering (pmdoc.Layout.AgentSplice), so the version's bytes are the bytes a whole
+// render of the stripped tree writes; the splice reads a block beyond the stripped ones only where
+// it decides that block again, and a splice it declines reads and renders the document whole.
 
 // askBlockType is the node type of an ask block, which the rendering's offsets name it by.
 const askBlockType = "ask"
@@ -48,18 +49,19 @@ type renderedAskBlock struct {
 	unkept bool
 }
 
-// renderedAskBlocks is every ask block of a rendering, in document order, as its block offsets
-// carry them. A rendering that identified no ask block answers none, which is every document
-// holding none.
-func renderedAskBlocks(offsets []pmdoc.BlockOffset) []renderedAskBlock {
+// renderedAskBlocks is every ask block of a rendering made under schema, in document order, as
+// its block offsets carry them. A rendering that identified no ask block answers none, which is
+// every document holding none.
+func renderedAskBlocks(schema pmdoc.SchemaContext, offsets []pmdoc.BlockOffset) []renderedAskBlock {
 	var blocks []renderedAskBlock
+	server := schema.ServerAttributesInMarkdown(askBlockType)
 	for _, offset := range offsets {
 		if offset.Type != askBlockType {
 			continue
 		}
 		block := renderedAskBlock{id: offset.ID, from: offset.From, to: offset.To}
 		for _, attribute := range offset.Attributes {
-			if !slices.Contains(pmdoc.ServerAttributesInMarkdown(offset.Type), attribute.Name) {
+			if !slices.Contains(server, attribute.Name) {
 				continue
 			}
 			block.stored = true
@@ -94,7 +96,7 @@ func holdsStoredAskAttributeInRendering(blocks []renderedAskBlock) bool {
 // (askBlockNodes), one block and no more.
 func (s *Service) storableVersionRendering(ctx context.Context, tx pgx.Tx, artifactID string, write *liveWrite, rendered renderedTree) (renderedTree, error) {
 	// kept for one release: roll-window-attributes
-	blocks := renderedAskBlocks(rendered.offsets)
+	blocks := renderedAskBlocks(rendered.schema, rendered.offsets)
 	if !holdsStoredAskAttributeInRendering(blocks) {
 		return rendered, nil
 	}
@@ -106,7 +108,9 @@ func (s *Service) storableVersionRendering(ctx context.Context, tx pgx.Tx, artif
 	if err != nil || len(stripped) == 0 {
 		return rendered, err
 	}
-	out, err := spliceStrippedBlocks(write, rendered, stripped)
+	out, err := spliceStrippedBlocks(write, rendered, stripped, func(tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
+		return s.readTopLevelBlocks(ctx, write, rendered.tree, tops)
+	})
 	if err != nil {
 		return renderedTree{}, err
 	}
@@ -159,12 +163,12 @@ func (s *Service) askWordingsForCopy(ctx context.Context, rendered *renderedTree
 	holders := make(map[int]*pmdoc.Node)
 	for id, read := range nodes {
 		wordings[id] = nil
-		if block, err := parseAskBlock(read.node); err == nil {
+		if block, err := parseAskBlockForSchema(rendered.schema, read.node); err == nil {
 			wordings[id] = block.canonicalWording()
 		}
 		holders[read.top] = read.holder
 	}
-	rendered.tree = strippedTree(rendered.tree, holders)
+	rendered.tree = rendered.tree.Replacing(holders)
 	return wordings, nil
 }
 
@@ -184,13 +188,13 @@ func holdsUnkeptAskAttribute(node *pmdoc.Node) bool {
 func (s *Service) askBlockNodes(ctx context.Context, rendered renderedTree, write *liveWrite, wanted []renderedAskBlock) (map[string]askBlockRead, error) {
 	// A whole tree can hold empty paragraphs that render no offset. Place its asks
 	// by their actual top-level holder rather than counting only written blocks.
-	if rendered.tree != nil && !holdsUnreadBlock(rendered.tree) {
+	if whole, err := rendered.tree.Whole(); err == nil && whole != nil {
 		nodes := make(map[string]askBlockRead, len(wanted))
 		wantedIDs := make(map[string]struct{}, len(wanted))
 		for _, block := range wanted {
 			wantedIDs[block.id] = struct{}{}
 		}
-		for top, holder := range rendered.tree.Children {
+		for top, holder := range whole.Children {
 			pmdoc.Walk(holder, func(node *pmdoc.Node) bool {
 				if node.Type == askBlockType {
 					if _, wanted := wantedIDs[node.ID()]; wanted {
@@ -209,16 +213,16 @@ func (s *Service) askBlockNodes(ctx context.Context, rendered renderedTree, writ
 	if rendered.tree == nil {
 		return nil, fmt.Errorf("the version's ask strip holds no tree of the rendering its %d ask blocks stand in", len(wanted))
 	}
-	if tops != len(rendered.tree.Children) || len(placed) != len(wanted) {
+	if tops != rendered.tree.Blocks() || len(placed) != len(wanted) {
 		return nil, fmt.Errorf("the version's ask strip placed %d of %d ask blocks among the rendering's %d top-level blocks, against the tree's %d",
-			len(placed), len(wanted), tops, len(rendered.tree.Children))
+			len(placed), len(wanted), tops, rendered.tree.Blocks())
 	}
 	nodes := make(map[string]askBlockRead, len(wanted))
 	unread := map[int]struct{}{}
 	for _, block := range wanted {
 		top := placed[block.id]
-		child := rendered.tree.Children[top]
-		if child.Unfilled() {
+		child, read := rendered.tree.Block(top)
+		if !read {
 			unread[top] = struct{}{}
 			nodes[block.id] = askBlockRead{top: top}
 			continue
@@ -255,9 +259,9 @@ func (s *Service) askBlockNodes(ctx context.Context, rendered renderedTree, writ
 // inside one speculation on the document they ran on with the write's own updates as priors,
 // which restores that document (pmdoc.ReadBlockInTransaction). The blocks are the caller's own:
 // the read copies what it reads. Several readers of a version's blocks go through it - the
-// version's ask strip (askBlockNodes) and the approval carry (Service.carryBlockReader) - so
-// its refusals name the read itself and no one of them.
-func (s *Service) readTopLevelBlocks(ctx context.Context, write *liveWrite, tree *pmdoc.Node, tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
+// version's ask strip (askBlockNodes, spliceStrippedBlocks) and the approval carry
+// (Service.carryBlockReader) - so its refusals name the read itself and no one of them.
+func (s *Service) readTopLevelBlocks(ctx context.Context, write *liveWrite, tree *pmdoc.SparseDocument, tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
 	if write == nil {
 		return nil, fmt.Errorf("a block read of the version reads a block the transaction never read, and the transaction holds no write")
 	}
@@ -269,7 +273,7 @@ func (s *Service) readTopLevelBlocks(ctx context.Context, write *liveWrite, tree
 	if _, _, _, err := s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
 		wanted := make(map[int]int, len(tops))
 		for top := range tops {
-			live, stands := tree.Children[top].LiveIndex()
+			live, stands := tree.LiveIndex(top)
 			if !stands || live < 0 {
 				return fmt.Errorf("%w: a block read of the version stands top-level block %d for no live block", pmdoc.ErrStandIn, top)
 			}
@@ -367,21 +371,24 @@ func askBlockNodeOf(node *pmdoc.Node, id string) *pmdoc.Node {
 
 // spliceStrippedBlocks is rendered with each block of stripped written again in its place, by
 // pmdoc.Layout.AgentSplice, which writes exactly the bytes a whole render of the new document
-// writes, reads no block the change leaves alone, and declines as an agent edit's splice
-// declines, a document holding a block the narrowed verbatim-text rule flags among them. A
-// splice the layout declines leaves the version to a whole render of the stripped tree.
-func spliceStrippedBlocks(write *liveWrite, rendered renderedTree, stripped map[int]*pmdoc.Node) (renderedTree, error) {
+// writes and declines as an agent edit's splice declines. read reads top-level blocks the edit
+// never read from the write's state (Service.readTopLevelBlocks): the splice asks for one beyond
+// the stripped blocks where it decides that block again, a kept block holding text written as it
+// stands whose follower the strip changed among them. A splice the layout declines, or a
+// rendering holding no layout, leaves the version to a whole render of the stripped tree
+// (renderWholeStrippedTree).
+func spliceStrippedBlocks(write *liveWrite, rendered renderedTree, stripped map[int]*pmdoc.Node, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)) (renderedTree, error) {
 	schema := rendered.schema
 	if schema.Identity() == (pmdoc.StoredTaskContext{}) && rendered.layout != nil {
 		schema = rendered.layout.SchemaContext()
 	}
-	tree := strippedTree(rendered.tree, stripped)
+	tree := rendered.tree.Replacing(stripped)
 	if rendered.layout == nil {
-		return renderWholeStrippedTree(write, schema, tree)
+		return renderWholeStrippedTree(write, schema, tree, wholeCauseNoRendering, read)
 	}
 	runs := make([]pmdoc.BlockRun, 0, 2*len(stripped)+1)
 	changedHolders := make([]int, 0, len(stripped))
-	for index := range tree.Children {
+	for index := range tree.Blocks() {
 		edit := pmdoc.BlockKept
 		if _, changed := stripped[index]; changed {
 			changedHolders = append(changedHolders, index)
@@ -389,58 +396,57 @@ func spliceStrippedBlocks(write *liveWrite, rendered renderedTree, stripped map[
 		}
 		runs = pmdoc.AppendBlockRun(runs, edit, 1)
 	}
-	markdown, offsets, layout, ok, _, _ := rendered.layout.AgentSplice(rendered.markdown, rendered.offsets, runs, func(index int) (*pmdoc.Node, error) {
-		block := tree.Children[index]
-		if block.Unfilled() {
-			// The splice reads a block beyond the ones the strip changed only where a guard asks
-			// for it (a flipped list marker, a moved first block), which no change of an ask
-			// block's attributes makes. Reading one the edit never read would render it empty,
-			// so the splice declines instead.
-			return nil, fmt.Errorf("%w: the version's ask strip was asked to render top-level block %d, which the edit never read", pmdoc.ErrStandIn, index)
+	markdown, offsets, layout, ok, cause, _ := rendered.layout.AgentSplice(rendered.markdown, rendered.offsets, runs, func(index int) (*pmdoc.Node, error) {
+		if block, held := tree.Block(index); held {
+			return block, nil
 		}
-		return block, nil
+		if read == nil {
+			return nil, fmt.Errorf("%w: the version's ask strip was asked to render top-level block %d, which the edit never read, and reads no block", pmdoc.ErrStandIn, index)
+		}
+		blocks, err := read(map[int]struct{}{index: {}})
+		if err != nil {
+			return nil, err
+		}
+		return blocks[index], nil
 	})
 	if !ok {
-		return renderWholeStrippedTree(write, schema, tree)
+		return renderWholeStrippedTree(write, schema, tree, cause, read)
 	}
 	layout = layout.WithAttributeStrippedStoredTaskIDs(rendered.layout, markdown, changedHolders)
-	for index := range tree.Children {
-		if _, changed := stripped[index]; changed {
-			id := tree.Children[index].ID()
-			write.blockWork().renderedBlock(id, "")
+	for index := range tree.Blocks() {
+		if block, changed := stripped[index]; changed {
+			write.blockWork().renderedBlock(block.ID(), "")
 		}
 	}
 	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout, schema: schema, token: rendered.token, head: rendered.head}, nil
 }
 
-// strippedTree is tree with each top-level block of stripped in its place: the children are
-// copied, and every block the strip left alone is the tree's own node.
-func strippedTree(tree *pmdoc.Node, stripped map[int]*pmdoc.Node) *pmdoc.Node {
-	next := *tree
-	next.Children = append([]*pmdoc.Node(nil), tree.Children...)
-	for index, block := range stripped {
-		next.Children[index] = block
-	}
-	return &next
-}
-
-// renderWholeStrippedTree renders a stripped tree whole after its splice declines.
-// A tree holding an unread stand-in cannot be rendered, and the refusal says so.
-func renderWholeStrippedTree(write *liveWrite, schema pmdoc.SchemaContext, tree *pmdoc.Node) (renderedTree, error) {
-	if holdsUnreadBlock(tree) {
-		return renderedTree{}, fmt.Errorf("%w: the version's ask strip declined its splice on a document holding a block the edit never read", pmdoc.ErrStandIn)
-	}
-	done := write.wholeRenderAt("storableVersionTree", wholeCauseAskStrip)
+// renderWholeStrippedTree renders a stripped tree whole, counted on write with cause: the cause
+// the splice declined for, or that the rendering holds no layout to splice into. A tree holding
+// blocks the edit never read takes them from read first, one read of the rest of the document,
+// counted with the same cause.
+func renderWholeStrippedTree(write *liveWrite, schema pmdoc.SchemaContext, tree *pmdoc.SparseDocument, cause string, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)) (renderedTree, error) {
+	done := write.wholeRenderAt("storableVersionTree", cause)
 	defer done()
+	whole, err := tree.Whole()
+	if err != nil {
+		if read == nil {
+			return renderedTree{}, fmt.Errorf("%w: the version's ask strip renders whole (%s) a document holding blocks the edit never read, and reads no block", pmdoc.ErrStandIn, cause)
+		}
+		blocks, err := read(tree.Unread())
+		if err != nil {
+			return renderedTree{}, err
+		}
+		write.countWholeRead("storableVersionTree")
+		if whole, err = tree.WithBlocks(blocks); err != nil {
+			return renderedTree{}, err
+		}
+		tree = pmdoc.WholeDocument(whole)
+	}
 	write.countWholeRender()
-	markdown, offsets, err := documentMarkdownForSchema(schema, tree)
+	markdown, offsets, err := documentMarkdownForSchema(schema, whole)
 	if err != nil {
 		return renderedTree{}, err
 	}
 	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, schema: schema, tasks: schema.StoredTaskIDsFromText(markdown)}, nil
 }
-
-// wholeCauseAskStrip marks the whole render a version makes where the splice of its stripped ask
-// blocks was declined: the layout cannot continue that render, so the stripped document is
-// rendered whole.
-const wholeCauseAskStrip = "ask strip"

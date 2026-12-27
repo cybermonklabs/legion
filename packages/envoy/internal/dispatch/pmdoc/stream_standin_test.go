@@ -9,22 +9,19 @@ import (
 )
 
 // TestTheStreamedPassesRefuseABlockNoEditRead holds the streamed passes to the stand-in rule. A
-// change that brings a block no edit read - SparseRuns gives such blocks for the blocks a move up
-// passes over - is refused with ErrStandIn by each substituted finder read that walks it, and so is
-// a streamed token whose touched block is a stand-in: a stand-in holds none of its block's
-// content, so no pass can count its positions or read its text. The control fills every block the
-// change brings, as an agent edit does before it reads, and the finder answers the bounds of the
-// document the change makes.
+// change that brings a block no edit read - SparseRuns gives the moved block for a move, here of a
+// block the edit did not read - is refused with ErrStandIn by each substituted finder read that
+// walks it, and so is a streamed token whose touched block is a stand-in: a stand-in holds none of
+// its block's content, so no pass can count its positions or read its text. The control fills
+// every block the change brings, as an agent edit does before it reads, and the finder answers the
+// bounds of the document the change makes.
 func TestTheStreamedPassesRefuseABlockNoEditRead(t *testing.T) {
 	t.Parallel()
 	whole := document(paragraphOf(textOf("Alpha")), paragraphOf(textOf("Bravo")), paragraphOf(textOf("Charlie")), paragraphOf(textOf("Delta")))
 	doc, fragment := yjsDocument(t, whole)
 	sparse := sparseOf(whole)
-	if err := sparse.Children[3].Fill(cloneNode(whole.Children[3])); err != nil {
-		t.Fatal(err)
-	}
 	moved := document(sparse.Children[3], sparse.Children[0], sparse.Children[1], sparse.Children[2])
-	runs, blocks := SparseRuns(moved, len(whole.Children))
+	runs, blocks := sparseRuns(moved, len(whole.Children))
 	if !slices.ContainsFunc(blocks, (*Node).Unfilled) {
 		t.Fatalf("UNKNOWN: the move up brings no unfilled stand-in (runs %v), so no row below could fail", runs)
 	}

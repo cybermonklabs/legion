@@ -485,7 +485,7 @@ func askBlockToEdit(tree *pmdoc.Node, blockID string) (block askBlock, emptyQues
 }
 
 func collectedAskBlock(tree *pmdoc.Node, blockID string) (askBlock, *invalidAskBlock, error) {
-	blocks, invalid, err := collectAskBlocksForSettlement(tree)
+	blocks, invalid, err := collectAskBlocksForSettlement(pmdoc.CurrentSchemaContext(), tree)
 	if err != nil {
 		return askBlock{}, nil, err
 	}

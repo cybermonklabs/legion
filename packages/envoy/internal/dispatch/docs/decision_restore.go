@@ -492,9 +492,9 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 
 // kept for one release: decisions-step
 func (r *issueRestore) holdDecisionsRoomRemovals(ctx context.Context) error {
-	var live *pmdoc.Node
+	var held map[string]struct{}
 	err := r.service.applyLive(ctx, r.decisions.id, DecisionStepActor, func(_ *crdt.Transaction, current pmdoc.ValidDocument) error {
-		live = current.Node()
+		held = renderedAskBlockIDs(pmdoc.WholeDocument(current.Node()), nil)
 		return nil
 	})
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
@@ -504,7 +504,7 @@ func (r *issueRestore) holdDecisionsRoomRemovals(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := holdRoomRemovals(ctx, r.tx, r.decisions.id, live, authors); err != nil {
+	if err := holdRoomRemovals(ctx, r.tx, r.decisions.id, held, authors); err != nil {
 		return err
 	}
 	r.roomRemovals = map[string]string{}

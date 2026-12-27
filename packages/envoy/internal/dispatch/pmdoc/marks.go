@@ -435,12 +435,20 @@ func (at TextblockAt) SpellingOf(r Range, needle string) (Spelling, bool) {
 	if !marked {
 		return Spelling{}, false
 	}
-	text := buildFlattenedText(&Node{Type: "paragraph", Children: runs}, true)
+	stream := markdownStreamOf(&rendered, unicode.IsSpace(lastRune(needle)))
+	if stream == nil {
+		return Spelling{}, false
+	}
+	paragraph := &Node{Type: "paragraph", Children: runs}
+	var found matchList
+	if err := scanQuotes(&blockWalk{held: []*Node{paragraph}, start: r.From - 1}, stream, &found); err != nil {
+		return Spelling{}, false
+	}
+	text := buildFlattenedText(paragraph, true)
 	for index := range text.positions {
 		text.positions[index] += r.From - 1
 	}
-	matches := normalizedMarkdownQuoteMatches(text, &rendered)
-	for _, match := range matches {
+	for _, match := range found.matches {
 		if match.Range == r {
 			return text.spelling(match), true
 		}

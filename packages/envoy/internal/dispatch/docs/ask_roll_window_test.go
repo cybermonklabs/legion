@@ -100,7 +100,7 @@ func TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite(t *testing.T) {
 			t.Fatalf("parse the document: %v", err)
 		}
 		nodes, _ := askNodes(tree)
-		if !askReadableWrite(true, late, "")(nodes["late"]) {
+		if !askReadableWrite(pmdoc.CurrentSchemaContext(), true, late, "")(nodes["late"]) {
 			t.Fatal("the roll window wrote nothing into late's block")
 		}
 		return tree
@@ -129,8 +129,8 @@ func TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite(t *testing.T) {
 	}
 
 	var reconciliation settlementReconciliation
-	reconciliation.repairAskInStep(read["early"], "early", true, early, "", nil)
-	reconciliation.repairAskInStep(read["late"], "late", true, late, "", nil)
+	reconciliation.repairAskInStep(pmdoc.CurrentSchemaContext(), read["early"], "early", true, early, "", nil)
+	reconciliation.repairAskInStep(pmdoc.CurrentSchemaContext(), read["late"], "late", true, late, "", nil)
 	reconciliation.withholdAnswersWithoutRoom(nil, "the document", tree, before)
 	if !reconciliation.repairLive(live) {
 		t.Fatal("settlement's repairs changed nothing in the live document")
@@ -204,7 +204,7 @@ func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoT
 			answered := ask
 			answered.State, answered.Answer = asks.StateAnswered, &answer
 			editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-				if !rollWindowAskAttributes(true, answered, "")(firstAsk(tree)) {
+				if !rollWindowAskAttributes(pmdoc.CurrentSchemaContext(), true, answered, "")(firstAsk(tree)) {
 					t.Fatal("the release before's settlement wrote nothing onto the block")
 				}
 				return tree
@@ -222,7 +222,7 @@ func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoT
 			}
 			ship, _ := askNodes(tree)
 			want := pmdoc.BlockValues{"state": asks.StateAnswered, "answered_by": "bob", "answered_at": asks.AnsweredAtValue(answer.At)}
-			for _, name := range pmdoc.ServerAttributesInMarkdown(ship["ship"].Type) {
+			for _, name := range pmdoc.CurrentSchemaContext().ServerAttributesInMarkdown(ship["ship"].Type) {
 				if got, held := ship["ship"].Attrs.Block[name]; got != want[name] || held != (want[name] != nil) {
 					t.Errorf("the latest version's opener of ship holds %s=%v (held %t), want %v, the row's:\n%s", name, got, held, want[name], markdown)
 				}

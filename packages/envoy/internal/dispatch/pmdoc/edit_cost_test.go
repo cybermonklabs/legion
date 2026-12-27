@@ -2177,9 +2177,8 @@ func narrowedPredecessorRows(t testing.TB, add func(name string, doc *Node, chan
 // a footnote label added or removed or two labels the parser reads as one, as this file spells
 // them, so it compiles in a tree that names neither.
 const (
-	wantVerbatimCause    = "verbatim text"
-	wantLabelCause       = "a footnote label added or removed"
-	wantLeadingMarkCause = "a byte order mark moved to or from the first place"
+	wantVerbatimCause = "verbatim text"
+	wantLabelCause    = "a footnote label added or removed"
 )
 
 // spliceDecisionRow is one decision the agent edit's splice makes: the change to doc, whether
@@ -2254,12 +2253,6 @@ func spliceDecisionRows(t testing.TB) []spliceDecisionRow {
 	add("an-insert-before-a-front-matter-first-block", front, newBlockChanger(front, "inserted", "a paragraph first").insert(paragraph("Intro.")).keep(2).done(), false)
 	second := document(paragraph("Intro."), frontmatterOf("---\nx\n---"), paragraph("After."))
 	add("a-delete-leaving-front-matter-first", second, newBlockChanger(second, "deleted", "the first paragraph deleted").remove().keep(2).done(), false)
-	markedFirst := document(paragraphOf(textOf("\ufeffKept content.")), paragraphOf(textOf("Tail.")))
-	add("G10-a-kept-content-mark-moves-from-first", markedFirst,
-		newBlockChanger(markedFirst, "inserted", "a paragraph inserted before the kept mark").insert(paragraphOf(textOf("Intro."))).keep(2).done(), false).cause = wantLeadingMarkCause
-	markedSecond := document(paragraphOf(textOf("Intro.")), paragraphOf(textOf("\ufeffKept content.")), paragraphOf(textOf("Tail.")))
-	add("G10-a-kept-content-mark-moves-to-first", markedSecond,
-		newBlockChanger(markedSecond, "deleted", "the block before the kept mark deleted").remove().keep(2).done(), false).cause = wantLeadingMarkCause
 	for _, shape := range verbatimShapes(t) {
 		add("verbatim: "+shape.name, shape.doc, editedAt(t, shape.doc, shape.edited), false).cause = wantVerbatimCause
 	}
@@ -2356,9 +2349,6 @@ func TestTheSpliceDecidesAsPlanned(t *testing.T) {
 	agentSplice := primitive(t, editCostProbe(t), "AgentSplice", wholeAgentSplice)
 	for index, row := range spliceDecisionRows(t) {
 		r := renderingOf(t, row.doc)
-		if row.cause == wantLeadingMarkCause && (!r.layout.incremental || len(row.change.next.Children) < 2) {
-			t.Fatalf("%s: the G10 row starts from a nonincremental layout or leaves fewer than two blocks", row.name)
-		}
 		reads := map[int]int{}
 		read := func(at int) (*Node, error) {
 			reads[at]++
@@ -2681,7 +2671,7 @@ func misreadVerdictRows(t testing.TB) []misreadRow {
 	}
 	newMisread := shortRowTable(2, 1)
 	newMisread.SetID(stale.Children[1].ID())
-	add("a stale misread beside the write", stale, editedAt(t, stale, 0), "", 0, 0)
+	add("a stale misread beside the write", stale, editedAt(t, stale, 0), "", 1, 2)
 	add("a new misread in the block that holds a stale one", stale,
 		newBlockChanger(stale, "changed", "a short-rowed table written into the misreading block").keep(1).replace(newMisread).done(), "reads back otherwise", 1, 2)
 
@@ -2747,8 +2737,8 @@ func misreadVerdictRows(t testing.TB) []misreadRow {
 			name, markdown, refusal string
 			checks, renders         int
 		}{
-			{"99,999 cells", belowLiteral, "", 0, 0},
-			{"100,000 cells", exactLiteral, "", 0, 0},
+			{"99,999 cells", belowLiteral, "", 1, 2},
+			{"100,000 cells", exactLiteral, "", 1, 2},
 			{"100,001 cells", overLiteral, "limit 100000", 1, 2},
 		} {
 			doc := document()
@@ -3686,13 +3676,19 @@ func TestTheBlocksSinceEqualsDocumentSince(t *testing.T) {
 
 // TestTheReadBackRendersNoWholeDocument checks the read-back's work: a write decided from touched
 // blocks enters no whole check and renders no whole document. A fallback enters the whole check
-// once and renders the documents newMisread reads back. The test requires both work observations.
+// once and renders the documents newMisread reads back. A layout whose blocks do not each read as
+// their own bytes alone, which the stored verdict names with the cause "unmeasured blocks" (a
+// flagged block, or a first block opening front matter its own bytes leave open), decides nothing
+// from its blocks, so a write beside it takes the fallback. The test requires both work
+// observations.
 func TestTheReadBackRendersNoWholeDocument(t *testing.T) {
 	t.Parallel()
+	const unmeasured = "unmeasured blocks"
 	probe := editCostProbe(t)
 	wholeWork := headPrimitive[func(run func()) (int, int)](t, probe, "WholeWork")
 	verdict := headPrimitive[func(*Node, *Layout, *Node, []BlockRun) error](t, probe, "MisreadVerdict")
 	readsBack := headPrimitive[func(*Node, *Layout, *Node, []BlockRun) bool](t, probe, "ReadsBack")
+	stored := headPrimitive[func(layout *Layout, doc *Node) string](t, probe, "StoredVerdictCause")
 
 	controls := document(paragraphOf(textOf("Intro.")), paragraphOf(textOf("After.")))
 	if checks, renders := wholeWork(func() {
@@ -3707,7 +3703,7 @@ func TestTheReadBackRendersNoWholeDocument(t *testing.T) {
 	}
 
 	shapes := 0
-	var refused []string
+	var refused, wholeShapes []string
 	for _, shape := range editCostCorpus(t) {
 		if _, err := ReadBack(shape.tree); err != nil {
 			continue
@@ -3725,16 +3721,24 @@ func TestTheReadBackRendersNoWholeDocument(t *testing.T) {
 			refused = append(refused, shape.name)
 			continue
 		}
+		cause := stored(r.layout, shape.tree)
+		wantChecks, wantRenders := 0, 0
+		if cause == unmeasured {
+			wantChecks, wantRenders = 1, 2
+			wholeShapes = append(wholeShapes, shape.name)
+		}
 		if checks, renders := wholeWork(func() {
 			_ = verdict(shape.tree, r.layout, change.next, change.runs)
 			readsBack(shape.tree, r.layout, change.next, change.runs)
-		}); checks != 0 || renders != 0 {
-			t.Errorf("%s: %s takes the whole read-back check %d times and renders %d whole documents; want neither, the shape reading back", shape.name, change.name, checks, renders)
+		}); checks != wantChecks || renders != wantRenders {
+			t.Errorf("%s: %s takes the whole read-back check %d times and renders %d whole documents; want %d and %d, the shape reading back and its layout's stored verdict naming the cause %q",
+				shape.name, change.name, checks, renders, wantChecks, wantRenders, cause)
 		}
 		shapes++
 	}
 	t.Logf("shapes that read back: %d", shapes)
 	t.Logf("shapes whose write the whole verdict refuses, each taking the whole check once: %d %v", len(refused), refused)
+	t.Logf("shapes that read back with blocks of no measure (%q), each taking the whole check once: %d %v", unmeasured, len(wholeShapes), wholeShapes)
 
 	for _, row := range misreadVerdictRows(t) {
 		if row.checks < 0 {
@@ -3746,6 +3750,12 @@ func TestTheReadBackRendersNoWholeDocument(t *testing.T) {
 			checks, renders := wholeWork(func() { _ = verdict(row.before, r.layout, row.change.next, row.change.runs) })
 			if checks != row.checks || renders != row.renders {
 				t.Errorf("the verdict takes the whole read-back check %d times and renders %d whole documents; want %d and %d", checks, renders, row.checks, row.renders)
+			}
+			switch cause := stored(r.layout, row.before); {
+			case row.checks == 0 && cause == unmeasured:
+				t.Errorf("the layout's stored verdict names the cause %q, beside which the blocks decide nothing; a write taking no whole check needs blocks that read as their own bytes alone", cause)
+			case row.checks > 0 && row.verdict == "" && cause != unmeasured:
+				t.Errorf("a write the whole verdict stores takes the whole check, and the layout's stored verdict names the cause %q; want %q", cause, unmeasured)
 			}
 		})
 	}

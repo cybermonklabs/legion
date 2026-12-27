@@ -163,7 +163,7 @@ func TestPersistedTotalsLooseningAndEqualReinstall(t *testing.T) {
 	}
 	defer tx.Rollback(t.Context())
 	markdown, _ := totalsContextReference(t, pmdoc.CurrentSchemaContext(), tree)
-	if _, err := recordVersionTotals(withSchemaContext(t.Context(), pmdoc.CurrentSchemaContext()), tx, artifactID, latestVersionNumber(t, service, artifactID), markdown, tree, nil); err != nil {
+	if _, err := recordVersionTotals(withSchemaContext(t.Context(), pmdoc.CurrentSchemaContext()), tx, artifactID, latestVersionNumber(t, service, artifactID), markdown, pmdoc.WholeDocument(tree), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(t.Context()); err != nil {

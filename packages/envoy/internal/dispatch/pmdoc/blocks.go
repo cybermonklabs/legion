@@ -280,8 +280,8 @@ func tableAt(doc *Node, blockID string) ([]int, *Node, error) {
 	return path, table, nil
 }
 
-func TableIndexErrorFor(doc *Node, blockID, axis, index, problem string) error {
-	_, table, err := editTable(doc, blockID, "TableIndexErrorFor")
+func TableIndexErrorFor(doc *SparseDocument, blockID, axis, index, problem string) error {
+	_, table, err := editTable(doc.node(), blockID, "TableIndexErrorFor")
 	if err != nil {
 		return err
 	}
@@ -662,40 +662,54 @@ func MoveBlock(doc *Node, blockID string, target Range, after bool) (*Node, erro
 }
 
 func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Node, error) {
+	out, tops, err := d.moveBlock(blockID, target, after)
+	if err != nil {
+		return nil, err
+	}
+	return d.SchemaContext().manifest.agreeAtTops(d.doc, out, nil, tops[:]...), nil
+}
+
+// moveBlock is MoveBlock without the agreement of the lists it touches with how they read back:
+// the document the move leaves, and the top-level blocks of it whose lists the move changed (the
+// one it landed in and the one it left, either of them nil where the move touched no list there).
+func (d ValidDocument) moveBlock(blockID string, target Range, after bool) (*Node, [2]*Node, error) {
+	var none [2]*Node
 	if d.doc == nil {
-		return nil, wantsDocument("MoveBlock")
+		return nil, none, wantsDocument("MoveBlock")
 	}
 	doc := d.doc
 	m := d.SchemaContext().manifest
 	if err := standInWithin(doc, target); err != nil {
-		return nil, err
+		return nil, none, err
 	}
 	path, moved, ok := findBlock(doc, blockID)
 	if !ok {
-		return nil, missingBlock(doc, blockID)
+		return nil, none, missingBlock(doc, blockID)
 	}
 	if target.From < target.To && target.From >= moved.From && target.To <= moved.To {
-		return nil, fmt.Errorf("%w: block %q", ErrMoveInsideItself, blockID)
+		return nil, none, fmt.Errorf("%w: block %q", ErrMoveInsideItself, blockID)
 	}
-	if out, relocated, err := m.moveListItem(doc, path, blockID, target, after); err != nil || relocated {
-		return out, err
+	if out, tops, relocated, err := m.moveListItem(doc, path, blockID, target, after); err != nil {
+		return nil, none, err
+	} else if relocated {
+		return out, tops, nil
 	}
 	if node := nodeAtPath(doc, path); !isBlockNodeType(node.Type) {
 		if parent := nodeAtPath(doc, path[:len(path)-1]); m.admitted[parent.Type][node.Type] {
 			noun := BlockNoun(parent.Type)
-			return nil, fmt.Errorf("%w: %s %q moves only with the %s %q holding it; move that %s", ErrSchema, node.Type, blockID, noun, parent.ID(), noun)
+			return nil, none, fmt.Errorf("%w: %s %q moves only with the %s %q holding it; move that %s", ErrSchema, node.Type, blockID, noun, parent.ID(), noun)
 		}
-		return nil, fmt.Errorf("%w: %s %q cannot stand beside the anchor's block; move its enclosing block", ErrSchema, node.Type, blockID)
+		return nil, none, fmt.Errorf("%w: %s %q cannot stand beside the anchor's block; move its enclosing block", ErrSchema, node.Type, blockID)
 	}
 	boundary, err := d.boundary("MoveBlock", target, after, false)
 	if err != nil {
-		return nil, err
+		return nil, none, err
 	}
 	// A block whose boundary stands right before or right after it in its own parent lands where
 	// it stands: the move changes nothing, so it answers the document's own blocks, as a path copy
 	// shares every block a write leaves as it was, rather than copies of the paths to it.
 	if at := path[len(path)-1]; slices.Equal(boundary.path, path[:len(path)-1]) && (boundary.Index == at || boundary.Index == at+1) {
-		return shallowCopy(doc), nil
+		return shallowCopy(doc), none, nil
 	}
 	out := shallowCopy(doc)
 	copiedPath(doc, out, path[:len(path)-1])
@@ -723,30 +737,30 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	removeAtPath(out, path)
 	index := childIndex(holder, anchor)
 	if index == len(holder.Children) || !holdsNode(out, holder) {
-		return nil, fmt.Errorf("%w: the anchor block was emptied by moving block %q out of it", ErrSchema, blockID)
+		return nil, none, fmt.Errorf("%w: the anchor block was emptied by moving block %q out of it", ErrSchema, blockID)
 	}
 	if after {
 		index++
 	}
 	children := slices.Concat(holder.Children[:index], []*Node{block}, holder.Children[index:])
 	if rule, broken := m.introducedContentBreak(boundary.Holder, func() []*Node { return children }); broken != "" {
-		return nil, &MoveDoesNotFitError{
+		return nil, none, &MoveDoesNotFitError{
 			RuleBreak:  m.breakOf(holder, rule, broken, holder.Children[:index], []*Node{block}, holder.Children[index:]),
 			OuterBlock: m.outerOf(boundary),
 		}
 	}
 	holder.Children = children
 	if err := m.validateMovedItem(out, source, top); err != nil {
-		return nil, err
+		return nil, none, err
 	}
 	var landed *Node
 	if holder.Type == "list_item" {
 		landed = top
 	}
-	return m.agreeAtTops(doc, out, landed, left), nil
+	return out, [2]*Node{landed, left}, nil
 }
 
-func (m *compiledManifest) agreeAtTops(doc, out *Node, tops ...*Node) *Node {
+func (m *compiledManifest) agreeAtTops(doc, out *Node, count WholeRenderCount, tops ...*Node) *Node {
 	first, last := len(out.Children), -1
 	for _, top := range tops {
 		if top == nil {
@@ -759,7 +773,7 @@ func (m *compiledManifest) agreeAtTops(doc, out *Node, tops ...*Node) *Node {
 	if first > last {
 		return out
 	}
-	return m.agreeWithReadBack(doc, out, first, last, false, nil)
+	return m.agreeWithReadBack(doc, out, first, last, false, count)
 }
 
 type MoveDoesNotFitError struct {
@@ -822,19 +836,20 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
 	return out, fragment, nil
 }
 
-func (m *compiledManifest) moveListItem(doc *Node, path []int, blockID string, target Range, after bool) (*Node, bool, error) {
+func (m *compiledManifest) moveListItem(doc *Node, path []int, blockID string, target Range, after bool) (*Node, [2]*Node, bool, error) {
+	var none [2]*Node
 	if target.From == target.To {
-		return nil, false, nil
+		return nil, none, false, nil
 	}
 	if item, ok := listItemOfOnlyChild(doc, path); ok {
 		path = item
 	}
 	if nodeAtPath(doc, path).Type != "list_item" {
-		return nil, false, nil
+		return nil, none, false, nil
 	}
 	found, ok := listAnchor(doc, target)
 	if !ok {
-		return nil, false, nil
+		return nil, none, false, nil
 	}
 	out := shallowCopy(doc)
 	item := copiedPath(doc, out, path)
@@ -847,7 +862,7 @@ func (m *compiledManifest) moveListItem(doc *Node, path []int, blockID string, t
 	left, landed := out.Children[path[0]], out.Children[found.path[0]]
 	removeAtPath(out, path)
 	if !holdsNode(out, list) {
-		return nil, true, fmt.Errorf("%w: the anchor list was emptied by moving block %q out of it", ErrSchema, blockID)
+		return nil, none, true, fmt.Errorf("%w: the anchor list was emptied by moving block %q out of it", ErrSchema, blockID)
 	}
 	index := len(list.Children)
 	switch {
@@ -866,9 +881,9 @@ func (m *compiledManifest) moveListItem(doc *Node, path []int, blockID string, t
 	list.Children = children
 	shareUnchanged(doc, out, blockIndexOf(out, source), blockIndexOf(out, into))
 	if err := m.validateMovedItem(out, source, into); err != nil {
-		return nil, true, err
+		return nil, none, true, err
 	}
-	return m.agreeAtTops(doc, out, landed, left), true, nil
+	return out, [2]*Node{landed, left}, true, nil
 }
 
 func (m *compiledManifest) validateMovedItem(out, source, into *Node) error {

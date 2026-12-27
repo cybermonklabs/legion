@@ -49,7 +49,7 @@ func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 		release = holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, func(tree *pmdoc.Node) *pmdoc.Node {
 			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 				if node.ID() == "ask-block" {
-					withoutStoredAskAttributes(node)
+					withoutStoredAskAttributes(pmdoc.CurrentSchemaContext())(node)
 					return false
 				}
 				return true

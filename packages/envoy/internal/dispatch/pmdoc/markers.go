@@ -126,11 +126,10 @@ func (at TextblockAt) OneLine() bool {
 	return at.Node.Type == "heading" || parent.Type == "table_cell" || parent.Type == "table_header"
 }
 
-func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
-	return CurrentSchemaContext().SetHeadingLevel(doc, position, level)
-}
-
-func (c SchemaContext) SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
+// SetHeadingLevel is a copy of doc with the heading whose text begins at position at level, the
+// path to it copied and every node off it shared with doc.
+func (c SchemaContext) SetHeadingLevel(sparse *SparseDocument, position, level int) (*SparseDocument, error) {
+	doc := sparse.node()
 	var target []int
 	walk(doc, func(node *Node, path []int, pos, _ int) bool {
 		if node.Type != "heading" || pos+1 != position {
@@ -150,7 +149,7 @@ func (c SchemaContext) SetHeadingLevel(doc *Node, position, level int) (*Node, e
 	if err := c.manifest.validateChanged(out, target[0]); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return sparseDocument(out), nil
 }
 
 func HeadingMarker(quote string) string {

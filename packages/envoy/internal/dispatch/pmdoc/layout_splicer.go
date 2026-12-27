@@ -28,7 +28,7 @@ type splicer struct {
 	// (WithDocumentTotals): the old totals less the blocks the change replaces or deletes, to which
 	// the splice adds the record of each block it renders (measure) and the change in the record of
 	// a kept block whose place as the document's first changed (carry). It is nil otherwise, and
-	// where the splice cannot keep it exact.
+	// where a room's splice cannot keep it exact; an agent edit's splice declines there.
 	partial *partialRecords
 	// census is the new layout's carry census, which shares the old layout's while the splice may
 	// (sharedBlockRecords), where the old layout's records are not measured and it holds one
@@ -67,8 +67,14 @@ type splicer struct {
 	// splice writes none of them, and atLabels is unread.
 	keptLabels bool
 	// keptSources says the new layout took the old one's source records whole, since the change
-	// moves no block's index (blocksKeepTheirIndexes): the splice writes none of them.
-	keptSources bool
+	// moves no block's index (blocksKeepTheirIndexes): the splice writes none of them unless a
+	// block it renders defines other labels by its own parse than its old block did
+	// (sourcesChanged), where it rebuilds them from ownSources, the rendered blocks' own records,
+	// and the old ones of every block not among renderedBlocks (rebuiltSources).
+	keptSources    bool
+	sourcesChanged bool
+	ownSources     []blockLabels
+	renderedBlocks []int32
 	// stored and carryUnits are the new layout's stored readings and carry units, which share the
 	// old layout's while the splice may (sharedBlockRecords).
 	stored     sharedBlockRecords[blockStored]
@@ -253,12 +259,16 @@ func (s *splicer) takeOffsets(from, to int) ([]BlockOffset, bool) {
 }
 
 // keep writes old blocks [from, to) into the new document: the stretches the change leaves as they
-// are as their old bytes, and every block whose other-list-marker flag the change flips rendered
-// again, with the marker its place now gives it (G5).
+// are as their old bytes, and rendered again every block whose other-list-marker flag the change
+// flips, with the marker its place now gives it (G5), and every block whose leading U+FEFF its new
+// place spells otherwise (G10).
 func (s *splicer) keep(from, to int) bool {
 	for from < to {
 		markers, end := s.markers, from
 		for end < to {
+			if s.l.leadingMarkMoves(s.markdown, end, len(s.next.ends)+end-from) {
+				break
+			}
 			flags, ahead := s.l.flags[end], markers
 			if ahead.next(flags&blockMarkerClass) != (flags&blockOtherListMarker != 0) {
 				break
@@ -307,7 +317,9 @@ func (s *splicer) keepRun(from, to int) bool {
 		if charge := s.charge(index); charge > 0 {
 			s.next.charges = append(s.next.charges, blockCharge{block: int32(at), cells: int32(charge)})
 		}
-		s.carry(index, s.markdown[s.l.start(index):s.l.ends[index]])
+		if !s.carry(index, s.markdown[s.l.start(index):s.l.ends[index]]) {
+			return false
+		}
 	}
 	taken, ok := s.takeOffsets(from, to)
 	if !ok {
@@ -346,8 +358,9 @@ func (s *splicer) charge(index int) int {
 }
 
 // rerender reads old block old, which the change left as it was, and renders it again: the change
-// flipped its other-list-marker flag, so its list writes the other marker (G5). The answer reports
-// it among the blocks rendered beyond the change's own.
+// flipped its other-list-marker flag, so its list writes the other marker (G5), or moved it into
+// the first place or out of it with a U+FEFF its new place spells otherwise (G10). The answer
+// reports it among the blocks rendered beyond the change's own.
 func (s *splicer) rerender(old int) bool {
 	s.stored.unshare(old)
 	s.carryUnits.unshare(old)
@@ -455,13 +468,19 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 		s.changedBytes = true
 	}
 	s.recordTaskIDs(index, own)
-	// The block's own parse defines the labels the block it stands for defined, and none where it
-	// stands for none (G4).
+	// The block's own parse defines the labels it defined, or others the splice records under it,
+	// which leaves the new layout's source records its own (G4).
 	sources := sourceLabelsAt(own, index == 0)
 	if !slices.Equal(sources, s.l.sourcesOf(old)) {
-		return s.decline(causeLabelChanged)
+		s.sourcesChanged = true
 	}
-	if len(sources) > 0 && !s.keptSources {
+	switch {
+	case s.keptSources:
+		s.renderedBlocks = append(s.renderedBlocks, int32(index))
+		if len(sources) > 0 {
+			s.ownSources = append(s.ownSources, blockLabels{block: int32(index), labels: sources})
+		}
+	case len(sources) > 0:
 		s.next.sources = append(s.next.sources, blockLabels{block: int32(index), labels: sources})
 	}
 	if marked && written.Type != "frontmatter" {
@@ -469,6 +488,29 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 		s.decide = append(s.decide, blockMarked{block: int32(index), node: written})
 	}
 	return true
+}
+
+// rebuiltSources is the new layout's source records where the splice took the old ones whole
+// (keptSources) and a block it rendered defines other labels by its own parse than its old block
+// did: every block keeps its index, so the old record of each block the splice did not render
+// stands, and each rendered block's own replaces its old one.
+func (s *splicer) rebuiltSources() []blockLabels {
+	sources := make([]blockLabels, 0, len(s.l.sources)+len(s.ownSources))
+	own, rendered := 0, 0
+	for _, kept := range s.l.sources {
+		for own < len(s.ownSources) && s.ownSources[own].block < kept.block {
+			sources = append(sources, s.ownSources[own])
+			own++
+		}
+		for rendered < len(s.renderedBlocks) && s.renderedBlocks[rendered] < kept.block {
+			rendered++
+		}
+		if rendered < len(s.renderedBlocks) && s.renderedBlocks[rendered] == kept.block {
+			continue
+		}
+		sources = append(sources, kept)
+	}
+	return append(sources, s.ownSources[own:]...)
 }
 
 // measure records what the splice measured of the block it has just written, as written and as
@@ -512,19 +554,20 @@ func (s *splicer) measure(written, source *Node, start int) string {
 // where the old layout's are measured (carryRecords), under the index the new document gives the
 // block, markdown being the block's own bytes. A kept block the writer rule marks keeps its index
 // (Layout.marked), and its narrowed flag is decided again where the block after it changed
-// (splicer.follow) or its place as the document's first did.
+// (splicer.follow) or its place as the document's first did. It answers false where the splice
+// declines for it (carryFirstTotals).
 //
 // The labels are read through a cursor (atLabels) rather than a scan of every definition block:
 // a splice carries its kept blocks in document order, and the layout keeps the labels in that
 // order too, so a splice carries a document defining thousands of them in one pass.
-func (s *splicer) carry(old int, markdown string) {
+func (s *splicer) carry(old int, markdown string) bool {
 	index := int32(len(s.next.ends) - 1)
 	s.follow(old, markdown == "")
 	s.carryTaskIDs(old, index, markdown)
 	if s.records != nil {
 		s.carryRecords(old, index, markdown)
-	} else if s.partial != nil && (old == 0) != (index == 0) {
-		s.carryFirstTotals(old, int(index), markdown)
+	} else if s.partial != nil && (old == 0) != (index == 0) && !s.carryFirstTotals(old, int(index), markdown) {
+		return false
 	}
 	if taken := s.census.take(old); len(taken) > 0 {
 		*s.census.next = append(*s.census.next, blockCarryUnit{block: index, unit: taken[0].unit})
@@ -548,21 +591,27 @@ func (s *splicer) carry(old int, markdown string) {
 			s.pending, s.pendingOld = int(index), old
 		}
 	}
+	return true
 }
 
 // carryFirstTotals keeps the splice's totals exact for kept block old, which the change made the
 // document's first or left no longer first, now at index: front matter is recognised in the first
 // block alone, so its bytes, markdown, may read otherwise there, and the totals take its record at
 // its old place away and its record at its new place in. The change read the block as written
-// (movedFirstBlock); where it did not, the totals are dropped rather than guessed.
-func (s *splicer) carryFirstTotals(old, index int, markdown string) {
+// (movedFirstBlock); where it did not, an agent edit's splice declines, as for a block that does
+// not read, and a room's drops the totals rather than guess them. It answers false for a decline.
+func (s *splicer) carryFirstTotals(old, index int, markdown string) bool {
 	if s.atMoved >= len(s.moved) || s.moved[s.atMoved].index != index {
+		if s.agent {
+			return s.decline(causeBlockRefused)
+		}
 		s.partial = nil
-		return
+		return true
 	}
 	written := s.moved[s.atMoved].written
 	s.partial.totals.add(s.r.manifest.measureOneBlock(old, written, markdown, s.footnotes.keys), s.l.writtenAt(old), -1)
 	s.partial.totals.add(s.r.manifest.measureOneBlock(index, written, markdown, s.footnotes.keys), s.next.flags[index]&blockEmptyParagraph == 0, 1)
+	return true
 }
 
 // carryRecords takes old block old's record, stored readings, uncreatable elements, question

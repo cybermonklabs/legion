@@ -186,8 +186,8 @@ func TestACopiedAskCarryNamesTheSameActorsOnBothBranches(t *testing.T) {
 	if err != nil || rendering != markdown {
 		t.Fatalf("version %d renders %q (%v), want its stored text", number, rendering, err)
 	}
-	records := carriedOnce(t, service, copied, number, approved, renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout})
-	whole := carriedOnce(t, service, copied, number, approved, renderedTree{tree: tree, markdown: markdown})
+	records := carriedOnce(t, service, copied, number, approved, renderedTree{tree: pmdoc.WholeDocument(tree), markdown: markdown, offsets: offsets, layout: layout})
+	whole := carriedOnce(t, service, copied, number, approved, renderedTree{tree: pmdoc.WholeDocument(tree), markdown: markdown})
 	if len(records) != 1 || len(whole) != 1 {
 		t.Fatalf("the gate was asked %d times on the record branch and %d on the whole-tree branch, want once each", len(records), len(whole))
 	}

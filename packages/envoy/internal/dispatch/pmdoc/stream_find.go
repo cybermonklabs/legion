@@ -523,7 +523,7 @@ func (f *LiveFinder) cascade(quote string, pick *quotePick, target quoteTarget, 
 		if edit, ok := target.(*editTarget); ok {
 			edit.beginPass()
 		}
-		if err := f.scan(matcher, target); err != nil {
+		if err := scanQuotes(f.walk(), matcher, target); err != nil {
 			return -1, err
 		}
 		if pick.count > 0 {
@@ -533,39 +533,45 @@ func (f *LiveFinder) cascade(quote string, pick *quotePick, target quoteTarget, 
 	return -1, nil
 }
 
-// scan feeds the document's flattened text to one level's matcher, unit by unit: the text
-// buildFlattenedText builds, with the same space between two text nodes whose ranges do not touch
-// and the same U+FFFD for each U+0000, without holding any of it. target takes the matches the
-// level completes and narrows them where the finder narrows them, to a heading's whole text or to
-// a list item's own.
-func (f *LiveFinder) scan(stream quoteStream, target quoteTarget) error {
-	stream.collect(target.add)
+// scanQuotes is the one quote matcher both finders run: it feeds walk's flattened text to one
+// level's matcher, unit by unit - the text buildFlattenedText builds, with the same space between
+// two text nodes whose ranges do not touch and the same U+FFFD for each U+0000, without holding
+// any of it - and extends each match of a level whose quote ends in white space through the white
+// space that follows it to its textblock's end (endSpaceHold). target takes the matches the level
+// completes and narrows them where the finder narrows them, to a heading's whole text or to a
+// list item's own.
+func scanQuotes(walk *blockWalk, stream quoteStream, target quoteTarget) error {
+	hold := endSpaceHold{sink: target.add, on: stream.throughEndSpace()}
+	stream.collect(hold.match)
 	units, tracksUnits := target.(unitTarget)
 	unit, at, lastEnd := 0, 0, -1
 	var markup inlineMarkup
-	take := func(r rune, pos int, held inlineMarkup) {
+	take := func(r rune, pos int, held inlineMarkup, gap bool) {
 		width := 1
 		if r > 0xFFFF {
 			width = 2
 		}
+		hold.unit(r, pos, width, unit, gap)
 		if tracksUnits {
 			units.unit(r, unit, width)
 		}
 		stream.take(r, pos, width, unit, held)
 		unit += width
 	}
-	walk := f.walk()
 	walk.enterElement = func(e elementView, pos int) error {
 		target.enterElement(e, pos)
 		return nil
 	}
 	walk.leaveElement = func(e elementView, pos, end int) error {
+		if isTextblock(e.name()) {
+			hold.textblockEnd(end - 1)
+		}
 		target.leaveElement(e, pos, end)
 		return nil
 	}
 	walk.openTextNode = func(pos int, held inlineMarkup) error {
 		if lastEnd >= 0 && lastEnd != pos {
-			take(' ', lastEnd, 0)
+			take(' ', lastEnd, 0, true)
 		}
 		markup, at = held, pos
 		return nil
@@ -577,7 +583,7 @@ func (f *LiveFinder) scan(stream quoteStream, target quoteTarget) error {
 				// is U+FFFD here too; both are one UTF-16 unit, so no position moves.
 				r = '\uFFFD'
 			}
-			take(r, at, markup)
+			take(r, at, markup, false)
 			if r > 0xFFFF {
 				at += 2
 			} else {
@@ -591,7 +597,66 @@ func (f *LiveFinder) scan(stream quoteStream, target quoteTarget) error {
 		target.closeTextNode(pos, end)
 		return nil
 	}
-	return walk.run()
+	if err := walk.run(); err != nil {
+		return err
+	}
+	hold.release()
+	return nil
+}
+
+// endSpaceHold holds back a match of a level whose quote ends in white space until the walk knows
+// what follows it: a match whose only followers to its textblock's content end are white space
+// characters of the block's own texts is extended through them, which is the textblock's end
+// space, and any other match is handed on as it is. A normalized needle never ends in white space,
+// so a match is held only until the next character of the text, and one at a time.
+type endSpaceHold struct {
+	sink func(quoteMatch)
+	on   bool
+	// held is the match held back, and to and textTo the position and unit where the white space
+	// after it ends so far.
+	held       quoteMatch
+	holding    bool
+	to, textTo int
+}
+
+func (h *endSpaceHold) match(match quoteMatch) {
+	if !h.on {
+		h.sink(match)
+		return
+	}
+	h.release()
+	h.held, h.holding, h.to, h.textTo = match, true, match.To, match.textTo
+}
+
+// unit reads the next character of the text: a white space character of a text that continues
+// where the held match's white space ends extends that space, and anything else - another
+// character, or the space standing for an inline leaf between two texts (gap) - ends it before
+// the textblock does, so the match is handed on as it is.
+func (h *endSpaceHold) unit(r rune, pos, width, unit int, gap bool) {
+	if !h.holding {
+		return
+	}
+	if !gap && pos == h.to && unicode.IsSpace(r) {
+		h.to, h.textTo = pos+width, unit+width
+		return
+	}
+	h.release()
+}
+
+// textblockEnd closes the textblock whose content ends at contentEnd: a held match whose white
+// space reaches it is extended through that space.
+func (h *endSpaceHold) textblockEnd(contentEnd int) {
+	if h.holding && h.to == contentEnd {
+		h.held.To, h.held.textTo = h.to, h.textTo
+	}
+	h.release()
+}
+
+func (h *endSpaceHold) release() {
+	if h.holding {
+		h.holding = false
+		h.sink(h.held)
+	}
 }
 
 // quoteTarget takes the matches one level of the cascade completes, in document order, and keeps
@@ -878,15 +943,18 @@ func (l *listItemFilter) add(match quoteMatch) {
 // quoteStream is one level of the matcher cascade as a stream: it takes the flattened text's
 // characters in order, each with the ProseMirror position of its first UTF-16 unit, how many units
 // it takes, the index of its first unit and its inline markup, and hands each match it completes
-// to the function collect was given.
+// to the function collect was given. throughEndSpace says its matches reach through the white
+// space that ends their textblock (endSpaceHold), which a level whose quote ends in white space
+// asks.
 type quoteStream interface {
 	collect(sink func(quoteMatch))
 	take(r rune, pos, width, unit int, markup inlineMarkup)
+	throughEndSpace() bool
 }
 
-// exactStream matches a quote's UTF-16 units against the text's, as exactQuoteMatches matches
-// them: Knuth-Morris-Pratt over the units, with the positions of the last needle's worth of them
-// so a match that completes names where it began.
+// exactStream matches a quote's UTF-16 units against the text's: Knuth-Morris-Pratt over the
+// units, with the positions of the last needle's worth of them so a match that completes names
+// where it began.
 type exactStream struct {
 	needle  []uint16
 	borders []int32
@@ -907,6 +975,8 @@ func newExactStream(quote string) *exactStream {
 }
 
 func (e *exactStream) collect(sink func(quoteMatch)) { e.sink = sink }
+
+func (e *exactStream) throughEndSpace() bool { return false }
 
 func (e *exactStream) take(r rune, pos, width, _ int, _ inlineMarkup) {
 	if width == 2 {
@@ -950,42 +1020,52 @@ type normalizedRecord struct {
 	markup   inlineMarkup
 }
 
-// normalizedStream matches the quote's whitespace-normalized characters against the text's, as
-// normalizedQuoteMatches matches them, normalizing the text as the walk emits it: a run of white
-// space of any length collapses to one character whose source range is the whole run, so the
-// stream holds a window of the quote's length and nothing of the text's.
+// normalizedStream matches the quote's whitespace-normalized characters against the text's,
+// normalizing the text as the walk emits it: a run of white space of any length collapses to one
+// character whose source range is the whole run, so the stream holds a window of the quote's
+// length and nothing of the text's.
 //
-// With required set it is the markdown level (normalizedMarkdownQuoteMatches): a match counts only
-// where the text carries, under each of the quote's characters, the inline markup that character
-// was written with.
+// With required set it is the markdown level: a match counts only where the text carries, under
+// each of the quote's characters, the inline markup that character was written with, and each
+// match names quote, the quote read as markdown, and its first normalized character, which is
+// what its spelling reads (flattenedText.spelling).
 type normalizedStream struct {
-	needle   []rune
-	required []inlineMarkup
-	borders  []int32
-	matched  int
-	chars    int
-	ring     []normalizedRecord
-	sink     func(quoteMatch)
+	needle     []rune
+	required   []inlineMarkup
+	quote      *flattenedText
+	throughEnd bool
+	borders    []int32
+	matched    int
+	chars      int
+	ring       []normalizedRecord
+	sink       func(quoteMatch)
 	// inSpace says a run of white space is open, and space holds what it has covered.
 	inSpace bool
 	space   normalizedRecord
 }
 
 // newNormalizedStream is the normalized level's matcher, or nil where the quote normalizes to
-// nothing, as normalizedQuoteMatches answers no match for it.
+// nothing, which matches nowhere.
 func newNormalizedStream(quote string) *normalizedStream {
 	needle, _ := normalizedRanges(quote)
-	return newNormalizedStreamOf(needle, nil)
+	return newNormalizedStreamOf(needle, nil, unicode.IsSpace(lastRune(quote)))
 }
 
 // newMarkdownStream is the markdown level's matcher: the quote read as markdown, matched by its
 // normalized characters and the markup they carry, or nil where the quote reads as no markdown of
-// its own, as markdownQuoteMatches answers no match for it.
+// its own, which the level matches nowhere.
 func newMarkdownStream(quote string) *normalizedStream {
 	rendered, marked := renderedMarkdownQuote(quote)
 	if !marked {
 		return nil
 	}
+	return markdownStreamOf(&rendered, unicode.IsSpace(lastRune(quote)))
+}
+
+// markdownStreamOf is the markdown level's matcher of rendered, a quote read as markdown, or nil
+// where it normalizes to nothing. Its matches reach through their textblock's end space where
+// throughEnd says the quote as written ends in white space, or where its reading does.
+func markdownStreamOf(rendered *flattenedText, throughEnd bool) *normalizedStream {
 	needle, spans := rendered.normalizedForm()
 	if len(needle) == 0 || len(spans) == 0 {
 		return nil
@@ -994,20 +1074,25 @@ func newMarkdownStream(quote string) *normalizedStream {
 	for index, span := range spans {
 		required[index] = markupInRange(rendered.marks, span)
 	}
-	return newNormalizedStreamOf(needle, required)
+	stream := newNormalizedStreamOf(needle, required, throughEnd || unicode.IsSpace(lastRune(rendered.value)))
+	stream.quote = rendered
+	return stream
 }
 
-func newNormalizedStreamOf(needle []rune, required []inlineMarkup) *normalizedStream {
+func newNormalizedStreamOf(needle []rune, required []inlineMarkup, throughEnd bool) *normalizedStream {
 	if len(needle) == 0 {
 		return nil
 	}
 	return &normalizedStream{
-		needle:   needle,
-		required: required,
-		borders:  kmpBorders(needle),
-		ring:     make([]normalizedRecord, len(needle)),
+		needle:     needle,
+		required:   required,
+		throughEnd: throughEnd,
+		borders:    kmpBorders(needle),
+		ring:       make([]normalizedRecord, len(needle)),
 	}
 }
+
+func (n *normalizedStream) throughEndSpace() bool { return n.throughEnd }
 
 func (n *normalizedStream) collect(sink func(quoteMatch)) { n.sink = sink }
 
@@ -1058,14 +1143,15 @@ func (n *normalizedStream) emit(r rune, record normalizedRecord) {
 			Range:    Range{From: int(first.posFrom), To: int(record.posEnd)},
 			textFrom: int(first.unitFrom),
 			textTo:   int(record.unitTo),
+			quote:    n.quote,
+			offset:   start,
 		})
 	}
 	n.matched = int(n.borders[n.matched-1])
 }
 
 // carries reports whether the match beginning at the normalized character start carries the markup
-// the quote's characters were written with, which the markdown level alone asks
-// (matchingInlineMarkup).
+// the quote's characters were written with, which the markdown level alone asks.
 func (n *normalizedStream) carries(start int) bool {
 	if n.required == nil {
 		return true

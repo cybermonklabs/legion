@@ -416,7 +416,7 @@ func TestAnEditsPointerCheckAllocatesInProportion(t *testing.T) {
 		check := func() {
 			err := joinedWrite(service, func(ctx context.Context) error {
 				tx, _ := txFromContext(ctx)
-				return refuseBlockPointers(ctx, tx, artifactID, after, before, offsets)
+				return refuseTreeBlockPointers(ctx, tx, artifactID, after, before, offsets)
 			})
 			if err != nil {
 				t.Fatalf("the pointer check on %d blocks answered %v, want the pointer taken", blocks, err)

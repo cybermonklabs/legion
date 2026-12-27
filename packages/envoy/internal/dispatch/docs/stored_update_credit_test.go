@@ -13,6 +13,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1026,5 +1027,54 @@ func TestAWriteHoldsNoRemovalAsTheEditorOfAnUpdateItStoresAsNoChange(t *testing.
 	}
 	if person != "carol" {
 		t.Errorf("the upload held the removal of the answered ask %s as %q, want carol, who deleted its block: bob's update it stores changes nothing", ask, person)
+	}
+}
+
+// An agent edit's batch reads only the blocks its operations touch, so the block of an answered
+// ask outside them stands in its document unread. Over answeredAskDocument, bob types into the
+// last paragraph, then an agent's write edits the first and makes a version: the rendering bob's
+// typing left holds its totals (seedVersionTotals), so the edit measures no block it does not
+// touch. bob is the person whose typing since the last version the version's removals are held as
+// (holdRoomRemovals), and the ask block the write never read is still the read point's
+// (roomAskBlocks), so the version states no removal of the answered ask among the graph writes it
+// answers (VersionResult.Blocks), which the version's index takes off the transaction's ledger and
+// its caller queues under the version's event.
+func TestAnAgentEditsVersionHoldsNoRemovalOfAnAnsweredAskItNeverRead(t *testing.T) {
+	t.Parallel()
+	service, _, artifactID, ask := answeredAskDocument(t)
+	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "bob"})
+	editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
+	service.removeConnection(artifactID, 1)
+	waitForLandedAppends(t, service, artifactID)
+	seedVersionTotals(t, service, artifactID)
+	var person string
+	sparse := false
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		edit, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "First.", With: "First, edited."}}, agentVersionActor, nil)
+		if err != nil || !edit.Changed {
+			return fmt.Errorf("the agent's edit (changed %t): %w", edit.Changed, err)
+		}
+		if write := joinedLiveWrite(ctx, artifactID); write != nil {
+			_, err := write.tree.Whole()
+			sparse = err != nil
+		}
+		written, err := service.SnapshotVersion(ctx, artifactID, agentVersionActor)
+		if err != nil || !written.Wrote {
+			return fmt.Errorf("the agent's version (wrote %t): %w", written.Wrote, err)
+		}
+		for _, tuple := range written.Blocks.Tuples {
+			if tuple.FromKind == graphstore.KindAsk && tuple.FromID == ask && tuple.Kind == graphstore.TupleRemovedBy {
+				person = tuple.ToID
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !sparse {
+		t.Fatal("the agent's edit read every block of the document: this test is for an ask block it never read")
+	}
+	if person != "" {
+		t.Errorf("the agent's version held the removal of the answered ask %s as %q, want none: its block stands in the blocks the edit never read", ask, person)
 	}
 }

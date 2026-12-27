@@ -37,7 +37,7 @@ func StreamDocumentToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, tou
 
 func (c SchemaContext) StreamDocumentToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (string, error) {
 	stream := c.manifest.newTokenStream()
-	if err := streamDocument(txn, fragment, touched, blocks, stream, nil, nil); err != nil {
+	if err := streamDocument(txn, fragment, touched, blocks, stream, nil, nil, nil); err != nil {
 		return "", err
 	}
 	return stream.token(), nil
@@ -49,7 +49,7 @@ func (c SchemaContext) StreamDocumentToken(txn *crdt.Transaction, fragment *crdt
 // FindMarks leaves an orphan out.
 func StreamAnchorQuotes(txn *crdt.Transaction, fragment *crdt.YXmlFragment, keys []MarkRef) (map[MarkRef]MarkFound, error) {
 	anchors := newAnchorQuotes(keys)
-	if err := streamDocument(txn, fragment, nil, nil, nil, anchors, nil); err != nil {
+	if err := streamDocument(txn, fragment, nil, nil, nil, anchors, nil, nil); err != nil {
 		return nil, err
 	}
 	return anchors.found(), nil
@@ -62,21 +62,29 @@ func StreamAnchorQuotes(txn *crdt.Transaction, fragment *crdt.YXmlFragment, keys
 // document's nodes over their Marks gives.
 type MarkVisitor func(markType string, attrs MarkAttrs)
 
+// AnchorMark reports whether a mark of type markType anchors a record to the text it covers: a
+// comment, a suggestion or an ask.
+func AnchorMark(markType string) bool {
+	return anchorMarkTypes[markType]
+}
+
 // StreamDocumentTokenAndMarks is StreamDocumentToken and, in the same pass, every mark the
-// document's text carries, handed to visit in document order: a write that weighs its anchor
-// marks (docs' anchorText) takes both from one walk of the document, at no cost in proportion to
-// its text.
+// document's text carries of a type wants accepts, every mark where wants is nil, handed to visit
+// in document order: a write that weighs its anchor marks (docs' anchorText) takes both from one
+// walk of the document, at no cost in proportion to its text. A run carrying no mark wants
+// accepts is decoded for nothing, so a pass for the anchor marks (AnchorMark) costs a document of
+// links nothing for them.
 //
 // The marks are the marks of the document the token is of: a touched block's are its node's, and
 // every other block's are read from the live text's formatting, as a read of that text would
 // build them.
-func StreamDocumentTokenAndMarks(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, visit MarkVisitor) (string, error) {
-	return CurrentSchemaContext().StreamDocumentTokenAndMarks(txn, fragment, touched, blocks, visit)
+func StreamDocumentTokenAndMarks(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, wants func(markType string) bool, visit MarkVisitor) (string, error) {
+	return CurrentSchemaContext().StreamDocumentTokenAndMarks(txn, fragment, touched, blocks, wants, visit)
 }
 
-func (c SchemaContext) StreamDocumentTokenAndMarks(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, visit MarkVisitor) (string, error) {
+func (c SchemaContext) StreamDocumentTokenAndMarks(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, wants func(markType string) bool, visit MarkVisitor) (string, error) {
 	stream := c.manifest.newTokenStream()
-	if err := streamDocument(txn, fragment, touched, blocks, stream, nil, visit); err != nil {
+	if err := streamDocument(txn, fragment, touched, blocks, stream, nil, wants, visit); err != nil {
 		return "", err
 	}
 	return stream.token(), nil
@@ -126,8 +134,9 @@ func (c SchemaContext) StreamBlockToken(txn *crdt.Transaction, fragment *crdt.YX
 }
 
 // streamDocument is one streaming pass over the document fragment holds, feeding the token stream,
-// the anchor quotes and the mark visitor it was given, any of which may be absent.
-func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, stream *tokenStream, anchors *anchorQuotes, visit MarkVisitor) error {
+// the anchor quotes and the mark visitor it was given, any of which may be absent; the visitor
+// takes the marks of the types wants accepts, every mark where wants is nil.
+func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, stream *tokenStream, anchors *anchorQuotes, wants func(markType string) bool, visit MarkVisitor) error {
 	if txn == nil {
 		return fmt.Errorf("%w: a streamed token requires a transaction", ErrSchema)
 	}
@@ -165,28 +174,11 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 		if visit == nil && (anchors == nil || walk.inLeaf > 0) {
 			return nil
 		}
-		if stream == nil && visit == nil {
-			// A pass that collects quotes alone reads a node's marks only where one may be wanted:
-			// decoding every formatted run would cost in proportion to the document's text.
-			carries, err := anchors.carriesWantedType(attrs)
-			if err != nil {
+		var err error
+		if visit != nil {
+			if marks, err = marksOfYAttributes(marks[:0], attrs, wants); err != nil {
 				return err
 			}
-			if !carries {
-				marks = marks[:0]
-				runText.Reset()
-				return nil
-			}
-		}
-		var err error
-		if marks, err = marksOfYAttributes(marks[:0], attrs); err != nil {
-			return err
-		}
-		if stream != nil {
-			// The node's close writes the marks decoded here, rather than decoding them again.
-			stream.readMarks(marks)
-		}
-		if visit != nil {
 			for _, mark := range marks {
 				visit(mark.Type, mark.Attrs)
 			}
@@ -194,8 +186,21 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 		if anchors == nil || walk.inLeaf > 0 {
 			return nil
 		}
-		buffering = anchors.wants(marks)
+		// A pass that collects quotes reads a node's marks only where one may be wanted: decoding
+		// every formatted run would cost in proportion to the document's text.
+		carries, err := anchors.carriesWantedType(attrs)
+		if err != nil {
+			return err
+		}
 		runText.Reset()
+		if !carries {
+			marks = marks[:0]
+			return nil
+		}
+		if marks, err = marksOfYAttributes(marks[:0], attrs, nil); err != nil {
+			return err
+		}
+		buffering = anchors.wants(marks)
 		return nil
 	}
 	walk.textChunk = func(chunk string) error {
@@ -248,7 +253,7 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 					anchors.fromNode(block, walk.pos)
 				}
 				if visit != nil {
-					visitBlockMarks(block, visit)
+					visitBlockMarks(block, wants, visit)
 				}
 				walk.pos += nodeSize(block)
 				return true
@@ -276,13 +281,15 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 	return nil
 }
 
-// visitBlockMarks hands visit every mark of a block the pass holds as a node, a touched block, in
-// document order: the marks a walk of that block's nodes reads, which is what the pass reports of
-// a block it streams from the live document.
-func visitBlockMarks(block *Node, visit MarkVisitor) {
+// visitBlockMarks hands visit every mark of a type wants accepts, every mark where wants is nil, of
+// a block the pass holds as a node, a touched block, in document order: the marks a walk of that
+// block's nodes reads, which is what the pass reports of a block it streams from the live document.
+func visitBlockMarks(block *Node, wants func(markType string) bool, visit MarkVisitor) {
 	Walk(block, func(node *Node) bool {
 		for _, mark := range node.Marks {
-			visit(mark.Type, mark.Attrs)
+			if wants == nil || wants(mark.Type) {
+				visit(mark.Type, mark.Attrs)
+			}
 		}
 		return true
 	})
@@ -312,19 +319,14 @@ type tokenStream struct {
 	// by every node of the pass.
 	enc     tokenEncoder
 	entries []attrEntry
-	marks   []Mark
 	// collect is the one closure the attribute walk is handed, made once.
 	collect func(key string, value any) bool
 	// content holds, for each node the stream has open, whether it has written a content item, so
 	// a node's content array is opened by its first child and closed with the node.
 	content []bool
 	// textOpen says the text node open has written its text field, and nodeAttrs is that node's
-	// live attribute set, which its marks are written from when it closes. read holds those marks
-	// where the pass decoded them already for its visitor or its anchors (streamDocument,
-	// readMarks), and marksRead says it does, so closing the node decodes them no second time.
+	// live attribute set, which its marks are written from, raw, when it closes (rawMarks).
 	textOpen  bool
-	marksRead bool
-	read      []Mark
 	nodeAttrs crdt.Attributes
 }
 
@@ -606,11 +608,36 @@ func (s *tokenStream) openText(attrs crdt.Attributes) {
 	s.nodeAttrs = attrs
 }
 
-// readMarks hands the stream the marks of the text node it has open, which the pass decoded from
-// that node's attributes (marksOfYAttributes) for a reader of its own, so the node's close writes
-// them with no second decode. marks must stay as they are until the node closes.
-func (s *tokenStream) readMarks(marks []Mark) {
-	s.read, s.marksRead = marks, true
+// rawMarks writes the marks of a live text run whose attributes are attrs, byte for byte what
+// nodeMarks writes of the marks a read decodes of them (marksOfYAttributes), from the raw values
+// as they stand: no mark is decoded, so a run of marked text costs the token no allocation of its
+// own, whatever the document's links. A value that is no object is the refusal a read gives it.
+func (e *tokenEncoder) rawMarks(dst []byte, attrs crdt.Attributes) ([]byte, error) {
+	e.marks, e.markRanges = e.marks[:0], e.markRanges[:0]
+	for name, value := range attrs {
+		raw, ok := rawMarkAttrs(value)
+		if !ok {
+			return dst, markAttrsRefusal(name, value)
+		}
+		typ := yattrToMarkName(name)
+		start := len(e.entries)
+		if c, ok := markAttrCodecs[typ]; ok {
+			var none CoreMarkAttrs
+			_, v := c.visit(none, attrVisit{action: rawTokenEntries, raw: raw, entries: e.entries})
+			e.entries = v.entries
+			for key, item := range raw {
+				if _, declared := c.byName[key]; !declared {
+					e.entries = append(e.entries, attrEntry{name: key, value: item})
+				}
+			}
+		} else {
+			e.entries = appendMapEntries(e.entries, raw)
+		}
+		if err := e.encodeMark(typ, start); err != nil {
+			return dst, err
+		}
+	}
+	return e.writeMarks(dst), nil
 }
 
 func (s *tokenStream) textChunk(chunk string) {
@@ -629,19 +656,12 @@ func (s *tokenStream) closeText() error {
 	}
 	if len(s.nodeAttrs) > 0 {
 		var err error
-		marks := s.read
-		if !s.marksRead {
-			if s.marks, err = marksOfYAttributes(s.marks[:0], s.nodeAttrs); err != nil {
-				return err
-			}
-			marks = s.marks
-		}
-		if s.buf, err = s.enc.nodeMarks(s.buf, marks); err != nil {
+		if s.buf, err = s.enc.rawMarks(s.buf, s.nodeAttrs); err != nil {
 			return err
 		}
 		s.hashFull()
 	}
-	s.nodeAttrs, s.read, s.marksRead = nil, nil, false
+	s.nodeAttrs = nil
 	s.writeByte('}')
 	return nil
 }

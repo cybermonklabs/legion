@@ -143,7 +143,7 @@ func (r *flowRun) eventBoundary() *int {
 
 func (r *flowRun) project(markID string, record MarkRecord, path marginPath) error {
 	return r.operation("ProjectMark", func() (any, error) {
-		var kept *pmdoc.Node
+		var kept *pmdoc.SparseDocument
 		if write := joinedLiveWrite(r.ctx, r.ids.artifact); write != nil {
 			kept = write.tree
 		}

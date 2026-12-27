@@ -60,7 +60,7 @@ const (
 	// (TransactionReaderRefused), which an agent edit's splice declines.
 	causeRefusedContent = "refused content"
 	// causeNotSpliceable: the rendering, the offsets or the change is not one a splice
-	// continues (G0, G1).
+	// continues for a reason none of the other causes names (G0, G1).
 	causeNotSpliceable = "the rendering is not one a splice continues"
 	// causeFewerThanTwoBlocks: the new document holds fewer than two top-level blocks (G2).
 	causeFewerThanTwoBlocks = "fewer than two blocks"
@@ -68,8 +68,8 @@ const (
 	causeRuleFirst = "a rule first or becoming first"
 	// causeLabelChanged: the change adds or removes a footnote label (G4).
 	causeLabelChanged = "a footnote label added or removed"
-	// causeSpansPastTheBudget: a deleted block charged span cells, or the budget cut a table a
-	// rendered block writes short (G6).
+	// causeSpansPastTheBudget: the budget cut a table a rendered block writes short, or the
+	// rendering spliced into holds such a table (G6).
 	causeSpansPastTheBudget = "table spans past their budget"
 	// causeBlankEmptyCode: a rendered block writes a blank empty code block (G7).
 	causeBlankEmptyCode = "a blank empty code block"
@@ -78,7 +78,8 @@ const (
 	// causeFirstBlockChanged: the change moves which block is the document's first and that
 	// block holds front matter, which an agent edit's splice declines (G9).
 	causeFirstBlockChanged = "the document's first block changed"
-	// causeLeadingMarkMoved: a kept block's content U+FEFF changes spelling at the start (G10).
+	// causeLeadingMarkMoved: a load ahead of a version meets a kept block whose content U+FEFF
+	// changes spelling at the start (VersionBlocks); a splice renders such a block (G10).
 	causeLeadingMarkMoved = "a byte order mark moved to or from the first place"
 )
 
@@ -115,29 +116,30 @@ const (
 // span budget the whole one less every other block's charge leaves. Each kept block is its old
 // bytes, after the separator that ends the block before it. Splice answers ok false unless every
 // guard holds, each with the cause AgentSplice names it with:
-//   - G0 l is incremental (finish), markdown is as long as l says, and offsets, in order, each lie
-//     inside the old blocks of one run;
+//   - G0 l is incremental (finish), declining where it is not with the cause its render recorded
+//     (Layout.wholeCause), markdown is as long as l says, and offsets, in order, each lie inside
+//     the old blocks of one run;
 //   - G1 every run is of an edit BlockRun names and of at least one block, and the runs take each of
 //     l's blocks once;
 //   - G2 the new document holds at least two top-level blocks (finish);
 //   - G3 the new first block is not a rule (finish), whether it is changed, inserted or an old block
 //     the change left first; l's first block was none, since l is incremental;
-//   - G4 the document defines the same footnote labels before and after, so the label set every
-//     block's escapes read is the one it was: a kept block's labels are the ones the layout keeps
-//     and a changed or inserted block's are read as it now stands, and a label added or removed
-//     declines; and each block's own parse at its place defines the labels it defined, as their
-//     source bytes spell them (Layout.sources), which every block's parse reads its calls
-//     against: a deleted block defined none, an inserted one defines none and a changed, rendered
-//     or moved one defines the ones its old block defined, and a parse-defined label added or
-//     removed declines with the same cause;
+//   - G4 the document defines the same set of footnote labels before and after, so the label set
+//     every block's escapes read is the one it was: a kept block's labels are the ones the layout
+//     keeps and a changed or inserted block's are read as it now stands, and a label added or
+//     removed declines, where a label another block also defines, added or removed, does not; and
+//     the blocks' own parses at their places define the same set of labels as their source bytes
+//     spell them (Layout.sources), which every block's parse reads its calls against: a block
+//     whose own parse defines other labels than its old block did is recorded under them, and a
+//     label that leaves or joins the document's set declines with the same cause;
 //   - G5 declines nothing: a block whose marker class (blockMarkerClass) the change changed is
 //     rendered as the change's own blocks are, and so is every later block whose other-list-marker
 //     flag that then flips, which AgentSplice answers apart;
-//   - G6 no deleted block's rendering charged span cells, whose charge the new document no longer
-//     holds, and no table a rendered block writes is cut short for want of budget (spansCutShort):
-//     a rendered block has the whole budget less every other block's charge, which is what a whole
-//     render of the new document has there or less, so a block that writes its spans whole here
-//     writes them whole there, and the new total is the other blocks' charges and the new ones;
+//   - G6 no table a rendered block writes is cut short for want of budget (spansCutShort): a
+//     rendered block has the whole budget less every other block's charge, a deleted block's
+//     charge given back, which is what a whole render of the new document has there or less, so a
+//     block that writes its spans whole here writes them whole there, and the new total is the
+//     kept blocks' charges and the new ones;
 //   - G7 no rendered block writes a blank empty code block, so the whole render of the new document
 //     takes no second pass (render);
 //   - G8 each rendered block reads, is a block, validates as Validate validates it under the
@@ -150,13 +152,14 @@ const (
 //     flags its place decides; AgentSplice declines where the move sets that flag, as it declines
 //     every document holding such text. A new first block that opens front matter its own bytes
 //     leave open declines, rendered or kept, since such a document is not incremental (finish);
-//   - G10 no kept block whose old bytes start with a U+FEFF of its text moves into the first place
-//     or out of it - an old block other than the first that the change leaves first and whose
-//     bytes start with the character itself, or the old first block, behind a block now, while
-//     markdown starts with the reference `&#xFEFF;` (leadingMarkReference): the renderer writes
-//     that character as the reference where it would be the rendering's first character and as
-//     itself elsewhere (writeInlineText), so such a block's kept bytes are not what a whole render
-//     writes in its new place.
+//   - G10 declines nothing: a kept block whose old bytes start with a U+FEFF of its text and that
+//     moves into the first place or out of it - an old block other than the first that the change
+//     leaves first and whose bytes start with the character itself, or the old first block, behind
+//     a block now, while markdown starts with the reference `&#xFEFF;` (leadingMarkReference) - is
+//     rendered as the change's own blocks are, and its records measured anew at its place: the
+//     renderer writes that character as the reference where it would be the rendering's first
+//     character and as itself elsewhere (writeInlineText), so such a block's kept bytes are not
+//     what a whole render writes in its new place.
 //
 // The narrowed flag of verbatim text (blockVerbatimText) is decided again for each block the
 // writer rule marks that the splice renders, for each kept one whose place as the first the
@@ -167,11 +170,12 @@ const (
 //
 // Why the rest of what a renderer carries across blocks is exact:
 //   - The bytes of a block do not depend on the bytes of the blocks before it, and depend on
-//     whether any block stands before it only where they start with a U+FEFF of its text (G10):
-//     every read back of the markdown written stops at the line feed that ends the separator
-//     before the block reading (each inline run's lines start no earlier than its block, and a
-//     line's start is found by scanning back to a line feed), so it reads the separator's line
-//     feed whatever block stands before it, changed, inserted, or the one a deletion left there.
+//     whether any block stands before it only where they start with a U+FEFF of its text (G10,
+//     rendered): every read back of the markdown written stops at the line feed that ends the
+//     separator before the block reading (each inline run's lines start no earlier than its
+//     block, and a line's start is found by scanning back to a line feed), so it reads the
+//     separator's line feed whatever block stands before it, changed, inserted, or the one a
+//     deletion left there.
 //   - footnoteLineAt and footnoteLabel: a block compares footnoteLineAt with the start of a line it
 //     writes, at or after its own start, and a definition in a block before it began before its
 //     separator, so the comparison fails whatever offset it carries. A rendered block that holds a
@@ -351,8 +355,15 @@ type splicedRendering struct {
 
 func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error), agent, summed bool) (spliced *splicedRendering, err error) {
 	defer recoverPanic(&spliced, &err, "splicing a document's blocks")
-	if l == nil || !l.incremental || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
+	if l == nil || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
 		return &splicedRendering{cause: causeNotSpliceable}, nil
+	}
+	if !l.incremental {
+		cause := l.wholeCause
+		if cause == "" {
+			cause = causeNotSpliceable
+		}
+		return &splicedRendering{cause: cause}, nil
 	}
 	blocks, ok := newBlocks(runs, len(l.ends))
 	if !ok {
@@ -360,9 +371,6 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	if blocks < 2 {
 		return &splicedRendering{cause: causeFewerThanTwoBlocks}, nil
-	}
-	if l.movesALeadingMark(markdown, runs) {
-		return &splicedRendering{cause: causeLeadingMarkMoved}, nil
 	}
 	change, cause := l.readChange(markdown, runs, read)
 	if cause != "" {
@@ -401,9 +409,9 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		next.labels = make([]blockLabels, 0, len(l.labels))
 	}
 	// Where the change moves no block's index, every block of the new document stands under the
-	// index it had, and each one the splice renders is held to defining, by its own parse, the
-	// labels it defined (render, G4), so the new layout takes the old one's source records as they
-	// stand, as it takes its label records, and the splice appends none of them.
+	// index it had, so the new layout takes the old one's source records as they stand, as it takes
+	// its label records, and the splice appends none of them unless a block it renders defines
+	// other labels by its own parse than its old block did (splicer.render), which rebuilds them.
 	if keepIndexes {
 		next.sources = l.sources
 	}
@@ -422,12 +430,19 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	// it replaces when it read it; a room's splice of a browser's commit, which holds no node of a
 	// block it replaces, measures that block from its bytes (keptTotalsFromBytes). The version
 	// written of the new document stores the totals, so no kept block is ever measured for them.
-	// Where a replaced block's record cannot be taken exactly, the new layout holds no totals and
-	// the version written of it stores none: the splice itself is not declined for it.
+	// Where a replaced block's record cannot be taken exactly, an agent edit's splice declines, as
+	// for a block that does not read, so the version an edit writes is never written from a layout
+	// holding neither records nor totals of a document it did not read whole; a room's splice
+	// answers a layout holding no totals, and the agent edit after it measures them (the owed
+	// index).
 	var partial *partialRecords
 	if oldRecords == nil && l.HoldsDocumentTotals() {
-		if kept, measured := l.keptTotalsFromBytes(runs, markdown); measured {
+		kept, measured := l.keptTotalsFromBytes(runs, markdown)
+		switch {
+		case measured:
 			partial = &partialRecords{totals: kept, blocks: map[int]measuredBlock{}}
+		case agent:
+			return &splicedRendering{cause: causeBlockRefused}, nil
 		}
 	}
 	captured := l.schemaContext()
@@ -485,6 +500,13 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 			if _, ok = s.takeOffsets(old, old+run.Blocks); !ok {
 				s.cause = causeNotSpliceable
 			}
+			// A deleted block's spans no longer charge the budget the blocks after it write
+			// within, and the new document's total no longer counts them (G6).
+			for index := old; index < old+run.Blocks; index++ {
+				charge := s.charge(index)
+				s.r.spanBudget += charge
+				next.spanCells -= charge
+			}
 			old += run.Blocks
 		case BlockChanged:
 			for at := 0; ok && at < run.Blocks; at++ {
@@ -532,6 +554,21 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	if !keptLabels {
 		next.labelsFold = foldedLabels(next.FootnoteLabels())
 	}
+	// A deleted block that defined labels by its own parse, or a rendered block that defines
+	// others than its old block did, leaves the new layout's source records its own, rebuilt where
+	// the splice took the old ones whole; the labels every block's parse reads its calls against
+	// must stay the set they were (G4), and the new layout keys them in the new document's order,
+	// as its whole render keys them.
+	if change.sourcesChanged || s.sourcesChanged {
+		if s.keptSources {
+			next.sources = s.rebuiltSources()
+		}
+		sources := next.SourceLabels()
+		if !sameLabels(l.SourceLabels(), sources) {
+			return &splicedRendering{cause: causeLabelChanged}, nil
+		}
+		next.footnotes.keys = keyFootnoteSources(sources)
+	}
 	// The new document's flags are its own (Layout.recordStructure), and an agent edit's splice
 	// declines a document whose blocks read otherwise than their own bytes (AgentSplice).
 	next.measuredBlocks = !next.holdsFlaggedBlock()
@@ -547,7 +584,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		// A render that identifies no block answers none (RenderWithLayout).
 		answered = nil
 	}
-	next.labels = exactLabelRecords(next.labels)
+	next.labels, next.sources = exactLabelRecords(next.labels), exactLabelRecords(next.sources)
 	if next.tasks != nil {
 		if keepIndexes && !s.changedBytes && l.tasks.schema == captured.Identity() {
 			next.tasks = l.tasks
@@ -591,36 +628,20 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	return &splicedRendering{markdown: unsafe.String(unsafe.SliceData(written), len(written)), offsets: answered, layout: s.next, rendered: s.rendered}, nil
 }
 
-// movesALeadingMark reports whether runs, a change to the document l records, move a kept block
-// whose old bytes start with a U+FEFF of its text into the first place or out of it (G10): an old
-// block other than the first that the change leaves first and whose bytes in markdown start with
-// the character itself, or the old first block, which the change leaves behind a block, where
-// markdown starts with leadingMarkReference. Only the first block of a kept run can move so, since
-// the first place and the old first block each start a run. It reads markdown and l alone, so a
-// change that declines reads and renders no block.
-func (l *Layout) movesALeadingMark(markdown string, runs []BlockRun) bool {
-	old, index := 0, 0
-	for _, run := range runs {
-		if run.Edit == BlockKept && (index == 0) != (old == 0) {
-			mark := text.ByteOrderMark
-			if old == 0 {
-				mark = leadingMarkReference
-			}
-			if strings.HasPrefix(markdown[l.start(old):], mark) {
-				return true
-			}
-		}
-		switch run.Edit {
-		case BlockKept, BlockChanged:
-			old += run.Blocks
-			index += run.Blocks
-		case BlockDeleted:
-			old += run.Blocks
-		case BlockInserted:
-			index += run.Blocks
-		}
+// leadingMarkMoves reports whether old block old, kept at index in the new document, moves into the
+// first place or out of it with bytes in markdown, l's rendering, that start with a U+FEFF of its
+// text as that place spells it (G10): the character itself for a block other than the first, the
+// reference for the first. Such a block's bytes are not what a whole render writes at its new
+// place, so the splice renders it.
+func (l *Layout) leadingMarkMoves(markdown string, old, index int) bool {
+	if (old == 0) == (index == 0) {
+		return false
 	}
-	return false
+	mark := text.ByteOrderMark
+	if old == 0 {
+		mark = leadingMarkReference
+	}
+	return strings.HasPrefix(markdown[l.start(old):], mark)
 }
 
 // spliceChange is what one pass over the runs reads of a change before a byte of the new document
@@ -634,9 +655,12 @@ type spliceChange struct {
 	// order. The splice then takes the set and the keys the layout holds (Layout.footnotes) and
 	// labels is empty, so a change beside thousands of definitions lists none of them.
 	labelsKept bool
-	labels     []string
-	touched    []touchedBlock
-	moved      []movedFirstBlock
+	// sourcesChanged says the change deletes a block that defines a label by its own parse, so the
+	// new layout's source records are not the old one's (G4).
+	sourcesChanged bool
+	labels         []string
+	touched        []touchedBlock
+	moved          []movedFirstBlock
 }
 
 // movedFirstBlock is a kept block the change made the document's first or left no longer first:
@@ -657,10 +681,9 @@ type movedFirstBlock struct {
 // cause of a decline the change takes before a byte of it is written. The labels are the ones
 // render reads from the document as written (definedFootnoteLabels over asWritten): a kept
 // block's are the ones the layout keeps, so no unchanged block is read for them;
-// a changed or inserted block's are read as it now stands. A label added or removed
-// declines (G4), a deleted block whose parse defined a label among them, as do a deleted block
-// that charged span cells (G6), an old block other than the first that the change makes first
-// and that is a rule (G3), and a block that does not read (G8). markdown is l's rendering.
+// a changed or inserted block's are read as it now stands. A label added to or removed from the
+// set declines (G4), as do an old block other than the first that the change makes first and
+// that is a rule (G3), and a block that does not read (G8). markdown is l's rendering.
 func (l *Layout) readChange(markdown string, runs []BlockRun, read func(index int) (*Node, error)) (spliceChange, string) {
 	change := spliceChange{labelsKept: true}
 	old, index := 0, 0
@@ -694,13 +717,8 @@ func (l *Layout) readChange(markdown string, runs []BlockRun, read func(index in
 				old += run.Blocks
 			}
 		case BlockDeleted:
-			for _, flags := range l.flags[old : old+run.Blocks] {
-				if flags&blockChargesSpanCells != 0 {
-					return spliceChange{}, causeSpansPastTheBudget
-				}
-			}
 			if l.definesSources(old, old+run.Blocks) {
-				return spliceChange{}, causeLabelChanged
+				change.sourcesChanged = true
 			}
 			change.labelsKept = change.labelsKept && !l.definesLabels(old, old+run.Blocks)
 			old += run.Blocks

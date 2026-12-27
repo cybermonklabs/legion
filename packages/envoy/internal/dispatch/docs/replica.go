@@ -98,11 +98,14 @@ type layoutRendering struct {
 	layout   *pmdoc.Layout
 	schema   pmdoc.SchemaContext
 	offsets  []pmdoc.BlockOffset
-	// totalsCause is why the load that made this rendering, or the rendering a room's splice
-	// made it from, holds no totals of its blocks where a version's state could have given them
-	// (totalsAheadOf): the cause the agent edit that measures every block of it counts that
-	// measure with, in place of the owed index (measureOwedIndexTotals). "" otherwise.
+	// totalsCause and indexHeld say why the load that made this rendering, or the rendering a
+	// room's splice made it from, holds no totals of its blocks where a version's state could have
+	// given them (totalsAheadOf, Service.roomTotalsOf): indexHeld that a version of this build
+	// indexed the document with totals the load could not carry, so the agent edit that measures
+	// every block of it owes no block index (measureOwedIndexTotals), and totalsCause the label that
+	// measure is counted with. A rendering holding neither owes its block index.
 	totalsCause string
+	indexHeld   bool
 }
 
 func layoutRenderingWith(schema pmdoc.SchemaContext, markdown string, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) *layoutRendering {
@@ -1092,7 +1095,7 @@ func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before 
 	}
 	spliced := layoutRenderingWith(r.scratch.schema, markdown, offsets, layout)
 	if !layout.HoldsDocumentTotals() {
-		spliced.totalsCause = before.totalsCause
+		spliced.totalsCause, spliced.indexHeld = before.totalsCause, before.indexHeld
 	}
 	return spliced
 }

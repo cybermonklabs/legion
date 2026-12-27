@@ -3,12 +3,13 @@ package pmdoc
 import "slices"
 
 func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node {
-	return CurrentSchemaContext().SettleDerived(before, doc, readBack)
+	return CurrentSchemaContext().manifest.settleDerived(before, doc, readBack)
 }
 
-// SettleDerived settles the changed blocks' derived values under this captured context.
-func (c SchemaContext) SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node {
-	return c.manifest.settleDerived(before, doc, readBack)
+// SettleDerived settles the changed blocks' derived values under this captured context. A block of
+// doc no edit read is one no operation changed, and is left as it stands.
+func (c SchemaContext) SettleDerived(before, doc *SparseDocument, readBack func(*Node) BlockReadBack) *SparseDocument {
+	return sparseDocument(c.manifest.settleDerived(before.node(), doc.node(), readBack))
 }
 
 func (m *compiledManifest) settleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node {

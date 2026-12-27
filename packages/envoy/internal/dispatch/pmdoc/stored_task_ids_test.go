@@ -352,7 +352,7 @@ func TestStoredTaskIDsExistingGuardsSelectWhole(t *testing.T) {
 		if !ok {
 			t.Fatalf("table-preserving splice declined: %s", cause)
 		}
-		if _, cause := spliced.StoredVerdictFromBlocks(layout, doc, next); cause != "spans past budget" {
+		if _, cause := spliced.StoredVerdictFromBlocks(layout, sparseDocument(doc), sparseDocument(next)); cause != "spans past budget" {
 			t.Fatalf("post-splice stored verdict cause = %q, want spans past budget", cause)
 		}
 		checkStoredTaskIDs(t, final, spliced.WithWholeStoredTaskIDs(final))
@@ -476,7 +476,7 @@ func TestStoredTaskIDsRoomSplicePreservesOnlySameBytes(t *testing.T) {
 				if _, err := roomLayout.WithSameBytesStoredTaskIDs(roomLayout).StoredTaskIDs().IDs(); err == nil {
 					t.Fatal("same-byte carry from an unjudged layout invented admission")
 				}
-				if _, cause := roomLayout.StoredVerdictFromBlocks(layout, doc, next); cause != "" {
+				if _, cause := roomLayout.StoredVerdictFromBlocks(layout, sparseDocument(doc), sparseDocument(next)); cause != "" {
 					t.Fatalf("complete block admission returned existing whole cause %q, want none", cause)
 				}
 				checkStoredTaskIDs(t, final, roomLayout.WithAdmittedStoredTaskIDs())
