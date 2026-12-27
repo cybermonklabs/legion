@@ -336,6 +336,10 @@ func TestEachStopCauseFansOutItsOwnOriginatingCause(t *testing.T) {
 	}
 }
 
+// The names are the receiver's, written as literals: the daemon decodes `by`, `by_seq` and `cause`
+// (packages/daemon/internal/intake/decode_stop_reached.go). Built from the producer's own
+// constants, the expectation would follow a rename of the producer's names that the receiver
+// never made.
 func TestAStopNotificationCarriesOnlyTheFieldsItsReceiverReads(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -351,7 +355,7 @@ func TestAStopNotificationCarriesOnlyTheFieldsItsReceiverReads(t *testing.T) {
 	if err := json.Unmarshal(payload, &fields); err != nil {
 		t.Fatalf("decode the notification of %s: %v", chain.grandchild, err)
 	}
-	want := []string{contracts.DispatchStopByField, contracts.DispatchStopBySeqField, contracts.DispatchStopCauseField}
+	want := []string{"by", "by_seq", "cause"}
 	got := make([]string, 0, len(fields))
 	for name := range fields {
 		got = append(got, name)
