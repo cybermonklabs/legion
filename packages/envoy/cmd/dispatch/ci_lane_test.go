@@ -34,9 +34,7 @@ func newLaneRig(t *testing.T) *laneRig {
 func (r *laneRig) lane(stdin string, args ...string) (int, string, string) {
 	r.t.Helper()
 	var out, errOut bytes.Buffer
-	code := settledCommand(r.t, r.nats, func() int {
-		return runCILane(r.t.Context(), args, envGetter(r.env), strings.NewReader(stdin), &out, &errOut, r.beforePublish)
-	})
+	code := runCILane(r.t.Context(), args, envGetter(r.env), strings.NewReader(stdin), &out, &errOut, r.beforePublish)
 	return code, out.String(), errOut.String()
 }
 

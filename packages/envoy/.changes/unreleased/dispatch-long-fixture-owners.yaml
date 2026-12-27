@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  Give the held-write shutdown and stalled bus-handshake fixtures dedicated test
-  owners, and dedicate two more cases within the same-source two-build target's
-  existing shard partition. Keep their 120-second bounds and fixture behavior.
-time: 2026-12-26T13:22:00Z
-custom:
-  Issue: INFRA-8500

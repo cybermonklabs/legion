@@ -709,6 +709,7 @@ func TestAPullRequestTitledAfterAnotherRepositorysIssueKeepsItsOwn(t *testing.T)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCommitPullsAndCommitOnBranchReadThroughTheApp(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -889,6 +890,7 @@ func TestCommitPullsReadAPageLargerThanOneMebibyte(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCommitPullsPagePastItsBoundIsAFailedRead(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -1146,6 +1148,7 @@ func TestAnUnreadableRepositoryStampsThePullRequestHead(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1524,6 +1527,7 @@ func TestFreshPullRequestHeadDoesNotReadAForksCommitsWhenItsTitleNamesAnIssue(t 
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2362,6 +2366,8 @@ func TestTheReadsBeforeAHeadWriteAreMarkedAndTheFailureNoRedeliveryMendsIsNot(t 
 	}
 }
 
+// A transient compare failure is BranchUnknown, not a membership answer. The next read can
+// ask GitHub again for the same commit.
 func TestACompareReadGitHubFailedToAnswerHoldsNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2392,6 +2398,7 @@ func TestACompareReadGitHubFailedToAnswerHoldsNothing(t *testing.T) {
 	}
 }
 
+// A cancelled compare is BranchUnknown. A later caller can still get a membership answer.
 func TestACancelledCompareReadHoldsNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2424,6 +2431,8 @@ func TestACancelledCompareReadHoldsNothing(t *testing.T) {
 	}
 }
 
+// A refused compare on the default branch answers BranchUnseen without affecting comparisons
+// of other commits on that branch.
 func TestACompareReadRefusedOnTheDefaultBranchHoldsNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2451,6 +2460,10 @@ func TestACompareReadRefusedOnTheDefaultBranchHoldsNothing(t *testing.T) {
 	}
 }
 
+// A refused compare answers BranchUnseen whether the caller passes the default branch's name
+// or asks delivery to resolve it. An explicitly named branch can be compared before or after
+// the default branch is resolved.
+// If this test fails because it is brittle, delete it.
 func TestARefusalUnderTheDefaultBranchsOwnNameHoldsNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2486,6 +2499,9 @@ func TestARefusalUnderTheDefaultBranchsOwnNameHoldsNothing(t *testing.T) {
 	}
 }
 
+// Passing the known default branch's name still refreshes stale repository metadata. Once
+// the App loses access, delivery can only answer from stored membership; it makes no compare
+// calls while that repository read is fresh.
 func TestTheDefaultBranchSpelledOutIsGatedByTheRepositoryRead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

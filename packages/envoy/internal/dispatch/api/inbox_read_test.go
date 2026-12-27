@@ -732,22 +732,6 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 	}
 }
 
-type inboxReadStatementTrace struct {
-	statementTrace
-}
-
-func (s *inboxReadStatementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return ctx
-}
-
-func (s *inboxReadStatementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
-	s.mu.Lock()
-	s.events = append(s.events, statementTraceEvent{ended: true, pid: conn.PgConn().PID(), sql: data.SQL, err: data.Err})
-	s.mu.Unlock()
-}
-
-func (s *inboxReadStatementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
 // A mark-all whose lock pass waits on a row another transaction holds is ended by its statement
 // bound (inboxReadStatementTimeout), not by the holder: the statement that locks the caller's
 // threads (inboxReadLockThreads) ends with Postgres's statement timeout, the press answers 500 and
@@ -758,7 +742,7 @@ func (s *inboxReadStatementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.
 // bound.
 func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing(t *testing.T) {
 	t.Parallel()
-	trace := &inboxReadStatementTrace{}
+	trace := &statementTrace{}
 	seed := seedInboxReadOn(t, testServerOptions{tracer: trace})
 	awaitSettledDocuments(t, seed.database)
 	unread := []string{seed.first, seed.second, seed.other, seed.document, seed.agent}

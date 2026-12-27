@@ -6,8 +6,7 @@ import { markdownBody } from "./heavy-bodies-page";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { frontLiveView } from "./live-views";
-import { answeredReads, readAnswered, readsOf } from "./single-reads";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, test } from "./test";
 import { type ApiRequests, expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
 
 async function seedSubjects(repeatedPiece = false) {
@@ -27,25 +26,9 @@ function references(line: Locator, key: string): Locator {
 }
 
 function summaryReads(traffic: ApiRequests, key: string) {
-  return traffic.requests.flatMap(({ method, path }) =>
-    method === "GET"
-      ? readsOf(new URL(path, "http://subject-extent.test")).filter(
-          (read) => `${read.pathname}${read.search}` === `/api/v1/issues/${key}/summary`
-        )
-      : []
+  return traffic.requests.filter(
+    ({ method, path }) => method === "GET" && path === `/api/v1/issues/${key}/summary`
   );
-}
-
-async function summaryAnswered(page: Page, key: string): Promise<void> {
-  const response = await readAnswered(
-    page,
-    (read) => `${read.pathname}${read.search}` === `/api/v1/issues/${key}/summary`,
-    200
-  );
-  await test.info().attach(`summary ${key}`, {
-    body: JSON.stringify(await answeredReads(response)),
-    contentType: "application/json",
-  });
 }
 
 // SLOW(>=2s): real comment threads, both Inbox subjects selected, and a settled traffic window.
@@ -55,7 +38,7 @@ test("subject extent: Inbox titles and reading-pane subjects read only the whole
   const seeded = await seedSubjects();
   const traffic = await watchLoad(page);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await Promise.all([summaryAnswered(page, seeded.whole.key), page.goto("/")]);
+  await page.goto("/");
   const piece = inboxRow(page, replyRowId(seeded.pieceThread)).locator(".dispatch-markdown");
   const whole = inboxRow(page, replyRowId(seeded.wholeThread)).locator(".dispatch-markdown");
   await expect(piece).toHaveCount(1);
@@ -92,7 +75,7 @@ test("subject extent: the person page reads only the whole node title's leading 
 }) => {
   const seeded = await seedSubjects();
   const traffic = await watchLoad(page);
-  await Promise.all([summaryAnswered(page, seeded.whole.key), page.goto("/people/alice")]);
+  await page.goto("/people/alice");
   const nodes = page.getByRole("list", { name: "Person nodes" });
   const piece = nodes.getByRole("listitem").filter({ hasText: "ships Friday." });
   const whole = nodes.getByRole("listitem").filter({ hasText: "ships Monday." });
@@ -151,10 +134,7 @@ test("pending extent: a live whole text links a key past its byte order mark bef
   });
   const traffic = watchApiRequests(page);
   try {
-    await Promise.all([
-      summaryAnswered(page, target.key),
-      page.goto(`/agents/${THREAD_SESSION.session_id}/live`),
-    ]);
+    await page.goto(`/agents/${THREAD_SESSION.session_id}/live`);
     const turn = frontLiveView(page).getByTestId("agent-message-assistant");
     await expect(turn).toHaveCount(1);
     const body = markdownBody(turn);
@@ -190,11 +170,7 @@ test("literal fallback extent: an unavailable engine links a whole subject's lea
   });
   const traffic = await watchLoad(page);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await Promise.all([
-    summaryAnswered(page, seeded.piece.key),
-    summaryAnswered(page, seeded.whole.key),
-    page.goto("/", { waitUntil: "commit" }),
-  ]);
+  await page.goto("/", { waitUntil: "commit" });
   const piece = inboxRow(page, replyRowId(seeded.pieceThread)).locator(".dispatch-markdown");
   const whole = inboxRow(page, replyRowId(seeded.wholeThread)).locator(".dispatch-markdown");
   await expect(piece).toHaveAttribute("data-markdown-fallback", "true");

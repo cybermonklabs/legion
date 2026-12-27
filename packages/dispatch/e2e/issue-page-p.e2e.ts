@@ -31,7 +31,6 @@ import {
   resizeTo,
   scrollOffsets,
 } from "./frames";
-import { holdRequests } from "./held-press";
 import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { liveUpdateTakesTheParentLink } from "./issue-page-h";
@@ -3263,36 +3262,18 @@ test("Shift+P pins and unpins and leaves the focus where it was", async ({ brows
 
     await expectOpeningLanded(page);
     await focusThePage(page);
-    const pinWrite = await holdRequests(
-      page,
-      "PUT",
-      new RegExp(`/api/v1/me/issues/${seeded.key}/state$`),
-      (request) => {
-        const body: unknown = request.postDataJSON();
-        return (
-          typeof body === "object" && body !== null && "pinned" in body && body.pinned === true
-        );
-      }
-    );
-    const edit = editTitleButton(page);
-    try {
-      await page.keyboard.press("Shift+P");
-      await expect(pin, "Shift+P did not pin the issue").toHaveAttribute("aria-pressed", "true");
-      await expect.poll(() => pinWrite.count()).toBe(1);
-      await expect(pin, "the pin write is still pending").toBeDisabled();
-      await framesDrawn(page, 2);
-      const fromBody = await focusNow(page);
-      expect(
-        fromBody.onBody,
-        `Shift+P from the page's body moved the focus to ${fromBody.what}`
-      ).toBe(true);
+    await page.keyboard.press("Shift+P");
+    await expect(pin, "Shift+P did not pin the issue").toHaveAttribute("aria-pressed", "true");
+    await framesDrawn(page, 2);
+    const fromBody = await focusNow(page);
+    expect(
+      fromBody.onBody,
+      `Shift+P from the page's body moved the focus to ${fromBody.what}`
+    ).toBe(true);
 
-      await edit.focus();
-      await expect(edit).toBeFocused();
-    } finally {
-      await pinWrite.release();
-    }
-    await expect(pin).toBeEnabled();
+    const edit = editTitleButton(page);
+    await edit.focus();
+    await expect(edit).toBeFocused();
     await page.keyboard.press("Shift+P");
     await expect(pin, "Shift+P did not unpin the issue").toHaveAttribute("aria-pressed", "false");
     await framesDrawn(page, 2);

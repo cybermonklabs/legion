@@ -1,4 +1,0 @@
-kind: Fixed
-body: Migration tests retain their error and database assertions when migration calls also return the versions they recorded. Concurrent broker migration tests apply the existing test deadline to every migrating store.
-custom:
-  Issue: INFRA-8500

@@ -1,4 +1,0 @@
-kind: Fixed
-body: The count-filter type check includes the design sources used by Dispatch's palette so its declared Bazel inputs resolve the contrast type.
-custom:
-  Issue: INFRA-8500

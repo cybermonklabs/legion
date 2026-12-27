@@ -1,4 +1,0 @@
-kind: Fixed
-body: Delivery test cleanup preserves failed wait reports without a secondary panic and closes the intake client when its stop wait exits the test goroutine.
-custom:
-  Issue: INFRA-8500

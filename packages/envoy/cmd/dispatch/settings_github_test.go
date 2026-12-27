@@ -115,24 +115,22 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if _, _, err := loadApp(t, map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_ID": "app"}); err == nil || !strings.Contains(err.Error(), "DISPATCH_APP_ID") {
 			t.Errorf("not an integer: err = %v, want a refusal naming DISPATCH_APP_ID", err)
 		}
-		natsServer, url := testnats.Start(t)
+		_, url := testnats.Start(t)
 		database := storetest.Open(t)
 		key, pemText := githubtest.Key(t)
 		github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.other", nil)
 		github.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
 		var stdout logtest.Buffer
 		var stderr bytes.Buffer
-		settledCommand(t, natsServer, func() int {
-			return runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, envGetter(map[string]string{
-				"NATS_URLS":                url,
-				"DATABASE_URL":             database.Pool.Config().ConnString(),
-				"XDG_CONFIG_HOME":          t.TempDir(),
-				"DISPATCH_APP_CLIENT_ID":   "Iv1.other",
-				"DISPATCH_APP_PEM_B64":     pemText,
-				"DISPATCH_APP_ID":          "4242",
-				"DISPATCH_GITHUB_API_BASE": github.URL(),
-			}), &stdout, &stderr)
-		})
+		runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, envGetter(map[string]string{
+			"NATS_URLS":                url,
+			"DATABASE_URL":             database.Pool.Config().ConnString(),
+			"XDG_CONFIG_HOME":          t.TempDir(),
+			"DISPATCH_APP_CLIENT_ID":   "Iv1.other",
+			"DISPATCH_APP_PEM_B64":     pemText,
+			"DISPATCH_APP_ID":          "4242",
+			"DISPATCH_GITHUB_API_BASE": github.URL(),
+		}), &stdout, &stderr)
 		limits := ratelimit.New(database.Pool)
 		own, _, ownErr := limits.Wait(t.Context(), githubapp.AppIDScope(4242))
 		primary, _, primaryErr := limits.Wait(t.Context(), githubapp.AppScope)
@@ -298,7 +296,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("redeliver-webhooks with DISPATCH_REDELIVERY_HOOK=%q: exit %d, %q; want 2 and the refusal naming the setting", value, code, out.String())
 			}
 		}
-		natsServer, url := testnats.Start(t)
+		_, url := testnats.Start(t)
 		client := connectSettingsBus(t, url)
 		database := storetest.Open(t)
 		key, pemText := githubtest.Key(t)
@@ -326,17 +324,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.hooked", nil)
 		var stdout logtest.Buffer
 		var stderr bytes.Buffer
-		code := settledCommand(t, natsServer, func() int {
-			return runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
-				"NATS_URLS":                url,
-				"DATABASE_URL":             database.Pool.Config().ConnString(),
-				"XDG_CONFIG_HOME":          t.TempDir(),
-				"DISPATCH_APP_CLIENT_ID":   "Iv1.hooked",
-				"DISPATCH_APP_PEM_B64":     pemText,
-				"DISPATCH_GITHUB_API_BASE": github.URL(),
-				"DISPATCH_REDELIVERY_HOOK": "other-app",
-			}), &stdout, &stderr)
-		})
+		code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
+			"NATS_URLS":                url,
+			"DATABASE_URL":             database.Pool.Config().ConnString(),
+			"XDG_CONFIG_HOME":          t.TempDir(),
+			"DISPATCH_APP_CLIENT_ID":   "Iv1.hooked",
+			"DISPATCH_APP_PEM_B64":     pemText,
+			"DISPATCH_GITHUB_API_BASE": github.URL(),
+			"DISPATCH_REDELIVERY_HOOK": "other-app",
+		}), &stdout, &stderr)
 		if code != 0 || !strings.Contains(stdout.String(), "guid-other") || strings.Contains(stdout.String(), "guid-app") {
 			t.Errorf("redeliver-webhooks over the hook other-app: exit %d, stdout %q, stderr %q; want 0 and guid-other decided alone", code, stdout.String(), stderr.String())
 		}

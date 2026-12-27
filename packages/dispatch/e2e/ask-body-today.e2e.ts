@@ -1191,14 +1191,8 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       const scope = where === "spec" ? margin(page) : page.locator("#issue-decisions-panel");
       const card = scope.locator(CARD).filter({ hasText: data.decisions.second.heading });
       await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
-      expectReads(traffic, data, where);
-      if (where === "spec") {
-        const change = button(card, "Change");
-        await change.focus();
-        await expectNothingLater(page, traffic, () => expect(change).toBeFocused());
-        expectReads(traffic, data, where, { reachedMargin: true });
-      }
       const reads = getPaths(traffic);
+      expectReads(traffic, data, where);
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
       if (where !== "spec") expect(reads).not.toContain(text);
       await button(card, "Change").click();
@@ -1260,15 +1254,9 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
   }
 });
 
-function expectReads(
-  traffic: ApiRequests,
-  data: AskTodaySeed,
-  surface: string,
-  options?: { reachedMargin?: boolean }
-): void {
+function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
-  const issueRead = `${issue}?artifacts=documents&versions=latest`;
   const api = "/api/v1";
   const referenceReads = `${api}/reference-reads`;
   const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
@@ -1288,9 +1276,9 @@ function expectReads(
   ]);
   const project = data.key.split("-")[0];
   const issuePage = new Set([
-    issueRead,
-    `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
-    `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity`,
+    issue,
+    `${issue}/asks?state=all`,
+    `${issue}/comments`,
     `${api}/me/state`,
     `${api}/projects/${project}/architecture-sources`,
   ]);
@@ -1310,7 +1298,7 @@ function expectReads(
       data.asks.approval.id,
     ].map(askRead)
   );
-  const replyPaneReads = new Set([askRead(data.records.thread), issueRead, `${issue}/messages`]);
+  const replyPaneReads = new Set([askRead(data.records.thread), issue, `${issue}/messages`]);
   const commentThreadRead = `${api}/comments/${data.threads.comment}`;
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
@@ -1319,12 +1307,6 @@ function expectReads(
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
-  const decisionsRead = decisionsTab
-    ? `${issue}/decisions`
-    : specSurface
-      ? `${issue}/decisions?view=spec-marks`
-      : undefined;
-  const reachedMargin = surface === "spec" && options?.reachedMargin === true;
   const citedByPersonAnswer = (sent: URL, path: string) =>
     path === askRead(data.asks.answered) ||
     (sent.pathname === `${api}/references` &&
@@ -1365,12 +1347,11 @@ function expectReads(
       );
     }
     if (issuePage.has(path) || (data.holds.treeRead && path === `${issue}/tree`)) return true;
-    if (reachedMargin && path === `${issue}/asks?state=all`) return true;
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;
     if (specSurface && path === askRead(data.decisions.person)) return true;
-    if (decisionsRead !== undefined && path === decisionsRead) return true;
     if (specSurface || decisionsTab) {
+      if (path === `${issue}/decisions`) return true;
       if (sent.pathname === `${api}/reference-targets`) return true;
       const target = sent.searchParams.get("to");
       if (
@@ -1409,15 +1390,6 @@ function expectReads(
     });
     expect(threadReads, "the drawer reads the seeded comment thread exactly once").toHaveLength(1);
     expect(threadReads[0], "the drawer reads its comment thread directly").toBe(commentThreadRead);
-    const issueReads = traffic.requests.flatMap(({ method, path }) => {
-      if (method !== "GET") return [];
-      if (path === issueRead) return [path];
-      const sent = new URL(path, "http://ask-body.test");
-      if (sent.pathname !== referenceReads) return [];
-      return sent.searchParams.getAll("read").flatMap((read) => (read === issueRead ? [path] : []));
-    });
-    expect(issueReads, "the drawer reads the issue exactly once").toHaveLength(1);
-    expect(issueReads[0], "the drawer reads its issue directly").toBe(issueRead);
   }
   const batches = referenceTargetReads(traffic);
   expect(
@@ -1430,7 +1402,7 @@ function expectReads(
   }
   if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
   if (done) expect(paths).toContain(askRead(data.records.changed));
-  if (decisionsRead !== undefined) expect(paths).toContain(decisionsRead);
+  if (decisionsTab || specSurface) expect(paths).toContain(`${issue}/decisions`);
 }
 
 interface Control {

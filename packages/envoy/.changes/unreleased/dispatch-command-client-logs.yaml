@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch's command tests wait for the last log lines of the NATS client each
-  command closed, so a late line no longer lands in the next test's captured log.
-time: 2026-12-27T00:30:00Z
-custom:
-  Issue: INFRA-8500

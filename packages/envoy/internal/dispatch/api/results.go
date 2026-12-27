@@ -49,7 +49,7 @@ type checkBlockRef struct {
 type indexedCheck struct {
 	Version                 int
 	SHA256                  string
-	approvalCandidate       int
+	approvalCandidate       int // Tracks approval changes even when the block came from the live index.
 	approvedDocumentVersion int
 }
 
@@ -317,6 +317,7 @@ func (s *server) resolveResultRequestCommit(ctx context.Context, request *result
 	return resolved, err
 }
 
+// refuseUncoveredCheck asks, for a result on a check of the issue checkIssue, whether the
 func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, check string) error {
 	if caller == "" {
 		return nil
@@ -961,6 +962,8 @@ func lockedCheckBasis(ctx context.Context, q queryer, check checkBlockRef, prior
 		return live, nil
 	}
 	if prior.approvedDocumentVersion != 0 {
+		// This immutable version already supplied the block's words. If its
+		// index is still absent, the stamp made from the stored text still stands.
 		indexed := prior
 		var blockID string
 		err := q.QueryRow(ctx, approvedCheckIndexSQL, check.ArtifactID, prior.approvedDocumentVersion, []string{check.BlockID}).
@@ -1225,6 +1228,7 @@ func nonNilStrings(values []string) []string {
 	return values
 }
 
+// refuseResultScreenshots holds a result's screenshots to image documents of the recording
 func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKey, checkIssueKey string, screenshots []string) error {
 	for _, screenshot := range screenshots {
 		ref, ok := text.ParseRef(screenshot, text.Origins{})
@@ -1248,6 +1252,7 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 	return nil
 }
 
+// commit is taken to be of: the linked repository refuseUnknownCommit answered before the write
 func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha string, repo *string) {
 	if repo == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return

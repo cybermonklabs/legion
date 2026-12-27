@@ -51,13 +51,9 @@ func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
 	return run.ID*100 + int64(i)
 }
 
-func (h *mergeBotRuntime) jobs(run runtimeRun, attempt int) []any {
+func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 	jobs := []any{}
-	names := h.jobNames
-	if run.Event == "pull_request" {
-		names = []string{mergebot.CICheck}
-	}
-	for i, name := range names {
+	for _, name := range h.jobNames {
 		conclusion := "success"
 		step := "Judge every job of this run"
 		switch name {
@@ -89,8 +85,8 @@ func (h *mergeBotRuntime) jobs(run runtimeRun, attempt int) []any {
 				}
 			}
 		}
-		id := run.ID*100 + int64(i)
-		job := map[string]any{"id": id, "name": name, "head_sha": run.SHA, "run_attempt": attempt, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": "completed", "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": "completed", "conclusion": conclusion}}}
+		id := h.jobID(run, name)
+		job := map[string]any{"id": id, "name": name, "head_sha": run.SHA, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": "completed", "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": "completed", "conclusion": conclusion}}}
 		jobs = append(jobs, job)
 	}
 	return jobs
@@ -399,13 +395,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			return 404, []byte(`{}`)
 		}
 		if parts[len(parts)-1] == "jobs" {
-			attempt := run.Attempt
-			if len(parts) > 2 && parts[1] == "attempts" {
-				if asked, err := strconv.Atoi(parts[2]); err == nil {
-					attempt = asked
-				}
-			}
-			jobs := h.jobs(run, attempt)
+			jobs := h.jobs(run)
 			if len(parts) > 2 && parts[1] == "attempts" && parts[2] != "1" && h.scenario.Failure != "" {
 				for _, job := range jobs {
 					item := job.(map[string]any)

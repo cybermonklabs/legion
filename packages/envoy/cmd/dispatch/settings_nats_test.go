@@ -60,7 +60,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, value := range []string{"0", "-1", "6", "x"} {
 			refusedWith(t, map[string]string{"ENVOY_NATS_REPLICAS": value}, fmt.Sprintf("invalid ENVOY_NATS_REPLICAS %q", value))
 		}
-		natsServer, url := testnats.Start(t)
+		_, url := testnats.Start(t)
 		three := map[string]string{"ENVOY_NATS_REPLICAS": "3"}
 		client := connectSettingsBus(t, url)
 		key, pemText := githubtest.Key(t)
@@ -77,17 +77,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for value, want := range map[string]string{"3": "ENVOY_NATS_REPLICAS=3: ", "6": `invalid ENVOY_NATS_REPLICAS "6"`} {
 			var stdout logtest.Buffer
 			var stderr bytes.Buffer
-			code := settledCommand(t, natsServer, func() int {
-				return runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
-					"NATS_URLS":                url,
-					"DATABASE_URL":             database.Pool.Config().ConnString(),
-					"XDG_CONFIG_HOME":          t.TempDir(),
-					"DISPATCH_APP_CLIENT_ID":   replicasTestClientID,
-					"DISPATCH_APP_PEM_B64":     pemText,
-					"DISPATCH_GITHUB_API_BASE": github.URL(),
-					"ENVOY_NATS_REPLICAS":      value,
-				}), &stdout, &stderr)
-			})
+			code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
+				"NATS_URLS":                url,
+				"DATABASE_URL":             database.Pool.Config().ConnString(),
+				"XDG_CONFIG_HOME":          t.TempDir(),
+				"DISPATCH_APP_CLIENT_ID":   replicasTestClientID,
+				"DISPATCH_APP_PEM_B64":     pemText,
+				"DISPATCH_GITHUB_API_BASE": github.URL(),
+				"ENVOY_NATS_REPLICAS":      value,
+			}), &stdout, &stderr)
 			if code != 1 || !strings.Contains(stdout.String(), want) {
 				t.Errorf("redeliver-webhooks with ENVOY_NATS_REPLICAS=%s on one server: exit %d, stdout %q; want 1 and %q", value, code, stdout.String(), want)
 			}
@@ -162,7 +160,7 @@ func connectSettingsBus(t *testing.T, url string) *bus.Client {
 	urls := []string{url}
 	env := bootEnvironment(nil)
 	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: env.lookup})
-	client, err := bus.Connect(urls, bus.WithEnvironment(env.lookup), loggingToStderr())
+	client, err := bus.Connect(urls, bus.WithEnvironment(env.lookup))
 	if err != nil {
 		t.Fatalf("connect to the provisioned test bus: %v", err)
 	}

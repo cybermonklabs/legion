@@ -1,4 +1,0 @@
-kind: Fixed
-body: Dispatch reads the current and former heads used by result carries through its canonical attributed-head reader in one database snapshot, preserving linked and parent pull request history and repository ordering.
-custom:
-  Issue: INFRA-8500

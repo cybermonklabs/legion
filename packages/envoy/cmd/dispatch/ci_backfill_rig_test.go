@@ -259,7 +259,6 @@ func fakeStatus(id int64, context, state string, minutesAgo int, login string, c
 type backfillRig struct {
 	t       *testing.T
 	db      *store.Store
-	nats    *testnats.Server
 	natsURL string
 	js      nats.JetStreamContext
 	github  *backfillGitHub
@@ -273,7 +272,7 @@ func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start)}
 	r.activateLongAgo()
 	r.clock.MoveAtEachArm(t)
-	r.nats, r.natsURL = testnats.Start(t)
+	_, r.natsURL = testnats.Start(t)
 	conn := testnats.Connect(t, r.natsURL)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()
@@ -307,9 +306,7 @@ func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 func (r *backfillRig) startIntake() {
 	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	connect := func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{r.natsURL}, bus.WithName(name), loggingToStderr())
-	}
+	connect := func(name string) (*bus.Client, error) { return bus.Connect([]string{r.natsURL}, bus.WithName(name)) }
 	stop, err := delivery.StartDedicatedCIIntake(ctx, connect, r.db.Pool, storetest.RawLeases(r.t, r.db.Pool), nil, delivery.CIWindow{})
 	if err != nil {
 		cancel()
@@ -392,9 +389,7 @@ func wholeRun(sha string, id, suite int64, name string) []string {
 func (r *backfillRig) run(args ...string) (int, string) {
 	r.t.Helper()
 	var out bytes.Buffer
-	code := settledCommand(r.t, r.nats, func() int {
-		return runCIBackfill(r.t.Context(), args, envGetter(r.env), &out, &out, r.clock, r.network)
-	})
+	code := runCIBackfill(r.t.Context(), args, envGetter(r.env), &out, &out, r.clock, r.network)
 	return code, out.String()
 }
 
