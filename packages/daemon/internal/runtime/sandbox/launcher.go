@@ -820,7 +820,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	_, values := r.launchEnvironment(l)
 	values = append(values, bootTokenKey+"_FILE="+dir+"/"+bootTokenKey)
-	if r.captureSessionEvidence && !l.runsClaude() {
+	if r.captureSessionEvidence && l.runsOMP() {
 		shim = append(shim, "--"+shimwire.SessionEvidenceFlag, l.omp.session)
 	}
 	files := maps.Clone(l.secrets)
@@ -855,12 +855,15 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	command := shimwire.LauncherStart{
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation,
 		Argv: append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
-		ResumeFile: l.spec.ResumeSessionFile, GitHubCredential: l.gitHubCredential,
+		GitHubCredential: l.gitHubCredential,
 	}
-	if !l.spec.ResumeByAgent {
-		command.ResumeSession = l.spec.ResumeSession
+	if !l.runsCodex() {
+		command.ResumeFile = l.spec.ResumeSessionFile
+		if !l.spec.ResumeByAgent {
+			command.ResumeSession = l.spec.ResumeSession
+		}
 	}
-	if !l.runsClaude() {
+	if l.runsOMP() {
 		command.AgentExecutable = agent[0]
 	}
 	return command

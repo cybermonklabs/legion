@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/redial"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -911,7 +912,14 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 		return result
 	}
 	m.mu.Unlock()
-	if err := requireRoleOMP(m.defaultOMP, startHarnessTool(command.Env), command.Env); err != nil {
+	if shimwire.EnvValue(command.Env, runtime.CodexThreadFileVariable) != "" {
+		if command.ResumeFile != "" || command.ResumeSession != "" || command.AgentExecutable != "" || command.PreparedHarness != "" {
+			return refuse(errors.New("a Codex start cannot use Oh My Pi resume or session-writer fields or a prepared harness"))
+		}
+		if err := runtime.CodexInstallFromEnv(command.Env).Validate(); err != nil {
+			return refuse(err)
+		}
+	} else if err := requireRoleOMP(m.defaultOMP, startHarnessTool(command.Env), command.Env); err != nil {
 		return refuse(err)
 	}
 	if command.PreparedHarness == "" {
@@ -1559,7 +1567,7 @@ func writeCredential(path, content string) error {
 
 func (m *manager) startSession(ctx context.Context, command shimwire.LauncherStart, env []string, dir string) (*sessionproxy.Proxy, string, error) {
 	database := m.cfg.SessionDatabase
-	if database == (ompsessions.Database{}) {
+	if database == (ompsessions.Database{}) || shimwire.EnvValue(command.Env, runtime.CodexThreadFileVariable) != "" {
 		return nil, "", nil
 	}
 	generation := command.Generation
