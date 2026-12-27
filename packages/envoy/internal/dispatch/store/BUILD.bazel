@@ -65,10 +65,6 @@ go_library(
     ],
 )
 
-SOURCE_GUARDS = [
-    "TestOnlyTheKeyedLayerAndItsQueuesWriteABookkeepingTable",
-]
-
 go_test(
     name = "store_test",
     timeout = "eternal",  # keep
@@ -78,7 +74,7 @@ go_test(
     ),  # keep
     args = [
         "-test.skip",
-        anchored(SOURCE_GUARDS + ISOLATED.values() + [
+        anchored(ISOLATED.values() + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -208,24 +204,6 @@ go_test(
     race = "off",
     tags = ["cpu:3"],
     deps = ["//packages/envoy/internal/dispatch/store/internal/sqlparse"],
-)
-
-# keep
-go_test_part(
-    name = "store_source_guards_test",
-    size = "small",
-    timeout = "short",
-    of = "store_test",
-    args = [
-        "-test.run",
-        anchored(SOURCE_GUARDS),
-    ],
-    data = [
-        "//packages/envoy/cmd/dispatch:tree",
-        "//packages/envoy/internal/dispatch:tree",
-    ],
-    deadline = 60,
-    env = {},
 )
 
 # keep

@@ -147,26 +147,22 @@ type guardArgument struct {
 
 type writeGuardGraph struct {
 	*lockGraph
-	calls             map[*lockFunction][]*ast.CallExpr
-	callers           map[*lockFunction][]*ast.CallExpr
-	values            map[*types.Var][]ast.Expr
-	incoming          map[*types.Var][]guardArgument
-	batches           map[*types.Var][]*ast.CallExpr
-	queuedCallbacks   map[*ast.CallExpr][]ast.Expr
-	results           map[*types.Var][]guardResult
-	allReturns        map[*lockFunction][]*ast.ReturnStmt
-	begunOn           map[*types.Var][]guardBegin
-	takeOpaque        map[*types.Var]bool
-	spans             []guardSpan
-	files             []guardFile
-	valuedFunctions   map[*types.Func]bool
-	judgedAtCallers   map[*types.Var]bool
-	flowsMu           *sync.Mutex
-	flows             map[*lockFunction]*cfg.CFG
-	sourceUses        map[types.Object][]*ast.Ident
-	sourceInvocations map[*ast.Ident]*ast.CallExpr
-	sourcePasses      map[*ast.Ident][]*types.Var
-	sourceChecks      *rawSourceCounters
+	calls           map[*lockFunction][]*ast.CallExpr
+	callers         map[*lockFunction][]*ast.CallExpr
+	values          map[*types.Var][]ast.Expr
+	incoming        map[*types.Var][]guardArgument
+	batches         map[*types.Var][]*ast.CallExpr
+	queuedCallbacks map[*ast.CallExpr][]ast.Expr
+	results         map[*types.Var][]guardResult
+	allReturns      map[*lockFunction][]*ast.ReturnStmt
+	begunOn         map[*types.Var][]guardBegin
+	takeOpaque      map[*types.Var]bool
+	spans           []guardSpan
+	files           []guardFile
+	valuedFunctions map[*types.Func]bool
+	judgedAtCallers map[*types.Var]bool
+	flowsMu         *sync.Mutex
+	flows           map[*lockFunction]*cfg.CFG
 }
 
 var sharedWriteGuardGraph = sync.OnceValues(buildWriteGuardGraph)
@@ -203,7 +199,6 @@ func makeWriteGuardGraph(graph *lockGraph) *writeGuardGraph {
 		allReturns:      map[*lockFunction][]*ast.ReturnStmt{},
 		begunOn:         map[*types.Var][]guardBegin{},
 		takeOpaque:      map[*types.Var]bool{},
-		sourceChecks:    &rawSourceCounters{},
 	}
 	changesOptions := func(targets ...ast.Expr) {
 		for _, target := range targets {
@@ -356,7 +351,6 @@ func makeWriteGuardGraph(graph *lockGraph) *writeGuardGraph {
 	}
 	s.spans, s.files = spansOf(s.lockGraph), filesOf(s.sources)
 	s.valuedFunctions = s.functionsUsedAsValues()
-	s.indexSourceFunctionUses()
 	s.judgedAtCallers = s.paramsJudgedAtCallers()
 	return s
 }

@@ -5,6 +5,7 @@ package api
 import (
 	"go/ast"
 	"go/types"
+	"slices"
 	"strings"
 	"testing"
 
@@ -309,4 +310,105 @@ func (s *writeGuardGraph) inTransaction(fn *lockFunction, tx *types.Var, opener 
 		}
 	}
 	walk(flow.Blocks[0], opener == nil)
+}
+
+type guardTxOptions struct{ readOnly, snapshot bool }
+
+func (s *writeGuardGraph) beginCall(call *ast.CallExpr, f *types.Func) (receiver ast.Expr, begin, callback bool) {
+	if guardPackage(f) == guardPGX && (f.Name() == "BeginFunc" || f.Name() == "BeginTxFunc") && len(call.Args) >= 2 {
+		return call.Args[1], true, true
+	}
+	if f.Signature().Recv() == nil || (f.Name() != "Begin" && f.Name() != "BeginTx") {
+		return nil, false, false
+	}
+	if s.argumentOffset(call) == 1 {
+		return call.Args[0], true, false
+	}
+	s.functionValues(call.Fun, func(e ast.Expr, obj *types.Func) {
+		if f == obj {
+			receiver = s.receiver(e)
+		}
+	})
+	return receiver, true, false
+}
+
+func (s *writeGuardGraph) readOnlyOptions(call *ast.CallExpr) bool {
+	for _, arg := range call.Args {
+		modes := s.txOptions(arg, nil)
+		if len(modes) != 0 {
+			return !slices.ContainsFunc(modes, func(mode guardTxOptions) bool { return !mode.readOnly })
+		}
+	}
+	return false
+}
+
+func (s *writeGuardGraph) txOptions(expr ast.Expr, seen map[*types.Var]bool) []guardTxOptions {
+	if guardType(s.info.TypeOf(expr)) != guardPGX+".TxOptions" {
+		return nil
+	}
+	if lit, ok := ast.Unparen(expr).(*ast.CompositeLit); ok {
+		var repeatable, readOnly, customSQL bool
+		fields := [...]string{"IsoLevel", "AccessMode", "DeferrableMode", "BeginQuery", "CommitQuery"}
+		for i, elt := range lit.Elts {
+			field := fields[i]
+			if pair, ok := elt.(*ast.KeyValueExpr); ok {
+				field, elt = pair.Key.(*ast.Ident).Name, pair.Value
+			}
+			value, known := s.text(elt)
+			switch field {
+			case "IsoLevel":
+				repeatable = known && value == "repeatable read"
+			case "AccessMode":
+				readOnly = known && value == "read only"
+			case "BeginQuery", "CommitQuery":
+				customSQL = customSQL || !known || value != ""
+			}
+		}
+		return []guardTxOptions{{readOnly && !customSQL, readOnly && repeatable}}
+	}
+	v := s.variable(expr)
+	if v == nil {
+		return []guardTxOptions{{}}
+	}
+	if seen[v] {
+		return nil
+	}
+	if seen == nil {
+		seen = map[*types.Var]bool{}
+	}
+	seen[v] = true
+	defer delete(seen, v)
+	var out []guardTxOptions
+	if s.takeOpaque[v] || len(s.results[v]) != 0 {
+		out = append(out, guardTxOptions{})
+	}
+	for _, value := range s.values[v] {
+		out = append(out, s.txOptions(value, seen)...)
+	}
+	for _, arg := range s.incoming[v] {
+		if arg.value == nil {
+			out = append(out, guardTxOptions{})
+			continue
+		}
+		out = append(out, s.txOptions(arg.value, seen)...)
+	}
+	return out
+}
+
+func (s *writeGuardGraph) guardIsAssign(n ast.Node, call *ast.CallExpr) *types.Var {
+	switch a := n.(type) {
+	case *ast.AssignStmt:
+		for i, value := range a.Rhs {
+			if value == call && i < len(a.Lhs) {
+				return s.variable(a.Lhs[i])
+			}
+		}
+	case *ast.ValueSpec:
+		for i, value := range a.Values {
+			if value == call && i < len(a.Names) {
+				return s.variable(a.Names[i])
+			}
+		}
+	}
+	return nil
 }

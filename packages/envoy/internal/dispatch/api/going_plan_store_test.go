@@ -625,8 +625,16 @@ func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 			seedMember(t, db, deps, "bob", "full", "")
 			seedExec(t, db, "give the issue's claim to a session", `update issues
 				set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = now() where key = $1`, issue, tc.holder)
-			var moved atomic.Int32
+			var run atomic.Pointer[string]
+			var moved, free atomic.Int32
 			hand := func(ctx context.Context) error {
+				if id := run.Load(); id != nil {
+					if _, err := db.Pool.Exec(ctx, `select 1 from going_runs where id = $1::uuid for no key update nowait`, *id); err != nil {
+						t.Errorf("lock the run's row while the listener is asked: %v", err)
+					} else {
+						free.Add(1)
+					}
+				}
 				next := int(moved.Add(1)) - 1
 				if next >= len(tc.moves) {
 					return nil
@@ -642,6 +650,7 @@ func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 			}
 			move.Store(&hand)
 			id := e4StartRun(t, mux, db, "bob")
+			run.Store(&id)
 			client, req := e4Lease(t, served, id)
 			req.Proposal = &agentwire.PlanProposal{Summary: "Claim the held issue", Changes: []agentwire.PlanChange{e4Claim(t, issue)}}
 			reply, err := client.Call(testwait.Context(t), req)
@@ -651,6 +660,9 @@ func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 			}
 			if !slices.Equal(sessions, tc.asked) {
 				t.Errorf("the listener was asked about %v, want %v", sessions, tc.asked)
+			}
+			if got := int(free.Load()); got != len(tc.asked) {
+				t.Errorf("the run's row was free at %d of %d questions to the listener", got, len(tc.asked))
 			}
 			if tc.refusal != "" {
 				e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallRefused, "")
