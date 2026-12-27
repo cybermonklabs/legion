@@ -215,11 +215,11 @@ const QueueAddRefusedBeforeAdmission = z.object({
 export interface CodexQueueAdmission {
   readonly clientId: string
   /**
-   * Record that the add is about to be sent. Send it with nothing awaited in between: a queue that
+   * Record that the add is about to be sent. Send it before a turn of the event loop: a queue that
    * closes after this is not seen. `requireOpen` throws once the queue has closed. `place` runs
-   * inside a write transaction, and its return type refuses an async callback.
+   * inside a write transaction. Their return type refuses an async callback.
    */
-  readonly attempt: (requireOpen: () => void, place: () => undefined) => Promise<void>
+  readonly attempt: (requireOpen: () => undefined, place: () => undefined) => Promise<void>
   readonly accept: () => Promise<void>
   readonly retry: () => Promise<void>
 }
@@ -362,7 +362,7 @@ export async function queueCodexRelayDelivery(
       createConnection: () => createConnection(socketPath),
     })
     const reply = Promise.withResolvers<void>()
-    function requireOpenQueue(): void {
+    function requireOpenQueue(): undefined {
       bound.throwIfAborted()
       if (socket.readyState !== NativeWebSocket.OPEN) {
         throw new Error("The private Codex queue closed before submission")

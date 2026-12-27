@@ -766,15 +766,15 @@ export async function readPreparedCodexHandoffs(
 }
 
 /**
- * The wait for the lock gives up the thread, so a queue that closes meanwhile is seen before the
- * commit: `requireOpen` throws then, between two tries and once more under the lock. From the lock
- * to the commit nothing gives up the thread. This process has other connections to the same
- * database, and one that asks for the lock blocks the only thread that can commit.
+ * Before each try for the lock the thread is given up once, so a queue that closed while something
+ * held it is seen before the commit: `requireOpen` throws then. From that check to the commit
+ * nothing gives up the thread. This process has other connections to the same database, and one
+ * that asks for the lock blocks the only thread that can commit.
  */
 export async function attemptManagedCodexAdmission(
   source: PhaseSource,
   clientId: string,
-  requireOpen: () => void,
+  requireOpen: () => undefined,
   place: () => undefined,
 ): Promise<void> {
   const database = await openPhaseNews(source)
@@ -782,12 +782,12 @@ export async function attemptManagedCodexAdmission(
     const deadline = performance.now() + JOURNAL_BUSY_MS
     database.exec("PRAGMA busy_timeout = 0")
     while (!database.inTransaction) {
+      await delay(JOURNAL_RETRY_MS)
+      requireOpen()
       try {
         database.exec("BEGIN IMMEDIATE")
       } catch (error) {
         if (!hasErrnoCode(error, "SQLITE_BUSY") || performance.now() >= deadline) throw error
-        await delay(JOURNAL_RETRY_MS)
-        requireOpen()
       }
     }
     database.exec(`PRAGMA busy_timeout = ${JOURNAL_BUSY_MS}`)
@@ -803,7 +803,6 @@ export async function attemptManagedCodexAdmission(
     if (attempt.changes !== 1)
       throw new Error("The managed Codex input cannot begin a new queue attempt")
     // A crash during receipt setup rolls back the attempt before any queue add could be sent.
-    requireOpen()
     place()
     database.exec("COMMIT")
   } finally {
