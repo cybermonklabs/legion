@@ -10,41 +10,46 @@ type Delivered = Experiment["delivered"];
 export const mergeFactsSurface = "experiment-merges";
 
 /**
- * What the telemetry pipeline records of each merged pull request of an experiment repository.
- * `experiment_merge_facts` holds one row per merge: `repo` as `<owner>/<name>`, the pull
- * request's `number`, its exact merge commit `merge_sha`, and `merged_at` in Unix milliseconds.
- * `experiment_merge_files` holds one row for each file the merge changed: `status` is GitHub's
- * status of the file (`added`, `removed`, `modified`, `renamed`, `copied`, `changed`), `old_path`
- * its path before the merge (null for an added file) and `new_path` its path after it (null for a
- * removed file). `sorry_before` and `sorry_after` count the proof placeholders (`sorry` or
- * `admit`, outside comments and strings) in the file before and after the merge, at `old_path`
- * and `new_path`, each null where the file does not exist on that side. A writer records every
- * changed file of a merge, and both counts of each function proof file (`Proof.lean`) on each
- * side where it exists; it may leave other files' counts null. No refresh step fills these tables
- * yet, so until a step of surface `experiment-merges` keeps a write, every merge's kind is
- * unknown.
+ * What the telemetry pipeline records of each merge commit of an experiment repository, as its
+ * view keeps it: one row per (repo, merge SHA), the newest whole row of that merge commit.
+ * `experiment_merge_facts` holds `repo` as `<owner>/<name>`, the exact merge commit `merge_sha`,
+ * the pull request `number` the merge is attributed to (null when no pull request is, or a newer
+ * row withdrew the attribution), and `merged_at` in Unix milliseconds (null when the view gives
+ * none). `experiment_merge_files` holds one row for each file the merge commit changed: `status`
+ * is GitHub's status of the file (`added`, `removed`, `modified`, `renamed`, `copied`,
+ * `changed`), `old_path` its path before the merge (null for an added file) and `new_path` its
+ * path after it (null for a removed file). `sorry_before` and `sorry_after` count the proof
+ * placeholders (`sorry` or `admit`, outside comments and strings) in the file before and after
+ * the merge, at `old_path` and `new_path`, each null where the file does not exist on that side.
+ * A writer keeps the newest whole row of each (repo, merge SHA), nulls included: it replaces the
+ * row (INSERT OR REPLACE) and all of its file rows, so a newer row with a null `number` leaves the
+ * merge attributed to no pull request. It records every changed file of a merge commit, and both
+ * counts of each function proof file (`Proof.lean`) on each side where it exists; it may leave
+ * other files' counts null. No refresh step fills these tables yet, so until a step of surface
+ * `experiment-merges` keeps a write, every merge's kind is unknown.
  */
 export const mergeMigrations: readonly Migration[] = [
   {
     id: "experiment.003",
     sql: `
       CREATE TABLE experiment_merge_facts (
-        repo TEXT NOT NULL, number INTEGER NOT NULL,
-        merge_sha TEXT NOT NULL, merged_at INTEGER NOT NULL,
-        PRIMARY KEY (repo, number)
+        repo TEXT NOT NULL, merge_sha TEXT NOT NULL,
+        number INTEGER, merged_at INTEGER,
+        PRIMARY KEY (repo, merge_sha)
       ) WITHOUT ROWID, STRICT;
+      CREATE INDEX experiment_merge_facts_pull ON experiment_merge_facts (repo, number);
       CREATE TABLE experiment_merge_files (
-        repo TEXT NOT NULL, number INTEGER NOT NULL,
+        repo TEXT NOT NULL, merge_sha TEXT NOT NULL,
         old_path TEXT, new_path TEXT, status TEXT NOT NULL,
         sorry_before INTEGER, sorry_after INTEGER
       ) STRICT;
-      CREATE INDEX experiment_merge_files_merge ON experiment_merge_files (repo, number);
+      CREATE INDEX experiment_merge_files_merge ON experiment_merge_files (repo, merge_sha);
     `,
   },
 ];
 
 const deliveredRule =
-  "A delivered proof is a merged pull request of the experiment's repository that lowers the count of placeholders (`sorry` or `admit`, outside comments and strings) in a function's proof file (`Proof.lean`), or adds a proof file with none. It counts once, however many files it changes. A merge that changes a proof file and lowers no count changes a proof and is not a delivered proof. The counts are evidence of a proof, not proof of a net rise in verified functions; the CI grades, where they can be read, are the verification beside them. A merge whose evidence the store does not hold in full is unknown, never counted as no proof.";
+  "A delivered proof is a merged pull request of the experiment's repository that lowers the count of placeholders (`sorry` or `admit`, outside comments and strings) in a function's proof file (`Proof.lean`), or adds a proof file with none. It counts once, however many files it changes. A merge that changes a proof file and lowers no count changes a proof and is not a delivered proof. The counts are evidence of a proof, not proof of a net rise in verified functions; the CI grades, where they can be read, are the verification beside them. A merge whose evidence the store does not hold in full, or holds in conflict, is unknown, never counted as no proof.";
 
 const repositoryExperiment = /^linux-exp-[a-z0-9-]+$/;
 const proofFile = /(^|\/)Proof\.lean$/;
@@ -85,17 +90,35 @@ interface MergeRow {
   mergedAt: number;
 }
 
-interface FileRow {
+interface FactRow {
   repo: string;
   number: number;
+  sha: string;
+  mergedAt: number | null;
+}
+
+interface FileRow {
+  repo: string;
+  sha: string;
   oldPath: string | null;
   newPath: string | null;
-  status: string | null;
+  status: string;
   before: number | null;
   after: number | null;
 }
 
-const keyOf = (repo: string, number: number) => `${repo}\u0000${number}`;
+const keyOf = (repo: string, id: number | string) => `${repo}\u0000${id}`;
+const mergeCount = (n: number) => `${n} merge${n === 1 ? "" : "s"}`;
+
+/** The words of each way a merge's evidence is incomplete, for `n` merges. */
+const gapWords = {
+  facts: (n: number) => `the store holds no merge facts of ${mergeCount(n)}`,
+  conflict: (n: number) =>
+    `${mergeCount(n)} ${n === 1 ? "has" : "have"} facts of more than one merge commit`,
+  time: (n: number) => `the facts of ${mergeCount(n)} give no merge time`,
+  files: (n: number) => `the store does not hold the complete changed files of ${mergeCount(n)}`,
+};
+type Gap = keyof typeof gapWords;
 
 function countsOf(kinds: readonly MergeKind[]) {
   const unknown = kinds.includes("unknown");
@@ -106,8 +129,8 @@ function countsOf(kinds: readonly MergeKind[]) {
   };
 }
 
-function kindOf(files: readonly FileRow[] | undefined): MergeKind {
-  if (files === undefined || files.length === 0) return "unknown";
+function kindOf(files: readonly FileRow[]): MergeKind {
+  if (files.length === 0) return "unknown";
   const proofs = files.filter((file) => proofFile.test(file.newPath ?? file.oldPath ?? ""));
   if (
     proofs.some(
@@ -154,8 +177,9 @@ export interface MergesRead {
  * the reason, when an experiment names no repository or the pull requests were never read or
  * last read at or before `from`. A credited pull request the Pulls surface has not loaded, and
  * whose merge time the store does not hold, is counted apart: a merge of it is in no count. A
- * merge whose evidence the store does not hold in full is unknown, and leaves every count it
- * would be in unknown.
+ * merge's facts are the kept rows attributed to its pull request; with none, with more than one
+ * merge commit, with no merge time, or without its changed files in full, the merge is unknown
+ * and leaves every count it would be in unknown, and the reason counts each of these.
  */
 export function readMerges(
   db: Database,
@@ -209,34 +233,56 @@ export function readMerges(
          WHERE loaded = 0 AND merged_at IS NULL AND ${ofRepositories}`
       )
       .get({ names })?.n ?? 0;
-  const evidence = new Map<string, FileRow[]>();
+  const factsByPull = new Map<string, FactRow[]>();
   if (factsRead !== null && merges.length > 0)
     for (const row of db
-      .query<FileRow, Bindings>(
-        `SELECT f.repo, f.number, m.old_path AS oldPath, m.new_path AS newPath, m.status,
-           m.sorry_before AS before, m.sorry_after AS after
-         FROM experiment_merge_facts f
-         LEFT JOIN experiment_merge_files m ON m.repo = f.repo AND m.number = f.number
-         WHERE (f.repo, f.number) IN (SELECT value ->> 0, value ->> 1 FROM json_each($merges))
-         ORDER BY coalesce(m.new_path, m.old_path)`
+      .query<FactRow, Bindings>(
+        `SELECT repo, number, merge_sha AS sha, merged_at AS mergedAt FROM experiment_merge_facts
+         WHERE (repo, number) IN (SELECT value ->> 0, value ->> 1 FROM json_each($merges))`
       )
       .all({ merges: JSON.stringify(merges.map((merge) => [merge.repo, merge.number])) })) {
       const key = keyOf(row.repo, row.number);
-      const files = evidence.get(key) ?? [];
-      if (row.status !== null) files.push(row);
-      evidence.set(key, files);
+      factsByPull.set(key, [...(factsByPull.get(key) ?? []), row]);
+    }
+  const single = [...factsByPull.values()].flatMap((rows) => (rows.length === 1 ? rows : []));
+  const filesBySha = new Map<string, FileRow[]>();
+  if (single.length > 0)
+    for (const row of db
+      .query<FileRow, Bindings>(
+        `SELECT repo, merge_sha AS sha, old_path AS oldPath, new_path AS newPath, status,
+           sorry_before AS before, sorry_after AS after
+         FROM experiment_merge_files
+         WHERE (repo, merge_sha) IN (SELECT value ->> 0, value ->> 1 FROM json_each($shas))
+         ORDER BY coalesce(new_path, old_path)`
+      )
+      .all({ shas: JSON.stringify(single.map((fact) => [fact.repo, fact.sha])) })) {
+      const key = keyOf(row.repo, row.sha);
+      filesBySha.set(key, [...(filesBySha.get(key) ?? []), row]);
     }
 
+  const gaps = new Map<Gap, number>();
   const pulls = merges.map((merge) => {
-    const files = evidence.get(keyOf(merge.repo, merge.number));
+    const rows = factsByPull.get(keyOf(merge.repo, merge.number)) ?? [];
+    const fact = rows.length === 1 ? rows[0] : undefined;
+    const files = fact === undefined ? [] : (filesBySha.get(keyOf(fact.repo, fact.sha)) ?? []);
+    const kind = fact === undefined || fact.mergedAt === null ? "unknown" : kindOf(files);
+    const gap: Gap | null =
+      rows.length === 0
+        ? "facts"
+        : fact === undefined
+          ? "conflict"
+          : fact.mergedAt === null
+            ? "time"
+            : kind === "unknown"
+              ? "files"
+              : null;
+    if (gap !== null) gaps.set(gap, (gaps.get(gap) ?? 0) + 1);
     return {
       ...merge,
       mergedAt: iso(merge.mergedAt),
-      kind: kindOf(files),
+      kind,
       changedPaths:
-        files === undefined || files.length === 0
-          ? null
-          : files.flatMap((file) => file.newPath ?? file.oldPath ?? []),
+        files.length === 0 ? null : files.flatMap((file) => file.newPath ?? file.oldPath ?? []),
     };
   });
   const byDay = new Map<number, MergeKind[]>();
@@ -252,7 +298,12 @@ export function readMerges(
       ? null
       : factsRead === null
         ? "the store holds no changed files of a merge: the telemetry pipeline does not give them yet"
-        : `the store does not hold the complete changed files of ${unknown} merge${unknown === 1 ? "" : "s"}`;
+        : (Object.keys(gapWords) as Gap[])
+            .flatMap((gap) => {
+              const n = gaps.get(gap);
+              return n === undefined ? [] : [gapWords[gap](n)];
+            })
+            .join("; ");
   return {
     delivered: {
       rule: deliveredRule,

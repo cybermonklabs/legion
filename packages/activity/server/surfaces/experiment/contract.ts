@@ -15,7 +15,7 @@ const mergeKinds = ["proof", "proofChange", "other", "unknown"] as const;
  * What a merged pull request did, by the framework's rule: `proof` when it lowers the count of
  * placeholders in a function's proof file or adds a proof file with none (a delivered proof),
  * `proofChange` when it changes a proof file in any other way, `other` for any other change, and
- * `unknown` when the store does not hold its evidence in full.
+ * `unknown` when the store does not hold its evidence in full, or holds two merge commits for it.
  */
 export type MergeKind = (typeof mergeKinds)[number];
 
@@ -122,7 +122,7 @@ export const experimentSchema = z.strictObject({
     proofs: count.nullable(),
     /** Merges of kind `proofChange`. */
     proofChanges: count.nullable(),
-    /** Merges whose evidence the store does not hold in full. */
+    /** Merges whose evidence the store does not hold in full, or holds in conflict. */
     unknown: count.nullable(),
     /**
      * Credited pull requests of the repositories that the Pulls surface has not loaded yet and

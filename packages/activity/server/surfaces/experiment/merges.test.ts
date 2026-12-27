@@ -98,23 +98,24 @@ const renamed = (oldPath: string, newPath: string, before: number, after: number
   after,
 });
 
-function facts(db: Database, number: number, files: readonly File[]) {
-  db.run("INSERT INTO experiment_merge_facts VALUES (?, ?, ?, ?)", [
-    repo,
-    number,
-    `sha-${number}`,
-    from,
-  ]);
+function facts(
+  db: Database,
+  number: number | null,
+  files: readonly File[],
+  { sha = `sha-${number}`, mergedAt = from }: { sha?: string; mergedAt?: number | null } = {}
+) {
+  db.run(
+    "INSERT OR REPLACE INTO experiment_merge_facts (repo, merge_sha, number, merged_at) VALUES (?, ?, ?, ?)",
+    [repo, sha, number, mergedAt]
+  );
+  db.run("DELETE FROM experiment_merge_files WHERE repo = ? AND merge_sha = ?", [repo, sha]);
   for (const file of files)
-    db.run("INSERT INTO experiment_merge_files VALUES (?, ?, ?, ?, ?, ?, ?)", [
-      repo,
-      number,
-      file.oldPath,
-      file.newPath,
-      file.status,
-      file.before,
-      file.after,
-    ]);
+    db.run(
+      `INSERT INTO experiment_merge_files
+         (repo, merge_sha, old_path, new_path, status, sorry_before, sorry_after)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [repo, sha, file.oldPath, file.newPath, file.status, file.before, file.after]
+    );
 }
 
 const read = (db: Database, names: readonly string[] = experiments) =>
@@ -275,7 +276,7 @@ describe("the merges of an experiment's repositories over a window", () => {
     ]);
   });
 
-  test("merges whose evidence is not complete leave the counts unknown and say how many", () => {
+  test("merges whose evidence is not complete leave the counts unknown", () => {
     const db = withFacts();
     merge(db, 1, "2026-12-25T10:00:00Z");
     facts(db, 1, [modified("kernel/sched/Proof.lean", 1, 0)]);
@@ -289,7 +290,7 @@ describe("the merges of an experiment's repositories over a window", () => {
       proofChanges: delivered.proofChanges,
       unknown: delivered.unknown,
     }).toEqual({ merges: 3, proofs: null, proofChanges: null, unknown: 2 });
-    expect(delivered.reason).toMatch(word(2));
+    expect(delivered.reason).not.toBeNull();
     expect(delivered.pulls.map((pull) => pull.kind)).toEqual(["proof", "unknown", "unknown"]);
   });
 
@@ -319,6 +320,92 @@ describe("the merges of an experiment's repositories over a window", () => {
     const { delivered } = read(db);
     expect(delivered.pulls.map((pull) => pull.number)).toEqual([1]);
     expect(delivered.merges).toBe(1);
+  });
+});
+
+describe("merge facts as the pipeline's view keeps them, the newest whole row of each merge commit", () => {
+  const proof = "kernel/sched/Proof.lean";
+  const kinds = (db: Database) => read(db).delivered.pulls.map((pull) => pull.kind);
+
+  test("a newer row of a merge commit with no pull request withdraws its attribution", () => {
+    const db = withFacts();
+    merge(db, 1, "2026-12-25T10:00:00Z");
+    facts(db, 1, [modified(proof, 1, 0)], { sha: "abc" });
+    facts(db, null, [modified(proof, 1, 0)], { sha: "abc" });
+    expect(kinds(db)).toEqual(["unknown"]);
+  });
+
+  test("its control: a newer row that keeps the pull request gives the kind of the newer files", () => {
+    const db = withFacts();
+    merge(db, 1, "2026-12-25T10:00:00Z");
+    facts(db, 1, [modified(proof, 0, 0)], { sha: "abc" });
+    facts(db, 1, [modified(proof, 1, 0)], { sha: "abc" });
+    expect(kinds(db)).toEqual(["proof"]);
+  });
+
+  test("two merge commits attributed to one pull request are a conflict, and the merge is unknown", () => {
+    const db = withFacts();
+    merge(db, 1, "2026-12-25T10:00:00Z");
+    facts(db, 1, [modified(proof, 1, 0)], { sha: "abc" });
+    facts(db, 1, [modified(proof, 1, 0)], { sha: "def" });
+    expect(kinds(db)).toEqual(["unknown"]);
+  });
+
+  test("its control: one merge commit attributed to the pull request gives its kind", () => {
+    const db = withFacts();
+    merge(db, 1, "2026-12-25T10:00:00Z");
+    facts(db, 1, [modified(proof, 1, 0)], { sha: "abc" });
+    facts(db, 2, [modified(proof, 0, 0)], { sha: "def" });
+    expect(kinds(db)).toEqual(["proof"]);
+  });
+
+  test("facts with no merge time leave the merge unknown", () => {
+    const db = withFacts();
+    merge(db, 1, "2026-12-25T10:00:00Z");
+    facts(db, 1, [modified(proof, 1, 0)], { mergedAt: null });
+    expect(kinds(db)).toEqual(["unknown"]);
+  });
+
+  test("its control: the same facts with a merge time give the kind", () => {
+    const db = withFacts();
+    merge(db, 1, "2026-12-25T10:00:00Z");
+    facts(db, 1, [modified(proof, 1, 0)], { mergedAt: at("2026-12-25T10:00:00Z") });
+    expect(kinds(db)).toEqual(["proof"]);
+  });
+
+  const gaps: Record<string, (db: Database, number: number) => void> = {
+    "no facts": () => undefined,
+    "two merge commits": (db, number) => {
+      facts(db, number, [modified(proof, 1, 0)], { sha: `a-${number}` });
+      facts(db, number, [modified(proof, 1, 0)], { sha: `b-${number}` });
+    },
+    "no merge time": (db, number) => facts(db, number, [modified(proof, 1, 0)], { mergedAt: null }),
+    "changed files not in full": (db, number) => facts(db, number, [modified(proof, 1, null)]),
+  };
+
+  test("the reason counts the merges of each kind of incomplete evidence", () => {
+    const db = withFacts();
+    let number = 0;
+    for (const [index, gap] of Object.values(gaps).entries())
+      for (let n = 0; n <= index; n += 1) {
+        number += 1;
+        merge(db, number, at("2026-12-25T00:00:00Z") + number * 60_000);
+        gap(db, number);
+      }
+    const { delivered } = read(db);
+    expect(delivered.unknown).toBe(10);
+    for (const count of [1, 2, 3, 4]) expect(delivered.reason).toMatch(word(count));
+  });
+
+  test("its control: each kind of incomplete evidence alone gives its own reason", () => {
+    const reasons = Object.values(gaps).map((gap) => {
+      const db = withFacts();
+      merge(db, 1, "2026-12-25T10:00:00Z");
+      gap(db, 1);
+      return read(db).delivered.reason;
+    });
+    expect(reasons).not.toContain(null);
+    expect(new Set(reasons).size).toBe(reasons.length);
   });
 });
 

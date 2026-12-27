@@ -271,14 +271,16 @@ describe("an experiment read of the read model", () => {
        VALUES ('acme/linux-exp-a', ?, NULL, '', 'merged', ?, 'merged', 0, 1)`,
       [number, mergedAt]
     );
-    model.db.run("INSERT INTO experiment_merge_facts VALUES ('acme/linux-exp-a', ?, ?, ?)", [
-      number,
-      `sha-${number}`,
-      mergedAt,
-    ]);
     model.db.run(
-      "INSERT INTO experiment_merge_files VALUES ('acme/linux-exp-a', ?, 'Proof.lean', 'Proof.lean', 'modified', 1, 0)",
-      [number]
+      `INSERT INTO experiment_merge_facts (repo, merge_sha, number, merged_at)
+       VALUES ('acme/linux-exp-a', ?, ?, ?)`,
+      [`sha-${number}`, number, mergedAt]
+    );
+    model.db.run(
+      `INSERT INTO experiment_merge_files
+         (repo, merge_sha, old_path, new_path, status, sorry_before, sorry_after)
+       VALUES ('acme/linux-exp-a', ?, 'Proof.lean', 'Proof.lean', 'modified', 1, 0)`,
+      [`sha-${number}`]
     );
   }
 
