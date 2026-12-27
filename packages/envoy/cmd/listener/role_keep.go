@@ -608,6 +608,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
 			return publish(ctx, subject, item, msgID, keep)
 		})
+		reportOriginDropped(cfg, originCopyKeep, keep, item, ack)
 		ownSend = ownSend || ack.Resent || mayHaveStored(err)
 		if bus.Reconnected(ctx, err) {
 			continue
@@ -616,7 +617,6 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 			return fail(fmt.Errorf("keep the role %s message on its kept lane under %s: %w", role, msgID, err))
 		}
 		if !ack.Duplicate {
-			reportOriginDropped(cfg, originCopyKeep, keep, item, ack)
 			return keptRoleCopy{item: item, until: keptRoleCopyUntil(ctx, cfg, role, item, ack.Sequence, published, keep), sequence: ack.Sequence}, nil
 		}
 		held, inside, err := heldKeptRoleCopy(ctx, cfg, role, ack.Sequence)
@@ -625,10 +625,6 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		}
 		if inside {
 			held.repeat = !ownSend || held.item.EventID != item.EventID
-			if !held.repeat {
-				ack.Resent = true
-				reportOriginDropped(cfg, originCopyKeep, keep, item, ack)
-			}
 			return held, nil
 		}
 		msgID = first + ":after:" + strconv.FormatUint(ack.Sequence, 10)
@@ -987,9 +983,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		keep := stored.Keep
 		keep.Since = keptCopyStart(stored)
 		keep.Receipt = keptCopyReceipt(role, msgID, stored, item)
-		ack, forwarded := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
-		ack.Resent = ack.Resent || claim.forwardUnconfirmed()
-		reportOriginDropped(cfg, originCopyDrain, keep, forward, ack)
+		ack, forwarded := cfg.forwardAndWait(ctx, originCopyDrain, subject, forward, msgID, roleForwardBound(), keep)
 		duplicate := forwarded == nil && ack.Duplicate
 		if duplicate {
 			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, keep.Origin, forward, msgID, ack.Sequence)
@@ -1056,9 +1050,7 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		}
 		frame.HolderEpoch = forward.HolderEpoch
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
-		keep := bus.ForwardKeep(origin, stored.Keep)
-		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
-		reportOriginDropped(cfg, originCopyDrain, keep, forward, ack)
+		ack, err := cfg.forwardAndWait(ctx, originCopyDrain, subject, forward, msgID, roleForwardBound(), bus.ForwardKeep(origin, stored.Keep))
 		if err != nil || !ack.Duplicate {
 			return err
 		}

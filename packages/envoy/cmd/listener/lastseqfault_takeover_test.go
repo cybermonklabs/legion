@@ -522,7 +522,7 @@ func newTakeoverRace(t *testing.T, rig *lastseqfault.Rig, subject, holder string
 	ctx := testwait.Context(t)
 	for n := range lsfRoleMessages {
 		handed := roleForward{item: lastSeqRoleMessage(lsfTakenRole, n+1), sessionID: lsfPrevious}
-		ack, err := race.first.forwardAndWait(ctx, agent, handed.forwarded(), handed.msgID(agent), roleForwardBound(), bus.Keep{})
+		ack, err := race.first.forwardAndWait(ctx, originCopyDrain, agent, handed.forwarded(), handed.msgID(agent), roleForwardBound(), bus.Keep{})
 		if err != nil {
 			t.Fatalf("forward role message %d to %s: %v", n+1, lsfPrevious, err)
 		}

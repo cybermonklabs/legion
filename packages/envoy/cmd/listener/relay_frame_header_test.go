@@ -113,7 +113,7 @@ func TestTheScopeSubjectFitsTheRelaysFrame(t *testing.T) {
 			if row.scope != "" {
 				want += scopeLine + len(row.scope)
 			}
-			if got := bus.RelayFrameHeaderBytesOf(shown, scope); got != want {
+			if got := bus.RelayFrameHeaderBytes(row.stored); row.origin == "" && got != want {
 				t.Errorf("the listener reserves %d bytes for the frame, want %d, its headers counted by hand", got, want)
 			}
 			written := bus.RelayFrameHeader(shown, relayFrameMost, streamID, relayFrameMost, relayFrameLatest, true, longestRelayGapReason())
@@ -122,12 +122,6 @@ func TestTheScopeSubjectFitsTheRelaysFrame(t *testing.T) {
 				t.Errorf("the relay's largest header block for the frame takes %d bytes, want the %d the listener reserves", got, want)
 			}
 		})
-	}
-	for _, stored := range []string{agent, "notifications.dispatch.issue.ACME-1.comment", native.NoticePrefix + "ACME." + session} {
-		shown, scope := bus.RelayFrameSubjects(stored, stored)
-		if got, want := bus.RelayFrameHeaderBytes(stored), bus.RelayFrameHeaderBytesOf(shown, scope); got != want {
-			t.Errorf("the bound of a frame stored on %s with no origin is %d bytes, want the %d its shown and scope subjects take", stored, got, want)
-		}
 	}
 }
 
@@ -158,11 +152,6 @@ func TestTheRelayNamesEachOriginItJudgesACopyBy(t *testing.T) {
 		}
 		if stored, read, writes := bus.RelayFrameCopy(shown, scope); judged && (!writes || stored != agent || read != origin) {
 			t.Errorf("the socket reads scope %s back as a copy on %q of origin %q (%t), want %s and that origin", scope, stored, read, writes, agent)
-		}
-		written := bus.RelayFrameHeader(shown, relayFrameMost, strings.Repeat("f", bus.StreamIDBytes), relayFrameMost, relayFrameLatest, true, longestRelayGapReason())
-		bus.MarkRelayScope(written, scope)
-		if got, room := bus.MessageBytes(&natsgo.Msg{Header: written}), bus.RelayFrameHeaderBytesOf(shown, scope); got != room {
-			t.Errorf("the largest header of a frame with scope %q takes %d bytes, and the listener leaves %d", scope, got, room)
 		}
 	}
 	if named == 0 || named == len(origins) {

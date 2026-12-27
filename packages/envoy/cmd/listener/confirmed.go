@@ -59,12 +59,14 @@ func pauseBeforeRetry(ctx context.Context) bool {
 	return clock.Real().Sleep(ctx, publishRetryPause) == nil && ctx.Err() == nil
 }
 
-func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep) (bus.StoredAck, error) {
+func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, path, subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep) (bus.StoredAck, error) {
 	wait, err := cfg.forwardRole(ctx, subject, item, msgID, window, keep)
 	if err != nil {
 		return bus.StoredAck{}, err
 	}
-	return wait()
+	ack, err := wait()
+	reportOriginDropped(cfg, path, keep, item, ack)
+	return ack, err
 }
 
 func forwardRefused(err error) bool {
@@ -543,10 +545,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				return
 			}
 			send.attempts++
-			ack, err := d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, keep)
-			own := ack
-			own.Resent = ack.Resent || send.unacknowledged != nil
-			reportOriginDropped(*d.delivery, originCopyRoute, keep, attempt, own)
+			ack, err := d.delivery.forwardAndWait(ctx, originCopyRoute, subject, attempt, msgID, window, keep)
 			if err == nil {
 				send.record.charge.stored()
 				answered, withdrawn := send.answeredLateForward(ctx, resolvedAt, attempt, msgID, ack)

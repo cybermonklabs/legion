@@ -43,12 +43,12 @@ func TestAFrameTooLargeOnlyForItsScopeSubjectReachesTheHostWholeUnlessTheScopeDe
 	t.Parallel()
 	const holder, previous = "ses_scope_frame_holder", "ses_scope_frame_previous"
 	type send func(t *testing.T, rig *relayRig, text string) contracts.Envelope
-	onLane := func(subject, role string) send {
+	onLane := func(subject, role, mark string) send {
 		return func(t *testing.T, rig *relayRig, text string) contracts.Envelope {
 			t.Helper()
 			cfg := wireTestRoleForwarder(t, rig.harness.config)
 			item := listenerCopy(role, "ses_scope_frame_sender", "a role message")
-			item.Payload = text
+			item.Role, item.Payload = mark, text
 			coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: contracts.RoleTopicPrefix + subject, Data: marshalListenerEnvelope(t, item)})
 			cfg.roleForwards.settled(t)
 			return item
@@ -67,13 +67,14 @@ func TestAFrameTooLargeOnlyForItsScopeSubjectReachesTheHostWholeUnlessTheScopeDe
 		send              send
 		whole             bool
 	}{
-		{"a role message whose topic names the project too", "ACME.scope-frame", contracts.RoleTopicPrefix + "ACME.scope-frame", onLane("ACME.scope-frame", "ACME.scope-frame"), true},
+		{"a role message whose topic names the project too", "ACME.scope-frame", contracts.RoleTopicPrefix + "ACME.scope-frame", onLane("ACME.scope-frame", "ACME.scope-frame", ""), true},
 		{"a session's message handed over", "", contracts.LegacyAgentSubject(previous), handedOver(func(text string) contracts.Envelope {
 			item := listenerTestEnvelope(contracts.LegacyAgentSubject(previous), "scope-frame-"+text[:8])
 			item.Payload = text
 			return item
 		}), true},
-		{"a role message whose subject alone names the project", "scope-frame", contracts.RoleTopicPrefix + "PRIV.scope-frame", onLane("PRIV.scope-frame", "scope-frame"), false},
+		{"a role message whose subject alone names the project", "scope-frame", contracts.RoleTopicPrefix + "PRIV.scope-frame", onLane("PRIV.scope-frame", "scope-frame", ""), false},
+		{"a role message with a role mark whose project no reader finds", "scope-frame", contracts.RoleTopicPrefix + "PRIV.scope-frame", onLane("PRIV.scope-frame", "scope-frame", "PRIV.scope-frame.x"), false},
 		{"a person's message handed over", "", contracts.LegacyAgentSubject(previous), handedOver(func(text string) contracts.Envelope {
 			return personsLongMessage(t, previous, text)
 		}), true},
@@ -162,9 +163,12 @@ func TestAFrameThatMayNotLoseItsScopeSubjectReachesTheEdgeAsItsNotice(t *testing
 			header, scopeLine := bus.MessageBytes(sent.msg)-len(sent.msg.Data), len(scopeSubjectHeader+": "+row.scope+"\r\n")
 			maxPayload := int(rig.owner.harness.client.Conn.MaxPayload())
 			row.send(t, rig, row.scope, strings.Repeat("m", maxPayload-header+scopeLine/2-(len(sent.msg.Data)-calibration)))
+			var notice relayTooLargePayload
+			if out := tapNext(t, tap); json.Unmarshal([]byte(out.item.Payload), &notice) != nil || notice.Reason != relayTooLargeReason {
+				t.Fatalf("the relay's next frame, with scope %q, is %.300s, want no frame but the message's too_large notice", out.msg.Header.Get(scopeSubjectHeader), out.item.Payload)
+			}
 			frame := nextMsgFrame(t, client)
 			client.pub(frame.Reply, bus.RelayReplyDone)
-			var notice relayTooLargePayload
 			if err := json.Unmarshal([]byte(envelopeOf(t, frame).Payload), &notice); err != nil || notice.Reason != relayTooLargeReason {
 				t.Fatalf("the host's next frame is %.300s (%v), want the message's too_large notice", envelopeOf(t, frame).Payload, err)
 			}

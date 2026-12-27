@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 
@@ -26,30 +27,29 @@ func (e *OriginTooLargeError) Error() string {
 
 func (e *OriginTooLargeError) Unwrap() error { return &e.MessageTooLargeError }
 
-func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPayload int64) (nats.Header, error) {
+func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPayload int64) (fitted nats.Header, originDropped bool, err error) {
 	size := func(header nats.Header) int64 { return data + int64(MessageBytes(&nats.Msg{Header: header})) }
 	tooLarge := payloadTooLarge(size(header), maxPayload)
 	origin := header.Get(native.HeaderOriginSubject)
 	if tooLarge == nil || origin == "" {
-		return header, tooLarge
+		return header, false, tooLarge
 	}
 	without := maps.Clone(header)
 	without.Del(native.HeaderOriginSubject)
 	if tooLarge := payloadTooLarge(size(without), maxPayload); tooLarge != nil {
-		return header, tooLarge
+		return header, false, tooLarge
 	}
 	if OriginNamesMore(origin, item) {
-		return header, &OriginTooLargeError{MessageTooLargeError: MessageTooLargeError{Size: size(header), MaxPayload: maxPayload}, Origin: origin}
+		return header, false, &OriginTooLargeError{MessageTooLargeError: MessageTooLargeError{Size: size(header), MaxPayload: maxPayload}, Origin: origin}
 	}
-	return without, nil
+	return without, true, nil
 }
 
 func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope) (originDropped bool, err error) {
-	header, err := fitHeader(int64(len(msg.Data)), msg.Header, item, c.payloadLimit())
+	header, originDropped, err := fitHeader(int64(len(msg.Data)), msg.Header, item, c.payloadLimit())
 	if err != nil {
 		return false, err
 	}
-	originDropped = len(header) != len(msg.Header)
 	msg.Header = header
 	return originDropped, nil
 }
@@ -61,6 +61,25 @@ func OriginNamesMore(origin string, item contracts.Envelope) bool {
 	if _, named, _ := contracts.SubjectProject(item.Topic); repository != "" && repository != named {
 		return true
 	}
-	named := append(contracts.SubjectProjects(item.Topic), contracts.SubjectProjects(contracts.RoleTopicPrefix+item.Role)...)
+	named := projectsReadIn(item)
 	return slices.ContainsFunc(contracts.SubjectProjects(origin), func(project string) bool { return !slices.Contains(named, project) })
+}
+
+// projectsReadIn is every project that each reader of a copy on an agent subject reads in item itself.
+// The readers take a role from its claim alone, so a mark such as PRIV.x.y names no project to them, and
+// the private-project rule reads none in an agent topic.
+func projectsReadIn(item contracts.Envelope) []string {
+	var named []string
+	roles := []string{item.Role}
+	if lane, isRole := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); isRole {
+		roles = append(roles, lane)
+	} else if !strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix) {
+		named = contracts.SubjectProjects(item.Topic)
+	}
+	for _, role := range roles {
+		if claim, _ := contracts.RoleClaimOf(role); claim.Project != contracts.NoProject {
+			named = append(named, claim.Project)
+		}
+	}
+	return named
 }

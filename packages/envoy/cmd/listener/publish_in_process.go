@@ -16,9 +16,10 @@ var errEarlierAttemptInProcess = errors.New("the request ended while an earlier 
 
 func publishPastInProcess(ctx context.Context, clk clock.Clock, publish func() (bus.StoredAck, error)) (bus.StoredAck, error) {
 	var refusal error
-	ownSend := false
+	ownSend, originDropped := false, false
 	for {
 		ack, err := publish()
+		originDropped = originDropped || err != nil && ack.OriginDropped
 		if errors.Is(err, bus.ErrDuplicateInProcess) {
 			refusal = err
 			ownSend = ownSend || mayHaveStored(err)
@@ -46,7 +47,7 @@ func publishPastInProcess(ctx context.Context, clk clock.Clock, publish func() (
 		if ownSend && !mayHaveStored(err) {
 			err = fmt.Errorf("%w: %w", bus.ErrUnacknowledged, err)
 		}
-		return bus.StoredAck{}, err
+		return bus.StoredAck{OriginDropped: originDropped}, err
 	}
 }
 

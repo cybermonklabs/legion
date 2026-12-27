@@ -2091,8 +2091,10 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 	return ack.Duplicate, err
 }
 
-// StoredAck is the stream's answer to one store. OriginDropped reports that the copy was stored without
-// its Envoy-Origin-Subject header, which alone took it past the server's max payload.
+// StoredAck is the stream's answer to one store. OriginDropped reports that the copy went out without its
+// Envoy-Origin-Subject header, which alone took it past the server's max payload, and that the stream took
+// it or may have: with an error it says that no answer came after the send. A Duplicate that is not Resent
+// carries it too, though the copy the stream holds is then another attempt's.
 type StoredAck struct {
 	Sequence        uint64
 	Duplicate       bool
@@ -2142,7 +2144,7 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 		return StoredAck{}, err
 	}
 	ack, err := c.sendStoredWithin(ctx, msg)
-	ack.OriginDropped = originDropped && err == nil
+	ack.OriginDropped = originDropped && (err == nil || errors.Is(err, ErrUnacknowledged))
 	return ack, err
 }
 
@@ -2503,13 +2505,21 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, c.refusedAtSend(subject, err)
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
-	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
+	sent := false
+	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward, func(msg *nats.Msg) error {
+		err := watch.conn.PublishMsg(msg)
+		sent = err == nil
+		return err
+	})
 	stopWatching()
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if queued, _, pendingErr := replies.Pending(); errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
 			return &PendingForward{replies: replies, watch: watch, unconfirmed: err, originDropped: originDropped}, nil
 		}
 		endReplies(replies, false)
+		if originDropped && sent && !errors.Is(err, ErrPublishDenied) {
+			return &PendingForward{unflushed: err, originDropped: true}, nil
+		}
 		return nil, err
 	}
 	return &PendingForward{replies: replies, watch: watch, unconfirmed: err, originDropped: originDropped}, nil
@@ -2522,10 +2532,19 @@ type PendingForward struct {
 	deadline    time.Time
 	unconfirmed error
 
+	// unflushed is why the forward's flush failed. The server may have taken the forward all the same,
+	// and only Wait can say that it went out without its origin.
+	unflushed     error
 	originDropped bool
 }
 
+// Wait waits for the stream's answer. Its StoredAck says with an error too whether a forward that the
+// stream may have stored went out without its origin.
 func (f *PendingForward) Wait() (StoredAck, error) {
+	unanswered := StoredAck{OriginDropped: f.originDropped}
+	if f.unflushed != nil {
+		return unanswered, f.unflushed
+	}
 	replied := false
 	defer func() { endReplies(f.replies, replied && lifeCurrent(f.watch.life)) }()
 	deadlineCtx := f.ctx
@@ -2542,7 +2561,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 			if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
 				response = readyReply(f.replies)
 				if response == nil {
-					return StoredAck{}, named
+					return unanswered, named
 				}
 				err = nil
 			} else if deadlineCtx.Err() != nil || errors.Is(err, nats.ErrTimeout) {
@@ -2554,7 +2573,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 				replied = true
 				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, err)
 			}
-			return StoredAck{}, err
+			return unanswered, err
 		}
 		ack, ok := readPublishAcknowledgement(response.Data)
 		if !ok {
@@ -2571,9 +2590,9 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 		return StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate, OriginDropped: f.originDropped}, nil
 	}
 	if f.unconfirmed != nil {
-		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)
+		return unanswered, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)
 	}
-	return StoredAck{}, ErrForwardNotStored
+	return unanswered, ErrForwardNotStored
 }
 
 var ErrDuplicateWithoutSequence = errors.New("the stream acknowledged a duplicate with no sequence")

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -70,18 +71,28 @@ func (r *sizedRig) handOver(t *testing.T, role, previous, successor string) {
 	if err := r.harness.client.WriteHandoverRecord(ctx, subject, record); err != nil {
 		t.Fatalf("write %s's handover record: %v", previous, err)
 	}
-	records, err := r.harness.client.TakeoverRecords(ctx, role)
+	pass := func() error {
+		records, err := r.harness.client.TakeoverRecords(ctx, role)
+		if err != nil {
+			t.Fatalf("read the handover records of %s: %v", role, err)
+		}
+		at := slices.IndexFunc(records, func(stored bus.StoredTakeoverRecord) bool { return stored.Subject == subject })
+		if at < 0 {
+			t.Fatalf("%s has no handover record of %s", role, previous)
+		}
+		_, err = runTakeoverPass(ctx, r.cfg, records[at])
+		return err
+	}
+	err := pass()
+	if errors.Is(err, bus.ErrUnacknowledged) {
+		err = pass()
+	}
 	if err != nil {
-		t.Fatalf("read the handover records of %s: %v", role, err)
-	}
-	at := slices.IndexFunc(records, func(stored bus.StoredTakeoverRecord) bool { return stored.Subject == subject })
-	if at < 0 {
-		t.Fatalf("%s has no handover record of %s", role, previous)
-	}
-	if _, err := runTakeoverPass(ctx, r.cfg, records[at]); err != nil {
 		t.Fatalf("the hand-over pass of %s: %v", previous, err)
 	}
 }
+
+var originCopyEnded = regexp.MustCompile(`envoy_origin_copies_too_large_total\{[^}]*\} [1-9]`)
 
 type sizedSend func(t *testing.T, payload string) (on, eventID, origin string)
 
@@ -163,7 +174,7 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 				item.Payload = payload
 				rig.store(t, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role), topic)
 				err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now)
-				if errors.Is(err, bus.ErrUnacknowledged) {
+				if errors.Is(err, bus.ErrForwardNotStored) {
 					err = drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now)
 				}
 				if err != nil {
@@ -249,12 +260,14 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 				return bus.KeptRoleSubject(role), item.EventID, topic
 			}
 		}},
-		{"the role lane's keep, whose first answer was lost", originCopyKeep, 1, laneKeep(storedBefore(true))},
-		{"the publish route's forward, whose first answer was lost", originCopyRoute, 1, routeForward(firstForwardUnanswered)},
-		{"the kept lane's drain, whose first answer was lost", originCopyDrain, 1, drain(firstForwardUnanswered)},
-		{"the takeover copy, whose first answer was lost", originCopyTakeover, 1, takeover(storedBefore(true))},
-		{"the successor hand-over, whose first answer was lost", originCopyHandover, 1, handOver(storedBefore(true))},
+		{"the role lane's keep, which the bus sent twice", originCopyKeep, 1, laneKeep(storedBefore(true))},
 		{"the takeover copy that an earlier pass stored", originCopyTakeover, 0, takeover(storedBefore(false))},
+		{"the role lane's keep, whose answer was lost", originCopyKeep, 1, laneKeep(firstKeepUnanswered)},
+		{"the takeover copy, whose first answer was lost", originCopyTakeover, 1, takeover(firstKeepUnanswered)},
+		{"the successor hand-over, whose first answer was lost", originCopyHandover, 1, handOver(firstKeepUnanswered)},
+		{"the publish route's forward, whose first answer was lost", originCopyRoute, 1, routeForward(firstForwardUnanswered(true))},
+		{"the kept lane's drain, whose first answer was lost", originCopyDrain, 1, drain(firstForwardUnanswered(true))},
+		{"the publish route's forward, which meets another listener's copy after an attempt of its own with no answer", originCopyRoute, 0, routeForward(firstForwardUnanswered(false))},
 		{"a late frame's copy", originCopyLate, 1, func(t *testing.T) (listenerDeliveryHarness, sizedSend) {
 			rig, role := newSizedRig(t), "ORIGIN.sized-late"
 			topic := contracts.RoleTopicPrefix + role
@@ -307,8 +320,8 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 			carries("the message just inside the limit", sizedPayload(most-sizedMargin), true)
 			carries("the message that only its header takes past the limit", sizedPayload(most+sizedMargin), false)
 			carries("the message behind it", sizedPayload(calibration), true)
-			if body := metricsBody(t, harness); strings.Contains(body, "envoy_origin_copies_too_large_total{") {
-				t.Errorf("a copy ended for its size, want none; metrics:\n%s", body)
+			if ended := originCopyEnded.FindString(metricsBody(t, harness)); ended != "" {
+				t.Errorf("a copy ended for its size, want none: %s", ended)
 			}
 			if letters := sentTo(t, harness.client, sizedSender); len(letters) != 0 {
 				t.Errorf("the sender got %+v, want nothing", letters)
@@ -333,20 +346,35 @@ func storedBefore(ownResend bool) func(*listenerDeliveryHandlerConfig) {
 	}
 }
 
-func firstForwardUnanswered(cfg *listenerDeliveryHandlerConfig) {
-	forward := cfg.forwardRole
+func firstKeepUnanswered(cfg *listenerDeliveryHandlerConfig) {
+	publish := cfg.keepPublish
 	var sent sync.Map
-	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
-		wait, err := forward(ctx, subject, item, msgID, timeout, keep)
+	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		ack, err := publish(ctx, subject, item, msgID, keep)
 		if _, again := sent.LoadOrStore(msgID, true); again || err != nil {
-			return wait, err
+			return ack, err
 		}
-		return func() (bus.StoredAck, error) {
-			if ack, err := wait(); err != nil {
-				return ack, err
+		return bus.StoredAck{OriginDropped: ack.OriginDropped}, fmt.Errorf("the copy's answer was lost: %w", bus.ErrUnacknowledged)
+	}
+}
+
+func firstForwardUnanswered(reports bool) func(*listenerDeliveryHandlerConfig) {
+	return func(cfg *listenerDeliveryHandlerConfig) {
+		forward := cfg.forwardRole
+		var sent sync.Map
+		cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+			wait, err := forward(ctx, subject, item, msgID, timeout, keep)
+			if _, again := sent.LoadOrStore(msgID, true); again || err != nil {
+				return wait, err
 			}
-			return bus.StoredAck{}, fmt.Errorf("the forward's answer was lost: %w", bus.ErrUnacknowledged)
-		}, nil
+			return func() (bus.StoredAck, error) {
+				ack, err := wait()
+				if err != nil {
+					return ack, err
+				}
+				return bus.StoredAck{OriginDropped: reports && ack.OriginDropped}, fmt.Errorf("the forward's answer was lost: %w", bus.ErrForwardNotStored)
+			}, nil
+		}
 	}
 }
 
@@ -393,14 +421,15 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 	const role, text = "sized-named", "the private text"
 	arrival := contracts.RoleTopicPrefix + "PRIV." + role
 	for _, row := range []struct {
-		name, source, sender string
-		held                 bool
-		letters              int
+		name, source, sender, mark string
+		held                       bool
+		letters                    int
 	}{
-		{"from a session, to a held role", "agent", sizedSender, true, 1},
-		{"from a session, to a role nobody holds", "agent", sizedSender, false, 1},
-		{"from no session", "agent", "", true, 0},
-		{"under a publisher's source", "dispatch", sizedSender, true, 0},
+		{"from a session, to a held role", "agent", sizedSender, "", true, 1},
+		{"from a session, to a role nobody holds", "agent", sizedSender, "", false, 1},
+		{"from no session", "agent", "", "", true, 0},
+		{"under a publisher's source", "dispatch", sizedSender, "", true, 0},
+		{"with a role mark whose project no reader finds", "agent", sizedSender, "PRIV." + role + ".x", true, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -412,7 +441,7 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 			}
 			message := func(payload string) contracts.Envelope {
 				item := listenerCopy(role, row.sender, text)
-				item.Source, item.Payload = row.source, payload
+				item.Source, item.Role, item.Payload = row.source, row.mark, payload
 				return item
 			}
 			deliver := func(cfg listenerDeliveryHandlerConfig, item contracts.Envelope) {
@@ -442,6 +471,9 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 			if !slices.Equal(held, []string{first.EventID, next.EventID}) {
 				t.Errorf("%s holds %v, want the first message %s and the one behind the large one, %s", on, held, first.EventID, next.EventID)
 			}
+			if row.held {
+				requireWithheldWithoutPRIV(t, rig, sizedHolder)
+			}
 			letters := sentTo(t, rig.harness.client, sizedSender)
 			if len(letters) != row.letters {
 				t.Fatalf("the sender's subject holds %+v, want %d dead letters", letters, row.letters)
@@ -468,6 +500,95 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 	}
 }
 
+func privateRelays(sessions *session.SessionRegistry) *sessionRelays {
+	private, now := newPrivateProjects(nil, nil), time.Now()
+	private.now = func() time.Time { return now }
+	private.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: now, known: true})
+	return &sessionRelays{sessions: sessions, private: private}
+}
+
+func requireWithheldWithoutPRIV(t *testing.T, rig *sizedRig, holder string) {
+	t.Helper()
+	if err := rig.harness.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true}); err != nil {
+		t.Fatalf("register %s: %v", holder, err)
+	}
+	relays, on := privateRelays(rig.harness.sessions), contracts.LegacyAgentSubject(holder)
+	held := storedEnvelopes(t, rig.harness.client, on)
+	if len(held) == 0 {
+		t.Fatalf("UNKNOWN: %s holds no copy to judge", on)
+	}
+	for _, stored := range held {
+		raw := rawCopy(t, rig.harness.client, on, stored.item.EventID)
+		if verdict := relays.privateWithholds(holder, bus.SessionMessage{Subject: raw.Subject, Header: raw.Header, Data: raw.Data}); verdict.action != frameDrop {
+			t.Errorf("a holder without PRIV gets the copy of %s, of %d bytes with origin %q: action %d", stored.item.EventID, storedBytes(raw.Header, raw.Data), raw.Header.Get(originWire), verdict.action)
+		}
+	}
+}
+
+func TestARoleMessageOnAPrivateAgentSubjectNeverLosesItsProject(t *testing.T) {
+	t.Parallel()
+	const role, previous, calibration = "sized-agent-topic", "ses_sized_agent_topic", 300
+	rig := newSizedRig(t)
+	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, sizedHolder, role, nil)
+	subject := contracts.AgentSubject("PRIV", previous)
+	relayed := func(length int) (contracts.Envelope, error) {
+		item := listenerTestEnvelope(subject, "agent-topic."+id.New())
+		item.Role, item.Payload = role, sizedPayload(length)
+		stored := rig.store(t, subject, item, item.DedupeKey, "")
+		return item, relayCopyFrame(testwait.Context(t), rig.cfg, role, item, stored.Sequence, takenFrameKeep(stored.Keep, item, stored.Time))
+	}
+	first, err := relayed(calibration)
+	if err != nil {
+		t.Fatalf("copy the first message: %v", err)
+	}
+	raw := rawCopy(t, rig.harness.client, bus.KeptRoleSubject(role), first.EventID)
+	requireOrigin(t, "the first message's copy", raw.Header[originWire], subject)
+	if _, err := relayed(sizedCap - storedBytes(raw.Header, raw.Data) + calibration + sizedMargin); !originCopyTooLarge(err) {
+		t.Errorf("the copy that only its header takes past the limit ended with %v, want it refused for its origin", err)
+	}
+	if err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now); err != nil {
+		t.Fatalf("drain role %s's lane: %v", role, err)
+	}
+	requireWithheldWithoutPRIV(t, rig, sizedHolder)
+}
+
+func TestACopysClaimedSourceAddsNoSeries(t *testing.T) {
+	t.Parallel()
+	const role, previous, calibration = "sized-sources", "ses_sized_sources", 300
+	rig := newSizedRig(t)
+	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, sizedHolder, role, nil)
+	own := contracts.LegacyAgentSubject(previous)
+	handed := func(source string, length int) contracts.Envelope {
+		item := listenerTestEnvelope(own, "sources."+id.New())
+		item.Source, item.Payload = source, sizedPayload(length)
+		handOverOne(t, rig.cfg, rig.writer, previous, sizedHolder, item)
+		return item
+	}
+	series := func() []string {
+		return regexp.MustCompile(`envoy_origin_headers_dropped_total\{[^}]*\}`).FindAllString(metricsBody(t, rig.harness), -1)
+	}
+	before := series()
+	raw := rawCopy(t, rig.harness.client, contracts.LegacyAgentSubject(sizedHolder), handed("agent", calibration).EventID)
+	most := sizedCap - storedBytes(raw.Header, raw.Data) + calibration
+	for _, source := range []string{"forged-1", "forged-2"} {
+		item := handed(source, most-sizedMargin+len("Envoy-Origin-Subject"))
+		if lines := linesIn(rig.harness.logs.String(), originDroppedLine, map[string]any{"path": originCopyHandover, "source": source, "event_id": item.EventID}); len(lines) != 1 {
+			t.Errorf("the listener logged %v, want one line that names source %s", lines, source)
+		}
+	}
+	if got := counterValue(t, metricsBody(t, rig.harness), `envoy_origin_headers_dropped_total{path="handover",source="other"}`); got != 2 {
+		t.Errorf("the copies under a source no envelope has count %d as other, want 2", got)
+	}
+	if after := series(); !slices.Equal(after, before) {
+		t.Errorf("the claimed sources changed the counter's series from %v to %v", before, after)
+	}
+	item := listenerTestEnvelope(own, "sources."+id.New())
+	item.Source = "forged"
+	if err := item.Validate(); err == nil || err.Error() != "source must be one of: "+strings.Join(envelopeSources, ", ") {
+		t.Errorf("an envelope of another source is refused with %v, want the counter's list, %v", err, envelopeSources)
+	}
+}
+
 func TestAPersonsHandedMessageThatLosesItsOriginReachesOnlyASuccessorOfEveryProject(t *testing.T) {
 	t.Parallel()
 	const previous, successor = "ses_sized_person_previous", "ses_sized_person_successor"
@@ -485,10 +606,7 @@ func TestAPersonsHandedMessageThatLosesItsOriginReachesOnlyASuccessorOfEveryProj
 			if err := rig.harness.sessions.Put(successor, row.entry); err != nil {
 				t.Fatalf("register %s: %v", successor, err)
 			}
-			private, now := newPrivateProjects(nil, nil), time.Now()
-			private.now = func() time.Time { return now }
-			private.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: now, known: true})
-			relays := &sessionRelays{sessions: rig.harness.sessions, private: private}
+			relays := privateRelays(rig.harness.sessions)
 			handed := func(length int, header bool, want frameAction) *natsgo.RawStreamMsg {
 				t.Helper()
 				item := personsLongMessage(t, previous, sizedPayload(length))

@@ -27,18 +27,23 @@ const (
 	originCopyHandover = "handover"
 
 	originCopyTooLargeLine = "listener ended a message whose copy is too large with the header that names the subject it was first published on"
-	originDroppedLine      = "listener stored a copy without the header that names the subject it was first published on, since only that header took it past the server's max payload"
+	originDroppedLine      = "listener stored, or may have stored, a copy without the header that names the subject it was first published on, since only that header took it past the server's max payload"
 	publishersHandOverLine = "listener handed over a publisher's copy that was first published on an agent subject"
 )
 
-func newOriginCopiesTooLargeCounter(met *metrics.Registry) *metrics.Counter {
-	return met.NewCounter("envoy_origin_copies_too_large_total",
-		"Messages the listener ended because their copy fits the server's max payload only without the Envoy-Origin-Subject header, which alone names their project or repository, by path: lane, takeover, handover, relay or drain. Each is logged at ERROR, or at WARN where the path sends the sender a dead letter; the drain always logs ERROR, and its dead letter has a count and a line of its own")
+var envelopeSources = []string{"agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon"}
+
+func newOriginCopiesTooLargeCounter(met *metrics.Registry) *metrics.FixedCounter {
+	return met.NewFixedCounter("envoy_origin_copies_too_large_total",
+		"Messages the listener ended because their copy fits the server's max payload only without the Envoy-Origin-Subject header, which alone names their project or repository, by path: lane, takeover, handover, relay or drain. Each is logged at ERROR, or at WARN where the path sends the sender a dead letter; the drain always logs ERROR, and its dead letter has a count and a line of its own",
+		metrics.Label{Name: "path", Values: []string{originCopyLane, originCopyTakeover, originCopyHandover, originCopyRelay, originCopyDrain}})
 }
 
-func newOriginsDroppedCounter(met *metrics.Registry) *metrics.Counter {
-	return met.NewCounter("envoy_origin_headers_dropped_total",
-		"Copies the listener stored without the Envoy-Origin-Subject header because only that header took them past the server's max payload, by path (lane, route, keep, drain, late, relay, takeover or handover) and the source the message claims. Each is logged at WARN")
+func newOriginsDroppedCounter(met *metrics.Registry) *metrics.FixedCounter {
+	return met.NewFixedCounter("envoy_origin_headers_dropped_total",
+		"Copies the listener stored, or may have stored, without the Envoy-Origin-Subject header because only that header took them past the server's max payload, by path (lane, route, keep, drain, late, relay, takeover or handover) and the source the message claims, other for a source no envelope has. An attempt that no answer came to counts, and its retry can count again. Each is logged at WARN",
+		metrics.Label{Name: "path", Values: []string{originCopyLane, originCopyRoute, originCopyKeep, originCopyDrain, originCopyLate, originCopyRelay, originCopyTakeover, originCopyHandover}},
+		metrics.Label{Name: "source", Values: envelopeSources})
 }
 
 func originCopyTooLarge(err error) bool {
@@ -50,7 +55,7 @@ func reportOriginDropped(cfg listenerDeliveryHandlerConfig, path string, keep bu
 	if !ack.OriginDropped || ack.Duplicate && !ack.Resent {
 		return
 	}
-	cfg.originsDropped.Inc([2]string{"path", path}, [2]string{"source", item.Source})
+	cfg.originsDropped.Inc(path, item.Source)
 	cfg.logger.Warn(originDroppedLine,
 		slog.String("path", path),
 		slog.String("source", item.Source),
@@ -61,7 +66,7 @@ func reportOriginDropped(cfg listenerDeliveryHandlerConfig, path string, keep bu
 }
 
 func reportOriginCopyTooLarge(cfg listenerDeliveryHandlerConfig, level slog.Level, path, origin string, seq uint64, item contracts.Envelope, attrs ...slog.Attr) {
-	cfg.originCopiesTooLarge.Inc([2]string{"path", path})
+	cfg.originCopiesTooLarge.Inc(path)
 	cfg.logger.LogEvent(level, originCopyTooLargeLine,
 		append([]slog.Attr{
 			slog.String("path", path),

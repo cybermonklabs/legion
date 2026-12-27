@@ -75,7 +75,7 @@ func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msg
 	if !measured {
 		return nil
 	}
-	if _, err := fitHeader(size, forwardHeader(msgID, keep), item, maxPayload); err != nil {
+	if _, _, err := fitHeader(size, forwardHeader(msgID, keep), item, maxPayload); err != nil {
 		return err
 	}
 	return relayFrameTooLarge(size, subject, maxPayload)

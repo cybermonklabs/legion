@@ -153,9 +153,10 @@ func TestAPersonsDirectMessageReachesTheSuccessorOfTheSessionItNames(t *testing.
 			route.handOver(t, between, successor, once)
 			return item.EventID
 		}},
-		{"first published on the replaced session's agent subject, as its origin names", "", func(t *testing.T, route handedRoute) string {
-			item := personsMessage(t, replaced, replaced, own)
-			route.store(t, own, item, contracts.LegacyAgentSubject(replaced))
+		{"first published on the replaced session's agent subject", "", func(t *testing.T, route handedRoute) string {
+			subject := contracts.LegacyAgentSubject(replaced)
+			item := personsMessage(t, replaced, replaced, subject)
+			route.handOver(t, replaced, successor, route.store(t, subject, item, ""))
 			return item.EventID
 		}},
 		{"a payload that names the successor itself", "", func(t *testing.T, route handedRoute) string {

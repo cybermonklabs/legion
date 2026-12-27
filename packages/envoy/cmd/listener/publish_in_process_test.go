@@ -494,7 +494,7 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 		}
 		return harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
 	}
-	if _, err := keepTakenRoleFrame(testwait.Context(t), cfg, role, item, seq, bus.Keep{}); err != nil {
+	if _, err := keepTakenRoleFrame(testwait.Context(t), cfg, originCopyTakeover, role, item, seq, bus.Keep{}); err != nil {
 		t.Fatalf("a takeover copy whose first two publishes were refused as in process: %v; want it copied by the third", err)
 	}
 	msgID := takenFrameMsgID(strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix), role, seq)
@@ -508,6 +508,33 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 	var kept contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &kept); err != nil || kept.EventID != item.EventID {
 		t.Fatalf("the lane holds %s (%v), want event %s", stored.Data, err, item.EventID)
+	}
+}
+
+func TestAnAttemptThatEndsAfterAnInProcessRefusalStillSaysItsOriginWasDropped(t *testing.T) {
+	t.Parallel()
+	inProcess, lost := bus.ErrDuplicateInProcess, bus.ErrForwardNotStored
+	for _, row := range []struct {
+		name    string
+		answers []error
+		dropped []bool
+		want    bool
+	}{
+		{"the last send has no answer", []error{inProcess, lost}, []bool{false, true}, true},
+		{"an earlier send has no answer", []error{fmt.Errorf("%w: %w", bus.ErrUnacknowledged, inProcess), bus.ErrReconnecting}, []bool{true, false}, true},
+		{"no send may be stored", []error{inProcess, bus.ErrReconnecting}, []bool{false, false}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			sends := 0
+			ack, err := publishPastInProcess(testwait.Context(t), clock.Real(), func() (bus.StoredAck, error) {
+				sends++
+				return bus.StoredAck{OriginDropped: row.dropped[sends-1]}, row.answers[sends-1]
+			})
+			if err == nil || sends != len(row.answers) || ack.OriginDropped != row.want {
+				t.Errorf("after %d sends the attempt answers %+v, %v; want an error and a dropped origin: %t", sends, ack, err, row.want)
+			}
+		})
 	}
 }
 

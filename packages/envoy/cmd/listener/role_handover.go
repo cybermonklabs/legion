@@ -416,10 +416,10 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
 		return cfg.keepPublish(ctx, handed.Topic, handed, msgID, keep)
 	})
+	reportOriginDropped(cfg, originCopyHandover, keep, handed, ack)
 	if err != nil {
 		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)
 	}
-	reportOriginDropped(cfg, originCopyHandover, keep, handed, ack)
 	if _, publishers := contracts.PublisherOf(handed.Source); (publishers || handed.Source == "envoy") && strings.HasPrefix(keep.Origin, contracts.AgentTopicPrefix) {
 		cfg.logger.Info(publishersHandOverLine,
 			slog.String("source", handed.Source),

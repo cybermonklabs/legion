@@ -143,9 +143,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		err = faults.lateCopyPublish(role, seq)
 	}
 	if err == nil {
-		keep := takenFrameKeep(stored.Keep, frame, stored.Time)
-		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq, keep)
-		reportOriginDropped(cfg, originCopyLate, keep, frame, ack)
+		ack, err = keepTakenRoleFrame(copyCtx, cfg, originCopyLate, role, frame, seq, takenFrameKeep(stored.Keep, frame, stored.Time))
 	}
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)

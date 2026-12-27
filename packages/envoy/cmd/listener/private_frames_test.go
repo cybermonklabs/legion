@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -512,6 +513,7 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 		name                    string
 		projects                []string
 		subject                 string
+		topic, key              string
 		reaches, withheld, ends bool
 	}{
 		{name: "a holder without the project", projects: without, subject: "PRIV." + role, withheld: true},
@@ -519,6 +521,9 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 		{name: "a holder without the project, on a literal *", projects: without, subject: "PRIV.*", ends: true},
 		{name: "a holder without the project, on a literal >", projects: without, subject: "PRIV.>", ends: true},
 		{name: "a holder with the project, on a literal *", projects: with, subject: "PRIV.*", ends: true},
+		{name: "a literal * under the holder's own agent topic", projects: without, subject: "PRIV.*", topic: contracts.LegacyAgentSubject(privIntruder), ends: true},
+		{name: "a literal > under an event's topic", projects: without, subject: "PRIV.>", topic: privEvent, ends: true},
+		{name: "a literal * under a forward's dedupe key", projects: without, subject: "PRIV.*", key: roleForwardDedupePrefix + "forged", ends: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -533,9 +538,10 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 			if _, err := lane.Subscribe(contracts.RoleTopicPrefix+">", coreNATSDeliveryHandler(wireTestRoleForwarder(t, rig.harness.config))); err != nil {
 				t.Fatalf("subscribe the role lane: %v", err)
 			}
-			publish := func(subject, summary string) contracts.Envelope {
+			publish := func(subject, topic, key, summary string) contracts.Envelope {
 				t.Helper()
 				item := listenerCopy(role, sender, summary)
+				item.Topic, item.DedupeKey = cmp.Or(topic, item.Topic), cmp.Or(key, item.DedupeKey)
 				if err := lane.Publish(contracts.RoleTopicPrefix+subject, marshalListenerEnvelope(t, item)); err != nil {
 					t.Fatalf("publish on the role subject %s: %v", subject, err)
 				}
@@ -546,8 +552,8 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 				return max(int64(count), 0)
 			}
 			before := skipped()
-			item := publish(row.subject, "for the holder of PRIV's role")
-			next := publish(role, "for the holder of the role")
+			item := publish(row.subject, row.topic, row.key, "for the holder of PRIV's role")
+			next := publish(role, "", "", "for the holder of the role")
 
 			want := []string{next.EventID}
 			if row.reaches {

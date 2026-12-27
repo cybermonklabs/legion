@@ -548,7 +548,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			result.mayHaveCopied = result.mayHaveCopied || frame.role == record.Role
 			item := frame.envelope()
 			keep := takenFrameKeep(message.Keep, item, message.Time)
-			ack, err := keepTakenRoleFrame(ctx, cfg, frame.role, item, message.Sequence, keep)
+			_, err := keepTakenRoleFrame(ctx, cfg, originCopyTakeover, frame.role, item, message.Sequence, keep)
 			if originCopyTooLarge(err) {
 				ended := endedOriginCopy{path: originCopyTakeover, sentTo: "role " + frame.role, origin: keep.Origin, sequence: message.Sequence, item: item, refusal: err}
 				if err := ended.end(ctx, cfg); err != nil {
@@ -559,7 +559,6 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			if err != nil {
 				return stop(err)
 			}
-			reportOriginDropped(cfg, originCopyTakeover, keep, item, ack)
 			copied++
 			if frame.role != record.Role && !slices.Contains(others, frame.role) {
 				others = append(others, frame.role)
@@ -709,7 +708,7 @@ func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover
 	return frame, kind
 }
 
-func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64, keep bus.Keep) (bus.StoredAck, error) {
+func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, path, role string, item contracts.Envelope, seq uint64, keep bus.Keep) (bus.StoredAck, error) {
 	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
 	kept := item
 	kept.DedupeKey = takenFrameDedupeKey(key, item.Source, seq)
@@ -723,6 +722,7 @@ func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
 		return cfg.keepPublish(ctx, subject, kept, msgID, keep)
 	})
+	reportOriginDropped(cfg, path, keep, item, ack)
 	if err != nil {
 		return ack, fmt.Errorf("copy role %s's message %s to its kept lane: %w", role, item.EventID, err)
 	}
@@ -929,7 +929,6 @@ func relayCopyFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role
 	}
 	copyCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepPublishWindow)
 	defer cancel()
-	ack, err := keepTakenRoleFrame(copyCtx, cfg, role, item, seq, keep)
-	reportOriginDropped(cfg, originCopyRelay, keep, item, ack)
+	_, err := keepTakenRoleFrame(copyCtx, cfg, originCopyRelay, role, item, seq, keep)
 	return err
 }

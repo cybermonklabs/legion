@@ -6,7 +6,8 @@ body: |-
   successor's hand-over. No route takes the header from a caller. A role message published on a private
   project's role subject whose own topic names no project now reaches only a holder with that project.
   Where only the header takes a copy past the server's max payload, the copy is stored without it, with
-  a WARN line and a count on `envoy_origin_headers_dropped_total{path,source}`. A relay frame that only
+  a WARN line and a count on `envoy_origin_headers_dropped_total{path,source}`, also where no answer
+  says whether it was stored. A relay frame that only
   its `Envoy-Scope-Subject` takes past the limit goes without it, unless the copy is stored on a
   per-session form. A Dispatch direct message of no project that is handed over without either reaches
   no successor that a project rule limits. A header that alone names the message's project or repository

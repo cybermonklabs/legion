@@ -162,17 +162,12 @@ func largestRelayFrameHeader() (base, scopeLine int) {
 
 const StreamIDBytes = 32
 
-// RelayFrameHeaderBytesOf is the largest header block the relay writes on a frame it shows under
-// shown with the scope subject scope, "" for none, as RelayFrameSubjects gives them.
-func RelayFrameHeaderBytesOf(shown, scope string) int {
+// RelayFrameHeaderBytes is the largest header block the relay writes on a frame of a message
+// stored on subject with no trusted origin.
+func RelayFrameHeaderBytes(subject string) int {
+	shown, scope := RelayFrameSubjects(subject, subject)
 	if scope == "" {
 		return relayFrameHeaderBase + len(shown)
 	}
 	return relayFrameHeaderBase + len(shown) + relayScopeLineBytes + len(scope)
-}
-
-// RelayFrameHeaderBytes is the largest header block the relay writes on a frame of a message
-// stored on subject with no trusted origin (RelayFrameHeaderBytesOf).
-func RelayFrameHeaderBytes(subject string) int {
-	return RelayFrameHeaderBytesOf(RelayFrameSubjects(subject, subject))
 }

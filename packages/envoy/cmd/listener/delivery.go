@@ -51,8 +51,8 @@ type listenerDeliveryHandlerConfig struct {
 	client                     *bus.Client
 	storedReader               storedReader
 	laneRefused                *metrics.Counter
-	originCopiesTooLarge       *metrics.Counter
-	originsDropped             *metrics.Counter
+	originCopiesTooLarge       *metrics.FixedCounter
+	originsDropped             *metrics.FixedCounter
 	formMail                   *formMail
 	edge                       *edgeGrant
 	repositoryRenames          ghrename.Renames
@@ -377,6 +377,13 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
 		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("payload_summary", item.PayloadSummary))
+		if message.mode == coreDelivery && strings.ContainsAny(message.subject, "*>") {
+			applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
+				logger.Warn(roleLaneWildcardLine, slog.String("event_id", item.EventID), slog.String("source", item.Source),
+					slog.String("source_session", item.SourceSession), slog.String("subject", message.subject))
+			}})
+			return
+		}
 		if form, ok := contracts.PerSessionFormOf(message.subject); ok {
 			formDelivery(cfg, message, item, form.Session)
 			return
@@ -472,14 +479,6 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 
 func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	if strings.HasPrefix(item.DedupeKey, roleForwardDedupePrefix) {
-		message.finalize(false)
-		return
-	}
-	if strings.ContainsAny(message.subject, "*>") {
-		applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
-			logger.Warn(roleLaneWildcardLine, slog.String("event_id", item.EventID), slog.String("source", item.Source),
-				slog.String("source_session", item.SourceSession), slog.String("subject", message.subject))
-		}})
 		message.finalize(false)
 		return
 	}
