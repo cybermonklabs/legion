@@ -17,3 +17,6 @@ func (g *Gateway) ServeUnix(context.Context, *net.UnixListener) error {
 func SelfCgroup() (string, error) {
 	return "", errors.New("gateway: cgroups exist only on Linux")
 }
+
+// WaitPastStartTick returns at once: only Linux's local socket judges a peer by its start.
+func WaitPastStartTick(context.Context) error { return nil }

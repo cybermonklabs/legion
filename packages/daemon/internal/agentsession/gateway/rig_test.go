@@ -131,8 +131,8 @@ func (l *outsideBubbleLog) Permit(_ context.Context, sid uuid.UUID, actor event.
 	return
 }
 
-func (l *outsideBubbleLog) Load(_ context.Context, sid uuid.UUID) (snap sessionlog.Snapshot, err error) {
-	l.call(func() { snap, err = l.inner.Load(l.ctx, sid) })
+func (l *outsideBubbleLog) OpenReplay(_ context.Context, sid uuid.UUID, afterSeq *int64) (r *sessionlog.Replay, start sessionlog.ReplayStart, err error) {
+	l.call(func() { r, start, err = l.inner.OpenReplay(l.ctx, sid, afterSeq) })
 	return
 }
 

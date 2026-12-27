@@ -27,7 +27,7 @@ type Log interface {
 	CreateWithOpts(ctx context.Context, creator event.Actor, s sessionlog.SessionSpec, opts sessionlog.CreateOpts) (uuid.UUID, error)
 	AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts sessionlog.AppendOpts) (seq int64, dup bool, err error)
 	Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error
-	Load(ctx context.Context, sid uuid.UUID) (sessionlog.Snapshot, error)
+	OpenReplay(ctx context.Context, sid uuid.UUID, afterSeq *int64) (*sessionlog.Replay, sessionlog.ReplayStart, error)
 	Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error)
 	TurnAt(ctx context.Context, sid uuid.UUID, seq int64) (int, error)
 	StopOutcome(ctx context.Context, sid uuid.UUID, deliveryID string) (sessionlog.StopOutcome, error)

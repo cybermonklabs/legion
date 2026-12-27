@@ -417,7 +417,11 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 	df.registerConfig(cmd, &hf)
 	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
-		if err := runHarness(ctx, hf, df, ef, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
+		run := func() error { return runHarness(ctx, hf, df, ef, cmd.InOrStdin(), stdout, logger) }
+		if relaysToHost(hf.stdio, hf.dsnFile, hf.configPath) {
+			run = func() error { return runRelay(ctx, hostSocket, cmd.InOrStdin(), stdout) }
+		}
+		if err := run(); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "legion-harness run: %v\n", err)
 			return 1
 		}

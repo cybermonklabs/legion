@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
@@ -173,6 +174,36 @@ func startedBefore(start uint64, bound unix.Timespec, hz uint64) bool {
 	}
 	ticks := uint64(bound.Sec)*hz + uint64(bound.Nsec)*hz/1_000_000_000
 	return start < ticks
+}
+
+// WaitPastStartTick returns once the clock has left the tick this process started in. A process
+// that connects to the local socket in its first tick is refused on a kernel without SO_PEERPIDFD
+// (startedBefore), so a client that connects at once, like the run --stdio relay, waits first.
+func WaitPastStartTick(ctx context.Context) error {
+	hz, err := clockTicks()
+	if err != nil {
+		return err
+	}
+	_, start, err := peerProbe{procRoot: "/proc"}.processStat(os.Getpid())
+	if err != nil {
+		return err
+	}
+	for {
+		now, err := bootTime()
+		if err != nil {
+			return err
+		}
+		if startedBefore(start, now, hz) {
+			return nil
+		}
+		timer := time.NewTimer(time.Second / time.Duration(hz))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 func (p peerProbe) processCgroup(pid int) (string, error) {
