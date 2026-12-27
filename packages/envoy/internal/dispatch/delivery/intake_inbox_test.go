@@ -32,21 +32,33 @@ func TestEveryPushIntakeUsesItsConnectionsInboxAndKeepsAnOldDurable(t *testing.T
 	require.NoError(t, err)
 	environment := testnats.SeedOnly(seed)
 	client := bustest.Client(t, hub.URL(), bus.WithEnvironment(environment), bus.WithInboxPrefix(prefix))
-	for _, factory := range []func(*intakeTuning) nats.ConsumerConfig{
-		deliveryConsumerConfig, jobConsumerConfig,
-		func(*intakeTuning) nats.ConsumerConfig {
-			return nats.ConsumerConfig{Durable: bus.DispatchLegionStateDurable, AckPolicy: nats.AckExplicitPolicy}
-		},
+	legionConfig := func(*intakeTuning) nats.ConsumerConfig {
+		return nats.ConsumerConfig{Durable: bus.DispatchLegionStateDurable, AckPolicy: nats.AckExplicitPolicy}
+	}
+	for _, row := range []struct {
+		label      string
+		factory    func(*intakeTuning) nats.ConsumerConfig
+		generation string
+	}{
+		{label: "delivery", factory: deliveryConsumerConfig},
+		{label: "jobs", factory: jobConsumerConfig},
+		{label: "legion", factory: legionConfig},
+		{label: "newer", factory: deliveryConsumerConfig, generation: strconv.Itoa(consumerConfigGeneration + 1)},
 	} {
-		name := factory(tuningFor(t)).Durable
-		t.Run(name, func(t *testing.T) {
+		name := row.factory(tuningFor(t)).Durable
+		t.Run(row.label, func(t *testing.T) {
 			pool, ctx := deliveryTestPool(t)
-			config := factory(tuningFor(t))
-			config.FilterSubject = "notifications.proof." + strings.ReplaceAll(name, "-", "_")
+			config := row.factory(tuningFor(t))
+			config.FilterSubject = "notifications.proof." + row.label
 			config.FilterSubjects = nil
 			config.DeliverPolicy, config.DeliverSubject, config.MaxAckPending = nats.DeliverAllPolicy, admin.NewInbox(), 64
-			info, err := js.AddConsumer(bus.Stream, &config)
+			deployed := config
+			if row.generation != "" {
+				deployed.Metadata = map[string]string{consumerGenerationKey: row.generation}
+			}
+			info, err := js.AddConsumer(bus.Stream, &deployed)
 			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, js.DeleteConsumer(bus.Stream, name)) })
 			old, err := js.SubscribeSync(config.FilterSubject, nats.Bind(bus.Stream, name), nats.ManualAck())
 			require.NoError(t, err)
 			for i := range 8 {
@@ -82,6 +94,7 @@ func TestEveryPushIntakeUsesItsConnectionsInboxAndKeepsAnOldDurable(t *testing.T
 			require.NoError(t, err)
 			require.True(t, strings.HasPrefix(after.Config.DeliverSubject, prefix+"."), after.Config.DeliverSubject)
 			require.Equal(t, info.Created, after.Created)
+			require.Equal(t, deployed.Metadata[consumerGenerationKey], after.Config.Metadata[consumerGenerationKey])
 			require.GreaterOrEqual(t, after.AckFloor.Stream, before.AckFloor.Stream)
 			token, left, err := duty.HoldToken(ctx, deliveryTestLeases(t, pool), intakeHoldName(name))
 			require.NoError(t, err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,8 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 	t.Parallel()
 	seed, public := testnats.User(t)
 	permissions := natsgrant.Dispatch("ci-intake")
+	const prefix = "_INBOX_envoy.dispatch.ci-intake"
+	permissions.Subscribe = append(slices.DeleteFunc(permissions.Subscribe, func(subject string) bool { return subject == "_INBOX.>" }), prefix+".>")
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: permissions.Publish, Deny: permissions.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: permissions.Subscribe, Deny: permissions.SubscribeDeny},
@@ -37,7 +40,7 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 
 	ctx, cancel := context.WithCancel(t.Context())
 	stop, err := StartDedicatedCIIntake(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{server.URL()}, bus.WithName(name), bus.WithEnvironment(testnats.SeedOnly(seed)))
+		return bus.Connect([]string{server.URL()}, bus.WithName(name), bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithInboxPrefix(prefix))
 	}, r.pool, storetest.RawLeases(t, r.pool), r.metrics, CIWindow{})
 	if err != nil {
 		cancel()
@@ -57,7 +60,6 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 		})
 	}
 	await(bus.Stream, bus.DispatchCINotificationsDurable, bus.DispatchCINotificationsDurable, 0)
-	// The repair durable must not consume a GitHub notification copy reference.
 	r.standIn()
 	outside := r.publish(ciEnvelope(contracts.GithubCheckRun, "outside-repair-lane", `{}`))
 	repair := r.publish(ciEnvelope(contracts.GithubCIRepair, "repair-lane", `{}`))
@@ -71,7 +73,7 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 	receipt.DedupeKey = contracts.GitHubCIReceiptDedupeKey(receipt.SourceEventID)
 	receipt.Topic = cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.check_run.completed"
 	r.publish(receipt)
-	receipt.SourceEventID = "refused-receipt" // Wrong dedupe key, so it does not create a second debt.
+	receipt.SourceEventID = "refused-receipt"
 	await(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsDurable, r.publish(receipt))
 	var debtCount int
 	if err := r.pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where stream_epoch=123456 and raw_seq=42`).Scan(&debtCount); err != nil || debtCount != 1 {
@@ -88,6 +90,16 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 	var recorded bool
 	if err := r.pool.QueryRow(ctx, `select exists (select from ci_check_runs where check_run_id=9123 and delivery='dedicated-copy')`).Scan(&recorded); err != nil || !recorded {
 		t.Fatalf("dedicated copy recorded=%t, err=%v, want true", recorded, err)
+	}
+	control, err := bus.Connect([]string{server.URL()}, bus.WithName(t.Name()+"/control"), bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithConnectInBackground())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	refused, stopRequest := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stopRequest()
+	if _, err := control.CIStreamInfo(refused, cievidence.CopiesStream); err == nil {
+		t.Fatal("the same CI connection without its prefix received a reply")
 	}
 }
 

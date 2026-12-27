@@ -8,4 +8,4 @@ body: |-
   own reply roots. The gcp:Dispatch inboxPrefix input configures the app alone.
 time: 2026-12-27T03:07:00Z
 custom:
-    Issue: INFRA-9377
+    Issue: INFRA-7347

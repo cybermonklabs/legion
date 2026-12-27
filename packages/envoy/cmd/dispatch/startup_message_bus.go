@@ -5,6 +5,8 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrateevents"
@@ -67,7 +69,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			slog.Info("dispatch: agent conversation relay off: it needs NATS")
 		}
 	} else {
-		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, boot.serverBus()...)
+		streamConn, err := state.connectRelay()
 		if err != nil {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
 			state.exitBoot()
@@ -103,6 +105,10 @@ func (boot bootConfig) serverClient(extra ...bus.ConnectOption) []bus.ConnectOpt
 		extra = append(extra, option)
 	}
 	return extra
+}
+
+func (state *startupState) connectRelay() (*nats.Conn, error) {
+	return bus.Dial("dispatch-agent-stream", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.serverBus()...)
 }
 
 func (state *startupState) connectIntake(name string) (*bus.Client, error) {
