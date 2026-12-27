@@ -153,7 +153,7 @@ func crReadSlowCalls(dir string) (slow []crSlowCall) {
 		key := crCallIdentityOf(row.T, row.Method, row.Path, row.SHA)
 		_, long := times[key]
 		leftBeforeAnswer := !row.ClientLeft.IsZero() && (row.AnswerWritten.IsZero() || row.ClientLeft.Before(row.AnswerWritten))
-		if long || leftBeforeAnswer {
+		if long || row.AnswerWritten.Sub(row.T) >= crSlowCallBound || leftBeforeAnswer {
 			times[key] = row
 		}
 	})

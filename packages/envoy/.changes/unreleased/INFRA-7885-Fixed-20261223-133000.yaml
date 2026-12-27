@@ -13,7 +13,8 @@ body: |-
   Recreated requests inherit no earlier claim's backoff or limit, while rewrites of a surviving
   verify claim keep their failure state. Requests whose last failed attempt held a place for more
   than five seconds share at most two places while other requests are due, including attempts
-  that fail on Postgres or request cleanup. Quick storage failures remain due at the next pass.
+  that fail on Postgres or request cleanup. A quick failure to read a request's head or to remove
+  an answered request stays due at the next pass.
   A timed-out pass releases its lease and is due again without another cooldown; starts remain
   at least five seconds apart. Older read requests no longer wait behind a backlog.
   Finished suites and statuses share one head-record write without losing their individual

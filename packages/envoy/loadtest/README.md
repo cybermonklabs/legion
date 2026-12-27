@@ -532,7 +532,7 @@ Optional `github-call-times.jsonl` rows join the main row by `t`, `method`, `pat
 A successful flush does not prove that the client received the response.
 Missing files, rows, fields and zero times mean unknown.
 An independent 256-row lossy queue writes these diagnostics without holding responses, later requests on the same connection, main evidence or shutdown beyond its existing bound; diagnostic failure or loss changes no verdict.
-The final `summary.json` field `slow_github_calls` and `summary.txt` list calls whose `done - t` is at least five seconds, and calls whose observed `client_left` precedes `answer_written` or whose write time is unknown.
+The final `summary.json` field `slow_github_calls` and `summary.txt` list calls whose `done - t` or observed `answer_written - t` is at least five seconds, and calls whose observed `client_left` precedes `answer_written` or whose write time is unknown.
 This list is report-only: it reads no request classification and supplies no exclusion, phase evidence or frozen warm census input.
 
 The judge reads a source only through a seal: its rows are the complete lines inside the seal's bytes, with their sha256 checked, cut at the seal's `at` by the one cut rule.

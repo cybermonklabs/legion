@@ -31,6 +31,7 @@ go_library(
         "ci_requested.go",
         "ci_requested_drive.go",
         "ci_requested_github.go",
+        "ci_requested_github_times.go",
         "ci_requested_input.go",
         "ci_requested_judge.go",
         "ci_requested_observe.go",
@@ -243,6 +244,7 @@ go_test(
     srcs = [
         "ci_requested_catchup_test.go",
         "ci_requested_drive_test.go",
+        "ci_requested_github_times_test.go",
         "ci_requested_judge_test.go",
         "ci_requested_observe_test.go",
         "ci_requested_phases_test.go",
