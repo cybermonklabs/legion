@@ -546,7 +546,7 @@ func TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone(t *testing.
 	if err := system.Pool.QueryRow(ctx, `select pg_get_functiondef('dispatch_issue_search_keys(tsquery,text,bigint)'::regprocedure)`).Scan(&definition); err != nil {
 		t.Fatal(err)
 	}
-	const rule = `or i.project_key in (select unnest(public.dispatch_viewer_projects()))`
+	const rule = `or i.project_key in (select unnest((select public.dispatch_viewer_projects())))`
 	if strings.Count(definition, rule) != 1 || strings.Count(definition, match) != 1 {
 		t.Fatalf("the function does not hold its rule and its match once:\n%s", definition)
 	}
