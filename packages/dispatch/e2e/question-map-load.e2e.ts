@@ -786,7 +786,6 @@ test("a page load keeps live-frame ask links within the document bounds", async 
     const loadedHref = await linkHref(loadedLine, cited.reference);
     await everyMapAnswered(requests, "the loaded line's link");
     const loaded = [...requests];
-    // The log names each ask's document, so enrichment must not supply the live frame's binding.
     const heldReads: string[] = [];
     const held = await holdRequests(page, "GET", /\/api\//, (request) => {
       const url = new URL(request.url());

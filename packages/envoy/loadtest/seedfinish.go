@@ -47,8 +47,6 @@ type pgSession interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// loadtest may not import internal/dispatch/model (dispatch-modules boundary);
-// seedfinish_test.go verifies decoding against marshaled model.SearchCoverage.
 type searchCoverage struct {
 	Identity   *string                    `json:"identity"`
 	Place      *string                    `json:"place"`
