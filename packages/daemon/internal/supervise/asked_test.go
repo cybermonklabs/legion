@@ -202,24 +202,128 @@ func TestARefusedAskedTurnTakesItsTaskBack(t *testing.T) {
 
 func carriedTaskEnded(t *testing.T, backend runtime.Backend) *harness {
 	t.Helper()
+	h := startCarriedTask(t, backend, askedDelivery)
+	askedTurnRetiresTheTask(t, h)
+	return h
+}
+
+func startCarriedTask(t *testing.T, backend runtime.Backend, delivery RequestDeliver) *harness {
+	t.Helper()
 	c := fixture(StateReady)
 	c.Pending = nil
 	c.SessionRun.Backend = backend
 	h := newHarnessOf(t, c)
 	h.conns.Register(h.token, h.conn)
-	h.must(askedDelivery)
+	h.must(delivery)
 	h.wantPrompts(1)
 	h.advance(testRPC)
-	asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil)
-	if err != nil || asked.DeliveryID != askedDelivery.ID {
-		t.Fatalf("AskTask = %+v, %v; want %s", asked, err, askedDelivery.ID)
+	asked, err := h.m.AskTask(h.ctx, h.claim(), delivery.Generation, delivery.Phase, nil)
+	if err != nil || asked.DeliveryID != delivery.ID || !strings.Contains(asked.Task, delivery.Task) {
+		t.Fatalf("AskTask = %+v, %v; want task %q with delivery %s", asked, err, delivery.Task, delivery.ID)
 	}
 	h.must(StreamTurnStart{Claim: h.token})
 	if err := h.m.AskCarried(h.ctx, h.claim(), asked.DeliveryID); err != nil {
 		t.Fatalf("AskCarried: %v", err)
 	}
-	askedTurnRetiresTheTask(t, h)
 	return h
+}
+
+func TestCodexCarriedPhaseAssignmentAfterUpdateAnswer(t *testing.T) {
+	for _, name := range []string{"current", "newer assignment", "phase completed", "clean outcome", "expired", "old generation", "unrelated invalidation"} {
+		t.Run(name, func(t *testing.T) {
+			delivery := askedDelivery
+			delivery.PhaseAssignment, delivery.PhaseAssignmentEntry = true, delivery.Entry
+			delivery.PlanTask = "repair"
+			h := startCarriedTask(t, runtime.BackendCodex, delivery)
+			assigned := h.store.load(h.token)
+			if p := assigned.Pending; p == nil || p.ID != delivery.ID || p.ConfirmedAt.IsZero() ||
+				!p.PhaseAssignment || p.PhaseAssignmentEntry != 2 || p.PhaseAssignmentRevision != assigned.WorkRevision ||
+				assigned.WorkRevision == 0 {
+				t.Fatalf("AskCarried stored claim revision %d and delivery %+v; want the confirmed phase assignment", assigned.WorkRevision, p)
+			}
+			h.openUpdate(testRound, testReasons)
+			h.signalUpdate("c0ffee")
+			answered := h.store.load(h.token)
+			if p := answered.Pending; answered.UpdateSignalledAt == nil || answered.UpdateHead != "c0ffee" ||
+				answered.WorkRevision != assigned.WorkRevision+1 || p == nil || p.PhaseAssignmentRevision != assigned.WorkRevision {
+				t.Fatalf("update answer stored head %q, revision %d and delivery %+v; want a recorded answer and an older assignment revision",
+					answered.UpdateHead, answered.WorkRevision, p)
+			}
+			round := testRound
+			if name == "unrelated invalidation" {
+				if err := h.m.ReleaseAnswered(h.ctx, "project-release:fixture"); err != nil {
+					t.Fatal(err)
+				}
+				round = PodRound(testOtherPod)
+				h.openUpdate(round, testReasons)
+				h.signalUpdate("c0ffee")
+				if c := h.store.load(h.token); c.WorkRevision != answered.WorkRevision+2 || c.UpdateRound != round {
+					t.Fatalf("project release and new update left revision %d and round %s; want two further revisions and round %s",
+						c.WorkRevision, c.UpdateRound, round)
+				}
+			}
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			if c := h.store.load(h.token); c.Pending != nil || c.CompletedPhase.Session != "" {
+				t.Fatalf("the ended turn stored delivery %+v and completion %+v; want retirement without completion", c.Pending, c.CompletedPhase)
+			}
+			h.wantPrompts(1)
+
+			refusal := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1,
+				Unprompted: true, Carried: delivery.ID, Refused: true, HTTPStatus: 429}
+			wantID, wantPrompts := "", 1
+			switch name {
+			case "newer assignment":
+				next := delivery
+				next.ID, next.Task, next.Entry, next.PhaseAssignmentEntry = "outbox:8", "Implement the revised change.", 3, 3
+				h.must(next)
+				wantID, wantPrompts = next.ID, 2
+			case "phase completed":
+				h.m.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+					return d.Entry != 2, nil
+				}
+			case "clean outcome":
+				h.must(RequestTurnOutcome{Claim: h.token, Generation: refusal.Generation, Sequence: refusal.Sequence,
+					Unprompted: true, Carried: delivery.ID})
+			case "expired":
+				h.advance(30 * time.Second)
+			case "old generation":
+				refusal.Generation--
+			case "current":
+				wantID, wantPrompts = delivery.ID, 2
+			}
+			beforeWrites := len(h.store.deliveryLog())
+			h.must(refusal)
+			h.must(refusal)
+			stored := h.store.load(h.token)
+			writes := h.store.deliveryLog()[beforeWrites:]
+			if name == "current" {
+				p := stored.Pending
+				if p == nil || p.ID != delivery.ID || p.Task != delivery.Task || p.Entry != 2 || p.PlanTask != "repair" ||
+					!p.PhaseAssignment || p.PhaseAssignmentEntry != 2 || p.PhaseAssignmentRevision != assigned.WorkRevision ||
+					!p.ConfirmedAt.IsZero() || p.Ran ||
+					p.ProviderErrorRetries != 1 || p.ProviderErrorNote == "" || stored.RefusedRun() != 1 ||
+					len(writes) != 1 || writes[0] != "put "+delivery.ID || !h.armed(TimerPromptRetry) {
+					t.Fatalf("the timely carried 429 and replay stored delivery %+v, refusal run %d and writes %v; want exactly one durable retry of %s",
+						p, stored.RefusedRun(), writes, delivery.ID)
+				}
+				if stored.WorkRevision != answered.WorkRevision || stored.CompletedPhase.Session != "" || !stored.answeredOpenRound() {
+					t.Fatalf("retry changed the update answer, its revision or task completion: %+v", stored)
+				}
+			} else if pendingID(stored.Pending) != wantID || len(writes) != 0 || h.armed(TimerPromptRetry) {
+				t.Fatalf("the repeated 429 stored delivery %+v and writes %v; want %q and no retry", stored.Pending, writes, wantID)
+			}
+
+			h.advance(30 * time.Second)
+			h.wantPrompts(1)
+			h.must(PodUpdateEnded{Claim: h.token, Round: round})
+			if sent := h.wantPrompts(wantPrompts); wantPrompts == 2 && sent[1].DeliveryID != wantID {
+				t.Fatalf("round release sent %s, want %s", sent[1].DeliveryID, wantID)
+			}
+			h.observe(runtime.Alive)
+			h.m.Wait()
+			h.wantPrompts(wantPrompts)
+		})
+	}
 }
 
 func TestLateCodexCarriedRefusalRecoversTheTaskAfterTheNextStart(t *testing.T) {

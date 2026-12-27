@@ -21,17 +21,27 @@ type askedTask struct {
 	carried  bool
 }
 
+type carriedAsk struct {
+	delivery      string
+	retryRevision WorkRevision
+}
+
+func (m *Machine) confirmAsked(p *Delivery) {
+	m.askConfirmed = carriedAsk{delivery: p.ID, retryRevision: p.PhaseAssignmentRevision}
+}
+
 const codexCarriedOutcomeWindow = 30 * time.Second
 
 type retiredAsk struct {
 	Delivery
-	expires time.Time
+	expires       time.Time
+	retryRevision WorkRevision
 }
 
 func (m *Machine) currentRetiredAsk() *retiredAsk {
 	r := m.askRetired
 	if r != nil && !r.expires.IsZero() && (!m.deps.Clock.Now().Before(r.expires) ||
-		r.PhaseAssignment && r.PhaseAssignmentRevision != m.claim.WorkRevision) {
+		r.PhaseAssignment && r.retryRevision != m.claim.WorkRevision) {
 		m.askRetired = nil
 	}
 	return m.askRetired
@@ -124,15 +134,15 @@ func (m *Machine) AskCarried(ctx context.Context, asker Claim, id string) error 
 	m.asked = askedTask{}
 	m.forgetOutstanding()
 	m.unansweredPrompt = unansweredSend{}
-	m.askConfirmed = id
+	m.confirmAsked(p)
 	m.log.Info("supervise: the claim's own session says its turn carries the task its ask was answered; the task is confirmed by that turn",
 		"delivery", id, "issue", m.claim.Issue)
 	return m.durableWrite(ctx, StateWorking, func(ctx context.Context) error { return m.confirmCarrying(ctx, news) })
 }
 
 func (m *Machine) settleAskedOutcome(id string) {
-	if m.askConfirmed == id {
-		m.askConfirmed = ""
+	if m.askConfirmed.delivery == id {
+		m.askConfirmed = carriedAsk{}
 	}
 	if m.askRetired != nil && m.askRetired.ID == id {
 		m.askRetired = nil
@@ -144,7 +154,7 @@ func (m *Machine) askTakeBack(r RequestTurnOutcome) askBack {
 		return askBackNone
 	}
 	if p := m.claim.Pending; p != nil {
-		if p.ID == r.Carried && p.ID == m.askConfirmed && !p.ConfirmedAt.IsZero() {
+		if p.ID == r.Carried && p.ID == m.askConfirmed.delivery && !p.ConfirmedAt.IsZero() {
 			return askBackPending
 		}
 		return askBackNone
@@ -166,7 +176,7 @@ const (
 func (m *Machine) takeBackAsked(ctx context.Context, back askBack) error {
 	switch back {
 	case askBackPending:
-		m.askConfirmed = ""
+		m.askConfirmed = carriedAsk{}
 		return m.takeBackPending(ctx, taskRead)
 	case askBackRetired:
 		restored := m.askRetired.Delivery

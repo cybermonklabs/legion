@@ -9,9 +9,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func (r *podUpdateRig) readiesAsTheBootBinds() {
@@ -20,7 +22,11 @@ func (r *podUpdateRig) readiesAsTheBootBinds() {
 
 func aWorkerWithItsPhasesTask(t *testing.T) (*podUpdateRig, string) {
 	t.Helper()
-	rig := aSilentPhaseWorker(t)
+	return givePodWorkerItsPhaseTask(t, aSilentPhaseWorker(t))
+}
+
+func givePodWorkerItsPhaseTask(t *testing.T, rig *podUpdateRig) (*podUpdateRig, string) {
+	t.Helper()
 	rig.readiesAsTheBootBinds()
 	worker := claim.RoleImplementer
 	task := resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue)
@@ -99,6 +105,73 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 	rig.settle(worker)
 	if sent := conn.Prompts(); len(sent) != 1 {
 		t.Fatalf("the new process was sent %d prompts after another outbox pass, want the one task: %+v", len(sent), sent)
+	}
+}
+
+func TestAReplacedCodexWorkerGetsItsRestoredAssignmentWithoutASecondCopy(t *testing.T) {
+	t.Parallel()
+	worker := claim.RoleImplementer
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{backend: runtime.BackendCodex}, silentWorker(worker))
+	rig.assigns(worker, silenceEntry)
+	givePodWorkerItsPhaseTask(t, rig)
+	c := rig.claimOf(worker)
+	m, ok := rig.sup.Machine(c.Token)
+	if !ok || c.RecordedSessionBackend() != runtime.BackendCodex || c.Pending == nil || !c.Pending.PhaseAssignment {
+		t.Fatalf("before the update the claim holds %+v; want a supervised Codex phase assignment", c)
+	}
+	id := c.Pending.ID
+	if fired := rig.clock.fireKind(supervise.TimerTurn); fired != 1 {
+		t.Fatalf("fired %d waits for the initial prompt's turn, want one", fired)
+	}
+	rig.settle(worker)
+	asked, err := m.AskTask(rig.ctx, c, c.Pending.Generation, phase.Implementing, nil)
+	if err != nil || asked.DeliveryID != id {
+		t.Fatalf("AskTask = %+v, %v; want %s", asked, err, id)
+	}
+	rig.handle(worker, supervise.StreamTurnStart{Claim: c.Token})
+	if err := m.AskCarried(rig.ctx, c, id); err != nil {
+		t.Fatal(err)
+	}
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitRound(worker, podUpdateRound)
+	rig.signal(worker, "a1b2c3d")
+	rig.handle(worker, supervise.StreamTurnEnd{Claim: c.Token})
+	rig.awaitClaim(worker, "retirement before the delayed outcome", func(c supervise.Claim) bool { return c.Pending == nil })
+
+	refusal := supervise.RequestTurnOutcome{Claim: c.Token, Generation: c.Generation, Sequence: 1,
+		Unprompted: true, Carried: id, Refused: true, HTTPStatus: 429}
+	rig.handle(worker, refusal)
+	rig.handle(worker, refusal)
+	stored, found, err := rig.st.ReadClaim(rig.ctx, c.Token)
+	if p := stored.Pending; err != nil || !found || p == nil || p.ID != id || p.ProviderErrorRetries != 1 {
+		t.Fatalf("stored delivery after the repeated 429 = %+v, found %t, err %v; want one retry of %s", p, found, err, id)
+	}
+	if old := rig.workers[worker].Prompts(); len(old) != 1 {
+		t.Fatalf("the held worker received %d prompts, want only the original", len(old))
+	}
+
+	rig.replacedAndBack(worker)
+	ready := rig.claimOf(worker)
+	if ready.Generation <= c.Generation || ready.Session != c.Session || ready.RecordedSessionBackend() != runtime.BackendCodex {
+		t.Fatalf("new pod ready at generation %d with session %q and backend %q; want a new generation of the same Codex session",
+			ready.Generation, ready.Session, ready.RecordedSessionBackend())
+	}
+	testwait.Eventually(t, "the replacement ready to recognize the restored work", func() bool {
+		for _, line := range linesOf(t, rig.logs, workflow.ReadyNoTaskLine) {
+			if line["reason"] == workflow.ReadyNoTaskHoldsWork && line["launch"] == float64(ready.Generation) {
+				return true
+			}
+		}
+		return false
+	})
+	conn := rig.workers[worker]
+	testwait.Eventually(t, "the replacement worker to receive the retry", func() bool { return len(conn.Prompts()) > 0 })
+	rig.settle(worker)
+	rig.drain()
+	rig.settle(worker)
+	if got := conn.Prompts(); len(got) != 1 || got[0].DeliveryID != id {
+		t.Fatalf("the replacement worker got %+v, want only the restored delivery %s", got, id)
 	}
 }
 

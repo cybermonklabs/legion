@@ -402,7 +402,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	if pending := m.claim.Pending; pending != nil {
 		switch {
 		case request.NewsOnly && HoldsTask(pending),
-			codex && waitWake && pending.Phase != "" && !pending.NewsOnly && (m.askConfirmed == pending.ID || pending.ProviderErrorRetries > 0):
+			codex && waitWake && pending.Phase != "" && !pending.NewsOnly && (m.askConfirmed.delivery == pending.ID || pending.ProviderErrorRetries > 0):
 			return m.refuseBehindPending(ctx)
 		case pending.ConfirmedAt.IsZero():
 			owed, attempt := pending.ID, pending.ProviderErrorRetries
@@ -1150,15 +1150,15 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 	retired.WorkAdvance = WorkAdvance{}
 	retired.CompletionWrite = PhaseCompletion{}
 	retired.Over = m.claim.Over
-	if p.ID == m.askConfirmed {
+	if p.ID == m.askConfirmed.delivery {
 		codex := m.claim.RecordedSessionBackend() == runtime.BackendCodex
 		if turnSettled || !codex {
-			m.askRetired = &retiredAsk{Delivery: *p}
+			m.askRetired = &retiredAsk{Delivery: *p, retryRevision: m.askConfirmed.retryRevision}
 			if codex {
 				m.askRetired.expires = m.deps.Clock.Now().Add(codexCarriedOutcomeWindow)
 			}
 		}
-		m.askConfirmed = ""
+		m.askConfirmed = carriedAsk{}
 	}
 	m.claim, m.unsaved = retired, false
 	if m.deps.DeliveryHoldEnds != nil {

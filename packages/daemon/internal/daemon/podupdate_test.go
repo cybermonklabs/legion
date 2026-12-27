@@ -114,6 +114,7 @@ type podUpdateRigOptions struct {
 	paused         func() (int64, bool)
 	pod            podFacts
 	claimStore     func(supervise.Store) supervise.Store
+	backend        runtime.Backend
 }
 
 func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpdateRole) *podUpdateRig {
@@ -131,6 +132,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 			Generation: 1, State: role.state, PluginContract: role.contract,
 			ServingGeneration: role.serving, GivenEntry: role.given,
 		}
+		c.SessionRun.Backend = opts.backend
 		if role.session {
 			c.Session = "ses_" + string(role.role)
 			c.SessionFile = "/sessions/" + string(role.role) + ".jsonl"
@@ -196,7 +198,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		pace = opts.wakePace(clock)
 	}
 	sup.deps = supervise.Deps{
-		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
+		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue, backend: opts.backend}, Clock: clock, Log: quietLogger(),
 		StepStands:         w.stepStands,
 		ClaimActivity:      st.ClaimActivity,
 		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},

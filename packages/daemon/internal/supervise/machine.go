@@ -531,7 +531,7 @@ type Machine struct {
 	refusedEarly          *StreamLateRefusal
 	unansweredPrompt      unansweredSend
 	asked                 askedTask
-	askConfirmed          string
+	askConfirmed          carriedAsk
 	askRetired            *retiredAsk
 	unsaved               bool
 	owedWrite             *owedClaimWrite
@@ -721,7 +721,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.shimCopy = restoredShimCopy(c)
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
-	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
+	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, carriedAsk{}, nil
 	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction = nil, nil
@@ -3019,7 +3019,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.staleRelaunch, m.turnRepoint = nil, nil
 	m.busyTurn = false
 	if m.claim.RecordedSessionBackend() == runtime.BackendCodex {
-		m.askConfirmed, m.askRetired = "", nil
+		m.askConfirmed, m.askRetired = carriedAsk{}, nil
 	}
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", false, "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil

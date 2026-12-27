@@ -32,7 +32,8 @@ const (
 )
 
 type recordSpecs struct {
-	read func(ctx context.Context, key string) (*record.Issue, error)
+	read    func(ctx context.Context, key string) (*record.Issue, error)
+	backend runtime.Backend
 }
 
 func (s recordSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
@@ -47,7 +48,7 @@ func (s recordSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	return runtime.SpawnSpec{Repository: repo, DefaultBranch: recorded.DefaultBranch}, nil
+	return runtime.SpawnSpec{Repository: repo, DefaultBranch: recorded.DefaultBranch, Backend: s.backend}, nil
 }
 
 func (r *podUpdateRig) corrects(repo, branch string) {
