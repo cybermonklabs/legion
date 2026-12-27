@@ -68,7 +68,6 @@ harness_test(
         "delivery.rules.yaml",
         "rule-test-parts.txt",
         "//:.github/ci-tools.yaml",
-        "//:bazel_pins",
         "//packages/envoy/alertrules:all_files",
         "//packages/envoy/alerts/check:all_files",
         "//packages/envoy/alerts/check:check_binary",
