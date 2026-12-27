@@ -98,7 +98,7 @@ func TestTheReferencesReadAnswersAsMain2847aebb(t *testing.T) {
 	t.Run("50 random graphs", func(t *testing.T) {
 		database := storetest.Open(t)
 		for _, graph := range loadRandomGraphs(t, database, 0, 50) {
-			requireMainsAnswer(t, ctx, database.Pool, model.Actor{}, graph.issue)
+			requireMainsAnswer(t, ctx, database.Pool, model.ServerReader, graph.issue)
 		}
 	})
 }
