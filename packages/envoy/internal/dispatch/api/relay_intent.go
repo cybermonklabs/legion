@@ -3,8 +3,10 @@ package api
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -30,6 +32,33 @@ func (s *server) relayIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	ctx = store.OnRelayPool(ctx)
+	outcome, err := s.tryIntent(ctx, intent, turn, fence)
+	if err == nil || !intent.GivesUp() || !failsForGood(err) {
+		return outcome, err
+	}
+	outcome, settleErr := s.settleRelayIntent(ctx, intent, s.relayedAttemptOf(intent),
+		relaySettle{intentState: model.IntentFailed, failure: new(err.Error())}, fence)
+	if settleErr != nil {
+		return model.IntentOutcome{}, errors.Join(err, settleErr)
+	}
+	slog.Error("dispatch: ended a delivery intent past its bound with no receipt, as its rows cannot be read",
+		"intent_id", intent.ID, "post_kind", intent.PostKind, "post_id", intent.PostID, "target", intent.Target,
+		"attempt", intent.Attempt, "error", err)
+	return outcome, nil
+}
+
+func failsForGood(err error) bool {
+	var syntax *json.SyntaxError
+	var mistyped *json.UnmarshalTypeError
+	var unscanned pgx.ScanArgError
+	state := store.ReadSQLState(err)
+	return errors.As(err, &syntax) || errors.As(err, &mistyped) || errors.As(err, &unscanned) ||
+		state.DataException() || state.IntegrityConstraintViolation()
+}
+
+func (s *server) tryIntent(
+	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
+) (model.IntentOutcome, error) {
 	attempt := s.relayedAttemptOf(intent)
 	settle := func(in relaySettle) (model.IntentOutcome, error) {
 		return s.settleRelayIntent(ctx, intent, attempt, in, fence)
