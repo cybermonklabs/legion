@@ -882,7 +882,7 @@ func TestWorkspaceClaimsLookUpEventsByCall(t *testing.T) {
 			return err
 		}
 		return tx.QueryRow(ctx, pg.Read(`explain (format json) `+directoryClaimsSQL,
-			"one", uuid.Nil, event.Person("b@example.com").String(), uuid.Nil)).Scan(&raw)
+			"one", uuid.Nil)).Scan(&raw)
 	})
 	if err != nil {
 		t.Fatalf("explain workspace claims: %v", err)

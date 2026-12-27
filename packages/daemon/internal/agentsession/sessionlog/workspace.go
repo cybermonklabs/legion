@@ -78,8 +78,7 @@ const directoryClaimsSQL = `with claims as (
 		) started
 		where stop.executor_id = $1
 	)
-	select id, owner, dir from claims where id <> $2
-	  and (owner <> $3 or (owner = 'service:unrecorded' and root_id <> $4))`
+	select id, owner, root_id, dir from claims where id <> $2`
 
 func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner event.Actor, root uuid.UUID, operator bool, except uuid.UUID) error {
 	if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionWorkspace, ws.ExecutorID)); err != nil {
@@ -102,40 +101,59 @@ func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner 
 	type claim struct {
 		sid   uuid.UUID
 		owner string
+		dir   string
 	}
-	var indirect []claim
-	rows, err := tx.Query(ctx, pg.Read(directoryClaimsSQL, ws.ExecutorID, except, authority.actor, authority.legacyRoot))
+	// held says the claimant's own authority already holds exactly this directory. An operator may
+	// join a directory another owner holds, and that joined claim does not evict the holder from
+	// its own directory; a different directory overlapping it is still a conflict.
+	held := false
+	var direct, indirect []claim
+	rows, err := tx.Query(ctx, pg.Read(directoryClaimsSQL, ws.ExecutorID, except))
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var c claim
-		var otherDir string
-		if err := rows.Scan(&c.sid, &c.owner, &otherDir); err != nil {
+		var otherRoot uuid.UUID
+		if err := rows.Scan(&c.sid, &c.owner, &otherRoot, &c.dir); err != nil {
 			return err
 		}
-		otherDir = filepath.Clean(otherDir)
-		if !containsDirectory(dir, otherDir) && !containsDirectory(otherDir, dir) {
+		c.dir = filepath.Clean(c.dir)
+		if c.owner == authority.actor && (c.owner != "service:unrecorded" || otherRoot == authority.legacyRoot) {
+			held = held || c.dir == dir
+			continue
+		}
+		if !containsDirectory(dir, c.dir) && !containsDirectory(c.dir, dir) {
 			continue
 		}
 		if strings.HasPrefix(c.owner, "session:") {
 			indirect = append(indirect, c)
 		} else {
-			return conflict(c.sid)
+			direct = append(direct, c)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	// Resolve the session-owned claims first: one of them may be my own authority's hold on this
+	// very directory, which is what lets a shared directory be claimed again.
 	for _, c := range indirect {
 		otherOwner, err := directoryOwner(ctx, tx, c.owner, uuid.Nil)
 		if err != nil {
 			return err
 		}
-		if otherOwner != authority {
-			return conflict(c.sid)
+		if otherOwner == authority {
+			held = held || c.dir == dir
+			continue
 		}
+		direct = append(direct, c)
+	}
+	for _, c := range direct {
+		if held && c.dir == dir {
+			continue
+		}
+		return conflict(c.sid)
 	}
 	return nil
 }
