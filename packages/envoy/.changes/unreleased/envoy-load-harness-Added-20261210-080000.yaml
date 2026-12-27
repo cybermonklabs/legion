@@ -64,6 +64,8 @@ body: |-
   counting the unused alternative as missing.
   Each simulated session answers `received` and then `done`, as the shipped
   client does.
+  The keep-alive fixture waits for an answered topic registration and its
+  following heartbeat before measurement closes, including a delayed answer.
   A load run that writes no event part for 10 minutes ends failed with no
   progress named as its failure.
 time: 2026-12-10T08:00:00Z

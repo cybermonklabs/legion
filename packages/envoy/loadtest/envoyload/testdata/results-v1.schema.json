@@ -549,7 +549,12 @@
         {
           "if": { "properties": { "source": { "const": "api" } }, "required": ["source"] },
           "then": {
-            "properties": { "jsz_rounds": false, "jsz_reads": false, "restart_reads": false, "kill_window": false }
+            "properties": {
+              "jsz_rounds": false,
+              "jsz_reads": false,
+              "restart_reads": false,
+              "kill_window": false
+            }
           }
         }
       ]
@@ -649,7 +654,10 @@
           "type": "object",
           "required": ["bound", "turn"],
           "additionalProperties": false,
-          "properties": { "bound": { "$ref": "#/$defs/count" }, "turn": { "$ref": "#/$defs/count" } }
+          "properties": {
+            "bound": { "$ref": "#/$defs/count" },
+            "turn": { "$ref": "#/$defs/count" }
+          }
         },
         "not_started": { "$ref": "#/$defs/count" }
       }
@@ -657,7 +665,16 @@
     "load_error": {
       "$comment": "One call of a load action that failed while the step went on: the system refused it (no answer in time, a lost or refused connection, no responder, a 5xx), or an event explains it. event is that event, null where none does. How late the action began is started_at less scheduled_at. A publish among them may still have been stored: a loss is judged from what the stream stored. session_id is the session of a registration or a churn, null for any other action.",
       "type": "object",
-      "required": ["event", "action", "session_id", "status", "error", "scheduled_at", "started_at", "ended_at"],
+      "required": [
+        "event",
+        "action",
+        "session_id",
+        "status",
+        "error",
+        "scheduled_at",
+        "started_at",
+        "ended_at"
+      ],
       "additionalProperties": false,
       "properties": {
         "event": { "type": ["string", "null"], "minLength": 1 },
@@ -916,7 +933,15 @@
         "store_volume": {
           "$comment": "The volume of its own that each server's store is on, and the operations and MiB a second its size provisions, beside the most that production's servers get from their own disks; absent where the servers run outside the Job. Where faster_than_production is true, the run says nothing of the load that production's disks carry.",
           "type": "object",
-          "required": ["storage_class", "size_gib", "io_per_s", "mib_per_s", "production_io_per_s", "production_mib_per_s", "faster_than_production"],
+          "required": [
+            "storage_class",
+            "size_gib",
+            "io_per_s",
+            "mib_per_s",
+            "production_io_per_s",
+            "production_mib_per_s",
+            "faster_than_production"
+          ],
           "properties": {
             "storage_class": { "type": "string", "minLength": 1 },
             "size_gib": { "$ref": "#/$defs/count" },
@@ -1537,7 +1562,15 @@
     "disk": {
       "$comment": "What the disk that holds a server's store has completed since it was attached: reads, writes and their bytes after the kernel merged neighbouring requests, the writes it merged into another, and the time the disk was busy. null where it was not read.",
       "type": ["object", "null"],
-      "required": ["device", "reads", "read_bytes", "writes", "writes_merged", "write_bytes", "busy_ms"],
+      "required": [
+        "device",
+        "reads",
+        "read_bytes",
+        "writes",
+        "writes_merged",
+        "write_bytes",
+        "busy_ms"
+      ],
       "properties": { "device": { "type": "string", "minLength": 1 } },
       "additionalProperties": { "$ref": "#/$defs/count" }
     },
@@ -2027,7 +2060,20 @@
     },
     "stored_discard": {
       "type": "object",
-      "required": ["instance_id", "time", "machine_id", "process_id", "session_id", "stream_id", "stream_seq", "subject", "stored_at", "delivered", "ack_sent", "error"],
+      "required": [
+        "instance_id",
+        "time",
+        "machine_id",
+        "process_id",
+        "session_id",
+        "stream_id",
+        "stream_seq",
+        "subject",
+        "stored_at",
+        "delivered",
+        "ack_sent",
+        "error"
+      ],
       "properties": {
         "instance_id": { "type": "string", "minLength": 1 },
         "time": { "$ref": "#/$defs/time" },
@@ -2048,7 +2094,17 @@
     },
     "drop_reconciliation": {
       "type": "object",
-      "required": ["dropped", "discarded_attempts", "matched_lost", "unexplained_lost", "unmatched_discards", "outside_window", "after_cut", "ack_failures", "received_discards"],
+      "required": [
+        "dropped",
+        "discarded_attempts",
+        "matched_lost",
+        "unexplained_lost",
+        "unmatched_discards",
+        "outside_window",
+        "after_cut",
+        "ack_failures",
+        "received_discards"
+      ],
       "properties": {
         "dropped": { "$ref": "#/$defs/count" },
         "discarded_attempts": { "$ref": "#/$defs/count" },
@@ -2067,7 +2123,19 @@
       "type": "object",
       "required": ["boundaries"],
       "if": { "properties": { "outcome": { "const": "made" } }, "required": ["outcome"] },
-      "then": { "required": ["every", "dropped", "discarded_attempts", "matched_lost", "discard_records", "reconciliation", "lost", "lost_share", "fault_seen"] },
+      "then": {
+        "required": [
+          "every",
+          "dropped",
+          "discarded_attempts",
+          "matched_lost",
+          "discard_records",
+          "reconciliation",
+          "lost",
+          "lost_share",
+          "fault_seen"
+        ]
+      },
       "properties": {
         "every": { "type": "integer", "minimum": 1 },
         "dropped": { "$ref": "#/$defs/count" },

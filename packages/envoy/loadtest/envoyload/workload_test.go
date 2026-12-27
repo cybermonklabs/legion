@@ -3170,7 +3170,16 @@ func keepAliveTestRun(t *testing.T, name string) (*workloadTestRun, keepAliveTes
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	run := newWorkloadTestRun(ctx, t, nil)
+	const id = "load-session-00000000"
+	followed := scheduleTopics(3)
+	run := newWorkloadTestRun(ctx, t, []ScheduledEvent{{Name: "register", Phase: "steady", At: time.Second, Params: map[string]any{"sessions": 0}}})
+	var delayed atomic.Bool
+	run.rig.beforeSubscribe = func(req *http.Request, body listenerwire.SubscribeRequest) error {
+		if body.SessionID == id && slices.Equal(body.Topics, followed) && delayed.CompareAndSwap(false, true) {
+			return workloadSleep(req.Context(), time.Second)
+		}
+		return nil
+	}
 	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
 		return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: 1300 * time.Millisecond,
 			Sessions:      []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: 200 * time.Millisecond}},
@@ -3178,6 +3187,27 @@ func keepAliveTestRun(t *testing.T, name string) (*workloadTestRun, keepAliveTes
 			Registrations: []ProfileRegistration{{At: 50 * time.Millisecond, Session: 0, Topics: 3}},
 		})
 	}
+	run.options.EventBracketHooks = []EventBracketHook{func(ctx context.Context, e *EventContext, event ScheduledEvent, maker func(context.Context) (EventRecord, error)) (EventRecord, error) {
+		record, err := maker(ctx)
+		if err != nil || event.Name != "register" {
+			return record, err
+		}
+		_, _, err = e.awaitChecks(ctx, e.now().Add(e.bound()), "keep-alive after the scheduled topic registration unanswered", func() (int, []float64) {
+			changed := false
+			for _, registration := range e.Sessions.Registrations() {
+				if registration.SessionID != id || registration.Status/100 != 2 || registration.Err != "" {
+					continue
+				}
+				if !registration.KeepAlive {
+					changed = slices.Equal(registration.Topics, followed)
+				} else if changed {
+					return 0, nil
+				}
+			}
+			return 1, nil
+		})
+		return record, err
+	}}
 	end := run.run(ctx, t, name)
 	if end.Status != StatusComplete {
 		t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
