@@ -333,7 +333,12 @@ func evaluateRiskBlockParentEvidence(t *testing.T, facts riskFixtureFacts, who m
 	if len(facts.NamedDocuments) > 1 {
 		t.Fatalf("independent risk parent evidence found %d named documents for %s at %s", len(facts.NamedDocuments), facts.SourceID, endpoint)
 	}
-	if len(readableHolders) == 0 && len(facts.NamedDocuments) == 1 {
+	oldRowReadable := slices.ContainsFunc(facts.Holders, func(holder riskFixtureHolder) bool {
+		document := holder.riskFixtureArtifact
+		document.Deleted = false
+		return holder.NodeID == endpoint && independentAuthorVisible(holder.StoredBlockRow, who) && independentArtifactReadable(t, document, who, viewer)
+	})
+	if !oldRowReadable && len(facts.NamedDocuments) == 1 {
 		named := facts.NamedDocuments[0]
 		if independentArtifactReadable(t, named.riskFixtureArtifact, who, viewer) &&
 			!named.HasCurrentBlock && named.LatestRemoval != nil && named.IndexedPredecessor != nil && named.HasPredecessorBlock {
@@ -353,25 +358,26 @@ func evaluateRiskBlockParentEvidence(t *testing.T, facts riskFixtureFacts, who m
 		}
 	}
 
-	if len(readableHolders) > 0 {
-		if len(facts.NamedDocuments) == 1 {
-			named := facts.NamedDocuments[0]
-			if named.Retired && named.LatestVersion != nil && independentArtifactReadable(t, named.riskFixtureArtifact, who, viewer) {
-				version := *named.LatestVersion
-				ref := independentBlockRef(named.riskFixtureArtifact, named.BlockID)
-				if ref != "" {
-					ref += "@v" + strconv.Itoa(version)
-				}
-				out.Readable = true
-				out.Resolution = "retired_pin"
-				out.DocumentID = named.ID
-				out.DocumentRefKey = named.RefKey
-				out.ExpectedParent = &model.NodeParent{Kind: BlockNodeKind, ID: endpoint, Ref: ref}
-				out.ExpectedPin = &version
-				out.Reason = "readable_retired_named_document"
-				return out
+	if oldRowReadable && len(facts.NamedDocuments) == 1 {
+		named := facts.NamedDocuments[0]
+		if named.Retired && named.LatestVersion != nil && independentArtifactReadable(t, named.riskFixtureArtifact, who, viewer) {
+			version := *named.LatestVersion
+			ref := independentBlockRef(named.riskFixtureArtifact, named.BlockID)
+			if ref != "" {
+				ref += "@v" + strconv.Itoa(version)
 			}
+			out.Readable = true
+			out.Resolution = "retired_pin"
+			out.DocumentID = named.ID
+			out.DocumentRefKey = named.RefKey
+			out.ExpectedParent = &model.NodeParent{Kind: BlockNodeKind, ID: endpoint, Ref: ref}
+			out.ExpectedPin = &version
+			out.Reason = "readable_retired_named_document"
+			return out
 		}
+	}
+
+	if len(readableHolders) > 0 {
 		if facts.EndpointNode != nil && facts.EndpointNode.State == graphstore.StateGone {
 			out.Resolution = "erased"
 			out.Reason = "endpoint_gone_without_pin"
@@ -572,7 +578,7 @@ select jsonb_build_object(
 		) order by d.artifact_id, d.block_id)
 		from document_blocks d
 		join artifacts a on a.id = d.artifact_id
-		where p.to_kind = 'block' and coalesce(d.node_address, d.node_id) = p.to_id
+		where p.to_kind = 'block' and (coalesce(d.node_address, d.node_id) = p.to_id or d.node_id = p.to_id)
 	), '[]'::jsonb),
 	'named_documents', coalesce((
 		select jsonb_agg(jsonb_build_object(
@@ -1023,6 +1029,54 @@ func TestRiskBlockParentEvidenceIndependentControls(t *testing.T) {
 		got91, found91, err := Node(ctx, database.Pool, referencedByBob.actor(), graphstore.KindRisk, risk5691, true)
 		if err != nil || !found91 || !reflect.DeepEqual(got91.Parent, want91) || got91.ParentVersion == nil || *got91.ParentVersion != 2 || got91.IssueKey == nil || *got91.IssueKey != "ACME-91" {
 			t.Errorf("5691 post-removal node is %#v (found %t, err %v), want parent %#v, version 2, key ACME-91", got91, found91, err, want91)
+		}
+	})
+
+	t.Run("a retired pin rests on an old block row its reader may read", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		s := beginReferencedBySeed(t, database)
+		createReferenceProject(t, s.tx, "ACME")
+		for _, key := range []string{"ACME-1", "ACME-31", "ACME-32", "ACME-41", "ACME-42"} {
+			s.issue(key, nil, s.at(0))
+		}
+		retire := func(document string) {
+			execFixture(t, s.tx, "version "+document+" twice", `
+				insert into artifact_versions (artifact_id, number, authors) values ($1::uuid, 1, '[]'), ($1::uuid, 2, '[]')`, document)
+			execFixture(t, s.tx, "retire "+document, `insert into artifact_retirements (artifact_id) values ($1::uuid)`, document)
+		}
+		moved, _ := s.indexedDocument("ACME-31", "pinned-md", s.at(1), "A note that moved.\n")
+		s.moveDocument(moved, "ACME-32")
+		s.indexedBlockLinks(moved, 2, s.at(2), "A note that moved, indexed again.\n")
+		s.reserveDocument(moved)
+		reused, _ := s.document("ACME-31", "pinned-md", s.at(3))
+		retire(reused)
+		rehomed, _ := s.indexedDocument("ACME-41", "pinned-md", s.at(4), "A retired note that moved.\n")
+		s.moveDocument(rehomed, "ACME-42")
+		s.indexedBlockLinks(rehomed, 2, s.at(5), "A retired note that moved, indexed again.\n")
+		retire(rehomed)
+		const riskReused, riskRehomed = "66666666-6666-4666-8666-666666666608", "66666666-6666-4666-8666-666666666609"
+		s.placedRisk(riskReused, "ACME-31/pinned-md#b1", "ACME-1", 10)
+		s.placedRisk(riskRehomed, "ACME-42/pinned-md#b1", "ACME-1", 11)
+		s.commit()
+
+		read := func(reader referencedByReader) map[string]riskBlockParentEvidence {
+			t.Helper()
+			return readRiskBlockParentEvidence(ctx, t, database.Pool, reader.actor(), reader.viewer, []string{riskReused, riskRehomed})
+		}
+		alice, bob := read(referencedByAlice), read(referencedByBob)
+		want := &model.NodeParent{Kind: BlockNodeKind, ID: "ACME-31/pinned-md#b1", Ref: "dispatch://ACME-31/artifact/pinned-md#b-b1@v2"}
+		if got := alice[riskReused]; got.Resolution != "retired_pin" || got.DocumentID != reused || !reflect.DeepEqual(got.ExpectedParent, want) ||
+			got.ExpectedPin == nil || *got.ExpectedPin != 2 {
+			t.Errorf("alice's evidence at the reused address is %+v, want %#v at version 2", got, want)
+		}
+		if got := bob[riskReused]; got.Resolution != "erased" || got.ExpectedParent != nil || got.ExpectedPin != nil {
+			t.Errorf("bob's evidence at the reused address is %+v, want no parent and no version", got)
+		}
+		for reader, evidence := range map[string]riskBlockParentEvidence{"alice": alice[riskRehomed], "bob": bob[riskRehomed]} {
+			if evidence.ExpectedPin != nil {
+				t.Errorf("%s's evidence at the retired document's new address is %+v, want no version", reader, evidence)
+			}
 		}
 	})
 }
