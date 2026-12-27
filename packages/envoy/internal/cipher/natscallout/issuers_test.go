@@ -200,7 +200,7 @@ func TestEachAuditKindIsAnsweredWithItsOwnGrantForTheUserItConnectsAs(t *testing
 		decision, err := Decide(t.Context(), deps, services, as(row.user, row.token))
 		require.NoError(t, err, "%s as %s", row.token, row.user)
 		require.Equal(t, Decision{Name: row.name, Grant: row.grant, Expires: expiry}, decision)
-		require.Nil(t, guard(decision.Grant), "%s", row.name)
+		require.Nil(t, guard(config.GlobalNATSAccount, decision), "%s", row.name)
 	}
 	_, err = Decide(t.Context(), deps, services, as("audit-drill", "of-reader"))
 	requireNotListed(t, err, "service not listed: "+reader+" as user audit-drill")
