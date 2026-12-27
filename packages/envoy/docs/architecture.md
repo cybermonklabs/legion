@@ -1813,7 +1813,8 @@ part, the second left to that walk and the sweep. Copies of one lane reach the h
 order, and two lanes carry no order between them. The sweep reads
 the default lanes and the keep-time lanes with two filters from its one position, keys each lane by
 role and keep time, and holds that position at the lowest copy any lane still holds unfinished; a
-lane's copies wake their role while 20 minutes of their own keep are left. A copy's kind is its
+lane's copies wake their role until their own keep ends (`keptCopyExpired`), so a keep shorter
+than the 20 minutes the sweep once held back wakes its role too. A copy's kind is its
 owner's: unless it is already an outbox or a Dispatch post copy, a copy with a keep time whose
 source is `dispatch`, which only Dispatch's principal can send, is `bus.KeptCopyDispatchKept`
 (`bus.ClassifyKeptCopyFor`), and the stale rule drops none of them. Dispatch answers for it: when
@@ -2460,8 +2461,8 @@ The durable and the send route share the wake key for the same message (`agentWa
 The project comes from the offer's registry read, or from a read within `legionRegistryReadBound` (2 s) if the offer did not read the entry.
 The listener waits up to 2 s to store each copy.
 It logs `listener agent wake reported`, counts `wake_reported` and acknowledges the message after all required copies are stored or the owed record is written.
-If neither succeeds, the listener requests redelivery for the same delay while retries remain.
-At the delivery limit, the listener counts `lost_unrecorded`, logs `listener agent wake not stored` and acknowledges the exhausted delivery.
+If neither succeeds, the listener sends the message back for the same delay while more than `wakeHeldDeliveries` (5) of the stream's 20 deliveries are left, and holds the message in process over the last five.
+The last attempt counts `lost_unrecorded`, logs `listener agent wake not stored` and leaves the delivery unsettled.
 A read of the record that does not answer is neither a
 record nor the lack of one: the message is sent back for the wait, the listener logs WARN
 `listener agent record unread` once for that message, and at the last delivery it decides the
@@ -2509,9 +2510,12 @@ The two copies are one envelope but for its topic, which names the subject that 
 Where the stream answers that it already held the shared copy, the project copy is the copy the stream holds, read by the sequence its answer names (`STREAM.MSG.GET`, which the listener's grant holds), so the copies match also where two listeners raced to store one keyed report.
 A duplicate counts as stored.
 The listener acknowledges a source delivery only after storing every copy of a final route or writing the owed record.
-If neither succeeds, the durable's agent wake and the followed-topic wake request redelivery while the original message has retries left.
-On the last attempt they leave the delivery unacknowledged, so JetStream issues its maximum-deliveries advisory.
-While a followed-topic wake is neither stored nor owed, the listener does not deliver the source message to its live followers.
+If neither succeeds, the durable's agent wake and the followed-topic wake send the message back while more than `wakeHeldDeliveries` (5) of its 20 deliveries are left.
+Over the last five the listener holds the message in process instead (`wakeHolds.hold`): it logs WARN `listener holds a message whose wake is neither stored nor owed` with the delivery it holds and the wait it takes, tells the server the delivery is in progress every third of the ack wait so nothing is redelivered, and tries the wake again after the owed retry wait — the ack wait first, then doubled each pass up to `owedRetryMax` (1 hour).
+A lasting fault therefore spends one delivery for each listener stop, not one for each attempt: a held delivery below the last is left to the server, which gives it to the next start.
+The hold ends when the wake is stored or owed, and the source is acknowledged then.
+A stop on the last delivery, and a retry at or past the source's age limit (its `Timestamp` plus the stream's maximum age, or `contracts.DeliveryDuplicateWindow` where the listener has not read the stream), make one last attempt, which counts the loss, logs the wake not stored and leaves the delivery unsettled, so JetStream issues its maximum-deliveries advisory.
+A followed-topic wake that is neither stored nor owed no longer holds back the source message's live followers: the fan-out runs on every delivery, and a failed wake changes the settlement alone.
 Send-route reports retry within `wakeReportBudget` (5 minutes), until the route is stored or the obligation is recorded.
 When all reporter slots are taken, the reporter tries to write the owed record synchronously.
 If the role keep sweep cannot publish or record a wake, it tries again on its next pass.
@@ -2545,7 +2549,11 @@ Listeners share the recorded retry time, starting after one minute and doubling 
 Each retry rewrites the record to refresh its bucket retention without moving its deadline.
 A registry mirror write also prompts the listener to retry that session's records without waiting for the timer.
 
-Each retry checks the deadline before it reads the registry and again before it starts publishing each missing copy.
+Before its first publish each pass reads the stream once (`owedPass.replayable`): a duplicate window that no longer covers an owed wake's life, and a read that does not answer, replay no owed wake that pass, since a copy an earlier publisher stored without deleting its record is recognised as a duplicate only inside that window.
+Such a record stays owed and is retried, and still ends at its deadline.
+
+Each retry checks the deadline before it reads the registry and again before it starts publishing each missing copy, and bounds each copy's publish by it (`publishBeforeDeadline`).
+An acknowledgement that lands at or after the deadline counts as expired: the record is deleted and the wake counted lost, since nothing replays a copy the broker stores late and the listener cannot unstore bytes the broker already took.
 The deadline is the notification stream's maximum age measured from the earliest time a wake in the record was owed.
 `envoy_listener_wakes_lost_total` counts expiry as `lost_expired_unresolved`, `lost_expired_no_registry_key` or `lost_expired_unstored`.
 It counts `lost_unrecorded` when the source gives up without storing or recording a wake.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -152,6 +153,9 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 			}
 			t.Cleanup(client.Close)
 			harness := newListenerDeliveryHarnessOn(t, client)
+			lifetime, stop := context.WithCancel(t.Context())
+			t.Cleanup(stop)
+			harness.config.wakeHolds = newWakeHolds(lifetime)
 			const sessionID = "ses_followed_grant"
 			putWakeFollower(t, harness, sessionID, followedTeamTopic, true)
 			cfg := harness.config
@@ -199,18 +203,39 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 					t.Errorf("terminal warnings below the last delivery = %v, want none", lines)
 				}
 			} else {
-				lines := slices.Collect(strings.Lines(harness.logs.Lines(warn)))
-				if first.NumDelivered != consumerMaxDeliver || len(lines) != 1 || !strings.Contains(lines[0], `"level":"WARN"`) {
-					t.Errorf("delivery %d logged %v, want one WARN at delivery %d", first.NumDelivered, lines, consumerMaxDeliver)
+				if first.NumDelivered != consumerMaxDeliver {
+					t.Fatalf("the handler took delivery %d, want the stream's last delivery, %d", first.NumDelivered, consumerMaxDeliver)
 				}
-			}
-			awaitDurableState(t, client, run.consumer, 0, first.Sequence.Stream)
-			if !retry {
+				held := testwait.Until(t, "the listener to hold the stream's last delivery", func() (string, bool) {
+					lines := harness.logs.Lines(heldWakeLine)
+					return lines, strings.Contains(lines, fmt.Sprintf(`"delivered":%d`, consumerMaxDeliver))
+				})
+				if lines := harness.logs.Lines(warn); lines != "" {
+					t.Errorf("the held delivery logged %q, want no loss while the listener holds it; held: %s", lines, held)
+				}
+				stop()
+				lines := testwait.Until(t, "the stopping listener's last attempt at the wake", func() ([]string, bool) {
+					lines := slices.Collect(strings.Lines(harness.logs.Lines(warn)))
+					return lines, len(lines) > 0
+				})
+				if len(lines) != 1 || !strings.Contains(lines[0], `"level":"WARN"`) {
+					t.Errorf("the stopping listener logged %v, want one WARN at delivery %d", lines, consumerMaxDeliver)
+				}
+				info, err := client.JS().ConsumerInfo(bus.Stream, run.consumer)
+				if err != nil {
+					t.Fatalf("read the durable after the last attempt: %v", err)
+				}
+				if info.NumAckPending != 1 || info.AckFloor.Stream >= first.Sequence.Stream {
+					t.Errorf("the durable holds %d pending ack with ack floor %d, want delivery %d of stream sequence %d left unsettled",
+						info.NumAckPending, info.AckFloor.Stream, consumerMaxDeliver, first.Sequence.Stream)
+				}
 				handler(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 				if lines := slices.Collect(strings.Lines(harness.logs.Lines(warn))); len(lines) != 2 || !strings.Contains(lines[1], `"level":"WARN"`) {
-					t.Errorf("last delivery and delivery without metadata logged %v, want one WARN for each", lines)
+					t.Errorf("the last attempt and the delivery without metadata logged %v, want one WARN for each", lines)
 				}
+				return
 			}
+			awaitDurableState(t, client, run.consumer, 0, first.Sequence.Stream)
 		})
 	}
 }

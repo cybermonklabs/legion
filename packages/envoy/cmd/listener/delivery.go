@@ -83,6 +83,8 @@ type listenerDeliveryHandlerConfig struct {
 	unplaceableRetryWindow     time.Duration
 	consumerHold               time.Duration
 	deferredUnplaceable        *unplaceableDeferrals
+	wakeHolds                  *wakeHolds
+	redeliver                  func(deliveryMessage)
 	roleKeepDrains             *roleKeepGuards
 	handoff                    *legionHandoff
 	handoffGiveUpWindow        time.Duration
@@ -164,6 +166,7 @@ type deliveryMessage struct {
 	metadata        *nats.MsgMetadata
 	heldForConsumer bool
 	consumerCopy    bool
+	final           bool
 }
 
 func (message deliveryMessage) storedSeq() uint64 {
@@ -174,7 +177,7 @@ func (message deliveryMessage) storedSeq() uint64 {
 }
 
 func (message deliveryMessage) canRetryWake() bool {
-	return message.metadata != nil && message.metadata.NumDelivered < consumerMaxDeliver
+	return message.metadata != nil && !message.final
 }
 
 func (message deliveryMessage) finalize(retry bool) {
@@ -356,7 +359,12 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 	if cfg.followedWakes == nil {
 		panic("listener delivery handler built without its followed-topic wake memo (followedWakes)")
 	}
-	return func(message deliveryMessage) {
+	if cfg.wakeHolds == nil {
+		panic("listener delivery handler built without its wake holds (wakeHolds)")
+	}
+	var handle func(deliveryMessage)
+	cfg.redeliver = func(message deliveryMessage) { handle(message) }
+	handle = func(message deliveryMessage) {
 		var item contracts.Envelope
 		if err := decodeStoredEnvelope(message.data, &item); err != nil {
 			cfg.logger.Error("listener decode failed", slog.String("error", err.Error()))
@@ -382,6 +390,7 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			fanoutDelivery(cfg, message, item)
 		}
 	}
+	return handle
 }
 
 type roleLaneClaims struct {
@@ -781,14 +790,12 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
-	if reportFollowedWakes(cfg, message, item, items) {
-		if message.canRetryWake() {
-			cfg.messagesNAKed.Inc()
-			message.finalize(true)
-		}
-		return
-	}
+	wakeUnstored := reportFollowedWakes(cfg, message, item, items)
 	if len(items) == 0 {
+		if wakeUnstored {
+			retryUnstoredWake(cfg, message, item, "", durableRetryDelay)
+			return
+		}
 		cfg.logger.Info("listener no matching interests", slog.String("topic", item.Topic))
 		message.finalize(false)
 		return
@@ -851,10 +858,13 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 	if deadDeliveries > 0 {
 		cfg.logger.Info("listener skipped dead session deliveries", slog.String("topic", item.Topic), slog.Int("count", deadDeliveries))
 	}
-	if failed {
+	switch {
+	case wakeUnstored:
+		retryUnstoredWake(cfg, message, item, "", durableRetryDelay)
+	case failed:
 		cfg.messagesNAKed.Inc()
 		message.finalize(true)
-	} else {
+	default:
 		message.finalize(false)
 	}
 }

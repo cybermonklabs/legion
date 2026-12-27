@@ -22,8 +22,6 @@ func keptCopySweepWarnAge(window time.Duration) time.Duration {
 	return max(window, roleKeepWindow) + time.Hour
 }
 
-const roleKeepWakeMargin = 20 * time.Minute
-
 func startKeptRoleSweep(ctx context.Context, cfg listenerDeliveryHandlerConfig, interval, phase time.Duration) <-chan struct{} {
 	if cfg.edge != nil {
 		done := make(chan struct{})
@@ -475,7 +473,7 @@ func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, lane keptLane
 			return false, fmt.Errorf("read role %s's kept lane from %d: %w", lane.role, next, err)
 		}
 		next = stored.Sequence + 1
-		if now.Sub(keptCopyStart(stored)) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
+		if keptCopyExpired(now, stored) {
 			continue
 		}
 		frame, err := readRoleFrame(stored.Data)

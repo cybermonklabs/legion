@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The role keep sweep wakes a role until its kept copy's keep ends, instead of stopping 20 minutes before it; a role whose keep is 20 minutes or shorter is now woken at all.
+  A followed-topic wake the stream did not store no longer keeps the message from the live followers that match it: they are delivered to, or told their delivery failed, on every delivery, and the unstored wake decides only whether the source is settled.
+time: 2026-12-27T13:33:03Z
+custom:
+    Issue: INFRA-9380

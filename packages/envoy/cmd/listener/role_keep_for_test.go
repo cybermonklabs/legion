@@ -133,8 +133,11 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.client(), lane, copy.Sequence, rig.now(), 1); err != nil || !wakes {
 						t.Fatalf("copy's wake at 2h30m = %t, %v; want true", wakes, err)
 					}
-					if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.client(), lane, copy.Sequence, copy.Time.Add(2*time.Hour+41*time.Minute), 1); err != nil || wakes {
-						t.Fatalf("copy's wake at 2h41m = %t, %v; want false", wakes, err)
+					if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.client(), lane, copy.Sequence, copy.Time.Add(3*time.Hour-time.Second), 1); err != nil || !wakes {
+						t.Fatalf("copy's wake a second before its keep ends = %t, %v; want true", wakes, err)
+					}
+					if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.client(), lane, copy.Sequence, copy.Time.Add(3*time.Hour+time.Second), 1); err != nil || wakes {
+						t.Fatalf("copy's wake a second after its keep ended = %t, %v; want false", wakes, err)
 					}
 					if end == "forward" {
 						holder := "ses_" + strings.ReplaceAll(role, "-", "_")

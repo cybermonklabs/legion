@@ -274,10 +274,10 @@ func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, i
 		if subject != bus.LegionWakeTopic {
 			msgID = bus.ForwardMsgID(msgID, subject)
 		}
-		if !deadline.IsZero() && !clk.Now().Before(deadline) {
-			return false, errOwedWakeExpired
+		ack, err := publishBeforeDeadline(ctx, clk, client, subject, copy, msgID, deadline)
+		if errors.Is(err, errOwedWakeExpired) {
+			return false, err
 		}
-		ack, err := publishWithinBudget(ctx, clk, client, subject, copy, msgID)
 		if err != nil {
 			return false, fmt.Errorf("store the copy on %s: %w", subject, err)
 		}
@@ -294,6 +294,22 @@ func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, i
 		held = ack.Duplicate
 	}
 	return held, nil
+}
+
+func publishBeforeDeadline(ctx context.Context, clk clock.Clock, client *bus.Client, subject string, item contracts.Envelope, msgID string, deadline time.Time) (bus.StoredAck, error) {
+	if deadline.IsZero() {
+		return publishWithinBudget(ctx, clk, client, subject, item, msgID)
+	}
+	if !clk.Now().Before(deadline) {
+		return bus.StoredAck{}, errOwedWakeExpired
+	}
+	bounded, cancel := clk.WithDeadlineCause(ctx, deadline, errOwedWakeExpired)
+	defer cancel()
+	ack, err := publishWithinBudget(bounded, clk, client, subject, item, msgID)
+	if errors.Is(context.Cause(bounded), errOwedWakeExpired) || !clk.Now().Before(deadline) {
+		return bus.StoredAck{}, errOwedWakeExpired
+	}
+	return ack, err
 }
 
 func (s wakeStore) tryWake(ctx context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, item *contracts.Envelope, project wakeProject, stored *[]string, attempt int) error {

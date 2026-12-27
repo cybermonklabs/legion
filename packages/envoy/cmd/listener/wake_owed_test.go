@@ -74,7 +74,7 @@ func TestWakeProducersKeepIncompleteRoutesOrCountTheLoss(t *testing.T) {
 						}
 						if !bucketAvailable {
 							want := int64(1)
-							if strings.HasPrefix(raised.key, "legion.wake.role.") {
+							if producer.raisedAgain {
 								want = 0
 							}
 							if got := lost("lost_unrecorded") - before; got != want {
@@ -565,5 +565,31 @@ func TestAResolvedWakeWhoseCopyCannotBeStoredIsLostAtTheStreamsMaximumAge(t *tes
 	retryOwedWakes(t, rig.deps.handoff)
 	if owed, gone := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: target}), lost("lost_expired_unstored"); owed != 0 || gone != 1 {
 		t.Fatalf("past the stream's maximum age, the registry keeps %d wakes owed for %s and %d are lost unstored; want it ended and counted", owed, target, gone)
+	}
+}
+
+func TestTheKeptRoleSweepWakesTheRoleUntilItsCopysKeepEnds(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	client := rig.harness.client
+	role := rig.role(wakeRowProject)
+	cfg := rig.cfg()
+	keepWakingCopy(t, cfg, role)
+	kept, err := client.JS().GetLastMsg(bus.Stream, bus.KeptRoleSubject(role))
+	if err != nil {
+		t.Fatalf("read the kept copy of %s: %v", role, err)
+	}
+	waiting := []keptLaneWait{{lane: keptLane{role: role}, from: kept.Sequence}}
+	last := kept.Time.Add(listenerRoleKeepWindow - time.Second)
+	cfg.now = func() time.Time { return last }
+	raiseKeptRoleWake(testwait.Context(t), cfg, role, waiting)
+	requireOneWakeOnEachSubject(t, "the sweep a second before the copy's keep ends", storedWakeCopies(t, client, wakeKindRole, role),
+		wakeRaised{kind: wakeKindRole, name: role, key: sweptRoleWakeID(role, last)}, wakeRowProjectSubject)
+	// Another interval, so a wake the sweep raised would carry a key of its own.
+	ended := kept.Time.Add(listenerRoleKeepWindow + roleWakeInterval)
+	cfg.now = func() time.Time { return ended }
+	raiseKeptRoleWake(testwait.Context(t), cfg, role, waiting)
+	if copies := storedWakeCopies(t, client, wakeKindRole, role); len(copies[bus.LegionWakeTopic]) != 1 || len(copies[wakeRowProjectSubject]) != 1 {
+		t.Errorf("after the copy's keep ended the sweep left %v, want the one wake it raised before", copies)
 	}
 }
