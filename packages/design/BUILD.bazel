@@ -59,6 +59,7 @@ bun_test(
         "tsconfig.json",
         ":dist",
     ],
+    deadline = 60,
     script = None,
 )
 

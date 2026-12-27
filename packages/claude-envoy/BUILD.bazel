@@ -237,6 +237,7 @@ bun_test(
         srcs = srcs,
         before = _UNPACK_BUILT,
         data = _TEST_DATA + _PACKS + [":built"],
+        deadline = 60,
         env = _BUILT_ENV,
         script = "test:main",
         store_in_copy = True,

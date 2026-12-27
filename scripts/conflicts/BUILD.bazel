@@ -17,6 +17,7 @@ bun_test(
         "summary.ts",
         "types.ts",
     ],
+    deadline = 60,
     directory = "",
     install = False,
     script = None,

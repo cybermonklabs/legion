@@ -14,6 +14,7 @@ bun_test(
         ["**"],
         exclude = ["**/*.test.ts"],
     ),
+    deadline = 60,
     directory = "",
     install = False,
     script = None,

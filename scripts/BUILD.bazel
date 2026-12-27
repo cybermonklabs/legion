@@ -411,6 +411,7 @@ bun_test(
         "bundled-dependencies.ts",
         "third-party-notices.ts",
     ],
+    deadline = 60,
     directory = "",
     script = None,
 )
@@ -421,6 +422,7 @@ bun_test(
     srcs = ["semantic-line-breaks.test.ts"],
     bun_args = ["scripts/semantic-line-breaks.test.ts"],
     data = ["semantic-line-breaks.ts"],
+    deadline = 60,
     directory = "",
     script = None,
 )
@@ -507,6 +509,7 @@ bun_test(
         "//packages/proof-editor:ARCHITECTURE.md",
         "//packages/test-fixtures:ARCHITECTURE.md",
     ],
+    deadline = 60,
     directory = "",
     script = None,
 )
@@ -539,6 +542,7 @@ bun_test(
         "//packages/test-fixtures:srcs",
         "//scripts/e2e/lib:all_files",
     ],
+    deadline = 60,
     directory = "",
     script = None,
 )

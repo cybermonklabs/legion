@@ -200,6 +200,7 @@ bun_test(
         "e2e/reaper.ts",
     ],
     bun_args = ["e2e/cross-build-driver.test.ts"],
+    deadline = 60,
     script = "test:harness",
     tools = ["node"],
 )
