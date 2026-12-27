@@ -9,6 +9,7 @@ import { useCallback, useSyncExternalStore } from "react";
 
 import { holdHandOff, type WritePress } from "../components/focus-place";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "./client";
+import { readOut } from "./query-client";
 
 export function unsettledReason(deadlineMs: number): string {
   return onlineManager.isOnline() ? requestTimeoutMessage(deadlineMs) : NETWORK_ERROR_MESSAGE;
@@ -26,6 +27,24 @@ export function readWithinBound(read: Promise<unknown>): Promise<string | undefi
   };
   read.then(settled, settled);
   return promise;
+}
+
+/**
+ * Reads `queryKey` again for a write whose live event reads it too, and answers at the end of that
+ * read, within the bound. A read that fails draws an error whose Retry takes the focus, and the
+ * event's read, already out by then, takes that Retry away when it succeeds: so a failed read waits
+ * for that one as well, and the write's press can hand the focus on.
+ */
+export function rereadWithEvent(
+  client: QueryClient,
+  queryKey: QueryKey
+): Promise<string | undefined> {
+  const read = client.invalidateQueries({ queryKey });
+  return readWithinBound(
+    read.then(() =>
+      client.getQueryState(queryKey)?.status === "error" ? readOut(client, queryKey) : undefined
+    )
+  );
 }
 
 interface BoundHold {

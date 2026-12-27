@@ -10,6 +10,7 @@ import { type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
 
 import { askThreadQuery, myRepliesKey } from "../../api/queries";
+import { invalidateWaitingForPaused } from "../../api/query-client";
 import type {
   Actor,
   AskRead,
@@ -205,8 +206,8 @@ function ReplyThread({
           onClose={noReturn}
           onSent={() =>
             Promise.all([
-              queryClient.invalidateQueries({ queryKey: readQuery.queryKey }),
-              queryClient.invalidateQueries({ queryKey: myRepliesKey }),
+              invalidateWaitingForPaused(queryClient, readQuery.queryKey),
+              invalidateWaitingForPaused(queryClient, myRepliesKey),
             ])
           }
           owner={{ issueKey, kind: "issue" }}

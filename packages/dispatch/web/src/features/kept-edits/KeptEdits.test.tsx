@@ -29,12 +29,16 @@ import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { stubFailedCopy } from "../../__tests__/clipboard";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { ApiError, api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { ArtifactText } from "../../api/types";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import { createEditor } from "../doc/editor";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { KeptEditsLine, KeptEditsNotFound, KeptEditsPanel, KeptEditsView } from "./KeptEdits";
 import { type DocumentAnswer, keptGroups, recordShownDocument } from "./kept-rows";
 
@@ -147,11 +151,9 @@ function admitWritable(connection: ScriptedConnection | undefined): void {
 function renderSignedIn(
   login: string,
   children: ReactNode,
-  runtime: DocumentRuntimeValue = scriptedTransport().runtime
+  runtime: DocumentRuntimeValue = scriptedTransport().runtime,
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
   const tree = (drawn: ReactNode) => (
     <MemoryRouter>
@@ -629,6 +631,44 @@ test("Discard removes that entry's rows and no other row", async () => {
   expect(within(panel).getByTestId("kept-edit").textContent).toContain("“ second”");
   const held = (await listKeptDocuments("alice")).find((each) => each.artifactId === artifactId);
   expect(held?.rows).toHaveLength(1);
+});
+
+test("Discard keeps the focus while its rows are read again over a paused read, then hands it on", async () => {
+  const user = userEvent.setup();
+  const artifactId = documentId();
+  await save(artifactId, alice, [" first"]);
+  await save(artifactId, alice, [" second"]);
+  const stopFixup = emulateChromiumFocusFixup();
+  const { queryClient, view } = renderSignedIn(
+    "alice",
+    <main>
+      <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
+    </main>,
+    undefined,
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  try {
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(2));
+    const [stays, discard] = within(panel).getAllByRole("button", { name: "Discard" });
+    if (discard === undefined) throw new Error("no second entry offers Discard");
+    act(() => discard.focus());
+    await pauseRead(queryClient, ["kept-edits", "rows", artifactId, "alice"]);
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(discard).toHaveTextContent("Discarding…");
+    expect(discard).toHaveFocus();
+
+    resumeReads();
+    await waitFor(() => expect(discard).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(stays).toHaveFocus();
+  } finally {
+    resumeReads();
+    view.unmount();
+    queryClient.clear();
+    stopFixup();
+  }
 });
 
 test("Copy text puts the entry's text on the clipboard", async () => {

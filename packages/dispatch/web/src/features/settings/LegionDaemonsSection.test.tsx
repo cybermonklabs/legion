@@ -1,13 +1,15 @@
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the in-the-step row submits and checks in one synchronous step, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -15,6 +17,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { legionDaemonQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { AuthenticatedUser, LegionSetting } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LegionDaemonsSection } from "./LegionDaemonsSection";
@@ -93,7 +96,10 @@ async function renderSection(
   spies.push({ mockRestore: () => queryClient.clear() });
   render(
     <QueryClientProvider client={queryClient}>
-      <LegionDaemonsSection />
+      <main>
+        <LegionDaemonsSection />
+        <button type="button">Next section</button>
+      </main>
     </QueryClientProvider>
   );
   return within(await screen.findByRole("region", { name: "Legion" }));
@@ -157,6 +163,50 @@ test("naming a project's daemon sends the PUT and lists what the server stored",
   );
   expect(await section.findByRole("cell", { name: "http://127.0.0.1:9731" })).toBeDefined();
   expect(section.getByLabelText("Legion daemon state URL")).toHaveProperty("value", "");
+});
+
+test("Save Legion daemon hands the focus to Retry when its own refresh fails after an earlier read was paused at its landing", async () => {
+  const user = userEvent.setup();
+  const server = legionServer([setting]);
+  const written = Promise.withResolvers<void>();
+  const putLegionDaemon = spyOn(api, "putLegionDaemon").mockImplementation(
+    async (project, stateUrl) => {
+      await written.promise;
+      return server.put(project, stateUrl);
+    }
+  );
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const section = await renderSection(server, true, client);
+  const key = legionDaemonQuery("ACME").queryKey;
+  const read = Promise.withResolvers<LegionSetting>();
+  const stopFixup = emulateChromiumFocusFixup();
+  spies.push(putLegionDaemon, { mockRestore: resumeReads }, { mockRestore: stopFixup });
+  await pickFromLabelled(user, "Legion project", "ACME · ACME");
+  await user.click(section.getByLabelText("Legion daemon state URL"));
+  await user.paste("http://127.0.0.1:9732");
+  const save = section.getByRole("button", { name: "Save Legion daemon" });
+  act(() => save.focus());
+  const getLegionDaemon = api.getLegionDaemon as unknown as Mock<typeof api.getLegionDaemon>;
+  let reads = 0;
+  getLegionDaemon.mockImplementation(async (project) => {
+    if (project !== "ACME") return server.get(project);
+    reads += 1;
+    return reads === 1 ? server.get(project) : read.promise;
+  });
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(putLegionDaemon).toHaveBeenCalledTimes(1));
+  await pauseRead(client, key);
+  await act(async () => written.resolve());
+  await afterFrameAndTasks();
+  await afterFrameAndTasks();
+  expect(save).toHaveFocus();
+
+  resumeReads();
+  await waitFor(() => expect(reads).toBe(2));
+  await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
+  await waitFor(() => expect(save).not.toBeInTheDocument());
+  await afterFrameAndTasks();
+  expect(document.activeElement).toBe(section.queryByRole("button", { name: "Retry" }));
 });
 
 test("removing a project's daemon sends the DELETE and drops its row", async () => {

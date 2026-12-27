@@ -5,9 +5,9 @@ import { type FormEvent, type ReactNode, useState } from "react";
 import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
 import { architectureSourcesQuery, projectsQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
-import { useReadBound } from "../../api/read-bound";
+import { rereadWithEvent, useReadBound } from "../../api/read-bound";
 import { pressOfWrite } from "../../components/focus-place";
-import { heldField, heldPress } from "../../components/held-press";
+import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -68,10 +68,11 @@ export function ArchitectureSourcesSection(): ReactNode {
       api.putArchitectureSource(input.project, input.repo, { branch: input.branch }, bounds),
     onSettled: () => submitGuard.release(),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey });
+      const read = rereadWithEvent(queryClient, architectureSourcesQuery().queryKey);
       setProject("");
       setRepository("");
       setBranch("main");
+      return read;
     },
   });
   const readKey = architectureSourcesQuery().queryKey;
@@ -93,8 +94,7 @@ export function ArchitectureSourcesSection(): ReactNode {
       `Refresh of ${source.project}'s architecture source ${source.repo}`,
     method: "POST",
     write: (source, bounds) => api.syncArchitectureSource(source.project, source.repo, bounds),
-    onSettled: () =>
-      void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey }),
+    onSettled: () => rereadWithEvent(queryClient, architectureSourcesQuery().queryKey),
   });
   const formHeld = saveSource.isPending || deleteSource.isPending;
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -145,7 +145,7 @@ export function ArchitectureSourcesSection(): ReactNode {
         </div>
       ) : null}
       {sources.isSuccess && projects.isSuccess ? (
-        <>
+        <div>
           <TableShell
             className="mt-6"
             holdsControls={sources.data.length > 0}
@@ -278,7 +278,7 @@ export function ArchitectureSourcesSection(): ReactNode {
               />
             </label>
             <button
-              aria-disabled={formHeld || undefined}
+              {...heldOrDisabled(formHeld, false)}
               className={settingsSubmitButton}
               type="submit"
             >
@@ -328,7 +328,7 @@ export function ArchitectureSourcesSection(): ReactNode {
               />
             </div>
           )}
-        </>
+        </div>
       ) : null}
     </section>
   );

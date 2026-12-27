@@ -5,13 +5,15 @@ import userEvent from "@testing-library/user-event";
 
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { focusedName, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { architectureSourcesQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { ArchitectureSource, Project } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -405,6 +407,94 @@ test("the Source project list holds a text box that narrows the projects, and a 
     );
   } finally {
     view.done();
+  }
+});
+
+test("Add source hands the focus to Retry when its own refresh fails, and on when its live event's read succeeds", async () => {
+  const user = userEvent.setup();
+  const read = Promise.withResolvers<ArchitectureSource[]>();
+  const eventRead = Promise.withResolvers<ArchitectureSource[]>();
+  const list = spyOn(api, "listArchitectureSources").mockResolvedValue([]);
+  const projects = spyOn(api, "listProjects").mockResolvedValue([core]);
+  const put = spyOn(api, "putArchitectureSource").mockResolvedValue(architectureSource);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const stopFixup = emulateChromiumFocusFixup();
+  render(
+    <QueryClientProvider client={client}>
+      <main>
+        <ArchitectureSourcesSection />
+        <button type="button">Next section</button>
+      </main>
+    </QueryClientProvider>
+  );
+  try {
+    const add = await screen.findByRole("button", { name: "Add source" });
+    await pickFromLabelled(user, "Source project", "CORE · Core");
+    await user.type(screen.getByLabelText("Source repository"), "legion/arch");
+    list.mockReturnValueOnce(read.promise).mockReturnValueOnce(eventRead.promise);
+    act(() => add.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(add).toHaveFocus();
+
+    void client.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey });
+    await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
+    await waitFor(() => expect(add).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    const retry = screen.getByRole("button", { name: "Retry" });
+    expect(focusedName(retry, "Retry")).toBe("Retry");
+
+    await act(async () => eventRead.resolve([architectureSource]));
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.body).not.toHaveFocus();
+  } finally {
+    read.resolve([]);
+    eventRead.resolve([]);
+    cleanup();
+    client.clear();
+    stopFixup();
+    for (const stub of [list, projects, put]) stub.mockRestore();
+  }
+});
+
+test("Refresh of a source keeps the focus on the page when its own refresh of the list fails", async () => {
+  const user = userEvent.setup();
+  const read = Promise.withResolvers<ArchitectureSource[]>();
+  const list = spyOn(api, "listArchitectureSources").mockResolvedValue([architectureSource]);
+  const projects = spyOn(api, "listProjects").mockResolvedValue([core]);
+  const sync = spyOn(api, "syncArchitectureSource").mockResolvedValue(architectureSource);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const stopFixup = emulateChromiumFocusFixup();
+  render(
+    <QueryClientProvider client={client}>
+      <main>
+        <ArchitectureSourcesSection />
+      </main>
+    </QueryClientProvider>
+  );
+  try {
+    const refresh = await screen.findByRole("button", {
+      name: "Refresh architecture source legion/arch for CORE",
+    });
+    list.mockReturnValue(read.promise);
+    act(() => refresh.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(refresh).toHaveFocus();
+
+    await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
+    await waitFor(() => expect(refresh).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(screen.getByRole("main")).toHaveFocus();
+  } finally {
+    read.resolve([]);
+    cleanup();
+    client.clear();
+    stopFixup();
+    for (const stub of [list, projects, sync]) stub.mockRestore();
   }
 });
 

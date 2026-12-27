@@ -13,13 +13,15 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import { readWithinBound, rereadWithEvent } from "../../api/read-bound";
 import type {
   CreateProjectInput,
   Project,
   ProjectDefaultAssignee,
   ProjectDefaultRepository,
 } from "../../api/types";
-import { heldField, heldPress } from "../../components/held-press";
+import { holdHandOff, pressOfWrite, type WritePress } from "../../components/focus-place";
+import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
@@ -69,11 +71,12 @@ export function ProjectsSection(): ReactNode {
     write: (input, bounds) => api.createProject(input, bounds),
     onSettled: () => projectSubmitGuard.release(),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey });
+      const read = rereadWithEvent(queryClient, projectsQuery().queryKey);
       void queryClient.invalidateQueries({ queryKey: projectDefaultAssigneesQuery().queryKey });
       setProjectKey("");
       setProjectName("");
       setProjectAssignee(null);
+      return read;
     },
   });
   const defaults = useQuery(projectDefaultAssigneesQuery());
@@ -115,7 +118,7 @@ export function ProjectsSection(): ReactNode {
         </div>
       ) : null}
       {projects.isSuccess ? (
-        <>
+        <div>
           <TableShell className="mt-6" holdsControls={projects.data.length > 0} label="Projects">
             <TableHead>
               <TableHeadCell>Key</TableHeadCell>
@@ -230,7 +233,7 @@ export function ProjectsSection(): ReactNode {
               />
             </div>
             <button
-              aria-disabled={createProject.isPending || undefined}
+              {...heldOrDisabled(createProject.isPending, false)}
               className={settingsSubmitButton}
               type="submit"
             >
@@ -254,7 +257,7 @@ export function ProjectsSection(): ReactNode {
               />
             </div>
           ) : null}
-        </>
+        </div>
       ) : null}
     </section>
   );
@@ -342,7 +345,7 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
   const method = "PUT";
   const queryClient = useQueryClient();
   const mutationKey = [`project-${setting}`, project];
-  const mutation = useKeyedWrite<TAnswer | SettingSuperseded, SettingPick<TValue>>({
+  const mutation = useKeyedWrite<TAnswer | SettingSuperseded, SettingPick<TValue>, WritePress>({
     mutationKey,
     scope: { id: `project-${setting}:${project}` },
     gcTime: Number.POSITIVE_INFINITY,
@@ -357,14 +360,18 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
       }
       return save(pick.value, bounds);
     },
-    onMutate: () => queryClient.cancelQueries({ queryKey }),
+    onMutate: async () => {
+      const press = pressOfWrite();
+      await queryClient.cancelQueries({ queryKey });
+      return press;
+    },
     onSuccess: (saved) => {
       if (saved === null || "superseded" in saved) {
         return;
       }
       replaceQueryData<TRows>(queryClient, queryKey, (rows) => store(rows, saved));
     },
-    onSettled: (saved) => {
+    onSettled: (saved, error, _pick, press) => {
       const cache = queryClient.getMutationCache();
       for (const older of findMutations(queryClient, { exact: true, mutationKey })) {
         if (older.state.status !== "pending") {
@@ -372,7 +379,8 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
         }
       }
       if (saved == null || !("superseded" in saved)) {
-        void queryClient.invalidateQueries({ queryKey });
+        const answered = error === null ? holdHandOff(press ?? null) : () => undefined;
+        void readWithinBound(queryClient.invalidateQueries({ queryKey })).then(answered);
       }
     },
   });
@@ -543,6 +551,7 @@ function DefaultRepositoryCell({
           aria-label={`Default repository of ${project}`}
           autoComplete="off"
           className={`w-48 min-w-0 ${settingsMonoInput}`}
+          {...heldField(false)}
           onChange={(event) => {
             setDraft(event.target.value);
             setRefused(false);
@@ -555,6 +564,7 @@ function DefaultRepositoryCell({
         <button
           aria-label={`Save the default repository of ${project}`}
           className={`font-medium ${linkText} ${linkHoverText}`}
+          {...heldOrDisabled(false, false)}
           type="submit"
         >
           Save

@@ -1,5 +1,10 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  focusManager,
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
@@ -1027,6 +1032,67 @@ for (const [press, name, control, previous] of [
     "Deploy repository",
   ],
 ] as const) {
+  test(`Enter ${press} that lands while an earlier read is paused keeps its press until its own refresh fails, then hands focus to Retry`, async () => {
+    const user = userEvent.setup();
+    const saved = { ...record, updated_at: "2026-10-08T12:00:00Z" };
+    const answer = Promise.withResolvers<DeliverySettings>();
+    const earlier = Promise.withResolvers<DeliverySettings>();
+    const own = Promise.withResolvers<DeliverySettings>();
+    const getDeliverySettings = spyOn(api, "getDeliverySettings")
+      .mockResolvedValueOnce(record)
+      .mockRejectedValueOnce(new ApiError(503, { error: "try again" }))
+      .mockReturnValueOnce(earlier.promise)
+      .mockReturnValue(own.promise);
+    const putDeliverySettings = spyOn(api, "putDeliverySettings").mockReturnValue(answer.promise);
+    let retries = true;
+    const client = new DispatchQueryClient({
+      defaultOptions: {
+        queries: { refetchOnWindowFocus: false, retry: () => retries, retryDelay: 5 },
+      },
+    });
+    const settingsRead = () => client.getQueryState(["delivery-settings"])?.fetchStatus;
+    const restoreFocus = emulateChromiumFocusFixup();
+    renderForm({ inMain: true, queryClient: client });
+    try {
+      await screen.findByDisplayValue("acme/widgets");
+      const pressed = control();
+      act(() => pressed.focus());
+      act(() => focusManager.setFocused(false));
+      act(() => void client.refetchQueries({ queryKey: ["delivery-settings"] }));
+      await waitFor(() => expect(settingsRead()).toBe("paused"));
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(putDeliverySettings).toHaveBeenCalledTimes(1));
+      await act(async () => answer.resolve(saved));
+      await waitFor(() => expect(pressed).not.toHaveAttribute("aria-disabled"));
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      expect(settingsRead()).toBe("paused");
+      expect(pressed).toHaveFocus();
+
+      act(() => focusManager.setFocused(true));
+      await waitFor(() => expect(getDeliverySettings).toHaveBeenCalledTimes(3));
+      await act(async () => earlier.resolve(saved));
+      await waitFor(() => expect(getDeliverySettings).toHaveBeenCalledTimes(4));
+      retries = false;
+      await act(async () => own.reject(new ApiError(503, { error: "the read failed" })));
+      const alert = await screen.findByRole("alert");
+      await afterFrameAndTasks();
+      const retry = within(alert).getByRole("button", { name: "Retry" });
+      expect(pressed).not.toBeInTheDocument();
+      expect(focusedName(retry, "Retry")).toBe("Retry");
+    } finally {
+      focusManager.setFocused(undefined);
+      answer.resolve(saved);
+      earlier.resolve(saved);
+      own.resolve(saved);
+      cleanup();
+      client.clear();
+      restoreFocus();
+      getDeliverySettings.mockRestore();
+      putDeliverySettings.mockRestore();
+    }
+  });
+
   test(`Enter ${press} keeps the focus until the save's own refresh fails, then the error's Retry has it`, async () => {
     const user = userEvent.setup();
     const form = renderHeldReread();

@@ -4,13 +4,17 @@ import {
   type QueryClient,
   QueryClientProvider,
   QueryObserver,
+  useQuery,
 } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keptTab } from "../../__tests__/kept-sends-harness";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { renderOnQueue } from "../../__tests__/query-provider";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
@@ -25,6 +29,7 @@ import {
 } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
 import { type KeyedWriteResult, useKeyedWrite } from "./useKeyedWrite";
@@ -589,6 +594,61 @@ function renderHeldWrite() {
   );
   return { answer, client, hook, reads, server, stopReading };
 }
+
+test.each(["onSuccess", "onSettled", "reread"] as const)(
+  "a control that stays is held while a read its write's %s returns waits for a paused one, and takes a press once that read answers",
+  async (callback) => {
+    const user = userEvent.setup();
+    const client = new DispatchQueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const queryFn = jest.fn(async () => "things");
+    const write = jest.fn(async () => "done");
+    function Save() {
+      useQuery({ queryFn, queryKey: ["things"] });
+      const save = useKeyedWrite<string>({
+        [callback]: () => client.invalidateQueries({ queryKey: ["things"] }),
+        label: () => "A thing",
+        method: "POST",
+        write,
+      });
+      return (
+        <button type="button" {...heldPress(save.isPending, () => save.mutate())}>
+          Save
+        </button>
+      );
+    }
+    const view = render(
+      <QueryClientProvider client={client}>
+        <Save />
+      </QueryClientProvider>
+    );
+    try {
+      const button = view.getByRole("button", { name: "Save" });
+      await waitFor(() => expect(client.getQueryData<string>(["things"])).toBe("things"));
+      act(() => button.focus());
+      await pauseRead(client, ["things"]);
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+      await afterFrameAndTasks();
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      await user.keyboard("{Enter}");
+      expect(write).toHaveBeenCalledTimes(1);
+
+      resumeReads();
+      await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+      expect(button).toHaveFocus();
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+    } finally {
+      resumeReads();
+      view.unmount();
+      client.clear();
+    }
+  }
+);
 
 test("a write that holds its query keeps a read asked while it is out until its answer is in", async () => {
   const tab = keptTab();

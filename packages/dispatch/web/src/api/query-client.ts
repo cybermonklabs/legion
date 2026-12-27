@@ -273,6 +273,7 @@ export class DispatchQueryClient extends QueryClient {
 const waitingForPaused = new WeakSet<QueryClient>();
 
 export function waitingForPausedReads<T>(client: QueryClient, read: () => T): T {
+  if (waitingForPaused.has(client)) return read();
   waitingForPaused.add(client);
   try {
     return read();

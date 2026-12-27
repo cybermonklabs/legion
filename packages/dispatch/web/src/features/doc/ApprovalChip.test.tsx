@@ -8,6 +8,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -25,6 +26,7 @@ import {
   NetworkError,
   REQUEST_DEADLINE_MS,
 } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
@@ -1256,6 +1258,63 @@ async function reviewLandingLate(action: "Approve" | "Request changes") {
 
 test("Approve that lands past the write deadline hands the focus on once its write lands", () =>
   reviewLandingLate("Approve"));
+
+test.each([
+  ["on an issue page", true, "Approved v3"],
+  ["off an issue page", false, "Request changes"],
+] as const)(
+  "Approve %s hands the focus on when an earlier read of the document was paused at its landing",
+  async (_where, onPage, next) => {
+    const user = userEvent.setup();
+    const awaiting = artifact({ latest_version: 3, state: "awaiting" });
+    const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
+    const read = spyOn(api, "getArtifact").mockResolvedValue(awaiting);
+    const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = ["artifact", awaiting.id];
+    function HeaderChip(): ReactNode {
+      const { data } = useQuery({ queryFn: () => api.getArtifact(awaiting.id), queryKey: key });
+      return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
+    }
+    const stopFixup = emulateChromiumFocusFixup();
+    const view = render(
+      <QueryClientProvider client={client}>
+        <main>
+          {onPage ? (
+            <NoTooltips>
+              <HeaderChip />
+            </NoTooltips>
+          ) : (
+            <HeaderChip />
+          )}
+        </main>
+      </QueryClientProvider>
+    );
+    try {
+      const button = await screen.findByRole("button", { name: "Approve" });
+      act(() => button.focus());
+      read.mockResolvedValue(approved);
+      await pauseRead(client, key);
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(review).toHaveBeenCalledTimes(1));
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      expect(button).toHaveFocus();
+
+      resumeReads();
+      await waitFor(() => expect(button).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(screen.queryByRole("button", { name: next }));
+    } finally {
+      resumeReads();
+      view.unmount();
+      client.clear();
+      stopFixup();
+      review.mockRestore();
+      read.mockRestore();
+    }
+  }
+);
 
 test("guard: Request changes that lands past the write deadline hands the focus on once its write lands", () =>
   reviewLandingLate("Request changes"));
