@@ -392,7 +392,7 @@ func TestAPlacementOnThePageIsLookedUpWithTheBlocksOfItsWholeList(t *testing.T) 
 	}
 }
 
-type leftBlockSeed struct{ again, oneTime, reused, firstReserved bool }
+type leftBlockSeed struct{ again, oneTime, reused, firstReserved, standingPrivate bool }
 
 func requirePlacementsOnABlockSeveralDocumentsLeft(t *testing.T, seed leftBlockSeed) {
 	t.Helper()
@@ -401,6 +401,7 @@ func requirePlacementsOnABlockSeveralDocumentsLeft(t *testing.T, seed leftBlockS
 	database := storetest.Open(t)
 	s := beginReferencedBySeed(t, database)
 	createReferenceProject(t, s.tx, "ACME")
+	createPrivateReferenceProject(t, s.tx, "PRIV")
 	s.issue("ACME-1", nil, s.at(0))
 	s.indexedDocument("ACME-1", "beside-md", s.at(1), "A note beside.\n")
 	commit := func() {
@@ -452,6 +453,10 @@ func requirePlacementsOnABlockSeveralDocumentsLeft(t *testing.T, seed leftBlockS
 		if seed.reused {
 			s.indexedDocument(from, "two-md", s.at(next()), "A note at the reused address.\n")
 		}
+		if seed.standingPrivate {
+			there, _ := s.indexedDocument(from, "two-md", s.at(next()), "A private note at the reused address.\n")
+			execFixture(t, s.tx, "move the document at the reused address into PRIV", `update artifacts set project_key = 'PRIV' where id = $1::uuid`, there)
+		}
 		if seed.firstReserved {
 			s.reserveDocument(one)
 		}
@@ -461,6 +466,8 @@ func requirePlacementsOnABlockSeveralDocumentsLeft(t *testing.T, seed leftBlockS
 			oldest = second
 		case seed.firstReserved:
 			oldest, reader = second, referencedByBob
+		case seed.standingPrivate:
+			reader = referencedByBob
 		case seed.reused:
 			atAddress = standing
 		}
@@ -521,7 +528,7 @@ func requirePlacementsOnABlockSeveralDocumentsLeft(t *testing.T, seed leftBlockS
 				t.Fatalf("read the references of %s as main 2847aebb: %v", one.issue, err)
 			}
 			mains := named(linkedFromNode(t, main, one.id))
-			if (mains == none) != (one.want == none) {
+			if !seed.standingPrivate && (mains == none) != (one.want == none) {
 				t.Fatalf("main 2847aebb names %s where the order names %s", mains, one.want)
 			}
 			t.Logf("main 2847aebb names %s, the order %s", mains, one.want)
@@ -553,6 +560,12 @@ func TestAPlacementOnABlockSeveralDocumentsLeftTakesTheirIDsWhereTheRowsAreOfOne
 
 func TestAPlacementOnABlockSeveralDocumentsLeftBesideTheDocumentAtItsAddress(t *testing.T) {
 	requirePlacementsOnABlockSeveralDocumentsLeft(t, leftBlockSeed{reused: true})
+}
+
+// Main 2847aebb is read by the reader of every row, who reads the private document as well, so what
+// it names says nothing of what bob is owed here: the answer he gets with no document at the address.
+func TestAPlacementOnABlockSeveralDocumentsLeftPassesThePrivateOneAtItsAddress(t *testing.T) {
+	requirePlacementsOnABlockSeveralDocumentsLeft(t, leftBlockSeed{standingPrivate: true})
 }
 
 func TestAPlacementOnABlockSeveralDocumentsLeftPassesTheReservedOne(t *testing.T) {
