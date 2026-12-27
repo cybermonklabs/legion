@@ -14,16 +14,6 @@ import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
 
-/**
- * The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides the
- * page the reader is leaving rather than taking it away. A Back drawn before that code arrives
- * draws the same page again, with the tree it already held: the browser dropped the focus of the
- * row it had while it was hidden, and the shell put it on the page's main element. The issue
- * page opens on a row again there, as it does at a load. The browser row that meets this is
- * "the frame draws an icon rail, Details over the page and the Contents pane" in
- * `e2e/issue-page-d.e2e.ts`, whose Back follows a press on the rail's Dispatch link.
- */
-
 const issue: IssueDetails = {
   advances: [],
   advances_revision: 0,
@@ -91,7 +81,6 @@ const second = {
   updated_at: "2026-09-10T00:00:02Z",
 } as unknown as Comment;
 
-/** The router's own navigation, for the link the reader follows and for their Back. */
 const steer: { navigate?: NavigateFunction } = {};
 function Steer(): null {
   steer.navigate = useNavigate();
@@ -106,15 +95,13 @@ afterEach(() => {
   stubs = [];
 });
 
-/** The node of the row the focus is in, or null where it is in none. */
 function focusedRow(): string | null {
   return document.activeElement?.closest("[data-node-row]")?.getAttribute("data-node-id") ?? null;
 }
 
-/** The page's reads stubbed, with the code of the route at `holds` kept back so the shell hides
- *  the page under its fallback. Each row holds a route of its own: the loader keeps what it has
- *  loaded for the whole process. */
-function drawnAgainStubs(holds: "agents" | "inbox"): PromiseWithResolvers<void> {
+function drawnAgainStubs(
+  holds: "agents" | "inbox"
+): ReturnType<typeof Promise.withResolvers<void>> {
   window.matchMedia = ((query: string) =>
     ({
       addEventListener: () => {},
@@ -138,8 +125,6 @@ function drawnAgainStubs(holds: "agents" | "inbox"): PromiseWithResolvers<void> 
   const code = Promise.withResolvers<void>();
   stubs = [
     ...stubReads(),
-    // The Inbox's code, which the shell loads on demand (`route-data.ts`), held back for as long
-    // as the row needs the page it is leaving to stand hidden under the shell's fallback.
     spyOn(ROUTE_LOADERS, holds).mockImplementation(async () => {
       await code.promise;
       return () => null;
@@ -184,7 +169,6 @@ test("the issue page drawn again after the shell's fallback opens on a row again
       timeout: 5_000,
     });
 
-    // A key of the reader's ends the opening they are in, as `Shift+S` does in the browser row.
     await userEvent.setup({ document }).keyboard("{Shift>}S{/Shift}");
 
     await act(async () => steer.navigate?.("/"));
@@ -239,7 +223,6 @@ test("the page drawn again at an address lands that row again, not the first", a
     const tree = column.querySelector('[role="tree"]');
     expect(tree, "the page drew no outline").not.toBeNull();
     await act(nextFrame);
-    // The address names the SECOND row, so a placing that opens on the first one fails here.
     await waitFor(() => expect(focusedRow(), "the address took no row").toBe(second.id), {
       timeout: 5_000,
     });

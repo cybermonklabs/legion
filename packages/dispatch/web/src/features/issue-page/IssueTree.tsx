@@ -388,8 +388,6 @@ export function IssueTree({
     setWanted(undefined);
     if (wanted.mayFocus?.() === false) return;
     const row = body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted.id));
-    // A focus made for a following is the following's own, which its watch does not take for a
-    // move of the reader's.
     if (row !== null && row !== undefined) focusForFollowing(wanted.following, row);
   }, [wanted]);
 
@@ -537,7 +535,6 @@ export function IssueTree({
   const opening = useRef<{
     done: boolean;
     failed?: boolean;
-    /** The page's main element, where the shell landed the focus as the reader arrived. */
     from?: HTMLElement;
     landing?: { readonly from: Element | null; readonly signal: AbortSignal };
     lost?: boolean;
@@ -546,13 +543,6 @@ export function IssueTree({
     question?: string;
     row?: HTMLElement;
   }>({ done: false });
-  // The page opens again where the reader arrives at it again while it stays mounted, and only
-  // there: a redraw with no navigation leaves the focus where the reader put it. A navigation the
-  // tree is drawn under is a new following. The shell draws one Suspense fallback while a route's
-  // code loads (`app.tsx`), which hides this page instead of taking it away, and draws the same
-  // tree again where the reader comes back before that code arrives: that tree sees the following
-  // it had, so the arrival it reads is the shell's own landing on main, in the commit that draws it
-  // again, before any act of the reader's.
   const arrivedFor = useRef(following);
   const pageShown = useRef(false);
   const drawnAgain = useRef<AbortController | undefined>(undefined);
@@ -578,8 +568,6 @@ export function IssueTree({
   useEffect(() => {
     if (arrivedFor.current === following) return;
     arrivedFor.current = following;
-    // Only where the focus sits on what holds the outline: a reader on a control of their own, or
-    // on a row, keeps it.
     if (!pageShown.current || focusOnDocument() || !focusIsLoose(body.current)) return;
     arrive(undefined);
   }, [arrive, following]);
@@ -593,9 +581,6 @@ export function IssueTree({
       again.abort();
       arrive(main);
     }, listening.signal);
-    // After the shell has handed the opening's focus to main, a blur of main is the reader's: it
-    // ends the opening, and main's focus taken back after it does not begin it again. A switch to
-    // another window blurs main too, and leaves it the document's focus.
     document.addEventListener(
       "focusout",
       (event) => {
@@ -691,8 +676,6 @@ export function IssueTree({
       const openedOn = held.question !== undefined;
       held.question = question;
       if (questionRow === null || questionRow === undefined) {
-        // The question's row is drawn by a later render, and its focus by an effect after that:
-        // the reader may act, or the following end, in between, so the queued focus asks again.
         const following = addressActs?.current?.signal;
         const stillOpening = (): boolean => {
           if (held.done) return false;
@@ -744,8 +727,6 @@ export function IssueTree({
     const frame = requestAnimationFrame(() => {
       held.next = undefined;
       if (held.done || !row.isConnected) return;
-      // A control that took the focus and let it go leaves the page's focus on nobody, which
-      // reads as free; the following's own watch is what says the reader has been somewhere.
       if (following?.aborted === true) {
         held.done = true;
         return;
@@ -1037,8 +1018,6 @@ export function landOnRow(
     const now = document.activeElement;
     if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
     focusForFollowing(acts, row, { preventScroll: true });
-    // Placing the focus can run a handler that takes it elsewhere and gives it up again, which
-    // ends the following. Nothing of this landing's may scroll the reader after that.
     if (acts?.aborted === true || !row.contains(document.activeElement)) return;
     landed?.();
     bringOnScreen(row);

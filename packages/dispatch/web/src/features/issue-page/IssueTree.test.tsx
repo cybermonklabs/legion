@@ -84,7 +84,7 @@ import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtur
 import { DocumentAdmissionProvider } from "./document-admission";
 import { DocumentStage, DocumentStages } from "./document-stage";
 import { type FocusedNode, FocusedNodeProvider, useFocusedNode } from "./focused-node";
-import { IssueTree, ZOOMED_TREE_QUERY } from "./IssueTree";
+import { IssueTree, landOnRow, ZOOMED_TREE_QUERY } from "./IssueTree";
 import {
   CLEARANCE,
   FOOT_BOX_ATTRIBUTE,
@@ -412,8 +412,6 @@ interface PageHold {
   writer?: OutlineWriter;
 }
 
-/** Hands the tree the issue page's own watch of the reader's acts for the following, as the
- *  page's body slot does. */
 function FollowedTree({ children }: { children: (acts: PageActs) => ReactNode }): ReactNode {
   return children(useFollowingReaderActs());
 }
@@ -426,8 +424,6 @@ function PageBody({
   following = false,
   held,
 }: {
-  /** Called at each commit of the outline, after its rows are drawn and before any of its passive
-   *  effects run: the moment between a focus the outline queues and the effect that places it. */
   committed?: () => void;
   drawn: TreeNode;
   following?: boolean;
@@ -490,7 +486,6 @@ function renderPageTree(
   }: {
     readonly comments?: readonly Comment[];
     readonly committed?: () => void;
-    /** Whether the tree is handed the page's watch of the reader's acts for the following. */
     readonly following?: boolean;
     readonly messages?: readonly MessageRead[];
   } = {}
@@ -531,7 +526,6 @@ function renderPageTree(
     focusBranch: (next: boolean) => act(async () => held.focusBranch?.(next)),
     land: (under: string, to: Landing["to"] = "newest", mayFocus?: () => boolean) =>
       act(async () => held.writer?.land({ mayFocus, to, under: { id: under, kind: "comment" } })),
-    /** Whether the page's watch of the reader's acts has ended, as a move of the reader's ends it. */
     readerMoved: () => held.acts?.current?.signal.aborted,
     redraw: (drawn: TreeNode) => view.rerender(draw(drawn)),
     show: (shown: boolean) => act(async () => held.show?.(shown)),
@@ -6569,10 +6563,6 @@ test("a focus a script puts on a control before the question's landing frame sta
   }
 });
 
-/** The question the page opens on, answered or not, in a thread: as an issue's own row, or one
- *  level deeper under an older thread that a later read draws around it. Answered and nested, it
- *  sits in a branch the outline draws closed, so only the opening that held it opens that branch
- *  again (`unfoldTo`), and the question's row takes the focus from a queued focus after that. */
 function questionThread(open: boolean): TreeNode {
   return node({
     children: [
@@ -6644,9 +6634,6 @@ test("a question the opening opens a closed branch for again takes no focus once
       node({ children: [questionThread(true)], id: KEY, type: "issue" }),
       "alice",
       {
-        // The commit that draws the opened branch's question comes before the effect that focuses
-        // it. The reader goes to a control of their own and lets it go again in that gap: the focus
-        // is nobody's after it, which the opening alone would read as free.
         committed: () => {
           const container = reader.container;
           if (!reader.armed || reader.acted || container === undefined) return;
@@ -6702,8 +6689,6 @@ test("the first row's queued placement gives way to a reader who took the focus 
       frames.asked().length,
       "the opening queued no placement for its first row"
     ).toBeGreaterThan(0);
-    // While that placement waits for its frame, the reader takes the focus to a control of their
-    // own and lets it go: the focus is nobody's again when the frame comes.
     await act(async () => control.focus());
     await act(async () => control.blur());
     expect(document.activeElement, "the reader's blur left the focus somewhere").toBe(
@@ -8685,8 +8670,6 @@ test("a folded question the page opens on is held and taken back under the page'
   }
 });
 
-/** Stands for a part of the page whose code or data is still out: while `hold` holds a promise it
- *  suspends, so the boundary around the page draws its fallback and hides the page. */
 function Suspending({ hold }: { hold: { pending?: Promise<void>; set?: () => void } }): null {
   const [, set] = useState(0);
   hold.set = () => set((count) => count + 1);
@@ -8694,8 +8677,6 @@ function Suspending({ hold }: { hold: { pending?: Promise<void>; set?: () => voi
   return null;
 }
 
-/** The shell's main element, which lands the focus on itself at a change of page from an effect of
- *  its own, after the effects of the page it holds, as `app.tsx` does. */
 function ShellMain({
   children,
   landing,
@@ -8716,10 +8697,6 @@ function ShellMain({
   );
 }
 
-/** The addressed body inside the shell's main element and one Suspense boundary, as the shell
- *  draws it (`app.tsx`): `hide` hides the page under the fallback, and `reveal` draws it again,
- *  with the shell's landing on main in the same commit where the page drawn again is the reader's
- *  arrival from another page, and with none where nothing was navigated. */
 function renderBodyUnderFallback(path: string, comments: readonly Comment[] | undefined) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -8753,6 +8730,7 @@ function renderBodyUnderFallback(path: string, comments: readonly Comment[] | un
   );
   const main = view.getByTestId("page-main");
   return {
+    client,
     hide: () =>
       act(async () => {
         const pending = Promise.withResolvers<void>();
@@ -8805,10 +8783,7 @@ test("a page hidden and drawn again where the shell lands the reader on main ope
     const page = renderBodyUnderFallback(`/issues/${KEY}/conversation`, TWO_THREADS);
     const { main } = page;
     await waitFor(() => expect(focusedRow(main), "the page opened on no row").toBe("head-a"));
-    // The browser drops the focus of what it hides; where the reader went away, the shell landed
-    // the focus on main already, so its landing at the reader's return moves no focus.
     for (const left of ["nobody", "main"] as const) {
-      // The reader's key ends the opening they are in, as `Shift+S` does in the browser row.
       await user.keyboard("{Shift}");
       await page.hide();
       act(() =>
@@ -8873,6 +8848,35 @@ test("the shell's landing on main for a page drawn again gives way to a blur, no
   } finally {
     frames?.restore();
     page.view.unmount();
+    names.mockRestore();
+  }
+});
+
+test("a read that draws the outline again while the focus is on main opens nothing, whether the reader acted or not", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  try {
+    for (const before of ["no act", "a key"] as const) {
+      const page = renderBodyUnderFallback(`/issues/${KEY}/conversation`, TWO_THREADS);
+      const { main } = page;
+      await waitFor(() => expect(focusedRow(main), "the page opened on no row").toBe("head-a"));
+      if (before === "a key") await user.keyboard("{Shift}");
+      act(() => main.focus());
+
+      const later = readComment("head-c", 9);
+      await act(async () => page.client.setQueryData(["comments", KEY], [...TWO_THREADS, later]));
+      await waitFor(() =>
+        expect(rowsFor(main, later.id).length, "the read drew no row of its own").toBe(1)
+      );
+      await framesPass();
+      expect(
+        document.activeElement,
+        `a read drawn after ${before}, with the focus on main, took the focus from main`
+      ).toBe(main);
+      page.view.unmount();
+    }
+  } finally {
     names.mockRestore();
   }
 });
@@ -9682,6 +9686,98 @@ test("a failed asks read draws its line over the tree and opens the page on its 
     asks.mockRestore();
     messages.mockRestore();
     names.mockRestore();
+  }
+});
+
+test("the page's landing on a failed read's Retry gives way to a reader who took the focus and let it go before its frame", async () => {
+  setViewport(1440);
+  const { control } = controlOutside();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const asks = spyOn(api, "listIssueAsks").mockRejectedValue(serverDown());
+  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
+  let frames: ReturnType<typeof framesByHand> | undefined;
+  try {
+    frames = framesByHand();
+    const { view } = renderAddressedBody(
+      `/issues/${KEY}/conversation`,
+      TWO_THREADS,
+      StageSlot,
+      undefined,
+      [["asks", KEY]]
+    );
+    const { retry } = await failedLines(view.container, 1, "asks");
+    expect(document.activeElement, "the Retry took the focus before its frame").not.toBe(retry);
+
+    await act(async () => control.focus());
+    await act(async () => control.blur());
+    expect(document.activeElement, "the reader's blur left the focus somewhere").toBe(
+      document.body
+    );
+
+    await frames.run();
+    await frames.run();
+    expect(
+      document.activeElement === retry,
+      "the Retry took the focus the reader had taken and let go"
+    ).toBe(false);
+  } finally {
+    frames?.restore();
+    asks.mockRestore();
+    messages.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test("a landing whose focus runs a handler that ends the following, or takes the focus away, brings nothing on screen and holds nothing after it", async () => {
+  const frames = framesByHand();
+  const away = document.createElement("button");
+  document.body.append(away);
+  try {
+    for (const handler of ["does nothing", "ends the following", "takes the focus away"] as const) {
+      const box = document.createElement("aside");
+      box.setAttribute(DETAILS_ATTRIBUTE, "");
+      const row = document.createElement("div");
+      row.tabIndex = -1;
+      box.append(row);
+      document.body.append(box);
+      let scrolls = 0;
+      row.scrollIntoView = () => {
+        scrolls += 1;
+      };
+      const following = new AbortController();
+      row.addEventListener(
+        "focus",
+        () => {
+          if (handler === "ends the following") following.abort();
+          if (handler === "takes the focus away") {
+            away.focus();
+            away.blur();
+          }
+        },
+        { once: true }
+      );
+      let landed = 0;
+      const held: { current: AbortController | undefined } = { current: undefined };
+      const landing = landOnRow(
+        row,
+        held,
+        () => {
+          landed += 1;
+        },
+        following.signal
+      );
+      await frames.run();
+      const placed = handler === "does nothing";
+      expect(
+        { held: held.current !== landing, landed, scrolls },
+        `a landing whose focus handler ${handler}`
+      ).toEqual({ held: placed, landed: placed ? 1 : 0, scrolls: placed ? 1 : 0 });
+      held.current?.abort();
+      box.remove();
+    }
+  } finally {
+    frames.restore();
+    away.remove();
   }
 });
 
