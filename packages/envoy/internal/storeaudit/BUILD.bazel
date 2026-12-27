@@ -35,7 +35,7 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/dispatch:dispatch_audited",
         "//packages/envoy/cmd/dispatch:dispatch_storeaudit_source",
-        "//packages/envoy/cmd/listener:listener_audited",
+        "//packages/envoy/cmd/listener:listener_audited_original",
         "//packages/envoy/cmd/listener:listener_storeaudit_source",
         "//packages/envoy/internal/siterecord",
         "//packages/envoy/internal/storeaudit/indexgen",
@@ -74,7 +74,7 @@ generated_sources(
     name = "store_site_generation",
     original = [
         "//packages/envoy/cmd/dispatch:dispatch_audited",
-        "//packages/envoy/cmd/listener:listener_audited",
+        "//packages/envoy/cmd/listener:listener_audited_original",
     ],
     roots = [
         "github.com/sjawhar/envoy/cmd/dispatch",
