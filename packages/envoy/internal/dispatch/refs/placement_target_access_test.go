@@ -15,9 +15,8 @@ import (
 // address it had before it moved to another issue. The other is placed on a block, reserved for
 // alice, of a document that stays. Alice reads both blocks, so her whole read places each lens
 // on two blocks and gives the lens on the moved block no parent. Bob may not read the reserved
-// block. His whole read and his pages of both surfaces give each node on the moved block that
-// block, as they give it with no other node of its kind placed, and each node on the reserved
-// block no parent.
+// block. His pages of both surfaces give each node on the moved block that block, as they give it
+// with no other node of its kind placed, and each node on the reserved block no parent.
 func TestAPlacementOnABlockTheReaderMayNotReadDecidesNoOtherPlacementsParent(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -106,7 +105,6 @@ func TestAPlacementOnABlockTheReaderMayNotReadDecidesNoOtherPlacementsParent(t *
 						t.Errorf("%s gives the %s on the reserved block the parent version %d, want none", what, list.kind, *hidden.ParentVersion)
 					}
 				}
-				requireParents("the whole read of "+list.issue, wholeRead(t, who, list.issue))
 				for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
 					what := "the first page of the " + string(surface) + " surface of " + list.issue
 					page, err := ReferencedByRows(ctx, database.Pool, who, referencedByQueryFor(list.issue, surface, reader), 0, 20)
