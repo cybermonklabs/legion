@@ -326,7 +326,7 @@ func TestAnUnsubscribeFencesARegistrationHeldBehindItWhateverTheRecordAndItsCopy
 			}
 			before := put(record)
 			if hold != nil {
-				waitClosed(t, hold.reached, "the watcher to reach the record's write")
+				testwait.Receive(t, "the watcher to reach the record's write", hold.reached)
 			} else {
 				copied(record)
 			}
@@ -349,7 +349,7 @@ func TestAnUnsubscribeFencesARegistrationHeldBehindItWhateverTheRecordAndItsCopy
 			if row.copy == copyCatchesUp {
 				catchUp := func() {
 					hold.open()
-					waitClosed(t, hold.done, "the copy to take the record")
+					testwait.Receive(t, "the copy to take the record", hold.done)
 				}
 				reads.before.Store(&catchUp)
 			}

@@ -27,7 +27,9 @@ import {
 const SESSION_STATE_GUIDE =
   `By default, a session is \`live\` for ${SESSION_LIVE_WINDOW_MS / 60_000} minutes after \`last_seen\`, its last registration. ` +
   "It is then `unresponsive` through one hour after `last_seen`. " +
-  `It is \`gone\` after more than an hour or if it has no registration. ${UNRESPONSIVE_RULE}`;
+  "It is `gone` after more than an hour or if it has no registration. " +
+  "The listener can return `unresponsive` past that hour if the session's plugin answers its probe. " +
+  `Use the listener's returned \`state\`, not your own age calculation from \`last_seen\`. ${UNRESPONSIVE_RULE}`;
 
 const DELIVERY_CONTRACT =
   "Ignore repeated deliveries only when they share a known `id`. Use `at` for freshness, not to order deliveries across topics.";
