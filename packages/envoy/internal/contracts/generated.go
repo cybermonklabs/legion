@@ -150,6 +150,29 @@ const StoreUnconfirmedCause = "The listener sent the message but could not confi
 // string the dashboard keys its retry wording on cannot drift apart.
 const KeptForwardUnconfirmedCause = "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered."
 
+// RoleSendUnconfirmedCause is what a send to a role records when Envoy's role service did not say
+// what became of it (maybe_stored). Generated from ROLE_SEND_UNCONFIRMED_CAUSE in
+// packages/contracts so the string Dispatch writes and the string the dashboard keys its retry
+// wording on cannot drift apart.
+const RoleSendUnconfirmedCause = "Envoy did not confirm that it took the message for the role; the message may already have been delivered."
+
+// RoleSendUnreadCause is what a send to a role records when Envoy's role service ended it because no
+// session confirmed the message in time. Generated from ROLE_SEND_UNREAD_CAUSE in
+// packages/contracts so the string Dispatch writes and the string the dashboard keys its retry
+// wording on cannot drift apart.
+const RoleSendUnreadCause = "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered."
+
+// PossiblyDeliveredCauses are the causes whose send may already have reached the recipient.
+// Generated from POSSIBLY_DELIVERED_CAUSES in packages/contracts, so Dispatch and the dashboard
+// hold one list.
+var PossiblyDeliveredCauses = []string{
+	"The listener didn't answer within the send window; the message may already have been delivered.",
+	"The listener sent the message but could not confirm it was stored; the message may already have been delivered.",
+	"The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.",
+	"Envoy did not confirm that it took the message for the role; the message may already have been delivered.",
+	"Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered.",
+}
+
 // MaxBroadcastRecipients is the most sessions one broadcast sends to. Generated from
 // MAX_BROADCAST_RECIPIENTS in packages/contracts so the server's limit and the dashboard's
 // cannot drift apart.
