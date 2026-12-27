@@ -42,7 +42,7 @@ _OBSERVATION_DEFS = {
     for name, defs in _OBSERVATION_DEFS.items()
 ]
 
-_LISTENER = "//packages/envoy/cmd/listener:listener_test_default"
+_LISTENER = "//packages/envoy/cmd/listener:listener_test_plain"
 
 _ENVOY_TEST_BINARIES = json.encode([
     {

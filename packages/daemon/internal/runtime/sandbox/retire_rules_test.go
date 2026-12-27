@@ -234,7 +234,7 @@ func checkProjectRulesRetirementHTTP(t *testing.T, apply bool, change func(*unst
 	if err != nil {
 		t.Fatal(err)
 	}
-	kube := kubefake.NewClientset()
+	kube := kubefake.NewSimpleClientset()
 	ctx := testwait.Context(t)
 	if err := r.startInformers(ctx, runtimeClients{
 		informers: kubeClients{dyn: newDynamic(t, seen), kube: kube},
@@ -354,7 +354,7 @@ func TestReconcileOrphansRedactsProjectRulesRetirementHTTPDiagnostics(t *testing
 			}
 			ctx := testwait.Context(t)
 			if err := r.startInformers(ctx, runtimeClients{
-				informers: kubeClients{dyn: newDynamic(t, held), kube: kubefake.NewClientset()},
+				informers: kubeClients{dyn: newDynamic(t, held), kube: kubefake.NewSimpleClientset()},
 				requests:  requests,
 			}); err != nil {
 				t.Fatal(err)

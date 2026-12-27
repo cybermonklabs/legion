@@ -57,6 +57,15 @@ class FixtureLabelsTest(unittest.TestCase):
              "LEGION_TEST_FIXTURE_DAEMON": [(DAEMON,)]},
         )
 
+    def test_a_shell_binary_does_not_declare_fixtures(self):
+        graph = fixtures.RuleGraph([
+            rule(f"{CLI}:helper", "sh_binary",
+                 {"LEGION_TEST_FIXTURE_HELPER": "$(rlocationpath :helper_fixture)"},
+                 [f"{CLI}:helper_fixture"]),
+        ])
+        catalogs, _ = fixtures.fixture_labels(graph, {CLI}, [])
+        self.assertEqual(dict(catalogs), {})
+
     def test_each_spelling_of_a_main_repository_label_matches_data(self):
         for spelling in ("//packages/daemon/cmd/legiond", "@//packages/daemon/cmd/legiond",
                          "@@//packages/daemon/cmd/legiond", DAEMON, f"@@{DAEMON}"):
