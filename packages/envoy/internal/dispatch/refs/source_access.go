@@ -113,9 +113,7 @@ func placedBlockReadable(id, seen string, viewer func() string) string {
 			(select bool_or(` + documentReadable("source_document", seen, viewer) + `) from document_blocks source_block
 				join artifacts source_document on source_document.id = source_block.artifact_id
 				where ` + blockHeldAt("source_block", id) + `),
-			(select ` + documentReadable("named_document", seen, viewer) + ` from artifacts named_document
-				where named_document.ref_key = split_part(` + id + `, '#', 1)),
-			true)
+			false)
 		or exists (select 1 from artifacts named_document
 			where named_document.ref_key = split_part(` + id + `, '#', 1)
 				and ` + documentReadable("named_document", seen, viewer) + `
