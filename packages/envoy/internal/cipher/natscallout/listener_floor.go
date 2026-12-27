@@ -16,14 +16,13 @@ const (
 )
 
 func listenerProtocolRefusal(kind config.NATSServiceKind, name string) *Refusal {
-	version, found, err := bus.ParseListenerProtocol(name)
 	switch kind {
 	case config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener:
-		if err != nil || !found || version < bus.ListenerProtocolFloor {
+		if !bus.AtListenerProtocolFloor(name) {
 			return refuse(LabelListenerProtocolFloor, "listener protocol floor: connection must name "+bus.ListenerProtocolMarker(bus.ListenerProtocolFloor)+" or newer")
 		}
 	default:
-		if err == nil && found && version < bus.ListenerProtocolFloor {
+		if version, found, err := bus.ParseListenerProtocol(name); err == nil && found && version < bus.ListenerProtocolFloor {
 			return refuse(LabelNonListenerProtocolFloor, "non-listener protocol floor: connection names a marker below "+bus.ListenerProtocolMarker(bus.ListenerProtocolFloor))
 		}
 	}

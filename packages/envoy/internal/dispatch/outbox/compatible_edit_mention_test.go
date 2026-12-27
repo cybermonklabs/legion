@@ -11,13 +11,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -304,6 +304,15 @@ func TestCompatibleEditMentionRefusedLeavesTheCopiesInOrder(t *testing.T) {
 			intent := rig.intent(t, model.IntentPostComment, post, row.target, 1)
 			release := rig.listener.hold(t, intent.DedupeID)
 			ctx := testwait.Context(t)
+			rig.published.setNote(func(string, contracts.Envelope) string {
+				var state string
+				if err := rig.database.Pool.QueryRow(t.Context(), `
+					select state from comment_deliveries where comment_id = $1 and target = $2
+				`, post, row.target).Scan(&state); err != nil {
+					return "unread: " + err.Error()
+				}
+				return state
+			})
 			scanned := make(chan struct{}, 1)
 			go func() {
 				rig.box.scan(ctx, unfenced{})
@@ -314,6 +323,12 @@ func TestCompatibleEditMentionRefusedLeavesTheCopiesInOrder(t *testing.T) {
 				return sends, len(sends) == 1 && sends[0].answered == sendHeld
 			})
 			second := rig.edit(t, post, row.body+" Corrected.")
+			beside := createdID(t, "a comment on a document", dispatchAs(t, rig.handler, http.MethodPost,
+				"/api/v1/artifacts/"+projectDocument(t, rig.relayRig)+"/comments", untargeted("A comment beside the issue.")))
+			rig.box.signal()
+			waitFor(t, "a batch beside the held mention to publish the document's comment", func() bool {
+				return publishedAt(t, rig.database, eventOfPost(t, rig.database, "comment.created", beside)) != nil
+			})
 			if got := rig.handedSince(compatibleClaimant, before); len(got) != 0 {
 				t.Errorf("S was handed %v while its mention was pending, want nothing", got)
 			}
@@ -325,6 +340,11 @@ func TestCompatibleEditMentionRefusedLeavesTheCopiesInOrder(t *testing.T) {
 
 			if got := rig.intent(t, model.IntentPostComment, post, row.target, 1); got.State != model.IntentFailed {
 				t.Errorf("the refused mention's intent = %+v, want failed", got)
+			}
+			for _, copied := range rig.listener.lanes.of(compatibleClaimant)[before:] {
+				if copied.note != model.DeliveryStateFailed {
+					t.Errorf("S was handed %s while its mention read %q, want each copy after the refusal", copied.what, copied.note)
+				}
 			}
 			want := []string{envelopeKey(first), envelopeKey(second)}
 			if got := rig.handedSince(compatibleClaimant, before); !slices.Equal(got, want) {
@@ -340,14 +360,79 @@ func TestCompatibleEditMentionRefusedLeavesTheCopiesInOrder(t *testing.T) {
 	}
 }
 
+func TestCompatibleRoleMentionOfAnEditLeavesTheClaimantItsCopy(t *testing.T) {
+	t.Parallel()
+	const taker = "s-taker"
+	for _, row := range []struct {
+		name           string
+		change         func(*standInListener)
+		state, session string
+		taken          bool
+	}{
+		{name: "refused before its attempt names a session", state: model.DeliveryStateFailed, session: sqlNull,
+			change: func(l *standInListener) { l.refuseRoleLookup(unheldRole) }},
+		{name: "sent to the session that took the role after the edit", state: model.DeliveryStateSent, session: taker, taken: true,
+			change: func(l *standInListener) { l.moveRole(unheldRole, taker) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCompatibleRig(t, map[string]string{compatibleClaimant: answersStored, taker: answersStored},
+				map[string]string{unheldRole: compatibleClaimant})
+			post := rig.moved(t, untargeted("The message before the move."))[0]
+			before := len(rig.listener.lanes.of(compatibleClaimant))
+			edit := rig.edit(t, post, mentionOfTheRole)
+			row.change(rig.listener)
+			rig.scan(t)
+			rig.scan(t)
+
+			attempt := commentAttempt(t, rig.database, post, "role:"+unheldRole, 1)
+			if attempt.state != row.state || columnText(attempt.sessionID) != row.session {
+				t.Errorf("the mention's attempt reads %s at the session %s, want %s at %s",
+					attempt.state, columnText(attempt.sessionID), row.state, row.session)
+			}
+			var taken []string
+			if row.taken {
+				taken = []string{sendOf(rig.intent(t, model.IntentPostComment, post, "role:"+unheldRole, 1).DedupeID)}
+			}
+			if got := rig.handedSince(taker, 0); !slices.Equal(got, taken) {
+				t.Errorf("T was handed %v, want %v", got, taken)
+			}
+			if got, want := rig.handedSince(compatibleClaimant, before), []string{envelopeKey(edit)}; !slices.Equal(got, want) {
+				t.Errorf("S was handed %v, want the edit's copy once, %v", got, want)
+			}
+		})
+	}
+}
+
+func claimedOnceKept(publisher Publisher, claim func()) *takenKeeps {
+	return &takenKeeps{Publisher: publisher, takers: []func(func() <-chan error) <-chan error{
+		func(publish func() <-chan error) <-chan error {
+			stored, answer := publish(), make(chan error, 1)
+			go func() {
+				err := <-stored
+				claim()
+				answer <- err
+			}()
+			return answer
+		},
+	}}
+}
+
 func TestCompatibleEditMentionRefusedLeavesTheCopyKeptForItsRole(t *testing.T) {
 	t.Parallel()
+	hub := newRoleRig(t)
 	rig := newCompatibleRig(t, nil, nil)
 	laterExec(t, rig.database, "the issue, routed to the role and claimed by nobody",
 		`update issues set route = $2, claimed_by = null, claimed_at = null where key = $1`, relayIssue, "role:"+unheldRole)
 	post := rig.moved(t, untargeted("The message before the move."))[0]
 	rig.listener.refuseKeeps(unheldRole, true)
-	kept := len(rig.copies.keeps())
+	received, claimed := hub.receiver(t, compatibleClaimant), make(chan error, 1)
+	deps, onHub := rig.deps(t), hub.deps()
+	deps.RoleClaims, deps.Sessions, deps.KeptLanes = onHub.RoleClaims, onHub.Sessions, onHub.KeptLanes
+	deps.Publisher = claimedOnceKept(hub.client, func() {
+		claimed <- hub.claimUnder(unheldRole, compatibleClaimant, session.SessionEntry{SelfSubscribed: true})
+	})
+	rig.box = holding(t, deps)
 	edit := rig.edit(t, post, mentionOfTheRole)
 	rig.scan(t)
 	rig.scan(t)
@@ -355,12 +440,21 @@ func TestCompatibleEditMentionRefusedLeavesTheCopyKeptForItsRole(t *testing.T) {
 	if got := rig.intent(t, model.IntentPostComment, post, "role:"+unheldRole, 1); got.State != model.IntentFailed {
 		t.Fatalf("the refused mention's intent = %+v, want failed", got)
 	}
-	keeps := rig.copies.keeps()[kept:]
-	if len(keeps) != 1 || keeps[0].subject != bus.KeptRoleSubject(unheldRole) || keeps[0].item.EventID != envelopeKey(edit) {
-		t.Fatalf("the outbox kept %+v, want the edit's copy once on the role's lane", keeps)
+	keeps := keptCopies(t, hub.client, unheldRole)
+	if len(keeps) != 1 || keeps[0].EventID != envelopeKey(edit) {
+		t.Fatalf("the role's lane holds %v, want the edit's copy once, %s", eventIDs(keeps), envelopeKey(edit))
 	}
-	if sends, listed := copySends(t, keeps[0].item); !listed || len(sends) != 0 {
-		t.Errorf("the kept copy names %+v (listed %t), want an empty list", sends, listed)
+	if err := testwait.Receive(t, "S's claim of the role, once the copy was kept", claimed); err != nil {
+		t.Fatalf("S's claim of the role: %v", err)
+	}
+	handed := received.receivedNow(t, hub.client)
+	if len(handed) != 1 || handed[0].EventID != envelopeKey(edit) {
+		t.Fatalf("S was handed %v once it held the role, want the kept copy once, %s", eventIDs(handed), envelopeKey(edit))
+	}
+	for where, copied := range map[string]contracts.Envelope{"kept on the role's lane": keeps[0], "handed to S": handed[0]} {
+		if sends, listed := copySends(t, copied); !listed || len(sends) != 0 {
+			t.Errorf("the copy %s names %+v (listed %t), want an empty list", where, sends, listed)
+		}
 	}
 }
 
@@ -766,5 +860,97 @@ func TestCompatibleDeleteEndsAnEditMentionBeforeTheRelay(t *testing.T) {
 				t.Errorf("S was handed %v, want nothing of the deleted mention", got)
 			}
 		})
+	}
+}
+
+type framePlace struct {
+	Project    string `json:"project"`
+	ProjectKey string `json:"project_key"`
+	IssueKey   string `json:"issue_key"`
+	ArtifactID string `json:"artifact_id"`
+	Slug       string `json:"artifact_slug"`
+}
+
+func requireBuiltFrame(t *testing.T, send standInSend, event, payload framePlace) {
+	t.Helper()
+	var frame struct {
+		Event struct {
+			framePlace
+			Payload struct {
+				framePlace
+				Deliveries json.RawMessage `json:"deliveries"`
+			} `json:"payload"`
+		} `json:"event"`
+	}
+	if err := json.Unmarshal([]byte(send.frame), &frame); err != nil {
+		t.Fatalf("decode the frame of %v: %v", send, err)
+	}
+	if frame.Event.framePlace != event || frame.Event.Payload.framePlace != payload {
+		t.Errorf("the frame names %+v on its event and %+v on its payload, want %+v and %+v",
+			frame.Event.framePlace, frame.Event.Payload.framePlace, event, payload)
+	}
+	if got := string(frame.Event.Payload.Deliveries); got != "[]" {
+		t.Errorf("the frame of attempt %d has the deliveries %s, want an empty list", send.attempt, got)
+	}
+}
+
+func TestCompatibleEditMentionOfAnAnswerIsSentAsItsComment(t *testing.T) {
+	t.Parallel()
+	const answerer, added = "s-answerer", "s-added"
+	const addedTarget = "session:" + added
+	for _, onDocument := range []bool{false, true} {
+		for _, refused := range []bool{false, true} {
+			t.Run(fmt.Sprintf("on a document %t, the first send refused %t", onDocument, refused), func(t *testing.T) {
+				t.Parallel()
+				rig := newCompatibleRig(t, map[string]string{answerer: answersStored, added: answersStored}, nil)
+				storetest.ArmRelease1Mapping(t, rig.database)
+				comments := "/api/v1/issues/" + relayIssue + "/comments"
+				event, payload := framePlace{Project: "TT", IssueKey: relayIssue}, framePlace{IssueKey: relayIssue}
+				if onDocument {
+					document := projectDocument(t, rig.relayRig)
+					comments = "/api/v1/artifacts/" + document + "/comments"
+					event = framePlace{Project: "TT", ArtifactID: document}
+					payload = framePlace{ProjectKey: "TT", ArtifactID: document,
+						Slug: laterString(t, rig.database, "the document's slug", `select slug from artifacts where id = $1`, document)}
+				}
+				answer := answeredMention(t, rig.relayRig, comments, answerer)
+				edit := rig.edited(t, answer, rig.asSession(t, answerer, http.MethodPatch, "/api/v1/comments/"+answer,
+					map[string]any{"body": "Step one is right. [T](dispatch://agent/" + added + ") wrote it."}))
+				key := rig.intent(t, model.IntentPostComment, answer, addedTarget, 1).DedupeID
+				marks := []wantedMark{{post: answer, target: addedTarget, mode: "steer", attempt: 1, firstEvent: edit}}
+				if refused {
+					rig.listener.answer(added, answersModeRefused)
+					rig.scan(t)
+					if first := commentAttempt(t, rig.database, answer, addedTarget, 1); first.state != model.DeliveryStateFailed || first.failure == nil {
+						t.Fatalf("the refused attempt reads %s with the error %s, want failed with the listener's", first.state, columnText(first.failure))
+					}
+					rig.listener.answer(added, answersStored)
+					rig.retry(t, "comments", answer, map[string]any{"target": addedTarget, "delivery": "aside"})
+					rig.scan(t)
+					marks = append(marks, wantedMark{post: answer, target: addedTarget, mode: "aside", attempt: 2, firstEvent: edit, retry: true})
+				}
+				later := mentionOn(t, rig.relayRig, comments, "And step two?", added)
+				rig.scan(t)
+				rig.scan(t)
+
+				want := []string{sendOf(key), sendOf(rig.intent(t, model.IntentPostComment, later, addedTarget, 1).DedupeID)}
+				if got := rig.handedSince(added, 0); !slices.Equal(got, want) {
+					t.Errorf("T was handed %v, want the edit's mention once and then the later one, %v", got, want)
+				}
+				sends := rig.listener.sendsUnder(key)
+				if len(sends) != len(marks) {
+					t.Fatalf("the listener took %v, want %d sends of the edit's mention", sends, len(marks))
+				}
+				for index, send := range sends {
+					rig.requireMarkedFrame(t, send, marks[index])
+					requireBuiltFrame(t, send, event, payload)
+				}
+				for post, attempt := range map[string]int{answer: len(marks), later: 1} {
+					if got := commentAttempt(t, rig.database, post, addedTarget, attempt); got.state != model.DeliveryStateSent {
+						t.Errorf("attempt %d of %s reads %s, want sent", attempt, post, got.state)
+					}
+				}
+			})
+		}
 	}
 }

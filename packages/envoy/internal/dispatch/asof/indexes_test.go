@@ -312,13 +312,13 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 				},
 				{
 					name:      "a comment's history rows",
-					statement: `select ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + ` from comments p where p.id = $1`,
+					statement: `select ` + asof.Schema{}.CommentHistoryRowsAtCut(cut.Literal()) + ` from comments p where p.id = $1`,
 					arguments: []any{post},
 					indexes:   []string{"events_comment_state"},
 				},
 				{
 					name:      "a message's history rows",
-					statement: `select ` + asof.MessageHistoryRowsAtCut(cut.Literal()) + ` from messages p where p.id = $1`,
+					statement: `select ` + asof.Schema{}.MessageHistoryRowsAtCut(cut.Literal()) + ` from messages p where p.id = $1`,
 					arguments: []any{post},
 					indexes:   []string{"events_message_state"},
 				},

@@ -143,6 +143,9 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{`natsMemory "256Mi" must be at least 320Mi`}},
 		{"a natsMemory above Autopilot's ceiling", func(a *A) { a.NatsCpu, a.NatsMemory = str("20"), str("110Gi") }, "natsMemory",
 			[]string{`natsMemory "110Gi" must be at most 112448Mi`}},
+		{"a natsMemory that the floor census's reader takes past Autopilot's ceiling", func(a *A) {
+			a.NatsCpu, a.NatsMemory, a.FloorCensus = str("20"), str("112448Mi"), floorCensus()
+		}, "natsMemory", []string{`natsMemory "112448Mi" must be at most 112384Mi`, "the floor census's reader's 64Mi"}},
 		{"too little memory per CPU", func(a *A) { a.NatsCpu, a.NatsMemory = str("4"), str("2Gi") }, "natsMemory",
 			[]string{`natsCpu "4" and natsMemory "2Gi"`, "between 1 and 6.5 GiB of memory per CPU"}},
 		{"too much memory per CPU", func(a *A) { a.NatsCpu, a.NatsMemory = str("500m"), str("8Gi") }, "natsCpu",
@@ -163,6 +166,18 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"a metrics namespace with a dot", func(a *A) { a.MetricsNamespaces = []string{"gmp.system"} }, "metricsNamespaces", []string{`metricsNamespaces[0] "gmp.system"`}},
 		{"a repeated metrics namespace", func(a *A) { a.MetricsNamespaces = []string{"gmp-system", "gmp-system"} }, "metricsNamespaces",
 			[]string{"repeats metricsNamespaces[0]"}},
+		{"a floor census image without a digest", func(a *A) {
+			a.FloorCensus = floorCensus()
+			a.FloorCensus.Image = "example.invalid/envoy:latest"
+		}, "floorCensus.image", []string{`floorCensus.image "example.invalid/envoy:latest" must be pinned by digest`}},
+		{"a floor census with no namespace", func(a *A) {
+			a.FloorCensus = floorCensus()
+			a.FloorCensus.Namespaces = nil
+		}, "floorCensus.namespaces", []string{"floorCensus.namespaces: at least one namespace is required"}},
+		{"a floor census namespace with an underscore", func(a *A) {
+			a.FloorCensus = floorCensus()
+			a.FloorCensus.Namespaces = []string{"ops_team"}
+		}, "floorCensus.namespaces", []string{`floorCensus.namespaces[0] "ops_team" must be a DNS label`}},
 
 		{"a route secret name with an underscore", func(a *A) {
 			a.RouteAuthorization = routeAuthorization("env")

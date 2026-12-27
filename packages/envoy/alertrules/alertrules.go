@@ -20,15 +20,19 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// File is a rules file Parse accepted.
+// File is a rules file Parse accepted. Hubs are the hubs that a rule whose expression names ${hub} is
+// rendered for, once each. The file lists an example's, which its committed render is of, and a
+// deployment sets its own before it calls Render.
 type File struct {
+	Hubs  []string
 	Rules []Rule
 }
 
 // Rule is one rule of the file: the name of its alert, the line a person reads when it fires, its
-// PromQL expression with a ${<parameter>} placeholder for each threshold, the Prometheus duration
-// its expression must hold before the alert fires, its parameters by name, and the owner whose
-// runbook answers it, empty where the file names none.
+// PromQL expression with a ${<parameter>} placeholder for each threshold and, in a rule on one hub,
+// ${hub} for the hub's name, the Prometheus duration its expression must hold before the alert
+// fires, its parameters by name, and the owner whose runbook answers it, empty where the file names
+// none.
 type Rule struct {
 	Name    string
 	Summary string
@@ -56,7 +60,8 @@ type Group struct {
 
 // AlertingRule is one rule of a Group as Prometheus reads it: the rule's name as `alert`, its
 // expression with each placeholder replaced by a value, its `for`, its summary as the `summary`
-// annotation, and its owner, where it has one, as the `owner` annotation.
+// annotation, and its owner, where it has one, as the `owner` annotation. The rules that a rule on
+// one hub renders for several hubs share their `alert`.
 type AlertingRule struct {
 	Alert       string            `yaml:"alert"`
 	Expr        string            `yaml:"expr"`
@@ -66,12 +71,17 @@ type AlertingRule struct {
 
 const groupName = "envoy_delivery"
 
+const hubPlaceholder = "hub"
+
+var hubPattern = regexp.MustCompile(`^[^\s"\\]+$`)
+
 var parameterName = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
 var placeholderPattern = regexp.MustCompile(`\$\{([a-z_][a-z0-9_]*)\}`)
 
 type (
 	fileYAML struct {
+		Hubs  []string   `yaml:"hubs"`
 		Rules []ruleYAML `yaml:"rules"`
 	}
 	ruleYAML struct {
@@ -105,7 +115,9 @@ func Load(path string) (File, error) {
 // a key the schema does not have, no rule, a rule with a field missing or a name another rule has,
 // an explicitly empty or whitespace-only owner string, a placeholder that names no parameter of its
 // rule, a parameter no placeholder of its rule uses, a parameter with no value or with an empty
-// reason, or anything after its one document. An omitted or YAML-null owner names no annotation.
+// reason, a rule on one hub where the file lists no hub, a hub that is listed twice or that an
+// expression cannot quote, or anything after its one document. An omitted or YAML-null owner names
+// no annotation.
 func Parse(data []byte) (File, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
@@ -125,7 +137,7 @@ func Parse(data []byte) (File, error) {
 	}
 	var problems []error
 	seen := make(map[string]bool, len(raw.Rules))
-	f := File{Rules: make([]Rule, 0, len(raw.Rules))}
+	f := File{Hubs: raw.Hubs, Rules: make([]Rule, 0, len(raw.Rules))}
 	for i, r := range raw.Rules {
 		name := r.Name
 		if name == "" {
@@ -169,6 +181,9 @@ func Parse(data []byte) (File, error) {
 		}
 		used := make(map[string]bool)
 		for _, ph := range placeholders(r.Expr) {
+			if ph.name == hubPlaceholder {
+				continue
+			}
 			used[ph.name] = true
 			if _, ok := rule.Params[ph.name]; !ok {
 				problems = append(problems, fmt.Errorf("rule %q's expr names ${%s}, which is no parameter of the rule", name, ph.name))
@@ -181,18 +196,41 @@ func Parse(data []byte) (File, error) {
 		}
 		f.Rules = append(f.Rules, rule)
 	}
+	problems = append(problems, f.hubProblems()...)
 	if len(problems) > 0 {
 		return File{}, errors.Join(problems...)
 	}
 	return f, nil
 }
 
-// Render is the file as one Prometheus rule group, each placeholder replaced by its parameter's
-// production value, or by the value values gives that parameter of that rule. It refuses, naming
-// each, a value for a rule the file does not have and a value for a parameter its rule does not
-// have, whatever another rule names.
-func (f File) Render(values Values) (Group, error) {
+func (f File) hubProblems() []error {
 	var problems []error
+	for i, hub := range f.Hubs {
+		if !hubPattern.MatchString(hub) {
+			problems = append(problems, fmt.Errorf("the hub %q is empty or holds a space, a quotation mark or a backslash, and a hub is a host and port", hub))
+		}
+		if slices.Contains(f.Hubs[:i], hub) {
+			problems = append(problems, fmt.Errorf("the hub %q is listed twice", hub))
+		}
+	}
+	if len(f.Hubs) > 0 {
+		return problems
+	}
+	for _, r := range f.Rules {
+		if r.onOneHub() {
+			problems = append(problems, fmt.Errorf("rule %q's expr names ${%s}, and no hub is listed", r.Name, hubPlaceholder))
+		}
+	}
+	return problems
+}
+
+// Render is the file as one Prometheus rule group, each placeholder replaced by its parameter's
+// production value, or by the value values gives that parameter of that rule, and a rule whose
+// expression names ${hub} rendered once for each of the file's Hubs. It refuses, naming each, a
+// value for a rule the file does not have and a value for a parameter its rule does not have,
+// whatever another rule names, and the Hubs that Parse refuses.
+func (f File) Render(values Values) (Group, error) {
+	problems := f.hubProblems()
 	for _, ruleName := range slices.Sorted(maps.Keys(values)) {
 		i := slices.IndexFunc(f.Rules, func(r Rule) bool { return r.Name == ruleName })
 		if i < 0 {
@@ -210,20 +248,26 @@ func (f File) Render(values Values) (Group, error) {
 	}
 	g := Group{Name: groupName, Rules: make([]AlertingRule, 0, len(f.Rules))}
 	for _, r := range f.Rules {
-		expr, err := r.expand(values[r.Name])
-		if err != nil {
-			return Group{}, err
-		}
 		annotations := map[string]string{"summary": r.Summary}
 		if r.Owner != "" {
 			annotations["owner"] = r.Owner
 		}
-		g.Rules = append(g.Rules, AlertingRule{
-			Alert:       r.Name,
-			Expr:        expr,
-			For:         r.For,
-			Annotations: annotations,
-		})
+		hubs := []string{""}
+		if r.onOneHub() {
+			hubs = f.Hubs
+		}
+		for _, hub := range hubs {
+			expr, err := r.expand(hub, values[r.Name])
+			if err != nil {
+				return Group{}, err
+			}
+			g.Rules = append(g.Rules, AlertingRule{
+				Alert:       r.Name,
+				Expr:        expr,
+				For:         r.For,
+				Annotations: maps.Clone(annotations),
+			})
+		}
 	}
 	return g, nil
 }
@@ -244,10 +288,20 @@ func (g Group) Marshal() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-func (r Rule) expand(values map[string]float64) (string, error) {
+func (r Rule) onOneHub() bool {
+	return slices.ContainsFunc(placeholders(r.Expr), func(ph placeholder) bool { return ph.name == hubPlaceholder })
+}
+
+func (r Rule) expand(hub string, values map[string]float64) (string, error) {
 	var b strings.Builder
 	last := 0
 	for _, ph := range placeholders(r.Expr) {
+		b.WriteString(r.Expr[last:ph.start])
+		last = ph.end
+		if ph.name == hubPlaceholder {
+			b.WriteString(hub)
+			continue
+		}
 		p, ok := r.Params[ph.name]
 		if !ok {
 			return "", fmt.Errorf("rule %q's expr names ${%s}, which is no parameter of the rule", r.Name, ph.name)
@@ -256,9 +310,7 @@ func (r Rule) expand(values map[string]float64) (string, error) {
 		if v, ok := values[ph.name]; ok {
 			value = v
 		}
-		b.WriteString(r.Expr[last:ph.start])
 		b.WriteString(strconv.FormatFloat(value, 'g', -1, 64))
-		last = ph.end
 	}
 	b.WriteString(r.Expr[last:])
 	return b.String(), nil

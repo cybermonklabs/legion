@@ -3,17 +3,29 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -158,4 +170,300 @@ func TestDispatchProbesTheListenerFloorAcrossTheCalloutsRelease(t *testing.T) {
 
 	awaitFloorProbesClosed(t, rig.server)
 	requireSilentProcesses()
+}
+
+const (
+	floorCensusHub  = "hub.example:4222"
+	floorCensusPage = 1024
+)
+
+var floorCensusAddress = regexp.MustCompile(`"message":"floor census listening","addr":"([^"]+)"`)
+
+type floorCensusListener struct {
+	Kind       string `json:"kind"`
+	User       string `json:"authorized_user"`
+	Name       string `json:"name"`
+	Marker     string `json:"marker"`
+	Build      string `json:"build"`
+	BelowFloor bool   `json:"below_floor"`
+}
+
+type floorCensusRecord struct {
+	Hub      string    `json:"hub"`
+	TakenAt  time.Time `json:"taken_at"`
+	Complete bool      `json:"complete"`
+	Servers  []struct {
+		Server   string `json:"server"`
+		ServerID string `json:"server_id"`
+		Total    int    `json:"total"`
+		Pages    int    `json:"pages"`
+		Complete bool   `json:"complete"`
+		Error    string `json:"error"`
+	} `json:"servers"`
+	Listeners []floorCensusListener `json:"listeners"`
+	Callouts  []struct {
+		Name  string `json:"name"`
+		Build string `json:"build"`
+	} `json:"callouts"`
+}
+
+type floorCensus struct {
+	name    string
+	process *cmdtest.Process
+	url     string
+}
+
+func startFloorCensus(t *testing.T, binary, name string, settings ...string) floorCensus {
+	t.Helper()
+	cmd := exec.Command(binary)
+	cmd.Env = settings
+	process := cmdtest.Start(t, name, cmd)
+	process.WaitForOutput(t, `"message":"floor census listening"`)
+	return floorCensus{name: name, process: process, url: "http://" + floorCensusAddress.FindStringSubmatch(process.Output.String())[1]}
+}
+
+func (c floorCensus) records(t *testing.T) []floorCensusRecord {
+	t.Helper()
+	var records []floorCensusRecord
+	for line := range strings.Lines(c.process.Output.Lines(`"message":"floor census","hub"`)) {
+		if !strings.HasSuffix(line, "\n") {
+			continue
+		}
+		var record floorCensusRecord
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("%s logged the record %q: %v", c.name, line, err)
+		}
+		records = append(records, record)
+	}
+	return records
+}
+
+func (c floorCensus) await(t *testing.T, what string, settled func(records []floorCensusRecord) bool) []floorCensusRecord {
+	t.Helper()
+	return testwait.Until(t, c.name+" to log "+what, func() ([]floorCensusRecord, bool) {
+		records := c.records(t)
+		return records, len(records) > 0 && settled(records)
+	})
+}
+
+func (c floorCensus) series(t *testing.T) map[string]float64 {
+	t.Helper()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, c.url+"/metrics", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("GET %s/metrics: %v", c.url, err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s/metrics answered %s (%v):\n%s", c.url, response.Status, err, body)
+	}
+	series := map[string]float64{}
+	for line := range strings.Lines(string(body)) {
+		name, text, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if !strings.HasPrefix(name, "envoy_floor_census_") {
+			continue
+		}
+		value, err := strconv.ParseFloat(text, 64)
+		if err != nil {
+			t.Fatalf("%s serves %q: %v", c.name, line, err)
+		}
+		series[name] = value
+	}
+	return series
+}
+
+func (c floorCensus) lastComplete(t *testing.T) float64 {
+	t.Helper()
+	return c.series(t)[fmt.Sprintf("envoy_floor_census_last_complete_timestamp_seconds{hub=%q}", floorCensusHub)]
+}
+
+// A hub that serves private projects is read through a reader beside each server, so the test takes
+// the census both ways and holds both to the same rows.
+func TestTheFloorCensusReadsATwoServerHubUnderThePreviousCallout(t *testing.T) {
+	t.Parallel()
+	previous, set := openForwardRepairBuild(t, previousBrokerBuildVariable, "envoy-broker")
+	if !set {
+		t.Skipf("%s is unset. Set it to a directory that holds envoy-broker, built from the commit before the callout's listener floor and stamped with it, and its COMMIT.",
+			previousBrokerBuildVariable)
+	}
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-floor-census", Target: "../envoy-floor-census"})
+
+	const (
+		listenerAccount = "system:serviceaccount:example-ns:example-listener"
+		webhookAccount  = "system:serviceaccount:example-ns:example-webhook-listener"
+		edgeAccount     = "system:serviceaccount:example-ns:example-edge-listener"
+		dispatchAccount = "system:serviceaccount:example-ns:example-dispatch"
+		oldBuild        = "legion@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		newBuild        = "legion@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	keys := testnats.NewCalloutKeys(t)
+	staticSeed, staticKey := testnats.User(t)
+	staticGrant := natsgrant.Listener("example-static")
+	cluster := testnats.StartClusterWithCallout(t, 2, keys, testnats.StaticUser{NKey: staticKey, Publish: staticGrant.Publish, Subscribe: staticGrant.Subscribe})
+	issuer := oidctest.New(t)
+	rig := &forwardRepairCallout{
+		hub: cluster.URL(), keys: keys, databaseURL: storetest.Empty(t), issuer: issuer, signer: issuer.PublishKey(t, "signing-key"),
+	}
+	rig.startBroker(t, previous.executable.path, strings.Join([]string{
+		"listener/example-hub/*=" + listenerAccount, "webhook-listener/example-webhook/*=" + webhookAccount,
+		"edge-listener/example-edge/PRIV=" + edgeAccount, "dispatch/example-dispatch/*=" + dispatchAccount,
+	}, " "))
+
+	connect := func(server int, name string, credential nats.Option) {
+		t.Helper()
+		conn, err := testnats.AwaitConnectSeed(t, cluster.Servers[server].URL(), "", credential, nats.Name(name))
+		if err != nil {
+			t.Fatalf("connect %q: %v\n%s", name, err, rig.broker.Output)
+		}
+		t.Cleanup(conn.Close)
+	}
+	service := func(account string) nats.Option { return nats.UserInfo(natscred.ServiceUser, rig.token(t, account)) }
+	static := testnats.SeedOption(t, staticSeed)
+	connect(0, "envoy-listener pod-1 "+oldBuild, service(listenerAccount))
+	connect(0, "envoy-listener pod-2 listener-protocol@1 "+newBuild, service(webhookAccount))
+	connect(0, "envoy-listener static-host "+oldBuild, static)
+	connect(1, "envoy-listener pod-3 "+belowFloorMarker+" "+oldBuild, service(edgeAccount))
+	connect(1, "dispatch-pod "+oldBuild, service(dispatchAccount))
+	for range floorCensusPage + 1 {
+		connect(1, "omp-filler", static)
+	}
+	wantListeners := []floorCensusListener{
+		{Kind: "listener", User: "listener/example-hub", Name: "envoy-listener pod-1 " + oldBuild, Marker: "none", Build: oldBuild, BelowFloor: true},
+		{Kind: "webhook-listener", User: "webhook-listener/example-webhook", Name: "envoy-listener pod-2 listener-protocol@1 " + newBuild, Marker: "listener-protocol@1", Build: newBuild},
+		{Kind: "edge-listener", User: "edge-listener/example-edge", Name: "envoy-listener pod-3 " + belowFloorMarker + " " + oldBuild, Marker: belowFloorMarker, Build: oldBuild, BelowFloor: true},
+	}
+	calloutBuild := "legion@" + strings.ToLower(previous.Commit)
+
+	monitor, err := url.Parse(cluster.Servers[1].MonitorURL())
+	if err != nil {
+		t.Fatalf("parse the second server's monitoring address: %v", err)
+	}
+	var secondPageFails atomic.Bool
+	secondServer := httputil.NewSingleHostReverseProxy(monitor)
+	secondServer.ErrorHandler = func(http.ResponseWriter, *http.Request, error) { panic(http.ErrAbortHandler) }
+	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if secondPageFails.Load() && r.URL.Query().Get("offset") != "0" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		secondServer.ServeHTTP(w, r)
+	}))
+	t.Cleanup(gate.Close)
+
+	monitors := []string{cluster.Servers[0].MonitorURL(), gate.URL}
+	var processes []floorCensus
+	var readers []string
+	for i, monitor := range monitors {
+		reader := startFloorCensus(t, binary, "the reader of server "+strconv.Itoa(i),
+			"ENVOY_FLOOR_CENSUS_SERVERS="+monitor, "ENVOY_FLOOR_CENSUS_READER_ADDR=127.0.0.1:0")
+		processes, readers = append(processes, reader), append(readers, reader.url)
+	}
+	var censuses []floorCensus
+	for _, read := range []struct {
+		name    string
+		servers []string
+	}{{"the census of the monitoring ports", monitors}, {"the census through the readers", readers}} {
+		censuses = append(censuses, startFloorCensus(t, binary, read.name,
+			"ENVOY_FLOOR_CENSUS_HUB="+floorCensusHub, "ENVOY_FLOOR_CENSUS_SERVERS="+strings.Join(read.servers, ","),
+			"ENVOY_FLOOR_CENSUS_INTERVAL=1s", "ENVOY_FLOOR_CENSUS_METRICS_ADDR=127.0.0.1:0"))
+	}
+	processes = append(processes, censuses...)
+
+	newestIsWhole := func(records []floorCensusRecord) bool { return records[len(records)-1].Complete }
+	// A callout that moves off the stopped server has no user on the first until it is admitted there,
+	// and the first server's read is incomplete meanwhile.
+	newestMissesTheSecondAlone := func(records []floorCensusRecord) bool {
+		servers := records[len(records)-1].Servers
+		return len(servers) == 2 && servers[0].Complete && !servers[1].Complete
+	}
+	requireWhole := func(c floorCensus) {
+		t.Helper()
+		records := c.await(t, "a complete census", newestIsWhole)
+		record := records[len(records)-1]
+		if record.Hub != floorCensusHub || record.TakenAt.IsZero() || len(record.Servers) != 2 {
+			t.Fatalf("%s logged %+v, want a time, the hub %s and its two servers", c.name, record, floorCensusHub)
+		}
+		for i, server := range record.Servers {
+			if server.ServerID == "" || server.Total == 0 || server.Error != "" {
+				t.Errorf("%s logged server %d as %+v, want its id and its total", c.name, i, server)
+			}
+		}
+		if second := record.Servers[1]; second.Total <= floorCensusPage || second.Pages < 2 {
+			t.Errorf("%s read %d connections of the second server in %d pages, want more than a page's %d in 2 or more", c.name, second.Total, second.Pages, floorCensusPage)
+		}
+		if !slices.Equal(record.Listeners, wantListeners) {
+			t.Errorf("%s logged the listeners\n%+v\nwant\n%+v", c.name, record.Listeners, wantListeners)
+		}
+		if len(record.Callouts) == 0 {
+			t.Errorf("%s logged no connection of the callout", c.name)
+		}
+		for _, callout := range record.Callouts {
+			if callout.Build != calloutBuild || callout.Name != "envoy-broker-callout "+calloutBuild {
+				t.Errorf("%s logged the callout's connection %+v, want build %s", c.name, callout, calloutBuild)
+			}
+		}
+		series := c.series(t)
+		delete(series, fmt.Sprintf("envoy_floor_census_last_complete_timestamp_seconds{hub=%q}", floorCensusHub))
+		want := map[string]float64{
+			fmt.Sprintf("envoy_floor_census_listener_below_floor{hub=%q,build=%q}", floorCensusHub, oldBuild): 2,
+			fmt.Sprintf("envoy_floor_census_listener_below_floor{hub=%q,build=%q}", floorCensusHub, newBuild): 0,
+			fmt.Sprintf("envoy_floor_census_callout_build{hub=%q,build=%q}", floorCensusHub, calloutBuild):    1,
+		}
+		if !maps.Equal(series, want) {
+			t.Errorf("%s serves %v, want %v", c.name, series, want)
+		}
+	}
+	requireStalled := func(c floorCensus, what string) {
+		t.Helper()
+		records := c.await(t, "a census that missed the second server alone once "+what, newestMissesTheSecondAlone)
+		if missed := records[len(records)-1].Servers[1]; missed.Error == "" {
+			t.Errorf("once %s, %s logged the second server %+v, want why it was not read", what, c.name, missed)
+		}
+		held, from := c.lastComplete(t), len(records)
+		records = c.await(t, "two censuses more once "+what, func(records []floorCensusRecord) bool { return len(records) >= from+2 })
+		if slices.ContainsFunc(records[from:], func(r floorCensusRecord) bool { return r.Complete }) {
+			t.Errorf("once %s, %s took a census for complete:\n%+v", what, c.name, records[from:])
+		}
+		if after := c.lastComplete(t); after != held {
+			t.Errorf("once %s, the last complete census of %s moved from %v to %v", what, c.name, held, after)
+		}
+		var whole time.Time
+		for _, record := range records {
+			if record.Complete {
+				whole = record.TakenAt
+			}
+		}
+		if want := float64(whole.UnixMilli()) / 1000; held != want {
+			t.Errorf("once %s, %s serves the last complete census at %v, and its log holds it at %v", what, c.name, held, want)
+		}
+	}
+
+	for _, c := range censuses {
+		requireWhole(c)
+	}
+	secondPageFails.Store(true)
+	for _, c := range censuses {
+		requireStalled(c, "the second server's second page fails")
+	}
+	secondPageFails.Store(false)
+	for _, c := range censuses {
+		requireWhole(c)
+	}
+	cluster.Servers[1].Stop(t)
+	for _, c := range censuses {
+		requireStalled(c, "the second server is stopped")
+	}
+
+	for _, p := range processes {
+		log := p.process.Output.String()
+		for _, other := range []string{"omp-filler", "static-host", staticKey, "dispatch-pod", "dispatch/example-dispatch"} {
+			if strings.Contains(log, other) {
+				t.Errorf("the log of %s names %q, which is no listener's connection through the callout and not the callout's:\n%s", p.name, other, log)
+			}
+		}
+	}
 }

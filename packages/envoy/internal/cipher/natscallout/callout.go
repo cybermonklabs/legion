@@ -24,7 +24,7 @@ const (
 	authSubject      = "$SYS.REQ.USER.AUTH"
 	queueGroup       = "envoy-auth"
 	serverXKeyHeader = "Nats-Server-Xkey"
-	connectionName   = "envoy-broker-callout"
+	connectionName   = bus.CalloutConnectionName
 )
 
 const concurrentDecisions = 64

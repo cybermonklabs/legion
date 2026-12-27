@@ -126,53 +126,73 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"DISPATCH_LISTENER_ACCOUNTS": func(t *testing.T) {
 		const listed, unlisted = "system:serviceaccount:envoy:listener", "system:serviceaccount:legion:worker"
-		const store = "system:serviceaccount:stores:archive"
-		issuer := oidctest.New(t)
-		key := issuer.PublishKey(t, "listener")
-		bare := map[string]string{"DISPATCH_OIDC_ISSUER": issuer.URL(), "DISPATCH_OIDC_AUDIENCE": "dispatch"}
+		const store, reader = "system:serviceaccount:stores:archive", "system:serviceaccount:cipher:cipherd"
+		first, second := oidctest.New(t), oidctest.New(t)
+		keys := map[*oidctest.Issuer]*oidctest.Key{first: first.PublishKey(t, "listener"), second: second.PublishKey(t, "listener")}
+		bare := map[string]string{"DISPATCH_OIDC_ISSUER": first.URL(), "DISPATCH_OIDC_AUDIENCE": "dispatch"}
 		with := maps.Clone(bare)
 		with["DISPATCH_LISTENER_ACCOUNTS"] = "machine-1/ " + listed + ", ,machine-1/system:serviceaccount:envoy:second"
 		beside := maps.Clone(with)
 		beside["DISPATCH_PRIVACY_STORES"] = "archive/" + store
+		readers := maps.Clone(with)
+		readers["DISPATCH_PROJECT_REPOSITORY_READERS"] = reader
 		named := maps.Clone(bare)
-		named["DISPATCH_OIDC_ISSUER"], named["DISPATCH_LISTENER_ACCOUNTS"] = "first="+issuer.URL(), "machine-1/"+listed+"=first"
+		named["DISPATCH_OIDC_ISSUER"] = "first=" + first.URL() + ",second=" + second.URL()
+		named["DISPATCH_LISTENER_ACCOUNTS"] = "machine-1/" + listed + "=first"
 		database := storetest.Open(t)
+		var unrestricted []string
 		for _, row := range []struct {
-			name, subject  string
-			settings       map[string]string
-			whoami, report int
-			code           string
+			name                         string
+			from                         *oidctest.Issuer
+			subject                      string
+			settings                     map[string]string
+			whoami, repositories, report int
+			code                         string
 		}{
-			{"an unlisted account beside no list", unlisted, bare, http.StatusOK, http.StatusUnauthorized, "UNAUTHORIZED"},
-			{"an unlisted account beside this list alone", unlisted, with, http.StatusOK, http.StatusUnauthorized, "UNAUTHORIZED"},
-			{"the listed account, this list alone", listed, with, http.StatusOK, http.StatusBadRequest, "INVALID_BODY"},
-			{"the listed account beside another list", listed, beside, http.StatusUnauthorized, http.StatusBadRequest, "INVALID_BODY"},
-			{"an unlisted account beside another list", unlisted, beside, http.StatusUnauthorized, http.StatusUnauthorized, "UNAUTHORIZED"},
-			{"the other list's account", store, beside, http.StatusUnauthorized, http.StatusUnauthorized, "UNAUTHORIZED"},
-			{"the listed account of a named issuer, this list alone", listed, named, http.StatusUnauthorized, http.StatusBadRequest, "INVALID_BODY"},
+			{"an unlisted account beside no list", first, unlisted, bare, http.StatusOK, http.StatusForbidden, http.StatusUnauthorized, "UNAUTHORIZED"},
+			{"an unlisted account beside this list alone", first, unlisted, with, http.StatusOK, http.StatusForbidden, http.StatusUnauthorized, "UNAUTHORIZED"},
+			{"the listed account, this list alone", first, listed, with, http.StatusOK, http.StatusForbidden, http.StatusBadRequest, "INVALID_BODY"},
+			{"the listed account beside another list", first, listed, beside, http.StatusUnauthorized, http.StatusUnauthorized, http.StatusBadRequest, "INVALID_BODY"},
+			{"an unlisted account beside another list", first, unlisted, beside, http.StatusUnauthorized, http.StatusUnauthorized, http.StatusUnauthorized, "UNAUTHORIZED"},
+			{"the other list's account", first, store, beside, http.StatusUnauthorized, http.StatusUnauthorized, http.StatusUnauthorized, "UNAUTHORIZED"},
+			{"the listed account beside the repository readers", first, listed, readers, http.StatusUnauthorized, http.StatusUnauthorized, http.StatusBadRequest, "INVALID_BODY"},
+			{"an unlisted account beside the repository readers", first, unlisted, readers, http.StatusUnauthorized, http.StatusUnauthorized, http.StatusUnauthorized, "UNAUTHORIZED"},
+			{"the repository reader", first, reader, readers, http.StatusUnauthorized, http.StatusNotFound, http.StatusUnauthorized, "UNAUTHORIZED"},
+			{"the listed account of a named issuer, this list alone", first, listed, named, http.StatusUnauthorized, http.StatusUnauthorized, http.StatusBadRequest, "INVALID_BODY"},
+			{"the same subject from the other named issuer", second, listed, named, http.StatusUnauthorized, http.StatusUnauthorized, http.StatusUnauthorized, "UNAUTHORIZED"},
 		} {
 			boot := resolveWith(t, row.settings)
 			handler := routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)})
 			call := func(method, path, body string) *httptest.ResponseRecorder {
 				request := httptest.NewRequest(method, path, strings.NewReader(body))
-				request.Header.Set("Authorization", "Bearer "+issuer.Mint(t, key, issuer.Claims(row.subject, "dispatch")))
+				request.Header.Set("Authorization", "Bearer "+row.from.Mint(t, keys[row.from], row.from.Claims(row.subject, "dispatch")))
 				request.Header.Set("Content-Type", "application/json")
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, request)
 				return response
 			}
-			if read := call(http.MethodGet, "/api/v1/whoami", ""); read.Code != row.whoami {
+			read := call(http.MethodGet, "/api/v1/whoami", "")
+			if read.Code != row.whoami {
 				t.Errorf("%s reads whoami: %d %s, want %d", row.name, read.Code, read.Body.String(), row.whoami)
+			}
+			if row.subject == unlisted && row.whoami == http.StatusOK {
+				unrestricted = append(unrestricted, read.Body.String())
+			}
+			if read := call(http.MethodGet, "/api/v2/access/projects/GONE/repositories", ""); read.Code != row.repositories {
+				t.Errorf("%s reads a project's repositories: %d %s, want %d", row.name, read.Code, read.Body.String(), row.repositories)
 			}
 			if report := call(http.MethodPost, "/api/v2/delivery-reports", `{}`); report.Code != row.report || errorCode(report) != row.code {
 				t.Errorf("%s reports: %d %s, want %d %s", row.name, report.Code, report.Body.String(), row.report, row.code)
 			}
 		}
+		if len(unrestricted) != 2 || unrestricted[0] != unrestricted[1] {
+			t.Errorf("an unlisted account reads whoami as %q with no list and with this one, want one answer", unrestricted)
+		}
 		refusedWith(t, map[string]string{"DISPATCH_LISTENER_ACCOUNTS": listed}, "<machine id>/<subject>")
 		refusedWith(t, map[string]string{"DISPATCH_LISTENER_ACCOUNTS": "machine-1/" + listed + "=first"}, "one bare issuer URL")
 		with["DISPATCH_LISTENER_ACCOUNTS"] = "machine-1/" + listed + ",machine-2/" + listed
 		refusedWith(t, with, "more than one machine id")
-		with["DISPATCH_OIDC_ISSUER"], with["DISPATCH_LISTENER_ACCOUNTS"] = "first="+issuer.URL(), "machine-1/"+listed
+		with["DISPATCH_OIDC_ISSUER"], with["DISPATCH_LISTENER_ACCOUNTS"] = "first="+first.URL(), "machine-1/"+listed
 		refusedWith(t, with, "no issuer")
 	},
 	"DISPATCH_PROJECT_OWNER_FALLBACK": func(t *testing.T) {
