@@ -167,28 +167,6 @@ func collectOnSignal() {
 	}()
 }
 
-func (h *memoryHarness) appendUpdates(t *testing.T, artifactID string, count int, write func(document *crdt.Doc, index int) error) {
-	t.Helper()
-	versioned := docs.NewPgVersioned(h.database)
-	loaded, err := versioned.Load(t.Context(), artifactID)
-	if err != nil {
-		t.Fatalf("load the document before its updates: %v", err)
-	}
-	document := crdt.New()
-	if err := crdt.ApplyUpdateV1(document, loaded.Update, nil); err != nil {
-		t.Fatalf("decode the document before its updates: %v", err)
-	}
-	for index := range count {
-		before := document.StateVector()
-		if err := write(document, index); err != nil {
-			t.Fatalf("write update %d: %v", index, err)
-		}
-		if _, err := versioned.AppendUpdate(t.Context(), artifactID, crdt.EncodeStateAsUpdateV1(document, before)); err != nil {
-			t.Fatalf("append update %d: %v", index, err)
-		}
-	}
-}
-
 func (h *memoryHarness) start(t *testing.T) *memoryServer {
 	t.Helper()
 	server := h.launch(t)

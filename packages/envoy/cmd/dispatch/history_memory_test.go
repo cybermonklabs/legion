@@ -16,6 +16,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -32,25 +33,30 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 		name    string
 		updates int
 		bytes   int
-		write   func(t *testing.T, server *memoryServer) createdIssue
-		rest    func(t *testing.T, memory *memoryHarness, issue createdIssue)
-		last    func(t *testing.T, server *memoryServer, issue createdIssue)
+		write   func(t *testing.T, memory *memoryHarness) createdIssue
 		holds   func(t *testing.T, marks map[string]any)
 		live    bool
 	}{
 		{
 			name:    "five hundred 400-byte replies to one anchored comment",
-			updates: 500, bytes: 57_000_000,
-			write: func(t *testing.T, server *memoryServer) createdIssue {
-				issue := server.createIssue(t, "History of replies", spec)
-				server.comment(t, issue.Key, map[string]any{"body": "root", "anchor": map[string]any{"artifact": "spec", "quote": words[0]}})
-				server.replyToRoot(t, issue, 0)
-				return issue
-			},
-			rest: func(t *testing.T, memory *memoryHarness, issue createdIssue) {
+			updates: 500, bytes: 400 * 500 * 501 / 2,
+			write: func(t *testing.T, memory *memoryHarness) createdIssue {
+				var root struct{ ID string }
+				issue := memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
+					issue := server.createIssue(t, "History of replies", spec)
+					created := server.comment(t, issue.Key, map[string]any{"body": "root", "anchor": map[string]any{"artifact": "spec", "quote": words[0]}})
+					if err := json.Unmarshal(created.body, &root); err != nil || root.ID == "" {
+						t.Fatalf("decode the root comment: %v %.300s", err, created.body)
+					}
+					server.comment(t, issue.Key, map[string]any{"body": replyBody(0), "reply_to": root.ID})
+					return issue
+				})
 				memory.appendReplies(t, issue, 1, 499)
+				return memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
+					server.comment(t, issue.Key, map[string]any{"body": replyBody(499), "reply_to": root.ID})
+					return issue
+				})
 			},
-			last: func(t *testing.T, server *memoryServer, issue createdIssue) { server.replyToRoot(t, issue, 499) },
 			holds: func(t *testing.T, marks map[string]any) {
 				for _, value := range marks {
 					record, _ := value.(map[string]any)
@@ -64,31 +70,34 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 		{
 			name:    "sixty-four 1 MB versions of one document",
 			updates: 64, bytes: 64_000_000,
-			write: func(t *testing.T, server *memoryServer) createdIssue {
-				issue := server.createIssue(t, "History of versions", "Before sentinel.\n")
-				server.uploadHistoryVersion(t, issue, 0)
-				return issue
-			},
-			rest: func(t *testing.T, memory *memoryHarness, issue createdIssue) {
+			write: func(t *testing.T, memory *memoryHarness) createdIssue {
+				issue := memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
+					issue := server.createIssue(t, "History of versions", "Before sentinel.\n")
+					server.uploadHistoryVersion(t, issue, 0)
+					return issue
+				})
 				memory.appendHistoryVersions(t, issue.PrimaryArtifactID, 1, 63)
-			},
-			last: func(t *testing.T, server *memoryServer, issue createdIssue) {
-				server.uploadHistoryVersion(t, issue, 63)
+				return memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
+					server.uploadHistoryVersion(t, issue, 63)
+					return issue
+				})
 			},
 			holds: func(*testing.T, map[string]any) {},
 		},
 		{
 			name: "thirty-two suggestions of 28 KB",
-			write: func(t *testing.T, server *memoryServer) createdIssue {
-				issue := server.createIssue(t, "History of suggestions", spec)
-				replacement := strings.Repeat("word ", 5_600)
-				for index := range 32 {
-					server.comment(t, issue.Key, map[string]any{
-						"body": "s", "anchor": map[string]any{"artifact": "spec", "quote": words[index]},
-						"suggestion": map[string]any{"replace_with": replacement},
-					})
-				}
-				return issue
+			write: func(t *testing.T, memory *memoryHarness) createdIssue {
+				return memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
+					issue := server.createIssue(t, "History of suggestions", spec)
+					replacement := strings.Repeat("word ", 5_600)
+					for index := range 32 {
+						server.comment(t, issue.Key, map[string]any{
+							"body": "s", "anchor": map[string]any{"artifact": "spec", "quote": words[index]},
+							"suggestion": map[string]any{"replace_with": replacement},
+						})
+					}
+					return issue
+				})
 			},
 			holds: func(t *testing.T, marks map[string]any) {
 				suggestions := 0
@@ -111,19 +120,8 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			run := memorySnapshotRunKey(t)
 			writes := memorySnapshotFromSeed(t, "writes "+history.name+" "+run, func(t *testing.T, memory *memoryHarness) createdIssue {
 				t.Logf("building the log of the history %q", history.name)
-				writer := memory.startWriter(t, "GOGC=200")
-				issue := history.write(t, writer)
-				artifactID := issue.PrimaryArtifactID
-				memory.waitForSettled(t, artifactID)
-				writer.kill(t)
-				if history.rest != nil {
-					history.rest(t, memory, issue)
-					writer = memory.startWriter(t, "GOGC=200")
-					history.last(t, writer, issue)
-					memory.waitForSettled(t, artifactID)
-					writer.kill(t)
-				}
-				updates, stored := memory.storedLog(t, artifactID)
+				issue := history.write(t, memory)
+				updates, stored := memory.storedLog(t, issue.PrimaryArtifactID)
 				t.Logf("stored before reading: %d updates, %d bytes", updates, stored)
 				if updates < history.updates || stored < history.bytes {
 					t.Fatalf("the log holds %d updates of %d bytes, want at least %d of %d bytes", updates, stored, history.updates, history.bytes)
@@ -200,16 +198,16 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 	}
 }
 
-func replyBody(index int) string { return strings.Repeat("r", 396) + fmt.Sprintf("%04d", index) }
-
-func (p *memoryServer) replyToRoot(t *testing.T, issue createdIssue, index int) {
+func (h *memoryHarness) writeThroughServer(t *testing.T, write func(server *memoryServer) createdIssue) createdIssue {
 	t.Helper()
-	var root string
-	if err := p.database.Pool.QueryRow(t.Context(), `select id::text from comments where issue_key = $1 and reply_to is null`, issue.Key).Scan(&root); err != nil {
-		t.Fatalf("read the root comment: %v", err)
-	}
-	p.comment(t, issue.Key, map[string]any{"body": replyBody(index), "reply_to": root})
+	server := h.startWriter(t, "GOGC=200")
+	issue := write(server)
+	h.waitForSettled(t, issue.PrimaryArtifactID)
+	server.kill(t)
+	return issue
 }
+
+func replyBody(index int) string { return strings.Repeat("r", 396) + fmt.Sprintf("%04d", index) }
 
 func (h *memoryHarness) appendReplies(t *testing.T, issue createdIssue, first, end int) {
 	t.Helper()
@@ -241,10 +239,8 @@ func (h *memoryHarness) appendReplies(t *testing.T, issue createdIssue, first, e
 }
 
 func historyVersion(index int) string {
-	// Two triggers build a search vector of each saved version, at a cost that grows with its
-	// words, and this case reads none of them.
-	longWord := fmt.Sprintf("v%03d", index) + strings.Repeat("a", 35) + " "
-	return ("Before sentinel.\n\n" + strings.Repeat(longWord, 1_000_000/len(longWord)))[:1_000_000]
+	longWordCheapToIndex := fmt.Sprintf("v%03d", index) + strings.Repeat("a", 35) + " "
+	return ("Before sentinel.\n\n" + strings.Repeat(longWordCheapToIndex, 1_000_000/len(longWordCheapToIndex)))[:1_000_000]
 }
 
 func (p *memoryServer) uploadHistoryVersion(t *testing.T, issue createdIssue, index int) {
@@ -303,6 +299,28 @@ func (p *memoryServer) kill(t *testing.T) {
 	t.Helper()
 	if err := p.tryEnd(t, true); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func (h *memoryHarness) appendUpdates(t *testing.T, artifactID string, count int, write func(document *crdt.Doc, index int) error) {
+	t.Helper()
+	versioned := docs.NewPgVersioned(h.database)
+	loaded, err := versioned.Load(t.Context(), artifactID)
+	if err != nil {
+		t.Fatalf("load the document before its updates: %v", err)
+	}
+	document := crdt.New()
+	if err := crdt.ApplyUpdateV1(document, loaded.Update, nil); err != nil {
+		t.Fatalf("decode the document before its updates: %v", err)
+	}
+	for index := range count {
+		before := document.StateVector()
+		if err := write(document, index); err != nil {
+			t.Fatalf("write update %d: %v", index, err)
+		}
+		if _, err := versioned.AppendUpdate(t.Context(), artifactID, crdt.EncodeStateAsUpdateV1(document, before)); err != nil {
+			t.Fatalf("append update %d: %v", index, err)
+		}
 	}
 }
 
