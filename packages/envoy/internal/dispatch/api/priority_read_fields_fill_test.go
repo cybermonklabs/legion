@@ -208,7 +208,7 @@ func (r fieldsFillReader) read(t *testing.T, target, text string) []byte {
 	t.Helper()
 	body, sent := r.sent(t, target)
 	if text != "" && sent != text {
-		t.Fatalf("read %s sent a statement other than the one it must send while the fill of the fields reads as it does:\n%.400s", target, sent)
+		t.Fatalf("read %s sent a statement other than the one it must send while the fills' records read as they do:\n%.400s", target, sent)
 	}
 	return body
 }
