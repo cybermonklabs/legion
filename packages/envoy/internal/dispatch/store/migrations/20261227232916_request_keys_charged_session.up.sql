@@ -1,0 +1,17 @@
+-- charged_session is the session a keyed request's first run was charged its database time to in
+-- place of a credential that proved no session of its own (accesslog.ActingSession: a personal or
+-- service-account token, or the shared token, that named its session in ?session= or in its body
+-- or form's actor). The keyed layer stores it with the run's answer (api/request_keys.go,
+-- settleRequestKey), and a replay of that answer's success is charged to it
+-- (accesslog.NoteActingSession), so the replay is charged as the run was whatever route it took
+-- and whatever the repeated request carries. It is null where the run was charged to its
+-- credential, and on every key a release before this one stored, whose replay is charged to its
+-- credential as it was before.
+--
+-- A plain nullable add with no default is a catalog change that rewrites no row, so it holds
+-- request_keys ACCESS EXCLUSIVE for milliseconds. The release before this one neither reads nor
+-- writes the column, so the two roll side by side (cmd/dispatch/README.md, "Database migrations"):
+-- a key the release before settles during the roll stores no session, and its replay is charged
+-- to its credential. Rolling back past this migration is an image rollback alone; the column left
+-- behind is read by nothing.
+alter table request_keys add column charged_session text;

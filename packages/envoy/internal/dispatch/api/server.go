@@ -3184,10 +3184,7 @@ func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied
 
 func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
 	warnLoneCRActSession(r, actor, supplied)
-	named := ""
-	if supplied != nil && supplied.Kind == "session" {
-		named = strings.TrimSpace(supplied.ID)
-	}
+	named := bodySession(supplied)
 	if actor.Act == nil || named == "" {
 		return actor, true
 	}
@@ -3196,15 +3193,26 @@ func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Acto
 			"this request acts for a session of its own, and its actor names another session; GET /api/v1/whoami names the session its credential proved, and otherwise its session parameter names it")
 		return model.Actor{}, false
 	}
-	if actor.Act.Session == "" {
-		accesslog.NoteActingSession(r.Context(), named)
-	}
+	noteBodyActingSession(r, actor, supplied)
 	// A copy, so a handler holding the actor actingPerson answered keeps the act it was given.
 	act := *actor.Act
 	act.SessionProven = act.SessionProven && act.Session == named
 	act.Session = named
 	actor.Act = &act
 	return actor, true
+}
+
+func noteBodyActingSession(r *http.Request, actor model.Actor, supplied *model.Actor) {
+	if named := bodySession(supplied); actor.Act != nil && actor.Act.Session == "" && named != "" {
+		accesslog.NoteActingSession(r.Context(), named)
+	}
+}
+
+func bodySession(supplied *model.Actor) string {
+	if supplied == nil || supplied.Kind != "session" {
+		return ""
+	}
+	return strings.TrimSpace(supplied.ID)
 }
 
 // warnLoneCRActSession warns of a lone CR in the body's session id when actor records an act.
