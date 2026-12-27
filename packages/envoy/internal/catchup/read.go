@@ -117,7 +117,9 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 	}
 	release := sync.OnceFunc(admitted)
 	defer release()
-	if refusal := s.readStored(ctx, req, request, sid, cid, waitEnds, release); refusal != nil {
+	refusal = s.readStored(ctx, req, request, sid, cid, waitEnds, release)
+	defer time.Sleep(200 * time.Millisecond)
+	if refusal != nil {
 		release()
 		answer := listenerwire.CatchupStoredReadAnswer{RequestID: request.RequestID, Refusal: refusal}
 		data, err := listenerwire.EncodeCatchup(answer)

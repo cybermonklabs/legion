@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -194,7 +195,9 @@ func handler[Req, Ans listenerwire.CatchupWireType](s *Service, a answering[Req,
 			a.publishing(ctx)
 		}
 		release()
-		return a.publish(ctx, req, s, answer)
+		err = a.publish(ctx, req, s, answer)
+		time.Sleep(200 * time.Millisecond)
+		return err
 	}
 }
 
