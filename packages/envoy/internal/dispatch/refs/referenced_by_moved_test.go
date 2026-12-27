@@ -575,17 +575,17 @@ func TestReferencedByFootnoteDocumentsOfAListWithAMovedDocumentAreTheWholeReads(
 }
 
 // A reasoning node's place among the blocks of a document that moved is decided as the whole
-// read decides it, from every placement of its kind in the list, whatever candidates a page's
-// batches hold: a risk on a block a moved document keeps under its old address and a risk on a
-// block, reserved for alice, of a document that stays, 31 comments reserved for alice between
-// them, which put the first risk alone in the first batch of a page of 20. The blocks and moves
-// are written through the block index. Each reader's pages, count and footnote documents are R3's
-// (referencedByR3): the whole read's with every item the reader may not read taken away, with what
-// it wrote, and every readable item's own tuples kept. For bob, who may not read the block that
-// stays, that takes away the block and the comments and keeps both risks' placements, so his
-// pages give the moved risk no parent, as the whole list's two placements do, and the risk on the
-// block that stays no parent and the issue key of the document its address names. Alice's whole
-// read gives the risk on the moved block no parent and the risk on the block that stays its block.
+// read decides it, from every placement of its kind in the list whose endpoint the reader may
+// read, whatever candidates a page's batches hold: a risk on a block a moved document keeps under
+// its old address and a risk on a block, reserved for alice, of a document that stays, 31 comments
+// reserved for alice between them, which put the first risk alone in the first batch of a page of
+// 20. The blocks and moves are written through the block index. Each reader's pages, count and
+// footnote documents are R3's (referencedByR3): the whole read's with every item the reader may
+// not read taken away, with what it wrote, and every readable item's own tuples kept. For bob, who
+// may not read the block that stays, that takes away the block, the comments and the placement on
+// that block, so his pages give the moved risk the moved block, as the one placement left decides,
+// and the risk on the block that stays no parent and no issue key. Alice's whole read gives the
+// risk on the moved block no parent and the risk on the block that stays its block.
 func TestReferencedByPagesPlaceAReasoningNodeAsTheWholeListPlacesIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -607,7 +607,9 @@ func TestReferencedByPagesPlaceAReasoningNodeAsTheWholeListPlacesIt(t *testing.T
 		s.storeTuple(graphstore.KindRisk, placed.risk, graphstore.TuplePartOf, BlockNodeKind, placed.block, s.at(placed.minute))
 		s.mention(graphstore.KindRisk, placed.risk, "ACME-1", s.at(placed.minute))
 	}
-	items := []referencedByItem{s.reserveBlock(stays, "b1")}
+	hiddenBlock := s.reserveBlock(stays, "b1")
+	hiddenBlock.removal = append(hiddenBlock.removal, referencedByBlockPlacementRemoval(graphstore.KindRisk, onStays, "ACME-13/stays-md#b1"))
+	items := []referencedByItem{hiddenBlock}
 	for minute := 99; minute > 68; minute-- {
 		comment := s.comment("ACME-2", nil, s.at(minute))
 		s.mention("comment", comment, "ACME-1", s.at(minute))
