@@ -68,12 +68,16 @@ type KeptToken struct {
 type TokenUse struct{ claimed atomic.Bool }
 
 func (u *TokenUse) Record(ctx context.Context, take func() bool, write func(context.Context) error) error {
-	if u == nil || !u.claimed.CompareAndSwap(false, true) || !take() {
+	if u == nil || !u.claimed.CompareAndSwap(false, true) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, identityReadTimeout)
 	defer cancel()
-	return write(ctx)
+	if err := write(ctx); err != nil {
+		u.claimed.Store(false)
+		return err
+	}
+	return nil
 }
 
 // Cache is a server process's identity cache: the answer each credential resolved to, kept for at
