@@ -146,10 +146,53 @@ for (const route of reviewedRoutes.filter((entry) => entry.name.startsWith("issu
       await page.goto(path);
       await waitForRouteSettled(page, route, listedRequests(page));
       expect(enforced, "the test must enforce the page policy").toBe(true);
-      expect(await page.evaluate(() => window.__cspViolations ?? [])).toEqual([]);
+      const violations = await page.evaluate(() => window.__cspViolations);
+      expect(Array.isArray(violations)).toBe(true);
+      expect(violations).toEqual([]);
     });
   });
 }
+
+// SLOW(>=2s): seeds the review corpus and waits for the video decoder.
+test("the video view holds under the enforced page policy", async ({ browser }) => {
+  const route = reviewedRoutes.find((entry) => entry.name === "issue-file-video");
+  if (route === undefined) throw new Error("the reviewed video route is missing");
+  const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+  await withAlice(browser, async (page) => {
+    await page.addInitScript(recordViolations);
+    await page.route("**/*", async (request) => {
+      if (request.request().resourceType() !== "document") return request.continue();
+      const response = await request.fetch();
+      const headers = response.headers();
+      const policy = headers["content-security-policy-report-only"];
+      if (policy === undefined) throw new Error("the page has no report-only policy to enforce");
+      const media = policy
+        .split(";")
+        .map((directive) => directive.trim())
+        .filter((directive) => directive.startsWith("media-src "));
+      expect(media).toEqual(["media-src 'self' blob:"]);
+      headers["content-security-policy"] = policy;
+      await request.fulfill({ response, headers });
+    });
+    const response = await page.goto(route.path(seed));
+    const headers = response?.headers();
+    expect(headers?.["content-security-policy-report-only"]).toBeDefined();
+    expect(headers?.["content-security-policy"]).toBe(
+      headers?.["content-security-policy-report-only"]
+    );
+    await waitForRouteSettled(page, route, listedRequests(page));
+    await page.locator("video").evaluate(async (video: HTMLVideoElement) => {
+      video.muted = true;
+      await video.play();
+    });
+    await expect
+      .poll(() => page.locator("video").evaluate((video: HTMLVideoElement) => video.currentTime))
+      .toBeGreaterThan(0.1);
+    const violations = await page.evaluate(() => window.__cspViolations);
+    expect(Array.isArray(violations)).toBe(true);
+    expect(violations).toEqual([]);
+  });
+});
 
 test.afterAll(() => {
   const stale = knownReports

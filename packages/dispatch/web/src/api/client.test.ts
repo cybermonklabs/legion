@@ -268,6 +268,16 @@ test("a large single fetch chunk reaches the response reader in bounded slices",
   expect(last).toBe(37);
 });
 
+test("a media reread can bypass the browser's immutable response cache", async () => {
+  const stub = scriptedFetch([
+    () => new Response("synthetic", { headers: { "Content-Disposition": "attachment" } }),
+  ]);
+  const api = createApiClient(stub.fetch);
+  await api.getArtifactVersion("artifact-1", 1, { cache: "no-store" });
+  expect(stub.requests).toHaveLength(1);
+  expect(stub.requests[0]?.init?.cache).toBe("no-store");
+});
+
 test("a hidden Inbox tab downloads an attachment without waiting for timers", async () => {
   const bytes = new Uint8Array(2 * 1024 * 1024 + 1).fill(43);
   const api = createApiClient(

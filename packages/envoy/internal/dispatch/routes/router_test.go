@@ -1901,7 +1901,7 @@ func scriptSources(scripts ...string) string {
 // writes it: the report route named by report-uri alone.
 func pagePolicy(scripts ...string) string {
 	return "default-src 'self'; script-src 'self'" + scriptSources(scripts...) +
-		"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'" +
+		"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; font-src 'self'; connect-src 'self'" +
 		"; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; report-uri /api/csp-reports"
 }
 

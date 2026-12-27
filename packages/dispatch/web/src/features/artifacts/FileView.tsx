@@ -14,6 +14,9 @@ const FileText = lazy(() => import("./FileText").then((module) => ({ default: mo
 const PageFrame = lazy(() =>
   import("./PageFrame").then((module) => ({ default: module.PageFrame }))
 );
+const MediaView = lazy(() =>
+  import("./MediaView").then((module) => ({ default: module.MediaView }))
+);
 
 const PICTURE_TYPE: ReadonlyMap<string, string> = new Map([
   ["bmp", "image/bmp"],
@@ -79,7 +82,8 @@ export function FileView({
   elementTiming?: string | undefined;
   version: Version;
 }): ReactNode {
-  switch (fileKind(artifact, version)) {
+  const kind = fileKind(artifact, version);
+  switch (kind) {
     case "page":
       return (
         <Suspense fallback={<FileLine words={loading(artifact.name)} />}>
@@ -100,6 +104,18 @@ export function FileView({
         />
       ) : (
         <TypedPicture artifact={artifact} version={version} />
+      );
+    case "audio":
+    case "video":
+      return (
+        <Suspense fallback={<FileLine words={loading(artifact.name)} />}>
+          <MediaView
+            key={`${artifact.id}:${version.number}`}
+            artifact={artifact}
+            kind={kind}
+            version={version}
+          />
+        </Suspense>
       );
     case "text":
     case "json":

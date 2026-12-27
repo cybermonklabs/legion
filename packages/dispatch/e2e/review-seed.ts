@@ -605,6 +605,11 @@ export async function seedReviewRoutes({
     throw new Error(`seedReviewRoutes: dashboard.html received unexpected slug ${htmlFile.slug}`);
   }
 
+  const video = await uploadFixture(issue, "clip.webm");
+  if (video.slug !== "clip-webm") {
+    throw new Error(`seedReviewRoutes: unexpected video slug ${video.slug}`);
+  }
+
   await sql(
     `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`
   );
