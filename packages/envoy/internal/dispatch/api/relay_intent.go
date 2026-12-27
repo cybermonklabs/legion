@@ -137,7 +137,7 @@ type relayedAttempt interface {
 	post() listenerwire.DispatchPost
 	ownerEvent() model.Event
 	settleRow(ctx context.Context, tx pgx.Tx, in relaySettle) (settledAttempt, error)
-	readRow(ctx context.Context, tx pgx.Tx, claim attemptClaim) (row settledAttempt, mine bool, err error)
+	readRow(ctx context.Context, tx pgx.Tx, claim attemptClaim) (state string, failure *string, err error)
 }
 
 func (s *server) relayedAttemptOf(intent model.DeliveryIntent) relayedAttempt {
@@ -185,8 +185,6 @@ type listenerAnswered struct {
 
 type settledAttempt struct {
 	state     string
-	error     *string
-	replied   bool
 	sessionID string
 	createdAt time.Time
 	receipt   model.Event
@@ -203,7 +201,6 @@ func (s *server) settleRelayIntent(
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var receipt *settledAttempt
-	var wrote bool
 	intentState, lastError := in.intentState, in.failure
 	if in.updateAttempt {
 		if err := s.deps.Events.LockOwners(ctx, tx, attempt.ownerEvent()); err != nil {
@@ -223,19 +220,16 @@ func (s *server) settleRelayIntent(
 		}
 		switch {
 		case err == nil:
-			wrote, receipt = true, &row
+			receipt = &row
 		case errors.Is(err, pgx.ErrNoRows):
-			existing, mine, readErr := attempt.readRow(ctx, tx, in.claim)
+			settled, settledError, readErr := attempt.readRow(ctx, tx, in.claim)
 			if readErr != nil {
 				return model.IntentOutcome{}, readErr
 			}
-			if existing.state == model.DeliveryStatePending {
+			if settled == model.DeliveryStatePending {
 				return model.IntentOutcome{}, nil
 			}
-			intentState, lastError = attemptStateToIntentState(existing.state), existing.error
-			if mine && existing.replied {
-				receipt = &existing
-			}
+			intentState, lastError = attemptStateToIntentState(settled), settledError
 		default:
 			return model.IntentOutcome{}, err
 		}
@@ -247,7 +241,7 @@ func (s *server) settleRelayIntent(
 			if err := s.deps.Events.QueueAppend(b, receipt.receipt, func(written model.Event) { event = written }); err != nil {
 				return err
 			}
-			if wrote && receipt.reached {
+			if receipt.reached {
 				if err := graphstore.QueueReached(b, receipt.state, receipt.sessionID, receipt.receipt.Actor, receipt.createdAt, graphstore.LatestEvent); err != nil {
 					return err
 				}
@@ -306,8 +300,16 @@ const settleIntentSQL = `
 		    last_error = $3,
 		    settled_at = now(),
 		    next_attempt_at = null,
-		    receipt_event_id = $4
+		    receipt_event_id = coalesce($4, receipt_event_id)
 		where id = $1 and state = 'pending'`
+
+func queueIntentReceipt(b *store.WriteBatch, postKind, postID, target string, attempt int) {
+	b.Queue("name the receipt on the attempt's pending intent", `
+		update delivery_intents set receipt_event_id = `+store.LatestEventID+`
+		where post_kind = $1 and post_id = $2 and target = $3 and attempt = $4
+		  and state = 'pending' and receipt_event_id is null`,
+		postKind, postID, target, attempt)
+}
 
 func attemptStateToIntentState(state string) string {
 	switch state {

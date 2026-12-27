@@ -3,6 +3,7 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 # gazelle:build_tags bazel
+# gazelle:exclude harness_session_db_test.go
 # gazelle:exclude loopseed_db_test.go
 # gazelle:exclude replay_seed_db_test.go
 # gazelle:exclude seed_db_fixture_test.go
@@ -74,6 +75,9 @@ go_library(
         "process_cpus_linux.go",
         "process_cpus_other.go",
         "proxy.go",
+        "recipients_parity.go",
+        "recipients_parity_read.go",
+        "recipients_parity_remeasure.go",
         "reconnect.go",
         "recovery.go",
         "refs.go",
@@ -144,9 +148,12 @@ go_library(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/recipients",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/dispatch/text",
@@ -228,6 +235,11 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# recipients_parity_test.go calls replay_plan_test.go's plan helpers, so it sits in this target too.
+# gazelle:exclude recipients_parity_latency_producer_test.go
+# gazelle:exclude recipients_parity_latency_script_test.go
+# gazelle:exclude recipients_parity_latency_test.go
+# gazelle:exclude recipients_parity_test.go
 # gazelle:exclude replay_due_date_test.go
 # gazelle:exclude replay_plan_bundle_test.go
 # gazelle:exclude replay_plan_test.go
@@ -237,13 +249,28 @@ go_test(
     name = "loadtest_replay_plan_test",
     size = "small",
     srcs = [
+        "recipients_parity_latency_producer_test.go",
+        "recipients_parity_latency_script_test.go",
+        "recipients_parity_latency_test.go",
+        "recipients_parity_test.go",
         "replay_due_date_test.go",
         "replay_plan_bundle_test.go",
         "replay_plan_test.go",
         "replay_reconstruction_fixture_test.go",
     ],
+    data = [
+        "common.sh",
+        "recipients-parity.sh",
+        "run-step.sh",
+    ],  # keep
     embed = [":loadtest_lib"],
-    deps = ["//packages/envoy/internal/dispatch/model"],
+    shards = 6,  # keep
+    tools = ["jq"],  # keep
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/recipients",
+    ],
 )
 
 V2_FORMS_JUDGE = [
@@ -285,6 +312,7 @@ go_test(
         "replay_bundle_requests_test.go",
         "replay_record_linux_test.go",
         "replay_request_sizes_test.go",
+        "replay_run_test.go",
         "rosterfront_test.go",
         "routecost_test.go",
         "run_test.go",
@@ -442,6 +470,7 @@ go_test(
     name = "loadtest_seed_db_test",
     size = "small",
     srcs = [
+        "harness_session_db_test.go",
         "loopseed_db_test.go",
         "replay_seed_db_test.go",
         "seed_db_fixture_test.go",
