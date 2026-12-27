@@ -3,9 +3,8 @@ package helper
 import "github.com/sjawhar/envoy/internal/containerhelper"
 
 const (
-	KindStore    = "store"
-	KindReader   = "reader"
-	KindPostgres = "postgres"
+	KindStore  = "store"
+	KindReader = "reader"
 )
 
 const (
@@ -32,8 +31,6 @@ type StartArgs struct {
 	ReaderImage  string
 	ReaderConfig string
 	Env          map[string]string
-
-	PostgresImage string
 
 	Log string
 
@@ -62,8 +59,6 @@ type StartReply struct {
 	Servers []Server
 
 	Address string
-
-	PostgresURL string
 }
 
 type Server struct {

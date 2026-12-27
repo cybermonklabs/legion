@@ -14,9 +14,8 @@ go_library(
     deps = [
         "//packages/envoy/internal/containerhelper/containerlog",
         "//packages/envoy/internal/eventstoreimage/helper",
+        "//packages/envoy/internal/testbridge",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testpg",
-        "//packages/envoy/internal/testport",
         "@com_github_docker_docker//api/types/container",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
         "@com_github_testcontainers_testcontainers_go//network",

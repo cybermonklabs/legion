@@ -33,8 +33,6 @@ mkdir -p "$work/logs" "$work/base" "$work/a-state" "$work/b-state" "$work/base-s
 export LEGION_E2E_RUN="$work"
 a_pid='' b_pid='' old_pid='' a_keeper_pid='' b_keeper_pid='' old_keeper_pid=''
 a_port='' b_port='' old_port='' db_host=''
-container="legion-epoch-proof-$$"
-container_created=''
 database=''
 database_created=''
 ok=''
@@ -55,7 +53,6 @@ cleanup() {
   if [ -n "$database_created" ]; then
     psql_env LEGION_E2E_PG_DSN -X -q -c "drop database if exists \"$database\" with (force)" >/dev/null 2>&1 || true
   fi
-  if [ -n "$container_created" ]; then docker rm -f -v "$container" >/dev/null 2>&1 || true; fi
   if [ -n "$ok" ]; then
     rm -rf "$work"
   else
@@ -86,23 +83,8 @@ fi
 command -v tmux >/dev/null || fail 'tmux is required'
 command -v psql >/dev/null || fail 'psql is required'
 
-if [ -z "${LEGION_E2E_PG_DSN:-}" ]; then
-  docker run -d --init --name "$container" --cpus 2 --memory 2g \
-    -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion \
-    -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4 >/dev/null
-  container_created=1
-  for ((i=0; i<60; i++)); do
-    docker exec "$container" pg_isready -h 127.0.0.1 -U legion -d legion >/dev/null 2>&1 && break
-    [ "$i" -lt 59 ] || fail 'Postgres did not become ready'
-    sleep 1
-  done
-  port=$(docker port "$container" 5432/tcp)
-  port=${port##*:}
-  pg_user=legion
-  pg_password=legion
-  pg_login="$pg_user:$pg_password"
-  LEGION_E2E_PG_DSN="postgres://$pg_login@127.0.0.1:$port/legion"
-fi
+[ -n "${LEGION_E2E_PG_DSN:-}" ] ||
+  fail "LEGION_E2E_PG_DSN is unset, so there is no PostgreSQL to run this proof against: set it to a loopback server whose role can create and drop a database, or run the hosted route, gh workflow run e2e.yaml -f script=epoch-gate-two-daemons, which sets it"
 export LEGION_E2E_PG_DSN
 require_loopback_env db_host LEGION_E2E_PG_DSN 'this proof creates a database' || fail "$db_host"
 database="epoch_${$}_$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"

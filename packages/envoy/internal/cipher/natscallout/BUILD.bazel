@@ -105,6 +105,7 @@ go_test(
         "-test.parallel=4",
     ],  # keep
     embed = [":natscallout"],
+    env = {"TESTCONTAINERS_RYUK_DISABLED": "true"},  # keep
     race = "on",  # keep
     tags = ["resources:memory:1800"],  # keep
     deps = [
@@ -588,7 +589,7 @@ go_tagged_test(
     name = "natscallout_natslive_test",
     of = "natscallout_test",
     deadline = 60,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    env = {"TESTCONTAINERS_RYUK_DISABLED": "true"},
     services = [],
     tag = "natslive",
     tags = [

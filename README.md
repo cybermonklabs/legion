@@ -201,8 +201,8 @@ of `$LEGION_TEST_PG_DSN`, the pod's own server.
 names. It does not migrate or write tables in the supplied database.
 Under the pod's gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper`
 in `packages/envoy` fail, and `internal/dispatch/pmdoc`'s timing tests read `+Inf times`: cite CI's
-run at the head for them. The pod has no Docker, and `DISPATCH_TEST_NO_CONTAINERS=1` skips the
-container tests in Envoy's `internal/dispatch/files` package.
+run at the head for them. The pod has no Docker; outside Bazel `tests3.Start` skips by name, since
+`go test` sets neither `TESTS3_ENDPOINT` nor `TESTS3_WEED`.
 
 The Bun test scripts that run a package's files side by side name their worker count, four, one for
 each CPU of CI's runners: `--parallel=4` in `packages/pi-legion`, in `packages/dispatch`'s
@@ -244,7 +244,8 @@ Use PostgreSQL 18 with pgvector and `pg_textsearch` preloaded, as described in [
 Under `bazel test`, the daemon's NATS tests take the
 nats-servers their target's `nats_jetstream` service (one server) or `nats_jetstream_pool` service
 (eight, for tests that hold servers at once) runs, and the few that test a published release itself
-run containers of it through the image helper. A `go test`
+run that release's nats-server, which the target's `nats_servers` tool names, as a process of the
+image helper. A `go test`
 outside Bazel has no service, and uses a running nats-server with JetStream instead when
 `LEGION_TEST_NATS_URL` (its client URL) and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring
 endpoint) are both set. Test binaries in one network namespace (every role of an issue pod shares
@@ -263,6 +264,7 @@ and a create that comes before that cleanup has run can lose its stream's direct
 Both commands above end in `&` and start the server in the background:
 start the tests only once `curl -fsS http://127.0.0.1:<monitor port>/varz` succeeds, since `testnats` reads that version once and a read that fails fails the test.
 Only that read is not tried again: the later waits, for the server's client connections to end and for its JetStream API to answer, keep trying until their own time limit.
+The tests of a published release also need the image helper and that release's nats-server: outside Bazel, build the helper (`go -C packages/envoy build -o <path> ./internal/testnats/cmd/natsimage`), name that absolute path in `LEGION_TEST_NATS_IMAGE_HELPER`, and set `TESTNATS_SERVER_<release>` (dots as underscores) to that release's nats-server by absolute path ([A Go test that opens a NATS client](docs/testing/a-go-test-that-opens-a-nats-client.md)).
 Any nats-server an Envoy of your own runs against must be 2.12 or later, since an older one answers a retry of a
 publish its full stream refused as a duplicate it does not hold. The suites that run the real Oh My
 Pi or Claude Code skip unless `LEGION_TEST_OMP` or `LEGION_TEST_CLAUDE` names the pinned binary, and
