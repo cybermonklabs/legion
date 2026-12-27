@@ -1,0 +1,5 @@
+kind: Fixed
+body: The search-items writer check follows the transaction-scoped queue drain after its extraction, retaining stale-census detection and route-path enforcement.
+time: 2026-12-26T02:57:00Z
+custom:
+  Issue: INFRA-7302

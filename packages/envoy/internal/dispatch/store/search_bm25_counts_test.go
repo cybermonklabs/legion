@@ -390,6 +390,12 @@ func TestNextBM25CountsFillBatchUsesActualWrites(t *testing.T) {
 	if got := nextBM25CountsFillBatch(20, boundary); got != 1 {
 		t.Fatalf("new kind: next batch = %d, want 1", got)
 	}
+	// The BM25 fill holds the search items lock as that fill does, so its batches answer to that
+	// fill's lock-hold target, not the word counts walk's shorter one.
+	steady := searchItemsFillBatchResult{written: 100, held: (SearchItemsFillBatchTarget + SearchWordCountsFillBatchTarget) / 2}
+	if got := nextBM25CountsFillBatch(100, steady); got != 100 {
+		t.Fatalf("a batch that held the lock %s: next batch = %d, want 100", steady.held, got)
+	}
 	t.Log("control: original sizing kept 200 after a short-only batch; new sizing reset to one")
 }
 

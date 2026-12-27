@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -175,4 +176,115 @@ func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Sto
 		return
 	}
 	runLeasedFill(ctx, c, leases, searchItemsFillLease, loop)
+}
+
+// searchWordCountsFillLease names the lease a walk of the search word counts runs under, so one
+// process of a roll walks and the other skips: two would read the same batches, each batch of the
+// second waiting on the search items lock behind the first's and counting nothing the first had
+// not. Lower case and hyphenated, as every other lease name is (store.LeasePoolSize's comment).
+const searchWordCountsFillLease = "search-word-counts-fill"
+
+// searchWordCountsFillInterval is how often a process looks for a project on the search word
+// counts' list: the migration lists every project once, and a recount by hand
+// (store.RecountSearchWordCounts) lists one while the server runs, which is walked within this
+// long, without a restart. A look costs two reads of one row each, a third where it writes
+// searchWordCountsListEmptyLine, and takes no lease.
+const searchWordCountsFillInterval = time.Minute
+
+// searchWordCountsListEmptyLine is the line the loop writes on the first look that finds the search
+// items fill done and no project on the counts' list, once it starts and again after each look that
+// found one listed, so the end of a walk is followed by it within a look. It carries relists, how
+// many times in all a statement has listed a project again for a count it found wrong
+// (store.SearchWordCountsRelists), so the one line says both that the triggers keep every project's
+// counts and whether a statement has ever found one of them wrong.
+const searchWordCountsListEmptyLine = "dispatch: no project is on the search word counts' list, so the triggers keep every project's counts"
+
+// RunSearchWordCountsFill walks search_items for the search word counts
+// (store.FillSearchWordCounts) whenever a project is on their list, under
+// searchWordCountsFillLease, and looks again every searchWordCountsFillInterval, jittered, until
+// ctx ends. It walks only once the search items fill reads done (store.SearchItemsFillDone): until
+// then a search of the present refuses, and a walk beside the fill would add its batches to the
+// ones a worker batch already waits behind. It writes searchWordCountsListEmptyLine when it finds
+// the list empty, at its start and after a walk.
+//
+// The boot runs it on the goroutine of RunSearchItemsFill, once that loop and then RunBM25CountsFill
+// have returned, and on that fill's reservation of the lease pool
+// (cmd/dispatch/startup_store_loops.go): it starts only after both fills end, so no two of them
+// hold a connection of the pool at once, and the pool needs no connection more for it.
+//
+// A failed walk is logged and the next look tries again from the cursors its committed batches
+// left; ctx ending is no failure. It stops for good where the search items fill's record is gone
+// (store.ErrSearchItemsFillGone), which that fill's own loop has logged: search refuses for as long
+// as it is gone, and waiting does not bring it back.
+func RunSearchWordCountsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
+	runSearchWordCountsFillOn(ctx, clock.Real(), database, leases)
+}
+
+// runSearchWordCountsFillOn is RunSearchWordCountsFill with its wait between looks on c, so a test
+// moves a fake to the next look.
+func runSearchWordCountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
+	// Whether the next look that finds the list empty writes searchWordCountsListEmptyLine.
+	sayEmpty := true
+	for {
+		owed, empty, stop := searchWordCountsOwed(ctx, database)
+		if stop {
+			return
+		}
+		if empty && sayEmpty {
+			sayEmpty = !saySearchWordCountsListEmpty(ctx, database)
+		}
+		if owed {
+			sayEmpty = true
+			duty.Exclusive(ctx, nil, leases, searchWordCountsFillLease, time.Time{}, 0, func(ctx context.Context) {
+				rows, err := database.FillSearchWordCounts(ctx)
+				if err != nil && ctx.Err() == nil {
+					slog.Error("dispatch: the search word counts walk failed", "error", err, "rows", rows)
+				}
+			})
+		}
+		if c.Sleep(ctx, duty.Jittered(searchWordCountsFillInterval)) != nil {
+			return
+		}
+	}
+}
+
+// searchWordCountsOwed answers, once the search items fill reads done, whether a walk is owed, a
+// project on the list, or the list is empty, and whether the loop stops: ctx ended, or the search
+// items fill's record is gone. Until the fill reads done, and where a read fails otherwise, which it
+// logs, it answers neither until the next look.
+func searchWordCountsOwed(ctx context.Context, database *store.Store) (owed, empty, stop bool) {
+	done, err := database.SearchItemsFillDone(ctx)
+	switch {
+	case ctx.Err() != nil, errors.Is(err, store.ErrSearchItemsFillGone):
+		return false, false, true
+	case err != nil:
+		slog.Error("dispatch: the search word counts walk could not read whether the search items fill is finished", "error", err)
+		return false, false, false
+	case !done:
+		return false, false, false
+	}
+	listed, err := database.SearchWordCountsListed(ctx)
+	switch {
+	case ctx.Err() != nil:
+		return false, false, true
+	case err != nil:
+		slog.Error("dispatch: the search word counts walk could not read whether a project is listed", "error", err)
+		return false, false, false
+	}
+	return listed, !listed, false
+}
+
+// saySearchWordCountsListEmpty writes searchWordCountsListEmptyLine with the relists it reads, and
+// answers whether it wrote it: a read that fails is logged, and the next look that finds the list
+// empty tries again.
+func saySearchWordCountsListEmpty(ctx context.Context, database *store.Store) bool {
+	relists, err := database.SearchWordCountsRelists(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Error("dispatch: the search word counts walk could not read how many times a statement relisted a project", "error", err)
+		}
+		return false
+	}
+	slog.Info(searchWordCountsListEmptyLine, "relists", relists)
+	return true
 }
