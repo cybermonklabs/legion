@@ -1647,11 +1647,12 @@ func TestALiveNotificationsRestoreMapsTheCheckpointAndDoesNotAcknowledgeReusedSe
 // delivery to the store owner drops that delivery, with neither acknowledgement nor negative one,
 // once it reads a restore that replaced the stream: handed over under the restored identity, it
 // would come first and keep every later delivery unacknowledged. Partition 1's owner copies and
-// commits s1 to s3, then pulls and copies s4 with no commit step. The stream is restored from a
-// snapshot taken after s1, its durable is made again as provisioning makes it, and n1 and n2 take
-// s2's and s3's sequences. The owner recovers in place, copies and commits n1 and then n2, and
-// the recreated durable's acknowledgement floor reaches each in order, while no acknowledgement
-// or negative acknowledgement names s4.
+// commits s1 to s3 and one more source, then pulls and copies s4 with no commit step. The stream
+// is restored from a snapshot taken after s1, its durable is made again as provisioning makes it,
+// and n1 and n2 take s2's and s3's sequences. The owner recovers in place, and its rebuild copies
+// n1 and n2; the owner then takes their deliveries again from the recreated durable and commits,
+// and the recreated durable's acknowledgement floor reaches n1 and n2 after that one commit, n1's
+// acknowledgement first, while no acknowledgement or negative acknowledgement names s4.
 // It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStream(t *testing.T) {
 	const partition, partitions = uint32(1), uint32(2)
@@ -1707,6 +1708,10 @@ func TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStream(t *tes
 	s3 := r.publish(t, restoreTopic, bus.Stream)
 	copyThrough(s3)
 	commit()
+	// Wakes and the restore boundary's sync record can follow n2 in the restored stream. One more
+	// committed source keeps s4's sequence above every restored message the owner acknowledges.
+	copyThrough(r.publish(t, restoreTopic, bus.Stream))
+	commit()
 	s4 := r.publish(t, restoreTopic, bus.Stream)
 	copyThrough(s4)
 	r.restore(t, bus.Stream, snap, "notifications-restored", "restore-notifications-1")
@@ -1726,7 +1731,6 @@ func TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStream(t *tes
 			t.Fatalf("a step of the rebuild in place: %v", err)
 		}
 	}
-	copyThrough(n1)
 	commit()
 	recreated, err := r.ops.JetStream(bus.Stream).Consumer(ctx, bus.Stream, scan.Durable(partition))
 	if err != nil {
@@ -1742,9 +1746,26 @@ func TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStream(t *tes
 			return info.AckFloor.Stream, info.AckFloor.Stream >= seq
 		})
 	}
-	awaitAcknowledged(n1)
-	copyThrough(n2)
+	// A copy step returns once it decides a new source or ctx ends. A deadline ends each step
+	// that finds no new source while it takes repeat deliveries.
+	delivered := testwait.Until(t, "the owner to take the recreated durable's deliveries through the rebuild's end", func() (uint64, bool) {
+		attempt, cancel := context.WithTimeout(ctx, 3*time.Second)
+		err := owner.CopyStep(attempt)
+		cancel()
+		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("take the recreated durable's deliveries again: %v", err)
+		}
+		info, err := recreated.Info(testnats.Context(t))
+		if err != nil {
+			return 0, false
+		}
+		return info.Delivered.Stream, info.Delivered.Stream >= owner.Settled()
+	})
+	if delivered >= s4 {
+		t.Fatalf("the recreated durable delivered through %d, at or past s4's sequence %d, so an acknowledgement of a restored message could name s4", delivered, s4)
+	}
 	commit()
+	awaitAcknowledged(n1)
 	awaitAcknowledged(n2)
 	var answered []uint64
 	for _, subject := range proxy.TakeSubjects(t) {
