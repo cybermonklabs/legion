@@ -73,7 +73,7 @@ BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
 # credentialed publish jobs (setup-node, `npm publish` of the handed tarball, the tag push and a
 # GitHub release) whose `if:` calls `always()` and tests the result of the build whose outputs it
 # reads, a plain job that checks out and runs no dependency code, and push-only reusable workflow
-# calls. pi_legion_publish needing pi_envoy_publish and testing its result is a generic rule-5
+# calls. pi_legion_publish needing pi_envoy_publish and testing its result is a generic
 # shape, a chain of skippable jobs, which the if-two-needs-one-result and if-steps-less-job cases
 # below mutate; the real release.yaml publishes every package from one job. The listener: a docker
 # build job (contents: read, a build-push to an OCI archive, upload, tripwire), a docker_push job
@@ -1402,11 +1402,10 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the value" "$(contains "$out" "must set 'persist-credentials: false', the boolean.*(found true)")"
 
-# Rule 6, on each side of its line: the same step before and after its job's checkout, at each of
+# The same step before and after its job's checkout, at each of
 # the three paths that name the one script (the checkout's own path behind $GITHUB_WORKSPACE, the
 # only form of it that is no dependency code, and two that are no scripts/ path), and twice in one
-# job. The script it runs is in the checkout, so before it the step exits 127, which is what left
-# every legion release's "## Worker image" section unwritten.
+# job.
 # shellcheck disable=SC2016 # the step's own shell expands $GITHUB_WORKSPACE, not this one
 for cmd in '$GITHUB_WORKSPACE/.github/scripts/release-push.sh' './release-push.sh' 'release-push.sh'; do
   echo "case: a step runs $cmd before its job's checkout"

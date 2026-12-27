@@ -892,7 +892,15 @@ case "$command" in
       fail_error "invalid release tag; refusing it"
     run_commit_sha
     if ! git show-ref --verify --quiet "$tag_ref"; then
-      git fetch -q --no-tags --no-write-fetch-head origin "$tag_ref:$tag_ref" 2> /dev/null ||
+      tag_refs=$(git ls-remote --refs origin "$tag_ref" 2> /dev/null) ||
+        fail_error "reading the requested release tag from origin failed"
+      tag_object=''
+      while IFS=$'\t' read -r object ref; do
+        [ "$ref" != "$tag_ref" ] || tag_object=$object
+      done <<< "$tag_refs"
+      [[ $tag_object =~ ^[0-9a-f]{40}$ ]] ||
+        fail_error "origin has no requested release tag"
+      git fetch -q --no-tags --no-write-fetch-head origin "$tag_object:$tag_ref" 2> /dev/null ||
         fail_error "fetching the requested release tag from origin failed"
     fi
     pin_commit_for "$tag" "$GITHUB_SHA"

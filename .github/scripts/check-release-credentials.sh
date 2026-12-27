@@ -42,9 +42,7 @@
 # against drift — a later well-meant edit that puts dependency code, a cache or a credential in the
 # wrong job, or loosens a checkout — not against someone editing a workflow file to hide a command
 # from it, who could as well remove this check from ci.yaml. The build/publish split is
-# the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
-# variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
-# debug run`) is accepted on that ground.
+# the boundary; this check is a tripwire on that boundary.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -155,8 +153,7 @@ DEPLOY_KEY_REF = re.compile(
 DEPLOY_KEY_VALUE = re.compile(r"\$\{\{\s*secrets\.DEPLOY_KEY\s*\}\}", re.IGNORECASE)
 RELEASE_PUSH = ".github/scripts/release-push.sh"
 PRIVATE_NAMES_CHECK = ".github/scripts/check-private-names.sh"
-# The repository shell scripts under a scripts/ directory that are no dependency code, each at
-# this exact path (the header says what each runs).
+# The repository shell scripts under a scripts/ directory that are no dependency code.
 NOT_DEPENDENCY_SCRIPTS = (
     RELEASE_PUSH,
     PRIVATE_NAMES_CHECK,
