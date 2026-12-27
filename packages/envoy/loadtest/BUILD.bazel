@@ -106,6 +106,10 @@ go_library(
         "campaign_recall_disposition.go",
         "campaign_recall_prepared.go",
         "campaign_recall_private.go",
+        "campaign_records.go",
+        "campaign_records_command.go",
+        "campaign_records_flow.go",
+        "campaign_records_kube.go",
         "campaign_swap.go",
         "campaign_table.go",
         "catalog_price.go",
@@ -323,6 +327,8 @@ go_library(
         "xactsampler.go",
     ],
     embedsrcs = [
+        "cluster/manifests/campaign-records-claim.yaml",
+        "cluster/manifests/campaign-records-pod.yaml",
         "cluster/manifests/recall-collector.yaml",
         "cluster/replay-residual.md",
         "commit-trigger.sql",
@@ -1783,6 +1789,10 @@ go_test(
 # gazelle:exclude campaign_recall_inputs_test.go
 # gazelle:exclude campaign_recall_private_test.go
 # gazelle:exclude campaign_recall_test.go
+# gazelle:exclude campaign_records_command_test.go
+# gazelle:exclude campaign_records_fixture_test.go
+# gazelle:exclude campaign_records_kube_test.go
+# gazelle:exclude campaign_records_test.go
 # gazelle:exclude campaign_resume_test.go
 # gazelle:exclude campaign_rulings_test.go
 # gazelle:exclude campaign_run_store_test.go
@@ -1804,6 +1814,7 @@ go_test(
         "campaign_after_hour_test.go",
         "campaign_fixture_test.go",
         "campaign_recall_inputs_test.go",
+        "campaign_records_fixture_test.go",
         "campaign_setup_test.go",
         "campaign_test.go",
         "catalog_fixture_test.go",
@@ -1829,6 +1840,7 @@ go_test(
         "campaign_degraded_test.go",
         "campaign_fixture_test.go",
         "campaign_recall_fixes_test.go",
+        "campaign_records_fixture_test.go",
         "campaign_resume_test.go",
         "campaign_run_store_test.go",
         "campaign_runs_test.go",
@@ -1853,6 +1865,7 @@ go_test(
     size = "small",
     srcs = [
         "campaign_fixture_test.go",
+        "campaign_records_fixture_test.go",
         "campaign_rulings_test.go",
         "campaign_search_index_test.go",
         "campaign_windows_test.go",
@@ -1878,6 +1891,7 @@ go_test(
         "campaign_check_versions_test.go",
         "campaign_checks_test.go",
         "campaign_fixture_test.go",
+        "campaign_records_fixture_test.go",
         "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
@@ -1899,6 +1913,7 @@ go_test(
     srcs = [
         "campaign_check_hosts_test.go",
         "campaign_fixture_test.go",
+        "campaign_records_fixture_test.go",
         "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
@@ -1921,6 +1936,7 @@ go_test(
         "campaign_fixture_test.go",
         "campaign_plan_test.go",
         "campaign_recall_test.go",
+        "campaign_records_fixture_test.go",
         "campaign_seed_test.go",
         "campaign_swap_test.go",
         "catalog_fixture_test.go",
@@ -1944,6 +1960,7 @@ go_test(
     srcs = [
         "campaign_fixture_test.go",
         "campaign_marked_recall_test.go",
+        "campaign_records_fixture_test.go",
         "campaign_store_flow_test.go",
         "campaign_store_test.go",
         "catalog_fixture_test.go",
@@ -1968,6 +1985,7 @@ go_test(
         "campaign_catalog_test.go",
         "campaign_fixture_test.go",
         "campaign_load_test.go",
+        "campaign_records_fixture_test.go",
         "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
@@ -2000,7 +2018,10 @@ go_test(
 go_test(
     name = "loadtest_campaign_recall_disposition_test",
     size = "small",
-    srcs = ["campaign_recall_disposition_test.go"],
+    srcs = [
+        "campaign_recall_disposition_test.go",
+        "campaign_records_fixture_test.go",
+    ],
     embed = [":loadtest_lib"],
 )
 
@@ -2012,12 +2033,38 @@ go_test(
     srcs = [
         "campaign_fixture_test.go",
         "campaign_recall_retention_test.go",
+        "campaign_records_fixture_test.go",
         "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_records_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_records_command_test.go",
+        "campaign_records_fixture_test.go",
+        "campaign_records_kube_test.go",
+        "campaign_records_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    data = ["cluster/cluster.sh"],
     embed = [":loadtest_lib"],
     deps = [
         "//packages/envoy/internal/metrics",

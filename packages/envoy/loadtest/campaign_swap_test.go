@@ -23,7 +23,8 @@ func testSwapCampaign(t *testing.T, at time.Time) (*campaign, *fakeCampaignClust
 		jobs: map[string]*fakeCampaignJob{testSwapHost: {args: []string{"--swap-index", swapModeSwap}, reads: 2, outcome: "swap-built", swapAsked: true}}}
 	host := &campaignJob{Name: testSwapHost, Role: campaignRoleShape, Dump: 1, Shape: campaignSwapShape, Kind: shapeKindFirst, State: jobRunning, Measured: true,
 		Args: []string{"--delete-after", stampUTC(testCampaignSnapshot.Add(campaignDeleteAfter)), "--swap-index", swapModeSwap}, Swap: &campaignSwap{Mode: swapModeSwap}}
-	c := &campaign{dir: t.TempDir(), kube: cluster, now: clock.now, out: io.Discard, st: &campaignState{Schema: campaignSchema,
+	dir := t.TempDir()
+	c := &campaign{dir: dir, records: testRecordsOf(t, dir, "c1a2c"), kube: cluster, now: clock.now, out: io.Discard, st: &campaignState{Schema: campaignSchema,
 		Dumps: []*campaignDump{{Index: 1, Snapshot: testCampaignSnapshot, Copies: []*campaignCopy{
 			{Key: tableCopyPrepared, Role: campaignRolePrepare, Instance: "example-scratch-prep"},
 			{Key: tableCopyAPrime, Role: campaignRolePrepare, Instance: "example-scratch-aprime", Shapes: []string{campaignSwapShape},

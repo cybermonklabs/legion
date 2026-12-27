@@ -229,7 +229,8 @@ func TestCampaignStopsOnACopyWhoseCopyJSONNamesNoReadyTime(t *testing.T) {
 
 func TestCampaignTakesOnlyTheCopiesNotYetMadeWithAGonePreparedCopy(t *testing.T) {
 	t.Parallel()
-	c := &campaign{dir: t.TempDir(), out: io.Discard, now: func() time.Time { return testCampaignSnapshot.Add(2 * time.Hour) }, st: &campaignState{
+	dir := t.TempDir()
+	c := &campaign{dir: dir, records: testRecordsOf(t, dir, "c1a2c"), out: io.Discard, now: func() time.Time { return testCampaignSnapshot.Add(2 * time.Hour) }, st: &campaignState{
 		Jobs: []*campaignJob{{Name: "c1a2c-d1-c1", Role: campaignRolePrepare, Dump: 1}, {Name: "c1a2c-d1-c2", Role: campaignRolePrepare, Dump: 1},
 			{Name: "c1a2c-d2-c3", Role: campaignRoleDerive, Dump: 2}}}}
 	d := &campaignDump{Index: 1, Snapshot: testCampaignSnapshot, Copies: []*campaignCopy{{Key: tableCopyPrepared, Role: campaignRolePrepare, Job: "c1a2c-d1-c1"},
