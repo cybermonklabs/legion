@@ -10,26 +10,30 @@ import (
 	"strings"
 )
 
-// The plug-in's own questions. Each but the last four names a test binary (analysis.Options.Name), which is
+// The plug-in's own questions. Each but the last five names a test binary (analysis.Options.Name), which is
 // also the asker of all its tests, and rests on the first.
 //
 //	binary   the analysis of the test binary; it rests on every file that the analysis read, and on every
 //	         directory and variable that decides which those are
 //	build    how the binary is built, and the version of each module in it
 //	order    what fixes when each package's initialization runs
+//	dir      the directory in which the tests run
 //	code     what one declaration is to a test that executed it (keys.Use); it names the declaration
 //	packages the test binaries of the packages that the plug-in was given; it names their patterns
 //	names    the names of the files that a repository tracks, which an include of C or assembly code could
 //	         find; it names a directory in the repository
 //	processors how many processors Go code uses here
+//	limit    how long one process may take, which a test can ask for
 const (
 	kindBinary     = "binary"
 	kindBuild      = "build"
 	kindOrder      = "order"
+	kindDir        = "dir"
 	kindCode       = "code"
 	kindPackages   = "packages"
 	kindNames      = "names"
 	kindProcessors = "processors"
+	kindLimit      = "limit"
 )
 
 // processors is what the Go runtime makes of the machine, its cgroup and GOMAXPROCS. It reads the cgroup's
@@ -43,6 +47,7 @@ type summary struct {
 	Tests   []string `json:"tests"`
 	Build   string   `json:"build"`
 	Order   string   `json:"order"`
+	Dir     string   `json:"dir"`
 }
 
 // answering is one request for answers. Got holds the analyses that it used, so that all its answers about
@@ -106,6 +111,8 @@ func (a *answering) one(q question) (any, error) {
 		return full{Value: paths}, err
 	case kindProcessors:
 		return processors(), nil
+	case kindLimit:
+		return a.limit.String(), nil
 	case kindNames:
 		return names(a.ctx, q.name), nil
 	case kindBinary:
@@ -115,16 +122,13 @@ func (a *answering) one(q question) (any, error) {
 		}
 		// The answer is not the digest of the value, which leaves the declarations out: every answer about
 		// one of them rests on this one, and has to be asked again where any of them changed.
-		return full{Answer: b.Digest(), Value: summaryOf(b), RestsOn: b.rests, Complete: b.complete}, nil
-	case kindBuild, kindOrder:
+		return full{Answer: b.Digest() + " " + b.dir, Value: summaryOf(b), RestsOn: b.rests, Complete: b.complete}, nil
+	case kindBuild, kindOrder, kindDir:
 		s, need := a.summary(q.name)
 		if need != nil {
 			return need, nil
 		}
-		answer := s.Build
-		if q.of == kindOrder {
-			answer = s.Order
-		}
+		answer := map[string]string{kindBuild: s.Build, kindOrder: s.Order, kindDir: s.Dir}[q.of]
 		return full{Answer: answer, RestsOn: []question{own(kindBinary, q.name)}, Complete: true}, nil
 	case kindCode:
 		if a.asker == "" {
@@ -166,7 +170,7 @@ func (a *answering) get(name string) (*analysed, error) {
 }
 
 func summaryOf(b *analysed) *summary {
-	return &summary{Unknown: b.Unknown, Tests: b.Tests, Build: b.Build, Order: b.Order}
+	return &summary{Unknown: b.Unknown, Tests: b.Tests, Build: b.Build, Order: b.Order, Dir: b.dir}
 }
 
 // summary gives what is known of a binary, or what the plug-in has to be handed first. The engine hands over

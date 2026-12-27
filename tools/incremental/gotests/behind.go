@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -21,11 +22,14 @@ import (
 // Rests is what the analysis looked at, and complete is true, or says what may be missing there. Stamps
 // are the times of those files as they were just after the analysis. They are nil where nothing can show
 // later that the analysis still holds.
+//
+// Place is the directory of the package, in which go test runs its tests, and dir its name below the root.
 type analysed struct {
 	*analysis.Binary
-	rests    []question
-	complete any
-	stamps   map[string]stamp
+	place, dir string
+	rests      []question
+	complete   any
+	stamps     map[string]stamp
 }
 
 // tick is more than the step in which a file's time moves on.
@@ -39,9 +43,13 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 	}
 	// The analysis keeps the go command from changing to another version, unless it is told how to choose
 	// one. The build chooses as go test does, so the analysis has to choose the same.
-	chosen, err := command(ctx, root, "go", "env", "GOTOOLCHAIN")
+	settings, err := command(ctx, root, "go", "env", "GOTOOLCHAIN", "GOFLAGS")
 	if err != nil {
 		return nil, err
+	}
+	chosen, given, _ := strings.Cut(settings, "\n")
+	if flag := ofTests.FindString(given); flag != "" {
+		return nil, fmt.Errorf("GOFLAGS holds %s, which go test gives to the tests and this plug-in does not", strings.TrimSpace(flag))
 	}
 	o.Env = []string{"GOTOOLCHAIN=" + chosen}
 	began := time.Now()
@@ -51,6 +59,14 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 	}
 	fmt.Fprintf(os.Stderr, "gotests: analysed %s: %d of its %d packages from their source, in %.1f s\n", name, b.Stats.Analysed, b.Stats.Packages, b.Stats.Seconds)
 	a := &analysed{Binary: b}
+	for _, p := range b.Packages {
+		if p.Path == b.Path {
+			a.place, a.dir = p.Dir, within(root, p.Dir)
+		}
+	}
+	if err := compiles(ctx, root, b.Path, f); err != nil && b.Unknown == "" {
+		b.Unknown = err.Error()
+	}
 	if a.rests, a.complete, err = restsOn(ctx, root, b); err != nil {
 		return nil, err
 	}
@@ -66,6 +82,24 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 		}
 	}
 	return a, nil
+}
+
+// ofTests finds a flag that go test gives to the test binary or changes the run by. The plug-in starts the binary itself.
+var ofTests = regexp.MustCompile(`(^|[\s'"])--?(bench\w*|cover\w*|cpu|exec|failfast|fuzz\w*|parallel|run|short|shuffle|skip|timeout)(=\S*|[\s'"]|$)`)
+
+// compiles says why the compiler refuses the test binary. It refuses more than go/types does, such as a //go:embed where
+// embed is not imported, and then go test runs no test at all. The go command keeps each package that it compiled.
+func compiles(ctx context.Context, root, path string, f flags) error {
+	_, err := command(ctx, root, "go", append(append([]string{"list", "-test", "-export", "-f", ""}, f.args()...), path)...)
+	return err
+}
+
+// within is a path as seen from root, where it is below that.
+func within(root, name string) string {
+	if rel, err := filepath.Rel(root, name); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+		return rel
+	}
+	return name
 }
 
 // holds says whether nothing that the analysis looked at has changed since.
@@ -213,10 +247,7 @@ var elsewhere = []string{"HOME", "XDG_CONFIG_HOME"}
 func restsOn(ctx context.Context, root string, b *analysis.Binary) (rests []question, complete any, err error) {
 	seen := map[question]bool{}
 	add := func(kind, name string) {
-		if rel, err := filepath.Rel(root, name); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
-			name = rel
-		}
-		q := question{kind: kind, of: name}
+		q := question{kind: kind, of: within(root, name)}
 		if !seen[q] {
 			seen[q] = true
 			rests = append(rests, q)

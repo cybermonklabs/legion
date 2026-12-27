@@ -15,6 +15,10 @@ import (
 // where the engine does not watch this run. Then a look at a mark is a look at a path that is not there.
 const markVariable = "INCREMENTAL_MARK"
 
+// readyVariable tells the test binary where to look once code of the project is about to run (early.go.txt). What the binary
+// used before that, it used only to start.
+const readyVariable = "LEGION_RECORD_READY"
+
 // home is a directory that one test process has for itself. It stands right below the directory for temporary files. So
 // no directory above it is one that is gone after the run, and a test that looks at each of them, as
 // filepath.EvalSymlinks(t.TempDir()) does, finds the same the next time.
@@ -59,6 +63,13 @@ func marked(args []string) (int, error) {
 	cmd.Stdout, cmd.Stderr, cmd.SysProcAttr = os.Stdout, os.Stderr, endWithUs()
 	// A test that starts this plug-in itself makes no mark in the name of the one outside.
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(e string) bool { return strings.HasPrefix(e, markVariable+"=") })
+	if dir, watched := os.LookupEnv(markVariable); watched {
+		ready := make([]string, len(units))
+		for i, unit := range units {
+			ready[i] = markAt(dir, "ready", unit)
+		}
+		cmd.Env = append(cmd.Env, readyVariable+"="+strings.Join(ready, "\n"))
+	}
 	if err := cmd.Start(); err != nil {
 		return 2, err
 	}

@@ -90,7 +90,7 @@ func run() error {
 	flag.StringVar(&p.flags.tags, "tags", "", "comma-separated build tags")
 	flag.BoolVar(&p.flags.race, "race", false, "build with the race detector")
 	flag.StringVar(&p.keep, "keep", "", "a directory that keeps the analysis of each package")
-	flag.DurationVar(&p.limit, "timeout", 0, "how long one process may take (default 10m)")
+	flag.DurationVar(&p.limit, "timeout", 10*time.Minute, "how long one process may take")
 	flag.BoolVar(&p.together, "together", false, "run the tests of a package in one process, where somebody has shown that none changes the result of another")
 	binary := flag.String("binary", "", "a test binary that gotests prepare built, and then each argument is one of its tests")
 	file := flag.String("analysis", "", "the analysis that gotests prepare wrote with that binary")
@@ -105,6 +105,9 @@ func run() error {
 	}
 	if p.root, err = filepath.EvalSymlinks(p.root); err != nil {
 		return err
+	}
+	if p.ready != nil {
+		p.ready.analysed.dir = within(p.root, p.ready.dir)
 	}
 	if p.work, err = os.MkdirTemp("", "gotests-"); err != nil {
 		return err
@@ -230,7 +233,7 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 	run := fmt.Sprint(of, " ", p.runs)
 	p.mu.Unlock()
 	if p.ready != nil {
-		return p.each(ctx, b.Binary, p.ready.file, p.ready.dir, run, "", names)
+		return p.each(ctx, b, p.ready.file, p.ready.dir, run, "", names)
 	}
 	work, err := os.MkdirTemp(p.work, "")
 	if err != nil {
@@ -240,26 +243,22 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 	if err != nil {
 		return err
 	}
-	dir, err := command(ctx, p.root, "go", append(append([]string{"list", "-f", "{{.Dir}}"}, p.flags.args()...), b.Path)...)
-	if err != nil {
-		return err
-	}
 	changed := ""
 	if same, err := b.same(ctx, p.root, p.keep, p.flags); err != nil {
 		return err
 	} else if !same {
 		changed = "a file that the binary is built from can have changed while it was built"
 	}
-	if err := p.each(ctx, b.Binary, binary, dir, run, changed, names); err != nil {
+	if err := p.each(ctx, b, binary, b.place, run, changed, names); err != nil {
 		return err
 	}
 	return os.RemoveAll(work)
 }
 
-func (p *plugin) each(ctx context.Context, b *analysis.Binary, binary, dir, run, changed string, names []string) error {
-	r := &runner{binary: binary, dir: dir, limit: cmp.Or(p.limit, 10*time.Minute), to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
+func (p *plugin) each(ctx context.Context, b *analysed, binary, dir, run, changed string, names []string) error {
+	r := &runner{binary: binary, dir: dir, named: b.dir, limit: p.limit, to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
 	return r.inTurn(ctx, batches(names, p.together), max(1, runtime.GOMAXPROCS(0)/2), func(i int, one process) error {
 		one.blind = cmp.Or(one.blind, changed)
-		return one.say(p.say, &p.facts, b, fmt.Sprintf("%s process %d", run, i), r.unitOf)
+		return one.say(p.say, &p.facts, b.Binary, fmt.Sprintf("%s process %d", run, i), r.unitOf)
 	})
 }

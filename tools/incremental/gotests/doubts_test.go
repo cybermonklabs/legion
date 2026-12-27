@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"fmt"
 	"maps"
 	"os"
@@ -35,6 +36,8 @@ type doubt struct {
 	// test uses. Where INCREMENTAL_ENGINE names the engine's program, each doubt runs under it. Without it these are
 	// skipped, and the others run under the stand-in host.
 	engine bool
+	// again says that the plug-in analyses this project in each build, so that no earlier answer is behind a keep.
+	again bool
 	// alone says what becomes of a doubt about another test of the process where each test has one of its own:
 	// failsAlone, or unchangedAlone, or nothing where the edit changes the test alone as well.
 	alone string
@@ -84,7 +87,7 @@ func (d doubt) run(t *testing.T) {
 				}
 				settled = func() bool {
 					held, analysed := h.keptBy(engine, store, d.test)
-					return held && analysed == 0
+					return held && (analysed == 0 || d.again)
 				}
 			}
 			held, rounds := false, 0
@@ -123,7 +126,7 @@ func (d doubt) run(t *testing.T) {
 // goTest gives the word of a plain go test for one test of the root package, or says that there is none.
 func (h *host) goTest(test string) string {
 	h.t.Helper()
-	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-v", "-run", "^"+test+"$", ".")
+	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-v", "-run", "^"+test+"$", cmp.Or(h.of, "."))
 	cmd.Dir, cmd.Env = h.root, h.environ()
 	out, _ := cmd.CombinedOutput()
 	word := "nothing"

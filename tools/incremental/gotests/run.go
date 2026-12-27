@@ -62,21 +62,24 @@ type process struct {
 	// blind says why the marks and the analysis do not show what the process ran, and is empty where they do.
 	blind string
 	home  home
-	// binary is the recorded test binary.
-	binary string
+	// binary is the recorded test binary, and dir names the directory that it ran in.
+	binary, dir string
+	limit       time.Duration
 }
 
 // runner runs tests of one recorded binary, in the directory of their package.
 type runner struct {
 	binary, dir string
-	limit       time.Duration
-	to          io.Writer
-	unitOf      func(test string) string
+	// named is dir as the plug-in's answers name it.
+	named  string
+	limit  time.Duration
+	to     io.Writer
+	unitOf func(test string) string
 }
 
 // start runs these tests in one process.
 func (r *runner) start(ctx context.Context, names []string) (process, error) {
-	p := process{asked: names, home: newHome(), binary: r.binary}
+	p := process{asked: names, home: newHome(), binary: r.binary, dir: r.named, limit: r.limit}
 	// A test can leave a file there that nobody but it may remove.
 	defer func() { _ = os.RemoveAll(string(p.home)) }()
 	quoted := make([]string, len(names))
@@ -245,7 +248,8 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 	for _, i := range run.Shared {
 		shared.Asked = append(shared.Asked, decl(i))
 	}
-	shared.Asked = append(shared.Asked, f.number(own(kindProcessors, ""), processors()))
+	shared.Asked = append(shared.Asked, f.number(own(kindProcessors, ""), processors()),
+		f.number(own(kindDir, b.Name), p.dir), f.number(own(kindLimit, ""), p.limit.String()))
 	of := map[string]uses.Test{}
 	for _, t := range run.Tests {
 		of[t.Name] = t
@@ -257,8 +261,12 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		r.Unit, r.Shared = unitOf(test), []string{name}
 		t, marked := of[test]
 		// Both test packages can hold a test of this name, and go test runs both.
+		var roots []int32
 		for _, id := range both(b.Path, test) {
 			r.Asked = append(r.Asked, named(id))
+			if i := slices.IndexFunc(b.Uses, func(u analysis.Use) bool { return u.ID == id }); i >= 0 {
+				roots = append(roots, int32(i))
+			}
 		}
 		for _, i := range slices.Concat(t.Own, t.Left) {
 			r.Asked = append(r.Asked, decl(i))
@@ -277,10 +285,11 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		default:
 			r.Complete = true
 		}
-		r.Parts, r.Asked = []part{{Files: []string{p.binary}, Asked: r.Asked}}, nil
-		if p.onlyCounts(b, run) {
-			r.Parts = append(r.Parts, part{Files: container, Asked: []any{f.number(own(kindProcessors, ""), processors())}})
-		}
+		r.Beside = besideOf(b, slices.Concat(run.Shared, t.Own, t.Left, roots), decl)
+		r.Parts, r.Asked = []part{
+			{Files: []string{p.binary}, Asked: r.Asked, Start: true},
+			{Files: container, Asked: []any{f.number(own(kindProcessors, ""), processors())}, Start: true},
+		}, nil
 		lines = append(lines, r)
 	}
 	if len(f.fresh) > 0 {
@@ -300,26 +309,24 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 	return nil
 }
 
+// besideOf names what a test can reach by mention from what it used, and did not use.
+func besideOf(b *analysis.Binary, used []int32, decl func(int32) any) *beside {
+	out := &beside{Asked: []any{}, Complete: true}
+	has := make(map[int32]bool, len(used))
+	for _, i := range used {
+		has[i] = true
+	}
+	for _, i := range analysis.Closure(b.Uses, used...) {
+		if !has[i] {
+			out.Asked = append(out.Asked, decl(i))
+		}
+	}
+	return out
+}
+
 // container is what the Go runtime of each program reads as it starts, to count the processors that it may use. All of it
 // is another text in each container, so no record that names it would hold on another machine.
 var container = []string{"/proc/self/cgroup", "/proc/self/mountinfo", "/sys/fs/cgroup"}
-
-// onlyCounts says whether nothing but the Go runtime can have looked at container. Then the count of processors stands for
-// it. The marks tell what Go code looked at through the os package, and the analysis which functions of this project can
-// look below it. A package of another module that does so, to read one of these, is not seen here.
-func (p *process) onlyCounts(b *analysis.Binary, run uses.Process) bool {
-	looked := func(s marks.Seen) bool {
-		// Of a process by its number too, as in /proc/123/cgroup.
-		name, isProc := strings.CutPrefix(s[1], "/proc/")
-		return s[0] != "getenv" && (isProc && slices.Contains([]string{"cgroup", "mountinfo"}, filepath.Base(name)) || strings.HasPrefix(s[1], "/sys/fs/cgroup"))
-	}
-	below := func(i int32) bool { return b.Uses[i].Below }
-	if slices.ContainsFunc(p.marks.SharedSeen, looked) || slices.ContainsFunc(run.Shared, below) {
-		return false
-	}
-	return !slices.ContainsFunc(p.marks.Tests, func(t marks.Test) bool { return slices.ContainsFunc(t.Seen, looked) }) &&
-		!slices.ContainsFunc(run.Tests, func(t uses.Test) bool { return slices.ContainsFunc(t.Own, below) })
-}
 
 // both are the names that a declaration of this name has in the package under test and in its external test
 // package.

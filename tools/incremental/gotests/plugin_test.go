@@ -41,6 +41,8 @@ type host struct {
 	rewriter string
 	args     []string
 	records  map[string]kept
+	// of is the package that a plain go test is given, where that is not the one at the root.
+	of string
 }
 
 type kept struct {

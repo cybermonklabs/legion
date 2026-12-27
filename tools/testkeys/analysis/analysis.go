@@ -159,8 +159,8 @@ func RepositoryNames(ctx context.Context, dir string) (string, error) {
 	return store.Key(string(out)), nil
 }
 
-// Closure lists the declarations that one reaches by mention, by their place in uses.
-func Closure(uses []Use, from int32) []int32 { return keys.Closure(uses, from) }
+// Closure lists the declarations that these reach by mention, themselves among them, by their place in uses.
+func Closure(uses []Use, from ...int32) []int32 { return keys.Closure(uses, from...) }
 
 // Write encodes b to a file.
 func (b *Binary) Write(path string) error {

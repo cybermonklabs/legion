@@ -4,7 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"strings"
+	"slices"
 )
 
 type mentions struct {
@@ -12,7 +12,7 @@ type mentions struct {
 	refs       map[string]bool
 	names      map[token.Pos]string
 	unresolved string
-	below      bool
+	itself     bool
 }
 
 func (a *analysis) newMentions() *mentions {
@@ -53,33 +53,29 @@ func (a *analysis) mention(m *mentions, root ast.Node, skip map[ast.Node]bool, u
 }
 
 func (m *mentions) object(obj types.Object) {
-	m.below = m.below || goesBelow(obj)
+	m.itself = m.itself || looksAtItself(obj)
 	if id := declID(obj); id != "" && m.own(obj.Pkg().Path()) {
 		m.refs[id] = true
 	}
 }
 
-// goesBelow says whether a function can look at a file with no word to Go's test logger, which hears of what the os
-// package does: it starts a program, or it is of a package of system calls and takes a name or the number of a call.
-func goesBelow(obj types.Object) bool {
-	fn, ok := obj.(*types.Func)
-	if !ok || fn.Pkg() == nil {
-		return false
-	}
-	switch fn.Pkg().Path() {
-	case "os":
-		return fn.Name() == "StartProcess"
-	case "os/exec":
-		return true
-	case "syscall", "golang.org/x/sys/unix":
-		for param := range fn.Signature().Params().Variables() {
-			if types.Identical(param.Type(), types.Typ[types.String]) {
-				return true
-			}
-		}
-		return strings.Contains(fn.Name(), "Syscall")
-	}
-	return false
+// itself names, by package, what tells a program about its own code: where a call stands, how much it allocates, how long it
+// takes. No key holds that. A comment moves a line, and the body of a function that never runs decides whether a value of its
+// caller goes to the heap.
+var itself = map[string][]string{
+	"runtime":         {"Caller", "Callers", "CallersFrames", "FuncForPC", "MemProfile", "ReadMemStats", "Stack"},
+	"runtime/debug":   {"PrintStack", "ReadGCStats", "Stack"},
+	"runtime/metrics": {"Read"},
+	"runtime/pprof":   {"Lookup", "Profiles", "StartCPUProfile", "WriteHeapProfile"},
+	"log":             {"Llongfile", "Lshortfile"},
+	"log/slog":        {"AddSource", "Source"},
+	"testing":         {"AllocsPerRun", "Benchmark", "ReportAllocs"},
+}
+
+// looksAtItself says whether a name is one of those. AddSource is a field of slog's options, and Source both a type and a
+// method of a record.
+func looksAtItself(obj types.Object) bool {
+	return obj != nil && obj.Pkg() != nil && slices.Contains(itself[obj.Pkg().Path()], obj.Name())
 }
 
 func declID(obj types.Object) string {

@@ -18,8 +18,9 @@ import (
 // Refs are the declarations it mentions, Vars those of them that are variables, and Writes the
 // variables its code writes, by their place in the table.
 //
-// Runs says that every process of the binary executes it before any test, Var that it is a variable, and Below that its
-// own code can look at a file with no word to Go's test logger.
+// Runs says that every process of the binary executes it before any test, Var that it is a variable, and Itself that its own
+// code names what tells a program about its own code, such as runtime.Caller or testing.AllocsPerRun. What such code finds is
+// in no Code: it depends on the whole binary.
 type Use struct {
 	ID     string  `json:"id"`
 	Code   string  `json:"code"`
@@ -28,7 +29,7 @@ type Use struct {
 	Writes []int32 `json:"writes,omitempty"`
 	Runs   bool    `json:"runs,omitempty"`
 	Var    bool    `json:"var,omitempty"`
-	Below  bool    `json:"below,omitempty"`
+	Itself bool    `json:"itself,omitempty"`
 }
 
 const codeFormat = "go-code/v1"
@@ -56,7 +57,7 @@ func (g *Graph) Uses() []Use {
 	}, edges)
 	out := make([]Use, len(g.decls))
 	for i, d := range g.decls {
-		u := Use{ID: d.ID, Refs: g.refs[i], Writes: g.writes[i], Runs: d.Runs, Var: d.Kind == "var", Below: d.Below}
+		u := Use{ID: d.ID, Refs: g.refs[i], Writes: g.writes[i], Runs: d.Runs, Var: d.Kind == "var", Itself: d.Itself}
 		parts := []string{codeFormat, d.ID, d.Local}
 		for _, j := range g.refs[i] {
 			parts = append(parts, g.decls[j].ID, shown[j])
@@ -76,10 +77,16 @@ func (g *Graph) InitOrder() []string { return g.order }
 // Settings are what every key of the binary holds of how it is built.
 func (g *Graph) Settings() []string { return g.settings }
 
-// Closure lists the declarations that from reaches by mention, from itself among them.
-func Closure(uses []Use, from int32) []int32 {
-	seen := map[int32]bool{from: true}
-	queue := []int32{from}
+// Closure lists the declarations that these reach by mention, themselves among them.
+func Closure(uses []Use, from ...int32) []int32 {
+	seen := make(map[int32]bool, len(from))
+	var queue []int32
+	for _, i := range from {
+		if !seen[i] {
+			seen[i] = true
+			queue = append(queue, i)
+		}
+	}
 	for at := 0; at < len(queue); at++ {
 		for _, j := range uses[queue[at]].Refs {
 			if !seen[j] {

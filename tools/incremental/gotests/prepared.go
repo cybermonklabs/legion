@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/legion/tools/testkeys/analysis"
 )
@@ -79,7 +80,7 @@ func prepare(args []string) error {
 	if err != nil {
 		return err
 	}
-	b, err := analyse(context.Background(), root, f.options("").Name(fs.Arg(0)), *keep, f)
+	b, err := settled(context.Background(), root, f.options("").Name(fs.Arg(0)), *keep, f)
 	if err != nil {
 		return err
 	}
@@ -95,9 +96,15 @@ func prepare(args []string) error {
 	if err != nil {
 		return err
 	}
-	if same, err := b.same(context.Background(), root, *keep, f); err != nil {
-		return err
-	} else if !same {
+	// A file can be another one while the compiler reads it, and the same again now. Its times show that, and nobody looks
+	// at the sources after this.
+	same := b.holds(context.Background(), root)
+	if b.complete != true {
+		if same, err = b.same(context.Background(), root, *keep, f); err != nil {
+			return err
+		}
+	}
+	if !same {
 		return errors.New("a file that the binary is built from changed while it was built")
 	}
 	data, err := os.ReadFile(built)
@@ -108,6 +115,18 @@ func prepare(args []string) error {
 		return err
 	}
 	return errors.Join(b.Write(*file), os.WriteFile(*binary, data, 0o755))
+}
+
+// settled is an analysis whose files are old enough for their times to show a later change.
+func settled(ctx context.Context, root, name, keep string, f flags) (*analysed, error) {
+	for range 5 {
+		b, err := analyse(ctx, root, name, keep, f)
+		if err != nil || b.complete != true || b.stamps != nil {
+			return b, err
+		}
+		time.Sleep(2 * tick)
+	}
+	return nil, errors.New("the files that the binary is built from change all the time")
 }
 
 func digestOf(file string) (string, error) {

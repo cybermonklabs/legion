@@ -177,51 +177,57 @@ func Static(x Item) { x.idle() }
 	}
 }
 
-func TestADeclarationSaysThatItCanLookAtAFileBelowTheOSPackage(t *testing.T) {
+func TestADeclarationSaysThatItLooksAtTheProgramItself(t *testing.T) {
 	standard := pkgs{}
 	for path, source := range map[string]string{
-		"errors":  "package errors\n\nfunc Is(err, target error) bool { return false }\n",
-		"os":      "package os\n\nfunc StartProcess(name string, args []string, attr any) (any, error) { return nil, nil }\n\nfunc ReadFile(name string) ([]byte, error) { return nil, nil }\n",
-		"os/exec": "package exec\n\ntype Cmd struct{}\n\nfunc (*Cmd) Run() error { return nil }\n\nfunc Command(name string) *Cmd { return nil }\n\ntype ExitError struct{}\n",
-		"syscall": "package syscall\n\ntype Errno uintptr\n\nfunc (Errno) Error() string { return \"\" }\n\nconst ECONNRESET = Errno(1)\n\nfunc Open(path string, mode, perm int) (int, error) { return 0, nil }\n\nfunc Readlink(path string, buf []byte) (int, error) { return 0, nil }\n\nfunc Close(fd int) error { return nil }\n\nfunc Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) { return 0, 0, 0 }\n",
+		"log":      "package log\n\nconst (\n\tLdate = 1\n\tLshortfile = 16\n)\n\nfunc SetFlags(flag int) {}\n",
+		"log/slog": "package slog\n\ntype HandlerOptions struct {\n\tAddSource bool\n\tLevel int\n}\n",
+		"runtime":  "package runtime\n\nfunc Caller(skip int) (pc uintptr, file string, line int, ok bool) { return }\n\nfunc GC() {}\n",
+		"testing":  "package testing\n\nfunc AllocsPerRun(runs int, f func()) float64 { return 0 }\n\nfunc Short() bool { return false }\n",
 	} {
 		_, standard[path] = check(t, nil, path, map[string]string{"x.go": source})
 	}
 	s, _ := check(t, standard, "p", map[string]string{"p.go": `package p
 
 import (
-	"errors"
-	"os"
-	"os/exec"
-	"syscall"
+	"log"
+	"log/slog"
+	"runtime"
+	"testing"
 )
 
-func Starts() error { return exec.Command("x").Run() }
+func Line() int { _, _, line, _ := runtime.Caller(0); return line }
 
-func StartsLater() func() error { return func() error { return exec.Command("x").Run() } }
+func LineLater() func() { return func() { runtime.Caller(1) } }
 
-func Forks() { _, _ = os.StartProcess("x", nil, nil) }
+var held = runtime.Caller
 
-func Opens() { _, _ = syscall.Open("x", 0, 0) }
+func Logs() { log.SetFlags(log.Ldate | log.Lshortfile) }
 
-func ByNumber() { _, _, _ = syscall.Syscall(0, 0, 0, 0) }
+func Source() slog.HandlerOptions { return slog.HandlerOptions{AddSource: true} }
 
-var held = syscall.Readlink
+func Allocates() float64 { return testing.AllocsPerRun(1, func() {}) }
 
-func Reads() { _, _ = os.ReadFile("x") }
+func Collects() { runtime.GC() }
 
-func IsReset(err error) bool { return errors.Is(err, syscall.ECONNRESET) }
+func Dates() { log.SetFlags(log.Ldate) }
 
-func Closes(fd int) error { return syscall.Close(fd) }
+func Level() slog.HandlerOptions { return slog.HandlerOptions{Level: 1} }
 
-func Failed(err *exec.ExitError) bool { return err != nil }
+func Short() bool { return testing.Short() }
+
+type T struct{ AddSource, Caller bool }
+
+func Own(t T) bool { return t.AddSource || t.Caller }
+
+func Asks() int { return Line() }
 `})
 	for id, want := range map[string]bool{
-		"p.Starts": true, "p.StartsLater": true, "p.Forks": true, "p.Opens": true, "p.ByNumber": true, "p.held": true,
-		"p.Reads": false, "p.IsReset": false, "p.Closes": false, "p.Failed": false,
+		"p.Line": true, "p.LineLater": true, "p.held": true, "p.Logs": true, "p.Source": true, "p.Allocates": true,
+		"p.Collects": false, "p.Dates": false, "p.Level": false, "p.Short": false, "p.Own": false, "p.Asks": false,
 	} {
-		if got := decl(t, s, id).Below; got != want {
-			t.Errorf("%s can look below the os package: %t, want %t", id, got, want)
+		if got := decl(t, s, id).Itself; got != want {
+			t.Errorf("%s looks at the program itself: %t, want %t", id, got, want)
 		}
 	}
 }
