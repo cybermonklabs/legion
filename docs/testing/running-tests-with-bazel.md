@@ -6,7 +6,7 @@ Run a Go test, Bun suite, or shell or Python harness through its Bazel target:
 bazel test //packages/daemon/internal/api:api_test                 # one Go test target
 bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild)
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
-bazel test //bazel/go:go_name_lists_test                            # one shell harness
+bazel test //bazel/go:go_name_lists_test                            # one shell harness, in its six parts
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target, and the Go test name lists (bazel/go/go_name_lists.py)
 ```

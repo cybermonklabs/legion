@@ -2,19 +2,16 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
+parts=(query-graph coverage wrappers names duplicate-runs builds-and-resources)
 group=${1-all}
-if [ "$#" -eq 1 ] && [ "$group" = --parts ]; then
-  printf '%s\n' query-graph coverage wrappers names duplicate-runs builds-and-resources
-  exit 0
-fi
 if [ "$#" -gt 1 ]; then
-  echo "usage: ${0##*/} [--parts | PART]" >&2
+  echo "usage: ${0##*/} [PART]" >&2
   exit 2
 fi
-case $group in
-  all|query-graph|coverage|wrappers|names|duplicate-runs|builds-and-resources) ;;
-  *) printf 'Unknown Go name lists test part: %s\n' "$group" >&2; exit 2 ;;
-esac
+if [[ $group != all && " ${parts[*]} " != *" $group "* ]]; then
+  printf 'Unknown Go name lists test part: %s\n' "$group" >&2
+  exit 2
+fi
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=bazel/sh/test-lib.sh
@@ -1272,6 +1269,12 @@ rm "$root/$dir/unsupported_race_test.go"
 fi
 
 if [[ $group == all || $group == wrappers ]]; then
+
+if [ -n "${GO_NAME_LISTS_DECLARED_PARTS+set}" ]; then
+  echo "case: bazel/go/BUILD.bazel declares a target for each part of this script and for no other"
+  check "it declares [$GO_NAME_LISTS_DECLARED_PARTS], and this script has [${parts[*]}]" \
+    "$(is "$GO_NAME_LISTS_DECLARED_PARTS" "${parts[*]}")"
+fi
 
 echo "case: a wrapper whose args name its inner in no \$(rootpath) fails by name"
 defaults
