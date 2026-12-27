@@ -38,6 +38,19 @@ type Token struct {
 	DollarString      bool
 }
 
+// Name is the name that t, a token of sql, denotes: an unquoted identifier folded as PostgreSQL
+// folds it, and either kind cut to PostgreSQL's length. ok is false for a token that is no
+// identifier, and for a U&"..." one, whose escapes a TokenReader does not decode.
+func (t Token) Name(sql string) (name string, ok bool) {
+	switch {
+	case t.Kind == TokenWord:
+		return truncateIdentifier(downcaseIdentifier(sql[t.Start:t.End])), true
+	case t.Kind == TokenQuoted && sql[t.Start] == '"':
+		return truncateIdentifier(t.Identifier), true
+	}
+	return "", false
+}
+
 // TokenReader reads a SQL text token by token as PostgreSQL 18's lexer reads it with
 // standard_conforming_strings on, the setting a statement pgx sends is read under: it is
 // scanl.go's transcription of scan.l, the lexer lexSQL reads every text of this package with,
