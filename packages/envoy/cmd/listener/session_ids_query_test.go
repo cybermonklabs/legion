@@ -120,8 +120,7 @@ func TestTheSessionListEndsAnEdgeCallersConfirmingReadsAfterTwoSecondsInAll(t *t
 	}
 	fake := clocktest.New(time.Unix(0, 0))
 	d.clock = fake
-	routes := http.NewServeMux()
-	registerV1Routes(routes, d, "test-machine", logging.New("test"))
+	routes := v1Routes(t, d)
 
 	const asked = "GET /v1/sessions at the edge"
 	held, release := newRelease(t)
@@ -141,12 +140,11 @@ func TestTheSessionListEndsAnEdgeCallersConfirmingReadsAfterTwoSecondsInAll(t *t
 	relay.Arm(1)
 	release()
 	testnats.AwaitSent(t, relay, 1, asked, answered)
-	fake.Advance(time.Second)
-	response := testwait.Receive(t, asked+" to answer 2 s after its first read began", answered)
-	refusal := readFilteredQuery[listenerwire.APIError](t, response.Result(), "/v1/sessions", http.StatusServiceUnavailable)
-	if !strings.HasPrefix(refusal.Error, busUnansweredPrefix) {
-		t.Errorf("%s = %q, want the bus's unanswered wording %q", asked, refusal.Error, busUnansweredPrefix)
+	if armed := fake.Armed(); !slices.EqualFunc(armed, []time.Time{limit}, time.Time.Equal) {
+		t.Fatalf("during the second read, 1 s after the first began, the limits armed end at %v, want %v alone", armed, limit)
 	}
+	fake.Advance(time.Second)
+	wantWriteBusUnanswered(t, asked, testwait.Receive(t, asked+" to answer 2 s after its first read began", answered))
 }
 
 func TestTheSessionsQueryRefusesMoreIdsThanItsBound(t *testing.T) {

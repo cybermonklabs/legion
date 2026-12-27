@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -47,7 +46,7 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 		{
 			name: "sessions", path: "/v1/sessions", missStatus: http.StatusOK, list: true,
 			handler: func(state *listenerDeps) http.HandlerFunc {
-				return sessionsHandler(clock.Real(), state.registry, state.sessions, nil, nil)
+				return sessionsHandler(state.clk(), state.registry, state.sessions, nil, nil)
 			},
 		},
 		{
