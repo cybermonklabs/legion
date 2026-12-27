@@ -3,10 +3,13 @@ package testdb
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 const plantedPart = "plantedfirstpart"
@@ -51,4 +54,25 @@ func TestAServerURLThatDoesNotParseIsNeverPrinted(t *testing.T) {
 			t.Errorf("DatabaseOn's failure prints %q of the URL it could not parse; want no part of it", part)
 		}
 	}
+}
+
+func TestALockTimeoutUntilAMomentEndsThereInWholeMilliseconds(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const span = 7*time.Second + 250*time.Microsecond
+		const capTimeout = math.MaxInt32 * time.Millisecond
+		now := time.Now()
+		if got, want := LockTimeoutUntil(now.Add(span), true), 7*time.Second+time.Millisecond; got != want {
+			t.Errorf("bounded lock timeout = %v; want %v rounded up to %v", got, span, want)
+		}
+		if got := LockTimeoutUntil(now.Add(-time.Second), true); got != time.Millisecond {
+			t.Errorf("past lock timeout = %v; want 1ms", got)
+		}
+		if got := LockTimeoutUntil(time.Time{}, false); got != capTimeout {
+			t.Errorf("unbounded lock timeout = %v; want %v", got, capTimeout)
+		}
+		if got := LockTimeoutUntil(now.AddDate(300, 0, 0), true); got != capTimeout {
+			t.Errorf("lock timeout past the cap = %v; want %v", got, capTimeout)
+		}
+	})
 }

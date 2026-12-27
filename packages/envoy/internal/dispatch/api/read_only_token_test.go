@@ -357,9 +357,15 @@ func registerRefusal(t *testing.T) (refusal string) {
 
 func withRouteRegistry(t *testing.T, routes []routeDecl) {
 	t.Helper()
-	kept := routeRegistry
+	keptRegistry, keptIndex := routeRegistry, declaredRoutesByName
 	routeRegistry = routes
-	testcleanup.Add(t, func() { routeRegistry = kept })
+	declaredRoutesByName = sync.OnceValue(func() map[string]*routeDecl {
+		return indexRouteDeclarations(routes)
+	})
+	testcleanup.Add(t, func() {
+		routeRegistry = keptRegistry
+		declaredRoutesByName = keptIndex
+	})
 }
 
 type routeChange struct {
