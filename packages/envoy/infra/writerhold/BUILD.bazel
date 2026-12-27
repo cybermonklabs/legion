@@ -1,5 +1,5 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
-load(":writerhold_cases.bzl", "NAMED", "writerhold_test_parts")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+load(":writerhold_cases.bzl", "SKIP", "writerhold_test_parts")  # keep
 
 # gazelle:build_tags odatrace
 
@@ -163,7 +163,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(NAMED),
+        SKIP,
     ],  # keep
     data = glob(["testdata/**"]),
     deadline = 60,  # keep

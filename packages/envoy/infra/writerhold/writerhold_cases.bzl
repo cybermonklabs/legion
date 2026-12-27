@@ -9,7 +9,9 @@ characters an underscore>_test. A subtest is its name below the test as go test 
 of nested t.Run calls joined by /. RUNS holds each part's name and its args, and REQUIRED the
 cases each part's run must pass: its top-level tests, or its test and subtest, which its check
 (writerhold_parts_check) requires, so a test or subtest a part names that the binary no longer
-runs fails that part. writerhold_test itself skips each test NAMED lists and runs the rest.
+runs fails that part. writerhold_test itself runs the rest by SKIP, its -test.skip argument, which
+takes the tests of PARTS whole and of each test of SUBTESTS the listed subtests alone, so a
+subtest added to such a test runs in writerhold_test until a part names it.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -320,7 +322,7 @@ SUBTESTS = [
     ),
 ]
 
-NAMED = [name for cases in PARTS for name in cases] + [test for test, _, _ in SUBTESTS]
+PART_TESTS = [name for cases in PARTS for name in cases]
 
 _METACHARACTERS = "\\.+*?()|[]{}^$"
 
@@ -340,11 +342,16 @@ def _slug(subtest):
             slug += "_"
     return slug.strip("_")
 
-def _subtest_run(test, subtest):
-    """The -test.run argument that runs test's subtest alone: each level anchored, quoted for
-    Bazel's Bourne-shell tokenizing of a test's args, and each $ written $$ for its make variables."""
-    levels = [test] + subtest.split("/")
-    return shell.quote("/".join(["^%s$" % _literal(level) for level in levels]).replace("$", "$$"))
+def _subtest_pattern(test, subtest):
+    """The pattern that takes test's subtest alone: each level anchored, each $ written $$, since
+    Bazel expands make variables in a test's args."""
+    return "/".join(["^%s$$" % _literal(level) for level in [test] + subtest.split("/")])
+
+SKIP = shell.quote("|".join([anchored(PART_TESTS)] + [
+    _subtest_pattern(test, subtest)
+    for test, _, subtests in SUBTESTS
+    for subtest in subtests
+]))
 
 def _selections():
     selections = {}
@@ -353,7 +360,7 @@ def _selections():
     for test, prefix, subtests in SUBTESTS:
         for subtest in subtests:
             selections["%s_%s_test" % (prefix, _slug(subtest))] = (
-                ["-test.run", _subtest_run(test, subtest)],
+                ["-test.run", shell.quote(_subtest_pattern(test, subtest))],
                 [test, "%s/%s" % (test, subtest.replace(" ", "_"))],
             )
     return selections

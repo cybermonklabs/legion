@@ -8,14 +8,13 @@ bazel/tools/nats-server-modules/v2.15.3, and no network. Its C compiler is Zig's
 detector's cgo needs, as forced_order_binaries' (packages/envoy/scripts/forced-order.bzl).
 
 race_2153_tests runs one package's binary in small targets (run.sh): one for each part of the
-package's own go_test, with that part's args, and one for the rest, which skips every test of the
-parts. A test moved between the package's parts moves between these targets too, and each target
+package's own go_test, with that part's args, and one for the rest, with that go_test's own
+-test.skip. A test moved between the package's parts moves between these targets too, and each target
 fails unless each selected top-level test and declared subtest passes and no test skips.
 
 The runtime tests are manual: the hub runs a later release, so CI builds and runs none of them,
 and a run names each one."""
 
-load("//bazel/go:defs.bzl", "anchored")
 load("//bazel/go:required_cases.bzl", "selected_cases_check")
 load("//bazel/sh:defs.bzl", "deadline_test")
 
@@ -84,8 +83,8 @@ def race_2153_tests(binaries, module, package, runs, rest, skip, required, shard
       package: the package, one of its packages, from the module's directory (writerhold).
       runs: the parts of the package's go_test, each name mapped to its args; each part's test is
         race2153_<name>, run with those args.
-      rest: the name of the test that runs every other top-level test.
-      skip: every top-level test of runs, which rest skips.
+      rest: the name of the test that runs what no part of runs does.
+      skip: the -test.skip argument of the package's go_test, which rest takes too.
       required: each part's required cases, from the package's selected-case declaration.
       shards: how many targets the other tests are dealt over, as go_test's shards deals them:
         rest runs the first shard, and <rest>_shard_<n> shard n.
@@ -100,7 +99,7 @@ def race_2153_tests(binaries, module, package, runs, rest, skip, required, shard
     )
     for shard in range(1, shards + 1):
         name = rest if shard == 1 else "%s_shard_%d" % (rest, shard)
-        tests[name] = ["-test.skip", anchored(skip)] + (["-shard", "%d/%d" % (shard, shards)] if shards > 1 else [])
+        tests[name] = ["-test.skip", skip] + (["-shard", "%d/%d" % (shard, shards)] if shards > 1 else [])
     for name, args in tests.items():
         checked = [
             "-adapter",

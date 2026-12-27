@@ -455,7 +455,8 @@ Every target is small, with a short timeout, a 60 s deadline and one shard. The 
 with the race detector (`race = "on"`). `writerhold_test` links the nats-server the infra module
 requires, 2.15.4, the release the clustered hub runs. Its cases run in parts
 (`writerhold_cases.bzl`): each part names its top-level tests, or one subtest of a long test, by
-`-test.run`, and `writerhold_test` runs the rest. `streams_test` and `buckets_test` split the same
+`-test.run`, and `writerhold_test` runs the rest, a subtest of such a test that no part names
+included. `streams_test` and `buckets_test` split the same
 way (`test_parts.bzl` beside each). Each part's required-cases check fails it when a test or
 subtest it names did not run and pass, so a renamed case cannot drop out unnoticed.
 

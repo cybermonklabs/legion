@@ -57,6 +57,21 @@ _PORTS_PER_PART = 200
 
 _PORTS_BY_CASE = {"unenforcing-replica": 500}
 
+def _part_levels():
+    return [
+        [release, case] + ([form] if form else [])
+        for release in _RELEASES
+        for case in _CASES
+        for form in _FORMS.get(case, [None])
+    ]
+
+def _pattern(levels):
+    return "/".join(["^TestRuntimeExclusion$$"] + ["^%s$$" % level.replace(".", "[.]") for level in levels])
+
+# The `-test.skip` argument of the go_test the parts share: the census test, and each part's case or
+# form alone, so a case or form that no part runs is left to that go_test.
+RUNTIME_SKIP = "|".join([anchored(["TestEachRuntimeCaseRunsInOnePart"])] + [_pattern(levels) for levels in _part_levels()])
+
 def runtime_exclusion_parts(prefix, of, env, tags):
     """One part of `of` for each case of _CASES under each release of _RELEASES, or for each of the
     case's forms where _FORMS lists them, `<prefix>_parts_check` and `<prefix>_census_test`.
@@ -88,35 +103,33 @@ def runtime_exclusion_parts(prefix, of, env, tags):
     Args:
       prefix: the prefix of the targets' names. It is no target's name, so Gazelle reads no second
         rule named as `of`'s library.
-      of: the go_test whose binary the parts share: it has shared_inner and a deadline.
+      of: the go_test whose binary the parts share: it has shared_inner, a deadline and RUNTIME_SKIP.
       env: `of`'s env, which each part takes with its HOLDDRIVER_PORTS.
       tags: `of`'s tags, which each part takes.
     """
     patterns = []
     required = {}
     first = _FIRST_PORT
-    for release in _RELEASES:
-        for case in _CASES:
-            for form in _FORMS.get(case, [None]):
-                levels = [release, case] + ([form] if form else [])
-                part = "%s_%s_test" % (prefix, "_".join(levels).replace(".", "_").replace("-", "_"))
-                pattern = "/".join(["^TestRuntimeExclusion$$"] + ["^%s$$" % level.replace(".", "[.]") for level in levels])
-                ports = _PORTS_BY_CASE.get(case, _PORTS_PER_PART)
-                go_test_part(
-                    name = part,
-                    of = of,
-                    args = [
-                        "-test.run",
-                        pattern,
-                    ],
-                    check = ":%s_parts_check" % prefix,
-                    env = dict(env, HOLDDRIVER_PORTS = "%d-%d" % (first, first + ports - 1)),
-                    shared = True,
-                    tags = tags + (["manual"] if release in _EARLIER_RELEASES else []),
-                )
-                patterns.append(pattern)
-                required[part] = ["/".join(["TestRuntimeExclusion"] + levels)]
-                first += ports
+    for levels in _part_levels():
+        release, case = levels[:2]
+        part = "%s_%s_test" % (prefix, "_".join(levels).replace(".", "_").replace("-", "_"))
+        pattern = _pattern(levels)
+        ports = _PORTS_BY_CASE.get(case, _PORTS_PER_PART)
+        go_test_part(
+            name = part,
+            of = of,
+            args = [
+                "-test.run",
+                pattern,
+            ],
+            check = ":%s_parts_check" % prefix,
+            env = dict(env, HOLDDRIVER_PORTS = "%d-%d" % (first, first + ports - 1)),
+            shared = True,
+            tags = tags + (["manual"] if release in _EARLIER_RELEASES else []),
+        )
+        patterns.append(pattern)
+        required[part] = ["/".join(["TestRuntimeExclusion"] + levels)]
+        first += ports
     selected_cases_check(
         name = prefix + "_parts_check",
         cases = required,
