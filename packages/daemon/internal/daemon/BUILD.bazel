@@ -398,6 +398,14 @@ go_tagged_inner(
 )
 
 # keep
+alias(
+    name = "rig_executable",
+    testonly = True,
+    actual = ":rig_binary",
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
+# keep
 go_tagged_inner(
     name = "owner_client_binary",
     of = "daemon_test",
