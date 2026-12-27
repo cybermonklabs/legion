@@ -32,6 +32,9 @@ type succImpl struct {
 	delivery   func(chain rolelease.SuccessionChain, state rolelease.PresenceStateOf) ([]rolelease.ChainDelivery, error)
 	mail       func(delivery []rolelease.ChainDelivery, scope rolelease.ReadScope, mail rolelease.SessionMail) ([]rolelease.PredecessorMail, error)
 	handOff    func(receiver, stopped rolelease.ReadScope, copies []rolelease.MailboxCopy) (rolelease.FilteredRead, error)
+	note       func(next rolelease.Lease, from *rolelease.Holder, claimedAt time.Time) (rolelease.Lease, error)
+	owed       func(w *succWorld, read rolelease.LeaseRead, note rolelease.OwedLink, links rolelease.SuccessionRead) (rolelease.OwedLinkDecision, error)
+	later      func(read rolelease.LeaseRead, req rolelease.ReleaseRequest, presence rolelease.Presence) (*rolelease.Batch, error)
 }
 
 var succReal = succImpl{
@@ -49,6 +52,14 @@ var succReal = succImpl{
 	mail:     rolelease.ReadSuccessionMail,
 	handOff: func(receiver, _ rolelease.ReadScope, copies []rolelease.MailboxCopy) (rolelease.FilteredRead, error) {
 		return rolelease.FilterRead(rolelease.ReadPathHandOff, receiver, rolelease.Read{Copies: copies})
+	},
+	note: rolelease.OweLink,
+	owed: func(_ *succWorld, read rolelease.LeaseRead, note rolelease.OwedLink, links rolelease.SuccessionRead) (rolelease.OwedLinkDecision, error) {
+		return rolelease.DecideOwedLink(read, note, links)
+	},
+	later: func(read rolelease.LeaseRead, req rolelease.ReleaseRequest, presence rolelease.Presence) (*rolelease.Batch, error) {
+		d, err := rolelease.DecideRelease(context.Background(), read, req, presence)
+		return d.Write, err
 	},
 }
 
@@ -69,9 +80,36 @@ func (i succImpl) withChain(transform func(w *succWorld, successor string, read 
 	})
 }
 
+func (i succImpl) withRead(transform func(w *succWorld, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error)) succImpl {
+	return i.withChain(func(w *succWorld, _ string, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
+		return transform(w, read)
+	}).with(func(v *succImpl) {
+		v.sweep = func(w *succWorld, read rolelease.SuccessionRead) (rolelease.SuccessionSweep, error) {
+			changed, err := transform(w, read)
+			if err != nil {
+				return rolelease.SuccessionSweep{}, err
+			}
+			return rolelease.SweepSuccession(changed)
+		}
+	})
+}
+
+func succWithoutMarkers(read rolelease.SuccessionRead) rolelease.SuccessionRead {
+	mail := read.Mail
+	read.Mail = func(session string) (rolelease.SessionCopies, error) {
+		got, err := mail(session)
+		got.Copies = slices.DeleteFunc(slices.Clone(got.Copies), func(c rolelease.MailboxCopy) bool {
+			return slices.ContainsFunc(c.Headers, func(h native.HeaderField) bool { return h.Name == native.HeaderMarker })
+		})
+		return got, err
+	}
+	return read
+}
+
 type succWorld struct {
 	t0         time.Time
 	links      *leasetest.Bucket
+	leases     *leasetest.Bucket
 	mailbox    *leasetest.Mailbox
 	presence   *leasetest.Presence
 	principals map[string]string
@@ -80,12 +118,14 @@ type succWorld struct {
 	sightings  map[string]time.Time
 	lastRead   time.Time
 	published  int
+	roles      []string
 }
 
 func newSuccWorld() *succWorld {
 	return &succWorld{
-		t0:         time.Now().UTC(),
+		t0:         time.Now().UTC().Round(0),
 		links:      leasetest.NewBucket(rolelease.SuccessionBucket, nil),
+		leases:     leasetest.NewBucket(rolelease.LeaseBucket, nil),
 		mailbox:    leasetest.NewMailbox("ENVOY_MAILBOXES", succStreamID, nil),
 		presence:   leasetest.NewPresence(),
 		principals: map[string]string{},
@@ -168,6 +208,11 @@ func (w *succWorld) mail(session, project string, storedAt time.Time) (rolelease
 func (w *succWorld) marker(session string, storedAt time.Time, headers ...native.HeaderField) (rolelease.MailboxCopy, error) {
 	return w.store(succMailbox(session), headers, storedAt)
 }
+func (w *succWorld) gapMarker(session, kind string, storedAt time.Time) (rolelease.MailboxCopy, error) {
+	return w.marker(session, storedAt,
+		native.HeaderField{Name: native.HeaderMarker, Value: native.MarkerGap},
+		native.HeaderField{Name: native.HeaderGapKind, Value: kind})
+}
 
 func (w *succWorld) sight(session string, at time.Time) {
 	w.presence.Heartbeat(session, "", at)
@@ -223,11 +268,18 @@ func (w *succWorld) read(impl succImpl, now time.Time) (rolelease.SuccessionRead
 	if err != nil {
 		return rolelease.SuccessionRead{}, err
 	}
+	leases, err := w.leases.List(context.Background(), rolelease.LeaseNotesFilter(s3Gen))
+	if err != nil {
+		return rolelease.SuccessionRead{}, err
+	}
 	coverage, err := w.coverage(impl, now)
 	if err != nil {
 		return rolelease.SuccessionRead{}, err
 	}
-	return rolelease.SuccessionRead{Links: listing, Coverage: coverage, Principal: w.principalOf, Mail: w.mailOf, Now: now}, nil
+	return rolelease.SuccessionRead{
+		Links: listing, Coverage: coverage, Principal: w.principalOf, Mail: w.mailOf,
+		Leases: rolelease.LeaseNotes{Generation: s3Gen, Listing: leases}, Now: now,
+	}, nil
 }
 
 func (w *succWorld) chain(impl succImpl, successor string, now time.Time) (rolelease.SuccessionChain, error) {
@@ -1147,13 +1199,29 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 				return err
 			}
 			key := rolelease.SuccessionLinkKey("ses_c", "ses_b")
-			entry, _ := w.links.Peek(key)
 			sweep, err := w.evaluate(impl, w.at(72))
 			if err != nil {
 				return err
 			}
+			if link, err = w.storedLink("ses_c", "ses_b"); err != nil {
+				return err
+			}
+			if len(sweep.WriteBacks) != 1 || len(sweep.Deletes) != 0 || !link.Final || !link.End.Equal(w.at(72)) || !link.RowUntil.Equal(w.at(144)) {
+				return fmt.Errorf("the sweep at hour 72 writes back %d links and deletes %d, and the link is final %t, ended at %s, with its row until %s; want one write of a final end at hour 72 whose row stays until hour 144, and no delete",
+					len(sweep.WriteBacks), len(sweep.Deletes), link.Final, w.hours(link.End), w.hours(link.RowUntil))
+			}
+			if err := w.covered(impl, w.at(100)); err != nil {
+				return err
+			}
+			if sweep, err = w.evaluate(impl, w.at(144).Add(-time.Nanosecond)); err != nil || len(sweep.WriteBacks) != 0 || len(sweep.Deletes) != 0 {
+				return fmt.Errorf("the sweep just before hour 144 writes back %d links and deletes %d, %v; want nothing", len(sweep.WriteBacks), len(sweep.Deletes), err)
+			}
+			entry, _ := w.links.Peek(key)
+			if sweep, err = w.evaluate(impl, w.at(144)); err != nil {
+				return err
+			}
 			if len(sweep.WriteBacks) != 0 || len(sweep.Deletes) != 1 {
-				return fmt.Errorf("the sweep at hour 72 writes back %d ends and deletes %d links, want no write-back and one delete", len(sweep.WriteBacks), len(sweep.Deletes))
+				return fmt.Errorf("the sweep at hour 144 writes back %d ends and deletes %d links, want no write-back and one delete", len(sweep.WriteBacks), len(sweep.Deletes))
 			}
 			del := sweep.Deletes[0]
 			if del.Class != "" || len(del.Ops) != 1 || del.Ops[0].Op != rolelease.OpDelete || del.Ops[0].Key != key || del.Ops[0].Revision != entry.Revision {
@@ -1162,13 +1230,13 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 			if _, err := w.links.Apply(context.Background(), del); err != nil {
 				return err
 			}
-			if chain, err = w.chain(impl, "ses_c", w.at(72).Add(100*time.Second)); err != nil {
+			if chain, err = w.chain(impl, "ses_c", w.at(144).Add(100*time.Second)); err != nil {
 				return err
 			}
 			if err := w.wantEnded(chain); err != nil {
 				return err
 			}
-			read, err := w.read(impl, w.at(73))
+			read, err := w.read(impl, w.at(145))
 			if err != nil {
 				return err
 			}
@@ -1296,8 +1364,13 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 			if !link.End.Equal(w.at(143)) {
 				return fmt.Errorf("after the sweep at hour 100 the first history's link ends at %s, want hour 143", w.hours(link.End))
 			}
-			if len(sweep.Deletes) != 1 || sweep.Deletes[0].Ops[0].Key != rolelease.SuccessionLinkKey("ses_c2", "ses_b2") {
-				return fmt.Errorf("the sweep at hour 100 deletes %+v, want only the second history's ended link", sweep.Deletes)
+			second, err := w.storedLink("ses_c2", "ses_b2")
+			if err != nil {
+				return err
+			}
+			if len(sweep.Deletes) != 0 || !second.Final || !second.End.Equal(w.at(72)) || !second.RowUntil.Equal(w.at(172)) {
+				return fmt.Errorf("the sweep at hour 100 deletes %d links and leaves the second history's link final %t, ended at %s, with its row until %s; want no delete, and a final end at hour 72 whose row stays 72 hours after this retained-only pass",
+					len(sweep.Deletes), second.Final, w.hours(second.End), w.hours(second.RowUntil))
 			}
 			retained := map[string]rolelease.MailboxCopy{}
 			for _, session := range []string{"ses_b1", "ses_b2"} {
@@ -1434,8 +1507,11 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 			if err := w.link("ses_c", "ses_b", w.t0); err != nil {
 				return err
 			}
+			if err := w.covered(impl, w.at(100)); err != nil {
+				return err
+			}
 			key := rolelease.SuccessionLinkKey("ses_c", "ses_b")
-			read, err := w.read(impl, w.at(72))
+			read, err := w.read(impl, w.at(144))
 			if err != nil {
 				return err
 			}
@@ -1444,13 +1520,13 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 				return err
 			}
 			if len(sweep.Deletes) != 1 {
-				return fmt.Errorf("the sweep at hour 72 deletes %d links, want one", len(sweep.Deletes))
+				return fmt.Errorf("the sweep at hour 144, when the ended link's row may leave, deletes %d links, want one", len(sweep.Deletes))
 			}
 			w.links.LoseNextAnswer()
 			if _, err := w.links.Apply(ctx, sweep.Deletes[0]); !errors.Is(err, rolelease.ErrAnswerLost) {
 				return fmt.Errorf("the link delete whose answer was lost answers %v", err)
 			}
-			if read, err = w.read(impl, w.at(73)); err != nil {
+			if read, err = w.read(impl, w.at(145)); err != nil {
 				return err
 			}
 			again, err := impl.sweep(w, read)
@@ -1458,11 +1534,11 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 				return err
 			}
 			entry, _ := w.links.Peek(key)
-			chain, err := w.chain(impl, "ses_c", w.at(73))
+			chain, err := w.chain(impl, "ses_c", w.at(145))
 			if err != nil {
 				return err
 			}
-			pass := rolelease.SuccessionPass{SourceReads: []time.Time{w.at(80)}, CompletedAt: w.at(81), Complete: true}
+			pass := rolelease.SuccessionPass{SourceReads: []time.Time{w.at(150)}, CompletedAt: w.at(151), Complete: true}
 			checkpoint, found, err := w.checkpointEntry()
 			if err != nil {
 				return err
@@ -1485,7 +1561,7 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 			_, rewrite, err := impl.checkpoint(w, checkpoint, found, pass)
 			return errors.Join(err, w.wantEnded(chain),
 				s2Expect(len(again.Deletes) == 0 && entry.Deleted, "after the delete's lost answer the link is deleted %t and the restarted sweep deletes %d links", entry.Deleted, len(again.Deletes)),
-				s2Expect(covered.Equal(w.at(80)), "after the checkpoint's lost answer the coverage is at %s, want hour 80", w.hours(covered)),
+				s2Expect(covered.Equal(w.at(150)), "after the checkpoint's lost answer the coverage is at %s, want hour 150", w.hours(covered)),
 				s2Expect(!rewrite, "the restarted pass decides another checkpoint write over the landed one"),
 			)
 		}},
@@ -1700,6 +1776,127 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 			}
 			return wantMode(92, time.Nanosecond, rolelease.SuccessionRetainedOnly)
 		}},
+		{"gap-marker-extends-exact-and-retained-only", func(impl succImpl) error {
+			for _, kind := range []string{native.GapKindRetention, native.GapKindStreamReplaced, native.GapKindRepositoryWithheld, native.GapKindContextUnknown} {
+				w := newSuccWorld()
+				w.principal(succPrincipal, "ses_a", "ses_b", "ses_c")
+				if err := w.linked([2]string{"ses_c", "ses_b"}, [2]string{"ses_b", "ses_a"}); err != nil {
+					return err
+				}
+				if err := w.covered(impl, w.at(60)); err != nil {
+					return err
+				}
+				if _, err := w.gapMarker("ses_a", kind, w.at(71)); err != nil {
+					return err
+				}
+				early, err := w.chain(impl, "ses_c", w.at(100))
+				if err != nil {
+					return err
+				}
+				if err := errors.Join(w.wantEnd(early, "ses_c", "ses_b", w.at(143)), w.wantEnd(early, "ses_b", "ses_a", w.at(143))); err != nil {
+					return fmt.Errorf("gap kind %s: %w", kind, err)
+				}
+				if _, err := w.pass(impl, w.at(100)); err != nil {
+					return err
+				}
+				retained, err := w.mail("ses_a", "", w.at(142))
+				if err != nil {
+					return err
+				}
+				chain, err := w.chain(impl, "ses_c", w.at(145))
+				if err != nil {
+					return err
+				}
+				if err := w.wantEnd(chain, "ses_c", "ses_b", w.at(214)); err != nil {
+					return fmt.Errorf("gap kind %s: %w", kind, err)
+				}
+				if err := w.wantMail(impl, chain, retained); err != nil {
+					return fmt.Errorf("gap kind %s: %w", kind, err)
+				}
+			}
+			atEnd := newSuccWorld()
+			atEnd.principal(succPrincipal, "ses_a", "ses_b")
+			if err := atEnd.link("ses_b", "ses_a", atEnd.t0); err != nil {
+				return err
+			}
+			if err := atEnd.covered(impl, atEnd.t0); err != nil {
+				return err
+			}
+			if _, err := atEnd.gapMarker("ses_a", native.GapKindRetention, atEnd.at(72)); err != nil {
+				return err
+			}
+			chain, err := atEnd.chain(impl, "ses_b", atEnd.at(72))
+			if err != nil {
+				return err
+			}
+			if err := atEnd.wantEnded(chain); err != nil {
+				return err
+			}
+			ret := newSuccWorld()
+			ret.principal(succPrincipal, "ses_a", "ses_b", "ses_c")
+			if err := ret.linked([2]string{"ses_c", "ses_b"}, [2]string{"ses_b", "ses_a"}); err != nil {
+				return err
+			}
+			if _, err := ret.gapMarker("ses_a", native.GapKindRetention, ret.at(100)); err != nil {
+				return err
+			}
+			if chain, err = ret.chain(impl, "ses_c", ret.at(145)); err != nil {
+				return err
+			}
+			return ret.wantEnd(chain, "ses_c", "ses_b", ret.at(172))
+		}},
+		{"link-below-extends-exact-and-retained-only", func(impl succImpl) error {
+			w := newSuccWorld()
+			w.principal(succPrincipal, "ses_a", "ses_b", "ses_c", "ses_d")
+			if err := w.linked([2]string{"ses_d", "ses_c"}, [2]string{"ses_c", "ses_b"}); err != nil {
+				return err
+			}
+			if err := w.covered(impl, w.at(70)); err != nil {
+				return err
+			}
+			if err := w.link("ses_b", "ses_a", w.at(70)); err != nil {
+				return err
+			}
+			chain, err := w.chain(impl, "ses_d", w.at(100))
+			if err != nil {
+				return err
+			}
+			if err := w.wantEnd(chain, "ses_c", "ses_b", w.at(142)); err != nil {
+				return err
+			}
+			if err := w.wantEnd(chain, "ses_d", "ses_c", w.at(142)); err != nil {
+				return err
+			}
+			after := newSuccWorld()
+			after.principal(succPrincipal, "ses_a", "ses_b", "ses_c")
+			if err := after.link("ses_c", "ses_b", after.t0); err != nil {
+				return err
+			}
+			if err := after.covered(impl, after.at(70)); err != nil {
+				return err
+			}
+			if err := after.link("ses_b", "ses_a", after.at(73)); err != nil {
+				return err
+			}
+			if chain, err = after.chain(impl, "ses_c", after.at(73)); err != nil {
+				return err
+			}
+			if err := after.wantEnded(chain); err != nil {
+				return err
+			}
+			ret := newSuccWorld()
+			ret.principal(succPrincipal, "ses_a", "ses_b", "ses_c")
+			if err := ret.link("ses_c", "ses_b", ret.t0); err != nil {
+				return err
+			}
+			if err := ret.link("ses_b", "ses_a", ret.at(100)); err != nil {
+				return err
+			}
+			if chain, err = ret.chain(impl, "ses_c", ret.at(145)); err != nil {
+				return err
+			}
+			return ret.wantEnd(chain, "ses_c", "ses_b", ret.at(172))
+		}},
 	}
 	faults := []recFault[succImpl]{
 		{"link-ttl-or-bucket-age", "outage-across-the-end", succReal.withChain(func(w *succWorld, _ string, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
@@ -1735,6 +1932,7 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 						link.End = end
 					}
 				}
+				link.Final, link.RowUntil = false, time.Time{}
 				if links[n].Value, err = rolelease.EncodeSuccessionLink(e.Key, link); err != nil {
 					return read, err
 				}
@@ -1820,8 +2018,50 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 				return full, nil
 			}
 		})},
+		{"leave-gap-markers-out-exact", "gap-marker-extends-exact-and-retained-only", succReal.withRead(func(_ *succWorld, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
+			if read.Coverage.Mode != rolelease.SuccessionExact {
+				return read, nil
+			}
+			return succWithoutMarkers(read), nil
+		})},
+		{"leave-gap-markers-out-retained-only", "gap-marker-extends-exact-and-retained-only", succReal.withRead(func(_ *succWorld, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
+			if read.Coverage.Mode == rolelease.SuccessionExact {
+				return read, nil
+			}
+			return succWithoutMarkers(read), nil
+		})},
+		{"leave-link-below-out-exact", "link-below-extends-exact-and-retained-only", succReal.withChain(func(w *succWorld, _ string, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
+			if read.Coverage.Mode != rolelease.SuccessionExact {
+				return read, nil
+			}
+			return succResetLinkCreated(w, read)
+		})},
+		{"leave-link-below-out-retained-only", "link-below-extends-exact-and-retained-only", succReal.withChain(func(w *succWorld, _ string, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
+			if read.Coverage.Mode == rolelease.SuccessionExact {
+				return read, nil
+			}
+			return succResetLinkCreated(w, read)
+		})},
 	}
 	recRunRows(t, succReal, rows, faults)
+}
+func succResetLinkCreated(w *succWorld, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
+	links := slices.Clone(read.Links.Entries)
+	for n, e := range links {
+		if e.Deleted {
+			continue
+		}
+		link, err := rolelease.DecodeSuccessionLink(e.Key, e.Value)
+		if err != nil {
+			return read, err
+		}
+		link.CreatedAt = w.t0
+		if links[n].Value, err = rolelease.EncodeSuccessionLink(e.Key, link); err != nil {
+			return read, err
+		}
+	}
+	read.Links.Entries = links
+	return read, nil
 }
 
 func succWantRecoveries(got []rolelease.SuccessionRecovery, want rolelease.SuccessionRecovery) error {
@@ -1840,10 +2080,11 @@ func succConverging(impl succImpl, a string, cyclic bool) error {
 	w := newSuccWorld()
 	w.principal(succPrincipal, a, b, c, d)
 	created := map[[2]string]float64{{b, a}: 0, {c, a}: 10, {b, c}: 10, {d, b}: 10}
-	ended := []string{rolelease.SuccessionLinkKey(b, a)}
+	left := []string{rolelease.SuccessionLinkKey(b, a)}
+	var stays []string
 	if cyclic {
-		created[[2]string{a, d}] = 10
-		ended = append(ended, rolelease.SuccessionLinkKey(a, d))
+		created[[2]string{a, d}] = 0
+		stays = append(stays, rolelease.SuccessionLinkKey(a, d))
 	}
 	for link, hour := range created {
 		if err := w.link(link[0], link[1], w.at(hour)); err != nil {
@@ -1874,13 +2115,25 @@ func succConverging(impl succImpl, a string, cyclic bool) error {
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
-	var deleted []string
+	var deleted, final []string
 	for _, batch := range sweep.Deletes {
 		deleted = append(deleted, batch.Ops[0].Key)
 	}
-	slices.Sort(ended)
+	extended := 0
+	for _, batch := range sweep.WriteBacks {
+		link, err := rolelease.DecodeSuccessionLink(batch.Ops[0].Key, batch.Ops[0].Value)
+		switch {
+		case err != nil:
+			return errors.Join(append(errs, err)...)
+		case link.Final:
+			final = append(final, batch.Ops[0].Key)
+		default:
+			extended++
+		}
+	}
 	slices.Sort(deleted)
-	return errors.Join(append(errs, s2Expect(slices.Equal(deleted, ended) && len(sweep.WriteBacks) == 3, "the sweep deletes %q and writes back %d ends, want %q and the 3 extended ends", deleted, len(sweep.WriteBacks), ended))...)
+	return errors.Join(append(errs, s2Expect(slices.Equal(deleted, left) && slices.Equal(final, stays) && extended == 3,
+		"the sweep deletes %q, writes %q as final and writes back %d ends; want %q deleted, whose rows have left, %q final, whose row stays, and the 3 extended ends", deleted, final, extended, left, stays))...)
 }
 
 func succFirstPath(_ *succWorld, successor string, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
@@ -1901,4 +2154,588 @@ func succFirstPath(_ *succWorld, successor string, read rolelease.SuccessionRead
 		}
 	}
 	return read, nil
+}
+
+func succChangeLinks(change func(w *succWorld, now time.Time, link *rolelease.SuccessionLink)) func(*succWorld, rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
+	return func(w *succWorld, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
+		links := slices.Clone(read.Links.Entries)
+		for n, e := range links {
+			if e.Deleted {
+				continue
+			}
+			link, err := rolelease.DecodeSuccessionLink(e.Key, e.Value)
+			if err != nil {
+				return read, err
+			}
+			change(w, read.Now, &link)
+			if links[n].Value, err = rolelease.EncodeSuccessionLink(e.Key, link); err != nil {
+				return read, err
+			}
+		}
+		read.Links.Entries = links
+		return read, nil
+	}
+}
+
+func (w *succWorld) sweepAt(impl succImpl, hours ...float64) error {
+	for _, hour := range hours {
+		sweep, err := w.pass(impl, w.at(hour))
+		if err != nil {
+			return fmt.Errorf("the pass at hour %g: %w", hour, err)
+		}
+		for _, batch := range sweep.Deletes {
+			if _, err := w.links.Apply(context.Background(), batch); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+type succRow struct {
+	predecessor string
+	end, made   float64
+}
+
+func (w *succWorld) wantRows(chain rolelease.SuccessionChain, want ...succRow) error {
+	text := func(predecessor string, end, made time.Time) string {
+		return fmt.Sprintf("%s ended at %s, first made at %s", predecessor, w.hours(end), w.hours(made))
+	}
+	var got, wanted []string
+	for _, l := range chain.Ended {
+		if !l.Ended {
+			return fmt.Errorf("the ended row %s to %s is not marked as ended", l.Link.Successor, l.Link.Predecessor)
+		}
+		got = append(got, text(l.Link.Predecessor, l.End, l.Link.FirstMade()))
+	}
+	for _, r := range want {
+		wanted = append(wanted, text(r.predecessor, w.at(r.end), w.at(r.made)))
+	}
+	return succSameIDs(fmt.Sprintf("the ended rows of %s's chain at %s", chain.Successor, w.hours(w.lastRead)), got, wanted)
+}
+
+// told is catch-up's own test: a row covers a loss where the message was stored before the row's end and
+// was still stored when the link was first made.
+func (w *succWorld) told(chain rolelease.SuccessionChain, predecessor string, storedAt time.Time) bool {
+	return slices.ContainsFunc(slices.Concat(chain.Links, chain.Ended), func(l rolelease.LinkEnd) bool {
+		return l.Link.Predecessor == predecessor && storedAt.Before(l.End) && l.Link.FirstMade().Before(storedAt.Add(rolelease.SessionCopyTTL))
+	})
+}
+
+func (w *succWorld) wantGiven(impl succImpl, chain rolelease.SuccessionChain, gaps []rolelease.MailboxCopy, copies ...rolelease.MailboxCopy) error {
+	return w.wantGivenWith(impl, chain, nil, gaps, copies...)
+}
+
+func (w *succWorld) wantGivenWith(impl succImpl, chain rolelease.SuccessionChain, states map[string]rolelease.HolderState, gaps []rolelease.MailboxCopy, copies ...rolelease.MailboxCopy) error {
+	mail, err := w.delivered(impl, chain, succScope(), states)
+	if err != nil {
+		return err
+	}
+	var given []rolelease.MailboxCopy
+	for _, m := range mail {
+		given = append(given, m.Gaps...)
+	}
+	at := fmt.Sprintf("%s's chain at %s", chain.Successor, w.hours(w.lastRead))
+	return errors.Join(succSameIDs("the mail of "+at, succMailIDs(mail), succIDs(copies...)), succSameIDs("the gap markers of "+at, succIDs(given...), succIDs(gaps...)))
+}
+
+func (w *succWorld) wantLink(successor, predecessor string, want rolelease.SuccessionLink) error {
+	link, err := w.storedLink(successor, predecessor)
+	want.Successor, want.Predecessor = successor, predecessor
+	return errors.Join(err, s2Expect(link == want, "the link %s to %s is %+v, want %+v", successor, predecessor, link, want))
+}
+
+func TestAnEndedLinkKeepsItsRowForTheLossesItHasToTell(t *testing.T) {
+	const a, b, c, d, e = "ses_a", "ses_b", "ses_c", "ses_d", "ses_e"
+	world := func(links ...[2]string) (*succWorld, error) {
+		w := newSuccWorld()
+		w.principal(succPrincipal, a, b, c, d, e, "ses_x", "ses_y", "ses_z")
+		return w, w.linked(links...)
+	}
+	rows := []recRow[succImpl]{
+		{"the-row-stands-72-hours", func(impl succImpl) error {
+			w, err := world([2]string{c, b})
+			if err != nil {
+				return err
+			}
+			if err := w.sweepAt(impl, 71); err != nil {
+				return err
+			}
+			if _, err := w.mail(b, "", w.at(100)); err != nil {
+				return err
+			}
+			if err := w.sweepAt(impl, 101); err != nil {
+				return err
+			}
+			for _, now := range []time.Time{w.at(101), w.at(144).Add(-time.Nanosecond)} {
+				chain, err := w.chain(impl, c, now)
+				if err != nil {
+					return err
+				}
+				if err := errors.Join(w.wantEnded(chain), w.wantRows(chain, succRow{b, 72, 0}), w.wantGiven(impl, chain, nil)); err != nil {
+					return err
+				}
+			}
+			chain, err := w.chain(impl, c, w.at(144))
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(w.wantRows(chain), w.sweepAt(impl, 144)); err != nil {
+				return err
+			}
+			_, err = w.storedLink(c, b)
+			return s2Expect(err != nil, "the link stands after the sweep at hour 144, when its row may leave")
+		}},
+		{"a-gap-marker-keeps-the-row-144-hours", func(impl succImpl) error {
+			for _, marked := range []string{b, a} {
+				w, err := world([2]string{c, b}, [2]string{b, a})
+				if err != nil {
+					return err
+				}
+				if err := w.sweepAt(impl, 71); err != nil {
+					return err
+				}
+				marker, err := w.gapMarker(marked, native.GapKindRetention, w.at(100))
+				if err != nil {
+					return err
+				}
+				chain, err := w.chain(impl, c, w.at(110))
+				if err != nil {
+					return err
+				}
+				if err := errors.Join(w.wantRows(chain, succRow{b, 72, 0}, succRow{a, 72, 0}), w.wantGiven(impl, chain, []rolelease.MailboxCopy{marker})); err != nil {
+					return err
+				}
+				if err := w.sweepAt(impl, 111, 171, 200); err != nil {
+					return err
+				}
+				if chain, err = w.chain(impl, c, w.at(244).Add(-time.Nanosecond)); err != nil {
+					return err
+				}
+				want := []succRow{{b, 72, 0}}
+				if marked == a {
+					want = append(want, succRow{a, 72, 0})
+				}
+				if err := w.wantRows(chain, want...); err != nil {
+					return fmt.Errorf("with a marker of %s: %w", marked, err)
+				}
+				if chain, err = w.chain(impl, c, w.at(244)); err != nil {
+					return err
+				}
+				if err := w.wantRows(chain); err != nil {
+					return err
+				}
+			}
+			w, err := world([2]string{c, b})
+			if err != nil {
+				return err
+			}
+			if err := w.sweepAt(impl, 100); err != nil {
+				return err
+			}
+			if _, err := w.gapMarker(b, native.GapKindRetention, w.at(172)); err != nil {
+				return err
+			}
+			chain, err := w.chain(impl, c, w.at(172))
+			if err != nil {
+				return err
+			}
+			return w.wantRows(chain)
+		}},
+		{"a-link-made-after-the-end-is-no-way", func(impl succImpl) error {
+			w, err := world([2]string{c, b})
+			if err != nil {
+				return err
+			}
+			if err := w.sweepAt(impl, 71, 89); err != nil {
+				return err
+			}
+			if err := w.take(impl, b, d, 90); err != nil {
+				return err
+			}
+			if _, err := w.mail(d, "", w.at(91)); err != nil {
+				return err
+			}
+			chain, err := w.chain(impl, c, w.at(100))
+			if err != nil {
+				return err
+			}
+			return errors.Join(w.wantEnded(chain), w.wantRows(chain, succRow{b, 72, 0}), w.wantGiven(impl, chain, nil))
+		}},
+		{"a-take-after-the-end-makes-a-new-link", func(impl succImpl) error {
+			w, err := world([2]string{c, b})
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(w.sweepAt(impl, 71, 99), w.take(impl, c, b, 100)); err != nil {
+				return err
+			}
+			newer, err := w.mail(b, "", w.at(110))
+			if err != nil {
+				return err
+			}
+			chain, err := w.chain(impl, c, w.at(111))
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(
+				w.wantEnd(chain, c, b, w.at(182)), w.wantMail(impl, chain, newer),
+				w.wantLink(c, b, rolelease.SuccessionLink{CreatedAt: w.at(100), End: w.at(172), FirstCreatedAt: w.t0, PriorEnd: w.at(72)}),
+				w.sweepAt(impl, 112, 181),
+			); err != nil {
+				return err
+			}
+			if chain, err = w.chain(impl, c, w.at(183)); err != nil {
+				return err
+			}
+			return errors.Join(w.wantRows(chain, succRow{b, 182, 0}), s2Expect(w.told(chain, b, newer.StoredAt), "no row of C tells the loss of B's message of hour 110, which expired unread"))
+		}},
+		{"a-take-before-the-end-moves-it", func(impl succImpl) error {
+			w, err := world([2]string{"ses_x", c}, [2]string{c, b})
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(w.sweepAt(impl, 49), w.take(impl, c, b, 50)); err != nil {
+				return err
+			}
+			chain, err := w.chain(impl, "ses_x", w.at(100))
+			if err != nil {
+				return err
+			}
+			link, err := w.storedLink(c, b)
+			return errors.Join(err, w.wantEnd(chain, c, b, w.at(122)), w.wantEnd(chain, "ses_x", c, w.at(122)),
+				s2Expect(link.FirstMade().Equal(w.t0), "after the second take the link counts from %s, want hour 0", w.hours(link.FirstMade())))
+		}},
+		{"a-replaced-link-below-still-tells", func(impl succImpl) error {
+			w, err := world([2]string{c, b})
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(w.take(impl, b, d, 10), w.sweepAt(impl, 71, 89)); err != nil {
+				return err
+			}
+			marker, err := w.gapMarker(d, native.GapKindRetention, w.at(90))
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(w.sweepAt(impl, 95), w.take(impl, b, d, 100)); err != nil {
+				return err
+			}
+			chain, err := w.chain(impl, c, w.at(110))
+			if err != nil {
+				return err
+			}
+			return errors.Join(w.wantRows(chain, succRow{b, 82, 0}, succRow{d, 82, 10}), w.wantGiven(impl, chain, []rolelease.MailboxCopy{marker}),
+				s2Expect(w.told(chain, d, w.at(40)), "no row of C tells a loss of D's message of hour 40"))
+		}},
+		{"a-replaced-link-hides-what-came-after-its-end", func(impl succImpl) error {
+			w, err := world([2]string{b, d}, [2]string{c, b})
+			if err != nil {
+				return err
+			}
+			if _, err := w.mail(b, "", w.at(18)); err != nil {
+				return err
+			}
+			if err := w.sweepAt(impl, 60); err != nil {
+				return err
+			}
+			hidden, err := w.mail(d, "", w.at(80))
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(w.sweepAt(impl, 95), w.take(impl, b, d, 100), w.take(impl, b, d, 120), w.sweepAt(impl, 140)); err != nil {
+				return err
+			}
+			chain, err := w.chain(impl, c, w.at(150))
+			if err != nil {
+				return err
+			}
+			own, err := w.chain(impl, b, w.at(150))
+			if err != nil {
+				return err
+			}
+			return errors.Join(w.wantEnded(chain), w.wantRows(chain, succRow{b, 90, 0}, succRow{d, 72, 0}), w.wantGiven(impl, chain, nil),
+				s2Expect(!w.told(chain, d, hidden.StoredAt), "a row of C tells the loss of D's message of hour 80, after B's first link to D had ended"),
+				w.wantEnd(own, b, d, w.at(192)))
+		}},
+		{"the-first-making-counts-while-the-row-stood", func(impl succImpl) error {
+			for _, retake := range []float64{150, 160} {
+				w, err := world([2]string{b, d})
+				if err != nil {
+					return err
+				}
+				withheld, err := w.mail(d, "", w.at(10))
+				if err != nil {
+					return err
+				}
+				if err := errors.Join(w.link(c, b, w.at(30)), w.sweepAt(impl, 31, 100, 149), w.take(impl, b, d, retake)); err != nil {
+					return err
+				}
+				chain, err := w.chain(impl, c, w.at(retake+1))
+				if err != nil {
+					return err
+				}
+				if retake == 160 {
+					if err := errors.Join(w.wantRows(chain, succRow{b, 102, 30}), w.wantLink(b, d, rolelease.SuccessionLink{CreatedAt: w.at(160), End: w.at(232)})); err != nil {
+						return fmt.Errorf("after the row left at hour 154: %w", err)
+					}
+					continue
+				}
+				if err := errors.Join(w.wantRows(chain, succRow{b, 102, 30}, succRow{d, 82, 0}),
+					s2Expect(w.told(chain, d, withheld.StoredAt), "no row of C tells the loss of the message that was withheld from B")); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+		{"an-ended-way-hides-no-way-in-force", func(impl succImpl) error {
+			w, err := world([2]string{c, b}, [2]string{b, d})
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(w.link(c, e, w.at(60)), w.link(e, d, w.at(60)), w.sweepAt(impl, 71)); err != nil {
+				return err
+			}
+			later, err := w.mail(d, "", w.at(90))
+			if err != nil {
+				return err
+			}
+			chain, err := w.chain(impl, c, w.at(100))
+			if err != nil {
+				return err
+			}
+			return errors.Join(w.wantEnd(chain, c, e, w.at(162)), w.wantEnd(chain, e, d, w.at(162)), w.wantRows(chain, succRow{b, 72, 0}, succRow{d, 72, 0}), w.wantGiven(impl, chain, nil, later))
+		}},
+		{"a-live-predecessor-keeps-only-its-own-ended-row-waiting", func(impl succImpl) error {
+			w, err := world([2]string{c, b}, [2]string{b, d})
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(w.link(c, e, w.at(60)), w.link(e, d, w.at(60)), w.sweepAt(impl, 71)); err != nil {
+				return err
+			}
+			later, err := w.mail(d, "", w.at(90))
+			if err != nil {
+				return err
+			}
+			marker, err := w.gapMarker(b, native.GapKindRetention, w.at(95))
+			if err != nil {
+				return err
+			}
+			chain, err := w.chain(impl, c, w.at(100))
+			if err != nil {
+				return err
+			}
+			return errors.Join(w.wantGivenWith(impl, chain, map[string]rolelease.HolderState{b: rolelease.HolderLive}, nil, later),
+				w.wantGiven(impl, chain, []rolelease.MailboxCopy{marker}, later))
+		}},
+		{"a-lost-checkpoint-revives-no-end", func(impl succImpl) error {
+			w, err := world([2]string{c, b})
+			if err != nil {
+				return err
+			}
+			if err := w.sweepAt(impl, 71, 100); err != nil {
+				return err
+			}
+			checkpoint, _ := w.links.Peek(rolelease.SuccessionCheckpointKey)
+			lost := rolelease.NewBatch(rolelease.SuccessionBucket, []rolelease.WriteKind{rolelease.WriteSuccessionDelete}, rolelease.DeleteOp(checkpoint.Key, checkpoint.Revision))
+			if _, err := w.links.Apply(context.Background(), lost); err != nil {
+				return err
+			}
+			if _, err := w.mail(b, "", w.at(101)); err != nil {
+				return err
+			}
+			chain, err := w.chain(impl, c, w.at(110))
+			if err != nil {
+				return err
+			}
+			return errors.Join(w.wantEnded(chain), w.wantRows(chain, succRow{b, 72, 0}), w.wantGiven(impl, chain, nil))
+		}},
+		{"no-row-leaves-for-72-hours-after-a-retained-only-pass", func(impl succImpl) error {
+			w, err := world([2]string{c, b})
+			if err != nil {
+				return err
+			}
+			if err := w.covered(impl, w.t0); err != nil {
+				return err
+			}
+			expired, err := w.mail(b, "", w.at(10))
+			if err != nil {
+				return err
+			}
+			if err := w.sweepAt(impl, 84); err != nil {
+				return err
+			}
+			chain, err := w.chain(impl, c, w.at(156).Add(-time.Nanosecond))
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(w.wantRows(chain, succRow{b, 72, 0}), s2Expect(w.told(chain, b, expired.StoredAt), "no row of C tells the loss of B's message, which expired while the service was stopped")); err != nil {
+				return err
+			}
+			if chain, err = w.chain(impl, c, w.at(156)); err != nil {
+				return err
+			}
+			return w.wantRows(chain)
+		}},
+		{"a-retained-only-pass-moves-no-covered-end", func(impl succImpl) error {
+			w, err := world([2]string{c, b})
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(w.link("ses_y", "ses_z", w.at(60)), w.covered(impl, w.at(80))); err != nil {
+				return err
+			}
+			for _, session := range []string{b, "ses_z"} {
+				if _, err := w.mail(session, "", w.at(142)); err != nil {
+					return err
+				}
+			}
+			chain, err := w.chain(impl, c, w.at(160))
+			if err != nil {
+				return err
+			}
+			uncovered, err := w.chain(impl, "ses_y", w.at(160))
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(w.wantEnded(chain), w.wantRows(chain, succRow{b, 72, 0}), w.wantEnd(uncovered, "ses_y", "ses_z", w.at(214)), w.sweepAt(impl, 160)); err != nil {
+				return err
+			}
+			return w.wantLink(c, b, rolelease.SuccessionLink{CreatedAt: w.t0, End: w.at(72), RowUntil: w.at(232), Final: true})
+		}},
+		{"a-cycle-ends-the-walk-of-ended-rows", func(impl succImpl) error {
+			w, err := world([2]string{c, b}, [2]string{b, a}, [2]string{a, b}, [2]string{a, c})
+			if err != nil {
+				return err
+			}
+			if err := w.sweepAt(impl, 71); err != nil {
+				return err
+			}
+			chain, err := w.chain(impl, c, w.at(100))
+			if err != nil {
+				return err
+			}
+			return w.wantRows(chain, succRow{b, 72, 0}, succRow{a, 72, 0})
+		}},
+	}
+	withoutNote := succReal.with(func(i *succImpl) {
+		i.note = func(next rolelease.Lease, _ *rolelease.Holder, _ time.Time) (rolelease.Lease, error) {
+			return next, nil
+		}
+	})
+	overwritten := succReal.withWritten(func(_ *succWorld, link *rolelease.SuccessionLink) {
+		link.FirstCreatedAt, link.PriorEnd = time.Time{}, time.Time{}
+	})
+	faults := []recFault[succImpl]{
+		{"remove-the-row-at-the-end", "the-row-stands-72-hours", succReal.with(func(i *succImpl) {
+			i.chain = func(_ *succWorld, successor string, read rolelease.SuccessionRead) (rolelease.SuccessionChain, error) {
+				chain, err := rolelease.ReadSuccessionChain(successor, read)
+				chain.Ended = nil
+				return chain, err
+			}
+		})},
+		{"name-the-ended-row-in-the-successors-route", "the-row-stands-72-hours", succReal.with(func(i *succImpl) {
+			i.chain = func(_ *succWorld, successor string, read rolelease.SuccessionRead) (rolelease.SuccessionChain, error) {
+				chain, err := rolelease.ReadSuccessionChain(successor, read)
+				chain.Links = append(chain.Links, chain.Ended...)
+				return chain, err
+			}
+		})},
+		{"give-mail-from-after-the-end", "the-row-stands-72-hours", succReal.with(func(i *succImpl) {
+			i.mail = func(delivery []rolelease.ChainDelivery, scope rolelease.ReadScope, mail rolelease.SessionMail) ([]rolelease.PredecessorMail, error) {
+				for n := range delivery {
+					delivery[n].End = delivery[n].End.Add(1000 * time.Hour)
+				}
+				return rolelease.ReadSuccessionMail(delivery, scope, mail)
+			}
+		})},
+		{"count-only-the-markers-still-stored", "a-gap-marker-keeps-the-row-144-hours", succReal.withRead(succChangeLinks(func(_ *succWorld, _ time.Time, link *rolelease.SuccessionLink) {
+			link.Final, link.RowUntil = false, time.Time{}
+		}))},
+		{"count-only-the-immediate-predecessors-markers", "a-gap-marker-keeps-the-row-144-hours", succReal.withRead(func(_ *succWorld, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
+			all, unmarked := read.Mail, succWithoutMarkers(read).Mail
+			read.Mail = func(session string) (rolelease.SessionCopies, error) {
+				if session == a {
+					return unmarked(session)
+				}
+				return all(session)
+			}
+			return read, nil
+		})},
+		{"walk-through-the-row-to-a-later-link", "a-link-made-after-the-end-is-no-way", succReal.withRead(succChangeLinks(func(w *succWorld, _ time.Time, link *rolelease.SuccessionLink) {
+			link.CreatedAt = w.t0
+		}))},
+		{"take-the-new-claim-for-a-rewrite", "a-take-after-the-end-makes-a-new-link", withoutNote},
+		{"take-an-early-claim-for-a-rewrite", "a-take-before-the-end-moves-it", withoutNote},
+		{"move-only-the-end-of-the-taken-link", "a-take-before-the-end-moves-it", succReal.withOwedRead(succOnlyPair).withRead(succChangeLinks(func(_ *succWorld, _ time.Time, link *rolelease.SuccessionLink) {
+			link.CreatedAt, link.FirstCreatedAt, link.PriorEnd = link.FirstMade(), time.Time{}, time.Time{}
+		}))},
+		{"overwrite-the-ended-link", "a-replaced-link-below-still-tells", overwritten},
+		{"keep-the-prior-end-only-as-long-as-its-row", "a-replaced-link-hides-what-came-after-its-end", succReal.withRead(succChangeLinks(func(_ *succWorld, now time.Time, link *rolelease.SuccessionLink) {
+			if !link.PriorEnd.IsZero() && !now.Before(link.PriorEnd.Add(rolelease.SessionCopyTTL)) {
+				link.PriorEnd = link.CreatedAt
+			}
+		}))},
+		{"lose-the-prior-end-at-the-next-take", "a-replaced-link-hides-what-came-after-its-end", succReal.withWritten(func(w *succWorld, link *rolelease.SuccessionLink) {
+			if link.End.Equal(w.at(192)) {
+				link.CreatedAt, link.PriorEnd = w.at(120), w.at(120)
+			}
+		})},
+		{"take-the-new-claims-time-for-the-links", "the-first-making-counts-while-the-row-stood", overwritten},
+		{"keep-the-time-of-a-row-that-left", "the-first-making-counts-while-the-row-stood", succReal.withWritten(func(w *succWorld, link *rolelease.SuccessionLink) {
+			if link.CreatedAt.Equal(w.at(160)) {
+				link.FirstCreatedAt, link.PriorEnd = w.t0, w.at(82)
+			}
+		})},
+		{"mark-the-mailbox-visited-on-the-ended-way", "an-ended-way-hides-no-way-in-force", succReal.with(func(i *succImpl) {
+			i.chain = func(_ *succWorld, successor string, read rolelease.SuccessionRead) (rolelease.SuccessionChain, error) {
+				chain, err := rolelease.ReadSuccessionChain(successor, read)
+				chain.Links = slices.DeleteFunc(chain.Links, func(l rolelease.LinkEnd) bool {
+					return slices.ContainsFunc(chain.Ended, func(o rolelease.LinkEnd) bool { return o.Link.Predecessor == l.Link.Predecessor })
+				})
+				return chain, err
+			}
+		})},
+		{"give-the-markers-of-a-live-predecessor", "a-live-predecessor-keeps-only-its-own-ended-row-waiting", succReal.with(func(i *succImpl) {
+			i.delivery = func(chain rolelease.SuccessionChain, state rolelease.PresenceStateOf) ([]rolelease.ChainDelivery, error) {
+				delivery, err := rolelease.DecideSuccessionDelivery(chain, state)
+				for n := range delivery {
+					delivery[n].Waits = delivery[n].Waits && !delivery[n].Ended
+				}
+				return delivery, err
+			}
+		})},
+		{"let-an-ended-way-hold-the-way-in-force", "a-live-predecessor-keeps-only-its-own-ended-row-waiting", succReal.with(func(i *succImpl) {
+			i.delivery = func(chain rolelease.SuccessionChain, state rolelease.PresenceStateOf) ([]rolelease.ChainDelivery, error) {
+				chain.Joins = append(chain.Joins, chain.Ended...)
+				return rolelease.DecideSuccessionDelivery(chain, state)
+			}
+		})},
+		{"forget-that-the-end-is-final", "a-lost-checkpoint-revives-no-end", succReal.withRead(succChangeLinks(func(_ *succWorld, _ time.Time, link *rolelease.SuccessionLink) {
+			link.Final, link.RowUntil = false, time.Time{}
+		}))},
+		{"let-the-row-leave-72-hours-after-its-old-end", "no-row-leaves-for-72-hours-after-a-retained-only-pass", succReal.withRead(func(w *succWorld, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
+			read.Coverage.Mode = rolelease.SuccessionExact
+			return read, nil
+		})},
+		{"move-a-covered-end", "a-retained-only-pass-moves-no-covered-end", succReal.withRead(func(_ *succWorld, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
+			read.Coverage.CoveredThrough = time.Time{}
+			return read, nil
+		})},
+		{"walk-the-ended-rows-round-the-cycle", "a-cycle-ends-the-walk-of-ended-rows", succReal.with(func(i *succImpl) {
+			i.chain = func(_ *succWorld, successor string, read rolelease.SuccessionRead) (rolelease.SuccessionChain, error) {
+				unrolled, original, err := succUnrolled(successor, read, 4)
+				if err != nil {
+					return rolelease.SuccessionChain{}, err
+				}
+				chain, err := rolelease.ReadSuccessionChain(successor, unrolled)
+				for n, l := range chain.Ended {
+					chain.Ended[n].Link.Successor, chain.Ended[n].Link.Predecessor = original[l.Link.Successor], original[l.Link.Predecessor]
+				}
+				return chain, err
+			}
+		})},
+	}
+	recRunRows(t, succReal, rows, faults)
 }
