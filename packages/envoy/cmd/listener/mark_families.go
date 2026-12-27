@@ -209,7 +209,7 @@ func (c *markFamilyCleanup) pass(ctx context.Context) {
 // prove it, so only the read after it confirms: a consumer the stream does not hold, or one whose
 // filter reaches neither family.
 func repairMarkFamilyFilter(ctx context.Context, d *listenerDeps, sessionID string) error {
-	if err := d.consumers.storedFilterWrite(ctx, d.registry, sessionID, filterAfterMarkCleanup); err != nil {
+	if err := d.consumers.storedFilterWrite(ctx, d.registry, d.sessions, sessionID, filterAfterMarkCleanup); err != nil {
 		return err
 	}
 	info, err := d.consumers.consumers.Info(ctx, sessionID)
