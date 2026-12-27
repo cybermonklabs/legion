@@ -376,6 +376,7 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   and so does `dispatch follow --comment <id>` (`PUT` on the same path), which also lets a session
   hear a thread it never wrote in.
   Each change appends `thread.follower_added` or `thread.follower_removed`, naming the thread's root comment (`comment_id`), the session and who made the change (`by`).
+  For a reader who may not see the session, the event leaves the session out.
   A person can move any session they can see, which then hears of it on its inbox topic.
   An ask's thread is the ask's: its comments answer `409 ASK_THREAD`, and `dispatch unfollow --ask <id>` leaves it.
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,

@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
@@ -51,30 +49,5 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 	}
 	if whole := wholeCommentList(t, served, privateNodeAuthor(), issueOwner(large), "", true); !bytes.Equal(warm, whole) {
 		t.Fatalf("the read after the warm-up answers other bytes than the list read whole:\n\twarm:  %s\n\twhole: %s", abbreviate(warm), abbreviate(whole))
-	}
-}
-
-func TestAWarmedCommentListDoesNotShareItsAuthorsOnlyRows(t *testing.T) {
-	t.Parallel()
-	world, _ := newAsOfThreadWorld(t, "WPRIV")
-	const words = "Words reserved for the assigned writer."
-	seedAuthorOnlyComment(t, world.served.deps.System, world.issue, model.Actor{Kind: "user", ID: "alice"}, words)
-	world.served.warmCommentLists(world.served.lifetime, commentListWarmPlan{active: time.Hour, minComments: 1, lists: 10})
-	if world.served.commentLists.get(commentListKey{owner: world.issue, trees: true}) == nil {
-		t.Fatal("the warm-up kept no list, so the reads below meet none")
-	}
-	target := commentListOf(world.issue)
-	alice := commentListBody(t, listRead(t, world.handler, target, browserListRead), "the assigned writer's list")
-	if !bytes.Contains(alice, []byte(words)) {
-		t.Fatalf("the assigned writer lost her private words: %s", alice)
-	}
-	bob := commentListBody(t, listRead(t, world.handler, target, listReadOptions{login: "bob", trees: true, gzip: true}), "another person's list")
-	if bytes.Contains(bob, []byte(words)) {
-		t.Fatalf("another person's response includes the assigned writer's private words: %s", bob)
-	}
-	world.served.listAnswers = newListAnswerCache(listAnswerCacheBytes)
-	again := commentListBody(t, listRead(t, world.handler, target, browserListRead), "the assigned writer after another person's read")
-	if !bytes.Contains(again, []byte(words)) {
-		t.Fatalf("another person's kept list omitted the assigned writer's private words: %s", again)
 	}
 }

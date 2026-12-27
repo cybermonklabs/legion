@@ -15,13 +15,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func TestTheShadowsUseTheirIndexes(t *testing.T) {
-	w := newWorld(t)
-	seedIndexedReads(t, w)
+	w := openIndexedReads(t)
 	cut := mustCut(t, "2026-11-01T01:40:00Z")
 	keys := explaintest.NewIndexKeys(w.database.Pool)
 
@@ -258,8 +258,7 @@ func ownerEventsRead(t *testing.T, keys *explaintest.IndexKeys, eventIndexes map
 }
 
 func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
-	w := newWorld(t)
-	seedIndexedReads(t, w)
+	w := openIndexedReads(t)
 	for _, statement := range postEditStatistics {
 		w.exec(statement)
 	}
@@ -488,8 +487,7 @@ func requireEventsReadThrough(t testing.TB, plan json.RawMessage, subject string
 }
 
 func TestAReadByThePayloadsIDAsARequestIsNotAReadThroughItsFunction(t *testing.T) {
-	w := newWorld(t)
-	seedIndexedReads(t, w)
+	w := openIndexedReads(t)
 	cut := mustCut(t, "2026-11-01T01:40:00Z")
 	statement := `select e.id from events e where e.payload->>'id' = any($1::text[]) and e.type in ('ask.opened', 'ask.answered', 'ask.edited',
 		'ask.resolved', 'ask.handed_back', 'ask.asked_of', 'ask.anchor_refreshed') and e.created_at > '-infinity' order by e.id desc limit 1`
@@ -615,6 +613,18 @@ func indexedTypes(t *testing.T, index string) []string {
 	return types
 }
 
+// openIndexedReads opens a clone of the one template that seedIndexedReads fills, since the tests that read it need the
+// same rows.
+func openIndexedReads(t *testing.T) world {
+	t.Helper()
+	return world{t: t, database: storetest.OpenFilled(t, storetest.Filled{
+		Key: "the indexed reads", Fill: func(_ context.Context, database *store.Store) error {
+			seedIndexedReads(t, world{t: t, database: database})
+			return nil
+		},
+	})}
+}
+
 func seedIndexedReads(t *testing.T, w world) {
 	t.Helper()
 	w.exec(`insert into projects (key, name, default_assignee, created_at) values ('IDX', 'IDX', 'carol', '2026-11-01T00:00:00Z')`)
@@ -639,39 +649,65 @@ func seedIndexedReads(t *testing.T, w world) {
 		select md5('notes-' || n)::uuid, 'IDX-' || n, 'IDX', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}',
 			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + 1)
 		from generate_series(1, 400) n`)
+	// The comments of an issue differ in id and time alone, and the triggers cost each some milliseconds. So they fire
+	// for one comment of each issue, and the others are copies of that one, written with the triggers off.
 	w.exec(`
 		insert into comments (id, issue_key, author, body, created_at)
-		select md5('comment-' || n || '-' || s)::uuid, 'IDX-' || n, '{"kind":"user","id":"alice"}', 'Looks right',
-			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + s)
-		from generate_series(1, 400) n, generate_series(3, 20) s`)
-	w.exec(`
-		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-		select 'IDX-' || n, s,
-			case s when 1 then 'issue.created' when 2 then 'message.created' when 21 then 'issue.claimed'
-				when 22 then 'issue.updated' when 23 then 'ask.opened' when 24 then 'ask.answered'
-				when 25 then 'ask.follower_added' else 'comment.created' end,
-			'{"kind":"user","id":"alice"}',
-			case when s = 2 then jsonb_build_object('id', md5('message-' || n)::uuid)
-				when s between 3 and 20 then jsonb_build_object('id', md5('comment-' || n || '-' || s)::uuid)
-				when s = 21 then jsonb_build_object('claim', jsonb_build_object('actor', '{"kind":"user","id":"alice"}'::jsonb, 'at', '2026-11-01T00:00:00Z'))
-				when s in (23, 24) then jsonb_build_object('id', md5('ask-' || n)::uuid)
-				when s = 25 then jsonb_build_object('ask_id', md5('ask-' || n)::uuid, 'session_id', 'session-' || n)
-				when s = 22 and n % 10 = 0 then jsonb_build_object('parent', 'IDX-' || (n / 100 + 1),
-					'blocked_by', jsonb_build_array('IDX-' || (n / 100 + 6)))
-				else '{}'::jsonb end,
-			false,
-			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + s)
-		from generate_series(1, 400) n, generate_series(1, 25) s`)
-	w.exec(`
-		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-		select 'IDX-' || n, s,
-			case when s <= 31 then 'comment.edited' when s = 32 then 'comment.deleted' else 'message.edited' end,
-			'{"kind":"user","id":"alice"}',
-			case when s <= 32 then jsonb_build_object('id', md5('comment-' || n || '-' || (s - 23))::uuid)
-				else jsonb_build_object('id', md5('message-' || n)::uuid) end,
-			false,
-			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + s)
-		from generate_series(1, 400) n, generate_series(26, 33) s`)
+		select md5('comment-' || n || '-3')::uuid, 'IDX-' || n, '{"kind":"user","id":"alice"}', 'Looks right',
+			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + 3)
+		from generate_series(1, 400) n`)
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, w.database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			insert into comments select copied.*
+			from generate_series(1, 400) n
+			join comments stamped on stamped.id = md5('comment-' || n || '-3')::uuid
+			cross join generate_series(4, 20) s
+			cross join lateral jsonb_populate_record(stamped, jsonb_build_object(
+				'id', md5('comment-' || n || '-' || s)::uuid,
+				'created_at', timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + s))) copied
+			order by s, n`)
+		return err
+	}); err != nil {
+		t.Fatalf("copy the comments of each issue: %v", err)
+	}
+	for first := 1; first <= 25; first += 5 {
+		w.exec(`
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			select 'IDX-' || n, s,
+				case s when 1 then 'issue.created' when 2 then 'message.created' when 21 then 'issue.claimed'
+					when 22 then 'issue.updated' when 23 then 'ask.opened' when 24 then 'ask.answered'
+					when 25 then 'ask.follower_added' else 'comment.created' end,
+				'{"kind":"user","id":"alice"}',
+				case when s = 2 then jsonb_build_object('id', md5('message-' || n)::uuid)
+					when s between 3 and 20 then jsonb_build_object('id', md5('comment-' || n || '-' || s)::uuid)
+					when s = 21 then jsonb_build_object('claim', jsonb_build_object('actor', '{"kind":"user","id":"alice"}'::jsonb, 'at', '2026-11-01T00:00:00Z'))
+					when s in (23, 24) then jsonb_build_object('id', md5('ask-' || n)::uuid)
+					when s = 25 then jsonb_build_object('ask_id', md5('ask-' || n)::uuid, 'session_id', 'session-' || n)
+					when s = 22 and n % 10 = 0 then jsonb_build_object('parent', 'IDX-' || (n / 100 + 1),
+						'blocked_by', jsonb_build_array('IDX-' || (n / 100 + 6)))
+					else '{}'::jsonb end,
+				false,
+				timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + s)
+			from generate_series(1, 400) n, generate_series($1::int, $2::int) s
+			order by s, n`, first, first+4)
+	}
+	for first := 26; first <= 33; first += 4 {
+		w.exec(`
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			select 'IDX-' || n, s,
+				case when s <= 31 then 'comment.edited' when s = 32 then 'comment.deleted' else 'message.edited' end,
+				'{"kind":"user","id":"alice"}',
+				case when s <= 32 then jsonb_build_object('id', md5('comment-' || n || '-' || (s - 23))::uuid)
+					else jsonb_build_object('id', md5('message-' || n)::uuid) end,
+				false,
+				timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + s)
+			from generate_series(1, 400) n, generate_series($1::int, $2::int) s
+			order by s, n`, first, first+3)
+	}
 	w.exec(`
 		insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
 		select md5('handbook-' || n)::uuid, 'IDX', 'handbook-' || n, 'handbook-' || n || '.md', 'doc', '{"kind":"user","id":"alice"}',

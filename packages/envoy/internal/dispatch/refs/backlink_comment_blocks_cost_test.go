@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -17,19 +18,31 @@ func TestIssueCountReadsCommentBlocksAsASet(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
+	// The row-security trigger costs each block about half a millisecond. So it stamps block b of each comment, and the
+	// other blocks are copies of that one, written with the triggers off.
+	copies := func(prefix, comments string, first, last int) string {
+		return fmt.Sprintf(`insert into comment_blocks select copied.*
+			from comment_blocks stamped cross join generate_series(%[2]d,%[3]d) n
+			cross join lateral jsonb_populate_record(stamped, jsonb_build_object(
+				'block_id','%[1]s'||n,'node_id',stamped.comment_id::text||'#%[1]s'||n,'position',n+1)) copied
+			where stamped.block_id='b' and stamped.comment_id in (select id from comments where issue_key='IBLOCK-2' order by id %[4]s)
+			order by n, stamped.comment_id`, prefix, first, last, comments)
+	}
 	seedInOneTransaction(t, ctx, database.Pool, "comment block set", []struct{ what, statement string }{
 		{"project", `insert into projects (key,name,default_assignee) values ('IBLOCK','IBLOCK','alice')`},
 		{"issues", `insert into issues (key,project_key,number,title,created_by,rank) values ('IBLOCK-1','IBLOCK',1,'Target','{"kind":"user","id":"alice"}','U'), ('IBLOCK-2','IBLOCK',2,'Source','{"kind":"user","id":"alice"}','U')`},
 		{"comments", `insert into comments (issue_key,author,body) select 'IBLOCK-2','{"kind":"user","id":"alice"}','Comment '||n from generate_series(1,3001) n`},
 		{"blocks", `insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
 			select c.id,'b',c.id::text||'#b',1,'paragraph','sha','excerpt',1,now() from comments c where c.issue_key='IBLOCK-2'`},
-		{"noise blocks", `insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
-			select c.id,'noise'||n,c.id::text||'#noise'||n,n+1,'paragraph','sha','excerpt',1,now() from (select id from comments where issue_key='IBLOCK-2' order by id limit 1) c cross join generate_series(1,30000) n`},
-		{"unrelated blocks in a citing comment", `insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
-			select c.id,'other'||n,c.id::text||'#other'||n,n+1,'paragraph','sha','excerpt',1,now() from (select id from comments where issue_key='IBLOCK-2' order by id offset 1 limit 1) c cross join generate_series(1,10000) n`},
-		{"many sparse citing comments", `insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
-			select c.id,'sparse'||n,c.id::text||'#sparse'||n,n+1,'paragraph','sha','excerpt',1,now()
-			from (select id from comments where issue_key='IBLOCK-2' order by id offset 1 limit 100) c cross join generate_series(1,1000) n`},
+		{"triggers off", `set local session_replication_role = replica`},
+		{"noise blocks, first half", copies("noise", "limit 1", 1, 15000)},
+		{"noise blocks, second half", copies("noise", "limit 1", 15001, 30000)},
+		{"unrelated blocks in a citing comment", copies("other", "offset 1 limit 1", 1, 10000)},
+		{"many sparse citing comments, first quarter", copies("sparse", "offset 1 limit 100", 1, 250)},
+		{"many sparse citing comments, second quarter", copies("sparse", "offset 1 limit 100", 251, 500)},
+		{"many sparse citing comments, third quarter", copies("sparse", "offset 1 limit 100", 501, 750)},
+		{"many sparse citing comments, last quarter", copies("sparse", "offset 1 limit 100", 751, 1000)},
+		{"triggers on", `set local session_replication_role = origin`},
 		{"links", `insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
 			select c.id,'b',c.id::text||'#b','issue','IBLOCK-1','mentions' from comments c where c.issue_key='IBLOCK-2' and c.id <> (select id from comments where issue_key='IBLOCK-2' order by id limit 1)`},
 		{"noise links", `insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)

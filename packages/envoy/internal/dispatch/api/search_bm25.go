@@ -813,12 +813,7 @@ func searchBM25FilterArguments(parameters searchParameters, engine searchEngine)
 }
 
 func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, names bool) []any {
-	credential := refs.VisibilityArg(parameters.who)
-	if encoded, ok := credential.([]byte); ok {
-		credential = string(encoded)
-	}
-	arguments := append(append([]any{pgx.QueryExecModeSimpleProtocol}, searchBM25FilterArguments(parameters, engine)...),
-		credential, string(access.VisibilityArgument(parameters.viewer)))
+	arguments := searchBM25CountArguments(parameters, engine)
 	if names {
 		arguments = append(arguments, store.SearchNameWords(engine.ranked))
 	}
@@ -844,11 +839,7 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	}
 	read := searchBM25Read{engine: engine, path: candidates.path}
 	if candidates.statement != "" {
-		if err := candidates.ranked(ctx, tx, func(tx pgx.Tx) error {
-			var err error
-			read, err = candidates.read(ctx, tx)
-			return err
-		}); err != nil {
+		if read, err = candidates.ranked(ctx, tx); err != nil {
 			return searchBM25Read{path: candidates.path}, err
 		}
 	}
@@ -876,7 +867,7 @@ func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters searchParamete
 	read := first
 	// AsOwner rolls back a transaction that it cannot give back, so a read that ends at its bound is undone before the
 	// rule ends.
-	err = candidates.ranked(ctx, tx, func(tx pgx.Tx) error {
+	err = candidates.asOwner(ctx, tx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "savepoint "+searchBM25BroadenedSavepoint+"; "+store.StatementTimeoutSetting(bound)); err != nil {
 			return err
 		}
@@ -921,15 +912,26 @@ func (p searchParameters) bm25Candidates(ctx context.Context, tx pgx.Tx, engine 
 	return searchBM25Candidates{engine: engine, path: path, statement: statement, arguments: searchBM25ReadArguments(p, engine, names), builtin: p.builtin}, nil
 }
 
-func (c searchBM25Candidates) ranked(ctx context.Context, tx pgx.Tx, read func(tx pgx.Tx) error) error {
+func (c searchBM25Candidates) ranked(ctx context.Context, tx pgx.Tx) (read searchBM25Read, err error) {
+	if c.builtin {
+		return c.read(ctx, tx)
+	}
+	err = store.AsOwnerIn(ctx, tx, store.OwnerReadsSearchCandidates, func(q store.Queryer) error {
+		read, err = c.read(ctx, q)
+		return err
+	})
+	return read, err
+}
+
+func (c searchBM25Candidates) asOwner(ctx context.Context, tx pgx.Tx, read func(tx pgx.Tx) error) error {
 	if c.builtin {
 		return read(tx)
 	}
 	return store.AsOwner(ctx, tx, store.OwnerReadsSearchCandidates, read)
 }
 
-func (c searchBM25Candidates) read(ctx context.Context, tx pgx.Tx) (searchBM25Read, error) {
-	rows, err := tx.Query(ctx, c.statement, c.arguments...)
+func (c searchBM25Candidates) read(ctx context.Context, q store.Queryer) (searchBM25Read, error) {
+	rows, err := q.Query(ctx, c.statement, c.arguments...)
 	if err != nil {
 		return searchBM25Read{path: c.path}, err
 	}

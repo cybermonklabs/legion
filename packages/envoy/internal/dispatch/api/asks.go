@@ -687,11 +687,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 	var askNode graphstore.Uncaused
 	if askWordsChanged(previous, ask) {
 		askNode, err = graphstore.PlanChangedForRun(ctx, editedAt, actor, func() (graphstore.Node, error) {
-			var project string
-			var parties []string
-			err := tx.QueryRow(ctx, `
-				select coalesce(project_key, ''), coalesce(parties, '{}'::text[]) from asks where id = $1
-			`, ask.ID).Scan(&project, &parties)
+			project, parties, err := graphstore.ScopeOf(ctx, tx, ask.IssueKey, ask.ArtifactID)
 			if err != nil {
 				return graphstore.Node{}, err
 			}

@@ -791,7 +791,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 						continue
 					}
 					if err != nil {
-						return reanchorFault(ctx, tx, reanchor.mark, err)
+						return reanchorError(reanchor.mark, err)
 					}
 					mark := pmdoc.Mark{Type: reanchor.mark.markType, Attrs: reanchor.attrs}
 					var notAllowed []error
@@ -801,17 +801,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 							continue reanchors
 						}
 						if !errors.Is(refused, pmdoc.ErrMarkNotAllowed) {
-							return reanchorFault(ctx, tx, reanchor.mark, refused)
+							return reanchorError(reanchor.mark, refused)
 						}
 						notAllowed = append(notAllowed, refused)
 					}
-					readable, err := anchorReadable(ctx, tx, reanchor.mark)
-					if err != nil {
-						return err
-					}
-					if readable {
-						return reanchorError(reanchor.mark, notAllowed...)
-					}
+					return reanchorError(reanchor.mark, notAllowed...)
 				}
 				var err error
 				write, err = pmdoc.ReadInTransaction(txn, scratchFragment)
@@ -849,17 +843,6 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	ledger.wroteReadBack(artifactID, read)
 	ledger.wroteWholeText(artifactID, canonical, written.tree, repaired)
 	return Stored{Markdown: canonical, Tree: written.tree}, nil
-}
-
-func reanchorFault(ctx context.Context, q store.Queryer, mark anchoredMark, cause error) error {
-	readable, err := anchorReadable(ctx, q, mark)
-	if err != nil {
-		return err
-	}
-	if !readable {
-		return fmt.Errorf("%w: re-anchor the document's marks", ErrDocSchema)
-	}
-	return reanchorError(mark, cause)
 }
 
 var anchorKinds = map[string]string{
@@ -1649,16 +1632,16 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 	return s.storedTree(ctx, artifactID)
 }
 
-const (
+var (
 	tableAskAnchorsQuery = `
 		select id::text, anchor->>'mark_id', state
 		from asks
-		where id = any($1::uuid[])
+		where ` + asksAnchorTarget.anchoredOn() + ` and anchor->>'mark_id' = any($2::text[])
 	`
 	tableCommentAnchorsQuery = `
 		select id::text, anchor->>'mark_id', resolved
 		from comments
-		where id = any($1::uuid[])
+		where ` + commentsAnchorTarget.anchoredOn() + ` and anchor->>'mark_id' = any($2::text[])
 	`
 )
 
@@ -1677,13 +1660,9 @@ func checkTableAnchorRows(ctx context.Context, tx pgx.Tx, artifactID string, sna
 		markIDs = append(markIDs, markID)
 	}
 	sort.Strings(markIDs)
-	rowIDs, err := markedRowIDs(ctx, tx, artifactID, markIDs)
-	if err != nil {
-		return err
-	}
 	seen := make(map[string]struct{}, len(markIDs))
 	var active []string
-	rows, err := tx.Query(ctx, tableAskAnchorsQuery, rowIDs)
+	rows, err := queryAnchoredRows(ctx, tx, tableAskAnchorsQuery, artifactID, markIDs)
 	if err != nil {
 		return fmt.Errorf("read table ask anchors: %w", err)
 	}
@@ -1704,7 +1683,7 @@ func checkTableAnchorRows(ctx context.Context, tx pgx.Tx, artifactID string, sna
 	}
 	rows.Close()
 
-	rows, err = tx.Query(ctx, tableCommentAnchorsQuery, rowIDs)
+	rows, err = queryAnchoredRows(ctx, tx, tableCommentAnchorsQuery, artifactID, markIDs)
 	if err != nil {
 		return fmt.Errorf("read table comment anchors: %w", err)
 	}

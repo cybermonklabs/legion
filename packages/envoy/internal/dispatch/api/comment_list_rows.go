@@ -22,9 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -100,19 +98,7 @@ var commentListStorageSQL = store.StorageIdentity{
 		"comment_list_mark_document(uuid, text)",
 		"comment_quoted_item(text)",
 	},
-	Parts: []string{
-		"select nullif(" + store.RowSecurityRetainedCommentStorage().SQL() + ", '')",
-		commentListReservedSQL,
-	},
 }.SQL()
-
-// A comment or an ask that its node reserves for its author is in that person's list alone, and row
-// security hides from everybody else that there is one, so while one exists the stamp names the
-// person that a list was read for.
-var commentListReservedSQL = `select case when exists (
-		select from graph_nodes item where item.kind in ('` + graphstore.KindAsk + `', '` + graphstore.KindComment + `')
-		and ` + refs.MayBeRefusedRow(graphstore.KindComment, "item") + `
-	) then concat('reserved for ', public.dispatch_viewer_person()) else 'shared' end`
 
 func (s *commentListStamp) settle() {
 	if s.storage == "" {

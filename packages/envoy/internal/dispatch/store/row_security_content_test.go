@@ -240,7 +240,7 @@ func requireContentCatalogConsumers(t *testing.T, database *Store, owned map[str
 	}
 	siblings := map[string]string{
 		"ask_block_refs": "relationships", "block_refs": "relationships",
-		"comment_block_refs": "relationships", "message_block_refs": "relationships",
+		"comment_block_refs": "relationships", "message_block_refs": "relationships", "workflow_run_reports": "relationships",
 		"push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
 	}
 	for _, child := range children {
@@ -678,6 +678,8 @@ func TestContentMaintenanceFunctionsRunAsOwnerAndStayPrivate(t *testing.T) {
 		"search_coverage_artifact_versions_refresh", "search_coverage_artifacts_refresh", "search_coverage_issue_classes",
 		"search_coverage_issues_refresh", "comments_watermark", "comment_side_table_watermark",
 		"check_states_owe_external_link",
+		"events_issue_last_event_delete", "events_issue_last_event_insert", "events_issue_last_event_truncate",
+		"issue_folds_truncate", "issue_folds_write", "issues_never_appended_truncate", "issues_never_appended_write",
 	} {
 		var definer, pinned, public bool
 		if err := database.Pool.QueryRow(ctx, `select p.prosecdef,

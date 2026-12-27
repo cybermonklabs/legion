@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -570,7 +572,7 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 	for _, hidden := range []bool{false, true} {
 		name := "visible_later_writer"
 		if hidden {
-			name = "hidden_author_only_later_writer"
+			name = "hidden_later_writer"
 		}
 		t.Run(name, func(t *testing.T) {
 			w := newCommandWitness(t)
@@ -589,25 +591,38 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 			}
 			issue := landings[0].Effect.Item
 			const words = "The later author's private dock note"
-			var comment string
+			const privateProject = "VAULT"
+			var post string
 			if hidden {
-				comment = seedAuthorOnlyComment(t, w.db, issue, model.Actor{Kind: "user", ID: commandWitnessBob}, words)
-				seedExec(t, w.db, "the author-only comment's later issue event", `with bumped as (
+				quoted, by := uuid.NewString(), commandJSON(t, model.Actor{Kind: "user", ID: commandWitnessBob})
+				post = uuid.NewString()
+				privateIssue := createTestIssue(t, w.bob, privateProject, "Private dock work")
+				seedExec(t, w.db, "make the quoted message's project private", `update projects set owner=$1, visibility='private' where key=$2`,
+					commandWitnessBob, privateProject)
+				seedExec(t, w.db, "the private message", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
+					quoted, privateIssue, by, words)
+				seedExec(t, w.db, "the later message that quotes it", `insert into messages (id, issue_key, author, body, in_reply_to, replies_to_quote, replies_to_occurrence)
+					values ($1::uuid, $2, $3::jsonb, $4, $5::uuid, $4, 0)`, post, issue, by, words, quoted)
+				seedExec(t, w.db, "the later message's issue event", `with bumped as (
 					update issues set last_seq=last_seq+1 where key=$1 returning last_seq
 				) insert into events (issue_key, seq, type, actor, payload, notify)
-				select $1, last_seq, 'comment.created', $2::jsonb,
+				select $1, last_seq, 'message.created', $2::jsonb,
 					jsonb_build_object('id', $3::text, 'body', $4::text), false from bumped`,
-					issue, commandJSON(t, model.Actor{Kind: "user", ID: commandWitnessBob}), comment, words)
+					issue, by, post, words)
 			} else {
-				comment = createdID(t, dispatchRequest(t, w.bob, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": words}, ""))
+				post = createdID(t, dispatchRequest(t, w.bob, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": words}, ""))
 			}
 			requests := storetest.Request(t, w.db)
 			for _, person := range []string{commandWitnessAlice, commandWitnessBob} {
-				ctx := store.WithViewer(t.Context(), store.Viewer{Person: person, Sees: []string{commandWitnessProject}, Open: true})
+				sees := []string{commandWitnessProject}
+				if hidden && person == commandWitnessBob {
+					sees = append(sees, privateProject)
+				}
+				ctx := store.WithViewer(t.Context(), store.Viewer{Person: person, Sees: sees, Open: true})
 				var role string
 				var events int
 				if err := requests.Pool.QueryRow(ctx, `select current_user::text,
-					(select count(*) from events where issue_key=$1 and payload->>'id'=$2)`, issue, comment).Scan(&role, &events); err != nil {
+					(select count(*) from events where issue_key=$1 and payload->>'id'=$2)`, issue, post).Scan(&role, &events); err != nil {
 					t.Fatal(err)
 				}
 				want := 1
@@ -640,7 +655,7 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 				if field.By != nil {
 					t.Fatalf("hidden later writer disclosed in receipt: %+v", field.By)
 				}
-				for _, marker := range []string{commandWitnessBob, comment, words} {
+				for _, marker := range []string{commandWitnessBob, post, words} {
 					if bytes.Contains(first.Body.Bytes(), []byte(marker)) {
 						t.Errorf("reversal disclosed hidden event data %q", marker)
 					}

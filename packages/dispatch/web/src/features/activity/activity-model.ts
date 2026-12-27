@@ -5,6 +5,7 @@ import { keptForRole, keptForRoleWait, queuedWait } from "../conversation/delive
 import {
   blockInvalidDescription,
   checkStateSentence,
+  followerPart,
   noRoleRecorder,
   pullRequestCloseLine,
 } from "../issue/event-description";
@@ -304,7 +305,7 @@ function describe(
         ? "followed an ask"
         : [
             "added ",
-            { sessionId: event.payload.session_id, storedTitle: undefined },
+            followerPart(event.payload.session_id, "an agent"),
             " to an ask's followers",
           ];
     case "ask.follower_removed":
@@ -312,7 +313,7 @@ function describe(
         ? "unfollowed an ask"
         : [
             "removed ",
-            { sessionId: event.payload.session_id, storedTitle: undefined },
+            followerPart(event.payload.session_id, "an agent"),
             " from an ask's followers",
           ];
     case "thread.follower_added":
@@ -320,7 +321,7 @@ function describe(
         ? "followed a thread"
         : [
             "added ",
-            { sessionId: event.payload.session_id, storedTitle: undefined },
+            followerPart(event.payload.session_id, "an agent"),
             " to a thread's followers",
           ];
     case "thread.follower_removed":
@@ -328,7 +329,7 @@ function describe(
         ? "left a thread"
         : [
             "removed ",
-            { sessionId: event.payload.session_id, storedTitle: undefined },
+            followerPart(event.payload.session_id, "an agent"),
             " from a thread's followers",
           ];
     case "block.repaired":

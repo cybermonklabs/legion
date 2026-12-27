@@ -1,0 +1,14 @@
+alter function public.events_issue_last_event_delete() security invoker reset search_path;
+grant execute on function public.events_issue_last_event_delete() to public;
+alter function public.events_issue_last_event_insert() security invoker reset search_path;
+grant execute on function public.events_issue_last_event_insert() to public;
+alter function public.events_issue_last_event_truncate() security invoker reset search_path;
+grant execute on function public.events_issue_last_event_truncate() to public;
+alter function public.issue_folds_truncate() security invoker reset search_path;
+grant execute on function public.issue_folds_truncate() to public;
+alter function public.issue_folds_write() security invoker reset search_path;
+grant execute on function public.issue_folds_write() to public;
+alter function public.issues_never_appended_truncate() security invoker reset search_path;
+grant execute on function public.issues_never_appended_truncate() to public;
+alter function public.issues_never_appended_write() security invoker reset search_path;
+grant execute on function public.issues_never_appended_write() to public;

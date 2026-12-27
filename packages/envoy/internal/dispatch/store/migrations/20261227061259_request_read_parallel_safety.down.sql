@@ -121,6 +121,7 @@ begin
 end
 $$;
 
+alter function public.dispatch_issue_inheritance(text[], timestamptz) parallel unsafe;
 alter function public.dispatch_title_writer_keys(jsonb, text, text, boolean, text, text) parallel unsafe;
 alter function public.dispatch_writer_keys(jsonb, text, text, boolean, text, text) parallel unsafe;
 alter function public.dispatch_session_reader_person(text, timestamptz, boolean) parallel unsafe;

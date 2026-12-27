@@ -33,7 +33,7 @@ const (
 	aModelsRun       = "its rows come from a run of a text model, and this test runs none"
 	aServiceAlone    = "a service account alone may read it, and this test signs in as a person"
 	ofTheProcesses   = "it lists the processes that serve the database, which this test starts and stops"
-	readByTheAsker   = "the test reads it on its own, as the person who asked"
+	readByTheAsker   = "the test of the short answers reads it, as the person who asked"
 )
 
 // unreadRoutes are the reads that the comparison leaves out, by their path below /api/v1 or /api/v2, each with why.
@@ -89,78 +89,67 @@ var pastRoutes = []string{
 // clockMembers are the members that each read takes from its own clock.
 var clockMembers = []string{"as_of", "read_at", "age_seconds", "oldest_lacking_seconds"}
 
-// keylessWorld is what the previous build stored: the documents of the read-back, and rows of every other kind.
-type keylessWorld struct {
-	*previousWorld
-	elsewhere    string
-	priority     string
-	ask          string
-	handoff      string
-	quoted       string
-	run          string
-	answer       string
-	searchRecord string
-	later        asof.Cut
-	places       *strings.Replacer
+type mountedRoute struct {
+	Method string `json:"method"`
+	Path   string `json:"path"`
 }
 
 func versionedPath(route string) string {
 	return strings.TrimPrefix(strings.TrimPrefix(route, "/api/v1"), "/api/v2")
 }
 
-func indexedReads(t *testing.T, index []byte) []string {
+func indexedRoutes(t *testing.T, index []byte) []mountedRoute {
 	t.Helper()
-	type entry struct {
-		Method string `json:"method"`
-		Path   string `json:"path"`
-	}
 	var listed struct {
-		Routes []entry `json:"routes"`
-		Items  []entry `json:"items"`
+		Routes []mountedRoute `json:"routes"`
+		Items  []mountedRoute `json:"items"`
 	}
 	if err := json.Unmarshal(index, &listed); err != nil {
 		t.Fatalf("decode a route index: %v: %s", err, abbreviatedBody(index))
 	}
-	var reads []string
-	for _, route := range append(listed.Routes, listed.Items...) {
-		if route.Method == http.MethodGet && !strings.Contains(route.Path, "/_test/") {
-			reads = append(reads, route.Path)
-		}
-	}
-	return reads
+	return slices.DeleteFunc(append(listed.Routes, listed.Items...), func(route mountedRoute) bool {
+		return strings.Contains(route.Path, "/_test/")
+	})
 }
 
-// readsOfBothBuilds are the GET routes of this source that the previous build serves as well.
-func readsOfBothBuilds(t *testing.T, previous *dispatchProcess) []string {
+func servedRoutes(t *testing.T, p *dispatchProcess) map[mountedRoute]bool {
 	t.Helper()
-	served := map[string]bool{}
-	for _, route := range indexedReads(t, getJSON(t, previous, "/api/v1", nil)) {
+	served := map[mountedRoute]bool{}
+	for _, route := range indexedRoutes(t, getJSON(t, p, "/api/v1", nil)) {
 		served[route] = true
 	}
 	for offset := 0; ; {
 		var page struct {
 			Items []json.RawMessage `json:"items"`
 		}
-		answer := getJSON(t, previous, "/api/v2?offset="+strconv.Itoa(offset), &page)
+		answer := getJSON(t, p, "/api/v2?offset="+strconv.Itoa(offset), &page)
 		if len(page.Items) == 0 {
-			break
+			return served
 		}
-		for _, route := range indexedReads(t, answer) {
+		for _, route := range indexedRoutes(t, answer) {
 			served[route] = true
 		}
 		offset += len(page.Items)
 	}
+}
+
+// readsOfBothBuilds are the GET routes of this source that the previous build serves as well.
+func readsOfBothBuilds(t *testing.T, previous *dispatchProcess) []string {
+	t.Helper()
+	served := servedRoutes(t, previous)
 	var both []string
 	for version := 1; version <= 2; version++ {
 		var index bytes.Buffer
 		if err := api.WriteRouteIndex(&index, version); err != nil {
 			t.Fatal(err)
 		}
-		for _, route := range indexedReads(t, index.Bytes()) {
-			if served[route] {
-				both = append(both, route)
-			} else {
-				t.Logf("the previous build does not serve GET %s, so the comparison leaves it out", route)
+		for _, route := range indexedRoutes(t, index.Bytes()) {
+			switch {
+			case route.Method != http.MethodGet:
+			case served[route]:
+				both = append(both, route.Path)
+			default:
+				t.Logf("the previous build does not serve GET %s, so the comparison leaves it out", route.Path)
 			}
 		}
 	}
@@ -178,10 +167,29 @@ func awaitStoredID(t *testing.T, builds *twoBuilds, what, query string, args ...
 	})
 }
 
-func writeRowsOfEveryKind(t *testing.T, builds *twoBuilds, documents *previousWorld) *keylessWorld {
+// awaitSearch searches for the word that the rows hold and returns the id of the search's stored record.
+func awaitSearch(t *testing.T, builds *twoBuilds, p *dispatchProcess, project string) string {
+	t.Helper()
+	var searched struct {
+		SearchID string `json:"search_id"`
+	}
+	getJSON(t, p, "/api/v1/search?"+url.Values{"q": {readBackEarlierWord}, "project": {project}}.Encode(), &searched)
+	return awaitStoredID(t, builds, "the record of the search, with its results",
+		`select id::text from search_records where id = $1::uuid and cardinality(result_ids) > 0`, searched.SearchID)
+}
+
+// keylessWorld is what the previous build stored: rows of every kind on one issue, one project and one session.
+type keylessWorld struct {
+	project, elsewhere, priority string
+	issue, spec, handoff, ask    string
+	later, searched              asof.Cut
+	places                       *strings.Replacer
+}
+
+func writeRowsOfEveryKind(t *testing.T, builds *twoBuilds) *keylessWorld {
 	t.Helper()
 	p := builds.previous()
-	w := &keylessWorld{previousWorld: documents, elsewhere: uniqueProjectKey(t, "ELS"), priority: "keyless-reads"}
+	w := &keylessWorld{project: uniqueProjectKey(t, "KEY"), elsewhere: uniqueProjectKey(t, "ELS"), priority: "keyless-reads"}
 	post := func(path string, body map[string]any) string {
 		t.Helper()
 		return seededID(t, "the answer of POST "+path, p.call(t, http.MethodPost, path, jsonBody(t, body), http.StatusCreated))
@@ -195,26 +203,37 @@ func writeRowsOfEveryKind(t *testing.T, builds *twoBuilds, documents *previousWo
 		t.Helper()
 		p.call(t, http.MethodPut, path, jsonBody(t, body), http.StatusOK)
 	}
-	choices := []map[string]string{{"label": "Yes"}, {"label": "No"}}
-	issue, document := "/api/v1/issues/"+w.issue, "/api/v1/artifacts/"+w.handbook.id
 
-	w.quoted = post(issue+"/comments", map[string]any{"body": "A thread about the " + readBackEarlierWord + ".\n\nIts second block."})
-	post(issue+"/comments", map[string]any{"body": "An answer to the second block.", "reply_to": w.quoted, "reply_to_block": "b2"})
+	const passage = "The handbook, written twice."
+	p.createProject(t, w.project, "Rows that the previous build wrote")
+	w.issue, w.spec = createDocument(t, p, w.project, "Each row reads back the same",
+		"# Rows\n\nThe "+readBackEarlierWord+" stands.\n\n- [ ] A task of the spec\n")
+	issue, project, agent := "/api/v1/issues/"+w.issue, "/api/v1/projects/"+w.project, "/api/v1/agents/"+readBackSession
+	uploadText(t, p, issue+"/artifacts", "notes.md", "# Notes\n\nA note on the issue.\n", nil)
+	handbook, _ := uploadText(t, p, project+"/artifacts", "handbook.md", "# Handbook\n\nThe handbook, written once.\n", nil)
+	uploadText(t, p, project+"/artifacts", "handbook.md", "# Handbook\n\n"+passage+"\n", p.uploadBase(t, project+"/artifacts", "handbook.md"))
+	approveVersion(t, p, dispatchTestLogin, handbook, 2)
+	uploadFile(t, p, agent+"/artifacts", "brief.txt", "text/plain", []byte("A brief for the session."))
+	document := "/api/v1/artifacts/" + handbook
+
+	quoted := post(issue+"/comments", map[string]any{"body": "A thread about the " + readBackEarlierWord + ".\n\nIts second block."})
+	post(issue+"/comments", map[string]any{"body": "An answer to the second block.", "reply_to": quoted, "reply_to_block": "b2"})
 	corrected := post(issue+"/comments", map[string]any{"body": "A comment before its correction."})
 	p.call(t, http.MethodPatch, "/api/v1/comments/"+corrected, `{"body":"A comment after its correction."}`, http.StatusOK)
 	deleted := asSession(intentSessionOne, issue+"/comments", map[string]any{"body": "A comment that its writer deletes."})
 	seedAgentCall(t, p, http.MethodDelete, "/api/v1/comments/"+deleted, map[string]any{"actor": seedSession(intentSessionOne)}, http.StatusOK)
 	post(issue+"/comments", map[string]any{"body": "A comment that names a session.", "mentions": []map[string]string{{"target": "session:" + intentSessionOne}}})
-	post(document+"/comments", map[string]any{"body": "A comment on the project's own document."})
+	post(document+"/comments", map[string]any{"body": "A comment on the project's own document, which names dispatch://" + w.issue + "."})
 
 	message := asSession(intentSessionOne, issue+"/messages", map[string]any{"body": "A message of a session."})
 	post(issue+"/messages", map[string]any{"body": "A message to a session.", "delivery": "aside", "target": "session:" + intentSessionTwo})
-	post("/api/v1/agents/"+w.session+"/messages", map[string]any{"body": "A direct message.", "delivery": "aside"})
+	post(agent+"/messages", map[string]any{"body": "A direct message.", "delivery": "aside"})
 	p.call(t, http.MethodPost, "/api/v1/broadcasts", jsonBody(t, map[string]any{
 		"body": "A broadcast.", "delivery": "aside", "session_ids": []string{intentSessionOne, intentSessionTwo},
 	}), http.StatusCreated)
 	broadcast := awaitStoredID(t, builds, "the broadcast's row", `select id::text from broadcasts order by created_at desc limit 1`)
 
+	choices := []map[string]string{{"label": "Yes"}, {"label": "No"}}
 	w.ask = asSession(intentSessionOne, issue+"/asks", map[string]any{"question": "Which " + readBackEarlierWord + " stays lit?", "options": choices})
 	seedAgentCall(t, p, http.MethodPut, "/api/v1/asks/"+w.ask+"/followers/"+seedFollower, map[string]any{"actor": seedSession(seedFollower)}, http.StatusNoContent)
 	answered := asSession(intentSessionOne, issue+"/asks", map[string]any{"question": "Is this one answered?", "options": choices})
@@ -236,27 +255,23 @@ func writeRowsOfEveryKind(t *testing.T, builds *twoBuilds, documents *previousWo
 	}), http.StatusOK)
 
 	put("/api/v1/me/issues/"+w.issue+"/state", map[string]any{"pinned": true})
-	put("/api/v1/me/documents/"+w.spec.id+"/read", map[string]any{"version": 1})
+	put("/api/v1/me/documents/"+w.spec+"/read", map[string]any{"version": 1})
 	put("/api/v1/me/agents/"+intentSessionOne+"/state", map[string]any{"pinned": true})
 
-	w.run = storeShortAnswer(t, builds, w.project, w.quoted, true)
-	if w.answer = shortAnswer(t, p, w.run); !strings.Contains(w.answer, w.quoted) {
-		t.Fatalf("the previous build streams the answer %q, which does not name its source %s", w.answer, w.quoted)
-	}
-
 	w.places = strings.NewReplacer(
-		"/issues/{key}/artifacts/{slug}", "/issues/"+w.issue+"/artifacts/"+w.chain.slug,
-		"/projects/{key}/artifacts/{slug}", "/projects/"+w.project+"/artifacts/"+w.handbook.slug,
-		"/agents/{session_id}/artifacts/{slug}", "/agents/"+w.session+"/artifacts/"+w.brief.slug,
+		"/issues/{key}/artifacts/{slug}", "/issues/"+w.issue+"/artifacts/"+model.ArtifactSlug("notes.md"),
+		"/projects/{key}/artifacts/{slug}", "/projects/"+w.project+"/artifacts/"+model.ArtifactSlug("handbook.md"),
+		"/agents/{session_id}/artifacts/{slug}", "/agents/"+readBackSession+"/artifacts/"+model.ArtifactSlug("brief.txt"),
+		"/artifacts/{id}/spec-form", "/artifacts/"+w.spec+"/spec-form",
 		"/issues/{key}/messages/{id}", "/issues/"+w.issue+"/messages/"+message,
 		"/issues/{key}/handoffs/{phase}", "/issues/"+w.issue+"/handoffs/planning",
-		"/me/documents/{id}", "/me/documents/"+w.spec.id,
+		"/me/documents/{id}", "/me/documents/"+w.spec,
 		"/me/marks/{kind}/{id}", "/me/marks/issue/"+w.issue,
 		"/issues/{key}", "/issues/"+w.issue,
 		"/projects/{key}", "/projects/"+w.project,
-		"/agents/{session_id}", "/agents/"+w.session,
-		"/artifacts/{id}", "/artifacts/"+w.handbook.id,
-		"/blocks/{block_id}", "/blocks/"+blockIDOf(t, p, w.handbook.id, "The handbook of the read-back, after the cut."),
+		"/agents/{session_id}", "/agents/"+readBackSession,
+		"/artifacts/{id}", "/artifacts/"+handbook,
+		"/blocks/{block_id}", "/blocks/"+blockIDOf(t, p, handbook, passage),
 		"/versions/{number}", "/versions/1",
 		"/asks/{id}", "/asks/"+w.ask,
 		"/comments/{id}", "/comments/"+corrected,
@@ -267,25 +282,266 @@ func writeRowsOfEveryKind(t *testing.T, builds *twoBuilds, documents *previousWo
 		"/priorities/{id}", "/priorities/"+w.priority,
 		"/people/{login}", "/people/"+dispatchTestLogin,
 	)
-	awaitNothingOwed(t, builds.database)
 
-	var searched struct {
-		SearchID string `json:"search_id"`
-	}
-	getJSON(t, p, "/api/v1/search?q="+readBackEarlierWord, &searched)
-	w.searchRecord = awaitStoredID(t, builds, "the record of the search",
-		`select id::text from search_records where id = $1::uuid and cardinality(result_ids) > 0`, searched.SearchID)
 	w.later = databaseCutNow(t, builds.database)
 	awaitDatabaseClockPast(t, builds.database, w.later.Time())
 	p.call(t, http.MethodPatch, "/api/v1/comments/"+corrected, `{"body":"A comment corrected after the cut."}`, http.StatusOK)
 	awaitNothingOwed(t, builds.database)
 	awaitKeywordFillPast(t, builds.database, w.later, 0)
+	awaitSearch(t, builds, p, w.project)
+	w.searched = databaseCutNow(t, builds.database)
+	awaitDatabaseClockPast(t, builds.database, w.searched.Time())
 	return w
 }
 
+// queries are the queries that each route is read with. A route without an entry is read with none.
+func (w *keylessWorld) queries() map[string][]url.Values {
+	queries := map[string][]url.Values{}
+	v1 := func(path string, asked ...url.Values) { queries["/api/v1"+path] = asked }
+	v2 := func(path string, asked ...url.Values) { queries["/api/v2"+path] = asked }
+	both := func(path string, asked ...url.Values) {
+		v1(path, asked...)
+		v2(path, asked...)
+	}
+	address := "dispatch://" + w.issue
+	ofProject, ofOther := url.Values{"project": {w.project}}, url.Values{"project": {w.elsewhere}}
+	word := url.Values{"q": {readBackEarlierWord}, "project": {w.project}}
+	day := url.Values{"day": {w.later.Time().UTC().Format(time.DateOnly)}}
+	window := url.Values{"from": {asof.CutAt(w.later.Time().Add(-24 * time.Hour)).String()}, "to": {w.later.String()}}
+	sessions := url.Values{"id": {intentSessionOne, seedFollower, "a-session-nobody-saw"}}
+	targets := url.Values{"ref": {address, address + "/ask/" + w.ask}}
+
+	v1("/agents/known", sessions)
+	v2("/known-sessions", sessions)
+	v1("/artifacts/{id}/changes", url.Values{"from": {"1"}, "to": {"2"}})
+	v2("/artifacts/{id}/changes", url.Values{"version_from": {"1"}, "version_to": {"2"}})
+	v1("/artifacts/{id}/spec-form", url.Values{"version": {"1"}})
+	v1("/asks/open", nil, ofProject, ofOther, url.Values{"author_session": {intentSessionOne}})
+	v2("/asks", nil, ofProject, ofOther, url.Values{"project": {w.project}, "state": {"open"}}, url.Values{"source": {"artifact:" + w.spec}})
+	both("/block-links", url.Values{"from": {address + "/spec"}, "to": {address + "/spec"}})
+	v2("/design-gate-changes", day)
+	v2("/workflow-changes", day)
+	v2("/events/pages", url.Values{"issue": {w.issue}})
+	v1("/inbox", nil, ofProject)
+	v2("/me/inbox", nil, url.Values{"shape": {"counts"}})
+	v1("/issues", nil, ofProject, url.Values{"advances": {w.priority}})
+	v2("/issues", nil, ofProject, url.Values{"ref": {w.issue}})
+	v1("/issues/resolve", url.Values{"ref": {w.issue}})
+	v1("/issues/{key}/asks", nil, url.Values{"thread": {"1"}})
+	v1("/issues/{key}/handoffs/bodies", url.Values{"ids": {w.handoff}})
+	both("/lenses", url.Values{"on": {address + "/spec"}})
+	v1("/near-copy-checks", ofProject)
+	v2("/nodes", url.Values{"person": {dispatchTestLogin}})
+	v1("/priorities", nil, ofProject)
+	both("/projects/{key}/legion/observations", window)
+	v1("/projects/{key}/related", url.Values{"title": {"Keep the " + readBackEarlierWord}})
+	v1("/projects/{key}/results", url.Values{"commit": {strings.Repeat("0123456789", 4)}})
+	both("/reference-reads", url.Values{"read": {"/api/v1/issues/" + w.issue + "/references"}})
+	both("/reference-targets", targets)
+	both("/references", url.Values{"to": {address}})
+	v1("/references/questions", url.Values{"kind": {"artifact"}, "id": {w.spec}})
+	v1("/related-checks", ofProject)
+	v2("/related-check-stats", ofProject)
+	v1("/search", word)
+	v1("/search/results", word, url.Values{"q": {readBackEarlierWord}, "keywords_only": {"true"}, "kind": {"comment"}})
+	v2("/search-results", word, url.Values{"q": {readBackEarlierWord}, "kind": {"ask"}})
+	both("/search-records", url.Values{"to": {w.searched.String()}})
+	both("/words", url.Values{"reader": {dispatchTestLogin}})
+	return queries
+}
+
+func (w *keylessWorld) everyRead(t *testing.T, routes []string) []versionRead {
+	t.Helper()
+	var reads []versionRead
+	queries := w.queries()
+	for _, route := range routes {
+		if _, unread := unreadRoutes[versionedPath(route)]; unread {
+			continue
+		}
+		target := w.places.Replace(route)
+		if strings.Contains(target, "{") {
+			t.Errorf("GET %s: the test has no value for a part of the path: give it a row of the world, or name it in unreadRoutes with why not", route)
+			continue
+		}
+		asked := queries[route]
+		if len(asked) == 0 {
+			asked = []url.Values{nil}
+		}
+		for index, query := range asked {
+			read := versionRead{subject: "the rows of every kind", route: "GET " + route, target: target}
+			if len(query) > 0 {
+				read.target += "?" + query.Encode()
+			}
+			reads = append(reads, read)
+			if index == 0 && slices.Contains(pastRoutes, route) {
+				read.subject += " at the cut"
+				read.target = atTheCut(t, read.target, w.later)
+				reads = append(reads, read)
+			}
+		}
+	}
+	return reads
+}
+
+func dropMembers(value any, names []string) {
+	switch value := value.(type) {
+	case map[string]any:
+		for _, name := range names {
+			delete(value, name)
+		}
+		for _, member := range value {
+			dropMembers(member, names)
+		}
+	case []any:
+		for _, member := range value {
+			dropMembers(member, names)
+		}
+	}
+}
+
+func readWithoutClocks(t *testing.T, p *dispatchProcess) func(versionRead) versionAnswer {
+	through := readThrough(t, p)
+	return func(read versionRead) versionAnswer {
+		t.Helper()
+		answer := through(read)
+		if !strings.HasPrefix(answer.header.Get("Content-Type"), "application/json") {
+			return answer
+		}
+		decoded, err := decodeVersionJSON(answer.body)
+		if err != nil {
+			t.Fatalf("GET %s answers no JSON: %v: %s", read.target, err, abbreviatedBody(answer.body))
+		}
+		dropMembers(decoded, clockMembers)
+		if answer.body, err = json.Marshal(decoded); err != nil {
+			t.Fatal(err)
+		}
+		return answer
+	}
+}
+
+func requireEveryRouteAnswered(t *testing.T, routes []string, reads []versionRead, manifest versionManifest) {
+	t.Helper()
+	answers := map[string][]string{}
+	answered := map[string]bool{}
+	for _, read := range reads {
+		answer := manifest.answers[read.key()]
+		answers[read.route] = append(answers[read.route], fmt.Sprintf("%s: %d %s", read.target, answer.status, abbreviatedBody(answer.body)))
+		answered[read.route] = answered[read.route] || answer.status/100 == 2
+	}
+	for _, route := range routes {
+		if _, unread := unreadRoutes[versionedPath(route)]; !unread && !answered["GET "+route] {
+			t.Errorf("GET %s answers no read with success, so the comparison would hold little of it:\n\t%s", route, strings.Join(answers["GET "+route], "\n\t"))
+		}
+	}
+}
+
+func skipBesideThisSourcesOwnBuild(t *testing.T) {
+	t.Helper()
+	if _, commit := twoBuildCurrentSource(t); openPreviousBuild(t).commit == commit {
+		t.Skipf("%s holds this source's own build, whose rows have keys from their first write", previousBuildVariable)
+	}
+}
+
+// requireRowsWithoutKeys takes each key as its table and its column, with a dot between them.
+func requireRowsWithoutKeys(t *testing.T, builds *twoBuilds, keys ...string) {
+	t.Helper()
+	if paused := queryRows(t, builds, "read whether the key fill is paused", `select paused::text from key_fill_control`); !slices.Equal(paused, []string{"true"}) {
+		t.Fatalf("after the migration of a stored database key_fill_control holds %v, want the fill paused", paused)
+	}
+	for _, key := range keys {
+		table, column, _ := strings.Cut(key, ".")
+		if rows := queryRows(t, builds, "count the rows without keys", `select count(*)::text from `+table+` where `+column+` is null`); rows[0] == "0" {
+			t.Errorf("%s holds no row without %s, so the reads below would not meet one", table, column)
+		}
+	}
+}
+
+func finishKeyFill(t *testing.T, builds *twoBuilds) {
+	t.Helper()
+	if _, err := builds.database.Pool.Exec(testwait.Context(t), `update key_fill_control set paused = false`); err != nil {
+		t.Fatalf("start the key fill: %v", err)
+	}
+	if err := builds.database.FillKeys(testwait.Context(t), slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("fill the keys: %v", err)
+	}
+}
+
+// requireEachReadAnswersAsThePreviousBuild has the previous build write rows of every kind and answer each read, at its
+// own schema. Then it migrates the database, fills the keys if filled says so, and compares the current build's answers.
+// The previous build's versions of a document have a test of their own.
+func requireEachReadAnswersAsThePreviousBuild(t *testing.T, filled bool) {
+	t.Helper()
+	skipBesideThisSourcesOwnBuild(t)
+	builds := newTwoBuildsOnThePreviousSchema(t)
+	dispatchSlots.reserve(t, 1)
+	env := startIntentListener(t).env()
+	env[blockIndexWakeSetting] = "1"
+	previous := builds.startPrevious(t, env)
+	routes := readsOfBothBuilds(t, previous)
+	world := writeRowsOfEveryKind(t, builds)
+	reads := world.everyRead(t, routes)
+	manifest := recordManifest(t, readWithoutClocks(t, previous), reads)
+	requireEveryRouteAnswered(t, routes, reads, manifest)
+	openAsks := versionRead{target: "/api/v1/asks/open?" + url.Values{"project": {world.project}}.Encode()}
+	if answer := manifest.answers[openAsks.key()]; !strings.Contains(string(answer.body), world.ask) {
+		t.Fatalf("the previous build does not list the project's open question: %d %s", answer.status, abbreviatedBody(answer.body))
+	}
+	stopProcess(t, previous)
+
+	builds.migrateLane(t, builds.executable)
+	if filled {
+		finishKeyFill(t, builds)
+	}
+	current := builds.startCurrent(t, env)
+	if filled {
+		testwait.Until(t, "every key fill to have ended", func() (string, bool) {
+			done, err := builds.database.KeyFillsDone(testwait.Context(t))
+			return fmt.Sprintf("done=%t, error=%v", done, err), err == nil && done
+		})
+	}
+	awaitNothingOwed(t, builds.database)
+	awaitKeywordFillPast(t, builds.database, world.later, store.TextVersionsRules)
+	if !filled {
+		requireRowsWithoutKeys(t, builds, "artifact_versions.project_key", "artifacts.subject_project", "ask_followers.project_key",
+			"asks.project_key", "broadcasts.project_key", "comments.project_key", "events.subject_project", "handoffs.project_key",
+			"messages.project_key", "search_records.maker_key", "user_issue_state.project_key")
+	}
+	reading := manifest.withCompatibleResultsAbsentMarker(builds.build.commit, readEvery(reads, readWithoutClocks(t, current)))
+	lines, additions := manifest.differences(reading, acrossBuilds)
+	if len(lines) > 0 {
+		t.Errorf("%d of %d reads differ from the %s:\n%s", len(lines), len(reads), builds.previousName(), strings.Join(lines, "\n"))
+	}
+	for _, addition := range additions {
+		t.Logf("%s: the previous build does not send this member, and the comparison does not compare it", addition)
+	}
+
+	t.Run("control: one byte of the open questions, changed in the manifest, fails the comparison", func(t *testing.T) {
+		index := slices.IndexFunc(reads, func(read versionRead) bool { return read.key() == openAsks.key() })
+		if index < 0 {
+			t.Fatalf("no read asks for the project's open questions at %s", openAsks.target)
+		}
+		read := reads[index]
+		if line, _ := manifest.withOneByteChanged(t, read).difference(read, reading, acrossBuilds); !strings.Contains(line, read.target) {
+			t.Errorf("the changed manifest fails with %q, want a line naming %s", line, read.target)
+		}
+	})
+}
+
+// On the day of a release the database holds the rows that the release before wrote, without the keys that row security
+// reads, and the key fill waits for an operator. While nothing is private, each read then answers as before.
+func TestEachReadAnswersAsThePreviousBuildWhileTheKeyFillIsPaused(t *testing.T) {
+	t.Parallel()
+	requireEachReadAnswersAsThePreviousBuild(t, false)
+}
+
+// Once the key fill has given the previous build's rows their keys, each read still answers as that build did.
+func TestEachReadAnswersAsThePreviousBuildOnceTheKeyFillHasEnded(t *testing.T) {
+	t.Parallel()
+	requireEachReadAnswersAsThePreviousBuild(t, true)
+}
+
 // storeShortAnswer stores what a server stores of a short answer whose model was given the comment: the run, its source,
-// the post whose words it used, and its frames. The asker is not the person of the other reads, whose lists would name
-// the run.
+// the post whose words it used, and its frames.
 func storeShortAnswer(t *testing.T, builds *twoBuilds, project, comment string, ended bool) string {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -358,231 +614,47 @@ func firstFrame(t *testing.T, p *dispatchProcess, run string) string {
 	return strings.Join(frame, "\n")
 }
 
-// queries are the queries that each route is read with. A route without an entry is read with none.
-func (w *keylessWorld) queries() map[string][]url.Values {
-	queries := map[string][]url.Values{}
-	v1 := func(path string, asked ...url.Values) { queries["/api/v1"+path] = asked }
-	v2 := func(path string, asked ...url.Values) { queries["/api/v2"+path] = asked }
-	both := func(path string, asked ...url.Values) {
-		v1(path, asked...)
-		v2(path, asked...)
-	}
-	address := "dispatch://" + w.issue
-	ofProject, ofOther := url.Values{"project": {w.project}}, url.Values{"project": {w.elsewhere}}
-	word := url.Values{"q": {readBackEarlierWord}, "project": {w.project}}
-	day := url.Values{"day": {w.later.Time().UTC().Format(time.DateOnly)}}
-	window := url.Values{"from": {asof.CutAt(w.later.Time().Add(-24 * time.Hour)).String()}, "to": {w.later.String()}}
-	sessions := url.Values{"id": {intentSessionOne, seedFollower, "a-session-nobody-saw"}}
-	targets := url.Values{"ref": {address, address + "/ask/" + w.ask}}
-
-	v1("/agents/known", sessions)
-	v2("/known-sessions", sessions)
-	v1("/artifacts/{id}/changes", url.Values{"from": {"1"}, "to": {"2"}})
-	v2("/artifacts/{id}/changes", url.Values{"version_from": {"1"}, "version_to": {"2"}})
-	v1("/asks/open", nil, ofProject, ofOther, url.Values{"author_session": {intentSessionOne}})
-	v2("/asks", nil, ofProject, ofOther, url.Values{"project": {w.project}, "state": {"open"}})
-	both("/block-links", url.Values{"from": {address + "/spec"}, "to": {address + "/spec"}})
-	v2("/design-gate-changes", day)
-	v2("/workflow-changes", day)
-	v2("/events/pages", url.Values{"issue": {w.issue}})
-	v1("/inbox", nil, ofProject)
-	v2("/me/inbox", nil, url.Values{"shape": {"counts"}})
-	v1("/issues", nil, ofProject, url.Values{"advances": {w.priority}})
-	v2("/issues", nil, ofProject, url.Values{"ref": {w.issue}})
-	v1("/issues/resolve", url.Values{"ref": {w.issue}})
-	v1("/issues/{key}/asks", nil, url.Values{"thread": {"1"}})
-	v1("/issues/{key}/handoffs/bodies", url.Values{"ids": {w.handoff}})
-	both("/lenses", url.Values{"on": {address + "/spec"}})
-	v1("/near-copy-checks", ofProject)
-	v2("/nodes", url.Values{"person": {dispatchTestLogin}})
-	v1("/priorities", nil, ofProject)
-	both("/projects/{key}/legion/observations", window)
-	v1("/projects/{key}/related", url.Values{"title": {"Keep the " + readBackEarlierWord}})
-	v1("/projects/{key}/results", url.Values{"commit": {strings.Repeat("0123456789", 4)}})
-	both("/reference-reads", url.Values{"read": {"/api/v1/issues/" + w.issue + "/references"}})
-	both("/reference-targets", targets)
-	both("/references", url.Values{"to": {address}})
-	v1("/references/questions", url.Values{"kind": {"issue"}, "id": {w.issue}})
-	v1("/related-checks", ofProject)
-	v2("/related-check-stats", ofProject)
-	v1("/search", word)
-	v1("/search/results", word, url.Values{"q": {readBackEarlierWord}, "keywords_only": {"true"}, "kind": {"comment"}})
-	v2("/search-results", word, url.Values{"q": {readBackEarlierWord}, "kind": {"ask"}})
-	both("/search-records", url.Values{"to": {w.later.String()}})
-	both("/words", url.Values{"reader": {dispatchTestLogin}})
-	return queries
-}
-
-func (w *keylessWorld) everyRead(t *testing.T, routes []string) []versionRead {
-	t.Helper()
-	reads := w.reads(t)
-	queries := w.queries()
-	for _, route := range routes {
-		if _, unread := unreadRoutes[versionedPath(route)]; unread {
-			continue
-		}
-		target := w.places.Replace(route)
-		if strings.Contains(target, "{") {
-			t.Errorf("GET %s: the test has no value for a part of the path: give it a row of the world, or name it in unreadRoutes with why not", route)
-			continue
-		}
-		asked := queries[route]
-		if len(asked) == 0 {
-			asked = []url.Values{nil}
-		}
-		for index, query := range asked {
-			read := versionRead{subject: "the rows of every kind", route: "GET " + route, target: target}
-			if len(query) > 0 {
-				read.target += "?" + query.Encode()
-			}
-			reads = append(reads, read)
-			if index == 0 && slices.Contains(pastRoutes, route) {
-				read.subject += " at the cut"
-				read.target = atTheCut(t, read.target, w.later)
-				reads = append(reads, read)
-			}
-		}
-	}
-	seen := map[string]bool{}
-	return slices.DeleteFunc(reads, func(read versionRead) bool {
-		repeated := seen[read.key()]
-		seen[read.key()] = true
-		return repeated
-	})
-}
-
-func dropMembers(value any, names []string) {
-	switch value := value.(type) {
-	case map[string]any:
-		for _, name := range names {
-			delete(value, name)
-		}
-		for _, member := range value {
-			dropMembers(member, names)
-		}
-	case []any:
-		for _, member := range value {
-			dropMembers(member, names)
-		}
-	}
-}
-
-func readWithoutClocks(t *testing.T, p *dispatchProcess) func(versionRead) versionAnswer {
-	through := readThrough(t, p)
-	return func(read versionRead) versionAnswer {
-		t.Helper()
-		answer := through(read)
-		if !strings.HasPrefix(answer.header.Get("Content-Type"), "application/json") {
-			return answer
-		}
-		decoded, err := decodeVersionJSON(answer.body)
-		if err != nil {
-			t.Fatalf("GET %s answers no JSON: %v: %s", read.target, err, abbreviatedBody(answer.body))
-		}
-		dropMembers(decoded, clockMembers)
-		if answer.body, err = json.Marshal(decoded); err != nil {
-			t.Fatal(err)
-		}
-		return answer
-	}
-}
-
-func requireEveryRouteAnswered(t *testing.T, routes []string, reads []versionRead, manifest versionManifest) {
-	t.Helper()
-	answers := map[string][]string{}
-	answered := map[string]bool{}
-	for _, read := range reads {
-		answer := manifest.answers[read.key()]
-		answers[read.route] = append(answers[read.route], fmt.Sprintf("%s: %d %s", read.target, answer.status, abbreviatedBody(answer.body)))
-		answered[read.route] = answered[read.route] || answer.status/100 == 2
-	}
-	for _, route := range routes {
-		if _, unread := unreadRoutes[versionedPath(route)]; !unread && !answered["GET "+route] {
-			t.Errorf("GET %s answers no read with success, so the comparison would hold little of it:\n\t%s", route, strings.Join(answers["GET "+route], "\n\t"))
-		}
-	}
-}
-
-func requireRowsWithoutKeys(t *testing.T, builds *twoBuilds) {
-	t.Helper()
-	if paused := queryRows(t, builds, "read whether the key fill is paused", `select paused::text from key_fill_control`); !slices.Equal(paused, []string{"true"}) {
-		t.Fatalf("after the migration of a stored database key_fill_control holds %v, want the fill paused", paused)
-	}
-	for _, filled := range []struct{ table, column string }{
-		{"artifact_versions", "project_key"}, {"artifacts", "subject_project"}, {"ask_followers", "project_key"}, {"asks", "project_key"},
-		{"broadcasts", "project_key"}, {"comments", "project_key"}, {"events", "subject_project"}, {"going_events", "project_key"},
-		{"going_request_posts", "project_key"}, {"going_requests", "project_key"}, {"handoffs", "project_key"}, {"messages", "project_key"},
-		{"search_records", "maker_key"}, {"user_issue_state", "project_key"},
-	} {
-		if rows := queryRows(t, builds, "count the rows without keys", `select count(*)::text from `+filled.table+` where `+filled.column+` is null`); rows[0] == "0" {
-			t.Errorf("%s holds no row without %s, so the reads below would not meet one", filled.table, filled.column)
-		}
-	}
-}
-
-func finishKeyFill(t *testing.T, builds *twoBuilds) {
-	t.Helper()
-	if _, err := builds.database.Pool.Exec(testwait.Context(t), `update key_fill_control set paused = false`); err != nil {
-		t.Fatalf("start the key fill: %v", err)
-	}
-	if err := builds.database.FillKeys(testwait.Context(t), slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatalf("fill the keys: %v", err)
-	}
-}
-
-// On the day of a release the database holds the rows that the release before wrote, without the keys that row security
-// reads, and the key fill waits for an operator. While nothing is private, each read then answers as the previous build
-// answers it at its own schema, and it answers the same once the fill has ended.
-//
 // A short answer is held in three states: one that the previous build stored, one that is stored now of an old comment,
 // from which it takes its empty keys, and one of that comment that still runs, whose withdrawal would be stored for good.
-func TestEachReadAnswersAsThePreviousBuildWhileTheKeyFillIsPausedAndOnceItHasEnded(t *testing.T) {
+// A search that the previous build stored still takes the hit that its person opens.
+func TestAShortAnswerAndAnOpenedHitFromBeforeTheReleaseStandWhileTheKeyFillIsPaused(t *testing.T) {
 	t.Parallel()
-	if _, commit := twoBuildCurrentSource(t); openPreviousBuild(t).commit == commit {
-		t.Skipf("%s holds this source's own build, whose rows have keys from their first write", previousBuildVariable)
-	}
+	skipBesideThisSourcesOwnBuild(t)
 	builds := newTwoBuildsOnThePreviousSchema(t)
-	dispatchSlots.reserve(t, 2)
-	env := startIntentListener(t).env()
-	env[blockIndexWakeSetting] = "1"
+	dispatchSlots.reserve(t, 1)
+	env := map[string]string{blockIndexWakeSetting: "1"}
 	previous := builds.startPrevious(t, env)
-	routes := readsOfBothBuilds(t, previous)
-	world := writeRowsOfEveryKind(t, builds, writePreviousWorld(t, builds))
-	reads := world.everyRead(t, routes)
-	manifest := recordManifest(t, readWithoutClocks(t, previous), reads)
-	requireEveryRouteAnswered(t, routes, reads, manifest)
-	openAsks := versionRead{target: "/api/v1/asks/open?" + url.Values{"project": {world.project}}.Encode()}
-	if answer := manifest.answers[openAsks.key()]; !strings.Contains(string(answer.body), world.ask) {
-		t.Fatalf("the previous build does not list the project's open question: %d %s", answer.status, abbreviatedBody(answer.body))
+	project := uniqueProjectKey(t, "OLD")
+	previous.createProject(t, project, "Answers from before the release")
+	issue, _ := createDocument(t, previous, project, "The "+readBackEarlierWord+" of the answer", "# Old\n\nAn old passage.\n")
+	comment := seededID(t, "the comment that the answer reads", previous.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		jsonBody(t, map[string]string{"body": "A thread about the " + readBackEarlierWord + "."}), http.StatusCreated))
+	old := storeShortAnswer(t, builds, project, comment, true)
+	want := shortAnswer(t, previous, old)
+	if !strings.Contains(want, comment) {
+		t.Fatalf("the previous build streams the answer %q, which does not name its source %s", want, comment)
 	}
+	awaitNothingOwed(t, builds.database)
+	search := awaitSearch(t, builds, previous, project)
 	stopProcess(t, previous)
 
 	builds.migrateLane(t, builds.executable)
 	current := builds.startCurrent(t, env)
-	awaitNothingOwed(t, builds.database)
-	awaitKeywordFillPast(t, builds.database, world.later, store.TextVersionsRules)
-	requireRowsWithoutKeys(t, builds)
-	paused := readEvery(reads, readWithoutClocks(t, current))
-	lines, additions := manifest.differences(manifest.withCompatibleResultsAbsentMarker(builds.build.commit, paused), acrossBuilds)
-	if len(lines) > 0 {
-		t.Errorf("while the key fill is paused %d of %d reads differ from the %s:\n%s", len(lines), len(reads), builds.previousName(), strings.Join(lines, "\n"))
-	}
-	for _, addition := range additions {
-		t.Logf("%s: the previous build does not send this member, and the comparison does not compare it", addition)
-	}
+	requireRowsWithoutKeys(t, builds, "comments.project_key", "going_events.project_key", "going_request_posts.project_key",
+		"going_requests.project_key", "search_records.maker_key")
 
-	if answer := shortAnswer(t, current, world.run); answer != world.answer {
-		t.Errorf("a short answer from before the release reads %q, want %q", answer, world.answer)
+	if answer := shortAnswer(t, current, old); answer != want {
+		t.Errorf("a short answer from before the release reads %q, want %q", answer, want)
 	}
-	stored, running := storeShortAnswer(t, builds, world.project, world.quoted, true), storeShortAnswer(t, builds, world.project, world.quoted, false)
+	stored, running := storeShortAnswer(t, builds, project, comment, true), storeShortAnswer(t, builds, project, comment, false)
 	if keyed := queryRows(t, builds, "read which new answers have keys", `select request_id::text from going_events
 		where request_id = any($1::uuid[]) and name = 'item' and target_project_keys is not null`, []string{stored, running}); len(keyed) != 0 {
 		t.Errorf("the new answers %v took keys from an old comment that has none, so the reads below meet no answer without keys", keyed)
 	}
-	if answer := shortAnswer(t, current, stored); answer != world.answer {
-		t.Errorf("a new short answer from an old comment reads %q, want %q", answer, world.answer)
+	if answer := shortAnswer(t, current, stored); answer != want {
+		t.Errorf("a new short answer from an old comment reads %q, want %q", answer, want)
 	}
-	opening, _, _ := strings.Cut(world.answer, "\n\n")
+	opening, _, _ := strings.Cut(want, "\n\n")
 	if frame := firstFrame(t, current, running); frame != opening {
 		t.Errorf("a running short answer from an old comment opens with %q, want %q", frame, opening)
 	}
@@ -591,36 +663,9 @@ func TestEachReadAnswersAsThePreviousBuildWhileTheKeyFillIsPausedAndOnceItHasEnd
 	}
 
 	hit := queryRows(t, builds, "read the first result of the old search", `select jsonb_build_object('kind', result_kinds[1], 'id', result_ids[1], 'rank', page_offset + 1)::text
-		from search_records where id = $1::uuid`, world.searchRecord)
-	if answer := current.send(t, http.MethodPost, "/api/v2/search-records/"+world.searchRecord+"/opened-hits", hit[0],
+		from search_records where id = $1::uuid`, search)
+	if answer := current.send(t, http.MethodPost, "/api/v2/search-records/"+search+"/opened-hits", hit[0],
 		asKeyed(dispatchTestLogin, "a-hit-of-an-old-search")); answer.status != http.StatusCreated {
 		t.Errorf("a hit opened on a search from before the release: %s, want 201", answer)
 	}
-	stopProcess(t, current)
-	if _, err := builds.database.Pool.Exec(testwait.Context(t), `delete from search_opened_hits`); err != nil {
-		t.Fatalf("take back the opened hit, which the search record's answer lists: %v", err)
-	}
-
-	finishKeyFill(t, builds)
-	current = builds.startCurrent(t, env)
-	testwait.Until(t, "every key fill to have ended", func() (string, bool) {
-		done, err := builds.database.KeyFillsDone(testwait.Context(t))
-		return fmt.Sprintf("done=%t, error=%v", done, err), err == nil && done
-	})
-	awaitNothingOwed(t, builds.database)
-	finished := readEvery(reads, readWithoutClocks(t, current))
-	if lines, _ := paused.differences(finished, oneBuild); len(lines) > 0 {
-		t.Errorf("%d of %d reads answer otherwise once the key fill has ended:\n%s", len(lines), len(reads), strings.Join(lines, "\n"))
-	}
-
-	t.Run("control: one byte of the open questions, changed in the manifest, fails the comparison", func(t *testing.T) {
-		index := slices.IndexFunc(reads, func(read versionRead) bool { return read.key() == openAsks.key() })
-		if index < 0 {
-			t.Fatalf("no read asks for the project's open questions at %s", openAsks.target)
-		}
-		read := reads[index]
-		if line, _ := manifest.withOneByteChanged(t, read).difference(read, paused, acrossBuilds); !strings.Contains(line, read.target) {
-			t.Errorf("the changed manifest fails with %q, want a line naming %s", line, read.target)
-		}
-	})
 }

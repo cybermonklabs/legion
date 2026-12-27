@@ -445,6 +445,13 @@ It reads those from `issues_never_appended`, which migration `20261224163837_iss
 The API create inserts an issue at 0 and appends its `issue.created` in the same transaction, so each create writes one row and deletes it before the commit, and a later append, whose `last_seq` goes from one value above 0 to another, runs no trigger function; seeds, fixtures and the card measurement's corpus insert issues with no event, which stay at 0.
 No index of `issues` covers `last_seq`, in a key, an include or a predicate, since every event append writes it.
 
+**A request reads only the rows of its own projects in the tables of the issue lists and the workflow runs.**
+`issue_folds` and `issue_last_event` hold their issue's project from the first write.
+Migration `20261227153000_issue_list_and_run_columns` adds it to `issues_never_appended`, `workflow_run_launches`, `workflow_run_launch_seals` and `workflow_run_reports`; a stamp sets it on each write, and `FillKeys` gives it to the rows that were stored without it.
+The trigger functions that keep the three tables of the lists run as the tables' owner, since the newest event of an issue can be one that its writer may not see.
+`TestIssueListAndRunRowsShowNoHiddenIssue` reads the six tables as `dispatch_app` beside a hidden issue.
+`search_builtin_ranking` is closed to requests: the server reads and writes it on its system pool.
+
 **One partial index finds the issues under a hidden parent.**
 Migration `20261224142603_issues_cross_parents` builds `issues_cross_parents` on `issues (parent_key) include (key, project_key) where split_part(parent_key, '-', 1) <> project_key`, concurrently: every issue whose parent is in another project, the parent's project taken from its key, which no write changes.
 The `/api/v2` list's cut of inherited `advances` starts at a reader's cut roots (`v2_cut_roots`), the issues it may read under a parent it may not, and such a parent is in a project the reader may not see, so it is in another project than the child: the cut reads this index alone, by an index-only scan, and tests each row's project and its parent's against the reader's project clause, where it probed the children of every issue of the projects the reader may not see.

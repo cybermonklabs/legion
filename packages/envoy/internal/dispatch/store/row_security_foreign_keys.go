@@ -71,7 +71,8 @@ func RowSecurityForeignKeys(classes RowSecurityList, table string) ([]RowSecurit
 			"going_events_request_id_fkey", "going_plan_landings_run_id_plan_row_fkey", "going_plan_rows_run_id_plan_fkey", "going_plans_run_id_fkey", "going_request_posts_request_id_fkey", "going_request_sources_request_id_fkey", "going_run_events_run_id_fkey", "going_run_steps_run_id_fkey",
 			"handoffs_issue_key_fkey", "issue_component_members_issue_key_fkey", "issue_components_issue_key_fkey", "issue_external_links_issue_key_fkey", "issue_resolved_issue_key_fkey", "issue_role_holders_issue_key_fkey", "issue_role_session_holders_issue_key_fkey",
 			"item_person_mentions_ask_id_fkey", "item_person_mentions_comment_id_fkey", "item_person_mentions_message_id_fkey", "message_blocks_message_id_fkey", "message_block_state_message_id_fkey", "messages_issue_key_fkey", "push_waits_ask_id_fkey", "user_ask_snooze_ask_id_fkey", "user_issue_state_issue_key_fkey", "write_suggestions_source_issue_key_fkey",
-			"ask_block_refs_ask_id_fkey", "comment_block_refs_comment_id_fkey", "message_block_refs_message_id_fkey", "block_refs_artifact_id_fkey", "issue_links_issue_key_fkey", "components_snapshot_id_fkey", "artifacts_issue_key_fkey", "project_access_changes_event_id_fkey", "related_checks_source_issue_key_fkey", "event_write_ids_event_id_fkey", "write_suggestions_source_artifact_id_fkey":
+			"ask_block_refs_ask_id_fkey", "comment_block_refs_comment_id_fkey", "message_block_refs_message_id_fkey", "block_refs_artifact_id_fkey", "issue_links_issue_key_fkey", "components_snapshot_id_fkey", "artifacts_issue_key_fkey", "project_access_changes_event_id_fkey", "related_checks_source_issue_key_fkey", "event_write_ids_event_id_fkey", "write_suggestions_source_artifact_id_fkey",
+			"issue_last_event_key_fkey", "workflow_run_launch_seals_issue_key_fkey", "workflow_run_launches_issue_key_fkey", "workflow_run_reports_issue_key_run_id_launch_fkey":
 			parent, ok := classes[key.Parent]
 			if !ok {
 				return nil, fmt.Errorf("row security: %s references unclassified %s", key.Name, key.Parent)
@@ -120,6 +121,10 @@ func RowSecurityForeignKeys(classes RowSecurityList, table string) ([]RowSecurit
 			key.Reason = "check records the project resolved at execution; current conversation-file or ask home may later move"
 		case "write_suggestions_source_ask_id_fkey":
 			key.Reason = "source issue or artifact places the suggestion before the optional ask; conversation-file ask writer may differ"
+		case "workflow_run_reports_after_receipt_fkey":
+			key.Reason = "earlier receipt of the same run does not place the report; its launch does"
+		case "workflow_run_reports_handoff_id_fkey":
+			key.Reason = "handoff holds the report's words under its own protection; the launch places the report"
 		default:
 			return nil, fmt.Errorf("row security: foreign key %s.%s has no explicit protection verdict", table, key.Name)
 		}
@@ -244,6 +249,7 @@ var rowSecurityOriginalForeignKeys = []RowSecurityForeignKey{
 	rowSecurityOriginalFK("issue_components", "issue_components_issue_key_fkey", []string{"issue_key"}, "issues", []string{"key"}, "a", "c", true),
 	rowSecurityOriginalFK("issue_external_links", "issue_external_links_issue_key_fkey", []string{"issue_key"}, "issues", []string{"key"}, "a", "c", true),
 	rowSecurityOriginalFK("issue_filings", "issue_filings_project_key_fkey", []string{"project_key"}, "projects", []string{"key"}, "a", "c", true),
+	rowSecurityOriginalFK("issue_last_event", "issue_last_event_key_fkey", []string{"key"}, "issues", []string{"key"}, "a", "c", true),
 	rowSecurityOriginalFK("issue_links", "issue_links_issue_key_fkey", []string{"issue_key"}, "issues", []string{"key"}, "a", "c", true),
 	rowSecurityOriginalFK("issue_links", "issue_links_target_key_fkey", []string{"target_key"}, "issues", []string{"key"}, "a", "c", true),
 	rowSecurityOriginalFK("issue_resolved", "issue_resolved_issue_key_fkey", []string{"issue_key"}, "issues", []string{"key"}, "a", "c", true),
@@ -304,6 +310,11 @@ var rowSecurityOriginalForeignKeys = []RowSecurityForeignKey{
 	rowSecurityOriginalFK("user_ask_snooze", "user_ask_snooze_ask_id_fkey", []string{"ask_id"}, "asks", []string{"id"}, "a", "c", true),
 	rowSecurityOriginalFK("user_document_reads", "user_document_reads_artifact_id_fkey", []string{"artifact_id"}, "artifacts", []string{"id"}, "a", "c", true),
 	rowSecurityOriginalFK("user_issue_state", "user_issue_state_issue_key_fkey", []string{"issue_key"}, "issues", []string{"key"}, "a", "a", true),
+	rowSecurityOriginalFK("workflow_run_launch_seals", "workflow_run_launch_seals_issue_key_fkey", []string{"issue_key"}, "issues", []string{"key"}, "a", "c", true),
+	rowSecurityOriginalFK("workflow_run_launches", "workflow_run_launches_issue_key_fkey", []string{"issue_key"}, "issues", []string{"key"}, "a", "c", true),
+	rowSecurityOriginalFK("workflow_run_reports", "workflow_run_reports_after_receipt_fkey", []string{"after_receipt"}, "workflow_run_reports", []string{"id"}, "a", "c", true),
+	rowSecurityOriginalFK("workflow_run_reports", "workflow_run_reports_handoff_id_fkey", []string{"handoff_id"}, "handoffs", []string{"id"}, "a", "c", true),
+	rowSecurityOriginalFK("workflow_run_reports", "workflow_run_reports_issue_key_run_id_launch_fkey", []string{"issue_key", "run_id", "launch"}, "workflow_run_launches", []string{"issue_key", "run_id", "launch"}, "a", "c", true),
 	rowSecurityOriginalFK("write_suggestions", "write_suggestions_source_artifact_id_fkey", []string{"source_artifact_id"}, "artifacts", []string{"id"}, "a", "c", true),
 	rowSecurityOriginalFK("write_suggestions", "write_suggestions_source_ask_id_fkey", []string{"source_ask_id"}, "asks", []string{"id"}, "a", "c", true),
 	rowSecurityOriginalFK("write_suggestions", "write_suggestions_source_issue_key_fkey", []string{"source_issue_key"}, "issues", []string{"key"}, "a", "c", true),

@@ -1081,8 +1081,6 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.Search
 
 const keptCoverageStatement = `select * from public.dispatch_search_coverage($1)`
 
-// A window's reader_person is null until a key fill reaches its row. Check its source reservation
-// too, but only while a reservation exists: the usual case probes no source for any window.
 var filteredCoverageStatement = func() string {
 	const current = "$1::text <> '' and model = $1::text"
 	uncounted := make([]string, 0, len(notIndexedKinds))
@@ -1104,9 +1102,7 @@ var filteredCoverageStatement = func() string {
 			from (select array_position(` + windowKindArray + `, kind) as position, pending_since, dead,
 			             coalesce(embedding is not null and embedded_hash = content_hash and ` + current + `, false) as current
 			      from embeddings
-			      where ((` + windowEmbedded + `) or (` + windowUnembedded + `))
-			        and case when (select reserved from facts) and kind in ('comment_block', 'ask_part')
-			                 then public.dispatch_search_coverage_author_visible(kind, id) else true end) windows
+			      where (` + windowEmbedded + `) or (` + windowUnembedded + `)) windows
 			group by windows.position
 			union all
 			select '` + issueKind + `', count(*), count(*) filter (where issues.current), count(*) filter (where issues.dead and not issues.current),

@@ -54,6 +54,11 @@ export function blockInvalidDescription(payload: BlockInvalidEventPayload): stri
   return `marked decision ${payload.block_id} malformed: ${payload.reason}`;
 }
 
+/** A follower that the reader may not see comes without its session id. */
+export function followerPart(sessionId: string | undefined, unnamed: string): AgentPart {
+  return sessionId === undefined ? unnamed : { sessionId, storedTitle: undefined };
+}
+
 const CHECK_STATE_REASON_WORDS: Readonly<
   Record<Exclude<CheckStateChangedEventPayload["reason"], "">, string>
 > = {
@@ -341,16 +346,13 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "subscription.removed":
       return ["Unsubscribed ", { sessionId: event.payload.session_id, storedTitle: undefined }];
     case "ask.follower_added":
-      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows an ask"];
+      return [followerPart(event.payload.session_id, "An agent"), " follows an ask"];
     case "ask.follower_removed":
-      return [
-        { sessionId: event.payload.session_id, storedTitle: undefined },
-        " unfollowed an ask",
-      ];
+      return [followerPart(event.payload.session_id, "An agent"), " unfollowed an ask"];
     case "thread.follower_added":
-      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows a thread"];
+      return [followerPart(event.payload.session_id, "An agent"), " follows a thread"];
     case "thread.follower_removed":
-      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " left a thread"];
+      return [followerPart(event.payload.session_id, "An agent"), " left a thread"];
     case "block.repaired":
       return `Repaired block ${event.payload.block_id}`;
     case "block.invalid":

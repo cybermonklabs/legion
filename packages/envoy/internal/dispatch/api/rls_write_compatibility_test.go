@@ -36,11 +36,10 @@ const (
 )
 
 type compatibilityWorld struct {
-	tour              *routeTour
-	server            *rlsServer
-	callers           map[string]tourCaller
-	unrelated         string
-	canonicalSessions bool
+	tour      *routeTour
+	server    *rlsServer
+	callers   map[string]tourCaller
+	unrelated string
 }
 
 func newCompatibilityWorld(t *testing.T, requestPool bool) *compatibilityWorld {
@@ -85,9 +84,6 @@ func newCompatibilityWorld(t *testing.T, requestPool bool) *compatibilityWorld {
 		"service-account":    tourBearer(tour.serviceTokens.mint(t, serviceTokenAudience)),
 		"restricted-member":  tourPerson(compatibilityRestricted),
 	}}
-	if err := tour.database.Pool.QueryRow(t.Context(), `select to_regclass('public.agent_sessions') is not null`).Scan(&world.canonicalSessions); err != nil {
-		t.Fatalf("read the comparison database's session storage: %v", err)
-	}
 	world.unrelated = world.unrelatedState(t, model.ProjectPublic)
 	return world
 }
@@ -96,17 +92,13 @@ func (world *compatibilityWorld) unrelatedState(t *testing.T, visibility string)
 	t.Helper()
 	var state, gotVisibility string
 	var dependents int
-	sessionDependents := `(select count(*) from agent_sessions where project_key = p.key or p.key = any(target_project_keys))`
-	if !world.canonicalSessions {
-		sessionDependents = `(select count(*) from session_projects where project_key = p.key)`
-	}
-	err := world.tour.database.Pool.QueryRow(t.Context(), fmt.Sprintf(`
+	err := world.tour.database.Pool.QueryRow(t.Context(), `
 		select (to_jsonb(p) - 'visibility')::text, p.visibility,
 			(select count(*) from issues where project_key = p.key) +
 			(select count(*) from artifacts where project_key = p.key) +
 			(select count(*) from project_access where project_key = p.key) +
-			%s
-		from projects p where p.key = $1`, sessionDependents), compatibilityUnrelated).Scan(&state, &gotVisibility, &dependents)
+			(select count(*) from agent_sessions where project_key = p.key or p.key = any(target_project_keys))
+		from projects p where p.key = $1`, compatibilityUnrelated).Scan(&state, &gotVisibility, &dependents)
 	if err != nil || gotVisibility != visibility || dependents != 0 {
 		t.Fatalf("unrelated project: visibility %q, %d dependents, error %v; want %q and no dependents",
 			gotVisibility, dependents, err, visibility)
@@ -125,31 +117,20 @@ func (world *compatibilityWorld) makeUnrelatedPrivate(t *testing.T) {
 			model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
-	if !world.canonicalSessions {
-		seedExec(t, world.tour.database, "mark the old-build session pairs filled",
-			`insert into session_projects_filled default values on conflict do nothing`)
-	}
 	world.unrelated = ""
 	world.unrelated = world.unrelatedState(t, model.ProjectPrivate)
 }
 
 func (world *compatibilityWorld) authorizeSession(t *testing.T, session string) {
 	t.Helper()
-	if world.canonicalSessions {
-		seedExec(t, world.tour.database, "place the addressed session in the admitted project",
-			`insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys)
-			values ($1, $2, true, array[$2]::text[])
-			on conflict (id) do update set
-				project_key = coalesce(agent_sessions.project_key, excluded.project_key),
-				placed_by_broker = coalesce(agent_sessions.placed_by_broker, excluded.placed_by_broker),
-				target_project_keys = array(select distinct project from unnest(agent_sessions.target_project_keys || excluded.target_project_keys) project order by project)`,
-			session, compatibilityAdmitted)
-		return
-	}
-	seedExec(t, world.tour.database, "place the addressed session for the old build",
-		`insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, session, compatibilityAdmitted)
-	seedExec(t, world.tour.database, "tie the addressed session to its person",
-		`insert into session_owners (session_id, login) values ($1, 'bob') on conflict do nothing`, session)
+	seedExec(t, world.tour.database, "place the addressed session in the admitted project",
+		`insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys)
+		values ($1, $2, true, array[$2]::text[])
+		on conflict (id) do update set
+			project_key = coalesce(agent_sessions.project_key, excluded.project_key),
+			placed_by_broker = coalesce(agent_sessions.placed_by_broker, excluded.placed_by_broker),
+			target_project_keys = array(select distinct project from unnest(agent_sessions.target_project_keys || excluded.target_project_keys) project order by project)`,
+		session, compatibilityAdmitted)
 }
 
 func (world *compatibilityWorld) projects(t *testing.T, private bool) []string {

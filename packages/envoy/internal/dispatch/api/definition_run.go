@@ -52,7 +52,7 @@ func definitionVisible(alias, viewer string) string {
 	return `(` + alias + `.project is null or ` + access.ProjectClause(alias+".project", viewer) + `) and
 		(case when ` + alias + `.ask_id is not null then exists (
 			select 1 from asks a where a.id = ` + alias + `.ask_id and ` +
-		access.OwnedRowClause("a.project_key", "a.parties", viewer) + ` and ` +
+		access.StoredProjectClause("a.project_key", viewer) + ` and ` +
 		definitionDocumentLive(reviewer.AskDocumentIDSQL+"::uuid") + `)
 		else exists (
 			select 1 from artifacts a where a.id = ` + alias + `.artifact_id and ` +

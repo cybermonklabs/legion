@@ -322,9 +322,14 @@ func itemJoin(table, alias, id string) string {
 	cross join lateral (select ` + alias + `.* from ` + itemOf(table, alias, id) + ` offset 0) ` + alias
 }
 
+// issueOwnerJoin reads each post's issue by its key. Its offset holds the read to that key: a plain
+// join lets the planner walk every issue in key order beside the posts.
 func issueOwnerJoin(post string, atCut bool) string {
 	key := post + ".issue_key"
-	join := "\n\tleft join issues i on i.key = " + key
+	join := `
+	left join lateral (
+		select i.key, i.title from issues i where i.key = ` + key + ` offset 0
+	) i on true`
 	if atCut {
 		// The issue's project does not change. If no state event supplies an issue at the cut,
 		// read only its project from the current row, not the issue's present title.

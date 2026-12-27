@@ -325,8 +325,10 @@ func TestEveryLiveSessionEdgeIsOrderedWithTheFirstUse(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, session, _ := strings.Cut(edge.On, "p.id = ")
-			session, _, _ = strings.Cut(session, " ")
+			_, session, err := namedSession(edge)
+			if err != nil {
+				t.Fatal(err)
+			}
 			look := strings.Index(stamp, "from public.agent_sessions named where named.id = "+session+" for key share;")
 			lock := strings.Index(stamp, "pg_advisory_xact_lock_shared(1397052243, hashtext("+session+"));")
 			parents := strings.Index(stamp, " p where ")
@@ -336,7 +338,7 @@ func TestEveryLiveSessionEdgeIsOrderedWithTheFirstUse(t *testing.T) {
 			ordered[name] = true
 		}
 	}
-	for _, name := range []string{"session_owners", "write_suggestions", "graph_nodes", "graph_tuples"} {
+	for _, name := range []string{"session_owners", "write_suggestions", "events", "graph_nodes", "graph_tuples"} {
 		if !ordered[name] {
 			t.Errorf("no live session edge of %s was read", name)
 		}

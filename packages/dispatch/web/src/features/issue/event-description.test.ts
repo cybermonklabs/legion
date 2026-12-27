@@ -711,6 +711,26 @@ test("the issue log keeps the session an unsubscribe or a follower names", () =>
   ]);
 });
 
+test.each([
+  ["ask.follower_added", ["An agent", " follows an ask"]],
+  ["ask.follower_removed", ["An agent", " unfollowed an ask"]],
+  ["thread.follower_added", ["An agent", " follows a thread"]],
+  ["thread.follower_removed", ["An agent", " left a thread"]],
+] as const)("the issue log names no agent for a %s whose follower the reader may not see", (type, expected) => {
+  const by = { id: "alice", kind: "user" } as const;
+  const event = {
+    actor: by,
+    created_at: "2026-09-24T07:00:00Z",
+    id: 10,
+    issue_key: "CORE-1",
+    notify: false,
+    payload: { ask_id: "ask-1", by, comment_id: "comment-1" },
+    seq: 10,
+    type,
+  } as DispatchEvent;
+  expect(eventDescription(event)).toEqual([...expected]);
+});
+
 const receipt = (
   type: "message.delivery" | "comment.delivery",
   state: "sent" | "queued" | "failed",

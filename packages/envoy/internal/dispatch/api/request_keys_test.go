@@ -1594,11 +1594,6 @@ func TestAKeyedRepeatKeepsAMissingSourcesAnswerUntilAProjectIsPrivate(t *testing
 	missingBody := map[string]any{"body": "Nothing can be written on this missing issue."}
 	missing := keyedRequest(t, rig.handler, http.MethodPost, missingPath, missingBody, "bob", "missing-source")
 	requireTaken(t, "refuse the missing issue under a key", missing, http.StatusNotFound)
-	askPath := "/api/v1/issues/" + issue + "/asks"
-	askBody := map[string]any{"question": "A question later reserved for somebody else?"}
-	asked := keyedRequest(t, rig.handler, http.MethodPost, askPath, askBody, "bob", "reserved-source")
-	requireTaken(t, "open the question under a key", asked, http.StatusCreated)
-	ask := decodeBody[struct{ ID string }](t, asked).ID
 	send := func(path string, body any, key string) *httptest.ResponseRecorder {
 		return keyedRequest(t, rig.handler, http.MethodPost, path, body, "bob", key)
 	}
@@ -1606,8 +1601,6 @@ func TestAKeyedRepeatKeepsAMissingSourcesAnswerUntilAProjectIsPrivate(t *testing
 		t.Run(fmt.Sprintf("private=%t", private), func(t *testing.T) {
 			if private {
 				rig.makePrivate(t)
-				seedExec(t, rig.database, "reserve the keyed question for another person",
-					`update asks set reader_person = 'alice' where id = $1::uuid`, ask)
 			}
 			before := rig.written(t, issue)
 			var documents int
@@ -1642,15 +1635,6 @@ func TestAKeyedRepeatKeepsAMissingSourcesAnswerUntilAProjectIsPrivate(t *testing
 					t.Fatalf("another request under the key: %d %s, want 422 %s that names the first path=%t", again.Code, again.Body, contracts.IdempotencyKeyReused, !private)
 				}
 			})
-			if private {
-				t.Run("reserved", func(t *testing.T) {
-					again := send(askPath, askBody, "reserved-source")
-					requireTaken(t, "withhold the extant reserved question", again, http.StatusNotFound)
-					if replayed(again) || strings.Contains(again.Body.String(), ask) || strings.Contains(again.Body.String(), "reserved for somebody") {
-						t.Fatalf("the reserved source returned its kept answer: %v %s", again.Header(), again.Body)
-					}
-				})
-			}
 			if after := rig.written(t, issue); after != before {
 				t.Errorf("the repeats changed rows from %s to %s", before, after)
 			}

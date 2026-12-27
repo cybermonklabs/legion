@@ -512,7 +512,8 @@ func (p keyFillProof) run(t *testing.T, fill keyFill, first, last int) (keyFillR
 	var committed int64
 	for _, batch := range run.batches {
 		committed += batch.rows
-		if batch.took >= p.limit {
+		// The server ends a transaction past its limit. This clock also holds the commit and its answer.
+		if batch.took >= p.limit+p.limit/10 {
 			t.Errorf("a transaction of the fill %s on %s committed %d rows after %s, past its limit of %s", fill.progress, fill.over, batch.rows, batch.took, p.limit)
 		}
 	}

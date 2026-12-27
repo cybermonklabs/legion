@@ -88,8 +88,6 @@ func TestAnAskCanOnlyBeAddressedToAPersonWhoReadsItsProject(t *testing.T) {
 			if code != apicode.AssigneeNotAllowed.V1Name() || !strings.Contains(message, "cannot read this project") {
 				t.Fatalf("%s owner refusal = (%s, %q), want ASSIGNEE_NOT_ALLOWED saying cannot read this project", s.name, code, message)
 			}
-			// Limited member naming a visible-in-history outsider must receive the exact same
-			// generic unavailable-assignee refusal as for an unknown email (including mixed case).
 			limOut := dispatchRequest(t, rig.handler, s.method, s.path, s.body(strings.ToUpper(outsider)), limited)
 			limUnk := dispatchRequest(t, rig.handler, s.method, s.path, s.body(strings.ToUpper(unknown)), limited)
 			requireTaken(t, "limited names outsider on "+s.name, limOut, http.StatusBadRequest)

@@ -854,7 +854,7 @@ func TestMergeChangesNamesEachTargetOnceWithinTheCap(t *testing.T) {
 	}
 }
 
-func TestCountedChangesRecordsDocumentAskPlacementAndKeepsRestrictedItemsUnplaced(t *testing.T) {
+func TestCountedChangesRecordsTheProjectOfADocumentsAsk(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -865,21 +865,75 @@ func TestCountedChangesRecordsDocumentAskPlacementAndKeepsRestrictedItemsUnplace
 	defer tx.Rollback(ctx)
 	createReferenceProject(t, tx, "CORE")
 	document, _ := createReferenceArtifact(t, tx, "", "CORE", "questions")
-	visible, reserved := uuid.NewString(), uuid.NewString()
-	if _, err := tx.Exec(ctx, `insert into asks (id, artifact_id, author, question, reader_person)
-		values ($1::uuid, $3::uuid, '{"kind":"user","id":"alice"}', 'Public?', null),
-		       ($2::uuid, $3::uuid, '{"kind":"user","id":"alice"}', 'Reserved?', 'alice')`, visible, reserved, document); err != nil {
+	ask := uuid.NewString()
+	if _, err := tx.Exec(ctx, `insert into asks (id, artifact_id, author, question)
+		values ($1::uuid, $2::uuid, '{"kind":"user","id":"alice"}', 'Public?')`, ask, document); err != nil {
 		t.Fatal(err)
 	}
-	changes, err := CountedChanges(ctx, tx, []Target{{Kind: "ask", ID: visible}, {Kind: "ask", ID: reserved}})
+	changes, err := CountedChanges(ctx, tx, []Target{{Kind: "ask", ID: ask}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []model.ChangedReference{
-		{Kind: "ask", ID: visible, ArtifactID: &document, Project: new("CORE")},
-		{Kind: "ask", ID: reserved, ArtifactID: &document, Project: new("")},
-	}
+	want := []model.ChangedReference{{Kind: "ask", ID: ask, ArtifactID: &document, Project: new("CORE")}}
 	if !reflect.DeepEqual(changes.Targets, want) {
 		t.Fatalf("document ask changes = %#v, want %#v", changes.Targets, want)
+	}
+}
+
+// TestCountedChangesRecordsTheProjectOfARowWithoutKeys: an event keeps for good what it is written with, so a target
+// that the key fill has not reached is stored with the project of its issue or document, never with an empty one.
+func TestCountedChangesRecordsTheProjectOfARowWithoutKeys(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	createReferenceProject(t, tx, "CORE")
+	createReferenceIssue(t, tx, "CORE-1", "CORE")
+	spec, specKey := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
+	runbook, runbookKey := createReferenceArtifact(t, tx, "", "CORE", "runbook")
+	onIssue, onDocument := uuid.NewString(), uuid.NewString()
+	issueKey := "CORE-1"
+	if _, err := tx.Exec(ctx, `insert into asks (id, issue_key, artifact_id, author, question)
+		values ($1::uuid, $3, null, '{"kind":"user","id":"alice"}', 'On the issue?'),
+		       ($2::uuid, null, $4::uuid, '{"kind":"user","id":"alice"}', 'On the runbook?')`, onIssue, onDocument, issueKey, runbook); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`set local session_replication_role = replica`,
+		`update asks set project_key = null`,
+		`update artifacts set subject_project = null`,
+		`set local session_replication_role = origin`,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	var keyless int
+	if err := tx.QueryRow(ctx, `select (select count(*) from asks where coalesce(project_key, '') = '')
+		+ (select count(*) from artifacts where coalesce(subject_project, '') = '')`).Scan(&keyless); err != nil || keyless != 4 {
+		t.Fatalf("the stored key alone gives %d of the 4 targets an empty project (%v), so this test proves nothing", keyless, err)
+	}
+	changes, err := CountedChanges(ctx, tx, []Target{
+		{Kind: "ask", ID: onIssue}, {Kind: "ask", ID: onDocument}, {Kind: "artifact", ID: specKey}, {Kind: "artifact", ID: runbookKey},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := map[string]string{}
+	for _, target := range changes.Targets {
+		if target.Project != nil {
+			named[target.ID] = *target.Project
+		}
+	}
+	for name, id := range map[string]string{
+		"the question on the issue": onIssue, "the question on the document": onDocument, "the issue's spec": spec, "the project's document": runbook,
+	} {
+		if named[id] != "CORE" {
+			t.Errorf("%s is stored with the project %q, want CORE", name, named[id])
+		}
 	}
 }

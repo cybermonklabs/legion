@@ -154,11 +154,6 @@ func (m QuestionMapMeta) OwnsEveryQuestion() bool {
 	return m.own == m.declared
 }
 
-// AnswersEveryQuestion reports whether every declared block has a visible answer.
-func (m QuestionMapMeta) AnswersEveryQuestion() bool {
-	return len(m.pendingCopies) == 0 && len(m.Questions) == m.declared
-}
-
 func (m QuestionMapMeta) deleted() bool {
 	return m.DeletedAt != nil && m.DeletedBy != nil
 }

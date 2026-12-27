@@ -83,9 +83,10 @@ end`
 // AskedOfPersonExpression is the one rule for which person a question reaches, resolved as the
 // question is read, in three steps: its explicit recipient, the assignee of its issue when no
 // recipient is named, and the default assignee of the question's project when the issue holds
-// nobody or there is no issue, as for a question on a project document. Every project names a
-// default assignee. A projectless conversation question with no explicit recipient reaches no
-// person, so the expression returns null.
+// nobody or there is no issue, as for a question on a project document. Every
+// project names a default and the column refuses nothing
+// (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so every question
+// reaches a person.
 //
 // The expression requires the ask as a, its issue as i and its project as p. Build those joins
 // from AskedOfPersonJoins: an issue-owned ask has no document row and a document-owned ask has no
@@ -123,8 +124,8 @@ var askOwnerProjectByLookup = replacedOnce(AskOwnerProject, "ar.project_key",
 // AskedOfPersonJoins keeps the aliases required by AskedOfPersonExpression in one SQL fragment.
 //
 // Each is an outer join: an issue-owned ask has no document row and a document-owned ask has no
-// issue row. The asks_one_owner constraint guarantees exactly one owner, but a conversation
-// artifact may have no project. The leading newline lets callers append the fragment to `from <table> a`.
+// issue row. The asks_one_owner constraint guarantees exactly one owner, so OwnerProjectJoin reaches the
+// project either way. The leading newline lets callers append the fragment to `from <table> a`.
 var AskedOfPersonJoins = `
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id` + OwnerProjectJoin
@@ -165,21 +166,13 @@ const AskItemRefExpression = `case
 	else '/projects/' || ar.project_key || '/documents/' || ar.slug || '?ask=' || a.id::text
 end`
 
-// ItemRef is route, an expression over the issue aliased i and the document aliased ar, never null: one null route would
-// fail the whole list it stands in. A file in a session's conversation has no project page, so its item links to the
-// file. The ref is empty where the reader still has the item but the file's newest version is another person's, which a
-// limited member may not read.
-func ItemRef(route string) string {
-	return `coalesce(` + route + `, '/agents/' || ar.session_id || '/artifacts/' || ar.slug, '')`
-}
-
 // AskReadColumns are AskRowColumns plus the newest comment in the ask's thread. WaitingOn derives
 // from that reply with the moved and newly handed-back approval-request overrides in
 // WaitingOnExpression, aliased waiting_on so a query ordering by it (the Inbox) names the column
 // rather than evaluating the rule a second time; LastReply still names the newest comment.
 // WaitingOnPerson is AskedOfPersonExpression, the person that turn waits on, aliased
-// waiting_on_person for the same reason. It is null for a projectless conversation question with
-// no explicit recipient or when the read cannot reach its project. node_answer is the ask's
+// waiting_on_person for the same reason; every project names a default assignee, so it is null
+// only for a question whose project row the read could not reach. node_answer is the ask's
 // answer state as its node holds it (asks.NodeAnswerColumn), which scanAskRead lays over the row's:
 // every read of an answer reads the node (R3). Queries selecting them read from AskReadFrom.
 // Event payloads are built from AskRowColumns instead: they carry none of the three. So is the

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type sessionUseRow struct {
@@ -161,9 +162,14 @@ func TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject(t *testing.T
 
 	seedExec(t, rig.database, "make dave a limited member", `update people set member_kind = 'restricted' where email = 'dave'`)
 	comment("ses_of_dave_before_limit", dave)
-	wantSessionUse(t, rig.database, "ses_of_dave_before_limit", brokerTestProject, "personal", "dave", brokerTestProject)
+	wantSessionUse(t, rig.database, "ses_of_dave_before_limit", "", "", "dave", brokerTestProject)
 	presentWhoami(t, rig, caller, "daves-broker-token")
 	wantSessionUse(t, rig.database, "ses_broker_of_dave", "SOLO", "broker", "dave", "SOLO")
+
+	// The token places a session that was used before only where its complete history names dave alone.
+	storetest.CompleteSessionHistory(t, rig.database)
+	comment("ses_of_dave_before_limit", dave)
+	wantSessionUse(t, rig.database, "ses_of_dave_before_limit", brokerTestProject, "personal", "dave", brokerTestProject)
 	comment("ses_of_dave", dave)
 	wantSessionUse(t, rig.database, "ses_of_dave", "", "", "", brokerTestProject)
 }

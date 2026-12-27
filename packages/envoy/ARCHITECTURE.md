@@ -77,7 +77,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
-  The fill of stored rows' keys (`store.FillKeys`) and the copy of a moved key to the rows below it (`store.CopyKeys`) are made from that list, so a table states where its project comes from once.
+  The fill of stored rows' keys (`store.FillKeys`) and the triggers that stamp a row and pass its changed keys to the rows below it are made from that list, so a table states where its project comes from once.
   A fill commits its progress with each batch while the server holds the fill's process-wide lease.
   A migration that makes a relation adds its entry, and `TestEveryTableIsClassedForRowSecurity` fails on a relation of the migrated catalog that has none.
   Migration registration selects installed contracts for fills and child propagation; it does not establish catalog completeness or permit a project to become private.
@@ -121,6 +121,11 @@ The three share one module, which pins their dependency versions, and one image;
   Stored plan landings retain the protection of the plan text and targets they copied.
   Reversal checks detect hidden later writes without exposing their actors or text.
 
+- A run copies words only from a source whose keys are stored.
+  `store.FillSources` first gives an unfilled source its keys, after the rows it takes them from, each in a transaction of its own before the copy's.
+  A source that still has none ends the try with an error that can be tried again; a session that has no row even then is named by its id alone.
+  A row's first keys do not pass to rows of its own table that have none, because one transaction would have to stamp a whole chain of answers; the table's fill reaches them.
+
 - Search applies stored project, party, item and copied-target protection before limiting indexed keyword or vector candidates.
   Global search-record filter completeness is checked against authoritative projects, not the request's filtered project rows.
   A search record keeps the project that its session had when the record was written, and no later placement of the session changes it.
@@ -147,7 +152,7 @@ The three share one module, which pins their dependency versions, and one image;
   The count and the reads of the hits run as the request, in the same transaction.
 
 - An agent session belongs to the project of the first credential held to one that used it, and `agent_sessions` keeps that project for good.
-  A limited member's personal token can place an unplaced session only while that person alone has used it.
+  A limited member's personal token can place an unplaced session only while that person alone has used it, and after the session's first use only where the complete history of its use proves that.
   Dispatch tries to record each use before its request writes content, in a transaction that PostgreSQL ends within five seconds.
   A failed record refuses the request unless the database confirms that no project is private or preparing to become private and no member is restricted.
   The first session-owner tie waits at most 200 ms for a lock; a known-public request may continue without that tie, but does not cache the skipped work.
@@ -171,6 +176,9 @@ The three share one module, which pins their dependency versions, and one image;
   `writer_origin` keeps that decision, so a project created later under that key takes none of those rows.
 
 - A carried check result takes the protection of every earlier pass of the same check at the commit it was carried from, by an edge of `check_results` to itself (`carriedPass` in `internal/dispatch/store/row_security_classes.go`).
+
+- A write that changes a document's keys, such as a move, waits for a running write of the embedder to that document's windows; an edit that changes no key does not.
+  Both take the windows in the order of their kind and id.
 
 - A row that an earlier build wrote has no keys until the key fill has reached it, and the fill starts paused on a database that holds rows.
   Until then a full member who sees every project reads and writes such a row as before the keys existed, and a limited member does not see it.

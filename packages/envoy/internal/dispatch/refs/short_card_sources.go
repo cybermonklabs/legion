@@ -34,7 +34,7 @@ func shortCardStoredReadable(table, alias, viewer string) string {
 	return predicate
 }
 
-func shortCardSourcesReadable(run, sources, seen, viewer string) string {
+func shortCardSourcesReadable(run, sources, viewer string) string {
 	return `not exists (
 		select 1 from (
 			select listed.kind, listed.id, listed.post, listed.sequence, ` + store.CastableUUID("listed.id") + ` as item_id
@@ -43,15 +43,15 @@ func shortCardSourcesReadable(run, sources, seen, viewer string) string {
 		) source
 		where (case source.kind
 			when 'issue' then exists (select 1 from issues i where i.key = source.id
-				and ` + VisibleKind("issue", "i.key", seen) + ` and ` + shortCardStoredReadable("issues", "i", viewer) + `)
+				and ` + shortCardStoredReadable("issues", "i", viewer) + `)
 			when 'document' then exists (select 1 from artifacts a where a.id = source.item_id
-				and ` + VisibleKind("artifact", "a.ref_key", seen) + ` and ` + shortCardStoredReadable("artifacts", "a", viewer) + `)
+				and ` + shortCardStoredReadable("artifacts", "a", viewer) + `)
 			when 'ask' then exists (select 1 from asks a where a.id = source.item_id
-				and ` + VisibleKind("ask", "a.id::text", seen) + ` and ` + shortCardStoredReadable("asks", "a", viewer) + `)
+				and ` + shortCardStoredReadable("asks", "a", viewer) + `)
 			when 'comment' then exists (select 1 from comments c where c.id = source.item_id and (not source.post or c.deleted_at is null)
-				and ` + VisibleKind("comment", "c.id::text", seen) + ` and ` + shortCardStoredReadable("comments", "c", viewer) + `)
+				and ` + shortCardStoredReadable("comments", "c", viewer) + `)
 			when 'message' then exists (select 1 from messages m where m.id = source.item_id and (not source.post or m.deleted_at is null)
-				and ` + VisibleKind("message", "m.id::text", seen) + ` and ` + shortCardStoredReadable("messages", "m", viewer) + `)
+				and ` + shortCardStoredReadable("messages", "m", viewer) + `)
 			else false end) is not true
 			or (case
 				when source.sequence is not null then not exists (select from going_events e
@@ -116,7 +116,7 @@ func shortCardEvidence(ctx context.Context, q store.Queryer, who model.Actor, id
 }
 
 var shortCardSourcesStatement = sync.OnceValue(func() string {
-	return `select (` + shortCardAdmittedSQL() + `) and ` + shortCardSourcesReadable(store.CanonicalUUID("$1::text"), "$4", "$2", "$3")
+	return `select (` + shortCardAdmittedSQL() + `) and ` + shortCardSourcesReadable(store.CanonicalUUID("$1::text"), "$4", "$3")
 })
 
 // ShortCardSourcesReadable checks every retained input of the calling credential's run.

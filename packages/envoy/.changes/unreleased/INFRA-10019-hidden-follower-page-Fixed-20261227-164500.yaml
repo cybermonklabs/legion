@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch's activity pages say "an agent" for a follower that the reader may not see. The OpenAPI document of `POST /api/v2/agents/{session_id}/artifacts` lists the `404 NOT_FOUND` that a limited member gets for a session that they may not see.
+time: 2026-12-27T16:45:00Z
+custom:
+  Issue: INFRA-10019

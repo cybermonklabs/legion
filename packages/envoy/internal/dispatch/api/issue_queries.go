@@ -2118,7 +2118,7 @@ func issueRowSelectWithInheritance(subjects, links, where, advances, components,
 	}
 	chain, valueTerms := "", issueRowCTEsEnd
 	if inheritance {
-		chain = issueInheritanceChainTerm("read_chain", "subjects i") + `, `
+		chain = issueInheritanceChainTerm("read_chain", "subjects i", nil) + `, `
 		advances = strings.Replace(advances, issueAdvancesWalk, `advances_chain as (select start, key as issue_key, depth from read_chain)`, 1)
 		valueTerms = `, ` + refs.IssueRepoTerms + `, ` + refs.IssuePriorityTermsOn("read_chain")
 	}

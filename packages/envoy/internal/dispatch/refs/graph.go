@@ -1817,9 +1817,12 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 			limit 1
 		) doc on true
 		left join lateral (
-			select e.payload->'edited_by' as edited_by from events e
-			where k.edited_at is not null and e.type = 'ask.edited'
-			  and e.id = any(array(select found.id from public.dispatch_ask_event_keys(array[k.id::text]) found))
+			select e.payload->'edited_by' as edited_by
+			from (select e.id, e.type, e.payload from events e
+			      where k.edited_at is not null
+			        and e.id = any(array(select found.id from public.dispatch_ask_event_keys(array[k.id::text]) found))
+			      offset 0) e
+			where e.type = 'ask.edited'
 			order by e.id desc limit 1
 		) edit on true
 		`+blockFirstVersion("first", "k.block_artifact_id", "k.block_id")+`

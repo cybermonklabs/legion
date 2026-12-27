@@ -424,6 +424,23 @@ test("a thread follower change says who followed or left the thread", () => {
   ]);
 });
 
+test.each([
+  ["ask.follower_added", ["added ", "an agent", " to an ask's followers"]],
+  ["ask.follower_removed", ["removed ", "an agent", " from an ask's followers"]],
+  ["thread.follower_added", ["added ", "an agent", " to a thread's followers"]],
+  ["thread.follower_removed", ["removed ", "an agent", " from a thread's followers"]],
+] as const)("%s names no agent where the reader may not see the follower", (type, expected) => {
+  const by = { id: "alice", kind: "user" } as const;
+  const event = {
+    ...projectEvent,
+    actor: by,
+    issue_key: "CORE-1",
+    payload: { ask_id: "ask-1", by, comment_id: "comment-1" },
+    type,
+  } as DispatchEvent;
+  expect(activityDescription(event)).toEqual([...expected]);
+});
+
 test("an event of a type this build does not know reads as its type", () => {
   const event = {
     ...projectEvent,

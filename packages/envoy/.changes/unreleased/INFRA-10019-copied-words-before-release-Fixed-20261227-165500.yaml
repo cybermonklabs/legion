@@ -1,0 +1,5 @@
+kind: Fixed
+body: A command bar run or short answer that copied words stored before the release keeps the project they came from, so it is hidden from a person who loses that project. The same holds for the issues, issue lists and priorities that a run's agent reads.
+time: 2026-12-27T16:55:00Z
+custom:
+  Issue: INFRA-10019

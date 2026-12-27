@@ -534,8 +534,6 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	topic := contracts.LegacyAgentSubject(session)
 	cut := asof.CutAt(time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC))
 	since := cut.Time().Add(-72 * time.Hour)
-	// The target topic has rows just outside both bounds. The window itself contains many
-	// other sessions' events. Only one unconfirmed event matches both index keys.
 	if _, err := database.Pool.Exec(ctx, `
 		with project as (
 			insert into projects (key, name, default_assignee, visibility)
@@ -547,21 +545,30 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 		), issue_event as (
 			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 			select key, 1, 'issue.created', created_by, to_jsonb(issue), false, created_at from issue
-		), message as (
-			insert into messages (issue_key, author, body, created_at)
-			select key, created_by, 'The private publication.', $1 from issue returning *
 		)
-		insert into events (issue_key, type, actor, payload, notify, created_at, published_destinations, seq)
-		select case when n = 6000 then message.issue_key end, 'message.created', message.author,
-		       case when n = 6000 then to_jsonb(message) else '{}'::jsonb end, false,
-		       case when n < 3000 then $1::timestamptz - interval '1 microsecond'
-		            when n < 6000 then $2::timestamptz + interval '1 microsecond'
-		            else $1::timestamptz end,
-		       array[case when n < 6000 or n = 6000 then $3::text else $3 || '-other-' || n % 80 end],
-		       case when n = 6000 then 2 else 0 end
-		from generate_series(0, 17999) n cross join message
-	`, since, cut.Time(), topic); err != nil {
-		t.Fatalf("seed the window and surrounding events: %v", err)
+		insert into messages (issue_key, author, body, created_at)
+		select key, created_by, 'The private publication.', $1::timestamptz from issue
+	`, since); err != nil {
+		t.Fatalf("seed the issue and its message: %v", err)
+	}
+	// The target topic has rows just outside both bounds. The window itself contains many
+	// other sessions' events. Only one unconfirmed event matches both index keys.
+	const seeded, batch = 18000, 3000
+	for first := 0; first < seeded; first += batch {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into events (issue_key, type, actor, payload, notify, created_at, published_destinations, seq)
+			select case when n = 6000 then message.issue_key end, 'message.created', message.author,
+			       case when n = 6000 then to_jsonb(message) else '{}'::jsonb end, false,
+			       case when n < 3000 then $1::timestamptz - interval '1 microsecond'
+			            when n < 6000 then $2::timestamptz + interval '1 microsecond'
+			            else $1::timestamptz end,
+			       array[case when n < 6000 or n = 6000 then $3::text else $3 || '-other-' || n % 80 end],
+			       case when n = 6000 then 2 else 0 end
+			from generate_series($4::int, $5::int) n cross join messages message
+			order by n
+		`, since, cut.Time(), topic, first, first+batch-1); err != nil {
+			t.Fatalf("seed the window and surrounding events from %d: %v", first, err)
+		}
 	}
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
@@ -636,13 +643,14 @@ var messageDeliveriesTemplate = storetest.Filled{Key: "the message deliveries fi
 // every snapshot in the database sees the insert committed and its commit is flushed, so a server
 // with synchronous_commit off (the seed's commit not yet flushed when VACUUM reaches its pages), or
 // a snapshot older than the seed in this database, such as an autovacuum worker's, leaves none
-// marked. So the seed is written frozen: COPY FREEZE, which writes only into a table its own
-// transaction created or truncated, marks each page all-visible as it fills it, whatever any
-// snapshot or the WAL flush says. The VACUUM then truncates the empty pages COPY's bulk extension
-// leaves past the last row, as many as the server's buffer settings make it, and ANALYZE gathers
-// the statistics. The test reads its window's start off its own clock once the tests run, which
-// moves it by far less than the hour between two rows. Every connection the Fill takes goes back
-// to the store's pool before it returns, its transaction committed or rolled back.
+// marked. So the seed is written frozen, by a COPY FREEZE into a table its own transaction
+// truncated, and VACUUM marks a page of frozen rows whatever any snapshot or the WAL flush says.
+// COPY's bulk extension leaves empty pages past the last row, as many as the server's buffer
+// settings make it, and a plain VACUUM truncates them only from a sixteenth of the table on. The
+// VACUUM FULL writes the table without them, and ANALYZE gathers the statistics. The test reads its
+// window's start off its own clock once the tests run, which moves it by far less than the hour
+// between two rows. Every connection the Fill takes goes back to the store's pool before it
+// returns, its transaction committed or rolled back.
 func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
 	var messageID string
 	if err := database.Pool.QueryRow(ctx, `
@@ -677,8 +685,10 @@ func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
 	if err := seed.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the seed: %w", err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze message_deliveries`); err != nil {
-		return fmt.Errorf("vacuum deliveries: %w", err)
+	for _, maintenance := range []string{`vacuum full message_deliveries`, `vacuum analyze message_deliveries`} {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, maintenance); err != nil {
+			return fmt.Errorf("%s: %w", maintenance, err)
+		}
 	}
 	return nil
 }
