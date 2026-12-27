@@ -147,7 +147,7 @@ func (f *replayFetcher) cached(ctx context.Context, rel, route, path string) ([]
 	if err != nil {
 		return nil, err
 	}
-	return b, writeFileAtomic(p, b)
+	return b, writeFileAtomic(p, b, 0o644)
 }
 
 type issueLog struct {
@@ -229,15 +229,15 @@ func (f *replayFetcher) docText(ctx context.Context, id string, n int) ([]byte, 
 			fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", url.PathEscape(id), n), 3)
 		var se *httpStatusError
 		if errors.As(err, &se) && se.status != http.StatusUnauthorized && se.status != http.StatusForbidden {
-			return nil, false, writeFileAtomic(badPath, []byte(strconv.Itoa(se.status)+"\n"))
+			return nil, false, writeFileAtomic(badPath, []byte(strconv.Itoa(se.status)+"\n"), 0o644)
 		}
 		if errors.Is(err, errStoredFile) {
-			return nil, false, writeFileAtomic(badPath, []byte("attachment\n"))
+			return nil, false, writeFileAtomic(badPath, []byte("attachment\n"), 0o644)
 		}
 		if err != nil {
 			return nil, false, err
 		}
-		if err := writeFileAtomic(okPath, body); err != nil {
+		if err := writeFileAtomic(okPath, body, 0o644); err != nil {
 			return nil, false, err
 		}
 	} else if err != nil {
@@ -496,7 +496,7 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 		bundleRosterFile: append(rosterJSON, '\n'),
 		bundleWindowFile: window.Bytes(),
 	} {
-		if err := writeFileAtomic(filepath.Join(out, name), data); err != nil {
+		if err := writeFileAtomic(filepath.Join(out, name), data, 0o644); err != nil {
 			return counts, err
 		}
 	}
@@ -510,7 +510,7 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 	if err != nil {
 		return counts, err
 	}
-	return counts, writeFileAtomic(filepath.Join(out, bundleMetaFile), append(metaJSON, '\n'))
+	return counts, writeFileAtomic(filepath.Join(out, bundleMetaFile), append(metaJSON, '\n'), 0o644)
 }
 
 func issueNumber(project, key string) (int, error) {
@@ -571,7 +571,7 @@ func walkBundle(dir string, fn func(rel, abs string) error) error {
 	return nil
 }
 
-func writeFileAtomic(path string, data []byte) error {
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -579,18 +579,18 @@ func writeFileAtomic(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return err
+	_, err = tmp.Write(data)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
 	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmp.Name())
-		return err
+	if err == nil {
+		err = os.Chmod(tmp.Name(), mode)
 	}
-	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
-		os.Remove(tmp.Name())
-		return err
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
 	}
-	return os.Rename(tmp.Name(), path)
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
 }

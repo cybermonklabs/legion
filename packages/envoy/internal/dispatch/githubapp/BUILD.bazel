@@ -63,6 +63,7 @@ go_test(
         "commits_test.go",
         "conditional_bound_test.go",
         "conditional_link_test.go",
+        "conditional_lookup_test.go",
         "conditional_test.go",
         "contents_token_test.go",
         "deliveries_link_test.go",

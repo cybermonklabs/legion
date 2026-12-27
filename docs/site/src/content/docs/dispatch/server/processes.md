@@ -198,10 +198,15 @@ What the two processes share, and what each keeps to itself:
   When a rate limit or a permission refusal prevents intake from storing a merge or deploy run, intake saves the accepted envelope before acknowledging it.
   A delivery reconcile pass retries the saved pull request or run by ID, without searching for merges or listing deploy runs.
   The [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/) stops.
-  A database that cannot be read or written leaves each process to GitHub's own answers, with a log line.
+  A database that cannot be read or written leaves each process to GitHub's own answers, with a log line; a REST call waiting for a permit still obeys the holds its client already knows.
   Installation tokens stay in each process:
   GitHub budgets the installation, not the token, and storing tokens would put live credentials in Postgres and its backups.
   A repository's installation is remembered for ten minutes, so every process finds an App moved to another installation within that.
+
+- Each process also keeps in memory the GitHub rate-limit holds that its client learns from the ledger or from GitHub.
+  Calls already waiting for a REST permit stop when their turn comes inside a newly known hold, without a second database read.
+  The call's own ledger read decides the holds the ledger has taken, so a cleared hold does not outlive its row in memory.
+  A hold the ledger has not taken, or any known hold when that read failed, still stops the call at its turn.
 
 - <a id="github-proxy-memory"></a>Each process keeps the GitHub proxy's memory to itself (`internal/dispatch/githubapi/cache.go`), so two processes can answer one read differently for a while.
   A process remembers up to `proxyAbsentRepositories` repositories with no installation, or a suspended one, each for `proxyAbsentWindow`, and answers each with the same `404` again without asking GitHub.

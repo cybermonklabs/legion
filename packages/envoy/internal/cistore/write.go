@@ -90,6 +90,9 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation)
 		var bounded boundWrite
 		if errors.Is(err, bus.ErrTooLarge) {
+			if b.strictBounds {
+				return err
+			}
 			if bounded, err = s.atBounds(key, stored, rev != 0, b, err); err != nil {
 				return err
 			}
@@ -115,6 +118,8 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			b.created = rev == 0
 			bounded.warn(s.logger, identity)
 			return bounded.refused
+		case b.strictBounds && errors.Is(err, bus.ErrTooLarge):
+			return err
 		case errors.Is(err, errKVUnanswered):
 			return spent(attempt+1, err)
 		case kvErrorLasts(err):

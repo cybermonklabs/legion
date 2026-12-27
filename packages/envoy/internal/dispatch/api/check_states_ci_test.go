@@ -3935,7 +3935,7 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 		if marks := dueMarks(t, rig.database); marks != 1 {
 			t.Fatalf("the rerun and a verify read that failed left %d marks, want the rerun's alone", marks)
 		}
-		if err := writer.DoneVerifying(testwait.Context(t), request.Head, request.Revision); err != nil {
+		if err := writer.DoneVerifying(testwait.Context(t), request); err != nil {
 			t.Fatalf("delete the unanswered verify request as Dispatch does when it gives its read up: %v", err)
 		}
 		passes.awaitRecord(t, fake, rig.listener, 70, eachHeadH1)
