@@ -8,7 +8,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -1192,15 +1191,19 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 }
 
 func (s *state) socketTaken(site *callSite, recvOnly bool) string {
-	origins := map[string]bool{}
+	taken := &socketTally{alone: map[*object]bool{}, origins: map[string]bool{}}
+	take := func(w pending) { s.tally(taken, w) }
 	look := func(t types.Type, srcs []source) {
 		if isNATS(t) {
 			return
 		}
-		for _, o := range s.onlyOf(srcs, sockets) {
-			if origin := s.socketOrigin(o); origin != "" {
-				origins[origin] = true
+		for _, src := range srcs {
+			if src.obj != nil {
+				take(pending{o: [1]*object{src.obj}})
+				continue
 			}
+			s.track.node(src.node)
+			s.eachHeld(src.node, take)
 		}
 	}
 	if site.hasRecv {
@@ -1221,14 +1224,7 @@ func (s *state) socketTaken(site *callSite, recvOnly bool) string {
 			}
 		}
 	}
-	if len(origins) == 0 {
-		return ""
-	}
-	taken := slices.Min(slices.Collect(maps.Keys(origins)))
-	if len(origins) > 1 {
-		taken += fmt.Sprintf(" (and %d more)", len(origins)-1)
-	}
-	return taken
+	return taken.text()
 }
 
 func (s *state) socketOrigin(o *object) string {

@@ -3,8 +3,10 @@
 package main
 
 import (
+	"fmt"
 	"go/types"
 	"maps"
+	"math/bits"
 	"slices"
 )
 
@@ -16,6 +18,7 @@ const (
 	everything part = iota
 	values
 	sockets
+	conns
 	funcs
 	typed
 )
@@ -26,6 +29,8 @@ func (k part) holds(o *object) bool {
 		return o.kind != objType
 	case sockets:
 		return o.socketLike()
+	case conns:
+		return o.kind == objConn
 	case funcs:
 		return o.kind == objFunc || o.kind == objLit
 	case typed:
@@ -35,9 +40,10 @@ func (k part) holds(o *object) bool {
 }
 
 type frozen struct {
-	set     *objectSet
-	objects []*object
-	parts   [typed + 1]*frozen
+	set         *objectSet
+	objects     []*object
+	parts       [typed + 1]*frozen
+	leastSocket string
 }
 
 func (f *frozen) covers(g *frozen) bool {
@@ -98,8 +104,14 @@ func (sets frozenSets) of(set *objectSet, objects []*object) *frozen {
 	}
 	f := &frozen{set: set, objects: slices.Clip(objects)}
 	sets[h] = append(sets[h], f)
-	for k := range f.parts {
-		f.parts[k] = sets.part(f, part(k))
+	f.parts[everything] = f
+	for k := values; k <= typed; k++ {
+		f.parts[k] = sets.part(f, k)
+	}
+	for _, o := range f.only(sockets) {
+		if o.kind == objSocket {
+			f.leastSocket = firstText(f.leastSocket, o.why)
+		}
 	}
 	return f
 }
@@ -151,15 +163,19 @@ func (s *state) share(n *node, f *frozen) {
 	s.work = append(s.work, pending{n: n, f: f})
 }
 
-func (s *state) pour(from, to *node, k part) {
+func (s *state) eachHeld(n *node, visit func(w pending)) {
 	for l := s; l != nil; l = l.parent {
-		for _, f := range slices.Clone(l.shares[from]) {
-			s.move(pending{f: f}, to, k)
+		for _, f := range slices.Clone(l.shares[n]) {
+			visit(pending{f: f})
 		}
-		for _, o := range slices.Clip(l.held[from]) {
-			s.move(pending{o: [1]*object{o}}, to, k)
+		for _, o := range slices.Clip(l.held[n]) {
+			visit(pending{o: [1]*object{o}})
 		}
 	}
+}
+
+func (s *state) pour(from, to *node, k part) {
+	s.eachHeld(from, func(w pending) { s.move(w, to, k) })
 }
 
 func (s *state) move(w pending, to *node, k part) {
@@ -243,4 +259,70 @@ func appendUnseen(out, objects []*object, seen []*frozen) []*object {
 
 func inAny(sets []*frozen, o *object) bool {
 	return slices.ContainsFunc(sets, func(f *frozen) bool { return f.set.has(o) })
+}
+
+func unionSize(sets []*frozen, k part) int {
+	var held []*objectSet
+	pages := 0
+	for _, f := range sets {
+		if f = f.parts[k]; f != nil {
+			held = append(held, f.set)
+			pages = max(pages, len(f.set.pages))
+		}
+	}
+	n := 0
+	for i := range pages {
+		var union [8]uint64
+		for _, set := range held {
+			if i < len(set.pages) && set.pages[i] != nil {
+				for j, word := range set.pages[i] {
+					union[j] |= word
+				}
+			}
+		}
+		for _, word := range union {
+			n += bits.OnesCount64(word)
+		}
+	}
+	return n
+}
+
+type socketTally struct {
+	sets    []*frozen
+	alone   map[*object]bool
+	origins map[string]bool
+}
+
+func (s *state) tally(t *socketTally, w pending) {
+	switch {
+	case w.f == nil && w.o[0].kind == objSocket:
+		t.alone[w.o[0]] = true
+	case w.f != nil && !slices.Contains(t.sets, w.f):
+		t.sets = append(t.sets, w.f)
+	}
+	for _, o := range w.only(conns) {
+		if origin := s.socketOrigin(o); origin != "" {
+			t.origins[origin] = true
+		}
+	}
+}
+
+func (t *socketTally) text() string {
+	least, n := "", unionSize(t.sets, sockets)-unionSize(t.sets, conns)+len(t.origins)
+	for _, f := range t.sets {
+		least = firstText(least, f.leastSocket)
+	}
+	for o := range t.alone {
+		least = firstText(least, o.why)
+		if !inAny(t.sets, o) {
+			n++
+		}
+	}
+	for origin := range t.origins {
+		least = firstText(least, origin)
+	}
+	if n > 1 {
+		least += fmt.Sprintf(" (and %d more)", n-1)
+	}
+	return least
 }

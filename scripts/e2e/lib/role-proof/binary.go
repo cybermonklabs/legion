@@ -805,8 +805,14 @@ func (b *binary) checkSeed(seed *state) {
 			}
 		}
 	}
+	takenAt := map[place][]*node{}
+	for _, n := range b.takenNodes() {
+		for _, pl := range b.placesOf(n) {
+			takenAt[pl] = append(takenAt[pl], n)
+		}
+	}
 	for _, pl := range pointers {
-		for _, n := range b.takenAt(pl) {
+		for _, n := range takenAt[pl] {
 			for _, o := range b.wide.objects(n) {
 				if !slices.Contains(seed.placed[pl], o) {
 					defect("the seed of %s lacks %s through a %s, which the binary's fixpoint holds at %s", b.id, p.objectText(o), p.placeText(pl), p.nodeText(n))
@@ -882,19 +888,19 @@ func (b *binary) held() *heldTypes {
 	return h
 }
 
-func (b *binary) takenAt(pl place) []*node {
-	var out []*node
+func (b *binary) takenNodes() []*node {
+	var nodes []*node
 	for _, v := range b.takenVars() {
-		if n := b.p.varNodeOf(v); n != nil && slices.Contains(b.placesOf(n), pl) {
-			out = append(out, n)
+		if n := b.p.varNodeOf(v); n != nil {
+			nodes = append(nodes, n)
 		}
 	}
 	for _, t := range b.takenElems() {
-		if n := b.p.elemNodeOf(t); n != nil && slices.Contains(b.placesOf(n), pl) {
-			out = append(out, n)
+		if n := b.p.elemNodeOf(t); n != nil {
+			nodes = append(nodes, n)
 		}
 	}
-	return out
+	return nodes
 }
 
 func (b *binary) placedObjects() map[place][]*object {
@@ -903,10 +909,7 @@ func (b *binary) placedObjects() map[place][]*object {
 		want[pl] = true
 	}
 	placed := map[place][]*object{}
-	add := func(n *node) {
-		if n == nil {
-			return
-		}
+	for _, n := range b.takenNodes() {
 		objs := b.wide.objects(n)
 		for _, pl := range b.placesOf(n) {
 			if !want[pl] {
@@ -918,12 +921,6 @@ func (b *binary) placedObjects() map[place][]*object {
 				}
 			}
 		}
-	}
-	for _, v := range b.takenVars() {
-		add(b.p.varNodeOf(v))
-	}
-	for _, t := range b.takenElems() {
-		add(b.p.elemNodeOf(t))
 	}
 	return placed
 }
