@@ -354,6 +354,8 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 
 	stopBroker(t, broker)
 	dispatch.SetHeld(heldPerson, true)
+	t.Log("forcing: from here the cluster's issuer holds each key-set answer 8 s")
+	cluster.DelayKeys(8 * time.Second)
 	broker = startBroker(t, brokerOptions{Binary: binary, Env: append(env, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
 	broker.Await(t, "token exchange")
 	live = newPlainBroker(broker.Addr)

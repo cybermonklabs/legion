@@ -49,6 +49,8 @@ func newGrantProtocolRig(t *testing.T, judged bool, binary string, extraEnv ...s
 	database := storetest.URL(t)
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "grant-key")
+	t.Log("forcing: the broker's issuer holds each key-set answer 12 s")
+	issuer.DelayKeys(12 * time.Second)
 	secrets := `{"secrets":[`
 	for i, entry := range []struct{ name, cap string }{
 		{"HOUR_KEY", "1h"}, {"SHORT_KEY", "10m"}, {"SECOND_KEY", "1s"},
