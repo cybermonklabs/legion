@@ -211,9 +211,17 @@ It asks each role to save its own work in this order.
 1. Push deliverable work to the assigned branch when safe and permitted.
    Otherwise use a new recovery branch and record the repository, full branch ref and exact commit on the Dispatch task.
    Fetch the exact ref into `$LEGION_WORKSPACE` if that copy has the same origin as the recovery branch's repository.
-2. Let subagents and background jobs finish. Stop those that cannot finish before the round ends. Have each subagent save its own work the same way.
-3. Attach other files to the issue in Dispatch. Put searchable text in a Markdown document. Put files larger than 25 MiB in the deployment's storage and link them from Dispatch.
+
+2. Let subagents and background jobs finish.
+   Stop those that cannot finish before the round ends.
+   Have each subagent save its own work the same way.
+
+3. Attach other files to the issue in Dispatch.
+   Put searchable text in a Markdown document.
+   Put files larger than 25 MiB in the deployment's storage and link them from Dispatch.
+
 4. Answer `ready_for_update` with the round's id.
+
 5. End the turn.
 
 The text is the one `supervise.UpdateTask` builds from the reasons and the opening the round recorded, so every role of one round reads one text.
