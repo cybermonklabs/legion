@@ -16,12 +16,22 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			hidden: `{"key": "PUB-1", "parent": "PRIV-1", "needs": ["PUB-2", "PRIV-2"], "changed": ["title"], "blocked_by": ["PUB-2", "PRIV-2"],
 				"forced": {"reason": "kept", "past": ["PRIV-2", "PUB-2"], "by": "alice"}, "references_changed": [{"kind": "issue", "id": "PRIV-2"}], "ancestors": ["PRIV-1"]}`,
 			untouched: `{"key":"PUB-1","parent":null,"needs":["PUB-2"],"changed":["title"],"blocked_by":["PUB-2"],` +
-				`"forced":{"reason":"kept","past":["PUB-2"],"by":"alice"},"references_changed":[],"ancestors":[]}`,
+				`"forced":{"reason":"kept","past":["PUB-2"],"by":"alice"},"ancestors":[]}`,
 		},
 		{
 			name: "comment", kind: "comment.created",
 			hidden:    `{"id":"1","reply_block_projects":["PRIV"],"reply_block":{"text":"Private words","node":"comment/2#b2","quote":"words","block_id":"b2"},"body":"A reply"}`,
 			untouched: `{"id":"1","reply_block":{"text":"","node":"comment/2#b2","block_id":"b2"},"body":"A reply"}`,
+		},
+		{
+			name: "issue with a name written twice", kind: "issue.updated",
+			hidden:    `{"key":"PUB-1","forced":{"past":["PUB-2"],"reason":"first","reason":"second","past":["PRIV-2"]},"key":"PUB-1"}`,
+			untouched: `{"key":"PUB-1","forced":{"past":[],"reason":"second"}}`,
+		},
+		{
+			name: "comment with a name written twice", kind: "comment.created",
+			hidden:    `{"reply_block_projects":["PRIV"],"reply_block":{"text":"One","text":"Two","node":"comment/2#b2","node":"comment/2#b2"},"id":"1","id":"1"}`,
+			untouched: `{"reply_block":{"text":"","node":"comment/2#b2"},"id":"1"}`,
 		},
 		{
 			name: "result", kind: "result.recorded",

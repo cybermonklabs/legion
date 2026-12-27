@@ -60,7 +60,7 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
-	if _, err := issueTreeRoot(ctx, tx, key, who, viewer); err != nil {
+	if _, _, err := issueTreeRoot(ctx, tx, key, who, viewer); err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
 	project := access.VisibilityArgument(viewer)

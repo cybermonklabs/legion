@@ -100,11 +100,23 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
+	store.ObserveUndeclaredRulesForTest(recordUndeclaredRule)
+	observeSnapshotOnceBegan = recordSnapshotOnceBegan
 	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
 	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
+		code = max(code, 1)
+	}
+	if refused := refusedUndeclaredRules(); len(refused) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: requests of this run were refused an owner rule that their route does not declare (OwnerRules):\n\t%s\n",
+			strings.Join(refused, "\n\t"))
+		code = max(code, 1)
+	}
+	if late := snapshotsOnceBegan(); len(late) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: reads of this run opened a snapshot after they had begun to answer, where a change of their caller's grants can no longer start them again:\n\t%s\n",
+			strings.Join(late, "\n\t"))
 		code = max(code, 1)
 	}
 	census := takeContentWriteCensus()

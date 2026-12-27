@@ -474,7 +474,6 @@ func TestIssueAdvancesKeepHiddenInheritanceUnderRLS(t *testing.T) {
 				}
 				return keys, total, after
 			}
-			// The /api/v2 list withholds an advance that a hidden issue states, and filters by what it shows.
 			listed := func(path string) []string {
 				v2 := strings.HasPrefix(path, "/api/v2/")
 				switch {

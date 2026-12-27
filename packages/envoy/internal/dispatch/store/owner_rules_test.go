@@ -135,7 +135,7 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 		if err := AsOwner(undeclared, tx, probeRule, func(pgx.Tx) error { t.Error("undeclared callback ran"); return nil }); !errors.Is(err, ErrOwnerRuleNotDeclared) || !strings.Contains(err.Error(), "GET /probe") {
 			t.Fatal(err)
 		}
-		if err := RequireOwnerRule(undeclared, probeRule); !errors.Is(err, ErrOwnerRuleNotDeclared) {
+		if err := checkOwnerRule(undeclared, probeRule); !errors.Is(err, ErrOwnerRuleNotDeclared) {
 			t.Fatal(err)
 		}
 		if err := RunWrite(undeclared, tx, func(b *WriteBatch) error {

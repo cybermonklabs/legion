@@ -91,8 +91,6 @@ func (filters historyFilters) where(args *[]any, project, issue, act, at string)
 	return " and " + strings.Join(predicates, " and ")
 }
 
-// historyRoot is the top of an issue's climb. For a reader who may not see every issue it is the
-// last issue of the climb that the reader sees, since an empty root would show a hidden parent.
 func historyRoot(issue string, hidesRows bool) string {
 	top := `select key from ancestors where parent_key is null`
 	if hidesRows {

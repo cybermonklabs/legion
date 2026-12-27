@@ -500,7 +500,6 @@ const advancesLiveNow = `priority_nodes n on n.kind = '` + prioritystore.KindPri
 
 const advancesLiveAtCut = `priorities_live_at_cut n on n.id = newest.to_id`
 
-// Bounded by parentDepthCap, which no chain passes (refuseParentTooDeep).
 func issueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias string) string, limited bool) string {
 	seedJoin, seedSeen, childSeen := "", "", ""
 	narrow := `and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`

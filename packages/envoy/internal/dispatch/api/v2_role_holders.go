@@ -2,10 +2,13 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each other role, a " +
@@ -34,6 +37,13 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
 		return false, zero, err
 	}
 	defer tx.Rollback(ctx)
+	var held bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+		return false, zero, fmt.Errorf("read whether the issue exists: %w", err)
+	}
+	if !held {
+		return false, zero, errorf(apicode.IssueNotFound, "no issue %s", key)
+	}
 	storedSession, found, err := readIssueRoleHolderSet(ctx, tx, key)
 	if err != nil || !found {
 		return false, zero, err

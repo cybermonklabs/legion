@@ -1812,6 +1812,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.Auth != authPublic {
 		handler = s.viewRequest(handler)
 	}
+	if route.Method == http.MethodGet {
+		handler = s.readAgainWhereGrantsChanged(route.Pattern, handler)
+	}
 	handler = s.refuseUnstorableParameters(route.Pattern, handler)
 	if decoder != nil {
 		// Just inside the route's scope gate, so a query key the route does not declare is

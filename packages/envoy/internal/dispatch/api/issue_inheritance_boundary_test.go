@@ -142,7 +142,6 @@ func TestIssueInheritanceKeepsValuesAndProjectBoundaries(t *testing.T) {
 					answer := decodeBody[page[displaymodel.IssueSummary]](t, response)
 					count, total = len(answer.Items), answer.Total
 				}
-				// The /api/v2 list withholds the hidden ancestor's advance, so the restatement is the origin its reader sees.
 				want := 0
 				if !authorized && strings.HasPrefix(path, "/api/v2/") {
 					want = 1

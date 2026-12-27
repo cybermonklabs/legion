@@ -69,8 +69,6 @@ func countIdleInTransaction(t *testing.T, pool *store.Pool) int {
 	return n
 }
 
-// acquiredConns is how many connections the server holds of database's own pool and of the pool its
-// requests run on.
 func acquiredConns(database *store.Store) int32 {
 	var acquired int32
 	for _, pool := range database.Pool.Stats() {

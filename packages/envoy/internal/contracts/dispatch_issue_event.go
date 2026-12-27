@@ -67,14 +67,15 @@ func (projection DispatchEventProjection) Apply(stored json.RawMessage, payload 
 }
 
 // EncodeInStoredOrder encodes members in the order of stored, the object they were decoded from,
-// so that a redacted object has the shape of one with nothing to redact. A member that stored does
-// not hold comes last.
+// so that a redacted object has the shape of one with nothing to redact. A name that stored repeats
+// is written once, where it first stands. A member that stored does not hold comes last.
 func EncodeInStoredOrder(stored []byte, members map[string]json.RawMessage) (json.RawMessage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(stored))
 	if _, err := decoder.Token(); err != nil {
 		return nil, err
 	}
 	names := make([]string, 0, len(members))
+	listed := make(map[string]bool, len(members))
 	for decoder.More() {
 		name, err := decoder.Token()
 		if err != nil {
@@ -84,10 +85,13 @@ func EncodeInStoredOrder(stored []byte, members map[string]json.RawMessage) (jso
 		if err := decoder.Decode(&value); err != nil {
 			return nil, err
 		}
-		names = append(names, name.(string))
+		if name := name.(string); !listed[name] {
+			listed[name] = true
+			names = append(names, name)
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(members)) {
-		if !slices.Contains(names, name) {
+		if !listed[name] {
 			names = append(names, name)
 		}
 	}
@@ -171,7 +175,7 @@ func redactEventReferences(payload map[string]json.RawMessage, sees func(string)
 		project, ok := IssueProject(key)
 		return ok && !sees(project)
 	}
-	return redactIssueEventList(payload, "references_changed", func(value json.RawMessage) bool {
+	redacted := redactIssueEventList(payload, "references_changed", func(value json.RawMessage) bool {
 		var reference struct {
 			Kind     string `json:"kind"`
 			ID       string `json:"id"`
@@ -190,6 +194,10 @@ func redactEventReferences(payload map[string]json.RawMessage, sees func(string)
 		}
 		return reference.Kind == "block" && hiddenDispatchAddress(reference.ID, sees)
 	})
+	if redacted && string(payload["references_changed"]) == "[]" {
+		delete(payload, "references_changed")
+	}
+	return redacted
 }
 
 func hiddenDispatchAddress(address string, sees func(string) bool) bool {

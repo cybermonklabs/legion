@@ -307,6 +307,11 @@ func (s *server) transactionViewer(ctx context.Context, tx pgx.Tx, options pgx.T
 		if err != nil {
 			return ctx, nil, err
 		}
+		if lazy.read.Load() {
+			if err := refuseChangedGrants(ctx, lazy.viewer, read); err != nil {
+				return ctx, nil, err
+			}
+		}
 	}
 	fresh := &lazyViewer{caller: lazy.caller, viewer: read, held: lazy.held, snapshot: true}
 	prepared, err := fresh.forStore()

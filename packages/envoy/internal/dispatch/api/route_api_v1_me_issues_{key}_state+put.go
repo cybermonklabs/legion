@@ -18,6 +18,6 @@ var _ = declareRoute(routeDecl{
 	OAuthScopes: routeScopeSet{model.ScopePerson},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: userIssueState{}, Request: userIssueStateInput{},
-		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: userStateStaleError{}}},
+		Refusals: []routeAnswer{{Status: http.StatusNotFound, Body: errorBody{}}, {Status: http.StatusConflict, Body: userStateStaleError{}}},
 	},
 })

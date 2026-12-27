@@ -101,8 +101,6 @@ type importHolder struct {
 	hidden       bool
 }
 
-// resolveImportHolder finds the issue that already holds the GitHub reference repo#number under
-// either address, or nil. An issue the caller cannot read answers as hidden, with no key or project.
 func resolveImportHolder(ctx context.Context, q store.Queryer, external, repo, number string) (*importHolder, error) {
 	var holders []importHolder
 	read := func(q store.Queryer) error {

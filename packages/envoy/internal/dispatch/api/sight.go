@@ -104,7 +104,6 @@ func viewerHidesRows(ctx context.Context) bool {
 	return held && !viewerSeesEveryRow(viewer)
 }
 
-// priorityStatement is statement as the caller is sent it (refs.ReadPastHiddenParents).
 func priorityStatement(ctx context.Context, statement string) string {
 	if viewerHidesRows(ctx) {
 		return refs.ReadPastHiddenParents(statement)
@@ -248,8 +247,6 @@ func hiddenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[s
 	return hidden, nil
 }
 
-// withheldIssueKeys reports which of keys an answer omits: each one hidden from the caller, or
-// every one where that cannot be read.
 func withheldIssueKeys(ctx context.Context, q store.Queryer, keys []string) func(string) bool {
 	hidden, err := hiddenIssueKeys(ctx, q, keys)
 	if err != nil {
