@@ -32,4 +32,3 @@ export function cardText(content: unknown): string {
   }
   return texts.join("\n");
 }
-

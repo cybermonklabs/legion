@@ -7,7 +7,11 @@ import {
   DispatchServiceError,
 } from "@legion/envoy-client/dispatch-http";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
-import { type HostRecord, projectRecords, type RecordView } from "@legion/envoy-client/host/records";
+import {
+  type HostRecord,
+  projectRecords,
+  type RecordView,
+} from "@legion/envoy-client/host/records";
 import type { UserTurnRefusal } from "./accept-user-turn";
 import {
   acceptUnlessStopped,
@@ -71,13 +75,7 @@ function service(read: () => unknown, accept: () => unknown = () => undefined) {
 }
 
 const kindOf = async (delivery: ShownDelivery) =>
-  (
-    await readStopOutcome(
-      service(() => thread(delivery)).dispatch,
-      SESSION,
-      attempt
-    )
-  )?.kind;
+  (await readStopOutcome(service(() => thread(delivery)).dispatch, SESSION, attempt))?.kind;
 
 test("reads a withdrawal, and an attempt that this session failed, as a Stop's", async () => {
   expect(await kindOf({ withdrawn_at: AT })).toBe("withdrawn");
@@ -216,7 +214,11 @@ const person = (id = MESSAGE): HandledIdentity => ({
 });
 
 function completions(
-  ...saved: readonly { readonly outcome: StopOutcome; readonly age?: number; readonly id?: string }[]
+  ...saved: readonly {
+    readonly outcome: StopOutcome;
+    readonly age?: number;
+    readonly id?: string;
+  }[]
 ): RecordView {
   const view = projectRecords(
     binding,

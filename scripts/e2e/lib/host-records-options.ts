@@ -58,12 +58,41 @@ export const schedules: readonly Schedule[] = [
   { case: "event-restore", name: "database-restore", placement: ["local"] },
   { case: "rollback", name: "new-old-new", placement: ["pod"] },
 ];
-const relayCases = ["startup", "conformance", "handled", "outage", "upgrade", "lost-record", "follows", "origin", "stop", "expiry", "receipt-time", "event-restore", "all"];
-const podCases = ["conformance", "handled", "upgrade", "lost-record", "follows", "rollback", "receipt-time", "all"];
+const relayCases = [
+  "startup",
+  "conformance",
+  "handled",
+  "outage",
+  "upgrade",
+  "lost-record",
+  "follows",
+  "origin",
+  "stop",
+  "expiry",
+  "receipt-time",
+  "event-restore",
+  "all",
+];
+const podCases = [
+  "conformance",
+  "handled",
+  "upgrade",
+  "lost-record",
+  "follows",
+  "rollback",
+  "receipt-time",
+  "all",
+];
 
 export async function select(args: string[], placement: Placement): Promise<Selection> {
   const fields = new Map<string, string>();
-  const allowed = new Set(["--case", "--schedule", "--host", "--evidence-dir", placement === "pod" ? "--base-image" : "--base"]);
+  const allowed = new Set([
+    "--case",
+    "--schedule",
+    "--host",
+    "--evidence-dir",
+    placement === "pod" ? "--base-image" : "--base",
+  ]);
   for (let index = 0; index < args.length; index += 2) {
     const key = args[index]!;
     const value = args[index + 1];
@@ -73,24 +102,47 @@ export async function select(args: string[], placement: Placement): Promise<Sele
     fields.set(key, value);
   }
   const chosen = fields.get("--case") ?? "all";
-  if (!(placement === "pod" ? podCases : relayCases).includes(chosen)) throw new Refusal(`Unknown ${placement} case ${chosen}`);
+  if (!(placement === "pod" ? podCases : relayCases).includes(chosen))
+    throw new Refusal(`Unknown ${placement} case ${chosen}`);
   const host = fields.get("--host");
-  if (host !== undefined && !["pi", "claude", ...(placement === "local" ? ["codex"] : [])].includes(host)) throw new Refusal(`Unsupported ${placement} host ${host}`);
+  if (
+    host !== undefined &&
+    !["pi", "claude", ...(placement === "local" ? ["codex"] : [])].includes(host)
+  )
+    throw new Refusal(`Unsupported ${placement} host ${host}`);
   const base = fields.get("--base");
-  if (base !== undefined && !/^[0-9a-f]{40}$/.test(base)) throw new Refusal("--base requires an exact 40-character commit");
+  if (base !== undefined && !/^[0-9a-f]{40}$/.test(base))
+    throw new Refusal("--base requires an exact 40-character commit");
   const baseImage = fields.get("--base-image");
-  if (baseImage !== undefined && !/^\S+@sha256:[0-9a-f]{64}$/.test(baseImage)) throw new Refusal("--base-image requires an immutable image digest");
+  if (baseImage !== undefined && !/^\S+@sha256:[0-9a-f]{64}$/.test(baseImage))
+    throw new Refusal("--base-image requires an immutable image digest");
   const evidence = fields.get("--evidence-dir");
-  if (!evidence) throw new Refusal("--evidence-dir is required; use a new directory outside the checkout");
-  const selection: Selection = { placement, host: host as Host | undefined, case: chosen, schedule: fields.get("--schedule"), base, baseImage, evidence: resolve(evidence) };
+  if (!evidence)
+    throw new Refusal("--evidence-dir is required; use a new directory outside the checkout");
+  const selection: Selection = {
+    placement,
+    host: host as Host | undefined,
+    case: chosen,
+    schedule: fields.get("--schedule"),
+    base,
+    baseImage,
+    evidence: resolve(evidence),
+  };
   const selected = await selectedSchedules(selection);
-  if (selected.length === 0) throw new Refusal(`Case or schedule does not apply to ${placement}/${host ?? "all"}/${chosen}/${selection.schedule ?? "all"}`);
-  if (selected.some((item) => item.base) && !base) throw new Refusal(`${chosen} requires --base <exact commit>`);
-  if (selected.some((item) => item.case === "rollback") && !baseImage) throw new Refusal(`${chosen} requires --base-image <image@sha256:digest>`);
+  if (selected.length === 0)
+    throw new Refusal(
+      `Case or schedule does not apply to ${placement}/${host ?? "all"}/${chosen}/${selection.schedule ?? "all"}`
+    );
+  if (selected.some((item) => item.base) && !base)
+    throw new Refusal(`${chosen} requires --base <exact commit>`);
+  if (selected.some((item) => item.case === "rollback") && !baseImage)
+    throw new Refusal(`${chosen} requires --base-image <image@sha256:digest>`);
   return selection;
 }
 
-export async function selectedSchedules(selection: Selection): Promise<(Schedule & { host: Host })[]> {
+export async function selectedSchedules(
+  selection: Selection
+): Promise<(Schedule & { host: Host })[]> {
   const [{ piSchedules }, { codexSchedules }] = await Promise.all([
     import("./host-records-pi-schedules"),
     import("./host-records-codex-schedules"),
@@ -99,10 +151,15 @@ export async function selectedSchedules(selection: Selection): Promise<(Schedule
     ...schedules.map((item) => ({ ...item, host: "claude" as const })),
     ...piSchedules,
     ...codexSchedules,
-  ].filter((item) =>
-    (selection.host === undefined || item.host === selection.host) &&
-    item.placement.includes(selection.placement) &&
-    (selection.case === "all" || item.case === selection.case) &&
-    (selection.schedule === undefined || item.name === selection.schedule)
-  ).sort((left, right) => Number(left.case === "receipt-time") - Number(right.case === "receipt-time"));
+  ]
+    .filter(
+      (item) =>
+        (selection.host === undefined || item.host === selection.host) &&
+        item.placement.includes(selection.placement) &&
+        (selection.case === "all" || item.case === selection.case) &&
+        (selection.schedule === undefined || item.name === selection.schedule)
+    )
+    .sort(
+      (left, right) => Number(left.case === "receipt-time") - Number(right.case === "receipt-time")
+    );
 }

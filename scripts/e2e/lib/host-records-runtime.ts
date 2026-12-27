@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { appendFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from "node:fs";
+import { type ChildProcess, type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import {
+  appendFileSync,
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -12,7 +22,13 @@ export class Refusal extends Error {}
 export type Json = Record<string, any>;
 export function jsonl(raw: string): Json[] {
   const end = raw.lastIndexOf("\n");
-  return end < 0 ? [] : raw.slice(0, end).split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line));
+  return end < 0
+    ? []
+    : raw
+        .slice(0, end)
+        .split("\n")
+        .filter((line) => line.trim() !== "")
+        .map((line) => JSON.parse(line));
 }
 export async function* jsonlFile(path: string): AsyncGenerator<Json> {
   const decoder = new TextDecoder();
@@ -26,42 +42,82 @@ export async function* jsonlFile(path: string): AsyncGenerator<Json> {
     }
   }
 }
-export async function writeJsonlFile(path: string, rows: Iterable<unknown> | AsyncIterable<unknown>): Promise<void> {
-  async function* serialized(): AsyncGenerator<string> { for await (const row of rows) yield `${JSON.stringify(row)}\n`; }
+export async function writeJsonlFile(
+  path: string,
+  rows: Iterable<unknown> | AsyncIterable<unknown>
+): Promise<void> {
+  async function* serialized(): AsyncGenerator<string> {
+    for await (const row of rows) yield `${JSON.stringify(row)}\n`;
+  }
   await pipeline(Readable.from(serialized()), createWriteStream(path, { mode: 0o600 }));
 }
 export function present(path: string): string {
-  try { return readFileSync(path, "utf8"); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return ""; throw error; }
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
+  }
 }
-export function record(path: string, value: unknown): void { appendFileSync(path, `${JSON.stringify(value)}\n`); }
+export function record(path: string, value: unknown): void {
+  appendFileSync(path, `${JSON.stringify(value)}\n`);
+}
 export function text(value: unknown): string {
   if (typeof value === "string") return value;
-  return Array.isArray(value) ? value.map((part) => part?.type === "text" ? part.text : "").join("\n") : "";
+  return Array.isArray(value)
+    ? value.map((part) => (part?.type === "text" ? part.text : "")).join("\n")
+    : "";
 }
-const QUOTED_NOTE = /while your last request was already running, so you have not read (?:it|them) yet\./;
+const QUOTED_NOTE =
+  /while your last request was already running, so you have not read (?:it|them) yet\./;
 export function eligible(row: Json, session: string): boolean {
-  if (row.sessionId !== session || row.isSidechain === true || row.agentId !== undefined || row.isCompactSummary === true) return false;
+  if (
+    row.sessionId !== session ||
+    row.isSidechain === true ||
+    row.agentId !== undefined ||
+    row.isCompactSummary === true
+  )
+    return false;
   if (row.type === "attachment") return row.attachment?.type === "queued_command";
   if (row.type !== "user" || row.message?.role !== "user") return false;
   const plugin = row.origin?.kind === "plugin" && row.origin.name === "claude-envoy";
   if (row.isMeta === true ? !plugin : plugin && QUOTED_NOTE.test(rowText(row))) return false;
-  return !(Array.isArray(row.message.content) && row.message.content.some((part: Json) => part.type === "tool_result"));
+  return !(
+    Array.isArray(row.message.content) &&
+    row.message.content.some((part: Json) => part.type === "tool_result")
+  );
 }
 export function rowText(row: Json): string {
-  return row.type === "attachment" ? [text(row.attachment?.prompt), ...(row.rendered ?? []).map((part: Json) => text(part.content))].join("\n") : text(row.message?.content);
+  return row.type === "attachment"
+    ? [
+        text(row.attachment?.prompt),
+        ...(row.rendered ?? []).map((part: Json) => text(part.content)),
+      ].join("\n")
+    : text(row.message?.content);
 }
-export function matching(raw: string, session: string, marker: string): Json[] { return jsonl(raw).filter((row) => eligible(row, session) && rowText(row).includes(marker)); }
+export function matching(raw: string, session: string, marker: string): Json[] {
+  return jsonl(raw).filter((row) => eligible(row, session) && rowText(row).includes(marker));
+}
 const COMMAND_MS = 900_000;
-function tail(value: string, limit: number): string { return value.length > limit ? `...${value.slice(-limit)}` : value; }
+function tail(value: string, limit: number): string {
+  return value.length > limit ? `...${value.slice(-limit)}` : value;
+}
 function describe(observe: () => unknown): string {
-  try { const seen = observe(); return typeof seen === "string" ? seen : JSON.stringify(seen) ?? "nothing"; }
-  catch (error) { return `unreadable: ${String(error)}`; }
+  try {
+    const seen = observe();
+    return typeof seen === "string" ? seen : (JSON.stringify(seen) ?? "nothing");
+  } catch (error) {
+    return `unreadable: ${String(error)}`;
+  }
 }
 /** An operation that outlived its own deadline, with what was last seen of it. */
 export class DeadlineError extends Error {
   override readonly name = "DeadlineError";
-  constructor(operation: string, readonly ms: number, readonly observed: string) {
+  constructor(
+    operation: string,
+    readonly ms: number,
+    readonly observed: string
+  ) {
     super(`Timed out waiting for ${operation} (${ms} ms); last observed: ${observed}`);
   }
 }
@@ -72,21 +128,42 @@ async function expire<T>(work: Promise<T>, ms: number, failure: () => DeadlineEr
     console.error(`host-records wait expired: ${error.message}`);
     expired.reject(error);
   }, ms);
-  try { return await Promise.race([work, expired.promise]); } finally { clearTimeout(timer); }
+  try {
+    return await Promise.race([work, expired.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 /** Waits for work that cannot be cancelled. The caller ends whatever still runs after the deadline. */
-export function bounded<T>(operation: string, work: Promise<T>, ms: number, observe: () => unknown = () => "no answer"): Promise<T> {
+export function bounded<T>(
+  operation: string,
+  work: Promise<T>,
+  ms: number,
+  observe: () => unknown = () => "no answer"
+): Promise<T> {
   return expire(work, ms, () => new DeadlineError(operation, ms, describe(observe)));
 }
 /** Reads until a value comes. The deadline also ends a read that never returns. */
-export async function until<T>(what: string, read: () => T | undefined | Promise<T | undefined>, ms = 60_000, observe?: () => unknown): Promise<T> {
+export async function until<T>(
+  what: string,
+  read: () => T | undefined | Promise<T | undefined>,
+  ms = 60_000,
+  observe?: () => unknown
+): Promise<T> {
   const end = Date.now() + ms;
   let reads = 0;
-  const failure = (progress: string) => new DeadlineError(what, ms, observe === undefined ? progress : `${progress}; ${describe(observe)}`);
+  const failure = (progress: string) =>
+    new DeadlineError(
+      what,
+      ms,
+      observe === undefined ? progress : `${progress}; ${describe(observe)}`
+    );
   do {
     reads += 1;
     const started = Date.now();
-    const value = await expire((async () => read())(), Math.max(1, end - started), () => failure(`read ${reads} had not returned after ${Date.now() - started} ms`));
+    const value = await expire((async () => read())(), Math.max(1, end - started), () =>
+      failure(`read ${reads} had not returned after ${Date.now() - started} ms`)
+    );
     if (value !== undefined) return value;
     await Bun.sleep(50);
   } while (Date.now() < end);
@@ -97,24 +174,43 @@ export async function until<T>(what: string, read: () => T | undefined | Promise
 export function lines(stream: NodeJS.ReadableStream, receive: (row: string) => void): void {
   let pending = "";
   stream.setEncoding("utf8");
-  stream.on("data", (chunk: string) => { pending += chunk; for (let end = pending.indexOf("\n"); end >= 0; end = pending.indexOf("\n")) { const row = pending.slice(0, end); pending = pending.slice(end + 1); receive(row); } });
+  stream.on("data", (chunk: string) => {
+    pending += chunk;
+    for (let end = pending.indexOf("\n"); end >= 0; end = pending.indexOf("\n")) {
+      const row = pending.slice(0, end);
+      pending = pending.slice(end + 1);
+      receive(row);
+    }
+  });
 }
 type Member = { pid: number; parent: number; group: number; started: string };
 function runningMember(pid: number): Member | undefined {
   let raw: string;
-  try { raw = readFileSync(`/proc/${pid}/stat`, "utf8"); }
-  catch (error) { if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined; throw error; }
+  try {
+    raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+  } catch (error) {
+    if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+    throw error;
+  }
   const fields = raw.slice(raw.lastIndexOf(")") + 2).split(" ");
-  return fields[0] === "Z" || fields[0] === "X" ? undefined : { pid, parent: Number(fields[1]), group: Number(fields[2]), started: fields[19]! };
+  return fields[0] === "Z" || fields[0] === "X"
+    ? undefined
+    : { pid, parent: Number(fields[1]), group: Number(fields[2]), started: fields[19]! };
 }
 function send(pid: number, signal: "SIGSTOP" | "SIGKILL"): void {
-  try { process.kill(pid, signal); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+  try {
+    process.kill(pid, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
 }
 function stopTree(root: number): Member[] {
   const found = new Map<number, Member>();
-  for (let size = -1; size !== found.size;) {
+  for (let size = -1; size !== found.size; ) {
     size = found.size;
-    for (const each of readdirSync("/proc").filter((name) => /^\d+$/.test(name)).flatMap((name) => runningMember(Number(name)) ?? [])) {
+    for (const each of readdirSync("/proc")
+      .filter((name) => /^\d+$/.test(name))
+      .flatMap((name) => runningMember(Number(name)) ?? [])) {
       if (found.has(each.pid) || !(each.group === root || found.has(each.parent))) continue;
       found.set(each.pid, each);
       send(each.pid, "SIGSTOP");
@@ -124,15 +220,41 @@ function stopTree(root: number): Member[] {
 }
 async function killTree(root: number, evidence?: string): Promise<void> {
   const members = stopTree(root);
-  if (evidence !== undefined) record(evidence, { at: Date.now(), signal: "SIGKILL", processGroup: root, members: members.map(({ pid, started }) => ({ pid, started, exe: (() => { try { return readlinkSync(`/proc/${pid}/exe`); } catch { return "exited"; } })() })) });
+  if (evidence !== undefined)
+    record(evidence, {
+      at: Date.now(),
+      signal: "SIGKILL",
+      processGroup: root,
+      members: members.map(({ pid, started }) => ({
+        pid,
+        started,
+        exe: (() => {
+          try {
+            return readlinkSync(`/proc/${pid}/exe`);
+          } catch {
+            return "exited";
+          }
+        })(),
+      })),
+    });
   for (const { pid } of members) send(pid, "SIGKILL");
   const left = () => members.filter(({ pid, started }) => runningMember(pid)?.started === started);
-  await until(`every process of tree ${root} to end`, () => left().length === 0 ? true : undefined, 20_000, left);
+  await until(
+    `every process of tree ${root} to end`,
+    () => (left().length === 0 ? true : undefined),
+    20_000,
+    left
+  );
 }
-async function settleChild<T>(child: ChildProcess, ended: Promise<T>, observe: () => unknown): Promise<T> {
+async function settleChild<T>(
+  child: ChildProcess,
+  ended: Promise<T>,
+  observe: () => unknown
+): Promise<T> {
   const operation = `process ${child.pid} to exit and its output to close`;
-  try { return await bounded(operation, ended, 5_000, observe); }
-  catch (error) {
+  try {
+    return await bounded(operation, ended, 5_000, observe);
+  } catch (error) {
     if (!(error instanceof DeadlineError)) throw error;
     for (const stream of [child.stdin, child.stdout, child.stderr]) stream?.destroy();
     child.unref();
@@ -140,50 +262,109 @@ async function settleChild<T>(child: ChildProcess, ended: Promise<T>, observe: (
   }
 }
 /** Runs a command to its end, with `input` as its standard input. At the deadline it kills the command's whole process tree. */
-export async function command(argv: string[], cwd?: string, env: NodeJS.ProcessEnv = process.env, ms = COMMAND_MS, input = ""): Promise<string> {
-  const child = spawn(argv[0]!, argv.slice(1), { cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+export async function command(
+  argv: string[],
+  cwd?: string,
+  env: NodeJS.ProcessEnv = process.env,
+  ms = COMMAND_MS,
+  input = ""
+): Promise<string> {
+  const child = spawn(argv[0]!, argv.slice(1), {
+    cwd,
+    env,
+    detached: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
   child.stdin.on("error", () => {});
   child.stdin.end(input);
-  const out: Buffer[] = [], err: Buffer[] = [];
-  child.stdout.on("data", (bytes: Buffer) => { out.push(bytes); });
-  child.stderr.on("data", (bytes: Buffer) => { err.push(bytes); });
+  const out: Buffer[] = [],
+    err: Buffer[] = [];
+  child.stdout.on("data", (bytes: Buffer) => {
+    out.push(bytes);
+  });
+  child.stderr.on("data", (bytes: Buffer) => {
+    err.push(bytes);
+  });
   const ended = Promise.withResolvers<number | NodeJS.Signals | null>();
   child.once("error", ended.reject);
   child.once("close", (code, signal) => ended.resolve(code ?? signal));
   const operation = `command ${argv.join(" ").slice(0, 500)}`;
-  const seen = () => ({ pid: child.pid, exit: child.exitCode ?? child.signalCode ?? "still running", stdout: tail(Buffer.concat(out).toString("utf8"), 1_000), stderr: tail(Buffer.concat(err).toString("utf8"), 1_000) });
+  const seen = () => ({
+    pid: child.pid,
+    exit: child.exitCode ?? child.signalCode ?? "still running",
+    stdout: tail(Buffer.concat(out).toString("utf8"), 1_000),
+    stderr: tail(Buffer.concat(err).toString("utf8"), 1_000),
+  });
   let status: number | NodeJS.Signals | null;
-  try { status = await bounded(operation, ended.promise, ms, seen); }
-  catch (error) {
+  try {
+    status = await bounded(operation, ended.promise, ms, seen);
+  } catch (error) {
     if (!(error instanceof DeadlineError) || child.pid === undefined) throw error;
     const problems: string[] = [];
-    await killTree(child.pid).catch((problem: unknown) => { problems.push(String(problem)); });
-    await settleChild(child, ended.promise, seen).catch((problem: unknown) => { problems.push(String(problem)); });
-    throw problems.length === 0 ? error : new DeadlineError(operation, ms, `${error.observed}; cleanup: ${problems.join("; ")}`);
+    await killTree(child.pid).catch((problem: unknown) => {
+      problems.push(String(problem));
+    });
+    await settleChild(child, ended.promise, seen).catch((problem: unknown) => {
+      problems.push(String(problem));
+    });
+    throw problems.length === 0
+      ? error
+      : new DeadlineError(operation, ms, `${error.observed}; cleanup: ${problems.join("; ")}`);
   }
-  if (status !== 0) throw new Error(`${argv[0]} ${argv.slice(1).join(" ")} exited ${status}: ${Buffer.concat(err).toString("utf8")}`);
+  if (status !== 0)
+    throw new Error(
+      `${argv[0]} ${argv.slice(1).join(" ")} exited ${status}: ${Buffer.concat(err).toString("utf8")}`
+    );
   return Buffer.concat(out).toString("utf8");
 }
-export async function commandToFile(argv: string[], destination: string, env: NodeJS.ProcessEnv = process.env, ms = COMMAND_MS): Promise<void> {
-  const child = spawn(argv[0]!, argv.slice(1), { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+export async function commandToFile(
+  argv: string[],
+  destination: string,
+  env: NodeJS.ProcessEnv = process.env,
+  ms = COMMAND_MS
+): Promise<void> {
+  const child = spawn(argv[0]!, argv.slice(1), {
+    env,
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   let stderr = "";
-  child.stderr.on("data", (bytes: Buffer) => { stderr = tail(stderr + bytes.toString("utf8"), 1_000); });
+  child.stderr.on("data", (bytes: Buffer) => {
+    stderr = tail(stderr + bytes.toString("utf8"), 1_000);
+  });
   const ended = Promise.withResolvers<number | NodeJS.Signals | null>();
   child.once("error", ended.reject);
   child.once("close", (code, signal) => ended.resolve(code ?? signal));
   const copied = pipeline(child.stdout, createWriteStream(destination, { mode: 0o600 }));
-  const seen = () => ({ pid: child.pid, exit: child.exitCode ?? child.signalCode ?? "still running", destination, stderr });
+  const seen = () => ({
+    pid: child.pid,
+    exit: child.exitCode ?? child.signalCode ?? "still running",
+    destination,
+    stderr,
+  });
   try {
-    const [status] = await bounded(`streaming command ${argv.join(" ").slice(0, 500)}`, Promise.all([ended.promise, copied]), ms, seen);
+    const [status] = await bounded(
+      `streaming command ${argv.join(" ").slice(0, 500)}`,
+      Promise.all([ended.promise, copied]),
+      ms,
+      seen
+    );
     if (status !== 0) throw new Error(`${argv[0]} exited ${status}: ${stderr}`);
   } catch (error) {
     const cleanup: unknown[] = [];
     if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
-      await killTree(child.pid).catch((problem: unknown) => { cleanup.push(problem); });
+      await killTree(child.pid).catch((problem: unknown) => {
+        cleanup.push(problem);
+      });
     }
-    await settleChild(child, ended.promise, seen).catch((problem: unknown) => { cleanup.push(problem); });
-    await copied.catch((problem: unknown) => { cleanup.push(problem); });
-    if (cleanup.length > 0) throw new AggregateError([error, ...cleanup], "The streaming command and its cleanup failed");
+    await settleChild(child, ended.promise, seen).catch((problem: unknown) => {
+      cleanup.push(problem);
+    });
+    await copied.catch((problem: unknown) => {
+      cleanup.push(problem);
+    });
+    if (cleanup.length > 0)
+      throw new AggregateError([error, ...cleanup], "The streaming command and its cleanup failed");
     throw error;
   }
 }
@@ -191,28 +372,53 @@ export class Process {
   readonly child: ChildProcessWithoutNullStreams;
   readonly exited: Promise<number | null>;
   readonly rows: Json[] = [];
-  constructor(argv: string[], readonly dir: string, env: NodeJS.ProcessEnv, cwd?: string) {
+  constructor(
+    argv: string[],
+    readonly dir: string,
+    env: NodeJS.ProcessEnv,
+    cwd?: string
+  ) {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "argv.json"), JSON.stringify(argv));
-    this.child = spawn(argv[0]!, argv.slice(1), { cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+    this.child = spawn(argv[0]!, argv.slice(1), {
+      cwd,
+      env,
+      detached: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
     const ended = Promise.withResolvers<number | null>();
     this.child.once("error", ended.reject);
     this.child.once("close", ended.resolve);
     this.exited = ended.promise;
     this.child.stdout.on("data", (bytes) => appendFileSync(join(dir, "stdout.log"), bytes));
     this.child.stderr.on("data", (bytes) => appendFileSync(join(dir, "stderr.log"), bytes));
-    lines(this.child.stdout, (row) => { if (row.startsWith("{")) this.rows.push(JSON.parse(row)); });
+    lines(this.child.stdout, (row) => {
+      if (row.startsWith("{")) this.rows.push(JSON.parse(row));
+    });
   }
-  write(value: unknown): void { this.child.stdin.write(`${JSON.stringify(value)}\n`); }
+  write(value: unknown): void {
+    this.child.stdin.write(`${JSON.stringify(value)}\n`);
+  }
   observed(): Json {
-    return { pid: this.child.pid, exit: this.child.exitCode ?? this.child.signalCode ?? "still running", stdout: tail(present(join(this.dir, "stdout.log")), 1_000), stderr: tail(present(join(this.dir, "stderr.log")), 1_000) };
+    return {
+      pid: this.child.pid,
+      exit: this.child.exitCode ?? this.child.signalCode ?? "still running",
+      stdout: tail(present(join(this.dir, "stdout.log")), 1_000),
+      stderr: tail(present(join(this.dir, "stderr.log")), 1_000),
+    };
   }
   /** Waits for a process that was told to end, and lets go of output that something else still holds open. */
-  async settle(): Promise<void> { await settleChild(this.child, this.exited, () => this.observed()); }
+  async settle(): Promise<void> {
+    await settleChild(this.child, this.exited, () => this.observed());
+  }
   async kill(): Promise<void> {
     const pid = this.child.pid;
     assert(pid !== undefined, `The process of ${this.dir} never started`);
-    try { await killTree(pid, join(this.dir, "termination.jsonl")); } finally { await this.settle(); }
+    try {
+      await killTree(pid, join(this.dir, "termination.jsonl"));
+    } finally {
+      await this.settle();
+    }
   }
 }
 export async function socketCall(path: string, request: Json): Promise<Json> {
@@ -220,31 +426,79 @@ export async function socketCall(path: string, request: Json): Promise<Json> {
   const result = Promise.withResolvers<Json>();
   let last = "no line";
   socket.once("error", result.reject);
-  lines(socket, (line) => { last = tail(line, 1_000); try { const row = JSON.parse(line); if (row.id === request.id || row.requestId === request.requestId) result.resolve(row); } catch (error) { result.reject(error); } });
+  lines(socket, (line) => {
+    last = tail(line, 1_000);
+    try {
+      const row = JSON.parse(line);
+      if (row.id === request.id || row.requestId === request.requestId) result.resolve(row);
+    } catch (error) {
+      result.reject(error);
+    }
+  });
   socket.once("connect", () => socket.write(`${JSON.stringify(request)}\n`));
-  try { return await bounded(`socket request ${request.kind ?? request.operation} on ${path}`, result.promise, 30_000, () => ({ connecting: socket.connecting, last })); }
-  finally { socket.destroy(); }
+  try {
+    return await bounded(
+      `socket request ${request.kind ?? request.operation} on ${path}`,
+      result.promise,
+      30_000,
+      () => ({ connecting: socket.connecting, last })
+    );
+  } finally {
+    socket.destroy();
+  }
 }
 export function cleanEnvironment(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const inherited = Object.fromEntries(["HOME", "GOPATH", "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR", "npm_config_cache"].flatMap((name) => process.env[name] === undefined ? [] : [[name, process.env[name]]]));
+  const inherited = Object.fromEntries(
+    [
+      "HOME",
+      "GOPATH",
+      "GOCACHE",
+      "GOMODCACHE",
+      "BUN_INSTALL_CACHE_DIR",
+      "npm_config_cache",
+    ].flatMap((name) => (process.env[name] === undefined ? [] : [[name, process.env[name]]]))
+  );
   return { PATH: process.env.PATH, LANG: "C.UTF-8", ...inherited, ...extra };
 }
 export class Rpc {
   readonly replies = new Map<string, Json>();
   readonly pending = new Map<string, ReturnType<typeof Promise.withResolvers<Json>>>();
   private last: Json | undefined;
-  constructor(readonly socket: Socket, readonly evidence: string) {
-    lines(socket, (line) => { const row = JSON.parse(line); this.last = { type: row.type, id: row.id }; record(evidence, { at: Date.now(), direction: "in", ...row }); if (row.id) { this.replies.set(row.id, row); this.pending.get(row.id)?.resolve(row); } });
-    const fail = (error: Error) => { for (const pending of this.pending.values()) pending.reject(error); };
+  constructor(
+    readonly socket: Socket,
+    readonly evidence: string
+  ) {
+    lines(socket, (line) => {
+      const row = JSON.parse(line);
+      this.last = { type: row.type, id: row.id };
+      record(evidence, { at: Date.now(), direction: "in", ...row });
+      if (row.id) {
+        this.replies.set(row.id, row);
+        this.pending.get(row.id)?.resolve(row);
+      }
+    });
+    const fail = (error: Error) => {
+      for (const pending of this.pending.values()) pending.reject(error);
+    };
     socket.on("error", fail);
     socket.once("close", () => fail(new Error(`The launcher connection closed; see ${evidence}`)));
   }
   async call(row: Json): Promise<Json> {
-    assert(!this.socket.destroyed, `The launcher connection closed before ${row.type} ${row.id}; see ${this.evidence}`);
-    const result = Promise.withResolvers<Json>(); this.pending.set(row.id, result);
+    assert(
+      !this.socket.destroyed,
+      `The launcher connection closed before ${row.type} ${row.id}; see ${this.evidence}`
+    );
+    const result = Promise.withResolvers<Json>();
+    this.pending.set(row.id, result);
     record(this.evidence, { at: Date.now(), direction: "out", ...row });
     this.socket.write(`${JSON.stringify(row)}\n`);
-    try { return await bounded(`launcher RPC ${row.type} ${row.id}`, result.promise, 90_000, () => ({ lastFrame: this.last ?? "none", evidence: this.evidence })); }
-    finally { this.pending.delete(row.id); }
+    try {
+      return await bounded(`launcher RPC ${row.type} ${row.id}`, result.promise, 90_000, () => ({
+        lastFrame: this.last ?? "none",
+        evidence: this.evidence,
+      }));
+    } finally {
+      this.pending.delete(row.id);
+    }
   }
 }

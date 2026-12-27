@@ -17,10 +17,7 @@ import { until } from "@legion/test-fixtures/wait"
 import type { ModCallArguments, ModRowAttribution } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 import { claudeHostRecordsFile, createClaudeHostRecords } from "../src/claude-host-records"
-import {
-  createClaudeRecordRuntime,
-  type DeliveryRecords,
-} from "../src/claude-record-delivery"
+import { createClaudeRecordRuntime, type DeliveryRecords } from "../src/claude-record-delivery"
 import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeRowText } from "../src/claude-rows"
 import {
@@ -498,9 +495,7 @@ export async function claudeProcess(
   let relayed = 0
   const switchTo = async (next: string): Promise<void> => {
     await writeSessionHandoff(handoff, next)
-    await until(`the relay of ${next} to open`, () =>
-      nats.subscriptions.has(deliverSubject(next)),
-    )
+    await until(`the relay of ${next} to open`, () => nats.subscriptions.has(deliverSubject(next)))
   }
   const live = {
     ran,

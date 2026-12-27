@@ -9,22 +9,47 @@ import { type Json, Refusal, until } from "./host-records-runtime";
 const receiptEntry = "envoy-dispatch-command-receipt";
 const attemptEntry = "envoy-dispatch-handled-attempt";
 const deliveredEntry = "envoy-replay-delivered";
-const earlierEntries = [receiptEntry, attemptEntry, deliveredEntry, "envoy-dispatch-message-taken", "envoy-replay-state", "envoy-consumer-state", "envoy-stop-withdrawn"];
+const earlierEntries = [
+  receiptEntry,
+  attemptEntry,
+  deliveredEntry,
+  "envoy-dispatch-message-taken",
+  "envoy-replay-state",
+  "envoy-consumer-state",
+  "envoy-stop-withdrawn",
+];
 
 async function custom(host: PiHost, customType: string): Promise<Json[]> {
-  return piEntries(await host.journal()).filter((entry) => entry.type === "custom" && entry.customType === customType).map((entry) => entry.data);
+  return piEntries(await host.journal())
+    .filter((entry) => entry.type === "custom" && entry.customType === customType)
+    .map((entry) => entry.data);
 }
-async function startedByEarlierBuild(scenarios: PiScenarios, host: PiHost, mark: string): Promise<{ id: string; delivery: Json }> {
+async function startedByEarlierBuild(
+  scenarios: PiScenarios,
+  host: PiHost,
+  mark: string
+): Promise<{ id: string; delivery: Json }> {
   scenarios.model.hold(mark);
   const sent = await scenarios.personMail(host, scenarios.door.command(mark), "steer", mark);
-  await until("the earlier build to run the command", () => scenarios.door.ran(mark) === 1 ? true : undefined);
-  await until("the earlier build's started receipt", async () => (await custom(host, receiptEntry)).some((data) => data.message_id === sent.id && data.state === "shell-started") ? true : undefined);
+  await until("the earlier build to run the command", () =>
+    scenarios.door.ran(mark) === 1 ? true : undefined
+  );
+  await until("the earlier build's started receipt", async () =>
+    (await custom(host, receiptEntry)).some(
+      (data) => data.message_id === sent.id && data.state === "shell-started"
+    )
+      ? true
+      : undefined
+  );
   return sent;
 }
 
 /** The base commit's packed plugin writes all the state here, and the candidate then takes the session over. */
 export async function legacyTakeover(scenarios: PiScenarios, dir: string): Promise<void> {
-  if (!scenarios.rig.basePlugin) throw new Refusal("upgrade/legacy-takeover needs --base <40-hex commit>, whose pi-envoy host-records-pi-install.sh packs");
+  if (!scenarios.rig.basePlugin)
+    throw new Refusal(
+      "upgrade/legacy-takeover needs --base <40-hex commit>, whose pi-envoy host-records-pi-install.sh packs"
+    );
   await handledBefore(scenarios, dir);
   await queuedBefore(scenarios, join(dir, "queued-command"));
   await cardAlone(scenarios, join(dir, "card-alone"));
@@ -37,27 +62,49 @@ async function handledBefore(scenarios: PiScenarios, dir: string): Promise<void>
   await host.start(false, scenarios.rig.basePlugin);
   const topic = teamTopic("upgrade");
   await scenarios.follow(host, topic);
-  const cardWords = piTag("old-card"), personWords = piTag("old-person"), attemptWords = piTag("old-attempt-only");
+  const cardWords = piTag("old-card"),
+    personWords = piTag("old-person"),
+    attemptWords = piTag("old-attempt-only");
   const card = await scenarios.send(host, cardWords);
-  await scenarios.shown(host, cardWords); await relay.done(card);
+  await scenarios.shown(host, cardWords);
+  await relay.done(card);
   const person = await scenarios.personMail(host, personWords);
-  await scenarios.shown(host, personWords); await relay.done(person.delivery);
-  const answered = randomUUID(), started = randomUUID(), unseen = randomUUID();
-  const answeredCommand = await scenarios.personMail(host, door.command(answered), "steer", answered);
+  await scenarios.shown(host, personWords);
+  await relay.done(person.delivery);
+  const answered = randomUUID(),
+    started = randomUUID(),
+    unseen = randomUUID();
+  const answeredCommand = await scenarios.personMail(
+    host,
+    door.command(answered),
+    "steer",
+    answered
+  );
   await relay.done(answeredCommand.delivery);
   const startedCommand = await startedByEarlierBuild(scenarios, host, started);
   const busy = piTag("busy");
   model.hold(busy);
   await host.prompt(busy);
-  await until("the reply that holds the agent busy", () => door.requests(busy).length > 0 ? true : undefined);
+  await until("the reply that holds the agent busy", () =>
+    door.requests(busy).length > 0 ? true : undefined
+  );
   const attempt = await scenarios.personMail(host, attemptWords);
-  await until("the earlier build's attempt entry", async () => (await custom(host, attemptEntry)).some((data) => data.message_id === attempt.id) ? true : undefined);
+  await until("the earlier build's attempt entry", async () =>
+    (await custom(host, attemptEntry)).some((data) => data.message_id === attempt.id)
+      ? true
+      : undefined
+  );
   await host.capture("earlier-build-before-kill");
   let unseenCommand: Json = {};
   const backlog = piTag("old-follow-backlog");
   await scenarios.restart(host, async () => {
-    model.release(busy); model.release(started);
-    assert.equal((await scenarios.rows(host, attemptWords)).length, 0, "The earlier build saved the message that was to have an attempt only");
+    model.release(busy);
+    model.release(started);
+    assert.equal(
+      (await scenarios.rows(host, attemptWords)).length,
+      0,
+      "The earlier build saved the message that was to have an attempt only"
+    );
     unseenCommand = await relay.person(host.id, door.command(unseen));
     await relay.publish(host.id, backlog, {}, topic);
   });
@@ -66,21 +113,36 @@ async function handledBefore(scenarios: PiScenarios, dir: string): Promise<void>
   await scenarios.again(host, card, cardWords);
   await relay.done(await relay.deliverDirectly(host.id, person.delivery.data));
   await relay.done(await scenarios.laterAttempt(host, person.delivery, person.id, 2));
-  assert.equal((await scenarios.rows(host, personWords)).length, 1, "A person's message that the earlier build showed was shown again");
+  assert.equal(
+    (await scenarios.rows(host, personWords)).length,
+    1,
+    "A person's message that the earlier build showed was shown again"
+  );
   const [late] = await scenarios.shown(host, attemptWords);
   assert.equal(late!.card, true, "A message with an attempt and no line did not come as a card");
   await scenarios.toldNotKnown(host, startedCommand.id);
   await scenarios.toldNotKnown(host, unseenCommand.id);
   await relay.done(await relay.deliverDirectly(host.id, answeredCommand.delivery.data));
   await Bun.sleep(3_000);
-  assert.deepEqual([answered, started, unseen].map((mark) => door.ran(mark)), [1, 1, 0], "The upgrade ran a command from before it");
+  assert.deepEqual(
+    [answered, started, unseen].map((mark) => door.ran(mark)),
+    [1, 1, 0],
+    "The upgrade ran a command from before it"
+  );
 
-  const count = async (): Promise<number[]> => Promise.all(earlierEntries.map(async (type) => (await custom(host, type)).length));
+  const count = async (): Promise<number[]> =>
+    Promise.all(earlierEntries.map(async (type) => (await custom(host, type)).length));
   const before = await count();
   const fresh = piTag("after-upgrade");
   const next = await scenarios.send(host, fresh);
-  await scenarios.shown(host, fresh); await scenarios.committed(host, next); await relay.done(next);
-  assert.deepEqual(await count(), before, `The candidate still writes entries of the earlier build: ${earlierEntries.join(", ")}`);
+  await scenarios.shown(host, fresh);
+  await scenarios.committed(host, next);
+  await relay.done(next);
+  assert.deepEqual(
+    await count(),
+    before,
+    `The candidate still writes entries of the earlier build: ${earlierEntries.join(", ")}`
+  );
 }
 
 async function queuedBefore(scenarios: PiScenarios, dir: string): Promise<void> {
@@ -91,10 +153,19 @@ async function queuedBefore(scenarios: PiScenarios, dir: string): Promise<void> 
   const { id } = await startedByEarlierBuild(scenarios, host, mark);
   await scenarios.restart(host, async () => {
     model.release(mark);
-    host.truncateStopped((entry) => entry.type === "custom" && entry.customType === receiptEntry && entry.data.message_id === id && entry.data.state === "pending");
+    host.truncateStopped(
+      (entry) =>
+        entry.type === "custom" &&
+        entry.customType === receiptEntry &&
+        entry.data.message_id === id &&
+        entry.data.state === "pending"
+    );
     const [receipt, ...later] = await custom(host, receiptEntry);
     assert.equal(later.length, 0);
-    assert(Date.now() - receipt!.confirmed_at_ms < 60_000, "The queued command is older than the minute in which the earlier build would have run it");
+    assert(
+      Date.now() - receipt!.confirmed_at_ms < 60_000,
+      "The queued command is older than the minute in which the earlier build would have run it"
+    );
   });
   await scenarios.toldNotKnown(host, id);
   await Bun.sleep(3_000);
@@ -105,13 +176,22 @@ async function cardAlone(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay } = scenarios;
   const host = scenarios.pi(dir);
   await host.start(false, scenarios.rig.basePlugin);
-  const words = piTag("card-alone"), listed = piTag("listed-key-only");
+  const words = piTag("card-alone"),
+    listed = piTag("listed-key-only");
   const card = await scenarios.send(host, words);
-  await scenarios.shown(host, words); await relay.done(card);
-  const id = randomUUID(), key = `host-records-${id}`;
+  await scenarios.shown(host, words);
+  await relay.done(card);
+  const id = randomUUID(),
+    key = `host-records-${id}`;
   await scenarios.restart(host, async () => {
-    host.rewriteStopped((entry) => entry.type === "custom" && entry.customType === deliveredEntry ? { ...entry, customType: "host-records-removed" } : entry);
-    host.appendStopped([{ customType: deliveredEntry, data: { event_id: id, dedupe_key: key, at: Date.now() } }]);
+    host.rewriteStopped((entry) =>
+      entry.type === "custom" && entry.customType === deliveredEntry
+        ? { ...entry, customType: "host-records-removed" }
+        : entry
+    );
+    host.appendStopped([
+      { customType: deliveredEntry, data: { event_id: id, dedupe_key: key, at: Date.now() } },
+    ]);
   });
   await scenarios.again(host, card, words);
   await relay.publish(host.id, listed, { event_id: id, source_event_id: id, dedupe_key: key });
@@ -124,13 +204,21 @@ async function forgedBefore(scenarios: PiScenarios, dir: string): Promise<void> 
   await host.start(false, scenarios.rig.basePlugin);
   const issue = await relay.ensureIssue("OLDF", "Forged before the upgrade");
   await scenarios.follow(host, `notifications.dispatch.issue.${issue}.>`);
-  const [sequence] = await host.dispatchSql("select row_to_json(t) from (select last_value, is_called from public.events_id_seq) t");
+  const [sequence] = await host.dispatchSql(
+    "select row_to_json(t) from (select last_value, is_called from public.events_id_seq) t"
+  );
   const next = Number(sequence!.last_value) + (sequence!.is_called ? 1 : 0);
   const forged: string[] = [];
   for (let id = next; id < next + 20; id++) {
-    const words = piTag("forged"), event = `dispatch-${id}`;
+    const words = piTag("forged"),
+      event = `dispatch-${id}`;
     const floor = relay.deliveries.length;
-    await relay.publish(host.id, words, { event_id: event, source_event_id: String(id), dedupe_key: event, source_session: "unprivileged-session" });
+    await relay.publish(host.id, words, {
+      event_id: event,
+      source_event_id: String(id),
+      dedupe_key: event,
+      source_session: "unprivileged-session",
+    });
     await scenarios.shown(host, words);
     await relay.done(await relay.delivery(host.id, words, floor));
     forged.push(event);
@@ -141,7 +229,10 @@ async function forgedBefore(scenarios: PiScenarios, dir: string): Promise<void> 
   await relay.commentIssue(issue, genuine);
   const delivery = await relay.delivery(host.id, genuine, floor);
   const event = JSON.parse(delivery.data).event_id;
-  assert(forged.includes(event), `The Dispatch event ${event} is none of the ids seeded before the upgrade`);
+  assert(
+    forged.includes(event),
+    `The Dispatch event ${event} is none of the ids seeded before the upgrade`
+  );
   await scenarios.shown(host, genuine);
   await relay.done(delivery);
 }
@@ -149,24 +240,34 @@ async function forgedBefore(scenarios: PiScenarios, dir: string): Promise<void> 
 /** The candidate image, then the exact earlier image on a new pod and disk, then the candidate again. */
 export async function newOldNew(scenarios: PiScenarios, dir: string): Promise<void> {
   const { model, relay, door } = scenarios;
-  if (!scenarios.selection.baseImage) throw new Refusal("rollback/new-old-new needs --base-image <image@sha256:digest>");
+  if (!scenarios.selection.baseImage)
+    throw new Refusal("rollback/new-old-new needs --base-image <image@sha256:digest>");
   const host = scenarios.pi(dir);
   await host.start();
-  const firstTopic = teamTopic("rollback-new"), secondTopic = teamTopic("rollback-old");
+  const firstTopic = teamTopic("rollback-new"),
+    secondTopic = teamTopic("rollback-old");
   await scenarios.follow(host, firstTopic);
-  const newWords = piTag("rollback-new"), oldWords = piTag("rollback-old");
+  const newWords = piTag("rollback-new"),
+    oldWords = piTag("rollback-old");
   const first = await scenarios.send(host, newWords);
-  await scenarios.shown(host, newWords); await scenarios.committed(host, first); await relay.done(first);
+  await scenarios.shown(host, newWords);
+  await scenarios.committed(host, first);
+  await relay.done(first);
   await host.capture("candidate-before-rollback");
   await host.kill();
 
   const old = scenarios.pi(join(dir, "earlier-image"), {}, host.id);
   old.image = scenarios.selection.baseImage;
   await old.start(true);
-  assert.equal((await scenarios.rows(old, newWords)).length, 1, "The earlier image did not restore the session's messages");
+  assert.equal(
+    (await scenarios.rows(old, newWords)).length,
+    1,
+    "The earlier image did not restore the session's messages"
+  );
   await scenarios.follow(old, secondTopic);
   const second = await scenarios.send(old, oldWords);
-  await scenarios.shown(old, oldWords); await relay.done(second);
+  await scenarios.shown(old, oldWords);
+  await relay.done(second);
   const mark = randomUUID();
   const command = await startedByEarlierBuild(scenarios, old, mark);
   await old.capture("earlier-image-before-kill");

@@ -1,19 +1,68 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
-import { newRegistration, registeredProcess, type Rig } from "./host-records-host";
 import type { CodexModel } from "./host-records-codex-model";
-import { freeze, inspect, killOwned, owned, QueueWatch, type ProcessInfo } from "./host-records-codex-process";
-import { conversation, readRollouts, shownRows, turnEnded, type Rollout, type ShownRow } from "./host-records-codex-rollout";
+import {
+  freeze,
+  inspect,
+  killOwned,
+  owned,
+  type ProcessInfo,
+  QueueWatch,
+} from "./host-records-codex-process";
+import {
+  conversation,
+  type Rollout,
+  readRollouts,
+  type ShownRow,
+  shownRows,
+  turnEnded,
+} from "./host-records-codex-rollout";
+import { newRegistration, type Rig, registeredProcess } from "./host-records-host";
 import type { Relay } from "./host-records-relay-wire";
-import { cleanEnvironment, command, jsonl, present, Process, record, until, type Json } from "./host-records-runtime";
+import {
+  cleanEnvironment,
+  command,
+  type Json,
+  jsonl,
+  Process,
+  present,
+  record,
+  until,
+} from "./host-records-runtime";
 
 export type CodexMode = "shared" | "no-daemon" | "custom";
-export type CodexPack = { work: string; market: string; version: string; tarballSHA256: string; namesProofVariable: boolean };
-export type CodexInstall = { binary: string; version: string; sha256: string; head: CodexPack; base?: CodexPack };
-export type QueueExit = { code: number | null; signal: string | null; stdout: string; stderr: string };
+export type CodexPack = {
+  work: string;
+  market: string;
+  version: string;
+  tarballSHA256: string;
+  namesProofVariable: boolean;
+};
+export type CodexInstall = {
+  binary: string;
+  version: string;
+  sha256: string;
+  head: CodexPack;
+  base?: CodexPack;
+};
+export type QueueExit = {
+  code: number | null;
+  signal: string | null;
+  stdout: string;
+  stderr: string;
+};
 
 const INSTALLER = join(import.meta.dir, "host-records-codex-install.sh");
 const PANE = `
@@ -34,26 +83,50 @@ export async function prepareCodex(rig: Rig, baseCommit?: string): Promise<Codex
   const cliWork = join(root, "cli");
   const headWork = join(root, "head");
   const env = cleanEnvironment({ TMPDIR: process.env.TMPDIR });
-  if (!existsSync(join(cliWork, "cli.json"))) await command(["bash", INSTALLER, "cli", cliWork], rig.root, env);
-  if (!existsSync(join(headWork, "plugin.json"))) await command(["bash", INSTALLER, "pack", headWork, rig.root], rig.root, env);
-  const cli = JSON.parse(readFileSync(join(cliWork, "cli.json"), "utf8")) as { binary: string; version: string; sha256: string };
-  const head = { work: headWork, ...JSON.parse(readFileSync(join(headWork, "plugin.json"), "utf8")) } as CodexPack;
-  assert(head.namesProofVariable, "The packed head codex-envoy manifest does not name LEGION_HOST_RECORDS_PROOF_DIR");
+  if (!existsSync(join(cliWork, "cli.json")))
+    await command(["bash", INSTALLER, "cli", cliWork], rig.root, env);
+  if (!existsSync(join(headWork, "plugin.json")))
+    await command(["bash", INSTALLER, "pack", headWork, rig.root], rig.root, env);
+  const cli = JSON.parse(readFileSync(join(cliWork, "cli.json"), "utf8")) as {
+    binary: string;
+    version: string;
+    sha256: string;
+  };
+  const head = {
+    work: headWork,
+    ...JSON.parse(readFileSync(join(headWork, "plugin.json"), "utf8")),
+  } as CodexPack;
+  assert(
+    head.namesProofVariable,
+    "The packed head codex-envoy manifest does not name LEGION_HOST_RECORDS_PROOF_DIR"
+  );
   let base: CodexPack | undefined;
   if (baseCommit !== undefined) {
     const baseWork = join(root, "base");
     const tree = join(rig.work, "base-source");
-    assert(existsSync(tree), `Expected host-records-stack.sh to unpack --base ${baseCommit} at ${tree}`);
-    if (!existsSync(join(baseWork, "plugin.json"))) await command(["bash", INSTALLER, "pack", baseWork, tree], rig.root, env);
-    base = { work: baseWork, ...JSON.parse(readFileSync(join(baseWork, "plugin.json"), "utf8")) } as CodexPack;
+    assert(
+      existsSync(tree),
+      `Expected host-records-stack.sh to unpack --base ${baseCommit} at ${tree}`
+    );
+    if (!existsSync(join(baseWork, "plugin.json")))
+      await command(["bash", INSTALLER, "pack", baseWork, tree], rig.root, env);
+    base = {
+      work: baseWork,
+      ...JSON.parse(readFileSync(join(baseWork, "plugin.json"), "utf8")),
+    } as CodexPack;
   }
   return { ...cli, head, ...(base === undefined ? {} : { base }) };
 }
 
 function cacheDirectory(): string {
   const cache = process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
-  const temporary = ["/tmp", process.env.TMPDIR].filter((path) => path).some((path) => `${cache}${sep}`.startsWith(`${path!.replace(/\/+$/, "")}${sep}`));
-  assert(!temporary, `${cache} is under a temporary directory, where Codex makes no helper links: set XDG_CACHE_HOME outside it`);
+  const temporary = ["/tmp", process.env.TMPDIR]
+    .filter((path) => path)
+    .some((path) => `${cache}${sep}`.startsWith(`${path!.replace(/\/+$/, "")}${sep}`));
+  assert(
+    !temporary,
+    `${cache} is under a temporary directory, where Codex makes no helper links: set XDG_CACHE_HOME outside it`
+  );
   mkdirSync(cache, { recursive: true, mode: 0o700 });
   return cache;
 }
@@ -81,7 +154,7 @@ export class CodexHost {
     readonly dir: string,
     readonly mode: CodexMode = "no-daemon",
     readonly parent?: CodexHost,
-    readonly natsUrl: string = relay.rig.nats,
+    readonly natsUrl: string = relay.rig.nats
   ) {
     this.rig = relay.rig;
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -93,11 +166,21 @@ export class CodexHost {
     if (parent !== undefined) this.market = parent.market;
     else this.prepareHome();
   }
-  get codexHome(): string { return join(this.root, "c"); }
-  get home(): string { return join(this.root, "h"); }
-  get cwd(): string { return join(this.root, "w"); }
-  get tmp(): string { return join(this.root, "t"); }
-  get proofDir(): string { return join(this.root, "p"); }
+  get codexHome(): string {
+    return join(this.root, "c");
+  }
+  get home(): string {
+    return join(this.root, "h");
+  }
+  get cwd(): string {
+    return join(this.root, "w");
+  }
+  get tmp(): string {
+    return join(this.root, "t");
+  }
+  get proofDir(): string {
+    return join(this.root, "p");
+  }
   get stateDir(): string {
     assert(this.market !== "", "Plugin marketplace name is not known before install");
     return join(this.codexHome, "plugins", "data", `codex-envoy-${this.market}`);
@@ -107,38 +190,60 @@ export class CodexHost {
     return join(this.stateDir, "codex-host-records", `${this.id}.jsonl`);
   }
   private prepareHome(): void {
-    for (const directory of [this.codexHome, join(this.codexHome, "app-server-daemon"), this.home, join(this.home, ".config", "legion"), this.cwd, this.tmp, this.proofDir]) {
+    for (const directory of [
+      this.codexHome,
+      join(this.codexHome, "app-server-daemon"),
+      this.home,
+      join(this.home, ".config", "legion"),
+      this.cwd,
+      this.tmp,
+      this.proofDir,
+    ]) {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
     }
-    writeFileSync(join(this.codexHome, "app-server-daemon", "settings.json"), JSON.stringify({ updater: { autoUpdateEnabled: false } }), { mode: 0o600 });
-    writeFileSync(join(this.codexHome, "config.toml"), [
-      'model = "standin-model"',
-      'model_provider = "standin"',
-      'approval_policy = "never"',
-      'sandbox_mode = "danger-full-access"',
-      "check_for_update_on_startup = false",
-      "[analytics]",
-      "enabled = false",
-      "[model_providers.standin]",
-      'name = "standin"',
-      `base_url = ${JSON.stringify(this.model.url)}`,
-      'wire_api = "responses"',
-      "requires_openai_auth = false",
-      "request_max_retries = 0",
-      "stream_max_retries = 0",
-      `[projects.${JSON.stringify(this.cwd)}]`,
-      'trust_level = "trusted"',
-      "[tui]",
-      "screen_reader_detection_done = true",
-      "",
-    ].join("\n"), { mode: 0o600 });
-    writeFileSync(join(this.home, ".config", "legion", "envoy.json"), JSON.stringify({
-      envoy: { enabled: true, url: this.rig.listener, natsUrls: [this.natsUrl] },
-      dispatch: { enabled: true, serverUrl: this.rig.dispatch },
-    }), { mode: 0o600 });
+    writeFileSync(
+      join(this.codexHome, "app-server-daemon", "settings.json"),
+      JSON.stringify({ updater: { autoUpdateEnabled: false } }),
+      { mode: 0o600 }
+    );
+    writeFileSync(
+      join(this.codexHome, "config.toml"),
+      [
+        'model = "standin-model"',
+        'model_provider = "standin"',
+        'approval_policy = "never"',
+        'sandbox_mode = "danger-full-access"',
+        "check_for_update_on_startup = false",
+        "[analytics]",
+        "enabled = false",
+        "[model_providers.standin]",
+        'name = "standin"',
+        `base_url = ${JSON.stringify(this.model.url)}`,
+        'wire_api = "responses"',
+        "requires_openai_auth = false",
+        "request_max_retries = 0",
+        "stream_max_retries = 0",
+        `[projects.${JSON.stringify(this.cwd)}]`,
+        'trust_level = "trusted"',
+        "[tui]",
+        "screen_reader_detection_done = true",
+        "",
+      ].join("\n"),
+      { mode: 0o600 }
+    );
+    writeFileSync(
+      join(this.home, ".config", "legion", "envoy.json"),
+      JSON.stringify({
+        envoy: { enabled: true, url: this.rig.listener, natsUrls: [this.natsUrl] },
+        dispatch: { enabled: true, serverUrl: this.rig.dispatch },
+      }),
+      { mode: 0o600 }
+    );
     writeFileSync(this.machineTokenFile, "host-records-proof-placeholder", { mode: 0o600 });
   }
-  private get machineTokenFile(): string { return join(this.home, "machine-token"); }
+  private get machineTokenFile(): string {
+    return join(this.home, "machine-token");
+  }
   env(): NodeJS.ProcessEnv {
     assert(this.rig.accessBroker, "The stack started no secrets broker for Codex");
     return {
@@ -164,39 +269,72 @@ export class CodexHost {
   }
   /** Installs or replaces the packed plugin through `codex plugin`, then trusts its hooks through Codex's own RPC. */
   async installPlugin(pack: CodexPack, step: "first" | "upgrade"): Promise<void> {
-    await command(["bash", INSTALLER, "plugin", pack.work, this.root, this.install.binary, step], this.rig.root, cleanEnvironment({ TMPDIR: this.tmp }));
+    await command(
+      ["bash", INSTALLER, "plugin", pack.work, this.root, this.install.binary, step],
+      this.rig.root,
+      cleanEnvironment({ TMPDIR: this.tmp })
+    );
     this.market = pack.market;
     await this.trustHooks();
   }
   private async trustHooks(): Promise<void> {
-    const server = new Process([this.install.binary, "app-server", "--stdio"], join(this.dir, `trust-${Date.now()}`), this.env(), this.cwd);
+    const server = new Process(
+      [this.install.binary, "app-server", "--stdio"],
+      join(this.dir, `trust-${Date.now()}`),
+      this.env(),
+      this.cwd
+    );
     const replies = new Map<number, Json>();
     let nextId = 0;
     const call = async (method: string, params: Json): Promise<Json> => {
       const id = ++nextId;
       server.write({ jsonrpc: "2.0", id, method, params });
-      const reply = await until(`app-server ${method}`, () => {
-        for (const row of server.rows) if (typeof row.id === "number") replies.set(row.id, row);
-        if (server.child.exitCode !== null && !replies.has(id)) throw new Error(`app-server exited ${server.child.exitCode} during ${method}`);
-        return replies.get(id);
-      }, 30_000);
+      const reply = await until(
+        `app-server ${method}`,
+        () => {
+          for (const row of server.rows) if (typeof row.id === "number") replies.set(row.id, row);
+          if (server.child.exitCode !== null && !replies.has(id))
+            throw new Error(`app-server exited ${server.child.exitCode} during ${method}`);
+          return replies.get(id);
+        },
+        30_000
+      );
       assert(!reply.error, `app-server ${method}: ${JSON.stringify(reply.error)}`);
       return reply.result;
     };
     try {
-      await call("initialize", { clientInfo: { name: "host-records-proof", version: "1" }, capabilities: { experimentalApi: true } });
+      await call("initialize", {
+        clientInfo: { name: "host-records-proof", version: "1" },
+        capabilities: { experimentalApi: true },
+      });
       server.write({ jsonrpc: "2.0", method: "initialized" });
-      const list = async (): Promise<Json[]> => (await call("hooks/list", { cwds: [this.cwd] })).data.flatMap((entry: Json) => entry.hooks).filter((hook: Json) => hook.pluginId?.includes("codex-envoy"));
+      const list = async (): Promise<Json[]> =>
+        (await call("hooks/list", { cwds: [this.cwd] })).data
+          .flatMap((entry: Json) => entry.hooks)
+          .filter((hook: Json) => hook.pluginId?.includes("codex-envoy"));
       const pluginHooks = await list();
-      assert(pluginHooks.length >= 3, `Codex discovered ${pluginHooks.length} codex-envoy hooks, expected at least 3`);
+      assert(
+        pluginHooks.length >= 3,
+        `Codex discovered ${pluginHooks.length} codex-envoy hooks, expected at least 3`
+      );
       await call("config/batchWrite", {
-        edits: pluginHooks.map((hook) => ({ keyPath: `hooks.state.${JSON.stringify(hook.key)}.trusted_hash`, value: hook.currentHash, mergeStrategy: "upsert" })),
+        edits: pluginHooks.map((hook) => ({
+          keyPath: `hooks.state.${JSON.stringify(hook.key)}.trusted_hash`,
+          value: hook.currentHash,
+          mergeStrategy: "upsert",
+        })),
       });
       const after = await list();
-      assert(after.every((hook) => hook.trustStatus === "trusted"), `Codex did not trust every codex-envoy hook: ${JSON.stringify(after)}`);
+      assert(
+        after.every((hook) => hook.trustStatus === "trusted"),
+        `Codex did not trust every codex-envoy hook: ${JSON.stringify(after)}`
+      );
     } finally {
       server.child.stdin.end();
-      const ended = await Promise.race([server.exited, Bun.sleep(5_000).then(() => "still-running" as const)]);
+      const ended = await Promise.race([
+        server.exited,
+        Bun.sleep(5_000).then(() => "still-running" as const),
+      ]);
       if (ended === "still-running") await server.kill();
     }
   }
@@ -210,7 +348,11 @@ export class CodexHost {
     await this.runTmux(["send-keys", "-t", "codex", ...keys]);
   }
   private async composerText(): Promise<string | undefined> {
-    const [cursor, row] = (await this.runTmux(["display-message", "-p", "-t", "codex", "#{cursor_flag} #{cursor_y}"])).trim().split(" ");
+    const [cursor, row] = (
+      await this.runTmux(["display-message", "-p", "-t", "codex", "#{cursor_flag} #{cursor_y}"])
+    )
+      .trim()
+      .split(" ");
     if (cursor !== "1" || row === undefined) return undefined;
     const line = await this.runTmux(["capture-pane", "-p", "-t", "codex", "-S", row, "-E", row]);
     const match = /^(?:.*│)?[ \t]*›(?:[ \t](.*))?$/.exec(line.trimEnd());
@@ -219,35 +361,92 @@ export class CodexHost {
   private async waitForComposer(): Promise<void> {
     let answeredModel = false;
     let last = "";
-    await until("the real Codex terminal prompt", async () => {
-      const dead = (await this.runTmux(["display-message", "-p", "-t", "codex", "#{pane_dead} #{pane_dead_status}"])).trim();
-      last = await this.screen();
-      if (dead.startsWith("1")) throw new Error(`Codex exited before its prompt (${dead}):\n${last}`);
-      if (last.includes("Use existing model") && !answeredModel) {
-        const line = last.split("\n").find((entry) => entry.includes("Use existing model"));
-        const choice = /(\d+)\./.exec(line ?? "")?.[1] ?? "2";
-        await this.sendKeys(choice);
-        answeredModel = true;
-        return undefined;
-      }
-      return last.includes("Ask Codex") && !/model:\s+loading/.test(last) ? true : undefined;
-    }, 90_000).catch((error) => { throw new Error(`${error instanceof Error ? error.message : error}\nScreen:\n${last}`); });
+    await until(
+      "the real Codex terminal prompt",
+      async () => {
+        const dead = (
+          await this.runTmux([
+            "display-message",
+            "-p",
+            "-t",
+            "codex",
+            "#{pane_dead} #{pane_dead_status}",
+          ])
+        ).trim();
+        last = await this.screen();
+        if (dead.startsWith("1"))
+          throw new Error(`Codex exited before its prompt (${dead}):\n${last}`);
+        if (last.includes("Use existing model") && !answeredModel) {
+          const line = last.split("\n").find((entry) => entry.includes("Use existing model"));
+          const choice = /(\d+)\./.exec(line ?? "")?.[1] ?? "2";
+          await this.sendKeys(choice);
+          answeredModel = true;
+          return undefined;
+        }
+        return last.includes("Ask Codex") && !/model:\s+loading/.test(last) ? true : undefined;
+      },
+      90_000
+    ).catch((error) => {
+      throw new Error(`${error instanceof Error ? error.message : error}\nScreen:\n${last}`);
+    });
   }
   private async launchTerminal(args: string[]): Promise<void> {
     this.generation += 1;
     if (this.mode === "custom") {
       this.remoteSocket = join(this.root, `ep-${this.generation}.sock`);
       rmSync(this.remoteSocket, { force: true });
-      this.appServer = new Process([this.install.binary, "app-server", "--listen", `unix://${this.remoteSocket}`], join(this.dir, `app-server-${this.generation}`), this.env(), this.cwd);
-      await until(`custom Codex endpoint ${this.remoteSocket}`, () => {
-        if (this.appServer!.child.exitCode !== null) throw new Error(`Custom Codex app-server exited ${this.appServer!.child.exitCode}`);
-        return existsSync(this.remoteSocket!) ? true : undefined;
-      }, 30_000);
+      this.appServer = new Process(
+        [this.install.binary, "app-server", "--listen", `unix://${this.remoteSocket}`],
+        join(this.dir, `app-server-${this.generation}`),
+        this.env(),
+        this.cwd
+      );
+      await until(
+        `custom Codex endpoint ${this.remoteSocket}`,
+        () => {
+          if (this.appServer!.child.exitCode !== null)
+            throw new Error(`Custom Codex app-server exited ${this.appServer!.child.exitCode}`);
+          return existsSync(this.remoteSocket!) ? true : undefined;
+        },
+        30_000
+      );
     }
-    const modeArgs = this.mode === "no-daemon" ? ["--no-daemon"] : this.mode === "custom" ? ["--remote", `unix://${this.remoteSocket}`] : [];
+    const modeArgs =
+      this.mode === "no-daemon"
+        ? ["--no-daemon"]
+        : this.mode === "custom"
+          ? ["--remote", `unix://${this.remoteSocket}`]
+          : [];
     const argv = [this.install.binary, ...args, ...modeArgs];
-    writeFileSync(join(this.dir, `launch-${this.generation}-argv.json`), JSON.stringify({ mode: this.mode, argv }, null, 2));
-    await command(["tmux", "-S", this.tmux, "-f", "/dev/null", "new-session", "-d", "-s", "codex", "-x", "200", "-y", "50", "-c", this.cwd, "python3", "-c", PANE, ...argv], this.cwd, this.env());
+    writeFileSync(
+      join(this.dir, `launch-${this.generation}-argv.json`),
+      JSON.stringify({ mode: this.mode, argv }, null, 2)
+    );
+    await command(
+      [
+        "tmux",
+        "-S",
+        this.tmux,
+        "-f",
+        "/dev/null",
+        "new-session",
+        "-d",
+        "-s",
+        "codex",
+        "-x",
+        "200",
+        "-y",
+        "50",
+        "-c",
+        this.cwd,
+        "python3",
+        "-c",
+        PANE,
+        ...argv,
+      ],
+      this.cwd,
+      this.env()
+    );
     await this.runTmux(["set-option", "-w", "-t", "codex", "remain-on-exit", "on"]);
     this.active = true;
     this.group.add(this);
@@ -273,10 +472,14 @@ export class CodexHost {
   /** Codex reads its own history before the first prompt, and the plugin reads it after, so `between` can change it for the plugin alone. */
   async resume(waitForRegistration = true, between?: () => void): Promise<void> {
     assert(this.id !== "", "Cannot resume before a thread id exists");
-    const ended = waitForRegistration ? await registeredProcess(this.rig.listener, this.id) : undefined;
+    const ended = waitForRegistration
+      ? await registeredProcess(this.rig.listener, this.id)
+      : undefined;
     await this.launchTerminal(["resume", this.id]);
     if (between !== undefined) {
-      await until("the resumed conversation on the terminal", async () => (await this.screen()).includes("HOST-RECORDS-MODEL-ACK") ? true : undefined);
+      await until("the resumed conversation on the terminal", async () =>
+        (await this.screen()).includes("HOST-RECORDS-MODEL-ACK") ? true : undefined
+      );
       between();
     }
     const marker = `HOST-RECORDS-CODEX-RESUME-${this.generation}-${randomUUID().slice(0, 8)}`;
@@ -286,46 +489,113 @@ export class CodexHost {
   private async begin(known: ReadonlySet<string>, waitForRegistration: boolean): Promise<void> {
     const marker = `HOST-RECORDS-CODEX-START-${this.generation}-${randomUUID().slice(0, 8)}`;
     await this.type(marker);
-    const rollout = await until("the new Codex thread rollout", () =>
-      readRollouts(this.codexHome).find((each) => !known.has(each.thread) && each.meta.thread_source !== "thread_title" && shownRows([each], marker).length > 0),
-    90_000);
+    const rollout = await until(
+      "the new Codex thread rollout",
+      () =>
+        readRollouts(this.codexHome).find(
+          (each) =>
+            !known.has(each.thread) &&
+            each.meta.thread_source !== "thread_title" &&
+            shownRows([each], marker).length > 0
+        ),
+      90_000
+    );
     this.id = rollout.thread;
-    await until("the first turn to complete", () => turnEnded(this.rollouts(), this.id) ? true : undefined, 60_000);
+    await until(
+      "the first turn to complete",
+      () => (turnEnded(this.rollouts(), this.id) ? true : undefined),
+      60_000
+    );
     if (waitForRegistration) await this.awaitRegistered();
   }
   async awaitRegistered(ended?: string): Promise<void> {
-    await newRegistration(this.rig.listener, this.id, ended, `Codex plugin registration for ${this.id}`, 90_000);
-    const plugin = await until(`the live plugin server for ${this.id}`, () => this.pluginProcesses()[0], 30_000);
+    await newRegistration(
+      this.rig.listener,
+      this.id,
+      ended,
+      `Codex plugin registration for ${this.id}`,
+      90_000
+    );
+    const plugin = await until(
+      `the live plugin server for ${this.id}`,
+      () => this.pluginProcesses()[0],
+      30_000
+    );
     const engine = inspect(plugin.parent);
     assert(engine, `The Codex process ${plugin.parent} of the plugin ended`);
-    const served: CodexMode = !engine.argv.includes("app-server") ? "no-daemon" : engine.argv.includes(`unix://${this.remoteSocket}`) ? "custom" : "shared";
-    const sha256 = new Bun.CryptoHasher("sha256").update(readFileSync(`/proc/${engine.pid}/exe`)).digest("hex");
-    record(join(this.dir, "served-by.jsonl"), { at: Date.now(), generation: this.generation, thread: this.id, mode: served, engine: { pid: engine.pid, exe: engine.exe, sha256, argv: engine.argv } });
-    assert.equal(served, this.mode, `Codex served the thread in another mode: ${engine.argv.join(" ")}`);
+    const served: CodexMode = !engine.argv.includes("app-server")
+      ? "no-daemon"
+      : engine.argv.includes(`unix://${this.remoteSocket}`)
+        ? "custom"
+        : "shared";
+    const sha256 = new Bun.CryptoHasher("sha256")
+      .update(readFileSync(`/proc/${engine.pid}/exe`))
+      .digest("hex");
+    record(join(this.dir, "served-by.jsonl"), {
+      at: Date.now(),
+      generation: this.generation,
+      thread: this.id,
+      mode: served,
+      engine: { pid: engine.pid, exe: engine.exe, sha256, argv: engine.argv },
+    });
+    assert.equal(
+      served,
+      this.mode,
+      `Codex served the thread in another mode: ${engine.argv.join(" ")}`
+    );
     assert.equal(sha256, this.install.sha256, "The Codex process is not the pinned binary");
     await this.requireBrokerAuth();
   }
   private async requireBrokerAuth(): Promise<void> {
     assert(this.rig.natsMonitor, "The stack started no NATS auth service for Codex");
     const user = `session/${this.id}`;
-    const connection = await until(`NATS to admit ${user}`, async () => {
-      const answer = await fetch(`${this.rig.natsMonitor}/connz?auth=true&limit=1024`, { signal: AbortSignal.timeout(5_000) });
-      assert(answer.ok, `The NATS monitor answered ${answer.status}`);
-      return ((await answer.json()) as Json).connections?.find((each: Json) => each.authorized_user === user);
-    }, 60_000);
-    const sessions = await this.relay.connection.jetstream().views.kv("envoy_sessions", { bindOnly: true });
-    const registration = await until(`the listener to record the broker token of ${this.id}`, async () => {
-      const entry = await sessions.get(this.id);
-      const stored = entry?.operation === "PUT" ? entry.json<Json>() : undefined;
-      return stored?.broker_token === true ? stored : undefined;
-    }, 60_000);
-    record(join(this.dir, "broker-auth.jsonl"), { at: Date.now(), generation: this.generation, thread: this.id, nats: { user, client: connection.name, since: connection.start }, listener: { brokerToken: registration.broker_token, projects: registration.projects } });
+    const connection = await until(
+      `NATS to admit ${user}`,
+      async () => {
+        const answer = await fetch(`${this.rig.natsMonitor}/connz?auth=true&limit=1024`, {
+          signal: AbortSignal.timeout(5_000),
+        });
+        assert(answer.ok, `The NATS monitor answered ${answer.status}`);
+        return ((await answer.json()) as Json).connections?.find(
+          (each: Json) => each.authorized_user === user
+        );
+      },
+      60_000
+    );
+    const sessions = await this.relay.connection
+      .jetstream()
+      .views.kv("envoy_sessions", { bindOnly: true });
+    const registration = await until(
+      `the listener to record the broker token of ${this.id}`,
+      async () => {
+        const entry = await sessions.get(this.id);
+        const stored = entry?.operation === "PUT" ? entry.json<Json>() : undefined;
+        return stored?.broker_token === true ? stored : undefined;
+      },
+      60_000
+    );
+    record(join(this.dir, "broker-auth.jsonl"), {
+      at: Date.now(),
+      generation: this.generation,
+      thread: this.id,
+      nats: { user, client: connection.name, since: connection.start },
+      listener: { brokerToken: registration.broker_token, projects: registration.projects },
+    });
   }
   async prompt(words: string, waitTurnEnd = true): Promise<void> {
     const before = shownRows(this.rollouts(), words).length;
     await this.type(words);
-    await until(`typed prompt ${words}`, () => shownRows(this.rollouts(), words).length > before ? true : undefined, 60_000);
-    if (waitTurnEnd) await until(`turn end after ${words}`, () => turnEnded(this.rollouts(), this.id) ? true : undefined, 60_000);
+    await until(
+      `typed prompt ${words}`,
+      () => (shownRows(this.rollouts(), words).length > before ? true : undefined),
+      60_000
+    );
+    if (waitTurnEnd)
+      await until(
+        `turn end after ${words}`,
+        () => (turnEnded(this.rollouts(), this.id) ? true : undefined),
+        60_000
+      );
   }
   /** Starts a fresh conversation id in the same terminal through `/new`. */
   async newSession(): Promise<string> {
@@ -339,10 +609,18 @@ export class CodexHost {
   }
   /** Runs real terminal `/compact` and waits for the `compacted` row in the newest rollout. */
   async compact(): Promise<void> {
-    const count = () => this.rollouts().reduce((sum, rollout) => sum + rollout.rows.filter(({ row }) => row.type === "compacted").length, 0);
+    const count = () =>
+      this.rollouts().reduce(
+        (sum, rollout) => sum + rollout.rows.filter(({ row }) => row.type === "compacted").length,
+        0
+      );
     const before = count();
     await this.type("/compact");
-    await until("a real Codex compacted rollout row", () => count() > before ? true : undefined, 60_000);
+    await until(
+      "a real Codex compacted rollout row",
+      () => (count() > before ? true : undefined),
+      60_000
+    );
     await this.idle();
   }
   /** Goes back in the terminal to the user message that holds `anchor`, and sends `words` in its place. */
@@ -354,30 +632,69 @@ export class CodexHost {
     let screen = "";
     for (let tries = 1; ; tries++) {
       await this.sendKeys("Escape");
-      const offered = await until("Codex to offer its earlier messages", async () => {
-        screen = await this.screen();
-        return /esc again to edit/i.test(screen) ? true : undefined;
-      }, 2_000).catch(() => false);
+      const offered = await until(
+        "Codex to offer its earlier messages",
+        async () => {
+          screen = await this.screen();
+          return /esc again to edit/i.test(screen) ? true : undefined;
+        },
+        2_000
+      ).catch(() => false);
       if (offered) break;
       assert(tries < 4, `Codex did not offer its earlier messages:\n${screen}`);
     }
     await this.sendKeys("Escape");
     await Bun.sleep(1_500);
-    for (let newer = history.length - 1 - at; newer > 0; newer--) { await this.sendKeys("Left"); await Bun.sleep(400); }
+    for (let newer = history.length - 1 - at; newer > 0; newer--) {
+      await this.sendKeys("Left");
+      await Bun.sleep(400);
+    }
     await this.sendKeys("Enter");
-    await until("the composer to hold the chosen message", async () => {
-      screen = await this.screen();
-      return (await this.composerText())?.includes(anchor) ? true : undefined;
-    }, 15_000).catch((error) => { throw new Error(`${error}\nScreen:\n${screen}`); });
+    await until(
+      "the composer to hold the chosen message",
+      async () => {
+        screen = await this.screen();
+        return (await this.composerText())?.includes(anchor) ? true : undefined;
+      },
+      15_000
+    ).catch((error) => {
+      throw new Error(`${error}\nScreen:\n${screen}`);
+    });
     await this.sendKeys("C-u");
     await this.type(words);
-    const created = await until("the rollout that starts after the step back", () => this.rollouts().find((rollout) => !before.has(rollout.path) && shownRows([rollout], words).length > 0), 60_000);
-    await until("the turn after the step back to end", () => turnEnded(this.rollouts(), this.id) ? true : undefined, 60_000);
+    const created = await until(
+      "the rollout that starts after the step back",
+      () =>
+        this.rollouts().find(
+          (rollout) => !before.has(rollout.path) && shownRows([rollout], words).length > 0
+        ),
+      60_000
+    );
+    await until(
+      "the turn after the step back to end",
+      () => (turnEnded(this.rollouts(), this.id) ? true : undefined),
+      60_000
+    );
     const kept = conversation(this.allRollouts(), this.id);
-    const places = (rows: readonly ShownRow[]) => rows.map(({ rollout, start }) => `${rollout.path}:${start}`);
-    assert.deepEqual(places(kept).slice(0, at), places(history).slice(0, at), "The step back changed the messages before it");
-    assert(!kept.some((row) => row.text.includes(anchor)), "The conversation still holds the message that the step back left");
-    record(join(this.dir, "go-back.jsonl"), { at: Date.now(), thread: this.id, anchor, words, created: basename(created.path), base: created.base });
+    const places = (rows: readonly ShownRow[]) =>
+      rows.map(({ rollout, start }) => `${rollout.path}:${start}`);
+    assert.deepEqual(
+      places(kept).slice(0, at),
+      places(history).slice(0, at),
+      "The step back changed the messages before it"
+    );
+    assert(
+      !kept.some((row) => row.text.includes(anchor)),
+      "The conversation still holds the message that the step back left"
+    );
+    record(join(this.dir, "go-back.jsonl"), {
+      at: Date.now(),
+      thread: this.id,
+      anchor,
+      words,
+      created: basename(created.path),
+      base: created.base,
+    });
     return created;
   }
   rollouts(): Rollout[] {
@@ -387,10 +704,16 @@ export class CodexHost {
     return readRollouts(this.codexHome);
   }
   async idle(): Promise<void> {
-    await until("the Codex turn to end", () => turnEnded(this.rollouts(), this.id) ? true : undefined, 120_000);
+    await until(
+      "the Codex turn to end",
+      () => (turnEnded(this.rollouts(), this.id) ? true : undefined),
+      120_000
+    );
   }
   async interests(): Promise<string[]> {
-    const answer = await fetch(`${this.rig.listener}/v1/interests/${this.id}`, { signal: AbortSignal.timeout(5_000) });
+    const answer = await fetch(`${this.rig.listener}/v1/interests/${this.id}`, {
+      signal: AbortSignal.timeout(5_000),
+    });
     if (answer.status === 404) return [];
     assert(answer.ok, `The listener answered ${answer.status} for the interests of ${this.id}`);
     return ((await answer.json()) as Json).topics ?? [];
@@ -398,41 +721,63 @@ export class CodexHost {
   /** Has the agent follow or leave a topic with the plugin's own tool. */
   async follow(topic: string, leave = false): Promise<void> {
     await this.prompt(`HOST-RECORDS-${leave ? "UNFOLLOW" : "FOLLOW"}:${topic}`);
-    await until(`the listener to ${leave ? "drop" : "take"} the follow of ${topic}`, async () => (await this.interests()).includes(topic) !== leave ? true : undefined);
+    await until(`the listener to ${leave ? "drop" : "take"} the follow of ${topic}`, async () =>
+      (await this.interests()).includes(topic) !== leave ? true : undefined
+    );
   }
   /** Takes the id and the mark out of a card's rows, byte for byte, so a control can show what they decide. */
   hideCard(eventId: string, rollouts: readonly Rollout[] = this.rollouts()): void {
-    const digest = (line: string) => new Bun.CryptoHasher("sha256").update(`${line}\n`).digest("hex");
+    const digest = (line: string) =>
+      new Bun.CryptoHasher("sha256").update(`${line}\n`).digest("hex");
     const kept = present(this.recordsPath);
     let records = kept;
     let hidden = 0;
     for (const { path } of rollouts) {
       const before = readFileSync(path, "utf8");
-      const after = before.split("\n").map((line) => {
-        if (!line.includes(eventId)) return line;
-        hidden += 1;
-        const plain = line.replaceAll(eventId, randomUUID()).replaceAll(/mark: [0-9a-f]{64}/g, `mark: ${"0".repeat(64)}`);
-        records = records.replaceAll(digest(line), digest(plain));
-        return plain;
-      }).join("\n");
+      const after = before
+        .split("\n")
+        .map((line) => {
+          if (!line.includes(eventId)) return line;
+          hidden += 1;
+          const plain = line
+            .replaceAll(eventId, randomUUID())
+            .replaceAll(/mark: [0-9a-f]{64}/g, `mark: ${"0".repeat(64)}`);
+          records = records.replaceAll(digest(line), digest(plain));
+          return plain;
+        })
+        .join("\n");
       assert.equal(Buffer.byteLength(after), Buffer.byteLength(before));
       if (after !== before) writeFileSync(path, after);
     }
     assert(hidden > 0, `No rollout row names ${eventId}`);
     if (records !== kept) writeFileSync(this.recordsPath, records);
-    record(join(this.dir, "negative-controls.jsonl"), { at: Date.now(), control: "card-id-hidden", eventId, rows: hidden, files: rollouts.map(({ path }) => basename(path)) });
+    record(join(this.dir, "negative-controls.jsonl"), {
+      at: Date.now(),
+      control: "card-id-hidden",
+      eventId,
+      rows: hidden,
+      files: rollouts.map(({ path }) => basename(path)),
+    });
   }
   shown(words: string): ShownRow[] {
     return shownRows(this.rollouts(), words);
   }
-  records(): Json[] { return jsonl(present(this.recordsPath)); }
+  records(): Json[] {
+    return jsonl(present(this.recordsPath));
+  }
   events(): Json[] {
-    return jsonl(present(join(this.proofDir, "events.jsonl"))).filter((event) => event.binding.sessionId === this.id);
+    return jsonl(present(join(this.proofDir, "events.jsonl"))).filter(
+      (event) => event.binding.sessionId === this.id
+    );
   }
   control(operation: string, action: "hold" | "unavailable" = "hold", eventId?: string): void {
     const file = join(this.proofDir, "control.json");
     const tmp = `${file}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ operation, action, ...(eventId === undefined ? {} : { eventId }) }), { mode: 0o600 });
+    writeFileSync(
+      tmp,
+      JSON.stringify({ operation, action, ...(eventId === undefined ? {} : { eventId }) }),
+      { mode: 0o600 }
+    );
     renameSync(tmp, file);
   }
   clearControl(): void {
@@ -441,16 +786,36 @@ export class CodexHost {
   /** Runs `codex queue` as a person does, apart from the plugin. */
   async queue(message: string): Promise<QueueExit> {
     const remote = this.remoteSocket ? ["--remote", `unix://${this.remoteSocket}`] : [];
-    const child = Bun.spawn([this.install.binary, "queue", ...remote, "--thread", this.id, `--message=${message}`], { cwd: this.cwd, env: this.env(), stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000, killSignal: "SIGKILL" });
-    const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    const child = Bun.spawn(
+      [this.install.binary, "queue", ...remote, "--thread", this.id, `--message=${message}`],
+      {
+        cwd: this.cwd,
+        env: this.env(),
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 60_000,
+        killSignal: "SIGKILL",
+      }
+    );
+    const [stdout, stderr] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
     return { code: child.exitCode, signal: child.signalCode, stdout, stderr };
   }
   private matches(environment: readonly string[]): boolean {
     if (environment.includes(`HOST_RECORDS_CODEX_RUN=${this.run}`)) return true;
-    return [...this.group].every((host) => host === this) && environment.includes(`CODEX_HOME=${this.codexHome}`);
+    return (
+      [...this.group].every((host) => host === this) &&
+      environment.includes(`CODEX_HOME=${this.codexHome}`)
+    );
   }
   pluginProcesses(): ProcessInfo[] {
-    return owned((environment) => this.matches(environment)).filter(({ argv }) => argv[1]?.endsWith("envoy-channel.js") && argv.includes("--host"));
+    return owned((environment) => this.matches(environment)).filter(
+      ({ argv }) => argv[1]?.endsWith("envoy-channel.js") && argv.includes("--host")
+    );
   }
   /** Stops the process that writes the rollout: the terminal itself, or its app server. */
   async freezeEngine(): Promise<number> {
@@ -462,16 +827,36 @@ export class CodexHost {
   async capture(label: string): Promise<void> {
     const target = join(this.dir, label);
     mkdirSync(target, { recursive: true, mode: 0o700 });
-    if (this.active) writeFileSync(join(target, "screen.txt"), await this.screen().catch((error) => String(error)), { mode: 0o600 });
-    if (this.id !== "" && existsSync(this.recordsPath)) copyFileSync(this.recordsPath, join(target, "records.jsonl"));
+    if (this.active)
+      writeFileSync(
+        join(target, "screen.txt"),
+        await this.screen().catch((error) => String(error)),
+        { mode: 0o600 }
+      );
+    if (this.id !== "" && existsSync(this.recordsPath))
+      copyFileSync(this.recordsPath, join(target, "records.jsonl"));
     const events = join(this.proofDir, "events.jsonl");
     if (existsSync(events)) copyFileSync(events, join(target, "events.jsonl"));
-    for (const rollout of this.allRollouts()) copyFileSync(rollout.path, join(target, basename(rollout.path)));
-    record(join(this.dir, "captures.jsonl"), { at: Date.now(), label, thread: this.id, mode: this.mode, rollouts: this.rollouts().map((rollout) => ({ path: basename(rollout.path), size: rollout.size, base: rollout.base })) });
+    for (const rollout of this.allRollouts())
+      copyFileSync(rollout.path, join(target, basename(rollout.path)));
+    record(join(this.dir, "captures.jsonl"), {
+      at: Date.now(),
+      label,
+      thread: this.id,
+      mode: this.mode,
+      rollouts: this.rollouts().map((rollout) => ({
+        path: basename(rollout.path),
+        size: rollout.size,
+        base: rollout.base,
+      })),
+    });
   }
   /** Stops and SIGKILLs every actual Codex, app-server, standby, and plugin process belonging to this host. */
   async kill(): Promise<void> {
-    await killOwned((environment) => this.matches(environment), join(this.dir, "termination.jsonl"));
+    await killOwned(
+      (environment) => this.matches(environment),
+      join(this.dir, "termination.jsonl")
+    );
     await this.appServer?.exited;
     this.appServer = undefined;
     rmSync(this.tmux, { force: true });
@@ -492,7 +877,14 @@ export const marker = (name: string): string => `HOST-RECORDS-${name}-${randomUU
 export function dispatchDatabase(rig: Rig): NodeJS.ProcessEnv {
   assert(rig.dispatchDatabaseFile, "The stack names no scratch Dispatch database");
   const url = new URL(readFileSync(rig.dispatchDatabaseFile, "utf8").trim());
-  return { PATH: process.env.PATH, PGHOST: url.hostname, PGPORT: url.port || "5432", PGUSER: decodeURIComponent(url.username), PGPASSWORD: decodeURIComponent(url.password), PGDATABASE: url.pathname.slice(1) };
+  return {
+    PATH: process.env.PATH,
+    PGHOST: url.hostname,
+    PGPORT: url.port || "5432",
+    PGUSER: decodeURIComponent(url.username),
+    PGPASSWORD: decodeURIComponent(url.password),
+    PGDATABASE: url.pathname.slice(1),
+  };
 }
 
 export function deleteRecords(host: CodexHost): void {

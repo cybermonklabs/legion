@@ -6,12 +6,19 @@ const [directory] = process.argv.slice(2);
 if (!directory) throw new Error("Usage: host-records-codex-hub.ts DIRECTORY");
 mkdirSync(directory, { recursive: true, mode: 0o700 });
 
-const pairs = { service: nkeys.createUser(), issuer: nkeys.createAccount(), xkey: nkeys.createCurve() };
-for (const [name, pair] of Object.entries(pairs)) writeFileSync(join(directory, `${name}.seed`), pair.getSeed(), { mode: 0o600 });
+const pairs = {
+  service: nkeys.createUser(),
+  issuer: nkeys.createAccount(),
+  xkey: nkeys.createCurve(),
+};
+for (const [name, pair] of Object.entries(pairs))
+  writeFileSync(join(directory, `${name}.seed`), pair.getSeed(), { mode: 0o600 });
 const service = pairs.service.getPublicKey();
 const local = nkeys.createUser().getPublicKey();
 
-writeFileSync(join(directory, "nats.conf"), `authorization {
+writeFileSync(
+  join(directory, "nats.conf"),
+  `authorization {
   timeout: 2
   users = [
     { nkey: "${service}", permissions: { publish: { allow: ["$SYS._INBOX.>"] }, subscribe: { allow: ["$SYS.REQ.USER.AUTH"] } } }
@@ -25,4 +32,6 @@ writeFileSync(join(directory, "nats.conf"), `authorization {
   }
 }
 no_auth_user: "${local}"
-`, { mode: 0o600 });
+`,
+  { mode: 0o600 }
+);

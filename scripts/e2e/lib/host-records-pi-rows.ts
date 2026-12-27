@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { jsonl, text, type Json } from "./host-records-runtime";
+import { type Json, jsonl, text } from "./host-records-runtime";
 
 /** Words of one message. The model door looks for exactly this form in what the provider is sent. */
 export function piTag(name: string): string {
@@ -24,7 +24,14 @@ export function piRow(entry: Json, session: string): Json | undefined {
   const card = entry.type === "custom_message" && entry.customType === "envoy-message";
   const turn = entry.type === "message" && entry.message?.role === "user";
   if (!card && !turn) return undefined;
-  return { type: "user", sessionId: session, uuid: entry.id, message: { role: "user", content: text(card ? entry.content : entry.message.content) }, card, entry };
+  return {
+    type: "user",
+    sessionId: session,
+    uuid: entry.id,
+    message: { role: "user", content: text(card ? entry.content : entry.message.content) },
+    card,
+    entry,
+  };
 }
 export function piRows(raw: string, session: string): Json[] {
   return piEntries(raw).flatMap((entry) => piRow(entry, session) ?? []);
@@ -36,7 +43,9 @@ export function piEntryRecords(entry: Json): Json[] {
   assert(Array.isArray(entry.data?.records), `The host record entry ${entry.id} holds no records`);
   return entry.data.records;
 }
-export function piRecords(raw: string): Json[] { return piEntries(raw).flatMap(piEntryRecords); }
+export function piRecords(raw: string): Json[] {
+  return piEntries(raw).flatMap(piEntryRecords);
+}
 
 export function asJsonl(rows: readonly Json[]): string {
   return rows.map((row) => `${JSON.stringify(row)}\n`).join("");

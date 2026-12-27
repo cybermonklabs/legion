@@ -10,11 +10,7 @@ import {
 import { recordsConformance } from "@legion/envoy-client/test/host-records-conformance";
 import { HOST_RECORD_ENTRY, hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
-import {
-  STOP_NOT_SAVED,
-  STOP_NOT_SAVED_COMMAND,
-  STOP_NOTICES,
-} from "@legion/pi-shared/stop-told";
+import { STOP_NOT_SAVED, STOP_NOT_SAVED_COMMAND, STOP_NOTICES } from "@legion/pi-shared/stop-told";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -1462,21 +1458,23 @@ describe("a message whose person was told of a Stop does not come back", () => {
     ["failed for another reason", "the listener did not take the message", false],
     ["failed for another reason before its Retry", "superseded by a retry in another mode", true],
     ["was superseded and never told", undefined, true],
-  ] as const)("an attempt that %s still shows its card", async (_state, error, retried) =>
-    await inRow(async () => {
-      const raw = personMail();
-      const dispatch = service();
-      if (error === undefined) dispatch.stores(raw);
-      else dispatch.storesFailed(raw, error);
-      if (retried) dispatch.stores(personMail({ attempt: 2 }));
-      const label = `untold-card-${error?.length ?? 0}`;
-      const host = await bootRecordedHost(label, new ConfirmedJournal(), { dispatch });
-      const inbox = host.relay(1, raw);
-      await settlement(host, inbox);
-      expect(host.settled(inbox)).toEqual(["done"]);
-      expect(host.shown(WORDS)).toHaveLength(1);
-      expect(typedRows(host.journal())).toEqual([]);
-    })()
+  ] as const)(
+    "an attempt that %s still shows its card",
+    async (_state, error, retried) =>
+      await inRow(async () => {
+        const raw = personMail();
+        const dispatch = service();
+        if (error === undefined) dispatch.stores(raw);
+        else dispatch.storesFailed(raw, error);
+        if (retried) dispatch.stores(personMail({ attempt: 2 }));
+        const label = `untold-card-${error?.length ?? 0}`;
+        const host = await bootRecordedHost(label, new ConfirmedJournal(), { dispatch });
+        const inbox = host.relay(1, raw);
+        await settlement(host, inbox);
+        expect(host.settled(inbox)).toEqual(["done"]);
+        expect(host.shown(WORDS)).toHaveLength(1);
+        expect(typedRows(host.journal())).toEqual([]);
+      })()
   );
 
   test(
@@ -1527,7 +1525,13 @@ describe("a message whose person was told of a Stop does not come back", () => {
       const first = await bootRecordedHost("told-asking", new ConfirmedJournal(), {
         dispatch: service(),
       });
-      const { letGo } = await bringTo("not yet handed to Oh My Pi", first, 1, raw, RECORDED_MESSAGE);
+      const { letGo } = await bringTo(
+        "not yet handed to Oh My Pi",
+        first,
+        1,
+        raw,
+        RECORDED_MESSAGE
+      );
       const host = await comeBack("the process is killed", first, "told-asking-back", letGo);
       const asking = Promise.withResolvers<void>();
       host.dispatch.readsWaitFor = asking.promise;
@@ -1594,23 +1598,25 @@ describe("a withdrawal that was saved and never told is told at the next start",
       rowProbe(() => recorded(host.journal()) === "stop-not-known")
     );
 
-  test.each(RETURNS)("after %s, once, and the message stays away", async (way) =>
-    await inRow(async () => {
-      const raw = personMail();
-      const label = `untold-start-${way.length}`;
-      const { host } = await stoppedInQueue(label, raw, "up");
-      expect(host.dispatch.replies).toEqual([]);
+  test.each(RETURNS)(
+    "after %s, once, and the message stays away",
+    async (way) =>
+      await inRow(async () => {
+        const raw = personMail();
+        const label = `untold-start-${way.length}`;
+        const { host } = await stoppedInQueue(label, raw, "up");
+        expect(host.dispatch.replies).toEqual([]);
 
-      const back = await comeBack(way, host, `${label}-back`);
-      await told(back);
-      expect(back.dispatch.replies).toEqual([notice(STOP_NOT_SAVED)]);
-      await staysAway(back, raw, "stop-not-known");
+        const back = await comeBack(way, host, `${label}-back`);
+        await told(back);
+        expect(back.dispatch.replies).toEqual([notice(STOP_NOT_SAVED)]);
+        await staysAway(back, raw, "stop-not-known");
 
-      const third = await comeBack("the process is killed", back, `${label}-third`);
-      await settle();
-      expect(third.dispatch.reads).toEqual([]);
-      expect(third.dispatch.replies).toEqual([]);
-    })()
+        const third = await comeBack("the process is killed", back, `${label}-third`);
+        await settle();
+        expect(third.dispatch.reads).toEqual([]);
+        expect(third.dispatch.replies).toEqual([]);
+      })()
   );
 
   test(
@@ -1963,72 +1969,76 @@ describe("a start keeps what the session follows", () => {
   test.each([
     ["that confirms its entries", true],
     ["that confirms nothing", false],
-  ] as const)("on an Oh My Pi %s, one event that reaches two sessions of one process shows once in each, and its repeat to the first shows nothing", async (_host, confirms) =>
-    await inRow(async () => {
-      const topic = "notifications.github.acme.widgets.pull_request.7";
-      const event = sessionMail("for both sessions", {
-        source: "github",
-        source_session: undefined,
-        dedupe_key: "github.delivery-7",
-        topic,
-      });
-      const first = new ConfirmedJournal(history());
-      const host = await bootRecordedHost(`two-sessions-${confirms}`, first, { confirms });
-      const receive = async (sequence: number): Promise<readonly string[]> => {
-        await host.follow(topic);
-        const inbox = host.relay(sequence, event, { subject: topic });
-        await settlement(host, inbox);
-        return host.settled(inbox);
-      };
-      expect(await receive(1)).toEqual(["done"]);
-      expect(host.shown("words for both sessions")).toHaveLength(1);
+  ] as const)(
+    "on an Oh My Pi %s, one event that reaches two sessions of one process shows once in each, and its repeat to the first shows nothing",
+    async (_host, confirms) =>
+      await inRow(async () => {
+        const topic = "notifications.github.acme.widgets.pull_request.7";
+        const event = sessionMail("for both sessions", {
+          source: "github",
+          source_session: undefined,
+          dedupe_key: "github.delivery-7",
+          topic,
+        });
+        const first = new ConfirmedJournal(history());
+        const host = await bootRecordedHost(`two-sessions-${confirms}`, first, { confirms });
+        const receive = async (sequence: number): Promise<readonly string[]> => {
+          await host.follow(topic);
+          const inbox = host.relay(sequence, event, { subject: topic });
+          await settlement(host, inbox);
+          return host.settled(inbox);
+        };
+        expect(await receive(1)).toEqual(["done"]);
+        expect(host.shown("words for both sessions")).toHaveLength(1);
 
-      const second = new ConfirmedJournal([], "ses_second");
-      await host.switchTo(second, "new");
-      expect(await receive(2)).toEqual(["done"]);
-      expect(host.shown("words for both sessions")).toHaveLength(2);
+        const second = new ConfirmedJournal([], "ses_second");
+        await host.switchTo(second, "new");
+        expect(await receive(2)).toEqual(["done"]);
+        expect(host.shown("words for both sessions")).toHaveLength(2);
 
-      const resumed = first.reopened(confirms ? "confirmed" : "all");
-      await host.switchTo(resumed, "resume");
-      expect(await receive(3)).toEqual(["done"]);
-      expect(host.shown("words for both sessions")).toHaveLength(2);
-    })()
+        const resumed = first.reopened(confirms ? "confirmed" : "all");
+        await host.switchTo(resumed, "resume");
+        expect(await receive(3)).toEqual(["done"]);
+        expect(host.shown("words for both sessions")).toHaveLength(2);
+      })()
   );
 
   test.each([
     ["that confirms its entries", true],
     ["that confirms nothing", false],
-  ] as const)("on an Oh My Pi %s, an event for a role's holder that also owns the issue shows once after a stop before its first copy had shown", async (_host, confirms) =>
-    await inRow(async () => {
-      const issue = "notifications.dispatch.issue.ACME.ACME-7.comment.created";
-      const followedAtListener = [RECORDED_AGENT, issue];
-      const event = sessionMail("for the holder", { dedupe_key: "dispatch-77" });
-      const journal = new ConfirmedJournal(history());
-      const stopped = await bootRecordedHost(`holder-stopped-${confirms}`, journal, {
-        confirms,
-        followedAtListener,
-      });
-      await stopped.startTurn();
-      if (confirms) journal.hold((row) => row.type === "custom_message");
-      stopped.relay(1, event);
-      await settle();
-      expect(stopped.shown("words for the holder")).toEqual([]);
-      const kept = journal.reopened(confirms ? "confirmed" : "all");
-      await stopped.kill();
-      expect(kept.cards("words for the holder")).toEqual([]);
+  ] as const)(
+    "on an Oh My Pi %s, an event for a role's holder that also owns the issue shows once after a stop before its first copy had shown",
+    async (_host, confirms) =>
+      await inRow(async () => {
+        const issue = "notifications.dispatch.issue.ACME.ACME-7.comment.created";
+        const followedAtListener = [RECORDED_AGENT, issue];
+        const event = sessionMail("for the holder", { dedupe_key: "dispatch-77" });
+        const journal = new ConfirmedJournal(history());
+        const stopped = await bootRecordedHost(`holder-stopped-${confirms}`, journal, {
+          confirms,
+          followedAtListener,
+        });
+        await stopped.startTurn();
+        if (confirms) journal.hold((row) => row.type === "custom_message");
+        stopped.relay(1, event);
+        await settle();
+        expect(stopped.shown("words for the holder")).toEqual([]);
+        const kept = journal.reopened(confirms ? "confirmed" : "all");
+        await stopped.kill();
+        expect(kept.cards("words for the holder")).toEqual([]);
 
-      const restarted = await bootRecordedHost(`holder-restarted-${confirms}`, kept, {
-        confirms,
-        followedAtListener,
-      });
-      const inboxes = [
-        restarted.relay(2, event, { subject: issue }),
-        restarted.relay(1, event, { delivered: 2 }),
-      ];
-      for (const inbox of inboxes) await settlement(restarted, inbox);
-      expect(inboxes.map((inbox) => restarted.settled(inbox))).toEqual([["done"], ["done"]]);
-      expect(restarted.shown("words for the holder")).toHaveLength(1);
-    })()
+        const restarted = await bootRecordedHost(`holder-restarted-${confirms}`, kept, {
+          confirms,
+          followedAtListener,
+        });
+        const inboxes = [
+          restarted.relay(2, event, { subject: issue }),
+          restarted.relay(1, event, { delivered: 2 }),
+        ];
+        for (const inbox of inboxes) await settlement(restarted, inbox);
+        expect(inboxes.map((inbox) => restarted.settled(inbox))).toEqual([["done"], ["done"]]);
+        expect(restarted.shown("words for the holder")).toHaveLength(1);
+      })()
   );
 
   test(
@@ -2144,32 +2154,28 @@ describe("the first card of a journal", () => {
       )
     );
 
-  test.each([
-    "a new session with no turn yet",
-    "a session after `/new`",
-    "a fork",
-  ])(
+  test.each(["a new session with no turn yet", "a session after `/new`", "a fork"])(
     "%s saves an entry of its own before its first card",
     async (start) =>
       await inRow(async () => {
-      const first = new ConfirmedJournal();
-      const host = await bootRecordedHost("first-card", first);
-      if (start !== "a new session with no turn yet") {
-        const held = host.relay(1, sessionMail("before"));
-        await settlement(host, held);
-        const rows = start === "a fork" ? first.reopened().rows : [];
-        await host.switchTo(new ConfirmedJournal(rows, "ses_first_card"), "new");
-      }
-      const inbox = host.relay(2, sessionMail("first"));
-      await settlement(host, inbox);
+        const first = new ConfirmedJournal();
+        const host = await bootRecordedHost("first-card", first);
+        if (start !== "a new session with no turn yet") {
+          const held = host.relay(1, sessionMail("before"));
+          await settlement(host, held);
+          const rows = start === "a fork" ? first.reopened().rows : [];
+          await host.switchTo(new ConfirmedJournal(rows, "ses_first_card"), "new");
+        }
+        const inbox = host.relay(2, sessionMail("first"));
+        await settlement(host, inbox);
 
-      expect(host.settled(inbox)).toEqual(["done"]);
-      const journal = host.journal();
-      const [card, ...others] = journal.cards("words first");
-      expect(others).toEqual([]);
-      expect(begun(journal)).toBeGreaterThanOrEqual(0);
-      expect(begun(journal)).toBeLessThan(journal.rows.findIndex((row) => row === card));
-    })()
+        expect(host.settled(inbox)).toEqual(["done"]);
+        const journal = host.journal();
+        const [card, ...others] = journal.cards("words first");
+        expect(others).toEqual([]);
+        expect(begun(journal)).toBeGreaterThanOrEqual(0);
+        expect(begun(journal)).toBeLessThan(journal.rows.findIndex((row) => row === card));
+      })()
   );
 
   test(

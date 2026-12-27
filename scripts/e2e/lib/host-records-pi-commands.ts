@@ -20,19 +20,32 @@ export async function shellCommand(scenarios: PiScenarios, dir: string): Promise
   assert.equal(door.ran(finished), 1);
   const result = await scenarios.told(host, first.id);
   assert.equal(result.attempts.at(-1)?.command_outcome, "ran");
-  assert.equal(result.replies.filter((reply) => reply.includes("HOST-RECORDS-SHELL-RAN")).length, 1);
+  assert.equal(
+    result.replies.filter((reply) => reply.includes("HOST-RECORDS-SHELL-RAN")).length,
+    1
+  );
   await scenarios.restart(host);
   await relay.done(await relay.deliverDirectly(host.id, first.delivery.data));
   await runs(finished, 1, "A finished command ran again");
-  assert.equal((await scenarios.told(host, first.id)).replies.length, 1, "A finished command was answered twice");
+  assert.equal(
+    (await scenarios.told(host, first.id)).replies.length,
+    1,
+    "A finished command was answered twice"
+  );
 
   const reserved = randomUUID();
   let from = await scenarios.eventCount(host);
   await host.control("before-spawn");
   const second = await send(reserved);
   await scenarios.boundary(host, "before-spawn", from);
-  const states = (await scenarios.records(host, "command-state")).filter((row) => row.payload.identity.person?.id === second.id).map((row) => row.payload.state);
-  assert.equal(states.at(-1), "started", `The shell was about to start with no durable reservation: ${JSON.stringify(states)}`);
+  const states = (await scenarios.records(host, "command-state"))
+    .filter((row) => row.payload.identity.person?.id === second.id)
+    .map((row) => row.payload.state);
+  assert.equal(
+    states.at(-1),
+    "started",
+    `The shell was about to start with no durable reservation: ${JSON.stringify(states)}`
+  );
   assert.equal(door.ran(reserved), 0);
   relay.assertHeld(second.delivery);
   await host.capture("reserved-before-kill");
@@ -43,7 +56,7 @@ export async function shellCommand(scenarios: PiScenarios, dir: string): Promise
   const running = randomUUID();
   model.hold(running);
   const third = await send(running);
-  await until("the command to run", () => door.ran(running) === 1 ? true : undefined);
+  await until("the command to run", () => (door.ran(running) === 1 ? true : undefined));
   relay.assertHeld(third.delivery);
   await host.capture("running-before-kill");
   await scenarios.restart(host, async () => model.release(running));
@@ -54,15 +67,27 @@ export async function shellCommand(scenarios: PiScenarios, dir: string): Promise
   const answered = randomUUID();
   model.hold(answered);
   const fourth = await send(answered);
-  await until("the command to run", () => door.ran(answered) === 1 ? true : undefined);
+  await until("the command to run", () => (door.ran(answered) === 1 ? true : undefined));
   from = await scenarios.eventCount(host);
   await host.control("append", "hold", JSON.parse(fourth.delivery.data).event_id);
   model.release(answered);
   await scenarios.boundary(host, "append", from);
-  assert.equal((await scenarios.told(host, fourth.id)).attempts.at(-1)?.command_outcome, "ran", "The command's end was recorded before Dispatch had its result");
+  assert.equal(
+    (await scenarios.told(host, fourth.id)).attempts.at(-1)?.command_outcome,
+    "ran",
+    "The command's end was recorded before Dispatch had its result"
+  );
   await host.capture("answered-before-kill");
   await scenarios.restart(host);
-  await until("the answered command to be settled", async () => await scenarios.outcome(host, fourth.id) ? true : undefined, 120_000);
+  await until(
+    "the answered command to be settled",
+    async () => ((await scenarios.outcome(host, fourth.id)) ? true : undefined),
+    120_000
+  );
   await runs(answered, 1, "A command whose result Dispatch holds ran again");
-  assert.equal((await scenarios.told(host, fourth.id)).attempts.at(-1)?.command_outcome, "ran", "A restart replaced a known result");
+  assert.equal(
+    (await scenarios.told(host, fourth.id)).attempts.at(-1)?.command_outcome,
+    "ran",
+    "A restart replaced a known result"
+  );
 }

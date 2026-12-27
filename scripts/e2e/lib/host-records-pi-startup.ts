@@ -27,10 +27,28 @@ export async function waitingMail(scenarios: PiScenarios, dir: string): Promise<
   scenarios.note(host, "start-times", { quietMs, waitingMs });
   for (const words of waiting) {
     await scenarios.shown(host, words);
-    await until(`an answer to ${words}`, () =>
-      relay.deliveries.slice(floor).some((frame) => frame.data.includes(words) && relay.answers(frame).some((row) => row.data === "done")) ? true : undefined
-    , 120_000);
+    await until(
+      `an answer to ${words}`,
+      () =>
+        relay.deliveries
+          .slice(floor)
+          .some(
+            (frame) =>
+              frame.data.includes(words) && relay.answers(frame).some((row) => row.data === "done")
+          )
+          ? true
+          : undefined,
+      120_000
+    );
   }
-  for (const words of waiting) assert.equal((await scenarios.rows(host, words)).length, 1, "Waiting mail did not show exactly once");
-  assert(waitingMs < quietMs + LONGER_MS, `The start with waiting mail took ${Math.round(waitingMs)} ms, and the one without took ${Math.round(quietMs)} ms`);
+  for (const words of waiting)
+    assert.equal(
+      (await scenarios.rows(host, words)).length,
+      1,
+      "Waiting mail did not show exactly once"
+    );
+  assert(
+    waitingMs < quietMs + LONGER_MS,
+    `The start with waiting mail took ${Math.round(waitingMs)} ms, and the one without took ${Math.round(quietMs)} ms`
+  );
 }

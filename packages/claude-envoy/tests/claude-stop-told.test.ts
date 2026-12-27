@@ -14,8 +14,8 @@ import {
   claudeProcess,
   HOSTS,
   type Host,
-  MESSAGE,
   Machine,
+  MESSAGE,
   personMail,
 } from "./stopped-session"
 
@@ -329,23 +329,20 @@ describe("a withdrawal that was saved and never told is told at the next start",
       async () => (await machine.outcome()) === "stop-not-known",
     )
 
-  test.each(EACH_RETURN)(
-    "on %s, after %s, once, and the message stays away",
-    async (host, way) => {
-      const raw = personMail()
-      const { machine, process } = await withdrawn(host, raw, "up")
-      expect(process.dispatch.replies).toEqual([])
-      const back = await comeBack(way, host, machine, process)
-      await toldAndSaved(machine)
-      expect(back.dispatch.replies).toEqual([notice(STOP_NOT_SAVED)])
-      await staysAway(machine, back, raw, "stop-not-known")
+  test.each(EACH_RETURN)("on %s, after %s, once, and the message stays away", async (host, way) => {
+    const raw = personMail()
+    const { machine, process } = await withdrawn(host, raw, "up")
+    expect(process.dispatch.replies).toEqual([])
+    const back = await comeBack(way, host, machine, process)
+    await toldAndSaved(machine)
+    expect(back.dispatch.replies).toEqual([notice(STOP_NOT_SAVED)])
+    await staysAway(machine, back, raw, "stop-not-known")
 
-      const third = await restart(host, machine, back)
-      expect(await third.settled(third.relay(raw))).toBe("done")
-      expect(third.dispatch.reads).toEqual([])
-      expect(third.dispatch.replies).toEqual([])
-    },
-  )
+    const third = await restart(host, machine, back)
+    expect(await third.settled(third.relay(raw))).toBe("done")
+    expect(third.dispatch.reads).toEqual([])
+    expect(third.dispatch.replies).toEqual([])
+  })
 
   test("with the words for a command, which goes as a new message", async () => {
     const raw = personMail({ body: "/review the plan" })

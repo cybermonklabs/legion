@@ -75,7 +75,11 @@ test("an older list's id is handled whether its repeat comes as a message or as 
   const shownAt = Date.parse("2026-12-24T00:00:00Z")
   await writeFile(
     userTurnStateFile(f.stateDirectory, sessionId),
-    JSON.stringify({ handled: [`${message}#1`], commands: [[`${command}#1`, "started"]], rows: [] }),
+    JSON.stringify({
+      handled: [`${message}#1`],
+      commands: [[`${command}#1`, "started"]],
+      rows: [],
+    }),
   )
   await recordTakenMessage(f.stateDirectory, { sessionId, messageId: message })
   const marker = join(takenMessagesDirectory(f.stateDirectory, sessionId), takenMarkerName(message))

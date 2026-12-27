@@ -18,4 +18,6 @@ type RegisteredRelayGroup =
   | typeof waitRecovery
 
 type RequireEveryGroup<T extends never> = T
-export type UnregisteredRelayGroup = RequireEveryGroup<Exclude<ManagedRelayGroup, RegisteredRelayGroup>>
+export type UnregisteredRelayGroup = RequireEveryGroup<
+  Exclude<ManagedRelayGroup, RegisteredRelayGroup>
+>

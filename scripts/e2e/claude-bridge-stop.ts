@@ -811,7 +811,11 @@ async function early(mode: "fresh" | "resumed" | "later") {
           ["cancelled", "discarded", "refused"].some((state) => states.includes(state));
         if (!accepted.ok && dropped) {
           assert(accepted.code === "withdrawn", "a cancelled delivery was not answered withdrawn");
-          assert.deepEqual(answer.withdrawn, [message], "the stop did not name the cancelled message");
+          assert.deepEqual(
+            answer.withdrawn,
+            [message],
+            "the stop did not name the cancelled message"
+          );
         } else {
           assert(
             accepted.ok || accepted.code === "not_known",

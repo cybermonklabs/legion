@@ -150,7 +150,12 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
           case "session.recorded":
             return {} as never
           case "session.state":
-            return { interactive: true, idle: false, turnId: TURN, unread: writer.unread() } as never
+            return {
+              interactive: true,
+              idle: false,
+              turnId: TURN,
+              unread: writer.unread(),
+            } as never
           case "session.withdraw":
             await writer.personAppend()
             return {

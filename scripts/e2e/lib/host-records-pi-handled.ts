@@ -4,7 +4,7 @@ import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import type { PiHost } from "./host-records-pi-host";
 import { piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
-import { jsonl, until, type Json } from "./host-records-runtime";
+import { type Json, jsonl, until } from "./host-records-runtime";
 
 const boundaries = [
   { name: "before-effect", rows: 0, completed: false },
@@ -19,35 +19,47 @@ export async function messageKinds(scenarios: PiScenarios, dir: string): Promise
   await host.start();
   const topic = teamTopic("kinds");
   await scenarios.follow(host, topic);
-  for (const boundary of boundaries) for (const kind of ["topic", "steer", "aside"]) {
-    const words = piTag(`${boundary.name}-${kind}`);
-    let from = await scenarios.eventCount(host);
-    const floor = relay.deliveries.length;
-    let eventId: string | undefined;
-    if (kind === "topic") {
-      eventId = randomUUID();
-      await host.control(boundary.name === "before-effect" ? "findRow" : boundary.name, "hold", eventId);
-      await relay.publish(host.id, words, { event_id: eventId }, topic);
-    } else {
-      await host.control("before-hand");
-      await relay.person(host.id, words, kind);
-      eventId = (await scenarios.boundary(host, "before-hand", from)).identity.eventId;
-      from = await scenarios.eventCount(host);
-      if (boundary.name !== "before-effect") await host.control(boundary.name, "hold", eventId);
+  for (const boundary of boundaries)
+    for (const kind of ["topic", "steer", "aside"]) {
+      const words = piTag(`${boundary.name}-${kind}`);
+      let from = await scenarios.eventCount(host);
+      const floor = relay.deliveries.length;
+      let eventId: string | undefined;
+      if (kind === "topic") {
+        eventId = randomUUID();
+        await host.control(
+          boundary.name === "before-effect" ? "findRow" : boundary.name,
+          "hold",
+          eventId
+        );
+        await relay.publish(host.id, words, { event_id: eventId }, topic);
+      } else {
+        await host.control("before-hand");
+        await relay.person(host.id, words, kind);
+        eventId = (await scenarios.boundary(host, "before-hand", from)).identity.eventId;
+        from = await scenarios.eventCount(host);
+        if (boundary.name !== "before-effect") await host.control(boundary.name, "hold", eventId);
+      }
+      const delivery = await relay.delivery(host.id, words, floor);
+      if (boundary.name !== "before-effect")
+        await scenarios.boundary(host, boundary.name, from, eventId);
+      else if (kind === "topic") await scenarios.boundary(host, "findRow", from, eventId);
+      assert.equal(
+        (await scenarios.rows(host, words)).length,
+        boundary.rows,
+        `The ${kind} kill was not at ${boundary.name}`
+      );
+      const completed = (await scenarios.records(host, "completion")).some(
+        (row) => row.payload.identity.eventId === eventId
+      );
+      assert.equal(completed, boundary.completed, `The ${kind} kill was not at ${boundary.name}`);
+      relay.assertHeld(delivery);
+      await host.capture(`${boundary.name}-${kind}-before-kill`);
+      await scenarios.restart(host);
+      await scenarios.shown(host, words);
+      await scenarios.committed(host, delivery);
+      await scenarios.again(host, delivery, words);
     }
-    const delivery = await relay.delivery(host.id, words, floor);
-    if (boundary.name !== "before-effect") await scenarios.boundary(host, boundary.name, from, eventId);
-    else if (kind === "topic") await scenarios.boundary(host, "findRow", from, eventId);
-    assert.equal((await scenarios.rows(host, words)).length, boundary.rows, `The ${kind} kill was not at ${boundary.name}`);
-    const completed = (await scenarios.records(host, "completion")).some((row) => row.payload.identity.eventId === eventId);
-    assert.equal(completed, boundary.completed, `The ${kind} kill was not at ${boundary.name}`);
-    relay.assertHeld(delivery);
-    await host.capture(`${boundary.name}-${kind}-before-kill`);
-    await scenarios.restart(host);
-    await scenarios.shown(host, words);
-    await scenarios.committed(host, delivery);
-    await scenarios.again(host, delivery, words);
-  }
 }
 
 /** One answer to a side question on Dispatch, and no second run of it, whichever step a kill cut. */
@@ -59,7 +71,10 @@ export async function sideQuestion(scenarios: PiScenarios, dir: string): Promise
   const answered = piTag("side-answered");
   const first = await scenarios.personMail(host, answered, "btw");
   await relay.done(first.delivery);
-  assert.equal((await scenarios.outcome(host, first.id))?.payload.outcome.kind, "answered-side-question");
+  assert.equal(
+    (await scenarios.outcome(host, first.id))?.payload.outcome.kind,
+    "answered-side-question"
+  );
   await scenarios.restart(host);
   await scenarios.again(host, first.delivery, answered, 0);
   assert.equal(door.requests(answered).length, 1, "An answered side question ran again");
@@ -68,30 +83,63 @@ export async function sideQuestion(scenarios: PiScenarios, dir: string): Promise
   const late = piTag("side-late");
   model.hold(late);
   const second = await scenarios.personMail(host, late, "btw");
-  await until("the side question to reach the provider", () => door.requests(late).length > 0 ? true : undefined);
+  await until("the side question to reach the provider", () =>
+    door.requests(late).length > 0 ? true : undefined
+  );
   relay.assertHeld(second.delivery);
   await scenarios.restart(host, async () => model.release(late));
   const [card] = await scenarios.shown(host, late);
   assert.equal(card!.card, true, "A side question made late by a kill was not shown as a card");
   await scenarios.again(host, second.delivery, late);
-  assert.equal(door.requests(late).filter((request) => JSON.stringify(request.input.messages).includes("<btw>")).length, 1, "A late side question ran again");
+  assert.equal(
+    door
+      .requests(late)
+      .filter((request) => JSON.stringify(request.input.messages).includes("<btw>")).length,
+    1,
+    "A late side question ran again"
+  );
 
   const unrecorded = piTag("side-unrecorded");
   model.hold(unrecorded);
   const third = await scenarios.personMail(host, unrecorded, "btw");
-  await until("the side question to reach the provider", () => door.requests(unrecorded).length > 0 ? true : undefined);
+  await until("the side question to reach the provider", () =>
+    door.requests(unrecorded).length > 0 ? true : undefined
+  );
   const from = await scenarios.eventCount(host);
   await host.control("append", "hold", JSON.parse(third.delivery.data).event_id);
   model.release(unrecorded);
   await scenarios.boundary(host, "append", from);
-  assert.equal((await scenarios.told(host, third.id)).replies.length, 1, "The record was reached before Dispatch had the answer");
+  assert.equal(
+    (await scenarios.told(host, third.id)).replies.length,
+    1,
+    "The record was reached before Dispatch had the answer"
+  );
   assert.equal(await scenarios.outcome(host, third.id), undefined);
   await host.capture("side-unrecorded-before-kill");
   await scenarios.restart(host);
-  await until("the answered side question to be settled", async () => await scenarios.outcome(host, third.id) ? true : undefined, 120_000);
-  assert.equal((await scenarios.told(host, third.id)).replies.length, 1, "A side question was answered twice");
-  assert.equal(door.requests(unrecorded).filter((request) => JSON.stringify(request.input.messages).includes("<btw>")).length, 1, "A side question whose answer Dispatch holds ran again");
-  scenarios.note(host, "side-questions", { answered: first.id, late: second.id, unrecorded: third.id, cardsAfterAnswer: (await scenarios.rows(host, unrecorded)).length });
+  await until(
+    "the answered side question to be settled",
+    async () => ((await scenarios.outcome(host, third.id)) ? true : undefined),
+    120_000
+  );
+  assert.equal(
+    (await scenarios.told(host, third.id)).replies.length,
+    1,
+    "A side question was answered twice"
+  );
+  assert.equal(
+    door
+      .requests(unrecorded)
+      .filter((request) => JSON.stringify(request.input.messages).includes("<btw>")).length,
+    1,
+    "A side question whose answer Dispatch holds ran again"
+  );
+  scenarios.note(host, "side-questions", {
+    answered: first.id,
+    late: second.id,
+    unrecorded: third.id,
+    cardsAfterAnswer: (await scenarios.rows(host, unrecorded)).length,
+  });
 }
 
 /** Sixteen messages that came during a reply are all in the agent's next step, in the order the stream stored them. */
@@ -102,14 +150,24 @@ export async function burstNextStep(scenarios: PiScenarios, dir: string): Promis
   const busy = piTag("busy");
   model.hold(busy);
   await host.prompt(busy);
-  await until("the reply that holds the agent busy", () => door.requests(busy).length > 0 ? true : undefined);
-  const messages = Array.from({ length: 16 }, (_, index) => piTag(`burst-${String(index).padStart(2, "0")}`));
+  await until("the reply that holds the agent busy", () =>
+    door.requests(busy).length > 0 ? true : undefined
+  );
+  const messages = Array.from({ length: 16 }, (_, index) =>
+    piTag(`burst-${String(index).padStart(2, "0")}`)
+  );
   const deliveries: Json[] = [];
   for (const words of messages) deliveries.push(await scenarios.send(host, words));
   for (const delivery of deliveries) relay.assertHeld(delivery);
   await until("the plugin to look for each message of the burst", async () => {
-    const looked = new Set(jsonl(await host.file("events")).flatMap((event) => event.operation === "findRow" ? [event.identity.eventId] : []));
-    return deliveries.every((delivery) => looked.has(JSON.parse(delivery.data).event_id)) ? true : undefined;
+    const looked = new Set(
+      jsonl(await host.file("events")).flatMap((event) =>
+        event.operation === "findRow" ? [event.identity.eventId] : []
+      )
+    );
+    return deliveries.every((delivery) => looked.has(JSON.parse(delivery.data).event_id))
+      ? true
+      : undefined;
   });
   await Bun.sleep(1_000);
   const before = model.requests.length;
@@ -117,16 +175,28 @@ export async function burstNextStep(scenarios: PiScenarios, dir: string): Promis
   model.release(busy);
   for (const [index, words] of messages.entries()) {
     const [row] = await scenarios.shown(host, words);
-    assert(Date.parse(row!.entry.timestamp) < releasedAt, "The harness got a message of the burst only after the reply had ended, so this is no burst behind a busy reply");
+    assert(
+      Date.parse(row!.entry.timestamp) < releasedAt,
+      "The harness got a message of the burst only after the reply had ended, so this is no burst behind a busy reply"
+    );
     await relay.done(deliveries[index]!);
   }
-  const next = model.requests.slice(before).map((request) => JSON.stringify(request.input.messages)).find((sent) => messages.some((words) => sent.includes(words)));
+  const next = model.requests
+    .slice(before)
+    .map((request) => JSON.stringify(request.input.messages))
+    .find((sent) => messages.some((words) => sent.includes(words)));
   assert(next, "No request carried the burst");
   const places = messages.map((words) => next.indexOf(words));
-  assert(places.every((place, index) => place >= 0 && (index === 0 || place > places[index - 1]!)), `The next step did not take the whole burst in order: ${JSON.stringify(places)}`);
+  assert(
+    places.every((place, index) => place >= 0 && (index === 0 || place > places[index - 1]!)),
+    `The next step did not take the whole burst in order: ${JSON.stringify(places)}`
+  );
   const raw = await host.journal();
   const lines = messages.map((words) => raw.indexOf(words));
-  assert(lines.every((line, index) => index === 0 || line > lines[index - 1]!), "The journal holds the burst in another order");
+  assert(
+    lines.every((line, index) => index === 0 || line > lines[index - 1]!),
+    "The journal holds the burst in another order"
+  );
 }
 
 /** A message handled before 20,001 later records is still a repeat. The later records are load, not evidence. */
@@ -142,11 +212,34 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
     const recordedAt = Date.now();
     const load = Array.from({ length: 20_001 }, (_, index) => {
       const eventId = randomUUID();
-      return { format: 1, required: true, sessionId: host.id, journalId, id: randomUUID(), recordedAt, kind: "completion",
-        payload: { identity: { sessionId: host.id, source: "agent", sessionMail: true, eventId, sender: "host-records-load", words: `load ${index}` },
-          confirmation: "confirmed", outcome: { kind: "refused", shown: false, reason: "host-records-load" } } };
+      return {
+        format: 1,
+        required: true,
+        sessionId: host.id,
+        journalId,
+        id: randomUUID(),
+        recordedAt,
+        kind: "completion",
+        payload: {
+          identity: {
+            sessionId: host.id,
+            source: "agent",
+            sessionMail: true,
+            eventId,
+            sender: "host-records-load",
+            words: `load ${index}`,
+          },
+          confirmation: "confirmed",
+          outcome: { kind: "refused", shown: false, reason: "host-records-load" },
+        },
+      };
     });
-    host.appendStopped(Array.from({ length: Math.ceil(load.length / 100) }, (_, batch) => ({ customType: "envoy-host-record", data: { records: load.slice(batch * 100, (batch + 1) * 100) } })));
+    host.appendStopped(
+      Array.from({ length: Math.ceil(load.length / 100) }, (_, batch) => ({
+        customType: "envoy-host-record",
+        data: { records: load.slice(batch * 100, (batch + 1) * 100) },
+      }))
+    );
   });
   await scenarios.again(host, delivery, words);
   const fresh = piTag("after-load");
@@ -166,7 +259,11 @@ export async function twoRoutes(scenarios: PiScenarios, dir: string): Promise<vo
   const topic = teamTopic("routes");
   await scenarios.follow(host, topic);
   const direct = `notifications.agent.${host.id}`;
-  for (const [order, routes] of [["topic-first", [topic, direct]], ["direct-first", [direct, topic]], ["while-handled", [topic, direct]]] as const) {
+  for (const [order, routes] of [
+    ["topic-first", [topic, direct]],
+    ["direct-first", [direct, topic]],
+    ["while-handled", [topic, direct]],
+  ] as const) {
     const words = piTag(order);
     const id = randomUUID();
     const same = { event_id: id, source_event_id: id, dedupe_key: `host-records-${id}` };
@@ -174,21 +271,30 @@ export async function twoRoutes(scenarios: PiScenarios, dir: string): Promise<vo
     if (busy) {
       model.hold(busy);
       await host.prompt(busy);
-      await until("the reply that holds the agent busy", () => door.requests(busy).length > 0 ? true : undefined);
+      await until("the reply that holds the agent busy", () =>
+        door.requests(busy).length > 0 ? true : undefined
+      );
     }
     const copies: Json[] = [];
     for (const route of routes) {
       const floor = relay.deliveries.length;
       await relay.publish(host.id, words, same, route);
       copies.push(await relay.delivery(host.id, words, floor));
-      if (!busy) { await scenarios.shown(host, words); await relay.done(copies.at(-1)!); }
+      if (!busy) {
+        await scenarios.shown(host, words);
+        await relay.done(copies.at(-1)!);
+      }
     }
     if (busy) {
       for (const copy of copies) relay.assertHeld(copy);
       model.release(busy);
       for (const copy of copies) await relay.done(copy);
     }
-    assert.equal((await scenarios.rows(host, words)).length, 1, `One event showed again by its other route (${order})`);
+    assert.equal(
+      (await scenarios.rows(host, words)).length,
+      1,
+      `One event showed again by its other route (${order})`
+    );
   }
 }
 
@@ -206,18 +312,30 @@ export async function modelWaitsForLine(scenarios: PiScenarios, dir: string): Pr
     while (Date.now() < end) {
       for (const [index, words] of messages.entries()) {
         relay.assertHeld(deliveries[index]!);
-        assert.equal(door.requests(words).length, 0, "The provider was sent a message whose line PostgreSQL does not hold");
+        assert.equal(
+          door.requests(words).length,
+          0,
+          "The provider was sent a message whose line PostgreSQL does not hold"
+        );
       }
       await Bun.sleep(500);
     }
     for (const words of messages) assert.equal((await scenarios.rows(host, words)).length, 0);
-    for (const delivery of deliveries) assert(relay.answers(delivery).some((answer) => answer.data === "progress"), "Held work sent no relay progress");
-  } finally { await release(); }
+    for (const delivery of deliveries)
+      assert(
+        relay.answers(delivery).some((answer) => answer.data === "progress"),
+        "Held work sent no relay progress"
+      );
+  } finally {
+    await release();
+  }
   for (const [index, words] of messages.entries()) {
     await scenarios.shown(host, words);
     await scenarios.committed(host, deliveries[index]!);
     await relay.done(deliveries[index]!);
-    await until("the provider to get the saved message", () => door.requests(words).length > 0 ? true : undefined);
+    await until("the provider to get the saved message", () =>
+      door.requests(words).length > 0 ? true : undefined
+    );
   }
 }
 
@@ -226,9 +344,19 @@ function age(host: PiHost, messageId: string, ms: number): void {
   const times = ["confirmedAt", "writtenAt", "recordedAt", "acceptedAt"];
   let changed = 0;
   host.rewriteStopped((entry) => {
-    if (entry.type !== "custom" || entry.customType !== "envoy-host-record" || !JSON.stringify(entry.data).includes(messageId)) return entry;
+    if (
+      entry.type !== "custom" ||
+      entry.customType !== "envoy-host-record" ||
+      !JSON.stringify(entry.data).includes(messageId)
+    )
+      return entry;
     changed += 1;
-    return { ...entry, data: JSON.parse(JSON.stringify(entry.data), (key, value: unknown) => typeof value === "number" && times.includes(key) ? value - ms : value) };
+    return {
+      ...entry,
+      data: JSON.parse(JSON.stringify(entry.data), (key, value: unknown) =>
+        typeof value === "number" && times.includes(key) ? value - ms : value
+      ),
+    };
   });
   assert(changed > 0, "The journal holds no record of the message to age");
 }
@@ -240,10 +368,16 @@ export async function laterAttempts(scenarios: PiScenarios, dir: string): Promis
   await host.start();
   const words = piTag("later-attempts");
   const { id, delivery } = await scenarios.personMail(host, words);
-  await scenarios.shown(host, words); await scenarios.committed(host, delivery); await relay.done(delivery);
+  await scenarios.shown(host, words);
+  await scenarios.committed(host, delivery);
+  await relay.done(delivery);
   await scenarios.restart(host, async () => age(host, id, 71 * hour));
   await relay.done(await scenarios.laterAttempt(host, delivery, id, 2));
-  assert.equal((await scenarios.rows(host, words)).length, 1, "A later attempt showed again within 72 hours");
+  assert.equal(
+    (await scenarios.rows(host, words)).length,
+    1,
+    "A later attempt showed again within 72 hours"
+  );
   await scenarios.restart(host, async () => age(host, id, 2 * hour));
   await relay.done(await scenarios.laterAttempt(host, delivery, id, 3));
   await scenarios.shown(host, words, 2);
@@ -267,9 +401,14 @@ export async function streamRestored(scenarios: PiScenarios, dir: string): Promi
   const backup = await backUpStream(relay.connection, "ENVOY_NOTIFICATIONS");
   const lost = await handle("lost-first");
   await handle("lost-second");
-  await scenarios.restart(host, async () => { await restoreStream(relay.connection, backup); });
+  await scenarios.restart(host, async () => {
+    await restoreStream(relay.connection, backup);
+  });
   const reused = await handle("after-restore");
-  assert(reused <= lost + 1, `The restored stream did not go back: it stored ${reused} after ${lost}`);
+  assert(
+    reused <= lost + 1,
+    `The restored stream did not go back: it stored ${reused} after ${lost}`
+  );
   for (const { words, delivery } of handled) await scenarios.again(host, delivery, words);
   scenarios.note(host, "restored-stream", { lost, reused });
 }

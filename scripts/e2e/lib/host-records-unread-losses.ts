@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { until } from "./host-records-runtime";
 import type { Relay } from "./host-records-relay-wire";
+import { until } from "./host-records-runtime";
 
 export interface UnreadLossesOptions {
   readonly relay: Relay;
@@ -16,7 +16,8 @@ export interface UnreadLossesOptions {
   readonly told: () => Promise<readonly string[]>;
 }
 
-const FURTHER_LOSSES = "More messages can be lost in the same way until this session takes its next one.";
+const FURTHER_LOSSES =
+  "More messages can be lost in the same way until this session takes its next one.";
 
 /**
  * Mail that expires while no listener runs. The listener cannot say whose it was, so it tells one notice for each position.
@@ -35,7 +36,12 @@ export async function unreadLosses(options: UnreadLossesOptions): Promise<void> 
     }
     await comeBack();
   };
-  const notices = (expected: number) => until(`${expected} told losses`, async () => ((await told()).length >= expected ? true : undefined), 180_000);
+  const notices = (expected: number) =>
+    until(
+      `${expected} told losses`,
+      async () => ((await told()).length >= expected ? true : undefined),
+      180_000
+    );
   await handle("before-the-losses");
   await lose("first");
   await notices(1);

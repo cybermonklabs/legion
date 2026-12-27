@@ -623,7 +623,9 @@ test("the delivery state file is private to its user and replaced whole by each 
   const file = replayStateFile(directory, SESSION)
   const holds = async (topic: string): Promise<boolean> => {
     const state = await stateOf(directory, SESSION).catch(() => undefined)
-    return state?.state?.topics?.includes(topic) === true && topic in (state.consumer?.follows ?? {})
+    return (
+      state?.state?.topics?.includes(topic) === true && topic in (state.consumer?.follows ?? {})
+    )
   }
   try {
     await session.follow([ISSUE_TOPIC])

@@ -1,7 +1,26 @@
 import type { Schedule } from "./host-records-options";
 import { shellCommand } from "./host-records-pi-commands";
-import { accessChanged, accessChangedRoleMoved, listenerOnlyTopic, roleClaimRefused, roleKept, roleMoved, roleReleased, roleWithoutHolder, sessionSwitch } from "./host-records-pi-follows";
-import { burstNextStep, laterAttempts, manyRecords, messageKinds, modelWaitsForLine, sideQuestion, streamRestored, twoRoutes } from "./host-records-pi-handled";
+import {
+  accessChanged,
+  accessChangedRoleMoved,
+  listenerOnlyTopic,
+  roleClaimRefused,
+  roleKept,
+  roleMoved,
+  roleReleased,
+  roleWithoutHolder,
+  sessionSwitch,
+} from "./host-records-pi-follows";
+import {
+  burstNextStep,
+  laterAttempts,
+  manyRecords,
+  messageKinds,
+  modelWaitsForLine,
+  sideQuestion,
+  streamRestored,
+  twoRoutes,
+} from "./host-records-pi-handled";
 import { receiptTime, reconnectLosses } from "./host-records-pi-receipt";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { waitingMail } from "./host-records-pi-startup";
@@ -32,18 +51,34 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "outage", name: "before-admission", placement: ["local"] },
   { case: "outage", name: "after-exposure", placement: ["local"] },
   { case: "outage", name: "database-stall", placement: ["local"], run: modelWaitsForLine },
-  { case: "upgrade", name: "legacy-takeover", placement: ["local"], base: true, run: legacyTakeover },
+  {
+    case: "upgrade",
+    name: "legacy-takeover",
+    placement: ["local"],
+    base: true,
+    run: legacyTakeover,
+  },
   { case: "follows", name: "restart-backlog", placement: ["local", "pod"] },
   { case: "follows", name: "new-session", placement: ["local", "pod"] },
   { case: "follows", name: "session-switch", placement: ["local", "pod"], run: sessionSwitch },
-  { case: "follows", name: "listener-only-topic", placement: ["local", "pod"], run: listenerOnlyTopic },
+  {
+    case: "follows",
+    name: "listener-only-topic",
+    placement: ["local", "pod"],
+    run: listenerOnlyTopic,
+  },
   { case: "follows", name: "role-kept", placement: ["local", "pod"], run: roleKept },
   { case: "follows", name: "role-moved", placement: ["local", "pod"], run: roleMoved },
   { case: "follows", name: "role-released", placement: ["local", "pod"], run: roleReleased },
   { case: "follows", name: "role-without-holder", placement: ["local"], run: roleWithoutHolder },
   { case: "follows", name: "role-claim-refused", placement: ["local"], run: roleClaimRefused },
   { case: "follows", name: "access-changed", placement: ["local", "pod"], run: accessChanged },
-  { case: "follows", name: "access-changed-role-moved", placement: ["local", "pod"], run: accessChangedRoleMoved },
+  {
+    case: "follows",
+    name: "access-changed-role-moved",
+    placement: ["local", "pod"],
+    run: accessChangedRoleMoved,
+  },
   { case: "origin", name: "session-dispatch-collision", placement: ["local"] },
   { case: "stop", name: "stop-not-known-retry", placement: ["local"], run: stopTellsTheTruth },
   { case: "expiry", name: "two-losses-quiet-control", placement: ["local"] },
@@ -54,5 +89,12 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "rollback", name: "new-old-new", placement: ["pod"], run: newOldNew },
 ];
 
-export const piSchedules: readonly PiSchedule[] = table.map(({ case: group, name, placement }) => ({ host: "pi", case: group, name, placement }));
-export const ownPiSchedules: Readonly<Record<string, Run | undefined>> = Object.fromEntries(table.map((row) => [`${row.case}/${row.name}`, row.run]));
+export const piSchedules: readonly PiSchedule[] = table.map(({ case: group, name, placement }) => ({
+  host: "pi",
+  case: group,
+  name,
+  placement,
+}));
+export const ownPiSchedules: Readonly<Record<string, Run | undefined>> = Object.fromEntries(
+  table.map((row) => [`${row.case}/${row.name}`, row.run])
+);
