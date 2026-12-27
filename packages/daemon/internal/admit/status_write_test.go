@@ -404,7 +404,7 @@ func TestAParkAndATodoWhileThePromotionsWriteIsOnItsWayRunTheTreeAgain(t *testin
 			writes = append(writes, payload)
 		}
 	}
-	if want := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}; !reflect.DeepEqual(writes, want) {
+	if want := []record.StatusWrite{record.AdmissionStatusWrite(2)}; !reflect.DeepEqual(writes, want) {
 		t.Fatalf("queued status writes %+v, want only the new generation's promotion %+v", writes, want)
 	}
 }

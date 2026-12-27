@@ -44,6 +44,7 @@ type Admission struct {
 
 	mu                             sync.Mutex
 	pending                        map[string]heldSummary
+	refused                        map[string]int64
 	stamps                         uint64
 	target                         int64
 	holds                          uint64
@@ -153,7 +154,7 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 		log = slog.Default()
 	}
 	return &Admission{store: store, engine: engine, cap: cap, project: project, log: log, now: time.Now,
-		pending: make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64),
+		pending: make(map[string]heldSummary), refused: make(map[string]int64), unclassifiedLogged: make(map[string]uint64),
 		waitsLogged: make(map[string][]string)}
 }
 
@@ -328,6 +329,14 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	if position, ok := fact.(intake.DispatchConsumerPosition); ok {
 		released, err := a.release(ctx, tx, position)
 		return released, nil, err
+	}
+	if refused, ok := fact.(intake.AdmissionRefused); ok {
+		released, err := a.releaseRefusedGrant(ctx, tx, refused)
+		if err != nil {
+			return nil, nil, err
+		}
+		_, returned, err := a.promote(ctx, tx)
+		return append(released, returned...), nil, err
 	}
 	if _, ok := fact.(intake.EntrySweep); ok {
 		return nil, nil, a.convergeEntries(ctx, tx)
@@ -1900,6 +1909,10 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				moves.pass(candidate, place, record.PassedDeclaredWait)
 				continue
 			}
+			if a.refusalHolds(candidate, rows) {
+				moves.pass(candidate, place, record.PassedRefused)
+				continue
+			}
 			takes := slotFor(candidate, facts)
 			if reason := a.capHold(candidate, held, facts, gate); reason != "" {
 				if takes && rule.StartsOutsideCap(issue) {
@@ -2003,9 +2016,10 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if err := a.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
 					return admitted, released, err
 				}
-				if err := a.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", "todo", ""), now); err != nil {
+				if err := a.enqueue(ctx, tx, issue.Key, record.AdmissionStatusWrite(issue.Generation), now); err != nil {
 					return admitted, released, err
 				}
+				a.forgetRefusal(issue.Key)
 				if !record.OnNextChange(issue) {
 					if err := a.store.StartHandout(ctx, tx, issue.Key); err != nil {
 						return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
@@ -2106,6 +2120,63 @@ func (a *Admission) held(key string) bool {
 	defer a.mu.Unlock()
 	_, held := a.pending[key]
 	return held
+}
+
+func (a *Admission) refusalHolds(entry record.LineEntry, rows map[string]blockers.Row) bool {
+	if entry.Kind != record.LineQueuedRoot {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	seq, refused := a.refused[entry.Issue.Key]
+	return refused && max(entry.Issue.LastDispatchSeq, rows[entry.Issue.Key].Seq) <= seq
+}
+
+func (a *Admission) forgetRefusal(key string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.refused, key)
+}
+
+func (a *operation) releaseRefusedGrant(ctx context.Context, tx pgx.Tx, fact intake.AdmissionRefused) ([]string, error) {
+	root, err := a.store.Issue(ctx, tx, fact.Issue)
+	if err != nil {
+		return nil, fmt.Errorf("read %s, whose admission write Dispatch refused: %w", fact.Issue, err)
+	}
+	if root == nil || !claim.IsTreeRoot(root.Key, root.Tree) || root.Generation != fact.Generation || root.Status != "in_progress" {
+		a.logOnCommit(ctx, "admission: the grant whose admission write Dispatch refused has moved on; nothing is released",
+			"issue", fact.Issue, "generation", fact.Generation)
+		return nil, nil
+	}
+	starts, err := a.store.AdmittedArchitectStarts(ctx, tx, root.Key, root.GenerationOf("start", claim.RoleArchitect))
+	if err != nil {
+		return nil, err
+	}
+	for _, start := range starts {
+		if _, err := a.store.DropOutboxRow(ctx, tx, start); err != nil {
+			return nil, err
+		}
+	}
+	root.Status = "todo"
+	if err := a.engine.WriteIssue(ctx, tx, *root); err != nil {
+		return nil, fmt.Errorf("record %s queued again after Dispatch refused its admission write: %w", root.Key, err)
+	}
+	if err := a.store.ReleaseSlot(ctx, tx, root.Key); err != nil {
+		return nil, err
+	}
+	mirrored, err := blockers.Load(ctx, tx, a.store, a.project, []string{root.Key})
+	if err != nil {
+		return nil, err
+	}
+	held := max(fact.Seq, root.LastDispatchSeq, mirrored[root.Key].Seq)
+	a.mu.Lock()
+	a.refused[root.Key] = held
+	a.mu.Unlock()
+	pg.OnCommit(ctx, func() {
+		a.log.Warn("admission released the grant of a root whose move to in_progress Dispatch refused; the root waits until Dispatch shows a change past the refused reading",
+			"issue", root.Key, "generation", root.Generation, "seq", held, "starts_ended", len(starts))
+	})
+	return []string{root.Key}, nil
 }
 
 func (a *Admission) HoldForCatchUp(keys ...string) {

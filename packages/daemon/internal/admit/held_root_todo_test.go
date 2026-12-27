@@ -133,8 +133,8 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 			promoted.Status != "in_progress" || promoted.HandedOverFrom != "" {
 			t.Fatalf("the carried child after its promotion = %#v, want a root of its own at generation 2, held %+v, in_progress, no hand-over mark", promoted, hold)
 		}
-		if writes := writesOf(t, pool, child); !reflect.DeepEqual(writes, []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}) {
-			t.Fatalf("status writes of %s after its promotion = %+v, want the one in_progress over todo", child, writes)
+		if writes := writesOf(t, pool, child); !reflect.DeepEqual(writes, []record.StatusWrite{record.AdmissionStatusWrite(2)}) {
+			t.Fatalf("status writes of %s after its promotion = %+v, want the one admission write of in_progress over todo", child, writes)
 		}
 		want := []record.Notice{{Kind: "held", Role: claim.RoleTester, Phase: phase.Testing, Reason: string(record.HoldTaskStopped)}}
 		if held := heldNoticesOf(t, pool, child); !reflect.DeepEqual(held, want) {
@@ -162,7 +162,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		if released.Phase != phase.Planning || released.Hold != nil || released.Generation != 2 || released.DispatchStatus != "todo" || released.LastDispatchSeq != 4 {
 			t.Fatalf("the carried child after a person's todo = %#v, want its task started again at planning at generation 2, Dispatch shown at todo, sequence 4", released)
 		}
-		wantWrites := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", ""), record.OrdinaryStatusWrite("in_progress", "todo", "")}
+		wantWrites := []record.StatusWrite{record.AdmissionStatusWrite(2), record.OrdinaryStatusWrite("in_progress", "todo", "")}
 		if writes := writesOf(t, pool, child); !reflect.DeepEqual(writes, wantWrites) {
 			t.Fatalf("status writes of %s after the restart = %+v, want %+v: the restart writes the status of the phase it ends in", child, writes, wantWrites)
 		}

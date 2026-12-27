@@ -82,6 +82,9 @@ func runStatusRowOfKind(t *testing.T, kind record.StatusRowKind) (*outboxDispatc
 		payload = record.NextChangeStatusWrite("todo", "testing")
 		shown.Status = "testing"
 		member.Phase, member.Generation, member.NextChange, member.Status = phase.Admitted, 2, 2, "todo"
+	case record.AdmissionStatusRow:
+		payload = record.AdmissionStatusWrite(member.Generation)
+		shown.Status, shown.Labels, shown.HandedOver, shown.Eligible = "todo", []string{dispatch.LegionLabel}, true, new(true)
 	}
 	putOutboxIssue(t, pool, records, member)
 	if fence != nil {

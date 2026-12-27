@@ -80,6 +80,32 @@ func (s *Postgres) PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue s
 	return pending, nil
 }
 
+func (s *Postgres) AdmissionWritePending(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	var pending bool
+	if err := tx.QueryRow(ctx, "select exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3)",
+		string(OutboxKindDispatchStatus), issue, string(AdmissionStatusRow)).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read whether %s has its admission write pending: %w", issue, err)
+	}
+	return pending, nil
+}
+
+func (s *Postgres) AdmittedArchitectStarts(ctx context.Context, tx pgx.Tx, root string, generation uint64) ([]OutboxRow, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
+		where kind = $1 and issue = $2 and payload->>'op' = 'start' and payload->>'role' = $3
+		and payload->>'tree' = $2 and coalesce(payload->>'phase', '') = '' and payload->>'generation' = $4
+		order by id`, string(OutboxKindSupervise), root, string(claim.RoleArchitect), strconv.FormatUint(generation, 10))
+	if err != nil {
+		return nil, fmt.Errorf("read the queued architect starts of %s's generation %d: %w", root, generation, err)
+	}
+	starts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OutboxRow, error) {
+		return scanOutbox(row)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the queued architect starts of %s's generation %d: %w", root, generation, err)
+	}
+	return starts, nil
+}
+
 func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue string, owner claim.Token, conflict ConflictDelivery) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and payload->>'role' = $3

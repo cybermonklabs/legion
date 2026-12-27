@@ -718,6 +718,7 @@ func TestEveryStatusRowKindHasAStillWantedRule(t *testing.T) {
 		record.ReassertStatusRow:       record.ReassertStatusWrite("in_progress", "done", 4),
 		record.HandOverStatusRow:       record.HandOverStatusWrite("todo", "in_progress", "LEGION-207", 1),
 		record.CloseStatusRow:          record.CloseStatusWrite("done", "in_progress", "merged", 0),
+		record.AdmissionStatusRow:      record.AdmissionStatusWrite(1),
 	}
 	retryCannotArise := map[record.StatusRowKind]bool{record.HandOverStatusRow: true}
 	for _, kind := range record.StatusRowKinds {
@@ -770,7 +771,8 @@ func TestAStatusRowKindWithNoRuleFailsBothPathsWithoutWriting(t *testing.T) {
 				if err != nil {
 					return fmt.Errorf("outbox row %d: %w", row.ID, err)
 				}
-				return runner.writeStatus(ctx, row, payload, rule, shown)
+				_, err = runner.writeStatus(ctx, row, payload, rule, shown)
+				return err
 			}},
 		{name: "the drop a permanent refusal makes", run: func(ctx context.Context, runner *outbox) error {
 			return runner.finishRefused(ctx, row, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CLOSED"})

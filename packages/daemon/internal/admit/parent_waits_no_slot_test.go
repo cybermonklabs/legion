@@ -1242,13 +1242,13 @@ func TestParentWaitsKeepsItsSlotAndComesBack(t *testing.T) {
 		}
 		written := false
 		for _, effect := range effects(t, pool) {
-			written = written || (effect.issue == child && reflect.DeepEqual(effect.payload, record.OrdinaryStatusWrite("in_progress", "todo", "")))
+			written = written || (effect.issue == child && reflect.DeepEqual(effect.payload, record.AdmissionStatusWrite(2)))
 		}
 		if !written {
 			t.Fatalf("outbox effects = %+v, want %s written in_progress at its promotion", effects(t, pool), child)
 		}
-		if writes := writesOf(t, pool, child); !reflect.DeepEqual(writes, []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}) {
-			t.Fatalf("status writes of %s = %+v, want exactly one in_progress over todo from its promotion", child, writes)
+		if writes := writesOf(t, pool, child); !reflect.DeepEqual(writes, []record.StatusWrite{record.AdmissionStatusWrite(2)}) {
+			t.Fatalf("status writes of %s = %+v, want exactly one admission write of in_progress over todo from its promotion", child, writes)
 		}
 		if retired := spRetired(t, pool, child); len(retired) != 0 {
 			t.Fatalf("task retirements of %s = %+v, want none: its worker was already stopped before the hand-over", child, retired)

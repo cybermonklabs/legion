@@ -614,6 +614,10 @@ type Store interface {
 
 	PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 
+	AdmissionWritePending(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
+
+	AdmittedArchitectStarts(ctx context.Context, tx pgx.Tx, root string, generation uint64) ([]OutboxRow, error)
+
 	EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publish GatedStepsPublish, nextAt time.Time) error
 
 	EnqueueProjectController(ctx context.Context, tx pgx.Tx, project string, nextAt time.Time) error
