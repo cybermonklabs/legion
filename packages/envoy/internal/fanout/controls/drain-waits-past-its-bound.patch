@@ -1,0 +1,22 @@
+Control drain-waits-past-its-bound of fanout-v-engine: a drain whose bound ends while partition 0's pass is
+under way waits for the pass to end by itself instead of cutting it at the bound (Close), so a pass held where
+it has no wait of its own holds the drain past its bound.
+It must fail the drain row of TestAPassThatOutlivesItsRunIsTakenOnThePartitionsGoroutine, at its wait for the
+drain to return:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAPassThatOutlivesItsRunIsTakenOnThePartitionsGoroutine$/^a_drain_whose_bound_has_ended_cuts_the_held_pass$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1893,10 +1893,9 @@
+ // (CommitStep): it then hands back every delivery, keeps the liveness key and answers that error.
+ func (p *Partition) Drain(ctx context.Context) error {
+ 	if p.passing != nil {
+-		cut := context.AfterFunc(ctx, p.Close)
+-		// The drain answers its commit's error, which the stop of an owner the pass stopped is too.
++		// Control drain-waits-past-its-bound: the drain waits for the pass under way with no cut at
++		// its bound, so it returns only once the pass ends by itself.
+ 		_ = p.passed(p.running, <-p.passing)
+-		cut()
+ 		p.passing = nil
+ 	}
+ 	p.Close()
