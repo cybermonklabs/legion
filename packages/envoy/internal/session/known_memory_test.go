@@ -66,3 +66,5 @@ func TestKnownSessionsMemoryForAHundredThousandRecords(t *testing.T) {
 		t.Errorf("%d records hold %d bytes, above the %d-byte bound", knownSessionMemoryRecords, held, knownSessionMemoryBound)
 	}
 }
+
+func TestASecondTestOfTheMemoryFileThatNoTargetNames(t *testing.T) {}
