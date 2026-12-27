@@ -154,7 +154,9 @@ each `live[]` repository carries `cache` (`repo`, `sandbox`, `state` — `starti
 An issue pod's launch makes its repository's cache when there is none yet.
 An update round can also request the cache its replacement pod will use.
 The request stays in memory until a cache pass tries to make or restart that cache, even if no live issue record names the repository.
-The daemon runs a separate cache pass when the background orphan sweep starts, after boot has reconciled claims, and after each periodic orphan reconciliation, once a minute.
+The daemon runs cache passes in a loop of their own, the first after boot has reconciled claims and then one a minute.
+The loop runs beside the orphan sweep, so a sweep that takes long delays no cache pass, and no update round that waits for a cache.
+Each pass logs `supervise: repository cache pass completed` with its `startedAt`, `completedAt` and `seconds`.
 Each pass has one sweep interval to finish.
 It visits Sandbox names in order, starting where the previous pass left off.
 If a pass reaches its deadline, the daemon logs an error.

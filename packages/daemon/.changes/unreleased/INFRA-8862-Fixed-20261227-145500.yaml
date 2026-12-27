@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A slow orphan sweep no longer delays the repository cache pass. The pass now runs once a minute
+  in a loop of its own, so a cache pod that owes a restart gets it on time, and an update round
+  that waits for that cache is decided soon after the cache is ready. Each pass logs
+  `supervise: repository cache pass completed` with its duration, and
+  `supervise: orphan sweep completed` no longer carries `repositoryCachesSeconds`.
+time: 2026-12-27T14:55:00Z
+custom:
+    Issue: INFRA-8862

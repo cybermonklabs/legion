@@ -11,9 +11,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type podUpdateCacheRuntime struct {
@@ -329,5 +331,63 @@ func TestBreakingDriftWaitsForARepositoryAndTellsTheControllerWithoutAWaitingRol
 				t.Fatalf("notice %q should name the issue pod and the failed repository read, not the cache", reason)
 			}
 		})
+	}
+}
+
+type owedCacheRestartRuntime struct {
+	*podUpdateCacheRuntime
+	orphansEntered chan struct{}
+	enter          sync.Once
+	passes         int
+	restarted      chan struct{}
+}
+
+func (r *owedCacheRestartRuntime) ReconcileOrphans(ctx context.Context, _ []runtime.Known, _ time.Duration) error {
+	r.enter.Do(func() { close(r.orphansEntered) })
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (r *owedCacheRestartRuntime) SweepRepositoryCaches(context.Context) error {
+	r.mu.Lock()
+	r.passes++
+	pass := r.passes
+	r.mu.Unlock()
+	if pass != 2 {
+		return nil
+	}
+	<-r.orphansEntered
+	r.setReady(roundTestRepository, true)
+	close(r.restarted)
+	return nil
+}
+
+func TestARoundPastItsBoundIsDecidedOnceItsCacheIsRestartedWhileTheOrphanStepIsHeld(t *testing.T) {
+	t.Parallel()
+	worker := readyWorker(claim.RoleImplementer)
+	worker.round, worker.reasons = podUpdateRound, roundBreakingDrift
+	rig := newPodUpdateRig(t, worker)
+	owed := &owedCacheRestartRuntime{podUpdateCacheRuntime: &podUpdateCacheRuntime{Runtime: rig.rt},
+		orphansEntered: make(chan struct{}), restarted: make(chan struct{})}
+	rig.s.runtime = owed
+	rig.s.plan.orphanSweep = 200 * time.Millisecond
+	rig.s.refreshGate = supervise.NewRefreshGate(0)
+	rig.clockAt(podUpdateBound.Add(time.Minute))
+	rig.tick()
+	if lines := rig.decisions(); len(lines) != 0 {
+		t.Fatalf("the round was decided while its cache owes a restart: %+v", lines)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	for _, loop := range []func(context.Context){rig.s.reconcileOrphans, rig.s.reconcileRepositoryCaches, rig.s.schedulePodUpdates} {
+		rig.s.wg.Add(1)
+		go func() { defer rig.s.wg.Done(); loop(pg.Worker(ctx, pg.ClassSupervise)) }()
+	}
+	t.Cleanup(func() { cancel(); rig.s.wg.Wait() })
+	testwait.Receive(t, "the cache pass after the busy one to restart the cache while the orphan step waits", owed.restarted)
+	testwait.Eventually(t, "the round to be decided", func() bool { return len(rig.decisions()) > 0 })
+	line := rig.decisions()[0]
+	if line["atTheBound"] != true || line["effectiveBound"] != podUpdateBound.Format(time.RFC3339Nano) {
+		t.Fatalf("the round was decided as %+v, want at its original bound %s", line, podUpdateBound)
 	}
 }

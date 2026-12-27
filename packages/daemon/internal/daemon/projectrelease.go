@@ -252,7 +252,7 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 	if !r.mark.mark() {
 		return api.ProjectReleaseResponse{}, false, errors.New("the project release's mark is already held, with no release of this process recorded")
 	}
-	wait := r.mark.awaitSweep(ctx)
+	wait := r.mark.awaitSweeps(ctx)
 	if wait == nil && r.podUpdates != nil {
 		wait = r.podUpdates(ctx)
 	}

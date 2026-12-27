@@ -396,9 +396,10 @@ A cache hold and a probe emit none.
 
 ### Completed orphan sweep
 
-`supervise: orphan sweep completed` records `startedAt`, `completedAt`, `seconds`, `claimsSeconds`, `orphansSeconds`, `repositoryCachesSeconds`, `replacementHoldsSeconds`, `pluginRefreshSeconds` and `backstopSeconds`.
+`supervise: orphan sweep completed` records `startedAt`, `completedAt`, `seconds`, `claimsSeconds`, `orphansSeconds`, `replacementHoldsSeconds`, `pluginRefreshSeconds` and `backstopSeconds`.
 Each completed pass names every step's duration, including zero work.
-Pod-update scheduling is not part of this pass, so it has no pod-update step field.
+Pod-update scheduling and the repository cache pass are not part of this pass, so it has no field for either.
+The cache pass logs its own line, `supervise: repository cache pass completed`.
 The twenty-minute barrier must be attributed to `orphansSeconds`.
 
 ### Completed scheduling pass

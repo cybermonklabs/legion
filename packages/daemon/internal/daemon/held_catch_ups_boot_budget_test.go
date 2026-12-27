@@ -104,8 +104,9 @@ func TestProjectReleaseWaitsForTheInitialRepositoryCachePass(t *testing.T) {
 		defer cancel()
 		entered, finish, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		mark := &projectRelease{}
+		enter := sync.OnceFunc(func() { close(entered) })
 		rt := &cacheSweepingRuntime{Runtime: fake.NewRuntime(), pass: func(ctx context.Context) error {
-			close(entered)
+			enter()
 			select {
 			case <-finish:
 				return nil
@@ -116,23 +117,27 @@ func TestProjectReleaseWaitsForTheInitialRepositoryCachePass(t *testing.T) {
 		s := &supervision{runtime: rt, plan: plan{orphanSweep: time.Hour, release: mark}, log: quietLogger()}
 		go func() {
 			defer close(stopped)
-			s.reconcileOrphans(ctx)
+			s.reconcileRepositoryCaches(ctx)
 		}()
 		<-entered
 		if !mark.mark() {
 			t.Fatal("the first release could not set its mark")
 		}
 		ready := make(chan error, 1)
-		go func() { ready <- mark.awaitSweep(ctx) }()
+		go func() { ready <- mark.awaitSweeps(ctx) }()
 		synctest.Wait()
 		select {
 		case err := <-ready:
-			t.Fatalf("release passed the sweep turn while the initial repository cache pass was in flight: %v", err)
+			t.Fatalf("release passed the sweeps' turns while the initial repository cache pass was in flight: %v", err)
 		default:
 		}
 		close(finish)
 		if err := <-ready; err != nil {
-			t.Fatalf("release could not take the sweep turn after the initial cache pass ended: %v", err)
+			t.Fatalf("release could not take the sweeps' turns after the initial cache pass ended: %v", err)
+		}
+		time.Sleep(3 * time.Hour)
+		if n := countOf(rt.noted(), cachePass); n != 1 {
+			t.Fatalf("%d repository cache passes began, want the one before the release's mark", n)
 		}
 		cancel()
 		<-stopped
@@ -141,13 +146,17 @@ func TestProjectReleaseWaitsForTheInitialRepositoryCachePass(t *testing.T) {
 
 type cacheSweepingRuntime struct {
 	*fake.Runtime
-	pass  func(context.Context) error
-	mu    sync.Mutex
-	calls []string
+	pass    func(context.Context) error
+	orphans func(ctx context.Context, grace time.Duration)
+	mu      sync.Mutex
+	calls   []string
 }
 
 func (r *cacheSweepingRuntime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
 	r.note(fmt.Sprintf("reconcile orphans with grace %s", grace))
+	if r.orphans != nil {
+		r.orphans(ctx, grace)
+	}
 	return r.Runtime.ReconcileOrphans(ctx, known, grace)
 }
 
@@ -173,25 +182,56 @@ func (r *cacheSweepingRuntime) noted() []string {
 	return slices.Clone(r.calls)
 }
 
+func countOf(calls []string, call string) int {
+	n := 0
+	for _, noted := range calls {
+		if noted == call {
+			n++
+		}
+	}
+	return n
+}
+
+func TestAHeldOrphanReconciliationDelaysNoRepositoryCachePass(t *testing.T) {
+	t.Parallel()
+	held := make(chan struct{})
+	var once sync.Once
+	rt := &cacheSweepingRuntime{Runtime: fake.NewRuntime()}
+	rt.orphans = func(ctx context.Context, grace time.Duration) {
+		if grace == 0 {
+			return
+		}
+		once.Do(func() { close(held) })
+		<-ctx.Done()
+	}
+	o := fakeRuntime(rt, &built{})
+	o.orphanSweep = 20 * time.Millisecond
+	startDaemon(t, testConfig(t), o)
+	testwait.Receive(t, "a sweep to wait in its orphan reconciliation", held)
+	before := countOf(rt.noted(), cachePass)
+	testwait.Eventually(t, "three repository cache passes to begin while the orphan reconciliation waits", func() bool {
+		return countOf(rt.noted(), cachePass) >= before+3
+	})
+	if sweeps := countOf(rt.noted(), fmt.Sprintf("reconcile orphans with grace %s", orphanGrace)); sweeps != 1 {
+		t.Fatalf("%d orphan reconciliations began, want the one that waits: the premise of this test", sweeps)
+	}
+}
+
 //nolint:paralleltest // the second row must observe HTTP readiness and restoration within the cache pass's 5 s wall-clock bound.
 func TestTheOrphanSweepPassesOverTheRepositoryCachesBesideTheClaims(t *testing.T) {
-	t.Run("first pass and periodic order", func(t *testing.T) {
+	t.Run("the first pass follows the boot's reconciliation, and both recur", func(t *testing.T) {
 		rt := &cacheSweepingRuntime{Runtime: fake.NewRuntime()}
 		o := fakeRuntime(rt, &built{})
 		o.orphanSweep = 20 * time.Millisecond
 		startDaemon(t, testConfig(t), o)
 		boot := fmt.Sprintf("reconcile orphans with grace %s", time.Duration(0))
 		sweep := fmt.Sprintf("reconcile orphans with grace %s", orphanGrace)
-		want := []string{boot, cachePass, sweep, cachePass, sweep, cachePass}
-		var calls []string
-		if !testwait.Holds(2*time.Second, 10*time.Millisecond, func() bool {
-			calls = rt.noted()
-			return len(calls) >= len(want)
-		}) {
-			t.Fatalf("the runtime was called %q, want at least %q", calls, want)
-		}
-		if !slices.Equal(calls[:len(want)], want) {
-			t.Fatalf("the runtime's first calls = %q, want %q", calls[:len(want)], want)
+		testwait.Eventually(t, "three repository cache passes and two orphan reconciliations", func() bool {
+			calls := rt.noted()
+			return countOf(calls, cachePass) >= 3 && countOf(calls, sweep) >= 2
+		})
+		if calls := rt.noted(); calls[0] != boot || countOf(calls, boot) != 1 {
+			t.Fatalf("the runtime's calls = %q, want the boot's one reconciliation first", calls)
 		}
 	})
 
@@ -256,7 +296,7 @@ func TestTheOrphanSweepPassesOverTheRepositoryCachesBesideTheClaims(t *testing.T
 		case <-time.After(2 * interval):
 			t.Fatalf("the cache pass did not end within its %s bound", interval)
 		}
-		const cutShort = "reconcile orphans: the repository cache pass ran out of its bound"
+		const cutShort = "supervise: the repository cache pass ran out of its bound"
 		var line string
 		if !testwait.Holds(interval, 10*time.Millisecond, func() bool {
 			line = logLine(logs.String(), cutShort)

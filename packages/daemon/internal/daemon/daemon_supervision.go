@@ -437,7 +437,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	if err != nil {
 		return fmt.Errorf("observe the runtime: %w", err)
 	}
-	s.wg.Add(4)
+	s.wg.Add(5)
 	go func() {
 		defer s.wg.Done()
 		for observation := range observations {
@@ -452,6 +452,10 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	go func() {
 		defer s.wg.Done()
 		s.reconcileOrphans(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
+	}()
+	go func() {
+		defer s.wg.Done()
+		s.reconcileRepositoryCaches(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
 	}()
 	go func() {
 		defer s.wg.Done()

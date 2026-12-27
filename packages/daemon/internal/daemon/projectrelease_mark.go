@@ -17,8 +17,18 @@ type projectRelease struct {
 	hook         atomic.Pointer[releaseAskHook]
 	finishedActs atomic.Bool
 	unmarked     func()
-	sweepingOnce sync.Once
-	sweeping     chan struct{}
+	orphans      sweepTurn
+	caches       sweepTurn
+}
+
+type sweepTurn struct {
+	once  sync.Once
+	taken chan struct{}
+}
+
+func (t *sweepTurn) channel() chan struct{} {
+	t.once.Do(func() { t.taken = make(chan struct{}, 1) })
+	return t.taken
 }
 
 func (r *projectRelease) mark() bool {
@@ -75,28 +85,37 @@ func (r *projectRelease) sweep(acts func()) {
 		acts()
 		return
 	}
-	turn := r.sweepTurn()
-	turn <- struct{}{}
-	defer func() { <-turn }()
+	r.unlessMarked(&r.orphans, acts)
+}
+
+func (r *projectRelease) cachePass(acts func()) {
+	if r == nil {
+		acts()
+		return
+	}
+	r.unlessMarked(&r.caches, acts)
+}
+
+func (r *projectRelease) unlessMarked(turn *sweepTurn, acts func()) {
+	taken := turn.channel()
+	taken <- struct{}{}
+	defer func() { <-taken }()
 	if !r.marked.Load() {
 		acts()
 	}
 }
 
-func (r *projectRelease) awaitSweep(ctx context.Context) error {
-	turn := r.sweepTurn()
-	select {
-	case turn <- struct{}{}:
-		<-turn
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+func (r *projectRelease) awaitSweeps(ctx context.Context) error {
+	for _, turn := range []*sweepTurn{&r.orphans, &r.caches} {
+		taken := turn.channel()
+		select {
+		case taken <- struct{}{}:
+			<-taken
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-}
-
-func (r *projectRelease) sweepTurn() chan struct{} {
-	r.sweepingOnce.Do(func() { r.sweeping = make(chan struct{}, 1) })
-	return r.sweeping
+	return nil
 }
 
 func (r *projectRelease) ownRound() string {

@@ -147,9 +147,6 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
-	if caches, ok := s.runtime.(runtime.RepositoryCacheSweeper); ok {
-		s.plan.release.sweep(func() { s.sweepRepositoryCaches(ctx, caches) })
-	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -172,18 +169,13 @@ func (s *supervision) sweepOnce(ctx context.Context) bool {
 		return true
 	}
 	claimsSeconds := time.Since(started).Seconds()
-	var orphans, repositoryCaches, holds, plugins float64
+	var orphans, holds, plugins float64
 	s.plan.release.sweep(func() {
 		step := time.Now()
 		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims, unread), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
 		orphans = time.Since(step).Seconds()
-		step = time.Now()
-		if caches, hasCaches := s.runtime.(runtime.RepositoryCacheSweeper); hasCaches {
-			s.sweepRepositoryCaches(ctx, caches)
-		}
-		repositoryCaches = time.Since(step).Seconds()
 		step = time.Now()
 		s.reconcilePodReplacementHolds(ctx, claims)
 		holds = time.Since(step).Seconds()
@@ -199,18 +191,42 @@ func (s *supervision) sweepOnce(ctx context.Context) bool {
 	completed := time.Now()
 	s.log.Info("supervise: orphan sweep completed",
 		"startedAt", started.UTC(), "completedAt", completed.UTC(), "seconds", completed.Sub(started).Seconds(),
-		"claimsSeconds", claimsSeconds, "orphansSeconds", orphans, "repositoryCachesSeconds", repositoryCaches,
+		"claimsSeconds", claimsSeconds, "orphansSeconds", orphans,
 		"replacementHoldsSeconds", holds, "pluginRefreshSeconds", plugins, "backstopSeconds", completed.Sub(step).Seconds())
 	return true
 }
 
+func (s *supervision) reconcileRepositoryCaches(ctx context.Context) {
+	caches, ok := s.runtime.(runtime.RepositoryCacheSweeper)
+	if !ok {
+		return
+	}
+	ticker := time.NewTicker(s.plan.orphanSweep)
+	defer ticker.Stop()
+	for {
+		s.plan.release.cachePass(func() { s.sweepRepositoryCaches(ctx, caches) })
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 func (s *supervision) sweepRepositoryCaches(ctx context.Context, caches runtime.RepositoryCacheSweeper) {
+	started := time.Now()
 	pass, cancel := context.WithTimeout(ctx, s.plan.orphanSweep)
 	defer cancel()
-	if err := caches.SweepRepositoryCaches(pass); err != nil && ctx.Err() == nil {
-		s.log.Error("reconcile orphans: the repository cache pass ran out of its bound",
-			"bound", s.plan.orphanSweep, "error", err)
+	err := caches.SweepRepositoryCaches(pass)
+	if ctx.Err() != nil {
+		return
 	}
+	if err != nil {
+		s.log.Error("supervise: the repository cache pass ran out of its bound", "bound", s.plan.orphanSweep, "error", err)
+	}
+	completed := time.Now()
+	s.log.Info("supervise: repository cache pass completed",
+		"startedAt", started.UTC(), "completedAt", completed.UTC(), "seconds", completed.Sub(started).Seconds())
 }
 
 func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, map[claim.Token]bool, error) {
