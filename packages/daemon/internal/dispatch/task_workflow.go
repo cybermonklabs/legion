@@ -252,6 +252,7 @@ type WorkflowAttempt struct {
 	Definition        WorkflowTask      `json:"definition"`
 	RoleType          string            `json:"role_type,omitempty"`
 	Previous          string            `json:"previous_attempt,omitempty"`
+	CustodyPrevious   *string           `json:"custody_previous,omitempty"`
 	FixCheck          string            `json:"fix_check,omitempty"`
 	Inputs            []WorkflowInput   `json:"inputs"`
 	Launches          []WorkflowLaunch  `json:"launches"`

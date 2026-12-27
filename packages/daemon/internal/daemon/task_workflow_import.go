@@ -197,10 +197,11 @@ type legacyTaskWorkflow struct {
 	Phases       []legacyTaskPhaseReport        `json:"phases"`
 	PersonWait   *dispatch.TaskImportPersonWait `json:"person_wait"`
 	PlanVersions []struct {
-		Generation int64  `json:"generation"`
-		Version    int    `json:"version"`
-		Source     string `json:"source"`
-		Artifact   string `json:"artifact_id"`
+		Generation int64     `json:"generation"`
+		Version    int       `json:"version"`
+		Source     string    `json:"source"`
+		Artifact   string    `json:"artifact_id"`
+		GivenAt    time.Time `json:"given_at"`
 	} `json:"plan_versions"`
 	Experiments []struct {
 		Plan string `json:"plan"`
@@ -243,8 +244,9 @@ type legacyTaskDefinition struct {
 }
 
 type importedTaskRun struct {
-	run  store.LegacyTaskRun
-	task legacyTaskDefinition
+	run        store.LegacyTaskRun
+	task       legacyTaskDefinition
+	historical bool
 }
 
 func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team string, source legacyTaskWorkflow, bindings []store.LegacyTaskBinding) (dispatch.TaskWorkflowImport, error) {
@@ -310,7 +312,8 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 		id := run.ID(issue)
 		binding, serves := live[id]
 		_, waits := queued[id]
-		if run.Starts < 1 || run.Generation != stage.Generation && !serves && !waits {
+		historical := run.Generation < stage.Generation && !serves && !waits && source.hasEarlierWorkReport(run)
+		if run.Starts < 1 || run.Generation != stage.Generation && !serves && !waits && !historical {
 			continue
 		}
 		key := legacyTaskPlace{run.Task, run.Kind, run.Place}
@@ -324,6 +327,12 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 				continue
 			}
 			task, found = selected[selectedID]
+		}
+		if historical {
+			task, found = selected[run.Task]
+			if !found || task.LegacyTask != run.Task || task.BlockID != run.BlockID {
+				continue
+			}
 		}
 		if task.Stopped && run.State == "open" {
 			continue
@@ -355,7 +364,7 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 		if run.Kind == "step" && run.Role != string(claim.RoleArchitect) {
 			attempt.Role = run.Role
 		}
-		if previous, found := latest[task.ID]; found {
+		if previous, found := latest[task.ID]; found && !historical {
 			attempt.Previous = input.Attempts[previous].ID
 		}
 		if serves || waits {
@@ -364,7 +373,7 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 			}
 			owned[task.ID] = id
 		}
-		if owner := owned[task.ID]; owner == "" || owner == id {
+		if owner := owned[task.ID]; !historical && (owner == "" || owner == id) {
 			if previous, found := current[task.ID]; found {
 				input.Attempts[previous].Current = false
 			}
@@ -373,6 +382,9 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 		}
 		attempt.Launches = source.launches(attempt.ID, issue, task, run, bindings, binding)
 		attempt.Report, attempt.Decision = legacyResult(issue, attempt, run)
+		if historical && (attempt.Report == nil || attempt.Report.Session != run.Record.Session) {
+			continue
+		}
 		if attempt.Report == nil && run.State == "open" {
 			attempt.Report, attempt.Decision = source.partialGroupReport(issue, run, attempt)
 			if attempt.Report == nil && attempt.Current && run.Generation == stage.Generation {
@@ -384,9 +396,11 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 				ID: run.Wait.ID, Attempt: attempt.ID, Session: run.Wait.Session, WakeAt: run.Wait.WakeAt, WaitingOn: run.Wait.WaitingOn,
 			})
 		}
-		latest[task.ID] = len(input.Attempts)
+		if !historical {
+			latest[task.ID] = len(input.Attempts)
+		}
 		input.Attempts = append(input.Attempts, attempt)
-		converted = append(converted, importedTaskRun{run: run, task: task})
+		converted = append(converted, importedTaskRun{run: run, task: task, historical: historical})
 	}
 	completed := make(map[string]bool)
 	for _, task := range source.Tasks {
@@ -404,7 +418,9 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 		if attempt.Current && attempt.Report == nil && row.run.Generation == stage.Generation {
 			source.keepCompletedPlanner(issue, plan.Version, row, attempt, bindings)
 		}
-		input.Attempts[i].Inputs = source.inputs(i, row, converted, input.Attempts)
+		if !row.historical {
+			attempt.Inputs = source.inputs(i, row, converted, input.Attempts)
+		}
 		if row.run.Kind == "merge" && row.run.State == "open" && input.Attempts[i].Current {
 			for p := range input.Plan.Tasks {
 				task := &input.Plan.Tasks[p]
@@ -419,6 +435,24 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 		input.Plan = nil
 	}
 	return input, nil
+}
+
+func (s legacyTaskWorkflow) hasEarlierWorkReport(run store.LegacyTaskRun) bool {
+	if run.Kind != "step" || run.State != "closed" && run.State != "ended" ||
+		run.Record.Result != "passed" || run.Record.ReturnTo != nil ||
+		run.Role != string(claim.RoleImplementer) && run.Role != "joiner" ||
+		run.Record.Session == "" || run.PRRepo == "" || run.PRNumber <= 0 {
+		return false
+	}
+	head := cmp.Or(run.EndCommit, run.Record.EndCommit)
+	if !commitid.Valid(head) || run.Record.EndCommit != "" && run.Record.EndCommit != head {
+		return false
+	}
+	handoff, err := uuid.Parse(run.Record.Report)
+	return err == nil && handoff != uuid.Nil && slices.ContainsFunc(s.Tasks, func(task store.LegacyTaskState) bool {
+		return task.Generation == run.Generation && task.Task == run.Task &&
+			task.State == "done" && task.PassedHead == head
+	})
 }
 
 type legacyTaskPlace struct {
@@ -443,7 +477,7 @@ func (s legacyTaskWorkflow) inputs(index int, row importedTaskRun, converted []i
 		attests := slices.Contains(row.task.Attests, id)
 		var best *int
 		for j, candidate := range converted {
-			if j == index || candidate.task.ID != id || candidate.run.Record.Result != "passed" || !runPreceded(candidate.run, row.run) {
+			if j == index || candidate.historical || candidate.task.ID != id || candidate.run.Record.Result != "passed" || !runPreceded(candidate.run, row.run) {
 				continue
 			}
 			if attests && !s.hasAttestationInput(row.run, candidate.run) {
@@ -552,7 +586,7 @@ func (s legacyTaskWorkflow) keepCompletedPlanner(issue string, version *int, row
 	run, task := row.run, row.task
 	if run.Kind != "step" || run.State != "ended" || run.Role != string(claim.RolePlanner) ||
 		task.Role != run.Role || task.Generation != run.Generation || version == nil ||
-		run.PlanVersion == nil || *version <= 0 || *run.PlanVersion != *version ||
+		run.PlanVersion == nil || *version <= 0 ||
 		run.Task == "" || run.Place <= 0 || run.Claim == "" || run.Entry <= 0 ||
 		run.StartedAt == nil || run.StartedAt.IsZero() || run.EndCommit != "" ||
 		run.Record.EndCommit != "" || run.Record.Result != "" || run.Record.ReturnTo != nil {
@@ -574,6 +608,9 @@ func (s legacyTaskWorkflow) keepCompletedPlanner(issue string, version *int, row
 		handoff.Session == "" || strings.TrimSpace(handoff.Summary) == "" || report.ValidateBody(handoff.Body) != nil ||
 		run.Record.Session != "" && run.Record.Session != handoff.Session ||
 		run.Record.Report != "" && run.Record.Report != handoff.Handoff {
+		return
+	}
+	if *run.PlanVersion != *version && !s.plannerSelectedOwnerPlan(run, *version, *handoff.CompletedAt) {
 		return
 	}
 	handoffID, err := uuid.Parse(handoff.Handoff)
@@ -627,6 +664,33 @@ func (s legacyTaskWorkflow) keepCompletedPlanner(issue string, version *int, row
 		Facts: report.Facts{Summary: handoff.Summary, Body: handoff.Body},
 	}
 	attempt.Decision = "pass"
+}
+
+func (s legacyTaskWorkflow) plannerSelectedOwnerPlan(run store.LegacyTaskRun, selected int, completed time.Time) bool {
+	if *run.PlanVersion != 0 {
+		return false
+	}
+	var defaultAtStart, ownerAtHandoff bool
+	for _, plan := range s.PlanVersions {
+		if plan.Generation != run.Generation {
+			continue
+		}
+		switch plan.Source {
+		case "default":
+			if plan.Version == 0 && plan.Artifact == "" && !plan.GivenAt.IsZero() && !plan.GivenAt.After(*run.StartedAt) {
+				defaultAtStart = true
+			}
+		case "owner":
+			if plan.GivenAt.After(completed) {
+				continue
+			}
+			if ownerAtHandoff || plan.Version != selected || plan.Artifact == "" || !plan.GivenAt.After(*run.StartedAt) {
+				return false
+			}
+			ownerAtHandoff = true
+		}
+	}
+	return defaultAtStart && ownerAtHandoff
 }
 
 func (s legacyTaskWorkflow) keepApprovedReview(issue string, task legacyTaskDefinition, run store.LegacyTaskRun, attempt *dispatch.TaskImportAttempt) {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,6 +36,132 @@ func TestProductionOutsideTaskUsesExecutingAdmission(t *testing.T) {
 func TestOutsideTaskTransferKeepsLaunchAndRelease(t *testing.T) {
 	t.Parallel()
 	checkProductionOutsideTaskRelease(t, "team lifecycle", "generate-client")
+}
+
+func TestOutsideRepairWaitsForPredecessorOnAnotherClaim(t *testing.T) {
+	for _, kind := range []string{"repair", "released", "old producer"} {
+		t.Run(kind, func(t *testing.T) { checkOutsideReplacementPredecessor(t, kind) })
+	}
+}
+
+func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
+	t.Helper()
+	t.Parallel()
+	ctx := t.Context()
+	st, take := newOutsideBeforeReservation(t)
+	rig := newIssueRig(t)
+	rig.sup.store, rig.sup.deps.Store = st, st
+	source := outsideBeforeReservationSnapshot(take, true)
+	source.Repository = new("example/project")
+	slot, first := source.Tasks[0], source.Attempts[0]
+	const repair = "573d12f7-38bb-40f0-8485-242e6636f47a"
+	var endProved bool
+	var stopCalls int
+	var stopped runtime.Locator
+	var stoppedGeneration uint64
+	refused := errors.New("the predecessor is still running")
+	rig.sup.deps.Runtime = &outsideScopeFixture{Runtime: rig.rt, prove: func(_ context.Context, loc runtime.Locator, generation uint64) error {
+		stopCalls++
+		stopped, stoppedGeneration = loc, generation
+		if !endProved {
+			return refused
+		}
+		return nil
+	}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || (r.URL.Path != "/api/v2/issues/"+source.Issue+"/runs/"+first.ID+"/launches/1" &&
+			r.URL.Path != "/api/v2/issues/"+source.Issue+"/runs/"+repair+"/launches/1") {
+			t.Errorf("unexpected Dispatch request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		var request report.Binding
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TeamRun != take.TeamRun ||
+			request.BindingID == "" || request.Repository != *source.Repository {
+			t.Errorf("wrong launch binding: %+v, %v", request, err)
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: &report.Placement{
+			Repository: *source.Repository, Workspace: "issue", PlaceKey: source.Issue,
+		}})
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION",
+		projectID: rig.project, outbox: &outbox{supervisor: rig.sup}, log: quietLogger()}
+	if err := work.runSelectedTask(ctx, client, source, slot, first); err != nil {
+		t.Fatal(err)
+	}
+	initial, found, err := st.LatestTaskLaunch(ctx, source.Issue, slot.Key, first.ID)
+	if err != nil || !found || initial.ProcessLocator == nil || initial.ProcessGeneration == 0 || len(rig.rt.CallsOf("Spawn")) != 1 {
+		t.Fatalf("the original task did not start: launch %+v, found %t, error %v", initial, found, err)
+	}
+	if err := st.RecordObservedTaskExit(ctx, initial, runtime.Observation{
+		Locator: *initial.ProcessLocator, Kind: runtime.NotRecordedProcess, At: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	initial, err = st.ReadTaskLaunch(ctx, initial.TaskLaunch, initial.TeamRun)
+	if err != nil || initial.EndedAt == nil || initial.ExecutionEndedAt != nil {
+		t.Fatalf("the predecessor must have a bookkeeping end without scope proof: %+v, %v", initial, err)
+	}
+	first.Current, first.Launches = false, []dispatch.WorkflowLaunch{{Number: 1, Retired: true}}
+	next := first
+	next.ID, next.Previous, next.Current, next.Launches = repair, first.ID, true, nil
+	// Decode a workflow snapshot from the producer at this boundary. An empty
+	// value means that a verified Open ended custody; omission is not proof.
+	switch kind {
+	case "repair":
+		raw, err := json.Marshal(map[string]string{"custody_previous": first.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &next); err != nil {
+			t.Fatal(err)
+		}
+	case "released":
+		if err := json.Unmarshal([]byte(`{"custody_previous":""}`), &next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next.Definition.Agent = "outside-repair"
+	source.Attempts = []dispatch.WorkflowAttempt{first, next}
+	slot.Attempt = repair
+	source.Tasks[0] = slot
+	if kind != "released" {
+		err := work.runSelectedTask(ctx, client, source, slot, next)
+		if spawned := rig.rt.CallsOf("Spawn"); len(spawned) != 1 {
+			t.Fatalf("repair spawned before the original task scope was proven stopped: got %d launches", len(spawned))
+		}
+		if !errors.Is(err, refused) || stopCalls != 1 {
+			t.Fatalf("unproven scope did not request an exact stop and retry: %d stops, error %v", stopCalls, err)
+		}
+		endProved = true
+	}
+	for range 2 {
+		if err := work.runSelectedTask(ctx, client, source, slot, next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	continued, found, err := st.LatestTaskLaunch(ctx, source.Issue, slot.Key, repair)
+	if err != nil || !found || continued.ProcessLocator == nil || continued.Claim == initial.Claim ||
+		continued.TeamRun != initial.TeamRun || len(rig.rt.CallsOf("Spawn")) != 2 {
+		t.Fatalf("repair did not start once on the same grant after the exact end: %+v, found %t, error %v", continued, found, err)
+	}
+	ended, err := st.ReadTaskLaunch(ctx, initial.TaskLaunch, initial.TeamRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind == "released" {
+		if stopCalls != 0 || ended.ExecutionEndedAt != nil {
+			t.Fatalf("a fresh take after verified Open must not stop or rewrite the retired grant: %d stop calls, end %v", stopCalls, ended.ExecutionEndedAt)
+		}
+	} else if stopCalls != 2 || !reflect.DeepEqual(stopped, *initial.ProcessLocator) ||
+		stoppedGeneration != initial.ProcessGeneration || ended.ExecutionEndedAt == nil {
+		t.Fatalf("the gate must prove and record the original scope's exact end: %d stops, locator %+v, generation %d, end %v",
+			stopCalls, stopped, stoppedGeneration, ended.ExecutionEndedAt)
+	}
 }
 
 func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) {

@@ -432,6 +432,7 @@ func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterCIRepair(t *testing.T)
 				fix.TeamIssue != taker.issue.Key || fix.TeamRun != team || fix.FixCheck != "build" || len(fix.Launches) != 0 {
 				t.Fatalf("CI did not replace the original attempt under its held outside grant: %+v, failures %+v", fix, workflow.CIFailures)
 			}
+			requireOutsideCustodyPredecessor(t, source.taskWorkflowRig, fix.ID, grant.Attempt)
 			retire := func() {
 				t.Helper()
 				wantStatus(t, "retire the predecessor launch while keeping its report",
@@ -586,9 +587,11 @@ func checkOutsideRetiredEndObligationAtCompletedRelease(t *testing.T, legacy boo
 	if next == attempt || later.Previous != attempt || later.FixCheck != "" || later.TeamRun != team {
 		t.Fatalf("the later grant does not retain historical ancestry and a fresh custody boundary: %+v", later)
 	}
+	requireOutsideCustodyPredecessor(t, source, next, "")
 	if legacy {
 		seedExec(t, source.database, "recreate a previously stored attempt without the custody marker",
 			`update workflow_task_attempts set task = task - 'custody_previous' where issue_key = $1 and id = $2::uuid`, source.issue.Key, next)
+		requireOutsideCustodyPredecessor(t, source, next, attempt)
 	}
 	again := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close the later same-team grant", source.call(t, http.MethodPost,
 		path+"close", taker.daemon, map[string]any{"team_run": team, "attempt": next}), http.StatusOK))
@@ -610,6 +613,26 @@ func checkOutsideRetiredEndObligationAtCompletedRelease(t *testing.T, legacy boo
 	}
 	wantStatus(t, "the later grant opens without the prior grant's execution timestamp", source.call(t, http.MethodPost,
 		path+"open", taker.daemon, map[string]any{"team_run": team, "release_id": again.ReleaseID, "ended": []workflowstore.LaunchEnd{}}), http.StatusOK)
+}
+
+func requireOutsideCustodyPredecessor(t *testing.T, source taskWorkflowRig, attempt, want string) {
+	t.Helper()
+	view := decodeBody[struct {
+		Attempts []struct {
+			ID       string  `json:"id"`
+			Previous *string `json:"custody_previous"`
+		} `json:"attempts"`
+	}](t, wantStatus(t, "read outside custody", source.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+	for _, row := range view.Attempts {
+		if row.ID != attempt {
+			continue
+		}
+		if row.Previous == nil || *row.Previous != want {
+			t.Fatalf("attempt %s reads custody predecessor %+v, want %q", attempt, row.Previous, want)
+		}
+		return
+	}
+	t.Fatalf("attempt %s was absent from the workflow", attempt)
 }
 
 func TestPersonOpenOfRetiredOutsideLaunchKeepsSessionlessEndRequirement(t *testing.T) {

@@ -189,6 +189,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if err != nil || !team.Admitted {
 			return err
 		}
+		if err := w.settleOutsideTaskPredecessors(ctx, snapshot, attempt); err != nil {
+			return err
+		}
 		issue, tree = outside, team.Tree
 		if podPlacement == nil {
 			sum := sha256.Sum256([]byte(snapshot.Issue + "/" + slot.Key + "/" + name))
@@ -1124,6 +1127,66 @@ func isOutsideTaskLaunch(launch store.SavedTaskLaunch) bool {
 
 func outsideTaskNeverStarted(launch store.SavedTaskLaunch) bool {
 	return launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && launch.Session == ""
+}
+
+func (w *workflowRuntime) settleOutsideTaskPredecessors(ctx context.Context, snapshot dispatch.WorkflowSnapshot, current dispatch.WorkflowAttempt) error {
+	previous := func(a dispatch.WorkflowAttempt) string {
+		if a.CustodyPrevious != nil {
+			return *a.CustodyPrevious
+		}
+		// An older producer does not distinguish custody from report history.
+		return a.Previous
+	}
+	predecessors := make(map[string]dispatch.WorkflowAttempt)
+	for child, id := current, previous(current); id != ""; id = previous(child) {
+		prior, found := taskAttemptOf(snapshot, id)
+		if !found || id == current.ID || prior.Current || predecessors[id].ID != "" {
+			return fmt.Errorf("cannot identify the previous outside custody of %s task %s: attempt %s", snapshot.Issue, current.TaskKey, id)
+		}
+		if prior.TeamIssue != current.TeamIssue || prior.TeamRun != current.TeamRun ||
+			prior.TeamProject != current.TeamProject || prior.TaskKey != current.TaskKey {
+			if child.CustodyPrevious == nil && prior.TeamIssue != "" && prior.TeamRun != "" {
+				break
+			}
+			return fmt.Errorf("outside custody of %s task %s does not match previous attempt %s", snapshot.Issue, current.TaskKey, id)
+		}
+		predecessors[id] = prior
+		child = prior
+	}
+	if len(predecessors) == 0 {
+		return nil
+	}
+	launches, err := w.bootStore.TaskLaunches(ctx, snapshot.Issue, current.TaskKey)
+	if err != nil {
+		return err
+	}
+	for _, launch := range launches {
+		prior, isPredecessor := predecessors[launch.Attempt]
+		if !isPredecessor || launch.ExecutionEndedAt != nil || outsideTaskNeverStarted(launch) {
+			continue
+		}
+		issue, bound := launch.Claim.Issue()
+		if !bound || issue != prior.TeamIssue || launch.TeamRun != prior.TeamRun ||
+			!slices.ContainsFunc(prior.Launches, func(l dispatch.WorkflowLaunch) bool {
+				return l.Number == launch.Launch && l.Retired && l.Session == launch.Session
+			}) {
+			return fmt.Errorf("outside replacement of %s task %s lacks retired launch %s/%d", snapshot.Issue, current.TaskKey, launch.Attempt, launch.Launch)
+		}
+		if launch.ProcessLocator == nil || launch.ProcessGeneration == 0 {
+			return fmt.Errorf("outside replacement of %s task %s has no exact process for %s/%d", snapshot.Issue, current.TaskKey, launch.Attempt, launch.Launch)
+		}
+		if err := w.endObservedTaskLaunch(ctx, launch, w.clockNow()); err != nil {
+			return err
+		}
+		ended, err := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+		if err != nil {
+			return err
+		}
+		if ended.BindingID != launch.BindingID || ended.ExecutionEndedAt == nil {
+			return fmt.Errorf("outside replacement of %s task %s lacks an exact scope end for %s/%d", snapshot.Issue, current.TaskKey, launch.Attempt, launch.Launch)
+		}
+	}
+	return nil
 }
 
 func (w *workflowRuntime) settleRetiredOutsideTaskProcess(ctx context.Context, m *supervise.Machine, c supervise.Claim, snapshot dispatch.WorkflowSnapshot, task string) error {

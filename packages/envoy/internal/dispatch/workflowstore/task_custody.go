@@ -412,26 +412,29 @@ func (w *TaskWorkflow) retiredOutsideLaunchesWithoutEnd(slot *TaskSlot, personAt
 		return nil
 	}
 	var pending []LaunchEnd
-	for attempt := held; attempt != nil; {
+	for attempt := held; attempt != nil; attempt = w.outsideCustodyPredecessor(attempt) {
 		for _, launch := range attempt.Launches {
 			if launch.Retired && launch.EndResult == "" && launch.EndedAt == nil && (!personAttested || launch.Session == "") {
 				pending = append(pending, LaunchEnd{Attempt: attempt.ID, Number: launch.Number})
 			}
 		}
-		// Old attempts used Previous for both replacements and fresh grants. An exact
-		// same-authority predecessor may still owe an end until a release is known.
-		previous := attempt.Previous
-		if attempt.custodyPrevious != nil {
-			previous = *attempt.custodyPrevious
-		}
-		prior := w.Attempt(previous)
-		if prior == nil || prior.custodyReleased || prior.TaskKey != held.TaskKey || prior.TeamRun != held.TeamRun ||
-			prior.TeamProject != held.TeamProject || !prior.Authority.matches(held.Authority) {
-			break
-		}
-		attempt = prior
 	}
 	return pending
+}
+
+func (w *TaskWorkflow) outsideCustodyPredecessor(attempt *TaskAttempt) *TaskAttempt {
+	// Older rows used Previous for both replacement and fresh grants.
+	previous := attempt.Previous
+	if attempt.custodyPrevious != nil {
+		previous = *attempt.custodyPrevious
+	}
+	prior := w.Attempt(previous)
+	if prior == nil || prior.custodyReleased || prior.TaskKey != attempt.TaskKey ||
+		prior.TeamRun != attempt.TeamRun || prior.TeamProject != attempt.TeamProject ||
+		!prior.Authority.matches(attempt.Authority) {
+		return nil
+	}
+	return prior
 }
 
 func (w *TaskWorkflow) ReleaseOwner(slot *TaskSlot) *TaskAttempt {

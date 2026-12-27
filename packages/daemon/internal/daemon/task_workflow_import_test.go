@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -64,6 +65,66 @@ func TestTaskWorkflowImportCarriesCompletionWithoutAnEarlierRun(t *testing.T) {
 	}
 }
 
+func TestTaskWorkflowImportKeepsEarlierWorkAsHistory(t *testing.T) {
+	t.Parallel()
+	const (
+		issue  = "LEGION-209"
+		older  = "1816ef6e-6fec-404e-a875-0676e003dfb2"
+		later  = "a52e5abc-fc81-470e-9db1-08c40dcd451d"
+		report = "7917c689-caa4-4f2b-bf86-3d6ace8dc7cf"
+		head   = "e322e40000000000000000000000000000000000"
+	)
+	stage := store.TaskWorkflowImportStage{
+		ID: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab", Generation: 4,
+		Tasks: json.RawMessage(`[{"id":"default","role":"planner","generation":4,"legacy_task":"default","legacy_place":1}]`),
+	}
+	for _, tc := range []struct {
+		name, passedHead, earlierBlock string
+		retained                       bool
+	}{
+		{name: "exact earlier report", passedHead: head, retained: true},
+		{name: "different recorded head", passedHead: "ea11ed0000000000000000000000000000000000"},
+		{name: "a different block using the same name", passedHead: head, earlierBlock: "other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var source legacyTaskWorkflow
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{
+				"tasks":[{"task":"default","generation":3,"state":"done","passed_head":%q}],
+				"runs":[
+					{"task":"default","block_id":%q,"kind":"step","place":1,"starts":1,"generation":3,"run":"closed","role":"implementer",
+					 "end_commit":%q,"pr_repo":"acme/widgets","pr_number":42,
+					 "record":{"id":%q,"result":"passed","report":%q,"session":"old-worker","endCommit":%q}},
+					{"task":"default","kind":"step","place":1,"starts":1,"generation":4,"run":"open","role":"planner","record":{"id":%q}}
+				]
+			}`, tc.passedHead, tc.earlierBlock, head, older, report, head, later)), &source); err != nil {
+				t.Fatal(err)
+			}
+			imported, err := convertTaskWorkflow(issue, stage, stage.ID, source, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			current := findImportAttempt(imported.Attempts, later)
+			if current == nil || !current.Current || current.Role != "planner" ||
+				current.Previous != "" || current.Report != nil || len(current.Inputs) != 0 {
+				t.Fatalf("the later planner gained earlier work or lost its original attempt: %+v", current)
+			}
+			history := findImportAttempt(imported.Attempts, older)
+			if !tc.retained {
+				if history != nil {
+					t.Fatalf("an unrelated earlier report was kept: %+v", history)
+				}
+				return
+			}
+			if history == nil || history.Current || history.Role != "implementer" || history.Report == nil ||
+				history.Report.Run != older || history.Report.HandoffID != report || history.Report.Commit != head ||
+				history.Report.PullRequest == nil || history.Report.PullRequest.Repository != "acme/widgets" ||
+				history.Report.PullRequest.Number != 42 || len(history.Launches) != 1 || !history.Launches[0].Retired {
+				t.Fatalf("the original work did not survive as a retired report: %+v", history)
+			}
+		})
+	}
+}
+
 func TestTaskWorkflowImportKeepsCompletedPlannerHandoff(t *testing.T) {
 	t.Parallel()
 	const (
@@ -87,6 +148,9 @@ func TestTaskWorkflowImportKeepsCompletedPlannerHandoff(t *testing.T) {
 		s.Runs[0].Starts, s.Runs[0].Entry = 2, 2
 		s.Runs = append([]store.LegacyTaskRun{earlier}, s.Runs...)
 	}
+	defaultOnEntry := func(s *legacyTaskWorkflow) {
+		s.Runs[0].PlanVersion = new(0)
+	}
 	for _, row := range []struct {
 		name   string
 		change func(*legacyTaskWorkflow)
@@ -94,6 +158,25 @@ func TestTaskWorkflowImportKeepsCompletedPlannerHandoff(t *testing.T) {
 		launch uint64
 	}{
 		{name: "released writer without an entry or binding", launch: 1},
+		{name: "default at start, owner selected during the planner run", change: defaultOnEntry, launch: 1},
+		{name: "default missing at start", change: func(s *legacyTaskWorkflow) {
+			defaultOnEntry(s)
+			s.PlanVersions = s.PlanVersions[1:]
+		}},
+		{name: "owner was already selected at start", change: func(s *legacyTaskWorkflow) {
+			defaultOnEntry(s)
+			s.PlanVersions[1].GivenAt = s.Runs[0].StartedAt.Add(-time.Millisecond)
+		}},
+		{name: "owner selected after handoff", change: func(s *legacyTaskWorkflow) {
+			defaultOnEntry(s)
+			s.PlanVersions[1].GivenAt = s.Phases[0].CompletedAt.Add(time.Millisecond)
+		}},
+		{name: "another owner selection during the same run", change: func(s *legacyTaskWorkflow) {
+			defaultOnEntry(s)
+			other := s.PlanVersions[1]
+			other.Version = 1
+			s.PlanVersions = append(s.PlanVersions[:1], other, s.PlanVersions[1])
+		}},
 		{name: "exact entry and binding after an earlier run", change: func(s *legacyTaskWorkflow) {
 			earlierRun(s)
 			s.Phases[0].Entry = 2
@@ -127,7 +210,9 @@ func TestTaskWorkflowImportKeepsCompletedPlannerHandoff(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			var source legacyTaskWorkflow
 			if err := json.Unmarshal([]byte(fmt.Sprintf(`{
-				"plan_versions":[{"generation":2,"source":"owner","version":2,"artifact_id":"dc71e194-aeb3-45ee-991c-29a9859e8cc2"}],
+				"plan_versions":[
+					{"generation":2,"source":"default","version":0,"given_at":"2025-12-31T23:59:59Z"},
+					{"generation":2,"source":"owner","version":2,"given_at":"2026-01-01T00:00:00.500Z","artifact_id":"dc71e194-aeb3-45ee-991c-29a9859e8cc2"}],
 				"runs":[{"task":"default","kind":"step","place":1,"role":"planner","starts":1,"entry":1,"generation":2,
 					"run":"ended","claim":%q,"plan_version":2,"started_at":"2026-01-01T00:00:00Z","record":{"id":%q,"type":"planning"}}],
 				"phases":[{"step_task":"default","step_place":1,"role":"planner","claim":%q,"entry":0,

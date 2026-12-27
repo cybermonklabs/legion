@@ -87,6 +87,7 @@ type TaskAttempt struct {
 	Definition            PlanTask               `json:"definition"`
 	RoleType              string                 `json:"role_type,omitempty"`
 	Previous              string                 `json:"previous_attempt,omitempty"`
+	CustodyPrevious       *string                `json:"custody_previous,omitempty"`
 	StartedAt             *time.Time             `json:"started_at,omitempty"`
 	FixCheck              string                 `json:"fix_check,omitempty"`
 	Inputs                []AttemptInput         `json:"inputs" nullable:"false"`
@@ -268,6 +269,16 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 	if err := w.readTaskAttempts(ctx, q); err != nil {
 		return nil, err
 	}
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		if a.TeamIssue == "" || a.TeamIssue == w.Issue {
+			continue
+		}
+		a.CustodyPrevious = new("")
+		if prior := w.outsideCustodyPredecessor(a); prior != nil {
+			a.CustodyPrevious = &prior.ID
+		}
+	}
 	if !w.Plan.TaskForm() {
 		steps, err := IssueSteps(ctx, q, issue)
 		if err != nil {
@@ -317,6 +328,7 @@ func (w *TaskWorkflow) FilterTaskTeamIdentity(visible func(string) bool) {
 		attempt := &w.Attempts[i]
 		if attempt.TeamProject != "" && attempt.TeamProject != w.Project && !visible(attempt.TeamProject) {
 			attempt.TeamProject, attempt.TeamIssue, attempt.TeamRun = "", "", ""
+			attempt.CustodyPrevious = nil
 			if slot := w.Slot(attempt.TaskKey); slot != nil && slot.Attempt == attempt.ID {
 				slot.TeamRun = ""
 			}
