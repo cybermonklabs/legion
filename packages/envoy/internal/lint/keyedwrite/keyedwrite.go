@@ -114,6 +114,8 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/api/results_record_settle.go", "server.settleResultWrite"}, Reason: "stores what GitHub says about the facts a result's answer rests on before the record opens, as upserts by repository, branch and commit that a repeat stores again unchanged, and counts each send against a shared allowance as the send it is"},
 	{Function: Function{"internal/dispatch/api/results_record_settle.go", "server.settleRecordedResult"}, Reason: "stores what GitHub says about the facts a recorded answer exposes, after the result marked its key"},
 	{Function: Function{"internal/dispatch/delivery/commit_holds_miss.go", "CommitHoldMisses.Answer"}, Reason: "reads a merge-hold pair GitHub's stored answer lacks once between every request that misses it, under a duty hold of its own, and stores what GitHub says, which no request's key marks"},
+	{Function: Function{"internal/dispatch/api/server_results_state.go", "server.holdMisses"}, Reason: "builds the one merge-hold miss reader the process shares and writes nothing; the permit it wires counts a send only inside CommitHoldMisses.Answer, where the rule already stops"},
+	{Function: Function{"internal/dispatch/api/results_record_settle.go", "server.recordRepositoryRefusal"}, Reason: "stores GitHub's refusal to let the App read a repository a request named, an upsert by repository that a repeat stores again unchanged"},
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
