@@ -78,6 +78,10 @@ const REFUSED_TEXTS: Readonly<Record<string, Refusal>> = {
   "task-form-typed-plan_task": POINTER_REFUSED,
 };
 
+// A decision's `shaped` points only at a block of its own issue, and this document's names CORE-1,
+// so the server stores it only as the project's first issue.
+const FIRST_ISSUE_DOCUMENT = "awaited-save-decision";
+
 const DRAWN_AT_BOTH_WINDOWS = [
   "ask",
   "ask-answered",
@@ -468,14 +472,18 @@ async function readCorpus(
       pages: await openPages(browser, base),
     }))
   );
+  const storedFirst = new Map<PmdocFixture, Seeded>();
   try {
+    for (const entry of documents) {
+      if (entry.name === FIRST_ISSUE_DOCUMENT) storedFirst.set(entry, await seedDocument(entry));
+    }
     for (let first = 0; first < documents.length; first += SEEDED_AT_ONCE) {
       if (enough(byDocument.flat())) break;
       const batch = await Promise.all(
         documents.slice(first, first + SEEDED_AT_ONCE).map(async (entry, offset) => ({
           entry,
           index: first + offset,
-          seeded: await seedDocument(entry),
+          seeded: storedFirst.get(entry) ?? (await seedDocument(entry)),
         }))
       );
       const queue = batch.values();
