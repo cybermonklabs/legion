@@ -335,10 +335,10 @@ go_test(
         "read-limits.sh",  # keep
         "routes-2026-10-26-1719Z.txt",  # keep
         "routes-INFRA-7293.txt",  # keep
+        "routes-INFRA-7548.txt",  # keep
         "routes-INFRA-7548-v2-priority-gate.txt",  # keep
         "routes-INFRA-7548-v2-tenfold.counts.sql",  # keep
         "routes-INFRA-7548-v2-tenfold.txt",  # keep
-        "routes-INFRA-7548.txt",  # keep
         "routes-conditional.txt",  # keep
         "routes-polls.txt",  # keep
         "routes-read-limits.txt",  # keep
