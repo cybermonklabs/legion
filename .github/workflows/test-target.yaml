@@ -8,22 +8,10 @@ on:
         description: Dispatch relay request identifier
         required: false
         type: string
-      tested_sha:
-        description: Full 40-character lowercase commit SHA to test
+      expected_workflow_sha:
+        description: Full commit SHA of the reviewed INFRA-9351 proof workflow
         required: true
         type: string
-      labels:
-        description: Whitespace-separated exact main-repository Bazel test labels
-        required: true
-        type: string
-      evidence:
-        description: Target exit evidence or result-bound Go case evidence
-        required: true
-        default: target-exit
-        type: choice
-        options:
-          - target-exit
-          - go-cases
 
 permissions:
   contents: read
@@ -38,8 +26,49 @@ jobs:
     cache-mode: read
     timeout-minutes: 45
     env:
-      TESTED_SHA: ${{ inputs.tested_sha }}
+      TESTED_SHA: 07b17c05cf06de88afaa5948cc878f3ed2b40223
+      REQUESTED_LABELS: >-
+        //packages/dispatch:e2e_chromium_bus
+        //packages/dispatch:e2e_cross_build_previous
+        //packages/dispatch:e2e_embedder
+        //packages/envoy/internal/cipher/natscallout:natscallout_natslive_test
+        //packages/daemon/internal/runtime/sandbox:sandbox_test
+        //packages/daemon/internal/runtime/sandbox:sandbox_test_shard_2
+        //packages/daemon/internal/runtime/sandbox:sandbox_test_shard_3
+        //packages/daemon/internal/runtime/sandbox:sandbox_test_shard_4
+        //packages/dispatch:e2e_multiprocess_dashboard_1
+        //packages/dispatch:e2e_multiprocess_dashboard_10
+        //packages/dispatch:e2e_multiprocess_dashboard_11
+        //packages/dispatch:e2e_multiprocess_dashboard_12
+        //packages/dispatch:e2e_multiprocess_dashboard_2
+        //packages/dispatch:e2e_multiprocess_dashboard_3
+        //packages/dispatch:e2e_multiprocess_dashboard_4
+        //packages/dispatch:e2e_multiprocess_dashboard_5
+        //packages/dispatch:e2e_multiprocess_dashboard_6
+        //packages/dispatch:e2e_multiprocess_dashboard_7
+        //packages/dispatch:e2e_multiprocess_dashboard_8
+        //packages/dispatch:e2e_multiprocess_dashboard_9
+        //packages/dispatch:e2e_multiprocess_two_builds_2
+        //packages/envoy-client:bun_test_ci_results_airlock
+        //packages/envoy/cmd/cipher:cipher_test
+        //packages/envoy/infra/gcp:gcp_natslive_cluster_test
+        //packages/envoy/infra/gcp:gcp_natslive_websocket_roll_test
+        //packages/dispatch:e2e_multiprocess_define_recovery
+        //packages/dispatch:e2e_multiprocess_two_builds_3
+        //packages/envoy/internal/dispatch/push:push_test
     steps:
+      - name: Verify approved workflow branch and revision
+        env:
+          EXPECTED_WORKFLOW_SHA: ${{ inputs.expected_workflow_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == cybermonklabs/legion ]]
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+          [[ "$GITHUB_REF" == refs/heads/measure/infra-9351-hosted-four ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$EXPECTED_WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$GITHUB_SHA" == "$EXPECTED_WORKFLOW_SHA" ]]
+
       - name: Free disk space
         run: |
           printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -67,10 +96,12 @@ jobs:
       - name: Validate exact request
         env:
           WORKFLOW_SHA: ${{ github.sha }}
-          REQUESTED_LABELS: ${{ inputs.labels }}
+          EXPECTED_WORKFLOW_SHA: ${{ inputs.expected_workflow_sha }}
           REQUEST_ID: ${{ inputs.request_id }}
-          EVIDENCE: ${{ inputs.evidence }}
+          EVIDENCE: target-exit
         run: |
+          set -euo pipefail
+          [[ "$WORKFLOW_SHA" == "$EXPECTED_WORKFLOW_SHA" ]]
           python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" prepare \
             --workflow-checkout "$RUNNER_TEMP/test-target-runner" --workflow-sha "$WORKFLOW_SHA" \
             --tested-sha="$TESTED_SHA" --labels="$REQUESTED_LABELS" \
@@ -79,7 +110,7 @@ jobs:
       - name: Check out tested source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tested_sha }}
+          ref: 07b17c05cf06de88afaa5948cc878f3ed2b40223
           fetch-depth: 1
           filter: blob:none
           persist-credentials: false
@@ -94,6 +125,12 @@ jobs:
         with:
           host-go: 'true'
           export-go-env: 'true'
+          restore-repository-cache: 'false'
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
 
       - name: Start isolated test Docker
         id: test-docker
@@ -111,6 +148,8 @@ jobs:
       - name: Test exact labels
         timeout-minutes: 20
         run: |
+          printf 'test --nocache_test_results\n' >> "$HOME/.bazelrc"
+          printf 'common --remote_upload_local_results=false\n' >> "$HOME/.bazelrc"
           python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" run \
             --tested-checkout "$GITHUB_WORKSPACE" --output "$BEP_DIR"
 
