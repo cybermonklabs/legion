@@ -1356,10 +1356,8 @@ func TestTheIssueListMixRefusesAWrongWordByItsLine(t *testing.T) {
 	}
 }
 
-// TestANumberedRequestOfAFormReachesBothJudges: a request that carries its step and its number keeps
-// its form's name as the agent's tag, so the window's judge counts it by the number and the access
-// log's judge by the form, a cycled value and its page with it.
 func TestANumberedRequestOfAFormReachesBothJudges(t *testing.T) {
+	t.Parallel()
 	var agents []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		agents = append(agents, r.UserAgent())
