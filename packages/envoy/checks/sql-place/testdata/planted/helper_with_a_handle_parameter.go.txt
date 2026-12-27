@@ -1,0 +1,8 @@
+package api
+
+import "context"
+
+func plantedHelperParameter(ctx context.Context, q queryer) error {
+	_, err := listedArtifacts(ctx, q, "delete from artifacts returning *")
+	return err
+}

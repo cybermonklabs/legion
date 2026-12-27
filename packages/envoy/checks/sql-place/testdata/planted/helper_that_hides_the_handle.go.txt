@@ -1,0 +1,7 @@
+package api
+
+import "net/http"
+
+func (s *server) plantedHelperHidden(w http.ResponseWriter, r *http.Request) {
+	_, _ = readVisibleDay[struct{ ID string }](s, w, r, "2026-12-27", "delete from events returning id::text")
+}

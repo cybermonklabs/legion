@@ -1,0 +1,10 @@
+package api
+
+import "net/http"
+
+func (s *server) plantedBegun(w http.ResponseWriter, r *http.Request) {
+	tx, _, _, ok := s.beginArtifactWrite(w, r)
+	if ok {
+		_, _ = tx.Exec(r.Context(), "delete from events")
+	}
+}

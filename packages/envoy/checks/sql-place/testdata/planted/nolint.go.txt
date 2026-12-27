@@ -1,0 +1,8 @@
+package api
+
+import "context"
+
+func (s *server) plantedNolint(ctx context.Context) error {
+	_, err := s.deps.Store.Pool.Exec(ctx, "delete from events") //nolint:forbidigo // planted
+	return err
+}

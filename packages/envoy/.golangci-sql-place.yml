@@ -1,0 +1,51 @@
+version: "2"
+
+run:
+  relative-path-mode: gomod
+  tests: false
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - forbidigo
+  settings:
+    depguard:
+      rules:
+        dispatch-sql-in-stores:
+          list-mode: lax
+          deny:
+            - pkg: github.com/jackc/pgx
+              desc: only a store package runs SQL; add a function to the owner's store package and call it
+            - pkg: database/sql
+              desc: only a store package runs SQL; add a function to the owner's store package and call it
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^store\.Store\.Pool$
+          pkg: ^github\.com/sjawhar/envoy/internal/dispatch/store$
+          msg: only a store package reaches the pool; call a function of the owner's store package
+        - pattern: ^store\.(Pool|Queryer|WriteBatch)$
+          pkg: ^github\.com/sjawhar/envoy/internal/dispatch/store$
+          msg: only a store package takes a database handle; call a function of the owner's store package
+        - pattern: \.(Query|QueryRow|Exec|SendBatch|CopyFrom|Begin|BeginTx|Acquire|AcquireFunc|Queue)$
+          pkg: ^github\.com/jackc/pgx/
+          msg: only a store package runs SQL; call a function of the owner's store package
+        - pattern: ^\w+\.\w+\.(Query|QueryRow|Exec|SendBatch|CopyFrom|Begin|BeginTx|Acquire|AcquireFunc|Queue|QueueLockWait)$
+          pkg: ^github\.com/sjawhar/envoy/
+          msg: only a store package runs SQL; call a function of the owner's store package
+        - pattern: ^\w+\.\w*([Qq]uery?er|[Qq]uerier|[Ee]xecer|[Bb]eginner|[Qq]ueryRower)$
+          pkg: ^github\.com/sjawhar/envoy/
+          msg: only a store package takes a database handle; call a function of the owner's store package
+  exclusions:
+    generated: disable
+    rules:
+      - path: (^|/)[^/]*(store|test)/[^/]+\.go$
+        linters:
+          - depguard
+          - forbidigo
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false

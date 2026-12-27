@@ -1,0 +1,7 @@
+package api
+
+import "github.com/sjawhar/envoy/internal/dispatch/docs"
+
+func plantedHelperLedger(ledger *docs.Ledger) error {
+	return queueExec(ledger, "delete from events")
+}

@@ -1,0 +1,7 @@
+package api
+
+import "github.com/sjawhar/envoy/internal/dispatch/store"
+
+func plantedBatch(b *store.WriteBatch) {
+	b.Queue("planted", "delete from events")
+}

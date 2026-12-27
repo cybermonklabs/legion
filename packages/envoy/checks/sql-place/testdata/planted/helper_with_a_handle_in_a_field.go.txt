@@ -1,0 +1,7 @@
+package api
+
+import "context"
+
+func (c *checkStatesSettler) plantedHelperField(ctx context.Context) error {
+	return eachGoingRun(ctx, c.pool, "planted", "delete from events returning id::text", nil, func(string) error { return nil })
+}

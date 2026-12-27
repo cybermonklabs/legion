@@ -1,0 +1,13 @@
+package api
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func plantedUnnamed(ctx context.Context, q interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}) (n int, err error) {
+	return n, q.QueryRow(ctx, "select count(*) from events").Scan(&n)
+}
