@@ -2,16 +2,13 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"testing"
 	"time"
 
@@ -25,22 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
-
-// receiveMessages receives until the session was sent n stored messages, each once or more, and
-// gives the last frame of each in the order they were stored.
-func receiveMessages(t *testing.T, client *sessionStandIn, n int) []relayedFrame {
-	t.Helper()
-	frames := map[uint64]relayedFrame{}
-	for len(frames) < n {
-		frame := client.receive(t, 1)[0]
-		if first, again := frames[frame.seq]; again &&
-			(first.item.EventID != frame.item.EventID || first.item.Topic != frame.item.Topic || first.item.Payload != frame.item.Payload) {
-			t.Fatalf("message %d came as %+v and then as %+v, want the same message each time", frame.seq, first.item, frame.item)
-		}
-		frames[frame.seq] = frame
-	}
-	return slices.SortedFunc(maps.Values(frames), func(a, b relayedFrame) int { return cmp.Compare(a.seq, b.seq) })
-}
 
 func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T) {
 	t.Parallel()
@@ -101,21 +82,21 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 			rig.subscribe(t, consumerRegistration(follower, "resume", contracts.LegacyAgentSubject(follower), kind))
 			other := startSessionStandIn(t, rig.url, wildcard, answerDone)
 			rig.subscribe(t, consumerRegistration(wildcard, "resume", contracts.LegacyAgentSubject(wildcard), "notifications.github.acme.widgets.>"))
+			initial := client.receive(t, 1)[0]
 			isReceipt := func(got relayedFrame) bool {
 				return got.seq == receiptSeq && got.item.Topic == receipt.Topic && got.item.Source == receipt.Source &&
 					got.item.EventID == receipt.EventID && got.item.Payload == receipt.Payload
 			}
 			if !expired {
-				frames := receiveMessages(t, client, 2)
-				initial, second := frames[0], frames[1]
 				if initial.seq != refSeq || initial.item.Payload != body || initial.item.Topic != "notifications.github.acme.widgets.ci.workflow_job.completed" {
 					t.Fatalf("reference was not delivered as the original copy on notification sequence %d: %+v", refSeq, initial.item)
 				}
+				second := client.receive(t, 1)[0]
 				if second.msg.Reply == initial.msg.Reply || !isReceipt(second) {
 					t.Fatalf("receipt did not keep its own sequence and reply: %+v", second)
 				}
-			} else if first := client.receive(t, 1)[0]; !isReceipt(first) {
-				t.Fatalf("expired reference reached the session before its receipt: %+v", first)
+			} else if !isReceipt(initial) {
+				t.Fatalf("expired reference reached the session before its receipt: %+v", initial)
 			}
 			awaitAcked(t, rig.consumers, follower, receiptSeq)
 			if expired {
@@ -272,10 +253,10 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 			}
 			client := startSessionStandIn(t, rig.url, session, answerDone)
 			rig.subscribe(t, consumerRegistration(session, "after-webhook", self, filter))
-			frames := receiveMessages(t, client, 2)
-			first, second := frames[0], frames[1]
-			if first.item.Topic != copyTopic || first.item.Payload != body || second.item.Topic != receiptTopic {
-				t.Fatalf("wanted the original body stored before its receipt on the notification stream, got %#v then %#v", first.item, second.item)
+			first := client.receive(t, 1)[0]
+			second := client.receive(t, 1)[0]
+			if first.item.Topic != copyTopic || first.item.Payload != body || second.item.Topic != receiptTopic || second.seq <= first.seq {
+				t.Fatalf("wanted the original body followed by its receipt on the notification stream, got %#v then %#v", first.item, second.item)
 			}
 			awaitAcked(t, rig.consumers, session, second.seq)
 		})

@@ -193,7 +193,6 @@ go_test(
         "kept_expiry_test.go",
         "kept_notice_lanes_test.go",
         "kept_role_lanes_loss_test.go",
-        "kept_session_subject_test.go",
         "kept_test.go",
         "kv_catchup_test.go",
         "kv_create_missing_test.go",
@@ -278,7 +277,6 @@ go_test(
         "retention_generation_test.go",
         "role_lane_limits_test.go",
         "role_lane_test.go",
-        "role_notice_fixtures_test.go",
         "rooms_connection_test.go",
         "rooms_loss_test.go",
         "rooms_test.go",
@@ -357,10 +355,7 @@ go_test(
         "testdata/acks/*.json",
         "testdata/consumer-list/*.json",
         "testdata/room-replies/*.json",
-    ]) + [
-        "testdata/private-stream-subjects.json",
-        "//packages/contracts:files_fixtures_role_notices_any",
-    ],  # keep
+    ]) + ["testdata/private-stream-subjects.json"],  # keep
     deadline = 60,  # keep
     embed = [":bus"],
     race = "on",  # keep

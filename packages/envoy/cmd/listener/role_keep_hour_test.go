@@ -1471,10 +1471,6 @@ func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 		{"a forward's claim", forward, keptCopyClaim{kind: keptCopyForwardClaimed}},
 		{"a forward's claim given up with its forward unconfirmed", bus.KeptRoleCursor{Kept: 6, ForwardUnconfirmed: 7}, keptCopyClaim{kind: keptCopyForwardClaimed}},
 		{"the copy before it given up with its forward unconfirmed", bus.KeptRoleCursor{Kept: 5, ForwardUnconfirmed: 6}, keptCopyClaim{kind: keptCopyUnclaimed}},
-		{"a loss's claim given up with its publish unsent", bus.KeptRoleCursor{Kept: 6, Released: 7, DeadLetter: "lost_unconfirmed"}, keptCopyClaim{kind: keptCopyLostClaimed, unconfirmed: true}},
-		{"a refusal's claim given up with its publish unsent", bus.KeptRoleCursor{Kept: 6, Released: 7, DeadLetter: "recipient_refused"}, keptCopyClaim{kind: keptCopyRefusedClaimed}},
-		{"the copy before it given up with its loss's publish unsent", bus.KeptRoleCursor{Kept: 5, Released: 6, DeadLetter: "lost"}, keptCopyClaim{kind: keptCopyUnclaimed}},
-		{"a claim for a reason no walk writes given up with its publish unsent", bus.KeptRoleCursor{Kept: 6, Released: 7, DeadLetter: "retired_unconfirmed"}, keptCopyClaim{kind: keptCopyExpiryClaimed}},
 		{"a dead letter's claim for the copy's delivery mode", mode, keptCopyClaim{kind: keptCopyModeClaimed}},
 		{"a dead letter's claim for the copy's hour", expiry, keptCopyClaim{kind: keptCopyExpiryClaimed}},
 		{"a dead letter's claim for the hour of a copy whose forward was claimed",
@@ -1505,9 +1501,11 @@ func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	const refusedAfterForward = "Session " + refuser + " held the role. Session " + refuser + " does not take the delivery mode steer. " +
 		"Before that, Envoy started to send the message to the session that held the role then. " +
 		"Envoy did not confirm that send. The message may have reached that session."
-	if verdict := judged(refuser, forward, 30*time.Minute); verdict.step != keptCopyDeadLetter || verdict.drop.Explanation() != refusedAfterForward {
-		t.Fatalf("a forward's claim taken over for a holder that does not take the copy's delivery mode is judged %+v, which explains %q, want a dead letter that explains %q",
-			verdict, verdict.drop.Explanation(), refusedAfterForward)
+	verdict := judged(refuser, forward, 30*time.Minute)
+	if letter, _ := keptRoleDeadLetter("claimed-role", stored, verdict.item, verdict.at, verdict.drop); verdict.step != keptCopyDeadLetter ||
+		!strings.Contains(letter.Payload, "\n"+refusedAfterForward+"\n") {
+		t.Fatalf("a forward's claim taken over for a holder that does not take the copy's delivery mode is judged %+v, whose letter says\n%s\nwant a dead letter that explains %q",
+			verdict, letter.Payload, refusedAfterForward)
 	}
 
 	for _, tc := range []struct {
@@ -1620,8 +1618,10 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 			"The event ID of the message is " + item.EventID + ".",
 			"",
 			"Envoy kept the message at 2026-11-20T09:00:00Z. Envoy dropped the message at 2026-11-20T10:01:00Z.",
-			drop.Explanation(),
-			"The key of the message is " + strings.TrimPrefix(item.DedupeKey, bus.PublishDedupePrefix) + ". " + rolenotice.NewKeyAdvice,
+			hourExpiryExplained + " You can use envoy_role_get to see which session holds the role before you send the message again.",
+			"The key of the message is " + strings.TrimPrefix(item.DedupeKey, bus.PublishDedupePrefix) + ". " +
+				"If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. " +
+				"To send the message again, send it as a new message with a new key.",
 		}
 		if len(lines) != len(want) {
 			t.Fatalf("the dead letter has %d lines, want %d:\n%s", len(lines), len(want), letter.Payload)

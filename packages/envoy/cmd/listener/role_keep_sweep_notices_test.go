@@ -9,20 +9,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // TestTheListenerSweepSkipsTheKeptDaemonLane holds the sweep's walk of the kept copies
 // (walkKeptCopies) to the role copies alone. The stored notices to a project's daemon
-// (bus.KeptDaemonSubject) and to a session (bus.KeptSessionSubject) lie under the kept prefix the
-// copies lie under, and the stream holds them beside the copies of two roles, on a default lane and
-// on a keep-time lane: before the first copy, between the copies, and after the newest one. Each
-// notice is stored as its producer stores it, under its complete notice id: the daemon's the shared
-// exception body, the session's the production builder's dead letter. The walk's own result names
-// the role copies and nothing else: how far it read (keptCopyWalk.readThrough), which is the newest
-// role copy and no notice, though a notice of each family is stored after that copy; how many
-// copies it read and the newest of them; and each role's lanes with their copies in stream order.
+// (bus.KeptDaemonSubject) lie under the kept prefix the copies lie under, and the stream holds them
+// beside the copies of two roles, on a default lane and on a keep-time lane: before the first copy,
+// between the copies, and after the newest one. The walk's own result names the role copies and
+// nothing else: how far it read (keptCopyWalk.readThrough), which is the newest role copy and no
+// notice, though a notice is stored after that copy; how many copies it read and the newest of
+// them; and each role's lanes with their copies in stream order.
 //
 // It fails if the walk's scan is widened past the two families of role copies: a walk of the whole
 // kept prefix in place of bus.KeptRoleSubject(">") reads every message under it, and so reads
@@ -31,61 +29,38 @@ import (
 func TestTheListenerSweepSkipsTheKeptDaemonLane(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	const role, other, project, sender = "sweep-notices-role", "sweep-notices-other", "INFRA", "ses_sweep_notices_sender"
+	const role, other, project = "sweep-notices-role", "sweep-notices-other", "INFRA"
 	ctx := testwait.Context(t)
 	type stored struct {
 		subject  string
 		sequence uint64
 	}
 	var notices []stored
-	noticeID := func() string {
-		return "role-expired:01a26a0e-7c41-7d2f-9b8e-00000000490" + strconv.Itoa(len(notices)) + ":5be8f2017c9d34a" + strconv.Itoa(len(notices))
-	}
 	daemonNotice := func() {
 		t.Helper()
-		body, err := json.Marshal(bus.KeptDaemonNotice{
+		body, err := json.Marshal(listenerwire.RoleLaneException{
 			OriginalTopic: contracts.RoleSubject(project, role), EventID: "evt_daemon_notice_" + strconv.Itoa(len(notices)),
-			Reason: bus.KeptExpiryFinalReasonExpired, ReadState: new(bus.KeptExpiryReadStateUnknown), PayloadSummary: "design-approved on INFRA-12",
+			Reason: "expired", PayloadSummary: "design-approved on INFRA-12",
 			Payload: `{"kind":"design-approved","version":3}`, DedupeKey: "legion-outbox:" + strconv.Itoa(len(notices)), Source: "agent",
 		})
 		if err != nil {
 			t.Fatalf("encode the daemon notice: %v", err)
 		}
 		subject := bus.KeptDaemonSubject(project, role)
-		ack, err := client.PublishRetained(ctx, subject, body, noticeID())
+		ack, err := client.PublishRetained(ctx, subject, body, "sweep-notice-"+strconv.Itoa(len(notices)))
 		if err != nil {
 			t.Fatalf("store the daemon notice on %s: %v", subject, err)
 		}
 		notices = append(notices, stored{subject, ack.Sequence})
 	}
-	sessionNotice := func() {
-		t.Helper()
-		id := noticeID()
-		now := time.Now()
-		letter := rolenotice.ServiceDeadLetter(rolenotice.Notice{
-			Role: role, Copy: contracts.Envelope{EventID: "evt_session_notice_" + strconv.Itoa(len(notices)), Source: "agent", SourceSession: sender, PayloadSummary: "a message to the role"},
-			Key: "session-notice-" + strconv.Itoa(len(notices)), KeptAt: now.Add(-time.Hour), DroppedAt: now, Drop: rolenotice.Drop{Reason: rolenotice.Lost},
-		}, id)
-		subject, err := bus.KeptSessionSubject(project, sender)
-		if err != nil {
-			t.Fatalf("the kept session subject of %s: %v", sender, err)
-		}
-		ack, err := client.PublishStoredAck(ctx, subject, letter, id)
-		if err != nil {
-			t.Fatalf("store the session notice on %s: %v", subject, err)
-		}
-		notices = append(notices, stored{subject, ack.Sequence})
-	}
-
 	daemonNotice()
 	first := notices[0].sequence
 	defaultCopy := keepUnendedOn(t, client, keptLane{role: role})
-	sessionNotice()
+	daemonNotice()
 	keepTimeCopy := keepUnendedOn(t, client, keptLane{role: role, keepFor: 30 * time.Minute})
 	daemonNotice()
 	otherCopy := keepUnendedOn(t, client, keptLane{role: other})
 	daemonNotice()
-	sessionNotice()
 	through := notices[len(notices)-1].sequence
 	for _, notice := range notices {
 		held, err := client.NextStoredMessage(ctx, notice.subject, notice.sequence)

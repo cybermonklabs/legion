@@ -1,7 +1,5 @@
 package intake
 
-//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound delivers one of the notices internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (keptNoticeCases)
-
 import (
 	"context"
 	"encoding/json"
@@ -128,12 +126,12 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	for _, envelope := range envelopes {
 		rows = append(rows, inventoryRow{inventoryEnvelope: envelope, name: "a message that does not decode"})
 	}
-	notice := keptNoticeNamed(t, "expired")
+	notice := expiredKeptNotice()
 	stored := keptNoticeOn(t, notice, "CAPTURE")
-	withID := nats.Header{jetstream.MsgIDHeader: []string{notice.NatsMsgID}}
+	withID := nats.Header{jetstream.MsgIDHeader: []string{notice.id}}
 	rows = append(rows,
-		inventoryRow{inventoryEnvelope{kept, stored, []byte(notice.Body), "intake.KeptNotice"}, "", withID},
-		inventoryRow{inventoryEnvelope{kept, stored, []byte(notice.Body), ""}, "a stored notice with no id", nil},
+		inventoryRow{inventoryEnvelope{kept, stored, []byte(notice.body), "intake.KeptNotice"}, "", withID},
+		inventoryRow{inventoryEnvelope{kept, stored, []byte(notice.body), ""}, "a stored notice with no id", nil},
 		inventoryRow{inventoryEnvelope{kept, stored, []byte(`null`), ""}, "a stored notice whose body is no report", withID},
 	)
 

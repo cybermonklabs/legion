@@ -28,7 +28,7 @@ func KeepPublishedNoticeKey(ctx context.Context, pool TxPool, key string) error 
 }
 
 func PublishedNoticeKeyKept(ctx context.Context, pool TxPool, key string) (bool, error) {
-	return ReadOnly(ctx, pool, "read whether the notice key "+key+" was published", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+	return ReadOnly(ctx, pool, "read a published notice key", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		var kept bool
 		if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events
 			where source = $1 and event_id = $2 and processed_at >= now() - make_interval(secs => $3))`,

@@ -30,7 +30,6 @@ var subjectProjectCensus = map[string][]string{
 		KeptRoleForPrefix + ">",
 		KeptExpiredSubjectPrefix + ">",
 		KeptDaemonSubject("*", ">"),
-		KeptSessionPrefix + "*.>",
 	},
 	SessionResumeSubjectPrefix + ">":                       {SessionResumeSubjectPrefix + ">"},
 	TakeoverSubjectPrefix + ">":                            {TakeoverSubjectPrefix + ">"},
@@ -72,9 +71,6 @@ func TestEveryFamilyTheBusCarriesHasASubjectProjectRow(t *testing.T) {
 		{KeptDaemonSubject("PRIV", "legion-infra-controller"), "PRIV"},
 		{KeptDaemonSubject(contracts.NoProject, "legion-infra-controller"), contracts.NoProject},
 		{KeptDaemonSubject("*", "legion-infra-controller"), contracts.NoProject},
-		{keptSession(t, "INFRA", "ses_a"), "INFRA"},
-		{keptSession(t, contracts.NoProject, "ses_a"), contracts.NoProject},
-		{keptSession(t, "*", "ses_a"), contracts.NoProject},
 	} {
 		if project, _, ok := contracts.SubjectProject(built.subject); !ok || project != built.project {
 			t.Errorf("contracts.SubjectProject(%q) = %q, %v; want %q, true", built.subject, project, ok, built.project)

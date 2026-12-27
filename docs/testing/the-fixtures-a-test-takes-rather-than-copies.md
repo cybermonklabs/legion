@@ -240,7 +240,6 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   For a task replacement that launches another session, use `stepClaimant.receiveWithin` with `stepClaimant.relaunched` before taking the task.
   A stopped task's restart keeps the issue generation.
   If that generation's retro already completed, the fixture must not wait for another retro prompt.
-  An `outboxClaimStore` fixture writes a historical step through `PutClaimStep` after `PutClaim`; ordinary claim writes leave that step unchanged, matching the production store's separate step writer.
 
 - A daemon test that runs a real scratch Dispatch server uses `startScratchDispatchOn` in `packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go`.
   It gives the server its own Postgres database and keeps its listener and database across restarts.

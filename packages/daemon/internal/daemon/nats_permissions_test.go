@@ -1,7 +1,5 @@
 package daemon
 
-//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestDaemonPermissionsOnRealServers publishes one of the notices internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (storedNoticeNamed)
-
 import (
 	"context"
 	"encoding/json"
@@ -91,9 +89,9 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		publishDaemonGrantFixture(t, js, "../intake/testdata/github/pr-opened.json")
 		publishDaemonGrantEnvelope(t, js, wakeGrantSubject, "envoy", "listener-wake-grant",
 			fmt.Sprintf(`{"kind":%q,"session":"session-grant","at":%d}`, intake.ListenerWakeAgent, time.Now().UnixMilli()))
-		notice := storedNoticeNamed(t, "expired")
+		notice := expiredNotice()
 		if _, err := js.PublishMsg(t.Context(), &nats.Msg{Subject: keptGrantSubject,
-			Header: nats.Header{jetstream.MsgIDHeader: []string{notice.NatsMsgID}}, Data: []byte(notice.Body)}); err != nil {
+			Header: nats.Header{jetstream.MsgIDHeader: []string{notice.id}}, Data: []byte(notice.stored)}); err != nil {
 			t.Fatalf("publish the stored notice: %v", err)
 		}
 		for _, name := range consumers {
@@ -237,9 +235,9 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		publishDaemonGrantFixture(t, js, "../intake/testdata/github/pr-opened.json")
 		publishDaemonGrantEnvelope(t, js, wakeGrantSubject, "envoy", "listener-wake-fresh-grant",
 			fmt.Sprintf(`{"kind":%q,"session":"session-fresh-grant","at":%d}`, intake.ListenerWakeAgent, time.Now().UnixMilli()))
-		notice := storedNoticeNamed(t, "expired")
+		notice := expiredNotice()
 		if _, err := js.PublishMsg(t.Context(), &nats.Msg{Subject: keptGrantSubject,
-			Header: nats.Header{jetstream.MsgIDHeader: []string{notice.NatsMsgID}}, Data: []byte(notice.Body)}); err != nil {
+			Header: nats.Header{jetstream.MsgIDHeader: []string{notice.id}}, Data: []byte(notice.stored)}); err != nil {
 			t.Fatalf("publish the stored notice: %v", err)
 		}
 		for _, name := range currents {

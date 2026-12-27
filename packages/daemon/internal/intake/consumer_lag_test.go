@@ -1,7 +1,5 @@
 package intake
 
-//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead publishes one of the notices internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (keptNoticeCases)
-
 import (
 	"context"
 	"errors"
@@ -235,8 +233,8 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	}
 	publish(t, admin, legionWakeSubject, envelopeJSON(t, "wake-1", "envoy",
 		fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, clock.Now().UnixMilli())))
-	notice := keptNoticeNamed(t, "expired")
-	publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.NatsMsgID, []byte(notice.Body))
+	notice := expiredKeptNotice()
+	publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body))
 	awaitWaiting(t, stream, dispatchConsumerName(spec.Project), 1)
 	awaitWaiting(t, stream, githubConsumerName(spec.Project), 3)
 	awaitWaiting(t, stream, WakeConsumerName(spec.Project), 1)

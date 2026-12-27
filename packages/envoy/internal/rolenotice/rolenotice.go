@@ -1,20 +1,18 @@
 // Package rolenotice builds the dead letter Envoy sends the session that published a role message
 // Envoy dropped. It is the one renderer of that letter: the listener sends it for a kept copy its
-// walk ends (ListenerDeadLetter), and a role service sends it under the complete id of its notice
-// (ServiceDeadLetter). Both are a contracts.Envelope from source envoy on the sender's agent
-// subject, with the same summary and text for the same drop. What only the caller can work out -
-// the key the sender gave the message, which the listener reads from how it kept the copy - the
-// caller hands in (Notice.Key). Every field a letter copies has a cap, so its encoded body stays
-// within MaxBody of its sender whatever the inputs hold, and the one decoder of a sender notice
-// (DecodeSenderNotice) refuses a body past that bound.
+// walk ends (ListenerDeadLetter), and a role service sends it for a message no session read or the
+// holder refused (ServiceDeadLetter). Both are a contracts.Envelope from source envoy that names
+// the message, the role, the times and the reason. What only the caller can work out - the key the
+// sender gave the message, which the listener reads from how it kept the copy - the caller hands in
+// (Notice.Key). Every field a letter copies has a cap, so its encoded body is at most 4,096 bytes,
+// plus what a sender id past 128 escaped bytes adds: the sender is never cut, since its session's
+// client and the listener's relay compare the letter's topic with its whole agent subject.
 package rolenotice
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -31,21 +29,11 @@ const (
 	sourceKeyCap        = 128
 	modeCap             = 64
 	noticeIDCap         = 192
-	readStateCap        = 32
 	dispatchCopiedRunes = 160
 	dispatchCopiedBytes = 960
-	bodyBound           = 4096
-	senderBound         = 128
 )
 
 const cutMark = "…~sha256:"
-
-// MaxBody is the bound of the encoded body of a letter to sender: bodyBound, plus the bytes
-// json.Marshal writes for sender past senderBound, since the letter's topic carries the sender
-// whole.
-func MaxBody(sender string) int {
-	return bodyBound + max(0, escapedLen(sender)-senderBound)
-}
 
 var asciiEscaped = func() (n [utf8.RuneSelf]int) {
 	for c := range n {
@@ -92,16 +80,8 @@ func render(v string, limit int) string {
 	return v
 }
 
-func renderReadState(s string) string {
-	if escapedLen(s) <= readStateCap {
-		return s
-	}
-	return "unknown"
-}
-
 // Reason is why Envoy dropped a role message, which a dead letter's summary and text say and the
-// claim of a kept copy names (bus.KeptRoleCursor.DeadLetter). The set is open: a reason this build
-// does not know is told as an expired message, without the forwarded qualifier (Drop.known).
+// claim of a kept copy names (bus.KeptRoleCursor.DeadLetter).
 type Reason string
 
 const (
@@ -111,22 +91,18 @@ const (
 	DeliveryMode Reason = "delivery_mode"
 	// KeyConflict: the message's key names a withdrawn forward for another role.
 	KeyConflict Reason = "key_conflict"
-	// Lost: the message itself is gone, and Envoy will not deliver it to any session.
-	Lost Reason = "lost"
 	// RecipientRefused: the session that held the role took the message and refused it.
 	RecipientRefused Reason = "recipient_refused"
 )
 
-// Drop is why Envoy dropped a message, which the dead letter's summary (Summary) and text
-// (Explanation) say.
+// Drop is why Envoy dropped a message.
 type Drop struct {
 	Reason Reason
-	// Forwarded is a message Envoy started to forward to the session that held the role and whose
-	// forward Envoy never confirmed: the stream may have stored that forward, so the message may
-	// have reached that session. It qualifies a drop of every reason this build knows, since such a
-	// message is dropped at the end of its keep window, inside it because the role's live holder now
-	// does not take its delivery mode, at a key conflict, when it is lost or when a session that held
-	// the role refuses it, which may be another session than the one the forward went to.
+	// Forwarded is a message the listener started to forward to the session that held the role and
+	// whose forward it never confirmed: the stream may have stored that forward, so the message may
+	// have reached that session. It qualifies each drop the listener makes, since such a message is
+	// dropped at the end of its keep window, inside it because the role's live holder now does not
+	// take its delivery mode, or at a key conflict.
 	Forwarded bool
 	// Holder is a session that held the role: for a delivery mode drop, the live session that does
 	// not take the message's delivery mode; for an expired message, the live session a walk for a
@@ -138,40 +114,14 @@ type Drop struct {
 	Mode string
 	// Unreadable is a message whose delivery mode cannot be read unambiguously.
 	Unreadable bool
-	// ReadState is what the writer of the drop knows of whether a session read the message before
-	// it was dropped: an open string, or nil where the writer says nothing. Any present value -
-	// unknown, a value this build does not know, or the empty string - is carried on the letter
-	// (contracts.Envelope.ReadState) verbatim within readStateCap and as unknown past it, and the
-	// text then says that Envoy cannot tell whether a session read or handled the message, and
-	// claims nothing about who took it: a message whose record recovery rebuilt may have been read
-	// by a session whose receipt was lost. nil keeps the text that says what Envoy saw.
-	ReadState *string
 }
 
 func (d Drop) rendered() Drop {
 	d.Holder, d.Mode = render(d.Holder, holderCap), render(d.Mode, modeCap)
-	if d.ReadState != nil {
-		d.ReadState = new(renderReadState(*d.ReadState))
-	}
 	return d
 }
 
-func (d Drop) known() Drop {
-	switch d.Reason {
-	case Expired, DeliveryMode, KeyConflict, Lost, RecipientRefused:
-		return d
-	}
-	d.Reason, d.Forwarded = Expired, false
-	return d
-}
-
-// Summary is the reason the dead letter's payload_summary gives, a phrase that ends its one line.
-// A delivery mode drop's is its delivery mode's whether or not its forward may have reached the
-// holder (Forwarded), which the text says after it (Explanation). A lost message's says it is lost.
-// An expired message's with a read state says that Envoy cannot tell whether a session read it, in
-// place of who held the role while Envoy kept it.
-func (d Drop) Summary() string {
-	d = d.known()
+func (d Drop) summary() string {
 	switch {
 	case d.Reason == KeyConflict:
 		return "its key is already in use for another role"
@@ -179,14 +129,8 @@ func (d Drop) Summary() string {
 		return "Envoy could not read its delivery mode"
 	case d.Reason == DeliveryMode:
 		return "the session that held the role does not take its delivery mode"
-	case d.Reason == Lost && d.ReadState != nil:
-		return "Envoy lost it and will not deliver it, and Envoy cannot tell whether a session read it first"
-	case d.Reason == Lost:
-		return "Envoy lost it and will not deliver it"
 	case d.Reason == RecipientRefused:
 		return "the session that held the role refused it"
-	case d.ReadState != nil:
-		return "its hour ended, and Envoy cannot tell whether a session read it first"
 	case d.Forwarded:
 		return "its hour ended before Envoy confirmed that the session that held the role got it"
 	case d.Holder != "":
@@ -197,55 +141,26 @@ func (d Drop) Summary() string {
 
 const readRole = "You can use envoy_role_get to see which session holds the role before you send the message again."
 
-const forwardedThen = " Before that, Envoy started to send the message to the session that held the role then. " +
-	"Envoy did not confirm that send. The message may have reached that session."
-
-// Explanation is the reason the dead letter's payload gives, in sentences. A message whose forward
-// may have reached the holder (Forwarded) is told of that forward whichever reason it was dropped
-// for: an expired one in the sentences about its hour, and one dropped for its delivery mode, lost
-// or refused, after the sentences of its reason. A lost message's text says it is lost and that Envoy
-// will not deliver it. A present read state (ReadState) adds that Envoy cannot tell whether a
-// session read or handled the message, and an expired message's text then says only that its hour
-// ended, with the session that holds the role now, if a walk found one, and not that no session
-// held the role or that the holder did not take it. A refusal's text gives no such sentence: the
-// refusal is the holder's own answer to the message.
-func (d Drop) Explanation() string {
-	d = d.known()
+func (d Drop) explanation() string {
 	switch d.Reason {
 	case KeyConflict:
 		text := "Envoy could not send this copy because its key names a withdrawn forward for another role."
 		if d.Forwarded {
 			text += " An earlier forward attempt may have reached a holder."
 		}
-		return text + d.unknownRead()
+		return text
 	case DeliveryMode:
-		return d.modeText() + d.unknownRead()
-	case Lost:
-		text := "Envoy lost the message. Envoy no longer holds it, and Envoy will not deliver it to any session."
-		if d.Forwarded {
-			text += forwardedThen
-		}
-		return text + d.unknownRead() + " " + readRole
+		return d.modeText()
 	case RecipientRefused:
-		text := "The session that held the role took the message and refused it."
 		if d.Holder != "" {
-			text = "Session " + d.Holder + ", which held the role, took the message and refused it."
+			return "Session " + d.Holder + ", which held the role, took the message and refused it. " + readRole
 		}
-		if d.Forwarded {
-			text += forwardedThen
-		}
-		return text + " " + readRole
+		return "The session that held the role took the message and refused it. " + readRole
 	}
 	switch {
 	case d.Forwarded:
 		return "Envoy started to send the message to the session that held the role. " +
-			"The hour ended before Envoy confirmed that send. The message may have reached that session." + d.unknownRead() + " " + readRole
-	case d.ReadState != nil:
-		text := "The hour that Envoy kept the message ended."
-		if d.Holder != "" {
-			text += " Session " + d.Holder + " holds the role now."
-		}
-		return text + d.unknownRead() + " " + readRole
+			"The hour ended before Envoy confirmed that send. The message may have reached that session. " + readRole
 	case d.Holder != "":
 		return "The hour ended before session " + d.Holder + ", which holds the role now, took the message. " + readRole
 	}
@@ -267,16 +182,10 @@ func (d Drop) modeText() string {
 		text = held + subject + " does not take the delivery mode of the message."
 	}
 	if d.Forwarded {
-		text += forwardedThen
+		text += " Before that, Envoy started to send the message to the session that held the role then. " +
+			"Envoy did not confirm that send. The message may have reached that session."
 	}
 	return text
-}
-
-func (d Drop) unknownRead() string {
-	if d.ReadState == nil {
-		return ""
-	}
-	return " Envoy cannot tell whether a session read or handled the message before Envoy dropped it."
 }
 
 // Notice is what a dead letter is about: the message Envoy dropped, as Envoy kept it, the role it
@@ -285,7 +194,7 @@ type Notice struct {
 	Role string
 	// Copy is the message Envoy dropped, as Envoy kept it: the letter goes to its sender's agent
 	// subject (SourceSession), names its event id, and names the message by its first line or, for
-	// a message from Dispatch, by its reference (named).
+	// a message from Dispatch, by its reference (Named).
 	Copy contracts.Envelope
 	// Key is the key the sender gave the message, which the letter quotes so the sender can send it
 	// again under a new one. Only the caller can read it from how the message was kept: the
@@ -295,14 +204,6 @@ type Notice struct {
 	// UTC and dates itself by (issued_at).
 	KeptAt, DroppedAt time.Time
 	Drop              Drop
-	// ReportTo is the report subject of the Legion daemon whose role publish under its own session
-	// asked for receipts (the listener's daemonReports), "" for every other sender. The letter goes
-	// there in place of the sender's agent subject, with the sender's key in source_dedupe_key, so
-	// the daemon maps the letter onto its notice by a field. The builder takes it only where its
-	// escaped bytes are no more than the agent subject's, so MaxBody holds whatever it holds; a
-	// daemon's report subject, notifications.legion.<project>.reports, is shorter than the agent
-	// subject of its session, legion-daemon:<project>.
-	ReportTo string
 }
 
 // ListenerDeadLetter is the listener's dead letter of n, the copy stored at sequence on n.Role's
@@ -311,56 +212,70 @@ type Notice struct {
 // holds one dead letter for each copy however many walks and listeners send it, and listeners of
 // two versions send it under the same id; its event id is that key's (KeyedEventID). Its dedupe
 // key is the same key with the role at its cap.
-func ListenerDeadLetter(n Notice, sequence uint64) (contracts.Envelope, string) {
+//
+// reportTo is the report subject of the Legion daemon whose role publish under its own session
+// asked for receipts (the listener's daemonReports), "" for every other sender. The letter goes
+// there in place of the sender's agent subject, with the sender's key in source_dedupe_key, so the
+// daemon maps the letter onto its notice by a field. It is taken only where its escaped bytes are
+// no more than the agent subject's, so it never lengthens the body; a daemon's report subject,
+// notifications.legion.<project>.reports, is shorter than the agent subject of its session,
+// legion-daemon:<project>.
+func ListenerDeadLetter(n Notice, sequence uint64, reportTo string) (contracts.Envelope, string) {
 	seq := strconv.FormatUint(sequence, 10)
 	key := "envoy.dead-letter." + n.Role + "." + seq
-	return n.letter(KeyedEventID(key), "envoy.dead-letter."+render(n.Role, roleCap)+"."+seq), key
+	drop := n.Drop.rendered()
+	letter := n.letter(KeyedEventID(key), "envoy.dead-letter."+render(n.Role, roleCap)+"."+seq, drop.summary(), drop.explanation(), sameKey+newMessage)
+	if reportTo != "" && escapedLen(reportTo) <= escapedLen(letter.Topic) {
+		letter.Topic, letter.SourceDedupeKey = reportTo, render(n.Key, sourceKeyCap)
+	}
+	return letter, key
 }
 
-// ServiceDeadLetter is the dead letter a role service sends for n under noticeID, the complete id
-// of its notice, role-expired:<publication id>:<nonce>. The letter's event id and its dedupe key
-// are both that id, whole within noticeIDCap bytes and cut past it (render), which keeps two ids
-// apart: a session's client applies the letter once by its event id, and the notices of one
-// publication under two nonces are two letters. It never reads the id's parts. The Nats-Msg-Id the
-// letter is published under is the caller's to set, and keeps the id whole.
-func ServiceDeadLetter(n Notice, noticeID string) contracts.Envelope {
-	rendered := render(noticeID, noticeIDCap)
-	return n.letter(rendered, rendered)
+// ServiceDeadLetter is the dead letter a role service sends for n, under the event id and the
+// dedupe key it chose when the message was sent. The letter carries both whole within noticeIDCap
+// bytes and cut past it (render), which keeps two ids apart: a session's client shows the letter
+// once by its event id. The role service drops a message for two reasons, RecipientRefused and
+// Expired, and it keeps a message for 72 hours, so its letter of an expiry, and of any other
+// reason, says that no read was recorded in that time and never speaks of the listener's hour. It
+// does not say, as the listener's letter does, that Envoy can answer a second send with the same
+// key as it answered the first: the role service answers that the message ended.
+func ServiceDeadLetter(n Notice, eventID, dedupeKey string) contracts.Envelope {
+	summary, explanation := "no read was recorded in 72 hours", "Envoy kept the message for 72 hours. No read was recorded. "+readRole
+	if n.Drop.Reason == RecipientRefused {
+		drop := n.Drop.rendered()
+		summary, explanation = drop.summary(), drop.explanation()
+	}
+	return n.letter(render(eventID, noticeIDCap), render(dedupeKey, noticeIDCap), summary, explanation, newMessage)
 }
 
-func (n Notice) letter(eventID, dedupeKey string) contracts.Envelope {
-	role, source, drop := render(n.Role, roleCap), render(n.Copy.EventID, sourceEventCap), n.Drop.rendered()
+func (n Notice) letter(eventID, dedupeKey, summary, explanation, advice string) contracts.Envelope {
+	role, source := render(n.Role, roleCap), render(n.Copy.EventID, sourceEventCap)
 	text := strings.Join([]string{
 		"Envoy dropped a message that you published to role " + role + ".",
 		"The event ID of the message is " + source + ".",
 		Named(n.Copy),
 		"Envoy kept the message at " + n.KeptAt.UTC().Format(time.RFC3339) +
 			". Envoy dropped the message at " + n.DroppedAt.UTC().Format(time.RFC3339) + ".",
-		drop.Explanation(),
-		"The key of the message is " + render(n.Key, keyCap) + ". " + NewKeyAdvice,
+		explanation,
+		"The key of the message is " + render(n.Key, keyCap) + ". " + advice,
 	}, "\n")
-	topic, sourceKey := contracts.LegacyAgentSubject(n.Copy.SourceSession), ""
-	if n.ReportTo != "" && escapedLen(n.ReportTo) <= escapedLen(topic) {
-		topic, sourceKey = n.ReportTo, render(n.Key, sourceKeyCap)
-	}
 	return contracts.Envelope{
-		EventID:         eventID,
-		Source:          "envoy",
-		SourceEventID:   source,
-		SourceDedupeKey: sourceKey,
-		Topic:           topic,
-		DedupeKey:       dedupeKey,
-		IssuedAt:        n.DroppedAt.UnixMilli(),
-		PayloadSummary:  "Envoy dropped your message to role " + role + ": " + drop.Summary() + ".",
-		Payload:         text,
-		TraceID:         KeyedEventID(eventID),
-		ReadState:       drop.ReadState,
+		EventID:        eventID,
+		Source:         "envoy",
+		SourceEventID:  source,
+		Topic:          contracts.LegacyAgentSubject(n.Copy.SourceSession),
+		DedupeKey:      dedupeKey,
+		IssuedAt:       n.DroppedAt.UnixMilli(),
+		PayloadSummary: "Envoy dropped your message to role " + role + ": " + summary + ".",
+		Payload:        text,
+		TraceID:        KeyedEventID(eventID),
 	}
 }
 
-// NewKeyAdvice is the sentence that ends every dead letter, after the message's key.
-const NewKeyAdvice = "If you send the message again with the same key, Envoy can answer as it answered the first send, " +
-	"and possibly no session gets the message. To send the message again, send it as a new message with a new key."
+const sameKey = "If you send the message again with the same key, Envoy can answer as it answered the first send, " +
+	"and possibly no session gets the message. "
+
+const newMessage = "To send the message again, send it as a new message with a new key."
 
 // KeyedEventID is the event id drawn from key alone: the first 32 hex characters of key's SHA-256,
 // the length of an id.New, so every envelope built from one key carries one event id. The
@@ -452,33 +367,4 @@ func dispatchPostRef(payload string) (kind, postID string, owner []string, ref s
 		return kind, postID, []string{project, slug}, "dispatch://" + project + "/artifact/" + slug + "/comment/" + postID
 	}
 	return "", "", nil, ""
-}
-
-// ErrMalformed is DecodeSenderNotice's refusal of a notice it cannot take.
-var ErrMalformed = errors.New("rolenotice: malformed sender notice")
-
-// DecodeSenderNotice is the one decoder of a sender notice stored on subject, a kept session
-// subject (bus.KeptSessionSubject): a body past MaxBody of the sender that subject names, read
-// before anything else, and a body that is no valid stored envelope are malformed. A reader of
-// such notices takes the bound from here and keeps no copy of it.
-func DecodeSenderNotice(subject string, body []byte) (contracts.Envelope, error) {
-	rest, kept := strings.CutPrefix(subject, contracts.KeptSessionSubjectPrefix)
-	_, sender, named := strings.Cut(rest, ".")
-	if !kept || !named || sender == "" {
-		return contracts.Envelope{}, fmt.Errorf("%w: %s names no sender", ErrMalformed, subject)
-	}
-	if bound := MaxBody(sender); len(body) > bound {
-		return contracts.Envelope{}, fmt.Errorf("%w: its body of %d bytes passes %d, the bound for sender %s", ErrMalformed, len(body), bound, sender)
-	}
-	var letter contracts.Envelope
-	if err := json.Unmarshal(body, &letter); err != nil {
-		return contracts.Envelope{}, fmt.Errorf("%w: %w", ErrMalformed, err)
-	}
-	if err := contracts.ValidateWire(body); err != nil {
-		return contracts.Envelope{}, fmt.Errorf("%w: %w", ErrMalformed, err)
-	}
-	if err := letter.Validate(); err != nil {
-		return contracts.Envelope{}, fmt.Errorf("%w: %w", ErrMalformed, err)
-	}
-	return letter, nil
 }

@@ -1,7 +1,5 @@
 package intake
 
-//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestOnFreshNamesTheSweepGivesUpAFailingMessageOfEachDurable publishes one of the notices internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (keptNoticeNamed)
-
 import (
 	"context"
 	"errors"
@@ -186,13 +184,13 @@ func TestOnFreshNamesTheSweepGivesUpAFailingMessageOfEachDurable(t *testing.T) {
 	spec := freshSpec(t, &lockedBuffer{}, js)
 	alwaysFails := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails })
 	stop := startConsume(t, js, spec, pool, alwaysFails)
-	notice := keptNoticeNamed(t, "expired")
+	notice := expiredKeptNotice()
 	ready := envelopeJSON(t, "listener-ready-sweep", "envoy", fmt.Sprintf(`{"kind":%q,"session":"session-sweep","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli()))
 	failing := map[string]uint64{
 		dispatchConsumerName(spec.Project): publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t)).Sequence,
 		githubConsumerName(spec.Project):   publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1)).Sequence,
 		WakeConsumerName(spec.Project):     publish(t, js, legionWakeSubject, ready).Sequence,
-		keptConsumerName(spec.Project):     publishKeptNotice(t, js, keptNoticeOn(t, notice, spec.Project), notice.NatsMsgID, []byte(notice.Body)).Sequence,
+		keptConsumerName(spec.Project):     publishKeptNotice(t, js, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body)).Sequence,
 	}
 	for logical, seq := range failing {
 		waitOpenFailures(t, pool, logical, seq)

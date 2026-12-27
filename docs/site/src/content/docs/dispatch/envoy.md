@@ -1076,70 +1076,44 @@ path, and the key is missing altogether on a listener older than the field.
 
 ## Notices of a role message Envoy did not deliver
 
-Envoy reserves two subjects under its kept lane, `notifications.envoy.kept.>`, for notices that a
-role message it kept ended undelivered: `notifications.envoy.kept.daemon.<PROJECT>.<role>`, a
-notice to the Legion daemon of project `<PROJECT>` about a message to that role, and
-`notifications.envoy.kept.session.<project>.<sid>`, a notice to a session. The stream stores both,
-as it stores the whole kept lane, and like the rest of the lane they are Envoy's own. Envoy
-registers no session's interest in them, the publish route refuses them, and no session's
-consumer takes them. A host user (`natsgrant.Host`) holds `notifications.>`, so a deployment that
-renders one exposes these subjects to every session on that host. Beside the listener's and
-Dispatch's own users, whose grants cover every notification topic, the grant meant to publish on
-the kept daemon lane is the one the role service's deployment adds. A
-reader takes a notice's project from the token after `daemon.` or `session.` alone, never from the
-role or the session id. Nothing publishes on either subject yet: both are for a role service this
-release does not include, and nothing reads the session subject. The daemon of each project reads
-its own subject through its fourth durable consumer
-([below](#the-nats-grant-a-legion-daemon-needs)).
+`notifications.envoy.kept.daemon.<PROJECT>.<role>` carries a stored notice to the Legion daemon of
+project `<PROJECT>`: a message the daemon sent to that role ended unread. Nothing publishes on it
+yet: it is for a role service this release does not include. Each project's daemon reads its own
+notices through its fourth durable consumer ([below](#the-nats-grant-a-legion-daemon-needs)), so a
+notice that comes while the daemon is down waits for it.
 
-Each notice has one id, `role-expired:<publication id>:<nonce>`. The id is opaque: a reader
-applies a notice once by the whole id and parses none of it, so two notices about one message that
-differ only in the nonce are two notices. A notice to the daemon carries the id in its stored
-message's `Nats-Msg-Id` header, and so does such a notice to Dispatch on a role's expiry subject,
-`notifications.envoy.kept.expired.<role>`; the `dedupe_key` of either body stays the key of the
-original message. A notice to a session is a dead letter from source `envoy` on the sender's agent
-subject, as the listener's own are ([above](#topics-and-subscriptions)), with the id as both its
-`event_id` and its `dedupe_key`, so the session's client applies it once by its `event_id`. The
-letter carries an id of up to 192 escaped bytes whole, and a longer one as its longest prefix that
-fits beside a mark and a hash of the whole id, so two ids still render apart.
+The subject lies under Envoy's kept lane, `notifications.envoy.kept.>`. So the stream stores it, the
+publish route refuses it, Envoy registers no session's interest in it, and no session's consumer
+takes it. A host user (`natsgrant.Host`) holds `notifications.>`, so a deployment that renders one
+exposes the subject to every session on that host. The notice belongs to the project in the token
+after `daemon.`, whatever project the role's name gives.
 
-A notice names one of three reasons, an open set: `expired`, the message's keep ended before
-Envoy saw a session take it, a forward the session never confirmed included; `lost`, Envoy lost
-the message and will not deliver it; and
-`recipient_refused`, the session that held the role took the message and refused it. The daemon
-acts only on a notice whose original message is a notice its own outbox sent to an architect of
-its project, and by the reason alone. For `lost` it queues its notice again, as it does after a
-forward the listener could not make (`delivery_failed`), with the same delays and the same limit
-on copies. For `expired` and `recipient_refused` it queues nothing and ends its notice undelivered
-with one warning, `outbox notice ended undelivered: Envoy reported it <reason>`. A `lost` notice,
-or an exception on `notifications.envoy.exceptions.notifications.role.>` that would queue a copy,
-whose original message names a negative count of copies sent queues nothing either, and ends its
-notice with one warning, `outbox notice not re-held: it names a negative count of copies sent`.
-The daemon keeps the key it published each architect's notice under for 7 days, past Envoy's
-72-hour stream, since a `lost` notice can come after the stream has dropped the message; a notice
-whose key it no longer keeps is not one it settles. A `lost`, `expired` or `recipient_refused`
-notice about a send of the daemon's own that it does not settle, whose dedupe key begins
-`legion-outbox:`, `legion-answer:` or `legion-update-ask:`, applies nothing and writes one
-warning, `stored notice of this daemon's own send that it does not settle: nothing is queued again
-and nothing ends`. That warning names the notice's dedupe key, its reason and its lane, the issue
-and kind where its summary names them, and its read state where it carries one. Such a send is an
-outbox notice to the controller or to another lane, an answer, an update ask, or an architect's
-notice whose key is past those 7 days; a notice of any other key writes nothing. A reason it does
-not know is logged once at warning, `outbox notice report of a reason this daemon does not know:
-nothing is queued again and nothing ends`, with the reason and the original message's dedupe key;
-nothing else happens, and the notice is acknowledged, so the next one goes on. An exception on
-`notifications.envoy.exceptions.notifications.role.>` whose reason the daemon does not know is
-logged the same way and changes nothing. The daemon applies each notice in the transaction that
-marks its id applied, and acknowledges it only once that transaction has committed, so a notice
-delivered again after a restart is applied once.
+A notice's id is its stored message's `Nats-Msg-Id` header. The daemon reads none of its parts and
+applies one id once: it applies the notice in the transaction that marks the id applied, and
+acknowledges it only once that transaction has committed. The `dedupe_key` of the body is the key
+of the original message, and `reason` says why that message ended:
 
-A notice can carry `read_state`, an open string, beside its reason. Present, it says that Envoy
-cannot tell whether the message was read before it ended: `unknown` marks a message Envoy
-imported, or one it recovered whose earlier receipt may be lost. Absent, the notice is the
-ordinary one. Readers keep a present value as it came, the empty string included. It never
-changes an outcome: the daemon acts on the reason whatever `read_state` says, and names the value
-beside the reason on the line it writes. A dead letter that carries it says that Envoy cannot tell
-whether a session read or handled the message, and does not say that no session held the role.
+- `expired`: no read of the message was recorded while Envoy kept it.
+- `recipient_refused`: the session that held the role took the message and refused it.
+
+What the daemon does depends on the original message:
+
+- **A notice of its outbox to an architect.** The daemon queues no copy and ends that notice with one
+  warning, `outbox notice ended undelivered: Envoy reported it <reason>`, which names the issue. It
+  keeps the key it published each such notice under for 7 days, so it still matches a notice that
+  comes after 72 hours.
+- **Another message of its own,** whose key begins `legion-outbox:`, `legion-answer:` or
+  `legion-update-ask:`: an outbox notice to the controller, an answer, an update ask, or an
+  architect's notice whose key is past those 7 days. The daemon ends nothing and writes one warning,
+  `stored notice of this daemon's own send that it does not settle: nothing is queued again and
+  nothing ends`, with the key, the reason and the lane, and the issue and kind where the summary
+  names them.
+- **A message of any other key.** The daemon writes nothing.
+
+A reason the daemon does not know ends nothing. Where the original message is a notice to an
+architect, the daemon logs the reason once at warning, `stored notice of a reason this daemon does
+not know: nothing is queued again and nothing ends`. For any other message it writes nothing. It
+acknowledges the notice either way, so the next one goes on.
 
 ## The NATS grant a Legion daemon needs
 

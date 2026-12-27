@@ -1,7 +1,5 @@
 package intake
 
-//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheConsumersRunUnderTheAuthServicesDaemonGrant publishes one of the notices internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (keptNoticeCases)
-
 import (
 	"context"
 	"encoding/base64"
@@ -180,8 +178,8 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 
 	dispatchSent := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	githubSent := publish(t, admin, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
-	notice := keptNoticeNamed(t, "expired")
-	keptSent := publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.NatsMsgID, []byte(notice.Body))
+	notice := expiredKeptNotice()
+	keptSent := publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body))
 	wakeSent := publish(t, admin, legionWakeSubject, envelopeJSON(t, "listener-wake-grant", "envoy",
 		fmt.Sprintf(`{"kind":%q,"session":"session-grant","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
 	for _, name := range names {

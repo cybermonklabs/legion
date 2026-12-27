@@ -8,19 +8,18 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The stored notices to each project's daemon (KeptDaemonSubject) and to sessions
-// (KeptSessionSubject) lie under the listener's whole kept prefix, which stays reserved. Each such
-// subject is one the stream stores; one of the listener's own lanes (ListenerOwnLaneOf), which the
-// publish route refuses; a private stream subject no session may register an interest reaching,
-// the session a notice names included (ReachesPrivateStreamSubject); and outside every filter the
-// general consumer-filter computation gives (consumerFilterSubjects over the stream's subjects,
-// StreamSubjects and a session consumer's reduction of them), so neither a session's consumer nor
-// a migrated one takes it. Only the durable a project's daemon creates for itself, filtered to
-// KeptDaemonPrefix + <P> + ".>", takes these notices: its own project's daemon notices, and
-// no other project's, no session notice and no kept role copy.
+// The stored notices to each project's daemon (KeptDaemonSubject) lie under the listener's whole
+// kept prefix, which stays reserved. Each such subject is one the stream stores; one of the
+// listener's own lanes (ListenerOwnLaneOf), which the publish route refuses; a private stream
+// subject no session may register an interest reaching (ReachesPrivateStreamSubject); and outside
+// every filter the general consumer-filter computation gives (consumerFilterSubjects over the
+// stream's subjects, StreamSubjects and a session consumer's reduction of them), so neither a
+// session's consumer nor a migrated one takes it. Only the durable a project's daemon creates for
+// itself, filtered to KeptDaemonPrefix + <P> + ".>", takes these notices: its own project's, and
+// no other project's and no kept role copy.
 //
 // It fails if the kept lane of listenerOwnStreamLanes is narrowed below KeptTopicPrefix (to
-// KeptRoleSubjectPrefix + ">", say): every subject of both families is then no lane of the
+// KeptRoleSubjectPrefix + ">", say): every subject of the family is then no lane of the
 // listener's, and the stream no longer stores it.
 func TestOnlyTheDaemonsDurableTakesTheKeptDaemonLane(t *testing.T) {
 	t.Parallel()
@@ -32,16 +31,11 @@ func TestOnlyTheDaemonsDurableTakesTheKeptDaemonLane(t *testing.T) {
 		KeptDaemonSubject(other, "legion-infra-controller"),
 		KeptDaemonSubject(contracts.NoProject, "legion-infra-infra-12-architect"),
 	}
-	session := []string{
-		keptSession(t, project, "ses_a"),
-		keptSession(t, other, "ses_b"),
-		keptSession(t, contracts.NoProject, "ses_c"),
-	}
 	filters := slices.Concat(consumerFilterSubjects(StreamCarriedSubjects()), StreamSubjects(), SessionConsumerFilters(StreamSubjects()))
 	if len(filters) < 2*len(StreamSubjects()) {
 		t.Fatalf("the general consumer-filter computation gave %d filters, want at least %d: a check over a handful covers nothing", len(filters), 2*len(StreamSubjects()))
 	}
-	for _, subject := range slices.Concat(daemon, session) {
+	for _, subject := range daemon {
 		if !StreamCaptures(subject) {
 			t.Errorf("the stream does not store %q", subject)
 		}
@@ -58,7 +52,7 @@ func TestOnlyTheDaemonsDurableTakesTheKeptDaemonLane(t *testing.T) {
 			}
 		}
 	}
-	for _, wide := range []string{KeptDaemonPrefix + ">", KeptDaemonPrefix + project + ".>", KeptSessionPrefix + ">"} {
+	for _, wide := range []string{KeptDaemonPrefix + ">", KeptDaemonPrefix + project + ".>"} {
 		if !ReachesPrivateStreamSubject("ses_a", wide, nil) {
 			t.Errorf("session ses_a may register %q, which reaches the kept notices", wide)
 		}
@@ -78,23 +72,9 @@ func TestOnlyTheDaemonsDurableTakesTheKeptDaemonLane(t *testing.T) {
 	if taken < 2 {
 		t.Fatalf("the daemon durable of %s took %d of its own project's notices, want at least 2", project, taken)
 	}
-	for _, foreign := range []string{KeptDaemonPrefix + other + ".>", KeptSessionPrefix + ">", KeptRoleSubjectPrefix + ">", KeptExpiredSubjectPrefix + ">"} {
+	for _, foreign := range []string{KeptDaemonPrefix + other + ".>", KeptRoleSubjectPrefix + ">", KeptExpiredSubjectPrefix + ">"} {
 		if subjectsOverlap(durable, foreign) {
 			t.Errorf("the daemon durable of %s, %q, overlaps %q", project, durable, foreign)
 		}
 	}
-	for _, subject := range session {
-		if SubjectContains(durable, subject) {
-			t.Errorf("the daemon durable of %s, %q, takes the session notice %q", project, durable, subject)
-		}
-	}
-}
-
-func keptSession(t testing.TB, project, sid string) string {
-	t.Helper()
-	subject, err := KeptSessionSubject(project, sid)
-	if err != nil {
-		t.Fatalf("KeptSessionSubject(%q, %q): %v", project, sid, err)
-	}
-	return subject
 }

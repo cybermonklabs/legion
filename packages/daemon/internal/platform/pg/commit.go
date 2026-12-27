@@ -208,13 +208,6 @@ func CommitScoped(ctx context.Context) bool {
 	return scope != nil && scope.writing.Load()
 }
 
-func ReadOptions(ctx context.Context) pgx.TxOptions {
-	if scope := scopeOf(ctx); scope != nil && scope.writing.Load() {
-		return scope.options
-	}
-	return pgx.TxOptions{AccessMode: pgx.ReadOnly}
-}
-
 func CommitOptions(ctx context.Context) (pgx.TxOptions, bool) {
 	if scope := scopeOf(ctx); scope != nil && scope.writing.Load() {
 		return scope.options, true

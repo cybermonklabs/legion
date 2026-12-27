@@ -1605,12 +1605,9 @@ const (
 type KeptNotice struct {
 	ID        string
 	Exception listenerwire.RoleLaneException
-	readState *string
 }
 
 func (KeptNotice) namedIssue() (string, bool) { return "", false }
-
-func (n KeptNotice) ReadState() *string { return n.readState }
 
 type OlderPluginTask struct {
 	Issue string

@@ -280,7 +280,7 @@ func keptNoticeFilter(project string) string {
 }
 
 // KeptNoticeSource is the processed-event source a stored notice applies under (KeptNotice), its
-// event id the notice's complete id.
+// event id the notice's whole id.
 const KeptNoticeSource = "envoy-kept-notice"
 
 func decodeDelivery(subject string, headers nats.Header, data []byte, project string, repositories []ghrepo.Repository, links *linkIndex, rankWatch func(string, []string) bool) (decodedMessage, error) {
@@ -304,7 +304,7 @@ func decodeKeptNotice(subject, project, id string, data []byte) (decodedMessage,
 	if exception == nil {
 		return decodedMessage{}, fmt.Errorf("the stored notice %s has a null body", id)
 	}
-	return decodedMessage{Source: KeptNoticeSource, EventID: id, EnvelopeID: id, Fact: KeptNotice{ID: id, Exception: *exception, readState: exception.ReadState}}, nil
+	return decodedMessage{Source: KeptNoticeSource, EventID: id, EnvelopeID: id, Fact: KeptNotice{ID: id, Exception: *exception}}, nil
 }
 
 const projectTopicPrefix = "notifications.dispatch.project."

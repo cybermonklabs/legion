@@ -8,39 +8,39 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const (
-	storedLost             = "lost"
 	storedExpired          = "expired"
 	storedRecipientRefused = "recipient_refused"
 )
 
 func (r *outbox) settleStoredNotice(ctx context.Context, stored intake.KeptNotice) error {
-	if r.supervisor == nil {
-		return errors.New("stored notice settlement has no claim supervisor")
-	}
-	stored.Exception.ReadState = stored.ReadState()
-	reported, ok, err := r.exceptionNotice(ctx, stored.Exception)
+	exception := stored.Exception
+	reported, ok, err := r.exceptionNotice(ctx, exception)
 	if err != nil {
 		return fmt.Errorf("read whether this daemon published the notice of stored notice %s: %w", stored.ID, err)
 	}
-	switch reason := stored.Exception.Reason; {
-	case reason != storedLost && reason != storedExpired && reason != storedRecipientRefused:
+	if exception.Reason != storedExpired && exception.Reason != storedRecipientRefused {
 		if ok {
-			r.unfamiliarReason(ctx, stored.Exception, "notice", stored.ID)
+			pg.OnCommit(ctx, func() {
+				r.log.Warn("stored notice of a reason this daemon does not know: nothing is queued again and nothing ends",
+					"reason", exception.Reason, "key", exception.DedupeKey, "topic", exception.OriginalTopic, "notice", stored.ID)
+			})
 		}
 		return nil
-	case !ok:
+	}
+	if !ok {
 		r.unsettledOwnSend(ctx, stored)
 		return nil
-	case reason == storedLost:
-		return r.reholdNotice(ctx, reported, reason, stored.Exception.RecipientSession)
-	default:
-		return r.endNotice(ctx, reported, reason, "outbox notice ended undelivered: Envoy reported it "+reason,
-			fmt.Sprintf("not delivered: its stored notice ended it (%s)", reason))
 	}
+	pg.OnCommit(ctx, func() {
+		r.log.Warn("outbox notice ended undelivered: Envoy reported it "+exception.Reason, "issue", reported.issue, "kind", reported.notice.Kind,
+			"topic", exception.OriginalTopic, "key", record.OutboxKey(reported.row), "reason", exception.Reason, "resends", reported.notice.Resends, "notice", stored.ID)
+	})
+	return r.endNotice(ctx, reported, fmt.Sprintf("not delivered: its stored notice ended it (%s)", exception.Reason))
 }
 
 func (r *outbox) unsettledOwnSend(ctx context.Context, stored intake.KeptNotice) {
@@ -48,14 +48,12 @@ func (r *outbox) unsettledOwnSend(ctx context.Context, stored intake.KeptNotice)
 	if !record.IsDaemonSendKey(exception.DedupeKey) {
 		return
 	}
-	kind, issue, named := parseNoticeSummary(exception.PayloadSummary)
-	onceCommitted(ctx, func() {
-		log := r.readStateLog(exception.ReadState)
-		if named {
-			log = log.With("issue", issue, "kind", kind)
-		}
-		log.Warn("stored notice of this daemon's own send that it does not settle: nothing is queued again and nothing ends",
-			"key", exception.DedupeKey, "reason", exception.Reason, "lane", exception.OriginalTopic, "notice", stored.ID)
+	fields := []any{"key", exception.DedupeKey, "reason", exception.Reason, "lane", exception.OriginalTopic, "notice", stored.ID}
+	if kind, issue, named := parseNoticeSummary(exception.PayloadSummary); named {
+		fields = append(fields, "issue", issue, "kind", kind)
+	}
+	pg.OnCommit(ctx, func() {
+		r.log.Warn("stored notice of this daemon's own send that it does not settle: nothing is queued again and nothing ends", fields...)
 	})
 }
 

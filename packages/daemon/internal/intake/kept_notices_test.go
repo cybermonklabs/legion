@@ -1,15 +1,9 @@
 package intake
 
-//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestEachDaemonReadsOnlyItsOwnProjectsKeptNotices publishes the subjects and bodies internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (keptNoticeCases, os.ReadFile, ../../../contracts/fixtures/role-notices)
-//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestAStoredNoticeWithNoStreamMetadataApplies delivers one of those notices (keptNoticeCases)
-//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant publishes one of those notices (keptNoticeCases)
-//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheSweepGivesUpAFailingStoredNoticeItsDurableWasMadeAgainPast publishes one of those notices (keptNoticeCases)
-
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -32,57 +26,36 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const keptNoticeFixture = "../../../contracts/fixtures/role-notices/daemon.json"
+type keptNoticeCase struct{ name, subject, id, body string }
 
-type keptNoticeCase struct {
-	Name      string `json:"name"`
-	Facts     string `json:"facts"`
-	Subject   string `json:"subject"`
-	NatsMsgID string `json:"nats_msg_id"`
-	Body      string `json:"body"`
+func keptNoticeCases() []keptNoticeCase {
+	return []keptNoticeCase{
+		{"expired", "notifications.envoy.kept.daemon.INFRA.legion-infra-infra-12-architect", "a-stored-notice-of-row-41", `{"original_topic":"notifications.role.INFRA.legion-infra-infra-12-architect",` +
+			`"event_id":"6f1d2a9c4e8b40f7a3d5c1e9b7f21041","reason":"expired","payload_summary":"design-approved on INFRA-12","payload":"{\"kind\":\"design-approved\",\"version\":3}",` +
+			`"dedupe_key":"legion-outbox:41","source":"agent","source_session":""}`},
+		{"refused", "notifications.envoy.kept.daemon.INFRA.legion-infra-infra-12-architect", "a-stored-notice-of-row-49", `{"original_topic":"notifications.role.INFRA.legion-infra-infra-12-architect",` +
+			`"event_id":"6f1d2a9c4e8b40f7a3d5c1e9b7f21049","reason":"recipient_refused","recipient_session":"ses_infra_architect","payload_summary":"design-approved on INFRA-12",` +
+			`"payload":"{\"kind\":\"design-approved\",\"version\":3}","dedupe_key":"legion-outbox:49","source":"agent","source_session":""}`},
+		{"expired of another project", "notifications.envoy.kept.daemon.PRIV.legion-priv-priv-3-architect", "a-stored-notice-of-row-7", `{"original_topic":"notifications.role.PRIV.legion-priv-priv-3-architect",` +
+			`"event_id":"6f1d2a9c4e8b40f7a3d5c1e9b7f21007","reason":"expired","payload_summary":"design-approved on PRIV-3","payload":"{\"kind\":\"design-approved\",\"version\":3}",` +
+			`"dedupe_key":"legion-outbox:7","source":"agent","source_session":""}`},
+	}
 }
 
-func keptNoticeCases(t *testing.T) []keptNoticeCase {
-	t.Helper()
-	raw, err := os.ReadFile(keptNoticeFixture)
-	if err != nil {
-		t.Fatalf("read %s: %v", keptNoticeFixture, err)
-	}
-	var fixture struct {
-		Cases []keptNoticeCase `json:"cases"`
-	}
-	if err := json.Unmarshal(raw, &fixture); err != nil {
-		t.Fatalf("decode %s: %v", keptNoticeFixture, err)
-	}
-	if len(fixture.Cases) == 0 {
-		t.Fatalf("%s holds no notice", keptNoticeFixture)
-	}
-	return fixture.Cases
-}
-
-func keptNoticeNamed(t *testing.T, name string) keptNoticeCase {
-	t.Helper()
-	for _, c := range keptNoticeCases(t) {
-		if c.Name == name {
-			return c
-		}
-	}
-	t.Fatalf("%s holds no notice named %q", keptNoticeFixture, name)
-	return keptNoticeCase{}
-}
+func expiredKeptNotice() keptNoticeCase { return keptNoticeCases()[0] }
 
 func keptNoticeProject(t *testing.T, c keptNoticeCase) string {
 	t.Helper()
-	project, _, ok := strings.Cut(strings.TrimPrefix(c.Subject, keptNoticePrefix), ".")
-	if !ok || !strings.HasPrefix(c.Subject, keptNoticePrefix) {
-		t.Fatalf("the fixture's subject %q is no stored notice to a project's daemon", c.Subject)
+	project, _, ok := strings.Cut(strings.TrimPrefix(c.subject, keptNoticePrefix), ".")
+	if !ok || !strings.HasPrefix(c.subject, keptNoticePrefix) {
+		t.Fatalf("the subject %q is no stored notice to a project's daemon", c.subject)
 	}
 	return project
 }
 
 func keptNoticeOn(t *testing.T, c keptNoticeCase, project string) string {
 	t.Helper()
-	return keptNoticePrefix + project + strings.TrimPrefix(c.Subject, keptNoticePrefix+keptNoticeProject(t, c))
+	return keptNoticePrefix + project + strings.TrimPrefix(c.subject, keptNoticePrefix+keptNoticeProject(t, c))
 }
 
 func publishKeptNotice(t *testing.T, js jetstream.JetStream, subject, id string, body []byte) *jetstream.PubAck {
@@ -120,35 +93,32 @@ func (r *keptNoticeRecorder) recorded() []KeptNotice {
 func TestAStoredNoticeWithNoStreamMetadataApplies(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	notice := keptNoticeNamed(t, "expired")
-	delivery := newDelivery(t, keptConsumerName("CAPTURE"), keptNoticeOn(t, notice, "CAPTURE"), []byte(notice.Body), 1, time.Now())
-	delivery.headers = nats.Header{jetstream.MsgIDHeader: []string{notice.NatsMsgID}}
+	notice := expiredKeptNotice()
+	delivery := newDelivery(t, keptConsumerName("CAPTURE"), keptNoticeOn(t, notice, "CAPTURE"), []byte(notice.body), 1, time.Now())
+	delivery.headers = nats.Header{jetstream.MsgIDHeader: []string{notice.id}}
 	logs, recorder := &lockedBuffer{}, &keptNoticeRecorder{}
 	run := productionRun(t, pool, logs, clocktest.New(time.Now()))
 	if !consumeMessage(t.Context(), delivery, nil, run, []Handler{recorder}) {
 		t.Fatalf("the notice was not handled:\n%s", logs)
 	}
-	if got := recorder.recorded(); len(got) != 1 || got[0].ID != notice.NatsMsgID {
-		t.Errorf("applied %+v, want the one notice %s:\n%s", got, notice.NatsMsgID, logs)
+	if got := recorder.recorded(); len(got) != 1 || got[0].ID != notice.id {
+		t.Errorf("applied %+v, want the one notice %s:\n%s", got, notice.id, logs)
 	}
 	if acks, terms, naks := delivery.asked(); acks != 1 || terms != 0 || len(naks) != 0 {
 		t.Errorf("asked %d acks, %d terms and naks %v of JetStream, want one ack", acks, terms, naks)
 	}
 }
 
-// Two projects' daemons on one hub each read their own project's stored notices and no other's:
-// every notice of the producer-written fixture is published, of the projects INFRA and PRIV it
-// names, and each daemon's kept durable, filtered as OpenConsumers configures it, counts and
-// applies exactly the notices on its own project's subjects, each under its complete id and with
-// its body as the producer wrote it. The stream keeps one copy of a notice published again under
-// the same id within its duplicate window, so each daemon is counted the distinct ids of its
-// project. The grant would let either daemon read both projects' notices (natsgrant.Daemon); the
+// Two projects' daemons on one hub each read their own project's stored notices and no other's: each
+// daemon's kept durable, filtered as OpenConsumers configures it, counts and applies exactly the
+// notices on its own project's subjects, each under its whole id and with its body as it was
+// stored. The grant would let either daemon read both projects' notices (natsgrant.Daemon); the
 // filter is what keeps them apart.
 func TestEachDaemonReadsOnlyItsOwnProjectsKeptNotices(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	js, stream := testJetStream(t)
-	cases := keptNoticeCases(t)
+	cases := keptNoticeCases()
 	bodies := map[string]listenerwire.RoleLaneException{}
 	stored := map[string][]string{}
 	var projects []string
@@ -158,16 +128,13 @@ func TestEachDaemonReadsOnlyItsOwnProjectsKeptNotices(t *testing.T) {
 			projects = append(projects, project)
 		}
 		var body listenerwire.RoleLaneException
-		if err := json.Unmarshal([]byte(c.Body), &body); err != nil {
-			t.Fatalf("decode the body of %s: %v", c.Name, err)
+		if err := json.Unmarshal([]byte(c.body), &body); err != nil {
+			t.Fatalf("decode the body of %s: %v", c.name, err)
 		}
-		if _, seen := bodies[c.NatsMsgID]; !seen {
-			stored[project] = append(stored[project], c.NatsMsgID)
-		}
-		bodies[c.NatsMsgID] = body
+		stored[project], bodies[c.id] = append(stored[project], c.id), body
 	}
 	if len(projects) != 2 {
-		t.Fatalf("the fixture names the projects %q, want two that share the hub", projects)
+		t.Fatalf("the notices name the projects %q, want two that share the hub", projects)
 	}
 
 	type daemonOf struct {
@@ -201,10 +168,7 @@ func TestEachDaemonReadsOnlyItsOwnProjectsKeptNotices(t *testing.T) {
 	}
 
 	for _, c := range cases {
-		ack := publishKeptNotice(t, js, c.Subject, c.NatsMsgID, []byte(c.Body))
-		if !ack.Duplicate {
-			daemons[keptNoticeProject(t, c)].last = ack.Sequence
-		}
+		daemons[keptNoticeProject(t, c)].last = publishKeptNotice(t, js, c.subject, c.id, []byte(c.body)).Sequence
 	}
 	for _, project := range projects {
 		awaitWaiting(t, stream, keptConsumerName(project), uint64(len(stored[project])))
@@ -220,7 +184,7 @@ func TestEachDaemonReadsOnlyItsOwnProjectsKeptNotices(t *testing.T) {
 		for _, notice := range d.recorder.recorded() {
 			got = append(got, notice.ID)
 			if !reflect.DeepEqual(notice.Exception, bodies[notice.ID]) {
-				t.Errorf("%s's daemon read the notice %s as %+v, want its body as the producer wrote it, %+v", project, notice.ID, notice.Exception, bodies[notice.ID])
+				t.Errorf("%s's daemon read the notice %s as %+v, want its body as it was stored, %+v", project, notice.ID, notice.Exception, bodies[notice.ID])
 			}
 		}
 		if slices.Sort(got); !slices.Equal(got, slices.Sorted(slices.Values(stored[project]))) {
@@ -238,7 +202,7 @@ func TestEachDaemonReadsOnlyItsOwnProjectsKeptNotices(t *testing.T) {
 //   - A second OpenConsumers on a new connection, a restarted daemon, keeps it and its position: the
 //     notice still waits.
 //   - Run, with a handler that fails its first call, naks the notice, is delivered it again under
-//     the same complete id and applies it, and the durable's acknowledgement floor reaches it.
+//     the same id and applies it, and the durable's acknowledgement floor reaches it.
 //
 // Nothing is refused but each start's delete of the consumer its earlier releases made: no
 // "NATS refused the daemon a permission" line in the daemon's log, and no "Publish Violation" or
@@ -246,7 +210,7 @@ func TestEachDaemonReadsOnlyItsOwnProjectsKeptNotices(t *testing.T) {
 func TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	notice := keptNoticeNamed(t, "lost-read-state-unknown")
+	notice := expiredKeptNotice()
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
 	spec.Clock = clocktest.New(time.Now())
@@ -290,7 +254,7 @@ func TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	if config := created.CachedInfo().Config; config.FilterSubject != keptNoticeFilter(spec.Project) || config.AckPolicy != jetstream.AckExplicitPolicy {
 		t.Fatalf("%s filters %q with ack policy %s, want %q, acknowledged one by one", name, config.FilterSubject, config.AckPolicy, keptNoticeFilter(spec.Project))
 	}
-	sent := publishKeptNotice(t, admin, notice.Subject, notice.NatsMsgID, []byte(notice.Body))
+	sent := publishKeptNotice(t, admin, notice.subject, notice.id, []byte(notice.body))
 	awaitWaiting(t, stream, name, 1)
 	first.Conn().Close()
 
@@ -321,8 +285,8 @@ func TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	mu.Lock()
 	got := slices.Clone(delivered)
 	mu.Unlock()
-	if len(got) < 2 || slices.ContainsFunc(got, func(id string) bool { return id != notice.NatsMsgID }) {
-		t.Fatalf("the handler was given the notice under the ids %q, want it naked and then applied, each delivery under the complete id %s", got, notice.NatsMsgID)
+	if len(got) < 2 || slices.ContainsFunc(got, func(id string) bool { return id != notice.id }) {
+		t.Fatalf("the handler was given the notice under the ids %q, want it naked and then applied, each delivery under the id %s", got, notice.id)
 	}
 	if lines := refusals(); lines != "" {
 		t.Fatalf("the daemon's connection was refused a permission under the auth service's daemon grant:\n%s", lines)
@@ -338,7 +302,7 @@ func TestTheSweepGivesUpAFailingStoredNoticeItsDurableWasMadeAgainPast(t *testin
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	clock := newSweepClock()
-	notice := keptNoticeNamed(t, "expired")
+	notice := expiredKeptNotice()
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock, spec.Project = clock, keptNoticeProject(t, notice)
 	name := keptConsumerName(spec.Project)
@@ -349,7 +313,7 @@ func TestTheSweepGivesUpAFailingStoredNoticeItsDurableWasMadeAgainPast(t *testin
 	stop := runConsumers(t, consumers, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
 		return Result{}, errors.New("the stored notice cannot be applied")
 	}))
-	failing := publishKeptNotice(t, js, notice.Subject, notice.NatsMsgID, []byte(notice.Body))
+	failing := publishKeptNotice(t, js, notice.subject, notice.id, []byte(notice.body))
 	waitOpenFailures(t, pool, name, failing.Sequence)
 	stop()
 
