@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   Every consumed controller `i-no-credential-ask` verdict requires a matching `credentialEvidence` digest over the complete redacted judge input, leaving missing or stale bindings pending without rewriting archived judgments.
-  The controller-p0 scorer classifies workflow-run report fields, judging report summaries, handoff bodies, rating reasons and receipt-return reasons while applying route-specific exclusions to binding/receipt UUIDs, failed task IDs, verdict tags and launch retirement flags.
+  The controller-p0 scorer classifies workflow-run report fields, redacts credentials inside escaped JSON string literals without re-encoding whole JSON bodies, and validates required prose on carries, Going writes, reports and receipt returns with Go `strings.TrimSpace` whitespace semantics.
 time: 2026-12-27T03:16:00Z
 custom:
   Issue: INFRA-9886

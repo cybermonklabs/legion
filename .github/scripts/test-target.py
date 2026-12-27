@@ -187,7 +187,7 @@ def run(args):
         "--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion",
         f"--build_event_json_file={args.output / 'bep.json'}",
         "--build_event_json_file_path_conversion=false",
-        "--remote_download_outputs=all",
+        "--remote_download_minimal", "--remote_download_regex=.*testlogs/.*/test[.](log|xml|outputs(/.*|_manifest/.*))$", "--jobs=64",
         *request["labels"],
     ]
     write_json(args.output / "command.json", command)

@@ -178,13 +178,14 @@ When unreadable request text displaces the only browser evidence on X after the 
 An archived browser judgment for that displaced evidence is ignored; unrelated, duplicate and wrong-run judgments remain errors.
 Unreadable request text never enters judge input or earns browser credit.
 Independent readable replies and authoritative edit readback remain eligible.
-Recorded carries require readable `reason`; Going request and run creation require readable `words`.
+Recorded carries require readable `reason`; Going request and run creation require readable `words`; workflow-run reports require readable `summary`; receipt returns require readable `reason`.
+Required-prose checks reject strings made only of Go `unicode.IsSpace` characters (including U+0085) while accepting and projecting U+FEFF-only strings, leaving optional-prose eligibility unchanged.
 These requirements also apply to older captures, where the scorer applies the same bounded inspection to parsed member names.
 An absent marker does not prove that an older capture retained every raw member; discarded duplicate values cannot be recovered.
 Refused writes and carry previews still supply no judged text.
 
-The scorer redacts credential literals in every string value before serializing judge input, including nested Dispatch prose, quoted bearers separated by a literal tab, overlapping credential literals and unclassified-request diagnostics.
-It preserves JSON member names and text eligibility, and does not scan text created by redaction again.
+The scorer redacts credential literals in every string value before serializing judge input, including nested Dispatch prose, JSON-encoded strings with escape sequences or duplicate members (such as handoff and report `body` strings), quoted bearers separated by a literal tab, overlapping credential literals and unclassified-request diagnostics.
+It preserves the record's own JSON member names, surrounding JSON syntax and text eligibility, and does not scan text created by redaction again.
 
 Update strict-schema readers before enabling the proxy's new marker value, or deploy them together.
 A reader that predates `bodyIncomplete` rejects either marker; a reader that accepts only `"ambiguous-members"` rejects `"member-inspection-limit"`.
