@@ -201,6 +201,7 @@ type interruptChild struct {
 	stdout, stderr *childOutput
 	done           chan struct{}
 	err            error
+	started        time.Time
 }
 
 func startInterruptChild(t *testing.T, dsn string, env ...string) *interruptChild {
@@ -229,6 +230,7 @@ func startInterruptChild(t *testing.T, dsn string, env ...string) *interruptChil
 	if err := child.cmd.Start(); err != nil {
 		t.Fatalf("start the conversion child: %v", err)
 	}
+	child.started = time.Now()
 	go func() {
 		child.err = child.cmd.Wait()
 		close(child.done)
@@ -240,6 +242,9 @@ func startInterruptChild(t *testing.T, dsn string, env ...string) *interruptChil
 			_ = child.cmd.Process.Signal(syscall.SIGKILL)
 			<-child.done
 		}
+		if t.Failed() {
+			t.Logf("the conversion child started at %s ended (%v)\n%s", child.started.UTC().Format(time.TimeOnly), child.err, child.describe())
+		}
 	})
 	return child
 }
@@ -248,24 +253,34 @@ func (c *interruptChild) describe() string {
 	return "stdout:\n" + c.stdout.String() + "\nstderr:\n" + c.stderr.String()
 }
 
+type childLine struct {
+	rest    string
+	printed bool
+}
+
 func (c *interruptChild) await(t *testing.T, prefix string) string {
 	t.Helper()
-	ctx := testwait.Context(t)
-	for {
-		if rest, printed := c.stdout.after(prefix); printed {
-			return rest
-		}
-		select {
-		case <-c.stdout.changed:
-		case <-c.done:
+	line := make(chan childLine, 1)
+	go func() {
+		for {
 			if rest, printed := c.stdout.after(prefix); printed {
-				return rest
+				line <- childLine{rest: rest, printed: true}
+				return
 			}
-			t.Fatalf("the conversion child ended (%v) before it printed %q\n%s", c.err, prefix, c.describe())
-		case <-ctx.Done():
-			t.Fatalf("the conversion child printed no %q by the end of the wait\n%s", prefix, c.describe())
+			select {
+			case <-c.stdout.changed:
+			case <-c.done:
+				rest, printed := c.stdout.after(prefix)
+				line <- childLine{rest: rest, printed: printed}
+				return
+			}
 		}
+	}()
+	got := testwait.Receive(t, fmt.Sprintf("the conversion child started at %s to print %q", c.started.UTC().Format(time.TimeOnly), prefix), line)
+	if !got.printed {
+		t.Fatalf("the conversion child ended (%v) before it printed %q\n%s", c.err, prefix, c.describe())
 	}
+	return got.rest
 }
 
 func (c *interruptChild) finish(t *testing.T) {
@@ -334,8 +349,20 @@ func imageOf(t *testing.T, st *Store, dsn string) storeImage {
 	}
 	if tool, err := exec.LookPath("pg_dump"); err == nil {
 		image.instrument = "pg_dump (" + tool + ")"
-		image.schema = pgDump(t, tool, dsn, "--schema-only")
-		image.data = sortedInserts(pgDump(t, tool, dsn, "--data-only", "--inserts"))
+		plain := plainURL(t, dsn)
+		var data string
+		var dataErr error
+		dumped := make(chan struct{})
+		go func() {
+			defer close(dumped)
+			data, dataErr = pgDump(t.Context(), tool, plain, "--data-only", "--inserts")
+		}()
+		schema, schemaErr := pgDump(t.Context(), tool, plain, "--schema-only")
+		<-dumped
+		if err := errors.Join(schemaErr, dataErr); err != nil {
+			t.Fatal(err)
+		}
+		image.schema, image.data = schema, sortedInserts(data)
 		return image
 	}
 	image.instrument = "catalog snapshot (no pg_dump on PATH)"
@@ -343,17 +370,16 @@ func imageOf(t *testing.T, st *Store, dsn string) storeImage {
 	return image
 }
 
-func pgDump(t *testing.T, tool, dsn string, parts ...string) string {
-	t.Helper()
-	command := exec.CommandContext(t.Context(), tool, append([]string{"--no-owner", "--no-acl", "--dbname", plainURL(t, dsn)}, parts...)...)
+func pgDump(ctx context.Context, tool, plain string, parts ...string) (string, error) {
+	command := exec.CommandContext(ctx, tool, append([]string{"--no-owner", "--no-acl", "--dbname", plain}, parts...)...)
 	command.Env = append(os.Environ(), "PGTZ=UTC")
 	output, err := command.Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			t.Fatalf("pg_dump %v: %v\n%s", parts, err, exit.Stderr)
+			return "", fmt.Errorf("pg_dump %v: %w\n%s", parts, err, exit.Stderr)
 		}
-		t.Fatalf("pg_dump %v: %v", parts, err)
+		return "", fmt.Errorf("pg_dump %v: %w", parts, err)
 	}
 	var kept strings.Builder
 	for line := range strings.Lines(string(output)) {
@@ -361,7 +387,7 @@ func pgDump(t *testing.T, tool, dsn string, parts ...string) string {
 			kept.WriteString(line)
 		}
 	}
-	return kept.String()
+	return kept.String(), nil
 }
 
 func dumpStatements(dump string) []string {

@@ -118,7 +118,7 @@ func PrecheckUpgrade(ctx context.Context, q UpgradePrecheckReader, project strin
 	if err != nil {
 		return unreadablePrecheck(UpgradePrecheckErrorCode(err, PrecheckErrorQuery), versions)
 	}
-	cutover, err := readCutover(ctx, q, columns)
+	cutover, err := readCutover(ctx, q)
 	if err != nil {
 		return unreadablePrecheck(UpgradePrecheckErrorCode(err, PrecheckErrorQuery), versions)
 	}
@@ -181,7 +181,7 @@ func RecheckUpgradeVersion(ctx context.Context, tx UpgradeRecheckTx, project str
 	if err != nil {
 		return unreadablePrecheck(UpgradePrecheckErrorCode(err, PrecheckErrorQuery), versions)
 	}
-	cutover, err := readCutover(ctx, tx, columns)
+	cutover, err := readCutover(ctx, tx)
 	if err != nil {
 		return unreadablePrecheck(UpgradePrecheckErrorCode(err, PrecheckErrorQuery), versions)
 	}
@@ -216,9 +216,10 @@ func lockRecheckRelations(ctx context.Context, tx UpgradeRecheckTx, version int6
 }
 
 type upgradeCheckOutcome struct {
-	check    UpgradeCheck
-	findings []UpgradeFinding
-	notes    []UpgradeNote
+	check          UpgradeCheck
+	findings       []UpgradeFinding
+	notes          []UpgradeNote
+	unreadProjects []string
 }
 
 func precheckOf(outcomes []upgradeCheckOutcome, versions []SuspensionVersion) UpgradePrecheck {
@@ -265,19 +266,29 @@ const (
 	cutoverConverted = "converted"
 )
 
-const cutoverStanding = `select state, coalesce(capture, '{}'::jsonb) from upgrade_cutover where state <> 'reversed'`
+const cutoverTableHeld = `select exists (select 1 from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+	where c.relname = 'upgrade_cutover' and c.relkind in ('r', 'p') and n.nspname = any (current_schemas(true)))`
+
+const cutoverStanding = `select conversion_id::text, state, admission_contract, coalesce(capture, '{}'::jsonb)
+	from upgrade_cutover where state <> 'reversed'`
 
 type cutoverRow struct {
-	state   string
-	capture map[string]string
+	id       string
+	state    string
+	contract string
+	capture  map[string]string
 }
 
-func readCutover(ctx context.Context, q UpgradePrecheckReader, columns relationColumns) (cutoverRow, error) {
-	if !columns.holds("upgrade_cutover.state", "upgrade_cutover.capture") {
+func readCutover(ctx context.Context, q UpgradePrecheckReader) (cutoverRow, error) {
+	var held bool
+	if err := q.QueryRow(ctx, cutoverTableHeld).Scan(&held); err != nil {
+		return cutoverRow{}, fmt.Errorf("look for upgrade_cutover: %w", err)
+	}
+	if !held {
 		return cutoverRow{}, nil
 	}
 	var read cutoverRow
-	switch err := q.QueryRow(ctx, cutoverStanding).Scan(&read.state, &read.capture); {
+	switch err := q.QueryRow(ctx, cutoverStanding).Scan(&read.id, &read.state, &read.contract, &read.capture); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return cutoverRow{}, nil
 	case err != nil:
@@ -341,7 +352,7 @@ var precheckRelations = []string{
 	"claims", "daemon_boot", "issue_release_worker_sessions", "issue_releases", "issues", "leader", "listener_reports",
 	"outbox", "pending_task_deliveries", "plan_tasks", "pod_holds", "pod_release_give_ups", "pod_releases",
 	"pod_replacements", "pod_resumes", "pod_wake_backstops", "project_pause_pod_holds", "project_pause_stops",
-	"project_pauses", "run_retros", "upgrade_cutover", "writer_retirements",
+	"project_pauses", "run_retros", "writer_retirements",
 }
 
 type relationColumns map[string]map[string]bool
@@ -483,9 +494,11 @@ func censusCheck(ctx context.Context, q UpgradePrecheckReader, project string, c
 	if err != nil {
 		return unknownCheck(CheckWriterCensus, UpgradePrecheckErrorCode(err, PrecheckErrorQuery))
 	}
+	var unread []string
 	for _, candidate := range quiet {
 		if !retired[candidate] {
 			unknown = true
+			unread = append(unread, candidate)
 		}
 	}
 	for _, lock := range locks {
@@ -521,7 +534,10 @@ func censusCheck(ctx context.Context, q UpgradePrecheckReader, project string, c
 	case len(findings) > 0:
 		return refusedCheck(CheckWriterCensus, findings)
 	case unknown:
-		return unknownCheck(CheckWriterCensus, PrecheckErrorWriterUnknown)
+		outcome := unknownCheck(CheckWriterCensus, PrecheckErrorWriterUnknown)
+		slices.Sort(unread)
+		outcome.unreadProjects = slices.Compact(unread)
+		return outcome
 	}
 	return cleanCheck(CheckWriterCensus)
 }

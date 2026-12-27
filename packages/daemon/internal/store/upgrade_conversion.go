@@ -144,17 +144,20 @@ func convertOnce(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion, 
 		}
 	}
 	c.reach(ctx, "repaired")
-	if err := markCutoverCaptured(ctx, tx, c); err != nil {
-		return 0, err
-	}
 	epoch, err := pg.TakeEpochTx(ctx, tx, c.project)
 	if err != nil {
+		return 0, err
+	}
+	if err := pg.AdmitLeaderWrites(ctx, tx); err != nil {
 		return 0, err
 	}
 	if _, err := tx.Exec(ctx, fenceLeaderEpochs, c.project); err != nil {
 		return 0, fmt.Errorf("fence every other project's leader epoch: %w", err)
 	}
 	c.reach(ctx, "fenced")
+	if err := markCutoverCaptured(ctx, tx, c); err != nil {
+		return 0, err
+	}
 	c.reach(ctx, "commit")
 	return epoch, nil
 }
@@ -255,9 +258,9 @@ func takeProjectKeys(ctx context.Context, tx *pg.MigrationTx, leader pgx.Identif
 	var writing []string
 	ownHeld := false
 	for _, named := range projects {
-		var taken bool
-		if err := tx.QueryRow(ctx, "select pg_try_advisory_xact_lock(1208002, hashtext($1::text))", named).Scan(&taken); err != nil {
-			return fmt.Errorf("take the leader key of a project: %w", err)
+		taken, err := pg.TryLeaderKey(ctx, tx, named)
+		if err != nil {
+			return err
 		}
 		switch {
 		case taken:
@@ -295,21 +298,18 @@ func recheckUnderLocks(ctx context.Context, tx *pg.MigrationTx, c *upgradeConver
 	if err != nil {
 		return err
 	}
-	c.recorded = make(map[int]bool, len(applied))
-	for version := range applied {
-		c.recorded[int(version)] = true
-	}
-	var unrecognised []int
-	c.pending, unrecognised = conversionRecognises(c.recorded, all)
-	standing, err := readStandingCutover(ctx, tx)
+	c.recorded = recordedOf(applied)
+	cutover, err := readCutover(ctx, tx)
 	if err != nil {
 		return err
 	}
-	if standing == cutoverConverted || standing == cutoverNative || !survivalPending(c.pending) {
+	decision := conversionDecisionOf(c.recorded, all, cutover.state)
+	if !decision.attempts() {
 		return errConversionOvertaken
 	}
+	c.pending = decision.pending
 	result := PrecheckUpgrade(ctx, tx, c.project)
-	if refused := conversionRefusal(result, versionsOf(c.pending), unrecognised); refused != nil {
+	if refused := conversionRefusal(result, versionsOf(c.pending), decision.unrecognised); refused != nil {
 		return refused
 	}
 	return nil
@@ -334,49 +334,10 @@ func conversionRefusal(result UpgradePrecheck, pending []int64, unrecognised []i
 			result.Error = &code
 		}
 		return &UpgradeRefusedError{Result: result, Unrecognised: unrecognised}
-	case conversionStopsTheBoot(result, pending):
+	case upgradeStopsTheBoot(result, pending):
 		return &UpgradeRefusedError{Result: result}
 	}
 	return nil
-}
-
-func conversionStopsTheBoot(result UpgradePrecheck, pending []int64) bool {
-	for _, check := range result.Checks {
-		if check.Name == CheckSuspensionPreservation {
-			continue
-		}
-		switch check.Status {
-		case UpgradeRefused:
-			return true
-		case UpgradeUnknown, CheckUninitialized:
-			if !checkWaitsForItsOwnVersion(check, pending) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-const cutoverTableHeld = `select exists (select 1 from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-	where c.relname = 'upgrade_cutover' and c.relkind in ('r', 'p') and n.nspname = any (current_schemas(true)))`
-
-func readStandingCutover(ctx context.Context, q UpgradePrecheckReader) (string, error) {
-	var held bool
-	if err := q.QueryRow(ctx, cutoverTableHeld).Scan(&held); err != nil {
-		return "", fmt.Errorf("look for upgrade_cutover: %w", err)
-	}
-	if !held {
-		return "", nil
-	}
-	var state string
-	err := q.QueryRow(ctx, "select state from upgrade_cutover where state <> 'reversed'").Scan(&state)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the standing upgrade_cutover row: %w", err)
-	}
-	return state, nil
 }
 
 func writeCutover(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion) error {
@@ -393,12 +354,13 @@ func writeCutover(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion)
 }
 
 func markCutoverCaptured(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion) error {
-	capture := make(map[string]string, len(survivalVersions))
-	for _, version := range survivalVersions {
-		capture[strconv.Itoa(version)] = HistoryUnavailable
+	capture := make(map[string]string, len(migrations.LossyVersions))
+	for _, version := range migrations.LossyVersions {
+		history := HistoryUnavailable
 		if !c.recorded[version] {
-			capture[strconv.Itoa(version)] = "captured"
+			history = HistoryCaptured
 		}
+		capture[strconv.Itoa(version)] = history
 	}
 	encoded, err := json.Marshal(capture)
 	if err != nil {
@@ -417,12 +379,9 @@ func (s *Store) conversionLanded(ctx context.Context, c *upgradeConversion) (com
 			if err := pg.TakeLock(ctx, tx, pg.KeyMigrate); err != nil {
 				return err
 			}
-			var held bool
-			if err := tx.QueryRow(ctx, cutoverTableHeld).Scan(&held); err != nil || !held {
-				return err
-			}
-			if err := tx.QueryRow(ctx, "select exists (select 1 from upgrade_cutover where conversion_id = $1::uuid and state = 'converted')",
-				c.id).Scan(&committed); err != nil || !committed {
+			cutover, err := readCutover(ctx, tx)
+			committed = cutover.id == c.id && cutover.state == cutoverConverted
+			if err != nil || !committed {
 				return err
 			}
 			return tx.QueryRow(ctx, "select coalesce((select epoch from leader where project = $1), 0)", c.project).Scan(&epoch)

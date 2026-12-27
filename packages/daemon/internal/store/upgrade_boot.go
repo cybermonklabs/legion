@@ -88,10 +88,11 @@ const unrecognisedCondition = "the store records a version this build does not e
 // store whose standing upgrade_cutover row is neither converted nor native, with a lossy version
 // pending, converts in one transaction when every version it records is one this build embeds:
 // the writer census, legacy_agent_waits and obsolete_holds refuse it before the conversion and
-// again under its locks, and the conversion captures what suspension_preservation counts. Such a
-// store that records a version this build does not embed stops before any schema change. Every
-// other store with a guarded version pending is checked once before the first pending migration,
-// and each pending guarded version again inside its own transaction. A refusal answers an
+// again under its locks, a check that could not read the store stops it as it stops every other
+// boot, and the conversion captures what suspension_preservation counts. Such a store that
+// records a version this build does not embed stops before any schema change. Every other store
+// with a guarded version pending is checked once before the first pending migration, and each
+// pending guarded version again inside its own transaction. A refusal answers an
 // *UpgradeRefusedError and applies nothing from the version that refused onwards.
 func (s *Store) MigrateForBoot(ctx context.Context, project string) (int, error) {
 	return s.migrateForBoot(ctx, project, preservationSteps())
@@ -110,16 +111,11 @@ func (s *Store) migrateForBoot(ctx context.Context, project string, steps conver
 	if !held {
 		return s.pool.pg.Migrate(ctx, all)
 	}
-	var pending []int64
-	for _, migration := range all {
-		if !recorded[migration.Version] {
-			pending = append(pending, int64(migration.Version))
-		}
-	}
 	decision, err := s.conversionAtBoot(ctx, recorded, all)
 	if err != nil {
 		return 0, err
 	}
+	pending := versionsOf(decision.pending)
 	guarded := UpgradeGuardedVersions()
 	if !decision.attempts() && !slices.ContainsFunc(pending, func(version int64) bool { return slices.Contains(guarded, version) }) {
 		return s.pool.pg.Migrate(ctx, all)
@@ -158,11 +154,8 @@ func (s *Store) migrateForBoot(ctx context.Context, project string, steps conver
 	return applied, err
 }
 
-// upgradeConversionDecision is what this build does with a store's version set: whether a
-// migration the conversion carries is pending, whether a cutover row already settles the store,
-// and which recorded versions this build does not embed. The boot and the precheck read the same
-// decision, so the check the precheck lifts is lifted exactly for the stores the boot converts.
 type upgradeConversionDecision struct {
+	pending      []migrations.Migration
 	unrecognised []int
 	survival     bool
 	settled      bool
@@ -171,6 +164,7 @@ type upgradeConversionDecision struct {
 func conversionDecisionOf(recorded map[int]bool, all []migrations.Migration, standing string) upgradeConversionDecision {
 	pending, unrecognised := conversionRecognises(recorded, all)
 	return upgradeConversionDecision{
+		pending:      pending,
 		unrecognised: unrecognised,
 		survival:     survivalPending(pending),
 		settled:      standing == cutoverConverted || standing == cutoverNative,
@@ -182,15 +176,15 @@ func (d upgradeConversionDecision) attempts() bool { return d.survival && !d.set
 func (d upgradeConversionDecision) converts() bool { return d.attempts() && len(d.unrecognised) == 0 }
 
 func (s *Store) conversionAtBoot(ctx context.Context, recorded map[int]bool, all []migrations.Migration) (upgradeConversionDecision, error) {
-	var standing string
+	var cutover cutoverRow
 	if err := pg.TransactRaw(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		standing, err = readStandingCutover(ctx, tx)
+		cutover, err = readCutover(ctx, tx)
 		return err
 	}); err != nil {
 		return upgradeConversionDecision{}, err
 	}
-	return conversionDecisionOf(recorded, all, standing), nil
+	return conversionDecisionOf(recorded, all, cutover.state), nil
 }
 
 func upgradeStopsTheBoot(result UpgradePrecheck, pending []int64) bool {

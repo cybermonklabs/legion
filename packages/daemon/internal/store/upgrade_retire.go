@@ -24,7 +24,6 @@ const (
 
 const (
 	tryRetireHold   = `select pg_try_advisory_xact_lock(hashtextextended('legion.daemon:' || $1::text, 0))`
-	tryRetireWriter = `select pg_try_advisory_xact_lock(%d, hashtext($1::text))`
 	writeRetirement = `insert into writer_retirements (project, fenced_epoch, retired_at) values ($1, $2, now())`
 )
 
@@ -83,17 +82,19 @@ func UpgradeRetirementFailure(project, code string) UpgradeRetirement {
 // statement, and nothing else of that migration: an earlier daemon of the store keeps working,
 // since the table it never reads is all that arrives.
 func RetireWriter(ctx context.Context, tx pgx.Tx, project string) UpgradeRetirement {
-	for _, gate := range []struct{ sql, condition string }{
-		{tryRetireHold, retireHoldCondition},
-		{fmt.Sprintf(tryRetireWriter, pg.NamespaceLeader), retireWriterCondition},
-	} {
-		var took bool
-		if err := tx.QueryRow(ctx, gate.sql, project).Scan(&took); err != nil {
-			return retirementUnknown(project, err)
-		}
-		if !took {
-			return UpgradeRetirement{Status: UpgradeRefused, Project: project, Condition: gate.condition}
-		}
+	var tookHold bool
+	if err := tx.QueryRow(ctx, tryRetireHold, project).Scan(&tookHold); err != nil {
+		return retirementUnknown(project, err)
+	}
+	if !tookHold {
+		return UpgradeRetirement{Status: UpgradeRefused, Project: project, Condition: retireHoldCondition}
+	}
+	took, err := pg.TryLeaderKey(ctx, tx, project)
+	if err != nil {
+		return retirementUnknown(project, err)
+	}
+	if !took {
+		return UpgradeRetirement{Status: UpgradeRefused, Project: project, Condition: retireWriterCondition}
 	}
 	retirements, err := retirementsTableSQL()
 	if err != nil {

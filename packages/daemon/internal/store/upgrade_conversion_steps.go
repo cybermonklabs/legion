@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-var survivalVersions = []int{
-	20261223231252, 20261224031636, 20261224031758,
-	20261225235258, 20261225235259, 20261225235300, 20261225235301, 20261225235302, 20261225235303,
-	20261225235304, 20261225235305, 20261225235306, 20261225235355, 20261225235356,
-}
-
 type upgradeConversion struct {
 	id       string
 	project  string
@@ -47,6 +41,6 @@ func conversionRecognises(recorded map[int]bool, all []migrations.Migration) (pe
 
 func survivalPending(pending []migrations.Migration) bool {
 	return slices.ContainsFunc(pending, func(migration migrations.Migration) bool {
-		return slices.Contains(survivalVersions, migration.Version)
+		return slices.Contains(migrations.LossyVersions, migration.Version)
 	})
 }

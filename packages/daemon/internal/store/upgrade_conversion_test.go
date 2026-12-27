@@ -352,6 +352,8 @@ func TestALostConversionCommitReplyConvertsOnce(t *testing.T) {
 	}
 }
 
+var leaderNamespace = strconv.FormatInt(int64(pg.NamespaceLeader), 10)
+
 func holdLeaderKey(t *testing.T, st *Store, project string) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -365,7 +367,7 @@ func holdLeaderKey(t *testing.T, st *Store, project string) pgx.Tx {
 		defer cancel()
 		_ = tx.Rollback(done)
 	})
-	if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock_shared(1208002, hashtext($1))", project); err != nil {
+	if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock_shared("+leaderNamespace+", hashtext($1))", project); err != nil {
 		t.Fatalf("take the leader key of %s shared: %v", project, err)
 	}
 	return tx
@@ -575,10 +577,9 @@ func TestATableHeldByAnotherSessionHoldsTheConversionBack(t *testing.T) {
 	}
 }
 
-const (
-	oldEpochLock = `select pg_advisory_xact_lock(1208002, hashtext($1::text))`
-	oldNextEpoch = `insert into leader (project, epoch) values ($1, 1) on conflict (project) do update set epoch = leader.epoch + 1, boot = null returning epoch`
-)
+var oldEpochLock = `select pg_advisory_xact_lock(` + leaderNamespace + `, hashtext($1::text))`
+
+const oldNextEpoch = `insert into leader (project, epoch) values ($1, 1) on conflict (project) do update set epoch = leader.epoch + 1, boot = null returning epoch`
 
 func oldBootEpoch(t *testing.T, st *Store, project string) error {
 	t.Helper()
@@ -700,22 +701,115 @@ func TestTheConversionHoldsEveryTableOfTheSchemaFromItsRecheck(t *testing.T) {
 	}
 }
 
+const conversionLastStatement = `select a.query from pg_stat_activity a where a.pid = (` + migrationLockHolder + `)`
+
+// The conversion's commit stage, where an interruption test kills it just before COMMIT, comes
+// after its last write: at the fenced stage the transaction has just fenced the epochs, and at the
+// commit stage it has since written to the cutover row what it captured.
+func TestTheConversionsCommitStageComesAfterItsLastWrite(t *testing.T) {
+	t.Parallel()
+	const project = "COMMITSTAGE"
+	ctx := testwait.Context(t)
+	seed, dsn := sOldStore(t)
+	last := map[string]string{}
+	onConversionStage(t, project, func(_ context.Context, _ *upgradeConversion, stage string) {
+		if stage == "fenced" || stage == "commit" {
+			last[stage] = strings.Join(rowsAsText(t, seed, conversionLastStatement), "")
+		}
+	})
+	st := bootingStore(t, dsn, project)
+
+	if _, err := st.migrateForBoot(ctx, project, capturingSteps(&stepLog{})); err != nil {
+		t.Fatalf("the boot's conversion: %v", err)
+	}
+
+	if !strings.Contains(last["fenced"], "update leader set epoch = epoch + 1") {
+		t.Errorf("at its fenced stage the conversion's last statement is %q, want the epoch fence", last["fenced"])
+	}
+	if !strings.Contains(last["commit"], "update upgrade_cutover set capture") {
+		t.Errorf("at its commit stage the conversion's last statement is %q, want the cutover row's record of what it captured", last["commit"])
+	}
+}
+
+// The lossy versions are one list: a version added to migrations.LossyVersions makes the boot
+// convert a store that has only that version pending, and the conversion records that version
+// captured in the cutover row, which the downgrade and the compatibility image read by that list.
+//
+//nolint:paralleltest // it changes migrations.LossyVersions, which every conversion and downgrade reads
+func TestOneListOfLossyVersionsDecidesTheConversionAndWhatItRecordsCaptured(t *testing.T) {
+	ctx := testwait.Context(t)
+	st := migratedStore(t)
+	all := embedded(t)
+	extra := newestEmbeddedVersion(t)
+	if slices.Contains(migrations.LossyVersions, extra) {
+		t.Fatalf("the newest embedded version %d is lossy already, so adding it changes nothing", extra)
+	}
+	recorded := map[int]bool{}
+	for _, migration := range all {
+		recorded[migration.Version] = migration.Version != extra
+	}
+	if conversionDecisionOf(recorded, all, "").attempts() {
+		t.Fatalf("control: a store whose one pending version %d is not lossy converts", extra)
+	}
+	lossy := migrations.LossyVersions
+	t.Cleanup(func() { migrations.LossyVersions = lossy })
+	migrations.LossyVersions = append(slices.Clone(lossy), extra)
+
+	if !conversionDecisionOf(recorded, all, "").attempts() {
+		t.Errorf("a store whose one pending version %d is in migrations.LossyVersions does not convert", extra)
+	}
+	c := &upgradeConversion{id: oneRow(t, st, "select conversion_id::text from upgrade_cutover"), recorded: recorded}
+	if err := st.PG().MigrateInOneTransaction(ctx, func(ctx context.Context, tx *pg.MigrationTx) error {
+		return markCutoverCaptured(ctx, tx, c)
+	}); err != nil {
+		t.Fatalf("record what the conversion captured: %v", err)
+	}
+	var want []string
+	for _, version := range migrations.LossyVersions {
+		history := HistoryUnavailable
+		if version == extra {
+			history = HistoryCaptured
+		}
+		want = append(want, strconv.Itoa(version)+" "+history)
+	}
+	if got := rowsAsText(t, st, `select key || ' ' || value from upgrade_cutover, jsonb_each_text(capture)`); !slices.Equal(sortedTexts(got), sortedTexts(want)) {
+		t.Errorf("the cutover row's capture reads %v, want %v", sortedTexts(got), sortedTexts(want))
+	}
+}
+
 // What changes between the boot's read and the conversion's locks is read again under them: another
 // project's daemon that takes its hold refuses the conversion as the census does, and a version
-// this build does not embed makes it unknown, each with nothing written. With no change, the same
-// boot converts.
+// this build does not embed makes it unknown, each with nothing written. A store that another
+// process converted, or whose lossy versions it applied, stops the boot as overtaken, with nothing
+// written beside that change. With no change, the same boot converts.
 func TestAChangeBeforeTheConversionsLocksIsReadAgainUnderThem(t *testing.T) {
 	t.Parallel()
+	var lossy []string
+	for _, version := range migrations.LossyVersions {
+		lossy = append(lossy, strconv.Itoa(version))
+	}
 	for _, row := range []struct {
 		name, project string
 		change        func(t *testing.T, seed *Store)
 		status        string
+		overtaken     bool
 	}{
 		{name: "another project's daemon takes its hold", project: "RECHECKHOLD", status: UpgradeRefused,
 			change: func(t *testing.T, seed *Store) { takeHeld(t, seed, "RECHECKOTHER", holderOptions()) }},
 		{name: "a version this build does not embed is recorded", project: "RECHECKVERSION", status: UpgradeUnknown,
 			change: func(t *testing.T, seed *Store) {
 				execAll(t, seed, "insert into schema_version (version) values ("+strconv.Itoa(unembeddedVersion)+")")
+			}},
+		{name: "another process converts the store", project: "RECHECKCONVERTED", overtaken: true,
+			change: func(t *testing.T, seed *Store) {
+				execAll(t, seed, repairMigration(t).SQL,
+					`insert into upgrade_cutover (state, recorded_versions, admission_contract)
+						values ('converted', (select coalesce(array_agg(v.version order by v.version), '{}') from schema_version v),
+							'`+pg.LeaderAdmissionContract+`')`)
+			}},
+		{name: "another process applies every lossy version", project: "RECHECKAPPLIED", overtaken: true,
+			change: func(t *testing.T, seed *Store) {
+				execAll(t, seed, "insert into schema_version (version) select unnest('{"+strings.Join(lossy, ",")+"}'::bigint[])")
 			}},
 		{name: "nothing changes", project: "RECHECKNONE", change: func(*testing.T, *Store) {}},
 	} {
@@ -743,9 +837,22 @@ func TestAChangeBeforeTheConversionsLocksIsReadAgainUnderThem(t *testing.T) {
 			done := bootInBackground(ctx, st, row.project, capturingSteps(&stepLog{}))
 			testwait.Receive(t, "the conversion's first attempt to start", reached)
 			row.change(t, seed)
+			changed, cutovers := schemaVersionRows(t, seed), conversionCutovers(t, seed)
 			close(resume)
 			ended := testwait.Receive(t, "the boot's conversion to answer", done)
 
+			if row.overtaken {
+				if !errors.Is(ended.err, errConversionOvertaken) {
+					t.Fatalf("the conversion after %s = %v, want %v", row.name, ended.err, errConversionOvertaken)
+				}
+				if got := schemaVersionRows(t, seed); !slices.Equal(got, changed) {
+					t.Errorf("schema_version records %d versions after the overtaken conversion, want the %d the change left", len(got), len(changed))
+				}
+				if got := conversionCutovers(t, seed); !slices.Equal(got, cutovers) {
+					t.Errorf("upgrade_cutover holds %v after the overtaken conversion, want the %v the change left", got, cutovers)
+				}
+				return
+			}
 			if row.status == "" {
 				if ended.err != nil {
 					t.Fatalf("the conversion with nothing changed: %v", ended.err)
@@ -901,8 +1008,10 @@ func TestAFenceRecordsNoRetirementForAWriterNotRetiredAtItsEpoch(t *testing.T) {
 			recordBoot(t, st, precheckProject)
 
 			err := st.PG().MigrateInOneTransaction(ctx, func(ctx context.Context, tx *pg.MigrationTx) error {
+				if err := pg.AdmitLeaderWrites(ctx, tx); err != nil {
+					return err
+				}
 				for _, statement := range []string{
-					"select set_config('legion.leader_admission', '" + pg.LeaderAdmissionContract + "', true)",
 					`insert into leader (project, epoch) values ('FENCERETIRED', 2), ('FENCEUNRETIRED', 2), ('FENCELAPSED', 3)`,
 					`insert into writer_retirements (project, fenced_epoch, retired_at) values ('FENCERETIRED', 2, now()), ('FENCELAPSED', 2, now())`,
 				} {

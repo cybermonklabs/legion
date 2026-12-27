@@ -20,7 +20,8 @@ func precheckWith(status string, checks ...UpgradeCheck) UpgradePrecheck {
 
 // A check the store cannot run because a migration still pending builds what it reads does not
 // stop the boot: that version's own transaction checks it. Every other unknown does stop it, and
-// so does a refusal.
+// so does a refusal, whether the boot then converts the store or migrates it file by file; the
+// conversion's capture lifts only suspension_preservation's refusals, not a read it could not make.
 func TestAnUnknownCheckStopsTheBootUnlessAPendingMigrationStillBuildsWhatItReads(t *testing.T) {
 	t.Parallel()
 	holds := UpgradeCheckVersions(CheckObsoleteHolds)
@@ -28,6 +29,11 @@ func TestAnUnknownCheckStopsTheBootUnlessAPendingMigrationStillBuildsWhatItReads
 		t.Fatalf("the %s check names no version, so this test cannot tell a deferred check from a stopping one", CheckObsoleteHolds)
 	}
 	first := slices.Min(holds)
+	suspensions := UpgradeCheckVersions(CheckSuspensionPreservation)
+	if len(suspensions) == 0 {
+		t.Fatalf("the %s check names no version, so this test cannot tell a deferred check from a stopping one", CheckSuspensionPreservation)
+	}
+	firstSuspension := slices.Min(suspensions)
 	census := UpgradeCheckVersions(CheckWriterCensus)
 	if len(census) != 0 {
 		t.Fatalf("the %s check names the versions %v, and this test takes it as the check that names none", CheckWriterCensus, census)
@@ -56,11 +62,20 @@ func TestAnUnknownCheckStopsTheBootUnlessAPendingMigrationStillBuildsWhatItReads
 		{name: "a refusal beside a deferred unknown", result: precheckWith(UpgradeRefused,
 			UpgradeCheck{Name: CheckWriterCensus, Status: UpgradeRefused},
 			UpgradeCheck{Name: CheckObsoleteHolds, Status: UpgradeUnknown, code: PrecheckErrorSchema}), pending: []int64{first - 1, first}, stops: true},
+		{name: "suspension_preservation unknown for a reason that is not the schema", result: precheckWith(UpgradeUnknown, clean,
+			UpgradeCheck{Name: CheckSuspensionPreservation, Status: UpgradeUnknown, code: PrecheckErrorQuery}),
+			pending: []int64{firstSuspension - 1, firstSuspension}, stops: true},
+		{name: "suspension_preservation unknown for a schema a pending migration builds", result: precheckWith(UpgradeUnknown, clean,
+			UpgradeCheck{Name: CheckSuspensionPreservation, Status: UpgradeUnknown, code: PrecheckErrorSchema}),
+			pending: []int64{firstSuspension - 1, firstSuspension}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			if got := upgradeStopsTheBoot(row.result, row.pending); got != row.stops {
-				t.Fatalf("a precheck of %q over the pending versions %v stops the boot = %t, want %t", row.name, row.pending, got, row.stops)
+				t.Errorf("a precheck of %q over the pending versions %v stops the boot = %t, want %t", row.name, row.pending, got, row.stops)
+			}
+			if got := conversionRefusal(row.result, row.pending, nil) != nil; got != row.stops {
+				t.Errorf("a precheck of %q over the pending versions %v stops the conversion = %t, want %t", row.name, row.pending, got, row.stops)
 			}
 		})
 	}
