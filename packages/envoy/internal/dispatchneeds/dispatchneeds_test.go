@@ -82,6 +82,7 @@ func TestEachPermissionThatNoProgramUsesHasItsReason(t *testing.T) {
 			api + "CONSUMER.MSG.NEXT." + stream + "." + bus.DispatchCIDurable,
 			"$JS.ACK." + stream + "." + bus.DispatchCIDurable + ".>",
 		},
+		"today's clients do not reach the control store (packages/envoy/ARCHITECTURE.md), and no program here reads it": natsgrant.DispatchControlReads(),
 		"nothing starts the merge bot's consumer of its runner's events": {
 			api + "CONSUMER.INFO." + stream + "." + bus.DispatchMergeBotRunnerDurable,
 			api + "CONSUMER.CREATE." + stream + "." + bus.DispatchMergeBotRunnerDurable + ".>",
