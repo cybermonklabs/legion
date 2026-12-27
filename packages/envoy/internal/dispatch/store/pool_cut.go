@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,60 +29,31 @@ func refuseAtCut(ctx context.Context, method string) error {
 	return nil
 }
 
-const (
-	postMappingKey = "dispatch.post_mapping"
-
-	postMappingQuery = `select count(*) = cardinality($1::text[])
-		from pg_catalog.pg_attribute a
-		join pg_catalog.pg_class c on c.oid = a.attrelid
-		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-		join unnest($1::text[], $2::text[]) wanted(relation, attribute)
-		  on wanted.relation = c.relname and wanted.attribute = a.attname
-		where n.nspname = 'public' and c.relkind in ('r', 'p')
-		  and a.attnum > 0 and not a.attisdropped`
-)
+const postMappingQuery = `select count(*) = cardinality($1::text[])
+	from pg_catalog.pg_attribute a
+	join pg_catalog.pg_class c on c.oid = a.attrelid
+	join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+	join unnest($1::text[], $2::text[]) wanted(relation, attribute)
+	  on wanted.relation = c.relname and wanted.attribute = a.attname
+	where n.nspname = 'public' and c.relkind in ('r', 'p')
+	  and a.attnum > 0 and not a.attisdropped`
 
 var (
 	postMappingTables  = []string{"message_deliveries", "message_deliveries", "comment_deliveries"}
 	postMappingColumns = []string{"comment_target", "comment_attempt", "post_attempt"}
 )
 
-// CutSchema reads the columns that the database holds beyond this build's own, for a caller whose
-// statement at a cut holds an expression that depends on them (asof.Schema). A connection that has
-// seen them asks the catalog no more; one that has not asks it again on each call, so a serving
-// process finds a migration that commits beside it.
-func (p *Pool) CutSchema(ctx context.Context) (asof.Schema, error) {
-	if err := p.guard(ctx); err != nil {
-		return asof.Schema{}, err
-	}
-	conn, err := p.pool.Acquire(ctx)
-	if err != nil {
-		return asof.Schema{}, err
-	}
-	defer conn.Release()
-	return readCutSchema(ctx, conn, conn.Conn())
-}
-
-func readCutSchema(ctx context.Context, q Queryer, conn *pgx.Conn) (asof.Schema, error) {
-	known := conn.PgConn().CustomData()
-	if _, mapped := known[postMappingKey]; mapped {
-		return asof.Schema{PostMapping: true}, nil
-	}
-	var mapped bool
-	if err := q.QueryRow(ctx, postMappingQuery, postMappingTables, postMappingColumns).Scan(&mapped); err != nil {
-		return asof.Schema{}, fmt.Errorf("read the post mapping's column catalog: %w", err)
-	}
-	if mapped {
-		known[postMappingKey] = struct{}{}
-	}
-	return asof.Schema{PostMapping: mapped}, nil
-}
-
-func schemaOf(ctx context.Context, tx pgx.Tx, statements ...asof.Statement) (asof.Schema, error) {
-	if !slices.ContainsFunc(statements, asof.Statement.ReadsPosts) {
+func schemaOf(ctx context.Context, tx pgx.Tx, statement asof.Statement) (asof.Schema, error) {
+	if !statement.ReadsPosts() {
 		return asof.Schema{}, nil
 	}
-	return readCutSchema(ctx, tx, tx.Conn())
+	return asof.SchemaOf(ctx, func() (asof.Schema, error) {
+		var mapped bool
+		if err := tx.QueryRow(ctx, postMappingQuery, postMappingTables, postMappingColumns).Scan(&mapped); err != nil {
+			return asof.Schema{}, fmt.Errorf("read the post mapping's column catalog: %w", err)
+		}
+		return asof.Schema{PostMapping: mapped}, nil
+	})
 }
 
 func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) (pgx.Rows, error) {
@@ -136,7 +106,7 @@ func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, batch *pgx.Batc
 	if batch.Len() == 0 {
 		return p.pool.SendBatch(ctx, batch)
 	}
-	parsed, err := parseBatch(batch)
+	statements, err := parseBatch(batch)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
@@ -144,12 +114,7 @@ func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, batch *pgx.Batc
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	statements, err := bindBatch(ctx, tx, cut, batch, parsed)
-	if err != nil {
-		endRead(ctx, tx)
-		return errBatchResults{err: err}
-	}
-	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, own: true}
+	return &cutBatchResults{ctx: ctx, tx: tx, cut: cut, statements: statements, own: true}
 }
 
 func queryBound(ctx context.Context, tx pgx.Tx, cut asof.Cut, statement asof.Statement, sql string, args []any) (pgx.Rows, error) {
@@ -236,15 +201,11 @@ func (t *cutTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comma
 }
 
 func (t *cutTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	parsed, err := parseBatch(batch)
+	statements, err := parseBatch(batch)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	statements, err := bindBatch(ctx, t.Tx, t.cut, batch, parsed)
-	if err != nil {
-		return errBatchResults{err: err}
-	}
-	return &cutBatchResults{ctx: ctx, tx: t.Tx, statements: statements}
+	return &cutBatchResults{ctx: ctx, tx: t.Tx, cut: t.cut, statements: statements}
 }
 
 func (t *cutTx) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {
@@ -264,31 +225,20 @@ func (t *cutTx) Conn() *pgx.Conn {
 }
 
 type cutStatement struct {
-	sql  string
-	args []any
-	fn   func(pgx.BatchResults) error
+	parsed asof.Statement
+	sql    string
+	args   []any
+	fn     func(pgx.BatchResults) error
 }
 
-func parseBatch(batch *pgx.Batch) ([]asof.Statement, error) {
-	statements := make([]asof.Statement, len(batch.QueuedQueries))
+func parseBatch(batch *pgx.Batch) ([]cutStatement, error) {
+	statements := make([]cutStatement, len(batch.QueuedQueries))
 	for index, queued := range batch.QueuedQueries {
-		var err error
-		if statements[index], err = asof.Parse(queued.SQL); err != nil {
+		parsed, err := asof.Parse(queued.SQL)
+		if err != nil {
 			return nil, err
 		}
-	}
-	return statements, nil
-}
-
-func bindBatch(ctx context.Context, tx pgx.Tx, cut asof.Cut, batch *pgx.Batch, parsed []asof.Statement) ([]cutStatement, error) {
-	schema, err := schemaOf(ctx, tx, parsed...)
-	if err != nil {
-		return nil, err
-	}
-	statements := make([]cutStatement, len(parsed))
-	for index, queued := range batch.QueuedQueries {
-		bound := parsed[index].Bind(cut, schema)
-		statements[index] = cutStatement{sql: bound, args: boundArgs(queued.SQL, bound, queued.Arguments), fn: queued.Fn}
+		statements[index] = cutStatement{parsed: parsed, sql: queued.SQL, args: queued.Arguments, fn: queued.Fn}
 	}
 	return statements, nil
 }
@@ -296,6 +246,7 @@ func bindBatch(ctx context.Context, tx pgx.Tx, cut asof.Cut, batch *pgx.Batch, p
 type cutBatchResults struct {
 	ctx        context.Context
 	tx         pgx.Tx
+	cut        asof.Cut
 	statements []cutStatement
 	own        bool
 	next       int
@@ -332,7 +283,7 @@ func (b *cutBatchResults) Exec() (pgconn.CommandTag, error) {
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	tag, err := b.tx.Exec(b.ctx, statement.sql, statement.args...)
+	tag, err := execBound(b.ctx, b.tx, b.cut, statement.parsed, statement.sql, statement.args)
 	if err != nil {
 		b.err = err
 	}
@@ -344,7 +295,7 @@ func (b *cutBatchResults) Query() (pgx.Rows, error) {
 	if err != nil {
 		return failedRows(err), err
 	}
-	rows, err := b.tx.Query(b.ctx, statement.sql, statement.args...)
+	rows, err := queryBound(b.ctx, b.tx, b.cut, statement.parsed, statement.sql, statement.args)
 	if err != nil {
 		b.err = err
 		return failedRows(err), err

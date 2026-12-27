@@ -937,48 +937,34 @@ func TestAFailedCatalogReadFailsTheReadAtACut(t *testing.T) {
 	})
 }
 
-func TestAReadAtACutAsksTheCatalogUntilTheMappingIsThere(t *testing.T) {
+func TestEachRequestAtACutAsksTheCatalogOnce(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name string
-		open func(testing.TB) *store.Store
-		asks bool
+	var asked atomic.Int64
+	pool := storetest.Traced(t, storetest.Open(t).Pool, statementTracer(func(ctx context.Context, sql string) context.Context {
+		if readsTheColumnCatalog(sql) {
+			asked.Add(1)
+		}
+		return ctx
+	}), nil)
+	first, second := atCut(t, "2026-11-10T09:00:00Z"), atCut(t, "2026-11-10T09:00:00Z")
+	for _, read := range []struct {
+		name, statement string
+		request         context.Context
+		asks            int64
 	}{
-		{"an unmigrated database is asked again", storetest.Open, true},
-		{"a mapped database is asked once on a connection", storetest.OpenRelease1Mapping, false},
+		{"a read of no post", `select count(*) from issues`, first, 0},
+		{"a request's first read of a post", `select count(*) from messages`, first, 1},
+		{"its next read of a post", `select count(*) from comments`, first, 0},
+		{"another request's first read of a post", `select count(*) from messages`, second, 1},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			var asked atomic.Int64
-			pool := storetest.Traced(t, row.open(t).Pool, statementTracer(func(ctx context.Context, sql string) context.Context {
-				if readsTheColumnCatalog(sql) {
-					asked.Add(1)
-				}
-				return ctx
-			}), nil)
-			ctx := atCut(t, "2026-11-10T09:00:00Z")
-			tx, err := pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin at the cut: %v", err)
-			}
-			defer func() { _ = tx.Rollback(context.Background()) }()
-			for _, read := range []struct {
-				name, statement string
-				asks            bool
-			}{
-				{"a read of no post", `select count(*) from issues`, false},
-				{"the first read of a post", `select count(*) from messages`, true},
-				{"the next read of a post", `select count(*) from messages`, row.asks},
-			} {
-				before := asked.Load()
-				var count int
-				if err := tx.QueryRow(ctx, read.statement).Scan(&count); err != nil {
-					t.Fatalf("%s: %v", read.name, err)
-				}
-				if asks := asked.Load() > before; asks != read.asks {
-					t.Errorf("%s asks the catalog: %t, want %t", read.name, asks, read.asks)
-				}
-			}
-		})
+		before := asked.Load()
+		var count int
+		if err := pool.QueryRow(read.request, read.statement).Scan(&count); err != nil {
+			t.Fatalf("%s: %v", read.name, err)
+		}
+		if asks := asked.Load() - before; asks != read.asks {
+			t.Errorf("%s asks the catalog %d times, want %d", read.name, asks, read.asks)
+		}
 	}
 }
 

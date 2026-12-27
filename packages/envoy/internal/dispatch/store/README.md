@@ -313,7 +313,8 @@ A batch that begins its own transaction (`pgx.Batch.BeginTx`) queues a `begin`, 
 So every statement under a cut runs in a read-only transaction, and PostgreSQL refuses that write (SQLSTATE `25006`).
 A transaction that `Begin` or `BeginTx` opens under a cut is read-only, whatever access mode its options name.
 A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch`, run in a read-only transaction of their own on one pooled connection, and the pool rolls that transaction back when the statement or the batch ends.
-That costs two round trips more for each such statement: the begin and the rollback, plus one catalog read of the post-mapping columns for a statement or batch that names a post table on a connection that has not yet seen those columns.
+That costs two round trips more for each such statement: the begin and the rollback.
+The first statement of a request that names a post table reads the catalog once more, for the post-mapping columns, and the request's later statements reuse the answer (`asof.SchemaOf`).
 A statement that `Bind` changes holds the cut in its text, so the pool sends it with `pgx.QueryExecModeCacheDescribe`, and it leaves no prepared statement on its connection.
 pgx sends a batch in the mode of its connection's configuration, and has no mode for one batch, so the pool sends the statements of a batch under a cut one at a time, in order: one round trip for each statement, where pgx sends a batch in one.
 The first error of a statement stops the batch, and `Close` runs the callbacks of the statements not read yet, as pgx does.

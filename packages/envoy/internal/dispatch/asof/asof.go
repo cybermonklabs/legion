@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -58,13 +59,43 @@ func (e *InvalidError) Unwrap() error { return e.Err }
 
 type cutKey struct{}
 
+type readsAtCut struct {
+	cut Cut
+
+	mu     sync.Mutex
+	schema *Schema
+}
+
 func WithCut(ctx context.Context, cut Cut) context.Context {
-	return context.WithValue(ctx, cutKey{}, cut)
+	return context.WithValue(ctx, cutKey{}, &readsAtCut{cut: cut})
 }
 
 func CutFrom(ctx context.Context) (Cut, bool) {
-	cut, ok := ctx.Value(cutKey{}).(Cut)
-	return cut, ok
+	reads, ok := ctx.Value(cutKey{}).(*readsAtCut)
+	if !ok {
+		return Cut{}, false
+	}
+	return reads.cut, true
+}
+
+// SchemaOf is the Schema that read answers, asked for once in each context that WithCut makes, so
+// the reads of one request share one Schema and a request that starts after a migration committed
+// finds its columns. An error is not kept.
+func SchemaOf(ctx context.Context, read func() (Schema, error)) (Schema, error) {
+	reads, ok := ctx.Value(cutKey{}).(*readsAtCut)
+	if !ok {
+		return read()
+	}
+	reads.mu.Lock()
+	defer reads.mu.Unlock()
+	if reads.schema == nil {
+		schema, err := read()
+		if err != nil {
+			return Schema{}, err
+		}
+		reads.schema = &schema
+	}
+	return *reads.schema, nil
 }
 
 func WithoutCut(ctx context.Context) context.Context {
