@@ -29,7 +29,6 @@ type createProofFixture struct {
 	Primary         []string
 	ReplayMoves     []string
 	AckRowFields    []string
-	PathRowFields   map[string]string
 	Source          string
 	NaturalIdentity string
 	Acknowledgement func(*testing.T, *httptest.ResponseRecorder)

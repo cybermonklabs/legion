@@ -1939,6 +1939,7 @@ api.stepWriteInput returned_to none
 api.stepWriteInput role none
 api.stepWriteInput session none
 api.stepWriteInput set_model none
+api.stepWriteInput start_ordinal none
 api.stepWriteInput started_at none
 api.stepWriteInput step none
 api.stepWriteInput task none

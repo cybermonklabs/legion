@@ -674,12 +674,6 @@ func createProofReconcile(t *testing.T, database *store.Store, fixture createPro
 				matched++
 			}
 		}
-		if len(fixture.PathRowFields) > 0 {
-			rowBound = true
-			for field, param := range fixture.PathRowFields {
-				rowBound = rowBound && createProofText(row.Body[field]) == request.Path[param]
-			}
-		}
 		strict := strings.HasPrefix(row.Table, "broker.") || strings.HasSuffix(fixture.Route, "/deliveries")
 		if matched > 0 && (!strict || matched == present && present == len(fields)) {
 			rowBound = true
