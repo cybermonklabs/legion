@@ -97,13 +97,6 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				answerJSON, resolutionJSON, ask.CreatedAt, blockID, blockArtifact, nodeKind, nodeAddress); err != nil {
 				return fmt.Errorf("ask %s: %w", ask.ID, err)
 			}
-			// The ask's own references as the server's write reads them: an ask a document block
-			// holds writes none, its question being the document's to index
-			// (refs.AskIndexedText). The seed writes no ask block - each ask it makes points at a
-			// paragraph of a brief or notes document - and the server counts an ask as held only
-			// where the document's block index holds its block as an ask block
-			// (refs.AskBlockHeld, refs.AskBlockType), so each of these asks is read whole, as
-			// refs.RebuildAll reads it.
 			question := refs.AskIndexedText(model.Ask{Question: row.question, BlockID: blockID}, false).Question
 			mentions.add(ask.ID, text.Refs(text.ExtractAt(question, seedOrigins)), ask.CreatedAt)
 			if index < r.sizes.AskFollowers {
@@ -311,30 +304,32 @@ func indexAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time) 
 	if err != nil {
 		return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 	}
-	reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, seedOrigins)
-	// The seed writes no ask block, so no document block holds any ask of its own
-	// (writeAsks, refs.AskBlockHeld): each is read whole.
-	indexed := refs.AskIndexedText(ask, false)
-	parts, err := refs.PlanAskParts(partIndex, reader, ask, indexed, at)
-	if err != nil {
-		return err
-	}
-	// The ask's own references are what refs.AskIndexedText reads of its text: its question, and
-	// nothing for an ask a document block holds, whose question the document indexes.
-	found := text.Refs(reader.Mentions(indexed.Question))
 	held, _ := partIndex.HeldRefs()
+	_, err = writeAskParts(ctx, tx, ask, partIndex, held, at)
+	return err
+}
+
+func writeAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, from refs.ItemIndex, held []refs.Target, at time.Time) (bool, error) {
+	reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, seedOrigins)
+	indexed := refs.AskIndexedText(ask, false)
+	parts, err := refs.PlanAskParts(from, reader, ask, indexed, at)
+	if err != nil {
+		return false, err
+	}
+	found := text.Refs(reader.Mentions(indexed.Question))
 	questionRefs := refs.PlanReplaceFrom(held, "ask", ask.ID, found, &at).SettlingForms()
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		parts.Queue(b)
 		questionRefs.Queue(b)
 		return nil
 	}); err != nil {
-		return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
+		return false, fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 	}
-	if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemAsk, ask.ID); err != nil {
-		return fmt.Errorf("write the windows of ask %s: %w", ask.ID, err)
+	windowed, err := refs.WriteItemWindows(ctx, tx, refs.ItemAsk, ask.ID)
+	if err != nil {
+		return false, fmt.Errorf("write the windows of ask %s: %w", ask.ID, err)
 	}
-	return nil
+	return windowed, nil
 }
 
 func seedAskAnswer(options []model.AskOption, given string, at time.Time) model.AskAnswer {
@@ -453,8 +448,6 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			if comment.Edited {
 				at = comment.CreatedAt.Add(time.Hour)
 			}
-			// Every reference the seed's own texts write is an address, which the code rule keeps
-			// wherever it stands (text.Located.Address), so the scan is what the index holds.
 			located := text.ExtractAt(body, seedOrigins)
 			if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins, at,
 				located, nil); err != nil {
