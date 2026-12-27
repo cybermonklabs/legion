@@ -73,8 +73,8 @@ func (w *wakeHolds) hold(cfg listenerDeliveryHandlerConfig, message deliveryMess
 		defer w.running.Done()
 		defer w.forget(seq, pass)
 		stopBeat := w.beat(func() error { return message.msg.InProgress() })
-		defer stopBeat()
 		stopping := w.await(clk, wait)
+		stopBeat()
 		if stopping && message.metadata.NumDelivered < consumerMaxDeliver {
 			return
 		}
