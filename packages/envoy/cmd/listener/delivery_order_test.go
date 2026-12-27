@@ -1512,19 +1512,28 @@ func TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes(t
 		forgets: []orderEventKind{orderRestartAtFloor, orderRestartPastFloor, orderHandOver}}
 	late := scope
 	late.deliveredFrom, late.roles, late.firstHandling = relayReceiptDeliveries-1, []bool{true}, false
-	evicting := orderScope{copies: 2, chosen: [][]orderCopy{{{frame: 0}, {frame: 1}}}, plain: true, extras: 3, breaks: 1,
-		features: orderAckingOutOfBand | orderBounding, withholdings: orderWithheldAnswers[:1], roles: []bool{true}, receiptSteps: true,
-		forgets: []orderEventKind{orderRestartAtFloor}}
-	floor, lateFloor, evictingFloor := 108_700, 64_700, 152_000
+	floor, lateFloor := 108_700, 64_700
 	if raceEnabled || testing.Short() {
-		evicted := evicting
-		evicted.onlyEvicted = true
-		checkOrderScope(t, evicted, 2_500)
-		scope.extras, late.extras, evicting.extras, floor, lateFloor, evictingFloor = 2, 1, 2, 13_000, 635, 43_000
+		scope.extras, late.extras, floor, lateFloor = 2, 1, 13_000, 635
 	}
 	checkOrderScope(t, scope, floor)
 	checkOrderScope(t, late, lateFloor)
-	checkOrderScope(t, evicting, evictingFloor)
+}
+
+// An acknowledged message that the record's limit drops must match the oracle after each step.
+func TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitAsTheOracleDoes(t *testing.T) {
+	t.Parallel()
+	scope := orderScope{copies: 2, chosen: [][]orderCopy{{{frame: 0}, {frame: 1}}}, plain: true, extras: 3, breaks: 1,
+		features: orderAckingOutOfBand | orderBounding, withholdings: orderWithheldAnswers[:1], roles: []bool{true}, receiptSteps: true,
+		forgets: []orderEventKind{orderRestartAtFloor}}
+	floor := 152_000
+	if raceEnabled || testing.Short() {
+		evicted := scope
+		evicted.onlyEvicted = true
+		checkOrderScope(t, evicted, 2_500)
+		scope.extras, floor = 2, 43_000
+	}
+	checkOrderScope(t, scope, floor)
 }
 
 // Two whole copies must match the oracle through client replacement, reconnect, sweep and close.

@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -422,6 +424,9 @@ func TestAConsumerCreatedAcrossAStreamReplacementTakesTheNewStreamsMessagesAsIts
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
 	fake.Advance(time.Second)
 	met := countOutcomes(rig)
+	rig.deps.consumers.consumerCounts = newSessionConsumerCounts(met)
+	records, logged := newTestRelayLog(t)
+	rig.relays.setLog(records)
 	rig.relays.setOwned(true)
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -449,17 +454,8 @@ func TestAConsumerCreatedAcrossAStreamReplacementTakesTheNewStreamsMessagesAsIts
 		t.Fatal(err)
 	}
 	rig.relays.presenceSweep(remade, 1, rig.relays.presenceReadStarts())
-	retry := fake.Now().Add(relayRetryFirst)
 	release()
-	testwait.Eventually(t, "the restart to send the new stream's message or to wait for its retry", func() bool {
-		if len(standIn.frames) > 0 {
-			return true
-		}
-		_, retried := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
-			return retry, slices.ContainsFunc(armed, retry.Equal)
-		})
-		return retried
-	})
+	awaitFrameOrRetry(t, standIn, fake)
 
 	standIn.reply(standIn.next(t, newItem), bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, sessionID, newSeq)
@@ -477,7 +473,10 @@ func TestAConsumerCreatedAcrossAStreamReplacementTakesTheNewStreamsMessagesAsIts
 	if !slices.Equal(sent, want) {
 		t.Errorf("the relay sent the role receipts %q, want one for each message, %q", sent, want)
 	}
-	requireCounts(t, met, outcomeCounts{sentOutcome: 2, redeliveredOutcome: 0, doneOutcome: 2})
+	requireCounts(t, met, outcomeCounts{sentOutcome: 2, redeliveredOutcome: 0, doneOutcome: 2, consumerRestartsMetric + `{reason="` + consumerRestartRedeliver + `"}`: 1})
+	if records := relayRecordsIn(logged.String(), relayEventConsumerRecreated, map[string]any{"session_id": sessionID}); len(records) != 1 {
+		t.Errorf("the recreation wrote %d consumer_recreated records, want one: %v", len(records), records)
+	}
 }
 
 // A run whose consumer is gone ends and leaves its relay to the session's next registration. It can
@@ -566,5 +565,94 @@ func acknowledgementsOf(t *testing.T, acks *natsgo.Subscription, seq, last uint6
 		case seq:
 			taken = append(taken, ack.Subject)
 		}
+	}
+}
+
+// awaitFrameOrRetry waits for a restart to send the session a frame, or to wait for its retry, and
+// then moves the clock to that retry. A registration's wake can end the wait before the clock does.
+func awaitFrameOrRetry(t *testing.T, standIn *sessionStandIn, fake *clocktest.Fake) {
+	t.Helper()
+	retry := fake.Now().Add(relayRetryFirst)
+	testwait.Eventually(t, "the restart to send a frame or to wait for its retry", func() bool {
+		if len(standIn.frames) > 0 {
+			return true
+		}
+		_, retried := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+			return retry, slices.ContainsFunc(armed, retry.Equal)
+		})
+		return retried
+	})
+}
+
+// A read of a stream the relay has left can name messages of that stream while the relay's consumer
+// stands on the next one. The floor of that consumer is the next stream's alone.
+func TestAStaleReadOfTheStreamBeforeKeepsTheNextStreamsFloor(t *testing.T) {
+	t.Parallel()
+	const sessionID, role, bound = "ses_floor_of_the_next", "floor-of-the-next", 8
+	rig := newOutcomeRig(t)
+	rig.relays.doneRangesBound, rig.relays.floorReadInterval, rig.relays.nakDelay = bound, time.Minute, time.Hour
+	var publishes atomic.Int32
+	publish := rig.relays.cfg.publishDeadLetter
+	rig.relays.cfg.publishDeadLetter = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
+		if publishes.Add(1) == 1 {
+			return errOrderReceiptUnstored
+		}
+		return publish(ctx, subject, item, msgID)
+	}
+	rig.relays.setOwned(true)
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.register(t, sessionID)
+	rig.awaitStarted(t, sessionID)
+	var last uint64
+	for range bound {
+		item, seq := storeAs(t, rig.relayRig, sessionID, "open-")
+		standIn.reply(standIn.next(t, item), bus.RelayReplyReceived)
+		last = seq
+	}
+	rig.awaitRelay(t, sessionID, "hold every message's open receipt", func(view relayView) bool { return view.open == bound })
+	before, err := rig.harness.client.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	since := rig.relays.presenceReadStarts()
+
+	generation := rig.awaitStarted(t, sessionID).generation
+	recreateStream(t, rig.harness.client, false)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	rig.awaitRelay(t, sessionID, "start on the stream made again", func(view relayView) bool { return !view.generation.Equal(generation) })
+	item, header, receipt := owedFrame(role, receiptDaemon, sessionID, "legion-outbox:71", true)
+	owed := storeOwed(t, rig.relayRig, sessionID, item, header)
+	standIn.reply(standIn.next(t, item), bus.RelayReplyDone)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1})
+	testwait.Until(t, "the role receipt's first write to fail", func() (int32, bool) {
+		written := publishes.Load()
+		return written, written == 1 && rig.relays.lines.pending() == 0
+	})
+	if err := rig.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: owed + 1}); err != nil {
+		t.Fatal(err)
+	}
+	awaitAcked(t, rig.consumers, sessionID, owed)
+	rig.subscribe(t, strings.Replace(consumerRegistration(sessionID, "epoch-2"), `{`, `{"title":"another title",`, 1))
+	rig.awaitRelay(t, sessionID, "hold the floor of its registration", func(view relayView) bool { return view.pending.ackFloor == owed })
+
+	rig.relays.presenceSweep(before, last+1, since)
+	view := rig.awaitRelay(t, sessionID, "end any read of its consumer", func(view relayView) bool { return !view.reading })
+	if view.pending.ackFloor != owed || view.pending.streamID == before {
+		t.Errorf("after a stale read of the stream before, the relay's pending floor is %+v, want the next stream's, at %d", view.pending, owed)
+	}
+	later, _ := storeAs(t, rig.relayRig, sessionID, "done-")
+	standIn.reply(standIn.next(t, later), bus.RelayReplyDone)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
+	rig.relays.setOwned(false)
+	testwait.Until(t, "the relay's receipts to end", func() (int, bool) {
+		pending := rig.relays.lines.pending()
+		return pending, pending == 0
+	})
+	var sent []string
+	for _, report := range reportsOn(t, rig.harness.client, receiptReports) {
+		sent = append(sent, report.DedupeKey)
+	}
+	if !slices.Equal(sent, []string{receipt}) {
+		t.Errorf("the relay sent the role receipts %q, want the owed one, %q", sent, receipt)
 	}
 }

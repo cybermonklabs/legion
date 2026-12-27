@@ -87,11 +87,26 @@ var ErrSessionConsumerNotFound = errors.New("bus: no session consumer")
 
 var ErrNoSessionConsumerName = errors.New("bus: a session id no consumer can be named after")
 
-// ErrStreamUnconfirmed is the error of a restart that has a new consumer for its session and no
-// proof that the consumer stands on the stream its start names. A consumer is created by the
-// stream's name, so a stream made again since the restart's plan takes it, and that stream's
-// sequences name other messages; and a consumer whose create was never answered comes with a start
-// that names no stream. The next restart reads the stream the consumer stands on.
+// UnconfirmedCreateError is the error of a restart that has a new consumer for its session and did
+// not read, after the create, that the stream is the one the consumer's start names. A consumer is
+// created by the stream's name, so a stream made again since the restart's plan takes it, and that
+// stream's sequences name other messages. The read proves only that the stream was still the
+// planned one when it was answered. The consumer exists whatever the cause, so the caller keeps
+// what Start says of it, and pulls nothing on Start: the next restart reads the stream again.
+type UnconfirmedCreateError struct {
+	Start SessionConsumerStart
+	cause error
+}
+
+func (e *UnconfirmedCreateError) Error() string {
+	return fmt.Sprintf("bus: created session consumer %s with no confirmed stream: %v", e.Start.Name, e.cause)
+}
+
+func (e *UnconfirmedCreateError) Unwrap() error { return e.cause }
+
+// ErrStreamUnconfirmed is an UnconfirmedCreateError's cause where the read was answered: the
+// stream is another than the start names, or the start names none, as that of a consumer whose
+// create was never answered does.
 var ErrStreamUnconfirmed = errors.New("bus: a created session consumer's stream is not the one its start names")
 
 var ErrNoStreamID = fmt.Errorf("bus: %s carries no %s metadata", Stream, StreamIDMetadataKey)
@@ -409,12 +424,10 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	}
 	var startSeq uint64
 	var passedOver map[string]uint64
-	redeliver := false
 	var prior *jetstream.ConsumerInfo
 	switch {
 	case err == nil:
 		startSeq = ackFloor(info) + 1
-		redeliver = info.NumAckPending > 0
 		prior = info
 		passedOver, err = s.passedOverBy(ctx, name, info, filters, startSeq)
 		if err != nil {
@@ -442,12 +455,18 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		return SessionConsumerStart{}, err
 	}
 	s.setPendingStart(name, 0)
-	if err := s.createdOnItsStream(ctx, start); err != nil {
-		return SessionConsumerStart{}, err
-	}
-	start.Redeliver = redeliver
+	return s.confirmCreated(ctx, start, prior)
+}
+
+// confirmCreated answers a restart whose create landed: the start with what the consumer it
+// replaced, prior, had delivered, once a read sent after the create finds the stream it names.
+func (s *SessionConsumers) confirmCreated(ctx context.Context, start SessionConsumerStart, prior *jetstream.ConsumerInfo) (SessionConsumerStart, error) {
 	if prior != nil {
+		start.Redeliver = prior.NumAckPending > 0
 		start = start.withPrior(prior)
+	}
+	if err := s.createdOnItsStream(ctx, start); err != nil {
+		return SessionConsumerStart{}, &UnconfirmedCreateError{Start: start, cause: err}
 	}
 	return start, nil
 }
@@ -457,8 +476,12 @@ func (s *SessionConsumers) createdOnItsStream(ctx context.Context, start Session
 	if err != nil {
 		return err
 	}
-	if state.id != start.StreamID {
-		return fmt.Errorf("%w: consumer %s has a start on stream %q, and the stream is %q", ErrStreamUnconfirmed, start.Name, start.StreamID, state.id)
+	id, err := state.streamID()
+	if err != nil {
+		return err
+	}
+	if id != start.StreamID {
+		return fmt.Errorf("%w: it names %q, and the stream is %q", ErrStreamUnconfirmed, start.StreamID, id)
 	}
 	return nil
 }

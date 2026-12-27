@@ -1457,8 +1457,10 @@ func (m *sessionRelays) relayReturned(ctx context.Context, run *relayRun) {
 // A restart that read the floor and then failed, its delete or its create, leaves the consumer's
 // start pending (bus.SessionConsumers.RestartAtFloor): the retry creates a consumer it finds
 // missing at that start rather than pausing, and so does a registration's create meanwhile, so no
-// restart loses the session's position. Only a consumer missing with no start pending (never
-// created, or removed after its inactive threshold) pauses the relay until the next registration.
+// restart loses the session's position. A restart whose create landed and that gives the relay no
+// start leaves what the create decided with the relay (createLanded), for its next start. Only a
+// consumer missing with no start pending (never created, or removed after its inactive threshold)
+// pauses the relay until the next registration.
 //
 // The restart reads the session's stored topics from the bucket under the session's lock, as an
 // unsubscribe reads them before it writes the filter, and a registration holds that lock from the
@@ -1519,7 +1521,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		if err == nil && kept {
 			run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
 			m.consumerCounts().started(sessionID, start)
-			m.relayStarted(run, start)
+			start = m.relayStarted(run, start)
 			if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, true)) && ctx.Err() != nil {
 				return bus.SessionConsumerStart{}, nil, relayEnded
 			}
@@ -1586,6 +1588,13 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		run.restartedAt.Store(at)
 	}
 	unlock()
+	var unconfirmed *bus.UnconfirmedCreateError
+	switch {
+	case errors.As(err, &unconfirmed):
+		m.createLanded(run, unconfirmed.Start)
+	case err == nil && start.Created && (settleLost != nil || holds):
+		m.createLanded(run, start)
+	}
 	if err == nil && settleLost != nil {
 		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "settle the session's filter", settleLost, true)
 	}
@@ -1595,7 +1604,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if err == nil {
 		run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
 		m.consumerCounts().started(sessionID, start)
-		m.relayStarted(run, start)
+		start = m.relayStarted(run, start)
 		if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, false)) && ctx.Err() != nil {
 			return bus.SessionConsumerStart{}, nil, relayEnded
 		}

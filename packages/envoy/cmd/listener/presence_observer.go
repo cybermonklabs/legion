@@ -174,7 +174,7 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq, since uint64) [
 		}
 		record.dropUnackedLocked(func(key relayIdentityKey) bool { return gone(key.streamID) })
 		if len(record.unacked) > 0 {
-			m.floorReadDueLocked(record, streamID)
+			m.floorReadDueLocked(record)
 		}
 	}
 	for id, start := range m.streamStarts {
@@ -205,7 +205,7 @@ func (m *sessionRelays) presenceRemoved(streamID string, seq uint64) {
 			removed++
 		}
 		if len(record.unacked) > 0 {
-			m.floorReadDueLocked(record, streamID)
+			m.floorReadDueLocked(record)
 		}
 	}
 	m.framesMu.Unlock()

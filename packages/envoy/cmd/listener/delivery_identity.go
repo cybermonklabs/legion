@@ -43,7 +43,9 @@ type relayRecord struct {
 	stream        string
 	streamRetired bool
 	done          map[string]*seqRanges
-	generation    time.Time
+	consumer      relayConsumer
+	landed        []bus.SessionConsumerStart
+	gapStream     string
 	pending       relayConsumerFloor
 	floorReadAt   time.Time
 	endFloorRead  context.CancelFunc
@@ -77,6 +79,14 @@ type relayToken struct {
 }
 
 func (t *relayToken) is(state relayTokenState) bool { return t.state&state != 0 }
+
+// relayConsumer is the consumer a relay pulls from: when it was created, and the stream its start
+// named. Only a start sets the two, together (relayStarted), so what a later read says of the
+// consumer is filed under that stream, whatever stream the caller had read.
+type relayConsumer struct {
+	created  time.Time
+	streamID string
+}
 
 type relayConsumerFloor struct {
 	streamID            string
@@ -189,23 +199,31 @@ func (m *sessionRelays) relayFor(sessionID string, previous, run *relayRun, caus
 	return record, joined
 }
 
-func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerStart) {
+func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerStart) bus.SessionConsumerStart {
 	m.framesMu.Lock()
 	record := run.relay
 	if record == nil || record.ended {
 		m.framesMu.Unlock()
-		return
+		return start
 	}
 	first := !record.started
 	if record.positions == nil {
 		record.positions = map[string]relayPositions{}
 	}
+	start, created := record.withLandedCreates(start)
+	record.holdGap(&start)
 	position, seen := record.positions[start.StreamID]
-	if !seen || start.Created {
-		position.boundary = max(position.boundary, start.LastSeq)
+	if !seen {
+		position.boundary = start.LastSeq
+	}
+	for _, recreation := range created {
+		if recreation.StreamID == start.StreamID {
+			position.boundary = max(position.boundary, recreation.LastSeq)
+		}
 	}
 	position.priorDelivered = max(position.priorDelivered, start.PriorDelivered)
 	record.positions[start.StreamID] = position
+	recreations := record.recreations(created)
 	if first {
 		record.started = true
 		record.move = judgeMove(m.moves.take(record.sessionID, m.bindEpoch()), record.gain, start)
@@ -213,7 +231,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 			m.outcomes().moved(record.move.kind)
 		}
 	}
-	record.generation, record.pending = start.CreatedAt, relayConsumerFloor{}
+	record.consumer, record.pending = relayConsumer{created: start.CreatedAt, streamID: start.StreamID}, relayConsumerFloor{}
 	if start.StreamID != "" {
 		m.streamLeftLocked(record, start.StreamID)
 	}
@@ -232,7 +250,6 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 	}
 	record.unacked = nil
 	captured := relayStartRecord{sessionID: record.sessionID, relayID: record.id, runID: run.id, cause: record.cause, lastSeq: start.LastSeq, move: record.move}
-	boundary := position.boundary
 	m.framesMu.Unlock()
 	if first {
 		if record.gain != nil {
@@ -240,9 +257,83 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 		}
 		m.log.relayStart(captured)
 	}
-	if start.Created {
-		m.log.consumerRecreated(captured.sessionID, captured.relayID, captured.runID, start.LastSeq, boundary)
+	m.log.consumersRecreated(recreations)
+	return start
+}
+
+// createLanded keeps what a restart's create says of its consumer where the restart gives the relay
+// no start to pull on, for the relay's next start (withLandedCreates) or its end. It counts the
+// restart, since the start that then keeps the consumer counts none.
+func (m *sessionRelays) createLanded(run *relayRun, created bus.SessionConsumerStart) {
+	m.consumerCounts().started(run.sessionID, created)
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	if record := run.relay; record != nil && !record.ended {
+		record.landed = append(record.landed, created)
 	}
+}
+
+// withLandedCreates returns start with what the record's landed creates say that start does not,
+// and the recreations that start ends: those creates, and start's own. A fact of a consumer
+// follows its creation time: where start keeps the consumer a create made, it took over from the
+// one that create replaced. A fact of a position follows its stream: on the stream the create
+// named, what the replaced consumer had delivered was delivered, and what was missing is. A
+// consumer kept on another stream was recreated there, at start's own reading of it. A start that
+// names no stream ends none of them.
+func (r *relayRecord) withLandedCreates(start bus.SessionConsumerStart) (bus.SessionConsumerStart, []bus.SessionConsumerStart) {
+	var created []bus.SessionConsumerStart
+	named := start.StreamID != ""
+	for _, landed := range r.landed {
+		kept := start.CreatedAt.Equal(landed.CreatedAt)
+		if kept {
+			start.PriorCreated, start.PriorSent = landed.PriorCreated, landed.PriorSent
+		}
+		switch {
+		case named && landed.StreamID == start.StreamID:
+			start.PriorDelivered = max(start.PriorDelivered, landed.PriorDelivered)
+			start.Gap = start.Gap || landed.Gap
+		case kept:
+			landed.StreamID, landed.LastSeq = start.StreamID, start.LastSeq
+		}
+		if named {
+			created = append(created, landed)
+		}
+	}
+	if named {
+		r.landed = nil
+	}
+	if start.Created {
+		created = append(created, start)
+	}
+	return start, created
+}
+
+// holdGap keeps a start's gap with the record until a frame of its stream is published with it
+// (framePublished). The server moves a consumer created below the stream's first message up to it,
+// so no later start of that consumer finds the gap again.
+func (r *relayRecord) holdGap(start *bus.SessionConsumerStart) {
+	if start.StreamID == "" {
+		return
+	}
+	start.Gap = start.Gap || r.gapStream == start.StreamID
+	r.gapStream = ""
+	if start.Gap {
+		r.gapStream = start.StreamID
+	}
+}
+
+type relayRecreation struct {
+	sessionID, relayID, runID string
+	lastSeq, boundary         uint64
+}
+
+func (r *relayRecord) recreations(created []bus.SessionConsumerStart) []relayRecreation {
+	recreations := make([]relayRecreation, 0, len(created))
+	for _, start := range created {
+		recreations = append(recreations, relayRecreation{sessionID: r.sessionID, relayID: r.id, runID: r.owner.id,
+			lastSeq: start.LastSeq, boundary: r.positions[start.StreamID].boundary})
+	}
+	return recreations
 }
 
 func (m *sessionRelays) startRecordHold(r relayStartRecord) {
@@ -253,6 +344,12 @@ func (m *sessionRelays) startRecordHold(r relayStartRecord) {
 	}
 }
 
+// matches reports whether floor is one of this consumer, on the stream its start named. A consumer
+// whose start named no stream matches none.
+func (c relayConsumer) matches(floor relayConsumerFloor) bool {
+	return c.streamID != "" && c.streamID == floor.streamID && c.created.Equal(floor.created)
+}
+
 func (m *sessionRelays) floorOffered(run *relayRun, floor relayConsumerFloor) {
 	if floor.created.IsZero() {
 		return
@@ -260,10 +357,7 @@ func (m *sessionRelays) floorOffered(run *relayRun, floor relayConsumerFloor) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	record := run.relay
-	if record == nil || record.ended || !floor.created.Equal(record.generation) {
-		return
-	}
-	if !record.pending.created.IsZero() && record.pending.streamID == floor.streamID {
+	if record == nil || record.ended || !record.pending.created.IsZero() || !record.consumer.matches(floor) {
 		return
 	}
 	record.pending = floor
@@ -417,6 +511,9 @@ func (m *sessionRelays) framePublished(frame *relayFrame, whole bool) {
 	if !whole {
 		published = frame.notice
 	}
+	if frame.gap && frame.gapReason == bus.RelayGapRetention && frame.relay.gapStream == frame.streamID {
+		frame.relay.gapStream = ""
+	}
 	proven := published.is(relayTokenProven)
 	published.state &^= relayTokenProven
 	m.publishedLocked(published)
@@ -523,7 +620,7 @@ func (m *sessionRelays) settleLocked(record *relayRecord, identity *relayIdentit
 		record.done[identity.key.streamID] = done
 	}
 	done.add(identity.key.seq)
-	m.floorReadDueLocked(record, identity.key.streamID)
+	m.floorReadDueLocked(record)
 }
 
 func keptOn(record *relayRecord, streamID string) int {
@@ -536,8 +633,9 @@ func keptOn(record *relayRecord, streamID string) int {
 	return kept
 }
 
-func (m *sessionRelays) floorReadDueLocked(record *relayRecord, streamID string) {
-	if m.doneRangesBound == 0 || record.endFloorRead != nil || !record.pending.created.IsZero() && record.pending.streamID == streamID {
+func (m *sessionRelays) floorReadDueLocked(record *relayRecord) {
+	run, consumer := record.owner, record.consumer
+	if m.doneRangesBound == 0 || consumer.streamID == "" || record.endFloorRead != nil || !record.pending.created.IsZero() {
 		return
 	}
 	now := m.clk().Now()
@@ -545,17 +643,16 @@ func (m *sessionRelays) floorReadDueLocked(record *relayRecord, streamID string)
 		return
 	}
 	ranges := 0
-	if done := record.done[streamID]; done != nil {
+	if done := record.done[consumer.streamID]; done != nil {
 		ranges = len(*done)
 	}
-	if ranges+keptOn(record, streamID)+len(record.unacked) <= m.doneRangesBound {
+	if ranges+keptOn(record, consumer.streamID)+len(record.unacked) <= m.doneRangesBound {
 		return
 	}
 	ctx, end := context.WithCancel(m.ctx)
 	record.floorReadAt, record.endFloorRead = now, end
-	run, generation := record.owner, record.generation
 	m.runs.Go(func() {
-		m.readFloor(ctx, run, streamID, generation)
+		m.readFloor(ctx, run, consumer)
 		m.framesMu.Lock()
 		record.endFloorRead = nil
 		m.framesMu.Unlock()
@@ -563,13 +660,13 @@ func (m *sessionRelays) floorReadDueLocked(record *relayRecord, streamID string)
 	})
 }
 
-func (m *sessionRelays) readFloor(ctx context.Context, run *relayRun, streamID string, generation time.Time) {
+func (m *sessionRelays) readFloor(ctx context.Context, run *relayRun, consumer relayConsumer) {
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	info, err := m.delivery.consumers.Info(callCtx, run.sessionID)
 	cancel()
 	switch {
-	case err == nil && info.Created.Equal(generation):
-		m.floorOffered(run, relayConsumerFloor{streamID: streamID, created: info.Created, delivered: info.Delivered.Stream,
+	case err == nil && info.Created.Equal(consumer.created):
+		m.floorOffered(run, relayConsumerFloor{streamID: consumer.streamID, created: info.Created, delivered: info.Delivered.Stream,
 			ackFloor: bus.AckFloor(bus.ConsumerPosition{
 				AckFloorStream: info.AckFloor.Stream, AckFloorConsumer: info.AckFloor.Consumer,
 				OptStartSeq: info.Config.OptStartSeq, DeliveredStream: info.Delivered.Stream,
@@ -698,8 +795,10 @@ func (r *relayRun) releaseEndedLocked() {
 
 func (m *sessionRelays) finish(record *relayRecord, cause relayCancelReason) {
 	started, runID := record.started, record.owner.id
+	recreations := record.recreations(record.landed)
 	open := m.finishLocked(record)
 	m.framesMu.Unlock()
+	m.log.consumersRecreated(recreations)
 	m.outcomes().relayEnded(open)
 	if started {
 		m.log.relayEnd(record.sessionID, record.id, runID, cause, open)
@@ -724,7 +823,7 @@ func (m *sessionRelays) finishLocked(record *relayRecord) int {
 		m.dropForgottenLocked(identity)
 	}
 	delete(m.records, record)
-	record.identities, record.done, record.unacked, record.open = nil, nil, nil, 0
+	record.identities, record.done, record.unacked, record.landed, record.open = nil, nil, nil, nil, 0
 	record.owner.releaseEndedLocked()
 	return open
 }

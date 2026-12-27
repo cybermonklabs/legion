@@ -712,6 +712,23 @@ func (r *madeAgainRig) afterCreate(atRead bool, do func()) {
 
 // awaiting stores acked messages and one more for a new session, whose consumer then holds the last
 // alone awaiting an ack, so the session's restart creates its consumer again after the others.
+func (r *madeAgainRig) nameStream(t *testing.T, id string) {
+	t.Helper()
+	info, err := r.owner.JS().StreamInfo(Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := info.Config
+	named.Metadata = maps.Clone(info.Config.Metadata)
+	delete(named.Metadata, StreamIDMetadataKey)
+	if id != "" {
+		named.Metadata[StreamIDMetadataKey] = id
+	}
+	if _, err := r.owner.JS().UpdateStream(&named); err != nil {
+		t.Fatalf("name the stream %q: %v", id, err)
+	}
+}
+
 func (r *madeAgainRig) awaiting(t *testing.T, session string, acked int) (name string, held uint64) {
 	t.Helper()
 	agent := contracts.LegacyAgentSubject(session)
@@ -748,11 +765,12 @@ func TestARestartAnswersOnlyTheStreamItsConsumerStandsOn(t *testing.T) {
 		stands   = "the stream stands"
 		replaced = "the stream is made again before the create"
 		unread   = "the read after the create fails"
+		nameless = "the stream names no identity"
 		adopted  = "the create's answer is lost, and its consumer is adopted"
 		unnamed  = "the record of the created consumer is lost, and the next restart adopts it"
 	)
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		rows := []string{stands, replaced, unread}
+		rows := []string{stands, replaced, unread, nameless}
 		if mode == consumernames.ModeFresh {
 			rows = append(rows, adopted, unnamed)
 		}
@@ -768,6 +786,9 @@ func TestARestartAnswersOnlyTheStreamItsConsumerStandsOn(t *testing.T) {
 				defer cancel()
 				want := error(nil)
 				switch row {
+				case nameless:
+					want = ErrNoStreamID
+					r.nameStream(t, "")
 				case replaced:
 					want = ErrStreamUnconfirmed
 					r.onceBeforeCreate(func() { r.replaceStream(t) })
@@ -796,6 +817,12 @@ func TestARestartAnswersOnlyTheStreamItsConsumerStandsOn(t *testing.T) {
 				}
 				if !errors.Is(err, want) || start != (SessionConsumerStart{}) {
 					t.Fatalf("the restart = %+v, %v; want no start and %v", start, err, want)
+				}
+				if created := new(UnconfirmedCreateError); row != unnamed && (!errors.As(err, &created) || !created.Start.Created || !created.Start.Redeliver || created.Start.PriorSent != 1) {
+					t.Errorf("the restart's error is %#v, want the start of the consumer it created again, with what the one before had sent", err)
+				}
+				if row == nameless {
+					r.nameStream(t, planned)
 				}
 				now := streamIDOf(t, r.consumers)
 				if (now != planned) != (row == replaced) {

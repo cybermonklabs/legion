@@ -860,6 +860,7 @@ go_test(
         "relay_detach_wait_test.go",
         "relay_detached_receipt_test.go",
         "relay_frame_header_test.go",
+        "relay_landed_create_test.go",
         "relay_log_live_test.go",
         "relay_log_test.go",
         "relay_log_volume_gate_test.go",

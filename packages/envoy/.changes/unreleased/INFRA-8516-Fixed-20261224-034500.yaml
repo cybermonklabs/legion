@@ -98,7 +98,13 @@ body: |-
   A copy sent because the session naked the one before counts in `nak`, and no longer also in
   `redelivered`, when its message was removed from the stream before the relay framed it.
   A message stored on a stream made again while a relay created its consumer sends its own role
-  receipt, where the relay took it for the old stream's message at that sequence.
+  receipt, where the relay took it for the old stream's message at that sequence. A restart that
+  creates a consumer and cannot confirm its stream still counts and logs the recreation once, and
+  the session's next heartbeat answers the consumer's new `consumer_start`.
+  The first frame after a consumer is created below the stream's first message carries `Envoy-Gap`
+  where the relay's pull failed or ended before it.
+  A stream read that ends after its relay moved to another stream no longer replaces the floor the
+  relay holds for that stream, which lost the role receipt of a completed message removed since.
   A first-handling proof write that fails logs its storage error with the session and event.
   The listener's ten mode-dependent answer-order tests select their cuts at the top-level test
   and gain full plain-build Bazel routes alongside their unchanged race routes, without reducing

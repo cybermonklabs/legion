@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -203,7 +204,7 @@ func (v relayView) empty() bool { return len(v.identities) == 0 && len(v.kept) =
 
 func viewOf(record *relayRecord) relayView {
 	view := relayView{id: record.id, started: record.started, reading: record.endFloorRead != nil,
-		open: record.open, pending: record.pending, generation: record.generation}
+		open: record.open, pending: record.pending, generation: record.consumer.created}
 	for _, position := range record.positions {
 		view.boundary = max(view.boundary, position.boundary)
 		view.priorDelivered = max(view.priorDelivered, position.priorDelivered)
@@ -648,7 +649,21 @@ func TestANewRelayCountsAnEarlierRelaysReceiptApart(t *testing.T) {
 // (followDuringPause), and count as receipts after a hand-over.
 func TestARecreationRaisesTheBoundary(t *testing.T) {
 	t.Parallel()
-	rig := startOutcomeRig(t)
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the stream read after its create refused: %t", refused), func(t *testing.T) {
+			t.Parallel()
+			testARecreationRaisesTheBoundary(t, refused)
+		})
+	}
+}
+
+func testARecreationRaisesTheBoundary(t *testing.T, refused bool) {
+	url := testnats.URL(t)
+	stall := startSubjectStallRelay(t, url)
+	rig := outcomeRigOver(relayRigOver(t, newSessionConsumerRigOn(t, relayRigClient(t, url), stall.relayed), url, relayPauseFirst, relayPauseMax, nil))
+	rig.deps.consumers.consumerCounts = newSessionConsumerCounts(rig.met)
+	_, logged := withRelayLog(t, rig)
+	rig.relays.setOwned(true)
 	const sessionID = "ses_outcome_recreation"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
@@ -659,7 +674,15 @@ func TestARecreationRaisesTheBoundary(t *testing.T) {
 		t.Fatalf("the messages are at %d and %d, want both above the first start's boundary %d", unanswered.seq, lateSeq, first.boundary)
 	}
 
+	refuse := func() {}
+	if refused {
+		refuse = refuseStreamReadAfterCreate(t, stall, rig.deps.consumers.consumers, testnats.Connect(t, url), leaderlessStreamAnswer)
+	}
 	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
+	refuse()
+	if refused {
+		awaitFrameOrRetry(t, standIn, rig.fake)
+	}
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, unanswered.item, late)
 	if view, _ := rig.relayOf(sessionID); view.boundary < lateSeq {
@@ -669,8 +692,48 @@ func TestARecreationRaisesTheBoundary(t *testing.T) {
 		standIn.reply(frame, bus.RelayReplyReceived)
 	}
 	awaitCounts(t, rig.met, outcomeCounts{handoverReceiptsMetric: 2})
-	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 0})
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 0, consumerRestartsMetric + `{reason="` + consumerRestartRedeliver + `"}`: 1})
+	if records := relayRecordsIn(logged.String(), relayEventConsumerRecreated, map[string]any{"session_id": sessionID}); len(records) != 1 {
+		t.Errorf("the recreation wrote %d consumer_recreated records, want one: %v", len(records), records)
+	}
 	requireRewinds(t, rig.relayRig, sessionID, relayRewindWakeFilterChanged.String())
+}
+
+var leaderlessStreamAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
+
+// refuseStreamReadAfterCreate keeps the stream read that follows the next consumer create from the
+// server, and returns the wait that answers it answer in the server's place.
+func refuseStreamReadAfterCreate(t *testing.T, stall *subjectStallRelay, consumers *bus.SessionConsumers, admin *natsgo.Conn, answer []byte) func() {
+	t.Helper()
+	const read = "$JS.API.STREAM.INFO." + bus.Stream
+	consumers.SetCreateFault(func(string) error {
+		consumers.SetCreateFault(nil)
+		stall.stallFirst(1, read)
+		return nil
+	})
+	return func() {
+		t.Helper()
+		dropped := testwait.Next(t, "the restart to read the stream after its create", &stall.dropped, func(request droppedRequest) bool { return request.subject == read })
+		unheard, err := admin.SubscribeSync(admin.NewRespInbox())
+		if err != nil {
+			t.Fatal(err)
+		}
+		testwait.Until(t, "the server to have a listener for the answer to that read", func() (int, bool) {
+			if err := errors.Join(admin.PublishRequest(dropped.reply, unheard.Subject, answer), admin.FlushWithContext(testwait.Context(t))); err != nil {
+				t.Fatalf("answer the stream read after the create: %v", err)
+			}
+			refused, _, err := unheard.Pending()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range refused {
+				if _, err := unheard.NextMsgWithContext(testwait.Context(t)); !errors.Is(err, natsgo.ErrNoResponders) {
+					t.Fatalf("the answer's own reply is %v, want no responders", err)
+				}
+			}
+			return refused, refused == 0
+		})
+	}
 }
 
 // A later start of one of the relay's runs that kept the consumer leaves the boundary: a message
@@ -1712,11 +1775,15 @@ func TestAnUnfinishedIdentityBelowTheFloorWaitsForThePresenceObserver(t *testing
 
 func consumerInfoReads(t *testing.T, rig *outcomeRig, sessionID string) func() int {
 	t.Helper()
-	name, _ := bus.SessionConsumerName(sessionID)
+	return requestsOn(t, rig, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+fixedConsumerName(t, sessionID))
+}
+
+func requestsOn(t *testing.T, rig *outcomeRig, subject string) func() int {
+	t.Helper()
 	watcher := testnats.Connect(t, rig.url)
-	reads, err := watcher.SubscribeSync("$JS.API.CONSUMER.INFO." + bus.Stream + "." + name)
+	reads, err := watcher.SubscribeSync(subject)
 	if err != nil {
-		t.Fatalf("watch the reads of %s's consumer: %v", sessionID, err)
+		t.Fatalf("watch the requests on %s: %v", subject, err)
 	}
 	marker := natsgo.NewInbox()
 	markers, err := watcher.SubscribeSync(marker)
@@ -1736,7 +1803,7 @@ func consumerInfoReads(t *testing.T, rig *outcomeRig, sessionID string) func() i
 		}
 		counted, _, err := reads.Pending()
 		if err != nil {
-			t.Fatalf("count the reads of %s's consumer: %v", sessionID, err)
+			t.Fatalf("count the requests on %s: %v", subject, err)
 		}
 		return counted
 	}
@@ -2399,13 +2466,13 @@ func TestAFloorOfAnotherConsumerOrStreamOrOneAStartDroppedPrunesNothing(t *testi
 			rig.offer(relayConsumerFloor{streamID: floorStream, created: created, ackFloor: 8, delivered: 8})
 			rig.start(created)
 		}},
-		{name: "a floor of another stream", before: func(rig *floorRig) {
+		{name: "a floor of another stream, refused though it names the relay's consumer", before: func(rig *floorRig) {
 			rig.complete(otherStream, 5)
 			rig.offer(relayConsumerFloor{streamID: otherStream, created: created, ackFloor: 8, delivered: 8})
 		}, after: func(t *testing.T, rig *floorRig) {
 			rig.requireDone(t, "after a message of the relay's stream past another stream's floor", otherStream, seqRange{5, 5})
 			rig.frame(otherStream, 9)
-			rig.requireDone(t, "after a message of that other stream past its floor", otherStream)
+			rig.requireDone(t, "after a message of that other stream past its floor", otherStream, seqRange{5, 5})
 			rig.requireDone(t, "after a message of another stream past that stream's floor", floorStream, seqRange{5, 5})
 		}},
 	} {

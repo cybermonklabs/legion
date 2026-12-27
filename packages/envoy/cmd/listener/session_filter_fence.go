@@ -422,7 +422,8 @@ func lostWaitEnded(ctx context.Context, err error) error {
 }
 
 func consumerCallAnswered(err error) bool {
-	if errors.Is(err, bus.ErrConsumerWriteUnconfirmed) {
+	var created *bus.UnconfirmedCreateError
+	if errors.As(err, &created) || errors.Is(err, bus.ErrConsumerWriteUnconfirmed) {
 		return false
 	}
 	var api *jetstream.APIError
