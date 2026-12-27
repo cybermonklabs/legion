@@ -177,6 +177,11 @@ Each item below names a case, then what it runs and what must hold.
 
   the command with `--through-local-proxy` exits 0 on the clean store and holds every point of the proxy above, and the server asked it for no password (authentication answered at once); the control without the flag reaches the decoy and not the forwarder; after the old daemon stops, the command exits 0 again
 
+- `require-auth` — a login whose `pg_hba.conf` entry is `password`, so the server asks for the password in clear text, reached through the local proxy (the file names the decoy host) and directly (the file names `127.0.0.1:5432`, no flag)
+
+  in each mode, the control file restricts nothing: the forwarder records the server's clear-text request (`3`) and then the login (`0`), so the password went to the server; a file with `require_auth=scram-sha-256`, and one with `channel_binding=require`, must exit 3 with `connect` or `permission`, and the forwarder must record the clear-text request and nothing after it: no login and no refused password (`28P01`), so the command sent no password; the decoy takes no connection.
+  Run against a command that drops the file's `require_auth` and `channel_binding`, every restricted step fails
+
 - `boot-late-finding` — after the command passed on a clean store with the old daemon stopped, an old daemon of `OTHER` starts on it
 
   the candidate daemon of `PROOF` refuses at boot before any schema change, `OTHER` still answers health, and a command run afterwards exits 2 naming `OTHER`, which the boot's log line names too
