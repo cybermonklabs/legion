@@ -191,17 +191,7 @@ A fact passes through one pipeline:
   Supervision records that a role took its delivery before it asks admission to run another pass.
   On a normal stop, supervision waits for this work before the daemon closes the store.
   Work that is still in flight at the shutdown's drain deadline is cancelled.
-  `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to.
-  A failed event addressed to one claim goes to that claim, and a failed issue-wide event to its issue's architect.
-  A late check failure notice goes to the nearest open ancestor reached through stored parent links whose architect holds the role.
-  If there is no such ancestor, the notice stays with the issue's own architect.
-  The closed issue does not reopen.
-  An unread merge or held production check goes to the issue's own architect.
-  None of these notices goes to the controller.
-  If the responsible architect will not hold its role again, Envoy can keep the fault for its next holder for one hour.
-  The outbox finishes each queued controller notice of a retired kind without decoding its payload or publishing it.
-  It still delivers explicitly addressed messages.
-  The reconciliation pass removes this project's historical controller notices after the read-back retention window.
+  `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to; catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch.
 
 - When a root architect fails while the daemon runs its tree, the daemon queues a start in the transaction that records the failure.
   The outbox runs that start as any start of a failed claim, and retries it on its backoff until a launch takes.
@@ -212,13 +202,7 @@ A fact passes through one pipeline:
   The root architect's failure notice waits for the next session even when admission queues the start later.
   A root architect's failure and a missing design gate go to its architect, not to the controller.
 
-- Intake drops a failed Dispatch issue event that names no Legion issue, with a log line and no failure record or notice.
-  It drops such an event at its first failure where the apply failed and the event can neither admit nor hand over an issue, and otherwise only when intake gives it up.
-  An event that can admit or hand over an issue, an input held back, and a failure before the apply retry while the daemon does not know whether the issue is Legion's.
-  GitHub, stream and project events and watched rank cues keep their give-up record.
-  A given-up event that has an owner keeps its record for `legion intake` and sends one `event-given-up` notice to the claim it addressed, or else to its issue's architect.
-
-- The daemon sends no task on its own because an agent is silent.
+- `worker_silence_minutes` makes the daemon send the silent agent no task.
   An agent between turns with no task gets its task through its plugin, which asks the daemon for it (`POST /legion/v1/claims/task`), and the daemon answers from its record: the task delivery the claim holds, the phase's resume task, or the owner step of an acceptance its architect owes.
   So a phase worker's task names as its floor the plugin contract that asks; a session registered below that floor is never sent the task and does not fall back to the older plugin: the daemon relaunches it onto its own plugin, whose ready gets the task, and a session no relaunch can move (a Claude Code worker under Kubernetes runs its image's plugin) keeps the task owed.
   At boot, a live claim below the floor that owes its step and runs no turn is given its recorded task with the floor the same way.
@@ -287,16 +271,14 @@ A fact passes through one pipeline:
   Stopping a run does not save the working copy or change its pull request's place in the merge queue.
 
 - An admitted issue keeps its pod until a person or the controller changes its status: no pod is released for idle time.
-  The daemon closes the pod of a child that left the workflow while its tree runs on only once a read of the workspace finds no unpushed work; the close deletes the pod and its volume, so durable work belongs in pushed commits or Dispatch.
+  Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
+  While its tree runs on, a separate cleanup pass for such a pod found still standing closes it only after a workspace read finds no unpushed work, or when no path can read its disk and a recorded confirmation permits its workspace to go.
+  Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
-  A prompt's result that the store did not take stays with the claim's machine, and a rebuild of the machine keeps it.
+  A prompt's result that the store did not take can stay with the claim's machine, and a rebuild of the machine keeps it.
   The machine writes it only once the decision on that prompt's acknowledgement or refusal has run: in the same transaction as a later delivery write, which records the prompt's outcome, or alone at the end of a decision that makes no delivery write once the row holds the machine's state.
   The worker lane's five-minute tick also asks each machine to write its owed results that way, so an idle machine writes one within minutes of the store's recovery.
   A machine keeps an owed result at most a day; after that it logs the result as dropped and never writes it.
-  Worker launches, prompts, releases, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
-  A prompt's result that the store did not take can stay with the claim's machine, and a rebuild of the machine keeps it.
-  The worker lane's five-minute tick asks each machine to write its owed results.
-  A machine drops an owed result it finds a day old, and logs it (`dropAgedOwedEvents` in `internal/supervise/worker_events.go`).
   The result carries an id that every write of it repeats, and the transaction that queues it records the id in `worker_event_ids` and queues nothing when the id is already there, so a write whose commit reply was lost and is made again queues one row.
   The worker lane's tick deletes ids a week old, longer than a machine keeps any owed result, so no id is forgotten while its result can still be written.
   Like an owed claim write, an owed result lives in the daemon's process, so a daemon that restarts before the store takes it loses it.
@@ -329,13 +311,12 @@ A fact passes through one pipeline:
   A replacement check that finds the project paused holds the round.
   The sweep checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.
 
-- A person's decision on a root in `backlog` or `icebox` does not change its status or notify the controller.
-  Dispatch retains the answer for the next architect to read.
-  A root parked while verifying resumes its workflow only when a person moves the root to `todo`.
+- The reconciliation pass can queue a quiet-tree notice for the controller.
+  It keeps the original delivery key and sends the notice only to a registered controller that holds the role.
 
-- The reconciliation tick does not wake the controller.
-
-- A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox can retry the notice until it is delivered or a rule ends it, such as one of `deliverNotice` in `internal/daemon/outbox.go` or of `internal/daemon/notice_exceptions.go`, and a later wake can resume a released claim, as `resumeByRule` in `internal/supervise/table.go` decides.
+- A failed role-lane delivery starts no worker recovery task.
+  `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.
+  A failed forward or receipt timeout queues the notice again at most three times.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 

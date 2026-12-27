@@ -31,6 +31,9 @@ Use a server that offers it, or run the check and record a fresh result.
 - `CARRY_SOURCE_HAS_NO_PASS`: The earlier commit must have a standing pass for the current check revision.
   A retracted pass, an older revision's pass, or a pass contradicted by a fail does not count.
 
+- `NEGATIVE_CONTROL_REQUIRED`: The earlier pass must have a nonblank negative control.
+  If it has none, run the check and record a fresh pass with a negative control.
+
 - `CHECK_PROVED_BY_CI`: A check that names a continuous integration (CI) job needs a new result at the new commit.
 
 - `CHECK_CANNOT_BE_CARRIED`: A check that reads production or another live system needs a new result.

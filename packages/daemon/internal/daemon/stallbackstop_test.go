@@ -140,6 +140,15 @@ func (r *backstopRig) claim(role claim.Role, issue string, silent time.Duration,
 
 func (r *backstopRig) supervising(claims ...supervise.Claim) []supervise.Claim {
 	r.t.Helper()
+	store := r.claimStore()
+	for _, c := range claims {
+		if _, err := store.PutClaim(context.Background(), supervise.StoredClaim(c)); err != nil {
+			r.t.Fatalf("seed the claim: %v", err)
+		}
+		if known, err := store.PutClaimStep(context.Background(), c.Token, c.Step); err != nil || !known {
+			r.t.Fatalf("seed the historical step of %s = known %t, %v", c.Token, known, err)
+		}
+	}
 	if _, err := r.sup.restore(context.Background(), claims); err != nil {
 		r.t.Fatalf("restore: %v", err)
 	}
