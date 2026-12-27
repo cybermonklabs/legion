@@ -93,6 +93,9 @@ func TestAPackageThatBazelBuildsInAWayTheKeysDoNotShowIsNotReusable(t *testing.T
 			c.edge(redact, failure, c.result(redact)["configurationId"])
 		}, redactPath, redact + " takes " + failure + ", which is no file of the source tree and no rule that cquery shows"},
 		"a file that no edge leads to": {func(c *captured) { c.cut(redact, failure) }, redactPath, "cquery shows " + redact + " take " + failure + " in 0 configurations"},
+		"a file that the test's rule names and no edge leads to": {func(c *captured) {
+			c.set(oidcTest, "env", map[string]string{"RUNNER": "$(rlocationpath //bazel/go:other.sh)"})
+		}, ownPackage, oidcTest + " names //bazel/go:other.sh, which cquery does not show it take"},
 
 		"a library by another name": {func(c *captured) {
 			c.add(redact, redactDir+":alias", "alias")
@@ -345,6 +348,7 @@ func TestTheContentOfAFileThatTheRulesOfTheRunNameJoinsTheSettings(t *testing.T)
 	for target, want := range map[string][]string{
 		steTest:    {"bazel/casecap/fragments/packages/envoy/internal/dispatch/specform/ste/ste_test.tsv", "bazel/go/wrapper.sh"},
 		tokenTest:  {"bazel/go/service-test-run.sh", "bazel/go/wrapper.sh", "bazel/tools/with-tools.sh"},
+		oidcTest:   {"bazel/go/wrapper.sh", "bazel/sh/deadline.sh"},
 		marginTest: {"bazel/go/service-test-run.sh", "bazel/go/wrapper.sh"},
 	} {
 		view, root := capture(t, target).view(), t.TempDir()
