@@ -15,7 +15,6 @@ const (
 	apiPackage    = "github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
-// census is the testdata's: the store's two writers, and the search's drain as the one stop.
 var census = Census{
 	Writers: Writers,
 	Stops:   []Stop{{Function{"internal/dispatch/api/api.go", "server.drainSearchItemsBeforeSearch"}, "the worker's batch, run only where no worker runs"}},

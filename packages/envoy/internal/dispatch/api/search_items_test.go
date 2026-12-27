@@ -518,7 +518,8 @@ func TestTheSearchWordCountsLoopWaitsOnAnEmptyListAndFillsALaterRelist(t *testin
 	database := storetest.Open(t)
 	for _, step := range []struct{ what, statement string }{
 		{"record the search items fill done", `update search_items_fill set done = true, completed_at = now()`},
-		{"two rows of a project", `
+		{"a project listed with no counts, as the migration lists one", `insert into search_word_projects (project_key, listed) values ('EMPTYA', true)`},
+		{"two rows of the project", `
 			insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
 			values ('issue', 'EMPTYA-1', 'EMPTYA', now(), 'issue', 'EMPTYA-1', 'alpha beta', 'alpha beta'::tsvector),
 			       ('issue', 'EMPTYA-2', 'EMPTYA', now(), 'issue', 'EMPTYA-2', 'beta', 'beta'::tsvector)`},
@@ -540,7 +541,7 @@ func TestTheSearchWordCountsLoopWaitsOnAnEmptyListAndFillsALaterRelist(t *testin
 		var state projectState
 		var words map[string]int64
 		if err := database.Pool.QueryRow(ctx, `
-			select p.listed, p.items, p.relists, coalesce(p.cursor_kind, ''), coalesce(p.cursor_id, ''),
+			select p.listed, p.items, p.relists, p.cursor_kind, p.cursor_id,
 			       coalesce(p.relisted_word, ''),
 			       coalesce((select jsonb_object_agg(c.word, c.items) from search_word_counts c
 			                  where c.project_key = p.project_key), '{}'::jsonb)
@@ -550,7 +551,9 @@ func TestTheSearchWordCountsLoopWaitsOnAnEmptyListAndFillsALaterRelist(t *testin
 		}
 		return state, words
 	}
-	before, beforeWords := readState()
+	if owed, words := readState(); owed != (projectState{listed: true}) || len(words) != 0 {
+		t.Fatalf("before the loop EMPTYA has state %+v and counts %v, want on the list at the start of the table with no counts", owed, words)
+	}
 	leases := sweepLeases(t, database)
 	fake := clocktest.New(fillClockStart)
 	walkCtx, stopWalk := context.WithCancel(ctx)
@@ -570,10 +573,14 @@ func TestTheSearchWordCountsLoopWaitsOnAnEmptyListAndFillsALaterRelist(t *testin
 		wait = fake.AwaitArmed(t, "the walk loop's wait after "+what, 1)
 	}
 
+	filled, filledWords := readState()
+	if filled.listed || filled.items != 2 || filled.relists != 0 || !maps.Equal(filledWords, map[string]int64{"alpha": 1, "beta": 2}) {
+		t.Fatalf("after its first look EMPTYA has state %+v and counts %v, want off the list with two items, alpha counted once and beta twice", filled, filledWords)
+	}
 	lookAgain("its second look")
 	after, afterWords := readState()
-	if after != before || !maps.Equal(afterWords, beforeWords) {
-		t.Fatalf("a later look at an empty list changed EMPTYA from %+v, %v to %+v, %v", before, beforeWords, after, afterWords)
+	if after != filled || !maps.Equal(afterWords, filledWords) {
+		t.Fatalf("a later look at an empty list changed EMPTYA from %+v, %v to %+v, %v", filled, filledWords, after, afterWords)
 	}
 
 	for _, step := range []struct{ what, statement string }{
@@ -589,8 +596,8 @@ func TestTheSearchWordCountsLoopWaitsOnAnEmptyListAndFillsALaterRelist(t *testin
 	if after.listed || after.items != 1 || !maps.Equal(afterWords, map[string]int64{"beta": 1}) {
 		t.Fatalf("after the later relist EMPTYA has state %+v and counts %v, want off the list with one item and beta counted once", after, afterWords)
 	}
-	if relists, err := database.SearchWordCountsRelists(ctx); err != nil || relists != 1 {
-		t.Fatalf("SearchWordCountsRelists = %d, %v after the walk, want 1", relists, err)
+	if listed, relists, err := database.SearchWordCountsOwed(ctx); err != nil || listed || relists != 1 {
+		t.Fatalf("SearchWordCountsOwed = %v, %d, %v after the walk, want no walk owed and 1 relist", listed, relists, err)
 	}
 	lookAgain("the look after the walk")
 	lookAgain("a later look at the same empty list")

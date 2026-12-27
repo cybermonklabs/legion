@@ -69,7 +69,6 @@ type Census struct {
 	Stops   []Stop
 }
 
-// newAnalyzer is the rule over census.
 func newAnalyzer(census Census) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "searchitemswriters",
@@ -106,34 +105,21 @@ var Writers = []Function{
 
 // Stops are the functions the route walk does not follow.
 var Stops = []Stop{
-	// A search, a related-item check and the near-copy gate drain the queue first where the
-	// process runs no worker (Deps.SearchItemsWorkerRuns false), which every server a test builds
-	// is and no deployment is (cmd/dispatch sets it): the drain is the worker's own batch
-	// (store.DrainSearchItemsQueue), under the lock, on a context of its own.
 	{Function{"internal/dispatch/api/search_bm25.go", "server.drainSearchItemsBeforeSearch"}, "the worker's batch, run only where no worker runs, which no deployment is"},
 }
 
 const (
-	// storePackage declares lockConstant, the statement of the search items lock, and lockWait,
-	// the function the store runs a lock's statement through.
 	storePackage = report.ModulePath + "/internal/dispatch/store"
 	lockConstant = "lockSearchItemsQuery"
 	lockWait     = "ExecLockWait"
 )
 
-// rule is what a writer the rule refuses is told: the rule, and why the word counts need it.
 const rule = "Every writer of search_items takes the search items lock (store.lockSearchItemsQuery) in its transaction before it writes, and none runs in a person's or an agent's write: " +
 	"a write of an item writes its row of search_items_queue, which the worker takes under that lock. " +
-	"The word counts the term picker reads (search_word_counts, kept by triggers on search_items, filled by a walk under the same lock) are exact only so (packages/envoy/ARCHITECTURE.md, Invariants)"
+	"The search word counts (search_word_counts, kept by triggers on search_items, filled by a walk under the same lock) are exact only so (packages/envoy/ARCHITECTURE.md, Invariants)"
 
-// writer is one function the lock is judged in, with what its own body does: where it writes
-// search_items, where it first holds the store's lock (names its constant, or ends a call of a
-// function that takes it first), and each call of a function of its package, in source order.
 type writer struct {
-	// name is a declared function's name (astread.FuncName), or the name of the package-level
-	// value whose declaration holds a function literal.
-	name string
-	// fn is the declared function; nil for a literal, which no call names.
+	name     string
 	fn       *types.Func
 	exported bool
 	writes   []write
@@ -141,27 +127,21 @@ type writer struct {
 	calls    []call
 }
 
-// write is one write of search_items: where it is and what it writes.
 type write struct {
 	at        token.Pos
 	statement string
 }
 
-// call is one call of a function of the writer's package, and where it is.
 type call struct {
 	callee *types.Func
 	at     token.Pos
 }
 
-// callSite is one call of a function, by the writer whose body holds it.
 type callSite struct {
 	caller *writer
 	at     token.Pos
 }
 
-// judgeLocks reports, in the pass of each package of the module, each function of its non-test
-// files that writes search_items outside the search items lock, each entry of census in the
-// package that the rule no longer sees write, and, in the store's pass, the lock's constant gone.
 func judgeLocks(pass *analysis.Pass, census []Function) {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	var lock types.Object
@@ -275,8 +255,6 @@ func judgeLocks(pass *analysis.Pass, census []Function) {
 			callers[c.callee] = append(callers[c.callee], callSite{caller: w, at: c.at})
 		}
 	}
-	// heldByCallers is whether every call of w runs under the lock; a writer still being read
-	// further up the same chain of callers counts as not, so a cycle proves nothing.
 	const reading, held, notHeld = 1, 2, 3
 	state := map[*writer]int{}
 	var heldByCallers func(w *writer) bool
@@ -335,9 +313,6 @@ func judgeLocks(pass *analysis.Pass, census []Function) {
 	}
 }
 
-// takesTheLock is whether statement, as it runs, calls the store's wait (ExecLockWait) on the
-// lock's constant before anything else of it: as the statement, its one value, its one result or
-// the init statement of an if.
 func takesTheLock(info *types.Info, statement ast.Stmt, wait *types.Func, lock types.Object) bool {
 	var value ast.Expr
 	switch s := statement.(type) {
@@ -362,8 +337,6 @@ func takesTheLock(info *types.Info, statement ast.Stmt, wait *types.Func, lock t
 	return ok && info.Uses[query] == lock
 }
 
-// calledFunction is the function or method a call names, its generic origin, or nil for a call
-// of a function value, a conversion or a builtin.
 func calledFunction(info *types.Info, c *ast.CallExpr) *types.Func {
 	fun := ast.Unparen(c.Fun)
 	switch generic := fun.(type) {
@@ -385,16 +358,11 @@ func calledFunction(info *types.Info, c *ast.CallExpr) *types.Func {
 	return nil
 }
 
-// reach is how the route walk first reached a function: the function that calls it or hands it on,
-// nil for a route's handler, and the route.
 type reach struct {
 	from  *program.Func
 	route string
 }
 
-// judgeRoutes reports, in each root pass whose closure holds package api, each write of
-// search_items a route's handler reaches past stops, and each entry of stops the rule no longer
-// sees as it says.
 func judgeRoutes(pass *analysis.Pass, stops []Stop) {
 	result := pass.ResultOf[program.Analyzer].(*program.Result)
 	if !result.Root || result.Routes == nil {
@@ -473,9 +441,6 @@ func judgeRoutes(pass *analysis.Pass, stops []Stop) {
 	}
 }
 
-// callees is each function a call runs or is handed: what it names or runs through a variable or
-// field, each function passed to it, and each function the closure stores in a variable or field
-// passed to it. A call of a go statement is one too, its goroutine started by the route.
 func callees(call *program.CallSite) iter.Seq[*program.Func] {
 	return func(yield func(*program.Func) bool) {
 		for fn := range call.Targets() {
@@ -491,7 +456,6 @@ func callees(call *program.CallSite) iter.Seq[*program.Func] {
 	}
 }
 
-// path is the chain of calls by which the route walk reached fn, from the route's handler.
 func path(fn *program.Func, reached map[*program.Func]reach) string {
 	var chain []string
 	for at := fn; at != nil; at = reached[at].from {
@@ -501,8 +465,6 @@ func path(fn *program.Func, reached map[*program.Func]reach) string {
 	return strings.Join(chain, " -> ")
 }
 
-// writesPast is whether a walk from fn, through every call and every function handed on, with no
-// stop, reaches a write of search_items.
 func writesPast(fn *program.Func) bool {
 	seen := map[*program.Func]bool{fn: true}
 	queue := []*program.Func{fn}
