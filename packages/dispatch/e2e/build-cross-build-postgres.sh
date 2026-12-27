@@ -4,7 +4,6 @@ export LC_ALL=C TZ=UTC
 
 pgbin=$(dirname "$1")
 template_key() {
-  # Relative names keep the key the same in each Bazel execution root.
   printf '%s\n' "$1"
   sha256sum < "$pgbin/postgres"
   "$pgbin/postgres" --version
@@ -80,7 +79,6 @@ psql=("$pgbin/psql" -XAt -h "$scratch" -U postgres -v ON_ERROR_STOP=1)
 "${psql[@]}" -d postgres -c 'create database dispatch_e2e'
 "${psql[@]}" -d dispatch_e2e -c 'create extension vector'
 
-# The release's ordinary boot migrates its own schema, including on pins without `migrate`.
 env -i HOME="$scratch" XDG_CONFIG_HOME="$scratch" XDG_DATA_HOME="$scratch" \
   LC_ALL=C TZ=UTC DATABASE_URL="postgresql://postgres@/dispatch_e2e?host=$scratch&sslmode=disable" \
   DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User \

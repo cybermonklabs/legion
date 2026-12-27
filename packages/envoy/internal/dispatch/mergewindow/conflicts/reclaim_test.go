@@ -560,8 +560,6 @@ func TestAnUnreadableStoreKeepsItsSweepOwed(t *testing.T) {
 	}
 }
 
-// checkDrained reads the disk, not the worker's record of what it owes: no temporary or partly deleted
-// pack is left without a .keep file, and no trash but what a base move sets aside for the next pass.
 func checkDrained(t *testing.T, clone string) {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join(clone, "objects", "pack"))
