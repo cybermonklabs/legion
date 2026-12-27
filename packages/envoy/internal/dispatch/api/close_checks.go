@@ -265,7 +265,7 @@ func (read *closeCheckRead) confirmsFacts() bool {
 	return read.reader != nil && read.reader.closing != nil && len(read.reader.closing.checks) > 0
 }
 
-func (s *server) readCloseChecks(ctx context.Context, key string, edit *delivery.CloseBasisEdit) (*closeCheckRead, error) {
+func (s *server) readCloseChecks(ctx context.Context, key string, edit *delivery.CloseBasisEdit, readOnly bool) (*closeCheckRead, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return nil, err
@@ -295,7 +295,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *delivery
 		return read, nil
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
-	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, nil, nil, resultsView{closeChecks: true})
+	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, readOnly, nil, nil, resultsView{closeChecks: true})
 	if reader != nil && len(reader.wholeReads) > 0 {
 		flushErr := func() error {
 			tx, beginErr := pool.Begin(ctx)
@@ -925,9 +925,6 @@ func closeCheckReason(check displaymodel.CheckBlock) string {
 }
 
 func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statusChangeStep) error {
-	if run.change.dryRun {
-		ctx = context.WithValue(ctx, readOnlyCheckDiscoveryKey{}, true)
-	}
 	for _, step := range steps {
 		if !step.changesStatus() || *step.statusAfter != "done" {
 			continue
@@ -936,7 +933,7 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statu
 		if step.key == run.key {
 			edit = run.change.closeEdit
 		}
-		read, err := run.server.readCloseChecks(ctx, step.key, edit)
+		read, err := run.server.readCloseChecks(ctx, step.key, edit, run.change.dryRun)
 		if err != nil {
 			return err
 		}
@@ -972,7 +969,7 @@ func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []sta
 		}
 		_, err := s.confirmCloseCheckRead(ctx, pool, step.key, read)
 		if errors.Is(err, errStaleCloseChecks) {
-			read, err = s.readCloseChecks(ctx, step.key, read.edit)
+			read, err = s.readCloseChecks(ctx, step.key, read.edit, false)
 			if err == nil && read != nil {
 				err = read.refusal
 			}

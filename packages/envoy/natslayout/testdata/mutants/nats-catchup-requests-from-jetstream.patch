@@ -1,0 +1,21 @@
+# nats-catchup-requests-from-jetstream: every call on ENVOY_CATCHUP_REQUESTS crosses into CATCHUP_STORE from JETSTREAM, so at the containment cut it gets stream not found.
+# package: ./natslayout/
+# must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone
+# package: ./infra/core/
+# must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone
+# must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -346,7 +346,11 @@
+ 	// store it targets, a durable's stream for a durable.
+ 	targets := catchupTargets()
+ 	for _, c := range in.CatchupStorageCalls {
+-		b.service(holder(targets[c.Target].stream), CatchupStoreAccount, c.Call, catchupResponse(c))
++		from := holder(targets[c.Target].stream)
++		if targets[c.Target].stream == topology.CatchupRequestsStream {
++			from = JetStreamAccount
++		}
++		b.service(from, CatchupStoreAccount, c.Call, catchupResponse(c))
+ 	}
+ 
+ 	var disjoint []DisjointPair
