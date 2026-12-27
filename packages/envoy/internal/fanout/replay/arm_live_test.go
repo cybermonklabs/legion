@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
@@ -372,21 +373,26 @@ func (a *scanArm) rebuildStep(term int) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return decidedRebuildStep(a.w, p.RebuildStep)
+	return decidedRebuildStep(a.w, a.clocks[term], p.RebuildStep)
 }
 
 // decidedRebuildStep takes one step of an owner's rebuild through step, and takes it again while
 // it answers that its read decides nothing yet (store.ErrUndecided), as FinishRebuild does after
-// each retry interval: the rebuild reads its restore boundary beside its steps, so a step at the
-// stream's tail can come before that read has handed the boundary over.
-func decidedRebuildStep(w *world, step func(context.Context) (bool, error)) (bool, error) {
-	var err error
-	done := testwait.Until(w.t, "a rebuild step that decides", func() (bool, bool) {
-		ctx, cancel := stepContext(w.t)
-		defer cancel()
-		var done bool
-		done, err = step(ctx)
-		return done, !errors.Is(err, store.ErrUndecided)
+// each retry interval: the rebuild reads its restore boundary beside its steps, putting its sync
+// record and polling its landing every store.HeadLandingPoll on clk, so a step at the stream's
+// tail can come before that read has handed the boundary over.
+func decidedRebuildStep(w *world, clk *clocktest.Fake, step func(context.Context) (bool, error)) (bool, error) {
+	var done bool
+	err := retrying(clk, []time.Duration{store.HeadLandingPoll}, func() error {
+		var stepErr error
+		done = testwait.Until(w.t, "a rebuild step that decides", func() (bool, bool) {
+			ctx, cancel := stepContext(w.t)
+			defer cancel()
+			var d bool
+			d, stepErr = step(ctx)
+			return d, !errors.Is(stepErr, store.ErrUndecided)
+		})
+		return stepErr
 	})
 	return done, err
 }
@@ -683,7 +689,9 @@ func (a *routerArm) activateRouter() error {
 	a.rconn = connection{conn: conn, proxy: proxy}
 	ctx, cancel := stepContext(a.w.t)
 	defer cancel()
-	r, err := router.ActivateRouter(ctx, conn, routerConfig(a.w, 0, nil))
+	r, err := fanouttest.Activate(ctx, func(ctx context.Context) (*router.Router, error) {
+		return router.ActivateRouter(ctx, conn, routerConfig(a.w, 0, nil))
+	})
 	if err != nil {
 		return err
 	}
@@ -795,7 +803,7 @@ func (a *routerArm) rebuildStep(term int) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return decidedRebuildStep(a.w, o.RebuildStep)
+	return decidedRebuildStep(a.w, a.clocks[term], o.RebuildStep)
 }
 
 // start starts term's owner and its Run, which serves its routes until the test ends.

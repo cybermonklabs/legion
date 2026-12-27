@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
-	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -227,7 +226,7 @@ func TestATakeoverKeepsARegistrationTheRebuildInPlaceDecidedAboveItsKeptCheckpoi
 
 			o.owner.Close()
 			conn, proxy := r.rig.ConnectFanout(t, 1)
-			b, err := scan.ActivateRouted(ctx, conn, routedConfig(holderB, r.rig.KeepPinned(t, proxy.URL())), 1)
+			b, err := activateRouted(ctx, conn, routedConfig(holderB, r.rig.KeepPinned(t, proxy.URL())), 1)
 			if err != nil {
 				t.Fatalf("activate partition 1 as %s after the owner stopped: %v", holderB, err)
 			}

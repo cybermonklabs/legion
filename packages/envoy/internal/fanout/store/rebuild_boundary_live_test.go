@@ -47,22 +47,24 @@ import (
 // rebuild_complete.
 func TestAnActivationCommitsEachSecondWhileItsBoundaryWaits(t *testing.T) {
 	for _, row := range []struct {
-		name     string
-		activate func(ctx context.Context, conn *nats.Conn, cfg scan.Config) (func(), error)
+		name string
+		// activate answers the activation's stop and, on the scan arm, its rebuild's boundary as
+		// the partition's Seen; router.Owner exposes none.
+		activate func(ctx context.Context, conn *nats.Conn, cfg scan.Config) (func(), uint64, error)
 	}{
-		{"the scan arm", func(ctx context.Context, conn *nats.Conn, cfg scan.Config) (func(), error) {
-			p, err := scan.ActivateRouted(ctx, conn, cfg, 1)
+		{"the scan arm", func(ctx context.Context, conn *nats.Conn, cfg scan.Config) (func(), uint64, error) {
+			p, err := activateRouted(ctx, conn, cfg, 1)
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
-			return p.Close, nil
+			return p.Close, p.Seen(), nil
 		}},
-		{"the read-once arm", func(ctx context.Context, conn *nats.Conn, cfg scan.Config) (func(), error) {
-			o, err := router.ActivateOwner(ctx, conn, router.Config{Config: cfg}, 1)
+		{"the read-once arm", func(ctx context.Context, conn *nats.Conn, cfg scan.Config) (func(), uint64, error) {
+			o, err := activateOwner(ctx, conn, router.Config{Config: cfg}, 1)
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
-			return o.Close, nil
+			return o.Close, 0, nil
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -83,7 +85,7 @@ func TestAnActivationCommitsEachSecondWhileItsBoundaryWaits(t *testing.T) {
 			point := awaitFixturePoint(t, r, initialClock, s1, r.copyIn(t, mailboxOf(t, o.c.SID, o.c.Ctx), notifications, s1).Sequence)
 			o.owner.Close()
 			before := r.lastSeq(t, store.ContextRecordsStream)
-			pauseHeadsSource(t, r, true)
+			o.heads.PauseSource(true)
 			followed := make(chan uint64, 1)
 			go func() { followed <- o.c.Follow("notifications.team.beta") }()
 			testwait.Until(t, "c1's follow to wait in the bucket", func() (uint64, bool) {
@@ -100,16 +102,112 @@ func TestAnActivationCommitsEachSecondWhileItsBoundaryWaits(t *testing.T) {
 			cfg.Logger = slog.New(&firstLogs)
 			type activation struct {
 				stop func()
+				seen uint64
 				err  error
 			}
 			activated := make(chan activation, 1)
+			// The cleanup never waits for the activation: one still running ends once
+			// testnats.Context's cancel, a later cleanup, ends its waits, and one that answers after
+			// the test closes its own partition.
+			var ending sync.Mutex
+			ended := false
+			t.Cleanup(func() {
+				ending.Lock()
+				ended = true
+				var late *activation
+				select {
+				case a := <-activated:
+					late = &a
+				default:
+				}
+				ending.Unlock()
+				switch {
+				case late == nil:
+				case late.err != nil:
+					t.Logf("A's activation answered after the test ended: %v", late.err)
+				default:
+					late.stop()
+				}
+			})
 			go func() {
-				stop, err := row.activate(ctx, conn, cfg)
-				activated <- activation{stop, err}
+				stop, seen, err := row.activate(ctx, conn, cfg)
+				ending.Lock()
+				closeOwn := ended && err == nil
+				if !ended {
+					activated <- activation{stop, seen, err}
+				}
+				ending.Unlock()
+				if closeOwn {
+					stop()
+				}
 			}()
-			testwait.Until(t, "A's open rebuild in the checkpoint", func() (*listenerwire.FanoutOpenRebuild, bool) {
+			headKey, err := native.ContextHeadKeySubject(o.c.SID, o.c.Ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c1Subject, err := native.ContextSubject(o.c.SID, o.c.Ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// followLanded is the sequence the follow's head landed at in ENVOY_NOTIFICATIONS, read at
+			// the stream's leader: followed lags the landing by a poll and a send.
+			followLanded := func() (uint64, bool) {
+				revision := r.lastOn(t, store.ContextRecordsStream, headKey)
+				for _, msg := range r.messagesOn(t, bus.Stream, c1Subject) {
+					if fanouttest.SourcedRevision(t, msg.Header) >= revision {
+						return msg.Sequence, true
+					}
+				}
+				return 0, false
+			}
+			endedEarly := func(a activation, what string) string {
 				checkpoint, ok := r.checkpoint(t, 1)
-				return checkpoint.OpenRebuild, ok && checkpoint.OpenRebuild != nil
+				boundary := a.seen
+				if boundary == 0 && ok {
+					boundary = checkpoint.SourceSeq
+				}
+				follow, landed := followLanded()
+				order := "the boundary passed before the follow landed"
+				if landed && follow <= boundary {
+					order = "the follow landed at or below the boundary, so the boundary did not pass early: the bucket's source was not held back"
+				}
+				var b strings.Builder
+				fmt.Fprintf(&b, "A's activation answered %v before %s: %s; A's boundary %d (Seen %d), its checkpoint %+v (present %t), c1's follow landed at %d (landed %t)",
+					a.err, what, order, boundary, a.seen, checkpoint, ok, follow, landed)
+				for _, record := range firstLogs.Records() {
+					if record.Level >= slog.LevelWarn {
+						fmt.Fprintf(&b, "\n%s:", record.Message)
+						record.Attrs(func(attr slog.Attr) bool {
+							fmt.Fprintf(&b, " %s=%v", attr.Key, attr.Value)
+							return true
+						})
+					}
+				}
+				return b.String()
+			}
+			// beforeTheEnd waits until holds holds, and fails the test at once where A's activation
+			// answers first, since nothing the activation has ended can make holds hold.
+			beforeTheEnd := func(what string, holds func() (string, bool)) {
+				t.Helper()
+				var answered *activation
+				testwait.Until(t, what, func() (string, bool) {
+					if len(activated) > 0 {
+						a := <-activated
+						answered = &a
+						return "the activation answered", true
+					}
+					return holds()
+				})
+				if answered != nil {
+					if answered.err == nil {
+						t.Cleanup(answered.stop)
+					}
+					t.Fatal(endedEarly(*answered, what))
+				}
+			}
+			beforeTheEnd("A's open rebuild in the checkpoint", func() (string, bool) {
+				checkpoint, ok := r.checkpoint(t, 1)
+				return fmt.Sprintf("%+v", checkpoint.OpenRebuild), ok && checkpoint.OpenRebuild != nil
 			})
 			point.requireSelected(t, &firstLogs, protocol.Position{StreamID: notifications, Seq: s1}, link.RestoredThrough)
 			var sources []uint64
@@ -117,15 +215,19 @@ func TestAnActivationCommitsEachSecondWhileItsBoundaryWaits(t *testing.T) {
 				src := r.publish(t, restoreTopic, bus.Stream)
 				sources = append(sources, src)
 				for range time.Second / scan.DefaultRetryEvery {
-					fake.AwaitArmedAt(t, "A's rebuild to wait on its clock", fake.Now().Add(scan.DefaultRetryEvery))
+					at := fake.Now().Add(scan.DefaultRetryEvery)
+					beforeTheEnd("A's rebuild to wait on its clock armed for "+at.Format(time.RFC3339Nano), func() (string, bool) {
+						armed := fake.Armed()
+						return fmt.Sprintf("%v, the fake at %v", armed, fake.Now()), slices.ContainsFunc(armed, at.Equal)
+					})
 					fake.Advance(scan.DefaultRetryEvery)
 				}
-				testwait.Until(t, fmt.Sprintf("a commit in second %d through the source at %d", second+1, src), func() (uint64, bool) {
+				beforeTheEnd(fmt.Sprintf("a commit in second %d through the source at %d", second+1, src), func() (string, bool) {
 					checkpoint, ok := r.checkpoint(t, 1)
-					return checkpoint.SourceSeq, ok && checkpoint.SourceStreamID == notifications && checkpoint.SourceSeq >= src
+					return fmt.Sprint(checkpoint.SourceSeq), ok && checkpoint.SourceStreamID == notifications && checkpoint.SourceSeq >= src
 				})
 			}
-			pauseHeadsSource(t, r, false)
+			o.heads.PauseSource(false)
 			<-followed
 			done := testwait.Until(t, "the activation to end once the follow has landed", func() (activation, bool) {
 				fake.Advance(time.Second)
@@ -189,7 +291,7 @@ func TestALostRegistrationThatLandsAgainGetsItsMarkerBeforeRebuildComplete(t *te
 	})
 
 	conn, proxy := r.rig.ConnectFanout(t, 0)
-	p, err := scan.ActivateRouted(ctx, conn, routedConfig(holderA, r.rig.KeepPinned(t, proxy.URL())), 1)
+	p, err := activateRouted(ctx, conn, routedConfig(holderA, r.rig.KeepPinned(t, proxy.URL())), 1)
 	if err != nil {
 		t.Fatalf("activate partition 1 after the restore: %v", err)
 	}
@@ -205,8 +307,9 @@ func TestALostRegistrationThatLandsAgainGetsItsMarkerBeforeRebuildComplete(t *te
 // The next owner of a partition whose rebuild has not passed its boundary keeps the boundary and
 // the owed markers the checkpoint stores, on the same replica or on another. Partition 1's owner
 // copies s1 and checkpoints it; ENVOY_MAILBOXES is snapshotted; the owner copies s2 and stops;
-// the stream is restored from the snapshot. Owner A activates, reads its boundary while it rebuilds
-// and commits it with its open rebuild, and stops before the boundary; then source n is stored.
+// the stream is restored from the snapshot. Owner A activates; in the first two rows it reads its
+// boundary before its first rebuild step, commits it with its open rebuild while it rebuilds, and
+// stops before the boundary; then source n is stored.
 // The partition's next owner, A again after a restart or B after a takeover, rebuilds to the stored
 // boundary: the mailbox holds the stream_replaced marker and the copy of s2 once each, then
 // rebuild_complete once, and n's copy only after it. In the last row A takes no commit step: it
@@ -265,7 +368,13 @@ func TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers(t *testing.T) {
 					native.MarkerRegistration, copyAt(notifications, s1),
 					"gap "+native.GapKindStreamReplaced, copyAt(notifications, s2), native.MarkerRegistration, native.MarkerRebuildComplete)
 			} else {
-				testwait.Until(t, "A's open rebuild to name its boundary in the checkpoint", func() (*listenerwire.FanoutOpenRebuild, bool) {
+				// The boundary read beside the steps waits for A's own sync record to land, so the
+				// steps can reach the stream's tail first and end the rebuild in the step that takes
+				// the boundary. Read first, the boundary leaves steps to take after a commit.
+				if err := first.AwaitRebuildBoundary(ctx); err != nil {
+					t.Fatalf("A's boundary read: %v", err)
+				}
+				open := testwait.Until(t, "A's open rebuild to name its boundary in the checkpoint", func() (*listenerwire.FanoutOpenRebuild, bool) {
 					done, err := first.RebuildStep(ctx)
 					if err != nil && !errors.Is(err, store.ErrUndecided) {
 						t.Fatalf("a step of A's rebuild: %v", err)
@@ -279,6 +388,7 @@ func TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers(t *testing.T) {
 					checkpoint, ok := r.checkpoint(t, 1)
 					return checkpoint.OpenRebuild, ok && checkpoint.OpenRebuild != nil && checkpoint.OpenRebuild.Through != nil
 				})
+				r.requireBoundaryPastSync(t, "A", *open.Through)
 			}
 			n := r.publish(t, restoreTopic, bus.Stream)
 			stop()
@@ -290,7 +400,7 @@ func TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers(t *testing.T) {
 			}
 
 			conn, proxy := r.rig.ConnectFanout(t, row.member)
-			next, err := scan.ActivateRouted(ctx, conn, routedConfig(row.holder, r.rig.KeepPinned(t, proxy.URL())), 1)
+			next, err := activateRouted(ctx, conn, routedConfig(row.holder, r.rig.KeepPinned(t, proxy.URL())), 1)
 			if err != nil {
 				t.Fatalf("activate partition 1 as %s after A stopped: %v", row.holder, err)
 			}
@@ -410,16 +520,98 @@ func TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile(t *t
 		native.MarkerRegistration, native.MarkerRegistration, native.MarkerRebuildComplete)
 }
 
-func pauseHeadsSource(t *testing.T, r *restoreRig, paused bool) {
-	t.Helper()
-	body := []byte(`{}`)
-	if paused {
-		body = []byte(`{"pause_until":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano) + `"}`)
-	}
-	msg, err := r.ops.Leader(store.ContextRecordsStream).Conn.RequestWithContext(testnats.Context(t),
-		"$JS.API.CONSUMER.PAUSE."+store.ContextRecordsStream+"."+store.ContextHeadsConsumer(1), body)
-	if err != nil || strings.Contains(string(msg.Data), `"error"`) {
-		t.Fatalf("pause the bucket's source (%t): %v, %+v", paused, err, msg)
+// A restore boundary passes only once every head value the bucket held has landed, however the
+// read of the newest head key is answered. Partition 1's owner registers context c1, copies s1,
+// checkpoints it and stops; the bucket's source is paused and c1 follows another topic, whose head
+// waits in the bucket above the newest head read so far; ENVOY_MAILBOXES is restored. Owner A
+// activates through a proxy that answers each read of the newest head key, in one row "no message"
+// while the stream lists head keys, as a leader that cannot load it answers, and in the other the
+// older head read before the follow, as a leader that lost its quorum answers from an older prefix.
+// A's rebuild does not pass its boundary before its boundary read holds it: the read decides
+// nothing, or the owner puts its sync record, which cannot land while the source is paused. Once
+// the proxy answers the reads and the source resumes, A passes its boundary at or past the follow.
+func TestARebuildBoundaryDoesNotPassAnUnprovedNewestHead(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		stale bool
+	}{
+		{"a listed head answers no message", false},
+		{"an older head answers while a newer head waits", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := startRestoreRig(t)
+			o := confirmingOwnerIn(t, r.world)
+			ctx := testnats.Context(t)
+			o.decideThrough(t, o.c.Register(restoreTopic))
+			s1 := r.publish(t, restoreTopic, bus.Stream)
+			o.decide(t, s1)
+			if err := o.owner.CommitStep(ctx); err != nil {
+				t.Fatal(err)
+			}
+			o.owner.Close()
+			conn, proxy := r.rig.ConnectFanout(t, 0)
+			recorded := proxy.RecordAnswers(fanouttest.MessageGet(store.ContextRecordsStream), lastBySubject(headKeysFilter))
+			old, err := (&bus.Client{Conn: conn}).LastBySubject(ctx, store.ContextRecordsStream, headKeysFilter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answers := recorded.Answers()
+			if len(answers) != 1 {
+				t.Fatalf("the newest-head read recorded %d answers; want one", len(answers))
+			}
+			o.heads.PauseSource(true)
+			followed := make(chan uint64, 1)
+			go func() { followed <- o.c.Follow("notifications.team.beta") }()
+			key, err := native.ContextHeadKeySubject(o.c.SID, o.c.Ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			testwait.Until(t, "the newer head to wait in the bucket", func() (uint64, bool) {
+				last := r.lastOn(t, store.ContextRecordsStream, key)
+				return last, last > old.Sequence
+			})
+			r.restore(t, native.MailboxStream, r.snapshot(t, native.MailboxStream), "mailboxes-restored", "restore-head-read")
+			var replaced *testnats.ReplacedAnswers
+			if row.stale {
+				replaced = proxy.StaleAnswers(fanouttest.MessageGet(store.ContextRecordsStream), lastBySubject(headKeysFilter), testnats.UntilReleased, answers[0])
+			} else {
+				replaced = proxy.NoMessageAnswers(t, fanouttest.MessageGet(store.ContextRecordsStream), lastBySubject(headKeysFilter), testnats.UntilReleased)
+			}
+			defer replaced.Release()
+			syncs := proxy.RecordPublishes(native.ContextSyncKeySubject)
+			var logs logtest.Recorder
+			cfg := routedConfig(holderA, r.rig.KeepPinned(t, proxy.URL()))
+			cfg.Logger = slog.New(&logs)
+			p, _ := activateWith(t, conn, cfg, holderA)
+			testwait.Until(t, "the boundary read to hold the rebuild", func() (bool, bool) {
+				done, err := p.RebuildStep(ctx)
+				if done {
+					t.Fatal("the rebuild passed its boundary before the newer head landed")
+				}
+				if err != nil && !errors.Is(err, store.ErrUndecided) {
+					t.Fatal(err)
+				}
+				held := len(syncs.Publishes()) > 0
+				for _, record := range logs.Records() {
+					held = held || record.Message == "the owner could not read its restore boundary yet; it reads it again"
+				}
+				return held, held && errors.Is(err, store.ErrUndecided)
+			})
+			testwait.Receive(t, "the newest-head answer to be replaced", replaced.Replaced())
+			replaced.Release()
+			o.heads.PauseSource(false)
+			follow := testwait.Receive(t, "the newer head to land", followed)
+			testwait.Until(t, "the rebuild to finish once the head can be read and has landed", func() (bool, bool) {
+				done, err := p.RebuildStep(ctx)
+				if err != nil && !errors.Is(err, store.ErrUndecided) {
+					t.Fatal(err)
+				}
+				return done, done
+			})
+			if p.Seen() < follow {
+				t.Fatalf("the rebuild ended through %d before the newer head at %d", p.Seen(), follow)
+			}
+		})
 	}
 }
 
@@ -537,12 +729,6 @@ func TestARefusedSyncPutHoldsOnlyTheBoundaryWhoseWaitSurvivesATakeover(t *testin
 	}
 }
 
-func activateStepwise(t *testing.T, r *restoreRig, holder string, member int) (*scan.Partition, func()) {
-	t.Helper()
-	conn, proxy := r.rig.ConnectFanout(t, member)
-	return activateWith(t, conn, routedConfig(holder, r.rig.KeepPinned(t, proxy.URL())), holder)
-}
-
 func activateRefusingSync(t *testing.T, r *restoreRig, fake *clocktest.Fake, holder string, member int, logger *slog.Logger) (*scan.Partition, *metrics.Registry, *testnats.Withheld, func()) {
 	t.Helper()
 	conn, proxy := r.rig.ConnectFanout(t, member)
@@ -563,25 +749,42 @@ func activateRefusingSync(t *testing.T, r *restoreRig, fake *clocktest.Fake, hol
 func activateWith(t *testing.T, conn *nats.Conn, cfg scan.Config, holder string) (*scan.Partition, func()) {
 	t.Helper()
 	ctx := testnats.Context(t)
-	a, err := scan.ContendRouted(ctx, conn, cfg, 1)
-	if err != nil {
-		t.Fatalf("contend for partition 1 as %s: %v", holder, err)
-	}
-	stop := sync.OnceFunc(a.Close)
-	t.Cleanup(stop)
-	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence, a.InstallControlFence} {
-		if err := step(ctx); err != nil {
+	for {
+		a, err := scan.ContendRouted(ctx, conn, cfg, 1)
+		if fanouttest.ContendsAgain(ctx, err) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("contend for partition 1 as %s: %v", holder, err)
+		}
+		stop := sync.OnceFunc(a.Close)
+		t.Cleanup(stop)
+		for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence, a.InstallControlFence} {
+			if err = step(ctx); err != nil {
+				break
+			}
+		}
+		if fanouttest.ContendsAgain(ctx, err) {
+			stop()
+			continue
+		}
+		if err != nil {
 			t.Fatalf("an acquisition step of partition 1 as %s: %v", holder, err)
 		}
+		p, err := a.Activate(ctx)
+		if err != nil {
+			t.Fatalf("activate partition 1 as %s: %v", holder, err)
+		}
+		err = p.Start(ctx)
+		if fanouttest.ContendsAgain(ctx, err) {
+			stop()
+			continue
+		}
+		if err != nil {
+			t.Fatalf("start partition 1's owner as %s: %v", holder, err)
+		}
+		return p, stop
 	}
-	p, err := a.Activate(ctx)
-	if err != nil {
-		t.Fatalf("activate partition 1 as %s: %v", holder, err)
-	}
-	if err := p.Start(ctx); err != nil {
-		t.Fatalf("start partition 1's owner as %s: %v", holder, err)
-	}
-	return p, stop
 }
 
 func stepWithin(t *testing.T, p *scan.Partition) (bool, error) {
@@ -644,6 +847,26 @@ func (r *restoreRig) lastSeq(t *testing.T, stream string) uint64 {
 		t.Fatalf("read %s at its leader: %v", stream, err)
 	}
 	return status.LastSequence
+}
+
+// These fixtures have one boundary reader, so the sync subject identifies its write bound.
+func (r *restoreRig) syncRecord(t *testing.T, who string) uint64 {
+	t.Helper()
+	msg, err := r.ops.Leader(bus.Stream).LastBySubject(testnats.Context(t), bus.Stream, native.ContextSyncSubject)
+	switch {
+	case errors.Is(err, bus.ErrNoMessage):
+		t.Fatalf("%s's boundary read put no sync record: %s holds no message on %s", who, bus.Stream, native.ContextSyncSubject)
+	case err != nil:
+		t.Fatalf("read the newest message on %s in %s: %v", native.ContextSyncSubject, bus.Stream, err)
+	}
+	return msg.Sequence
+}
+
+func (r *restoreRig) requireBoundaryPastSync(t *testing.T, who string, through uint64) {
+	t.Helper()
+	if synced := r.syncRecord(t, who); through < synced {
+		t.Fatalf("%s's stored boundary %d lies below its own sync record at %d: the boundary was read before that record landed", who, through, synced)
+	}
 }
 
 // An owner that lags behind ENVOY_NOTIFICATIONS' tail when a restore comes copies every source up
@@ -1099,7 +1322,7 @@ func TestAnOwnerWithoutARebuildRefusesABoundaryWait(t *testing.T) {
 	r := startRestoreRig(t)
 	fanouttest.ContextHeads(t, r.ops)
 	conn, proxy := r.rig.ConnectFanout(t, 0)
-	owner, err := router.ActivateOwner(ctx, conn, router.Config{Config: routedConfig(holderA, r.rig.KeepPinned(t, proxy.URL()))}, 1)
+	owner, err := activateOwner(ctx, conn, router.Config{Config: routedConfig(holderA, r.rig.KeepPinned(t, proxy.URL()))}, 1)
 	if err != nil {
 		t.Fatalf("activate the routed owner: %v", err)
 	}
@@ -1359,7 +1582,8 @@ func TestAPartitionCloseAndDrainStopTheBoundaryRead(t *testing.T) {
 		conn, proxy := r.rig.ConnectFanout(t, 0)
 		registry := metrics.New()
 		cfg := routedConfig(holderA, r.rig.KeepPinned(t, proxy.URL()))
-		cfg.Clock = clocktest.New(time.Now())
+		fake := clocktest.New(time.Now())
+		cfg.Clock = fake
 		cfg.LandingWait = registry.NewFixedGauge("envoy_fanout_landing_wait_seconds", "The rig's landing waits.",
 			metrics.Label{Name: "partition", Values: []string{"0", "1"}},
 			metrics.Label{Name: "wait", Values: []string{scan.LandingWaitStart, scan.LandingWaitBoundary}})
@@ -1383,9 +1607,19 @@ func TestAPartitionCloseAndDrainStopTheBoundaryRead(t *testing.T) {
 			t.Fatalf("cancelling AwaitRebuildBoundary stopped partition owner: %v", err)
 		}
 
+		syncs := len(r.messagesOn(t, bus.Stream, native.ContextSyncSubject))
 		next := make(chan error, 1)
 		go func() { next <- a.AwaitRebuildBoundary(ctx) }()
 		held.Release()
+		// The read checks the landing of its sync record again only a landing poll later on fake.
+		// Moved before that record lands, the check misses it and reads bus.Stream's information
+		// again, which the count below takes for a read made again.
+		testwait.Until(t, "A's sync record to land in "+bus.Stream, func() (int, bool) {
+			n := len(r.messagesOn(t, bus.Stream, native.ContextSyncSubject))
+			return n, n > syncs
+		})
+		fake.AwaitArmedAt(t, "the boundary read's next landing poll", fake.Now().Add(store.HeadLandingPoll))
+		fake.Advance(store.HeadLandingPoll)
 		if err := testwait.Receive(t, "the next caller to receive the surviving partition boundary", next); err != nil {
 			t.Fatalf("next AwaitRebuildBoundary after caller cancel: %v", err)
 		}

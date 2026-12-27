@@ -423,7 +423,9 @@ func (w *world) activate(t *testing.T, partition uint32, adjust func(*scan.Confi
 	if adjust != nil {
 		adjust(&cfg)
 	}
-	p, err := scan.Activate(testwait.Context(t), conn, cfg, partition)
+	p, err := fanouttest.Activate(testwait.Context(t), func(ctx context.Context) (*scan.Partition, error) {
+		return scan.Activate(ctx, conn, cfg, partition)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

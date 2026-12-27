@@ -1,0 +1,20 @@
+Control fence-write-not-contended-again of the fan-out tests' activation retry
+(fanouttest.ContendsAgain): an acquisition whose fence write gets no answer within its wait is not
+attempted again, so its activation fails, where the arm contends again.
+It must fail TestAnActivationWhoseFirstMailboxFenceWriteIsAnsweredLateActivatesAtItsNextAttempt at its
+activation; TestAnActivationWhoseFirstReaderResetIsAnsweredLateActivatesAtItsNextAttempt still passes:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnActivationWhoseFirstMailboxFenceWriteIsAnsweredLateActivatesAtItsNextAttempt$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnActivationWhoseFirstReaderResetIsAnsweredLateActivatesAtItsNextAttempt$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/fanouttest/takeover.go
++++ b/packages/envoy/internal/fanout/fanouttest/takeover.go
+@@ -50,7 +50,8 @@
+ 	fence := strings.TrimPrefix(text, store.ErrCopyFenceStored.Error()+": ")
+ 	if strings.HasPrefix(fence, "store: install partition ") &&
+ 		errors.Is(err, store.ErrFenceWriteFailed) && errors.Is(err, bus.ErrUnacknowledged) {
+-		return true
++		// Control fence-write-not-contended-again: a fence write with no answer fails the activation.
++		return false
+ 	}
+ 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+ 		errs := joined.Unwrap()

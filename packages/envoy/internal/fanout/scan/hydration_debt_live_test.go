@@ -26,7 +26,7 @@ func hydrationOwner(t *testing.T, w *world, holder, unavailable string) (*scan.P
 	}
 	cfg := w.config(holder)
 	cfg.Authority.PassEvery, cfg.FenceRefreshEvery = time.Hour, time.Hour
-	owner, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 0)
+	owner, err := activatePartition(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

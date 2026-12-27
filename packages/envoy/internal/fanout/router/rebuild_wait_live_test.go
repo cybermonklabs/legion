@@ -47,7 +47,7 @@ func TestARoutedRebuildReadThatReturnsNoMessageIsReadAgainEachRetryInterval(t *t
 	var b *router.Owner
 	go func() {
 		var err error
-		b, err = router.ActivateOwner(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 1)
+		b, err = activateOwner(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 1)
 		activated <- err
 	}()
 	ended := func() bool { return len(activated) > 0 }

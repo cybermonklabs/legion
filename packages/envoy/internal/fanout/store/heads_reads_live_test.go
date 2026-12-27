@@ -34,6 +34,10 @@ import (
 // answer a test replaces at the proxy with a stale server's.
 const recordsInfo = "$JS.API.STREAM.INFO." + store.ContextRecordsStream
 
+// headKeysFilter is store's filter of every head key of envoy_context_records, under which it reads
+// the newest head key.
+const headKeysFilter = "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + ".*.*"
+
 // keyReads is the head-record adapter of epoch 1 on client, a connection as fan-out's storage user
 // through proxy, whose alerts logs keeps, and the writer of the contexts it reads.
 type keyReads struct {
@@ -366,7 +370,6 @@ type headLanding struct {
 	owner  *store.Owner
 	proxy  *testnats.Proxy
 	heads  *fanouttest.Heads
-	epoch  uint64
 	bucket jetstream.KeyValue
 }
 
@@ -383,7 +386,7 @@ func headLandingOn(t *testing.T, w *world, proxy *testnats.Proxy) *headLanding {
 	cfg := config(1, holderA)
 	cfg.Pinned = w.rig.KeepPinned(t, proxy.URL())
 	owner, _, _ := w.acquire(t, 0, cfg)
-	return &headLanding{w: w, owner: owner, proxy: proxy, heads: heads, epoch: 1, bucket: w.bucket(t, native.ContextRecordsBucket)}
+	return &headLanding{w: w, owner: owner, proxy: proxy, heads: heads, bucket: w.bucket(t, native.ContextRecordsBucket)}
 }
 
 // create stores the creation record of sid's context ctx's head key, and answers its revision.
@@ -402,21 +405,6 @@ func (l *headLanding) create(t *testing.T, sid, ctx string) uint64 {
 		t.Fatalf("create the head key %s: %v", key, err)
 	}
 	return revision
-}
-
-// pauseSource pauses the bucket's source of the epoch attached last, as a source that falls behind
-// stores nothing, or resumes it, as the operator of the bucket's account.
-func (l *headLanding) pauseSource(t *testing.T, paused bool) {
-	t.Helper()
-	body := []byte(`{}`)
-	if paused {
-		body = []byte(`{"pause_until":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano) + `"}`)
-	}
-	msg, err := l.w.ops.Leader(store.ContextRecordsStream).Conn.RequestWithContext(testnats.Context(t),
-		"$JS.API.CONSUMER.PAUSE."+store.ContextRecordsStream+"."+store.ContextHeadsConsumer(l.epoch), body)
-	if err != nil || strings.Contains(string(msg.Data), `"error"`) {
-		t.Fatalf("pause the bucket's source (%t): %v, %s", paused, err, msgData(msg))
-	}
 }
 
 // recordBucketRestore writes into the bucket stream's metadata the recovery record of a restore of
@@ -444,13 +432,6 @@ func (l *headLanding) recordBucketRestore(t *testing.T, restoredThrough, epoch u
 	if _, err := js.UpdateStream(testnats.Context(t), config); err != nil {
 		t.Fatalf("record the bucket's restore: %v", err)
 	}
-}
-
-func msgData(msg *natsgo.Msg) string {
-	if msg == nil {
-		return ""
-	}
-	return string(msg.Data)
 }
 
 // sourced waits until the newest record of notifications.envoy.context.> in ENVOY_NOTIFICATIONS
@@ -498,7 +479,7 @@ func waiting(t *testing.T, done <-chan error, what string) {
 }
 
 // syncPutBound bounds a wait for the owner's put of h.sync and for its put again after a refusal:
-// the owner puts it at its first read that finds no counted record, and again headLandingPoll
+// the owner puts it at its first read that finds no counted record, and again store.HeadLandingPoll
 // (100 ms) after a refusal, each answered within its acknowledgement wait, the JetStream handle's
 // five seconds. Fifteen seconds holds either with a margin, so a build that puts no sync, or never
 // puts it again, fails at once rather than at the test's give-up.
@@ -602,6 +583,96 @@ func TestTheHeadReadsAreEveryHeadKeyOfTheOwnersPartition(t *testing.T) {
 	}
 }
 
+// A start's read of every head key takes a "no message" answer to its read of the newest head key
+// as no head only where the bucket stream's leader lists no head key, and its start wait passes
+// only once the head values it read have landed. Partition 1's owner reads through a proxy; its
+// context registers, the bucket's source is paused and the context follows another topic, whose
+// head waits in the bucket. In the first row the proxy answers each read of the newest head key "no
+// message" while the stream lists head keys, as a leader that cannot load it answers, and the
+// start's read decides nothing (store.ErrUndecided over bus.ErrUnreadableSubject). The second row,
+// a guard, answers that read with the older head read before the follow, as a leader that lost its
+// quorum answers from an older prefix: the start's wait takes its revision from each head key's own
+// read, so a stale newest head does not move it, and the start waits for the follow. Once the proxy
+// answers the reads and the source resumes, the start reads the follow and its wait ends.
+func TestAStartReadDoesNotPassAnUnprovedNewestHead(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		stale bool
+	}{
+		{"a listed head answers no message", false},
+		{"an older head answers while a newer head waits", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := startWorld(t)
+			heads := fanouttest.ContextHeads(t, w.ops)
+			conn, proxy := w.rig.ConnectFanout(t, 0)
+			owner, err := store.Acquire(testnats.Context(t), conn, config(1, holderA))
+			if err != nil {
+				t.Fatalf("acquire partition 1: %v", err)
+			}
+			ctx := testnats.Context(t)
+			c := heads.Context(sessionOf(t, "ses_start_read", 1, readerPartitions), testScope.Scope, testScope.ReadOnly, testScope.Projects...)
+			c.Register(backfillTopic)
+			recorded := proxy.RecordAnswers(fanouttest.MessageGet(store.ContextRecordsStream), lastBySubject(headKeysFilter))
+			old, err := (&bus.Client{Conn: conn}).LastBySubject(ctx, store.ContextRecordsStream, headKeysFilter)
+			if err != nil {
+				t.Fatalf("read the newest head key: %v", err)
+			}
+			answers := recorded.Answers()
+			if len(answers) != 1 {
+				t.Fatalf("the newest-head read recorded %d answers; want one", len(answers))
+			}
+			heads.PauseSource(true)
+			followed := make(chan uint64, 1)
+			go func() { followed <- c.Follow(otherTopic) }()
+			key, err := native.ContextHeadKeySubject(c.SID, c.Ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			follow := testwait.Until(t, "the follow to wait in the bucket", func() (uint64, bool) {
+				last := fanouttest.LastOn(t, w.ops.Leader(store.ContextRecordsStream), store.ContextRecordsStream, key).Sequence
+				return last, last > old.Sequence
+			})
+			var replaced *testnats.ReplacedAnswers
+			if row.stale {
+				replaced = proxy.StaleAnswers(fanouttest.MessageGet(store.ContextRecordsStream), lastBySubject(headKeysFilter), testnats.UntilReleased, answers[0])
+			} else {
+				replaced = proxy.NoMessageAnswers(t, fanouttest.MessageGet(store.ContextRecordsStream), lastBySubject(headKeysFilter), testnats.UntilReleased)
+			}
+			defer replaced.Release()
+			start, err := owner.ReadStartHeads(ctx, readerPartitions)
+			switch {
+			case !row.stale && (!errors.Is(err, store.ErrUndecided) || !errors.Is(err, bus.ErrUnreadableSubject)):
+				t.Fatalf("the start's read while its read of the newest head key answered no message and the stream listed the follow at %d = %+v, %v; want store.ErrUndecided over bus.ErrUnreadableSubject", follow, start, err)
+			case row.stale && err != nil:
+				t.Fatalf("the start's read while its read of the newest head key answered the older head at %d: %v", old.Sequence, err)
+			case row.stale:
+				if err := start.Landed(ctx); !errors.Is(err, store.ErrUndecided) {
+					t.Fatalf("the start's wait while its read of the newest head key answered the older head at %d and the follow at %d waited = %v; want store.ErrUndecided", old.Sequence, follow, err)
+				}
+			}
+			testwait.Receive(t, "the proxy to answer the read of the newest head key as the row answers it", replaced.Replaced())
+			replaced.Release()
+			start, err = owner.ReadStartHeads(ctx, readerPartitions)
+			if err != nil || len(start.Keys) != 1 || start.Keys[0].Revision != follow {
+				t.Fatalf("the start's read once its reads are answered = %+v, %v; want the head key at the follow's revision %d", start, err, follow)
+			}
+			if err := start.Landed(ctx); !errors.Is(err, store.ErrUndecided) {
+				t.Fatalf("the start's wait while the follow at %d waited in the bucket = %v; want store.ErrUndecided", follow, err)
+			}
+			heads.PauseSource(false)
+			testwait.Receive(t, "the follow to land", followed)
+			testwait.Until(t, "the start's wait to end once the follow has landed", func() (error, bool) {
+				err := start.Landed(ctx)
+				if err != nil && !errors.Is(err, store.ErrUndecided) {
+					t.Fatalf("the start's wait: %v", err)
+				}
+				return err, err == nil
+			})
+		})
+	}
+}
+
 // An owner copies nothing until each head value its reads found has landed in
 // ENVOY_NOTIFICATIONS: a value at or below the bucket's restored_through has; a value above it has
 // once the newest record of notifications.envoy.context.> of a counted epoch names its revision or a
@@ -627,14 +698,14 @@ func TestAHeadValueLandsOnlyByTheLandingRule(t *testing.T) {
 		l := newHeadLanding(t)
 		syncs := l.proxy.RecordPublishes(native.ContextSyncKeySubject)
 		l.sourced(t, l.create(t, "ses_landing_a", ctxN(1)))
-		l.pauseSource(t, true)
+		l.heads.PauseSource(true)
 		revision := l.create(t, "ses_landing_b", ctxN(2))
 		done := l.await(t, []store.HeadKey{{Session: "ses_landing_b", Context: ctxN(2), Revision: revision}})
 		waiting(t, done, "the source holds the value back behind a counted record of a lower revision")
 		if n := len(syncs.Publishes()); n != 0 {
 			t.Fatalf("the owner put %d sync records while a counted record names a lower revision; want none", n)
 		}
-		l.pauseSource(t, false)
+		l.heads.PauseSource(false)
 		if err := testwait.Receive(t, "the landing once the source resumes", done); err != nil {
 			t.Fatalf("the landing once the source resumes answered %v", err)
 		}
@@ -645,7 +716,7 @@ func TestAHeadValueLandsOnlyByTheLandingRule(t *testing.T) {
 	t.Run("a value at or below restored_through", func(t *testing.T) {
 		l := newHeadLanding(t)
 		syncs := l.proxy.RecordPublishes(native.ContextSyncKeySubject)
-		l.pauseSource(t, true)
+		l.heads.PauseSource(true)
 		revision := l.create(t, "ses_landing_b", ctxN(2))
 		l.recordBucketRestore(t, revision, 1)
 		if err := testwait.Receive(t, "the landing of a restored value", l.await(t, []store.HeadKey{{Session: "ses_landing_b", Context: ctxN(2), Revision: revision}})); err != nil {
@@ -666,11 +737,10 @@ func TestAHeadValueLandsOnlyByTheLandingRule(t *testing.T) {
 		l.recordBucketRestore(t, revision-1, 2)
 		l.heads.DetachEpoch()
 		l.heads.AttachNextEpochAfterBucket()
-		l.epoch = 2
-		l.pauseSource(t, true)
+		l.heads.PauseSource(true)
 		done := l.await(t, []store.HeadKey{{Session: "ses_landing_b", Context: ctxN(2), Revision: revision}})
 		waiting(t, done, "only an earlier epoch's record names a revision at or above the value's")
-		l.pauseSource(t, false)
+		l.heads.PauseSource(false)
 		if err := testwait.Receive(t, "the landing once epoch 2's source stores the sync", done); err != nil {
 			t.Fatalf("the landing once epoch 2's source stores the sync answered %v", err)
 		}
@@ -680,12 +750,12 @@ func TestAHeadValueLandsOnlyByTheLandingRule(t *testing.T) {
 		l := newHeadLanding(t)
 		syncs := l.proxy.RecordPublishes(native.ContextSyncKeySubject)
 		lost := l.proxy.LoseAnswers(native.ContextSyncKeySubject, "", 1, 0)
-		l.pauseSource(t, true)
+		l.heads.PauseSource(true)
 		revision := l.create(t, "ses_landing_b", ctxN(2))
 		done := l.await(t, []store.HeadKey{{Session: "ses_landing_b", Context: ctxN(2), Revision: revision}})
 		untilSyncBound(t, "the proxy's drop of the sync record's acknowledgement", func() bool { return closed(lost.Lost()) })
 		waiting(t, done, "the source holds back the value and the sync")
-		l.pauseSource(t, false)
+		l.heads.PauseSource(false)
 		if err := testwait.Receive(t, "the landing once the sync is stored", done); err != nil {
 			t.Fatalf("the landing once the sync is stored answered %v", err)
 		}
@@ -698,13 +768,13 @@ func TestAHeadValueLandsOnlyByTheLandingRule(t *testing.T) {
 		l := newHeadLanding(t)
 		syncs := l.proxy.RecordPublishes(native.ContextSyncKeySubject)
 		refused := l.proxy.RefuseRequests(native.ContextSyncKeySubject, "")
-		l.pauseSource(t, true)
+		l.heads.PauseSource(true)
 		revision := l.create(t, "ses_landing_b", ctxN(2))
 		done := l.await(t, []store.HeadKey{{Session: "ses_landing_b", Context: ctxN(2), Revision: revision}})
 		untilSyncBound(t, "the refusal of the first sync", func() bool { return closed(refused.Replaced()) })
 		refused.Release()
 		untilSyncBound(t, "the sync put again after its refusal", func() bool { return len(syncs.Publishes()) >= 2 })
-		l.pauseSource(t, false)
+		l.heads.PauseSource(false)
 		if err := testwait.Receive(t, "the landing once the sync is stored", done); err != nil {
 			t.Fatalf("the landing once the sync is stored answered %v", err)
 		}
@@ -747,7 +817,7 @@ func TestAHeadOfAnEpochTheRuleDoesNotGiveHoldsItsSessionAlone(t *testing.T) {
 	ctx := testnats.Context(t)
 	heads := fanouttest.ContextHeads(t, w.ops)
 	conn, proxy := w.rig.ConnectFanout(t, 0)
-	owner, err := scan.ActivateRouted(ctx, conn, routedConfig(holderA, w.rig.KeepPinned(t, proxy.URL())), 1)
+	owner, err := activateRouted(ctx, conn, routedConfig(holderA, w.rig.KeepPinned(t, proxy.URL())), 1)
 	if err != nil {
 		t.Fatalf("activate the owner of partition 1: %v", err)
 	}
@@ -848,7 +918,7 @@ func TestAHeldUnreadValueLeavesNoHoldOnceItsHeadResolves(t *testing.T) {
 			activate := func(opts ...natsgo.Option) *scan.Partition {
 				t.Helper()
 				conn, proxy := w.rig.ConnectFanout(t, 0, opts...)
-				owner, err := scan.ActivateRouted(ctx, conn, routedConfig(holderA, w.rig.KeepPinned(t, proxy.URL())), 1)
+				owner, err := activateRouted(ctx, conn, routedConfig(holderA, w.rig.KeepPinned(t, proxy.URL())), 1)
 				if err != nil {
 					t.Fatalf("activate the owner of partition 1: %v", err)
 				}

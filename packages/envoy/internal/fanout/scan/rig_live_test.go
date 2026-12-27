@@ -209,12 +209,18 @@ func (r *replica) drain(t *testing.T) {
 	})
 }
 
+func activatePartition(ctx context.Context, conn *natsgo.Conn, cfg scan.Config, partition uint32) (*scan.Partition, error) {
+	return fanouttest.Activate(ctx, func(ctx context.Context) (*scan.Partition, error) {
+		return scan.Activate(ctx, conn, cfg, partition)
+	})
+}
+
 // startPartition activates partition of cfg on a connection of its own through member and runs
 // it until the test ends, and returns it.
 func (w *world) startPartition(t *testing.T, member int, cfg scan.Config, partition uint32) *scan.Partition {
 	t.Helper()
 	conn, proxy := w.rig.ConnectFanout(t, member)
-	p, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), partition)
+	p, err := activatePartition(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), partition)
 	if err != nil {
 		t.Fatalf("activate partition %d as %s: %v", partition, cfg.Holder, err)
 	}

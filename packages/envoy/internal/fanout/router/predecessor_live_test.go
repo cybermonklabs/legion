@@ -39,14 +39,14 @@ func (w *world) mailboxRouter(t *testing.T, member int, holder string, ttl time.
 	cfg.CheckpointEvery, cfg.FenceRefreshEvery = time.Second, time.Hour
 	conn, proxy := w.rig.ConnectFanout(t, member, reconnecting()...)
 	proxy.SetLatency(90 * time.Millisecond)
-	owner, err := router.ActivateOwner(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 1)
+	owner, err := activateOwner(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	run := start(t, holder+"'s mailbox owner", conn, owner.Drain, owner.Run)
 	routerConn, routeProxy := w.rig.ConnectFanout(t, (member+1)%3)
 	routeProxy.SetLatency(90 * time.Millisecond)
-	r, err := router.ActivateRouter(testnats.Context(t), routerConn, cfg)
+	r, err := activateRouter(testnats.Context(t), routerConn, cfg)
 	if err != nil {
 		owner.Close()
 		t.Fatal(err)

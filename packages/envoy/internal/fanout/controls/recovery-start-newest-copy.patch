@@ -4,6 +4,12 @@ It must fail the point-start, fallback and out-of-order walk rows:
   go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAMailboxRestoreStartsAtItsNewestQualifyingRecoveryPoint$' ./internal/fanout/store/
   go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestARestoreBeforeEveryRecoveryPointWarnsAndStartsAtTheRetentionFloor$' ./internal/fanout/store/
   go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestTheMailboxWalkKeepsOutOfOrderCopiesBelowTheNewestCopy$' ./internal/fanout/store/
+It must fail each in-place rebuild that requires the point stored at the source its owner committed
+before the snapshot, at its check of the selected point, since the start this control takes names no
+recovery point:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARebuildAfterAMailboxRestoreDecidesALaneSourceOnItsRawHeaderBlock$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARebuiltCopyStoredAgainUnderANonceSettlesPastTheRebuildInPlace$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/point_recovery.go
 +++ b/packages/envoy/internal/fanout/store/point_recovery.go

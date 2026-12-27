@@ -720,7 +720,9 @@ func (w *world) startArm(fake *clocktest.Fake) *armRun {
 	var closes []func()
 	if w.arm == "scan" {
 		conn := w.hub.Connect(w.t, w.hub.Fanout)
-		p, err := scan.Activate(w.ctx(), conn, cfg, 0)
+		p, err := fanouttest.Activate(w.ctx(), func(ctx context.Context) (*scan.Partition, error) {
+			return scan.Activate(ctx, conn, cfg, 0)
+		})
 		if err != nil {
 			w.t.Fatal(err)
 		}
@@ -728,12 +730,16 @@ func (w *world) startArm(fake *clocktest.Fake) *armRun {
 	} else {
 		rcfg := router.Config{Config: cfg}
 		ownerConn := w.hub.Connect(w.t, w.hub.Fanout)
-		o, err := router.ActivateOwner(w.ctx(), ownerConn, rcfg, 0)
+		o, err := fanouttest.Activate(w.ctx(), func(ctx context.Context) (*router.Owner, error) {
+			return router.ActivateOwner(ctx, ownerConn, rcfg, 0)
+		})
 		if err != nil {
 			w.t.Fatal(err)
 		}
 		routerConn := w.hub.Connect(w.t, w.hub.Fanout)
-		r, err := router.ActivateRouter(w.ctx(), routerConn, rcfg)
+		r, err := fanouttest.Activate(w.ctx(), func(ctx context.Context) (*router.Router, error) {
+			return router.ActivateRouter(ctx, routerConn, rcfg)
+		})
 		if err != nil {
 			o.Close()
 			w.t.Fatal(err)

@@ -50,7 +50,7 @@ func TestARebuildReadThatReturnsNoMessageIsReadAgainEachRetryInterval(t *testing
 	var b *scan.Partition
 	go func() {
 		var err error
-		b, err = scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 0)
+		b, err = activatePartition(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 0)
 		activated <- err
 	}()
 	ended := func() bool { return len(activated) > 0 }

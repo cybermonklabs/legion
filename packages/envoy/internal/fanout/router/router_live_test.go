@@ -372,7 +372,7 @@ func TestTheRouterSendsTheCopyStepsOfEveryPartitionTogether(t *testing.T) {
 	}
 	trace := &fanouttest.SocketTrace{}
 	conn, proxy := w.rig.ConnectFanout(t, 2, trace.Dialer())
-	routerB, err := router.ActivateRouter(testnats.Context(t), conn, w.config("router-b"))
+	routerB, err := activateRouter(testnats.Context(t), conn, w.config("router-b"))
 	if err != nil {
 		t.Fatalf("acquire the router as router-b: %v", err)
 	}

@@ -75,7 +75,7 @@ func TestARestoreRecoversDrainCopiesBelowItsGlobalPoint(t *testing.T) {
 	var logs logtest.Recorder
 	cfg := routedConfig(holderB, w.rig.KeepPinned(t, proxy.URL()))
 	cfg.Logger = slog.New(&logs)
-	b, err := scan.ActivateRouted(ctx, conn, cfg, 1)
+	b, err := activateRouted(ctx, conn, cfg, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestASettledDrainBeforeTheSnapshotReplaysNothing(t *testing.T) {
 	var logs logtest.Recorder
 	cfg := routedConfig(holderB, w.rig.KeepPinned(t, proxy.URL()))
 	cfg.Logger = slog.New(&logs)
-	b, err := scan.ActivateRouted(ctx, conn, cfg, 1)
+	b, err := activateRouted(ctx, conn, cfg, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -238,7 +238,7 @@ func TestTheCheckpointCoversThePartitionsNewestWriteAndAHeldSessionMovesNoPoints
 
 	o.owner.Close()
 	conn, proxy := w.rig.ConnectFanout(t, 1)
-	b, err := scan.ActivateRouted(ctx, conn, withClock(routedConfig(holderB, w.rig.KeepPinned(t, proxy.URL()))), 1)
+	b, err := activateRouted(ctx, conn, withClock(routedConfig(holderB, w.rig.KeepPinned(t, proxy.URL()))), 1)
 	if err != nil {
 		t.Fatalf("activate partition 1 as %s: %v", holderB, err)
 	}

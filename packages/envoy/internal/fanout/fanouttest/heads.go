@@ -3,6 +3,7 @@
 package fanouttest
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -207,6 +208,91 @@ func (h *Heads) AttachNextEpochAfterBucket() {
 	h.attach(h.epoch+1, status.LastSequence+1)
 }
 
+// PauseSource pauses or resumes the bucket's source of the epoch attached last and waits until
+// that consumer's own leader reports the requested state.
+func (h *Heads) PauseSource(paused bool) {
+	h.t.Helper()
+	ctx := testnats.Context(h.t)
+	if err := h.pauseRequest(ctx, paused); err != nil {
+		h.t.Fatal(err)
+	}
+	// The meta leader answers CONSUMER.PAUSE as soon as it proposes the change, before the
+	// consumer's own leader applies it, so wait for CONSUMER.INFO from that leader.
+	testwait.Until(h.t, fmt.Sprintf("the bucket's source of epoch %d to report paused %t", h.epoch, paused), func() (bool, bool) {
+		got, err := h.SourcePaused(ctx)
+		switch {
+		case leaderless(err):
+			return false, false
+		case err != nil:
+			h.t.Fatal(err)
+		}
+		return got, got == paused
+	})
+}
+
+// SetSourcePaused is PauseSource for a caller that cannot fail testing.TB directly.
+func (h *Heads) SetSourcePaused(ctx context.Context, paused bool) error {
+	if err := h.pauseRequest(ctx, paused); err != nil {
+		return err
+	}
+	var lastErr error
+	what := fmt.Sprintf("the bucket's source of epoch %d to report paused %t", h.epoch, paused)
+	if err := testwait.InHelper("fanouttest.SetSourcePaused", what, func() bool {
+		if ctx.Err() != nil {
+			lastErr = ctx.Err()
+			return true
+		}
+		got, err := h.SourcePaused(ctx)
+		switch {
+		case leaderless(err):
+			return false
+		case err != nil:
+			lastErr = err
+			return true
+		}
+		return got == paused
+	}); err != nil {
+		return err
+	}
+	return lastErr
+}
+
+// SourcePaused reports whether the consumer leader of the bucket's source of the epoch attached
+// last currently holds the consumer paused.
+func (h *Heads) SourcePaused(ctx context.Context) (bool, error) {
+	consumer := store.ContextHeadsConsumer(h.epoch)
+	var info struct {
+		Paused bool `json:"paused"`
+	}
+	if err := apiCall(ctx, h.records.Conn, "$JS.API.CONSUMER.INFO."+store.ContextRecordsStream+"."+consumer, nil, &info); err != nil {
+		return false, err
+	}
+	return info.Paused, nil
+}
+
+// clusterNotAvailable is nats-server's JSClusterNotAvailErr. A member of a consumer's group answers
+// CONSUMER.INFO with it while the group has no leader, as during a leader change, so a read that
+// meets it is made again.
+const clusterNotAvailable jetstream.ErrorCode = 10008
+
+func leaderless(err error) bool {
+	var refused *jetstream.APIError
+	return errors.As(err, &refused) && refused.ErrorCode == clusterNotAvailable
+}
+
+func (h *Heads) pauseRequest(ctx context.Context, paused bool) error {
+	consumer := store.ContextHeadsConsumer(h.epoch)
+	body := map[string]any{}
+	if paused {
+		body["pause_until"] = time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+	}
+	var answer struct{}
+	if err := apiCall(ctx, h.records.Conn, "$JS.API.CONSUMER.PAUSE."+store.ContextRecordsStream+"."+consumer, body, &answer); err != nil {
+		return fmt.Errorf("pause the bucket's source of epoch %d (%t): %w", h.epoch, paused, err)
+	}
+	return nil
+}
+
 // apiRequest sends body to JetStream's API on subject as conn and fails the test on an error
 // answer.
 func apiRequest(t testing.TB, conn *natsgo.Conn, subject string, body any) {
@@ -219,32 +305,36 @@ func apiRequest(t testing.TB, conn *natsgo.Conn, subject string, body any) {
 // answer into out, failing the test on an error answer.
 func apiAnswer(t testing.TB, conn *natsgo.Conn, subject string, body, out any) {
 	t.Helper()
+	if err := apiCall(testnats.Context(t), conn, subject, body, out); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func apiCall(ctx context.Context, conn *natsgo.Conn, subject string, body, out any) error {
 	var data []byte
 	if body != nil {
 		var err error
 		if data, err = json.Marshal(body); err != nil {
-			t.Fatalf("encode the request on %s: %v", subject, err)
+			return fmt.Errorf("encode the request on %s: %w", subject, err)
 		}
 	}
-	msg, err := conn.RequestWithContext(testnats.Context(t), subject, data)
+	msg, err := conn.RequestWithContext(ctx, subject, data)
 	if err != nil {
-		t.Fatalf("request %s: %v", subject, err)
+		return fmt.Errorf("request %s: %w", subject, err)
 	}
 	var refused struct {
-		Error *struct {
-			Code        int    `json:"code"`
-			Description string `json:"description"`
-		} `json:"error"`
+		Error *jetstream.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(msg.Data, &refused); err != nil {
-		t.Fatalf("decode the answer of %s: %v: %s", subject, err, msg.Data)
+		return fmt.Errorf("decode the answer of %s: %w: %s", subject, err, msg.Data)
 	}
 	if refused.Error != nil {
-		t.Fatalf("%s refused: %d %s", subject, refused.Error.Code, refused.Error.Description)
+		return fmt.Errorf("%s refused: %w", subject, refused.Error)
 	}
 	if err := json.Unmarshal(msg.Data, out); err != nil {
-		t.Fatalf("decode the answer of %s: %v", subject, err)
+		return fmt.Errorf("decode the answer of %s: %w", subject, err)
 	}
+	return nil
 }
 
 // HeadContext is one context of a session as the catch-up service keeps it: its scope, written once

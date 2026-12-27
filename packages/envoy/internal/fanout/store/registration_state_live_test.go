@@ -127,7 +127,7 @@ func TestARegisteredContextsValueWithoutItsMarkerFieldsResumesAsWritten(t *testi
 	}
 
 	conn, proxy := w.rig.ConnectFanout(t, 2)
-	c, err := scan.ActivateRouted(ctx, conn, routedConfig(holderC, w.rig.KeepPinned(t, proxy.URL())), 1)
+	c, err := activateRouted(ctx, conn, routedConfig(holderC, w.rig.KeepPinned(t, proxy.URL())), 1)
 	if err != nil {
 		t.Fatalf("C's takeover of partition 1, which resumes the value without the marker's fields: %v", err)
 	}

@@ -561,15 +561,8 @@ func TestAHoldThatEndsOnAQuietStreamRewritesTheCheckpointsHeldPair(t *testing.T)
 			var quietAt uint64
 			caller.call(t, func(ctx context.Context, _ *scan.Partition) {
 				row.end(t, w, c, missing)
-				body := []byte(`{"pause_until":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano) + `"}`)
-				msg, err := w.ops.Leader(store.ContextRecordsStream).Conn.RequestWithContext(ctx,
-					"$JS.API.CONSUMER.PAUSE."+store.ContextRecordsStream+"."+store.ContextHeadsConsumer(1), body)
-				if err != nil {
+				if err := w.heads.SetSourcePaused(ctx, true); err != nil {
 					t.Errorf("pause the head source before the hold's release: %v", err)
-					return
-				}
-				if strings.Contains(string(msg.Data), `"error"`) {
-					t.Errorf("pause the head source before the hold's release: %s", msg.Data)
 					return
 				}
 				quietAt = w.lastSeq(t)

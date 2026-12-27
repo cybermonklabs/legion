@@ -235,12 +235,24 @@ func (r *running) drained(t *testing.T) {
 	})
 }
 
+func activateOwner(ctx context.Context, conn *natsgo.Conn, cfg router.Config, partition uint32) (*router.Owner, error) {
+	return fanouttest.Activate(ctx, func(ctx context.Context) (*router.Owner, error) {
+		return router.ActivateOwner(ctx, conn, cfg, partition)
+	})
+}
+
+func activateRouter(ctx context.Context, conn *natsgo.Conn, cfg router.Config) (*router.Router, error) {
+	return fanouttest.Activate(ctx, func(ctx context.Context) (*router.Router, error) {
+		return router.ActivateRouter(ctx, conn, cfg)
+	})
+}
+
 // startRouter acquires the router as cfg's holder on a connection of its own through member and
 // runs it.
 func (w *world) startRouter(t *testing.T, member int, cfg router.Config) (*router.Router, *running) {
 	t.Helper()
 	conn, _ := w.rig.ConnectFanout(t, member)
-	r, err := router.ActivateRouter(testnats.Context(t), conn, cfg)
+	r, err := activateRouter(testnats.Context(t), conn, cfg)
 	if err != nil {
 		t.Fatalf("acquire the router as %s: %v", cfg.Holder, err)
 	}
@@ -268,7 +280,7 @@ func (w *world) startOwnersOn(t *testing.T, conn *natsgo.Conn, proxy *testnats.P
 	var owners []*router.Owner
 	var loops []func(context.Context) error
 	for _, p := range partitions {
-		o, err := router.ActivateOwner(testnats.Context(t), conn, cfg, p)
+		o, err := activateOwner(testnats.Context(t), conn, cfg, p)
 		if err != nil {
 			t.Fatalf("activate partition %d as %s: %v", p, cfg.Holder, err)
 		}

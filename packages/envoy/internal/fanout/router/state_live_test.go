@@ -21,14 +21,14 @@ func TestRouterRecoveryReadsOnlyItsPrivateCheckpointedView(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	cfg := w.config("replica-a")
 	ownerConn, ownerProxy := w.rig.ConnectFanout(t, 0)
-	o, err := router.ActivateOwner(testnats.Context(t), ownerConn, w.pinnedThrough(t, ownerProxy, cfg), 0)
+	o, err := activateOwner(testnats.Context(t), ownerConn, w.pinnedThrough(t, ownerProxy, cfg), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(o.Close)
 	start(t, "the partition owner", ownerConn, o.Drain, o.Run)
 	routerConn, _ := w.rig.ConnectFanout(t, 1)
-	a, err := router.ActivateRouter(testnats.Context(t), routerConn, cfg)
+	a, err := activateRouter(testnats.Context(t), routerConn, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestRouterRecoveryReadsOnlyItsPrivateCheckpointedView(t *testing.T) {
 	}
 	activated := make(chan activation, 1)
 	go func() {
-		b, err := router.ActivateRouter(ctx, conn, cfg)
+		b, err := activateRouter(ctx, conn, cfg)
 		activated <- activation{b, err}
 	}()
 	received := false
@@ -137,14 +137,14 @@ func TestACheckpointKeepsTheFieldsThisReleaseDoesNotKnowThroughItsOwnersCommits(
 
 	cfg := w.config("replica-a")
 	ownerConn, ownerProxy := w.rig.ConnectFanout(t, 0)
-	o, err := router.ActivateOwner(ctx, ownerConn, w.pinnedThrough(t, ownerProxy, cfg), 0)
+	o, err := activateOwner(ctx, ownerConn, w.pinnedThrough(t, ownerProxy, cfg), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0 as replica-a: %v", err)
 	}
 	t.Cleanup(o.Close)
 	owner := start(t, "replica-a's owner of partition 0", ownerConn, o.Drain, o.Run)
 	routerConn, _ := w.rig.ConnectFanout(t, 1)
-	a, err := router.ActivateRouter(ctx, routerConn, cfg)
+	a, err := activateRouter(ctx, routerConn, cfg)
 	if err != nil {
 		t.Fatalf("activate the router as replica-a: %v", err)
 	}
@@ -157,14 +157,14 @@ func TestACheckpointKeepsTheFieldsThisReleaseDoesNotKnowThroughItsOwnersCommits(
 
 	cfg.Holder = "replica-b"
 	ownerConn, ownerProxy = w.rig.ConnectFanout(t, 2)
-	o, err = router.ActivateOwner(ctx, ownerConn, w.pinnedThrough(t, ownerProxy, cfg), 0)
+	o, err = activateOwner(ctx, ownerConn, w.pinnedThrough(t, ownerProxy, cfg), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0 as replica-b: %v", err)
 	}
 	t.Cleanup(o.Close)
 	start(t, "replica-b's owner of partition 0", ownerConn, o.Drain, o.Run)
 	routerConn, _ = w.rig.ConnectFanout(t, 0)
-	b, err := router.ActivateRouter(ctx, routerConn, cfg)
+	b, err := activateRouter(ctx, routerConn, cfg)
 	if err != nil {
 		t.Fatalf("activate the router as replica-b: %v", err)
 	}

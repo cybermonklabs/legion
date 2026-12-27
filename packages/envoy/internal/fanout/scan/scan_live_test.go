@@ -270,7 +270,7 @@ func TestAFormerOwnersAuthorityPassTheCopyFenceRefusesStopsIt(t *testing.T) {
 	a := w.sessionIn(t, "ses_former", 0)
 	w.register(t, a, ctxN(1))
 	conn, formerProxy := w.rig.ConnectFanout(t, 0)
-	former, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, formerProxy, w.config("replica-a")), 0)
+	former, err := activatePartition(testnats.Context(t), conn, w.pinnedThrough(t, formerProxy, w.config("replica-a")), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0 as replica-a: %v", err)
 	}
@@ -364,7 +364,7 @@ func TestAHeldRepositoryEventIsCopiedOnlyOnceAReadReachesThePassRecord(t *testin
 	event := w.publish(t, w.writer, &natsgo.Msg{Subject: subject, Data: fanouttest.GitHubEvent(t, subject, fanouttest.RepositoryPayload("acme/widget"))})
 
 	conn, proxy := w.rig.ConnectFanout(t, 0)
-	p, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, w.config("replica-a")), 0)
+	p, err := activatePartition(testnats.Context(t), conn, w.pinnedThrough(t, proxy, w.config("replica-a")), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0 as replica-a: %v", err)
 	}
@@ -443,7 +443,7 @@ func TestARestartAfterAControlStoreRestoreDecidesNothingByItsRecoveredPass(t *te
 			w.register(t, sid, ctxN(1), contracts.GithubRepositoryPrefix("acme", "widget")+".>")
 			w.cipher.answer(project, "acme/widget")
 			conn, firstProxy := w.rig.ConnectFanout(t, 0)
-			first, err := scan.Activate(ctx, conn, w.pinnedThrough(t, firstProxy, w.config("replica-a")), 0)
+			first, err := activatePartition(ctx, conn, w.pinnedThrough(t, firstProxy, w.config("replica-a")), 0)
 			if err != nil {
 				t.Fatalf("activate partition 0 as replica-a: %v", err)
 			}
@@ -471,7 +471,7 @@ func TestARestartAfterAControlStoreRestoreDecidesNothingByItsRecoveredPass(t *te
 			event := w.publish(t, w.writer, &natsgo.Msg{Subject: subject, Data: fanouttest.GitHubEvent(t, subject, fanouttest.RepositoryPayload("acme/widget"))})
 
 			conn, proxy := w.rig.ConnectFanout(t, 1)
-			second, err := scan.Activate(ctx, conn, w.pinnedThrough(t, proxy, w.config("replica-b")), 0)
+			second, err := activatePartition(ctx, conn, w.pinnedThrough(t, proxy, w.config("replica-b")), 0)
 			if err != nil {
 				t.Fatalf("activate partition 0 as replica-b: %v", err)
 			}
@@ -520,7 +520,7 @@ func TestACheckpointKeepsTheFieldsThisReleaseDoesNotKnowThroughItsOwnersCommits(
 	sid := w.sessionIn(t, "ses_unknown", 0)
 	w.register(t, sid, ctxN(1), alpha)
 	conn, firstProxy := w.rig.ConnectFanout(t, 0)
-	first, err := scan.Activate(ctx, conn, w.pinnedThrough(t, firstProxy, w.config("replica-a")), 0)
+	first, err := activatePartition(ctx, conn, w.pinnedThrough(t, firstProxy, w.config("replica-a")), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0 as replica-a: %v", err)
 	}
@@ -537,7 +537,7 @@ func TestACheckpointKeepsTheFieldsThisReleaseDoesNotKnowThroughItsOwnersCommits(
 	fanouttest.AddUnknownCheckpointField(t, w.ops, 0, name, value)
 
 	conn, proxy := w.rig.ConnectFanout(t, 1)
-	second, err := scan.Activate(ctx, conn, w.pinnedThrough(t, proxy, w.config("replica-b")), 0)
+	second, err := activatePartition(ctx, conn, w.pinnedThrough(t, proxy, w.config("replica-b")), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0 as replica-b: %v", err)
 	}
@@ -661,7 +661,7 @@ func TestAnOwnerHandsTheDecisionHookEachSourceItsCoreDecides(t *testing.T) {
 	cfg.OnDecided = got.take
 	activate := func(partition uint32) *scan.Partition {
 		conn, proxy := w.rig.ConnectFanout(t, int(partition))
-		p, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), partition)
+		p, err := activatePartition(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), partition)
 		if err != nil {
 			t.Fatalf("activate partition %d: %v", partition, err)
 		}
@@ -770,7 +770,7 @@ func TestAStoppedOwnerHandsBackItsDeliveries(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	ctx := testnats.Context(t)
 	conn, formerProxy := w.rig.ConnectFanout(t, 0)
-	former, err := scan.Activate(ctx, conn, w.pinnedThrough(t, formerProxy, w.config("replica-a")), 0)
+	former, err := activatePartition(ctx, conn, w.pinnedThrough(t, formerProxy, w.config("replica-a")), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0 as replica-a: %v", err)
 	}

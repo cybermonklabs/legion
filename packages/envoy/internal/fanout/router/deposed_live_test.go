@@ -772,7 +772,7 @@ func TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource(t *testing.T) {
 	var logs logtest.Recorder
 	cfg := r.config("router-b")
 	cfg.Logger = slog.New(&logs)
-	b, err := router.ActivateRouter(testnats.Context(t), r.bConn, cfg)
+	b, err := activateRouter(testnats.Context(t), r.bConn, cfg)
 	if err != nil {
 		t.Fatalf("router B's takeover: %v", err)
 	}

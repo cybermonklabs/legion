@@ -30,7 +30,7 @@ func (w *world) mailboxOwner(t *testing.T, member int, holder string, ttl time.D
 	cfg.TTL, cfg.Clock, cfg.Logger = ttl, now, logger
 	cfg.CheckpointEvery = time.Second
 	cfg.FenceRefreshEvery, cfg.Authority.PassEvery = time.Hour, time.Hour
-	owner, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 0)
+	owner, err := activatePartition(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

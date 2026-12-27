@@ -1,0 +1,20 @@
+Control boundary-follow-lands-before-activation of the restore boundary's commit test: the
+bucket's source resumes and c1's follow lands before owner A activates, so A's boundary read finds
+every head landed and A's activation ends during the test's commit seconds. The test must fail
+within seconds, not at its deadline, with a message that says "the follow landed at or below the
+boundary", which tells this fault of the fixture from a wrong pass.
+It must fail both rows of TestAnActivationCommitsEachSecondWhileItsBoundaryWaits:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnActivationCommitsEachSecondWhileItsBoundaryWaits$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/rebuild_boundary_live_test.go
++++ b/packages/envoy/internal/fanout/store/rebuild_boundary_live_test.go
+@@ -92,6 +92,9 @@
+ 				last := r.lastSeq(t, store.ContextRecordsStream)
+ 				return last, last > before
+ 			})
++			// Control boundary-follow-lands-before-activation: the follow lands before A activates.
++			o.heads.PauseSource(false)
++			followed <- <-followed
+ 			link := r.restore(t, native.MailboxStream, r.snapshot(t, native.MailboxStream), "mailboxes-restored", "restore-mailboxes-1")
+ 
+ 			fake := clocktest.New(time.Now())

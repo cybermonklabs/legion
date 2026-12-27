@@ -1,0 +1,29 @@
+Control end-phase-marker-left-out of fanout-v-engine's restore case: a rebuild stores rebuild_complete in
+each mailbox registered at its boundary with no end-phase registration marker before it, so a context
+first registered above the checkpoint and at or below the boundary gets no marker of its pair there.
+It must fail TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -945,18 +945,14 @@
+ 	}
+ 	if ids := r.rec.recoveryIDs(); len(ids) > 0 {
+ 		end := EndPhase{Boundary: protocol.Position{StreamID: r.rec.Chain.Identity, Seq: r.rec.Through}, RecoveryIDs: ids}
+-		markers, mailboxes, unmarked, err := endPhaseMarkers(r.arm, end)
++		_, mailboxes, unmarked, err := endPhaseMarkers(r.arm, end)
+ 		if err != nil {
+ 			return false, err
+ 		}
+ 		if err := r.arm.OweEndPhase(ctx, end, unmarked); err != nil {
+ 			return false, fmt.Errorf("store: owe the end phase of the rebuild through %d: %w", r.rec.Through, err)
+ 		}
+-		for _, m := range markers {
+-			if _, err := r.w.StoreMarker(ctx, m); err != nil {
+-				return false, fmt.Errorf("store: store the registration marker in %s: %w", m.Mailbox, err)
+-			}
+-		}
++		// Control end-phase-marker-left-out: no registration marker before rebuild_complete.
+ 		for _, id := range end.RecoveryIDs {
+ 			if err := r.w.storeIn(ctx, mailboxes, Marker{Kind: native.MarkerRebuildComplete, RecoveryID: id}); err != nil {
+ 				return false, err

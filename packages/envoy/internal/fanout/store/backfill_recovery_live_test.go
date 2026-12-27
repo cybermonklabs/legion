@@ -9,7 +9,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -65,7 +64,7 @@ func TestARestoreResumesABackfillOpenAtItsSnapshot(t *testing.T) {
 	r.restore(t, native.MailboxStream, snap, "backfill-restored", "backfill-restore")
 	w.limitMessageSize(t, native.MailboxStream, 1<<20)
 	conn, proxy := w.rig.ConnectFanout(t, 1)
-	b, err := scan.ActivateRouted(ctx, conn, routedConfig(holderB, w.rig.KeepPinned(t, proxy.URL())), 1)
+	b, err := activateRouted(ctx, conn, routedConfig(holderB, w.rig.KeepPinned(t, proxy.URL())), 1)
 	if err != nil {
 		t.Fatal(err)
 	}

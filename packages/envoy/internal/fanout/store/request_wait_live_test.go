@@ -7,9 +7,13 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/router"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -69,6 +73,67 @@ func TestATakeoverReadThatMeetsAStreamWithNoLeaderEndsItsAttemptWithinTheRequest
 			}
 		})
 	}
+}
+
+// An activation of partition 1's routed owner whose first reset of its presence reader's durable is
+// answered only after store.OpenRequestWait fails that attempt at the reset, and the next attempt,
+// made as the arm contends again (activateRouted), resets the durable again and activates the
+// partition.
+func TestAnActivationWhoseFirstReaderResetIsAnsweredLateActivatesAtItsNextAttempt(t *testing.T) {
+	w := startWorld(t)
+	fanouttest.ContextHeads(t, w.ops)
+	conn, proxy := w.rig.ConnectFanout(t, 0)
+	durable := scan.ReaderDurable(native.PresenceBucket, 1)
+	late := proxy.SlowAnswers("$JS.API.CONSUMER.RESET.KV_"+native.PresenceBucket+"."+durable, "", 1, 2*store.OpenRequestWait)
+	p, err := activateRouted(testnats.Context(t), conn, routedConfig(holderA, w.rig.KeepPinned(t, proxy.URL())), 1)
+	if err != nil {
+		t.Fatalf("activate partition 1 after the first reset of %s was answered late: %v", durable, err)
+	}
+	t.Cleanup(p.Close)
+	if n := late.Requests(); n < 2 {
+		t.Fatalf("the activation reset %s %d times; want it reset again after its first reset was answered late", durable, n)
+	}
+	testwait.Receive(t, "the late answer to the first reset of "+durable, late.Lost())
+}
+
+// An activation of partition 1's routed owner whose first store of its mailbox fence, the fence it
+// installs after its copy fence, is answered only after that write's wait fails the attempt with
+// its copy fence stored (store.ErrCopyFenceStored), and the next attempt, made as the arm contends
+// again (fanouttest.Activate), stores the mailbox fence again at its next term and activates the
+// partition.
+func TestAnActivationWhoseFirstMailboxFenceWriteIsAnsweredLateActivatesAtItsNextAttempt(t *testing.T) {
+	w := startWorld(t)
+	fanouttest.ContextHeads(t, w.ops)
+	conn, proxy := w.rig.ConnectFanout(t, 0)
+	fence := native.MailboxFenceSubject(1)
+	late := proxy.SlowAnswers(fence, "", 1, 2*time.Second)
+	p, err := activateRouted(testnats.Context(t), conn, routedConfig(holderA, w.rig.KeepPinned(t, proxy.URL())), 1)
+	if err != nil {
+		t.Fatalf("activate partition 1 after the first store of %s was answered late: %v", fence, err)
+	}
+	t.Cleanup(p.Close)
+	if n := late.Requests(); n < 2 {
+		t.Fatalf("the activation stored %s %d times; want it stored again after its first store was answered late", fence, n)
+	}
+	testwait.Receive(t, "the late answer to the first store of "+fence, late.Lost())
+}
+
+func activateRouted(ctx context.Context, conn *natsgo.Conn, cfg scan.Config, partition uint32) (*scan.Partition, error) {
+	return fanouttest.Activate(ctx, func(ctx context.Context) (*scan.Partition, error) {
+		return scan.ActivateRouted(ctx, conn, cfg, partition)
+	})
+}
+
+func activatePartition(ctx context.Context, conn *natsgo.Conn, cfg scan.Config, partition uint32) (*scan.Partition, error) {
+	return fanouttest.Activate(ctx, func(ctx context.Context) (*scan.Partition, error) {
+		return scan.Activate(ctx, conn, cfg, partition)
+	})
+}
+
+func activateOwner(ctx context.Context, conn *natsgo.Conn, cfg router.Config, partition uint32) (*router.Owner, error) {
+	return fanouttest.Activate(ctx, func(ctx context.Context) (*router.Owner, error) {
+		return router.ActivateOwner(ctx, conn, cfg, partition)
+	})
 }
 
 // An owner's copy writer whose two reads of ENVOY_MAILBOXES' state at its leader, its recovery

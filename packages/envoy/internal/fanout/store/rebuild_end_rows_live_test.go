@@ -3,7 +3,6 @@
 package store_test
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"slices"
@@ -61,7 +60,13 @@ func TestARegistrationReplacedAboveTheBoundaryKeepsItsEndPhaseMarker(t *testing.
 	var logs logtest.Recorder
 	a := activateEndRows(t, r, holderA, 0, slog.New(&logs))
 	point.requireSelected(t, &logs, protocol.Position{StreamID: notifications, Seq: s1}, link.RestoredThrough)
-	testwait.Until(t, "A's open rebuild to name its boundary in the checkpoint", func() (*listenerwire.FanoutOpenRebuild, bool) {
+	// The boundary read beside the steps waits for A's own sync record to land, so the steps can
+	// reach the stream's tail first and end the rebuild in the step that takes the boundary. Read
+	// first, the boundary leaves steps to take after a commit.
+	if err := a.AwaitRebuildBoundary(ctx); err != nil {
+		t.Fatalf("A's boundary read: %v", err)
+	}
+	open := testwait.Until(t, "A's open rebuild to name its boundary in the checkpoint", func() (*listenerwire.FanoutOpenRebuild, bool) {
 		done, err := a.RebuildStep(ctx)
 		if err != nil && !errors.Is(err, store.ErrUndecided) {
 			t.Fatalf("a step of A's rebuild: %v", err)
@@ -75,6 +80,7 @@ func TestARegistrationReplacedAboveTheBoundaryKeepsItsEndPhaseMarker(t *testing.
 		checkpoint, ok := r.checkpoint(t, 1)
 		return checkpoint.OpenRebuild, ok && checkpoint.OpenRebuild != nil && checkpoint.OpenRebuild.Through != nil
 	})
+	r.requireBoundaryPastSync(t, "A", *open.Through)
 	retired := o.c.Retire()
 	again := o.c.Register(restoreTopic)
 	testwait.Until(t, "A's rebuild to pass its boundary", func() (bool, bool) {
@@ -280,7 +286,12 @@ func TestAKeptPairWhoseHeadRecordLandsAgainAboveTheBoundaryGetsTheEndPhaseMarker
 	var logs logtest.Recorder
 	a := activateEndRows(t, r, holderA, 0, slog.New(&logs))
 	point.requireSelected(t, &logs, protocol.Position{StreamID: notifications, Seq: first}, link.RestoredThrough)
-	testwait.Until(t, "A's open rebuild to commit its boundary", func() (*listenerwire.FanoutOpenRebuild, bool) {
+	// As in TestARegistrationReplacedAboveTheBoundaryKeepsItsEndPhaseMarker, the boundary is read
+	// before the steps, which can otherwise reach the tail while the read waits for A's sync record.
+	if err := a.AwaitRebuildBoundary(ctx); err != nil {
+		t.Fatal(err)
+	}
+	open := testwait.Until(t, "A's open rebuild to commit its boundary", func() (*listenerwire.FanoutOpenRebuild, bool) {
 		done, err := a.RebuildStep(ctx)
 		if err != nil && !errors.Is(err, store.ErrUndecided) {
 			t.Fatal(err)
@@ -294,6 +305,7 @@ func TestAKeptPairWhoseHeadRecordLandsAgainAboveTheBoundaryGetsTheEndPhaseMarker
 		checkpoint, ok := r.checkpoint(t, 1)
 		return checkpoint.OpenRebuild, ok && checkpoint.OpenRebuild != nil && checkpoint.OpenRebuild.Through != nil
 	})
+	r.requireBoundaryPastSync(t, "A", *open.Through)
 	relanded := o.c.Write(o.c.Head())
 	finishEndRebuild(t, a)
 	if a.Seen() >= relanded {
@@ -485,25 +497,7 @@ func TestALaterRestoreReplacesAnAlreadyQueuedHeldEndPhase(t *testing.T) {
 	conn, proxy := r.rig.ConnectFanout(t, 2, reconnecting()...)
 	cfg := routedConfig(holderC, r.rig.KeepPinned(t, proxy.URL()))
 	cfg.Logger = slog.New(&logs)
-	acquisition, err := scan.ContendRouted(ctx, conn, cfg, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(acquisition.Close)
-	for _, step := range []func(context.Context) error{
-		acquisition.TakeOwnerKey, acquisition.InstallCopyFence, acquisition.InstallMailboxFence, acquisition.InstallControlFence,
-	} {
-		if err := step(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	owner, err := acquisition.Activate(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	owner, _ := activateWith(t, conn, cfg, holderC)
 	finishEndRebuild(t, owner)
 	between := r.publish(t, restoreTopic, bus.Stream)
 	offerFrom(t, r, owner, between)
@@ -568,29 +562,10 @@ func TestALaterRestoreReplacesAnAlreadyQueuedHeldEndPhase(t *testing.T) {
 
 func activateEndRows(t *testing.T, r *restoreRig, holder string, member int, logger *slog.Logger) *scan.Partition {
 	t.Helper()
-	ctx := testnats.Context(t)
 	conn, proxy := r.rig.ConnectFanout(t, member)
 	cfg := routedConfig(holder, r.rig.KeepPinned(t, proxy.URL()))
 	cfg.Logger = logger
-	acquisition, err := scan.ContendRouted(ctx, conn, cfg, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(acquisition.Close)
-	for _, step := range []func(context.Context) error{
-		acquisition.TakeOwnerKey, acquisition.InstallCopyFence, acquisition.InstallMailboxFence, acquisition.InstallControlFence,
-	} {
-		if err := step(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	owner, err := acquisition.Activate(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	owner, _ := activateWith(t, conn, cfg, holder)
 	return owner
 }
 
