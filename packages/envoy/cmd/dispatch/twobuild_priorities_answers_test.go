@@ -142,6 +142,8 @@ func TestTwoBuildsAnswerThePrioritiesReadAlike(t *testing.T) {
 		}},
 		{"create-under-member", func() { sides.create(t, newIssue(target.Project, "New inherited relation", newOrigin)) }},
 		{"move-to-another-project", func() {
+			sides.exec(t, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key",
+				`alter table issues disable trigger issues_key_has_project_prefix`)
 			if moved := sides.exec(t, "move "+target.ProjectMove+" to "+target.OtherProject,
 				`update issues set project_key = $1 where key = $2`, target.OtherProject, target.ProjectMove); moved != 1 {
 				t.Fatalf("the move of %s to %s changed %d rows of issues in each database, want 1", target.ProjectMove, target.OtherProject, moved)

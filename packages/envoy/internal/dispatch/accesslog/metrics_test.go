@@ -505,7 +505,7 @@ func requirePrioritiesObserved(t *testing.T, registry *metrics.Registry, api, fo
 func TestAPrioritiesReadThatFailsIsTimedUnderItsForm(t *testing.T) {
 	rig := newObservedRig()
 	const route = "/api/v2/priorities"
-	w := accesslogtest.NewSlowWriter(rig.clock, 10*time.Millisecond)
+	w := &slowWriter{ResponseRecorder: httptest.NewRecorder(), clock: rig.clock, per: 10 * time.Millisecond}
 	rig.serve(w, httptest.NewRequest(http.MethodGet, route+"?limit=0", nil), route, func(w http.ResponseWriter, r *http.Request) {
 		NotePrioritiesForm(r.Context(), PrioritiesV2, PrioritiesSummary)
 		rig.clock.Advance(20 * time.Millisecond)
@@ -524,7 +524,7 @@ func TestEachPrioritiesReadIsObservedOnceAtItsBoundary(t *testing.T) {
 	}
 	t.Run("a reply is timed to the end of its last write, not to its handler's return", func(t *testing.T) {
 		rig := newObservedRig()
-		w := accesslogtest.NewSlowWriter(rig.clock, 10*time.Millisecond)
+		w := &slowWriter{ResponseRecorder: httptest.NewRecorder(), clock: rig.clock, per: 10 * time.Millisecond}
 		rig.serve(w, httptest.NewRequest(http.MethodGet, "/r", nil), "/r", read(func(w http.ResponseWriter, _ *http.Request) {
 			rig.clock.Advance(30 * time.Millisecond)
 			w.WriteHeader(http.StatusOK)

@@ -2,14 +2,11 @@ package accesslogtest
 
 import (
 	"fmt"
-	"net/http/httptest"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 const Message = "dispatch: request"
@@ -60,32 +57,6 @@ func Timings(t testing.TB, line string) [4]int64 {
 		read[index], _ = strconv.ParseInt(match[index+1], 10, 64)
 	}
 	return read
-}
-
-// SlowWriter is a response writer whose every Write and Flush takes its time on its fake clock
-// before the bytes go, as a slow client's does, so a reply timed to the end of its last write is
-// observed at least that long after its route took it. Its ResponseRecorder holds what it was
-// sent.
-type SlowWriter struct {
-	*httptest.ResponseRecorder
-	clock *clocktest.Fake
-	per   time.Duration
-}
-
-// NewSlowWriter is a SlowWriter onto a new httptest.ResponseRecorder whose every Write and Flush
-// moves clock on by per.
-func NewSlowWriter(clock *clocktest.Fake, per time.Duration) *SlowWriter {
-	return &SlowWriter{ResponseRecorder: httptest.NewRecorder(), clock: clock, per: per}
-}
-
-func (w *SlowWriter) Write(body []byte) (int, error) {
-	w.clock.Advance(w.per)
-	return w.ResponseRecorder.Write(body)
-}
-
-func (w *SlowWriter) Flush() {
-	w.clock.Advance(w.per)
-	w.ResponseRecorder.Flush()
 }
 
 // Series is one label set of a histogram as its exposition text holds it: how many observations

@@ -153,6 +153,7 @@ func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Sto
 		{"advance-on-create", func(t *testing.T) { newOrigin = create(t, "New own relation", "advances", []string{target.Priority}) }},
 		{"create-under-member", func(t *testing.T) { create(t, "New inherited relation", "parent", newOrigin) }},
 		{"move-to-another-project", func(t *testing.T) {
+			seedExec(t, database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
 			result, err := database.Pool.Exec(t.Context(), `update issues set project_key = $1 where key = $2`, target.OtherProject, target.ProjectMove)
 			if err != nil || result.RowsAffected() != 1 {
 				t.Fatalf("move %s to %s: %s, %v", target.ProjectMove, target.OtherProject, result, err)

@@ -338,6 +338,7 @@ func TestThePriorityMembersCarryTheirMemberIssuesProject(t *testing.T) {
 		{"parent-cleared", func(t *testing.T) { patch(t, openLeaf, "parent", nil) }, false},
 		{"parent-set", func(t *testing.T) { patch(t, openLeaf, "parent", hushRoot) }, true},
 		{"project-move", func(t *testing.T) {
+			seedExec(t, database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
 			result, err := database.Pool.Exec(t.Context(), `update public.issues set project_key = 'HUSH' where key = $1`, openRoot)
 			if err != nil || result.RowsAffected() != 1 {
 				t.Fatalf("move %s to HUSH: %s, %v", openRoot, result, err)
