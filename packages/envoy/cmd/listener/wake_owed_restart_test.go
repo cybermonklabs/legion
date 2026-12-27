@@ -49,9 +49,11 @@ func TestAWakeOwedWhenTheListenerStopsIsPublishedByItsNextStart(t *testing.T) {
 		opened := known.Opened()
 		return opened, opened
 	})
-	if err := known.RecordWithin(ctx, session.KnownSession{SessionID: target, Title: "a stopped session"}, nil); err != nil {
-		t.Fatalf("record %s as a known session: %v", target, err)
-	}
+	recordKnown(t, known, session.KnownSession{SessionID: target, Title: "a stopped session"})
+	testwait.Until(t, "the known-session store to hold the record of "+target, func() (bool, bool) {
+		_, recorded := known.Get(target)
+		return recorded, recorded
+	})
 
 	binary := cmdtest.Build(t, "envoy-listener")
 	const privacy = "ENVOY_PRIVATE_WAKE_PROJECTS=ACME"
@@ -295,78 +297,120 @@ func TestAListenerWithoutTheOwedBucketGrantRefusesStartup(t *testing.T) {
 	}
 }
 
-func TestExhaustedWakeSourcesStayUnacknowledged(t *testing.T) {
+func TestAnUnstoredWakeHoldsItsSourceUntilItIsOwed(t *testing.T) {
 	t.Parallel()
 	binary := listenertest.Binary(t, listenertest.Build{X: []string{"main.consumerAckWaitBuild=3s"}})
 	for _, kind := range []string{wakeKindFollowed, wakeKindAgent} {
-		t.Run(kind, func(t *testing.T) {
-			t.Parallel()
-			const machine, target = "owed-exhausted", "ses_owed_exhausted"
-			const limit = 20
-			ctx := testwait.Context(t)
-			_, admin, uri := owedGrantBus(t, natsgrant.Listener(machine))
-			topic := contracts.LegacyAgentSubject(target)
-			if kind == wakeKindFollowed {
-				topic = "notifications.team.owed-exhausted"
-				writeStoppedWakeFollower(t, admin, target, []string{topic})
-			}
-			listener := startListenerProcessAsIs(t, binary, uri, machine, "ENVOY_PRIVATE_WAKE_PROJECTS=ACME", "ENVOY_UNPLACEABLE_RETRY_WINDOW=1s")
-			listener.waitHealthy(t)
-			if err := admin.JS().DeleteKeyValue(bus.OwedWakeBucket); err != nil {
-				t.Fatal(err)
-			}
-			durable := bus.ListenerDurable(machine)
-			acks := watchAcks(t, admin.Conn.ConnectedUrl())
-			advisories, err := admin.Conn.SubscribeSync(natsserver.JSAdvisoryConsumerMaxDeliveryExceedPre + "." + bus.Stream + "." + durable)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := admin.Conn.FlushWithContext(ctx); err != nil {
-				t.Fatal(err)
-			}
-			ack, err := admin.PublishAckWithin(ctx, listenerTestEnvelope(topic, "owed-exhausted"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			for delivery := uint64(1); delivery < limit; delivery++ {
-				answer := acks.answer(t, durable, ack.Sequence, delivery)
-				if answer.answer != "-NAK" {
-					t.Fatalf("delivery %d of %d: got %s, want NAK", delivery, limit, answer)
+		for _, ending := range []string{"bucket_back", "restart"} {
+			t.Run(kind+"/"+ending, func(t *testing.T) {
+				t.Parallel()
+				const machine, target = "owed-held", "ses_owed_held"
+				ctx := testwait.Context(t)
+				_, admin, uri := owedGrantBus(t, natsgrant.Listener(machine))
+				topic := contracts.LegacyAgentSubject(target)
+				if kind == wakeKindFollowed {
+					topic = "notifications.team.owed-held"
+					writeStoppedWakeFollower(t, admin, target, []string{topic})
 				}
-				acks.redeliverNow(t, answer)
-			}
-			testwait.Until(t, "the last delivery to reach the broker's delivery limit", func() (string, bool) {
-				for _, answer := range acks.of(durable, ack.Sequence) {
-					if answer.delivered >= limit && answer.answer != "+WPI" {
-						t.Fatalf("the listener sent %s on exhausted delivery %d; want no settlement", answer, answer.delivered)
-					}
+				env := []string{"ENVOY_PRIVATE_WAKE_PROJECTS=ACME", "ENVOY_UNPLACEABLE_RETRY_WINDOW=1s"}
+				listener := startListenerProcessAsIs(t, binary, uri, machine, env...)
+				listener.waitHealthy(t)
+				if err := admin.JS().DeleteKeyValue(bus.OwedWakeBucket); err != nil {
+					t.Fatal(err)
 				}
-				n, _, err := advisories.Pending()
+				durable := bus.ListenerDurable(machine)
+				acks := watchAcks(t, admin.Conn.ConnectedUrl())
+				advisories, err := admin.Conn.SubscribeSync(natsserver.JSAdvisoryConsumerMaxDeliveryExceedPre + "." + bus.Stream + "." + durable)
 				if err != nil {
 					t.Fatal(err)
 				}
-				return fmt.Sprintf("%d max-deliveries advisories", n), n != 0
+				if err := admin.Conn.FlushWithContext(ctx); err != nil {
+					t.Fatal(err)
+				}
+				ack, err := admin.PublishAckWithin(ctx, listenerTestEnvelope(topic, "owed-held"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				held := uint64(consumerMaxDeliver - wakeHeldDeliveries + 1)
+				for delivery := uint64(1); delivery < held; delivery++ {
+					answer := acks.answer(t, durable, ack.Sequence, delivery)
+					if answer.answer != "-NAK" {
+						t.Fatalf("delivery %d: got %s, want NAK", delivery, answer)
+					}
+					acks.redeliverNow(t, answer)
+				}
+				// Four progress answers a second apart outlast the durable's three-second ack wait.
+				testwait.Until(t, fmt.Sprintf("delivery %d to be held past the durable's ack wait", held), func() (string, bool) {
+					progress := 0
+					for _, answer := range acks.of(durable, ack.Sequence) {
+						switch {
+						case answer.delivered > held:
+							t.Fatalf("the server redelivered the held message as delivery %d: %s", answer.delivered, answer)
+						case answer.delivered == held && answer.answer != string(natsserver.AckProgress):
+							t.Fatalf("the listener settled held delivery %d: %s", held, answer)
+						case answer.delivered == held:
+							progress++
+						}
+					}
+					return fmt.Sprintf("%d progress answers", progress), progress >= 4
+				})
+				if lines := listener.Output.Lines(heldWakeLine); !strings.Contains(lines, fmt.Sprintf(`"delivered":%d`, held)) {
+					t.Fatalf("the listener did not log %q for delivery %d:\n%s", heldWakeLine, held, listener.Output.String())
+				}
+				settled := held
+				if ending == "restart" {
+					listener.Terminate(t)
+					listener.WaitExit(t, "SIGTERM")
+					listener = startListenerProcessAsIs(t, binary, uri, machine, env...)
+					listener.waitHealthy(t)
+					settled++
+				} else if _, err := owedwakes.Open(ctx, admin.Conn, 1, 73*time.Hour, slog.Default()); err != nil {
+					t.Fatal(err)
+				}
+				if answer := acks.answer(t, durable, ack.Sequence, settled); !answer.acknowledged() {
+					t.Fatalf("delivery %d was answered %s, want its acknowledgement once its wake could be owed", settled, answer)
+				}
+				reportTopic := ""
+				if kind == wakeKindFollowed {
+					reportTopic = topic
+				}
+				records, err := owedwakes.Open(ctx, admin.Conn, 1, 73*time.Hour, slog.Default())
+				if err != nil {
+					t.Fatal(err)
+				}
+				key := owedWakeKey(wakeReport{Kind: kind, Session: target, Topic: reportTopic})
+				if _, revision, err := records.Get(ctx, key); err != nil || revision == 0 {
+					t.Fatalf("the acknowledged source left no owed record under %s: revision %d, error %v", key, revision, err)
+				}
+				status, body := callListener(t, listener.port, http.MethodGet, "/metrics", "")
+				if status != http.StatusOK || counterValue(t, body, wakesLostMetric+`{reason="lost_unrecorded"}`) != 0 {
+					t.Fatalf("wanted no wake counted lost, got HTTP %d: %s", status, body)
+				}
+				if n, _, err := advisories.Pending(); err != nil || n != 0 {
+					t.Fatalf("the broker sent %d max-deliveries advisories (error %v), want none", n, err)
+				}
+				entry, err := json.Marshal(legionagents.Entry{
+					SessionID: target, LegionProject: dualProjectA, Issue: "ACME-3", Role: "implementer",
+					RoleToken: legionclaim.RoleToken(dualProjectA, "ACME-3", "implementer"), Title: "Legion implementer · ACME-3", Harness: "omp",
+					StartedAt: "2026-12-01T00:00:00Z",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if status, body := callListener(t, listener.port, http.MethodPut, "/v1/legion/agents/sessions/"+target, string(entry)); status != http.StatusOK {
+					t.Fatalf("record %s in the Legion agent registry: %d %s", target, status, body)
+				}
+				testwait.Until(t, "the owed wake's copy on "+owedPrivateLane, func() (map[string][]wakeCopy, bool) {
+					copies := storedWakeCopies(t, admin, kind, target)
+					return copies, len(copies[owedPrivateLane]) == 1
+				})
+				if copies := storedWakeCopies(t, admin, kind, target); len(copies) != 1 {
+					t.Fatalf("the held source's wake was stored as %v, want its private copy alone", copies)
+				}
+				t.Logf("%d NAKs, delivery %d held past the ack wait, delivery %d acknowledged with its wake owed; no advisory, no loss, then one private copy",
+					held-1, held, settled)
 			})
-			event, err := advisories.NextMsgWithContext(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var advisory natsserver.JSConsumerDeliveryExceededAdvisory
-			if err := json.Unmarshal(event.Data, &advisory); err != nil {
-				t.Fatal(err)
-			}
-			if advisory.StreamSeq != ack.Sequence || advisory.Deliveries != limit {
-				t.Fatalf("max-deliveries advisory = %+v, want sequence %d on delivery %d", advisory, ack.Sequence, limit)
-			}
-			status, body := callListener(t, listener.port, http.MethodGet, "/metrics", "")
-			if status != http.StatusOK || counterValue(t, body, wakesLostMetric+`{reason="lost_unrecorded"}`) != 1 {
-				t.Fatalf("wanted one exhausted wake loss metric, got HTTP %d: %s", status, body)
-			}
-			if copies := storedWakeCopies(t, admin, kind, target); len(copies) != 0 {
-				t.Fatalf("exhausted wake stored copies: %v", copies)
-			}
-			t.Logf("%d NAKs, no acknowledgement, broker advisory for delivery %d, one loss, no wake copy", limit-1, advisory.Deliveries)
-		})
+		}
 	}
 }
 

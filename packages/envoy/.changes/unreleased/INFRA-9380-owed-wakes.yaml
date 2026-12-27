@@ -4,9 +4,11 @@ body: >-
   It refuses startup without access to the bucket or a notification stream duplicate window that covers the stream's positive maximum age; host and edge listeners do not open the bucket.
   An unresolved wake uses the shared subject only when no project is named in `ENVOY_PRIVATE_WAKE_PROJECTS`.
   When a project's key is named, its wake is published only to that project's private subject.
-  A durable delivery is not acknowledged unless the wake is stored or recorded; if its last attempt fails, JetStream reports the delivery limit.
+  A durable delivery is not acknowledged unless the wake is stored or recorded; over its last five deliveries the listener holds the message in process rather than spending them, so a lasting fault costs one delivery for each listener stop, and the last attempt leaves the delivery for JetStream to report as the delivery limit.
   Listeners share a retry schedule and retry promptly when a session's registry entry lands.
   Newer wakes for the same target, kind and topic replace older ones without extending their original expiry, which the listener checks before each owed publish.
+  Each publish of an owed copy is bounded by the wake's deadline, and an acknowledgement that lands at or after it counts the wake lost rather than keeping a copy nothing replays.
+  A publisher replays no owed wake in a pass whose read of the stream fails, or whose duplicate window no longer covers an owed wake's life, so a copy an earlier publisher stored without deleting its record cannot be stored twice.
   `packages/contracts/fixtures/legion-wake-envelopes.json` holds the copies the listener stores.
 time: 2026-12-24T19:04:58Z
 custom:
