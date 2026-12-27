@@ -9,8 +9,8 @@ import { FileLine } from "./FileLine";
 import { FileText, utf8Text } from "./FileText";
 import { MARKDOWN_FORMATTED_BYTES } from "./file-bounds";
 import { loading, markdownAsText, notUtf8 } from "./file-words";
-import { readFailedLine, useFileBytes } from "./useFileBytes";
 import { chunkLines, markdownChunks } from "./markdown-chunks";
+import { readFailedLine, useFileBytes } from "./useFileBytes";
 
 export function FileMarkdown({
   artifact,
