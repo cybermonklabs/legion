@@ -27,11 +27,7 @@ const (
 	undeliverableMentionGone  = "not sent: the comment no longer mentions this target"
 )
 
-var (
-	owedCommentAttempt = `d.state = 'pending' and ` + model.OwedMentionAttemptSQL("d") +
-		` and not ` + model.LaterReleaseCommentAttemptSQL("d")
-	supersededCommentAttempt = `d.state = 'pending' and ` + model.DeliveryClaimFreeSQL +
-		` and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` and not ` + model.LaterReleaseCommentAttemptSQL("d")
+const (
 	commentAttemptMentionGone = `not exists (
 		select 1 from comment_mentions cm where cm.comment_id = d.comment_id and cm.target = d.target
 	)`
@@ -43,6 +39,15 @@ var (
 		)
 	)`
 )
+
+func owedCommentAttempt(w model.AttemptWitness) string {
+	return `d.state = 'pending' and ` + model.OwedMentionAttemptSQL("d") + ` and not ` + model.CommentAttemptLeftSQL(w, "d")
+}
+
+func supersededCommentAttempt(w model.AttemptWitness) string {
+	return `d.state = 'pending' and ` + model.DeliveryClaimFreeSQL +
+		` and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` and not ` + model.CommentAttemptLeftSQL(w, "d")
+}
 
 func (s *server) settleOwedDeliveries(ctx context.Context) error {
 	if err := s.resumeStoppedDefinitions(ctx); err != nil {
@@ -149,12 +154,16 @@ func (s *server) settleUndeliverable(ctx context.Context) error {
 }
 
 func (s *server) settleSupersededMentions(ctx context.Context) error {
+	schema, err := s.readSendSchema(ctx, s.deps.Store.Pool)
+	if err != nil {
+		return err
+	}
 	total := 0
 	for {
 		rows, err := s.deps.Store.Pool.Query(ctx, `
 			select `+inboxsql.CommentDeliveryColumns+`
 			from comment_deliveries d
-			where `+supersededCommentAttempt+`
+			where `+supersededCommentAttempt(schema.witness)+`
 			order by d.created_at
 			limit $1
 		`, s.sweepBatchSize())
@@ -229,10 +238,14 @@ func (s *server) settleLapsedSideQuestions(ctx context.Context) error {
 }
 
 func (s *server) undeliverableDeliveries(ctx context.Context) ([]undeliverableAttempt, bool, error) {
+	schema, err := s.readSendSchema(ctx, s.deps.Store.Pool)
+	if err != nil {
+		return nil, false, err
+	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select d.comment_id::text, d.target, d.attempt, `+commentAttemptMentionGone+`
 		from comment_deliveries d
-		where `+owedCommentAttempt+`
+		where `+owedCommentAttempt(schema.witness)+`
 		  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
 		order by d.created_at
 		limit $1
@@ -272,10 +285,14 @@ func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable u
 		model.CommentDelivery{Target: undeliverable.target, Attempt: undeliverable.attempt})); err != nil {
 		return false, err
 	}
+	_, schema, err := s.enterAttemptWrite(ctx, tx)
+	if err != nil {
+		return false, err
+	}
 	failed, err := scanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
-		  and not `+model.LaterReleaseCommentAttemptSQL("d")+`
+		  and not `+model.CommentAttemptLeftSQL(schema.witness, "d")+`
 		  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
 		returning `+inboxsql.CommentDeliveryColumns,
 		comment.ID, undeliverable.target, undeliverable.attempt, undeliverable.cause))

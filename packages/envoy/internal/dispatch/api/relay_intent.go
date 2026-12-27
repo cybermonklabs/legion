@@ -44,7 +44,7 @@ func (s *server) relayIntent(
 		return model.IntentOutcome{}, err
 	}
 	switch {
-	case state.laterRelease:
+	case state.passedOver:
 		return model.IntentOutcome{}, nil
 	case state.heldByOther:
 		return s.deferHeldIntent(ctx, intent, attempt.createdAt(), state.heldUntil, fence)
@@ -76,7 +76,7 @@ func (s *server) relayIntent(
 	case err != nil:
 		return model.IntentOutcome{}, err
 	}
-	send, outcome := s.prepareDeliveryAudience(ctx, send)
+	filtered, outcome := s.prepareDeliveryAudience(ctx, send)
 	now, err := s.relayNow(ctx)
 	if err != nil {
 		if undoErr := attempt.undoStopped(ctx); undoErr != nil {
@@ -88,9 +88,23 @@ func (s *server) relayIntent(
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, fence)
 	}
 	if outcome.failure == "" {
-		outcome = s.sendResolvedDelivery(ctx, send)
+		outcome = s.sendResolvedDelivery(ctx, filtered)
+		again, err := attempt.numbered(ctx, send, outcome)
+		if err != nil {
+			return model.IntentOutcome{}, err
+		}
+		if again != nil {
+			if filtered, outcome = s.prepareDeliveryAudience(ctx, *again); outcome.failure == "" {
+				outcome = s.sendResolvedDelivery(ctx, filtered)
+			}
+		}
 	}
 	fence.Answered()
+	if outcome.unknown {
+		if err := attempt.recordUnknownResult(ctx); err != nil {
+			return model.IntentOutcome{}, err
+		}
+	}
 
 	if intentMayRetry(outcome) {
 		now, err := s.relayNow(ctx)
@@ -123,6 +137,7 @@ func (s *server) relayIntent(
 		intentState:   intentStateForOutcome(answer.outcome),
 		attemptState:  attemptState,
 		envelopeID:    answer.outcome.envelopeID,
+		keptSequence:  answer.outcome.keptSequence,
 		duplicate:     answer.outcome.duplicate,
 		failure:       failure,
 		updateAttempt: true,
@@ -134,6 +149,8 @@ type relayedAttempt interface {
 	load(ctx context.Context) (found bool, err error)
 	inspectAndClaim(ctx context.Context) (relayAttemptState, error)
 	prepare(ctx context.Context, claim attemptClaim) (send resolvedDelivery, instead *relaySettle, err error)
+	numbered(ctx context.Context, send resolvedDelivery, outcome sendOutcome) (again *resolvedDelivery, err error)
+	recordUnknownResult(ctx context.Context) error
 	undoStopped(ctx context.Context) error
 	createdAt() time.Time
 	answer(ctx context.Context, outcome sendOutcome) (relayAnswer, error)
@@ -151,12 +168,12 @@ func (s *server) relayedAttemptOf(intent model.DeliveryIntent) relayedAttempt {
 }
 
 type relayAttemptState struct {
-	done         bool
-	doneState    string
-	doneError    *string
-	heldByOther  bool
-	heldUntil    time.Time
-	laterRelease bool
+	done        bool
+	doneState   string
+	doneError   *string
+	heldByOther bool
+	heldUntil   time.Time
+	passedOver  bool
 	// refuseReason is non-empty when the attempt cannot be sent and must be settled failed with
 	refuseReason string
 	claim        attemptClaim
@@ -168,18 +185,20 @@ func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedA
 	return intent.RetryDeadline(attemptCreatedAt, now)
 }
 
-func laterReleaseThenDone(
-	ctx context.Context, tx pgx.Tx, laterReleaseRead string, args []any, state string, failure *string,
+func passedOverThenDone(
+	ctx context.Context, tx pgx.Tx, read string, args []any, state string, failure *string,
 ) (relayAttemptState, bool, error) {
-	var laterRelease bool
-	if err := tx.QueryRow(ctx, laterReleaseRead, args...).Scan(&laterRelease); err != nil {
+	var left, waits bool
+	if err := tx.QueryRow(ctx, read, args...).Scan(&left, &waits); err != nil {
 		return relayAttemptState{}, false, err
 	}
-	if laterRelease {
-		return relayAttemptState{laterRelease: true}, true, nil
-	}
-	if state != model.DeliveryStatePending {
+	switch {
+	case left:
+		return relayAttemptState{passedOver: true}, true, nil
+	case state != model.DeliveryStatePending:
 		return relayAttemptState{done: true, doneState: attemptStateToIntentState(state), doneError: failure}, true, nil
+	case waits:
+		return relayAttemptState{passedOver: true}, true, nil
 	}
 	return relayAttemptState{}, false, nil
 }
@@ -197,6 +216,7 @@ type relaySettle struct {
 	intentState   string
 	attemptState  string
 	envelopeID    *string
+	keptSequence  uint64
 	duplicate     bool
 	failure       *string
 	updateAttempt bool
@@ -235,13 +255,16 @@ func (s *server) settleRelayIntent(
 		if err := s.deps.Events.LockOwners(ctx, tx, attempt.ownerEvent()); err != nil {
 			return model.IntentOutcome{}, err
 		}
-		state, failure, envelopeID, err := keptDeliveryExpired(ctx, tx, attempt.post(), intent.Target, in.attemptState, in.failure, in.envelopeID)
+		if _, err := store.EnterPostAttemptWrite(ctx, tx, nil); err != nil {
+			return model.IntentOutcome{}, err
+		}
+		expired, err := keptDeliveryExpired(ctx, tx, attempt.post(), intent.Target, in)
 		if err != nil {
 			return model.IntentOutcome{}, err
 		}
-		if state != in.attemptState {
-			in.attemptState, in.failure, in.envelopeID = state, failure, envelopeID
-			intentState, lastError = model.IntentFailed, failure
+		if expired != nil {
+			in.attemptState, in.failure, in.envelopeID, in.keptSequence = model.DeliveryStateFailed, expired, nil, 0
+			intentState, lastError = model.IntentFailed, expired
 		}
 		row, err := settledAttempt{}, pgx.ErrNoRows
 		if !in.answeredOnly {
@@ -308,22 +331,24 @@ func (s *server) settleRelayIntent(
 }
 
 func keptDeliveryExpired(
-	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target, state string, failure, envelopeID *string,
-) (string, *string, *string, error) {
+	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string, in relaySettle,
+) (*string, error) {
 	role := routeRole(target)
-	if role == "" || state != model.DeliveryStateQueued || envelopeID == nil {
-		return state, failure, envelopeID, nil
+	if role == "" || in.attemptState != model.DeliveryStateQueued || in.envelopeID == nil {
+		return nil, nil
 	}
-	forwardUnconfirmed, found, err := store.ReadKeptDeliveryExpiry(ctx, tx,
-		store.KeptDeliveryExpiry{EnvelopeID: *envelopeID, Role: role, PostKind: post.Kind, PostID: post.ID})
-	if err != nil {
-		return "", nil, nil, err
+	end := store.KeptDeliveryExpiry{EnvelopeID: *in.envelopeID, Role: role, PostKind: post.Kind, PostID: post.ID}
+	var forwardUnconfirmed, found bool
+	var err error
+	if in.keptSequence != 0 {
+		forwardUnconfirmed, found, err = store.ReadKeptDeliveryCopyExpiry(ctx, tx, end, in.keptSequence)
+	} else {
+		forwardUnconfirmed, found, err = store.ReadKeptDeliveryExpiry(ctx, tx, end)
 	}
-	if !found {
-		return state, failure, envelopeID, nil
+	if err != nil || !found {
+		return nil, err
 	}
-	expired := model.KeptDeliveryExpiredError(forwardUnconfirmed)
-	return model.DeliveryStateFailed, &expired, nil, nil
+	return new(model.KeptDeliveryExpiredError(forwardUnconfirmed)), nil
 }
 
 const settleIntentSQL = `

@@ -166,11 +166,11 @@ func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) 
 
 var testDeliveredPost = listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "8f14e45f-ceea-467a-9c1e-000000000001"}
 
-func testDelivery(target ResolvedMention, route string) resolvedDelivery {
-	return resolvedDelivery{
+func testDelivery(target ResolvedMention, route string) filteredDelivery {
+	return filteredDelivery{resolvedDelivery{
 		target: target, route: route, post: testDeliveredPost, body: "body", idempotencyKey: "m1:steer",
 		wanted: contracts.ExpectsReplyOptional, frame: []byte(`{}`),
-	}
+	}}
 }
 
 // If this test fails because it is brittle, delete it.

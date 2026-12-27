@@ -382,7 +382,7 @@ func (s *server) delegationMessageDelivery(r *http.Request, attempt int) error {
 	if session != nil {
 		sessionID = *session
 	}
-	kept, err := s.keptMessageReplier(r.Context(), message.ID, attempt)
+	kept, err := s.keptMessageReplier(r.Context(), sendSchema{}, message.ID, attempt)
 	if err != nil {
 		return err
 	}

@@ -194,10 +194,10 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 }
 
 type keptDeliveryAttempts struct {
-	laterRelease bool
-	owner        model.Event
-	receiptType  string
-	fail         func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error)
+	left        bool
+	owner       model.Event
+	receiptType string
+	fail        func(ctx context.Context, tx pgx.Tx, notice bus.KeptCopyExpiry, failure string) ([]settledAttempt, error)
 }
 
 type settledAttempt struct {
@@ -205,21 +205,32 @@ type settledAttempt struct {
 	payload any
 }
 
-func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
+func keptDeliveryAttemptsOf(
+	ctx context.Context, tx pgx.Tx, w model.AttemptWitness, post listenerwire.DispatchPost, target string,
+) (keptDeliveryAttempts, bool, error) {
 	if post.Kind == listenerwire.DispatchPostComment {
-		return keptCommentAttempts(ctx, tx, post, target)
+		return keptCommentAttempts(ctx, tx, w, post, target)
 	}
-	return keptMessageAttempts(ctx, tx, post, target)
+	return keptMessageAttempts(ctx, tx, w, post, target)
 }
 
-func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
+func keptCommentAttempts(
+	ctx context.Context, tx pgx.Tx, w model.AttemptWitness, post listenerwire.DispatchPost, target string,
+) (keptDeliveryAttempts, bool, error) {
 	var owner model.Event
 	var askID *string
-	var laterRelease bool
+	var left bool
 	err := tx.QueryRow(ctx, `
-		select issue_key, artifact_id::text, ask_id::text, `+model.LaterReleasePostSQL("comments.id")+` from comments
-		where id = $1 and exists (select 1 from comment_deliveries where comment_id = $1 and target = $2)
-	`, post.ID, target).Scan(&owner.IssueKey, &owner.ArtifactID, &askID, &laterRelease)
+		select c.issue_key, c.artifact_id::text, c.ask_id::text,
+		       num_nonnulls(c.issue_key, c.artifact_id) = 0 or coalesce(attempts.left_alone, false)
+		from comments c
+		cross join lateral (
+			select count(*) as held,
+			       bool_and(`+model.LaterReleaseCommentAttemptSQL(w, "d")+`) filter (where d.state in ('pending', 'queued')) as left_alone
+			from comment_deliveries d where d.comment_id = c.id and d.target = $2
+		) attempts
+		where c.id = $1 and attempts.held > 0
+	`, post.ID, target).Scan(&owner.IssueKey, &owner.ArtifactID, &askID, &left)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return keptDeliveryAttempts{}, false, nil
 	}
@@ -227,15 +238,18 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 		return keptDeliveryAttempts{}, false, err
 	}
 	return keptDeliveryAttempts{
-		laterRelease: laterRelease,
-		owner:        owner,
-		receiptType:  "comment.delivery",
-		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
+		left:        left,
+		owner:       owner,
+		receiptType: "comment.delivery",
+		fail: func(ctx context.Context, tx pgx.Tx, notice bus.KeptCopyExpiry, failure string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
-				update comment_deliveries set state = 'failed', error = $4, envelope_id = null
-				where comment_id = $1 and target = $2 and envelope_id = $3 and state = 'queued' and session_id is null and reply_id is null
-				returning attempt, delivery, duplicate
-			`, post.ID, target, envelopeID, failure)
+				update comment_deliveries d set state = 'failed', error = $5, envelope_id = null, kept_sequence = null
+				where d.comment_id = $1 and d.target = $2 and d.envelope_id = $3
+				  and (d.kept_sequence is null or d.kept_sequence = $4)
+				  and d.state = 'queued' and d.session_id is null and d.reply_id is null
+				  and not `+model.LaterReleaseCommentAttemptSQL(w, "d")+`
+				returning d.attempt, d.delivery, d.duplicate
+			`, post.ID, target, notice.EventID, int64(notice.Sequence), failure)
 			if err != nil {
 				return nil, err
 			}
@@ -250,7 +264,9 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 	}, true, nil
 }
 
-func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
+func keptMessageAttempts(
+	ctx context.Context, tx pgx.Tx, w model.AttemptWitness, post listenerwire.DispatchPost, target string,
+) (keptDeliveryAttempts, bool, error) {
 	var issueKey *string
 	err := tx.QueryRow(ctx, `select issue_key from messages where id = $1 and target = $2`, post.ID, target).Scan(&issueKey)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -266,47 +282,70 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 	return keptDeliveryAttempts{
 		owner:       owner,
 		receiptType: "message.delivery",
-		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
+		fail: func(ctx context.Context, tx pgx.Tx, notice bus.KeptCopyExpiry, failure string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
-				update message_deliveries set state = 'failed', error = $3, envelope_id = null
-				where message_id = $1 and envelope_id = $2 and state = 'queued' and session_id = '' and reply_id is null
-				returning attempt, delivery, duplicate
-			`, post.ID, envelopeID, failure)
+				update message_deliveries d set state = 'failed', error = $4, envelope_id = null
+				where d.message_id = $1 and `+model.MessageAttemptTargetSQL(w, "d")+` = $2 and d.envelope_id = $3
+				  and d.state = 'queued' and d.session_id = '' and d.reply_id is null
+				returning d.attempt, d.delivery, d.duplicate
+			`, post.ID, target, notice.EventID, failure)
 			if err != nil {
 				return nil, err
 			}
-			return pgx.CollectRows(rows, func(row pgx.CollectableRow) (settledAttempt, error) {
+			settled, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (settledAttempt, error) {
 				payload := model.MessageDeliveryEventPayload{
 					MessageID: post.ID, Target: target, State: model.DeliveryStateFailed, Error: failure,
 				}
 				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate)
 				return settledAttempt{attempt: payload.Attempt, payload: payload}, err
 			})
+			if err != nil || !bool(w) || len(settled) == 0 {
+				return settled, err
+			}
+			attempts := make([]int, len(settled))
+			for index, one := range settled {
+				attempts[index] = one.attempt
+			}
+			_, err = tx.Exec(ctx, `
+				update comment_deliveries c set kept_sequence = null
+				from message_deliveries d
+				where d.message_id = $1 and d.attempt = any($2)
+				  and c.comment_id = d.message_id and c.target = d.comment_target and c.attempt = d.comment_attempt
+				  and c.kept_sequence is not null
+			`, post.ID, attempts)
+			return settled, err
 		},
 	}, true, nil
 }
 
 func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry) ([]model.Event, bool, error) {
-	attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, post, "role:"+notice.Role)
+	w, err := readWitness(ctx, deps.Store, tx)
+	if err != nil {
+		return nil, false, err
+	}
+	attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, w, post, "role:"+notice.Role)
 	if err != nil || !held {
 		return nil, false, err
 	}
-	if attempts.laterRelease {
+	if attempts.left {
 		if err := recordKeptDeliveryEnd(ctx, tx, post, notice); err != nil {
 			return nil, false, err
 		}
-		slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it; the later release wrote the post, so its end is recorded and its attempts are left to that release",
-			"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
+		slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it; its end is recorded and its attempts are left to the later release",
+			"post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
 			"copy_sequence", notice.Sequence, "forward_unconfirmed", notice.ForwardUnconfirmed)
 		return nil, true, nil
 	}
 	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
 		return nil, false, err
 	}
+	if _, err := store.EnterPostAttemptWrite(ctx, tx, nil); err != nil {
+		return nil, false, err
+	}
 	if err := recordKeptDeliveryEnd(ctx, tx, post, notice); err != nil {
 		return nil, false, err
 	}
-	settled, err := attempts.fail(ctx, tx, notice.EventID, model.KeptDeliveryExpiredError(notice.ForwardUnconfirmed))
+	settled, err := attempts.fail(ctx, tx, notice, model.KeptDeliveryExpiredError(notice.ForwardUnconfirmed))
 	if err != nil {
 		return nil, false, err
 	}
@@ -320,7 +359,7 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 		}
 		receipts = append(receipts, appended)
 	}
-	slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it; its unanswered attempts are settled undelivered",
+	slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it; its unanswered attempts that this build sends are settled undelivered",
 		"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
 		"copy_sequence", notice.Sequence, "forward_unconfirmed", notice.ForwardUnconfirmed, "settled", len(receipts))
 	return receipts, true, nil
@@ -328,7 +367,10 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 
 func recordKeptDeliveryEnd(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry) error {
 	end := store.KeptDeliveryExpiry{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
-	if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, notice.ForwardUnconfirmed); err != nil {
+	if err := errors.Join(
+		store.RecordKeptDeliveryExpiry(ctx, tx, end, notice.ForwardUnconfirmed),
+		store.RecordKeptDeliveryCopyExpiry(ctx, tx, end, notice.Sequence, notice.ForwardUnconfirmed),
+	); err != nil {
 		return fmt.Errorf("record the end of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
 	}
 	return nil

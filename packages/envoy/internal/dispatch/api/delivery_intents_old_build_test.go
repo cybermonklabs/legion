@@ -170,7 +170,7 @@ func (d oldBuildDelivery) requireOldBuildTakesNothing(t *testing.T, rig *intentR
 	}
 	count("the older build's sweep (model.OwedMessageAttemptSQL)", `
 		select count(*) from message_deliveries d
-		where `+model.OwedMessageAttemptSQL("d", "$1")+` and d.message_id = $2`, contracts.DeliveryDuplicateWindow.Seconds(), d.post)
+		where `+model.OwedMessageAttemptSQL(false, "d", "$1")+` and d.message_id = $2`, contracts.DeliveryDuplicateWindow.Seconds(), d.post)
 	count("the claim of an older build's Retry and keyed repeat (recordPendingMessageDelivery's model.DeliveryClaimFreeSQL)", `
 		select count(*) from message_deliveries
 		where message_id = $1 and state = 'pending' and `+model.DeliveryClaimFreeSQL, d.post)

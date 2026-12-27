@@ -79,11 +79,7 @@ func TestAnUntriedIntentPastItsBoundGivesUpAndTheLaterOnesGoOn(t *testing.T) {
 		}
 	}
 
-	if _, err := rig.database.Pool.Exec(ctx, `
-		update delivery_intents set created_at = created_at - make_interval(secs => $2) where id = $1
-	`, intents[0].ID, model.IntentSendWindow.Seconds()); err != nil {
-		t.Fatalf("move the first intent's commit its bound back: %v", err)
-	}
+	ageIntent(t, rig.database, intents[0].ID)
 	outbox.signalIntents()
 	given := awaitIntentSettled(t, rig.database, intents[0].ID)
 	if given.State != model.IntentFailed || given.LastError == nil || !strings.Contains(*given.LastError, "its event was not published") {

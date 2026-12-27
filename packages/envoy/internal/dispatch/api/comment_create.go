@@ -621,8 +621,9 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	defer tx.Rollback(r.Context())
 	rowID := commentRowID()
 	var attemptActive bool
+	var schema sendSchema
 	if len(resolvedMentions) > 0 {
-		attemptActive, err = store.EnterPostAttemptWrite(r.Context(), tx, []string{rowID})
+		attemptActive, schema, err = s.enterAttemptWrite(r.Context(), tx, rowID)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -840,7 +841,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	events = append(events, event)
 	var intentIDs []string
 	if len(resolvedMentions) > 0 {
-		if err := queueMentionIntents(ledger, comment, resolvedMentions, &intentIDs); err != nil {
+		if err := queueMentionIntents(ledger, comment, resolvedMentions, schema.keyForm, &intentIDs); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

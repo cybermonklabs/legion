@@ -75,7 +75,6 @@ type destination struct {
 	liveMention   bool
 	waiting       bool
 	heldAsARow    bool
-	suppressed    bool
 	forward       *roleForward
 	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
 	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
@@ -472,12 +471,6 @@ func planChains(events []*batchEvent) []*chain {
 			if _, ok := event.delivered[dest.subject]; ok {
 				continue
 			}
-			if dest.suppressed {
-				if event.due {
-					event.sends = append(event.sends, &chainSend{event: event, dest: dest, state: skipped})
-				}
-				continue
-			}
 			if dest.heldAsARow {
 				// A comment_fallback_copies row owns this copy now: nothing of this event is
 				// owed to that key, so it sends nothing here and holds nothing back
@@ -709,7 +702,20 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		if send.intentKey != "" {
 			routed.DedupeKey = send.intentKey
 		}
-		switch forward := send.dest.forward; {
+		forward := send.dest.forward
+		toASession := send.dest.role != "" || strings.HasPrefix(send.dest.subject, contracts.AgentTopicPrefix)
+		if toASession && (forward == nil || (forward.err == nil && forward.skip == "")) {
+			named, err := withCommentSends(ctx, deps, routed, commentCopy{
+				event: send.event.event, targets: send.dest.postIntentTargets, role: send.dest.role,
+			})
+			if err != nil {
+				send.answer = failedAnswer(err)
+				inflight = append(inflight, c)
+				return
+			}
+			routed = named
+		}
+		switch {
 		case forward == nil:
 			send.answer = sender.PublishAsync(routed)
 		case forward.err != nil:

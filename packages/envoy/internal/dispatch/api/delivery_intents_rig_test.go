@@ -55,9 +55,12 @@ func newIntentRig(t *testing.T, project string, listener *readAsBeforeListener, 
 type listenerLog struct {
 	url string
 
-	mu       sync.Mutex
-	requests []listenerRequest
-	gate     chan struct{}
+	mu        sync.Mutex
+	requests  []listenerRequest
+	sent      []listenerwire.SendRequest
+	published []listenerwire.PublishRequest
+	script    func(path string, body []byte) (status int, answer any)
+	gate      chan struct{}
 }
 
 type listenerRequest struct {
@@ -84,23 +87,34 @@ func newListenerLog(t *testing.T, upstream string) *listenerLog {
 	l := &listenerLog{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		request := listenerRequest{method: r.Method, path: r.URL.Path}
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
-			body, err := io.ReadAll(r.Body)
-			if err != nil {
-				t.Errorf("read a send at the listener's front: %v", err)
+		var body []byte
+		if r.Method == http.MethodPost {
+			var err error
+			if body, err = io.ReadAll(r.Body); err != nil {
+				t.Errorf("read a request at the listener's front: %v", err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
+			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		}
+		l.mu.Lock()
+		switch r.URL.Path {
+		case "/v1/messages/send":
 			var send listenerwire.SendRequest
 			if err := json.Unmarshal(body, &send); err != nil {
 				t.Errorf("decode a send at the listener's front: %v", err)
 			}
 			request.message, request.session, request.role, request.idempotencyKey = send.Message, send.TargetSession, send.Role, send.IdempotencyKey
-			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+			l.sent = append(l.sent, send)
+		case "/v1/messages/publish":
+			var publish listenerwire.PublishRequest
+			if err := json.Unmarshal(body, &publish); err != nil {
+				t.Errorf("decode a publish at the listener's front: %v", err)
+			}
+			l.published = append(l.published, publish)
 		}
-		l.mu.Lock()
 		l.requests = append(l.requests, request)
-		gate := l.gate
+		gate, script := l.gate, l.script
 		l.mu.Unlock()
 		if gate != nil {
 			select {
@@ -109,11 +123,42 @@ func newListenerLog(t *testing.T, upstream string) *listenerLog {
 				return
 			}
 		}
+		if script != nil {
+			if status, answer := script(r.URL.Path, body); status != 0 {
+				w.WriteHeader(status)
+				_ = json.NewEncoder(w).Encode(answer)
+				return
+			}
+		}
 		forward.ServeHTTP(w, r)
 	}))
 	testcleanup.Add(t, server.Close)
 	l.url = server.URL
 	return l
+}
+
+func (l *listenerLog) answerWith(script func(path string, body []byte) (status int, answer any)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.script = script
+}
+
+func (l *listenerLog) sentCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.sent)
+}
+
+func (l *listenerLog) sentSince(count int) []listenerwire.SendRequest {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.sent[count:])
+}
+
+func (l *listenerLog) publishes() []listenerwire.PublishRequest {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.published)
 }
 
 func (l *listenerLog) mark() int {

@@ -44,6 +44,11 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if !ok {
 		return
 	}
+	_, schema, err := s.enterAttemptWrite(r.Context(), tx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	documentCtx = docs.WithCommentMarks(documentCtx)
 	artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
 	if err != nil {
@@ -146,7 +151,8 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	laterRelease, err := commentPostAttempts.laterReleasePending(r.Context(), tx, comment.ID)
+	attempts := commentPostAttempts.under(schema.witness)
+	laterRelease, err := attempts.laterReleasePending(r.Context(), tx, comment.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -163,7 +169,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		receipts = append(receipts, commentDeliveryReceipt(comment, comment.Author, *attempt))
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		queueDeletedPostSettlement(b, comment.ID, commentPostAttempts.read(pending))
+		queueDeletedPostSettlement(b, comment.ID, attempts.read(pending))
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)

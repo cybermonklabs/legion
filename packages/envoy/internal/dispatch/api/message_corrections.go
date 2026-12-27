@@ -184,6 +184,11 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 	if !ok {
 		return
 	}
+	_, schema, err := s.enterAttemptWrite(r.Context(), tx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	referenceChanges, clear, err := s.clearDeletedPostBody(
 		r.Context(), tx, refs.ItemMessage, message.ID, message.Body, false, message.Author, actor, deletedAt)
 	if err != nil {
@@ -208,7 +213,8 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	laterRelease, err := messagePostAttempts.laterReleasePending(r.Context(), tx, message.ID)
+	attempts := messagePostAttempts.under(schema.witness)
+	laterRelease, err := attempts.laterReleasePending(r.Context(), tx, message.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -230,7 +236,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		if err := clear(b); err != nil {
 			return err
 		}
-		queueDeletedPostSettlement(b, message.ID, messagePostAttempts.read(pending))
+		queueDeletedPostSettlement(b, message.ID, attempts.read(pending))
 		graphstore.QueueNodes(b, messageNode)
 		for _, receipt := range receipts {
 			if err := s.deps.Events.QueueAppend(b, receipt, collect); err != nil {

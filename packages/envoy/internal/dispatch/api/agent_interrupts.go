@@ -323,6 +323,9 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawal owners: %w", err)
 	}
+	if _, err := store.EnterPostAttemptWrite(ctx, tx, nil); err != nil {
+		return nil, withdrawalCounts{}, err
+	}
 	if err := lockWithdrawnMessages(ctx, tx, valid); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawn messages: %w", err)
 	}
