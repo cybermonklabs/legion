@@ -124,6 +124,17 @@ func ClosedMemberTodo(recorded Issue, status string, seq int64) bool {
 }
 
 func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records map[string]Issue) map[string]ChildWait {
+	return childWaitsWriting(pass, children, records, nil)
+}
+
+// childWaitsWriting judges the open children of each parent. A child whose record is out of the
+// workflow stays open when the copy of Dispatch shows the status of a write of the daemon's own,
+// sent at the reading the record stands on and not recorded yet (writing): the record trails that
+// write, and a pass that judged the child by it would judge the parent on the status the write
+// replaces.
+func childWaitsWriting(pass *passChain, children map[string][]DispatchIssueRow, records map[string]Issue,
+	writing map[string][]OwnWriteAsker,
+) map[string]ChildWait {
 	own := pass.own()
 	waits := make(map[string]ChildWait, len(children))
 	for key, rows := range children {
@@ -132,13 +143,8 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 		}
 		var open []OpenChild
 		for _, row := range rows {
-			var child *Issue
-			if found, ok := records[row.Key]; ok {
-				child = &found
-			} else if found, ok := own[row.Key]; ok {
-				child = &found
-			}
-			if closedByRecord(row, child) || !ChildOpen(row, child) {
+			child := childRecord(records, own, row.Key)
+			if (closedByRecord(row, child) && !trailsOwnWrite(row, child, writing[row.Key])) || !ChildOpen(row, child) {
 				continue
 			}
 			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child)})
@@ -148,6 +154,35 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 		}
 	}
 	return waits
+}
+
+func childRecord(records, own map[string]Issue, key string) *Issue {
+	if found, ok := records[key]; ok {
+		return &found
+	}
+	if found, ok := own[key]; ok {
+		return &found
+	}
+	return nil
+}
+
+// recordTrailsCopy says that the copy of Dispatch shows a status other than the record's at the
+// reading the record stands on. Dispatch shows one status at a reading, so the copy holds a write
+// the daemon entered before Dispatch took it.
+func recordTrailsCopy(row DispatchIssueRow, child *Issue) bool {
+	return child != nil && row.Seq == child.LastDispatchSeq && row.Status != child.DispatchStatus
+}
+
+func trailsOwnWrite(row DispatchIssueRow, child *Issue, writes []OwnWriteAsker) bool {
+	if !recordTrailsCopy(row, child) {
+		return false
+	}
+	for _, write := range writes {
+		if write.ReadingSeq == row.Seq && write.Status == row.Status {
+			return true
+		}
+	}
+	return false
 }
 
 func ChildWaitsOf(facts LineFacts) map[string]ChildWait {
@@ -171,7 +206,33 @@ func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	if err != nil {
 		return nil, err
 	}
-	return childWaits(pass, children, byKey(rows)), nil
+	records := byKey(rows)
+	writing, err := ownWritesShown(ctx, tx, store, pass, children, records)
+	if err != nil {
+		return nil, err
+	}
+	return childWaitsWriting(pass, children, records, writing), nil
+}
+
+// ownWritesShown reads the daemon's own status writes of each child whose record is out of the
+// workflow while the copy of Dispatch shows another status at the record's reading.
+func ownWritesShown(ctx context.Context, tx pgx.Tx, store Store, pass *passChain, children map[string][]DispatchIssueRow,
+	records map[string]Issue,
+) (map[string][]OwnWriteAsker, error) {
+	own := pass.own()
+	var keys []string
+	for _, rows := range children {
+		for _, row := range rows {
+			if child := childRecord(records, own, row.Key); recordTrailsCopy(row, child) && OutOfWorkflow(child.Status) {
+				keys = append(keys, row.Key)
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	slices.Sort(keys)
+	return store.OwnWritesOf(ctx, tx, slices.Compact(keys))
 }
 
 func ChildWaitRows(waits map[string]ChildWait) []BlockedIssue {
