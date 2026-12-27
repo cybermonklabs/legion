@@ -1,0 +1,53 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "dispatch-side-by-side_lib",
+    srcs = [
+        "compare.go",
+        "db.go",
+        "main.go",
+        "procs.go",
+        "report.go",
+        "routes.go",
+        "rows.go",
+        "run.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/dispatch-side-by-side",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/dispatch/routefile",
+        "//packages/envoy/internal/dispatch/sidebyside",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_binary(
+    name = "dispatch-side-by-side",
+    embed = [":dispatch-side-by-side_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "dispatch-side-by-side_test",
+    size = "small",
+    srcs = [
+        "answers_test.go",
+        "main_test.go",
+        "report_test.go",
+        "routes_test.go",
+        "rows_test.go",
+        "run_test.go",
+    ],
+    embed = [":dispatch-side-by-side_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/dispatch/sidebyside",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testpg",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

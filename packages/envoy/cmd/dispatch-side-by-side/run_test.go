@@ -17,7 +17,7 @@ import (
 
 const notesSchema = `
 create table notes (id uuid primary key default gen_random_uuid(), body text not null, author text not null,
-	made timestamptz not null default now());
+	made timestamptz not null default now(), written_by xid8 not null default pg_current_xact_id());
 create table events (id bigserial primary key, issue_key text, artifact_id uuid, project_key text, seq int not null,
 	type text not null, payload jsonb not null default '{}', created_at timestamptz not null default now());
 create table digests (note uuid primary key references notes (id), words int not null);

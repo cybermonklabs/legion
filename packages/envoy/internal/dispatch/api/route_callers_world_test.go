@@ -303,6 +303,14 @@ const callerRosterService = "roster-reader"
 
 var callerExclusionRosterReaders = map[string]string{driveProject: callerRosterService}
 
+// callerReadsListener is the reads world's Envoy listener. It holds no state a drive sets, and it
+// numbers the envelopes it sends from 1, so each served world starts one of its own.
+func callerReadsListener(t *testing.T) string {
+	t.Helper()
+	return driveListener(t, driveSessionsJSON, map[string][]string{driveSession: {
+		"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"}})
+}
+
 func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssuer, iap *callerIAP) *callerWorld {
 	t.Helper()
 	raw := storetest.Open(t)
@@ -310,10 +318,9 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	githubBase := drive.github.serve(t)
 	broker := ciphertokentest.NewStubBroker(t)
 	fakes := callerFakes{
-		GitHub:      callerReadsGitHub(t, githubBase),
-		GitHubOAuth: githubBase,
-		Envoy: driveListener(t, driveSessionsJSON, map[string][]string{driveSession: {
-			"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"}}),
+		GitHub:        callerReadsGitHub(t, githubBase),
+		GitHubOAuth:   githubBase,
+		Envoy:         callerReadsListener(t),
 		AgentSecrets:  newTourSecretsBroker(t).server.URL,
 		Broker:        broker.Server.URL,
 		ServiceIssuer: service.URL(),

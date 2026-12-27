@@ -321,9 +321,12 @@ func serveSideBySideWorld(t *testing.T, entry sidebyside.ServeWorld) (*sideBySid
 		t.Fatalf("decode the fakes of %s: %v", entry.World.Name, err)
 	}
 	setting := callerServer{hooks: entry.World.Hooks, issueCreateScope: entry.World.IssueCreateScope, public: entry.World.Public}
-	options := callerReadsOptions(t, setting, fakes, database, entry.World.AppKey)
+	var options testServerOptions
 	if entry.World.Writes {
 		options = callerWritesOptions(t, setting, fakes, database, entry.World.AppKey)
+	} else {
+		fakes.Envoy = callerReadsListener(t)
+		options = callerReadsOptions(t, setting, fakes, database, entry.World.AppKey)
 	}
 	world := &sideBySideServed{outbox: &recordingOutboxPublisher{}, agents: NewAgentPublishRecorder()}
 	options.agentPublisher = world.agents

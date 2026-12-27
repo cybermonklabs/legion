@@ -242,6 +242,9 @@ func (c *comparer) sameAny(left, right any) bool {
 			return false
 		}
 		for _, key := range slices.Sorted(maps.Keys(l)) {
+			if _, out := leftOutMembers[key]; out {
+				continue
+			}
 			value, ok := r[key]
 			if !ok || !c.sameAny(l[key], value) {
 				return false
@@ -263,7 +266,7 @@ func (c *comparer) sameAny(left, right any) bool {
 		r, ok := right.(string)
 		return ok && c.sameString(l, r)
 	}
-	return render(left) == render(right)
+	return c.sameScalar(left, right)
 }
 
 func plain(value any) string {

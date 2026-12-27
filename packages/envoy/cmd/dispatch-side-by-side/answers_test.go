@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -231,5 +233,55 @@ func TestAnEnvelopeOnlyOneSidePublishedIsNamedByItsLaneAndPlace(t *testing.T) {
 		Base: `{"payload":{},"topic":"notifications.dispatch.issue.ACME-1.updated"}`, Head: absent}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func hexOf(text string) string { return `\x` + hex.EncodeToString([]byte(text)) }
+
+func TestAStoredAnswerOfBytesIsComparedAsTheJSONItHolds(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	stored := func(id, at, state string) change {
+		return change{Table: "request_keys", Op: "INSERT", New: row("key", "k1",
+			"response", hexOf(`{"id":"`+id+`","at":"`+at+`","state":"`+state+`"}`))}
+	}
+	shapes := map[string]tableShape{"request_keys": {Key: []string{"key"}}}
+	same := run.rows(0, shapes,
+		[]change{stored("5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "2026-12-27T10:00:00.5Z", "open")},
+		[]change{stored("9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902", "2026-12-27T10:00:02.5Z", "open")})
+	if len(same) != 0 {
+		t.Fatalf("the same answer stored as bytes, its id and time each side's own: got %+v, want no difference", same)
+	}
+	other := run.rows(0, shapes,
+		[]change{stored("c3f1a2b4-5d6e-4f70-8a9b-0c1d2e3f4a5b", "2026-12-27T10:00:00.5Z", "open")},
+		[]change{stored("0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "2026-12-27T10:00:02.5Z", "closed")})
+	if len(other) != 1 || other[0].Where != "table request_keys column response" {
+		t.Fatalf("an answer stored with another state: got %+v, want one difference in the response column", other)
+	}
+}
+
+func TestANumberOfEpochMillisecondsIsPlacedAsATime(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	millis := func(at time.Duration) string { return strconv.FormatInt(runStart.Add(at).UnixMilli(), 10) }
+	if got := run.answers(0, jsonAnswer(200, `{"issued_at":`+millis(300*time.Millisecond)+`}`), jsonAnswer(200, `{"issued_at":`+millis(2400*time.Millisecond)+`}`)); len(got) != 0 {
+		t.Fatalf("milliseconds each side stamped within its request: got %+v, want no difference", got)
+	}
+	if got := run.answers(0, jsonAnswer(200, `{"issued_at":`+millis(300*time.Millisecond)+`}`), jsonAnswer(200, `{"issued_at":`+millis(-time.Hour)+`}`)); len(got) != 1 {
+		t.Fatalf("milliseconds stamped before the run on the head: got %+v, want one difference", got)
+	}
+}
+
+func TestADurationTheServerMeasuredIsLeftOut(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	if got := run.answers(0, jsonAnswer(200, `{"calls":[{"elapsed_ms":5,"queued_ms":0,"tokens":3}]}`), jsonAnswer(200, `{"calls":[{"elapsed_ms":6,"queued_ms":1,"tokens":3}]}`)); len(got) != 0 {
+		t.Fatalf("durations each server measured: got %+v, want no difference", got)
+	}
+	got := run.rows(0, nil,
+		[]change{{Table: "ask_rewrites", Op: "INSERT", New: row("calls", []any{map[string]any{"elapsed_ms": 5, "tokens": 3}})}},
+		[]change{{Table: "ask_rewrites", Op: "INSERT", New: row("calls", []any{map[string]any{"elapsed_ms": 1, "tokens": 4}})}})
+	if len(got) != 1 || got[0].Where != "table ask_rewrites column calls" {
+		t.Fatalf("a stored call that differs in its tokens: got %+v, want one difference in calls", got)
 	}
 }

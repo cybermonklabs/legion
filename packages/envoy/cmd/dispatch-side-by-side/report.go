@@ -104,6 +104,9 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog) report {
 	for table, why := range leftOutTables {
 		r.LeftOut = append(r.LeftOut, notCovered{What: "table " + table, Why: why})
 	}
+	for member, why := range leftOutMembers {
+		r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of any JSON object", Why: why})
+	}
 	slices.SortFunc(r.LeftOut, func(a, b notCovered) int { return cmp.Compare(a.What, b.What) })
 	for _, route := range slices.Sorted(maps.Keys(run.Owed)) {
 		owed := slices.Sorted(maps.Keys(run.Owed[route]))

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -245,6 +246,16 @@ func segments(text string) []segment {
 // sameString holds two strings to be the same once the ids and times they name are matched. An id
 // both strings name alike pairs with itself, so that neither side can later name it for another.
 func (c *comparer) sameString(left, right string) bool {
+	if lb, ok := decodedBytes(left); ok && left != right {
+		if rb, ok := decodedBytes(right); ok {
+			lv, lerr := decodeJSON(lb)
+			rv, rerr := decodeJSON(rb)
+			if lerr == nil && rerr == nil {
+				return c.sameAny(lv, rv)
+			}
+			return c.sameString(string(lb), string(rb))
+		}
+	}
 	l, r := segments(left), segments(right)
 	if len(l) != len(r) {
 		return false
@@ -418,6 +429,9 @@ func (c *comparer) values(prefix, pointer string, left, right any, differ func(w
 			keys[key] = true
 		}
 		for _, key := range slices.Sorted(maps.Keys(keys)) {
+			if _, out := leftOutMembers[key]; out {
+				continue
+			}
 			lv, lok := l[key]
 			rv, rok := r[key]
 			step := pointer + pointerStep(key)
@@ -453,8 +467,61 @@ func (c *comparer) values(prefix, pointer string, left, right any, differ func(w
 			differ(where, render(left), render(right))
 		}
 	default:
-		if render(left) != render(right) {
+		if !c.sameScalar(left, right) {
 			differ(where, render(left), render(right))
 		}
 	}
+}
+
+// leftOutMembers are the members of a JSON object the run compares nowhere: a duration each server
+// measured on its own clock.
+var leftOutMembers = map[string]string{
+	"elapsed_ms": "a duration the server measured on its own clock",
+	"queued_ms":  "a duration the server measured on its own clock",
+}
+
+// A whole number in this span is read as Unix milliseconds: from 2017-07-14 to 2103-02-03.
+const epochMillisLow, epochMillisHigh = 1_500_000_000_000, 4_200_000_000_000
+
+func epochOf(value any) (time.Time, bool) {
+	var n int64
+	switch v := value.(type) {
+	case json.Number:
+		parsed, err := v.Int64()
+		if err != nil {
+			return time.Time{}, false
+		}
+		n = parsed
+	case int64:
+		n = v
+	case int:
+		n = int64(v)
+	default:
+		return time.Time{}, false
+	}
+	if n < epochMillisLow || n > epochMillisHigh {
+		return time.Time{}, false
+	}
+	return time.UnixMilli(n), true
+}
+
+// sameScalar holds two numbers, booleans or nulls to be the same: equal, or Unix milliseconds each
+// side stamped at the same step of the run.
+func (c *comparer) sameScalar(left, right any) bool {
+	if render(left) == render(right) {
+		return true
+	}
+	l, lok := epochOf(left)
+	r, rok := epochOf(right)
+	return lok && rok && c.sameTime(l, r)
+}
+
+// decodedBytes reads a bytea column's text, \x and its bytes in hex.
+func decodedBytes(text string) ([]byte, bool) {
+	digits, ok := strings.CutPrefix(text, `\x`)
+	if !ok || len(digits)%2 != 0 {
+		return nil, false
+	}
+	decoded, err := hex.DecodeString(digits)
+	return decoded, err == nil
 }

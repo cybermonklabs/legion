@@ -115,6 +115,9 @@ var matchedNotHeldEqual = []notCovered{
 	{What: "a generated id", Why: "a UUID, a token <prefix>_<20 or more characters> or 32 or more hex digits that differs between the sides is matched through one map from the base's value to the head's, learned where it first appears; a value both sides name alike pairs with itself"},
 	{What: "a sequence's number", Why: "a column a sequence fills, or one a foreign key names it from, is matched through the same map, for each world"},
 	{What: "a time", Why: "equal, or made by each side within the same request and its settle, or after the same request and before the next, or at its boot; a time past the run lies as far past the request on both sides, give or take how far apart the sides ran a request"},
+	{What: "a number of Unix milliseconds", Why: "a whole number from 1500000000000 to 4200000000000 is placed as a time"},
+	{What: "a transaction id", Why: "a column of type xid or xid8 is matched through the map, since both servers' transactions draw on one database server's counter"},
+	{What: "a bytea value", Why: "its bytes are compared as the JSON they hold, else as text"},
 }
 
 func say(progress io.Writer, format string, args ...any) {

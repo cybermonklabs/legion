@@ -238,7 +238,14 @@ func tableShapes(ctx context.Context, pool *pgxpool.Pool) (map[string]tableShape
 		join serial s on s.rel = k.confrelid and s.attnum = k.confkey[1]
 		join pg_class c on c.oid = k.conrelid
 		join pg_attribute a on a.attrelid = k.conrelid and a.attnum = k.conkey[1]
-		where k.contype = 'f' and cardinality(k.conkey) = 1`)
+		where k.contype = 'f' and cardinality(k.conkey) = 1
+		union
+		select c.relname, a.attname::text, 'a transaction id'
+		from pg_attribute a
+		join pg_class c on c.oid = a.attrelid
+		join pg_namespace n on n.oid = c.relnamespace
+		where n.nspname = 'public' and c.relkind in ('r', 'p') and a.attnum > 0 and not a.attisdropped
+		  and a.atttypid in ('xid'::regtype, 'xid8'::regtype)`)
 	if err != nil {
 		return nil, fmt.Errorf("read the sequences' columns: %w", err)
 	}
