@@ -47,13 +47,26 @@ func schemaOf(ctx context.Context, tx pgx.Tx, statement asof.Statement) (asof.Sc
 	if !statement.ReadsPosts() {
 		return asof.Schema{}, nil
 	}
+	return cutSchema(ctx, tx)
+}
+
+func cutSchema(ctx context.Context, q Queryer) (asof.Schema, error) {
 	return asof.SchemaOf(ctx, func() (asof.Schema, error) {
 		var mapped bool
-		if err := tx.QueryRow(ctx, postMappingQuery, postMappingTables, postMappingColumns).Scan(&mapped); err != nil {
+		if err := q.QueryRow(ctx, postMappingQuery, postMappingTables, postMappingColumns).Scan(&mapped); err != nil {
 			return asof.Schema{}, fmt.Errorf("read the post mapping's column catalog: %w", err)
 		}
 		return asof.Schema{PostMapping: mapped}, nil
 	})
+}
+
+// CutSchema is the Schema that the pool binds the statements of ctx's cut to, for a caller whose
+// statement holds an expression that depends on it (asof.Schema.CommentHistoryRowsAtCut).
+func (p *Pool) CutSchema(ctx context.Context) (asof.Schema, error) {
+	if err := p.guard(ctx); err != nil {
+		return asof.Schema{}, err
+	}
+	return cutSchema(ctx, p.pool)
 }
 
 func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) (pgx.Rows, error) {

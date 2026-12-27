@@ -3,7 +3,6 @@ package outbox
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -230,7 +229,6 @@ func TestAStreamWithNoIdentityHasNoNoticeRead(t *testing.T) {
 
 func TestAMarkedKeepEndsWithTheNoticeOfItsOwnOrALaterCopy(t *testing.T) {
 	t.Parallel()
-	ended := compatibleAttempt{state: model.DeliveryStateFailed, failure: model.KeptDeliveryExpiredError(false)}
 	for _, row := range []struct {
 		name   string
 		before bool
@@ -259,6 +257,7 @@ func TestAMarkedKeepEndsWithTheNoticeOfItsOwnOrALaterCopy(t *testing.T) {
 			if row.before {
 				rig.endKeep(t, reply, unheldRole, keptEnvelope(sequence), sequence)
 			}
+			want := compatibleAttempt{state: model.DeliveryStateFailed, failure: model.KeptDeliveryExpiredError(false)}
 			rig.pass(t)
 			sends := rig.listener.allSends()
 			if len(sends) == 0 {
@@ -268,15 +267,14 @@ func TestAMarkedKeepEndsWithTheNoticeOfItsOwnOrALaterCopy(t *testing.T) {
 				t.Errorf("the Retry was kept as %+v, want a keep for the role that names the comment %s", last, reply)
 			}
 			if !row.before {
-				if comment, message := rig.sides(t, reply, target, attempt); comment.state != model.DeliveryStateQueued || message.state != model.DeliveryStateQueued {
+				comment, message := rig.sides(t, reply, target, attempt)
+				if comment.state != model.DeliveryStateQueued || message.state != model.DeliveryStateQueued {
 					t.Fatalf("the kept Retry reads %+v on the comment and %+v on the message, want queued on both", comment, message)
 				}
+				if row.stands {
+					want = comment
+				}
 				rig.endKeep(t, reply, unheldRole, keptEnvelope(sequence), sequence+row.later)
-			}
-			want := ended
-			if row.stands {
-				want, _ = rig.sides(t, reply, target, attempt)
-				want.state = model.DeliveryStateQueued
 			}
 			if comment, message := rig.sides(t, reply, target, attempt); comment != want || message != want {
 				t.Errorf("the attempt reads %+v on the comment and %+v on the message, want %+v on both", comment, message, want)
