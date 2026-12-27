@@ -339,6 +339,8 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		RepositoryCache:        cache,
 		VolumeTrim:             volumeTrim,
 		Log:                    log,
+		ClaudeSettings:         cfg.ClaudeSettings(),
+		ModelKeyCommand:        cfg.ModelKeyCommand,
 	}
 	opts.RetireProjectRulesConfigMap, _ = lookup("LEGION_RETIRE_PROJECT_RULES_CONFIGMAP")
 	if value, ok := lookup("LEGION_RETIRE_PROJECT_RULES_APPLY"); ok {

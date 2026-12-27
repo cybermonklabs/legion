@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  The `legion` tool on Claude Code and on Codex offers the operations of the session's own role, so an architect, a controller and a merger have there the operations they have on Oh My Pi. A subagent of a role on Claude Code can no longer run them.
+time: 2026-12-27T08:34:38Z
+custom:
+  Issue: INFRA-8609

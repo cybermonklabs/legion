@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func TestCodexStartRefusesAnIncompleteImageAndDoesNotEnterTheOhMyPiSQLGate(t *testing.T) {
@@ -48,6 +50,13 @@ func TestCodexStartRefusesAnIncompleteImageAndDoesNotEnterTheOhMyPiSQLGate(t *te
 		t.Fatalf("only the Oh My Pi control should try the database, got %d dialers", len(got))
 	}
 	write(role)
+	for _, row := range runtime.BundleRows {
+		for _, kind := range []string{"agents", "skills"} {
+			if err := os.MkdirAll(filepath.Join(assets, "legion", "roles", string(row), "codex", kind), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	complete := g.childStart(3, childMarker, nil)
 	complete.Env = append(complete.Env, codexEnv...)
 	if got := g.start(complete); !got.OK {

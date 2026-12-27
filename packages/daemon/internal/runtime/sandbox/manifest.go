@@ -399,10 +399,11 @@ func withVariantOverlays(own, variants []string) []string {
 }
 
 type claudeInputs struct {
-	legion  string
-	session string
-	resume  bool
-	mcp     string
+	legion   string
+	session  string
+	resume   bool
+	mcp      string
+	settings string
 }
 
 type ompInputs struct {
@@ -517,7 +518,11 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		if err != nil {
 			return launch{}, refuse("its Claude Code MCP configuration: %v", err)
 		}
-		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp)}
+		settings, err := r.claudeSettings.JSON()
+		if err != nil {
+			return launch{}, refuse("its Claude Code settings: %v", err)
+		}
+		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp), settings: string(settings)}
 		if spec.ResumeSessionFile != "" {
 			session, err := claudelaunch.ResumeSession(claudeConfigDir(slot), spec.ResumeSessionFile)
 			if err != nil {
@@ -600,7 +605,7 @@ func (l launch) agentArgv(agent []string) []string {
 		return l.claudeArgv()
 	}
 	if l.runsCodex() {
-		return codexInstall.Argv(l.codex.legion, l.codex.base, l.codex.model, systemPromptPath(l.spec.Generation), runtime.CodexPodTokenFile, l.codex.writableRoots...)
+		return codexInstall.Argv(l.codex.legion, l.codex.base, l.codex.model, systemPromptPath(l.spec.Generation), l.codex.credential, l.codex.writableRoots...)
 	}
 	envoy, legion := envoyPlugin, legionPlugin
 	if l.spec.Plugins != nil {

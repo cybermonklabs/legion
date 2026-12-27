@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -270,14 +271,16 @@ func launchFixture(t *testing.T, root, codex, base string) Config {
 	plugin, private, checkout := filepath.Join(root, "plugin"), filepath.Join(root, "private"), filepath.Join(root, "checkout")
 	hook := `[{"hooks":[{"type":"command","command":"true"}]}]`
 	files := map[string]string{
-		filepath.Join(plugin, ".codex-plugin", "plugin.json"): `{"name":"codex-envoy","version":"1.0.0","description":"fixture"}`,
-		filepath.Join(plugin, "hooks", "hooks.json"):          `{"hooks":{"SessionStart":` + hook + `,"SessionEnd":` + hook + `,"PostToolUse":` + hook + `,"Stop":` + hook + `}}`,
-		filepath.Join(plugin, "dist", "envoy-channel.js"):     "\n",
-		filepath.Join(root, "role.js"):                        "\n",
-		filepath.Join(root, "prompt.md"):                      "Test the change.\n",
-		filepath.Join(root, "token"):                          "fixture\n",
-		filepath.Join(root, "boot-token"):                     "fixture\n",
-		filepath.Join(checkout, "README.md"):                  "fixture\n",
+		filepath.Join(plugin, ".codex-plugin", "plugin.json"):                           `{"name":"codex-envoy","version":"1.0.0","description":"fixture"}`,
+		filepath.Join(plugin, "hooks", "hooks.json"):                                    `{"hooks":{"SessionStart":` + hook + `,"SessionEnd":` + hook + `,"PostToolUse":` + hook + `,"Stop":` + hook + `}}`,
+		filepath.Join(plugin, "dist", "envoy-channel.js"):                               "\n",
+		filepath.Join(root, "role.js"):                                                  "\n",
+		filepath.Join(root, "prompt.md"):                                                "Test the change.\n",
+		filepath.Join(root, "token"):                                                    "fixture\n",
+		filepath.Join(root, "boot-token"):                                               "fixture\n",
+		filepath.Join(checkout, "README.md"):                                            "fixture\n",
+		filepath.Join(root, "roles", "tester", "codex", "agents", "reader.toml"):        "name = \"reader\"\ndescription = \"reads\"\ndeveloper_instructions = \"Read.\"\n",
+		filepath.Join(root, "roles", "tester", "codex", "skills", "checks", "SKILL.md"): "---\nname: checks\ndescription: a skill of the role\n---\nCheck.\n",
 	}
 	if err := os.Mkdir(private, 0o700); err != nil {
 		t.Fatal(err)
@@ -296,14 +299,14 @@ func launchFixture(t *testing.T, root, codex, base string) Config {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := runtime.SpawnSpec{Generation: 7, CodexFreshGeneration: 7}
+	spec := runtime.SpawnSpec{Role: claim.RoleTester, Generation: 7, CodexFreshGeneration: 7}
 	home, err := runtime.CodexHome(filepath.Join(root, "claim"), spec)
 	if err != nil {
 		t.Fatal(err)
 	}
 	install := runtime.CodexInstall{Binary: codex, Bun: "/bin/true", Plugin: plugin, RoleEntry: filepath.Join(root, "role.js")}
 	token := filepath.Join(root, "token")
-	argv := install.Argv(legion, base, selected, filepath.Join(root, "prompt.md"), token)
+	argv := install.Argv(legion, base, selected, filepath.Join(root, "prompt.md"), runtime.CodexCredential{TokenFile: token})
 	launch := exec.CommandContext(t.Context(), argv[0], argv[1:]...)
 	launch.Env = append([]string{noPluginCatalogue, "PATH=" + os.Getenv("PATH"), "HOME=" + root, "LEGION_BOOT_TOKEN_FILE=/launch/boot-token"}, install.Environment(home, filepath.Join(root, "prompt.md"), spec)...)
 	launch.Stderr = os.Stderr

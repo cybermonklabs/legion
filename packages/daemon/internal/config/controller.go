@@ -11,6 +11,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
@@ -19,7 +20,7 @@ const ControllerConfigExample = "deploy/kubernetes/daemon/controller.yaml.exampl
 var controllerKeys = []string{
 	"project", "daemon_url", "operator_token_file", "envoy_url", "envoy_token_file", "nats_urls",
 	"nats_nkey_seed_file", "dispatch_url", "dispatch_token_file", "dispatch_token_broker",
-	"instructions", "omp_invocation", "omp_launch_prefix", "state_dir",
+	"instructions", "backend", "omp_invocation", "omp_launch_prefix", "state_dir",
 }
 
 type ControllerConfig struct {
@@ -37,6 +38,7 @@ type ControllerConfig struct {
 	instructionsUnshaped bool
 	OmpInvocation        string
 	OmpLaunchPrefix      []string
+	Backend              runtime.Backend
 	StateDir             string
 }
 
@@ -154,6 +156,16 @@ func LoadController(path, daemonURL string) (ControllerConfig, error) {
 	if instructions != "" {
 		cfg.InstructionsPath, cfg.instructionsUnshaped = underConfig(instructions, configDir), !pathShape(instructions)
 	}
+	backend, err := optionalString(values["backend"], "backend")
+	if err != nil {
+		return ControllerConfig{}, err
+	}
+	if backend != "" {
+		if _, err := runtime.LookupBackend(runtime.Backend(backend)); err != nil {
+			return ControllerConfig{}, fmt.Errorf("backend in the controller configuration: %w", err)
+		}
+		cfg.Backend = runtime.Backend(backend)
+	}
 	if cfg.OmpInvocation, err = optionalString(values["omp_invocation"], "omp_invocation"); err != nil {
 		return ControllerConfig{}, err
 	}
@@ -175,4 +187,18 @@ func LoadController(path, daemonURL string) (ControllerConfig, error) {
 
 func daemonBase(value, key string) (string, error) {
 	return baseURL(value, key)
+}
+
+// CheckControllerTerminal refuses, by name, a program `legion controller start` cannot run at a terminal.
+func CheckControllerTerminal(backend runtime.Backend) error {
+	if runtime.Of(backend) == runtime.BackendOmp {
+		return nil
+	}
+	info, err := runtime.LookupBackend(backend)
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("backend: %s has no terminal launch: Legion starts %s through its bridge, which speaks a machine protocol over stdin and stdout, so a person at a terminal cannot talk to it. "+
+		"The daemon can run the controller on %s: set controller: daemon and worker_backends.controller: %s in the daemon's configuration. "+
+		"`legion controller start` runs the controller on Oh My Pi (backend: omp)", info.Name, info.Name, info.Name, backend)
 }

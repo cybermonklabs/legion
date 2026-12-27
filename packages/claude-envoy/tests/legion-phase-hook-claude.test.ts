@@ -11,7 +11,9 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { until } from "@legion/test-fixtures/wait"
-import { phaseStallFile } from "../src/legion-phase-hook"
+import { z } from "zod"
+import { phaseStallFile, SUBAGENT_REFUSAL } from "../src/legion-phase-hook"
+import { legionToolDefinition } from "../src/legion-tool"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { shellQuote } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
@@ -124,7 +126,6 @@ const skipped = claude === undefined && process.env["GITHUB_ACTIONS"] !== "true"
 const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 
 const ISSUE = "LEGION-208"
-const CLAIM_TOKEN = `legion-legion-${ISSUE.toLowerCase()}-implementer`
 const WORK = `the implementing phase of ${ISSUE}`
 const REMINDER = owedReminder(WORK)
 const REGISTRATION_SECRET = fixtureSecret("reg")
@@ -270,6 +271,7 @@ function settleLines(paneLog: readonly string[]): {
 interface WorkerRun {
   readonly events: readonly Record<string, unknown>[]
   readonly turns: readonly Request[]
+  readonly subagentTurns: readonly Request[]
   readonly daemonPaths: readonly string[]
   readonly hooks: readonly HookRun[]
   readonly mcpHookCalls: readonly string[]
@@ -293,7 +295,7 @@ async function runWorker(options: {
     readonly until: (events: readonly Record<string, unknown>[]) => boolean
     readonly onHold?: () => void
   }
-  readonly subagent?: { readonly marker: string; readonly blocks: readonly Block[] }
+  readonly subagent?: { readonly marker: string; readonly replies: readonly (readonly Block[])[] }
 }): Promise<WorkerRun> {
   const plugin = await builtPlugin()
   const root = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
@@ -302,6 +304,10 @@ async function runWorker(options: {
   const workspace = join(root, "work")
   await mkdir(configDir, { recursive: true })
   await mkdir(workspace, { recursive: true })
+  await writeFile(
+    join(configDir, "settings.json"),
+    JSON.stringify({ env: { CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH: "65536" } }),
+  )
   await options.prepare?.(workspace)
   const tokenFile = join(root, "boot-token")
   await writeFile(tokenFile, `${BOOT_TOKEN}\n`)
@@ -314,17 +320,25 @@ async function runWorker(options: {
       await readFile(resolve(PACKAGE, "../contracts/fixtures/daemon-api", name), "utf8"),
     ) as Record<string, unknown>
   const registered = await fixture("register.json")
+  const grant = await fixture("grant.json")
+  const role = options.role ?? "implementer"
+  const marker = options.subagent?.marker
+  const ofSubagent = (body: Record<string, unknown>): boolean => {
+    const [first] = Array.isArray(body["messages"]) ? body["messages"] : []
+    return marker !== undefined && JSON.stringify(first ?? null).includes(marker)
+  }
   let ready = false
   let answered = 0
+  let subagentAnswered = 0
   const events: Record<string, unknown>[] = []
   const eventWaiters: (() => void)[] = []
   let assigned = false
   const { requests, base } = serveStandin(async (url, body) => {
     if (url.pathname === "/v1/messages") {
-      const messages = Array.isArray(body["messages"]) ? body["messages"] : []
-      const subagent = options.subagent
-      if (subagent !== undefined && JSON.stringify(messages[0] ?? null).includes(subagent.marker)) {
-        return new Response(messageStream(subagent.blocks, `msg_sub_${requests.length}`), {
+      if (ofSubagent(body)) {
+        const blocks = options.subagent?.replies[subagentAnswered] ?? []
+        subagentAnswered += 1
+        return new Response(messageStream(blocks, `msg_sub_${requests.length}`), {
           headers: { "content-type": "text/event-stream" },
         })
       }
@@ -353,10 +367,10 @@ async function runWorker(options: {
     if (url.pathname === "/legion/v1/claims/register") {
       return Response.json({
         ...registered,
-        claimToken: CLAIM_TOKEN,
+        claimToken: `legion-legion-${ISSUE.toLowerCase()}-${role}`,
         tree: ISSUE,
         issue: ISSUE,
-        role: "implementer",
+        role,
         generation: 1,
         secret: REGISTRATION_SECRET,
       })
@@ -369,6 +383,8 @@ async function runWorker(options: {
       return Response.json(assigned ? { owes: true, work: WORK } : { owes: false, work: "" })
     }
     if (url.pathname === "/legion/v1/claims/activity") return new Response(null, { status: 204 })
+    if (url.pathname === "/legion/v1/grants") return Response.json(grant)
+    if (url.pathname === "/legion/v1/signoff") return Response.json({})
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 })
     }
@@ -419,7 +435,7 @@ async function runWorker(options: {
       plugin,
       ...SKILL_SOURCES.flatMap((source) => [
         "--plugin-dir",
-        join(plugin, "legion", "roles", options.role ?? "implementer", source),
+        join(plugin, "legion", "roles", role, source),
       ]),
       "--session-id",
       SESSION,
@@ -442,6 +458,7 @@ async function runWorker(options: {
         LEGION_BOOT_TOKEN_FILE: tokenFile,
         LEGION_DAEMON_URL: base,
         LEGION_PROJECT: "legion",
+        LEGION_ROLE: role,
         LEGION_WORKSPACE: workspace,
         ENVOY_URL: base,
         ENVOY_NATS_URL: broker.url,
@@ -508,16 +525,11 @@ async function runWorker(options: {
   const record = await readFile(phaseStallFile(configDir, SESSION), "utf8")
     .then((text): unknown => JSON.parse(text))
     .catch(() => undefined)
+  const modelRequests = requests.filter(({ path }) => path === "/v1/messages")
   return {
     events,
-    turns: requests.filter(
-      (request) =>
-        request.path === "/v1/messages" &&
-        (options.subagent === undefined ||
-          !JSON.stringify(
-            (Array.isArray(request.body["messages"]) ? request.body["messages"] : [])[0] ?? null,
-          ).includes(options.subagent.marker)),
-    ),
+    turns: modelRequests.filter(({ body }) => !ofSubagent(body)),
+    subagentTurns: modelRequests.filter(({ body }) => ofSubagent(body)),
     daemonPaths: requests
       .map(({ path }) => path)
       .filter((path) => path.startsWith("/legion/") || path === "/healthz"),
@@ -729,6 +741,88 @@ test.skipIf(skipped)(
   ROW_TIMEOUT_MS,
 )
 
+test.skipIf(skipped)(
+  "a subagent of a role is refused the role's operations before the daemon hears of them, and the role's own agent is not",
+  async () => {
+    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
+    const signOff: Block = {
+      type: "tool_use",
+      name: "mcp__legion__legion",
+      input: { op: "sign_off", issue: ISSUE },
+    }
+    const startAgent = (subagent_type: string): Block => ({
+      type: "tool_use",
+      name: "Agent",
+      input: {
+        subagent_type,
+        description: "Accept the task",
+        prompt: "SUBAGENT-SIGN-OFF: accept the task.",
+        run_in_background: false,
+      },
+    })
+    const said = (text: string): Block => ({ type: "text", text })
+    const run = await runWorker({
+      binary: claude,
+      role: "architect",
+      prompts: ["Seed the session.", `Accept ${ISSUE}.`],
+      replies: [
+        [said("Seeded.")],
+        [startAgent("general-purpose")],
+        [startAgent("legion:thermonuclear-code-quality")],
+        [signOff],
+        [said("I signed off.")],
+        [said("I will wait.")],
+      ],
+      subagent: {
+        marker: "SUBAGENT-SIGN-OFF",
+        replies: [[signOff], [said("Refused.")], [signOff], [said("Refused.")]],
+      },
+    })
+
+    const offered = (turn: Request | undefined): boolean =>
+      JSON.stringify(turn?.body).includes("mcp__legion__legion\\n")
+    expect(run.daemonPaths.filter((path) => path === "/legion/v1/signoff")).toHaveLength(1)
+    expect(run.subagentTurns).toHaveLength(4)
+    expect(offered(run.turns[1])).toBe(true)
+    expect(offered(run.subagentTurns[2])).toBe(false)
+    expect(userText(run.subagentTurns[1] as Request)).toContain(SUBAGENT_REFUSAL)
+    expect(userText(run.subagentTurns[3] as Request)).toContain(
+      "No such tool available: mcp__legion__legion",
+    )
+    expect(userText(run.turns[4] as Request)).not.toContain(SUBAGENT_REFUSAL)
+  },
+  ROW_TIMEOUT_MS,
+)
+
+test.skipIf(skipped)(
+  "an architect that loads the legion tool reads the whole text of its own operations",
+  async () => {
+    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
+    const run = await runWorker({
+      binary: claude,
+      role: "architect",
+      prompts: ["Seed the session."],
+      replies: [
+        [
+          {
+            type: "tool_use",
+            name: "ToolSearch",
+            input: { query: "select:mcp__legion__legion", max_results: 1 },
+          },
+        ],
+        [{ type: "text", text: "Loaded." }],
+      ],
+    })
+    const tools = z
+      .array(z.looseObject({ name: z.string(), description: z.string().optional() }))
+      .parse(run.turns[1]?.body["tools"])
+    expect(tools.find(({ name }) => name === "mcp__legion__legion")?.description).toBe(
+      legionToolDefinition("architect").description,
+    )
+  },
+  ROW_TIMEOUT_MS,
+)
+
 const resultQueued = (events: readonly Record<string, unknown>[]): boolean =>
   events.some((event) => event["type"] === "system" && event["subtype"] === "task_notification")
 
@@ -766,7 +860,7 @@ for (const kind of ["a background subagent", "a backgrounded command"]) {
         },
         subagent: {
           marker: "SUBAGENT-SCRATCH",
-          blocks: [{ type: "text", text: "The scratch check printed nothing." }],
+          replies: [[{ type: "text", text: "The scratch check printed nothing." }]],
         },
       })
 

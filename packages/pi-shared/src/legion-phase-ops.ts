@@ -43,6 +43,20 @@ export interface ClaimCapability {
   readonly promptAgents?: readonly string[];
 }
 
+/** The controller's claim, which is on the project: it has no issue and no tree. */
+export interface ControllerClaimCapability {
+  readonly sessionID: string;
+  readonly tree?: undefined;
+  readonly issue?: undefined;
+  readonly role: "controller";
+  readonly secret: string;
+  readonly claimToken: string;
+  readonly generation: number;
+}
+
+/** The claim of any role: a claim with an `issue` is an architect's or a phase worker's. */
+export type RoleClaimCapability = ClaimCapability | ControllerClaimCapability;
+
 export const PHASE_OPS = [
   "read_record",
   "handoff_complete",

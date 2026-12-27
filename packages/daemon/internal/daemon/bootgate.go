@@ -797,6 +797,7 @@ func (g pluginGate) verifyImage(ctx context.Context) error {
 }
 
 type ControllerProbe struct {
+	Backend  runtime.Backend
 	Omp      string
 	Prefix   []string
 	Env      map[string]string
@@ -810,6 +811,9 @@ type ControllerProbe struct {
 var controllerProbeRetry = bootprobe.Retry{Initial: 2 * time.Second, Max: 10 * time.Second, Attempts: 3}
 
 func ProbeController(ctx context.Context, p ControllerProbe) error {
+	if err := config.CheckControllerTerminal(p.Backend); err != nil {
+		return err
+	}
 	g := pluginGate{
 		env: p.Env, workDir: p.WorkDir, invocation: p.Omp, prefix: p.Prefix, timeout: defaultProbeTimeout,
 		retry: controllerProbeRetry, contract: p.Contract, stdin: p.Stdin, echo: p.Stderr,

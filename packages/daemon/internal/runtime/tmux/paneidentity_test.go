@@ -267,7 +267,7 @@ func TestCodexPaneCredentialFollowsItsRegisteredNativeThread(t *testing.T) {
 	clk := clocktest.New(time.Now())
 	f, _ := brokerPaneRuntime(t, b, url, func(o *Options) {
 		o.Clock = clk
-		o.Launchers[runtime.BackendCodex] = NewCodexLauncher(runtime.CodexInstall{}, "https://models.example/v1", "codex-example", "/state/gateway-token")
+		o.Launchers[runtime.BackendCodex] = NewCodexLauncher(runtime.CodexInstall{}, "https://models.example/v1", "codex-example", runtime.CodexCredential{TokenFile: "/state/gateway-token"})
 	})
 	spec := f.spec(t, claim.RoleImplementer)
 	spec.Backend, spec.Generation = runtime.BackendCodex, 7
@@ -411,7 +411,7 @@ func TestAReopenedCodexPaneDoesNotAdoptItsPredecessorsOMPRegistration(t *testing
 	t.Parallel()
 	ctx := context.Background()
 	b, url := newPaneBrokerLog(t)
-	codex := NewCodexLauncher(runtime.CodexInstall{}, "https://models.example/v1", "codex-example", "/state/gateway-token")
+	codex := NewCodexLauncher(runtime.CodexInstall{}, "https://models.example/v1", "codex-example", runtime.CodexCredential{TokenFile: "/state/gateway-token"})
 	f, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.Launchers[runtime.BackendCodex] = codex })
 	spec := f.spec(t, claim.RoleImplementer)
 	spec.Generation = 6

@@ -9,7 +9,7 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - The plugin interface (`src/interface.ts`), below.
 
-- The Legion modules: the daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder.
+- The Legion modules: the daemon client, the claim boot, each role's operations of the `legion` tool and the phase reminder.
   pi-legion and claude-envoy's MCP server both run them, so each host is a thin adapter.
   They read the daemon's answers through `@legion/contracts/legion-api` schemas, since the Go daemon owns that shape.
 
@@ -45,6 +45,10 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
   Each community skill it names, one a role loads but its release keeps for a person's command, loses its `disable-model-invocation` line in that row's copy, since no person types in a role.
+
+- One table says which operations of the `legion` tool each role has, with their fields and their executor (`src/legion-role-ops.ts`).
+  A host runs that set for its session's role and keeps no list of its own, so a role has the same operations on every agent program.
+  Codex's server alone adds one, `prepare_working_copy`, for each role on an issue.
 
 - A module claude-envoy bundles imports Oh My Pi as types only: that host has none.
 

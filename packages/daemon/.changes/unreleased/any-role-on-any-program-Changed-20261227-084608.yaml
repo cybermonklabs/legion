@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `worker_backends` names the program of any role: Legion's own roles, the controller, and a role
+  an issue's plan defines. Each value is still `omp`, `claude` or `codex`, and a role no entry
+  names still runs Oh My Pi. No program is limited to some roles any more: the lists that gave
+  Claude Code the phase workers and Codex the implementer are gone, with the three refusals that
+  read them. A role an issue's plan defines takes the program the deployment names for it instead
+  of always Oh My Pi. What a program itself needs is unchanged and now reads every role that uses
+  it, so a Codex role of any name is refused without a kept volume, a broker identity, a projected
+  gateway token or a model, and the refusal names the role.
+time: 2026-12-27T08:46:08Z
+custom:
+  Issue: INFRA-8609

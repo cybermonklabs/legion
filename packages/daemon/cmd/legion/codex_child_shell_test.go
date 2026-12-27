@@ -100,6 +100,8 @@ func TestCodexPinnedChildShellCannotUsePrivateAuthority(t *testing.T) {
 	write("plugins/.codex-plugin/plugin.json", `{"name":"codex-envoy","version":"0.0.0"}`, 0o600)
 	write("plugins/hooks/hooks.json", `{}`, 0o600)
 	write("plugins/dist/envoy-channel.js", "", 0o600)
+	write("roles/implementer/codex/agents/reader.toml", "name = \"reader\"\ndescription = \"Reads.\"\ndeveloper_instructions = \"Read.\"\n", 0o600)
+	write("roles/implementer/codex/skills/reading/SKILL.md", "---\nname: reading\ndescription: Reads.\n---\nRead.\n", 0o600)
 	legion := legionCopy(t)
 	launch := write("launch-bridge", "#!/bin/sh\nunset LEGION_CODEX_MARKETPLACE\nexport "+
 		runtime.CodexShellGatewayVariable+"="+codexFixtureQuote(projection)+"\nexec "+codexFixtureQuote(legion)+" \"$@\"\n", 0o700)
@@ -276,7 +278,7 @@ if (mode === "register" && args.length === 1) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	argv := install.Argv(launch, model.URL+"/v1", selection, prompt, gateway, proofDir)
+	argv := install.Argv(launch, model.URL+"/v1", selection, prompt, runtime.CodexCredential{TokenFile: gateway}, proofDir)
 	client, bridge := net.Pipe()
 	defer client.Close()
 	defer bridge.Close()

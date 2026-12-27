@@ -93,6 +93,8 @@ func TestProjectMemoryRefusals(t *testing.T) {
 			"projects.DEMO.memory is on and names no config_files: a memory-group tree's roles read their memory overlays from that key, so name at least one, or set mode: off"},
 		{"a role on claude", "{mode: random, config_files: [/etc/a.yml]}", "worker_backends: {implementer: claude}\n",
 			"projects.DEMO.memory names config_files, and worker_backends.implementer is claude, which reads no PI_CONFIG_FILES: put every issue role on omp, or take the overlays out of the block"},
+		{"a role an issue's plan defines on claude", "{mode: random, config_files: [/etc/a.yml]}", "worker_backends: {prober: claude}\nmodel_key_command: cat /etc/legion/key\n",
+			"projects.DEMO.memory names config_files, and worker_backends.prober is claude, which reads no PI_CONFIG_FILES: put every issue role on omp, or take the overlays out of the block"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Load(writeConfigFile(t, memoryFile(tc.block, tc.extra)), noEnv)
@@ -148,6 +150,9 @@ func TestProjectMemoryOffKeepsThePathsItIsGivenAndIsHeldToThem(t *testing.T) {
 	wantErr := "projects.DEMO.memory names config_files, and worker_backends.implementer is claude, which reads no PI_CONFIG_FILES: put every issue role on omp, or take the overlays out of the block"
 	if err == nil || err.Error() != wantErr {
 		t.Fatalf("Load of an off block naming overlays beside a Claude role = %v, want %q", err, wantErr)
+	}
+	if _, err := Load(writeConfigFile(t, memoryFile(block, "worker_backends: {controller: claude}\nmodel_key_command: cat /etc/legion/key\n")), noEnv); err != nil {
+		t.Fatalf("Load with only the controller on Claude Code, which is given no memory overlay = %v, want it accepted", err)
 	}
 
 	_, err = LoadForValidation(writeConfigFile(t, kubernetesMemoryFile("{mode: off, config_files: [/etc/legion-operator/memory.yml]}")), noEnv)

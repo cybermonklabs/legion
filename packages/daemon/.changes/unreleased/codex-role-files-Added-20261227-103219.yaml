@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A Codex role's home holds the agents and skills of the role's row, which each launch and each
+  resume copies from `legion/roles/<role>/codex` of the claude-envoy package in place of those already
+  there. A role an issue's plan defines takes the implementer's. A session may run 5 agents at once,
+  where Codex's default is 3. A derived image that serves Codex workers needs those directories, and
+  a tmux daemon refuses to boot on a package without them.
+time: 2026-12-27T10:32:19Z
+custom:
+  Issue: INFRA-8609

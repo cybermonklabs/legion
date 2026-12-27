@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func TestAnAskedRetryInANewSessionLeavesTheSessionBehindFirst(t *testing.T) {
@@ -63,5 +65,33 @@ func TestAnAskedRetryInANewSessionOfARunningClaimIsRefused(t *testing.T) {
 	}
 	if c := h.claim(); c.Session != session {
 		t.Fatalf("the refused preparation left the claim recording %q, want %q", c.Session, session)
+	}
+}
+
+func TestAFreshRetryAuthorizesANewCodexHomeForEveryRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		claim Claim
+	}{
+		{"control: the implementer", queuedClaim()},
+		{"the controller", controllerClaim()},
+		{"the tester", testerClaim()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := tc.claim
+			c.Generation = 7
+			c.SessionRun = SessionRun{Backend: runtime.BackendCodex, CodexFreshGeneration: 7, CodexHomeGeneration: 7}
+			h := newHarnessOf(t, c)
+
+			if _, err := h.m.PrepareAskedRetry(h.ctx, AskedByOperator, true); err != nil {
+				t.Fatalf("prepare the fresh retry: %v", err)
+			}
+			if run := h.store.load(h.token).SessionRun; run.CodexFreshGeneration != 8 || run.CodexHomeGeneration != 0 {
+				t.Fatalf("the fresh retry of %s stored scope %d and home generation %d, want scope 8 with the old home retired",
+					c.Role, run.CodexFreshGeneration, run.CodexHomeGeneration)
+			}
+		})
 	}
 }
