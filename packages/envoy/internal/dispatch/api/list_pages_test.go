@@ -50,12 +50,14 @@ var listPagesTests = []string{
 	"TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost",
 	"TestEveryV2ListPageWalkAnswersTheWholeListOnce",
 	"TestEveryQuotedCommentOnAColdPageSharesItsScopeAndPostFactRead",
+	"TestOwnedPodSessionsReadsTheListenerProjectsOnceAcrossThreeHundredBindings",
 	"TestTheRowsReadMeasureCountsRowsAFilterDiscarded",
 	"TestTheV2AgentMarksReadTheSameRowsForTenThreadsAndTenThousand",
 	"TestTheV2AgentsPageAnswersEachReaderTheLiveOpenAskCount",
 	"TestTheV2AgentsPageReadsAtMostTwoHundredSessionRowsThroughAnIndex",
 	"TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats",
 	"TestTheV2CommentPageReadsAtMostItsPageOfRows",
+	"TestTheV2FilteredAgentsPagesReadOnlyTheirPageAfterAFullRosterStore",
 	"TestTheV2MarksPageReadsAtMostItsPageOfRows",
 }
 
@@ -1223,15 +1225,42 @@ const (
 	`
 )
 
-// TestTheV2AgentsPageAnswersEachReaderTheLiveOpenAskCount: a page of GET /api/v2/agents read with a
-// token the broker scoped to one project and with a person's personal token answers each session's
-// open_asks and last_activity as the base's live reads, frozen above, answer them for that reader
-// (D4: the live read counts each session for every reader alike).
 func TestTheV2AgentsPageAnswersEachReaderTheLiveOpenAskCount(t *testing.T) {
 	t.Parallel()
 	database, corpus := listPagesTemplate.open(t)
 	listener, _ := sessionsListener(t, listenerAnswer(t, corpus.Sessions))
 	rig := newBrokerTokenRigOn(t, testServerOptions{store: database, envoyURL: listener})
+
+	ordered := rosterOrder(corpus.Sessions)
+	var brokerVisible, personalVisible, publicPairs, privatePairs []string
+	for index, id := range ordered {
+		switch index % 4 {
+		case 0:
+			publicPairs = append(publicPairs, id)
+			brokerVisible = append(brokerVisible, id)
+			personalVisible = append(personalVisible, id)
+		case 1:
+			privatePairs = append(privatePairs, id)
+			brokerVisible = append(brokerVisible, id)
+		case 2:
+			publicPairs = append(publicPairs, id)
+			privatePairs = append(privatePairs, id)
+			brokerVisible = append(brokerVisible, id)
+		}
+	}
+	seedExec(t, database, "the private project",
+		`update projects set owner = $1, visibility = 'private' where key = $2`,
+		brokerTestPerson, listseed.SecondProject)
+	seedExec(t, database, "clear session_projects and mark it filled", `
+		delete from session_projects;
+		delete from session_projects_filled;
+		insert into session_projects_filled default values`)
+	seedExec(t, database, "the session project pairs", `
+		insert into session_projects (session_id, project_key)
+		select id, $1::text from unnest($2::text[]) as listed(id)
+		union all
+		select id, $3::text from unnest($4::text[]) as listed(id)`,
+		listseed.ListsProject, publicPairs, listseed.SecondProject, privatePairs)
 
 	caller := newBrokerCaller(t)
 	const projectToken = "a-token-of-one-project"
@@ -1249,19 +1278,36 @@ func TestTheV2AgentsPageAnswersEachReaderTheLiveOpenAskCount(t *testing.T) {
 	personalRequest := newDispatchRequest(t, http.MethodGet, target, nil, "")
 	personalRequest.Header.Set("Authorization", "Bearer "+personal)
 
+	live := liveActivity(t, database)
 	for _, reader := range []struct {
 		name    string
 		request *http.Request
+		want    []string
+		total   int
 	}{
-		{"a token the broker scoped to " + listseed.SecondProject, caller.presenting(t, http.MethodGet, target, projectToken, nil)},
-		{"a person's personal token", personalRequest},
+		{
+			"a token the broker scoped to " + listseed.SecondProject,
+			caller.presenting(t, http.MethodGet, target, projectToken, nil),
+			brokerVisible[:200],
+			len(brokerVisible),
+		},
+		{
+			"a person's personal token",
+			personalRequest,
+			personalVisible[:200],
+			len(personalVisible),
+		},
 	} {
 		response := rig.serve(reader.request)
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s with %s: status %d %s", target, reader.name, response.Code, response.Body.String())
 		}
-		rows := agentRowsOf(t, decodeBody[agentsPage](t, response).Items)
-		live := liveActivity(t, database)
+		page := decodeBody[agentsPage](t, response)
+		rows := agentRowsOf(t, page.Items)
+		if got := sessionIDsOf(rows); page.Total != reader.total || !slices.Equal(got, reader.want) {
+			t.Fatalf("GET %s with %s answered %d sessions of a total %d, want %d of %d: %s",
+				target, reader.name, len(got), page.Total, len(reader.want), reader.total, firstItemDifference(got, reader.want))
+		}
 		asking, active := 0, 0
 		for _, row := range rows {
 			counted := live[row.SessionID]
@@ -1285,9 +1331,10 @@ func TestTheV2AgentsPageAnswersEachReaderTheLiveOpenAskCount(t *testing.T) {
 				active++
 			}
 		}
-		t.Logf("with %s, the page of %d sessions holds %d with open asks and %d with activity", reader.name, len(rows), asking, active)
-		if len(rows) != 200 || asking == 0 || active == 0 || active == len(rows) {
-			t.Fatalf("with %s, the page holds %d sessions, %d with open asks and %d with activity: a page that tells counts apart holds 200, some with open asks, and some with activity and some without",
+		t.Logf("with %s, the page of %d sessions (total %d) holds %d with open asks and %d with activity",
+			reader.name, len(rows), page.Total, asking, active)
+		if len(rows) != 200 || asking == 0 || asking == len(rows) || active == 0 || active == len(rows) {
+			t.Fatalf("with %s, the page holds %d sessions, %d with open asks and %d with activity: a page that tells counts apart holds 200, some with open asks and some without, and some with activity and some without",
 				reader.name, len(rows), asking, active)
 		}
 	}

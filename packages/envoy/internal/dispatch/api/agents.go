@@ -365,12 +365,14 @@ func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewe
 
 var ownedPodSessionsStatement = ownedPodSessionsSelect("$1", "$2", "$3")
 
+// Concatenating an empty object forces PostgreSQL to detoast projects once per statement rather
+// than re-reading its TOAST pages for each pod binding.
 func ownedPodSessionsSelect(ids, owners, person string) string {
 	return `select listed.id
 	from unnest(` + ids + `::text[], ` + owners + `::text[]) as listed (id, pod_owner)
 	where not exists (select from session_projects where session_id = listed.id)
 		and not exists (select from session_reached_projects where session_id = listed.id)
-		and coalesce((select projects->listed.id from route_roster_session_projects where id = true), '[]'::jsonb) = '[]'::jsonb
+		and coalesce(((select projects || '{}'::jsonb from route_roster_session_projects where id = true)->listed.id), '[]'::jsonb) = '[]'::jsonb
 		and coalesce((select bool_and(login = ` + person + `) from session_owners where session_id = listed.id), listed.pod_owner = ` + person + `)`
 }
 
@@ -407,11 +409,18 @@ type agentsSeen struct {
 	person    string
 }
 
-func agentsSeenClause(first int) string {
-	return "(r.session_id in (select visible.id from (" +
-		access.RosterSessions("array(select session_id from agent_roster)", fmt.Sprintf("$%d", first)) +
-		") visible) or r.session_id in (" +
-		ownedPodSessionsSelect(fmt.Sprintf("$%d", first+1), fmt.Sprintf("$%d", first+2), fmt.Sprintf("$%d", first+3)) + "))"
+// Checking session_projects_filled first avoids reading the whole roster when a private project
+// exists without that marker, because access.RosterSessions then admits only the viewer's own
+// session.
+func agentsSeenIDs(first int) string {
+	viewer := fmt.Sprintf("$%d", first)
+	candidates := `case when ` + access.ViewerFlag(viewer, "private") +
+		` and not exists (select from session_projects_filled) then array[` + viewer + `::jsonb->>'session']` +
+		` else array(select session_id from agent_roster) end`
+	return `select visible.id from (` +
+		access.RosterSessions(candidates, viewer) +
+		`) visible union ` +
+		ownedPodSessionsSelect(fmt.Sprintf("$%d", first+1), fmt.Sprintf("$%d", first+2), fmt.Sprintf("$%d", first+3))
 }
 
 func (s *server) agentsPageSeen(ctx context.Context) (*agentsSeen, error) {

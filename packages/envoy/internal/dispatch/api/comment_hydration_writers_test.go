@@ -7,10 +7,12 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -906,4 +908,300 @@ func TestNonemptyCommentScopeFillAndRelatedAncestorWriterWaitOnAdvisoryGuardsInB
 			requirePagedCommentHydrationLive(t, served, issueOwner(issue.Key), "nonempty scope fill overlapping an outside-batch ancestor writer")
 		})
 	}
+}
+
+func TestBlockOnlyCommentMarksFollowReplyOwnerMovesInBothCommitOrders(t *testing.T) {
+	t.Parallel()
+	for _, moveFirst := range []bool{true, false} {
+		t.Run(map[bool]string{true: "move-first", false: "block-first"}[moveFirst], func(t *testing.T) {
+			t.Parallel()
+			_, handler, db, served := browserDocumentServer(t)
+			one := createInteractionIssue(t, handler, "BLOCKMVA", "The saved reply owner", "The first spec.\n")
+			two := createInteractionIssue(t, handler, "BLOCKMVB", "The current reply owner", "The second spec.\n")
+			ask := createPartAsk(t, handler, one.Key, "Ship on Monday?",
+				map[string]string{"label": "Yes"}, map[string]string{"label": "No"})
+			reply := createThreadComment(t, handler, one.Key, map[string]any{
+				"body": "On the question.", "ask_id": ask.ID, "reply_to_block": "b1",
+			}, "alice")
+			targetOne, targetTwo := commentListOf(one.Key), commentListOf(two.Key)
+			beforeOne := commentListValidator(t, handler, targetOne, "the saved owner's validator")
+			beforeTwo := commentListValidator(t, handler, targetTwo, "the new owner's empty-list validator")
+			requireReplyBlockText(t, listRead(t, handler, targetOne, listReadOptions{trees: true}),
+				reply.ID, "Ship on Monday?", "before the block-only batch")
+			lastOne, lastTwo := issueLastSeq(t, db, one.Key), issueLastSeq(t, db, two.Key)
+			writeBlocks := func(ctx context.Context, tx pgx.Tx) error {
+				held, err := refs.ReadItemIndex(ctx, tx, refs.ItemAsk, ask.ID)
+				if err != nil {
+					return err
+				}
+				reworded := ask
+				reworded.Question = "Ship on Tuesday?"
+				reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins)
+				indexing, err := refs.PlanAskParts(held, reader, reworded, refs.AskIndexedText(reworded, false), time.Now())
+				if err != nil {
+					return err
+				}
+				if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+					indexing.Queue(batch)
+					return nil
+				}); err != nil {
+					return err
+				}
+				var saved, changed bool
+				if err := tx.QueryRow(ctx, `select
+					exists(select 1 from pg_temp.comment_hydration_marks
+						where owner_kind = 'issue' and owner_key = $1 and comment_id = $2::uuid),
+					exists(select 1 from pg_temp.comment_hydration_changed)`,
+					one.Key, reply.ID).Scan(&saved, &changed); err != nil {
+					return err
+				}
+				if !saved || changed {
+					return fmt.Errorf("block-only batch saved the old owner=%t, owes fact changes=%t; want true, false", saved, changed)
+				}
+				return nil
+			}
+			move := func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `update comments set issue_key = $2 where id = $1`, reply.ID, two.Key)
+				return err
+			}
+			first, second := writeBlocks, move
+			if moveFirst {
+				first, second = move, writeBlocks
+			}
+			holder := holdKeptRow(t, db, "the saved owner's watermark",
+				`select 1 from comment_watermarks where issue_key = $1 for update`, one.Key)
+			firstDone := commitBehind(t, db, holder, "the first block-index/owner-move settlement", first)
+			secondReached, releaseSecond, secondDone := gateCommentHydrationCommit(t, db, holder, second)
+			testwait.Receive(t, "the second block-index/owner-move writer to finish source work", secondReached)
+			if err := holder.Rollback(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the first block-index/owner-move writer to commit", firstDone); err != nil {
+				t.Fatalf("first block-index/owner-move commit: %v", err)
+			}
+			var middleTwo string
+			if moveFirst {
+				middleTwo = requireMovedValidator(t, handler, targetTwo, beforeTwo, "the reply's move before block settlement")
+				requireReplyBlockText(t, listRead(t, handler, targetTwo, listReadOptions{trees: true}),
+					reply.ID, "Ship on Monday?", "the new owner's warmed list before delayed block settlement")
+			} else {
+				requireMovedValidator(t, handler, targetOne, beforeOne, "the block-only batch before the reply moves")
+				requireReplyBlockText(t, listRead(t, handler, targetOne, listReadOptions{trees: true}),
+					reply.ID, "Ship on Tuesday?", "the block-only commit before the owner move")
+				middleTwo = commentListValidator(t, handler, targetTwo, "the new owner's validator before the delayed move")
+			}
+			middleOneWatermark, middleOneMark := markReading(t, db.Pool, one.Key, reply.ID)
+			middleTwoWatermark, middleTwoMark := markReading(t, db.Pool, two.Key, reply.ID)
+			requirePagedCommentHydrationLive(t, served, issueOwner(one.Key), "only the first block-index/owner-move commit")
+			requirePagedCommentHydrationLive(t, served, issueOwner(two.Key), "only the first block-index/owner-move commit")
+			releaseSecond()
+			if err := testwait.Receive(t, "the second block-index/owner-move writer to commit", secondDone); err != nil {
+				t.Fatalf("second block-index/owner-move commit: %v", err)
+			}
+			answer := listRead(t, handler, targetTwo, listReadOptions{trees: true, etag: middleTwo})
+			wantStatus(t, "read the new owner's list after the second commit", answer, http.StatusOK)
+			if got := listETagOf(t, answer, "the new owner's changed list"); got == middleTwo {
+				t.Fatalf("the new owner's list retained intermediate validator %s", middleTwo)
+			}
+			requireReplyBlockText(t, answer, reply.ID, "Ship on Tuesday?", "both block-index/owner-move commits")
+			afterOneWatermark, afterOneMark := markReading(t, db.Pool, one.Key, reply.ID)
+			afterTwoWatermark, afterTwoMark := markReading(t, db.Pool, two.Key, reply.ID)
+			if afterOneWatermark <= middleOneWatermark || afterOneMark <= middleOneMark ||
+				afterTwoWatermark <= middleTwoWatermark || afterTwoMark <= middleTwoMark {
+				t.Fatalf("second commit did not mark both saved and current owners: A (%d,%d)->(%d,%d), B (%d,%d)->(%d,%d)",
+					middleOneWatermark, middleOneMark, afterOneWatermark, afterOneMark,
+					middleTwoWatermark, middleTwoMark, afterTwoWatermark, afterTwoMark)
+			}
+			if issueLastSeq(t, db, one.Key) != lastOne || issueLastSeq(t, db, two.Key) != lastTwo {
+				t.Fatal("the block-only batch or bare owner move appended an event")
+			}
+			requireCommentHydrationRowsMatchWalk(t, db.Pool, true)
+			requirePagedCommentHydrationLive(t, served, issueOwner(one.Key), "both block-index/owner-move commits")
+			requirePagedCommentHydrationLive(t, served, issueOwner(two.Key), "both block-index/owner-move commits")
+		})
+	}
+}
+
+func pauseCommentHydrationAfterMarkExpansion(t *testing.T, db *store.Store) pgx.Tx {
+	t.Helper()
+	execNamed(t, db.Pool, "pause actual discovery after mark expansion in this isolated database", `
+		do $overlay$
+		declare
+			definition text;
+		begin
+			select pg_catalog.pg_get_functiondef('public.comment_hydration_discover(boolean)'::regprocedure)
+				into definition;
+			execute pg_catalog.replace(definition,
+				'perform public.comment_hydration_expand_marks();',
+				$hook$perform public.comment_hydration_expand_marks();
+				if coalesce(pg_catalog.current_setting('dispatch.test_mark_expansion_owner', true), '') <> '' then
+					if not exists (select 1 from pg_temp.comment_hydration_marks
+						where owner_kind = 'issue'
+							and owner_key = pg_catalog.current_setting('dispatch.test_mark_expansion_owner')
+							and comment_id = pg_catalog.current_setting('dispatch.test_mark_expansion_comment')::uuid) then
+						raise exception 'the pause requires the marked comment under its saved owner';
+					end if;
+					perform pg_catalog.set_config('dispatch.test_mark_expansion_owner', '', true);
+					perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('comment hydration mark expansion test'), 0);
+				end if;$hook$);
+		end $overlay$`)
+	return holdKeptRow(t, db, "the post-expansion test gate",
+		`select 1 from pg_advisory_xact_lock(hashtext('comment hydration mark expansion test'), 0)`)
+}
+
+func TestMentionOnlyCommentMarksRediscoverOwnersAfterMarkExpansion(t *testing.T) {
+	t.Parallel()
+	_, handler, db, served := browserDocumentServer(t)
+	one := createInteractionIssue(t, handler, "MENTMVA", "The expanded owner", "The first spec.\n")
+	two := createInteractionIssue(t, handler, "MENTMVB", "The moved owner", "The second spec.\n")
+	comment := createThreadComment(t, handler, one.Key, map[string]any{"body": "A mention moves with this comment."}, "alice")
+	target := commentListOf(two.Key)
+	before := commentListValidator(t, handler, target, "the new owner's empty-list validator")
+	holder := pauseCommentHydrationAfterMarkExpansion(t, db)
+	mentionDone := commitBehind(t, db, holder, "the mention settlement after expanding the old owner", func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select set_config('dispatch.test_mark_expansion_owner', $1, true),
+			set_config('dispatch.test_mark_expansion_comment', $2, true)`, one.Key, comment.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into comment_mentions(comment_id, target, delivery, resolved_session_id)
+			values($1, 'session:s1', 'steer', 's1')`, comment.ID)
+		return err
+	})
+	execNamed(t, db.Pool, "move the comment after mark expansion read its old owner",
+		`update comments set issue_key = $2 where id = $1`, comment.ID, two.Key)
+	middle := requireMovedValidator(t, handler, target, before, "the owner move while the mention is paused after expansion")
+	if _, held := valueAt(t, listRead(t, handler, target, listReadOptions{trees: true}), "0.mentions.0"); held {
+		t.Fatal("the new owner's intermediate list includes the uncommitted mention")
+	}
+	middleOneWatermark, middleOneMark := markReading(t, db.Pool, one.Key, comment.ID)
+	middleTwoWatermark, middleTwoMark := markReading(t, db.Pool, two.Key, comment.ID)
+	if err := holder.Rollback(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the mention to commit after the owner move", mentionDone); err != nil {
+		t.Fatalf("mention commit after mark expansion and owner move: %v", err)
+	}
+	answer := listRead(t, handler, target, listReadOptions{trees: true, etag: middle})
+	wantStatus(t, "read the moved comment after delayed mention settlement", answer, http.StatusOK)
+	if target, held := valueAt(t, answer, "0.mentions.0.target"); !held || string(target) != `"session:s1"` {
+		t.Fatalf("the moved comment's mention target = %v, present=%t; want session:s1", target, held)
+	}
+	afterOneWatermark, afterOneMark := markReading(t, db.Pool, one.Key, comment.ID)
+	afterTwoWatermark, afterTwoMark := markReading(t, db.Pool, two.Key, comment.ID)
+	if afterOneWatermark <= middleOneWatermark || afterOneMark <= middleOneMark ||
+		afterTwoWatermark <= middleTwoWatermark || afterTwoMark <= middleTwoMark {
+		t.Fatalf("delayed mention did not mark saved and current owners: A (%d,%d)->(%d,%d), B (%d,%d)->(%d,%d)",
+			middleOneWatermark, middleOneMark, afterOneWatermark, afterOneMark,
+			middleTwoWatermark, middleTwoMark, afterTwoWatermark, afterTwoMark)
+	}
+	requireCommentHydrationRowsMatchWalk(t, db.Pool, true)
+	requirePagedCommentHydrationLive(t, served, issueOwner(one.Key), "the mention whose expansion read the former owner")
+	requirePagedCommentHydrationLive(t, served, issueOwner(two.Key), "the mention whose expansion read the former owner")
+}
+
+func TestMentionOnlyCommentMarksWaitForMovingCommentIdentity(t *testing.T) {
+	t.Parallel()
+	_, handler, db, served := browserDocumentServer(t)
+	one := createInteractionIssue(t, handler, "MENTGDA", "The saved owner", "The first spec.\n")
+	two := createInteractionIssue(t, handler, "MENTGDB", "The moving owner", "The second spec.\n")
+	comment := createThreadComment(t, handler, one.Key, map[string]any{"body": "A guarded mention."}, "alice")
+	target := commentListOf(two.Key)
+	before := commentListValidator(t, handler, target, "the new owner's empty-list validator")
+	move, mention := beginRowTx(t, db), beginRowTx(t, db)
+	execNamed(t, move, "move the comment without publishing the new owner",
+		`update comments set issue_key = $2 where id = $1`, comment.ID, two.Key)
+	immediately(t, move)
+	execNamed(t, mention, "write a mention while the move holds the comment identity",
+		`insert into comment_mentions(comment_id, target, delivery, resolved_session_id)
+			values($1, 'session:s1', 'steer', 's1')`, comment.ID)
+	answered := waitForCommentHydrationGuard(t, move, mention, "comment/"+comment.ID, func(ctx context.Context) error {
+		_, err := mention.Exec(ctx, `set constraints all immediate`)
+		return err
+	})
+	commitTx(t, move, "the owner move holding the exclusive comment identity")
+	if err := testwait.Receive(t, "the mention settlement after the moving identity is released", answered); err != nil {
+		t.Fatal(err)
+	}
+	var shared, affected bool
+	if err := mention.QueryRow(testwait.Context(t), `select
+		exists(select 1 from pg_temp.comment_hydration_identities where identity = 'comment/' || $1::text and not exclusive_guard),
+		exists(select 1 from pg_temp.comment_hydration_affected)`, comment.ID).Scan(&shared, &affected); err != nil {
+		t.Fatal(err)
+	}
+	if !shared || affected {
+		t.Fatalf("mention-only settlement has shared comment guard=%t, affected facts=%t; want true, false", shared, affected)
+	}
+	middle := requireMovedValidator(t, handler, target, before, "the move while the settled mention is uncommitted")
+	if _, held := valueAt(t, listRead(t, handler, target, listReadOptions{trees: true}), "0.mentions.0"); held {
+		t.Fatal("the moved comment includes the uncommitted mention")
+	}
+	middleWatermark, middleMark := markReading(t, db.Pool, two.Key, comment.ID)
+	commitTx(t, mention, "the mention that rediscovered its owner after the identity wait")
+	answer := listRead(t, handler, target, listReadOptions{trees: true, etag: middle})
+	wantStatus(t, "read the new owner after the waiting mention commits", answer, http.StatusOK)
+	if target, held := valueAt(t, answer, "0.mentions.0.target"); !held || string(target) != `"session:s1"` {
+		t.Fatalf("the guarded mention target = %v, present=%t; want session:s1", target, held)
+	}
+	if watermark, mark := markReading(t, db.Pool, two.Key, comment.ID); watermark <= middleWatermark || mark <= middleMark {
+		t.Fatalf("the waiting mention left the new owner's watermark/mark at %d/%d, want both above %d/%d",
+			watermark, mark, middleWatermark, middleMark)
+	}
+	requireCommentHydrationRowsMatchWalk(t, db.Pool, true)
+	requirePagedCommentHydrationLive(t, served, issueOwner(two.Key), "the mention after waiting for the moving comment identity")
+}
+
+func TestMarkOnlyCommentHydrationKeepsSavedOwnersAndGuardsMissingRows(t *testing.T) {
+	t.Parallel()
+	_, handler, db, served := browserDocumentServer(t)
+	one := createInteractionIssue(t, handler, "MARKSVA", "The first saved owner", "The first spec.\n")
+	two := createInteractionIssue(t, handler, "MARKCUR", "The current owner", "The current spec.\n")
+	three := createInteractionIssue(t, handler, "MARKSVC", "The second saved owner", "The other spec.\n")
+	comment := createThreadComment(t, handler, two.Key, map[string]any{"body": "A mark is not a fact change."}, "alice")
+	missing := commentHydrationRaceIDs(t, db, 1, "comment/"+comment.ID)[0]
+	before := map[string]int64{}
+	for _, key := range []string{one.Key, two.Key, three.Key} {
+		before[key], _ = markReading(t, db.Pool, key, comment.ID)
+	}
+	holder := holdCommentHydrationIdentity(t, db, missing)
+	marks := beginRowTx(t, db)
+	markInTransaction(t, marks, one.Key, comment.ID)
+	markInTransaction(t, marks, three.Key, comment.ID)
+	markInTransaction(t, marks, one.Key, missing)
+	answered := waitForCommentHydrationGuard(t, holder, marks, "comment/"+missing, func(ctx context.Context) error {
+		_, err := marks.Exec(ctx, `set constraints all immediate`)
+		return err
+	})
+	if err := holder.Rollback(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the mark-only settlement after the absent identity is released", answered); err != nil {
+		t.Fatal(err)
+	}
+	var shared int
+	var affected, missingFact bool
+	if err := marks.QueryRow(testwait.Context(t), `select
+		(select count(*) from pg_temp.comment_hydration_identities
+			where identity in ('comment/' || $1::text, 'comment/' || $2::text) and not exclusive_guard),
+		exists(select 1 from pg_temp.comment_hydration_affected),
+		exists(select 1 from comment_scope_facts where comment_id = $2::uuid)
+			or exists(select 1 from comment_scope_dependencies where comment_id = $2::uuid)`,
+		comment.ID, missing).Scan(&shared, &affected, &missingFact); err != nil {
+		t.Fatal(err)
+	}
+	if shared != 2 || affected || missingFact {
+		t.Fatalf("mark-only discovery: shared present/absent identities=%d, affected facts=%t, absent fact/dependency=%t; want 2, false, false",
+			shared, affected, missingFact)
+	}
+	for _, key := range []string{one.Key, two.Key, three.Key} {
+		watermark, mark := markReading(t, marks, key, comment.ID)
+		if watermark <= before[key] || mark <= before[key] {
+			t.Errorf("saved/current owner %s has watermark/mark %d/%d, want both above %d", key, watermark, mark, before[key])
+		}
+	}
+	if _, mark := markReading(t, marks, one.Key, missing); mark <= before[one.Key] {
+		t.Errorf("the absent marked identity has mark %d, want above %d", mark, before[one.Key])
+	}
+	requireCommentHydrationRowsMatchWalk(t, marks, true)
+	commitTx(t, marks, "saved and current owner marks with an absent guarded identity")
+	requirePagedCommentHydrationLive(t, served, issueOwner(two.Key), "mark-only settlement without affected facts")
 }

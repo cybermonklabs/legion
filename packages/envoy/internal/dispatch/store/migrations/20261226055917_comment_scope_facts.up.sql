@@ -1,23 +1,5 @@
--- 20261226055917_comment_scope_facts.up.sql
---
--- A page of a comment list names the document each comment, and each block it quotes, resolves
--- against (refs.ScopeOf). That is decided by a walk up the replies, whose length no page bounds.
--- comment_scope_facts keeps the walk's outcome for each comment: the document it selects, whoever
--- may see that document; whom the comments it passes are reserved for; and what a reply quoting the
--- comment shows of it. comment_scope_dependencies retains consulted identities even where no row
--- exists. A stored SQL message pointer can consume a coincident reply, its displayed post and a
--- different original scope source; none can stand in for another's dependency.
---
--- Writers of the release before this one, and bare SQL, keep both: immediate triggers record what
--- a statement wrote in the transaction's own tables and take no shared lock, and the one deferred
--- settlement (kept_values_settle_now, 20261223201201) recomputes at the commit. It takes its
--- advisory guards, then the kept rows, and a comment list's watermark last. comment_list_mark used
--- to raise a watermark while its caller's statements ran, before those guards, which can deadlock
--- against a commit holding a guard, so it now records the mark and the settlement raises it.
---
--- The migration takes SHARE ROW EXCLUSIVE on the eight source tables, held to its commit. Half a
--- second makes it give up, applying nothing, where a write holds them in another order, and the
--- runner tries it again (20261213074229 says why).
+-- Acquiring eight source-table locks can meet writes that take them in another order.
+-- A half-second lock timeout aborts the migration before that wait becomes a deadlock.
 set local lock_timeout = '500ms';
 
 create table public.comment_scope_facts (
@@ -135,8 +117,6 @@ begin
   insert into pg_temp.comment_hydration_due default values;
 end $$;
 
--- comment_list_mark_raw is comment_list_mark as 20261213074229 wrote it. Only the settlement calls
--- it, in one order of owners and comments.
 create function public.comment_list_mark_raw(mark_issue_key text, mark_artifact_id uuid, mark_comment_id uuid) returns void
 language plpgsql as $$
 declare
@@ -181,14 +161,49 @@ begin
   end if;
 end $$;
 
--- comment_hydration_expand_marks adds every comment the recorded writes reach, by the closures of
--- 20261221224053, which now record their marks.
+-- The walk carries each comment's owner: joining comments again by id lets the planner's estimate
+-- for the recursion turn a two-row lookup into a hash of the whole table.
+create or replace function public.comment_list_mark_scope(seeds uuid[]) returns void
+language plpgsql as $$
+declare
+  reached record;
+begin
+  for reached in
+    with recursive moved (id, issue_key, artifact_id) as (
+      select c.id, c.issue_key, c.artifact_id from public.comments c where c.id = any(seeds)
+      union
+      select below.id, below.issue_key, below.artifact_id from moved
+      cross join lateral (
+        select c.id, c.issue_key, c.artifact_id from public.comments c where c.reply_to = moved.id
+        union all
+        select c.id, c.issue_key, c.artifact_id from public.comments c
+        where c.replies_to_block is not null and public.comment_quoted_item(c.replies_to_block) = moved.id
+      ) below
+    )
+    select moved.issue_key, moved.artifact_id, moved.id
+    from moved
+    order by moved.issue_key, moved.artifact_id, moved.id
+  loop
+    perform public.comment_list_mark(reached.issue_key, reached.artifact_id, reached.id);
+  end loop;
+end $$;
+
 create function public.comment_hydration_expand_marks() returns void language plpgsql as $$
 declare
   seed record;
   held record;
 begin
   perform pg_catalog.set_config('dispatch.comment_hydration_discovering', 'on', true);
+  if exists (select 1 from pg_temp.comment_hydration_mark_seeds s where s.operation = 'every') then
+    insert into pg_temp.comment_hydration_marks (owner_kind, owner_key, comment_id)
+      select case when c.issue_key is not null then 'issue' else 'artifact' end,
+             coalesce(c.issue_key, c.artifact_id::text), c.id
+        from public.comments c
+       where c.issue_key is not null or c.artifact_id is not null
+      on conflict do nothing;
+    perform pg_catalog.set_config('dispatch.comment_hydration_discovering', '', true);
+    return;
+  end if;
   perform public.comment_list_mark_scope(array(select s.item::uuid from pg_temp.comment_hydration_mark_seeds s where s.operation = 'scope'));
   perform public.comment_list_mark_below(array(select s.item::uuid from pg_temp.comment_hydration_mark_seeds s where s.operation = 'below'));
   for seed in
@@ -202,7 +217,7 @@ begin
       end loop;
     else
       for held in select c.issue_key, c.artifact_id, c.id from public.comments c
-                   where seed.operation = 'every' or c.id = public.comment_scope_uuid(seed.item) loop
+                   where c.id = public.comment_scope_uuid(seed.item) loop
         perform public.comment_list_mark(held.issue_key, held.artifact_id, held.id);
       end loop;
     end if;
@@ -229,10 +244,6 @@ language sql stable as $$
    where c.id = $1 and pg_catalog.starts_with(c.replies_to_block, 'message/')
 $$;
 
--- comment_hydration_discover reads the marks to raise, the comments whose facts to recompute,
--- and the identities the recompute reads or writes: exclusive for what the transaction changed
--- and the facts it writes, shared for what a walk only passes. The temporary tables have no
--- planner statistics, so arrays bound permanent-table reads to the ids actually recorded.
 create function public.comment_hydration_discover(exclusive_facts boolean) returns void language plpgsql as $$
 declare
   changed record;
@@ -240,6 +251,7 @@ declare
   all_comments boolean;
   dependent_names text[];
   affected_ids uuid[];
+  marked_ids uuid[];
   climbed_ids uuid[];
   frontier_ids uuid[];
   parent_ids uuid[];
@@ -258,7 +270,8 @@ begin
     select d.comment_id from public.comment_scope_dependencies d where d.dependency = any(dependent_names);
   for changed in
     select c.identity from pg_temp.comment_hydration_changed c
-     where pg_catalog.starts_with(c.identity, 'message/') or pg_catalog.starts_with(c.identity, 'message_block/')
+     where not all_comments
+       and (pg_catalog.starts_with(c.identity, 'message/') or pg_catalog.starts_with(c.identity, 'message_block/'))
   loop
     if pg_catalog.starts_with(changed.identity, 'message/') then
       changed_message_id := public.comment_scope_uuid(pg_catalog.substr(changed.identity, 9));
@@ -288,13 +301,14 @@ begin
       on conflict do nothing;
   end if;
   select coalesce(array_agg(a.id), '{}'::uuid[]) into affected_ids from pg_temp.comment_hydration_affected a;
-  if exclusive_facts then
-    insert into pg_temp.comment_hydration_marks (owner_kind, owner_key, comment_id)
-      select case when c.issue_key is not null then 'issue' else 'artifact' end,
-             coalesce(c.issue_key, c.artifact_id::text), c.id
-        from public.comments c where c.id = any(affected_ids)
-      on conflict do nothing;
-  end if;
+  select coalesce(array_agg(distinct m.comment_id), '{}'::uuid[]) into marked_ids
+    from pg_temp.comment_hydration_marks m;
+  insert into pg_temp.comment_hydration_marks (owner_kind, owner_key, comment_id)
+    select case when c.issue_key is not null then 'issue' else 'artifact' end,
+           coalesce(c.issue_key, c.artifact_id::text), c.id
+      from public.comments c
+     where c.id = any(marked_ids || case when exclusive_facts then affected_ids else '{}'::uuid[] end)
+    on conflict do nothing;
 
   climbed_ids := affected_ids;
   if not all_comments then
@@ -326,6 +340,7 @@ begin
     select c.identity, exclusive_facts from pg_temp.comment_hydration_changed c
     union all select 'comment/' || a.id::text, exclusive_facts from unnest(affected_ids) a (id)
     union all select 'comment/' || climbed.id::text, false from unnest(climbed_ids) climbed (id)
+    union all select 'comment/' || marked.id::text, false from unnest(marked_ids) marked (id)
     union all select 'ask/' || n.ask_id::text, false from nodes n
     union all select n.quoted, false from nodes n
     union all select d.dependency, false from public.comment_scope_dependencies d where d.comment_id = any(affected_ids)
@@ -404,8 +419,6 @@ begin
   perform public.comment_hydration_acquire(true);
 end $$;
 
--- comment_scope_own is refs.commentOwnScopeOf of one comment, whoever may see the document, with
--- the ask and the spec it consulted.
 create function public.comment_scope_own(of_comment uuid) returns table (document_id uuid, dependencies text[])
 language sql stable as $$
   select coalesce(own.document_id, k.block_artifact_id, public.comment_scope_uuid(k.anchor->>'artifact_id'), k.artifact_id,
@@ -422,9 +435,6 @@ language sql stable as $$
    where c.id = $1
 $$;
 
--- comment_scope_walk is refs.commentScopeWalk of each of seeds for no reader in particular: it
--- answers every step, and the deepest of a seed is its outcome. author_key and blocked are the
--- condition the comments passed set on a reader: none, one author, or an author no reader can be.
 create function public.comment_scope_walk(seeds uuid[]) returns table (
   start_id uuid, depth integer, document_id uuid, author_key jsonb, blocked boolean, dependencies text[]
 ) language sql stable as $$
@@ -530,8 +540,6 @@ begin
   perform pg_catalog.set_config('dispatch.comment_hydration_owed', '', true);
 end $$;
 
--- comment_hydration_change records that identity moved, and whether the comments whose walks
--- consulted it must be recomputed. A later record never takes that back.
 create function public.comment_hydration_change(changed_identity text, reaches_dependents boolean) returns void language plpgsql as $$
 begin
   insert into pg_temp.comment_hydration_changed as recorded (identity, dependents)
@@ -545,8 +553,6 @@ begin
     values (seed_operation, seed_item, coalesce(seed_spec, '')) on conflict do nothing;
 end $$;
 
--- comment_hydration_collect records a source write as the statement makes it, under the names it
--- had and has, since the settlement cannot read a row the transaction deleted or moved.
 create function public.comment_hydration_collect() returns trigger language plpgsql as $$
 declare
   old_row jsonb;
@@ -646,9 +652,7 @@ begin
   return null;
 end $$;
 
--- The deferred triggers of 20261106020619 and 20261221224053 keep their names, which a pod of the
--- release before this one reads its kept lists' storage by. What they used to read at the commit is
--- recorded by then, so each only settles it, and none finds another list once a watermark is held.
+-- Older builds include these trigger names in their kept-list storage identity.
 create or replace function public.comments_watermark() returns trigger language plpgsql as $$
 begin
   perform public.kept_values_settle_now();

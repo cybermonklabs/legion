@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Agent-list stored values now follow reply-read key changes and message ID changes, and refuse
+  writes above READ COMMITTED before stale transaction snapshots can be counted. Comment-list
+  marks retain recorded owners and rediscover current owners under the comment's identity guard,
+  and `comment_list_mark_scope` carries comment owners in its recursive walk without re-joining
+  `comments`. The release fills rebuild unread and anchor rows whose source disappeared, with an
+  operator procedure for resetting the fills after writes that skipped triggers. Filtered
+  `/api/v2/agents` pages avoid scanning the full roster when a private project exists without
+  `session_projects_filled`, and pod ownership lookups detoast the stored listener projects record
+  once per statement. Paged comment quotes omit malformed message pointers without changing legacy
+  comment-pointer behavior.
+time: 2026-12-27T07:28:00Z
+custom:
+  Issue: pr6945

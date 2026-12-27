@@ -1,61 +1,24 @@
--- 20261223201206_user_agent_unread.up.sql
---
--- Each person's kept count of each session's unread direct replies:
--- user_agent_unread holds one row for each (canonical login, session_id) whose unread reply count
--- under unreadDirectRepliesCTE (internal/dispatch/api/unread_replies.go) is above zero, so
--- GET /api/v1/me/agents/state and GET /api/v2/me/marks read it by primary key where they used to
--- walk every direct thread and every reply under it on each request.
---
--- The table is kept by triggers on messages, user_agent_read, user_agent_state and
--- user_agent_reply_read (20261223201207 through 20261223201210), each in a migration of its own,
--- and by the user-agent-unread-fill release pass (store.FillUserAgentUnread), which
--- envoy-dispatch migrate or a step-off boot runs, for what was stored before them. Each write
--- those triggers watch fires two, as 20261223201201's do: an immediate one owes the pairs its row
--- can move a count (user_agent_unread_owe) and, for a write of messages or user_agent_reply_read,
--- the messages whose roots decide those pairs (user_agent_unread_owe_seed), and a constraint
--- trigger deferred to the commit settles them (kept_values_settle), resolving those roots afresh
--- under guards of their own. Every writer counts through user_agent_unread_refresh under the pair's
--- row lock, so concurrent writers of one pair never lose a change.
---
--- Both tables are new and declare no foreign key; the release before neither reads nor writes
--- them.
-create table user_agent_unread (
+-- Every source writer must maintain unread counts in its own transaction.
+-- Counts need a fresh snapshot after the ancestry guards and the pair's row lock.
+create table public.user_agent_unread (
   login text not null,
   session_id text not null,
-  -- unread stays integer: it holds user_agent_unread_count's count, the unread count the walk it
-  -- replaces answered as an int, and one pair holds far fewer than 2^31 replies.
+  -- One person's replies from one session fit the API's integer count.
   -- squawk-ignore prefer-bigint-over-int
   unread integer not null check (unread > 0),
   primary key (login, session_id)
 );
 
--- The fill of user_agent_unread for the direct threads stored before the triggers went live, as
--- one row, the fill's keyset cursor: the highest (login, session_id) pair the fill has counted in
--- messages_direct_roots (0051) order, ('', '') before its first batch. The fill is owed while the
--- row is there, and its last batch, the one that finds no pair above the cursor, deletes it, so a
--- run of the pass after the fill has finished reads one empty table and stops. Inserted here
--- whatever messages holds, as 20261223201201's cursor is.
-create table user_agent_unread_fill (
+create table public.user_agent_unread_fill (
   singleton boolean primary key default true check (singleton),
   login text not null default '',
   session_id text not null default ''
 );
-insert into user_agent_unread_fill default values;
+insert into public.user_agent_unread_fill default values;
 
--- user_agent_unread_count is the walk of unreadDirectRepliesCTE (api/unread_replies.go) narrowed
--- to one canonical login and one session: the session's own replies anywhere under a direct root
--- this viewer targeted at that session, newer than the later of their read mark and Clear, and
--- not read by id. Keeping `target like 'session:%'` beside `target = 'session:' || $2` implies
--- messages_direct_roots' partial predicate so the planner always reads that index.
---
--- It reads the Clear (user_agent_state) by the canonical login $1, where the walk reads it by the
--- raw actor id $2. The two agree on the assumption that every Clear's login is already
--- canonical: the one writer of Clears keys it on the actor id as written (putUserAgentState,
--- internal/dispatch/api/state.go), and every identity names a person by a lowercase login, which
--- TestClearIsKeyedOnTheCanonicalPerson (internal/dispatch/api/direct_messages_test.go) holds. A
--- Clear stored under a login that is not lower case would count for the walk and not for this
--- function, and so not for the kept counts.
-create function user_agent_unread_count(of_login text, of_session text) returns integer language sql stable as $$
+-- The target prefix predicate lets PostgreSQL use messages_direct_roots.
+-- Clear rows must use canonical logins, as the live reader's actor identities do.
+create function public.user_agent_unread_count(of_login text, of_session text) returns integer language sql stable as $$
   with recursive direct_roots as (
     select id as root_id
       from public.messages
@@ -92,13 +55,9 @@ create function user_agent_unread_count(of_login text, of_session text) returns 
      )
 $$;
 
--- user_agent_unread_link is one step of a climb up in_reply_to: the parent of the message of_node,
--- and whether the climb ends there with no root (link_ends). The fresh view reads messages in the
--- statement's snapshot, where a missing message ends the climb. The old view reads a message the
--- transaction saved (user_agent_unread_parents, 20261223201207) from that row instead: by its first
--- old parent, for one the transaction moved, retargeted or deleted, or as an end, for a reply it
--- inserted, which has no chain before the transaction.
-create function user_agent_unread_link(of_node uuid, old_view boolean, out link_parent uuid, out link_ends boolean)
+-- A changed message's first old parent preserves the chain concurrent writers can still see.
+-- An inserted message has no old chain.
+create function public.user_agent_unread_link(of_node uuid, old_view boolean, out link_parent uuid, out link_ends boolean)
 language plpgsql stable as $$
 declare
   saved_inserted boolean;
@@ -117,17 +76,9 @@ begin
 end;
 $$;
 
--- user_agent_unread_root_of climbs from start_id by user_agent_unread_link, however deep, and
--- answers the root it reaches; where the climb runs into a cycle, the least id among the cycle's
--- own members, never a message on the way into it, so every climb into one cycle answers one id;
--- and null where the climb ends with no root. It finds the cycle without remembering every id it
--- passed: it keeps one id, and moves it up to where the climb stands each time the steps since the
--- last move reach a power of two (Brent's cycle detection), so it takes fewer than three steps for
--- each message it reaches; it then walks the cycle once from the id it kept, which is on it, for
--- its least member. It is the one definition of a cycle's representative: the pairs owed at a
--- statement (user_agent_unread_pair_of) climb through it, and so does the settle's discovery for
--- a cycle (user_agent_unread_roots).
-create function user_agent_unread_root_of(start_id uuid, old_view boolean) returns uuid language plpgsql stable as $$
+-- All climbs entering one cycle need the same representative, including after an ancestry change.
+-- Brent's cycle detection bounds memory independently of the chain's depth.
+create function public.user_agent_unread_root_of(start_id uuid, old_view boolean) returns uuid language plpgsql stable as $$
 declare
   v_id uuid := start_id;
   v_link record;
@@ -166,10 +117,7 @@ begin
 end;
 $$;
 
--- user_agent_unread_direct_pair is the (canonical login, session_id) pair of the message of_root
--- where it is, in the statement's snapshot, a person's direct message to a session, and two nulls
--- otherwise.
-create function user_agent_unread_direct_pair(of_root uuid, out pair_login text, out pair_session text)
+create function public.user_agent_unread_direct_pair(of_root uuid, out pair_login text, out pair_session text)
 language plpgsql stable as $$
 begin
   select lower(m.author->>'id'), substr(m.target, length('session:') + 1)
@@ -183,13 +131,7 @@ begin
 end;
 $$;
 
--- user_agent_unread_pair_of answers the (canonical login, session_id) pair a message counts for:
--- the message's own pair when it is a root, a person's direct message to a session, and the pair of
--- its root (user_agent_unread_root_of, read by user_agent_unread_direct_pair) when it is a reply,
--- or no row otherwise, a reply whose climb runs into a cycle included, as the walk down from the
--- roots (user_agent_unread_count) never reaches such a reply either. The triggers on messages call
--- it for the row before a change.
-create function user_agent_unread_pair_of(in_reply_to uuid, issue_key text, target text, author jsonb)
+create function public.user_agent_unread_pair_of(in_reply_to uuid, issue_key text, target text, author jsonb)
 returns table(login text, session_id text) language sql stable as $$
   select lower($4->>'id'), substr($3, length('session:') + 1)
    where $1 is null and $2 is null and $3 like 'session:%' and $4->>'kind' = 'user'
@@ -199,14 +141,9 @@ returns table(login text, session_id text) language sql stable as $$
    where $1 is not null and pair.pair_login is not null
 $$;
 
--- user_agent_unread_refresh counts each named (login, session_id) pair again under the pair's row
--- lock and keeps a row only where the count is above zero. The lock loop is agent_activity_refresh's
--- (20261223201201): take an existing row `for update`, or insert a row of 1 and take it, then
--- count in a statement of its own whose snapshot sees every committed writer that held the row
--- before this one. Pairs are taken distinct, without nulls, and in sorted (login, session_id)
--- order, the order kept_values_settle takes its pairs in, so two writers touching the same pairs
--- take their locks in one order.
-create function user_agent_unread_refresh(logins text[], sessions text[]) returns void language plpgsql as $$
+-- The count needs its own statement snapshot after the pair's row is held.
+-- Retrying handles another writer inserting or deleting that row during either lock attempt.
+create function public.user_agent_unread_refresh(logins text[], sessions text[]) returns void language plpgsql as $$
 declare
   pair record;
   counted integer;
@@ -236,11 +173,7 @@ begin
 end;
 $$;
 
--- user_agent_unread_owe records in the transaction's owed set (kept_values_owed_ready,
--- 20261223201201) that the pair (of_login, of_session) is owed a count, which kept_values_settle
--- makes at the commit through user_agent_unread_refresh, once however many rows owed it. A pair
--- with a null part owes nothing.
-create function user_agent_unread_owe(of_login text, of_session text) returns void language plpgsql as $$
+create function public.user_agent_unread_owe(of_login text, of_session text) returns void language plpgsql as $$
 begin
   if of_login is null or of_session is null then
     return;
@@ -251,15 +184,7 @@ begin
 end;
 $$;
 
--- user_agent_unread_owe_seed records in the transaction's owed set (kept_values_owed_ready,
--- 20261223201201) a message whose guard kept_values_settle takes at the commit: of_seed is the
--- message; of_reader the login of a reply read by id, whose root's pair counts only where it is
--- that login's, or '' for any; of_exclusive whether the guard of its root is taken exclusive;
--- of_old_view whether the root is the one the message's chain reached before the transaction
--- (user_agent_unread_link's old view) rather than the one it reaches now. An old-view seed taken
--- shared is an inserted reply's publication: its old view ends at its inserted mark, so it has no
--- root and guards the reply's own id (user_agent_unread_discovered). A null seed owes nothing.
-create function user_agent_unread_owe_seed(of_seed uuid, of_reader text, of_exclusive boolean, of_old_view boolean)
+create function public.user_agent_unread_owe_seed(of_seed uuid, of_reader text, of_exclusive boolean, of_old_view boolean)
 returns void language plpgsql as $$
 begin
   if of_seed is null then
@@ -272,22 +197,13 @@ begin
 end;
 $$;
 
--- user_agent_unread_stripe is the stripe of the guard of of_id, a root's or cycle's id or the id
--- of a message inserted or read by id while it has no root: one of 256, the low eight bits of its
--- hash (abs of a bigint hash overflows on the least one).
-create function user_agent_unread_stripe(of_id uuid) returns integer language sql immutable as $$
+-- Fixed stripes bound advisory-lock usage when a write affects thousands of roots.
+create function public.user_agent_unread_stripe(of_id uuid) returns integer language sql immutable as $$
   select (pg_catalog.hashtextextended($1::text, 0) & 255)::integer
 $$;
 
--- user_agent_unread_roots answers, for each distinct seed of the owed set in one view, the root or
--- cycle user_agent_unread_root_of would answer for it, from one pass over the statement's
--- snapshot. It reads each message the seeds' climbs pass once (`union` drops a message a second
--- climb reaches, and so ends at a cycle), then climbs those rows in memory, stopping at any
--- message an earlier climb resolved, so a chain, a cycle and the tails into it are resolved once
--- however many seeds lie on them: the end-to-end reset's delete of every message, which owes each
--- one, costs a bounded number of source-link visits per message. A climb that meets itself is in
--- a cycle, which user_agent_unread_root_of walks once for all of them.
-create function user_agent_unread_roots(old_view boolean) returns table(start_id uuid, root_id uuid)
+-- Shared climbs must visit each source link once, rather than once for every seed on the chain.
+create function public.user_agent_unread_roots(old_view boolean) returns table(start_id uuid, root_id uuid)
 language plpgsql stable as $$
 declare
   nodes uuid[];
@@ -376,18 +292,9 @@ begin
 end;
 $$;
 
--- user_agent_unread_discovered is kept_values_settle's discovery: for each seed of the owed set,
--- the guard it needs now and the pair it counts. A seed with a root or cycle
--- (user_agent_unread_roots, in the seed's view) guards its stripe, exclusive where the seed says,
--- and counts the root's pair, where the root is a direct message now and, for a reply read by id,
--- that pair's login is the reader's. A read by id takes its guard whatever the root's login, since
--- a change of the root's author can make the read count. A seed with no root guards the stripe of
--- its own id: shared for an inserted reply's old view, which ends at its inserted mark, and
--- exclusive for a read by id of a message that is not there, so a transaction inserting that id
--- and the read never both settle without seeing the other. It is volatile, and
--- user_agent_unread_guard runs it as a statement of its own, so each call reads a snapshot taken
--- after every guard held by then.
-create function user_agent_unread_discovered()
+-- An absent id needs its own guard so a concurrent publication cannot escape a read-by-id mark.
+-- Each volatile call needs a fresh snapshot after the guards already acquired.
+create function public.user_agent_unread_discovered()
 returns table(guard_stripe integer, guard_exclusive boolean, owed_login text, owed_session text)
 language plpgsql volatile as $$
 begin
@@ -415,26 +322,10 @@ begin
 end;
 $$;
 
--- user_agent_unread_guard takes kept_values_settle's guards, on the roots of the seeds the
--- transaction owes and on the ids of the seeds that have none (20261223201201 says why, and where
--- they fall in the settle's lock order), deletes those seeds, and answers the pairs their roots
--- name, which the settle counts beside the pairs owed at
--- the statements. It needs a snapshot per statement, READ COMMITTED's: under a fixed one its
--- discovery would miss a change committed while it waited, so it refuses another isolation with
--- SQLSTATE 55000 (object_not_in_prerequisite_state, as priority_members_recompute does).
---
--- The guards are taken in a block of their own (begin … exception), whose rollback gives back that
--- attempt's guards and keeps the function's local variables. Each attempt takes the whole set it
--- knows, in ascending order, empty at first, and then runs discovery (user_agent_unread_discovered)
--- as a statement of its own, volatile, so it reads a snapshot taken once the guards are held,
--- whether or not it waited for one: a change can commit between the transaction's statement and
--- its settle without the settle ever waiting. Where discovery names a stripe the set lacks, or
--- needs one exclusive that the set holds shared, the function takes the larger set again, after
--- the block raises its own SQLSTATE and rolls back where the attempt held any guard; it never
--- raises a stripe it holds in place. The set only grows, each stripe entering once and becoming
--- exclusive once, so it is stable within 512 expansions. Then the guards stay held to the commit.
--- It takes no row of messages under them.
-create function user_agent_unread_guard(out found_logins text[], out found_sessions text[])
+-- Discovery must repeat after guards are held, even when no lock acquisition waited.
+-- Expanding a guard set rolls back that attempt to preserve ascending stripe order.
+-- A later settlement in the same transaction can still upgrade an earlier shared guard in place.
+create function public.user_agent_unread_guard(out found_logins text[], out found_sessions text[])
 language plpgsql as $$
 declare
   guard_class constant integer := pg_catalog.hashtext('dispatch-user-agent-unread-roots');
@@ -445,12 +336,6 @@ declare
   stripe_index integer;
   holding boolean;
 begin
-  if pg_catalog.current_setting('transaction_isolation') <> 'read committed' then
-    raise exception
-      'user_agent_unread_guard settles a write of messages or user_agent_reply_read only under READ COMMITTED isolation (got %): under a fixed snapshot its discovery would miss a change committed while it waited on a guard',
-      pg_catalog.current_setting('transaction_isolation')
-      using errcode = 'object_not_in_prerequisite_state';
-  end if;
   loop
     begin
       for stripe_index in 1 .. pg_catalog.cardinality(held_stripes) loop
@@ -495,17 +380,12 @@ begin
 end;
 $$;
 
--- user_agent_unread_refresh_every_pair counts every direct pair again: the statement trigger of a
--- truncate of user_agent_read, user_agent_state or user_agent_reply_read (20261223201208 through
--- 20261223201210), which fires no row trigger and may have moved any pair's read mark, Clear or
--- read-by-id rows. It takes priority_members_lock before the first pair, as kept_values_settle does
--- before its first kept row (20261223201201).
-create function user_agent_unread_refresh_every_pair() returns trigger language plpgsql as $$
+create function public.user_agent_unread_refresh_every_pair() returns trigger language plpgsql as $$
 declare
   v_logins text[];
   v_sessions text[];
 begin
-  perform public.priority_members_lock_shared();
+  perform public.priority_members_trigger_lock('user_agent_unread_refresh_every_pair', false);
   select coalesce(array_agg(p.login order by p.login, p.session_id), '{}'),
          coalesce(array_agg(p.session_id order by p.login, p.session_id), '{}')
     into v_logins, v_sessions
@@ -523,12 +403,9 @@ begin
 end;
 $$;
 
--- user_agent_unread_fill_batch is one batch of the pass's fill (store.FillUserAgentUnread): it
--- takes the next `size` distinct (login, session_id) pairs above the cursor from
--- messages_direct_roots, counts each through user_agent_unread_refresh, moves the cursor to the
--- last of them and answers how many it took. A batch that finds no pair above the cursor deletes
--- the cursor row and answers 0, and so does one that finds no row.
-create function user_agent_unread_fill_batch(size integer) returns integer language plpgsql as $$
+-- Existing kept keys must also be visited so a rebuild removes counts whose source roots are gone.
+-- Limit each indexed input before merging, so the batch holds at most size pairs.
+create function public.user_agent_unread_fill_batch(size integer) returns integer language plpgsql as $$
 declare
   passed_login text;
   passed_session text;
@@ -541,18 +418,32 @@ begin
   if not found then
     return 0;
   end if;
-  select coalesce(array_agg(taken.login order by taken.login, taken.target), '{}'),
-         coalesce(array_agg(substr(taken.target, length('session:') + 1) order by taken.login, taken.target), '{}')
+  select coalesce(array_agg(taken.login order by taken.login, taken.session_id), '{}'),
+         coalesce(array_agg(taken.session_id order by taken.login, taken.session_id), '{}')
     into batch_logins, batch_sessions
     from (
-      select distinct lower(m.author->>'id') as login, m.target
-        from public.messages m
-       where m.issue_key is null
-         and m.in_reply_to is null
-         and m.target like 'session:%'
-         and m.author->>'kind' = 'user'
-         and (lower(m.author->>'id'), m.target) > (passed_login, 'session:' || passed_session)
-       order by 1, 2
+      select listed.login, listed.session_id
+        from (
+          select roots.login, substr(roots.target, length('session:') + 1) as session_id
+            from (
+              select distinct lower(m.author->>'id') as login, m.target
+                from public.messages m
+               where m.issue_key is null
+                 and m.in_reply_to is null
+                 and m.target like 'session:%'
+                 and m.author->>'kind' = 'user'
+                 and (lower(m.author->>'id'), m.target) > (passed_login, 'session:' || passed_session)
+               order by 1, 2
+               limit size
+            ) roots
+          union
+          (select unread.login, unread.session_id
+             from public.user_agent_unread unread
+            where (unread.login, unread.session_id) > (passed_login, passed_session)
+            order by unread.login, unread.session_id
+            limit size)
+        ) listed
+       order by listed.login, listed.session_id
        limit size
     ) taken;
   if cardinality(batch_logins) = 0 then

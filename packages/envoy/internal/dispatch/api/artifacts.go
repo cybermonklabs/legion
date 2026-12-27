@@ -1561,7 +1561,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		return
 	}
 	filename := versionFilename(artifact.Name, false, number, newer)
-	s.serveFileVersion(w, r, artifact.ID, filename, number, options.download, content, contentType, sha, size)
+	s.serveFileVersion(w, r, artifact.ID, filename, number, content, contentType, sha, size)
 }
 
 const newerVersionProbe = `(select newer.number from artifact_versions newer where newer.artifact_id = $1 and newer.number > $2 order by newer.number limit 1) is not null`

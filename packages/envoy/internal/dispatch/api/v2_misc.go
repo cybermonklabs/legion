@@ -73,7 +73,8 @@ func agentsPageStatement(order, seen string, ranges ...string) string {
 	source, total := "agent_roster", "coalesce(kept.sessions, 0)"
 	if seen != "" {
 		reads = append(reads, `seen as materialized (
-		select r.session_id, r.last_seen from agent_roster r where `+seen+`
+		select r.session_id, r.last_seen from agent_roster r
+		where r.session_id = any(array(select asked.id from (`+seen+`) asked))
 	)`)
 		source, total = "seen", "(select count(*) from seen)"
 	}
@@ -125,7 +126,7 @@ type agentsPageStatements struct {
 func agentsPages(order string, params int, ranges ...string) agentsPageStatements {
 	return agentsPageStatements{
 		every: agentsPageStatement(order, "", ranges...),
-		seen:  agentsPageStatement(order, agentsSeenClause(params+1), ranges...),
+		seen:  agentsPageStatement(order, agentsSeenIDs(params+1), ranges...),
 	}
 }
 

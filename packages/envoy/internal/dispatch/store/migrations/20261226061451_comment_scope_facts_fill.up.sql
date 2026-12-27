@@ -1,27 +1,11 @@
--- 20261226061451_comment_scope_facts_fill.up.sql
---
--- The comment-scope-facts-fill release pass's fill of comment_scope_facts and
--- comment_scope_dependencies (20261226055917), for the comments stored before their triggers went
--- live: its cursor row and the function one batch of it runs (store.FillCommentScopeFacts). The
--- pass ends before the release serves, since a page reads the facts and walks nothing.
-
--- The highest comment id the fill has passed, null before its first batch. The fill is owed while
--- the row is there, and the batch that finds no comment above it deletes it. It is inserted
--- whatever comments holds, so an empty database owes a fill of nothing.
 create table public.comment_scope_facts_fill (
   singleton boolean primary key default true check (singleton),
   id uuid
 );
 insert into public.comment_scope_facts_fill default values;
 
--- comment_scope_facts_fill_batch passes the next `size` comments above the cursor and answers how
--- many. It takes their rows without waiting: a writer may hold one and next want another the batch
--- took, and waiting for it could end that writer's request with a deadlock. A row held elsewhere
--- ends the whole statement with 55P03, its row locks, its writes and the cursor's move undone.
---
--- Its guards are all shared. Every other writer of these facts takes their guards exclusive, and
--- the cursor row, held to the commit, keeps a second fill out, so the batch holds up only writes
--- that move what it reads.
+-- Waiting after taking another source row can make a serving writer the deadlock victim.
+-- NOWAIT rolls back the complete batch and its cursor so the release can retry it unchanged.
 create function public.comment_scope_facts_fill_batch(size integer) returns integer language plpgsql as $$
 declare
   passed uuid;

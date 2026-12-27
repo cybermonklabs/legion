@@ -911,10 +911,20 @@ func TestAMissingReplyReadAndItsGuardRollBackWithASavepoint(t *testing.T) {
 
 func TestAReplyPublicationAndMissingReadOverlapInsideDeferredCommits(t *testing.T) {
 	t.Parallel()
-	for _, republished := range []bool{false, true} {
-		kind, want := "publication beside a missing-ID read", 1
+	for _, kind := range []string{
+		"publication beside a missing-ID read",
+		"republication beside deletion of the surviving read",
+		"publication beside a missing-ID key update",
+		"message id rename beside a missing-ID read",
+	} {
+		republished := kind == "republication beside deletion of the surviving read"
+		keyUpdated := kind == "publication beside a missing-ID key update"
+		renamed := kind == "message id rename beside a missing-ID read"
+		want := 1
 		if republished {
-			kind, want = "republication beside deletion of the surviving read", 2
+			want = 2
+		} else if renamed {
+			want = 0
 		}
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
@@ -927,10 +937,28 @@ func TestAReplyPublicationAndMissingReadOverlapInsideDeferredCommits(t *testing.
 					t.Parallel()
 					ctx := context.Background()
 					rig := newAncestryRig(t)
-					rig.apart(t, "R", "M")
+					rig.apart(t, "R", "M", "S")
+					if renamed {
+						rig.apart(t, "R1")
+					}
 					if err := errors.Join(rig.root(ctx, rig.database.Pool, "R", "carol", "s1"),
 						rig.answer(ctx, rig.database.Pool, "R1", "R")); err != nil {
 						t.Fatal(err)
+					}
+					if renamed {
+						if live := liveUnread(t, rig.database)[unreadPair{"carol", "s1"}]; live != 1 {
+							t.Fatalf("before renaming the reply, the frozen walk counts %d replies, want 1", live)
+						}
+						var marked int
+						if err := rig.database.Pool.QueryRow(ctx, `
+							select count(*) from user_agent_reply_read where login = 'carol' and reply_id = any($1::uuid[])`,
+							[]string{rig.id("R1"), rig.id("M")}).Scan(&marked); err != nil {
+							t.Fatalf("check both ids before publication: %v", err)
+						}
+						if marked != 0 {
+							t.Fatalf("%d read marks name the old or new reply id before publication, want 0", marked)
+						}
+						requireUnreadKept(t, rig.database, "the unread reply before its id changes")
 					}
 					if republished {
 						if err := rig.answer(ctx, rig.database.Pool, "M", "R"); err != nil {
@@ -943,11 +971,22 @@ func TestAReplyPublicationAndMissingReadOverlapInsideDeferredCommits(t *testing.
 							t.Fatal(err)
 						}
 					}
+					if keyUpdated {
+						if _, err := rig.database.Pool.Exec(ctx, frozenReplyRead, "carol", "s1", []string{rig.id("S")}); err != nil {
+							t.Fatalf("read the original missing id: %v", err)
+						}
+					}
 					gatedTable, gatedOperation := "messages", "insert"
+					if renamed {
+						gatedOperation = "update"
+					}
 					if readerFirst {
 						gatedTable = "user_agent_reply_read"
+						gatedOperation = "insert"
 						if republished {
 							gatedOperation = "delete"
+						} else if keyUpdated {
+							gatedOperation = "update"
 						}
 					}
 					execAll(t, rig.database.Pool, "pause the first commit after unread settlement",
@@ -965,12 +1004,30 @@ func TestAReplyPublicationAndMissingReadOverlapInsideDeferredCommits(t *testing.
 					}
 					publisher, publisherPID := rig.begin(t, "the publisher")
 					reader, readerPID := rig.begin(t, "the reader")
-					if err := rig.answer(ctx, publisher, "M", "R"); err != nil {
+					if renamed {
+						if err := rig.exec(ctx, publisher, `delete from message_block_state where message_id = $1::uuid`, "R1"); err != nil {
+							t.Fatalf("delete the reply's block state before renaming it: %v", err)
+						}
+						if err := rig.exec(ctx, publisher, `update messages set id = $2::uuid where id = $1::uuid`, "R1", "M"); err != nil {
+							t.Fatalf("publish the reply under its new id: %v", err)
+						}
+						var visible bool
+						if err := reader.QueryRow(ctx, `select exists (select 1 from messages where id = $1::uuid)`, rig.id("M")).Scan(&visible); err != nil {
+							t.Fatalf("check the reader's view of the uncommitted new id: %v", err)
+						}
+						if visible {
+							t.Fatal("the reader sees the new message id before the publisher commits")
+						}
+					} else if err := rig.answer(ctx, publisher, "M", "R"); err != nil {
 						t.Fatal(err)
 					}
 					if republished {
 						if err := rig.exec(ctx, reader, `delete from user_agent_reply_read where login = 'carol' and reply_id = $1::uuid`, "M"); err != nil {
 							t.Fatal(err)
+						}
+					} else if keyUpdated {
+						if err := rig.exec(ctx, reader, `update user_agent_reply_read set reply_id = $2::uuid where login = 'carol' and reply_id = $1::uuid`, "S", "M"); err != nil {
+							t.Fatalf("move the read to the not-yet-visible reply: %v", err)
 						}
 					} else if _, err := reader.Exec(ctx, frozenReplyRead, "carol", "s1", []string{rig.id("M")}); err != nil {
 						t.Fatal(err)
@@ -1131,45 +1188,179 @@ func TestUnreadGuardsAndDebtRollBackWithTheirSavepoint(t *testing.T) {
 	requireUnreadKept(t, rig.database, "a transaction that rolled a settled move and an owed reply back to their savepoints")
 }
 
-// TestASettlementOwingSeedsRefusesAnIsolationAboveReadCommitted: a reply's commit under repeatable
-// read is refused with SQLSTATE 55000, since its discovery could not see a change committed while
-// it waited on a guard, and leaves the counts as they were; a read mark under repeatable read, which
-// owes a pair and no seed, commits.
 func TestASettlementOwingSeedsRefusesAnIsolationAboveReadCommitted(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	rig := newAncestryRig(t)
-	if err := errors.Join(rig.root(ctx, rig.database.Pool, "R", "carol", "s1"), rig.answer(ctx, rig.database.Pool, "R1", "R")); err != nil {
-		t.Fatalf("set up the thread: %v", err)
+	rows := []struct {
+		name      string
+		statement string
+		arguments func(t *testing.T, rig *ancestryRig) []any
+		truncate  bool
+	}{
+		{
+			name:      "a reply owing seeds",
+			statement: frozenInsertMessage,
+			arguments: func(t *testing.T, rig *ancestryRig) []any {
+				return []any{rig.id("D"), nil, sessionActorJSON("s1"), "A reply under fixed isolation.", "session:s1",
+					rig.id("R"), nil, nil, nil, rig.at}
+			},
+		},
+		{
+			name:      "a pair-only read mark",
+			statement: frozenReadMark,
+			arguments: func(t *testing.T, rig *ancestryRig) []any {
+				return []any{"carol", "s1", rig.at}
+			},
+		},
+		{
+			name:      "a pair-only Clear",
+			statement: frozenClear,
+			arguments: func(t *testing.T, rig *ancestryRig) []any {
+				return []any{"carol", "s1", rig.at}
+			},
+		},
+		{
+			name:      "an event by a session",
+			statement: frozenAppendEvent,
+			arguments: func(t *testing.T, rig *ancestryRig) []any {
+				return []any{nil, nil, nil, "child.status", sessionActorJSON("s1"), []byte(`{"seeded":true}`), false}
+			},
+		},
+		{
+			name:      "an ask state change",
+			statement: frozenSettleAsk,
+			arguments: func(t *testing.T, rig *ancestryRig) []any {
+				binds := withdrawnBinds(t)
+				return []any{rig.id("ask"), binds.state, binds.keepAnswer, binds.answer, binds.keepResolution, binds.resolution, binds.from}
+			},
+		},
+		{
+			name:      "an issue close with an open session ask",
+			statement: `update issues set closed_at = $2 where key = $1`,
+			arguments: func(t *testing.T, rig *ancestryRig) []any {
+				return []any{listseed.BigIssue, rig.at}
+			},
+		},
+		{name: "truncate events", statement: `truncate events cascade`, truncate: true},
+		{name: "truncate asks", statement: `truncate asks cascade`, truncate: true},
+		{name: "truncate messages", statement: `truncate messages cascade`, truncate: true},
+		{name: "truncate user_agent_read", statement: `truncate user_agent_read`, truncate: true},
+		{name: "truncate user_agent_state", statement: `truncate user_agent_state`, truncate: true},
+		{name: "truncate user_agent_reply_read", statement: `truncate user_agent_reply_read`, truncate: true},
 	}
-	repeatable := func(what string) pgx.Tx {
-		t.Helper()
-		tx, err := rig.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-		if err != nil {
-			t.Fatalf("begin %s at repeatable read: %v", what, err)
-		}
-		testcleanup.Add(t, func() { _ = tx.Rollback(ctx) })
-		return tx
+	for _, level := range []pgx.TxIsoLevel{pgx.ReadCommitted, pgx.RepeatableRead, pgx.Serializable} {
+		t.Run(string(level), func(t *testing.T) {
+			t.Parallel()
+			for _, row := range rows {
+				t.Run(row.name, func(t *testing.T) {
+					t.Parallel()
+					ctx := context.Background()
+					rig := newAncestryRig(t)
+					if err := errors.Join(rig.root(ctx, rig.database.Pool, "R", "carol", "s1"),
+						rig.answer(ctx, rig.database.Pool, "R1", "R")); err != nil {
+						t.Fatalf("set up the thread: %v", err)
+					}
+					if _, err := rig.database.Pool.Exec(ctx, frozenReadMark, "carol", "s1", rig.at.Add(-time.Hour)); err != nil {
+						t.Fatalf("set up the earlier read mark: %v", err)
+					}
+					if _, err := rig.database.Pool.Exec(ctx, frozenClear, "carol", "s1", rig.at.Add(-time.Hour)); err != nil {
+						t.Fatalf("set up the earlier Clear: %v", err)
+					}
+					if _, err := rig.database.Pool.Exec(ctx, frozenReplyRead, "carol", "s1", []string{rig.id("missing")}); err != nil {
+						t.Fatalf("set up a missing-ID read: %v", err)
+					}
+					if _, err := rig.database.Pool.Exec(ctx, frozenInsertAsk, rig.id("ask"), listseed.BigIssue, nil,
+						sessionActorJSON("s1"), "An open ask before the isolated write?", []byte(`[]`), false, "med", nil,
+						"question", rig.at, nil, nil); err != nil {
+						t.Fatalf("set up the open session ask: %v", err)
+					}
+					appendEventAs(t, rig.database.Pool, "", "", "s1")
+					beforeUnread, beforeActivity := liveUnread(t, rig.database), liveActivity(t, rig.database)
+					tx, err := rig.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: level})
+					if err != nil {
+						t.Fatalf("begin %s at %s: %v", row.name, level, err)
+					}
+					testcleanup.Add(t, func() { _ = tx.Rollback(ctx) })
+					var arguments []any
+					if row.arguments != nil {
+						arguments = row.arguments(t, rig)
+					}
+					tag, err := tx.Exec(ctx, row.statement, arguments...)
+					if err == nil && !row.truncate && tag.RowsAffected() != 1 {
+						t.Fatalf("%s wrote %d rows, want 1", row.name, tag.RowsAffected())
+					}
+					if row.truncate && level != pgx.ReadCommitted {
+						var pgErr *pgconn.PgError
+						if !errors.As(err, &pgErr) || pgErr.Code != "55000" {
+							t.Errorf("%s at %s answered %v before commit, want SQLSTATE 55000 from its statement trigger", row.name, level, err)
+						}
+					}
+					if err == nil {
+						err = tx.Commit(ctx)
+					} else if rollbackErr := tx.Rollback(ctx); rollbackErr != nil {
+						t.Fatalf("roll back the refused %s: %v", row.name, rollbackErr)
+					}
+					if level == pgx.ReadCommitted {
+						if err != nil {
+							t.Fatalf("%s at READ COMMITTED: %v", row.name, err)
+						}
+					} else {
+						var pgErr *pgconn.PgError
+						if !errors.As(err, &pgErr) || pgErr.Code != "55000" {
+							t.Errorf("%s at %s answered %v, want SQLSTATE 55000", row.name, level, err)
+						}
+						requireMoved(t, beforeUnread, liveUnread(t, rig.database), sameCount, nil)
+						requireMoved(t, beforeActivity, liveActivity(t, rig.database), sameActivity, nil)
+					}
+					requirePairsCounted(t, rig.database.Pool, row.name+" at "+string(level), []unreadPair{{"carol", "s1"}})
+					requireUnreadKept(t, rig.database, row.name+" at "+string(level))
+					requireActivityKept(t, rig.database, row.name+" at "+string(level))
+				})
+			}
+			t.Run("a Clear overlaps a committed read mark", func(t *testing.T) {
+				t.Parallel()
+				ctx := context.Background()
+				rig := newAncestryRig(t)
+				rig.at = rig.at.Add(-30 * time.Minute)
+				if err := errors.Join(rig.root(ctx, rig.database.Pool, "R", "carol", "s1"),
+					rig.answer(ctx, rig.database.Pool, "R1", "R")); err != nil {
+					t.Fatalf("set up the earlier reply: %v", err)
+				}
+				if _, err := rig.database.Pool.Exec(ctx, frozenClear, "carol", "s1", rig.at.Add(20*time.Minute)); err != nil {
+					t.Fatalf("clear through the reply: %v", err)
+				}
+				if live := liveUnread(t, rig.database)[unreadPair{"carol", "s1"}]; live != 0 {
+					t.Fatalf("the initial Clear leaves %d unread replies, want 0", live)
+				}
+				clear, err := rig.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: level})
+				if err != nil {
+					t.Fatalf("begin the Clear at %s: %v", level, err)
+				}
+				testcleanup.Add(t, func() { _ = clear.Rollback(ctx) })
+				if _, err := clear.Exec(ctx, frozenClear, "carol", "s1", rig.at.Add(-20*time.Minute)); err != nil {
+					t.Fatalf("move the Clear before the reply: %v", err)
+				}
+				if _, err := rig.database.Pool.Exec(ctx, frozenReadMark, "carol", "s1", rig.at.Add(10*time.Minute)); err != nil {
+					t.Fatalf("commit a read mark after the Clear's snapshot: %v", err)
+				}
+				err = clear.Commit(ctx)
+				if level == pgx.ReadCommitted {
+					if err != nil {
+						t.Fatalf("commit the overlapping Clear at READ COMMITTED: %v", err)
+					}
+				} else {
+					var pgErr *pgconn.PgError
+					if !errors.As(err, &pgErr) || pgErr.Code != "55000" {
+						t.Errorf("the overlapping Clear at %s answered %v, want SQLSTATE 55000", level, err)
+					}
+				}
+				if live := liveUnread(t, rig.database)[unreadPair{"carol", "s1"}]; live != 0 {
+					t.Fatalf("the committed read mark leaves %d unread replies, want 0", live)
+				}
+				requirePairsCounted(t, rig.database.Pool, "the overlapping Clear at "+string(level), []unreadPair{{"carol", "s1"}})
+				requireUnreadKept(t, rig.database, "the overlapping Clear at "+string(level))
+			})
+		})
 	}
-	before := liveUnread(t, rig.database)
-	reply := repeatable("a reply")
-	if err := rig.answer(ctx, reply, "D", "R"); err != nil {
-		t.Fatalf("write a reply: %v", err)
-	}
-	var pgErr *pgconn.PgError
-	if err := reply.Commit(ctx); !errors.As(err, &pgErr) || pgErr.Code != "55000" {
-		t.Fatalf("the commit of a reply at repeatable read answered %v, want SQLSTATE 55000", err)
-	}
-	requireMoved(t, before, liveUnread(t, rig.database), sameCount, nil)
-	mark := repeatable("a read mark")
-	if _, err := mark.Exec(ctx, frozenReadMark, "carol", "s1", rig.at); err != nil {
-		t.Fatalf("write a read mark: %v", err)
-	}
-	commitTx(t, mark, "a read mark at repeatable read")
-	moved := []unreadPair{{"carol", "s1"}}
-	requireMoved(t, before, liveUnread(t, rig.database), sameCount, moved)
-	requirePairsCounted(t, rig.database.Pool, "a refused reply and a read mark at repeatable read", moved)
-	requireUnreadKept(t, rig.database, "a refused reply and a read mark at repeatable read")
 }
 
 // TestARepeatedImmediateConflictMeetsPostgresDeadlockAndItsRetryCommits: two transactions that set

@@ -115,16 +115,9 @@ func fleetServesFilesFromRows(ctx context.Context, db store.Queryer) (bool, erro
 	return len(bucketless) > 0, nil
 }
 
-const (
-	versionCacheControl  = "private, max-age=31536000, immutable"
-	downloadCacheControl = "private, no-cache"
-)
+const downloadCacheControl = "private, no-cache"
 
-func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, download bool, content []byte, contentType, sha *string, size *int64) {
-	cacheControl := versionCacheControl
-	if download {
-		cacheControl = downloadCacheControl
-	}
+func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, content []byte, contentType, sha *string, size *int64) {
 	answerType := versionAnswerType(deref(contentType))
 	etag, tagged := deref(sha), sha != nil
 	if requestAPIVersion(r) == apiV2 && (sha != nil || content != nil) {
@@ -133,7 +126,7 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 			stored = files.SHA256(content)
 		}
 		etag, tagged = versionETag(stored, filename, answerType), true
-		if versionNotModified(w, r, etag, cacheControl) {
+		if versionNotModified(w, r, etag, taggedAnswerCacheControl) {
 			return
 		}
 	}
@@ -142,7 +135,6 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		if tagged {
 			w.Header().Set("ETag", etag)
 		}
-		w.Header().Set("Cache-Control", cacheControl)
 		w.Header().Set("Content-Disposition", attachmentDisposition(filename))
 		w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
 		w.WriteHeader(http.StatusOK)

@@ -226,6 +226,122 @@ func TestColdCommentPagesPreserveTheLiveAnswerForLegacyMessageBlockPointers(t *t
 	}
 }
 
+func TestColdCommentPagesOmitAMessageQuoteWhosePointerNamesNoBlock(t *testing.T) {
+	t.Parallel()
+	_, handler, database, served := browserDocumentServer(t)
+	issue := createInteractionIssue(t, handler, "BAREPTR", "A message pointer without a block separator", "The quote's document.\n")
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "First alpha and second alpha."}, "alice")
+	if _, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool,
+		refs.OwedItemBlock{Kind: refs.ItemMessage, ID: message.ID}, testOrigins); err != nil {
+		t.Fatalf("index the real source message: %v", err)
+	}
+	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "A comment with a legacy message pointer."}, "bob")
+	execNamed(t, database.Pool, "insert a separate message reply sharing the comment UUID", `
+		insert into messages (id, issue_key, author, body, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence)
+		values ($1, $2, '{"kind":"user","id":"bob"}', 'A separate message reply.',
+		        $3, 'message/' || $3::uuid::text || '#b1', 'alpha', 1)`, comment.ID, issue.Key, message.ID)
+	target := "/api/v2/issues/" + issue.Key + "/comments?limit=1&offset=0"
+	for _, step := range []struct {
+		name   string
+		suffix string
+		quoted bool
+	}{
+		{"a valid message block pointer", "#b1", true},
+		{"a message pointer without the block separator", "", false},
+		{"a valid message block pointer restored", "#b1", true},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			pointer := "message/" + message.ID + step.suffix
+			execNamed(t, database.Pool, "write the comment's legacy message pointer", `
+				update comments set replies_to_block = $2, replies_to_quote = 'alpha',
+				       replies_to_occurrence = 1 where id = $1`, comment.ID, pointer)
+			var valid bool
+			if err := database.Pool.QueryRow(context.Background(), `
+				select c.id = r.id and c.id <> m.id and c.reply_to is null and c.ask_id is null
+				       and c.replies_to_block = $3 and r.in_reply_to = m.id
+				       and r.replies_to_block = b.node_id and b.node_id = 'message/' || m.id::text || '#b1'
+				       and b.position is not null and b.excerpt = m.body
+				from comments c join messages r on r.id = c.id
+				join messages m on m.id = r.in_reply_to
+				join message_blocks b on b.message_id = m.id and b.block_id = 'b1'
+				where c.id = $1 and m.id = $2`, comment.ID, message.ID, pointer).Scan(&valid); err != nil || !valid {
+				t.Fatalf("the legacy pointer must select a comment and a real indexed message reply/source: valid=%t err=%v", valid, err)
+			}
+			for _, caller := range []model.Actor{privateNodeAuthor(), privateNodeReader(), everyReader} {
+				live, err := served.loadOwnerComments(context.Background(), database.Pool, everyReader, caller, issueOwner(issue.Key), "")
+				if err != nil || len(live) != 1 {
+					t.Fatalf("read the independent live comment: comments=%+v err=%v", live, err)
+				}
+				if got := live[0].ReplyBlock != nil; got != step.quoted {
+					t.Fatalf("the live reader answers a quote=%t for %q, want %t", got, pointer, step.quoted)
+				}
+				got := readColdQuotedCommentPage(t, served, database, issueOwner(issue.Key), target,
+					pageQuery{Limit: 1}, caller, [3]int{0, 0, 1}).Items[0]
+				if got.ID != comment.ID || got.Body != comment.Body || !got.QuestionDocument.Named || got.QuestionDocument.Document != issue.PrimaryArtifactID {
+					t.Errorf("the page changed the comment's identity, body or scope: %+v", got)
+				}
+				if !step.quoted {
+					if got.ReplyBlock != nil {
+						t.Errorf("pointer %q has no block separator, but the page answers a quote the live reader omits: %+v", pointer, got.ReplyBlock)
+					}
+					continue
+				}
+				block := got.ReplyBlock
+				if block == nil || block.Node != pointer || block.Text != message.Body ||
+					block.Quote == nil || *block.Quote != "alpha" || block.Occurrence == nil || *block.Occurrence != 1 ||
+					!block.QuestionDocument.Named || block.QuestionDocument.Document != issue.PrimaryArtifactID {
+					t.Errorf("the valid pointer lost its real message quote: %+v", block)
+				}
+			}
+		})
+	}
+}
+
+func TestColdCommentPagesKeepACommentQuoteWhosePointerNamesNoBlock(t *testing.T) {
+	t.Parallel()
+	_, handler, database, served := browserDocumentServer(t)
+	issue := createInteractionIssue(t, handler, "BARECMT", "A comment pointer without a block separator", "The quote's document.\n")
+	quoted := createThreadComment(t, handler, issue.Key, map[string]any{"body": "First alpha and second alpha."}, "alice")
+	reply := createThreadComment(t, handler, issue.Key, withQuote(map[string]any{
+		"body": "Use the second alpha.", "reply_to": quoted.ID,
+	}, "reply_to_block", "b1", "alpha", 1), "bob")
+	target := "/api/v2/issues/" + issue.Key + "/comments?limit=1&offset=1"
+	for _, step := range []struct{ name, suffix string }{
+		{"a valid comment block pointer", "#b1"},
+		{"a comment pointer and node without the block separator", ""},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			pointer := "comment/" + quoted.ID + step.suffix
+			execNamed(t, database.Pool, "name the quoted comment's stored block", `
+				update comment_blocks set node_id = $2 where comment_id = $1 and block_id = 'b1'`, quoted.ID, pointer)
+			execNamed(t, database.Pool, "point the reply at that block", `update comments set replies_to_block = $2 where id = $1`, reply.ID, pointer)
+			var valid bool
+			if err := database.Pool.QueryRow(context.Background(), `
+				select c.replies_to_block = $3 and b.node_id = $3 and b.position is not null and b.excerpt = source.body
+				       and c.replies_to_quote = 'alpha' and c.replies_to_occurrence = 1
+				from comments c join comments source on source.id = c.reply_to
+				join comment_blocks b on b.comment_id = source.id and b.block_id = 'b1'
+				where c.id = $1 and source.id = $2`, reply.ID, quoted.ID, pointer).Scan(&valid); err != nil || !valid {
+				t.Fatalf("the reply must name its source's stored block as %q: valid=%t err=%v", pointer, valid, err)
+			}
+			for _, caller := range []model.Actor{privateNodeAuthor(), privateNodeReader(), everyReader} {
+				got := readColdQuotedCommentPage(t, served, database, issueOwner(issue.Key), target,
+					pageQuery{Limit: 1, Offset: 1}, caller, [3]int{1, 0, 0}).Items[0]
+				if got.ID != reply.ID || got.Body != reply.Body || !got.QuestionDocument.Named || got.QuestionDocument.Document != issue.PrimaryArtifactID {
+					t.Errorf("caller %+v: the page changed the reply's identity, body or scope: %+v", caller, got)
+				}
+				block := got.ReplyBlock
+				if block == nil || block.Node != pointer || block.Ref != "dispatch://"+issue.Key+"/comment/"+quoted.ID+"#b-b1" ||
+					block.BlockID != "b1" || block.Text != quoted.Body || block.Removed ||
+					block.Quote == nil || *block.Quote != "alpha" || block.Occurrence == nil || *block.Occurrence != 1 ||
+					!block.QuestionDocument.Named || block.QuestionDocument.Document != issue.PrimaryArtifactID {
+					t.Errorf("caller %+v: pointer %q lost the comment quote the live reader answers: %+v", caller, pointer, block)
+				}
+			}
+		})
+	}
+}
+
 func TestColdDocumentCommentQuotePagesReuseOwnerMetadataAndKeepLivePostMarks(t *testing.T) {
 	t.Parallel()
 	_, handler, database, served := browserDocumentServer(t)

@@ -92,11 +92,15 @@ func TestCommentHydrationSettlementReadsOnlyAffectedAncestry(t *testing.T) {
 		quotedBlock string
 		documentID  string
 		ancestors   []string
+		markOnly    bool
+		scopeChange bool
 	}{
 		{name: "root", documentID: specID},
 		{name: "anchored", anchor: &notesDocument, documentID: notesID},
 		{name: "reply", replyTo: &replyParent, documentID: notesID, ancestors: []string{parentID, rootID}},
 		{name: "message_quote", replyTo: &replyParent, quotedBlock: quotedBlock, documentID: notesID, ancestors: []string{parentID, rootID}},
+		{name: "mark_only", markOnly: true},
+		{name: "scope_change", scopeChange: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig.Copy())
@@ -139,6 +143,103 @@ func TestCommentHydrationSettlementReadsOnlyAffectedAncestry(t *testing.T) {
 				return counts
 			}
 			before := read()
+			if tc.markOnly {
+				missing := uuid.NewString()
+				if _, err := tx.Exec(ctx, `select comment_list_mark('CROWS-2', null, $1::uuid),
+					comment_list_mark('CROWS-2', null, $2::uuid)`, rootID, missing); err != nil {
+					t.Fatalf("record the present and absent mark-only comments: %v", err)
+				}
+				if _, err := tx.Exec(ctx, `select kept_values_settle_now()`); err != nil {
+					t.Fatalf("settle the mark-only write: %v", err)
+				}
+				after := read()
+				delta := [2]int64{after[0] - before[0], after[1] - before[1]}
+				t.Logf("%d unrelated replies and messages: mark-only settlement read comments=%d messages=%d (table rows and index entries)",
+					population, delta[0], delta[1])
+				if delta[0] <= 0 {
+					t.Errorf("mark-only settlement read %d comment rows, want an observable current-owner read", delta[0])
+				}
+				for i, table := range []string{"comments", "messages"} {
+					if delta[i] < 0 || delta[i] > readBound {
+						t.Errorf("mark-only settlement read %d %s rows with %d unrelated replies and messages, want 0 through %d",
+							delta[i], table, population, readBound)
+					}
+				}
+				var watermark, savedWatermark, currentMark, savedMark, missingMark, parentMark int64
+				var shared int
+				var affected, missingFact bool
+				if err := tx.QueryRow(ctx, `select
+					(select seq from comment_watermarks where issue_key = 'CROWS-1'),
+					(select seq from comment_watermarks where issue_key = 'CROWS-2'),
+					coalesce((select seq from comment_list_marks where issue_key = 'CROWS-1' and comment_id = $1::uuid), 0),
+					coalesce((select seq from comment_list_marks where issue_key = 'CROWS-2' and comment_id = $1::uuid), 0),
+					coalesce((select seq from comment_list_marks where issue_key = 'CROWS-2' and comment_id = $2::uuid), 0),
+					(select seq from comment_list_marks where issue_key = 'CROWS-1' and comment_id = $3::uuid),
+					(select count(*) from pg_temp.comment_hydration_identities
+						where identity in ('comment/' || $1::text, 'comment/' || $2::text) and not exclusive_guard),
+					exists(select 1 from pg_temp.comment_hydration_affected),
+					exists(select 1 from comment_scope_facts where comment_id = $2::uuid)
+						or exists(select 1 from comment_scope_dependencies where comment_id = $2::uuid)`,
+					rootID, missing, parentID).Scan(&watermark, &savedWatermark, &currentMark, &savedMark,
+					&missingMark, &parentMark, &shared, &affected, &missingFact); err != nil {
+					t.Fatalf("read the mark-only owners, identities and unaffected facts: %v", err)
+				}
+				if watermark <= beforeWatermark || currentMark <= beforeWatermark ||
+					savedWatermark <= beforeUnrelatedWatermark || savedMark <= beforeUnrelatedWatermark || missingMark <= beforeUnrelatedWatermark {
+					t.Errorf("mark-only current owner watermark/mark=%d/%d, saved owner watermark/present/absent=%d/%d/%d; want advances above %d and %d",
+						watermark, currentMark, savedWatermark, savedMark, missingMark, beforeWatermark, beforeUnrelatedWatermark)
+				}
+				if parentMark != beforeParentMark || shared != 2 || affected || missingFact {
+					t.Errorf("mark-only parent mark=%d (was %d), shared present/absent identities=%d, affected facts=%t, absent fact/dependency=%t; want unchanged, 2, false, false",
+						parentMark, beforeParentMark, shared, affected, missingFact)
+				}
+				return
+			}
+			if tc.scopeChange {
+				if _, err := tx.Exec(ctx, `update comments set anchor = null where id = $1::uuid`, rootID); err != nil {
+					t.Fatalf("clear the parent comment's anchor: %v", err)
+				}
+				if _, err := tx.Exec(ctx, `select kept_values_settle_now()`); err != nil {
+					t.Fatalf("settle the structural scope change: %v", err)
+				}
+				after := read()
+				delta := [2]int64{after[0] - before[0], after[1] - before[1]}
+				t.Logf("%d unrelated replies and messages: structural UPDATE plus settlement read comments=%d messages=%d (table rows and index entries)",
+					population, delta[0], delta[1])
+				if delta[0] <= 0 {
+					t.Errorf("structural scope change read %d comment rows, want an observable source read", delta[0])
+				}
+				for i, table := range []string{"comments", "messages"} {
+					if delta[i] < 0 || delta[i] > readBound {
+						t.Errorf("structural scope change read %d %s rows with %d unrelated replies and messages, want 0 through %d",
+							delta[i], table, population, readBound)
+					}
+				}
+				var rootDoc, parentDoc string
+				var watermark, rootMark, parentMark, unrelatedWatermark int64
+				if err := tx.QueryRow(ctx, `select
+					(select document_id::text from comment_scope_facts where comment_id = $1::uuid),
+					(select document_id::text from comment_scope_facts where comment_id = $2::uuid),
+					(select seq from comment_watermarks where issue_key = 'CROWS-1'),
+					(select seq from comment_list_marks where issue_key = 'CROWS-1' and comment_id = $1::uuid),
+					(select seq from comment_list_marks where issue_key = 'CROWS-1' and comment_id = $2::uuid),
+					(select seq from comment_watermarks where issue_key = 'CROWS-2')`,
+					rootID, parentID).Scan(&rootDoc, &parentDoc, &watermark, &rootMark, &parentMark, &unrelatedWatermark); err != nil {
+					t.Fatalf("read the settled scope and marks after anchor removal: %v", err)
+				}
+				if rootDoc != specID || parentDoc != specID {
+					t.Errorf("settled root/parent documents = %q/%q, want %q/%q", rootDoc, parentDoc, specID, specID)
+				}
+				if watermark <= beforeWatermark || rootMark <= beforeWatermark || parentMark <= beforeParentMark ||
+					max(rootMark, parentMark) != watermark {
+					t.Errorf("settled watermark/rootMark/parentMark = %d/%d/%d, want both marks advanced and the newest at the watermark",
+						watermark, rootMark, parentMark)
+				}
+				if unrelatedWatermark != beforeUnrelatedWatermark {
+					t.Errorf("unrelated watermark moved %d -> %d", beforeUnrelatedWatermark, unrelatedWatermark)
+				}
+				return
+			}
 			id := uuid.NewString()
 			if _, err := tx.Exec(ctx, `insert into comments (id, issue_key, author, body, reply_to, anchor, replies_to_block)
 						values ($1::uuid, 'CROWS-1', '{"kind":"user","id":"alice"}', 'Measured comment.', $2::uuid,

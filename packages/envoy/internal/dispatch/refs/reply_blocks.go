@@ -354,7 +354,8 @@ func PageReplyBlocks(ctx context.Context, q store.Queryer, who, scopeFor model.A
 	var selectedOccurrences []*int
 	for index := range comments {
 		comment := &comments[index]
-		if comment.RepliesToBlock == nil || !strings.HasPrefix(*comment.RepliesToBlock, string(kind)+"/") {
+		if comment.RepliesToBlock == nil || !strings.HasPrefix(*comment.RepliesToBlock, string(kind)+"/") ||
+			kind != ItemComment && !strings.Contains(*comment.RepliesToBlock, "#") {
 			continue
 		}
 		ids, nodes = append(ids, comment.ID), append(nodes, *comment.RepliesToBlock)

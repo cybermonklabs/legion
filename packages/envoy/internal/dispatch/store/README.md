@@ -578,14 +578,14 @@ Migration 20261217064910 dropped `search_items_bm25_counts`, the per-chunk vecto
 The paged lists rely on derived values that equal the live reads at each source transaction's commit, including commits from an older serving build.
 The release passes fill source rows written before their triggers were installed and finish before the new server serves.
 A fill's persisted keyset cursor advances only with the complete committed batch; a later attempt resumes that cursor.
-The activity fill includes already-kept session IDs so interrupted trigger installation cannot leave an orphan outside its source walk.
+The activity and unread fills also visit already-kept keys, and the anchor fill visits already-kept comment IDs, so a rebuild removes rows whose source disappeared.
 
 All deferred kept-value settlement uses one lock order: priority membership, unread-identity guards, comment-dependency guards, sorted activity and unread rows, then comment hydration facts and sorted list marks.
 Each advisory namespace has 256 stripes; a collision adds serialization, not another lock or a global exclusive lock.
 Discovery runs again from a fresh `READ COMMITTED` snapshot after the ordered guards are held.
 If its required stripes or modes grow, a subtransaction releases that attempt's guards and takes the complete larger set again.
 The guards take no source-row locks.
-Writes that require discovery refuse higher isolation with SQLSTATE `55000`, since a fixed snapshot cannot see a writer that committed during the wait.
+Writes that owe any kept value refuse higher isolation with SQLSTATE `55000`, since a fixed snapshot cannot see a writer that committed during the wait.
 
 An unresolved reply-read UUID is still a synchronization identity.
 Reply publication guards that UUID too, so publication and a read or deletion of a surviving read cannot both settle while missing each other's source changes.
@@ -603,12 +603,46 @@ Their dependency identities include an absent coincident reply and the exact ind
 Source triggers collect invalidation identities and old owners before deferred settlement, without taking watermarks or kept-row locks.
 The existing `comment_list_mark` SQL entrypoint records exact transaction-local debt, so block-index writes by an older server follow the same deferred order.
 Settlement discovers every affected owner and comment before taking the first watermark, then raises marks in one owner-kind/key/comment-ID order.
+A mark without a fact change retains its recorded owner and rediscovers the comment's current owner under a shared identity guard, even when that comment ID has no row.
 Its temporary debt and flags roll back with savepoints.
 Explicit immediate constraints settle each statement's debt; a later arbitrary SQL statement can still require a whole-transaction retry after a native conflict.
 
 The comment-source fill takes the whole source batch with `FOR SHARE NOWAIT`.
 A conflicting source row rolls back the batch, including acquired locks, derived writes and cursor movement.
 The release retries that same batch after a cancellable bounded pause under its existing deadline; it neither skips busy rows nor retries unrelated SQL errors.
+
+### Rebuild after writes that skipped triggers
+
+Activity, unread, anchor and roster triggers are ordinary triggers, so `session_replication_role = replica` skips them during a bulk load.
+Comment-hydration collectors fire in that mode too.
+After a load that skipped triggers, an explicit `ALTER TABLE ... DISABLE TRIGGER`, or a manual migration rollback, restore the required schema and triggers before rebuilding.
+The data must not be served by a process that reads these derived tables until rebuilding finishes.
+
+Run the following statements at `READ COMMITTED`, in this order.
+Delete obsolete facts, dependencies and roster rows before resetting the cursors: a cleanup that runs after the fill can delete a newly inserted comment's fact without another fill to replace it.
+Each cursor statement resets an existing cursor or inserts a missing one.
+
+```sql
+delete from public.comment_scope_dependencies d
+where not exists (select 1 from public.comments c where c.id = d.comment_id);
+delete from public.comment_scope_facts f
+where not exists (select 1 from public.comments c where c.id = f.comment_id);
+delete from public.agent_roster;
+delete from public.agent_roster_state;
+insert into public.agent_activity_fill default values
+on conflict (singleton) do update set session_id = '';
+insert into public.user_agent_unread_fill default values
+on conflict (singleton) do update set login = '', session_id = '';
+insert into public.comment_anchor_artifacts_fill default values
+on conflict (singleton) do update set id = null;
+insert into public.comment_scope_facts_fill default values
+on conflict (singleton) do update set id = null;
+```
+
+Then run `envoy-dispatch migrate` with the deployment's normal database configuration.
+Its `agent-projection-fill`, `user-agent-unread-fill`, `comment-anchor-artifacts-fill` and `comment-scope-facts-fill` release passes reconstruct the values before serving.
+An earlier pass receipt does not skip a reset cursor.
+The roster fill copies the stored answered roster after its rows were cleared; an absent source roster leaves both roster tables empty.
 
 ## Retired indexes
 

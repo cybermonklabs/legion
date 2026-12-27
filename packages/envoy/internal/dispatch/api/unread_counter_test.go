@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -347,6 +349,60 @@ func counterMessageRows() []counterRow {
 			},
 		},
 		{
+			name: "a message id update refused by its ordinary block state foreign key",
+			setup: func(t *testing.T, rig *counterRig) {
+				rig.extra = model.Message{ID: insertReplyAs(t, rig.database.Pool, rig.aliceRoot, rig.now(t))}
+			},
+			write: func(t *testing.T, rig *counterRig) {
+				var pgErr *pgconn.PgError
+				_, err := rig.database.Pool.Exec(ctx, `update messages set id = $2::uuid where id = $1::uuid`, rig.extra.ID, uuid.NewString())
+				if !errors.As(err, &pgErr) || pgErr.Code != "23503" || pgErr.ConstraintName != "message_block_state_message_id_fkey" {
+					t.Fatalf("change an ordinarily inserted message's id: %v, want SQLSTATE 23503 from message_block_state_message_id_fkey", err)
+				}
+			},
+		},
+		{
+			name:  "a message id update after deleting its block state leaves its old read on the missing id",
+			moves: movedPairs("alice", counterSession),
+			setup: func(t *testing.T, rig *counterRig) {
+				rig.extra = model.Message{ID: insertReplyAs(t, rig.database.Pool, rig.aliceRoot, rig.now(t))}
+				if _, err := rig.database.Pool.Exec(ctx, frozenReplyRead, "alice", counterSession, []string{rig.extra.ID}); err != nil {
+					t.Fatalf("read the reply under its original id: %v", err)
+				}
+			},
+			write: func(t *testing.T, rig *counterRig) {
+				tx := beginRowTx(t, rig.database)
+				if tag, err := tx.Exec(ctx, `delete from message_block_state where message_id = $1::uuid`, rig.extra.ID); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("delete the reply's block state: %d rows, %v", tag.RowsAffected(), err)
+				}
+				if tag, err := tx.Exec(ctx, `update messages set id = $2::uuid where id = $1::uuid`, rig.extra.ID, uuid.NewString()); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("change the reply's id without dropping any foreign key: %d rows, %v", tag.RowsAffected(), err)
+				}
+				commitTx(t, tx, "the message's new id")
+			},
+		},
+		{
+			name:  "a message id update after deleting its block state publishes an id already marked read while missing",
+			moves: movedPairs("alice", counterSession),
+			setup: func(t *testing.T, rig *counterRig) {
+				rig.extra = model.Message{ID: insertReplyAs(t, rig.database.Pool, rig.aliceRoot, rig.now(t))}
+			},
+			write: func(t *testing.T, rig *counterRig) {
+				published := uuid.NewString()
+				if _, err := rig.database.Pool.Exec(ctx, frozenReplyRead, "alice", counterSession, []string{published}); err != nil {
+					t.Fatalf("read the reply's still-missing new id: %v", err)
+				}
+				tx := beginRowTx(t, rig.database)
+				if tag, err := tx.Exec(ctx, `delete from message_block_state where message_id = $1::uuid`, rig.extra.ID); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("delete the reply's block state: %d rows, %v", tag.RowsAffected(), err)
+				}
+				if tag, err := tx.Exec(ctx, `update messages set id = $2::uuid where id = $1::uuid`, rig.extra.ID, published); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("publish the reply under its new id without dropping any foreign key: %d rows, %v", tag.RowsAffected(), err)
+				}
+				commitTx(t, tx, "publication of the message's previously missing id")
+			},
+		},
+		{
 			name:  "a delete of an unread reply",
 			moves: movedPairs(counterSeeded...),
 			write: func(t *testing.T, rig *counterRig) {
@@ -432,6 +488,131 @@ func counterMarkRows() []counterRow {
 			write: func(t *testing.T, rig *counterRig) {
 				wantStatus(t, "alice's state of s2", dispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/me/agents/s2/state",
 					map[string]any{"read_replies": []string{rig.extra.ID}}, "alice"), http.StatusOK)
+			},
+		},
+		{
+			name:  "a reply-read key update to an unused reply id",
+			moves: alice,
+			setup: func(t *testing.T, rig *counterRig) {
+				if _, err := rig.database.Pool.Exec(context.Background(), frozenReplyRead, "alice", counterSession, []string{rig.aliceReply.ID}); err != nil {
+					t.Fatalf("read alice's reply by id: %v", err)
+				}
+			},
+			write: func(t *testing.T, rig *counterRig) {
+				if tag, err := rig.database.Pool.Exec(context.Background(), `
+					update user_agent_reply_read set reply_id = $2::uuid where login = 'alice' and reply_id = $1::uuid`,
+					rig.aliceReply.ID, uuid.NewString()); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("move alice's reply read to an unused id: %d rows, %v", tag.RowsAffected(), err)
+				}
+			},
+		},
+		{
+			name:  "a reply-read key update to another pair's reply id",
+			moves: movedPairs("alice", counterSession, "alice", "s2"),
+			setup: func(t *testing.T, rig *counterRig) {
+				root := rig.send(t, "alice", "A question for the other session?")
+				if _, err := rig.database.Pool.Exec(context.Background(), `update messages set target = 'session:s2' where id = $1::uuid`, root.ID); err != nil {
+					t.Fatalf("target alice's second thread at s2: %v", err)
+				}
+				rig.extra = model.Message{ID: insertReplyAs(t, rig.database.Pool, root, rig.now(t))}
+				if _, err := rig.database.Pool.Exec(context.Background(), frozenReplyRead, "alice", counterSession, []string{rig.aliceReply.ID}); err != nil {
+					t.Fatalf("read alice's reply from s1: %v", err)
+				}
+			},
+			write: func(t *testing.T, rig *counterRig) {
+				if tag, err := rig.database.Pool.Exec(context.Background(), `
+					update user_agent_reply_read set reply_id = $2::uuid where login = 'alice' and reply_id = $1::uuid`,
+					rig.aliceReply.ID, rig.extra.ID); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("move the read from alice/s1 to alice/s2: %d rows, %v", tag.RowsAffected(), err)
+				}
+			},
+		},
+		{
+			name:  "a reply-read key update transfers both login and reply_id to another reader's pair",
+			moves: movedPairs("alice", counterSession, "bob", counterSession),
+			setup: func(t *testing.T, rig *counterRig) {
+				ctx := context.Background()
+				if err := rig.database.Pool.QueryRow(ctx, `select id from messages where in_reply_to = $1::uuid`, rig.bobRoot.ID).Scan(&rig.extra.ID); err != nil {
+					t.Fatalf("find bob's only reply: %v", err)
+				}
+				if _, err := rig.database.Pool.Exec(ctx, frozenReplyRead, "alice", counterSession, []string{rig.aliceReply.ID}); err != nil {
+					t.Fatalf("read alice's reply before transferring the mark: %v", err)
+				}
+				live := liveUnread(t, rig.database)
+				if alice, bob := live[unreadPair{"alice", counterSession}], live[unreadPair{"bob", counterSession}]; alice != 0 || bob != 1 {
+					t.Fatalf("before transferring the mark, live alice/s1=%d bob/s1=%d, want 0 and 1", alice, bob)
+				}
+				requireUnreadKept(t, rig.database, "the mark before its login and reply_id both change")
+			},
+			write: func(t *testing.T, rig *counterRig) {
+				ctx := context.Background()
+				if tag, err := rig.database.Pool.Exec(ctx, `
+					update user_agent_reply_read set login = 'bob', reply_id = $2::uuid
+					where login = 'alice' and reply_id = $1::uuid`,
+					rig.aliceReply.ID, rig.extra.ID); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("transfer the reply read from alice's reply to bob's: %d rows, %v", tag.RowsAffected(), err)
+				}
+				live := liveUnread(t, rig.database)
+				if alice, bob := live[unreadPair{"alice", counterSession}], live[unreadPair{"bob", counterSession}]; alice != 1 || bob != 0 {
+					t.Errorf("after transferring the mark, live alice/s1=%d bob/s1=%d, want 1 and 0", alice, bob)
+				}
+				var alice, bob int
+				if err := rig.database.Pool.QueryRow(ctx, `
+					select coalesce((select unread from user_agent_unread where login = 'alice' and session_id = $1), 0),
+					       coalesce((select unread from user_agent_unread where login = 'bob' and session_id = $1), 0)`,
+					counterSession).Scan(&alice, &bob); err != nil {
+					t.Fatalf("read both kept counts after transferring the mark: %v", err)
+				}
+				if alice != 1 || bob != 0 {
+					t.Errorf("after transferring the mark, kept alice/s1=%d bob/s1=%d, want 1 and 0", alice, bob)
+				}
+			},
+		},
+		{
+			name:  "a reply-read key update changing its login away from the thread's sender",
+			moves: alice,
+			setup: func(t *testing.T, rig *counterRig) {
+				if _, err := rig.database.Pool.Exec(context.Background(), frozenReplyRead, "alice", counterSession, []string{rig.aliceReply.ID}); err != nil {
+					t.Fatalf("read alice's reply by id: %v", err)
+				}
+			},
+			write: func(t *testing.T, rig *counterRig) {
+				if tag, err := rig.database.Pool.Exec(context.Background(), `
+					update user_agent_reply_read set login = 'bob' where login = 'alice' and reply_id = $1::uuid`,
+					rig.aliceReply.ID); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("change the reply read's login from alice to bob: %d rows, %v", tag.RowsAffected(), err)
+				}
+			},
+		},
+		{
+			name:  "a reply-read key update changing its login to the thread's sender",
+			moves: alice,
+			setup: func(t *testing.T, rig *counterRig) {
+				if _, err := rig.database.Pool.Exec(context.Background(), frozenReplyRead, "bob", counterSession, []string{rig.aliceReply.ID}); err != nil {
+					t.Fatalf("store bob's read of alice's reply: %v", err)
+				}
+			},
+			write: func(t *testing.T, rig *counterRig) {
+				if tag, err := rig.database.Pool.Exec(context.Background(), `
+					update user_agent_reply_read set login = 'alice' where login = 'bob' and reply_id = $1::uuid`,
+					rig.aliceReply.ID); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("change the reply read's login from bob to alice: %d rows, %v", tag.RowsAffected(), err)
+				}
+			},
+		},
+		{
+			name: "a reply-read session_id-only update leaves the thread's count unchanged",
+			setup: func(t *testing.T, rig *counterRig) {
+				if _, err := rig.database.Pool.Exec(context.Background(), frozenReplyRead, "alice", counterSession, []string{rig.aliceReply.ID}); err != nil {
+					t.Fatalf("read alice's reply by id: %v", err)
+				}
+			},
+			write: func(t *testing.T, rig *counterRig) {
+				if tag, err := rig.database.Pool.Exec(context.Background(), `
+					update user_agent_reply_read set session_id = 's2' where login = 'alice' and reply_id = $1::uuid`,
+					rig.aliceReply.ID); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("change only the reply read's session_id: %d rows, %v", tag.RowsAffected(), err)
+				}
 			},
 		},
 		{
