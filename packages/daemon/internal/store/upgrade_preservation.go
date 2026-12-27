@@ -64,6 +64,13 @@ const uncommittedIdleReleaseRow = `(exists (select 1 from issue_releases m
 const uncommittedIdleRelease = `(r.kind <> 'unowned' and not r.committed
   and not exists (select 1 from pod_releases p where p.issue_release_id = r.id))`
 
+const claimImage = `to_jsonb(r) - 'boot_token_hash' - 'capability_hash' - 'terminal_capability_hash'`
+
+var claimImageRows = map[string]string{
+	"claims":                  "c.token, c.image from upgrade_claim_images c",
+	"pending_task_deliveries": "r.claim_token, to_jsonb(r) from pending_task_deliveries r join upgrade_claim_images c on c.token = r.claim_token",
+}
+
 var rowCaptures = []rowCapture{
 	{version: 20261223231252, statement: "231252:485-512", relation: "outbox",
 		where: "r.kind = 'supervise' and r.payload->>'op' = 'start' and exists (select 1 from " + obsoleteHoldIssues + " h where h.issue = r.issue)"},
@@ -102,7 +109,7 @@ var rowCaptures = []rowCapture{
 	{version: 20261225235258, statement: "258:155-159", relation: "outbox", where: uncommittedIdleReleaseRow},
 	{version: 20261225235258, statement: "258:160", relation: "outbox",
 		where: "r.kind = 'supervise' and (r.payload ? 'releaseResume') and not " + uncommittedIdleReleaseRow},
-	{version: 20261225235258, statement: "258:178", relation: "claims", where: "r.suspended_by = 'released'", original: true},
+	{version: 20261225235258, statement: "258:178", relation: "claims", where: "c.image->>'suspended_by' = 'released'", original: true},
 	{version: 20261225235258, statement: "258:183", relation: "outbox",
 		where: "r.kind = 'supervise' and r.payload->>'op' = 'release' and not " + uncommittedIdleReleaseRow},
 	{version: 20261225235258, statement: "258:184", relation: "outbox",
@@ -110,42 +117,39 @@ var rowCaptures = []rowCapture{
 	{version: 20261225235258, statement: "258:185", relation: "outbox",
 		where: "r.kind = 'issue_release' and (r.payload ? 'readScope' or r.payload ? 'readConfirmed') and not " + uncommittedIdleReleaseRow},
 	{version: 20261225235258, statement: "258:186-187", relation: "issue_releases", where: uncommittedIdleRelease},
+	{version: 20261225235258, statement: "258:186-187", relation: "issue_release_worker_sessions",
+		where: "r.issue_release_id in (select r.id from issue_releases r where " + uncommittedIdleRelease + ")"},
 	{version: 20261225235258, statement: "258:189", relation: "issue_releases",
 		where: "(r.wake_row <> 0 or r.suspended <> '{}') and not " + uncommittedIdleRelease},
 	{version: 20261225235258, statement: "258:190", relation: "pod_replacements", where: "r.pause_hold_id is not null"},
 	{version: 20261225235258, statement: "258:192", relation: "pod_resumes", where: "r.closed_at is null"},
 	{version: 20261225235258, statement: "258:194", relation: "pod_wake_backstops", where: "not r.fired"},
-	{version: 20261225235258, statement: "258:196", relation: "pod_release_give_ups",
-		where: `exists (select 1 from pod_resumes w where w.project = r.project and w.issue = r.issue and w.closed_at is null)
-  or exists (select 1 from outbox o where o.issue = r.issue and o.held_by_pause is not null)
-  or exists (select 1 from project_pause_stops s join project_pauses p on p.id = s.pause_id
-    where s.issue = r.issue and p.ended_at is null)`},
-	{version: 20261225235258, statement: "258:197", relation: "project_pause_pod_holds", where: "r.ended_at is null"},
+	{version: 20261225235258, statement: "258:196", relation: "pod_release_give_ups", where: "true"},
+	{version: 20261225235258, statement: "258:197", relation: "project_pause_pod_holds",
+		where: "r.ended_at is null or (r.ended_why = 'deleted' and exists (select 1 from project_pause_stops s where s.issue = r.issue))"},
 
-	{version: 20261225235259, statement: "259:33", relation: "claims", where: "r.suspended_by in ('operator', 'controller')", original: true},
+	{version: 20261225235259, statement: "259:33", relation: "claims", where: "c.image->>'suspended_by' in ('operator', 'controller')", original: true},
 	{version: 20261225235259, statement: "259:38", relation: "pod_holds", where: "r.reason = 'unowned_operator_suspended'"},
-	{version: 20261225235259, statement: "259:40", relation: "claims", where: "r.stopped_at is not null", original: true},
+	{version: 20261225235259, statement: "259:40", relation: "claims", where: "c.image->>'stopped_at' is not null", original: true},
 
 	{version: 20261225235300, statement: "300:18", relation: "outbox", where: "r.kind = 'supervise' and r.payload->>'wakeKind' = 'backstop'"},
 
-	{version: 20261225235301, statement: "301:52", relation: "claims", where: "r.state = 'suspended'", original: true},
-	{version: 20261225235301, statement: "301:52", relation: "pending_task_deliveries",
-		where: "exists (select 1 from claims c where c.token = r.claim_token and c.state = 'suspended')", original: true},
+	{version: 20261225235301, statement: "301:52", relation: "claims", where: "c.image->>'state' = 'suspended'", original: true},
+	{version: 20261225235301, statement: "301:52", relation: "pending_task_deliveries", where: "c.image->>'state' = 'suspended'", original: true},
 	{version: 20261225235301, statement: "301:53", relation: "outbox", where: "r.kind = 'supervise' and r.payload->>'op' = 'suspend'"},
 	{version: 20261225235301, statement: "301:54", relation: "outbox", where: "r.kind = 'supervise' and (r.payload ? 'exitWake')"},
-	{version: 20261225235301, statement: "301:55", relation: "claims", where: "r.suspended_by <> ''", original: true},
-	{version: 20261225235301, statement: "301:56", relation: "claims", where: "r.step_suspended", original: true},
+	{version: 20261225235301, statement: "301:55", relation: "claims", where: "c.image->>'suspended_by' <> ''", original: true},
+	{version: 20261225235301, statement: "301:56", relation: "claims", where: "(c.image->>'step_suspended')::boolean", original: true},
 
-	{version: 20261225235303, statement: "303:23", relation: "claims", where: "r.retired_at_write_mark <> 0", original: true},
+	{version: 20261225235303, statement: "303:23", relation: "claims", where: "(c.image->>'retired_at_write_mark')::bigint <> 0", original: true},
 	{version: 20261225235303, statement: "303:23", relation: "pending_task_deliveries",
-		where: "exists (select 1 from claims c where c.token = r.claim_token and c.retired_at_write_mark <> 0)", original: true},
+		where: "(c.image->>'retired_at_write_mark')::bigint <> 0", original: true},
 	{version: 20261225235303, statement: "303:24", relation: "outbox",
 		where: "r.kind = 'supervise' and r.payload->>'op' = 'start' and exists (select 1 from claims c where c.issue = r.issue and c.retired_at_write_mark <> 0)"},
 
-	{version: 20261225235304, statement: "304:93", relation: "claims", where: "r.state = 'retired'", original: true},
-	{version: 20261225235304, statement: "304:94", relation: "claims", where: "r.state = 'launch_uncertain'", original: true},
-	{version: 20261225235304, statement: "304:94", relation: "pending_task_deliveries",
-		where: "exists (select 1 from claims c where c.token = r.claim_token and c.state = 'launch_uncertain')", original: true},
+	{version: 20261225235304, statement: "304:97", relation: "claims", where: "c.image->>'state' = 'retired'", original: true},
+	{version: 20261225235304, statement: "304:98", relation: "claims", where: "c.image->>'state' = 'launch_uncertain'", original: true},
+	{version: 20261225235304, statement: "304:98", relation: "pending_task_deliveries", where: "c.image->>'state' = 'launch_uncertain'", original: true},
 
 	{version: 20261225235306, statement: "306:31-37", relation: "project_releases", where: "true"},
 	{version: 20261225235306, statement: "306:35", relation: "claims_release_stopped_from_suspension", where: "true"},
@@ -190,13 +194,13 @@ func preservationSteps() conversionSteps {
 func preservationStepsOf(captures []rowCapture) conversionSteps {
 	return conversionSteps{
 		before: func(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion, version int) error {
-			first := len(c.pending) > 0 && c.pending[0].Version == version
-			for _, capture := range captures {
-				due := capture.version == version && !capture.original
-				if capture.original {
-					due = first && slices.ContainsFunc(c.pending, func(m migrations.Migration) bool { return m.Version == capture.version })
+			if len(c.pending) > 0 && c.pending[0].Version == version {
+				if err := captureOriginalRows(ctx, tx, c, captures); err != nil {
+					return err
 				}
-				if !due {
+			}
+			for _, capture := range captures {
+				if capture.original || capture.version != version {
 					continue
 				}
 				if err := captureRows(ctx, tx, c, capture); err != nil {
@@ -225,12 +229,34 @@ func captureRows(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion, 
 	if !exists {
 		return nil
 	}
+	rows := capturedRowKeys[capture.relation] + ", to_jsonb(r) from " + capture.relation + " r"
+	if capture.original {
+		rows = claimImageRows[capture.relation]
+	}
 	_, err := tx.Exec(ctx, `insert into upgrade_captured_rows (conversion_id, version, statement, relation, row_key, row_image)
-		select $1::uuid, $2::bigint, $3::text, $4::text, `+capturedRowKeys[capture.relation]+`, to_jsonb(r)
-		from `+capture.relation+` r where `+capture.where,
+		select $1::uuid, $2::bigint, $3::text, $4::text, `+rows+` where `+capture.where,
 		c.id, capture.version, capture.statement, capture.relation)
 	if err != nil {
 		return fmt.Errorf("capture the %s rows of %d's statement %s: %w", capture.relation, capture.version, capture.statement, err)
+	}
+	return nil
+}
+
+func captureOriginalRows(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion, captures []rowCapture) error {
+	due := slices.DeleteFunc(slices.Clone(captures), func(capture rowCapture) bool {
+		return !capture.original || !slices.ContainsFunc(c.pending, func(m migrations.Migration) bool { return m.Version == capture.version })
+	})
+	if len(due) == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `create temporary table upgrade_claim_images on commit drop as
+		select r.token, `+claimImage+` as image from claims r`); err != nil {
+		return fmt.Errorf("take each claim's image before the first pending migration: %w", err)
+	}
+	for _, capture := range due {
+		if err := captureRows(ctx, tx, c, capture); err != nil {
+			return err
+		}
 	}
 	return nil
 }

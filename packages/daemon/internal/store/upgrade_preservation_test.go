@@ -88,34 +88,37 @@ var preservedRowKeys = map[string]string{
 }
 
 const (
-	operatorStopped   = "legion-legion-legion-101-implementer"
-	controllerStopped = "legion-legion-legion-101-tester"
-	daemonStopped     = "legion-legion-legion-101-reviewer"
-	releaseStopped    = "legion-legion-legion-101-planner"
-	idleReleased      = "legion-legion-legion-131-implementer"
-	idleClaim         = "legion-legion-legion-121-implementer"
-	staleExitSource   = "legion-legion-legion-122-implementer"
-	stopMarked        = "legion-legion-legion-141-implementer"
-	retiredUnmarked   = "legion-legion-legion-142-implementer"
-	launchUncertain   = "legion-legion-legion-151-implementer"
-	launchingClaim    = "legion-legion-legion-151-tester"
-	queuedClaim       = "legion-legion-legion-125-implementer"
-	idleReleaseLegion = `["legion", "LEGION-131"]`
-	committedRelease  = `["legion", "LEGION-132"]`
-	recordedRelease   = `["legion", "LEGION-134"]`
-	closeCommentKey   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	obsoleteHolds     = 20261223231252
-	daemonTaskWrites  = 20261224031636
-	taskPreparation   = 20261224031758
-	idleRelease       = 20261225235258
-	suspension        = 20261225235259
-	backstopWakes     = 20261225235300
-	claimSuspension   = 20261225235301
-	stopRuleMarks     = 20261225235303
-	claimsOver        = 20261225235304
-	claimsReleaseStop = 20261225235306
-	providerNotices   = 20261225235355
-	unownedRelease    = 20261225235356
+	operatorStopped         = "legion-legion-legion-101-implementer"
+	controllerStopped       = "legion-legion-legion-101-tester"
+	daemonStopped           = "legion-legion-legion-101-reviewer"
+	releaseStopped          = "legion-legion-legion-101-planner"
+	idleReleased            = "legion-legion-legion-131-implementer"
+	idleClaim               = "legion-legion-legion-121-implementer"
+	staleExitSource         = "legion-legion-legion-122-implementer"
+	stopMarked              = "legion-legion-legion-141-implementer"
+	retiredUnmarked         = "legion-legion-legion-142-implementer"
+	launchUncertain         = "legion-legion-legion-151-implementer"
+	launchingClaim          = "legion-legion-legion-151-tester"
+	queuedClaim             = "legion-legion-legion-125-implementer"
+	idleReleaseLegion       = `["legion", "LEGION-131"]`
+	committedRelease        = `["legion", "LEGION-132"]`
+	recordedRelease         = `["legion", "LEGION-134"]`
+	idleReleaseSession      = `[1, "legion-legion-legion-131-implementer"]`
+	committedReleaseSession = `[2, "legion-legion-legion-132-implementer"]`
+	recordedReleaseSession  = `[3, "legion-legion-legion-134-implementer"]`
+	closeCommentKey         = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	obsoleteHolds           = 20261223231252
+	daemonTaskWrites        = 20261224031636
+	taskPreparation         = 20261224031758
+	idleRelease             = 20261225235258
+	suspension              = 20261225235259
+	backstopWakes           = 20261225235300
+	claimSuspension         = 20261225235301
+	stopRuleMarks           = 20261225235303
+	claimsOver              = 20261225235304
+	claimsReleaseStop       = 20261225235306
+	providerNotices         = 20261225235355
+	unownedRelease          = 20261225235356
 )
 
 var preservedStatements = []preservedRows{
@@ -181,6 +184,9 @@ var preservedStatements = []preservedRows{
 	{name: "258:186-187 the mark of an uncommitted idle release",
 		version: idleRelease, statement: "258:186-187", relation: "issue_releases",
 		counted: []string{idleReleaseLegion}, controls: []string{committedRelease, recordedRelease}, outcome: preservedGone},
+	{name: "258:186-187 the kept session of an uncommitted idle release, which the delete of its mark cascades to",
+		version: idleRelease, statement: "258:186-187", relation: "issue_release_worker_sessions",
+		counted: []string{idleReleaseSession}, controls: []string{committedReleaseSession, recordedReleaseSession}, outcome: preservedGone},
 	{name: "258:189 a mark whose dropped columns hold a wake and claims",
 		version: idleRelease, statement: "258:189", relation: "issue_releases",
 		counted: []string{committedRelease}, controls: []string{recordedRelease, idleReleaseLegion}, outcome: preservedRewritten},
@@ -193,12 +199,12 @@ var preservedStatements = []preservedRows{
 	{name: "258:194 an unfired backstop",
 		version: idleRelease, statement: "258:194", relation: "pod_wake_backstops",
 		counted: []string{"1"}, controls: []string{"2"}, outcome: preservedGone},
-	{name: "258:196 a release give-up an open wake, a pause-held message or an open pause's stop reads, and no other",
+	{name: "258:196 every release give-up, one under an ended pause's stop and one no pause or wake reads among them",
 		version: idleRelease, statement: "258:196", relation: "pod_release_give_ups",
-		counted: []string{"1", "2", "3"}, controls: []string{"4"}, outcome: preservedGone},
-	{name: "258:197 an open pause pod hold",
+		counted: []string{"1", "2", "3", "4", "5"}, outcome: preservedGone},
+	{name: "258:197 an open pause pod hold, and an ended one whose pod was deleted on an issue a pause stopped, and no other",
 		version: idleRelease, statement: "258:197", relation: "project_pause_pod_holds",
-		counted: []string{"1"}, controls: []string{"2"}, outcome: preservedGone},
+		counted: []string{"1", "3"}, controls: []string{"2"}, outcome: preservedGone},
 	{name: "259:33 claims an operator and the controller stopped, as the old release wrote them",
 		version: suspension, statement: "259:33", relation: "claims",
 		counted: []string{operatorStopped, controllerStopped}, controls: []string{idleReleased, daemonStopped}, outcome: preservedRewritten, original: true},
@@ -240,14 +246,14 @@ var preservedStatements = []preservedRows{
 	{name: "303:24 every queued start of a stop-marked claim's issue, one the stop outlived among them, with its write mark",
 		version: stopRuleMarks, statement: "303:24", relation: "outbox",
 		counted: []string{"1070"}, controls: []string{"1071"}, outcome: preservedRewritten},
-	{name: "304:93 every retired claim",
-		version: claimsOver, statement: "304:93", relation: "claims",
+	{name: "304:97 every retired claim",
+		version: claimsOver, statement: "304:97", relation: "claims",
 		counted: []string{stopMarked, retiredUnmarked}, controls: []string{queuedClaim}, outcome: preservedRewritten, original: true},
-	{name: "304:94 a launch_uncertain claim with its locator",
-		version: claimsOver, statement: "304:94", relation: "claims",
+	{name: "304:98 a launch_uncertain claim with its locator",
+		version: claimsOver, statement: "304:98", relation: "claims",
 		counted: []string{launchUncertain}, controls: []string{launchingClaim}, outcome: preservedRewritten, original: true},
-	{name: "304:94 the pending delivery of a launch_uncertain claim",
-		version: claimsOver, statement: "304:94", relation: "pending_task_deliveries",
+	{name: "304:98 the pending delivery of a launch_uncertain claim",
+		version: claimsOver, statement: "304:98", relation: "pending_task_deliveries",
 		counted: []string{launchUncertain}, controls: []string{launchingClaim}, outcome: preservedKept, original: true},
 	{name: "306:31-37 every project release",
 		version: claimsReleaseStop, statement: "306:31-37", relation: "project_releases",
@@ -264,9 +270,9 @@ var preservedStatements = []preservedRows{
 	{name: "356:90-92 every workspace check left, and not a close check",
 		version: unownedRelease, statement: "356:90-92", relation: "outbox",
 		counted: []string{"1021", "1031"}, controls: []string{"1040"}, outcome: preservedGone},
-	{name: "356:94 every kept session of a release",
+	{name: "356:94 every kept session of a release left",
 		version: unownedRelease, statement: "356:94", relation: "issue_release_worker_sessions",
-		counted: []string{`[3, "legion-legion-legion-134-implementer"]`}, outcome: preservedGone},
+		counted: []string{committedReleaseSession, recordedReleaseSession}, outcome: preservedGone},
 	{name: "356:95 every released pod's record",
 		version: unownedRelease, statement: "356:95", relation: "pod_releases",
 		counted: []string{"1"}, outcome: preservedGone},
@@ -294,11 +300,13 @@ func (f preservationFailures) has(name, kind string) bool {
 }
 
 const (
-	preservedMissing = "missing"
-	preservedImage   = "image"
-	preservedExtra   = "extra"
-	preservedEffect  = "effect"
-	preservedSeed    = "seed"
+	preservedMissing    = "missing"
+	preservedImage      = "image"
+	preservedExtra      = "extra"
+	preservedEffect     = "effect"
+	preservedSeed       = "seed"
+	preservedUncaptured = "uncaptured"
+	preservedExcluded   = "excluded"
 )
 
 const (
@@ -324,13 +332,23 @@ func TestTheConversionKeepsTheRowsEachDestructiveStatementTakesBeforeItsFileRuns
 	variants := []preservationVariant{
 		{name: "the captures", steps: preservationSteps, files: true, check: func(t *testing.T, failures preservationFailures) {
 			for name, found := range failures {
-				t.Errorf("%s: %s", name, strings.Join(found, "; "))
+				if failed := slices.DeleteFunc(slices.Clone(found), func(failure string) bool {
+					return strings.HasPrefix(failure, preservedExcluded+": ")
+				}); len(failed) != 0 {
+					t.Errorf("%s: %s", name, strings.Join(failed, "; "))
+				}
+			}
+			for _, exclusion := range deletionsNotCaptured {
+				wantFailure(t, failures, exclusion.reason, preservedExcluded)
 			}
 		}},
 		{name: "control: no capture", steps: func() conversionSteps { return conversionSteps{} }, files: true,
 			check: func(t *testing.T, failures preservationFailures) {
 				for _, rows := range preservedStatements {
 					wantFailure(t, failures, rows.name, preservedMissing)
+					if rows.outcome == preservedGone {
+						wantFailure(t, failures, deletedRows(rows.version, rows.relation), preservedUncaptured)
+					}
 				}
 				for _, name := range preservedExtras {
 					wantFailure(t, failures, name, preservedMissing)
@@ -476,6 +494,13 @@ func runPreservation(t *testing.T, dsn string, variant preservationVariant) pres
 		if _, err := tx.Exec(ctx, all[repair].SQL); err != nil {
 			return fmt.Errorf("run the repair migration ahead of the pending files: %w", err)
 		}
+		if variant.files {
+			for _, statement := range preservationSnapshot {
+				if _, err := tx.Exec(ctx, statement); err != nil {
+					return fmt.Errorf("make the snapshot of every table: %w", err)
+				}
+			}
+		}
 		images := map[string]map[string]string{}
 		for _, rows := range preservedStatements {
 			if rows.original {
@@ -494,6 +519,11 @@ func runPreservation(t *testing.T, dsn string, variant preservationVariant) pres
 					return err
 				}
 			}
+			if variant.files {
+				if _, err := tx.Exec(ctx, "select pg_temp.preservation_snapshot($1)", migration.Version); err != nil {
+					return fmt.Errorf("take the snapshot of every table before %s: %w", migration.Name, err)
+				}
+			}
 			if steps.before != nil {
 				if err := steps.before(ctx, tx, c, migration.Version); err != nil {
 					return fmt.Errorf("capture before %s: %w", migration.Name, err)
@@ -510,6 +540,9 @@ func runPreservation(t *testing.T, dsn string, variant preservationVariant) pres
 				if err := steps.after(ctx, tx, c, migration.Version); err != nil {
 					return fmt.Errorf("record after %s: %w", migration.Name, err)
 				}
+			}
+			if variant.files {
+				checkDeletedRows(ctx, t, tx, c.id, migration.Version, failures)
 			}
 			for _, rows := range preservedStatements {
 				if rows.version == migration.Version {
@@ -601,18 +634,168 @@ func checkPreservedCapture(ctx context.Context, t *testing.T, tx *pg.MigrationTx
 		t.Fatal(err)
 	}
 	for _, key := range rows.counted {
+		want := images[key]
+		if hashes := credentialHashes[rows.relation]; len(hashes) != 0 && want != "" {
+			var held bool
+			if err := tx.QueryRow(ctx, `select ($1::jsonb - $2::text[])::text, (select bool_and($1::jsonb ->> h is not null) from unnest($2::text[]) h)`,
+				want, hashes).Scan(&want, &held); err != nil {
+				t.Fatal(err)
+			}
+			if !held {
+				failures.add(rows.name, preservedSeed, fmt.Sprintf("row %s holds no %v before its statement", key, hashes))
+			}
+		}
 		image, ok := captured[key]
 		switch {
 		case !ok:
 			failures.add(rows.name, preservedMissing, fmt.Sprintf("row %s is not captured", key))
-		case image != images[key]:
-			failures.add(rows.name, preservedImage, fmt.Sprintf("row %s is captured as %s, want its whole row before its statement, %s", key, image, images[key]))
+		case image != want:
+			failures.add(rows.name, preservedImage, fmt.Sprintf("row %s is captured as %s, want its whole row before its statement less any credential or capability hash, %s", key, image, want))
 		}
 	}
 	for key := range captured {
 		if !slices.Contains(rows.counted, key) {
 			failures.add(rows.name, preservedExtra, fmt.Sprintf("row %s is captured, but its statement does not take it", key))
 		}
+	}
+}
+
+var credentialHashes = map[string][]string{
+	"claims": {"boot_token_hash", "capability_hash", "terminal_capability_hash"},
+}
+
+type deletionExclusion struct {
+	version  int
+	relation string
+	rows     string
+	reason   string
+}
+
+const closeRequestStatusRows = 20261225052556
+
+var deletionsNotCaptured = []deletionExclusion{
+	{version: closeRequestStatusRows, relation: "outbox",
+		rows: `(l.image->>'kind' = 'dispatch_status' and l.image->'payload'->>'kind' in ('reassert', 'next-change-todo'))
+			or (l.image->>'kind' in ('notice', 'controller_notice') and l.image->'payload'->>'kind' = 'status-reasserted')`,
+		reason: "052556:34-35 a queued status set-back, the todo of a next change and the notice of a set-back: a set-back undid a status write of its own time, " +
+			"6ca8f1c4 queues a next change's todo again when it starts one, and none records why work stopped"},
+	{version: closeRequestStatusRows, relation: "status_write_ids", rows: "true",
+		reason: "052556:36 the identity of each todo write: 6ca8f1c4 writes a new one before each todo it queues, and its way back makes the table again empty"},
+	{version: idleRelease, relation: "pod_resumes", rows: "l.image->>'closed_at' is not null",
+		reason: "258:192 a closed wake: it owes no start, and only an open wake is work the design keeps"},
+	{version: idleRelease, relation: "pod_wake_backstops", rows: "(l.image->>'fired')::boolean",
+		reason: "258:194 a fired backstop: it owes no wake"},
+	{version: idleRelease, relation: "project_pause_pod_holds", rows: "l.image->>'ended_why' in ('resumed', 'ready')",
+		reason: "258:197 a pod hold that ended with a role live or ready in its pod: 6ca8f1c4 reads an ended hold only where its pod was deleted, " +
+			"as the deletion that outdates a pause's stop"},
+	{version: idleRelease, relation: "listener_reports", rows: "true",
+		reason: "258:195 the listener's newest liveness report: the listener sends it again, and until then 6ca8f1c4 releases no pod"},
+}
+
+func deletedRows(version int, relation string) string {
+	return fmt.Sprintf("%d the %s rows its file deletes", version, relation)
+}
+
+var preservationSnapshot = []string{
+	`create temporary table preservation_tables (stage bigint, rel oid, relation text, keys text[], row_count bigint) on commit drop`,
+	`create temporary table preservation_rows (stage bigint, rel oid, row_key jsonb, image jsonb) on commit drop`,
+	`create or replace function pg_temp.preservation_snapshot(at_stage bigint) returns void language plpgsql as $snapshot$
+declare
+  t record;
+begin
+  for t in select c.oid, c.relname::text as relation,
+      coalesce((select array_agg(a.attname::text order by array_position(i.indkey::int2[], a.attnum))
+        from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any (i.indkey)
+        where i.indrelid = c.oid and i.indisprimary), '{}') as keys
+    from pg_class c
+    where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and not c.relispartition
+      and c.relname not like 'upgrade\_%' and c.relname <> 'schema_version'
+  loop
+    execute format('insert into preservation_rows select $1, $2, %s, to_jsonb(r) from %I r',
+      case when cardinality(t.keys) = 0 then 'to_jsonb(r)'
+        else format('jsonb_build_array(%s)', (select string_agg(format('r.%I', k), ', ') from unnest(t.keys) k)) end,
+      t.relation) using at_stage, t.oid;
+    insert into preservation_tables
+      select at_stage, t.oid, t.relation, t.keys, (select count(*) from preservation_rows p where p.stage = at_stage and p.rel = t.oid);
+  end loop;
+end
+$snapshot$`,
+	`create or replace function pg_temp.preservation_lost(at_stage bigint) returns table (lost_relation text, lost_key text, lost_image jsonb)
+language plpgsql as $lost$
+declare
+  t record;
+  now_name text;
+  now_count bigint;
+begin
+  for t in select * from preservation_tables p where p.stage = at_stage and p.row_count > 0 loop
+    now_name := (select c.relname::text from pg_class c where c.oid = t.rel);
+    if now_name is null then
+      return query select t.relation, p.row_key::text, p.image from preservation_rows p where p.stage = at_stage and p.rel = t.rel;
+    elsif cardinality(t.keys) = 0 then
+      return query execute format('select $1, p.row_key::text, p.image from preservation_rows p
+        where p.stage = $2 and p.rel = $3 and not exists (select 1 from %I r where to_jsonb(r) @> p.image)', now_name)
+        using t.relation, at_stage, t.rel;
+    elsif (select count(*) from pg_attribute a where a.attrelid = t.rel and a.attnum > 0 and not a.attisdropped
+        and a.attname::text = any (t.keys)) = cardinality(t.keys) then
+      return query execute format('select $1, p.row_key::text, p.image from preservation_rows p
+        where p.stage = $2 and p.rel = $3 and not exists (select 1 from %I r where jsonb_build_array(%s) = p.row_key)',
+        now_name, (select string_agg(format('r.%I', k), ', ') from unnest(t.keys) k))
+        using t.relation, at_stage, t.rel;
+    else
+      execute format('select count(*) from %I', now_name) into now_count;
+      if now_count < t.row_count then
+        return query select t.relation, format('%s of its %s rows', t.row_count - now_count, t.row_count), null::jsonb;
+      end if;
+    end if;
+  end loop;
+end
+$lost$`,
+}
+
+func checkDeletedRows(ctx context.Context, t *testing.T, tx *pg.MigrationTx, conversion string, version int, failures preservationFailures) {
+	t.Helper()
+	rows, err := tx.Query(ctx, `select l.lost_relation, l.lost_key, l.lost_image::text,
+			l.lost_image is not null and exists (select 1 from upgrade_captured_rows u
+				where u.conversion_id = $2::uuid and u.relation = l.lost_relation and u.row_image @> l.lost_image)
+		from pg_temp.preservation_lost($1) l order by 1, 2`, version, conversion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type lostRow struct {
+		relation, key string
+		image         *string
+		captured      bool
+	}
+	lost, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (lostRow, error) {
+		var l lostRow
+		return l, row.Scan(&l.relation, &l.key, &l.image, &l.captured)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range lost {
+		if l.captured {
+			continue
+		}
+		excluded := ""
+		for _, exclusion := range deletionsNotCaptured {
+			if exclusion.version != version || exclusion.relation != l.relation || l.image == nil {
+				continue
+			}
+			var holds bool
+			if err := tx.QueryRow(ctx, "select coalesce(("+exclusion.rows+"), false) from (select $1::jsonb as image) l", *l.image).Scan(&holds); err != nil {
+				t.Fatal(err)
+			}
+			if holds {
+				excluded = exclusion.reason
+				break
+			}
+		}
+		if excluded != "" {
+			failures.add(excluded, preservedExcluded, fmt.Sprintf("row %s of %s", l.key, l.relation))
+			continue
+		}
+		failures.add(deletedRows(version, l.relation), preservedUncaptured, fmt.Sprintf("row %s is gone after its file, and no capture holds it", l.key))
 	}
 }
 
@@ -696,7 +879,7 @@ const preservationSeed = `
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo, default_branch)
 select 'LEGION-' || n, 'LEGION-' || n, 'LEGION', 'issue ' || n, 'implementing', 1, 'in_progress', 'R' || n, 1,
   'acme/widgets', 'acme/widgets', 'main'
-from unnest(array[101, 112, 114, 121, 122, 123, 124, 125, 126, 131, 132, 133, 134, 141, 142, 151]) n;
+from unnest(array[101, 112, 114, 121, 122, 123, 124, 125, 126, 131, 132, 133, 134, 135, 141, 142, 151]) n;
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, held_from, hold_reason,
   repo, github_repo, default_branch)
 values ('LEGION-111', 'LEGION-111', 'LEGION', 'an escalated hold', 'held', 1, 'in_progress', 'R111', 1, 'implementing', 'escalated',
@@ -756,10 +939,12 @@ values ('workflow', 'LEGION-942', 5, 'owe_entry', '{"Part":"workflow","Issue":"L
 insert into processed_events (source, event_id) values ('sinks-held-worker-lost', 'lost-1'), ('dispatch', 'kept-1');
 
 insert into claims (token, project, tree, issue, role, generation, state, suspended_by, step_suspended, stopped_at, retired_at_write_mark,
-  session, session_file, locator, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+  session, session_file, locator, launch_failures, prompt_failures, prompt_retires, uncertain_streak,
+  boot_token_hash, capability_hash, terminal_capability_hash, terminal_capability_generation)
 select token, 'legion', issue, issue, role, 1, state, source, step, stopped::timestamptz, mark, 'ses_' || token, 'ses_' || token || '.jsonl',
   case when state in ('suspended', 'launch_uncertain', 'idle') then jsonb_build_object('runtime', 'tmux', 'claim', token, 'incarnation', '1:2') end,
-  0, 0, 0, 0
+  0, 0, 0, 0, sha256(convert_to('boot ' || token, 'UTF8')), sha256(convert_to('launch ' || token, 'UTF8')),
+  sha256(convert_to('ended launch ' || token, 'UTF8')), 1
 from (values
   ('legion-legion-legion-101-implementer', 'LEGION-101', 'implementer', 'suspended', 'operator', true, '2026-12-20T07:00:00Z', 0),
   ('legion-legion-legion-101-tester', 'LEGION-101', 'tester', 'suspended', 'controller', false, null, 0),
@@ -791,7 +976,7 @@ insert into pod_releases (project, issue, generation, roles, at, issue_release_i
 select 'legion', issue, 1, 'implementer', '2026-12-20T08:00:00Z', id, 'legion-legion-legion-134-implementer'
 from issue_releases where issue = 'LEGION-134';
 insert into issue_release_worker_sessions (issue_release_id, claim, role, session)
-select id, 'legion-legion-legion-134-implementer', 'implementer', 'ses_134' from issue_releases where issue = 'LEGION-134';
+select id, 'legion-legion-' || lower(issue) || '-implementer', 'implementer', 'ses_' || substr(issue, 8) from issue_releases;
 insert into pod_replacements (project, operation, issue, pod_uid, takes, target_uid, record, pause_hold_id)
 values ('legion', 'replace-1', 'LEGION-101', 'uid-1', 'pod', 'uid-2', '{}', 7),
   ('legion', 'replace-2', 'LEGION-121', 'uid-3', 'pod', 'uid-4', '{}', null);
@@ -800,8 +985,8 @@ values ('legion', 'LEGION-101', 'implementer', 'release', '2026-12-20T08:00:00Z'
   ('legion', 'LEGION-121', 'implementer', 'release', '2026-12-20T08:00:00Z', '2026-12-20T08:00:00Z', 'legion-legion-legion-121-implementer',
     '2026-12-20T08:30:00Z');
 insert into pod_wake_backstops (project, issue, role, release_id, due_at, fired, claim)
-values ('legion', 'LEGION-101', 'implementer', 3, '2026-12-20T10:00:00Z', false, 'legion-legion-legion-101-implementer'),
-  ('legion', 'LEGION-121', 'implementer', 4, '2026-12-20T07:00:00Z', true, 'legion-legion-legion-121-implementer');
+values ('legion', 'LEGION-101', 'implementer', 0, '2026-12-20T10:00:00Z', false, 'legion-legion-legion-101-implementer'),
+  ('legion', 'LEGION-121', 'implementer', 0, '2026-12-20T07:00:00Z', true, 'legion-legion-legion-121-implementer');
 insert into pod_release_give_ups (project, issue, issue_release_id, at)
 values ('legion', 'LEGION-101', 999, '2026-12-20T08:30:00Z'),
   ('legion', 'LEGION-133', 998, '2026-12-20T08:30:00Z'),
@@ -822,6 +1007,17 @@ insert into branch_refusals (issue, generation, row_id, branch_write, kind, reas
 values ('LEGION-101', 1, 3011, 'create', 'issue_branch', 'the base moved', '2026-12-20T08:00:00Z');
 insert into close_comments (key, issue, repo, number, body_digest, marker, attempted_at, posted_at)
 values (repeat('a', 64), 'LEGION-101', 'acme/widgets', 7, repeat('b', 64), repeat('c', 16), '2026-12-20T08:00:00Z', null);
+insert into project_pauses (project, began_at, by_kind, by_session, reason, ended_at, ended_by_kind, ended_by_session)
+values ('LEGION', '2026-12-19T06:00:00Z', 'operator', '', 'an earlier hold', '2026-12-19T07:00:00Z', 'operator', '');
+insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as, launch_owed)
+select id, 'LEGION', 'legion-legion-legion-135-implementer', 'LEGION-135', 'implementer', '2026-12-19T06:00:00Z',
+  '2026-12-19T06:05:00Z', 'stopped', false from project_pauses where ended_at is not null;
+insert into project_pause_pod_holds (pause_id, project, issue, held_at, ended_at, ended_why)
+select id, 'LEGION', 'LEGION-135', '2026-12-19T06:00:00Z', '2026-12-19T06:30:00Z', 'deleted' from project_pauses where ended_at is not null;
+insert into pod_release_give_ups (project, issue, issue_release_id, at) values ('legion', 'LEGION-135', 995, '2026-12-19T08:30:00Z');
+insert into listener_reports (project, ready_at) values ('legion', '2026-12-20T08:00:00Z');
+insert into status_write_ids (write_id, issue, outbox_row, read_seq)
+values ('00000000-0000-4000-8000-000000004002', 'LEGION-101', 4002, 1);
 
 insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) values
   (1001, 'issue_bundle', 'LEGION-131', '{"tree":"LEGION-131","generation":1,"role":"implementer","allHeads":true}', 0, now(), ''),
@@ -859,7 +1055,11 @@ insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) val
   (3013, 'task_copy_remove', 'LEGION-101', '{"generation":1}', 0, now(), ''),
   (3014, 'notice', 'LEGION-101', '{"kind":"branch-refused"}', 0, now(), ''),
   (3015, 'controller_notice', 'LEGION-101', '{"kind":"task-join-failed"}', 0, now(), ''),
-  (3016, 'notice', 'LEGION-101', '{"kind":"phase-finished"}', 0, now(), '');
+  (3016, 'notice', 'LEGION-101', '{"kind":"phase-finished"}', 0, now(), ''),
+  (4001, 'dispatch_status', 'LEGION-101', '{"kind":"reassert","status":"in_progress","observedSeq":3}', 0, now(), ''),
+  (4002, 'dispatch_status', 'LEGION-101', '{"kind":"next-change-todo","status":"todo"}', 0, now(), ''),
+  (4003, 'notice', 'LEGION-101', '{"kind":"status-reasserted","status":"in_progress"}', 0, now(), '');
 insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, held_by_pause)
-select 1090, 'agent_message', 'LEGION-133', '{"role":"implementer","text":"Wait for the review."}', 0, now(), '', id from project_pauses;
+select 1090, 'agent_message', 'LEGION-133', '{"role":"implementer","text":"Wait for the review."}', 0, now(), '', id
+from project_pauses where ended_at is null;
 select setval(pg_get_serial_sequence('outbox', 'id'), (select max(id) from outbox));`
