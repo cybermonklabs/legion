@@ -23,7 +23,6 @@ bun scripts/e2e/pod-update-scheduling-receipts.ts write <evidence-directory> <gr
 `select` lists groups or verifies receipts directly for those modes.
 For a run or a build it prints one `name=value` line for each of `mode`, `groups`, `cases`, `arms`, `base` and `standing`, with the names of a list separated by spaces.
 The shell entry point reads those lines as data and refuses a name it does not know, so nothing the command prints runs as shell.
-For run and build modes it emits shell assignments containing only inventory values.
 Malformed selectors exit two; evidence or case failures exit one and name the receipt or log plus a rule kind.
 `write` requires the evidence files already present and revalidates the whole group before atomically renaming its receipt into place.
 It refuses an existing receipt.
