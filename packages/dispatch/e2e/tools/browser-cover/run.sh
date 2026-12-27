@@ -25,6 +25,12 @@ note() { printf 'run.sh %s %s/%s: %s\n' "$(date -u +%H:%M:%SZ)" "$stack" "$shard
 
 "$here/render.sh" "$sha" "$stack" "$shard" "$shards" "$deadline" > "$work/job.yaml"
 note "manifest $work/job.yaml"
+if ! kubectl config view -o 'jsonpath-as-json={.contexts[*].name}' 2>/dev/null |
+  jq -e --arg manager "$mctx" --argjson workers "$workers" \
+    'type == "array" and ([$manager, $workers[]] - . == [])' >/dev/null 2>&1; then
+  note "cannot verify BS_MANAGER_CONTEXT and every BS_WORKER_CONTEXTS value in the local kubeconfig; not creating"
+  exit 2
+fi
 
 m() { kubectl --context "$mctx" -n "$NS" "$@"; }
 

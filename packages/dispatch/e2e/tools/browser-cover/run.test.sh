@@ -12,6 +12,10 @@ fail() { echo "FAIL: $*" >&2; cat "$work/output" >&2; exit 1; }
 cat >"$work/kubectl" <<'SH'
 #!/usr/bin/env bash
 set -eu
+if [[ $* == 'config view -o jsonpath-as-json={.contexts[*].name}' ]]; then
+  echo '["manager","worker-read","elsewhere","worker read.*","unrelated-context"]'
+  exit "${CONTEXT_STATUS:-0}"
+fi
 printf '%s\n' "$*" >>"$HOME/calls"
 [[ $1 == --context && $3 == -n && $4 == off ]]
 context=$2
@@ -44,10 +48,18 @@ for bad in 'BS_MANAGER_CONTEXT=' 'BS_WORKER_CONTEXTS={}' 'BS_WORKER_CONTEXTS={"w
   grep -q "${bad%%=*}" "$work/output" || fail "wrong error for $bad"
   [[ ! -e $work/calls ]] || fail "cluster call on $bad"
 done
+for value in 'BS_WORKER_CONTEXTS={"worker":"missing"}' 'BS_WORKER_CONTEXTS={"worker":"worker"}' \
+  'BS_WORKER_CONTEXTS={"worker":"worker-read","backup":"missing"}' 'BS_MANAGER_CONTEXT=absent' 'CONTEXT_STATUS=1'; do
+  rc=0
+  env BS_LOG_PROJECT= "$value" bash "$here/run.sh" "$sha" stub 1 1 >"$work/output" 2>&1 || rc=$?
+  [[ $rc == 2 && ! -e $work/calls ]] || fail "contacted a cluster or missed refusal for $value"
+  grep -q 'kubeconfig' "$work/output" || fail "missing context diagnostic for $value"
+  ! grep -q 'unrelated-context' "$work/output" || fail 'printed local context inventory'
+done
 MANAGED_BY=wrong bash "$here/all.sh" "$sha" 1 "$work/shards" >"$work/output" 2>&1 && fail 'shard failure lost'
 [[ $(wc -l <"$work/calls") == 2 && $(grep -c 'create --dry-run=server' "$work/calls") == 2 ]] || fail 'submitted a refused Job'
 : >"$work/calls"
-BS_DRY_RUN=1 shard || fail 'dry run'
+BS_WORKER_CONTEXTS='{"worker":"worker read.*","another":"manager"}' BS_DRY_RUN=1 shard || fail 'dry run'
 [[ $(wc -l <"$work/calls") == 1 ]] || fail 'dry run submitted a Job'
 yq -o=json '.' "$work/job" | jq -e --argjson selector "$BS_NODE_SELECTOR" '
   .metadata.namespace == "off" and .spec.template.metadata.labels.owner == "operator" and
