@@ -181,6 +181,29 @@ See to it that what your program started ends with it.
   Give all answers in one `answers` line, those for the first asker first.
   You can then find them side by side.
 
+- `"places": {"lib": "build/lib"}` in your first line names directories below the project whose path a setting can change.
+  Then name an output there `{"path": ["lib", "words.idx"]}`, and not by its path from the root.
+  If the directory is another one next time, the engine puts the kept output there, and the unit does not run.
+
+### What does not know where it is
+
+A result can be used in another checkout, and an output in another directory, because a record says what is below a place and not where the place is.
+The places are the root of the project and those that you name in `places`.
+
+This is right only for what does not know where it is.
+So the engine adds the question `{"place": "lib"}`, or `{"place": ""}` for the root, to the record of each unit that shows that it knows:
+
+- one of its questions names a path in the place, or for the root an absolute path in it;
+- one of its outputs holds the path in its bytes.
+
+Such a unit runs again when the place is another directory.
+A file that you name in `parts` does not count: you say there which questions stand for it.
+
+The engine cannot see a path that an output holds in another form, such as compressed.
+`incremental-engine check --elsewhere ../copy --store new-store -- my-plugin` finds that.
+It runs all units in the project and in the copy, and compares each output that it would keep there with the one that a run gave.
+Give the copy the same content, and other directories for its outputs if a setting can change them.
+
 ## Let the engine see what your units use
 
 With `--watch`, the engine starts your program under the [general recorder](../observer/README.md).

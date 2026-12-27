@@ -6,10 +6,11 @@ use crate::message::{
     Answer, Asked, Asks, Before, Complete, Do, Ended, Full, Given, Kept, Observer, Output, Question, Ran, Unit,
     Verdict, Why,
 };
+use crate::place::Search;
 use crate::plugin::{Event, Plugin};
 use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found};
-use crate::world::{Moment, Since, World, question_of};
+use crate::world::{Moment, Since, World};
 use crate::{Error, On, Result};
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -105,9 +106,9 @@ enum Told {
     Alone(QuestionNo),
 }
 
-/// A shared list by its name and the files that a unit used only in part: its notes without those files, and the questions
-/// in it that the engine answered itself.
-type SharedLists = HashMap<(String, Vec<String>), (Notes, Vec<NoteNo>)>;
+/// A shared list by its name and the files that a unit used only in part: its notes without those files, the questions in it
+/// that the engine answered itself, and the places that it names.
+type SharedLists = HashMap<(String, Vec<String>), (Notes, Vec<NoteNo>, BTreeSet<String>)>;
 
 /// A unit that ended: how, its outputs, and what the engine itself saw of it.
 type Over = (Ran, BTreeMap<String, Kept>, Vec<Asked>);
@@ -229,10 +230,16 @@ impl Look {
 
 impl<'a> Engine<'a> {
     /// `maker` says who runs this engine; its plug-in and version are those of `plugin`, where there is one.
-    pub fn new(world: World, mut store: Store, plugin: Option<&'a mut dyn Plugin>, mut maker: Maker) -> Result<Self> {
+    pub fn new(
+        mut world: World,
+        mut store: Store,
+        plugin: Option<&'a mut dyn Plugin>,
+        mut maker: Maker,
+    ) -> Result<Self> {
         if let Some(plugin) = &plugin {
             maker.plugin = plugin.name().to_owned();
             maker.version = plugin.version().to_owned();
+            world.name_places(plugin.places())?;
         }
         let today = Today::open(&mut store, &maker)?;
         world.remember(store.stamps()?);
@@ -337,8 +344,10 @@ impl<'a> Engine<'a> {
             for unit in makers {
                 let done = self.store.records(unit).iter().find(|record| record.ended == Ended::Done);
                 for kept in done.into_iter().flat_map(|record| record.outputs.values()) {
-                    if let Kept::Path(path, _) = kept {
-                        made.insert(self.world.place(path), unit.to_owned());
+                    if let Kept::Path(path, _) = kept
+                        && let Some(at) = self.world.places().at(path)
+                    {
+                        made.insert(at, unit.to_owned());
                     }
                 }
             }
@@ -776,6 +785,13 @@ impl<'a> Engine<'a> {
     fn in_place(&self, record: &Record) -> Verdict {
         let Some(observed_by) = record.observed_by else { return Verdict::Run(Why::Excluded(UNSEEN.to_owned())) };
         let outputs = record.outputs.clone();
+        let without = outputs.values().find_map(|kept| match kept {
+            Kept::Path(path, _) if self.world.places().at(path).is_none() => Some(path),
+            _ => None,
+        });
+        if let Some(path) = without {
+            return Verdict::Run(Why::Excluded(format!("the plug-in does not say where the place of {path} is")));
+        }
         let is_there = |kept: &Kept| match kept {
             Kept::Path(path, content) => self.world.has(path, content),
             Kept::Text(_) => true,
@@ -810,7 +826,7 @@ impl<'a> Engine<'a> {
             Kept::Text(_) => None,
         });
         paths.into_iter().find_map(|path| {
-            let place = self.world.place(path);
+            let place = self.world.places().at(path)?;
             let above = place.ancestors().filter_map(|place| self.made.get(place));
             let below =
                 self.made.range(place.clone()..).take_while(|(one, _)| one.starts_with(&place)).map(|(_, one)| one);
@@ -825,8 +841,10 @@ impl<'a> Engine<'a> {
             self.made.retain(|_, other| other != unit);
         }
         for kept in outputs.values() {
-            if let Kept::Path(path, _) = kept {
-                self.made.insert(self.world.place(path), unit.to_owned());
+            if let Kept::Path(path, _) = kept
+                && let Some(at) = self.world.places().at(path)
+            {
+                self.made.insert(at, unit.to_owned());
             }
         }
         self.settled.insert(unit.to_owned(), Settled { turn: self.turn, outputs });
@@ -871,9 +889,11 @@ impl<'a> Engine<'a> {
         for (name, kept) in &outputs {
             if let Kept::Path(path, content) = kept
                 && !self.world.has(path, content)
-                && !(self.world.is_below(path) && self.store.restore(content, &self.world.place(path))?)
             {
-                return Ok(Verdict::Run(Why::OutputLost(name.clone())));
+                let at = self.world.places().at(path).filter(|_| self.world.places().is_below(path));
+                if !at.map_or(Ok(false), |at| self.store.restore(content, &at))? {
+                    return Ok(Verdict::Run(Why::OutputLost(name.clone())));
+                }
             }
         }
         if self.store.withdrawn()?.number != number {
@@ -911,7 +931,9 @@ impl<'a> Engine<'a> {
         let outputs = done.into_iter().flat_map(|record| &record.outputs).filter_map(|(name, kept)| {
             let before = match kept {
                 Kept::Text(text) => Before::Text(text.clone()),
-                Kept::Path(path, content) if self.world.has(path, content) => Before::Path(self.world.place(path)),
+                Kept::Path(path, content) if self.world.has(path, content) => {
+                    Before::Path(self.world.places().at(path)?)
+                }
                 Kept::Path(_, content) => Before::Path(self.store.file(content)?),
             };
             Some((name.clone(), before))
@@ -990,21 +1012,25 @@ impl<'a> Engine<'a> {
     }
 
     /// Takes that a unit ended.
-    fn hear_end(&mut self, mut ran: Ran, used: Vec<Asked>) -> Result<Heard> {
+    fn hear_end(&mut self, mut ran: Ran, mut used: Vec<Asked>) -> Result<Heard> {
         let unit = ran.unit.clone();
         if !self.held.contains_key(&unit) || self.ran.contains_key(&unit) {
             return Err(Error::new(format!("{unit} ended, and it was not asked to run")));
         }
         let mut outputs = BTreeMap::new();
         if ran.ended == Ended::Done {
+            let mut search = self.world.places().search();
             for (name, output) in &ran.outputs {
-                match self.keep(output)? {
+                match self.keep(output, &mut search)? {
                     Ok(kept) => drop(outputs.insert(name.clone(), kept)),
                     Err(why) => {
                         ran.ended = Ended::Failed;
                         ran.word = Some(why);
                     }
                 }
+            }
+            for place in search.found() {
+                used.extend(self.knows(place));
             }
             if let Some(why) = self.other_maker(&unit, &outputs) {
                 ran.ended = Ended::Failed;
@@ -1036,17 +1062,32 @@ impl<'a> Engine<'a> {
         })
     }
 
+    /// That a unit knows where this place is.
+    fn knows(&self, place: String) -> Option<Asked> {
+        let question = Question::Place(place);
+        let answer = self.world.answer(&question)?;
+        Some(Asked::Got(question, answer))
+    }
+
     /// Keeps an output, or says why that cannot be one.
-    fn keep(&self, output: &Output) -> Result<std::result::Result<Kept, String>> {
-        Ok(match output {
-            Output::Text(text) => Ok(Kept::Text(text.clone())),
-            Output::Path(path) if !self.world.is_below(path) => {
-                Err(format!("it says that it made {path:?}, which is no path below the project"))
+    fn keep(&self, output: &Output, search: &mut Search) -> Result<std::result::Result<Kept, String>> {
+        let path = match output {
+            Output::Text(text) => {
+                search.whole(text.as_bytes());
+                return Ok(Ok(Kept::Text(text.clone())));
             }
-            Output::Path(path) => match self.store.put(&self.world.place(path))? {
-                Some(content) => Ok(Kept::Path(self.world.from_root(path), content)),
-                None => Err(format!("it says that it made {path}, which is not there")),
-            },
+            Output::Path(path) => path,
+        };
+        let places = self.world.places();
+        let Some(at) = places.at(path) else {
+            return Ok(Err(format!("it says that it made {path}, and the plug-in does not say where that place is")));
+        };
+        if !places.is_below(path) {
+            return Ok(Err(format!("it says that it made {:?}, which is no path below the project", path.path)));
+        }
+        Ok(match self.store.put(&at, search)? {
+            Some(content) => Ok(Kept::Path(places.relative(path), content)),
+            None => Err(format!("it says that it made {path}, which is not there")),
         })
     }
 
@@ -1192,19 +1233,32 @@ impl<'a> Engine<'a> {
         let (own, mut alone) = self.notes(&asked, &[])?;
         let used = used.into_iter().map(|one| self.told(one)).collect::<Result<Vec<Told>>>()?;
         let (used, _) = self.notes(&used, &parts)?;
-        let mut notes: Vec<Notes> = vec![before.iter().copied().chain(own).chain(used).collect()];
+        let mut first: Vec<NoteNo> = before.iter().copied().chain(own).chain(used).collect();
+        let mut knows = self.named_by(&first);
+        let mut shared: Vec<Notes> = Vec::new();
         for name in ran.shared {
             let key = (name, parts.clone());
             if !lists.contains_key(&key) {
                 let list = self.shared.get(&key.0).cloned();
                 let list = list.ok_or_else(|| Error::new(format!("{unit} shares {}, which nobody gave", key.0)))?;
                 let (list, alone) = self.notes(&list, &parts)?;
-                lists.insert(key.clone(), (list.into(), alone));
+                let of_list = self.named_by(&list);
+                lists.insert(key.clone(), (list.into(), alone, of_list));
             }
-            let (list, of_list) = &lists[&key];
+            let (list, of_list, places) = &lists[&key];
             alone.extend(of_list);
-            notes.push(list.clone());
+            knows.extend(places.iter().cloned());
+            shared.push(list.clone());
         }
+        for place in knows {
+            if let Some(Asked::Got(question, answer)) = self.knows(place) {
+                let note = self.store.facts.note(question, answer);
+                if !first.contains(&note) {
+                    first.push(note);
+                }
+            }
+        }
+        let notes: Vec<Notes> = std::iter::once(first.into()).chain(shared).collect();
         let mut complete = match ran.complete {
             Complete::Unsaid if asks_all => Complete::Yes,
             said => said,
@@ -1234,8 +1288,10 @@ impl<'a> Engine<'a> {
         if asks_all {
             let known: Set<QuestionNo> = before.iter().map(|note| facts.notes.get(*note).question).collect();
             for note in notes.iter().flat_map(|list| list.iter()) {
-                if !known.contains(&facts.notes.get(*note).question) {
-                    miss(format!("it asked {}, which was not known before", text(facts.question(*note))));
+                let question = facts.question(*note);
+                // A place is no input that the plug-in forgot. The engine found that the unit knows it.
+                if !matches!(question, Question::Place(_)) && !known.contains(&facts.notes.get(*note).question) {
+                    miss(format!("it asked {}, which was not known before", text(question)));
                 }
             }
         }
@@ -1287,7 +1343,7 @@ impl<'a> Engine<'a> {
                 }
                 Some(Kept::Text(_)) => None,
                 Some(Kept::Path(path, content)) => {
-                    of_path(&question_of(path, content), &Answer::Found(content.clone()), true)
+                    of_path(&self.world.question(path, content), &Answer::Found(content.clone()), true)
                 }
             };
         }
@@ -1299,6 +1355,12 @@ impl<'a> Engine<'a> {
             return Some(format!("{} changed while it ran", text(question)));
         }
         of_path(question, &note.answer, is_before || seen.is_some())
+    }
+
+    /// The places whose location these notes name.
+    fn named_by(&self, notes: &[NoteNo]) -> BTreeSet<String> {
+        let named = |note: &NoteNo| self.world.places().named_by(self.store.facts.question(*note));
+        notes.iter().flat_map(named).map(str::to_owned).collect()
     }
 
     /// These as notes, each once and without the files that were used only in part, and those among them that the engine
