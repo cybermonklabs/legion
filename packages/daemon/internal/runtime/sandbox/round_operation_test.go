@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -319,18 +321,27 @@ func TestACallInTheStoresLagStillFindsTheRoundsMark(t *testing.T) {
 				})
 				second <- a
 			}()
-			// The second call either answers while the store still lacks the mark, or waits for the
-			// pod's turn; the store hears the mark only once the first call's write is let go.
+			// The store hears the mark only once it is let go. A first call that returns before then
+			// gave the turn up while the store lacked its mark, and the second call reads that store;
+			// one that keeps the turn holds the second call back until the store is let go.
 			var got answer
+			var firstErr error
+			firstDone := false
 			select {
 			case got = <-second:
+			case firstErr = <-first:
+				firstDone = true
+				got = testwait.Receive(t, "the second call", second)
 			case <-time.After(300 * time.Millisecond):
 				letGo()
 				got = testwait.Receive(t, "the second call", second)
 			}
 			letGo()
-			if err := testwait.Receive(t, "the first call", first); err != nil {
-				t.Fatalf("the first call over pod %s: %v", recorded, err)
+			if !firstDone {
+				firstErr = testwait.Receive(t, "the first call", first)
+			}
+			if firstErr != nil {
+				t.Fatalf("the first call over pod %s: %v", recorded, firstErr)
 			}
 			if got.err != nil || got.mark != tc.want || got.applied != tc.replayed || got.replayed != tc.replayed {
 				t.Fatalf("the call with operation %s right after the first call's mark = %s, %v, applied %t, replay %t; want %s, applied and replayed %t",
@@ -363,5 +374,91 @@ func TestARoundWhoseMarkTheStoreDoesNotHoldWaitsAndItsRetryReplays(t *testing.T)
 	}
 	if writes := markWrites(g, sandboxName); writes != 1 {
 		t.Fatalf("the round and its retry wrote the mark %d times, want once", writes)
+	}
+}
+
+// TestARoundWhoseMarkLandedWithItsAnswerLostIsFoundByItsRetry holds that a mark whose patch lands
+// while its answer is lost stands: the call says Marked, its retry finds the mark (already marked, or
+// a replay under the same operation) and writes it no second time, and the next sweep reads the pod
+// as decided, so it opens no round. The store lags behind the lost write, as it can.
+func TestARoundWhoseMarkLandedWithItsAnswerLostIsFoundByItsRetry(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		op   runtime.RoundOperation
+		want runtime.RoundMark
+	}{
+		"no operation": {op: "", want: runtime.AlreadyMarked},
+		"an operation": {op: firstOperation, want: runtime.Marked},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g, sandboxName, recorded, letGo := lagRig(t)
+			apply := applySandboxPatches(generationTracker{g.dyn.Tracker()})
+			var lost atomic.Bool
+			g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+				patch := a.(k8stesting.PatchAction)
+				if patch.GetName() != sandboxName || !strings.Contains(string(patch.GetPatch()), roundDisplacedAnnotation) || !lost.CompareAndSwap(false, true) {
+					return false, nil, nil
+				}
+				g.record(a)
+				if _, _, err := apply(a); err != nil {
+					return true, nil, err
+				}
+				return true, nil, fmt.Errorf("the answer to the mark was lost: %w", context.DeadlineExceeded)
+			})
+			type answer struct {
+				mark              runtime.RoundMark
+				err               error
+				applied, replayed bool
+			}
+			call := func(out chan<- answer) {
+				var a answer
+				a.mark, a.err = g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, tc.op, func(_ context.Context, write func() error, replay bool) error {
+					a.applied, a.replayed = true, replay
+					return write()
+				})
+				out <- a
+			}
+			first, second := make(chan answer, 1), make(chan answer, 1)
+			go call(first)
+			g.eventually("the API server to hold the mark whose answer was lost", func() bool {
+				return g.sandbox(sandboxName).Annotations[roundDisplacedAnnotation] == recorded
+			})
+			go call(second)
+			var got, lostAnswer answer
+			firstDone := false
+			select {
+			case got = <-second:
+			case lostAnswer = <-first:
+				// The call gave the turn up while the store lacked its mark. The retry either answers
+				// from that store, or writes the mark again and then waits for the store to hold it.
+				firstDone = true
+				g.eventually("the retry to answer or to write the mark again", func() bool {
+					return len(second) > 0 || markWrites(g, sandboxName) > 1
+				})
+				letGo()
+				got = testwait.Receive(t, "the retry", second)
+			case <-time.After(300 * time.Millisecond):
+				letGo()
+				got = testwait.Receive(t, "the retry", second)
+			}
+			letGo()
+			if !firstDone {
+				lostAnswer = testwait.Receive(t, "the call whose answer was lost", first)
+			}
+			if lostAnswer.mark != runtime.Marked {
+				t.Fatalf("the call whose mark landed with its answer lost = %s, %v; want %s: the mark stands", lostAnswer.mark, lostAnswer.err, runtime.Marked)
+			}
+			if got.err != nil || got.mark != tc.want || got.replayed != (tc.op != "") || got.applied != (tc.op != "") {
+				t.Fatalf("the retry = %s, %v, applied %t, replay %t; want %s, applied and replayed only under an operation", got.mark, got.err, got.applied, got.replayed, tc.want)
+			}
+			if writes := markWrites(g, sandboxName); writes != 1 {
+				t.Fatalf("the call and its retry wrote the round's mark %d times, want once", writes)
+			}
+			loc := sandboxLocator(workerToken, recorded)
+			if _, err := g.r.PodDrift(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}); !errors.Is(err, runtime.ErrPodDecided) {
+				t.Fatalf("PodDrift of the marked pod = %v, want %v: the next sweep opens no round over it", err, runtime.ErrPodDecided)
+			}
+		})
 	}
 }

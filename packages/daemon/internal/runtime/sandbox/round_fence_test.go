@@ -1,8 +1,16 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
+	"slices"
+	"sync/atomic"
 	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -193,6 +201,61 @@ func TestAHalfSetFenceIsACallersMistake(t *testing.T) {
 			if wrote := g.writes(); len(wrote) > 0 {
 				t.Fatalf("the launch under a half-set fence wrote %v, want nothing", wrote)
 			}
+		})
+	}
+}
+
+// TestARoundsOwnCallerFindsItsRoundAgainAfterAFailedTry holds that a launch which carries out a
+// round and fails before the replacement lands leaves the round as its caller made it: the caller's
+// checked retry replays its mark, and its fenced launch carries the round out.
+func TestARoundsOwnCallerFindsItsRoundAgainAfterAFailedTry(t *testing.T) {
+	t.Parallel()
+	for name, retry := range map[string]func(t *testing.T, g *rig, loc runtime.Locator, fence *runtime.RoundFence){
+		"the checked retry replays its mark": func(t *testing.T, g *rig, loc runtime.Locator, _ *runtime.RoundFence) {
+			replayed := false
+			mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, firstOperation, func(_ context.Context, write func() error, replay bool) error {
+				replayed = replay
+				return write()
+			})
+			if err != nil || mark != runtime.Marked || !replayed {
+				t.Fatalf("the caller's checked retry after the failed launch = %s, %v, replay %t; want %s and a replay: the round is still its own", mark, err, replayed, runtime.Marked)
+			}
+		},
+		"the fenced launch carries the round out": func(t *testing.T, g *rig, loc runtime.Locator, fence *runtime.RoundFence) {
+			if err := fencedResume(t, g, g.r, loc, fence); err != nil {
+				t.Fatalf("the retry under the caller's own fence after a failed try = %v, want the round carried out", err)
+			}
+			if evicted := evictionsOf(g); !slices.Equal(evicted, []types.UID{types.UID(loc.Sandbox.PodUID)}) {
+				t.Fatalf("the retry asked to evict %v, want exactly the pod the round recorded, %s", evicted, loc.Sandbox.PodUID)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withTestBootTimeout())
+			loc := g.spawn(workerSpec(t))
+			sandboxName, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+			markedWith(t, g, g.r, recorded, firstOperation)
+			var refusing atomic.Bool
+			refusing.Store(true)
+			g.kube.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+				if a.GetSubresource() != "eviction" || !refusing.Load() {
+					return false, nil, nil
+				}
+				return true, nil, apierrors.NewTooManyRequests("the API server is handling too many requests", 0)
+			})
+			fence := &runtime.RoundFence{PodUID: recorded, Operation: firstOperation}
+			var awaiting *runtime.AwaitingPodRound
+			if err := fencedResume(t, g, g.r, loc, fence); err == nil || errors.As(err, &awaiting) {
+				t.Fatalf("the launch whose eviction stays overloaded = %v, want it failed after it carried the round as far as the eviction, or this case proves nothing", err)
+			}
+			if pod := g.pod(sandboxName); pod == nil || string(pod.UID) != recorded {
+				t.Fatalf("the failed launch left the pod %v, want %s standing: nothing was evicted", pod, recorded)
+			}
+			markStored(g, g.r, sandboxName, roundOperationAnnotation, g.sandbox(sandboxName).Annotations[roundOperationAnnotation])
+			refusing.Store(false)
+			g.clearActions()
+			retry(t, g, loc, fence)
 		})
 	}
 }
