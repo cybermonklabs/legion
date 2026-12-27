@@ -113,7 +113,9 @@ if [ -n "$preparing" ]; then
   [ $# -eq 0 ] || usage
   [ -z "$output" ] && [ -z "$build_only" ] && [ -z "$binaries" ] || usage
   [ -d "$prepare" ] || die "-prepare '$prepare' names no directory"
-  prepare="$(CDPATH='' cd -- "$prepare" >/dev/null && pwd -P)"
+  IFS= read -r -d '' resolved < <(realpath -ez -- "$prepare") ||
+    die "-prepare '$prepare': cannot resolve directory"
+  prepare="$resolved"
   # Refuse existing destinations before any write can follow a link.
   first_entry="$(find "$prepare" -mindepth 1 -maxdepth 1 -print -quit)" ||
     die "-prepare '$prepare': cannot read directory"

@@ -44,14 +44,33 @@ test -f "$work/hidden/.existing"
 alternate_entries=$(find "$work/search/hidden" -mindepth 1 -maxdepth 1 -print -quit)
 test -z "$alternate_entries"
 
+occupied_name=$'occupied\n'
+mkdir "$work/occupied" "$work/$occupied_name"
+: >"$work/$occupied_name/.existing"
+ln -s "$occupied_name" "$work/alias"
+refuse "$work/alias"
+test -L "$work/alias"
+test -f "$work/$occupied_name/.existing"
+alternate_entries=$(find "$work/occupied" -mindepth 1 -maxdepth 1 -print -quit)
+test -z "$alternate_entries"
+
 # An empty destination must pass the directory guard. Make the next check
 # fail on purpose before it can need tools or build anything.
-mkdir "$work/empty"
-code=0
-log=$(LEGION_DEADLINE_END=1 bash "$here/forced-order.sh" -prepare "$work/empty" -timeout bad 2>&1) || code=$?
-if [[ $code != 1 || $log != *'-timeout bad is not whole hours'* ]]; then
-  printf 'FAIL: empty -prepare directory did not reach the deadline check: %s\n' "$log" >&2
-  exit 1
-fi
+accept() {
+  local destination=$1 log code=0
+  log=$(LEGION_DEADLINE_END=1 bash "$here/forced-order.sh" -prepare "$destination" -timeout bad 2>&1) || code=$?
+  if [[ $code != 1 || $log != *'-timeout bad is not whole hours'* ]]; then
+    printf 'FAIL: empty -prepare directory did not reach the deadline check: %s\n' "$log" >&2
+    return 1
+  fi
+}
+empty_name=$'empty\n'
+mkdir "$work/empty" "$work/$empty_name"
+accept "$work/empty"
+: >"$work/empty/.existing"
+accept "$work/$empty_name"
+test -f "$work/empty/.existing"
+empty_entries=$(find "$work/$empty_name" -mindepth 1 -maxdepth 1 -print -quit)
+test -z "$empty_entries"
 
 printf 'PASS: -prepare leaves linked originals and existing hidden files untouched\n'
