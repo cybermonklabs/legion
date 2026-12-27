@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"maps"
 	"math/big"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/genbytealg"
@@ -229,7 +231,7 @@ var uncountedStd = map[string]string{
 	"internal/runtime/exithook":      "runs registered hooks at process exit, after every window",
 	"internal/runtime/gc":            "allocator size classes and heap layout, which bytes allocated bound",
 	"internal/runtime/gc/scan":       "the collector's heap scan, which the window disables",
-	"internal/runtime/maps":          "the overlay counts each group, slot and call a map operation visits and the key bytes its hashes read; its allocation and growth stay in bytes allocated",
+	"internal/runtime/maps":          "the overlay counts each group, slot and call a map operation visits and every byte the runtime map hasher hashes, for a map or any other caller; its allocation and growth, rehash included, stay in bytes allocated",
 	"internal/runtime/math":          "computes on fixed-width machine words",
 	"internal/runtime/pprof/label":   "NewSet keeps the caller's label slice without walking it",
 	"internal/runtime/sys":           "compiler intrinsics on one machine word a call",
@@ -575,6 +577,11 @@ type stdCheckWork struct {
 	table, empty                 map[string]int
 	key                          [32]byte
 	generic                      map[[32]byte]int
+	boxed                        map[any]int
+	growing                      map[string]int
+	indirect                     sync.Map
+	boxedLookup                  any
+	seed                         maphash.Seed
 	flags                        []int
 }
 
@@ -589,19 +596,31 @@ func newStdCheckWork() *stdCheckWork {
 		generic: map[[32]byte]int{{}: 7},
 		table:   map[string]int{},
 		empty:   map[string]int{},
+		boxed:   map[any]int{},
+		growing: map[string]int{},
+		seed:    maphash.MakeSeed(),
 		flags:   make([]int, stdCheckBytes),
 	}
 	w.differs = "b" + w.text[1:]
 	w.textBytes, w.otherBytes, w.same = []byte(w.text), []byte(w.other), []byte(w.text)
 	w.flags[len(w.flags)-1] = 7
+	w.boxedLookup = w.lookup
+	// The first Load builds the trie's root, an allocation a measured lookup would count.
+	w.indirect.Load(w.boxedLookup)
+	// A small map holds eight keys in one group, so a ninth grows it to a table that rehashes them.
+	for i := range 8 {
+		w.growing[strconv.Itoa(i)] = i
+	}
 	for i := range 64 {
 		w.table[strconv.Itoa(i)] = i
+		w.boxed[strconv.Itoa(i)] = i
 	}
 	return w
 }
 
 func (w *stdCheckWork) steps() []stdCheckStep {
 	var index, order, copied, runes, selected, value int
+	var sum uint64
 	var less, equal, held bool
 	var extension string
 	steps := []stdCheckStep{
@@ -617,6 +636,15 @@ func (w *stdCheckWork) steps() []stdCheckStep {
 		{name: "clear", do: func() { clear(w.buffer) }, answer: func() string { return strconv.Itoa(strings.Count(string(w.buffer), "\x00")) }, wantAnswer: "1001", want: [7]uint64{stdCleared: stdCheckBytes}},
 		{name: "a lookup that misses a map", do: func() { _, held = w.table[w.lookup] }, answer: func() string { return strconv.FormatBool(held) }, wantAnswer: "false", want: [7]uint64{stdMapSteps: 1, stdMapHashed: stdCheckBytes}, minMapSteps: true},
 		{name: "a generic array key lookup", do: func() { value = w.generic[w.key] }, answer: func() string { return strconv.Itoa(value) }, wantAnswer: "7", want: [7]uint64{stdCompared: 32, stdMapSteps: 1, stdMapHashed: 32}, minMapSteps: true},
+		{name: "an interface key lookup that misses a map", do: func() { _, held = w.boxed[w.boxedLookup] }, answer: func() string { return strconv.FormatBool(held) }, wantAnswer: "false", want: [7]uint64{stdMapSteps: 1, stdMapHashed: stdCheckBytes}, minMapSteps: true},
+		{name: "a lookup that misses a sync.Map", do: func() { _, held = w.indirect.Load(w.boxedLookup) }, answer: func() string { return strconv.FormatBool(held) }, wantAnswer: "false", want: [7]uint64{stdMapHashed: stdCheckBytes}, minMapSteps: true},
+		{name: "an insert that grows a small map", do: func() { w.growing[w.lookup] = 7 }, answer: func() string { return strconv.Itoa(len(w.growing)) }, wantAnswer: "9", want: [7]uint64{stdMapSteps: 1, stdMapHashed: stdCheckBytes}, minMapSteps: true},
+		{name: "maphash.String", do: func() { sum = maphash.String(w.seed, w.lookup) }, answer: func() string {
+			var written maphash.Hash
+			written.SetSeed(w.seed)
+			written.WriteString(w.lookup)
+			return strconv.FormatBool(sum == written.Sum64())
+		}, wantAnswer: "true", want: [7]uint64{stdMapHashed: stdCheckBytes}, minMapSteps: true},
 		{name: "clear of an empty map", do: func() { clear(w.empty) }, answer: func() string { return strconv.Itoa(len(w.empty)) }, wantAnswer: "0"},
 		{name: "bytes.Buffer growth", do: func() {
 			w.grown = bytes.NewBuffer(w.growth[:64:64])
@@ -727,6 +755,15 @@ func stdCheck(t *testing.T) countedMeasurement {
 		t.Fatalf("bytes.Buffer growth allocated %d bytes, moved %d and cleared %d; want 128 allocated, 64 copied and no explicit clear",
 			growth.Bytes, growth.Stages.Moved, growth.Stages.Cleared)
 	}
+	shared := newStdCheckWork()
+	missed := measureCountedOperation(t, countedMeasurement{}, func() countedResult {
+		_, found := shared.indirect.Load(shared.boxedLookup)
+		return countedResult{text: strconv.FormatBool(found)}
+	}, true)
+	if missed.Outcome != "false" || missed.Bytes != 0 || missed.Stages.MapHashed != stdCheckBytes {
+		t.Fatalf("a sync.Map lookup of a %d-byte key answered found %s, allocated %d bytes and counted %d hashed bytes; want a miss, no allocation and each key byte once",
+			stdCheckBytes, missed.Outcome, missed.Bytes, missed.Stages.MapHashed)
+	}
 	text := strings.Repeat("a", stdCheckBytes)
 	window := measureCountedOperation(t, countedMeasurement{}, func() countedResult {
 		found := strings.LastIndexAny(text, "#")
@@ -735,7 +772,10 @@ func stdCheck(t *testing.T) countedMeasurement {
 	if window.Outcome != "-1" {
 		t.Fatalf("strings.LastIndexAny answered %s for %d bytes that hold no '#'", window.Outcome, len(text))
 	}
-	otherWork := func() { strings.LastIndexAny(text, "#") }
+	otherWork := func() {
+		strings.LastIndexAny(text, "#")
+		shared.indirect.Load(shared.boxedLookup)
+	}
 	other := measureCountedOperation(t, countedMeasurement{}, func() countedResult {
 		repeat <- otherWork
 		<-done
@@ -857,14 +897,20 @@ func TestCountedProfilesIncludeEmptyLoopExecutions(t *testing.T) {
 
 func TestCountedStdResultsRefuseMissingAndWrongCounts(t *testing.T) {
 	t.Parallel()
-	steps := []stdCheckStep{{name: "zero"}, {name: "spawn", want: [7]uint64{stdSpawned: 1}}}
+	spawned := [7]uint64{stdSpawned: 1}
+	hashed := [7]uint64{stdMapSteps: 1, stdMapHashed: stdCheckBytes}
+	doubled := hashed
+	doubled[stdMapHashed] = 2 * stdCheckBytes
+	steps := []stdCheckStep{{name: "zero"}, {name: "spawn", want: spawned}, {name: "hash", want: hashed, minMapSteps: true}}
 	for _, tc := range []struct {
 		name   string
 		checks map[string]stdCheckResult
 	}{
-		{"missing zero case", map[string]stdCheckResult{"spawn": {Work: [7]uint64{stdSpawned: 1}}}},
-		{"wrong name with zero count", map[string]stdCheckResult{"unknown": {}, "spawn": {Work: [7]uint64{stdSpawned: 1}}}},
-		{"dead spawn counter", map[string]stdCheckResult{"zero": {}, "spawn": {}}},
+		{"missing zero case", map[string]stdCheckResult{"spawn": {Work: spawned}, "hash": {Work: hashed}}},
+		{"wrong name with zero count", map[string]stdCheckResult{"unknown": {}, "spawn": {Work: spawned}, "hash": {Work: hashed}}},
+		{"dead spawn counter", map[string]stdCheckResult{"zero": {}, "spawn": {}, "hash": {Work: hashed}}},
+		{"missing hashed bytes", map[string]stdCheckResult{"zero": {}, "spawn": {Work: spawned}, "hash": {Work: [7]uint64{stdMapSteps: 1}}}},
+		{"doubled hashed bytes", map[string]stdCheckResult{"zero": {}, "spawn": {Work: spawned}, "hash": {Work: doubled}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := checkStdResults(steps, tc.checks); err == nil {
@@ -872,7 +918,7 @@ func TestCountedStdResultsRefuseMissingAndWrongCounts(t *testing.T) {
 			}
 		})
 	}
-	if err := checkStdResults(steps, map[string]stdCheckResult{"zero": {}, "spawn": {Work: [7]uint64{stdSpawned: 1}}}); err != nil {
+	if err := checkStdResults(steps, map[string]stdCheckResult{"zero": {}, "spawn": {Work: spawned}, "hash": {Work: hashed}}); err != nil {
 		t.Fatal(err)
 	}
 }

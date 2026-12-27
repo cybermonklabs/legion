@@ -9,11 +9,12 @@
 //
 // The overlay also counts the builtins' work where the compiler sends it: the bytes copy and
 // append move (runtime.memmove), the bytes == inspects up to the first word that differs
-// (runtime.memequal, in Go), the bytes clear zeroes (runtime.memclrNoHeapPointers), and the
-// groups, slots and calls of each map operation with the key bytes each of its hashes reads
-// (internal/runtime/maps). Each count is a field of the goroutine that does the work, which only
-// that goroutine starts, reads and stops; the runtime's own copies and zeroing for allocation,
-// growth, collection and profiling go to entries that count nothing.
+// (runtime.memequal, in Go), the bytes clear zeroes (runtime.memclrNoHeapPointers), the groups,
+// slots and calls of each map operation, and each byte the runtime map hasher hashes, once,
+// whether a map, sync.Map, hash/maphash or another caller reaches it (internal/runtime/maps).
+// Each count is a field of the goroutine that does the work, which only that goroutine starts,
+// reads and stops; the runtime's own copies and zeroing for allocation, growth, collection and
+// profiling go to entries that count nothing, and a growing map's rehash takes back its bytes.
 // The exact nil append that allocates bytes.growSlice's buffer also runs in that allocation
 // path; its subsequent copy and explicit clears stay counted.
 //

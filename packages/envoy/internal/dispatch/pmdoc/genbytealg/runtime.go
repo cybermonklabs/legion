@@ -45,6 +45,14 @@ var runtimeUserWork = map[string]bool{
 	"reflect_typedmemclrpartial": true,
 }
 
+// mapAllocation names the map functions whose work allocated bytes bound: their loops count no
+// steps, and their rehash of the keys a growing map already holds charges no hashed bytes.
+var mapAllocation = map[string]bool{"NewMap": true, "newTable": true, "reset": true, "replaceTable": true, "installTableSplit": true, "growToTable": true, "split": true, "grow": true, "clone": true, "Clone": true, "cloneGroup": true, "mapKeyError": true, "mapKeyError2": true}
+
+// Every runtime hasher but a map's fast paths reaches the memHash leaves (memHashAES,
+// memHashFallback and their 32- and 64-bit forms) through the adapters of memhash_aes.go and
+// memhash_noaes.go. The overlay charges hashed bytes at each leaf call, so adapters of another
+// shape could charge a key twice or not at all.
 const mapHashAESAdapters = `package maps
 func MemHash(p unsafe.Pointer, h, s uintptr) uintptr {
 	if UseAeshash {
@@ -284,7 +292,6 @@ func runtimeOverlay(root string) (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	allocation := map[string]bool{"NewMap": true, "newTable": true, "reset": true, "replaceTable": true, "installTableSplit": true, "growToTable": true, "split": true, "grow": true, "clone": true, "Clone": true, "cloneGroup": true, "mapKeyError": true, "mapKeyError2": true}
 	for _, e := range entries {
 		name := e.Name()
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || name == "table_debug.go" {
@@ -298,17 +305,26 @@ func runtimeOverlay(root string) (map[string][]byte, error) {
 		text := func(n ast.Node) string {
 			return string(s.data[set.Position(n.Pos()).Offset:set.Position(n.End()).Offset])
 		}
-		adapters := map[string]bool{}
-		known := map[string]string{"memhash_aes.go": mapHashAESAdapters, "memhash_noaes.go": mapHashFallbackAdapters}[name]
-		if known != "" {
+		if known := map[string]string{"memhash_aes.go": mapHashAESAdapters, "memhash_noaes.go": mapHashFallbackAdapters}[name]; known != "" {
 			if _, _, _, err := readKnown(root, path, known); err != nil {
 				return nil, err
 			}
-			adapters = map[string]bool{"MemHash": true, "MemHash32": true, "MemHash64": true, "StrHash": true}
 		}
 		for _, d := range file.Decls {
 			fn, ok := d.(*ast.FuncDecl)
-			if !ok || fn.Body == nil || allocation[fn.Name.Name] || adapters[fn.Name.Name] {
+			if !ok || fn.Body == nil {
+				continue
+			}
+			if mapAllocation[fn.Name.Name] {
+				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					if call, ok := n.(*ast.CallExpr); ok {
+						if fun, ok := call.Fun.(*ast.SelectorExpr); ok && fun.Sel.Name == "Hasher" {
+							s.change(set, call.Pos(), call.Pos(), "pmdocMapRehash(")
+							s.change(set, call.Lparen, call.Lparen+1, ", ")
+						}
+					}
+					return true
+				})
 				continue
 			}
 			if strings.HasPrefix(fn.Name.Name, "runtime_map") {
@@ -323,23 +339,20 @@ func runtimeOverlay(root string) (map[string][]byte, error) {
 				case *ast.RangeStmt:
 					s.change(set, n.Body.Lbrace+1, n.Body.Lbrace+1, " pmdocMapWork(1, 0);")
 				case *ast.CallExpr:
+					fun, ok := n.Fun.(*ast.Ident)
+					if !ok {
+						return true
+					}
 					hashed := ""
-					switch fun := n.Fun.(type) {
-					case *ast.SelectorExpr:
-						if fun.Sel.Name == "Hasher" {
-							hashed = "pmdocHashedBytes(" + text(fun.X) + ".Key, " + text(n.Args[0]) + ")"
-						}
-					case *ast.Ident:
-						switch fun.Name {
-						case "memHashAES", "memHashFallback":
-							hashed = text(n.Args[2])
-						case "memHash32AES", "memHash32Fallback":
-							hashed = "4"
-						case "memHash64AES", "memHash64Fallback":
-							hashed = "8"
-						case "typedmemclr":
-							s.change(set, n.Pos(), n.Pos(), "pmdocMapCleared("+text(n.Args[0])+".Size_); ")
-						}
+					switch fun.Name {
+					case "memHashAES", "memHashFallback":
+						hashed = text(n.Args[2])
+					case "memHash32AES", "memHash32Fallback":
+						hashed = "4"
+					case "memHash64AES", "memHash64Fallback":
+						hashed = "8"
+					case "typedmemclr":
+						s.change(set, n.Pos(), n.Pos(), "pmdocMapCleared("+text(n.Args[0])+".Size_); ")
 					}
 					if hashed != "" {
 						s.change(set, n.Pos(), n.Pos(), "pmdocHash("+hashed+", ")
@@ -507,6 +520,15 @@ func pmdocCountedMapWork(steps, hashed uintptr) {
 	}
 }
 
+//go:linkname pmdocCountedMapRehash
+func pmdocCountedMapRehash(hasher func(unsafe.Pointer, uintptr) uintptr, key unsafe.Pointer, seed uintptr) uintptr {
+	gp := getg()
+	hashed := gp.pmdocWork[5]
+	hash := hasher(key, seed)
+	gp.pmdocWork[5] = hashed
+	return hash
+}
+
 //go:linkname pmdocCountedMapCleared
 //go:nosplit
 func pmdocCountedMapCleared(n uintptr) {
@@ -518,11 +540,7 @@ func pmdocCountedMapCleared(n uintptr) {
 
 const mapCountedSource = `package maps
 
-import (
-	"internal/abi"
-	"internal/goarch"
-	"unsafe"
-)
+import "unsafe"
 
 //go:linkname pmdocMapWork runtime.pmdocCountedMapWork
 func pmdocMapWork(steps, hashed uintptr)
@@ -530,49 +548,12 @@ func pmdocMapWork(steps, hashed uintptr)
 //go:linkname pmdocMapCleared runtime.pmdocCountedMapCleared
 func pmdocMapCleared(n uintptr)
 
+//go:linkname pmdocMapRehash runtime.pmdocCountedMapRehash
+func pmdocMapRehash(hasher func(unsafe.Pointer, uintptr) uintptr, key unsafe.Pointer, seed uintptr) uintptr
+
 func pmdocHash(n, hash uintptr) uintptr {
 	pmdocMapWork(0, n)
 	return hash
-}
-
-func pmdocHashedBytes(t *abi.Type, p unsafe.Pointer) uintptr {
-	if t.TFlag&abi.TFlagRegularMemory != 0 {
-		return t.Size_
-	}
-	switch t.Kind() {
-	case abi.String:
-		return uintptr(len(*(*string)(p)))
-	case abi.Interface:
-		word := *(*unsafe.Pointer)(p)
-		if word == nil {
-			return 0
-		}
-		dynamic := (*abi.Type)(word)
-		if len((*abi.InterfaceType)(unsafe.Pointer(t)).Methods) != 0 {
-			dynamic = (*abi.ITab)(word).Type
-		}
-		data := *(*unsafe.Pointer)(unsafe.Add(p, goarch.PtrSize))
-		if dynamic.IsDirectIface() {
-			return dynamic.Size_
-		}
-		return pmdocHashedBytes(dynamic, data)
-	case abi.Struct:
-		n := uintptr(0)
-		for _, f := range (*abi.StructType)(unsafe.Pointer(t)).Fields {
-			if !f.Name.IsBlank() {
-				n += pmdocHashedBytes(f.Typ, unsafe.Add(p, f.Offset))
-			}
-		}
-		return n
-	case abi.Array:
-		at := (*abi.ArrayType)(unsafe.Pointer(t))
-		n := uintptr(0)
-		for i := range at.Len {
-			n += pmdocHashedBytes(at.Elem, unsafe.Add(p, i*at.Elem.Size_))
-		}
-		return n
-	}
-	return t.Size_
 }
 
 `
