@@ -114,7 +114,7 @@ func conversationServingCounts(ctx context.Context, q queryer, who model.Actor, 
 		),
 		linked_requirements as materialized (
 			select n.*
-			from (select distinct to_id from plan_links where own_plan and to_kind='requirement') ids
+			from (select distinct to_id from plan_links where own_plan and to_kind='requirement' and not (to_id=any($1))) ids
 			join graph_nodes n on n.kind='requirement' and n.id=ids.to_id and n.state<>'gone'
 		),
 		requirement_parents as (`+refs.CurrentConversationParentsSQL("linked_requirements")+`),
@@ -130,10 +130,10 @@ func conversationServingCounts(ctx context.Context, q queryer, who model.Actor, 
 			where `+refs.VisibleKindRow(refs.BlockNodeKind, "n", "$3")+`
 			  and exists(select 1 from document_blocks held where held.node_id=n.id and held.type='requirement')
 		),
-		served_plans as (
+		served_plans as materialized (
 			select distinct r.artifact_id,r.block_id from plan_links r
 			where r.own_plan
-			  and (r.to_kind='requirement' and r.to_id=any(array(select id from visible_targets where kind='requirement'))
+			  and (r.to_kind='requirement' and (r.to_id=any($1) or r.to_id=any(array(select id from visible_targets where kind='requirement')))
 			  or r.to_kind='block' and r.to_id=any(array(select id from visible_targets where kind='block')))
 		)
 		select id,kind,total from (
@@ -146,8 +146,8 @@ func conversationServingCounts(ctx context.Context, q queryer, who model.Actor, 
 			where to_kind='requirement' and to_id=any($1) group by to_id
 			union all
 			select p.block_id,'orphan',0,p.position
-			from plan_tasks p left join served_plans s on s.artifact_id=p.artifact_id and s.block_id=p.block_id
-			where p.own_plan and s.block_id is null
+			from plan_tasks p
+			where p.own_plan and (p.artifact_id,p.block_id) not in (select artifact_id,block_id from served_plans)
 		) result order by position nulls last,id`, targets, issues, refs.VisibilityArg(who), hasPlan, issue)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read what serves the requirement nodes: %w", err)

@@ -248,18 +248,10 @@ func ConversationProjection(ctx context.Context, q store.Queryer, who model.Acto
 			where `+access.ProjectClause("n.project_key", "$4")+`
 		),
 		target_parents as (`+CurrentConversationParentsSQL("targets")+`),
-		target_texts as (
-			select distinct on (t.from_id) t.from_id,
-				case when t.asserted then t.to_id end as text
-			from targets n join graph_tuples t on t.from_kind=n.kind and t.from_id=n.id
-			where n.state<>'gone' and t.kind='text' and t.to_kind='value'
-			order by t.from_id,t.seq desc
-		),
 		visible_targets as materialized (
-			select n.id,n.state,coalesce(words.text,'') as text
+			select n.id,n.state,case when n.state='gone' then '' else `+FindingTextSQL("n")+` end as text
 			from targets n
 			left join target_parents source on source.kind=n.kind and source.id=n.id
-			left join target_texts words on words.from_id=n.id
 			where `+VisibleConversationSourceRow(graphstore.KindRequirement, "n", "source", "$3")+`
 		)
 		select arm,id,key,data,parent_kind,parent_id,parent_visible
