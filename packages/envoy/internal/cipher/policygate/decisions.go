@@ -432,9 +432,10 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 				action policy.Action
 				before bool
 			}{
-				// The set still serves an App whose value the run could not use. Neither side is asked for
-				// it, and the report names the App with its own reason. A restricted member is denied every
-				// profile, so the route has none to answer the field from.
+				// The set still serves an App whose value the run could not use. The report names such an
+				// App with its own reason, so the route is not asked for it; the converted policy still is
+				// for a malformed or pending value, since it must hold no permit for that App. A restricted
+				// member is denied every profile, so the route has none to answer the field from.
 				{policy.ActionAppField, served && !unserved && !r.Restricted && field.AnswersGitHubAppField(in.Set, name, r)},
 				{"administer", hadSource && administers(in.Groups, tableOwner, r)},
 			} {

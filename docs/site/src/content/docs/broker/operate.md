@@ -3453,7 +3453,8 @@ If a token request gets no answer, GitHub may hold a token that no count include
 - Exit 3: a required input is unknown or an App has no valid owner.
 
 If the gate cannot read a required input, that input is unknown.
-The required inputs include each group that a comparison consults, the persons source, project facts, the value of each GitHub App and each installation repository sample.
+The required inputs include each group that a comparison consults, the persons source, project facts and each installation repository sample.
+They also include the stored value of each GitHub App that the broker does not refuse for another reason, and the check of that App's binding.
 An empty secret listing and an empty persons group are also unknown.
 The gate then exits 3, whether or not the database has stored decisions or live grants.
 A database with no stored decisions and no live grants is not an unknown input: the gate can exit 0 on it if it reads every required input.

@@ -220,8 +220,8 @@ func gitHubAppFieldName(set *policy.Set, name string) error {
 // profile is then chosen, and whether the policy grants it at once, is the decision to use that
 // profile and no part of this answer. The policy gate (policygate) compares the converted app-field
 // permits with it, on a Machine that holds the three GitHubAppField settings alone, so neither check
-// may read more of m. The converted policy only permits, and forbids none of what is refused here, so
-// the route keeps these refusals after the switch to it.
+// may read more of m. For this field the converted policy only permits, and forbids none of what is
+// refused here, so the route must keep these refusals after the switch to it.
 func (m *Machine) AnswersGitHubAppField(set *policy.Set, name string, requester policy.Requester) bool {
 	if m.GitHubAppFieldOff || gitHubAppFieldName(set, name) != nil {
 		return false
