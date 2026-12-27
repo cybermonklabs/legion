@@ -9,7 +9,6 @@ import (
 	"go/token"
 	"go/types"
 	"io"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -45,12 +44,17 @@ type Entry struct {
 }
 
 type funcFact struct {
-	Returns   []template
-	Entries   []Entry
-	Execution *executionFact
+	Returns []template
+	Entries []Entry
 }
 
 func (*funcFact) AFact() {}
+
+type nativeRequests struct {
+	API   string
+	Calls []string
+	Verbs []register.Verb
+}
 
 type found struct {
 	function     string
@@ -59,8 +63,7 @@ type found struct {
 	folded       bool
 	verbs        []register.Verb
 	role         register.Role
-	nativeAPI    string
-	nativeCalls  []string
+	natives      []nativeRequests
 	unclassified string
 	pos          token.Pos
 	origin       token.Pos
@@ -69,25 +72,21 @@ type found struct {
 // summary is what one function of the pass's package holds.
 type summary struct {
 	// state is 0 before the function is read, 1 while it is, and 2 after.
-	state   uint8
-	returns []template
-	entries []Entry
-	sites   []found
+	state     uint8
+	returns   []template
+	entries   []Entry
+	sites     []found
+	relations []entryRelation
 }
 
 // finder reads the sites and the helpers of one package's judged files.
 type finder struct {
-	pass                *analysis.Pass
-	methods             map[string]register.Method
-	helpers             map[string]register.Helper
-	decls               map[*types.Func]*ast.FuncDecl
-	summaries           map[*types.Func]*summary
-	results             map[resultKey]*resultValues
-	execution           *ssaExecution
-	callContexts        []register.Call
-	executionInterfaces *executionInterfaceCache
-	executionImports    map[string]*executionFunction
-	importedExecution   map[string]bool
+	pass      *analysis.Pass
+	methods   map[string]register.Method
+	helpers   map[string]register.Helper
+	decls     map[*types.Func]*ast.FuncDecl
+	summaries map[*types.Func]*summary
+	results   map[resultKey]*resultValues
 }
 
 // resultKey names a field path of one result of a function of the package.
@@ -103,22 +102,13 @@ type resultValues struct {
 	values []template
 }
 
-func newFinder(pass *analysis.Pass, list register.List, files []*ast.File, closure map[string]Package) *finder {
-	f := &finder{pass: pass, methods: map[string]register.Method{}, helpers: map[string]register.Helper{}, decls: map[*types.Func]*ast.FuncDecl{}, summaries: map[*types.Func]*summary{}, results: map[resultKey]*resultValues{}, executionImports: map[string]*executionFunction{}, importedExecution: map[string]bool{}}
+func newFinder(pass *analysis.Pass, list register.List, files []*ast.File) *finder {
+	f := &finder{pass: pass, methods: map[string]register.Method{}, helpers: map[string]register.Helper{}, decls: map[*types.Func]*ast.FuncDecl{}, summaries: map[*types.Func]*summary{}, results: map[resultKey]*resultValues{}}
 	for _, method := range register.Methods {
 		f.methods[method.Call()] = method
 	}
 	for _, helper := range list.Helpers {
 		f.helpers[helper.Call] = helper
-	}
-	for _, path := range slices.Sorted(maps.Keys(closure)) {
-		pkg := closure[path]
-		for i := range pkg.Execution {
-			function := &pkg.Execution[i]
-			if _, held := f.executionImports[function.ID]; !held {
-				f.executionImports[function.ID] = function
-			}
-		}
 	}
 	for _, file := range files {
 		for _, decl := range file.Decls {
@@ -207,7 +197,8 @@ func (f *finder) summarize(fn *types.Func) *summary {
 	sum.state = 1
 	decl := f.decls[fn]
 	s := newScope(f, decl.Body, fn.Signature())
-	sum.sites, sum.entries = s.read(decl.Body, functionName(decl))
+	sum.sites, sum.relations = s.read(decl.Body, functionName(decl))
+	sum.entries = dedupeEntries(sum.relations)
 	if results := fn.Signature().Results(); results.Len() > 0 && isString(results.At(0).Type()) {
 		var returns []template
 		ast.Inspect(decl.Body, func(n ast.Node) bool {
@@ -241,13 +232,18 @@ type request struct {
 	nativeCalls []string
 }
 
+type entryRelation struct {
+	Entry
+	pos token.Pos
+}
+
 // read is each site in body, the declaration of function, and each request among them whose
 // store or subject a parameter gives. A site is a call, or a method of register.Methods or a
 // helper that body takes as a value: the call through the value sends the request, and the value
 // is where it is named, its store a handle's own or folding to no constant.
-func (s *scope) read(body ast.Node, function string) ([]found, []Entry) {
+func (s *scope) read(body ast.Node, function string) ([]found, []entryRelation) {
 	var sites []found
-	var entries []Entry
+	var relations []entryRelation
 	called, selectors := map[*ast.Ident]bool{}, map[*ast.Ident]*ast.SelectorExpr{}
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch n := n.(type) {
@@ -268,54 +264,68 @@ func (s *scope) read(body ast.Node, function string) ([]found, []Entry) {
 		return true
 	})
 	ast.Inspect(body, func(n ast.Node) bool {
+		var entries []Entry
+		var origin token.Pos
 		switch n := n.(type) {
 		case *ast.CallExpr:
+			origin = n.Lparen
 			callee, requests := s.requests(n)
 			found := s.found(function, callee, n.Pos(), requests, &entries)
 			for i := range found {
-				found[i].origin = n.Lparen
+				found[i].origin = origin
 			}
 			sites = append(sites, found...)
 		case *ast.Ident:
 			if !called[n] {
+				origin = n.Pos()
 				callee, requests := s.valueRequests(n, selectors[n])
-				sites = append(sites, s.found(function, callee, n.Pos(), requests, &entries)...)
+				sites = append(sites, s.found(function, callee, origin, requests, &entries)...)
 			}
+		}
+		for _, entry := range entries {
+			relations = append(relations, entryRelation{Entry: entry, pos: origin})
 		}
 		return true
 	})
 	slices.SortStableFunc(sites, func(a, b found) int { return cmp.Or(cmp.Compare(a.pos, b.pos), cmp.Compare(a.store, b.store)) })
-	return sites, dedupeEntries(entries)
+	return sites, relations
 }
 
 func (s *scope) found(function, callee string, pos token.Pos, requests []request, entries *[]Entry) []found {
 	type identity struct {
-		store     string
-		role      register.Role
-		nativeAPI string
-		folded    bool
+		store  string
+		role   register.Role
+		folded bool
 	}
-	type metadata struct {
-		verbs       []register.Verb
-		nativeCalls []string
-	}
-	stores := map[identity]metadata{}
+	owners := map[identity]int{}
 	var sites []found
 	for _, req := range requests {
 		for _, store := range s.classify(req, entries) {
 			if store.unclassified != "" {
 				sites = append(sites, found{function: function, call: callee, unclassified: store.unclassified, pos: pos})
 			} else {
-				key := identity{store.name, req.role, req.nativeAPI, store.folded}
-				known := stores[key]
-				known.verbs = mergeVerbs(known.verbs, req.verbsOf(store))
-				known.nativeCalls = mergeNativeCalls(known.nativeCalls, req.nativeCalls)
-				stores[key] = known
+				key := identity{store.name, req.role, store.folded}
+				index, exists := owners[key]
+				if !exists {
+					index = len(sites)
+					owners[key] = index
+					sites = append(sites, found{function: function, call: callee, store: key.store, role: key.role, folded: key.folded, pos: pos})
+				}
+				site, verbs := &sites[index], req.verbsOf(store)
+				site.verbs = mergeVerbs(site.verbs, verbs)
+				native := nativeRequests{API: req.nativeAPI, Calls: req.nativeCalls, Verbs: verbs}
+				if !slices.ContainsFunc(site.natives, func(held nativeRequests) bool {
+					return held.API == native.API && slices.Equal(held.Calls, native.Calls) && slices.Equal(held.Verbs, native.Verbs)
+				}) {
+					site.natives = append(site.natives, native)
+				}
 			}
 		}
 	}
-	for key, known := range stores {
-		sites = append(sites, found{function: function, call: callee, store: key.store, role: key.role, nativeAPI: key.nativeAPI, nativeCalls: known.nativeCalls, folded: key.folded, verbs: known.verbs, pos: pos})
+	for i := range sites {
+		slices.SortFunc(sites[i].natives, func(a, b nativeRequests) int {
+			return cmp.Or(cmp.Compare(a.API, b.API), slices.Compare(a.Calls, b.Calls), slices.Compare(a.Verbs, b.Verbs))
+		})
 	}
 	slices.SortStableFunc(sites, func(a, b found) int {
 		rank := func(role register.Role) int {
@@ -328,7 +338,7 @@ func (s *scope) found(function, callee string, pos token.Pos, requests []request
 				return 0
 			}
 		}
-		return cmp.Or(cmp.Compare(a.store, b.store), cmp.Compare(rank(a.role), rank(b.role)), cmp.Compare(a.nativeAPI, b.nativeAPI))
+		return cmp.Or(cmp.Compare(a.store, b.store), cmp.Compare(rank(a.role), rank(b.role)))
 	})
 	return sites
 }
@@ -487,6 +497,17 @@ func (s *scope) requests(call *ast.CallExpr) (string, []request) {
 			values = s.fold(arg)
 		case msgType(t):
 			values = s.foldPath(arg, []string{"Subject"})
+		case t != nil:
+			if tuple, ok := t.(*types.Tuple); ok {
+				for index := range tuple.Len() {
+					switch result := tuple.At(index).Type(); {
+					case isString(result):
+						values = union(values, s.callResult(arg, index, nil))
+					case msgType(result):
+						values = union(values, s.callResult(arg, index, []string{"Subject"}))
+					}
+				}
+			}
 		}
 		for _, value := range values {
 			out = append(out, request{subject: true, t: value})
@@ -580,18 +601,17 @@ func mergeNativeCalls(a, b []string) []string {
 	return out
 }
 
-func dedupeEntries(entries []Entry) []Entry {
+func dedupeEntries(relations []entryRelation) []Entry {
 	var out []Entry
-	for _, entry := range entries {
+	for _, relation := range relations {
+		entry := relation.Entry
 		index := slices.IndexFunc(out, func(e Entry) bool {
-			return e.Subject == entry.Subject && e.Role == entry.Role && e.NativeAPI == entry.NativeAPI && templateKey(e.Template) == templateKey(entry.Template)
+			return e.Subject == entry.Subject && e.Role == entry.Role && e.NativeAPI == entry.NativeAPI &&
+				templateKey(e.Template) == templateKey(entry.Template) && slices.Equal(e.NativeCalls, entry.NativeCalls) && slices.Equal(e.Verbs, entry.Verbs)
 		})
 		if index < 0 {
 			out = append(out, entry)
-			continue
 		}
-		out[index].Verbs = mergeVerbs(out[index].Verbs, entry.Verbs)
-		out[index].NativeCalls = mergeNativeCalls(out[index].NativeCalls, entry.NativeCalls)
 	}
 	return out
 }
@@ -639,9 +659,43 @@ func functionName(decl *ast.FuncDecl) string {
 	return name + "." + decl.Name.Name
 }
 
-// judgedFiles is each file of the pass the rule judges: a non-test file in the module's directory
-// that a build with no tag selects, so each tag set's run reads the same sites.
-func judgedFiles(pass *analysis.Pass) []*ast.File {
+// CallableName returns the original declared callable name used by source descriptors.
+func CallableName(fn *types.Func) string {
+	fn = fn.Origin()
+	if receiver := fn.Signature().Recv(); receiver != nil {
+		t := types.Unalias(receiver.Type())
+		pointer := false
+		if ptr, ok := t.(*types.Pointer); ok {
+			pointer, t = true, types.Unalias(ptr.Elem())
+		}
+		if named, ok := t.(*types.Named); ok {
+			if pointer {
+				return "(*" + named.Obj().Name() + ")." + fn.Name()
+			}
+			return named.Obj().Name() + "." + fn.Name()
+		}
+	}
+	if fn.Pkg() != nil {
+		return strings.TrimPrefix(fn.FullName(), fn.Pkg().Path()+".")
+	}
+	return fn.Name()
+}
+
+func (f *finder) originOf(pos token.Pos) register.Origin {
+	at, _ := report.SiteOf(f.pass, pos)
+	return register.Origin{Path: at.Path, Line: at.Line, Column: at.Column}
+}
+
+func (f *finder) declaration(fn *types.Func) register.Source {
+	fn = fn.Origin()
+	source := register.Source{Package: fn.Pkg().Path(), Function: CallableName(fn)}
+	if report.InModule(source.Package) {
+		source.Origin = f.originOf(fn.Pos())
+	}
+	return source
+}
+
+func judgedFiles(pass *analysis.Pass, selectedOriginals bool) []*ast.File {
 	var files []*ast.File
 	for _, file := range pass.Files {
 		name := pass.Fset.File(file.Pos()).Name()
@@ -651,25 +705,26 @@ func judgedFiles(pass *analysis.Pass) []*ast.File {
 		if _, ok := report.SiteOf(pass, file.Package); !ok {
 			continue
 		}
-		if built, err := builtWithNoTag(pass, name); err == nil && !built {
-			continue
+		if !selectedOriginals {
+			if built, err := builtWithNoTag(pass, name); err == nil && !built {
+				continue
+			}
 		}
 		files = append(files, file)
 	}
 	return files
 }
 
-// unseen is the name of each function declared in a non-test file the run's build leaves out and
-// a build with no tag selects: its sites are not in this run, so the entries naming it are not
-// stale.
-func unseen(pass *analysis.Pass) []string {
+func unseen(pass *analysis.Pass, selectedOriginals bool) []string {
 	var names []string
 	for _, name := range pass.IgnoredFiles {
-		if strings.HasSuffix(name, "_test.go") {
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		if built, err := builtWithNoTag(pass, name); err != nil || !built {
-			continue
+		if !selectedOriginals {
+			if built, err := builtWithNoTag(pass, name); err != nil || !built {
+				continue
+			}
 		}
 		content, err := pass.ReadFile(name)
 		if err != nil {
@@ -677,6 +732,10 @@ func unseen(pass *analysis.Pass) []string {
 		}
 		file, err := parser.ParseFile(token.NewFileSet(), name, content, parser.SkipObjectResolution)
 		if err != nil {
+			continue
+		}
+		if selectedOriginals {
+			names = append(names, OriginalDeclarationNames([]*ast.File{file})...)
 			continue
 		}
 		for _, decl := range file.Decls {

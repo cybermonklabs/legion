@@ -1,7 +1,9 @@
 package storeaudit_test
 
 import (
+	"archive/zip"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -11,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,14 +61,17 @@ const (
 // name; a control needs a create or update a listed site of its process sends, in each source its
 // grant can show one in; the first hub's Apply is held to each key of a configuration as the server
 // answers it; a readiness read that waits for its answer delays no read after it; a driven session's
-// consumer is no bind of the process, and an aliased call keeps its site. One row starts a
-// nats-server of its own, for the lines a real server writes. Each row fails where its judgment is
-// removed.
+// consumer is no bind of the process; and the stored reports of two builds are compared on their
+// bound identities, complete runs, windows and whole sets of requests, never repetition counts. One
+// row starts a nats-server of its own, for the lines a real server writes. Each row fails where its
+// judgment is removed.
 func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 	t.Run("production Bazel prerequisites", productionAttributionRequiresBazelPrerequisites)
 	if os.Getenv("ENVOY_TEST_INDEX_ROUTE_CHILD") != "" {
 		return
 	}
+	t.Run("bound stored reports", boundStoredReports)
+	t.Run("recorder evidence sequence", recorderSequenceKeepsLastEvidence)
 	t.Run("confirmed exact socket requests", func(t *testing.T) {
 		candidate := siteRecord{ID: 1, Event: "candidate", Package: "github.com/nats-io/nats.go", Type: "JetStream", Method: "Subscribe", Subject: "$JS.API.STREAM.NAMES", Verb: "NAMES", LocalAddr: "127.0.0.1:40001", RemoteAddr: "127.0.0.1:4222"}
 		observed := streamObservation{member: "n1", client: "127.0.0.1:40001", subject: "$JS.API.STREAM.NAMES", source: "n1:100"}
@@ -206,9 +212,9 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			starts []startReport
 			want   int
 		}{
-			{"two lines in each start", []startReport{{ServedAfter: "1s", NamedServing: new(2), servedFor: 2 * logPeriod}, {ServedAfter: "1s", NamedServing: new(3), servedFor: 3 * logPeriod}}, 0},
-			{"one line in the restart", []startReport{{ServedAfter: "1s", NamedServing: new(2), servedFor: 2 * logPeriod}, {ServedAfter: "1s", NamedServing: new(1), servedFor: 2 * logPeriod}}, 1},
-			{"a start shorter than two log periods", []startReport{{ServedAfter: "1s", NamedServing: new(2), servedFor: 2*logPeriod - time.Millisecond}}, 1},
+			{"two lines in each start", []startReport{{ServedAfter: "1s", NamedServing: new(2), Observation: audit.Observation{Served: 2 * logPeriod}}, {ServedAfter: "1s", NamedServing: new(3), Observation: audit.Observation{Served: 3 * logPeriod}}}, 0},
+			{"one line in the restart", []startReport{{ServedAfter: "1s", NamedServing: new(2), Observation: audit.Observation{Served: 2 * logPeriod}}, {ServedAfter: "1s", NamedServing: new(1), Observation: audit.Observation{Served: 2 * logPeriod}}}, 1},
+			{"a start shorter than two log periods", []startReport{{ServedAfter: "1s", NamedServing: new(2), Observation: audit.Observation{Served: 2*logPeriod - time.Millisecond}}}, 1},
 			{"starts that serve no point", []startReport{{}, {}}, 0},
 		} {
 			if got := repeatProblems(row.starts, store); len(got) != row.want {
@@ -248,7 +254,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			{"a run whose hub lacks no store", run{}, served, "", ""},
 		} {
 			var start startReport
-			if err := start.countNaming(row.r, output, row.served); err != nil {
+			if err := countNaming(&start, row.r, output, row.served); err != nil {
 				t.Fatal(err)
 			}
 			encoded, err := json.Marshal(start)
@@ -266,9 +272,9 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 	})
 	t.Run("a missing-alone run's report says that a start may stop only where it may", func(t *testing.T) {
 		list := register(t)
-		for _, name := range switched {
+		for _, name := range audit.Switched {
 			p := processNamed(t, list, name)
-			for _, store := range missingAloneStores(t, list, name) {
+			for _, store := range audit.MissingAloneStores(list, p) {
 				must := missingAloneRun(t, list, p, store, untagged).mustServe
 				for _, b := range builds {
 					r := missingAloneRun(t, list, p, store, b)
@@ -299,7 +305,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 	})
 	t.Run("an account problem fails a storeaudit run too", func(t *testing.T) {
 		judged := &errorsOf{TB: t}
-		judgeRun(judged, &result{Process: storesites.WebhookListener, Build: storeaudit, Account: "RUN01", AccountProblems: []string{"a connection in RUN02"}})
+		judgeRun(judged, &result{Report: audit.Report{Process: storesites.WebhookListener, Build: storeaudit, Account: "RUN01", AccountProblems: []string{"a connection in RUN02"}}})
 		if !slices.ContainsFunc(judged.errors, func(e string) bool { return strings.Contains(e, "a connection in RUN02") }) {
 			t.Fatalf("the storeaudit run's judgment is %q, which names no account problem", judged.errors)
 		}
@@ -332,7 +338,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			for _, b := range builds {
 				t.Run(row.name+", "+string(b), func(t *testing.T) {
 					judged := &errorsOf{TB: t}
-					judgeRun(judged, &result{Process: row.process, Build: b, Hub: firstHub, Account: "RUN01", Starts: row.starts, startsServe: row.startsServe})
+					judgeRun(judged, &result{Report: audit.Report{Process: row.process, Build: b, Hub: firstHub, Account: "RUN01", Starts: row.starts}, startsServe: row.startsServe})
 					if len(judged.errors) != row.failures {
 						t.Fatalf("the judgment is %q, want %d failures", judged.errors, row.failures)
 					}
@@ -352,7 +358,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			{"none at all, as a binary that exits at its start opens none", nil, 2},
 		} {
 			judged := &errorsOf{TB: t}
-			judgeRun(judged, &result{Process: storesites.Dispatch, Build: storeaudit, Hub: emptyHub, Account: "RUN01", AccountProblems: unconnectedStarts(row.opened, began)})
+			judgeRun(judged, &result{Report: audit.Report{Process: storesites.Dispatch, Build: storeaudit, Hub: emptyHub, Account: "RUN01", AccountProblems: unconnectedStarts(row.opened, began)}})
 			if len(judged.errors) != row.failures {
 				t.Errorf("%s: the judgment is %q, want %d failures", row.name, judged.errors, row.failures)
 			}
@@ -374,7 +380,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			{"a storeaudit run, which only records sites", storeaudit, []startReport{unread, unread}, true, 0},
 		} {
 			judged := &errorsOf{TB: t}
-			judgeRun(judged, &result{Process: storesites.Dispatch, Build: row.build, Hub: firstHub, Account: "RUN01", Starts: row.starts, startsServe: true, readsJudged: row.readsJudged})
+			judgeRun(judged, &result{Report: audit.Report{Process: storesites.Dispatch, Build: row.build, Hub: firstHub, Account: "RUN01", Starts: row.starts}, startsServe: true, readsJudged: row.readsJudged})
 			if len(judged.errors) != row.failures {
 				t.Errorf("%s: the judgment is %q, want %d failures", row.name, judged.errors, row.failures)
 			}
@@ -401,7 +407,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		} {
 			for _, b := range builds {
 				judged := &errorsOf{TB: t}
-				res := &result{Process: storesites.Dispatch, Build: b, Hub: ownHub, Account: "RUN01", Starts: row.starts, startsServe: row.startsServe, floor: 30 * time.Second, lasted: row.lasted}
+				res := &result{Report: audit.Report{Process: storesites.Dispatch, Build: b, Hub: ownHub, Account: "RUN01", Starts: row.starts}, startsServe: row.startsServe, floor: 30 * time.Second, lasted: row.lasted}
 				judgeRun(judged, res)
 				if len(judged.errors) != row.failures {
 					t.Errorf("%s, %s: the judgment is %q, want %d failures", row.name, b, judged.errors, row.failures)
@@ -433,7 +439,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		} {
 			for _, b := range builds {
 				judged := &errorsOf{TB: t}
-				judgeRun(judged, &result{Process: storesites.Dispatch, Build: b, Hub: emptyHub, Account: "RUN01", Timing: row.timing, Starts: []startReport{{PeriodCapLine: periodCapLine(row.output, row.timing)}}})
+				judgeRun(judged, &result{Report: audit.Report{Process: storesites.Dispatch, Build: b, Hub: emptyHub, Account: "RUN01", Timing: row.timing, Starts: []startReport{{PeriodCapLine: periodCapLine(row.output, row.timing)}}}})
 				if len(judged.errors) != row.failures {
 					t.Errorf("%s, %s: the judgment is %q, want %d failures", row.name, b, judged.errors, row.failures)
 				}
@@ -445,12 +451,12 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		for _, name := range []string{storesites.WebhookListener, storesites.Dispatch} {
 			p := processNamed(t, list, name)
 			settings := productionRun(p, firstHub, untagged, true).settings
-			needed, opens := neededStores(list, p.Name, settings), opensOf(list, p.Name, settings)
+			needed, opens := audit.NeededStores(list, p.Name, settings), opensOf(list, p.Name, settings)
 			if len(needed) < 2 || len(opens) < 2 {
 				t.Fatalf("%s needs %v and opens them at %v, fewer than two", p.Name, needed, opens)
 			}
 			start := startReport{ServedAfter: "1s", PeriodCapLine: dispatchCapLine}
-			showed := result{Process: p.Name, Hub: firstHub, Account: "RUN01", Settings: settings, Starts: []startReport{start, start}, startsServe: true}
+			showed := result{Report: audit.Report{Process: p.Name, Hub: firstHub, Account: "RUN01", Settings: settings, Starts: []startReport{start, start}}, startsServe: true}
 			for _, b := range builds {
 				res := showed
 				res.Build = b
@@ -483,7 +489,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		if !gatedWrites(list, p.Name, settings)[create] {
 			t.Fatalf("the register lists no create of %s by %s", store, p.Name)
 		}
-		permits, refuses := releaseGrant(t, identityOf(p, settings)), natsgrant.Permissions{Publish: []string{"$JS.API.INFO"}}
+		permits, refuses := releaseGrant(t, p, settings), natsgrant.Permissions{Publish: []string{"$JS.API.INFO"}}
 		if !create.allowed(permits) || create.allowed(refuses) {
 			t.Fatalf("the release's grant allows the create of %s: %t, and a grant of $JS.API.INFO alone: %t", store, create.allowed(permits), create.allowed(refuses))
 		}
@@ -506,7 +512,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			{"a refused create no violations line shows", refuses, nil, nil, 1},
 		} {
 			t.Run(row.name, func(t *testing.T) {
-				res := &result{Process: p.Name, Build: untagged, Settings: settings, Writes: map[string][]string{}, requested: map[storeVerb]bool{}, written: map[string]map[storeVerb]bool{}}
+				res := &result{Report: audit.Report{Process: p.Name, Build: untagged, Settings: settings, Writes: map[string][]string{}}, requested: map[storeVerb]bool{}, written: map[string]map[storeVerb]bool{}}
 				for _, source := range row.by {
 					for _, write := range row.written {
 						res.observeRequest(write, source, write.String())
@@ -524,7 +530,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		list := register(t)
 		p := processNamed(t, list, storesites.WebhookListener)
 		id := identityOf(p, p.Settings)
-		grant := releaseGrant(t, id)
+		grant := releaseGrant(t, p, p.Settings)
 		refused := storeVerb{store: "KV_" + consumernames.SessionBucket, verb: storesites.VerbCreate}
 		permitted := storeVerb{store: "KV_" + bus.DPoPProofBucket, verb: storesites.VerbCreate}
 		if refused.allowed(grant) || !permitted.allowed(grant) {
@@ -552,7 +558,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		}
 		testwait.Until(t, "the audit event of the permitted create", func() (int, bool) { return len(l.events.messages), len(l.events.messages) > 0 })
 		c.drained(t, l, acc)
-		res := &result{Process: p.Name, Build: untagged, Hub: ownHub, Account: acc.name, Writes: map[string][]string{}, requested: map[storeVerb]bool{}, written: map[string]map[storeVerb]bool{}}
+		res := &result{Report: audit.Report{Process: p.Name, Build: untagged, Hub: ownHub, Account: acc.name, Writes: map[string][]string{}}, requested: map[storeVerb]bool{}, written: map[string]map[storeVerb]bool{}}
 		c.readWrites(t, res, l, marks, acc)
 		for source, want := range map[string]storeVerb{sourceViolations: refused, sourceAuditEvents: permitted, sourceSubscriber: permitted} {
 			if got := res.written[source]; len(got) != 1 || !got[want] {
@@ -647,13 +653,13 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			{"a restart that ended with no line", [][]string{names, nil}, []string{"start 2"}},
 			{"a first start whose lines say no store is missing", [][]string{other, names}, []string{"start 1"}},
 		} {
-			problems := unnamedStarts(&result{Starts: []startReport{crashed, crashed}, waitedEach: row.waited}, messages)
+			problems := unnamedStarts(&result{Report: audit.Report{Starts: []startReport{crashed, crashed}}, waitedEach: row.waited}, messages)
 			if !slices.EqualFunc(problems, row.failed, strings.HasPrefix) {
 				t.Errorf("%s: the judgment is %q, want one failure of each of %v", row.name, problems, row.failed)
 			}
 		}
 		const hold = 4 * time.Second
-		long, short := startReport{namingHold: hold}, startReport{namingHold: time.Second}
+		long, short := startReport{Observation: audit.Observation{Barrier: audit.BarrierNamed, Lasted: hold}}, startReport{Observation: audit.Observation{Barrier: audit.BarrierNamed, Lasted: time.Second}}
 		for _, row := range []struct {
 			name   string
 			starts []startReport
@@ -670,20 +676,20 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		}
 	})
 	t.Run("persisted retry evidence", func(t *testing.T) {
-		proof := retryProgress{EventID: 42, Initial: 4, Final: 4}
-		if proof.complete() {
+		proof := audit.RetryProgress{EventID: 42, Initial: 4, Final: 4}
+		if proof.Complete() {
 			t.Fatal("the naming attempt counted as a retry")
 		}
 		proof.Final = 5
-		if proof.complete() {
+		if proof.Complete() {
 			t.Fatal("one subsequent attempt counted as two retries")
 		}
 		proof.Final, proof.Failures = 6, 1
-		if proof.complete() {
+		if proof.Complete() {
 			t.Fatal("another failure counted as a missing-store retry")
 		}
 		proof.Failures = 2
-		if !proof.complete() {
+		if !proof.Complete() {
 			t.Fatal("two subsequent attempts were not enough")
 		}
 		list := register(t)
@@ -730,13 +736,13 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				p := retryProgress{EventID: 3, Final: row.attempts[len(row.attempts)-1].number}
-				p.count(row.attempts, named)
+				p := audit.RetryProgress{EventID: 3, Final: row.attempts[len(row.attempts)-1].number}
+				countRetries(&p, row.attempts, named)
 				if p.Initial != row.initial || p.Failures != len(row.ordinals) || !slices.Equal(p.Ordinals, row.ordinals) {
 					t.Fatalf("counted %+v, want the naming attempt %d and the retries %v", p, row.initial, row.ordinals)
 				}
-				if want := len(row.ordinals) >= 2; p.complete() != want {
-					t.Fatalf("complete = %t for %+v, want %t", p.complete(), p, want)
+				if want := len(row.ordinals) >= 2; p.Complete() != want {
+					t.Fatalf("complete = %t for %+v, want %t", p.Complete(), p, want)
 				}
 			})
 		}
@@ -744,14 +750,14 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		again := retryProgress{EventID: 3, Final: 6}
-		again.count(written, named)
-		again.count(written, named)
+		again := audit.RetryProgress{EventID: 3, Final: 6}
+		countRetries(&again, written, named)
+		countRetries(&again, written, named)
 		if again.Failures != 2 || !slices.Equal(again.Ordinals, []int{5, 6}) {
 			t.Fatalf("a second count of the same attempts gave %+v, want the retries 5 and 6 once", again)
 		}
-		proof = retryProgress{Initial: 0, Final: 2}
-		if proof.complete() {
+		proof = audit.RetryProgress{Initial: 0, Final: 2}
+		if proof.Complete() {
 			t.Fatal("an unknown event counted as retry evidence")
 		}
 		at, err := namingMoment(strings.TrimSuffix(second, "\n"), store, names)
@@ -799,13 +805,13 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var p retryProgress
-				p.countRedeliveries(row.gets, lines)
+				var p audit.RetryProgress
+				countRedeliveries(&p, row.gets, lines)
 				if p.Initial != row.initial || !slices.Equal(p.Ordinals, row.ordinals) {
 					t.Fatalf("counted %+v, want the naming read %d and the redeliveries %v", p, row.initial, row.ordinals)
 				}
-				if want := len(row.ordinals) >= 2; p.complete() != want {
-					t.Fatalf("complete = %t for %+v, want %t", p.complete(), p, want)
+				if want := len(row.ordinals) >= 2; p.Complete() != want {
+					t.Fatalf("complete = %t for %+v, want %t", p.Complete(), p, want)
 				}
 			})
 		}
@@ -846,8 +852,8 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			traced(get, namedAt.Add(relayRedeliveryMax)),
 		}
 		o := &redeliveryObserver{store: store, names: names, ingress: func(testing.TB) []streamObservation { return observed }, startedAt: namedAt.Add(-time.Minute)}
-		proof := o.read(t, []retryProgress{{}}, relayLineAsWritten+"\n")
-		if got := proof[0]; got.Initial != 1 || !slices.Equal(got.Ordinals, []int{2, 3}) || !got.complete() {
+		proof := o.read(t, []audit.RetryProgress{{}}, relayLineAsWritten+"\n")
+		if got := proof[0]; got.Initial != 1 || !slices.Equal(got.Ordinals, []int{2, 3}) || !got.Complete() {
 			t.Fatalf("counted %+v from GETs traced before and after the naming line, want the naming read 1 and the redeliveries 2 and 3", got)
 		}
 	})
@@ -965,7 +971,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			_, _ = file.WriteString(ended)
 			_ = file.Close()
 		}()
-		if open := gatedKick(t, path, 10*time.Second, func() {
+		if _, open := gatedKick(t, path, 10*time.Second, func() {
 			if open := openCandidates(t, path); len(open) > 0 {
 				t.Errorf("kicked while a candidate was still open: %s", describeCandidates(open))
 			}
@@ -984,7 +990,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		if err := os.WriteFile(path, []byte(candidate), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		open := gatedKick(t, path, 300*time.Millisecond, func() { t.Fatal("kicked while a candidate was still open") })
+		_, open := gatedKick(t, path, 300*time.Millisecond, func() { t.Fatal("kicked while a candidate was still open") })
 		if got := describeCandidates(open); got != "KV_envoy_merge_state ($JS.API.STREAM.INFO.KV_envoy_merge_state) on 127.0.0.1:40001 to 127.0.0.1:4222" {
 			t.Fatalf("the candidates open at the bound are %q", got)
 		}
@@ -1012,9 +1018,9 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := processNamed(t, list, storesites.Dispatch)
-		settings := ownHubRuns(list, p)[0].settings
+		settings := audit.OwnHubRuns(list, p)[0].Settings
 		const later, inR = "KV_envoy_later", "KV_envoy_private_projects"
-		needed := neededStores(list, p.Name, settings)
+		needed := audit.NeededStores(list, p.Name, settings)
 		list.Stores = append(list.Stores, storesites.Store{Name: later, NeededBy: []storesites.Need{{Process: p.Name}}, Maker: storesites.Maker{Kind: storesites.MakerRow}})
 		list.Sites = append(list.Sites, storesites.Site{SiteKey: storesites.SiteKey{Package: modulePath + "/fixture", Function: "openLater", Store: later}, Verbs: []storesites.Verb{storesites.VerbInfo},
 			Reached: []storesites.Reach{{Process: p.Name, Use: storesites.UseOpen, When: storesites.WhenAfterReadiness, By: storesites.ByLoop + "later"}}})
@@ -1045,7 +1051,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			t.Run(row.name, func(t *testing.T) {
 				held := slices.DeleteFunc(append(slices.Clone(needed), later), func(store string) bool { return store == row.lacks })
 				judged := &errorsOf{TB: t}
-				judgeOwnHub(judged, list, release, p, settings, held, &result{Process: p.Name, Build: untagged, Grant: row.grant, Account: "RUN01"},
+				judgeOwnHub(judged, list, release, p, settings, held, &result{Report: audit.Report{Process: p.Name, Build: untagged, Grant: row.grant, Account: "RUN01"}},
 					&ownHubWatch{sessionOf: map[string]string{}, starts: []watchedStart{{bound: bound, output: row.output}}})
 				if len(judged.errors) != row.failures {
 					t.Fatalf("the judgment is %q, want %d failures", judged.errors, row.failures)
@@ -1075,7 +1081,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		p := processNamed(t, list, storesites.Dispatch)
 		settings := productionRun(p, firstHub, untagged, true).settings
 		requested := map[storeVerb]bool{}
-		for _, store := range neededStores(list, p.Name, settings) {
+		for _, store := range audit.NeededStores(list, p.Name, settings) {
 			requested[storeVerb{store: store, verb: storesites.VerbInfo}] = true
 		}
 		watches := `time=2026-12-25T02:31:51.1Z level=INFO msg="ci verify requests cache warm-up" outcome=complete` + "\n" +
@@ -1118,7 +1124,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		if unmarked := unmarkedPerMerge(tests); len(unmarked) != 0 {
 			t.Fatalf("the ci job does not run %q", unmarked)
 		}
-		for _, name := range switched {
+		for _, name := range audit.Switched {
 			store := perMergeLacks[name]
 			made := slices.DeleteFunc(slices.Clone(tests), func(test topLevel) bool {
 				return test.ci && strings.HasPrefix(test.call, "eachNeededStoreMissingAloneIsNamed(t, "+processWords[name].ident+",")
@@ -1137,44 +1143,540 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			t.Fatalf("the binary ran no test and ended with %v:\n%s", err, out)
 		}
 	})
-	t.Run("listed aliases keep attribution", func(t *testing.T) {
-		root := modulePath + "/fixture"
-		const nativePackage = "github.com/nats-io/nats.go"
-		key := storesites.SiteKey{Package: root, Function: "read", Call: "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo", Store: "S"}
-		binding := storesites.Source{Package: root, Function: "read", Origin: storesites.Origin{Path: "fixture/alias.go", Line: 3, Column: 15}}
-		target := storesites.Source{Package: nativePackage, Function: "JetStreamManager.StreamInfo"}
-		var locations []storesites.Location
-		for _, line := range []int{4, 5} {
-			at := storesites.Invocation{Package: root, Function: "read", Path: "fixture/alias.go", Line: line, EndLine: line}
-			locations = append(locations, storesites.Location{
-				Path: at.Path, Line: line, EndLine: line, Package: root, Function: "read", Binding: &binding, Target: &target,
-				Edges: []storesites.Call{{At: at, Package: target.Package, Function: target.Function}},
-			})
-		}
-		index := &storesites.Index{Version: storesites.IndexVersion, Sites: []storesites.IndexedSite{{
-			Package: root, Function: "read", Call: key.Call, Origin: binding.Origin,
-			Verbs: []storesites.Verb{storesites.VerbInfo}, NativeAPI: nativePackage, NativeCalls: []string{key.Call},
-			Runtime: locations, Keys: []storesites.SiteKey{key},
-		}}}
-		consumer, err := audit.NewAttributor(index)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, line := range []int{4, 5} {
-			reached, unlisted, err := consumer.Attribute(root, []audit.Record{{Store: "S", Verb: storesites.VerbInfo, Frames: []audit.Frame{
-				{Function: "github.com/nats-io/nats%2ego.(*js).StreamInfo", File: "jsm.go", Line: 1},
-				{Function: root + ".read", File: "alias.go", Line: line},
-			}}})
-			if err != nil || !reached[key] || len(reached) != 1 || len(unlisted) != 0 {
-				t.Fatalf("alias at line %d reached %v, unlisted %v, error %v", line, reached, unlisted, err)
-			}
-		}
-	})
 	t.Run("missing semantic attribution index is refused", func(t *testing.T) {
-		if _, err := audit.LoadAttributor(filepath.Join(t.TempDir(), "absent.json"), moduleRoot, register(t), storesites.AuditSelection()); err == nil || !strings.Contains(err.Error(), "semantic index") {
+		if _, err := audit.LoadAttributor(audit.AttributionFiles{Index: filepath.Join(t.TempDir(), "absent.json")}, moduleRoot, register(t), storesites.AuditSelection()); err == nil || !strings.Contains(err.Error(), "semantic index") {
 			t.Fatalf("missing index error = %v", err)
 		}
 	})
+}
+
+// The binaries of storedManifest, by root and build.
+var storedBinaries = map[string]map[build]string{
+	"github.com/sjawhar/envoy/cmd/dispatch": {untagged: strings.Repeat("1", 64), storeaudit: strings.Repeat("2", 64)},
+	"github.com/sjawhar/envoy/cmd/listener": {untagged: strings.Repeat("3", 64), storeaudit: strings.Repeat("4", 64)},
+}
+
+// storedInputs are the inputs of a build of both programs.
+func storedInputs() audit.BuildInputs {
+	one := func(path string) []audit.BuildInput {
+		return []audit.BuildInput{{Path: path, SHA256: strings.Repeat("a", 64)}}
+	}
+	link := func(tags ...string) audit.LinkOptions {
+		return audit.LinkOptions{Pure: "on", GOOS: "linux", GOARCH: "amd64", GoTags: append([]string{}, tags...), XDefs: map[string]string{}, GCLinkopts: []string{}, ToolchainGCLinkopts: []string{}}
+	}
+	inputs := audit.BuildInputs{Sources: one("internal/bus/nats.go"), Inventory: one("internal/bus"), Dependencies: one("go.sum"), Workspace: one("go.work"),
+		Tools: one("instrument"), SDK: audit.BuildSDK{Version: "go1.27.3", Files: one("bin/go")}, IndexSHA256: strings.Repeat("b", 64), TransformOptions: []string{}}
+	for _, root := range slices.Sorted(maps.Keys(storedBinaries)) {
+		inputs.Roots = append(inputs.Roots, audit.BuildRootInput{Root: root, MapInputSHA256: strings.Repeat("c", 64), Original: link(), Tagged: link("storeaudit")})
+	}
+	return inputs
+}
+
+// storedManifest is the manifest of the build of inputs whose finished binaries are storedBinaries.
+func storedManifest(t testing.TB, inputs audit.BuildInputs) *audit.BuildManifest {
+	t.Helper()
+	prelink, err := audit.PrelinkIdentity(inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := &audit.BuildManifest{Version: audit.BuildManifestVersion, Prelink: prelink, Inputs: inputs}
+	for _, root := range slices.Sorted(maps.Keys(storedBinaries)) {
+		manifest.Roots = append(manifest.Roots, audit.BuildRoot{Root: root, MapSHA256: strings.Repeat("d", 64),
+			OriginalSHA256: storedBinaries[root][untagged], TaggedSHA256: storedBinaries[root][storeaudit]})
+	}
+	return manifest
+}
+
+// storedEvents are the events the rig drives in a run of each process whose first start serves.
+var storedEvents = map[string][]string{
+	storesites.WebhookListener:  {"ci-copy-reference: resolved", "reconnect: 3 connections dropped"},
+	storesites.DispatchListener: {"reconnect: 3 connections dropped"},
+	storesites.Dispatch:         {"ci-verification-read: 404", "role-routed-outbox: published", "ci-state-recreated: made again"},
+}
+
+// storedReport is the report that run in build b leaves where it goes as the rig makes it: on a hub
+// that holds every store the process needs, each start serves; on the empty hub it ends by itself; a
+// control waits; and without one store it names that store and waits.
+func storedReport(run audit.RunSelection, b build, identity audit.BuildIdentity, stores []string) *audit.Report {
+	const reached = "2026-12-26T10:00:05Z"
+	report := &audit.Report{Process: run.Process, Build: b, Identity: identity, Command: []string{"envoy-listener"}, Settings: run.Settings,
+		Hub: run.Hub, Grant: run.Grant, Timing: map[string]string{"PERIOD_CAP": "3s"}, Stores: stores, Complete: true,
+		Operations: []audit.StoreOperation{{Verb: storesites.VerbNames}, {Store: "KV_envoy_sessions", Verb: storesites.VerbInfo}}}
+	if run.Process == storesites.Dispatch {
+		report.Command = []string{"envoy-dispatch"}
+	}
+	window := audit.ObservationPlan{Window: 6 * time.Second}
+	start := audit.StartReport{ServedAfter: "300ms", ReadinessRead: true,
+		Observation: audit.Observation{Barrier: audit.BarrierServing, Reached: reached, Plan: window, Lasted: 6 * time.Second, Served: 7 * time.Second}}
+	switch run.Scenario {
+	case audit.ScenarioEmpty:
+		start = audit.StartReport{Exited: true, ExitCode: 1, Observation: audit.Observation{Barrier: audit.BarrierStart, Reached: reached, Plan: window, Lasted: 100 * time.Millisecond}}
+	case audit.ScenarioControl:
+		start = audit.StartReport{Observation: audit.Observation{Barrier: audit.BarrierStart, Reached: reached, Plan: window, Lasted: 6 * time.Second}}
+	case audit.ScenarioMissing:
+		start = audit.StartReport{Observation: audit.Observation{Barrier: audit.BarrierNamed, Reached: reached, Plan: audit.ObservationPlan{Window: 4 * time.Second}, Lasted: 4 * time.Second}}
+	}
+	report.Starts = []audit.StartReport{start, start}
+	if start.ServedAfter != "" {
+		report.Events = slices.Clone(storedEvents[run.Process])
+		report.Starts[0].Observation.Barrier = audit.BarrierEvents
+	}
+	if first := &report.Starts[0]; b == storeaudit && slices.Contains(report.Events, "reconnect: 3 connections dropped") {
+		first.Gates = []audit.RecorderGate{{Event: "reconnect", Closed: "2026-12-26T10:00:01Z", Drained: "2026-12-26T10:00:02Z", Opened: "2026-12-26T10:00:03Z"}}
+	}
+	return report
+}
+
+// stored are the records that a build's targets left, by run and build.
+type stored map[string]map[build]*audit.ReportRecord
+
+func (s stored) report(run string, b build) *audit.Report { return s[run][b].Report }
+
+// skip puts a skip in place of the report of run in each of builds.
+func (s stored) skip(run, reason string, stores []string, builds ...build) {
+	for _, b := range builds {
+		record := s[run][b]
+		record.Skip = &audit.Skip{Build: b, Identity: record.Report.Identity, Reason: reason, Stores: stores}
+		record.Report = nil
+	}
+}
+
+// boundStoredReports holds the comparison of the two builds' stored records, without a hub: a
+// complete set of records whose pairs are equal passes, and so does a pair skipped in both builds for
+// a reason that holds; each other row changes one thing of such a set, and the comparison names it. A
+// record of other bytes fails whatever it shows.
+func boundStoredReports(t *testing.T) {
+	list := register(t)
+	release, err := storesites.R()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := audit.Runs(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := storedManifest(t, storedInputs())
+	digest, err := manifest.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := storedInputs()
+	other.Sources[0].SHA256 = strings.Repeat("e", 64)
+	another := storedManifest(t, other)
+	anotherDigest, err := another.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		first   = "first/webhook-listener/release"
+		reduced = "first/webhook-listener/less-absent"
+		empty   = "empty/dispatch/release"
+		control = "control/dispatch-listener/release"
+		own     = "own/dispatch/production/less-absent"
+		missing = "missing/dispatch/KV_envoy_sessions/release"
+		beside  = "beside-without-added/dispatch/release"
+	)
+	// full are the stores of a hub on which the reduced grant of the webhook listener loses nothing.
+	webhook := processNamed(t, list, storesites.WebhookListener)
+	_, removed, err := audit.ReducedGrant(list, release, webhook, audit.ProductionSettings(webhook, true), nil)
+	if err != nil || len(removed) == 0 {
+		t.Fatalf("the webhook listener's grant on a hub of no store loses %q (%v), want a subject at least", removed, err)
+	}
+	var full []string
+	for _, line := range removed {
+		_, store, _ := strings.Cut(line, " (")
+		full = append(full, strings.TrimSuffix(store, ")"))
+	}
+	slices.Sort(full)
+	full = slices.Compact(full)
+	complete := func() stored {
+		records := stored{}
+		for _, run := range runs {
+			records[run.ID] = map[build]*audit.ReportRecord{}
+			root := "github.com/sjawhar/envoy/cmd/listener"
+			if run.Process == storesites.Dispatch {
+				root = "github.com/sjawhar/envoy/cmd/dispatch"
+			}
+			for _, b := range builds {
+				if run.ID == beside && b == storeaudit {
+					continue
+				}
+				identity := audit.BuildIdentity{ManifestSHA256: digest, Prelink: manifest.Prelink, Root: root, BinarySHA256: storedBinaries[root][b]}
+				records[run.ID][b] = &audit.ReportRecord{Run: run, Report: storedReport(run, b, identity, slices.Clone(full))}
+			}
+		}
+		return records
+	}
+	gateless := list
+	gateless.Sites = nil
+	for _, site := range list.Sites {
+		if slices.ContainsFunc(site.Reached, func(r storesites.Reach) bool { return r.Process == storesites.DispatchListener }) {
+			site.Verbs = slices.DeleteFunc(slices.Clone(site.Verbs), storesites.Verb.Write)
+		}
+		gateless.Sites = append(gateless.Sites, site)
+	}
+	both := func(records stored, run string, change func(*audit.Report)) {
+		for _, b := range builds {
+			change(records.report(run, b))
+		}
+	}
+	for _, row := range []struct {
+		name   string
+		list   storesites.List
+		change func(records stored)
+		want   string
+	}{
+		{"every pair equal", list, func(stored) {}, ""},
+		{"the same set in another order", list, func(r stored) { slices.Reverse(r.report(first, storeaudit).Operations) }, ""},
+		{"a reduced grant that loses nothing, skipped in both", list, func(r stored) { r.skip(reduced, audit.SkipSameGrant, full, builds...) }, ""},
+		{"a control with no write to see, skipped in both", gateless, func(r stored) { r.skip(control, audit.SkipNoGatedWrite, nil, builds...) }, ""},
+
+		{"a run with no record in a build", list, func(r stored) { delete(r[first], storeaudit) }, first + " storeaudit: the run left 0 records"},
+		{"the run beside the one without the added settings with no record", list, func(r stored) { delete(r[beside], untagged) }, beside + " untagged: the run left 0 records"},
+		{"a run the register does not call for", list, func(r stored) { r[first][untagged].Run.ID = "first/session-listener/release" }, "the register calls for no such run"},
+		{"a record of another run than its name", list, func(r stored) { r[first][untagged].Run.Hub = "applied" }, "the record is of the run"},
+
+		{"a skip in one build", list, func(r stored) { r.skip(reduced, audit.SkipSameGrant, full, untagged) }, "one build made the run and the other skipped it"},
+		{"a skip on a hub whose absent stores the grant loses", list, func(r stored) { r.skip(reduced, audit.SkipSameGrant, nil, builds...) }, "on a hub of [] the grant loses"},
+		{"a skip of the run under the release's grant", list, func(r stored) { r.skip(first, audit.SkipSameGrant, full, builds...) }, "it takes no such skip"},
+		{"a skip of an own-hub run", list, func(r stored) { r.skip(own, audit.SkipSameGrant, full, builds...) }, "it takes no such skip"},
+		{"a skip whose release-grant run held other stores", list, func(r stored) {
+			r.skip(reduced, audit.SkipSameGrant, full, builds...)
+			both(r, first, func(report *audit.Report) { report.Stores = full[1:] })
+		}, "stands for the skipped run"},
+		{"a skip of a control that has a write to see", list, func(r stored) { r.skip(control, audit.SkipNoGatedWrite, nil, builds...) }, "the register names"},
+		{"a skip of another run as a control", gateless, func(r stored) { r.skip(empty, audit.SkipNoGatedWrite, nil, builds...) }, "it is no control"},
+		{"a skip for another reason", list, func(r stored) { r.skip(reduced, "the target is slow", full, builds...) }, "no reason the audit has"},
+
+		{"equal requests of another build", list, func(r stored) {
+			both(r, first, func(report *audit.Report) { report.Identity.ManifestSHA256 = anotherDigest })
+		}, "the manifest is"},
+		{"equal requests of other inputs", list, func(r stored) {
+			both(r, first, func(report *audit.Report) { report.Identity.Prelink = another.Prelink })
+		}, "the pre-link identity is"},
+		{"equal requests of another binary", list, func(r stored) {
+			both(r, first, func(report *audit.Report) { report.Identity.BinarySHA256 = strings.Repeat("9", 64) })
+		}, "and the manifest records"},
+		{"the storeaudit pass of the untagged binary", list, func(r stored) {
+			r.report(first, storeaudit).Identity.BinarySHA256 = r.report(first, untagged).Identity.BinarySHA256
+		}, "and the manifest records"},
+		{"equal requests of the other program", list, func(r stored) {
+			both(r, first, func(report *audit.Report) {
+				report.Identity.Root = "github.com/sjawhar/envoy/cmd/dispatch"
+				report.Identity.BinarySHA256 = storedBinaries[report.Identity.Root][report.Build]
+			})
+		}, "the binary is of the root"},
+		{"equal skips of another build", list, func(r stored) {
+			both(r, reduced, func(report *audit.Report) { report.Identity.ManifestSHA256 = anotherDigest })
+			r.skip(reduced, audit.SkipSameGrant, full, builds...)
+		}, "the manifest is"},
+		{"equal skips of another binary", list, func(r stored) {
+			both(r, reduced, func(report *audit.Report) { report.Identity.BinarySHA256 = strings.Repeat("9", 64) })
+			r.skip(reduced, audit.SkipSameGrant, full, builds...)
+		}, "and the manifest records"},
+
+		{"a read one build did not send", list, func(r stored) {
+			report := r.report(first, storeaudit)
+			report.Operations = append(report.Operations, audit.StoreOperation{Store: "KV_envoy_sessions", Verb: storesites.VerbMsgGet})
+		}, "the storeaudit build alone [MSG.GET KV_envoy_sessions]"},
+		{"a names request one build did not send", list, func(r stored) {
+			report := r.report(first, storeaudit)
+			report.Operations = report.Operations[1:]
+		}, "the untagged build alone sent [NAMES]"},
+		{"no request in either build", list, func(r stored) {
+			both(r, first, func(report *audit.Report) { report.Operations = nil })
+		}, "shows no store request"},
+		{"a request of a verb the register does not know", list, func(r stored) {
+			both(r, first, func(report *audit.Report) {
+				report.Operations = append(report.Operations, audit.StoreOperation{Store: "S", Verb: "SNAPSHOT"})
+			})
+		}, "do not decode"},
+		{"a read of no store", list, func(r stored) {
+			both(r, first, func(report *audit.Report) { report.Operations[1].Store = "" })
+		}, "do not decode"},
+		{"an observation the rig could not classify", list, func(r stored) {
+			r.report(first, storeaudit).ObservationProblems = []string{"unclassifiable"}
+		}, "not all classified"},
+		{"a connection in another account", list, func(r stored) {
+			r.report(first, storeaudit).AccountProblems = []string{"a connection in RUN02"}
+		}, "account was not its own"},
+		{"a run that did not reach its end", list, func(r stored) { r.report(first, storeaudit).Complete = false }, "did not reach its end"},
+
+		{"other settings", list, func(r stored) {
+			report := r.report(first, storeaudit)
+			report.Settings = storesites.Settings(report.Settings).With(storesites.Settings{"ENVOY_NATS_REPLICAS": "3"})
+		}, "the run's settings are"},
+		{"another command", list, func(r stored) { r.report(first, storeaudit).Command = []string{"envoy-listener", "--check"} }, "the run is of"},
+		{"another grant", list, func(r stored) { r.report(first, storeaudit).Grant = grantLessAbsent }, "the run's grant is"},
+		{"another hub", list, func(r stored) { r.report(first, storeaudit).Hub = appliedHub }, "the run's hub is"},
+		{"a hub of other stores", list, func(r stored) { r.report(first, storeaudit).Stores = full[1:] }, "the hubs held other stores"},
+		{"another cap on the periods", list, func(r stored) { r.report(first, storeaudit).Timing = map[string]string{"PERIOD_CAP": "5s"} }, "timing settings differ"},
+		{"an event one build did not drive", list, func(r stored) {
+			report := r.report(first, storeaudit)
+			report.Events = report.Events[:1]
+		}, `the run drove the events ["ci-copy-reference"]`},
+		{"the events in another order", list, func(r stored) { slices.Reverse(r.report(first, storeaudit).Events) }, "drove other events"},
+		{"a run with no restart", list, func(r stored) {
+			both(r, first, func(report *audit.Report) { report.Starts = report.Starts[:1] })
+		}, "the run has 1 starts"},
+
+		{"unequal windows", list, func(r stored) {
+			observed := &r.report(first, storeaudit).Starts[1].Observation
+			observed.Plan.Window, observed.Lasted = 24*time.Second, 24*time.Second
+		}, "start 2 was observed otherwise"},
+		{"windows after other barriers", list, func(r stored) {
+			r.report(first, storeaudit).Starts[0].Observation.Barrier = audit.BarrierServing
+		}, "start 1 was observed otherwise"},
+		{"a window cut short in both", list, func(r stored) {
+			both(r, first, func(report *audit.Report) { report.Starts[1].Observation.Lasted = 5 * time.Second })
+		}, "less than its window of 6s"},
+		{"a window after no barrier", list, func(r stored) {
+			both(r, first, func(report *audit.Report) { report.Starts[0].Observation.Barrier = "" })
+		}, "follows no barrier"},
+		{"a start that ran on too little from its serving point", list, func(r stored) {
+			both(r, first, func(report *audit.Report) { report.Starts[1].Observation.Plan.Serving = 12 * time.Second })
+		}, "after its serving point, less than 12s"},
+		{"a driven event retried once in both", list, func(r stored) {
+			both(r, missing, func(report *audit.Report) {
+				report.Starts[0].Observation.Plan.Retries = true
+				report.Starts[0].Retries = []audit.RetryProgress{{EventID: 3, Initial: 1, Final: 2, Failures: 1}}
+			})
+		}, "before two retries"},
+		{"a start that served in neither build where it must", list, func(r stored) {
+			both(r, first, func(report *audit.Report) { report.Starts[1].ServedAfter = "" })
+		}, "start 2 reached no serving point"},
+		{"a start that served and ended by itself in both", list, func(r stored) {
+			both(r, first, func(report *audit.Report) { report.Starts[1].Exited = true })
+		}, "served and ended by itself"},
+		{"a start that ended by itself in one build", list, func(r stored) {
+			observed := &r.report(empty, storeaudit).Starts[1]
+			observed.Exited, observed.Observation.Lasted = false, 6*time.Second
+		}, "start 2 ended otherwise"},
+		{"a start whose readiness one build did not read", list, func(r stored) { r.report(first, storeaudit).Starts[1].ReadinessRead = false }, "read the readiness probe at start 2"},
+		{"a recorder's gate inside the window", list, func(r stored) {
+			r.report(first, storeaudit).Starts[0].Gates[0].Opened = "2026-12-26T10:00:06Z"
+		}, "not an interval before the start's window"},
+		{"a recorder's gate in the untagged build", list, func(r stored) {
+			r.report(first, untagged).Starts[0].Gates = r.report(first, storeaudit).Starts[0].Gates
+		}, "the untagged build has no recorder"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			held := complete()
+			row.change(held)
+			var records []audit.ReportRecord
+			for _, run := range slices.Sorted(maps.Keys(held)) {
+				for _, record := range held[run] {
+					records = append(records, *record)
+				}
+			}
+			err := audit.CompareReports(manifest, row.list, release, records)
+			if row.want == "" && err != nil || row.want != "" && (err == nil || !strings.Contains(err.Error(), row.want)) {
+				t.Fatalf("the comparison answers %v, want %q", err, row.want)
+			}
+		})
+	}
+	t.Run("two records of one run", func(t *testing.T) {
+		held := complete()
+		var records []audit.ReportRecord
+		for _, run := range held {
+			for _, record := range run {
+				records = append(records, *record)
+			}
+		}
+		records = append(records, *held[first][untagged])
+		if err := audit.CompareReports(manifest, list, release, records); err == nil || !strings.Contains(err.Error(), first+" untagged: the run left 2 records") {
+			t.Fatalf("the comparison answers %v", err)
+		}
+	})
+	t.Run("records read back from a target's test outputs", func(t *testing.T) { storedRecordsReadBack(t, complete()[first]) })
+	t.Run("a build's manifest binds its inputs and its files", buildManifestBindsFiles)
+}
+
+// storedRecordsReadBack writes records, a run's in each build, as two targets do, and reads them from
+// a directory of test outputs, whose link it follows, and from the archive that Bazel can make of one.
+func storedRecordsReadBack(t *testing.T, records map[build]*audit.ReportRecord) {
+	outputs := t.TempDir()
+	for _, b := range builds {
+		dir := filepath.Join(outputs, string(b))
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := audit.WriteRecord(dir, *records[b]); err != nil {
+			t.Fatal(err)
+		}
+		if err := audit.WriteRecord(dir, *records[b]); err == nil {
+			t.Errorf("a second record of the %s run replaced the first", b)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(outputs, "services-start.jsonl"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "testlogs")
+	if err := os.Symlink(outputs, link); err != nil {
+		t.Fatal(err)
+	}
+	archived := t.TempDir()
+	file, err := os.Create(filepath.Join(archived, "outputs.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := zip.NewWriter(file)
+	if err := archive.AddFS(os.DirFS(outputs)); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{link, archived} {
+		read, err := audit.ReadRecords(dir)
+		if err != nil || len(read) != len(builds) {
+			t.Fatalf("read %d records of %s: %v", len(read), dir, err)
+		}
+		for _, record := range read {
+			want := *records[record.Report.Build]
+			want.Version = audit.RecordVersion
+			if !reflect.DeepEqual(record, want) {
+				t.Errorf("read %+v, want %+v", record, want)
+			}
+		}
+	}
+	if _, err := audit.ReadRecords(t.TempDir()); err == nil {
+		t.Error("a directory of no record gave no error")
+	}
+	if err := os.WriteFile(filepath.Join(outputs, "cut.storeaudit.json"), []byte(`{"version":"storeaudit-record-v1","run":{`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := audit.ReadRecords(outputs); err == nil {
+		t.Error("a record cut short gave no error")
+	}
+}
+
+// buildManifestBindsFiles holds a manifest to the files it names: a binary's identity is of its bytes,
+// root and build, a changed input changes the pre-link identity, and the index and the generated map
+// must be those of the build.
+func buildManifestBindsFiles(t *testing.T) {
+	const root = "github.com/sjawhar/envoy/cmd/listener"
+	dir := t.TempDir()
+	put := func(name string, data []byte) (string, string) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path, fmt.Sprintf("%x", sha256.Sum256(data))
+	}
+	encode := func(value any) []byte {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	generated := storesites.GeneratedMap{Version: storesites.GeneratedMapVersion, Root: root,
+		Origins: []storesites.GeneratedOrigin{{ID: "o2", Reason: "no direct recover"}, {ID: "o1", Relay: true, Reason: "an interface's method"}}}
+	index, indexDigest := put("index.json", []byte("the index"))
+	original, originalDigest := put("listener_audited", []byte("the untagged binary"))
+	tagged, taggedDigest := put("listener_storeaudit", []byte("the storeaudit binary"))
+	inputs := storedInputs()
+	inputs.IndexSHA256 = indexDigest
+	for i := range inputs.Roots {
+		if inputs.Roots[i].Root == root {
+			inputs.Roots[i].MapInputSHA256 = fmt.Sprintf("%x", sha256.Sum256(encode(generated)))
+		}
+	}
+	manifest := storedManifest(t, inputs)
+	generated.Prelink = manifest.Prelink
+	mapped, mapDigest := put("map.json", encode(generated))
+	for i := range manifest.Roots {
+		if manifest.Roots[i].Root == root {
+			manifest.Roots[i] = audit.BuildRoot{Root: root, MapSHA256: mapDigest, OriginalSHA256: originalDigest, TaggedSHA256: taggedDigest, HasRelay: true,
+				Origins: []audit.RelayDecision{{Origin: "o1", Relay: true, Reason: "an interface's method"}, {Origin: "o2", Reason: "no direct recover"}}}
+		}
+	}
+	path := filepath.Join(dir, "manifest.json")
+	if err := audit.WriteBuildManifest(path, manifest); err != nil {
+		t.Fatal(err)
+	}
+	read, err := audit.ReadBuildManifest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := read.VerifyArtifacts(root, index, mapped, original, tagged); err != nil {
+		t.Fatalf("the build's own files are refused: %v", err)
+	}
+	identity, err := read.Identity(root, storeaudit, tagged)
+	if err != nil || identity.BinarySHA256 != taggedDigest || identity.Root != root {
+		t.Fatalf("the storeaudit binary is %+v (%v)", identity, err)
+	}
+	if err := manifest.VerifyIdentity(identity, storeaudit); err != nil {
+		t.Errorf("the manifest as written refuses an identity of it as read: %v", err)
+	}
+	if err := read.VerifyIdentity(identity, untagged); err == nil {
+		t.Error("the storeaudit binary's identity passes as the untagged build's")
+	}
+	for _, row := range []struct {
+		name, root, path string
+		build            build
+	}{
+		{"the storeaudit binary as the untagged build", root, tagged, untagged},
+		{"the listener as Dispatch", "github.com/sjawhar/envoy/cmd/dispatch", tagged, storeaudit},
+		{"a root the manifest does not hold", "github.com/sjawhar/envoy/cmd/mcp", tagged, storeaudit},
+		{"a binary that is not there", root, filepath.Join(dir, "absent"), storeaudit},
+	} {
+		if identity, err := read.Identity(row.root, row.build, row.path); err == nil {
+			t.Errorf("%s has the identity %+v", row.name, identity)
+		}
+	}
+	changed, _ := put("changed", []byte("other bytes"))
+	unbound := generated
+	unbound.Prelink = strings.Repeat("0", 64)
+	stale, _ := put("stale.json", encode(unbound))
+	for _, row := range []struct {
+		name  string
+		files [4]string
+	}{
+		{"another index", [4]string{changed, mapped, original, tagged}},
+		{"a map of another build", [4]string{index, stale, original, tagged}},
+		{"another untagged binary", [4]string{index, mapped, changed, tagged}},
+		{"the binaries exchanged", [4]string{index, mapped, tagged, original}},
+	} {
+		if err := read.VerifyArtifacts(root, row.files[0], row.files[1], row.files[2], row.files[3]); err == nil {
+			t.Errorf("%s passes as the build's own", row.name)
+		}
+	}
+	for _, row := range []struct {
+		name   string
+		change func(*audit.BuildManifest)
+	}{
+		{"a source", func(m *audit.BuildManifest) { m.Inputs.Sources[0].SHA256 = strings.Repeat("e", 64) }},
+		{"the source inventory", func(m *audit.BuildManifest) { m.Inputs.Inventory[0].SHA256 = strings.Repeat("e", 64) }},
+		{"the SDK", func(m *audit.BuildManifest) { m.Inputs.SDK.Files[0].SHA256 = strings.Repeat("e", 64) }},
+		{"the SDK's version", func(m *audit.BuildManifest) { m.Inputs.SDK.Version = "go1.27.4" }},
+		{"the transform", func(m *audit.BuildManifest) { m.Inputs.Tools[0].SHA256 = strings.Repeat("e", 64) }},
+		{"a root's map", func(m *audit.BuildManifest) { m.Inputs.Roots[1].MapInputSHA256 = strings.Repeat("e", 64) }},
+		{"a link option", func(m *audit.BuildManifest) {
+			m.Inputs.Roots[1].Tagged.XDefs = map[string]string{"runtime.godebugDefault": "panicnil=1"}
+		}},
+		{"a toolchain's link option", func(m *audit.BuildManifest) {
+			m.Inputs.Roots[1].Original.ToolchainGCLinkopts = []string{"-X=runtime.godebugDefault=panicnil=1"}
+		}},
+		{"an undeclared list of link options", func(m *audit.BuildManifest) { m.Inputs.Roots[1].Tagged.GCLinkopts = nil }},
+		{"a relay decision apart from the whole", func(m *audit.BuildManifest) { m.Roots[1].HasRelay = false }},
+		{"a root with no finished binary", func(m *audit.BuildManifest) { m.Roots[1].TaggedSHA256 = "" }},
+	} {
+		m, err := audit.ReadBuildManifest(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.change(m)
+		if err := m.Validate(); err == nil {
+			t.Errorf("a manifest with %s changed is valid", row.name)
+		}
+	}
 }
 
 // errorsOf is a test whose Error and Errorf calls are kept rather than reported, so a check can

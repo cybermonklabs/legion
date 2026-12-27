@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "go_analysis_test", "go_library", "go_tagged_test")
 
 # gazelle:build_tags storeaudit
+# gazelle:resolve go github.com/sjawhar/envoy/internal/lint/storesites/testdata/fixtureregister //packages/envoy/internal/lint/storesites/testdata/fixtureregister
 
 go_library(
     name = "storesites",
@@ -10,9 +11,6 @@ go_library(
         "fold.go",
         "index.go",
         "interfaces.go",
-        "ssa.go",
-        "ssa_flow.go",
-        "ssa_values.go",
         "storesites.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/lint/storesites",
@@ -24,7 +22,6 @@ go_library(
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/storesites",
         "@org_golang_x_tools//go/analysis",
-        "@org_golang_x_tools//go/ssa",
         "@org_golang_x_tools//go/types/typeutil",
     ],
 )
@@ -34,10 +31,13 @@ go_analysis_test(
     size = "small",
     srcs = [
         "callback_index_test.go",
+        "descriptors_test.go",
         "execution_index_test.go",
         "flow_semantics_test.go",
         "folded_object_storeaudit_test.go",
+        "generated_fixture_storeaudit_test.go",
         "index_test.go",
+        "native_wait_storeaudit_test.go",
         "object_causal_storeaudit_test.go",
         "request_boundary_storeaudit_test.go",
         "storesites_test.go",
@@ -49,11 +49,9 @@ go_analysis_test(
     ],  # keep
     embed = [":storesites"],
     deps = [
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/lint/internal/linttest",
-        "//packages/envoy/internal/lint/storesites/testdata/objectcausal",
-        "//packages/envoy/internal/lint/storesites/testdata/objectfolded",
-        "//packages/envoy/internal/lint/storesites/testdata/requestboundary",
+        "//packages/envoy/internal/lint/storesites/testdata/fixtureregister",
+        "//packages/envoy/internal/siterecord",
         "//packages/envoy/internal/storeaudit",
         "//packages/envoy/internal/storesites",
         "//packages/envoy/internal/testnats",
@@ -61,16 +59,21 @@ go_analysis_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/analysis/analysistest",
-        "@org_golang_x_tools//go/analysis/checker",
-        "@org_golang_x_tools//go/packages",
     ],
 )
 
+# The storeaudit tests run executables that Bazel built from generated sources, and hold them to the
+# sources they were generated from.
 # keep
 go_tagged_test(
     name = "storesites_storeaudit_test",
     of = "storesites_test",
+    data = [
+        "//packages/envoy/internal/storeaudit:fixture_source_files",
+        "//packages/envoy/internal/storeaudit:store_site_fixture_catalog",
+    ],
     deadline = 60,
+    env = {"ENVOY_STOREAUDIT_FIXTURES": "$(rlocationpath //packages/envoy/internal/storeaudit:store_site_fixture_catalog)"},
     tag = "storeaudit",
     tools = ["go"],
 )

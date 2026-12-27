@@ -1,0 +1,15 @@
+# gazelle:ignore
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "rawparked",
+    testonly = True,
+    srcs = ["calls.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/storesites/testdata/storeauditfixture/rawparked",
+    visibility = ["//packages/envoy/internal/lint/storesites:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/siterecord",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

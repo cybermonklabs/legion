@@ -1,5 +1,13 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//packages/envoy/internal/storeaudit:generated.bzl", "generated_library")  # keep
 load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
+
+# keep
+filegroup(
+    name = "storeaudit_build_files",
+    srcs = ["BUILD.bazel"],
+    visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
+)
 
 # gazelle:build_tags envoy_observation_test
 # gazelle:build_tags natslive
@@ -194,12 +202,30 @@ go_binary(
     ],
 )
 
-# listener_audited with the storeaudit tag, whose hooks record the site of each stream request
-# (internal/siterecord): the store audit runs it only to record sites.
+# keep
+go_binary(
+    name = "listener_storeaudit_source",
+    embed = [":listener_lib"],
+    gotags = ["storeaudit"],
+    pure = "on",
+    race = "off",
+    tags = ["manual"],
+    visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
+    x_defs = {"github.com/sjawhar/envoy/internal/siterecord.Root": "github.com/sjawhar/envoy/cmd/listener"},
+)
+
+# keep
+generated_library(
+    name = "listener_storeaudit_generated",
+    generation = "//packages/envoy/internal/storeaudit:store_site_generation",
+    library = ":listener_lib",
+    tags = ["manual"],
+)
+
 # keep
 go_binary(
     name = "listener_storeaudit",
-    embed = [":listener_lib"],
+    embed = [":listener_storeaudit_generated"],
     gotags = ["storeaudit"],
     pure = "on",
     race = "off",
@@ -207,6 +233,7 @@ go_binary(
         "//packages/envoy:__pkg__",
         "//packages/envoy/internal/storeaudit:__pkg__",
     ],
+    x_defs = {"github.com/sjawhar/envoy/internal/siterecord.Root": "github.com/sjawhar/envoy/cmd/listener"},
 )
 
 # keep

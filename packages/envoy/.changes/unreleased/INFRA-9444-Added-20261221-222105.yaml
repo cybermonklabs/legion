@@ -28,20 +28,25 @@ body: |-
   The store audit matches each observed request to one server-confirmed record on its source
   connection, rejects serving processes that exit early, and observes retried missing-store opens.
   Its derived source index uses the analyzer's typed call allocation and register matching.
-  Go SSA preserves callable aliases, constrained callbacks, closure captures, deferred effects and
-  control-dependent invocation paths. Imported returned callables keep their owning keys, and both
-  binary roots retain their concrete interface paths without mixing witnesses. Attribution uses
-  one connected execution of a confirmed request and rejects indistinguishable sibling calls,
-  replaced callbacks and unused callbacks. Typed raw transports load without inventing confirmation;
-  existing Raw observations follow their subjects through message publication callbacks.
+  A declared tagged-source transform delegates callable transport and control flow to Go, preserving
+  saved copies, captured receivers, returned and deferred callables, generic calls and child ancestry.
+  Connected generated applications distinguish same-line sibling requests without changing public
+  keys; unused or replaced callbacks and missing or mismatched evidence give no credit.
+  Raw observations require a separate actual-native publication with the same connection and subject,
+  bound to the innermost live attempt without borrowing a sibling or outer attempt.
   Repeated object reads retain independent receiver and linked-target keys through helpers,
   including same-bucket links, their observed verbs and native operations.
   Requests sent by a caller's trace observer retain their nested ancestry but prove only their own
   native invocation, not the outer request.
-  One cached Bazel action runs the generator from its staged source with the selected SDK and
-  offline module proxy. The audit requires that declared input and prebuilt binaries; missing or
-  mismatched inputs fail rather than accepting an external direct-Go index or syntax-only keys.
-  The real object-link fixture loads declared offline module inputs with an empty module cache.
+  One cached Bazel action generates tagged sources and maps from declared original sources with the
+  selected SDK and offline module proxy; rules_go compiles those generated sources.
+  A final manifest binds original source inventories, dependency/workspace selection, SDK, generator,
+  link options, maps and both finished binaries; only tagged builds embed its pre-link input identity.
+  Missing, stale, cross-root or mismatched artifacts fail without a direct-Go or static fallback.
+  Recovery relays preserve non-nil panics; after a legacy nil panic occurs, a relay that recovers nil
+  records `legacy_nil_panic` and exits nonzero, invalidating that run rather than inventing evidence.
+  Stored reports and justified skips retain their manifest, root, pre-link and binary identities.
+  A process-free comparator checks complete paired runs, observation windows and operation sets.
 time: 2026-12-21T22:21:05Z
 custom:
     Issue: INFRA-9444

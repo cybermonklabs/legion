@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "indexgen",
     srcs = [
+        "generate.go",
         "main.go",
         "produce.go",
     ],
@@ -11,6 +12,9 @@ go_library(
     visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
     deps = [
         "//packages/envoy/internal/lint/storesites",
+        "//packages/envoy/internal/lint/storesites/testdata/fixtureregister",
+        "//packages/envoy/internal/storeaudit",
+        "//packages/envoy/internal/storeaudit/instrument",
         "//packages/envoy/internal/storesites",
         "@org_golang_x_mod//modfile",
         "@org_golang_x_tools//go/analysis",
@@ -22,10 +26,15 @@ go_library(
 go_test(
     name = "indexgen_test",
     size = "small",
-    srcs = ["produce_test.go"],
+    srcs = [
+        "generate_test.go",
+        "produce_test.go",
+    ],
     embed = [":indexgen"],
     deps = [
         "//packages/envoy/internal/lint/storesites",
+        "//packages/envoy/internal/storeaudit",
+        "//packages/envoy/internal/storeaudit/instrument",
         "//packages/envoy/internal/storesites",
     ],
 )

@@ -135,23 +135,33 @@ The three share one module, which pins their dependency versions, and one image;
   Concrete helper-to-interface uses retain the interface method's source location across package facts, including unexported interfaces, instantiated generic implementations and constrained generic bindings, so wiring in another package cannot hide a store helper from the register.
   A listed interface helper passed on as another interface keeps its parameter, naming form and verbs, so the second interface needs an entry too; sharing a listed interface's method shape alone creates no such obligation.
 
-- The analyzer derives the audit's source-origin-to-register-key index from the same typed discovery and matching that judge the register.
-  The pinned Go SSA front end owns language evaluation; a package-local provenance and effect analysis retains callable identities, captured cells and control-dependent alternatives across package facts.
-  Package facts own lowered definitions once; exported function facts reference their entries, so imported callable execution keeps its owning source without copying every transitive body per export.
-  Runtime witnesses retain their binary root through composition, because the two binaries can wire different concrete implementations of one shared interface.
-  Analysis-local activation links keep one caller's known arguments from selecting another invocation's unspecialized path; these links add no runtime marker.
-  Unknown effects remain uncertainty rather than restoring an earlier binding.
-  The audit requires a connected typed application path within one confirmed native request before crediting helper-level obligations; indistinguishable competing alternatives fail without credit.
-  Separate source call expressions remain competing applications even when runtime frames report the same line; one request cannot credit their sibling ordinals.
-  An abstract interface edge accepts only concrete implementations established by typed bindings, with each intervening application frame explained by the same connected path.
-  A typed raw transport target is valid discovery data but proves no confirmation; an existing Raw observation earns a witness only when its subject flows to a typed publication.
-  Independent object receiver and linked-target obligations retain native operation, API, role and verb through helper facts and runtime selection, including links back into a constant receiver's bucket.
-  One cached Bazel action runs the generator from its staged exact-source tree with the selected Go SDK and offline module proxy.
-  The audit reads that declared build input with prebuilt binaries and refuses a missing or mismatched index instead of accepting an external direct-Go index or reconstructing keys from syntax.
-  The `ci` job runs the code rule, the audit's tests that run no process and nine of its targets that run one, for each process its untagged run under its production settings on the first hub, on the empty hub and on a hub that lacks one bucket; every other target that runs a process is `manual`, each that records sites and the one that holds Dispatch's run without the added settings to its run with them among them, so a green `ci` is not the whole audit.
-  The audit judges writes from untagged processes independently of its tagged recorder, which confirms requests by their replies or a write-error-free round trip on the same physical connection and matches each server observation once.
-  Only `internal/bus` calls the recorder's hooks (`internal/siterecord`): an audited process makes each JetStream handle it sends stream requests on through a bus function (`bus.RecordedJetStream`), a goroutine that sends a stream request for its caller runs through bus so it carries the caller's call, and bus's `Close`, `Drain` and `CloseConnection` fence the connection's open requests, so the recorder sees each `$JS.API.STREAM.` request an audited process sends, the only subjects it follows.
-  Nested trace-observer requests retain caller ancestry, but confirm only their own native invocation, not the caller's outer request.
+- The analyzer derives the audit's original-source index and helper relations from the same typed discovery and matching that judge the register.
+  Public keys retain their original enclosing function and source-order ordinal.
+  One original occurrence/store/role owns its public key even when it reaches both native APIs; each API/call/verb alternative retains separate evidence restrictions under that key.
+  Each binary root retains its own typed interface wiring.
+  The declared build judges both original source selections with that discovery before transforming the tagged selection; the ordinary code rule continues to judge no-tag sources.
+  A declared build action uses the selected stock Go SDK and offline module proxy to generate tagged module sources, a root-specific map and a canonical pre-link input identity.
+  rules_go compiles the generated package sources; untagged binaries compile the original sources.
+  A final manifest binds source inventories and bytes, workspace and dependency selection, SDK, generator, link options, maps and both finished binaries.
+  Only tagged binaries embed the pre-link identity; the manifest is written after linking to avoid a hash cycle.
+  Missing, stale, cross-root or mismatched artifacts fail attribution without a direct-Go or static-execution fallback.
+
+- Generated callable values retain their evaluated receiver and original type; Go executes aliases, captures, replacement, returns, generic calls, deferred calls and child launches.
+  Connected applications and complete ordered logical stack segments prove each confirmed request's own executed path.
+  A generated position distinguishes same-line sibling expressions but is not a public key; missing or conflicting application evidence gives no affected credit.
+  Native API, operation, verb and independent object receiver/link evidence remain required, including links back into the receiver's bucket.
+  A Raw observation is not publication proof: a generated adapter snapshots the actual native connection and subject, and binds one publication to the innermost connected attempt without an outward fallback.
+  A publication promoted through hidden fields uses its typed field path and exact native endpoint; interface dispatch uses exact runtime type registrations, never a printed type name.
+  Recovery-capable or unknown callable values use a relay that preserves non-nil panic recovery.
+  After a legacy nil panic has occurred, a relay whose recover returns nil writes `legacy_nil_panic` and exits nonzero; the audit rejects that run.
+  Untagged binaries and tagged binaries without a relay have no such boundary.
+
+- The audit judges writes from untagged processes independently of its tagged recorder, which confirms requests by their replies or a write-error-free round trip on the same physical connection and matches each server observation once.
+  Bus hooks retain transport, request and socket-fence evidence; generated tagged module code adds origin, application and actual-publication evidence.
+  Nested observer requests and adopted children retain causal ancestry, never another request's physical identity or native proof.
+  Stored reports and justified skips bind to the manifest and their own finished binary, and a process-free comparator checks complete paired inventories, settings, grants, observation windows and run-wide operation sets.
+  The `ci` job runs the code rule, generated fixture proofs, the audit's tests that run no process and nine untagged per-merge process runs.
+  Other process runs carry `manual`, so those fast runs alone are not the whole audit.
   A store that a later release adds to such a process is opened after the process is ready, so a release whose row the topology Job has not applied yet still serves and waits for that store.
   A wait of a ready process for a store that is no copied bucket writes the line that names the store again at least every minute, or at each pass where the wait's own period is longer (`clock.Repeat`), since an alert finds a store that stays missing by that line.
 

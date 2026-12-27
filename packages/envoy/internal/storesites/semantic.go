@@ -14,69 +14,6 @@ type Source struct {
 	Origin   Origin `json:"origin"`
 }
 
-// Invocation identifies a typed call site on a runtime execution path.
-type Invocation struct {
-	Package  string `json:"package"`
-	Function string `json:"function"`
-	Path     string `json:"path"`
-	Line     int    `json:"line"`
-	Column   int    `json:"column,omitempty"`
-	EndLine  int    `json:"end_line"`
-}
-
-// Boolean retains a constant or the source cell that controls a callable alternative.
-type Boolean struct {
-	Package    string `json:"package,omitempty"`
-	Function   string `json:"function,omitempty"`
-	Origin     Origin `json:"origin"`
-	Parameter  int    `json:"parameter"`
-	Known      bool   `json:"known,omitempty"`
-	Value      bool   `json:"value,omitempty"`
-	Negated    bool   `json:"negated,omitempty"`
-	Evaluation string `json:"evaluation,omitempty"`
-}
-
-// Guard is one condition on a reaching callable alternative.
-type Guard struct {
-	Boolean Boolean `json:"boolean"`
-	Value   bool    `json:"value"`
-}
-
-// BooleanArgument binds a callee's boolean parameter to its reaching actual value.
-type BooleanArgument struct {
-	Parameter int     `json:"parameter"`
-	Boolean   Boolean `json:"boolean"`
-}
-
-// Call retains a typed target, its analysis-local activation links and boolean actuals for runtime path substitution.
-type Call struct {
-	Root            string            `json:"root,omitempty"`
-	Context         string            `json:"context,omitempty"`
-	TargetContext   string            `json:"target_context,omitempty"`
-	At              Invocation        `json:"at"`
-	Package         string            `json:"package"`
-	Function        string            `json:"function"`
-	TargetOrigin    Origin            `json:"target_origin,omitempty"`
-	Arguments       []BooleanArgument `json:"arguments,omitempty"`
-	Guards          []Guard           `json:"guards,omitempty"`
-	Implementations []Source          `json:"implementations,omitempty"`
-}
-
-// Location is a correlated runtime call span and its connected inner-to-outer call edges.
-type Location struct {
-	Root      string  `json:"root,omitempty"`
-	Path      string  `json:"path"`
-	Line      int     `json:"line"`
-	EndLine   int     `json:"end_line"`
-	Edges     []Call  `json:"edges,omitempty"`
-	Guards    []Guard `json:"guards,omitempty"`
-	Package   string  `json:"package,omitempty"`
-	Function  string  `json:"function,omitempty"`
-	Binding   *Source `json:"binding,omitempty"`
-	Target    *Source `json:"target,omitempty"`
-	Uncertain bool    `json:"uncertain,omitempty"`
-}
-
 // Role distinguishes the receiver metadata read from a server-selected linked target.
 type Role string
 
@@ -89,17 +26,14 @@ const (
 
 // Obligation is one typed discovery, before or after ordinal allocation.
 type Obligation struct {
-	Function    string
-	Call        string
-	Store       string
-	Folded      bool
-	Ordinal     int
-	Verbs       []Verb
-	Role        Role
-	NativeAPI   string
-	NativeCalls []string
-	Origin      Origin
-	Runtime     []Location
+	Function string
+	Call     string
+	Store    string
+	Folded   bool
+	Ordinal  int
+	Verbs    []Verb
+	Role     Role
+	Origin   Origin
 }
 
 // Allocate assigns source-order ordinals before concrete-store matching.

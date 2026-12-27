@@ -12,26 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	audit "github.com/sjawhar/envoy/internal/storeaudit"
 	"github.com/sjawhar/envoy/internal/storesites"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// retryProgress is what a start that lacks its store showed of the retries after its naming line:
-// the outbox's attempts of the driven event (EventID), or the relay's reads of the copy reference
-// at a stream sequence of the notification stream (StreamSeq).
-type retryProgress struct {
-	EventID   int64  `json:"event_id,omitempty"`
-	StreamSeq int64  `json:"reference_stream_seq,omitempty"`
-	Initial   int    `json:"initial_attempts"`
-	Final     int    `json:"final_attempts"`
-	Failures  int    `json:"missing_store_retries"`
-	NamedAt   string `json:"naming_line_at"`
-	Ordinals  []int  `json:"retry_attempt_ordinals"`
-}
-
-func (p retryProgress) complete() bool {
-	return (p.EventID != 0 || p.StreamSeq != 0) && p.Initial > 0 && p.Final >= p.Initial+2 && p.Failures >= 2
-}
 
 // retryWindow is how long after its naming attempt, attempt number initial, the driven event's
 // next two retries are due at the latest: the outbox's delays after that attempt and after the next
@@ -54,13 +38,13 @@ type eventAttempt struct {
 	at     time.Time
 }
 
-// count sets p from the driven event's attempts and the times of the lines that name the missing
-// store. The naming attempt (Initial) is the first attempt at or after the first naming line, and each
-// later attempt with a naming line of its own, after the attempt before it and no later than it,
-// retried the store (Failures). An attempt's persisted failure is not read: Dispatch persists the
+// countRetries sets p from the driven event's attempts and the times of the lines that name the
+// missing store. The naming attempt (Initial) is the first attempt at or after the first naming line,
+// and each later attempt with a naming line of its own, after the attempt before it and no later than
+// it, retried the store (Failures). An attempt's persisted failure is not read: Dispatch persists the
 // delivery's last error, such as the relay's, while its read of the store names it in a line of its
 // own.
-func (p *retryProgress) count(attempts []eventAttempt, named []time.Time) {
+func countRetries(p *audit.RetryProgress, attempts []eventAttempt, named []time.Time) {
 	p.Initial, p.Failures, p.Ordinals = 0, 0, nil
 	if len(named) == 0 {
 		return
@@ -141,7 +125,7 @@ func (o *retryObserver) track(t testing.TB, issue string) {
 // on the database's clock, and retryMargin: a restart names the store only at that attempt, which
 // the first start's attempts may have put past the window. After it, it is when the next two retries
 // after the naming attempt are due at the latest (retryWindow), which a restart inherits.
-func (o *retryObserver) holdUntil(t testing.TB, proof []retryProgress, namedAt time.Time) (time.Time, bool) {
+func (o *retryObserver) holdUntil(t testing.TB, proof []audit.RetryProgress, namedAt time.Time) (time.Time, bool) {
 	t.Helper()
 	if !namedAt.IsZero() {
 		if len(proof) == 1 && proof[0].Initial > 0 {
@@ -162,18 +146,18 @@ func (o *retryObserver) holdUntil(t testing.TB, proof []retryProgress, namedAt t
 	return due.Add(retryMargin), true
 }
 
-func (o *retryObserver) baseline(t testing.TB, output string) []retryProgress {
+func (o *retryObserver) baseline(t testing.TB, output string) []audit.RetryProgress {
 	t.Helper()
 	namedAt, err := namingMoment(output, o.store, o.names)
 	if err != nil {
 		t.Fatal(err)
 	}
-	proof := retryProgress{EventID: o.eventID, NamedAt: namedAt.Format(time.RFC3339Nano)}
-	return o.read(t, []retryProgress{proof}, output)
+	proof := audit.RetryProgress{EventID: o.eventID, NamedAt: namedAt.Format(time.RFC3339Nano)}
+	return o.read(t, []audit.RetryProgress{proof}, output)
 }
 
 // read counts the retries of the driven event in this start, whose output is output.
-func (o *retryObserver) read(t testing.TB, proof []retryProgress, output string) []retryProgress {
+func (o *retryObserver) read(t testing.TB, proof []audit.RetryProgress, output string) []audit.RetryProgress {
 	t.Helper()
 	if len(proof) != 1 || o.eventID == 0 {
 		return proof
@@ -206,7 +190,7 @@ func (o *retryObserver) read(t testing.TB, proof []retryProgress, output string)
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	p.count(attempts, named)
+	countRetries(p, attempts, named)
 	return proof
 }
 
@@ -270,12 +254,12 @@ func retryDescription(event string) string {
 // relay's.
 type retryWatch interface {
 	beginStart(t testing.TB)
-	baseline(t testing.TB, output string) []retryProgress
-	read(t testing.TB, proof []retryProgress, output string) []retryProgress
+	baseline(t testing.TB, output string) []audit.RetryProgress
+	read(t testing.TB, proof []audit.RetryProgress, output string) []audit.RetryProgress
 	// holdUntil is how long the start must run for the retries the run waits for: before the naming
 	// line (namedAt zero), for the retry that names the store; after it, for the next two retries
 	// after the naming attempt of proof. It answers false where it knows of none.
-	holdUntil(t testing.TB, proof []retryProgress, namedAt time.Time) (time.Time, bool)
+	holdUntil(t testing.TB, proof []audit.RetryProgress, namedAt time.Time) (time.Time, bool)
 	close()
 }
 
@@ -335,14 +319,14 @@ func (o *redeliveryObserver) beginStart(testing.TB) { o.startedAt = time.Now() }
 // holdUntil is, after the naming line, when the relay's next two redeliveries are due at the
 // latest. Before it, it knows no time: the session's consumer, which the rig does not read, holds
 // when the reference comes again.
-func (o *redeliveryObserver) holdUntil(_ testing.TB, proof []retryProgress, namedAt time.Time) (time.Time, bool) {
+func (o *redeliveryObserver) holdUntil(_ testing.TB, proof []audit.RetryProgress, namedAt time.Time) (time.Time, bool) {
 	if namedAt.IsZero() || len(proof) != 1 || proof[0].Initial == 0 {
 		return time.Time{}, false
 	}
 	return namedAt.Add(2*relayRedeliveryMax + retryMargin), true
 }
 
-func (o *redeliveryObserver) baseline(t testing.TB, output string) []retryProgress {
+func (o *redeliveryObserver) baseline(t testing.TB, output string) []audit.RetryProgress {
 	t.Helper()
 	lines, err := relayNamingLines(output, o.names)
 	if err != nil {
@@ -351,10 +335,10 @@ func (o *redeliveryObserver) baseline(t testing.TB, output string) []retryProgre
 	if len(lines) == 0 {
 		t.Fatal("no naming line of the relay with its time and stream sequence")
 	}
-	return o.read(t, []retryProgress{{NamedAt: lines[0].at.Format(time.RFC3339Nano)}}, output)
+	return o.read(t, []audit.RetryProgress{{NamedAt: lines[0].at.Format(time.RFC3339Nano)}}, output)
 }
 
-func (o *redeliveryObserver) read(t testing.TB, proof []retryProgress, output string) []retryProgress {
+func (o *redeliveryObserver) read(t testing.TB, proof []audit.RetryProgress, output string) []audit.RetryProgress {
 	t.Helper()
 	if len(proof) != 1 {
 		return proof
@@ -370,7 +354,7 @@ func (o *redeliveryObserver) read(t testing.TB, proof []retryProgress, output st
 		}
 	}
 	slices.SortFunc(gets, time.Time.Compare)
-	proof[0].countRedeliveries(gets, lines)
+	countRedeliveries(&proof[0], gets, lines)
 	return proof
 }
 
@@ -407,7 +391,7 @@ func relayNamingLines(output string, names func(line string) bool) ([]relayNamin
 // sequence identifies it (StreamSeq); each later GET is a redelivery of that reference, the run's
 // one (ciCopyReference), that read the store again (Failures). A start whose GETs come with no
 // naming line names nothing and counts none.
-func (p *retryProgress) countRedeliveries(gets []time.Time, named []relayNamingLine) {
+func countRedeliveries(p *audit.RetryProgress, gets []time.Time, named []relayNamingLine) {
 	p.StreamSeq, p.Initial, p.Failures, p.Ordinals = 0, 0, 0, nil
 	p.Final = len(gets)
 	if len(named) == 0 {

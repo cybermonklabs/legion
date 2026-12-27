@@ -15,7 +15,7 @@ import (
 )
 
 // IndexVersion identifies the derived semantic index format.
-const IndexVersion = "storesites-semantic-v5"
+const IndexVersion = "storesites-semantic-v6"
 
 // Selection is the production build selection whose untagged sources are judged.
 type Selection struct {
@@ -36,30 +36,30 @@ type Input struct {
 	SHA256 string `json:"sha256"`
 }
 
-// IndexedSite binds one independently allocated obligation to its matched register keys.
+// IndexedSite binds one correlated native alternative to its original occurrence's register keys.
 type IndexedSite struct {
-	Package     string     `json:"package"`
-	Function    string     `json:"function"`
-	Call        string     `json:"call"`
-	Origin      Origin     `json:"origin"`
-	Runtime     []Location `json:"runtime"`
-	Keys        []SiteKey  `json:"keys"`
-	Verbs       []Verb     `json:"verbs"`
-	Role        Role       `json:"role,omitempty"`
-	NativeAPI   string     `json:"native_api,omitempty"`
-	NativeCalls []string   `json:"native_calls,omitempty"`
+	Package     string    `json:"package"`
+	Function    string    `json:"function"`
+	Call        string    `json:"call"`
+	Origin      Origin    `json:"origin"`
+	Keys        []SiteKey `json:"keys"`
+	Verbs       []Verb    `json:"verbs"`
+	Role        Role      `json:"role,omitempty"`
+	NativeAPI   string    `json:"native_api,omitempty"`
+	NativeCalls []string  `json:"native_calls,omitempty"`
 }
 
 // Index is a derived output of the exact-source typed storesites analysis.
 type Index struct {
-	Version   string        `json:"version"`
-	Selection Selection     `json:"selection"`
-	Register  string        `json:"register"`
-	Inputs    []Input       `json:"inputs"`
-	Packages  []string      `json:"packages"`
-	Sites     []IndexedSite `json:"sites"`
-	Workspace []Input       `json:"workspace"`
-	Calls     []Call        `json:"calls,omitempty"`
+	Version   string           `json:"version"`
+	Selection Selection        `json:"selection"`
+	Register  string           `json:"register"`
+	Inputs    []Input          `json:"inputs"`
+	Packages  []string         `json:"packages"`
+	Sites     []IndexedSite    `json:"sites"`
+	Workspace []Input          `json:"workspace"`
+	Entries   []HelperEntry    `json:"entries"`
+	Roots     []RootDescriptor `json:"roots"`
 }
 
 func digest(data []byte) string {

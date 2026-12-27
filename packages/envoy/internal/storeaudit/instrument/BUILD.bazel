@@ -1,0 +1,42 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "instrument",
+    srcs = [
+        "adapters.go",
+        "callables.go",
+        "edit.go",
+        "instrument.go",
+        "launch.go",
+        "load.go",
+        "operands.go",
+        "output.go",
+        "promotions.go",
+        "publication.go",
+        "reach.go",
+        "recovery.go",
+        "rewrite.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/storeaudit/instrument",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/storesites",
+        "//packages/envoy/internal/storesites",
+        "@org_golang_x_tools//go/packages",
+        "@org_golang_x_tools//go/types/typeutil",
+    ],
+)
+
+go_test(
+    name = "instrument_test",
+    size = "small",
+    srcs = [
+        "lowering_test.go",
+        "recovery_test.go",
+    ],
+    embed = [":instrument"],
+    deps = [
+        "//packages/envoy/internal/storesites",
+        "@org_golang_x_tools//go/packages",
+    ],
+)

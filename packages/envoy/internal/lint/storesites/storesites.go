@@ -45,22 +45,22 @@
 // its census: the facts analyzer (storesitecalls) exports, for each package of the module, the
 // sites, the helpers an interface hides and the functions the run's build leaves out, of the
 // package and of each package its non-test files import, directly or through another; and an
-// object fact for each exported helper, string builder and retained execution entry. Lowered
-// execution definitions belong once to their lowering package; imported entries resolve them
-// through the package closure. Runtime contributions retain their owning source until root
-// assembly attaches them to obligations. The rule is judged in the passes of
-// cmd/listener and cmd/dispatch over the packages their non-test files reach, so a package only a
-// test imports is outside it, and a package is held from the change at which a binary first
-// imports it. It reports, at the call, each site the register does not list, with the entry to
-// add, each whose verbs differ from the entry's, and each whose store folds to no constant that
-// the register lists under no store; at the interface's method, a helper an interface method
-// reaches that the register's helpers do not name; and at the root's package clause, each entry
-// of a package in the closure that no call matches. It never reads a line number.
+// object fact for each exported helper and string builder. For the audit's index it also carries
+// each helper's request relations with the expressions that make them, and the types wired to
+// interfaces. The rule is judged in the passes of cmd/listener and cmd/dispatch over the packages
+// their non-test files reach, so a package only a test imports is outside it, and a package is held
+// from the change at which a binary first imports it. It reports, at the call, each site the
+// register does not list, with the entry to add, each whose verbs differ from the entry's, and each
+// whose store folds to no constant that the register lists under no store; at the interface's
+// method, a helper an interface method reaches that the register's helpers do not name; and at the
+// root's package clause, each entry of a package in the closure that no call matches. It never reads
+// a line number.
 //
-// It judges only the files a build with no tag selects, so each tag set's run of
-// //packages/envoy:code_rules_vet sees the same closure: a file only a tag compiles holds no site,
-// and an entry whose function a file the run leaves out declares is not stale. It skips the
-// recorder's package by its path: no call of it is a site, and no entry may name it.
+// Analyzer and IndexAnalyzer judge only the files a build with no tag selects, so each tag set's
+// run of //packages/envoy:code_rules_vet sees the same closure: a file only a tag compiles holds no
+// site, and an entry whose function a file the run leaves out declares is not stale.
+// SelectedOriginalIndexAnalyzer instead judges the caller's selected original non-test files.
+// All skip the recorder's package by its path: no call of it is a site, and no entry may name it.
 package storesites
 
 import (
@@ -116,10 +116,14 @@ func registered() *analysis.Analyzer {
 
 // newAnalyzer is the rule over list, judged in the passes of roots.
 func newAnalyzer(list register.List, roots []string) *analysis.Analyzer {
+	return newAnalyzerForSources(list, roots, false)
+}
+
+func newAnalyzerForSources(list register.List, roots []string, selectedOriginals bool) *analysis.Analyzer {
 	calls := &analysis.Analyzer{
 		Name:       "storesitecalls",
 		Doc:        "finds the calls of each package of the module that send a $JS.API.STREAM. request, and the helpers that pass a store on, for the storesites rule; it holds no rule and reports nothing",
-		Run:        func(pass *analysis.Pass) (any, error) { return summarise(pass, list), nil },
+		Run:        func(pass *analysis.Pass) (any, error) { return summarise(pass, list, selectedOriginals), nil },
 		FactTypes:  []analysis.Fact{new(census), new(funcFact)},
 		ResultType: reflect.TypeFor[*census](),
 	}
@@ -149,17 +153,12 @@ func (*census) AFact() {}
 type Package struct {
 	Path             string
 	Sites            []Site
-	Calls            []register.Call
+	Entries          []register.HelperEntry
 	Hidden           []Hidden
 	Unclassified     []Unclassified
 	InterfaceMethods []methodSite
-	Implementations  []executionImplementation
-	ExecutionMethods []register.Source
-	Execution        []executionFunction
-	Contributions    []executionContribution
-	// Unseen is each function a file the run leaves out declares, where a build with no tag
-	// selects the file.
-	Unseen []string
+	Bindings         []typeBinding
+	Unseen           []string
 }
 
 // Site is one site of a package, as the register keys it, and where it is.
@@ -169,15 +168,13 @@ type Site struct {
 	Store    string
 	// Folded is false for a site whose store folds to no constant; its Ordinal then counts among
 	// its function's calls of Call that fold to none.
-	Folded      bool
-	Ordinal     int
-	Verbs       []register.Verb
-	Role        register.Role
-	NativeAPI   string
-	NativeCalls []string
-	At          report.Site
-	Origin      register.Origin
-	Runtime     []register.Location
+	Folded  bool
+	Ordinal int
+	Verbs   []register.Verb
+	Role    register.Role
+	Natives []nativeRequests
+	At      report.Site
+	Origin  register.Origin
 }
 
 // Hidden is an interface method whose calls the rule cannot follow: its implementation, Through,
@@ -199,30 +196,22 @@ type Unclassified struct {
 	At       report.Site
 }
 
-type executionContribution struct {
-	Source    register.Source
-	Locations []register.Location
-}
-
-func summarise(pass *analysis.Pass, list register.List) *census {
+func summarise(pass *analysis.Pass, list register.List, selectedOriginals bool) *census {
 	result := &census{}
 	if !report.InModule(pass.Pkg.Path()) {
 		return result
 	}
-	files := judgedFiles(pass)
+	files := judgedFiles(pass, selectedOriginals)
 	closure := carried(pass, files)
-	own := Package{Path: pass.Pkg.Path(), Unseen: unseen(pass)}
+	own := Package{Path: pass.Pkg.Path(), Unseen: unseen(pass, selectedOriginals)}
 	if pass.Pkg.Path() != recorder {
-		f := newFinder(pass, list, files, closure)
-		own.ExecutionMethods = f.executionMethodSources()
-		own.Implementations = f.executionInterfaceUses(files, closure)
+		f := newFinder(pass, list, files)
+		own.Bindings = f.typeBindings(files)
 		own.Sites, own.Unclassified = f.sites(files)
+		own.Entries = f.helperEntries(files)
 		own.InterfaceMethods = interfaceMethods(pass, files)
 		own.Hidden = f.hidden(files, closure)
 		f.exportFacts()
-		own.Calls = f.callContexts
-		own.Execution = f.executionDefinitions()
-		own.Contributions = f.executionContributions()
 	}
 	closure[own.Path] = own
 	for _, path := range slices.Sorted(maps.Keys(closure)) {
@@ -266,7 +255,7 @@ func carried(pass *analysis.Pass, files []*ast.File) map[string]Package {
 // cannot classify.
 func (f *finder) sites(files []*ast.File) ([]Site, []Unclassified) {
 	var all []found
-	for _, fn := range slices.SortedFunc(maps.Keys(f.decls), func(a, b *types.Func) int { return cmp.Compare(a.Pos(), b.Pos()) }) {
+	for _, fn := range f.functions() {
 		all = append(all, f.summarize(fn).sites...)
 	}
 	for _, file := range files {
@@ -277,10 +266,10 @@ func (f *finder) sites(files []*ast.File) ([]Site, []Unclassified) {
 			}
 		}
 	}
-	locations := f.runtimeLocations(files)
 	slices.SortStableFunc(all, func(a, b found) int { return cmp.Compare(a.pos, b.pos) })
 	var allocated []register.Obligation
 	var positions []report.Site
+	var natives [][]nativeRequests
 	var unclassified []Unclassified
 	for _, found := range all {
 		at, _ := report.SiteOf(f.pass, found.pos)
@@ -292,109 +281,102 @@ func (f *finder) sites(files []*ast.File) ([]Site, []Unclassified) {
 		if !origin.IsValid() {
 			origin = found.pos
 		}
-		source, _ := report.SiteOf(f.pass, origin)
 		positions = append(positions, at)
+		natives = append(natives, found.natives)
 		allocated = append(allocated, register.Obligation{
-			Function: found.function, Call: found.call, Store: found.store, Folded: found.folded, Verbs: found.verbs, Role: found.role, NativeAPI: found.nativeAPI, NativeCalls: found.nativeCalls,
-			Origin: register.Origin{Path: source.Path, Line: source.Line, Column: source.Column}, Runtime: locations[origin],
+			Function: found.function, Call: found.call, Store: found.store, Folded: found.folded, Verbs: found.verbs, Role: found.role,
+			Origin: f.originOf(origin),
 		})
 	}
 	register.Allocate(allocated)
 	sites := make([]Site, len(allocated))
 	for i, site := range allocated {
 		sites[i] = Site{
-			Function: site.Function, Call: site.Call, Store: site.Store, Folded: site.Folded, Ordinal: site.Ordinal, Verbs: site.Verbs, Role: site.Role, NativeAPI: site.NativeAPI, NativeCalls: site.NativeCalls,
-			At: positions[i], Origin: site.Origin, Runtime: site.Runtime,
+			Function: site.Function, Call: site.Call, Store: site.Store, Folded: site.Folded, Ordinal: site.Ordinal, Verbs: site.Verbs, Role: site.Role, Natives: natives[i],
+			At: positions[i], Origin: site.Origin,
 		}
 	}
 	return sites, unclassified
 }
 
+func (f *finder) functions() []*types.Func {
+	return slices.SortedFunc(maps.Keys(f.decls), func(a, b *types.Func) int { return cmp.Compare(a.Pos(), b.Pos()) })
+}
+
 // exportFacts exports the fact of each exported function whose result the rule folds or that is
 // a helper.
 func (f *finder) exportFacts() {
-	for _, fn := range slices.SortedFunc(maps.Keys(f.decls), func(a, b *types.Func) int { return cmp.Compare(a.Pos(), b.Pos()) }) {
+	for _, fn := range f.functions() {
 		if !fn.Exported() {
 			continue
 		}
-		sum := f.summarize(fn)
-		execution := f.execution
-		var fact *executionFact
-		if execution != nil {
-			if id := execution.objects[fn.Origin()]; id != "" {
-				fact = execution.fact(id)
-			}
-		}
-		if len(sum.returns) > 0 || len(sum.entries) > 0 || fact != nil {
-			f.pass.ExportObjectFact(fn, &funcFact{Returns: sum.returns, Entries: sum.entries, Execution: fact})
+		if sum := f.summarize(fn); len(sum.returns) > 0 || len(sum.entries) > 0 {
+			f.pass.ExportObjectFact(fn, &funcFact{Returns: sum.returns, Entries: sum.entries})
 		}
 	}
 }
 
-func (f *finder) executionDefinitions() []executionFunction {
-	var definitions []executionFunction
-	if f.execution == nil {
-		return nil
-	}
-	for _, id := range slices.Sorted(maps.Keys(f.execution.functions)) {
-		if !f.importedExecution[id] {
-			definitions = append(definitions, *f.execution.functions[id])
-		}
-	}
-	return definitions
-}
-
-func (f *finder) executionContributions() []executionContribution {
-	if f.execution == nil {
-		return nil
-	}
-	var contributions []executionContribution
-	for _, source := range slices.SortedFunc(maps.Keys(f.execution.contributions), executionInterfaceSourceCompare) {
-		locations := slices.Clone(f.execution.contributions[source])
-		slices.SortFunc(locations, func(a, b register.Location) int { return strings.Compare(executionKey(a), executionKey(b)) })
-		contributions = append(contributions, executionContribution{Source: source, Locations: locations})
-	}
-	return contributions
-}
-
-func (f *finder) importExecution(e *ssaExecution, entry string) bool {
-	if f.executionImports[entry] == nil {
-		return false
-	}
-	var visit func(string)
-	visit = func(id string) {
-		if _, held := e.functions[id]; held {
-			return
-		}
-		function := f.executionImports[id]
-		if function == nil {
-			return
-		}
-		copy := *function
-		copy.Definitions = slices.Clone(function.Definitions)
-		copy.Blocks = slices.Clone(function.Blocks)
-		for i := range copy.Blocks {
-			copy.Blocks[i].Instructions = slices.Clone(function.Blocks[i].Instructions)
-			copy.Blocks[i].Predecessors = slices.Clone(function.Blocks[i].Predecessors)
-			copy.Blocks[i].Successors = slices.Clone(function.Blocks[i].Successors)
-		}
-		e.functions[id] = &copy
-		f.importedExecution[id] = true
-		for _, definition := range function.Definitions {
-			if definition.Op == "function" {
-				visit(definition.Text)
+func (f *finder) helperEntries(files []*ast.File) []register.HelperEntry {
+	var out []register.HelperEntry
+	for _, fn := range f.functions() {
+		source, function := f.declaration(fn), functionName(f.decls[fn])
+		var own []register.HelperEntry
+		for _, relation := range f.summarize(fn).relations {
+			entry := register.HelperEntry{
+				Source: source, Call: fn.FullName(), Subject: relation.Subject, Template: exportTemplate(relation.Template),
+				Verbs: sortedVerbs(relation.Verbs), Role: relation.Role, NativeAPI: relation.NativeAPI, NativeCalls: relation.NativeCalls,
+			}
+			origin := register.Source{Package: source.Package, Function: function, Origin: f.originOf(relation.pos)}
+			index := slices.IndexFunc(own, func(held register.HelperEntry) bool {
+				held.Origins = nil
+				return reflect.DeepEqual(held, entry)
+			})
+			if index < 0 {
+				entry.Origins = []register.Source{origin}
+				own = append(own, entry)
+			} else if !slices.Contains(own[index].Origins, origin) {
+				own[index].Origins = append(own[index].Origins, origin)
 			}
 		}
-		for _, block := range function.Blocks {
-			for _, instruction := range block.Instructions {
-				if instruction.Op == "closure" {
-					visit(instruction.Text)
-				}
+		out = append(out, own...)
+	}
+	var listed []*types.Func
+	for _, object := range f.pass.TypesInfo.Defs {
+		if fn, ok := object.(*types.Func); ok && f.declaredIn(files, fn.Pos()) {
+			if _, ok := f.helpers[fn.FullName()]; ok {
+				listed = append(listed, fn)
 			}
 		}
 	}
-	visit(entry)
-	return true
+	slices.SortFunc(listed, func(a, b *types.Func) int { return cmp.Compare(a.Pos(), b.Pos()) })
+	for _, fn := range listed {
+		helper := f.helpers[fn.FullName()]
+		out = append(out, register.HelperEntry{
+			Source: f.declaration(fn), Call: helper.Call, Template: exportTemplate(helperTemplate(helper)), Verbs: sortedVerbs(helper.Verbs),
+		})
+	}
+	return out
+}
+
+func helperTemplate(helper register.Helper) template {
+	prefix, path := "", ""
+	switch helper.Names {
+	case register.FormBucket:
+		prefix = "KV_"
+	case register.FormObject:
+		prefix = "OBJ_"
+	case register.FormStreamConfig:
+		path = "Name"
+	case register.FormBucketConfig:
+		prefix, path = "KV_", "Bucket"
+	case register.FormObjectConfig:
+		prefix, path = "OBJ_", "Bucket"
+	}
+	value := template{{Kind: param, Param: helper.Param, Path: path}}
+	if prefix != "" {
+		value = append(template{{Kind: literal, Text: prefix}}, value...)
+	}
+	return value
 }
 
 func (f *finder) hidden(files []*ast.File, closure map[string]Package) []Hidden {
@@ -524,7 +506,13 @@ func helperOfEntries(call string, entries []Entry) *register.Helper {
 		default:
 			continue
 		}
-		return &register.Helper{Call: call, Param: t[0].Param, Names: names, Verbs: entry.Verbs}
+		verbs := entry.Verbs
+		for _, other := range entries {
+			if other.Subject == entry.Subject && templateKey(other.Template) == templateKey(entry.Template) {
+				verbs = mergeVerbs(verbs, other.Verbs)
+			}
+		}
+		return &register.Helper{Call: call, Param: t[0].Param, Names: names, Verbs: verbs}
 	}
 	return nil
 }

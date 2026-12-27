@@ -20,28 +20,21 @@ import (
 // Dispatch's settings table rejects undeclared settings, so each event reads the file variable.
 const sitesVariable = "ENVOY_STOREAUDIT_SITES"
 
-// record is one line of the file, read by the audit (internal/storeaudit's siteRecord). A candidate
-// line is one stream request as the hook saw it: its id, when (Unix nanoseconds, on the machine's
-// wall clock), its callee where a wrapper scoped the call (a nats.go method by its package, the
-// interface that declares it and its name), its exact subject with the verb and the store the
-// subject names (KV_<bucket> for a bucket; none for the stream names or the stream list), the
-// socket's local and remote endpoints, the frames of its callers, outward from the callee's own,
-// and whether the request waited at the rig's gate (gated). A terminal line holds only the id and
-// confirmed or dropped, once for each candidate.
 type record struct {
-	ID         uint64  `json:"id"`
-	Event      string  `json:"event"`
-	Time       int64   `json:"time_unix_nano,omitempty"`
-	Package    string  `json:"package,omitempty"`
-	Type       string  `json:"type,omitempty"`
-	Method     string  `json:"method,omitempty"`
-	Subject    string  `json:"subject,omitempty"`
-	Verb       string  `json:"verb,omitempty"`
-	Store      string  `json:"store,omitempty"`
-	LocalAddr  string  `json:"local_addr,omitempty"`
-	RemoteAddr string  `json:"remote_addr,omitempty"`
-	Frames     []frame `json:"frames,omitempty"`
-	Gated      bool    `json:"gated,omitempty"`
+	ID         uint64    `json:"id"`
+	Event      string    `json:"event"`
+	Time       int64     `json:"time_unix_nano,omitempty"`
+	Package    string    `json:"package,omitempty"`
+	Type       string    `json:"type,omitempty"`
+	Method     string    `json:"method,omitempty"`
+	Subject    string    `json:"subject,omitempty"`
+	Verb       string    `json:"verb,omitempty"`
+	Store      string    `json:"store,omitempty"`
+	LocalAddr  string    `json:"local_addr,omitempty"`
+	RemoteAddr string    `json:"remote_addr,omitempty"`
+	Frames     []frame   `json:"frames,omitempty"`
+	Evidence   *Evidence `json:"evidence,omitempty"`
+	Gated      bool      `json:"gated,omitempty"`
 }
 
 // frame is one caller: its function's full name, its file as the build names it and the line of
@@ -111,52 +104,6 @@ func write(path string, r record) {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "siterecord: record a stream request in %s: %v\n", path, err)
 	}
-}
-
-// Token carries a goroutine's callers, and those it adopted, to a goroutine it starts.
-type Token struct{ callers []uintptr }
-
-var adoptions = struct {
-	sync.Mutex
-	by map[uint64][]uintptr
-}{by: map[uint64][]uintptr{}}
-
-// Spawn takes the callers of its caller, and those its goroutine adopted, for the goroutine its
-// caller starts.
-func Spawn() Token {
-	if os.Getenv(sitesVariable) == "" {
-		return Token{}
-	}
-	return Token{callers: append(callers(1), adopted()...)}
-}
-
-// Adopt makes token's callers follow this goroutine's own in its records, until the func it
-// returns is called.
-func (token Token) Adopt() func() {
-	if len(token.callers) == 0 {
-		return func() {}
-	}
-	id := goroutine()
-	adoptions.Lock()
-	before, held := adoptions.by[id]
-	adoptions.by[id] = token.callers
-	adoptions.Unlock()
-	return func() {
-		adoptions.Lock()
-		defer adoptions.Unlock()
-		if held {
-			adoptions.by[id] = before
-		} else {
-			delete(adoptions.by, id)
-		}
-	}
-}
-
-func adopted() []uintptr {
-	id := goroutine()
-	adoptions.Lock()
-	defer adoptions.Unlock()
-	return adoptions.by[id]
 }
 
 // goroutine is this goroutine's id, which the first line of its stack names: "goroutine 7 [".

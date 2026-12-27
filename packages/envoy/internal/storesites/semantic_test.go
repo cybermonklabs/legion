@@ -58,8 +58,8 @@ func TestMatchingFoldedObjectLinkPreservesDifferentBucketKeys(t *testing.T) {
 			for read := range row.reads {
 				origin := Origin{Path: "reads.go", Line: read + 1, Column: 1}
 				sites = append(sites,
-					Obligation{Function: "read", Call: call, Store: "OBJ_A", Folded: true, Verbs: []Verb{VerbMsgGet}, Role: RoleObjectReceiver, NativeAPI: "github.com/nats-io/nats.go", Origin: origin},
-					Obligation{Function: "read", Call: call, Verbs: []Verb{VerbInfo, VerbMsgGet}, Role: RoleObjectLink, NativeAPI: "github.com/nats-io/nats.go", Origin: origin})
+					Obligation{Function: "read", Call: call, Store: "OBJ_A", Folded: true, Verbs: []Verb{VerbMsgGet}, Role: RoleObjectReceiver, Origin: origin},
+					Obligation{Function: "read", Call: call, Verbs: []Verb{VerbInfo, VerbMsgGet}, Role: RoleObjectLink, Origin: origin})
 			}
 			Allocate(sites)
 			matches, matched, _ := Match(sites, row.entries)

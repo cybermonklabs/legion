@@ -25,25 +25,26 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	audit "github.com/sjawhar/envoy/internal/storeaudit"
 	"github.com/sjawhar/envoy/internal/storesites"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The hubs a run's account holds.
+// The hubs a run's account holds, as the run inventory (audit.Runs) names them.
 const (
-	firstHub   = "first"
-	emptyHub   = "empty"
-	appliedHub = "applied"
-	controlHub = "control"
-	// neededHub holds the stores a process needs and each it probes without needing as
-	// production's hub holds it (fillNeeded).
-	neededHub = "needed"
+	firstHub   = audit.FirstHub
+	emptyHub   = audit.EmptyHub
+	appliedHub = audit.AppliedHub
+	controlHub = audit.ControlHub
 )
 
 // run is one run: a process of the register under settings, on a hub of its own account, in one
 // build, started, served, driven and restarted once.
 type run struct {
+	// selected is the run of the inventory (audit.Runs) this run is, by which the comparison of the
+	// two builds finds its record; a maker's run of a hub's fill is none.
+	selected audit.RunSelection
 	process  storesites.Process
 	settings storesites.Settings
 	hub      string
@@ -62,15 +63,13 @@ type run struct {
 	// sample, where set, is called every sampleEvery through each start's window, while the process
 	// runs.
 	sample func(t testing.TB)
-	// starts is how many times the run starts the process, 0 for a start and its one restart.
-	starts int
 	// withoutAdded leaves the register's added settings out of the launch, but for those a run
-	// without them keeps (keptSetting).
+	// without them keeps (audit.KeptSetting).
 	withoutAdded bool
 	// unread reads no readiness probe after the serving point and lets a start serve none: a run on
 	// a hub that lacks a store the process needs at its start judges neither. Each start of any
-	// other untagged run must serve (judgeRun), and so must each of an unread run that mustServe
-	// marks, whose process serves without the store.
+	// other run must serve (judgeRun), and so must each of an unread run that mustServe marks,
+	// whose process serves without the store.
 	unread    bool
 	mustServe bool
 	// repeats runs each start that serves on until two log periods (logPeriod) after its serving
@@ -97,23 +96,25 @@ type run struct {
 	// drives, where set, names the events of the register the run drives (drive): each other is left
 	// undriven. Unset, it drives each one.
 	drives func(event string) bool
-	// notes are the run's lines of how it departs from a run's usual shape, such as one start in
-	// place of a start and a restart, for the report.
+	// notes are the run's lines of how it departs from a run's usual shape, such as a hold after the
+	// line that names a store, for the report.
 	notes []string
 }
 
-// operatorMade is the setting the switch reads.
-const operatorMade = "ENVOY_STREAMS_OPERATOR_MADE"
+// selectedRun is the run of the inventory (audit.Runs) of that scenario, process, variant and grant,
+// in build b. Its grant is the caller's to give it (withGrant).
+func selectedRun(t testing.TB, list storesites.List, scenario, process, variant, grant string, b build) run {
+	t.Helper()
+	selected, err := audit.SelectRun(list, scenario, process, variant, grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run{selected: selected, process: processNamed(t, list, process), settings: selected.Settings, hub: selected.Hub, build: b, serving: 90 * time.Second}
+}
 
 // productionRun is p's run under its production settings, with the switch on or unset.
 func productionRun(p storesites.Process, hub string, b build, switched bool) run {
-	settings := maps.Clone(p.Settings)
-	if switched {
-		settings[operatorMade] = "1"
-	} else {
-		settings[operatorMade] = ""
-	}
-	return run{process: p, settings: settings, hub: hub, build: b, serving: 90 * time.Second}
+	return run{process: p, settings: audit.ProductionSettings(p, switched), hub: hub, build: b, serving: 90 * time.Second}
 }
 
 // window is how long a start runs after its serving point and its events, or after the start where
@@ -132,6 +133,18 @@ func (r run) window(list storesites.List) time.Duration {
 	return periodCap + passMargin
 }
 
+// planned is how long start i of a run runs on from its barrier (audit.ObservationPlan): window,
+// and, for the last start, what the run's floor leaves after a window of each start before it. It
+// reads no time the run measured, so the two builds of a run, which drive their events at different
+// speeds, observe each start for as long.
+func (r run) planned(list storesites.List, i int) time.Duration {
+	window := r.window(list)
+	if i < audit.RunStarts-1 {
+		return window
+	}
+	return max(window, r.floor-time.Duration(i)*window)
+}
+
 // logPeriod is the longest time between two lines that name a store the process waits for: a minute
 // in production, and periodCap under the rig's timing setting, which no wait's own period passes.
 const logPeriod = min(time.Minute, periodCap)
@@ -139,53 +152,10 @@ const logPeriod = min(time.Minute, periodCap)
 // passMargin is how long a periodic pass that began before a window's end has to answer.
 const passMargin = 3 * time.Second
 
-// result is what a run showed, its report line's fields.
+// result is what a run showed: its report, whose fields its report line and its record hold, and
+// what the rig's judgments read beside it.
 type result struct {
-	Process     string            `json:"process"`
-	Build       build             `json:"build"`
-	Command     []string          `json:"command"`
-	Settings    map[string]string `json:"settings"`
-	Hub         string            `json:"hub"`
-	Cluster     string            `json:"cluster"`
-	Account     string            `json:"account"`
-	AccountRead []string          `json:"account_read"`
-	Grant       string            `json:"grant"`
-	Starts      []startReport     `json:"starts"`
-	Events      []string          `json:"events"`
-	// Timing is the rig's timing setting the launch held (timingSettings), which Settings leaves out:
-	// it changes when a loop runs, never which store it touches.
-	Timing map[string]string `json:"rig_timing"`
-	// Sessions are the sessions the run's events registered with the process (drive), whose
-	// consumers are the sessions', not the process's own binds.
-	Sessions []string `json:"sessions_driven,omitempty"`
-	// Tasks are the periodic tasks the register names for the run's sites, each with what the run
-	// showed of it: in the untagged pass a request or a line that is the task's alone (shownTasks),
-	// and in the storeaudit pass its own line or whether a site of it was reached (reachedTasks).
-	Tasks      []string            `json:"periodic_tasks"`
-	Writes     map[string][]string `json:"writes"`
-	Requested  []string            `json:"requested"`
-	Sites      []string            `json:"sites,omitempty"`
-	Unrecorded []string            `json:"unrecorded,omitempty"`
-	// Unlisted are the storeaudit pass's records none of whose callers holds a site the register
-	// lists, each as its call path.
-	Unlisted  []string `json:"records_with_no_listed_site,omitempty"`
-	Readiness []string `json:"failed_readiness_reads"`
-	Waited    []string `json:"stores_named"`
-	Binds     []string `json:"binds"`
-	// Outbox is each message of the outbox's subjects the run's process published, with when the
-	// admin received it: Dispatch's outbox events.
-	Outbox []string `json:"outbox_published"`
-	Fill   []string `json:"fill,omitempty"`
-	Notes  []string `json:"notes,omitempty"`
-	// AccountProblems are the connections the account read refuses, and the starts it holds no
-	// connection of.
-	AccountProblems []string `json:"account_problems,omitempty"`
-	// Floor is how long the run's starts were to last at least together (run.floor), and Lasted how
-	// long they did, each from its serving point, or from its start where it served none, to its end.
-	Floor  string `json:"floor,omitempty"`
-	Lasted string `json:"starts_lasted"`
-	// Took is the run's time, from its listen to its report.
-	Took          string `json:"took"`
+	audit.Report
 	reached       map[storesites.SiteKey]bool
 	requested     map[storeVerb]bool
 	written       map[string]map[storeVerb]bool
@@ -197,11 +167,6 @@ type result struct {
 	// of the run's account other than the rig's: every request of the run's process, each once,
 	// refused ones too, since a server traces a publish before it checks the grant.
 	sent []streamObservation
-	// ObservationProblems are the observations the rig could not classify or tie to a connection.
-	ObservationProblems []string `json:"observation_problems,omitempty"`
-	// RecorderLimit names the case in which the recorder may confirm a request no server saw, and
-	// those in which it drops one a server saw.
-	RecorderLimit string `json:"recorder_accepted_limit,omitempty"`
 	// records are the storeaudit pass's confirmed records, nil in the untagged pass, and
 	// recordFiles each start's record file, line by line.
 	records     []siteRecord
@@ -214,49 +179,11 @@ type result struct {
 }
 
 // startReport is one start of a run's process.
-type startReport struct {
-	// Began and Ended are when the start began and when the rig ended it (started.ended), so the
-	// report shows how long each start ran.
-	Began string `json:"began"`
-	Ended string `json:"ended"`
-	// PeriodCapLine is the line in which the process warned that the rig's timing setting caps its
-	// periods (periodCapLine), "" where it wrote none before its stop.
-	PeriodCapLine string `json:"period_cap_line"`
-	ServedAfter   string `json:"served_after,omitempty"`
-	// NamedAfter is how long after the start the run's until answered true, where it has one.
-	NamedAfter string `json:"named_after,omitempty"`
-	// MissingNamed is, for a start that served, the lines that name each needed store its hub lacks
-	// (run.missing). NamedServing is their count for the one store a missing-alone run's hub lacks
-	// (run.lacks), 0 for a start that served no point, and nil in any other run.
-	MissingNamed []storeNaming `json:"missing_stores_named_after_serving,omitempty"`
-	NamedServing *int          `json:"naming_lines_after_serving,omitempty"`
-	// ServedFor is how long the start ran on from its serving point, in a run that repeats.
-	ServedFor     string `json:"served_for,omitempty"`
-	servedFor     time.Duration
-	ReadinessRead bool `json:"readiness_read"`
-	// ReadinessReads is how many readiness reads the start made, and FirstRead and LastRead when
-	// the first and the last began, so a reader sees the span the reads cover.
-	ReadinessReads int    `json:"readiness_reads"`
-	FirstRead      string `json:"first_readiness_read,omitempty"`
-	LastRead       string `json:"last_readiness_read,omitempty"`
-	NamingHold     string `json:"naming_hold,omitempty"`
-	namingHold     time.Duration
-	Retries        []retryProgress `json:"retries_after_naming,omitempty"`
-	Exited         bool            `json:"exited_before_stop"`
-	ExitCode       int             `json:"exit_code"`
-}
+type startReport = audit.StartReport
 
-func (s startReport) endedItsStart() bool { return s.Exited && s.ServedAfter == "" }
-
-type storeNaming struct {
-	Store string   `json:"store"`
-	Lines int      `json:"lines"`
-	At    []string `json:"at"`
-}
-
-// countNaming keeps a store of r.missing that no line of output names from served on, with 0 lines:
-// a wait that is silent while its store is missing.
-func (s *startReport) countNaming(r run, output string, served time.Time) error {
+// countNaming keeps in s a store of r.missing that no line of output names from served on, with 0
+// lines: a wait that is silent while its store is missing.
+func countNaming(s *startReport, r run, output string, served time.Time) error {
 	if r.lacks != "" {
 		s.NamedServing = new(0)
 	}
@@ -273,7 +200,7 @@ func (s *startReport) countNaming(r run, output string, served time.Time) error 
 		for i, moment := range named {
 			at[i] = moment.UTC().Format(time.RFC3339Nano)
 		}
-		s.MissingNamed = append(s.MissingNamed, storeNaming{Store: store, Lines: len(at), At: at})
+		s.MissingNamed = append(s.MissingNamed, audit.StoreNaming{Store: store, Lines: len(at), At: at})
 		if store == r.lacks {
 			*s.NamedServing = len(at)
 		}
@@ -289,6 +216,10 @@ type storeVerb struct {
 
 func (s storeVerb) String() string { return string(s.verb) + " " + s.store }
 
+func (s storeVerb) operation() audit.StoreOperation {
+	return audit.StoreOperation{Store: s.store, Verb: s.verb}
+}
+
 // The three sources of a write.
 const (
 	sourceAuditEvents = "audit events"
@@ -296,24 +227,25 @@ const (
 	sourceViolations  = "permissions violations"
 )
 
-// execute runs r on acc, whose stores the caller has made, and logs its report line.
+// execute runs r on acc, whose stores the caller has made, logs its report line and keeps its record
+// (keepRecord).
 func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r run, fill []string) *result {
 	t.Helper()
 	grant := r.grant
 	if grant == "" {
 		grant = "release"
 	}
-	res := &result{Process: r.process.Name, Build: r.build, Command: r.process.Command, Settings: r.settings, Hub: r.hub,
+	res := &result{Report: audit.Report{Process: r.process.Name, Build: r.build, Command: r.process.Command, Settings: r.settings, Hub: r.hub,
 		Cluster: fmt.Sprintf("%s, whose start began %s after the test binary did and was ready %s later, its meta leader elected %s after its members were ready",
 			c.name, c.began.Sub(binaryBegan).Round(time.Millisecond), c.ready.Sub(c.began).Round(time.Millisecond), c.Elected.Round(time.Millisecond)),
-		Account: acc.name, Grant: grant, Writes: map[string][]string{}, Fill: fill, Notes: r.notes,
+		Account: acc.name, Grant: grant, Writes: map[string][]string{}, Fill: fill, Notes: r.notes},
 		written: map[string]map[storeVerb]bool{}, startsServe: !r.unread || r.mustServe, readsJudged: !r.unread, floor: r.floor}
 	if r.floor > 0 {
 		res.Floor = r.floor.String()
 	}
 	ran := time.Now()
 	if r.build == storeaudit {
-		if _, err := attributionIndex(); err != nil {
+		if _, err := attributor(t, r.process.Command[0]); err != nil {
 			t.Fatalf("storeaudit semantic index prerequisite: %v", err)
 		}
 		res.RecorderLimit = "A cancellation or close between RequestSent and nats.go's pre-publish check can leave one unsent candidate covering one request of the same run and subject. Three kinds of request that a server saw are dropped, so their run fails: one published after its call's start plus its wait, whose reply comes too late or never; one that opens while a close waits for the PONG of its last fence; and one still unanswered when a start fails at its first read of ENVOY_NOTIFICATIONS, whose connection closes with no fence. Write judgments use the untagged server evidence."
@@ -325,7 +257,9 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			t.Errorf("encode the report line: %v", err)
 		}
 		t.Logf("report %s", line)
+		keepRecord(t, audit.ReportRecord{Run: r.selected, Report: &res.Report})
 	}()
+	res.Stores = slices.Sorted(maps.Keys(c.streamsOf(t, acc)))
 	listening := c.listen(t, acc)
 	marks := c.outputMarks()
 	dir := t.TempDir()
@@ -345,6 +279,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		conn.github = githubStandIn(t)
 	}
 	l := newLaunch(t, r.process, r.settings, r.build, conn)
+	res.Identity = builtAs(t, r.process, r.build, l.binary)
 	res.Timing = l.timing
 	retries := c.watchRetries(t, acc, marks, r, conn.database)
 	if retries != nil {
@@ -353,14 +288,10 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 	began := time.Now()
 	c.startCallout(t, acc, tokens, r.grants, []string{id.entry()})
 	stores := storeNames(list)
-	starts := r.starts
-	if starts == 0 {
-		starts = 2
-	}
 	var startedAt []time.Time
 	var lasted time.Duration
 	var output strings.Builder
-	for i := range starts {
+	for i := range audit.RunStarts {
 		name := fmt.Sprintf("%s %s %s start %d", r.process.Name, r.build, acc.name, i+1)
 		recordPath := filepath.Join(dir, fmt.Sprintf("sites-%d.jsonl", i+1))
 		if r.build == storeaudit {
@@ -397,19 +328,25 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			reads = l.readiness(t, s, stop)
 			report.ReadinessRead = true
 		}
-		var recreating *recreation
+		var drove driven
 		if i == 0 && !served.IsZero() {
-			var driven, remade, sessions []string
-			driven, remade, sessions, recreating = c.drive(t, list, acc, r, l, s, retries, recordPath)
-			res.Events, res.remade, res.Sessions = append(res.Events, driven...), remade, sessions
+			drove = c.drive(t, list, acc, r, l, s, retries, recordPath)
+			res.Events, res.remade, res.Sessions, report.Gates = drove.events, drove.remade, drove.sessions, drove.gates
 		}
-		end := time.Now().Add(r.window(list))
-		if served.IsZero() {
-			// A start that served no point within r.serving has run since it began: it runs on
-			// to one window from its start, and no further.
-			end = s.began.Add(r.window(list))
+		// A start that served no point within r.serving has run since it began: it runs on to one
+		// window from its start, and no further.
+		observed, reached := audit.Observation{Barrier: audit.BarrierStart, Plan: audit.ObservationPlan{Window: r.planned(list, i), Retries: retries != nil}}, s.began
+		if !served.IsZero() {
+			observed.Barrier, reached = audit.BarrierServing, time.Now()
 		}
-		if floored := from.Add(r.floor - lasted); i == starts-1 && r.floor > 0 && floored.After(end) {
+		if len(drove.events) > 0 || drove.recreating != nil {
+			observed.Barrier = audit.BarrierEvents
+		}
+		if r.repeats {
+			observed.Plan.Serving = 2 * logPeriod
+		}
+		end := reached.Add(observed.Plan.Window)
+		if floored := from.Add(r.floor - lasted); i == audit.RunStarts-1 && r.floor > 0 && floored.After(end) {
 			end = floored
 		}
 		wait := time.NewTimer(time.Until(end))
@@ -422,14 +359,14 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		}
 		exited := s.Exited
 		var namedAt time.Time
-		var proof []retryProgress
+		var proof []audit.RetryProgress
 		var holdEnded bool
 		pollRetries := func() bool {
 			if retries == nil || namedAt.IsZero() {
 				return retries == nil
 			}
 			proof = retries.read(t, proof, s.Output.String())
-			return len(proof) > 0 && !slices.ContainsFunc(proof, func(p retryProgress) bool { return !p.complete() })
+			return len(proof) > 0 && !slices.ContainsFunc(proof, func(p audit.RetryProgress) bool { return !p.Complete() })
 		}
 	window:
 		for {
@@ -487,13 +424,13 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		}
 		if retries != nil {
 			if namedAt.IsZero() {
-				proof = retries.read(t, []retryProgress{{}}, s.Output.String())
+				proof = retries.read(t, []audit.RetryProgress{{}}, s.Output.String())
 				report.Retries = proof
 				t.Errorf("%s start %d never named %s before its observation deadline: initial/final event attempts %+v", r.process.Name, i+1, r.lacks, proof)
 			} else {
 				pollRetries()
 				report.Retries = proof
-				if len(proof) == 0 || slices.ContainsFunc(proof, func(p retryProgress) bool { return !p.complete() }) {
+				if len(proof) == 0 || slices.ContainsFunc(proof, func(p audit.RetryProgress) bool { return !p.Complete() }) {
 					t.Errorf("%s start %d ended its observation window before two retries of %s: initial/final event attempts %+v (deadline reached %t)", r.process.Name, i+1, r.lacks, proof, holdEnded)
 				}
 			}
@@ -512,11 +449,14 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			t.Errorf("%s start %d serves on the hub that lacks %s, a store the rig takes no start to serve without (startNeeds)", r.process.Name, i+1, r.lacks)
 		}
 		if !namedAt.IsZero() {
-			report.namingHold = time.Since(namedAt)
-			report.NamingHold = report.namingHold.Round(time.Millisecond).String()
+			report.NamingHold = time.Since(namedAt).Round(time.Millisecond).String()
 		}
-		if recreating != nil {
-			res.Events = append(res.Events, "ci-state-recreated: "+recreating.join(t))
+		// A process that names the store and ends at once can end between two checks of until.
+		if until != nil && (!namedAt.IsZero() || until()) {
+			observed.Barrier, observed.Plan.Window, reached = audit.BarrierNamed, r.untilHold, cmp.Or(namedAt, time.Now())
+		}
+		if drove.recreating != nil {
+			res.Events = append(res.Events, "ci-state-recreated: "+drove.recreating.join(t))
 		}
 		if r.during != nil {
 			r.during(t, i, s)
@@ -534,13 +474,17 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		report.Ended = s.ended.UTC().Format(time.RFC3339Nano)
 		report.PeriodCapLine = periodCapLine(s.beforeStop(), l.timing)
 		lasted += s.ended.Sub(from)
-		if err := report.countNaming(r, s.beforeStop(), served); err != nil {
+		if err := countNaming(&report, r, s.beforeStop(), served); err != nil {
 			t.Error(err)
 		}
-		if r.repeats && !served.IsZero() {
-			report.servedFor = s.ended.Sub(served)
-			report.ServedFor = report.servedFor.Round(time.Millisecond).String()
+		observed.Reached, observed.Lasted = reached.UTC().Format(time.RFC3339Nano), s.ended.Sub(reached)
+		if !served.IsZero() {
+			observed.Served = s.ended.Sub(served)
+			if r.repeats {
+				report.ServedFor = observed.Served.Round(time.Millisecond).String()
+			}
 		}
+		report.Observation = observed
 		if state := s.Cmd.ProcessState; state != nil {
 			report.ExitCode = state.ExitCode()
 		}
@@ -578,7 +522,9 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 	}
 	for request := range res.requested {
 		res.Requested = append(res.Requested, request.String())
+		res.Operations = append(res.Operations, request.operation())
 	}
+	slices.SortFunc(res.Operations, audit.StoreOperation.Compare)
 	slices.Sort(res.Requested)
 	res.outbox = listening.outbox.all()
 	for _, e := range res.outbox {
@@ -586,7 +532,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 	}
 	if r.build == storeaudit {
 		res.Unrecorded = append(res.Unrecorded, unrecorded(res.sent, res.records, res.recordFiles, c.memberPorts(t))...)
-		res.reached, res.Unlisted = attribute(t, list, r.process, res.records)
+		res.reached, res.Unlisted = attribute(t, list, r.process, res.recordFiles)
 		for key := range res.reached {
 			res.Sites = append(res.Sites, key.String())
 		}
@@ -597,6 +543,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 	}
 	res.Tasks = describeTasks(res.tasks)
 	res.Binds = c.consumersOf(t, acc)
+	res.Complete = true
 	return res
 }
 
@@ -756,7 +703,7 @@ func (c *cluster) readWrites(t testing.TB, res *result, l *listening, marks []in
 			} `json:"client"`
 		}
 		if err := json.Unmarshal(msg.Data, &event); err != nil {
-			t.Errorf("read an audit event: %v: %s", err, msg.Data)
+			res.ObservationProblems = append(res.ObservationProblems, fmt.Sprintf("unreadable audit event: %v: %s", err, msg.Data))
 			continue
 		}
 		if event.Client.User == acc.public || event.Time.Before(l.since) {
@@ -823,17 +770,11 @@ func streamRequest(subject string) (storeVerb, bool) {
 		second, stream, separated := strings.Cut(store, ".")
 		verb, store, hasStore = verb+"."+second, stream, separated
 	}
-	v := storesites.Verb(verb)
-	if !slices.Contains(storesites.Verbs, v) {
+	request := storeVerb{store: store, verb: storesites.Verb(verb)}
+	if hasStore && store == "" || request.operation().Validate() != nil {
 		return storeVerb{}, false
 	}
-	if v == storesites.VerbNames || v == storesites.VerbList {
-		return storeVerb{verb: v}, !hasStore
-	}
-	if !hasStore || store == "" || strings.ContainsAny(store, ".*> \t\r\n") {
-		return storeVerb{}, false
-	}
-	return storeVerb{store: store, verb: v}, true
+	return request, true
 }
 
 // storeNames are the names a process's output can give the register's stores (namesOf).
@@ -859,14 +800,23 @@ func namingLines(out string, stores []string) []string {
 	return lines
 }
 
+// driven is what drive did in a run's first start: the events it drove, each with its driver's steps,
+// never one whose driver failed (droveEvent); each store an event deleted and made again, which the
+// process may then name as missing in that start; each session an event registered with the process;
+// the intervals the recorder held the process's requests for an event; and the ci-state-recreated
+// event, which runs on beside the start's window (recreateCIState).
+type driven struct {
+	events, remade, sessions []string
+	gates                    []audit.RecorderGate
+	recreating               *recreation
+}
+
 // drive drives each event of the register that r's process's sites name and r drives, once its
-// first start serves, and answers each it drove, never one whose driver failed (droveEvent); each
-// store an event deleted and made again, which the process may then name as missing in that start;
-// each session an event registered with the process; and the ci-state-recreated event, which it
-// starts after the others and which runs on beside the start's window (recreateCIState): a failure
-// names an event the rig has no driver for.
-func (c *cluster) drive(t testing.TB, list storesites.List, acc *runAccount, r run, l *launch, s *started, retries retryWatch, recordPath string) (driven, remade, sessions []string, recreating *recreation) {
+// first start serves, the ci-state-recreated event after the others: a failure names an event the rig
+// has no driver for.
+func (c *cluster) drive(t testing.TB, list storesites.List, acc *runAccount, r run, l *launch, s *started, retries retryWatch, recordPath string) driven {
 	t.Helper()
+	var drove driven
 	for _, event := range list.Events {
 		if event.Process != r.process.Name || (r.drives != nil && !r.drives(event.Name)) {
 			continue
@@ -875,12 +825,14 @@ func (c *cluster) drive(t testing.TB, list storesites.List, acc *runAccount, r r
 		var err error
 		switch event.Name {
 		case "reconnect":
-			steps, err = c.reconnect(t, acc, r, l, s, recordPath)
+			var gates []audit.RecorderGate
+			steps, gates, err = c.reconnect(t, acc, r, l, s, recordPath)
+			drove.gates = append(drove.gates, gates...)
 		case "ci-copy-reference":
 			var registered bool
 			steps, registered, err = c.ciCopyReference(t, acc, l, s)
 			if registered {
-				sessions = append(sessions, ciFollower)
+				drove.sessions = append(drove.sessions, ciFollower)
 			}
 		case "role-routed-outbox":
 			var claimed, routed string
@@ -891,18 +843,18 @@ func (c *cluster) drive(t testing.TB, list storesites.List, acc *runAccount, r r
 		case "ci-verification-read":
 			steps, err = ciVerificationRead(t, s)
 		case "ci-state-recreated":
-			remade = append(remade, "KV_"+bus.CIStateBucket)
+			drove.remade = append(drove.remade, "KV_"+bus.CIStateBucket)
 			continue
 		default:
 			t.Errorf("the register names the event %s of %s, which the rig has no driver for", event.Name, event.Process)
 			continue
 		}
-		driven = droveEvent(t, r, acc.name, driven, event.Name, steps, err)
+		drove.events = droveEvent(t, r, acc.name, drove.events, event.Name, steps, err)
 	}
-	if slices.Contains(remade, "KV_"+bus.CIStateBucket) {
-		recreating = c.recreateCIState(t, acc, s)
+	if slices.Contains(drove.remade, "KV_"+bus.CIStateBucket) {
+		drove.recreating = c.recreateCIState(t, acc, s)
 	}
-	return driven, remade, sessions, recreating
+	return drove
 }
 
 // droveEvent is driven with event and its driver's steps, or, where the driver failed, driven alone:

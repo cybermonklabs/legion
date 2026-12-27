@@ -45,6 +45,7 @@ var transports atomic.Pointer[func(*nats.Conn) Transport]
 func UseTransports(of func(*nats.Conn) Transport) { transports.Store(&of) }
 
 type connection struct {
+	id        uint64
 	conn      *nats.Conn
 	transport Transport
 	stacks    func() []byte
@@ -79,7 +80,7 @@ func registerConnection(conn *nats.Conn, transport Transport) *connection {
 	if c := connections.by[conn]; c != nil {
 		return c
 	}
-	c := &connection{conn: conn, transport: transport, stacks: allStacks}
+	c := &connection{id: nextEvidence.Add(1), conn: conn, transport: transport, stacks: allStacks}
 	connections.by[conn] = c
 	go c.followRefusal()
 	return c
@@ -183,12 +184,17 @@ func typedTrace(c *connection, s *scope, timeout time.Duration) *jetstream.Clien
 }
 
 type scope struct {
-	callee callee
-	method string
-	frames []frame
-	ctx    context.Context
-	wait   time.Duration
-	began  time.Time
+	callee  callee
+	method  string
+	frames  []frame
+	ctx     context.Context
+	wait    time.Duration
+	began   time.Time
+	native  *nativeScope
+	release func()
+	origin  *ancestry
+	owner   uint64
+	attempt uint64
 }
 
 func (s *scope) deadlines(sent time.Time, wait time.Duration) (earliest, latest time.Time) {
@@ -242,6 +248,8 @@ type candidate struct {
 	maybeExpired bool
 	superseded   bool
 	terminal     bool
+	evidence     *Evidence
+	attempt      *rawAttempt
 }
 
 // Request is the candidate of one raw stream request.
@@ -269,8 +277,12 @@ func (c callee) start(ctx context.Context, wait time.Duration) (*scope, func(err
 		return &scope{ctx: ctx, wait: wait}, func(error) {}
 	}
 	began := time.Now()
-	frames := framesOf(append(callers(2), adopted()...))
-	s := &scope{callee: c, ctx: ctx, frames: frames, wait: wait, began: began}
+	pcs := callers(2)
+	frames := framesOf(append(pcs[:len(pcs):len(pcs)], adopted()...))
+	state := currentExecution()
+	native, release := beginNative("native")
+	s := &scope{callee: c, ctx: ctx, frames: frames, wait: wait, began: began, native: native, release: release,
+		origin: captured(state, pcs, "native"), owner: goroutine()}
 	if len(frames) > 0 {
 		s.method = frames[0].Function[strings.LastIndexByte(frames[0].Function, '.')+1:]
 	}
@@ -287,6 +299,7 @@ func (c callee) start(ctx context.Context, wait time.Duration) (*scope, func(err
 			requests.scopes[id] = before
 		}
 		requests.Unlock()
+		release()
 		endScope(s, err)
 	}
 }
@@ -300,6 +313,9 @@ func detachedScope(s *scope) {
 		delete(requests.scopes, id)
 	}
 	requests.Unlock()
+	if s.release != nil {
+		s.release()
+	}
 }
 
 func endScope(s *scope, err error) {
@@ -336,25 +352,44 @@ func openRequest(c *connection, s *scope, subject string, wait time.Duration) *c
 		s = requests.scopes[id]
 		requests.Unlock()
 	}
-	frames := framesOf(append(callers(1), adopted()...))
+	pcs := callers(1)
+	current := callers(0)
+	frames := framesOf(append(pcs[:len(pcs):len(pcs)], adopted()...))
 	if s == nil {
 		s = &scope{frames: frames}
 	} else {
 		frames = causalFrames(frames, s.frames)
 	}
 	sent := time.Now()
+	state := currentExecution()
+	native := s.native
+	if native == nil {
+		native = &nativeScope{id: nextEvidence.Add(1), kind: "native", before: state.native}
+	}
+	proof := newEvidence(logicalSegment(current, "request"), state, native.id, nativeID(native.before))
+	if s.origin != nil && s.owner != id {
+		saved := newEvidence(s.origin.segment, execution{application: s.origin.application, adoption: s.origin.adoption}, native.id, nativeID(native.before))
+		proof = appendEvidence(proof, saved)
+		proof.Joins = append(proof.Joins, AncestryJoin{ID: nextEvidence.Add(1), Kind: "native", From: proof.Segment,
+			To: saved.Segment, Application: proof.Application, Ancestor: saved.Application})
+		proof.Application = saved.Application
+	}
+	proof.Attempt = s.attempt
+	if c != nil {
+		proof.Connection = c.id
+	}
 	var r *candidate
 	gated(path, func(held bool) {
 		source := c.source()
 		verb, store := streamSubject(subject)
 		r = &candidate{id: nextCandidate.Add(1), path: path, connection: c, socket: source.Socket, localAddr: source.LocalAddr,
-			remoteAddr: source.RemoteAddr, goroutine: id, subject: subject, scope: s, sent: sent, wait: wait}
+			remoteAddr: source.RemoteAddr, goroutine: id, subject: subject, scope: s, sent: sent, wait: wait, evidence: proof}
 		requests.Lock()
 		defer requests.Unlock()
 		requests.open[r.id] = r
 		write(path, record{ID: r.id, Event: "candidate", Time: time.Now().UnixNano(), Package: s.callee.pkg, Type: s.callee.declaring,
 			Method: s.method, Subject: subject, Verb: verb, Store: store, LocalAddr: source.LocalAddr, RemoteAddr: source.RemoteAddr, Frames: frames,
-			Gated: held})
+			Gated: held, Evidence: proof})
 		if source.Closed || c != nil && c.refusing.Load() || s.ended(sent, wait) {
 			terminalLocked(r, "dropped")
 		} else {
@@ -478,8 +513,12 @@ func Raw(ctx context.Context, conn *nats.Conn, subject string) Request {
 	if conn == nil || os.Getenv(sitesVariable) == "" {
 		return Request{}
 	}
-	s := &scope{ctx: ctx, frames: framesOf(append(callers(0), adopted()...))}
-	return Request{openRequest(connectionFor(conn), s, subject, 0)}
+	native, release := beginNative("raw")
+	s := &scope{ctx: ctx, frames: framesOf(append(callers(0), adopted()...)), native: native, release: release,
+		owner: goroutine(), attempt: nextEvidence.Add(1)}
+	r := openRequest(connectionFor(conn), s, subject, 0)
+	installAttempt(r, conn, subject, s)
+	return Request{r}
 }
 
 func (r Request) Answered() {
@@ -499,6 +538,7 @@ func (r Request) Published() {
 }
 
 func (r Request) Dropped() {
+	endAttempt(r.candidate)
 	requests.Lock()
 	defer requests.Unlock()
 	terminalLocked(r.candidate, "dropped")
@@ -534,6 +574,7 @@ func markReturned(r *candidate, err error) bool {
 }
 
 func (r Request) Returned(err error) {
+	endAttempt(r.candidate)
 	if markReturned(r.candidate, err) {
 		scheduleFence(r.candidate.connection, r.candidate.socket, false)
 	}
@@ -713,15 +754,6 @@ func atLine(frame, dir, file string, line int) bool {
 	return len(fields) > 0 && fields[0] == dir+"/"+file+":"+strconv.Itoa(line)
 }
 
-// rawRequesters are the functions of internal/bus whose RequestWithContext a raw hook records.
-// The module's last path element holds no dot, so the runtime prints them as written.
-var rawRequesters = []string{
-	"github.com/sjawhar/envoy/internal/bus.requestStreamCreate(",
-	"github.com/sjawhar/envoy/internal/bus.ServedStreamConfig.func1(",
-	"github.com/sjawhar/envoy/internal/bus.subjectListed(",
-	"github.com/sjawhar/envoy/internal/bus.lastOnSubject(",
-}
-
 // parkedRequests are the goroutines parked in the select that follows the publish of nats.go's
 // requestWithContext (context.go:67 of the pinned module), called through RequestWithContext by
 // a traced or raw-hooked request. A parked select has no runtime frame above it, so a goroutine
@@ -751,9 +783,7 @@ func parkedRequests(dump []byte) map[uint64]bool {
 		caller := lines[5]
 		allowed := strings.HasPrefix(caller, lib.legacy+".(*js).apiRequestWithContext(") && atLine(lines[6], lib.legacyDir, "js.go", 3749) ||
 			strings.HasPrefix(caller, lib.typed+".(*jetStream).apiRequest(") && atLine(lines[6], lib.typedDir, "api.go", 139)
-		for _, raw := range rawRequesters {
-			allowed = allowed || strings.HasPrefix(caller, raw)
-		}
+		allowed = allowed || mappedRequestCaller(lines[6])
 		if allowed {
 			parked[id] = true
 		}

@@ -1,7 +1,6 @@
 package storeaudit_test
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -16,107 +15,48 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	audit "github.com/sjawhar/envoy/internal/storeaudit"
 	"github.com/sjawhar/envoy/internal/storesites"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/topology"
 )
 
-// ownHub is the hub of a process's own runs: R's start set for the run, and no other store.
-const ownHub = "own"
-
-// The two grants of a run: the release's grant of the process's identity, and that grant less every
-// subject on a store the run's hub lacks, but the stores R lists as needed by the process under the
-// run's settings.
+// ownHub is the hub of a process's own runs, and grantRelease and grantLessAbsent the two grants of a
+// run, as the run inventory (audit.Runs) names them.
 const (
-	grantRelease    = "release"
-	grantLessAbsent = "less-absent"
+	ownHub          = audit.OwnHub
+	grantRelease    = audit.GrantRelease
+	grantLessAbsent = audit.GrantLessAbsent
 )
 
-var grants = []string{grantRelease, grantLessAbsent}
-
-// productionRunName names the run under the process's production settings, which changes no
-// setting.
-const productionRunName = "production"
-
-// ownHubRun is one of a process's runs on its own hub: its settings, and its name, the one setting
-// whose value differs from production's as <setting>=<value>.
-type ownHubRun struct {
-	name     string
-	settings storesites.Settings
-}
-
-// ownHubRuns are p's runs on its own hub: one under its production settings, then one for each
-// other value of each setting a reach of p names, in the order of the setting and the value, less
-// each value the register excludes. ENVOY_STREAMS_OPERATOR_MADE is 1 in every run, though reaches
-// name it unset: only the control hubs run it unset.
-func ownHubRuns(list storesites.List, p storesites.Process) []ownHubRun {
-	production := p.Settings.With(storesites.Settings{operatorMade: "1"})
-	others := map[[2]string]bool{}
-	for _, site := range list.Sites {
-		for _, reach := range site.Reached {
-			if reach.Process != p.Name {
-				continue
-			}
-			for key, value := range reach.Settings {
-				if key == operatorMade || production[key] == value {
-					continue
-				}
-				if slices.ContainsFunc(p.Excluded, func(e storesites.Excluded) bool { return e.Setting == key && e.Value == value }) {
-					continue
-				}
-				others[[2]string{key, value}] = true
-			}
-		}
-	}
-	runs := []ownHubRun{{name: productionRunName, settings: production}}
-	for _, other := range slices.SortedFunc(maps.Keys(others), func(a, b [2]string) int {
-		return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]))
-	}) {
-		runs = append(runs, ownHubRun{name: other[0] + "=" + other[1], settings: production.With(storesites.Settings{other[0]: other[1]})})
-	}
-	return runs
-}
-
-// servesOnItsOwnHub runs, in build b under grant, the process's own-hub run named runName, one of
-// ownHubRuns, on an account of its own.
+// servesOnItsOwnHub runs, in build b under grant, the process's own-hub run named runName
+// (audit.OwnHubRun) on a fresh account filled as its own hub, and judges each condition of an own-hub
+// run. The run lasts two retry intervals of each store the hub lacks that the process needs
+// (waitFloor) and the readiness probe's period times its failure threshold (probeFloor), its start
+// and restart together. Only the untagged pass is judged on the probe: the storeaudit pass lasts as
+// long so that the two are observed alike.
 func servesOnItsOwnHub(t testing.TB, name, runName, grant string, b build) {
 	t = late{t}
 	list, p, c := soleRun(t, name)
-	runs := ownHubRuns(list, p)
-	i := slices.IndexFunc(runs, func(hr ownHubRun) bool { return hr.name == runName })
-	if i < 0 {
-		t.Fatalf("%s has no own-hub run %s", name, runName)
-	}
-	c.runOnOwnHub(t, list, p, runs[i], grant, b)
-}
-
-// runOnOwnHub runs p under hr's settings and grant in build b on a fresh account filled as its own
-// hub, and judges each condition of an own-hub run. The run lasts two retry intervals of each store
-// the hub lacks that p needs (waitFloor) and, in the untagged pass, the readiness probe's period
-// times its failure threshold (probeFloor), its start and restart together.
-func (c *cluster) runOnOwnHub(t testing.TB, list storesites.List, p storesites.Process, hr ownHubRun, grant string, b build) {
-	t.Helper()
 	release, err := storesites.R()
 	if err != nil {
 		t.Fatal(err)
 	}
+	r := selectedRun(t, list, audit.ScenarioOwn, name, runName, grant, b)
 	acc := c.account(t)
-	held, fill := c.fillOwnHub(t, list, release, acc, p, hr.settings)
-	r := run{process: p, settings: hr.settings, hub: ownHub, build: b, serving: 90 * time.Second, grant: grant}
-	r.floor, r.notes = waitFloor(t, list, p, hr.settings, held)
-	if b == untagged {
-		floor, why := probeFloor(t, p)
-		r.floor = max(r.floor, floor)
-		r.notes = append(r.notes, why)
-	}
+	held, fill := c.fillOwnHub(t, list, release, acc, p, r.settings)
+	r.grant = grant
+	r.floor, r.notes = waitFloor(t, list, p, r.settings, held)
+	floor, why := probeFloor(t, p)
+	r.floor = max(r.floor, floor)
+	r.notes = append(r.notes, why)
 	if grant == grantLessAbsent {
 		var reduced string
-		r.grants, reduced, _ = lessAbsentGrants(t, list, release, p, hr.settings, held)
+		r.grants, reduced, _ = lessAbsentGrants(t, list, release, p, r.settings, held)
 		fill = append(fill, reduced)
 	}
-	r.missing = missingMessages(t, list, p.Name, hr.settings)
+	r.missing = missingMessages(t, list, p.Name, r.settings)
 	maps.DeleteFunc(r.missing, func(store string, _ missingMessage) bool { return slices.Contains(held, store) })
 	w := c.watch(t, acc, held)
 	r.during, r.sample = w.during, w.sample
@@ -124,10 +64,10 @@ func (c *cluster) runOnOwnHub(t testing.TB, list storesites.List, p storesites.P
 	t.Logf("own hub %s", w.report(res))
 	judgeRun(t, res)
 	judgeNoWrites(t, res)
-	judgeOwnHub(t, list, release, p, hr.settings, held, res, w)
+	judgeOwnHub(t, list, release, p, r.settings, held, res, w)
 }
 
-// probeFloor is how long an untagged run of p on its own hub lasts at least, its start and restart
+// probeFloor is how long a run of p on its own hub lasts at least, its start and restart
 // together from their serving points, and the report's note of it: its readiness probe's period
 // times its failure threshold, the span of reads production's probe fails a pod over.
 func probeFloor(t testing.TB, p storesites.Process) (time.Duration, string) {
@@ -152,7 +92,7 @@ func (c *cluster) fillOwnHub(t testing.TB, list storesites.List, release storesi
 	production := p.Settings
 	var made, stepped []string
 	for _, store := range release.StartSet(p.Name, run) {
-		maker, ok := makerOf(list, store)
+		maker, ok := audit.MakerOf(list, store)
 		if !ok {
 			t.Fatalf("the register lists no maker of %s, a store of R's start set", store)
 		}
@@ -169,7 +109,7 @@ func (c *cluster) fillOwnHub(t testing.TB, list storesites.List, release storesi
 	conn := c.admin(t, acc, 0)
 	defer conn.Close()
 	for _, store := range stepped {
-		maker, _ := makerOf(list, store)
+		maker, _ := audit.MakerOf(list, store)
 		did = append(did, operatorStep(t, conn, store, maker))
 	}
 	held := slices.Sorted(slices.Values(append(made, stepped...)))
@@ -217,87 +157,34 @@ func operatorStep(t testing.TB, conn *nats.Conn, store string, maker storesites.
 	return ""
 }
 
-// releaseGrant is the grant the release's auth callout answers id with (natscallout's
-// serviceGrant): the kind's grant, with Dispatch's writes of the private-projects bucket and each
-// listener's reads of it.
-func releaseGrant(t testing.TB, id identity) natsgrant.Permissions {
+// releaseGrant is the grant the release's auth callout answers p's identity with under run.
+func releaseGrant(t testing.TB, p storesites.Process, run storesites.Settings) natsgrant.Permissions {
 	t.Helper()
-	var grant natsgrant.Permissions
-	var private []string
-	switch id.kind {
-	case "dispatch":
-		grant, private = natsgrant.Dispatch(id.machineID), natsgrant.PrivateProjectsWrite()
-	case "listener":
-		grant, private = natsgrant.Listener(id.machineID), natsgrant.PrivateProjectsRead()
-	case "webhook-listener":
-		grant, private = natsgrant.WebhookListener(id.machineID), natsgrant.PrivateProjectsRead()
-	default:
-		t.Fatalf("the rig renders no grant of the identity %s", id.kind)
+	grant, err := audit.ReleaseGrant(p, run)
+	if err != nil {
+		t.Fatal(err)
 	}
-	grant.Publish = append(grant.Publish, private...)
 	return grant
 }
 
 // lessAbsentGrants writes, in a calloutd -service-grants directory it answers, p's release grant
-// less every subject on a store the hub lacks (held are the stores it holds), but the stores R
-// lists as needed by p under run. A subject is on a store when a token names it: the stream's name,
-// or a bucket's own after $KV. It answers the directory, a line of what it took out, and whether it
-// took out any subject.
+// less every subject on a store the hub lacks (audit.ReducedGrant), held being the stores it holds.
+// It answers the directory, a line of what it took out, and whether it took out any subject.
 func lessAbsentGrants(t testing.TB, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string) (string, string, bool) {
 	t.Helper()
-	id := identityOf(p, run)
-	kept := append(slices.Clone(held), release.Needed(p.Name, run)...)
-	named := map[string]bool{}
-	for _, s := range list.Stores {
-		named[s.Name] = true
+	grant, removed, err := audit.ReducedGrant(list, release, p, run, held)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, s := range topology.Declared() {
-		named[s.Name()] = true
-	}
-	absent := func(subject string) (string, bool) {
-		tokens := strings.Split(subject, ".")
-		for i, token := range tokens {
-			store := ""
-			switch {
-			case token == "*" || token == ">":
-			case i == 1 && tokens[0] == "$KV":
-				store = "KV_" + token
-			case named[token] || strings.HasPrefix(token, "KV_"):
-				store = token
-			}
-			if store != "" && !slices.Contains(kept, store) {
-				return store, true
-			}
-		}
-		return "", false
-	}
-	var removed []string
-	less := func(direction string, subjects []string) []string {
-		left := slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
-			if store, ok := absent(subject); ok {
-				removed = append(removed, fmt.Sprintf("%s %s (%s)", direction, subject, store))
-				return true
-			}
-			return false
-		})
-		if len(left) == 0 && len(subjects) > 0 {
-			// An empty allow list allows every subject (natsgrant.Permissions).
-			t.Fatalf("%s's grant less the absent stores allows no %s subject", id.kind, direction)
-		}
-		return left
-	}
-	grant := releaseGrant(t, id)
-	grant.Publish = less("publish", grant.Publish)
-	grant.Subscribe = less("subscribe", grant.Subscribe)
 	raw, err := json.Marshal(grant)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, id.kind+".json"), raw, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, p.Identity+".json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return dir, fmt.Sprintf("grant %s less %v", id.kind, removed), len(removed) > 0
+	return dir, fmt.Sprintf("grant %s less %v", p.Identity, removed), len(removed) > 0
 }
 
 // ownHubWatch is what an own-hub run reads while it runs: when each start began, its output and the
@@ -519,7 +406,7 @@ func judgeOwnHub(t testing.TB, list storesites.List, release storesites.Release,
 		return
 	}
 	messages := missingMessages(t, list, p.Name, run)
-	for _, store := range neededStores(list, p.Name, run) {
+	for _, store := range audit.NeededStores(list, p.Name, run) {
 		if slices.Contains(held, store) || !slices.ContainsFunc(list.Sites, func(site storesites.Site) bool {
 			return site.Store == store && slices.ContainsFunc(reachesOf(site, p.Name, run), func(r storesites.Reach) bool {
 				return r.Use == storesites.UseOpen && r.When == storesites.WhenAfterReadiness

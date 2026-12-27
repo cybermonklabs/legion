@@ -5,92 +5,32 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"path/filepath"
+	"maps"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	register "github.com/sjawhar/envoy/internal/storesites"
 )
 
-type executionInterfaceMethod struct {
+type boundMethod struct {
 	ID        string
 	Signature string
 	Source    register.Source
 }
 
-type executionImplementation struct {
+type typeBinding struct {
 	SourceType string
 	TargetType string
-	Methods    []executionInterfaceMethod
+	Methods    []boundMethod
 }
 
-type executionInterfaceCache struct {
-	relations []executionImplementation
-	resolved  map[register.Source][]register.Source
-}
-
-func (f *finder) executionMethodSources() []register.Source {
-	var sources []register.Source
-	for method := range f.decls {
-		if method.Signature().Recv() == nil {
-			continue
-		}
-		if source, ok := f.executionMethodSource(method, nil); ok {
-			sources = append(sources, source)
-		}
-	}
-	slices.SortFunc(sources, executionInterfaceSourceCompare)
-	return slices.Compact(sources)
-}
-
-func (f *finder) executionMethodSource(method *types.Func, definitions map[register.Source]register.Source) (register.Source, bool) {
-	method = method.Origin()
-	if method.Pkg() == nil {
-		return register.Source{}, false
-	}
-	source := register.Source{Package: method.Pkg().Path(), Function: callableName(method)}
-	if !report.InModule(source.Package) {
-		_, native := f.methods[method.FullName()]
-		return source, native
-	}
-	if receiver := method.Signature().Recv(); receiver != nil {
-		if _, abstract := receiver.Type().Underlying().(*types.Interface); abstract {
-			return register.Source{}, false
-		}
-	}
-	if method.Pkg() != f.pass.Pkg {
-		definition, ok := definitions[source]
-		return definition, ok && executionInterfaceDefinition(definition)
-	}
-	at, ok := report.SiteOf(f.pass, method.Pos())
-	if !ok {
-		return register.Source{}, false
-	}
-	source.Origin = register.Origin{Path: at.Path, Line: at.Line, Column: at.Column}
-	return source, executionInterfaceDefinition(source)
-}
-
-func (f *finder) executionInterfaceUses(files []*ast.File, closure map[string]Package) []executionImplementation {
-	definitions := map[register.Source]register.Source{}
-	paths := make([]string, 0, len(closure))
-	for path := range closure {
-		paths = append(paths, path)
-	}
-	slices.Sort(paths)
-	cache := &executionInterfaceCache{}
-	for _, path := range paths {
-		pkg := closure[path]
-		cache.relations = append(cache.relations, pkg.Implementations...)
-		for _, source := range pkg.ExecutionMethods {
-			key := source
-			key.Origin = register.Origin{}
-			definitions[key] = source
-		}
-	}
+func (f *finder) typeBindings(files []*ast.File) []typeBinding {
 	seen := map[[2]types.Type]bool{}
 	catalogued := map[types.Type]bool{}
-	var own []executionImplementation
-	addBinding := func(source, target types.Type) {
+	var own []typeBinding
+	bind := func(source, target types.Type) {
 		if source == nil || target == nil {
 			return
 		}
@@ -113,93 +53,86 @@ func (f *finder) executionInterfaceUses(files []*ast.File, closure map[string]Pa
 			return
 		}
 		seen[pair] = true
-		relation := executionImplementation{SourceType: executionInterfaceType(source), TargetType: executionInterfaceType(target)}
+		binding := typeBinding{SourceType: f.typeName(source), TargetType: f.typeName(target)}
 		for method := range iface.Methods() {
 			if method.Pkg() != nil {
-				relation.Methods = append(relation.Methods, executionInterfaceMethod{
-					ID: method.Id(), Signature: executionInterfaceSignature(method.Signature()),
-					Source: register.Source{Package: method.Pkg().Path(), Function: callableName(method.Origin())},
+				binding.Methods = append(binding.Methods, boundMethod{
+					ID: method.Id(), Signature: f.signatureName(method.Signature()), Source: f.declaration(method),
 				})
 			}
 		}
-		executionInterfaceSortMethods(relation.Methods)
-		own = append(own, relation)
+		slices.SortFunc(binding.Methods, compareMethods)
+		own = append(own, binding)
 		if !catalogued[source] {
 			catalogued[source] = true
-			catalog := f.executionInterfaceCatalog(source, definitions)
-			_, abstract := source.Underlying().(*types.Interface)
-			if !abstract || slices.ContainsFunc(catalog.Methods, func(method executionInterfaceMethod) bool {
+			catalog := f.methodCatalog(source)
+			if !types.IsInterface(source) || slices.ContainsFunc(catalog.Methods, func(method boundMethod) bool {
 				return method.Source.Package != ""
 			}) {
 				own = append(own, catalog)
 			}
 		}
 	}
-	uses := interfaceUses{info: f.pass.TypesInfo, bind: addBinding}
+	uses := interfaceUses{info: f.pass.TypesInfo, bind: bind}
 	for _, file := range files {
 		ast.Walk(uses, file)
 		ast.Inspect(file, func(node ast.Node) bool {
 			if assertion, ok := node.(*ast.TypeAssertExpr); ok && assertion.Type != nil {
-				addBinding(f.pass.TypesInfo.TypeOf(assertion.X), f.pass.TypesInfo.TypeOf(assertion.Type))
+				bind(f.pass.TypesInfo.TypeOf(assertion.X), f.pass.TypesInfo.TypeOf(assertion.Type))
 			}
 			return true
 		})
 	}
-	slices.SortFunc(own, func(a, b executionImplementation) int {
+	slices.SortFunc(own, func(a, b typeBinding) int {
 		return cmp.Or(cmp.Compare(a.SourceType, b.SourceType), cmp.Compare(a.TargetType, b.TargetType),
-			slices.CompareFunc(a.Methods, b.Methods, executionInterfaceMethodCompare))
+			slices.CompareFunc(a.Methods, b.Methods, compareMethods))
 	})
-	own = slices.CompactFunc(own, func(a, b executionImplementation) bool {
+	return slices.CompactFunc(own, func(a, b typeBinding) bool {
 		return a.SourceType == b.SourceType && a.TargetType == b.TargetType && slices.Equal(a.Methods, b.Methods)
 	})
-	cache.relations = append(cache.relations, own...)
-	f.executionInterfaces = cache
-	return own
 }
 
-func (f *finder) executionInterfaceCatalog(t types.Type, definitions map[register.Source]register.Source) executionImplementation {
-	catalog := executionImplementation{SourceType: executionInterfaceType(t)}
+func (f *finder) methodCatalog(t types.Type) typeBinding {
+	catalog := typeBinding{SourceType: f.typeName(t)}
 	set := types.NewMethodSet(t)
 	for index := range set.Len() {
 		method := set.At(index).Obj().(*types.Func)
-		source, ok := f.executionMethodSource(method, definitions)
-		if !ok {
-			source = register.Source{}
-		}
-		catalog.Methods = append(catalog.Methods, executionInterfaceMethod{
-			ID: method.Id(), Signature: executionInterfaceSignature(method.Signature()), Source: source,
+		catalog.Methods = append(catalog.Methods, boundMethod{
+			ID: method.Id(), Signature: f.signatureName(method.Signature()), Source: f.implementation(method),
 		})
 	}
-	executionInterfaceSortMethods(catalog.Methods)
+	slices.SortFunc(catalog.Methods, compareMethods)
 	return catalog
 }
 
-func (f *finder) executionImplementations(method *types.Func) []register.Source {
-	if method == nil || method.Pkg() == nil || f.executionInterfaces == nil {
-		return nil
+func (f *finder) implementation(method *types.Func) register.Source {
+	if method.Pkg() == nil {
+		return register.Source{}
 	}
-	cache := f.executionInterfaces
-	if cache.resolved == nil {
-		cache.resolved = executionInterfaceImplementations(cache.relations)
+	if path := method.Pkg().Path(); !report.InModule(path) {
+		if path != natsGo && path != jetStream {
+			return register.Source{}
+		}
+	} else if receiver := method.Origin().Signature().Recv(); receiver != nil && types.IsInterface(receiver.Type()) {
+		return register.Source{}
 	}
-	key := register.Source{Package: method.Pkg().Path(), Function: callableName(method.Origin())}
-	return cache.resolved[key]
+	return f.declaration(method)
 }
 
-func executionInterfaceImplementations(relations []executionImplementation) map[register.Source][]register.Source {
-	catalogs := map[string]map[string]executionInterfaceMethod{}
-	for _, relation := range relations {
-		if relation.TargetType != "" {
+func interfaceWiring(bindings []typeBinding) []register.InterfaceBinding {
+	catalogs := map[string]map[string]boundMethod{}
+	for _, binding := range bindings {
+		if binding.TargetType != "" {
 			continue
 		}
-		methods := catalogs[relation.SourceType]
+		methods := catalogs[binding.SourceType]
 		if methods == nil {
-			methods = map[string]executionInterfaceMethod{}
-			catalogs[relation.SourceType] = methods
+			methods = map[string]boundMethod{}
+			catalogs[binding.SourceType] = methods
 		}
-		for _, method := range relation.Methods {
-			held, ok := methods[method.ID]
-			if !ok || held.Source.Package == "" || method.Source.Package != "" && executionInterfaceSourceCompare(method.Source, held.Source) < 0 {
+		for _, method := range binding.Methods {
+			held, exists := methods[method.ID]
+			if !exists || held.Source.Package == "" || method.Source.Package != "" && compareSources(method.Source, held.Source) < 0 {
 				methods[method.ID] = method
 			}
 		}
@@ -210,54 +143,52 @@ func executionInterfaceImplementations(relations []executionImplementation) map[
 	}
 	for changed := true; changed; {
 		changed = false
-		for _, relation := range relations {
-			if relation.TargetType == "" {
+		for _, binding := range bindings {
+			if binding.TargetType == "" {
 				continue
 			}
-			for concrete := range flow[relation.SourceType] {
-				methods := catalogs[concrete]
-				compatible := true
-				for _, method := range relation.Methods {
-					if concreteMethod, ok := methods[method.ID]; !ok || concreteMethod.Signature != method.Signature {
-						compatible = false
-						break
-					}
-				}
-				if !compatible || flow[relation.TargetType][concrete] {
+			for concrete := range flow[binding.SourceType] {
+				if flow[binding.TargetType][concrete] || !implements(catalogs[concrete], binding.Methods) {
 					continue
 				}
-				if flow[relation.TargetType] == nil {
-					flow[relation.TargetType] = map[string]bool{}
+				if flow[binding.TargetType] == nil {
+					flow[binding.TargetType] = map[string]bool{}
 				}
-				flow[relation.TargetType][concrete] = true
+				flow[binding.TargetType][concrete] = true
 				changed = true
 			}
 		}
 	}
-	resolved := map[register.Source][]register.Source{}
-	for _, relation := range relations {
-		if relation.TargetType == "" {
+	wiring := map[register.Source][]register.Source{}
+	for _, binding := range bindings {
+		if binding.TargetType == "" {
 			continue
 		}
-		for concrete := range flow[relation.TargetType] {
-			methods := catalogs[concrete]
-			for _, method := range relation.Methods {
-				source := methods[method.ID].Source
-				if source.Package == "" || report.InModule(source.Package) && !executionInterfaceDefinition(source) {
-					continue
+		for concrete := range flow[binding.TargetType] {
+			for _, method := range binding.Methods {
+				if source := catalogs[concrete][method.ID].Source; source.Package != "" {
+					wiring[method.Source] = append(wiring[method.Source], source)
 				}
-				resolved[method.Source] = append(resolved[method.Source], source)
 			}
 		}
 	}
-	for method, sources := range resolved {
-		slices.SortFunc(sources, executionInterfaceSourceCompare)
-		resolved[method] = slices.Compact(sources)
+	out := make([]register.InterfaceBinding, 0, len(wiring))
+	for _, method := range slices.SortedFunc(maps.Keys(wiring), compareSources) {
+		implementations := wiring[method]
+		slices.SortFunc(implementations, compareSources)
+		out = append(out, register.InterfaceBinding{Method: method, Implementations: slices.Compact(implementations)})
 	}
-	return resolved
+	return out
 }
 
-func executionInterfaceSignature(signature *types.Signature) string {
+func implements(catalog map[string]boundMethod, methods []boundMethod) bool {
+	return !slices.ContainsFunc(methods, func(method boundMethod) bool {
+		held, ok := catalog[method.ID]
+		return !ok || held.Signature != method.Signature
+	})
+}
+
+func (f *finder) signatureName(signature *types.Signature) string {
 	unnamed := func(tuple *types.Tuple) *types.Tuple {
 		variables := make([]*types.Var, tuple.Len())
 		for index := range tuple.Len() {
@@ -265,28 +196,78 @@ func executionInterfaceSignature(signature *types.Signature) string {
 		}
 		return types.NewTuple(variables...)
 	}
-	return executionInterfaceType(types.NewSignatureType(nil, nil, nil,
+	return f.typeName(types.NewSignatureType(nil, nil, nil,
 		unnamed(signature.Params()), unnamed(signature.Results()), signature.Variadic()))
 }
 
-func executionInterfaceType(t types.Type) string {
-	return types.TypeString(types.Unalias(t), func(pkg *types.Package) string { return pkg.Path() })
+func (f *finder) typeName(t types.Type) string {
+	var name strings.Builder
+	name.WriteString(types.TypeString(types.Unalias(t), (*types.Package).Path))
+	index := 0
+	var visit func(types.Type)
+	visit = func(t types.Type) {
+		index++
+		switch t := types.Unalias(t).(type) {
+		case *types.Named:
+			object := t.Origin().Obj()
+			if object.Pkg() != nil && object.Parent() != object.Pkg().Scope() {
+				at := f.originOf(object.Pos())
+				name.WriteByte('#')
+				name.WriteString(strconv.Itoa(index))
+				name.WriteByte(':')
+				name.WriteString(strconv.Quote(at.Path))
+				name.WriteByte(':')
+				name.WriteString(strconv.Itoa(at.Line))
+				name.WriteByte(':')
+				name.WriteString(strconv.Itoa(at.Column))
+			}
+			for argument := range t.TypeArgs().Types() {
+				visit(argument)
+			}
+		case *types.Pointer:
+			visit(t.Elem())
+		case *types.Slice:
+			visit(t.Elem())
+		case *types.Array:
+			visit(t.Elem())
+		case *types.Chan:
+			visit(t.Elem())
+		case *types.Map:
+			visit(t.Key())
+			visit(t.Elem())
+		case *types.Struct:
+			for field := range t.Fields() {
+				visit(field.Type())
+			}
+		case *types.Interface:
+			for method := range t.ExplicitMethods() {
+				visit(method.Type())
+			}
+			for embedded := range t.EmbeddedTypes() {
+				visit(embedded)
+			}
+		case *types.Signature:
+			visit(t.Params())
+			visit(t.Results())
+		case *types.Tuple:
+			for variable := range t.Variables() {
+				visit(variable.Type())
+			}
+		case *types.Union:
+			for term := range t.Terms() {
+				visit(term.Type())
+			}
+		}
+	}
+	visit(t)
+	return name.String()
 }
 
-func executionInterfaceDefinition(source register.Source) bool {
-	return source.Package != "" && source.Function != "" && source.Origin.Path != "" &&
-		filepath.IsLocal(filepath.FromSlash(source.Origin.Path)) && source.Origin.Line > 0 && source.Origin.Column > 0
+func compareMethods(a, b boundMethod) int {
+	return cmp.Or(cmp.Compare(a.ID, b.ID), cmp.Compare(a.Signature, b.Signature), compareSources(a.Source, b.Source))
 }
 
-func executionInterfaceSortMethods(methods []executionInterfaceMethod) {
-	slices.SortFunc(methods, executionInterfaceMethodCompare)
-}
-
-func executionInterfaceMethodCompare(a, b executionInterfaceMethod) int {
-	return cmp.Or(cmp.Compare(a.ID, b.ID), cmp.Compare(a.Signature, b.Signature), executionInterfaceSourceCompare(a.Source, b.Source))
-}
-
-func executionInterfaceSourceCompare(a, b register.Source) int {
+func compareSources(a, b register.Source) int {
 	return cmp.Or(cmp.Compare(a.Package, b.Package), cmp.Compare(a.Function, b.Function),
 		cmp.Compare(a.Origin.Path, b.Origin.Path), cmp.Compare(a.Origin.Line, b.Origin.Line), cmp.Compare(a.Origin.Column, b.Origin.Column))
 }

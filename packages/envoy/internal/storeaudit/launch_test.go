@@ -21,20 +21,22 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	audit "github.com/sjawhar/envoy/internal/storeaudit"
 	"github.com/sjawhar/envoy/internal/storesites"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // build is a build of the two programs: the untagged one the audit judges, or the storeaudit one,
 // whose hooks record the site of each stream request (internal/siterecord).
-type build string
+type build = audit.Build
 
 const (
-	untagged   build = "untagged"
-	storeaudit build = "storeaudit"
+	untagged   = audit.Untagged
+	storeaudit = audit.Tagged
 )
 
-func (b build) flags() []string {
+// buildFlags are the flags by which ENVOY_TEST_BINARIES names the binary of a build.
+func buildFlags(b build) []string {
 	if b == storeaudit {
 		return []string{"-tags", "storeaudit"}
 	}
@@ -50,7 +52,50 @@ func program(t testing.TB, name string, b build) string {
 	if !known {
 		t.Fatalf("the register names the program %q, which the rig does not build", name)
 	}
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: name, Dir: moduleRoot, Target: target, Flags: b.flags()})
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: name, Dir: moduleRoot, Target: target, Flags: buildFlags(b)})
+}
+
+// buildManifest is the manifest of the build that made the target's binaries, a declared input of the
+// Bazel target as they are.
+var buildManifest = sync.OnceValues(func() (*audit.BuildManifest, error) {
+	root, path := os.Getenv("TEST_SRCDIR"), filepath.FromSlash(os.Getenv("ENVOY_STOREAUDIT_MANIFEST"))
+	if root == "" || os.Getenv("ENVOY_TEST_BINARIES") == "" || !filepath.IsLocal(path) {
+		return nil, fmt.Errorf("an audit run requires its Bazel target's build manifest, which ENVOY_STOREAUDIT_MANIFEST names, and prebuilt binaries")
+	}
+	return audit.ReadBuildManifest(filepath.Join(root, path))
+})
+
+// builtAs is the identity of binary, the file that a run of p in build b executes, or would have
+// executed: it fails t where the build manifest records other bytes for that build of p's program.
+func builtAs(t testing.TB, p storesites.Process, b build, binary string) audit.BuildIdentity {
+	t.Helper()
+	manifest, err := buildManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := audit.CommandRoot(p.Command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := manifest.Identity(root, b, binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return identity
+}
+
+// keepRecord writes record in the target's test outputs, where the comparison of the two builds
+// (cmd/compare) reads it. It fails t, and does not end it, so a report's defer can call it.
+func keepRecord(t testing.TB, record audit.ReportRecord) {
+	t.Helper()
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		t.Errorf("the run %s keeps no record: Bazel names no directory of test outputs", record.Run.ID)
+		return
+	}
+	if err := audit.WriteRecord(dir, record); err != nil {
+		t.Errorf("keep the record of the run %s: %v", record.Run.ID, err)
+	}
 }
 
 // envoyInfra is the envoy-infra binary: Bazel's, else a host go build of the infra module's own.
@@ -67,11 +112,7 @@ type identity struct {
 
 func identityOf(p storesites.Process, run storesites.Settings) identity {
 	namespace, name, _ := strings.Cut(p.Machine, "/")
-	machineID := name
-	if id := run["ENVOY_MACHINE_ID"]; id != "" && id != storesites.Set {
-		machineID = id
-	}
-	return identity{kind: p.Identity, machineID: machineID, serviceAccount: "system:serviceaccount:" + namespace + ":" + name}
+	return identity{kind: p.Identity, machineID: audit.MachineID(p, run), serviceAccount: "system:serviceaccount:" + namespace + ":" + name}
 }
 
 // entry is calloutd's -services entry of the identity.
@@ -139,7 +180,7 @@ type launch struct {
 	env      map[string]string
 	fd       string
 	apiToken string
-	// timing is the rig's timing setting in env (timingSettings), as the register adds it; nil for
+	// timing is the rig's timing setting in env (audit.TimingSettings), as the register adds it; nil for
 	// a process the register adds none for.
 	timing map[string]string
 }
@@ -167,7 +208,7 @@ func newLaunch(t testing.TB, p storesites.Process, run storesites.Settings, b bu
 	if b == storeaudit {
 		sites = conn.sitesFile
 	}
-	timing, ok := timingSettings[p.Command[0]]
+	timing, ok := audit.TimingSettings[p.Command[0]]
 	if !ok {
 		t.Fatalf("the rig has no timing setting of %s", p.Command[0])
 	}
@@ -211,29 +252,10 @@ func newLaunch(t testing.TB, p storesites.Process, run storesites.Settings, b bu
 	return l
 }
 
-// periodCap is the value of the rig's timing setting in every launch: under it each periodic loop of
-// the process whose period is longer runs at periodCap, and the relay's redelivery delay and the
-// outbox's retry delay are at most periodCap.
+// periodCap is the value of the rig's timing setting (audit.TimingSettings) in every launch: under it
+// each periodic loop of the process whose period is longer runs at periodCap, and the relay's
+// redelivery delay and the outbox's retry delay are at most periodCap.
 const periodCap = 3 * time.Second
-
-// timingSettings are the settings by which each program takes periodCap. Each changes when a loop
-// runs, never which store it touches, so a run under it is still a run under production's
-// settings: the register adds it, with no value, for each process whose program reads it, the rig
-// sets it to periodCap, and a run without the added settings keeps it (keptSetting).
-var timingSettings = map[string]string{
-	"envoy-listener": "ENVOY_PERIOD_CAP",
-	"envoy-dispatch": "DISPATCH_PERIOD_CAP",
-}
-
-// timingSetting is whether key is a program's timing setting (timingSettings).
-func timingSetting(key string) bool {
-	for _, setting := range timingSettings {
-		if setting == key {
-			return true
-		}
-	}
-	return false
-}
 
 func periodCapLine(output string, timing map[string]string) string {
 	for line := range strings.Lines(output) {
@@ -262,7 +284,7 @@ func warnsOfCap(line, setting, value string) bool {
 // value of storesites.Set made by set; each setting a requirement of a value of run needs; and
 // each added setting, its value the register's or the rig's (rig), left out where the rig has none
 // for this launch: without added, only those a run without the added settings keeps
-// (keptSetting). fd, the setting the rig's held socket is passed in, is set as the socket is
+// (audit.KeptSetting). fd, the setting the rig's held socket is passed in, is set as the socket is
 // passed. It refuses a setting none of the three names, an added setting that is a setting of p,
 // and a timing setting the register gives a value, which the rig sets.
 func environment(p storesites.Process, run storesites.Settings, set func(string) string, rig map[string]string, added bool, fd string) (map[string]string, error) {
@@ -298,14 +320,14 @@ func environment(p storesites.Process, run storesites.Settings, set func(string)
 		if _, setting := p.Settings[a.Setting]; setting {
 			return nil, fmt.Errorf("the register's %s adds %s, a setting of the process itself", p.Name, a.Setting)
 		}
-		if !keptSetting(a.Setting) && !soonerSetting(a.Setting) {
+		if !audit.KeptSetting(a.Setting) && !soonerSetting(a.Setting) {
 			return nil, fmt.Errorf("the register's %s adds %s, which is neither a setting of the rig's connection, nor the rig's timing setting, nor one that only brings periodic work sooner", p.Name, a.Setting)
 		}
-		if timingSetting(a.Setting) && a.Value != "" {
+		if audit.TimingSetting(a.Setting) && a.Value != "" {
 			return nil, fmt.Errorf("the register's %s adds %s with the value %q, where the rig sets its timing setting to %s", p.Name, a.Setting, a.Value, periodCap)
 		}
 		allowed[a.Setting] = true
-		if !added && !keptSetting(a.Setting) {
+		if !added && !audit.KeptSetting(a.Setting) {
 			continue
 		}
 		v := a.Value
@@ -327,29 +349,9 @@ func environment(p storesites.Process, run storesites.Settings, set func(string)
 	return env, nil
 }
 
-// keptSetting is an added setting that a run without the added settings keeps: a setting of the
-// rig's connection, or the rig's timing setting.
-func keptSetting(key string) bool {
-	return connectionSetting(key) || timingSetting(key)
-}
-
-// connectionSetting is a setting of the rig's connection: the servers, the token, the ports and
-// sockets, the database, the stand-in GitHub, the rig's sign-in to Dispatch's API and the
-// listeners', in place of production's, and the storeaudit build's record file, which the untagged
-// build has none of.
-func connectionSetting(key string) bool {
-	switch key {
-	case "NATS_URLS", "NATS_SERVICE_TOKEN_FILE", "PORT", "ENVOY_LISTEN_FD", "ENVOY_API_TOKEN", "ENVOY_STOREAUDIT_SITES",
-		"DATABASE_URL", "DISPATCH_GITHUB_API_BASE", "DISPATCH_LISTEN_FD", "DISPATCH_PORT", "DISPATCH_LISTEN_HOST",
-		"DISPATCH_IDENTITY", "DISPATCH_IDENTITY_HEADER_TRUSTED":
-		return true
-	}
-	return false
-}
-
 // soonerSetting is an added setting that only brings periodic work sooner: Dispatch's test hooks,
-// which a run without the added settings leaves out. The rig's timing setting (timingSettings) also
-// brings periodic work sooner, and every run keeps it (keptSetting).
+// which a run without the added settings leaves out. The rig's timing setting (audit.TimingSettings)
+// also brings periodic work sooner, and every run keeps it (audit.KeptSetting).
 func soonerSetting(key string) bool {
 	switch key {
 	case "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_REDELIVERY_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_AT_START":

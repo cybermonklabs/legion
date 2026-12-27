@@ -42,6 +42,28 @@ type part struct {
 // template is a string the rule folded, one of the values an expression can hold.
 type template []part
 
+func exportTemplate(t template) []register.TemplatePart {
+	if t == nil {
+		return nil
+	}
+	out := make([]register.TemplatePart, len(t))
+	for i, p := range t {
+		k := register.TemplateUnknown
+		switch p.Kind {
+		case literal:
+			k = register.TemplateLiteral
+		case param:
+			k = register.TemplateParameter
+		case spread:
+			k = register.TemplateSpread
+		case element:
+			k = register.TemplateElement
+		}
+		out[i] = register.TemplatePart{Kind: k, Text: p.Text, Parameter: p.Param, Path: p.Path, Each: exportTemplate(p.Each)}
+	}
+	return out
+}
+
 // maxAlternatives bounds the values the rule keeps for one expression; past it the value is
 // unknown.
 const maxAlternatives = 32

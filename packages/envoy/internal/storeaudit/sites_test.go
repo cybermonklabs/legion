@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/siterecord"
 	audit "github.com/sjawhar/envoy/internal/storeaudit"
 	"github.com/sjawhar/envoy/internal/storesites"
 )
@@ -25,23 +27,28 @@ type recordFrame = audit.Frame
 
 // siteRecord is one line of a start's record file from the storeaudit build (internal/siterecord):
 // a candidate, with its stream request's callee, store and callers outward from the callee's own
-// frame and the socket it was written on, or a terminal line, confirmed or dropped, of the candidate
-// with the same ID.
+// frame, the socket it was written on and its evidence so far; a later evidence line of the candidate
+// with the same ID; or its terminal line, confirmed or dropped.
 type siteRecord struct {
-	ID           uint64        `json:"id"`
-	Event        string        `json:"event"`
-	LocalAddr    string        `json:"local_addr"`
-	RemoteAddr   string        `json:"remote_addr"`
-	TimeUnixNano int64         `json:"time_unix_nano"`
-	Package      string        `json:"package"`
-	Type         string        `json:"type"`
-	Method       string        `json:"method"`
-	Subject      string        `json:"subject"`
-	Verb         string        `json:"verb"`
-	Store        string        `json:"store"`
-	Frames       []recordFrame `json:"frames"`
-	Gated        bool          `json:"gated"`
+	ID           uint64               `json:"id"`
+	Event        string               `json:"event"`
+	LocalAddr    string               `json:"local_addr"`
+	RemoteAddr   string               `json:"remote_addr"`
+	TimeUnixNano int64                `json:"time_unix_nano"`
+	Package      string               `json:"package"`
+	Type         string               `json:"type"`
+	Method       string               `json:"method"`
+	Subject      string               `json:"subject"`
+	Verb         string               `json:"verb"`
+	Store        string               `json:"store"`
+	Frames       []recordFrame        `json:"frames"`
+	Gated        bool                 `json:"gated"`
+	Evidence     *siterecord.Evidence `json:"evidence"`
 }
+
+// legacyNilPanic is the event of a start that the recorder ended, since it cannot tell a legacy nil
+// panic from no panic.
+const legacyNilPanic = "legacy_nil_panic"
 
 // readRecords is each line of path; a start that sent no stream request leaves no file.
 func readRecords(t testing.TB, path string) []siteRecord {
@@ -115,9 +122,12 @@ func describeCandidates(candidates []siteRecord) string {
 	return strings.Join(named, "; ")
 }
 
-// resolveRecords is each candidate that a confirmed line ends, with a problem for each line out of
-// order or of no known event: a request counts once, and only once the recorder saw it reach the
-// server, since a request that a caller gave up before it was written reached no server.
+// resolveRecords is each candidate that a confirmed line ends, with its last evidence, and a problem
+// for each line out of order, of no known event or in conflict with an earlier one: a request counts
+// once, and only once the recorder saw it reach the server, since a request that a caller gave up
+// before it was written reached no server. A reply can confirm a request before the evidence line of
+// its publication, so every line is read first. A start that ended on a legacy nil panic has no
+// record that counts.
 func resolveRecords(events []siteRecord) ([]siteRecord, []string) {
 	type state struct {
 		record                       siteRecord
@@ -127,6 +137,9 @@ func resolveRecords(events []siteRecord) ([]siteRecord, []string) {
 	var order []uint64
 	var problems []string
 	for _, event := range events {
+		if event.Event == legacyNilPanic {
+			return nil, []string{"the start ended on a legacy nil panic, so none of its records counts"}
+		}
 		if event.ID == 0 {
 			problems = append(problems, "a recorder event has no request id")
 			continue
@@ -144,6 +157,16 @@ func resolveRecords(events []siteRecord) ([]siteRecord, []string) {
 				s.invalid = true
 			}
 			s.record, s.candidate = event, true
+		case event.Event == "evidence":
+			evidence, err := audit.MergeEvidence(s.record.Evidence, event.Evidence)
+			if !s.candidate {
+				err = errors.New("its candidate line is missing")
+			}
+			if err != nil {
+				problems = append(problems, fmt.Sprintf("evidence of candidate id %d: %v", event.ID, err))
+				s.invalid = true
+			}
+			s.record.Evidence = evidence
 		case terminal(event.Event):
 			if !s.candidate || s.terminal {
 				problems = append(problems, fmt.Sprintf("duplicate or orphan terminal %s for candidate id %d", event.Event, event.ID))
@@ -292,38 +315,104 @@ func (r siteRecord) callPath() string {
 
 const modulePath = "github.com/sjawhar/envoy"
 
-var attributionIndex = sync.OnceValues(func() (*audit.Attributor, error) {
-	root := os.Getenv("TEST_SRCDIR")
-	workspace := os.Getenv("TEST_WORKSPACE")
-	path := filepath.FromSlash(os.Getenv("ENVOY_STOREAUDIT_INDEX"))
-	if root == "" || workspace == "" || os.Getenv("ENVOY_TEST_BINARIES") == "" || !filepath.IsLocal(path) {
-		return nil, fmt.Errorf("production store attribution requires the Bazel audit target's declared semantic index and prebuilt binaries")
+// attributors holds each root's verified attribution: a check of one hashes both of its binaries.
+var attributors sync.Map
+
+// attributor is the attribution of command's program, held to the inputs and prebuilt binaries that
+// the Bazel target declares: an index or a map given in any other way is of no known build.
+func attributor(t testing.TB, command string) (*audit.Attributor, error) {
+	t.Helper()
+	runfiles := os.Getenv("TEST_SRCDIR")
+	if runfiles == "" || os.Getenv("TEST_WORKSPACE") == "" || os.Getenv("ENVOY_TEST_BINARIES") == "" {
+		return nil, errors.New("production store attribution requires the Bazel audit target's declared semantic index, source map, manifest and prebuilt binaries")
 	}
-	path = filepath.Join(root, path)
-	list, err := storesites.Load()
+	root, err := audit.CommandRoot([]string{command})
 	if err != nil {
 		return nil, err
 	}
-	return audit.LoadAttributor(path, moduleRoot, list, storesites.AuditSelection())
-})
+	declared := func(path string) (string, error) {
+		if path = filepath.FromSlash(path); !filepath.IsLocal(path) {
+			return "", fmt.Errorf("%q is no runfile of the audit target for %s", path, root)
+		}
+		return filepath.Join(runfiles, path), nil
+	}
+	var files audit.AttributionFiles
+	if files.Index, err = declared(os.Getenv("ENVOY_STOREAUDIT_INDEX")); err != nil {
+		return nil, err
+	}
+	for _, named := range strings.Fields(os.Getenv("ENVOY_STOREAUDIT_MAPS")) {
+		path, err := declared(named)
+		if err != nil {
+			return nil, err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		var generated storesites.GeneratedMap
+		if err := json.Unmarshal(data, &generated); err != nil {
+			return nil, err
+		}
+		if generated.Root != root {
+			continue
+		}
+		if files.Map != "" {
+			return nil, fmt.Errorf("the audit target declares two source maps for %s", root)
+		}
+		files.Map = path
+	}
+	if files.Map == "" {
+		return nil, fmt.Errorf("the audit target declares no source map for %s", root)
+	}
+	if files.Manifest, err = declared(os.Getenv("ENVOY_STOREAUDIT_MANIFEST")); err != nil {
+		return nil, err
+	}
+	files.Original, files.Tagged = program(t, command, untagged), program(t, command, storeaudit)
+	load, _ := attributors.LoadOrStore(root, sync.OnceValues(func() (*audit.Attributor, error) {
+		list, err := storesites.Load()
+		if err != nil {
+			return nil, err
+		}
+		return audit.LoadAttributor(files, moduleRoot, list, storesites.AuditSelection())
+	}))
+	return load.(func() (*audit.Attributor, error))()
+}
 
-func attribute(t testing.TB, _ storesites.List, p storesites.Process, records []siteRecord) (map[storesites.SiteKey]bool, []string) {
+// attribute is the listed sites that the requests of a run reached, and a description of each request
+// that no listed site sent. files is each start's record file: a recorder's ids count within its own
+// process alone. The run already reports what resolveRecords refuses, and a run of which any start
+// ended on a legacy nil panic reached no site.
+func attribute(t testing.TB, _ storesites.List, p storesites.Process, files [][]siteRecord) (map[storesites.SiteKey]bool, []string) {
 	t.Helper()
-	consumer, err := attributionIndex()
+	reached := map[storesites.SiteKey]bool{}
+	if slices.ContainsFunc(files, func(lines []siteRecord) bool {
+		return slices.ContainsFunc(lines, func(r siteRecord) bool { return r.Event == legacyNilPanic })
+	}) {
+		return reached, nil
+	}
+	consumer, err := attributor(t, p.Command[0])
 	if err != nil {
-		t.Fatalf("storeaudit semantic index prerequisite: %v", err)
+		t.Fatalf("storeaudit attribution prerequisite: %v", err)
 	}
-	mainPackage := modulePath + "/cmd/listener"
-	if p.Command[0] == "envoy-dispatch" {
-		mainPackage = modulePath + "/cmd/dispatch"
-	}
-	input := make([]audit.Record, len(records))
-	for i, record := range records {
-		input[i] = audit.Record{Store: record.Store, Verb: storesites.Verb(record.Verb), Frames: record.Frames, Description: record.callPath()}
-	}
-	reached, unlisted, err := consumer.Attribute(mainPackage, input)
+	root, err := audit.CommandRoot(p.Command)
 	if err != nil {
-		t.Fatalf("storeaudit semantic index attribution: %v", err)
+		t.Fatal(err)
 	}
-	return reached, unlisted
+	var unlisted []string
+	for i, lines := range files {
+		confirmed, _ := resolveRecords(lines)
+		input := make([]audit.Record, len(confirmed))
+		for j, record := range confirmed {
+			input[j] = audit.Record{ID: record.ID, Subject: record.Subject, Store: record.Store, Verb: storesites.Verb(record.Verb),
+				Frames: record.Frames, Evidence: record.Evidence, Description: record.callPath()}
+		}
+		credited, missing, err := consumer.Attribute(root, input)
+		if err != nil {
+			t.Fatalf("storeaudit attribution of start %d: %v", i+1, err)
+		}
+		maps.Copy(reached, credited)
+		unlisted = append(unlisted, missing...)
+	}
+	slices.Sort(unlisted)
+	return reached, slices.Compact(unlisted)
 }

@@ -21,36 +21,12 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	audit "github.com/sjawhar/envoy/internal/storeaudit"
 	"github.com/sjawhar/envoy/internal/storesites"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
-
-// switched are the processes the variable, ENVOY_STREAMS_OPERATOR_MADE, switches: those that may
-// run with it, in the order of the register's constants.
-var switched = []string{storesites.WebhookListener, storesites.DispatchListener, storesites.Dispatch}
-
-// makerOf is the register's maker of store.
-func makerOf(list storesites.List, store string) (storesites.Maker, bool) {
-	for _, s := range list.Stores {
-		if s.Name == store {
-			return s.Maker, true
-		}
-	}
-	return storesites.Maker{}, false
-}
-
-// neededStores are the stores of the register that p needs under run.
-func neededStores(list storesites.List, p string, run storesites.Settings) []string {
-	var stores []string
-	for _, s := range list.Stores {
-		if slices.ContainsFunc(s.NeededBy, func(n storesites.Need) bool { return n.Process == p && n.Settings.Satisfied(run) }) {
-			stores = append(stores, s.Name)
-		}
-	}
-	return stores
-}
 
 // createsStore is whether a site the register lists, reached by p under run, can create store.
 func createsStore(list storesites.List, p string, run storesites.Settings, store string) bool {
@@ -73,7 +49,7 @@ func (c *cluster) makeStores(t testing.TB, list storesites.List, acc *runAccount
 	t.Helper()
 	var buckets, rows, sessionListener []string
 	for _, store := range stores {
-		maker, ok := makerOf(list, store)
+		maker, ok := audit.MakerOf(list, store)
 		if !ok && slices.Contains(bus.CopiedBuckets(), strings.TrimPrefix(store, "KV_")) {
 			maker, ok = storesites.Maker{Kind: storesites.MakerBucketsCreate}, true
 		}
@@ -319,7 +295,7 @@ func (c *cluster) runMakers(t testing.TB, list storesites.List, acc *runAccount,
 func (c *cluster) fillControl(t testing.TB, list storesites.List, acc *runAccount, p string, run storesites.Settings) []string {
 	t.Helper()
 	var stores []string
-	for _, store := range neededStores(list, p, run) {
+	for _, store := range audit.NeededStores(list, p, run) {
 		if !createsStore(list, p, run, store) {
 			stores = append(stores, store)
 		}
@@ -348,7 +324,7 @@ func (c *cluster) fillApplied(t testing.TB, list storesites.List, acc *runAccoun
 // unset, at one copy.
 func firstHubSettings(p storesites.Process) storesites.Settings {
 	settings := maps.Clone(p.Settings)
-	settings[operatorMade] = ""
+	settings[audit.OperatorMade] = ""
 	settings["ENVOY_NATS_REPLICAS"] = "1"
 	return settings
 }
@@ -356,7 +332,7 @@ func firstHubSettings(p storesites.Process) storesites.Settings {
 func firstHubMakers(t testing.TB, list storesites.List) []run {
 	t.Helper()
 	var makers []run
-	for _, name := range append([]string{storesites.SessionListener}, switched...) {
+	for _, name := range append([]string{storesites.SessionListener}, audit.Switched...) {
 		p := processNamed(t, list, name)
 		makers = append(makers, run{process: p, settings: firstHubSettings(p), build: untagged})
 	}
@@ -414,8 +390,8 @@ func (c *cluster) fillFirst(t testing.TB, list storesites.List, acc *runAccount)
 	}
 	did = append(did, fmt.Sprintf("apply: %v", changes))
 	held := c.streamsOf(t, acc)
-	for _, name := range switched {
-		for _, store := range neededStores(list, name, productionRun(processNamed(t, list, name), firstHub, untagged, true).settings) {
+	for _, name := range audit.Switched {
+		for _, store := range audit.NeededStores(list, name, productionRun(processNamed(t, list, name), firstHub, untagged, true).settings) {
 			if _, has := held[store]; !has {
 				t.Errorf("the first hub %s lacks %s, a store %s needs under its production settings", acc.name, store, name)
 			}
@@ -515,7 +491,7 @@ var productionStores = []string{
 func probedStores(t testing.TB, list storesites.List) []string {
 	t.Helper()
 	probed := map[string]bool{}
-	for _, name := range switched {
+	for _, name := range audit.Switched {
 		for _, store := range probedBy(list, name, productionRun(processNamed(t, list, name), firstHub, untagged, true).settings) {
 			probed[store] = true
 		}

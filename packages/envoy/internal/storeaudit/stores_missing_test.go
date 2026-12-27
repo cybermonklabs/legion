@@ -10,28 +10,13 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	audit "github.com/sjawhar/envoy/internal/storeaudit"
 	"github.com/sjawhar/envoy/internal/storesites"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// missingAloneStores are the stores the process name needs under its production settings that have
-// a missing store's message (missingMessages), in the register's order: each the store of a run of
-// it missing alone.
-func missingAloneStores(t testing.TB, list storesites.List, name string) []string {
-	t.Helper()
-	settings := productionRun(processNamed(t, list, name), appliedHub, untagged, true).settings
-	messages := missingMessages(t, list, name, settings)
-	var stores []string
-	for _, store := range neededStores(list, name, settings) {
-		if _, ok := messages[store]; ok {
-			stores = append(stores, store)
-		}
-	}
-	return stores
-}
-
 // eachNeededStoreMissingAloneIsNamed runs, in build b, the process's run of store missing alone,
-// one of missingAloneStores (missingAloneRun): a run on an account of its own that holds the stores
+// one of audit.MissingAloneStores (missingAloneRun): a run on an account of its own that holds the stores
 // the process needs but that one, and each store it probes without needing as production's hub holds
 // it (fillNeeded), started and restarted. The process with the variable writes no store, and each
 // start writes a line that names the store with the message of its maker's repair (unnamedStarts)
@@ -42,7 +27,7 @@ func missingAloneStores(t testing.TB, list storesites.List, name string) []strin
 func eachNeededStoreMissingAloneIsNamed(t testing.TB, name, store string, b build) {
 	t = late{t}
 	list := register(t)
-	if !slices.Contains(missingAloneStores(t, list, name), store) {
+	if !slices.Contains(audit.MissingAloneStores(list, processNamed(t, list, name)), store) {
 		t.Fatalf("%s is no store %s needs under its production settings with a missing store's message", store, name)
 	}
 	r := missingAloneRun(t, list, processNamed(t, list, name), store, b)
@@ -74,23 +59,23 @@ func eachNeededStoreMissingAloneIsNamed(t testing.TB, name, store string, b buil
 // that reach the store where no open of it comes at the start, under the release's grant alone. It
 // reads the readiness probe only where the store opens after readiness alone: then the hub holds
 // every store the process needs at its start. Where one opens at the start, a start may stop if it
-// needs the store to serve (startNeeds) or the store is a copied bucket. In the untagged pass each
-// start that may not stop must serve, and each that serves without a store that is no copied bucket
-// runs on for two log periods from there.
+// needs the store to serve (startNeeds) or the store is a copied bucket. Each start that may not stop
+// must serve, and each that serves without a store that is no copied bucket runs on for two log
+// periods from there, in either build so that the two are observed alike.
 func missingAloneRun(t testing.TB, list storesites.List, p storesites.Process, store string, b build) run {
 	t.Helper()
-	r := productionRun(p, neededHub+" less "+store, b, true)
+	r := selectedRun(t, list, audit.ScenarioMissing, p.Name, store, grantRelease, b)
 	r.missing = map[string]missingMessage{store: missingMessages(t, list, p.Name, r.settings)[store]}
 	r.lacks, r.retryEvents = store, repeatedEventsReaching(t, list, p.Name, r.settings, store)
 	r.names = func(line string) bool { return namesMissing(line, r.missing) }
 	r.until = func(out string) bool { return slices.ContainsFunc(namingLines(out, namesOf(store)), r.names) }
-	events := eventsReaching(list, p.Name, r.settings, store)
+	events := audit.EventsReaching(list, p.Name, r.settings, store)
 	r.drives = func(event string) bool { return events[event] }
 	r.grant = grantRelease + ", alone: a run of a store missing alone takes no reduced-grant run"
 	copied := slices.Contains(copiedBuckets(list), strings.TrimPrefix(store, "KV_"))
 	mayStop := copied || slices.Contains(startNeeds, store)
 	r.unread = openedAtStart(list, p.Name, r.settings, store)
-	r.repeats, r.mustServe = b == untagged && !copied, b == untagged && !mayStop
+	r.repeats, r.mustServe = !copied, !mayStop
 	if r.unread && !r.mustServe {
 		r.serving = r.window(list)
 	}
@@ -118,8 +103,8 @@ func missingAloneRun(t testing.TB, list storesites.List, p storesites.Process, s
 func shortHolds(starts []startReport, hold time.Duration) []string {
 	var problems []string
 	for i, start := range starts {
-		if !start.Exited && start.namingHold < hold {
-			problems = append(problems, fmt.Sprintf("start %d ran on %s after it named the missing store, less than %s, two retry intervals of its open", i+1, start.namingHold, hold))
+		if !start.Exited && (start.Observation.Barrier != audit.BarrierNamed || start.Observation.Lasted < hold) {
+			problems = append(problems, fmt.Sprintf("start %d ran on %s after it named the missing store, less than %s, two retry intervals of its open", i+1, start.Observation.Lasted, hold))
 		}
 	}
 	return problems
@@ -138,7 +123,7 @@ func repeatProblems(starts []startReport, store string) []string {
 		if start.ServedAfter == "" {
 			continue
 		}
-		if start.servedFor < 2*logPeriod {
+		if start.Observation.Served < 2*logPeriod {
 			problems = append(problems, fmt.Sprintf("start %d ran %s from its serving point, less than two log periods of %s", i+1, start.ServedFor, logPeriod))
 		}
 		if named := *start.NamedServing; named < 2 {
@@ -250,7 +235,7 @@ func waitFloor(t testing.TB, list storesites.List, p storesites.Process, run sto
 	t.Helper()
 	var floor time.Duration
 	var waits []string
-	for _, store := range neededStores(list, p.Name, run) {
+	for _, store := range audit.NeededStores(list, p.Name, run) {
 		if slices.Contains(held, store) {
 			continue
 		}
@@ -265,30 +250,6 @@ func waitFloor(t testing.TB, list storesites.List, p storesites.Process, run sto
 	return floor, []string{fmt.Sprintf("its starts last %s together from their serving points: two retry intervals of each store it waits for (%s)", floor, strings.Join(waits, "; "))}
 }
 
-// eventsReaching are the events of the register that reach p's open of store under run, where no
-// open of it comes at the start: the events a run drives for p to reach the store. Where an open
-// comes at the start, it is none.
-func eventsReaching(list storesites.List, p string, run storesites.Settings, store string) map[string]bool {
-	events := map[string]bool{}
-	for _, site := range list.Sites {
-		if site.Store != store {
-			continue
-		}
-		for _, reach := range site.Reached {
-			if reach.Process != p || reach.Use != storesites.UseOpen || !reach.Settings.Satisfied(run) {
-				continue
-			}
-			if reach.When == storesites.WhenStart {
-				return map[string]bool{}
-			}
-			if event, ok := strings.CutPrefix(reach.By, storesites.ByEvent); ok {
-				events[event] = true
-			}
-		}
-	}
-	return events
-}
-
 // fillNeeded fills acc as the hub of p's run of missing alone, at three copies with the switch
 // unset: each store p needs under run, and each store p probes under run, without needing it, that
 // production's hub holds (productionStores), each made by its maker; then the admin deletes
@@ -299,7 +260,7 @@ func eventsReaching(list storesites.List, p string, run storesites.Settings, sto
 // such store's state.
 func (c *cluster) fillNeeded(t testing.TB, list storesites.List, acc *runAccount, p string, run storesites.Settings, missing string) []string {
 	t.Helper()
-	needed := neededStores(list, p, run)
+	needed := audit.NeededStores(list, p, run)
 	stores := slices.Clone(needed)
 	var probedOnly []string
 	for _, store := range probedBy(list, p, run) {

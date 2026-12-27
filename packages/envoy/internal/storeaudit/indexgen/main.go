@@ -3,33 +3,21 @@ package main
 import (
 	"fmt"
 	"os"
-
-	"github.com/sjawhar/envoy/internal/storesites"
 )
 
 func main() {
-	if len(os.Args) != 2 || os.Args[1] == "" {
-		fmt.Fprintln(os.Stderr, "indexgen: expected the semantic_index action's output path")
+	var err error
+	switch {
+	case len(os.Args) == 5 && os.Args[1] == "generate":
+		err = generate(os.Args[2], os.Args[3], os.Args[4])
+	case len(os.Args) == 5 && os.Args[1] == "manifest":
+		err = finishManifest(os.Args[2], os.Args[3], os.Args[4])
+	default:
+		fmt.Fprintln(os.Stderr, "indexgen: expected generate OUTPUT CONFIG EXECROOT or manifest OUTPUT CONFIG EXECROOT")
 		os.Exit(2)
 	}
-	if err := run(os.Args[1]); err != nil {
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "indexgen:", err)
 		os.Exit(1)
 	}
-}
-
-func run(out string) error {
-	list, err := storesites.Load()
-	if err != nil {
-		return err
-	}
-	index, err := produce(".", list)
-	if err != nil {
-		return err
-	}
-	if err := storesites.WriteIndex(out, index); err != nil {
-		return err
-	}
-	fmt.Fprintf(os.Stderr, "indexgen: wrote %d obligations from %d packages to %s\n", len(index.Sites), len(index.Packages), out)
-	return nil
 }

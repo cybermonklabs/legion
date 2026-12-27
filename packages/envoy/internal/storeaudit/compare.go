@@ -1,0 +1,288 @@
+package storeaudit
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/storesites"
+)
+
+// recordKey names the one record a run leaves in a build.
+type recordKey struct {
+	run   string
+	build Build
+}
+
+func (k recordKey) String() string { return k.run + " " + string(k.build) }
+
+// CompareReports holds the storeaudit build to the untagged one over the records of both: each run
+// the register calls for (ExpectedPairs) leaves one record in each build, and the two show the same
+// set of store requests over the whole run, or were both skipped for one of the two reasons that a
+// run needs no process. How often a run sent a request is no part of it, since that follows the
+// scheduling. Each record must be of manifest's binary of its own build and root before anything it
+// shows is read, so equal requests, or equal skips, of other bytes prove nothing. It joins an error
+// for each record and each pair that fails.
+func CompareReports(manifest *BuildManifest, list storesites.List, release storesites.Release, records []ReportRecord) error {
+	digest, err := manifest.Digest()
+	if err != nil {
+		return err
+	}
+	pairs, err := ExpectedPairs(list)
+	if err != nil {
+		return err
+	}
+	expected := map[recordKey]RunSelection{}
+	for _, pair := range pairs {
+		expected[recordKey{pair.Untagged.ID, Untagged}] = pair.Untagged
+		expected[recordKey{pair.Tagged.ID, Tagged}] = pair.Tagged
+	}
+	var problems []error
+	left := map[recordKey]int{}
+	valid := map[recordKey]ReportRecord{}
+	for _, record := range records {
+		build, _ := record.side()
+		key := recordKey{record.Run.ID, build}
+		run, ok := expected[key]
+		if !ok {
+			problems = append(problems, fmt.Errorf("%s: the register calls for no such run", key))
+			continue
+		}
+		if left[key]++; left[key] > 1 {
+			continue
+		}
+		if err := checkRecord(manifest, digest, list, release, run, record); err != nil {
+			problems = append(problems, fmt.Errorf("%s: %w", key, err))
+			continue
+		}
+		valid[key] = record
+	}
+	for key := range expected {
+		if left[key] != 1 {
+			problems = append(problems, fmt.Errorf("%s: the run left %d records, want 1", key, left[key]))
+		}
+	}
+	for _, pair := range pairs {
+		untagged, hasUntagged := valid[recordKey{pair.Untagged.ID, Untagged}]
+		tagged, hasTagged := valid[recordKey{pair.Tagged.ID, Tagged}]
+		if !hasUntagged || !hasTagged {
+			continue
+		}
+		if err := comparePair(untagged, tagged); err != nil {
+			problems = append(problems, fmt.Errorf("%s: %w", pair.Untagged.ID, err))
+		}
+	}
+	for key, record := range valid {
+		if record.Skip == nil || record.Skip.Reason != SkipSameGrant {
+			continue
+		}
+		run := record.Run
+		stands := recordKey{runID(run.Scenario, run.Process, run.Variant, GrantRelease), key.build}
+		if of, ok := valid[stands]; !ok || of.Report == nil || !slices.Equal(of.Report.Stores, record.Skip.Stores) {
+			problems = append(problems, fmt.Errorf("%s: no valid report of %s, on a hub of the same stores, stands for the skipped run", key, stands))
+		}
+	}
+	slices.SortFunc(problems, func(a, b error) int { return strings.Compare(a.Error(), b.Error()) })
+	return errors.Join(problems...)
+}
+
+// checkRecord refuses a record that is no evidence of run: one of another selection, or of a binary
+// that is not manifest's for its build and root; an incomplete report, one of another run than run,
+// one whose observations the rig could not classify, or one that lasted less than its plan; and a
+// skip that run does not justify.
+func checkRecord(manifest *BuildManifest, digest string, list storesites.List, release storesites.Release, run RunSelection, record ReportRecord) error {
+	if (record.Report == nil) == (record.Skip == nil) {
+		return errors.New("the record holds not exactly one of a report and a skip")
+	}
+	p, err := ProcessOf(list, run.Process)
+	if err != nil {
+		return err
+	}
+	root, err := CommandRoot(p.Command)
+	if err != nil {
+		return err
+	}
+	build, identity := record.side()
+	if identity.Root != root {
+		return fmt.Errorf("the binary is of the root %q, want %s", identity.Root, root)
+	}
+	if err := manifest.holds(identity, build, digest); err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(record.Run, run) {
+		return fmt.Errorf("the record is of the run %+v, and the register gives %+v", record.Run, run)
+	}
+	if record.Skip != nil {
+		return checkSkip(list, release, p, run, *record.Skip)
+	}
+	return checkReport(list, p, run, record.Report)
+}
+
+func checkSkip(list storesites.List, release storesites.Release, p storesites.Process, run RunSelection, skip Skip) error {
+	switch skip.Reason {
+	case SkipSameGrant:
+		if run.Grant != GrantLessAbsent || run.Scenario == ScenarioOwn {
+			return fmt.Errorf("the run is skipped as one whose reduced grant is the release's, and it takes no such skip")
+		}
+		_, removed, err := ReducedGrant(list, release, p, run.Settings, skip.Stores)
+		if err != nil {
+			return err
+		}
+		if len(removed) > 0 {
+			return fmt.Errorf("the run is skipped as one whose reduced grant is the release's, and on a hub of %v the grant loses %v", skip.Stores, removed)
+		}
+	case SkipNoGatedWrite:
+		if run.Scenario != ScenarioControl {
+			return fmt.Errorf("the run is skipped as a control with no write to see, and it is no control")
+		}
+		if writes := GatedWrites(list, run.Process, run.Settings); len(writes) > 0 {
+			return fmt.Errorf("the control is skipped as one with no write to see, and the register names %v", writes)
+		}
+	default:
+		return fmt.Errorf("the run is skipped for no reason the audit has: %q", skip.Reason)
+	}
+	return nil
+}
+
+func checkReport(list storesites.List, p storesites.Process, run RunSelection, report *Report) error {
+	grant, _, _ := strings.Cut(report.Grant, ",")
+	switch {
+	case !report.Complete:
+		return errors.New("the run did not reach its end")
+	case report.Process != run.Process || !slices.Equal(report.Command, p.Command):
+		return fmt.Errorf("the run is of %s %q, want %s %q", report.Process, report.Command, run.Process, p.Command)
+	case !maps.Equal(report.Settings, run.Settings):
+		return fmt.Errorf("the run's settings are %s, want %s", storesites.Settings(report.Settings), run.Settings)
+	case report.Hub != run.Hub:
+		return fmt.Errorf("the run's hub is %q, want %q", report.Hub, run.Hub)
+	case grant != run.Grant:
+		return fmt.Errorf("the run's grant is %q, want %s", report.Grant, run.Grant)
+	case len(report.ObservationProblems) > 0:
+		return fmt.Errorf("the run's observations are not all classified: %q", report.ObservationProblems)
+	case len(report.AccountProblems) > 0:
+		return fmt.Errorf("the run's account was not its own: %q", report.AccountProblems)
+	case len(report.Starts) != RunStarts:
+		return fmt.Errorf("the run has %d starts, want %d", len(report.Starts), RunStarts)
+	case len(report.Operations) == 0:
+		return errors.New("the run shows no store request, so it holds the other build's to nothing")
+	}
+	for i, operation := range report.Operations {
+		if err := operation.Validate(); err != nil {
+			return fmt.Errorf("the run's store requests do not decode: %w", err)
+		}
+		if slices.Contains(report.Operations[:i], operation) {
+			return fmt.Errorf("the run's set of store requests names %s twice", operation)
+		}
+	}
+	var events []string
+	if report.Starts[0].ServedAfter != "" {
+		events = drivenEvents(list, run)
+	}
+	if drove := slices.Sorted(slices.Values(report.EventNames())); !slices.Equal(drove, events) {
+		return fmt.Errorf("the run drove the events %q, want %q", drove, events)
+	}
+	// On each other hub a start may lack a store it waits for or ends without.
+	serves := !slices.Contains([]string{ScenarioEmpty, ScenarioControl, ScenarioMissing}, run.Scenario)
+	for i, start := range report.Starts {
+		if serves && start.ServedAfter == "" {
+			return fmt.Errorf("start %d reached no serving point, on a hub that holds every store it needs", i+1)
+		}
+		if err := checkStart(start, report.Build); err != nil {
+			return fmt.Errorf("start %d: %w", i+1, err)
+		}
+	}
+	return nil
+}
+
+// checkStart refuses a start that the rig observed for less than its plan, but one that the process
+// ended by itself before it served, and a recorder's gate that is not over before the start's window
+// begins.
+func checkStart(start StartReport, build Build) error {
+	observed := start.Observation
+	if !slices.Contains([]string{BarrierStart, BarrierServing, BarrierEvents, BarrierNamed}, observed.Barrier) {
+		return fmt.Errorf("the start's window follows no barrier: %q", observed.Barrier)
+	}
+	reached, err := time.Parse(time.RFC3339Nano, observed.Reached)
+	if err != nil {
+		return fmt.Errorf("the start gives no time of its barrier: %w", err)
+	}
+	if observed.Plan.Window <= 0 && observed.Barrier != BarrierNamed {
+		return fmt.Errorf("the start plans no window after its barrier %s", observed.Barrier)
+	}
+	if start.Exited && (observed.Barrier == BarrierServing || observed.Barrier == BarrierEvents) {
+		return fmt.Errorf("the process served and ended by itself with code %d, in its window after its barrier %s", start.ExitCode, observed.Barrier)
+	}
+	if !start.Exited {
+		if observed.Lasted < observed.Plan.Window {
+			return fmt.Errorf("the start ran on %s after its barrier %s, less than its window of %s", observed.Lasted, observed.Barrier, observed.Plan.Window)
+		}
+		if start.ServedAfter != "" && observed.Served < observed.Plan.Serving {
+			return fmt.Errorf("the start ran on %s after its serving point, less than %s", observed.Served, observed.Plan.Serving)
+		}
+		if observed.Plan.Retries && (len(start.Retries) == 0 || slices.ContainsFunc(start.Retries, func(p RetryProgress) bool { return !p.Complete() })) {
+			return fmt.Errorf("the start ended before two retries of its driven event: %+v", start.Retries)
+		}
+	}
+	if build != Tagged && len(start.Gates) > 0 {
+		return fmt.Errorf("the %s build has no recorder, and the start reports its gate: %+v", build, start.Gates)
+	}
+	for _, gate := range start.Gates {
+		previous := time.Time{}
+		for _, moment := range []string{gate.Closed, gate.Drained, gate.Opened} {
+			at, err := time.Parse(time.RFC3339Nano, moment)
+			if err != nil || at.Before(previous) || at.After(reached) {
+				return fmt.Errorf("the recorder's gate is not an interval before the start's window at %s: %+v", observed.Reached, gate)
+			}
+			previous = at
+		}
+	}
+	return nil
+}
+
+// comparePair holds tagged, a valid record of the storeaudit build, to untagged, the untagged
+// build's of the same run.
+func comparePair(untagged, tagged ReportRecord) error {
+	switch {
+	case untagged.Skip != nil && tagged.Skip != nil:
+		if untagged.Skip.Reason != tagged.Skip.Reason || !slices.Equal(untagged.Skip.Stores, tagged.Skip.Stores) {
+			return fmt.Errorf("the builds skip the run otherwise: %q on a hub of %v, and %q on one of %v",
+				untagged.Skip.Reason, untagged.Skip.Stores, tagged.Skip.Reason, tagged.Skip.Stores)
+		}
+		return nil
+	case untagged.Skip != nil || tagged.Skip != nil:
+		return errors.New("one build made the run and the other skipped it")
+	}
+	first, second := untagged.Report, tagged.Report
+	switch {
+	case first.Grant != second.Grant:
+		return fmt.Errorf("the grants differ: %q and %q", first.Grant, second.Grant)
+	case !slices.Equal(first.Stores, second.Stores):
+		return fmt.Errorf("the hubs held other stores: %v and %v", first.Stores, second.Stores)
+	case !maps.Equal(first.Timing, second.Timing):
+		return fmt.Errorf("the rig's timing settings differ: %v and %v", first.Timing, second.Timing)
+	case !slices.Equal(first.EventNames(), second.EventNames()):
+		return fmt.Errorf("the runs drove other events: %q and %q", first.EventNames(), second.EventNames())
+	}
+	for i := range first.Starts {
+		a, b := first.Starts[i], second.Starts[i]
+		switch {
+		case a.Exited != b.Exited || a.Exited && a.ExitCode != b.ExitCode:
+			return fmt.Errorf("start %d ended otherwise: by itself %t with code %d, and %t with %d", i+1, a.Exited, a.ExitCode, b.Exited, b.ExitCode)
+		case a.Observation.Barrier != b.Observation.Barrier || a.Observation.Plan != b.Observation.Plan:
+			return fmt.Errorf("start %d was observed otherwise: %+v after %s, and %+v after %s", i+1, a.Observation.Plan, a.Observation.Barrier, b.Observation.Plan, b.Observation.Barrier)
+		case a.ReadinessRead != b.ReadinessRead:
+			return fmt.Errorf("one build's run read the readiness probe at start %d and the other's did not", i+1)
+		}
+	}
+	only := func(a, b []StoreOperation) []StoreOperation {
+		return slices.DeleteFunc(slices.Clone(a), func(operation StoreOperation) bool { return slices.Contains(b, operation) })
+	}
+	if first, second := only(first.Operations, second.Operations), only(second.Operations, first.Operations); len(first)+len(second) > 0 {
+		return fmt.Errorf("the store requests differ: the untagged build alone sent %v, and the storeaudit build alone %v", first, second)
+	}
+	return nil
+}

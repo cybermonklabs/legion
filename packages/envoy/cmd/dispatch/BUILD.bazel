@@ -5,6 +5,7 @@ load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+load("//packages/envoy/internal/storeaudit:generated.bzl", "generated_library")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test", "dispatch_next_release_build", "dispatch_tree_build")  # keep
 load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
 load(":planted_migration_builds.bzl", "dispatch_planted_migration_builds")  # keep
@@ -12,6 +13,13 @@ load(":test_parts.bzl", "dispatch_test_parts")  # keep
 load(":test_servers.bzl", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
 
 workspace_sources(name = "tree")
+
+# keep
+filegroup(
+    name = "storeaudit_build_files",
+    srcs = ["BUILD.bazel"],
+    visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
+)
 
 # gazelle:build_tags basebuild
 # gazelle:build_tags bazel
@@ -219,8 +227,28 @@ go_binary(
 
 # keep
 go_binary(
-    name = "dispatch_storeaudit",
+    name = "dispatch_storeaudit_source",
     embed = [":dispatch_lib"],
+    gotags = ["storeaudit"],
+    pure = "on",
+    race = "off",
+    tags = ["manual"],
+    visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
+    x_defs = {"github.com/sjawhar/envoy/internal/siterecord.Root": "github.com/sjawhar/envoy/cmd/dispatch"},
+)
+
+# keep
+generated_library(
+    name = "dispatch_storeaudit_generated",
+    generation = "//packages/envoy/internal/storeaudit:store_site_generation",
+    library = ":dispatch_lib",
+    tags = ["manual"],
+)
+
+# keep
+go_binary(
+    name = "dispatch_storeaudit",
+    embed = [":dispatch_storeaudit_generated"],
     gotags = ["storeaudit"],
     pure = "on",
     race = "off",
@@ -228,6 +256,7 @@ go_binary(
         "//packages/envoy:__pkg__",
         "//packages/envoy/internal/storeaudit:__pkg__",
     ],
+    x_defs = {"github.com/sjawhar/envoy/internal/siterecord.Root": "github.com/sjawhar/envoy/cmd/dispatch"},
 )
 
 # keep

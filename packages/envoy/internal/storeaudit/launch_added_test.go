@@ -4,15 +4,15 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 
+	audit "github.com/sjawhar/envoy/internal/storeaudit"
 	"github.com/sjawhar/envoy/internal/storesites"
 )
 
-// addedSettingsHideNoStore runs the process, one that drops an added setting (droppedSettings), on
-// the first hub under the release's grant in the untagged pass twice at once, as two subtests: with
+// addedSettingsHideNoStore runs the process, one that drops an added setting (audit.DroppedSettings),
+// on the first hub under the release's grant in the untagged pass twice at once, as two subtests: with
 // its added settings, judged as noSwitchedProcessWritesOnTheFirstHub judges it, and without them, but
 // those a run without them keeps (withoutAddedRun), each on a cluster of its own. Two runs never
 // share a cluster: each calloutd queue-subscribes in one group, so one run's calloutd could place the
@@ -25,7 +25,10 @@ func addedSettingsHideNoStore(t *testing.T, name string) {
 	var with, without *result
 	var runs sync.WaitGroup
 	runs.Go(func() {
-		t.Run("with its added settings", func(t *testing.T) { with = withOn.firstHubRun(late{t}, list, p, grantRelease, untagged) })
+		t.Run("with its added settings", func(t *testing.T) {
+			r := selectedRun(t, list, audit.ScenarioBesideWithoutAdded, name, "", grantRelease, untagged)
+			with = withOn.firstHubRun(late{t}, list, r)
+		})
 	})
 	runs.Go(func() {
 		t.Run("without its added settings", func(t *testing.T) { without = withoutOn.withoutAddedRun(late{t}, list, p, untagged) })
@@ -66,8 +69,7 @@ func addedSettingsProblems(p string, with, without *result) []string {
 	}
 	events := func(res *result) map[string]bool {
 		names := map[string]bool{}
-		for _, event := range res.Events {
-			name, _, _ := strings.Cut(event, ":")
+		for _, name := range res.EventNames() {
 			names[name] = true
 		}
 		return names
@@ -97,18 +99,6 @@ func addedSettingsRecordWithoutThem(t testing.TB, name string) {
 	c.withoutAddedRun(t, list, p, storeaudit)
 }
 
-// droppedSettings are the added settings of p that a run without its added settings leaves out:
-// each that such a run does not keep (keptSetting).
-func droppedSettings(p storesites.Process) []string {
-	var dropped []string
-	for _, a := range p.Added {
-		if !keptSetting(a.Setting) {
-			dropped = append(dropped, a.Setting)
-		}
-	}
-	return dropped
-}
-
 // withoutAddedRun runs p in build b under its production settings with none of its added settings
 // but those a run without them keeps, on a first hub of its own, under the release's grant alone,
 // started and restarted, and judges it as the run with them (judgeFirstHub). It drives the events and
@@ -118,10 +108,10 @@ func (c *cluster) withoutAddedRun(t testing.TB, list storesites.List, p storesit
 	t.Helper()
 	acc := c.account(t)
 	fill := c.fillFirst(t, list, acc)
-	r := productionRun(p, firstHub+" without its added settings", b, true)
+	r := selectedRun(t, list, audit.ScenarioWithoutAdded, p.Name, "", grantRelease, b)
 	r.withoutAdded = true
 	r.grant = grantRelease + ", alone: the run without the added settings takes no reduced-grant run"
-	r.notes = []string{fmt.Sprintf("without its added settings %v; it keeps the rig's connection and timing settings", droppedSettings(p))}
+	r.notes = []string{fmt.Sprintf("without its added settings %v; it keeps the rig's connection and timing settings", audit.DroppedSettings(p))}
 	res := c.execute(t, list, acc, r, fill)
 	judgeFirstHub(t, list, res)
 	return res
