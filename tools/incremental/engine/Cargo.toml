@@ -5,9 +5,25 @@ edition = "2024"
 rust-version = "1.98"
 license = "MIT"
 publish = false
+autobins = false
+autoexamples = false
 
 [lib]
 name = "incremental"
+
+[[bin]]
+name = "incremental-engine"
+path = "src/main.rs"
+
+[[bin]]
+name = "toy-plugin"
+path = "examples/toy.rs"
+test = false
+
+[[bin]]
+name = "test-plugin"
+path = "tests/programs/plugin.rs"
+test = false
 
 [dependencies]
 serde = { version = "1", features = ["derive", "rc"] }

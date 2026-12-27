@@ -4,12 +4,13 @@
 It knows no language.
 A plug-in, which is a program in any language, tells it what work there is, does the work and answers questions about it.
 
-`src/message.rs` defines every message, and `examples/toy.py` is a whole plug-in of 70 lines.
+`src/message.rs` defines every message, and `examples/toy.rs` is a whole small plug-in, which uses nothing of the engine but its messages.
 Try it:
 
 ```sh
 mkdir project && printf 'one\ntwo\n' > project/lines.txt
-cargo run -- run --store store --root project -- "$PWD/examples/toy.py"
+cargo build
+target/debug/incremental-engine run --store store --root project -- "$PWD/target/debug/toy-plugin"
 ```
 
 ## Write a plug-in

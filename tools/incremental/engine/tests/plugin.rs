@@ -14,23 +14,12 @@ use serde_json::{Value, json};
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
-const TOY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/toy.py");
-
-/// A plug-in in Python, with this text after its first lines. `say` writes a line, and `ask` reads one.
-fn python(scratch: &Scratch, greeting: Value, text: &str) -> Vec<OsString> {
-    let path = scratch.store_dir().with_file_name("plugin.py");
-    let head = format!(
-        "#!/usr/bin/env python3\nimport json, os, pathlib, sys, threading, time\nlock = threading.Lock()\n\
-         def say(reply):\n    with lock:\n        print(json.dumps(reply), flush=True)\n\
-         def ask():\n    line = sys.stdin.readline()\n    return json.loads(line) if line else sys.exit()\n\
-         say({{'plugin': json.loads('''{greeting}''')}})\n"
-    );
-    fs::write(&path, head + text).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    vec![path.into()]
+/// The plug-in of `tests/programs/plugin.rs`, which behaves like this and can have so many requests open.
+fn program(behaves: &str, takes: usize) -> Vec<OsString> {
+    let greeting = json!({"speaks": 2, "name": "program", "version": "1", "takes": takes, "numbers": takes == 3});
+    vec![env!("CARGO_BIN_EXE_test-plugin").into(), behaves.into(), greeting.to_string().into()]
 }
 
 fn run(scratch: &Scratch, command: Vec<OsString>, jobs: usize) -> incremental::Result<Vec<(String, End)>> {
@@ -45,7 +34,7 @@ fn run(scratch: &Scratch, command: Vec<OsString>, jobs: usize) -> incremental::R
 #[test]
 fn the_toy_runs_what_changed_and_stops_at_an_equal_output() {
     let scratch = Scratch::new();
-    let toy = || run(&scratch, vec![TOY.into()], 4).unwrap();
+    let toy = || run(&scratch, vec![env!("CARGO_BIN_EXE_toy-plugin").into()], 4).unwrap();
     let text = || own("line", "1");
     scratch.write("lines.txt", "one\ntwo\n");
     assert!(toy().iter().all(|(_, end)| *end == End::Ran(Why::NoRecord, None)));
@@ -62,45 +51,10 @@ fn the_toy_runs_what_changed_and_stops_at_an_equal_output() {
     assert!(matches!(&toy()[1].1, End::Failed(_, word) if word == "lines.txt has no line"));
 }
 
-/// Four units, `d` after `a`. Each run waits for a file that another run writes, so that only runs side by side end.
-const SIDE_BY_SIDE: &str = "
-UNITS = [{'unit': 'a'}, {'unit': 'b'}, {'unit': 'c'}, {'unit': 'd', 'needs': ['a']}]
-names = []
-def name(question):
-    return names[question] if isinstance(question, int) else question
-def answer(question):
-    kind, of = next(iter(name(question).items()))
-    return {'value': UNITS} if kind == 'units' else 'yes' if kind == 'may_keep' else {'value': {}}
-def work(run):
-    unit = run['units'][0]['unit']
-    waits_for = {'a': 'b', 'b': 'a', 'c': 'd'}.get(unit)
-    pathlib.Path(unit).write_text(unit)
-    until = time.time() + 20
-    while waits_for and not os.path.exists(waits_for) and time.time() < until:
-        time.sleep(0.002)
-    ended = 'done' if not waits_for or os.path.exists(waits_for) else 'failed'
-    say({'ran': {'unit': unit, 'ended': ended, 'asked': [2, 0], 'complete': True}})
-    say({'done': run['id']})
-say({'names': [{'file': 'x'}, {'own': ['k', 'v']}]})
-say({'facts': [[1, 'one'], {'variable': 'PATH'}]})
-say({'facts': [[0, False]]})
-while True:
-    request = ask()
-    if 'names' in request:
-        names += request['names']
-    elif 'answer' in request:
-        assert all(isinstance(question, int) for question in request['answer']['questions'])
-        say({'answers': [answer(question) for question in request['answer']['questions']]})
-    else:
-        threading.Thread(target=work, args=[request['run']]).start()
-";
-
 #[test]
 fn several_requests_are_open_at_once_and_a_unit_that_ends_frees_what_needs_it() {
     let scratch = Scratch::new();
-    let plugin =
-        python(&scratch, json!({"speaks": 2, "name": "p", "version": "1", "takes": 3, "numbers": true}), SIDE_BY_SIDE);
-    let ends = run(&scratch, plugin, 3).unwrap();
+    let ends = run(&scratch, program("side by side", 3), 3).unwrap();
     assert!(ends.iter().all(|(_, end)| *end == End::Ran(Why::NoRecord, None)), "{ends:?}");
     let store = scratch.store();
     let notes: Vec<(Question, Answer)> = store.records("d")[0]
@@ -115,40 +69,14 @@ fn several_requests_are_open_at_once_and_a_unit_that_ends_frees_what_needs_it() 
 #[test]
 fn a_unit_that_takes_too_long_fails_and_the_others_go_on() {
     let scratch = Scratch::new();
-    let text = "
-UNITS = [{'unit': 'slow', 'time_ms': 300}, {'unit': 'quick'}, {'unit': 'beside'}]
-def answer(question):
-    kind = next(iter(question))
-    return {'value': UNITS} if kind == 'units' else 'yes' if kind == 'may_keep' else {'value': {}}
-def work(run):
-    unit = run['units'][0]['unit']
-    if unit == 'slow' or unit == 'beside' and not os.path.exists('second'):
-        pathlib.Path('second').write_text('')
-        time.sleep(60)
-    say({'ran': {'unit': unit, 'ended': 'done', 'complete': True}})
-    say({'done': run['id']})
-while True:
-    request = ask()
-    if 'answer' in request:
-        say({'answers': [answer(question) for question in request['answer']['questions']]})
-    else:
-        threading.Thread(target=work, args=[request['run']], daemon=True).start()
-";
-    let plugin = python(&scratch, json!({"speaks": 2, "name": "p", "version": "1", "takes": 3}), text);
-    let ends = run(&scratch, plugin, 3).unwrap();
+    let ends = run(&scratch, program("slow", 3), 3).unwrap();
     assert!(ends[0].1.is_good() && ends[1].1.is_good(), "{ends:?}");
     assert!(matches!(&ends[2].1, End::Failed(_, word) if word.contains("300 ms")), "{ends:?}");
 }
 
 #[test]
 fn a_plugin_that_breaks_the_messages_ends_the_engine_with_its_name() {
-    let greeting = || json!({"speaks": 2, "name": "broken", "version": "1"});
-    let one = |reply: &str| {
-        let scratch = Scratch::new();
-        let command =
-            python(&scratch, greeting(), &format!("while True:\n    ask()\n    say(json.loads('''{reply}'''))\n"));
-        run(&scratch, command, 1).unwrap_err().to_string()
-    };
+    let one = |reply: &str| run(&Scratch::new(), program(reply, 1), 1).unwrap_err().to_string();
     for (reply, words) in [
         (r#"{"answers": []}"#, "0 answers to 1 questions"),
         (r#"{"answers": [{"value": [{"unit": "a"}, {"unit": "a"}]}]}"#, "listed twice"),
@@ -165,12 +93,12 @@ fn a_plugin_that_breaks_the_messages_ends_the_engine_with_its_name() {
         let error = one(reply);
         assert!(error.contains(words), "{reply}: {error}");
     }
-    let scratch = Scratch::new();
-    let error =
-        run(&scratch, python(&scratch, json!({"speaks": 1, "name": "old", "version": "1"}), ""), 1).unwrap_err();
+    let mut old = program("ends", 1);
+    old[2] = r#"{"speaks": 1, "name": "old", "version": "1"}"#.into();
+    let error = run(&Scratch::new(), old, 1).unwrap_err();
     assert!(error.to_string().contains("speaks version 1"), "{error}");
-    let error = run(&scratch, python(&scratch, greeting(), "ask()\n"), 1).unwrap_err();
-    assert!(error.to_string().contains("broken: it ended before"), "{error}");
+    let error = one("ends");
+    assert!(error.contains("program: it ended before"), "{error}");
 }
 
 #[test]
@@ -307,33 +235,7 @@ fn a_unit_that_another_one_stopped_is_asked_for_again() {
 #[test]
 fn units_run_beside_no_more_than_they_say() {
     let scratch = Scratch::new();
-    let text = "
-UNITS = [{'unit': name, **({'beside': 1} if name == 'alone' else {})} for name in ['a', 'alone', 'b', 'c']]
-running = 0
-def answer(question):
-    kind = next(iter(question))
-    return {'value': UNITS} if kind == 'units' else 'yes' if kind == 'may_keep' else {'value': {}}
-def work(run):
-    global running
-    unit = run['units'][0]['unit']
-    with lock:
-        running += 1
-        count = running
-    time.sleep(0.05)
-    with lock:
-        most = max(count, running)
-        running -= 1
-    say({'ran': {'unit': unit, 'ended': 'done', 'outputs': {'most': {'text': str(most)}}, 'complete': True}})
-    say({'done': run['id']})
-while True:
-    request = ask()
-    if 'answer' in request:
-        say({'answers': [answer(question) for question in request['answer']['questions']]})
-    else:
-        threading.Thread(target=work, args=[request['run']]).start()
-";
-    let plugin = python(&scratch, json!({"speaks": 2, "name": "p", "version": "1", "takes": 8}), text);
-    run(&scratch, plugin, 8).unwrap();
+    run(&scratch, program("beside", 8), 8).unwrap();
     let store = scratch.store();
     let most = |unit: &str| store.records(unit)[0].outputs["most"].clone();
     assert_eq!(most("alone"), incremental::message::Kept::Text("1".to_owned()));

@@ -37,6 +37,7 @@ bazel/tools/served-modules/** quality-class=config
 *.py           quality-class=python
 *.lean         quality-class=lean
 lean-toolchain quality-class=lean
+*.rs           quality-class=rust
 *.qnt          quality-class=quint
 *.jq           quality-class=jq
 *.grit         quality-class=gritql
