@@ -380,8 +380,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	held := func(when string, state api.State, body string) {
 		t.Helper()
 		if slices.Contains(state.Admission.Active, returned) {
-			t.Fatalf("Legion admitted %s %s, though %s, the issue it waits on, is not done and %s never held a slot or ran a "+
-				"phase, which is all that would start it whatever its links say; active = %v\nstate %s",
+			t.Fatalf("Legion admitted %s %s, though %s, the issue it waits on, is not done, so Dispatch reports %s not eligible, which "+
+				"holds every queued root (R48); active = %v\nstate %s",
 				returned, when, late, returned, state.Admission.Active, body)
 		}
 		if !slices.Contains(state.Admission.Waiting, returned) {
@@ -659,28 +659,28 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	if mirrored == nil || *mirrored {
 		t.Fatalf("the daemon mirrors %s as eligible %v; want not eligible, by the link to %s Dispatch made before the todo\nstate %s", free, mirrored, elsewhere, body)
 	}
-	if !slices.Contains(state.Admission.Active, free) || state.Issues[free].Slot == nil {
-		t.Fatalf("Legion left %s out of a slot (active = %v, its slot %v) though it is a tree that ran, taken back after its linger, "+
-			"which starts again whatever its links say: it checked the tree it takes back against %s\nstate %s",
-			free, state.Admission.Active, state.Issues[free].Slot, elsewhere, body)
+	if slices.Contains(state.Admission.Active, free) || state.Issues[free].Slot != nil {
+		t.Fatalf("Legion gave %s a slot (active = %v, its slot %v) while Dispatch reports it not eligible, by its link to %s: a tree that "+
+			"ran and was taken back after its linger waits for Dispatch's eligibility like every queued root (R48; the INFRA-225 "+
+			"exemption is gone)\nstate %s", free, state.Admission.Active, state.Issues[free].Slot, elsewhere, body)
 	}
-	if namedTakenBack != nil {
-		t.Fatalf("Legion named %s, a tree that ran and was taken back after its linger, in admission.blocked = %v\nstate %s",
-			free, namedTakenBack, body)
+	if waits, named := blockedOn(state, free); !named || len(waits) != 0 {
+		t.Fatalf("admission.blocked names %s %t with %v; want it named as waiting on blockers Dispatch reports unfinished (R48)\nstate %s",
+			free, named, waits, body)
 	}
 	for _, key := range []string{child, unlinked} {
 		if waits, ok := blockedOn(state, key); !ok || len(waits) != 0 || slices.Contains(state.Admission.Active, key) {
-			t.Fatalf("the state that admitted %s shows %s blocked by %v (named %t) and active = %v; want it still waiting on %s: only the "+
-				"tree Legion takes back is exempt\nstate %s", free, key, waits, ok, state.Admission.Active, elsewhere, body)
+			t.Fatalf("the state that took %s back shows %s blocked by %v (named %t) and active = %v; want it still waiting on %s: no "+
+				"queued root is exempt from Dispatch's eligibility (R48)\nstate %s", free, key, waits, ok, state.Admission.Active, elsewhere, body)
 		}
 	}
 
 	setDispatchStatus(t, baseURL, elsewhere, "done")
-	state, body = settled(t, d, "admit "+child+" and "+unlinked+" once "+elsewhere+" closed", func(s api.State) bool {
-		return slices.Contains(s.Admission.Active, child) && slices.Contains(s.Admission.Active, unlinked)
+	state, body = settled(t, d, "admit "+free+", "+child+" and "+unlinked+" once "+elsewhere+" closed", func(s api.State) bool {
+		return slices.Contains(s.Admission.Active, free) && slices.Contains(s.Admission.Active, child) && slices.Contains(s.Admission.Active, unlinked)
 	})
-	t.Logf("%s closed through Dispatch, so the roots it held are admitted:\n%s", elsewhere, body)
-	for _, key := range []string{child, unlinked} {
+	t.Logf("%s closed through Dispatch, so the roots it held, the tree taken back among them, are admitted:\n%s", elsewhere, body)
+	for _, key := range []string{free, child, unlinked} {
 		if waits, ok := blockedOn(state, key); ok {
 			t.Fatalf("%s is admitted and the state still lists it blocked by %v\nstate %s", key, waits, body)
 		}
