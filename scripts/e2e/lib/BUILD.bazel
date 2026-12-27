@@ -44,8 +44,6 @@ _DAEMON_GO_JOB_FIXTURE_DATA = [
     "//packages/test-fixtures:srcs",
 ]
 
-# Graph and fixture preparation stop before daemon_go_main, so they need no
-# step harness, reporting scripts or toolchain setup.
 bun_test(
     name = "bun_test_daemon_go_job_wrappers_fixtures",
     size = "small",
@@ -60,10 +58,6 @@ bun_test(
     script = None,
 )
 
-# These cases run the same shell Job against independent scratch directories.
-# Keep the comparison and route cases, fixture failures and executable
-# overrides in separate small targets so their subprocess time does not add up
-# against one 60-second deadline.
 [
     bun_test(
         name = name,
