@@ -779,6 +779,7 @@ func TestAnOwnMergeIntoAnyBranchHoldsItsHeadAndEndsItsReason(t *testing.T) {
 		name   string
 		base   string
 		at     string
+		pullAt string
 		reason bool
 		named  bool
 	}{
@@ -786,6 +787,8 @@ func TestAnOwnMergeIntoAnyBranchHoldsItsHeadAndEndsItsReason(t *testing.T) {
 		{name: "merged into its parent's branch at a commit that holds it, the head is no unmerged head", base: parent, at: holding},
 		{name: "merged into its parent's branch at the head, a reason it had ends", base: parent, at: passed, reason: true},
 		{name: "merged into its parent's branch at a commit that holds it, a reason it had ends", base: parent, at: holding, reason: true},
+		{name: "merged into main at a commit that does not hold it and into its parent's branch at one that does, a reason it had ends",
+			base: "main", at: missing, pullAt: holding, reason: true},
 		{name: "control: merged into its parent's branch at a commit that does not hold it, a reason it had stands", base: parent, at: missing, reason: true, named: true},
 		{name: "control: merged into main at the head, the head is no unmerged head", base: "main", at: passed},
 		{name: "control: merged into main at the head, a reason it had ends", base: "main", at: passed, reason: true},
@@ -812,6 +815,19 @@ func TestAnOwnMergeIntoAnyBranchHoldsItsHeadAndEndsItsReason(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("store the passed head and the merge of %s: %v", issue.Key, err)
 			}
+			if tc.pullAt != "" {
+				// A second merged pull request of the issue, into its parent's branch.
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					if err := records.ReplacePullRequestLinks(ctx, tx, issue.Key, []record.PullRequestLink{{Repo: issue.Repo, Number: 13}}); err != nil {
+						return err
+					}
+					return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 13,
+						Branch: claim.IssueBranch(issue.Key), Base: parent, HeadSHA: tc.pullAt, MergeSHA: tc.pullAt,
+						State: record.PullRequestMerged, MergedAt: now, Failing: []string{}})
+				}); err != nil {
+					t.Fatalf("store the second merge of %s: %v", issue.Key, err)
+				}
+			}
 			if tc.reason {
 				seedLiveReason(t, ctx, pool, records, issue, task, passed, since)
 			}
@@ -837,8 +853,15 @@ func TestAnOwnMergeIntoAnyBranchHoldsItsHeadAndEndsItsReason(t *testing.T) {
 			if live := openUnmergedReasons(t, ctx, pool, issue.Key, passed); live != want {
 				t.Fatalf("after the read %s has %d open reasons, want %d", passed, live, want)
 			}
-			if after := storedIssueOf(t, ctx, pool, records, issue.Key); (after.NextChange != 0) != tc.named {
+			after := storedIssueOf(t, ctx, pool, records, issue.Key)
+			if (after.NextChange != 0) != tc.named {
 				t.Fatalf("after the read %s has change %d, want a change opened = %t", issue.Key, after.NextChange, tc.named)
+			}
+			// The change that opens is the reason's own: it carries the head.
+			if tc.named {
+				if carried := carriedBy(t, ctx, pool, issue.Key, passed); carried != after.NextChange {
+					t.Fatalf("the reason for %s is carried by change %d, want the open change %d", passed, carried, after.NextChange)
+				}
 			}
 		})
 	}
