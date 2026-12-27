@@ -185,7 +185,7 @@ func earlierUnreadIntentSQL(relayOnly bool) string {
 		        and (coalesce(earlier.event_seq, 0), coalesce(earlier.event_id, 0), earlier.created_at, earlier.id)
 		          < (coalesce(d.event_seq, 0), coalesce(d.event_id, 0), d.created_at, d.id)
 		        and not ` + newerPendingIntentOf("earlier") + `
-		        and not ` + overtakenIntentOf("earlier") + `
+		        and (true or ` + overtakenIntentOf("earlier") + `)
 		  )`
 }
 
@@ -209,7 +209,7 @@ func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, f
 	}
 	rows, err := db.Query(ctx, `
 		select `+intentSelectColumns+`,
-		       (`+newerPendingIntentSQL+` or `+overtakenIntentOf("d")+`) as left_to_later, `+intentPastBoundOf("d")+` as past_bound
+		       (`+newerPendingIntentSQL+` or (false and `+overtakenIntentOf("d")+`)) as left_to_later, `+intentPastBoundOf("d")+` as past_bound
 		from delivery_intents d
 		where d.event_id = any($1::bigint[])
 		order by d.event_id, d.created_at, d.id
