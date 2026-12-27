@@ -615,22 +615,30 @@ func (o *observedLegs) meaningRows(t *testing.T, id string) int {
 // (searchPageAndTailReading).
 const searchPageSelect = "\nselect p.total, p.reachable, p.kind, p.owner_kind,"
 
+func searchCTEStatement(statement, query string) (string, error) {
+	at := strings.LastIndex(statement, searchPageSelect)
+	if at < 0 {
+		return "", fmt.Errorf("the statement holds no final select of a search's page: %.200s", statement)
+	}
+	return statement[:at] + ",\nobserved_page as (" + statement[at:] + ")\n" + query, nil
+}
+
 // readSearchCTE runs query, a select over the CTEs of statement, a meaning statement of search or
 // of the related-item check, in tx with statement's arguments, and answers its rows as text:
 // statement's final select (searchPageSelect) becomes a CTE of its own that query need not read,
 // so every parameter keeps the type statement gives it. It reads under a savepoint it rolls back,
 // so a failure leaves tx as the statement needs it.
 func readSearchCTE(ctx context.Context, tx pgx.Tx, statement string, arguments []any, query string) ([][]string, error) {
-	at := strings.LastIndex(statement, searchPageSelect)
-	if at < 0 {
-		return nil, fmt.Errorf("the statement holds no final select of a search's page: %.200s", statement)
+	asked, err := searchCTEStatement(statement, query)
+	if err != nil {
+		return nil, err
 	}
 	read, err := tx.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = read.Rollback(ctx) }()
-	rows, err := read.Query(ctx, statement[:at]+",\nobserved_page as ("+statement[at:]+")\n"+query, arguments...)
+	rows, err := read.Query(ctx, asked, arguments...)
 	if err != nil {
 		return nil, err
 	}
