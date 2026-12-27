@@ -22,7 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-var ImageEnv = []string{"AWS_CA_BUNDLE", "CGO_ENABLED", "CODEGRAPH_NO_WAL_DEFER", "COREPACK_DEFAULT_TO_LATEST", "DO_NOT_TRACK", "HOME", "LEGION_OMP_PATH", "OMP_PROFILE", "PATH", "USER"}
+// ImageEnv is every name the final stage of packages/daemon/docker/worker.Dockerfile sets with ENV
+// (TestImageEnvIsWhatTheWorkerImageSets). LEGION_LEAK_CHECK_TAG and PUBLIC_LEAK_CHECK_GITLEAKS stay
+// while the image still sets them, though Legion reads neither, and leave with those ENV lines.
+var ImageEnv = []string{"AWS_CA_BUNDLE", "CGO_ENABLED", "CODEGRAPH_NO_WAL_DEFER", "COREPACK_DEFAULT_TO_LATEST", "DO_NOT_TRACK", "HOME", "LEGION_LEAK_CHECK_TAG", "LEGION_OMP_PATH", "OMP_PROFILE", "PATH", "PUBLIC_LEAK_CHECK_GITLEAKS", "USER"}
 
 type setter struct {
 	who         string
