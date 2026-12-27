@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -280,7 +279,7 @@ func asOfMigrationIndex(t *testing.T, name string) string {
 		if err != nil {
 			t.Fatalf("read %s: %v", file, err)
 		}
-		if !bytes.Contains(body, []byte(name)) || pgmigrate.IsBaselineText(string(body)) {
+		if pgmigrate.IsBaselineText(string(body)) {
 			continue
 		}
 		if found := creates.Find(comment.ReplaceAll(body, nil)); found != nil {
