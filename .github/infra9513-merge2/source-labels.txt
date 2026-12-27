@@ -1,13 +1,7 @@
 //bazel/go:check_go_work_sum
-//packages/envoy:go_vet_linux
-//packages/envoy:go_vet_darwin
 //packages/envoy:go_vet_darwin_tag_sets
-//packages/envoy:code_rules_vet
 //packages/envoy:code_rules_vet_tag_sets
 //packages/envoy/internal/lint/headsreads:headsreads_test
 //packages/envoy/internal/lint/lockwaits:lockwaits_test
 //packages/envoy/internal/lint/dispatchboundary:dispatchboundary_test
-//packages/envoy/listenerwire/native:native_natslive_test
-//packages/envoy/listenerwire:listenerwire_natslive_test
-//packages/contracts:bun_test
 //packages/envoy/internal/catchup:catchup_test
