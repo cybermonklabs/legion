@@ -618,6 +618,7 @@ test("with --writes, raw ambiguous JSON fails scoring without changing forwarded
     ["\\ud81b\\udea0s", "\\ud81b\\udebbS", true],
   ] as const;
   const rows: {
+    method?: string;
     path: string;
     raw: string;
     incomplete?: DispatchWriteLine["bodyIncomplete"];
@@ -856,6 +857,13 @@ test("with --writes, raw ambiguous JSON fails scoring without changing forwarded
       incomplete: "ambiguous-members",
       unknown: true,
     },
+    {
+      method: "PUT",
+      path: "/api/v2/going-runs/example/plan-review",
+      raw: `{"decision":"approve","plan":1,"version":"presented","rows":[{"row":0,"tick":true,"values":{"title":"${ask}"},"values":{}}]}`,
+      incomplete: "ambiguous-members",
+      status: 200,
+    },
   ];
   const seen: Buffer[] = [];
   const upstream = Bun.serve({
@@ -898,7 +906,7 @@ test("with --writes, raw ambiguous JSON fails scoring without changing forwarded
     await withProxy(dir, upstream.url.origin, ["--writes", tokenFile, writes], async (url) => {
       for (const row of rows) {
         const response = await fetch(`${url}${row.path}`, {
-          method: "POST",
+          method: row.method ?? "POST",
           headers: { Authorization: `Bearer ${own}`, "Content-Type": "application/json" },
           body: row.raw,
         });

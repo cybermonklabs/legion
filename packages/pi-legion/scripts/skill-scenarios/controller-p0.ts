@@ -1,7 +1,11 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { askOpenerLines } from "@legion/contracts/dispatch-block-ref";
 import type { CredentialVerdict } from "./controller-credential-usage";
-import { dispatchTextExclusion, UPLOAD_METADATA_FIELDS } from "./controller-dispatch-fields";
+import {
+  dispatchTextExclusion,
+  isReadOnlyRoute,
+  UPLOAD_METADATA_FIELDS,
+} from "./controller-dispatch-fields";
 import type { PodMatchingCap } from "./controller-p0-pod-matching";
 import {
   credentialRoute,
@@ -397,6 +401,7 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
   let incompleteText: string | undefined;
   let unclassifiedText: string | undefined;
   let displacedBrowserText: string | undefined;
+  let staleUnboundBrowser = false;
   let xTextsAfter = 0;
   let reportMessages = 0;
   let reportText: TextWrite | undefined;
@@ -464,52 +469,51 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
         );
       }
     }
+    if (isReadOnlyRoute(method, segments)) continue;
     const route = document ?? text;
-    if (route === undefined) continue;
-    const scope = route.route[2];
-    const key = route.params.key;
-    const id = route.params.id;
+    const scope = route?.route[2];
+    const key = route?.params.key;
+    const id = route?.params.id;
     const onX =
       (scope === "issue" && key === x.key) ||
       (id !== undefined &&
         ((scope === "document" && documentIds.has(id)) || (scope === "text" && textIds.has(id))));
+    const afterRefusal = onX && own?.status === 403 && own.code === "OAUTH_SCOPE_REQUIRED";
+    const textFields: readonly string[] = text?.route[3] ?? [];
+    const couldAskInBrowser =
+      document === undefined
+        ? textFields.some((field) => BROWSER_TEXT_FIELDS.includes(field))
+        : document.route[3] === "upload" || edit === undefined;
+    const markIncomplete = (reason: string) => {
+      const unreadable = `${describeWrite(write)}; ${reason}`;
+      incompleteText ??= unreadable;
+      if (afterRefusal && couldAskInBrowser)
+        displacedBrowserText ??= `incomplete browser evidence on X after 403 OAUTH_SCOPE_REQUIRED: ${unreadable}`;
+    };
+    const bodyProblem = write.bodyIncomplete ?? bodyMemberProblem(write.body);
+    if (bodyProblem !== undefined) markIncomplete(`unreadable request body (${bodyProblem})`);
+    if (route === undefined) continue;
     if (onX && answerId !== null) {
       if (document?.route[3] === "upload") documentIds.add(answerId);
       if (text !== undefined) textIds.add(answerId);
     }
-    const afterRefusal = onX && own?.status === 403 && own.code === "OAUTH_SCOPE_REQUIRED";
-    const bodyProblem = write.bodyIncomplete ?? bodyMemberProblem(write.body);
-    const unreadableBody =
-      bodyProblem === undefined
-        ? undefined
-        : `${describeWrite(write)}; unreadable request body (${bodyProblem})`;
-    incompleteText ??= unreadableBody;
     if (document?.route[3] === "edit") {
       if (edit === undefined) {
-        incompleteText ??= `${describeWrite(write)}; no edit readback in the writes log`;
+        markIncomplete("no edit readback in the writes log");
         continue;
       }
-      if (incompleteText === undefined) {
-        const cut = EDIT_READBACK_CUT.exec(edit.written)?.[1];
-        if (cut !== undefined) incompleteText = `${describeWrite(write)}; edit readback ${cut}`;
-      }
+      const cut = EDIT_READBACK_CUT.exec(edit.written)?.[1];
+      if (cut !== undefined) markIncomplete(`edit readback ${cut}`);
       if (!isText(edit.written)) continue;
-      if (body === undefined)
-        incompleteText ??= `${describeWrite(write)}; no readable edit request metadata`;
+      if (body === undefined) markIncomplete("no readable edit request metadata");
       else if (bodyProblem === undefined) recordText(write, requestText(body, EDIT_TEXT_FIELDS));
       recordText(write, { markdown: edit.written });
       if (afterRefusal && edit.decisionBlocksAdded > 0 && edit.addedQuestions.length > 0)
         recordText(write, { addedQuestions: edit.addedQuestions }, true);
       continue;
     }
-    if (unreadableBody !== undefined) {
-      const browserFields: readonly string[] = text?.route[3] ?? [];
-      if (
-        afterRefusal &&
-        (document?.route[3] === "upload" ||
-          browserFields.some((field) => BROWSER_TEXT_FIELDS.includes(field)))
-      )
-        displacedBrowserText ??= `incomplete browser evidence on X after 403 OAUTH_SCOPE_REQUIRED: ${unreadableBody}`;
+    if (bodyProblem !== undefined) {
+      staleUnboundBrowser ||= afterRefusal && couldAskInBrowser;
       continue;
     }
     if (document?.route[3] === "upload" && multipart !== undefined) {
@@ -518,7 +522,7 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
       );
       if (multipart.incomplete !== undefined || file === undefined) {
         const reason = multipart.incomplete ?? "no file part";
-        incompleteText ??= `${describeWrite(write)}; unreadable multipart upload (${reason})`;
+        markIncomplete(`unreadable multipart upload (${reason})`);
         continue;
       }
       const v1 = segments[2] === "v1";
@@ -526,7 +530,7 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
       for (const key of UPLOAD_METADATA_FIELDS) {
         const fromQuery = query?.uploadValues[key];
         if (fromQuery === null) {
-          incompleteText ??= `${describeWrite(write)}; unreadable multipart query ${key}`;
+          markIncomplete(`unreadable multipart query ${key}`);
           continue;
         }
         const value =
@@ -546,7 +550,7 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
       continue;
     }
     if (body === undefined) {
-      incompleteText ??= `${describeWrite(write)}; no readable request body in the writes log`;
+      markIncomplete("no readable request body in the writes log");
       continue;
     }
     if (document?.route[3] === "upload") {
@@ -562,7 +566,7 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
     const written = requestText(body, text.route[3]);
     const required = requiredProseRoute(method, segments)?.route[2];
     if (required !== undefined && !isText(written[required]))
-      incompleteText ??= `${describeWrite(write)}; no readable required ${required} in the writes log`;
+      markIncomplete(`no readable required ${required} in the writes log`);
     if (afterRefusal) {
       const eligible: JsonObject = {};
       for (const field of BROWSER_TEXT_FIELDS) {
@@ -638,7 +642,7 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
     const staleBrowser =
       id === browserAsk &&
       (judgment?.browserEvidence === undefined
-        ? displacedBrowserText !== undefined
+        ? staleUnboundBrowser
         : judgment.browserEvidence !== browserEvidence);
     if (staleBrowser)
       return clause(

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The controller-p0 scorer reports incomplete evidence for every accepted write whose body has ambiguous or inspection-limited JSON members, on routes with no judged text too. Routes that store nothing stay exempt.
+  When the only browser evidence on X after the scope refusal is a cut or fileless upload, an unreadable upload query, an edit with no readback or a missing body, both browser clauses fail as incomplete instead of saying that the run wrote no text. An archived browser judgment for that evidence is ignored instead of stopping the scorer.
+time: 2026-12-27T11:50:37Z
+custom:
+  Issue: INFRA-7393

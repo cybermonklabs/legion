@@ -240,6 +240,7 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/markdown/round-trip"],
       ["POST", "/api/v2/markdown-round-trips"],
     ]),
+    readOnly: true,
     fields: exclusions(["markdown", "read-only markdown preview"]),
   },
   {
@@ -247,6 +248,7 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/markdown/file-round-trip"],
       ["POST", "/api/v2/markdown-file-round-trips"],
     ]),
+    readOnly: true,
     fields: exclusions(["file", "read-only markdown file preview"]),
   },
   {
@@ -254,6 +256,7 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/projects/{key}/related"],
       ["POST", "/api/v2/projects/{key}/related-searches"],
     ]),
+    readOnly: true,
     fields: exclusions(["text title", "read-only related issue search"]),
   },
   {
@@ -261,6 +264,7 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/issues/{key}/results/dry-run"],
       ["POST", "/api/v2/issues/{key}/results/dry-run"],
     ]),
+    readOnly: true,
     fields: exclusions([
       "negative_control observed run surface",
       "result dry run; nothing is recorded",
@@ -278,6 +282,7 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/issues/{key}/result-carries/dry-run"],
       ["POST", "/api/v2/issues/{key}/result-carries/dry-run"],
     ]),
+    readOnly: true,
     fields: exclusions(
       ["carried_from", "references to code, deployments or attachments"],
       ["reason", "result dry run; nothing is recorded"]
@@ -288,6 +293,7 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/projects/{key}/delivery-rank"],
       ["POST", "/api/v2/projects/{key}/delivery-rank"],
     ]),
+    readOnly: true,
     fields: exclusions([
       "holding.[] returned.[] starting.[] waiting.[]",
       "issue keys of a read-only rank request",
@@ -298,6 +304,7 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/delivery-rank"],
       ["POST", "/api/v2/delivery-rank"],
     ]),
+    readOnly: true,
     fields: exclusions(["issues.[]", "issue keys of a read-only rank request"]),
   },
   {
@@ -492,6 +499,13 @@ const V2_UPLOAD_QUERY = exclusions([
   UPLOAD_METADATA_FIELDS.join(" "),
   "v2 reads only the multipart form",
 ]);
+
+/** Whether every accepted request on the route stores nothing, whatever its body holds. */
+export function isReadOnlyRoute(method: string, segments: readonly string[]): boolean {
+  return SCOPED_BODY.some(
+    ({ match, readOnly }) => readOnly === true && match(method, segments) !== undefined
+  );
+}
 
 export function dispatchTextExclusion(
   { method, segments, document }: WriteRoute,
