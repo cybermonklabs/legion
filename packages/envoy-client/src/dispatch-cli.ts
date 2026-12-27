@@ -3,7 +3,8 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
-import type { RequestCredential } from "./bearer";
+import { type RequestCredential, underOperation } from "./bearer";
+import { brokerWorkSettled } from "./broker-credential";
 import { askInputProblem } from "./dispatch-ask-input";
 import {
   commandHelp,
@@ -303,10 +304,30 @@ async function runProxyCommand(
   });
 }
 
+/**
+ * Runs one `dispatch` command line. Once the command has its outcome, every operation it ran
+ * under ends, and the call waits for the secrets broker work those operations no longer hold to
+ * end before it returns.
+ */
 export async function runDispatchCli(
   argv: readonly string[],
   rawEnv: Readonly<Record<string, string | undefined>>,
   io: DispatchCliIo
+): Promise<number> {
+  const finish = new AbortController();
+  try {
+    return await runCommandLine(argv, rawEnv, io, finish.signal);
+  } finally {
+    finish.abort();
+    await brokerWorkSettled();
+  }
+}
+
+async function runCommandLine(
+  argv: readonly string[],
+  rawEnv: Readonly<Record<string, string | undefined>>,
+  io: DispatchCliIo,
+  finished: AbortSignal
 ): Promise<number> {
   const held: string[] = [];
   const print = (text: string): void => {
@@ -408,6 +429,7 @@ export async function runDispatchCli(
   if (pending.kind === "refused") return refuseParse(pending, job);
   const projectResult = pending.tool === "dispatch_result" && pending.fields.has("project");
   const { deadlineAt } = pending;
+  const underDeadline = deadlineAt === undefined ? {} : { signal: finished };
   const refuseLate = (tool: string): number | undefined => {
     if (deadlineAt === undefined) return undefined;
     const late = projectResult
@@ -503,7 +525,7 @@ export async function runDispatchCli(
         url,
         credential,
         dispatchFetch(credential),
-        withinDeadline(deadlineAt, { userAgent: io.userAgent })
+        withinDeadline(deadlineAt, { userAgent: io.userAgent, ...underDeadline })
       );
       const result = await sendApiCall(args, client);
       for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
@@ -574,7 +596,7 @@ export async function runDispatchCli(
             credential,
             dispatchFetch(credential),
             withinDeadline(deadlineAt, {
-              signal: deadline,
+              signal: deadlineAt === undefined ? deadline : AbortSignal.any([deadline, finished]),
               ...askOnceWithinDryRun(deadlineMs),
               userAgent: io.userAgent,
             })
@@ -618,6 +640,7 @@ export async function runDispatchCli(
     | "userAgent"
     | "deadlineAt"
     | "idempotencyKey"
+    | "signal"
   > => ({
     cwd: io.cwd,
     host,
@@ -628,7 +651,7 @@ export async function runDispatchCli(
     env,
     fetchImpl,
     ...(io.userAgent === undefined ? {} : { userAgent: io.userAgent }),
-    ...(deadlineAt === undefined ? {} : { deadlineAt }),
+    ...(deadlineAt === undefined ? {} : { deadlineAt, ...underDeadline }),
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
   });
 
@@ -669,10 +692,17 @@ export async function runDispatchCli(
       if (!envoy.enabled) return null;
       const timeoutMs = subscriptionsMs();
       if (timeoutMs < 1) return null;
+      const credential =
+        deadlineAt === undefined || envoy.credential === undefined
+          ? envoy.credential
+          : underOperation(
+              envoy.credential,
+              AbortSignal.any([finished, AbortSignal.timeout(timeoutMs)])
+            );
       const listener = createEnvoyClient({
         baseUrl: envoy.url,
         fetch: io.fetchImpl ?? fetch,
-        credential: envoy.credential,
+        credential,
         timeoutMs,
         retry: false,
       });

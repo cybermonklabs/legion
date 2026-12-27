@@ -157,6 +157,41 @@ describe("an agent box's machine trade", () => {
     }
   });
 
+  test("a making whose signal aborts while it waits on a fresh enrollment.pending stops at once and leaves no wait", async () => {
+    const keyDir = makeDirectory();
+    await writeFile(join(keyDir, PENDING_MARKER), "", { mode: 0o600 });
+    const operation = new AbortController();
+    jest.useFakeTimers();
+    try {
+      let outcome: unknown = "waiting";
+      brokerTokenClient(
+        { ...box("http://broker.test", keyDir), [ENROLL_WAIT_VAR]: "1h" },
+        "box-session",
+        undefined,
+        operation.signal
+      ).then(
+        () => {
+          outcome = "made";
+        },
+        (error: unknown) => {
+          outcome = error;
+        }
+      );
+      await turnsUntil(
+        "the factory to wait for its next look at the directory",
+        () => jest.getTimerCount() > 0,
+        { state: () => String(outcome) }
+      );
+      const ended = new Error("the command's deadline");
+      operation.abort(ended);
+      await turnsUntil("the factory to stop", () => outcome !== "waiting");
+      expect(outcome).toBe(ended);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test("with no fresh enrollment.pending, does not wait", async () => {
     const stale = makeDirectory();
     await writeFile(join(stale, PENDING_MARKER), "", { mode: 0o600 });

@@ -9,6 +9,7 @@ import { type FakeDispatchCall, fakeDispatchFetch } from "../../test/fake-dispat
 import { hang, keyedLayer } from "../../test/keyed-layer";
 import { SPEC_COMMIT } from "../../test/spec-check-result";
 import { bearerCredential } from "../bearer";
+import { forgetBrokerClients } from "../broker-credential";
 import { commandFlags, commandHelp, parseCommand } from "../dispatch-command";
 import { runDispatchCli } from "../dispatch-cli";
 import {
@@ -80,6 +81,20 @@ function brokerEnvironment(stateDir: string): Record<string, string> {
     DISPATCH_SESSION_ID: "ses-1",
     DISPATCH_URL,
     DISPATCH_STATE_DIR: stateDir,
+    AGENT_SECRETS_URL: "https://broker.test",
+    AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+    AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+  };
+}
+
+function hostlessBrokerEnvironment(stateDir: string): Record<string, string> {
+  const tokenFile = join(stateDir, "projected-token");
+  writeFileSync(tokenFile, fixtureSecret("proj"));
+  return {
+    HOME: stateDir,
+    DISPATCH_SESSION_ID: "ses-1",
+    DISPATCH_URL,
+    DISPATCH_TOKEN_BROKER: "1",
     AGENT_SECRETS_URL: "https://broker.test",
     AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
     AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
@@ -670,5 +685,43 @@ describe("dispatch --deadline-at <unix-ms>", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  test("a command that ends before its deadline ends the broker retries it started, and waits for them before it returns", async () => {
+    const stateDir = makeDirectory();
+    const dispatch = fakeDispatchFetch();
+    let trades = 0;
+    const broker = spyOn(globalThis, "fetch").mockImplementation((async (
+      _input: string | URL | Request,
+      init?: RequestInit
+    ) => {
+      trades += 1;
+      await new Response(init?.body).arrayBuffer();
+      return new Response("the broker is away", { status: 503 });
+    }) as typeof fetch);
+    let ended: Ran | undefined;
+    jest.useFakeTimers();
+    try {
+      const call = run(
+        [...READ, "--deadline-at", String(Date.now() + 60_000)],
+        stateDir,
+        hostlessBrokerEnvironment(stateDir),
+        dispatch.fetchImpl
+      ).then((result) => {
+        ended = result;
+      });
+      await turnsUntil("the command to end with the broker's answer", () => ended !== undefined);
+      await call;
+      expect(trades).toBe(1);
+      jest.advanceTimersByTime(5 * 60_000);
+      for (let turns = 0; turns < 3; turns += 1) await turn();
+      expect(trades).toBe(1);
+    } finally {
+      jest.useRealTimers();
+      broker.mockRestore();
+      forgetBrokerClients();
+    }
+    expect(ended?.code, ended?.stdout).toBe(REFUSED);
+    expect(dispatch.calls).toEqual([]);
   });
 });

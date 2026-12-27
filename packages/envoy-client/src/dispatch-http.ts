@@ -1330,6 +1330,8 @@ export interface DispatchClientOptions {
   readonly retryNoRoute?: boolean | undefined;
   readonly userAgent?: string | undefined;
   readonly onRunWait?: ((wait: DispatchRunWait) => void) | undefined;
+  /** The operation the client's calls serve, handed to its credential with each call. */
+  readonly operation?: AbortSignal | undefined;
 }
 
 export type IssueNeedsMember = "needs_add" | "needs_remove";
@@ -1339,6 +1341,7 @@ export class DispatchClient {
   readonly #resolvedIssues = new Map<string, Promise<string>>();
   #signal: AbortSignal;
   readonly #stop: AbortSignal | undefined;
+  readonly #operation: AbortSignal | undefined;
   #extendable: boolean;
   readonly #onRunWait: ((wait: DispatchRunWait) => void) | undefined;
   readonly #credential: RequestCredential;
@@ -1384,6 +1387,7 @@ export class DispatchClient {
     this.#signal = requestSignal(options.signal, deadlineMs);
     this.#extendable = options.deadlineMs === undefined;
     this.#stop = options.signal;
+    this.#operation = options.operation;
     this.#onRunWait = options.onRunWait;
     this.#deadlineAt = performance.now() + deadlineMs;
     this.writeRetry = options.writeRetry ?? DISPATCH_WRITE_RETRY;
@@ -1902,7 +1906,10 @@ export class DispatchClient {
     const path = ["api", "v1", "artifacts", artifactID, "versions", String(version), "reviews"];
     const body = { actor: input.actor, state: input.state, reason: input.reason };
     try {
-      const route = await this.#credential.approveRoute?.(this.#credentialSignal(this.#signal));
+      const route = await this.#credential.approveRoute?.(
+        this.#credentialSignal(this.#signal),
+        this.#operation
+      );
       const via = route === undefined ? undefined : this.#throughProxy(route, this.#url(path));
       return await this.#write("POST", path, WRITE_ROWS.reviewArtifact, body, { via });
     } catch (error) {
@@ -3311,7 +3318,8 @@ export class DispatchClient {
       method,
       url,
       undefined,
-      this.#credentialSignal(limit)
+      this.#credentialSignal(limit),
+      this.#operation
     );
     this.#sent.note(presented);
     const requested = {
@@ -3426,7 +3434,13 @@ export class DispatchClient {
       let presented: Readonly<Record<string, string>> | undefined;
       try {
         limit.throwIfAborted();
-        presented = await credential.headers(method, url, undefined, this.#credentialSignal(limit));
+        presented = await credential.headers(
+          method,
+          url,
+          undefined,
+          this.#credentialSignal(limit),
+          this.#operation
+        );
         this.#sent.note(presented);
         limit.throwIfAborted();
       } catch (error) {
@@ -3735,7 +3749,7 @@ export class DispatchClient {
     signal: AbortSignal
   ): Promise<number | undefined> {
     try {
-      const presented = await credential.headers("GET", url, undefined, signal);
+      const presented = await credential.headers("GET", url, undefined, signal, this.#operation);
       this.#sent.note(presented);
       const response = await this.#fetch(url, {
         headers: requestHeaders({ Accept: "application/json" }, presented, this.#userAgent),

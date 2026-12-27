@@ -1180,6 +1180,8 @@ Dispatch keeps that count per process, in the memory of the process that reads t
 The bound then counts the reads alone: an attempt is cut off when its next read takes longer than `silenceMs`, or when the rest of its bytes and Dispatch's answer after its last read take longer together, and either can happen while the upload is still going out.
 The `dispatch` command's client ends every call, an upload's included, at its 60 s deadline (`DISPATCH_TOOL_DEADLINE_MS`), so an upload through the command must finish within 60 s: 5 MiB at 128 KiB/s takes 40 s, and 12 MiB takes 96 s, which no attempt bound can save.
 With `--deadline-at <unix-ms>`, every client the command makes takes, in place of that 60 s, the time left until that deadline, or its own shorter bound, and never extends it.
+Each such client, and the command's read of the session's subscriptions from Envoy, also hands its credential that deadline as the operation its calls serve, so the secrets broker work the command starts for a token (the making of its broker client and the client's trade loop, below) stops by then, and once the command has its outcome `runDispatchCli` ends that operation and waits for the broker work it held to end before it returns.
+The deadline does not bound the reads of the configuration and of the Envoy settings, the writes of the session's state, an `envoy.json` `!` token command, whose process group ends at its own `ENVOY_COMMAND_TIMEOUT_MS`, or the lookup of the command's origin or of the repository its working directory names, whose tmux, jj or git child `defaultExec` (`dispatch-cwd.ts`) kills with SIGKILL when the lookup's own timer ends (1 s for tmux, 5 s for jj or git).
 A result for a project (`--project` or `--project-file`) refuses `--deadline-at` before it reads
 any file or stdin a flag names. Without the flag, `--project` uses the job's own bound, and
 `--project-file` uses the session's route.
@@ -1664,6 +1666,17 @@ more than 12 s of its 30 s budget is left (`RequestOptions.lastWord`), so agains
 never answers it goes without the credential at about 24 s, not 4 s. A trade that failed, and a
 machine with no broker route, send without it at once.
 Once a renewal has failed, a call made while the token in hand is live goes on with that token.
+
+A call may name an operation (`RequestCredential.headers`'s `operation`, which the `dispatch`
+command passes under `--deadline-at`): the call then waits no longer than that operation, and holds
+the making of the broker client and the client's loop for as long as the operation lasts
+(`SharedWork`). The making (`brokerTokenClient`: an agent box's wait for its enrollment, the reads
+of the sign-ins and of the role key, and the broker's check of a sign-in's enrollment) and the
+loop's trade and pause stop once every operation that holds them has ended and no call without an
+operation has joined; a call that comes while a loop stops waits for it to end before it starts
+another. A loop another caller still holds goes on until that caller's own operation ends, and a
+call with no operation holds the making and the loop as before, for as long as they run.
+`brokerWorkSettled()` waits for the broker work no caller holds any more to end.
 
 The identity the client trades depends on the sign-ins on the machine (`brokerTokenClient`). With
 no sign-in, the client trades the machine. The machine's identity is the subject, and the session

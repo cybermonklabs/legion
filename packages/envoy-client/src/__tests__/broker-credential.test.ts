@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
+import { expect, jest, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity";
@@ -15,10 +15,16 @@ import {
   SCOPE_READ,
   SUBJECT_TOKEN_TYPE_PERSON,
 } from "@legion/cipher-client/wire";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { consumerDelivery } from "../../test/subscribe-answer";
-import { brokerCredential, brokerTokenFor, forgetBrokerSession } from "../broker-credential";
+import {
+  brokerCredential,
+  brokerTokenFor,
+  brokerWorkSettled,
+  forgetBrokerSession,
+} from "../broker-credential";
 import { type DispatchEnvironment, dispatchSettings } from "../dispatch-config";
 import { DispatchClient } from "../dispatch-http";
 import { readEnvoyConfig } from "../envoy-config";
@@ -709,4 +715,57 @@ test("stale() for a presentation drops that presentation's token alone, never th
   credential.stale?.(undefined, deadOne);
   expect((await credential.headers("GET", url)).Authorization).toBe(fresher.Authorization);
   expect(broker.trades).toHaveLength(3);
+});
+
+test("an operation that ends stops the making of its broker client, and leaves nothing of it to wait on", async () => {
+  const keyDir = tempDir();
+  writeFileSync(path.join(keyDir, "enrollment.pending"), "");
+  const credential = brokerCredential(
+    {
+      AGENT_SECRETS_URL: "http://broker.test",
+      AGENT_SECRETS_MACHINE_IDENTITY: "metadata",
+      AGENT_SECRETS_MACHINE_AUDIENCE: "https://broker.example/machines",
+      AGENT_SECRETS_KEY_DIR: keyDir,
+      AGENT_SECRETS_ENROLL_WAIT: "1h",
+      AGENT_SECRETS_SIGNIN_DIR: path.join(tempDir(), "signins"),
+    },
+    "box-session"
+  );
+  const operation = new AbortController();
+  jest.useFakeTimers();
+  try {
+    let presented: unknown = "waiting";
+    Promise.resolve(
+      credential.headers(
+        "GET",
+        "http://dispatch.test/api/v1/issues",
+        undefined,
+        undefined,
+        operation.signal
+      )
+    ).then(
+      () => {
+        presented = "presented";
+      },
+      (error: unknown) => {
+        presented = error;
+      }
+    );
+    await turnsUntil(
+      "the making to wait for its next look at the key directory",
+      () => jest.getTimerCount() > 0
+    );
+    const ended = new Error("the command's deadline");
+    operation.abort(ended);
+    await turnsUntil("the call to end with its operation", () => presented !== "waiting");
+    expect(presented).toBe(ended);
+    let settled = false;
+    void brokerWorkSettled().then(() => {
+      settled = true;
+    });
+    await turnsUntil("the making no operation holds to end", () => settled);
+    expect(jest.getTimerCount()).toBe(0);
+  } finally {
+    jest.useRealTimers();
+  }
 });

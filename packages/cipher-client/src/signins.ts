@@ -58,11 +58,12 @@ export function signInDirectory(env: Environment): string {
   return join(base, "agent-secrets", SIGNINS_DIR);
 }
 
-async function readSignIn(path: string): Promise<SignInRecord> {
+async function readSignIn(path: string, signal?: AbortSignal): Promise<SignInRecord> {
   let text: string;
   try {
-    text = await readFile(path, "utf8");
+    text = await readFile(path, { encoding: "utf8", ...(signal === undefined ? {} : { signal }) });
   } catch (error) {
+    signal?.throwIfAborted();
     throw new Error(`read the sign-in at ${path}: ${messageOf(error)}`, { cause: error });
   }
   let parsed: unknown;
@@ -94,7 +95,7 @@ async function readSignIn(path: string): Promise<SignInRecord> {
   return read;
 }
 
-export async function listSignIns(dir: string): Promise<SignInRecord[]> {
+export async function listSignIns(dir: string, signal?: AbortSignal): Promise<SignInRecord[]> {
   let entries: Dirent[];
   try {
     entries = await readdir(dir, { withFileTypes: true });
@@ -107,7 +108,10 @@ export async function listSignIns(dir: string): Promise<SignInRecord[]> {
     .map((entry) => entry.name)
     .sort();
   const records: SignInRecord[] = [];
-  for (const name of names) records.push(await readSignIn(join(dir, name)));
+  for (const name of names) {
+    signal?.throwIfAborted();
+    records.push(await readSignIn(join(dir, name), signal));
+  }
   return records.sort((a, b) => (a.person < b.person ? -1 : a.person > b.person ? 1 : 0));
 }
 
@@ -124,9 +128,12 @@ export function personTradeOff(env: Environment): boolean {
   );
 }
 
-export async function chooseSignIn(env: Environment): Promise<SignInRecord | undefined> {
+export async function chooseSignIn(
+  env: Environment,
+  signal?: AbortSignal
+): Promise<SignInRecord | undefined> {
   if (personTradeOff(env)) return undefined;
-  const records = await listSignIns(signInDirectory(env));
+  const records = await listSignIns(signInDirectory(env), signal);
   const person = (env[PERSON_VAR] ?? "").trim().toLowerCase();
   if (records.length === 0) return undefined;
   if (person !== "") {

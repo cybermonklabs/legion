@@ -361,12 +361,16 @@ export const DRY_RUN_HELP =
 
 const DEADLINE_AT_HELP =
   "A time, in milliseconds since the Unix epoch by this machine's clock, by which each request " +
-  "to Dispatch, each pause between its attempts and each wait for a token from the secrets " +
-  "broker stops; a write it stops may or may not have taken effect. It does not bound reading " +
-  "the configuration, a ! token command, the lookup of the command's origin, the read of the " +
-  "Envoy settings or the writes of the session's state. Once the command line parses, a time " +
-  "already past, or less than 1 ms away, is refused before any argument file or stdin is read " +
-  `and before anything is sent, its dry run too, and the command exits ${DEADLINE_PASSED}.`;
+  "to Dispatch, each pause between its attempts and the secrets broker work the command starts " +
+  "for a token (its client's setup, each trade and each pause between trades) stop; a write it " +
+  "stops may or may not have taken effect. Once the command has its outcome, it ends that broker " +
+  "work and waits for it to end. It does not bound reading the configuration, a ! token command " +
+  "(whose process group ends at ENVOY_COMMAND_TIMEOUT_MS), the lookup of the command's origin or " +
+  "of the repository its working directory names (whose tmux, jj or git child is killed with " +
+  "SIGKILL at the lookup's own timer), the read of the Envoy settings or the writes of the " +
+  "session's state. Once the command line parses, a time already past, or less than 1 ms away, " +
+  "is refused before any argument file or stdin is read and before anything is sent, its dry run " +
+  `too, and the command exits ${DEADLINE_PASSED}.`;
 
 const PROJECT_RESULT_DEADLINE =
   "A result for a project, set by --project or --project-file, refuses it before any argument " +

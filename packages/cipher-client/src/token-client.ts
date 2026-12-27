@@ -123,6 +123,63 @@ export function sleep(ms: number, signal?: AbortSignal, holdsProcess = false): P
   return promise;
 }
 
+function settledOrAborted(settling: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (signal === undefined) return settling;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const done = (): void => {
+    signal.removeEventListener("abort", done);
+    resolve();
+  };
+  signal.addEventListener("abort", done, { once: true });
+  void settling.then(done);
+  return promise;
+}
+
+/**
+ * Work that several callers share, kept going while one of them still holds it. A caller that
+ * names no operation holds it for as long as it runs. A caller that names an operation holds it
+ * until that operation's signal aborts; once no such hold is left and no caller without one has
+ * joined, `signal` aborts, with the reason of the operation that ended last.
+ */
+export class SharedWork {
+  readonly #stop = new AbortController();
+  readonly #detach: (() => void)[] = [];
+  #held = 0;
+  #unbounded = false;
+
+  get signal(): AbortSignal {
+    return this.#stop.signal;
+  }
+
+  hold(operation: AbortSignal | undefined): void {
+    if (this.#stop.signal.aborted) return;
+    if (operation === undefined) {
+      this.#unbounded = true;
+      return;
+    }
+    if (operation.aborted) {
+      this.#letGo(operation.reason);
+      return;
+    }
+    this.#held += 1;
+    const letGo = (): void => {
+      this.#held -= 1;
+      this.#letGo(operation.reason);
+    };
+    operation.addEventListener("abort", letGo, { once: true });
+    this.#detach.push(() => operation.removeEventListener("abort", letGo));
+  }
+
+  /** Stops listening to the operations that hold the work, once the work has ended. */
+  ended(): void {
+    for (const detach of this.#detach.splice(0)) detach();
+  }
+
+  #letGo(reason: unknown): void {
+    if (this.#held === 0 && !this.#unbounded) this.#stop.abort(reason);
+  }
+}
+
 type Retried =
   | { readonly kind: "pending"; readonly said: string; readonly refusal: BrokerRefusedError }
   | { readonly kind: "busy" | "unanswered" | "unsent"; readonly said: string };
@@ -141,6 +198,7 @@ interface Waiter {
 
 export interface TokenCallOptions {
   readonly waitForReady?: boolean | undefined;
+  readonly operation?: AbortSignal | undefined;
 }
 
 export interface BrokerTokenClientOptions {
@@ -202,6 +260,8 @@ export class BrokerTokenClient {
   #retryWait = RETRY_FIRST_WAIT_MS;
   #outage: { readonly until: number; readonly error: BrokerTradeFailedError } | null = null;
   #progress: TradeProgress | null = null;
+  #work: SharedWork | null = null;
+  #stopping: Promise<void> | null = null;
   readonly #closed = new AbortController();
 
   constructor(options: BrokerTokenClientOptions) {
@@ -246,13 +306,30 @@ export class BrokerTokenClient {
     return held !== null && held.token === token ? held.renewsAt : undefined;
   }
 
-  async token(signal?: AbortSignal, options: TokenCallOptions = {}): Promise<BrokerToken> {
+  /**
+   * The token in hand, or the one the trade loop gets. A call that names an operation waits no
+   * longer than that operation and holds the loop it starts or joins until the operation ends, as
+   * `SharedWork` holds work. A loop no call holds any more stops its trade and its pause at once,
+   * and a call that comes while it stops waits for it to end before it starts another.
+   */
+  async token(given?: AbortSignal, options: TokenCallOptions = {}): Promise<BrokerToken> {
+    const signal =
+      options.operation === undefined
+        ? given
+        : given === undefined
+          ? options.operation
+          : AbortSignal.any([given, options.operation]);
     const waitForReady = options.waitForReady === true;
     const now = this.#now();
     const held = this.#held;
     if (held !== null && now < held.renewsAt) return held.token;
     if (held !== null && now < held.token.expiresAt.getTime() && this.#last !== null) {
       return held.token;
+    }
+    const stopping = this.#stopping;
+    if (stopping !== null && signal?.aborted !== true) {
+      await settledOrAborted(stopping, signal);
+      return await this.token(given, options);
     }
     const closed = this.#closed.signal;
     if (closed.aborted) throw closed.reason;
@@ -265,6 +342,7 @@ export class BrokerTokenClient {
       this.#refused = null;
       this.#start();
     }
+    this.#work?.hold(options.operation);
     return await this.#joined(signal, waitForReady);
   }
 
@@ -332,18 +410,38 @@ export class BrokerTokenClient {
     this.#closed.abort(new TokenClientClosedError());
   }
 
+  /** Resolves once a trade loop that every operation holding it has let go of has ended. */
+  released(): Promise<void> {
+    return this.#stopping ?? Promise.resolve();
+  }
+
   #start(): void {
-    const loop = this.#run();
+    const work = new SharedWork();
+    const loop = this.#run(AbortSignal.any([this.#closed.signal, work.signal]));
     this.#loop = loop;
-    loop.then(
-      (token) => {
-        if (this.#loop === loop) this.#loop = null;
-        this.#tell((waiter) => waiter.resolve(token));
+    this.#work = work;
+    const settled: Promise<void> = loop
+      .then(
+        (token) => {
+          if (this.#loop === loop) this.#loop = null;
+          this.#tell((waiter) => waiter.resolve(token));
+        },
+        (error: unknown) => {
+          if (this.#loop === loop) this.#loop = null;
+          this.#tell((waiter) => waiter.reject(error));
+        }
+      )
+      .then(() => {
+        if (this.#work === work) this.#work = null;
+        if (this.#stopping === settled) this.#stopping = null;
+        work.ended();
+      });
+    work.signal.addEventListener(
+      "abort",
+      () => {
+        this.#stopping = settled;
       },
-      (error: unknown) => {
-        if (this.#loop === loop) this.#loop = null;
-        this.#tell((waiter) => waiter.reject(error));
-      }
+      { once: true }
     );
   }
 
@@ -365,21 +463,20 @@ export class BrokerTokenClient {
     if (this.#outage !== null && this.#outageLeft(this.#now()) > 0) throw this.#outage.error;
   }
 
-  async #run(): Promise<BrokerToken> {
-    const closed = this.#closed.signal;
+  async #run(stop: AbortSignal): Promise<BrokerToken> {
     while (true) {
       const delay = this.#nextAt - this.#now();
-      if (closed.aborted) throw closed.reason;
-      if (delay > 0) await this.#sleep(delay, closed);
-      if (closed.aborted) throw closed.reason;
+      if (stop.aborted) throw stop.reason;
+      if (delay > 0) await this.#sleep(delay, stop);
+      if (stop.aborted) throw stop.reason;
       const attempt = AbortSignal.timeout(this.#attemptMs);
       const progress: TradeProgress = { stage: "identity", startedAt: this.#now(), sentAt: 0 };
       this.#progress = progress;
       let token: BrokerToken;
       try {
-        token = await this.#trade(AbortSignal.any([closed, attempt]), progress);
+        token = await this.#trade(AbortSignal.any([stop, attempt]), progress);
       } catch (error) {
-        if (closed.aborted) throw closed.reason;
+        if (stop.aborted) throw stop.reason;
         if (this.#retried(error, attempt.aborted ? progress : null)) continue;
         throw error;
       } finally {

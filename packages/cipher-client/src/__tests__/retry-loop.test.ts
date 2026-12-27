@@ -507,6 +507,71 @@ const ROWS: [string, Row][] = [
     "Retry-After: a trade answered 503 asking 90 s waits 60 s",
     waitsOut(asking(KEY_SET_OUTAGE, "90"), 60_000),
   ],
+  [
+    "a caller's operation that ends lets the loop go: with no other caller holding it, its pause ends and it trades no more",
+    {
+      answer: () => "503",
+      budget: 0,
+      drive: async ({ client, waits, trades, advance }) => {
+        const operation = new AbortController();
+        const call = client.token(undefined, { ...READY, operation: operation.signal });
+        await until(() => waits.length === 1, "at the pause after the 503");
+        operation.abort(new Error("the caller's deadline"));
+        expect(await outcome(call)).toBeInstanceOf(TradeRetryingError);
+        expect(await settledWith(client.released(), "the loop to end")).toBeUndefined();
+        advance();
+        for (let turns = 0; turns < 3; turns += 1) await turn();
+        expect(trades()).toBe(1);
+        expect(waits).toEqual([15_000]);
+      },
+    },
+  ],
+  [
+    "a second caller whose operation is live keeps the loop trading after the first's ends, until its own ends",
+    {
+      answer: () => "503",
+      budget: 0,
+      drive: async ({ client, waits, trades, advance }) => {
+        const first = new AbortController();
+        const second = new AbortController();
+        const early = client.token(undefined, { ...READY, operation: first.signal });
+        const late = client.token(undefined, { ...READY, operation: second.signal });
+        await until(() => waits.length === 1, "at the pause after the first 503");
+        first.abort(new Error("the first caller's deadline"));
+        expect(await outcome(early)).toBeInstanceOf(TradeRetryingError);
+        expect(await outcome(late)).toBe("pending");
+        advance();
+        await until(() => trades() === 2 && waits.length === 2, "at the second pause");
+        second.abort(new Error("the second caller's deadline"));
+        expect(await outcome(late)).toBeInstanceOf(TradeRetryingError);
+        expect(await settledWith(client.released(), "the loop to end")).toBeUndefined();
+        advance();
+        for (let turns = 0; turns < 3; turns += 1) await turn();
+        expect(trades()).toBe(2);
+        expect(waits).toEqual([15_000, 30_000]);
+      },
+    },
+  ],
+  [
+    "a caller that names no operation keeps the loop trading, as before, after a caller that names one lets go",
+    {
+      answer: (n) => (n === 1 ? "503" : "granted"),
+      budget: 0,
+      drive: async ({ client, waits, trades, advance }) => {
+        const operation = new AbortController();
+        const bounded = client.token(undefined, { ...READY, operation: operation.signal });
+        const unbounded = client.token(new AbortController().signal, READY);
+        await until(() => waits.length === 1, "at the pause after the 503");
+        operation.abort(new Error("the bounded caller's deadline"));
+        expect(await outcome(bounded)).toBeInstanceOf(TradeRetryingError);
+        advance();
+        expect(await settledWith(unbounded, "the unbounded caller's token")).toMatchObject({
+          accessToken: expect.stringMatching(/^granted-/),
+        });
+        expect(trades()).toBe(2);
+      },
+    },
+  ],
 ];
 
 const LANDS_AT = { at: Number.POSITIVE_INFINITY };
@@ -522,5 +587,48 @@ test.each(ROWS)("%s", async (_name, row) => {
     await row.drive(one);
   } finally {
     one.client.close();
+  }
+});
+
+test("a loop that no caller holds any more is released only once its trade has ended", async () => {
+  const windDown = Promise.withResolvers<void>();
+  let asked = 0;
+  const client = new BrokerTokenClient({
+    brokerUrl: "http://broker.test",
+    key: await newDpopKey(),
+    subject: POD,
+    session: SESSION,
+    log: () => {},
+    fetch: (async (_url: string | URL | Request, init?: RequestInit) => {
+      asked += 1;
+      await new Response(init?.body).arrayBuffer();
+      const signal = init?.signal ?? undefined;
+      const { promise, reject } = Promise.withResolvers<Response>();
+      signal?.addEventListener(
+        "abort",
+        () => {
+          void windDown.promise.then(() => reject(signal.reason));
+        },
+        { once: true }
+      );
+      return await promise;
+    }) as typeof fetch,
+  });
+  try {
+    const operation = new AbortController();
+    const call = client
+      .token(undefined, { ...READY, operation: operation.signal })
+      .catch((error: unknown) => error);
+    await turnsUntil("the trade to reach the broker", () => asked === 1);
+    operation.abort(new Error("the caller's deadline"));
+    const released = settlement(client.released());
+    for (let turns = 0; turns < 3; turns += 1) await turn();
+    expect(released.outcome).toBeUndefined();
+    windDown.resolve();
+    await turnsUntil("the loop to end once its trade has", () => released.outcome !== undefined);
+    expect(await call).toBeInstanceOf(TradeUnansweredError);
+    expect(asked).toBe(1);
+  } finally {
+    client.close();
   }
 });

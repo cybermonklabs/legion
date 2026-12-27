@@ -55,6 +55,11 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 - The retry loop's trade sends its form as a stream of the form's bytes, framed by their length, because Bun reads a stream body only once the connection is open and the request's headers are written.
   The stream pulls only when read, so a trade that runs out of time says whether the runtime began reading its body, and names an answer that never came back only where it did.
 
+- The trade loop goes on only while a caller holds it (`SharedWork`).
+  A caller that names an operation, such as a `dispatch` command under its `--deadline-at`, holds it until the operation ends, and a caller that names none holds it for as long as it runs.
+  Once every operation holding it has ended and no caller without one has joined, the loop's trade and pause stop at once and its end can be awaited (`released()`), so a command leaves no trade or pause of its own behind, and a caller that still has time keeps the loop going for itself.
+  `brokerTokenClient` takes a signal that ends the making of a client the same way: its wait for an enrollment, its reads and its check of a sign-in stop once the signal aborts.
+
 ## Build and deploy
 
 It is private and never published, and has no build of its own: the plugins inline it in their bundles.

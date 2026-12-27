@@ -140,9 +140,11 @@ export function withinDeadline(
           )
         )
       : AbortSignal.timeout(leftMs);
+  const signal = options.signal === undefined ? ends : AbortSignal.any([options.signal, ends]);
   return {
     ...options,
-    signal: options.signal === undefined ? ends : AbortSignal.any([options.signal, ends]),
+    signal,
+    operation: signal,
     deadlineMs: Math.max(1, Math.min(leftMs, options.deadlineMs ?? leftMs)),
   };
 }

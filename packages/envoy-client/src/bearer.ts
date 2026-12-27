@@ -25,6 +25,12 @@ export type BearerSection = "DISPATCH" | "ENVOY";
 
 export type AuthScheme = "Bearer" | "DPoP";
 
+/**
+ * Presents a request to Dispatch or Envoy. `signal` ends the wait for this one call. `operation`,
+ * where given, is the signal of the command the call serves: work the credential shares between
+ * calls, such as a secrets broker's client setup and its trade loop, is held for the call until it
+ * aborts, and stops once no call holds it.
+ */
 export interface RequestCredential {
   readonly scheme: AuthScheme;
   readonly allowAnonymousFallback?: false;
@@ -32,11 +38,12 @@ export interface RequestCredential {
     method: string,
     url: string,
     session?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    operation?: AbortSignal
   ): Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
   stale?(session?: string, presented?: Readonly<Record<string, string>>): void;
   identity?(presented: Readonly<Record<string, string>>): string | undefined;
-  approveRoute?(signal?: AbortSignal): Promise<ApproveRoute | undefined>;
+  approveRoute?(signal?: AbortSignal, operation?: AbortSignal): Promise<ApproveRoute | undefined>;
   secret(): string;
 }
 
@@ -59,6 +66,18 @@ export function bearerCredential(token: string): RequestCredential {
     scheme: "Bearer",
     headers: () => ({ Authorization: `Bearer ${token}` }),
     secret: () => token,
+  };
+}
+
+/** `credential`, with each of its headers made under `operation`. */
+export function underOperation(
+  credential: RequestCredential,
+  operation: AbortSignal
+): RequestCredential {
+  return {
+    ...credential,
+    headers: (method, url, session, signal) =>
+      credential.headers(method, url, session, signal, operation),
   };
 }
 
