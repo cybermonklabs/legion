@@ -29,10 +29,13 @@ body: |-
   in the audit's already-selected copies-enabled configurations, with signed requests.
   It also detects store helpers hidden behind interfaces wired by another package, including
   unexported consumer interfaces, a listed interface passed on as another interface, instantiated
-  generic implementations and values bound through a type constraint.
+  generic implementations and values bound through a type constraint. Interfaces declared in a
+  function or written in place count too, and so does a helper that builds its stream-API subject
+  from its parameters, behind an interface or taken as a value.
   The store audit matches each observed request to one server-confirmed record on its source
   connection, rejects surplus confirmations and physically inconsistent attribution, rejects
-  serving processes that exit early, and observes retried missing-store opens.
+  serving processes that exit early, and observes retried missing-store opens. It fails a run that
+  sends a request from a site whose entry does not list the run's process under its settings.
   Its derived source index uses the analyzer's typed call allocation and register matching.
   A declared tagged-source transform delegates callable transport and control flow to Go, preserving
   saved copies, captured receivers, returned and deferred callables, generic calls and child ancestry.

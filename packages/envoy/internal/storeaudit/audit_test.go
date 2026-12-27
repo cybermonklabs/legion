@@ -122,6 +122,11 @@ func judgeRun(t testing.TB, res *result) {
 		for _, path := range res.Unlisted {
 			t.Errorf("%s %s on %s sent a request from a path the register lists no site of: %s", res.Process, res.Build, res.Account, path)
 		}
+		for _, site := range list.Sites {
+			if res.reached[site.SiteKey] && len(reachesOf(site, res.Process, run)) == 0 {
+				t.Errorf("%s %s on the %s hub %s reached %s, whose row in the register lists no reach of %s under the run's settings", res.Process, res.Build, res.Hub, res.Account, site.SiteKey, res.Process)
+			}
+		}
 		return
 	}
 	if res.readsJudged {

@@ -41,6 +41,13 @@ type Entry struct {
 	Role        register.Role
 }
 
+// sendsRequest is false for a helper that passes its caller's whole subject on, whose caller names
+// the request in the argument.
+func (e Entry) sendsRequest() bool {
+	text, _ := e.Template.leading()
+	return !e.Subject || text != ""
+}
+
 type funcFact struct {
 	Returns []template
 	Entries []Entry
@@ -63,6 +70,7 @@ type found struct {
 	role         register.Role
 	natives      []nativeRequests
 	unclassified string
+	value        bool
 	pos          token.Pos
 	origin       token.Pos
 }
@@ -210,6 +218,7 @@ func (f *finder) summarize(fn *types.Func) *summary {
 
 type request struct {
 	subject     bool
+	value       bool
 	t           template
 	verbs       []register.Verb
 	role        register.Role
@@ -290,7 +299,7 @@ func (s *scope) found(function, callee string, pos token.Pos, requests []request
 	for _, req := range requests {
 		for _, store := range s.classify(req, entries) {
 			if store.unclassified != "" {
-				sites = append(sites, found{function: function, call: callee, unclassified: store.unclassified, pos: pos})
+				sites = append(sites, found{function: function, call: callee, unclassified: store.unclassified, value: req.value, pos: pos})
 			} else {
 				key := identity{store.name, req.role, store.folded}
 				index, exists := owners[key]
@@ -352,8 +361,11 @@ func (s *scope) valueRequests(id *ast.Ident, selector *ast.SelectorExpr) (string
 	}
 	var requests []request
 	for _, entry := range s.f.entriesOf(fn) {
-		if !entry.Subject {
+		switch {
+		case !entry.Subject:
 			requests = append(requests, request{t: unknownValue[0], verbs: entry.Verbs, role: entry.Role, nativeAPI: entry.NativeAPI, nativeCalls: entry.NativeCalls})
+		case entry.sendsRequest():
+			requests = append(requests, request{subject: true, value: true, t: entry.Template})
 		}
 	}
 	return callee, requests
@@ -376,6 +388,9 @@ func (r request) verbsOf(store classified) []register.Verb {
 func (s *scope) classify(req request, entries *[]Entry) []classified {
 	if !req.subject {
 		return storeOf(req.t, req.verbs, "", req.role, req.nativeAPI, req.nativeCalls, entries)
+	}
+	if req.value {
+		return []classified{{unclassified: templateKey(req.t)}}
 	}
 	text, rest := req.t.leading()
 	switch {

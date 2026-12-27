@@ -206,9 +206,12 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A process started with `ENVOY_STREAMS_OPERATOR_MADE=1` makes, changes and deletes no stream or bucket: the topology Job's table (`topology.Declared`), the hub's session listener at its start and `envoy-infra buckets create` make them, and such a process opens each store it needs and names the maker of one it finds missing.
   The register `internal/storesites` names each stream request of the processes that may run with that setting, the stores each one needs and the maker of each store; the code rule `internal/lint/storesites` holds it to the code, and the store audit `internal/storeaudit`, in small targets that each make one run of a process, or the two runs that they compare, holds it to what the processes send.
+  Which processes reach a site, and under which settings, is written by hand: the code rule does not derive it.
+  An audit run refuses a request from a site whose entry leaves out its process, but it sees only the calls that it drives, so a missing entry for a call no run makes, and an entry for a call no process makes, show only in a read of the callers.
   The code rule follows typed stream, key-value and object-store calls through helpers; an object read that can follow a server-named link needs an entry for that target beside the receiver's, and the target stays unknown rather than taking the receiver's store.
   Concrete helper-to-interface uses retain the interface method's source location across package facts, including unexported interfaces, instantiated generic implementations and constrained generic bindings, so wiring in another package cannot hide a store helper from the register.
   A listed interface helper passed on as another interface keeps its parameter, naming form and verbs, so the second interface needs an entry too; sharing a listed interface's method shape alone creates no such obligation.
+  A helper that builds its stream-API subject from its parameters is reported where an interface or a function value hides its calls, and an interface written in place is reported whatever the register lists, since no entry can name its method.
 
 - The analyzer derives the audit's original-source index and helper relations from the same typed discovery and matching that judge the register.
   Public keys retain their original enclosing function and source-order ordinal.

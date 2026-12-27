@@ -221,66 +221,82 @@ func TestServesOnItsOwnHubInTheWebhookListenerRun1UnderTheReducedGrantStoreaudit
 }
 
 func TestServesOnItsOwnHubInTheWebhookListenerRun2UnderTheReleasesGrantUntagged(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_CONSUMER_NAMES=fresh", grantRelease, untagged)
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_ABSENCE_CENSUS=gke,envoy-hub", grantRelease, untagged)
 }
 
 func TestServesOnItsOwnHubInTheWebhookListenerRun2UnderTheReleasesGrantStoreaudit(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_CONSUMER_NAMES=fresh", grantRelease, storeaudit)
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_ABSENCE_CENSUS=gke,envoy-hub", grantRelease, storeaudit)
 }
 
 func TestServesOnItsOwnHubInTheWebhookListenerRun2UnderTheReducedGrantUntagged(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_CONSUMER_NAMES=fresh", grantLessAbsent, untagged)
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_ABSENCE_CENSUS=gke,envoy-hub", grantLessAbsent, untagged)
 }
 
 func TestServesOnItsOwnHubInTheWebhookListenerRun2UnderTheReducedGrantStoreaudit(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_CONSUMER_NAMES=fresh", grantLessAbsent, storeaudit)
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_ABSENCE_CENSUS=gke,envoy-hub", grantLessAbsent, storeaudit)
 }
 
 func TestServesOnItsOwnHubInTheWebhookListenerRun3UnderTheReleasesGrantUntagged(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_GITHUB_CI_COPIES=on", grantRelease, untagged)
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_CONSUMER_NAMES=fresh", grantRelease, untagged)
 }
 
 func TestServesOnItsOwnHubInTheWebhookListenerRun3UnderTheReleasesGrantStoreaudit(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_GITHUB_CI_COPIES=on", grantRelease, storeaudit)
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_CONSUMER_NAMES=fresh", grantRelease, storeaudit)
 }
 
 func TestServesOnItsOwnHubInTheWebhookListenerRun3UnderTheReducedGrantUntagged(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_GITHUB_CI_COPIES=on", grantLessAbsent, untagged)
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_CONSUMER_NAMES=fresh", grantLessAbsent, untagged)
 }
 
 func TestServesOnItsOwnHubInTheWebhookListenerRun3UnderTheReducedGrantStoreaudit(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_GITHUB_CI_COPIES=on", grantLessAbsent, storeaudit)
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_CONSUMER_NAMES=fresh", grantLessAbsent, storeaudit)
 }
 
 func TestServesOnItsOwnHubInTheWebhookListenerRun4UnderTheReleasesGrantUntagged(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_NATS_REPLICAS=3", grantRelease, untagged)
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_GITHUB_CI_COPIES=on", grantRelease, untagged)
 }
 
 func TestServesOnItsOwnHubInTheWebhookListenerRun4UnderTheReleasesGrantStoreaudit(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_NATS_REPLICAS=3", grantRelease, storeaudit)
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_GITHUB_CI_COPIES=on", grantRelease, storeaudit)
 }
 
 func TestServesOnItsOwnHubInTheWebhookListenerRun4UnderTheReducedGrantUntagged(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_NATS_REPLICAS=3", grantLessAbsent, untagged)
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_GITHUB_CI_COPIES=on", grantLessAbsent, untagged)
 }
 
 func TestServesOnItsOwnHubInTheWebhookListenerRun4UnderTheReducedGrantStoreaudit(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_NATS_REPLICAS=3", grantLessAbsent, storeaudit)
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_GITHUB_CI_COPIES=on", grantLessAbsent, storeaudit)
 }
 
 func TestServesOnItsOwnHubInTheWebhookListenerRun5UnderTheReleasesGrantUntagged(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_NOTIFICATIONS_RETENTION=interest", grantRelease, untagged)
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_NATS_REPLICAS=3", grantRelease, untagged)
 }
 
 func TestServesOnItsOwnHubInTheWebhookListenerRun5UnderTheReleasesGrantStoreaudit(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_NOTIFICATIONS_RETENTION=interest", grantRelease, storeaudit)
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_NATS_REPLICAS=3", grantRelease, storeaudit)
 }
 
 func TestServesOnItsOwnHubInTheWebhookListenerRun5UnderTheReducedGrantUntagged(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_NOTIFICATIONS_RETENTION=interest", grantLessAbsent, untagged)
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_NATS_REPLICAS=3", grantLessAbsent, untagged)
 }
 
 func TestServesOnItsOwnHubInTheWebhookListenerRun5UnderTheReducedGrantStoreaudit(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_NATS_REPLICAS=3", grantLessAbsent, storeaudit)
+}
+
+func TestServesOnItsOwnHubInTheWebhookListenerRun6UnderTheReleasesGrantUntagged(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_NOTIFICATIONS_RETENTION=interest", grantRelease, untagged)
+}
+
+func TestServesOnItsOwnHubInTheWebhookListenerRun6UnderTheReleasesGrantStoreaudit(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_NOTIFICATIONS_RETENTION=interest", grantRelease, storeaudit)
+}
+
+func TestServesOnItsOwnHubInTheWebhookListenerRun6UnderTheReducedGrantUntagged(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_NOTIFICATIONS_RETENTION=interest", grantLessAbsent, untagged)
+}
+
+func TestServesOnItsOwnHubInTheWebhookListenerRun6UnderTheReducedGrantStoreaudit(t *testing.T) {
 	servesOnItsOwnHub(t, storesites.WebhookListener, "ENVOY_NOTIFICATIONS_RETENTION=interest", grantLessAbsent, storeaudit)
 }
 
@@ -298,6 +314,38 @@ func TestServesOnItsOwnHubInTheListenerBesideDispatchRun1UnderTheReducedGrantUnt
 
 func TestServesOnItsOwnHubInTheListenerBesideDispatchRun1UnderTheReducedGrantStoreaudit(t *testing.T) {
 	servesOnItsOwnHub(t, storesites.DispatchListener, "production", grantLessAbsent, storeaudit)
+}
+
+func TestServesOnItsOwnHubInTheListenerBesideDispatchRun2UnderTheReleasesGrantUntagged(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.DispatchListener, "ENVOY_ABSENCE_CENSUS=gke,envoy-hub", grantRelease, untagged)
+}
+
+func TestServesOnItsOwnHubInTheListenerBesideDispatchRun2UnderTheReleasesGrantStoreaudit(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.DispatchListener, "ENVOY_ABSENCE_CENSUS=gke,envoy-hub", grantRelease, storeaudit)
+}
+
+func TestServesOnItsOwnHubInTheListenerBesideDispatchRun2UnderTheReducedGrantUntagged(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.DispatchListener, "ENVOY_ABSENCE_CENSUS=gke,envoy-hub", grantLessAbsent, untagged)
+}
+
+func TestServesOnItsOwnHubInTheListenerBesideDispatchRun2UnderTheReducedGrantStoreaudit(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.DispatchListener, "ENVOY_ABSENCE_CENSUS=gke,envoy-hub", grantLessAbsent, storeaudit)
+}
+
+func TestServesOnItsOwnHubInTheListenerBesideDispatchRun3UnderTheReleasesGrantUntagged(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.DispatchListener, "ENVOY_SESSION_MAX_AGE=2h", grantRelease, untagged)
+}
+
+func TestServesOnItsOwnHubInTheListenerBesideDispatchRun3UnderTheReleasesGrantStoreaudit(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.DispatchListener, "ENVOY_SESSION_MAX_AGE=2h", grantRelease, storeaudit)
+}
+
+func TestServesOnItsOwnHubInTheListenerBesideDispatchRun3UnderTheReducedGrantUntagged(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.DispatchListener, "ENVOY_SESSION_MAX_AGE=2h", grantLessAbsent, untagged)
+}
+
+func TestServesOnItsOwnHubInTheListenerBesideDispatchRun3UnderTheReducedGrantStoreaudit(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.DispatchListener, "ENVOY_SESSION_MAX_AGE=2h", grantLessAbsent, storeaudit)
 }
 
 func TestServesOnItsOwnHubInDispatchRun1UnderTheReleasesGrantUntagged(t *testing.T) {

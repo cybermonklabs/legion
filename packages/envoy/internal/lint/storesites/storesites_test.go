@@ -401,6 +401,56 @@ func TestAnUnrelatedInterfaceIsNotReported(t *testing.T) {
 	analysistest.Run(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(register.List{}, []string{root}), root)
 }
 
+// A helper that builds its stream-API subject from its parameters sends the request wherever it is
+// called, so a call the rule cannot follow, through an interface or a value, is reported. One that
+// passes its caller's whole subject on is not: the caller's own argument names the request.
+func TestAHelperThatBuildsItsSubjectIsReportedWhereItsCallsAreHidden(t *testing.T) {
+	t.Parallel()
+	sender := "(github.com/sjawhar/envoy/internal/subjecthelper.Sender)"
+	for _, test := range []struct {
+		root string
+		want []string
+	}{
+		{"cmd/subjectinterface", []string{
+			`cmd/subjectinterface: cmd/subjectinterface/main.go:18: storesites: github.com/sjawhar/envoy/cmd/subjectinterface main calls (github.com/sjawhar/envoy/cmd/subjectinterface.publisher).Publish on PASSED [DELETE], which internal/storesites/sites.json does not list`,
+			`cmd/subjectinterface: cmd/subjectinterface/main.go:6: storesites: (github.com/sjawhar/envoy/cmd/subjectinterface.caller).Call reaches ` + sender + `.Call, which sends a $JS.API.STREAM. request, and the rule follows no call through it: name the method's parameter that gives its store among the helpers of internal/storesites/sites.json`,
+		}},
+		{"cmd/subjectvalue", []string{
+			`cmd/subjectvalue: cmd/subjectvalue/main.go:6: storesites: github.com/sjawhar/envoy/cmd/subjectvalue main takes ` + sender + `.Call as a value, which builds the stream-API subject $JS.API.STREAM.{0}.{1} from its parameters, and the rule follows no call through the value: call it directly`,
+		}},
+	} {
+		t.Run(test.root, func(t *testing.T) {
+			t.Parallel()
+			root := "github.com/sjawhar/envoy/" + test.root
+			every := func(*analysis.Pass, analysis.Diagnostic, bool) bool { return true }
+			linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(register.List{}, []string{root}), every, root), test.want...)
+		})
+	}
+}
+
+// An interface written in place has no name an entry could give its method, so the rule asks for
+// one, even of a register that lists the method's unqualified name. One declared in a function has
+// a name.
+func TestAStreamCallThroughAnInterfaceOfNoPackageScopeIsReported(t *testing.T) {
+	t.Parallel()
+	root := "github.com/sjawhar/envoy/cmd/unnamedinterface"
+	every := func(*analysis.Pass, analysis.Diagnostic, bool) bool { return true }
+	unnamed := `cmd/unnamedinterface: cmd/unnamedinterface/main.go:11: storesites: an unnamed interface's StreamInfo reaches (github.com/nats-io/nats.go.JetStreamManager).StreamInfo, which sends a $JS.API.STREAM. request, and no entry of internal/storesites/sites.json can name its method: declare the interface as a type`
+	opener := "(" + root + ".opener).Open"
+	run := func(list register.List) []string {
+		return linttest.Reported(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(list, []string{root}), every, root)
+	}
+	linttest.Expect(t, run(register.List{}), unnamed,
+		`cmd/unnamedinterface: cmd/unnamedinterface/main.go:19: storesites: `+opener+` reaches (github.com/sjawhar/envoy/internal/adapter.Opener).Open, which takes its store from its parameter 0, and the rule follows no call through it`)
+	linttest.Expect(t, run(register.List{
+		Sites: []register.Site{site(root, "open", opener, "KV_envoy_probe", 0, register.VerbInfo), site(root, "read", "(interface).StreamInfo", "PROBE", 0, register.VerbInfo)},
+		Helpers: []register.Helper{
+			{Call: opener, Param: 0, Names: register.FormBucket, Verbs: []register.Verb{register.VerbInfo}},
+			{Call: "(interface).StreamInfo", Param: 0, Names: register.FormStream, Verbs: []register.Verb{register.VerbInfo}},
+		},
+	}), unnamed)
+}
+
 func TestARegisteredInterfaceHelperRequiresTheSecondHop(t *testing.T) {
 	t.Parallel()
 	root := "github.com/sjawhar/envoy/cmd/interfacehop"

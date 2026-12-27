@@ -25,7 +25,8 @@
 //   - a method of storesites.Methods, or a helper whose store a parameter names, taken as a
 //     value: the call through the value sends the request, so the value is the site, on its
 //     handle's store, on no store for a method that names none, and else on one that folds to no
-//     constant.
+//     constant. A helper that builds its subject from its parameters has no verb until it is
+//     called, so no entry can hold it as a value, and the value is reported.
 //
 // The rule folds a string through constants, concatenation, fmt.Sprintf with %s and %v, a
 // conversion, the values a local variable takes in its function (a += over a range of a variadic
@@ -33,9 +34,12 @@
 // a function of the package (a configuration's Name or Bucket, a nats.Msg's Subject), a handle's
 // Bucket(), the handle a table's method opens, and the result of a module function whose fact
 // says what it returns over its parameters (bus.jsAPI). A site whose store folds to no constant,
-// in a function no helper, is listed once for each store it can take.
+// in a function no helper, is listed once for each store it can take. The rule accepts a list with
+// one such entry: it does not prove that the list names every store the site can take.
 //
-// Interface declarations are checked against local implementations and direct imports. Typed
+// Interface declarations, those in a function and those written in place among them, are checked
+// against local implementations and direct imports. An interface written in place has no name that
+// an entry could give its method, so the rule asks for a declared type instead. Typed
 // assignments, ranges, arguments, type-parameter instantiations, returns and container elements
 // also pair an interface with the actual implementation where they are wired, including
 // instantiated generic types. Package facts carry interface method locations, even for unexported
@@ -171,21 +175,25 @@ type Site struct {
 }
 
 // Hidden is an interface method whose calls the rule cannot follow: its implementation, Through,
-// is a method of register.Methods or names its store by a parameter. Helper is the register's
-// entry that names the interface method, where the rule can write one.
+// is a method of register.Methods, names its store by a parameter or builds its subject from its
+// parameters. Helper is the register's entry that names the interface method, where the rule can
+// write one. Unnamed is set where the interface has no name, so that no entry can.
 type Hidden struct {
 	Call    string
 	Through string
 	Helper  *register.Helper
+	Unnamed bool
 	At      report.Site
 }
 
 // Unclassified is a call with a stream-API subject whose verb the rule cannot read, as Subject
-// shows it, so no entry of the register can hold it.
+// shows it, so no entry of the register can hold it. Value is set where the helper that builds the
+// subject is taken as a value rather than called.
 type Unclassified struct {
 	Function string
 	Call     string
 	Subject  string
+	Value    bool
 	At       report.Site
 }
 
@@ -261,7 +269,7 @@ func (f *finder) sites(files []*ast.File) ([]Site, []Unclassified) {
 	for _, found := range all {
 		at, _ := report.SiteOf(f.pass, found.pos)
 		if found.unclassified != "" {
-			unclassified = append(unclassified, Unclassified{Function: found.function, Call: found.call, Subject: found.unclassified, At: at})
+			unclassified = append(unclassified, Unclassified{Function: found.function, Call: found.call, Subject: found.unclassified, Value: found.value, At: at})
 			continue
 		}
 		origin := found.origin
@@ -372,28 +380,54 @@ func helperTemplate(helper register.Helper) template {
 func (f *finder) hidden(files []*ast.File, closure map[string]Package) []Hidden {
 	var out []Hidden
 	candidates := namedTypes(f.pass.Pkg)
-	scope := f.pass.Pkg.Scope()
-	for _, name := range scope.Names() {
-		typeName, ok := scope.Lookup(name).(*types.TypeName)
-		if !ok || typeName.IsAlias() {
-			continue
-		}
-		iface, ok := typeName.Type().Underlying().(*types.Interface)
-		if !ok || !f.declaredIn(files, typeName.Pos()) {
-			continue
-		}
+	for _, declared := range f.interfaces(files) {
+		iface := declared.Underlying().(*types.Interface)
 		for method := range iface.Methods() {
-			call := method.FullName()
-			if _, listed := f.helpers[call]; listed {
+			call, unnamed := method.FullName(), ofUnnamedInterface(method)
+			if _, followed := f.methods[call]; followed {
 				continue
 			}
-			if through, helper, ok := f.implementedByHelper(typeName.Type(), iface, method, candidates); ok {
+			if _, listed := f.helpers[call]; listed && !unnamed {
+				continue
+			}
+			if through, helper, ok := f.implementedByHelper(declared, iface, method, candidates); ok {
 				at, _ := report.SiteOf(f.pass, method.Pos())
-				out = append(out, Hidden{Call: call, Through: through, Helper: helper, At: at})
+				out = append(out, Hidden{Call: call, Through: through, Helper: helper, Unnamed: unnamed, At: at})
 			}
 		}
 	}
 	return f.hiddenUses(files, closure, out)
+}
+
+func (f *finder) interfaces(files []*ast.File) []types.Type {
+	var out []types.Type
+	named := map[ast.Expr]bool{}
+	for _, file := range files {
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.TypeSpec:
+				if typeName, ok := f.pass.TypesInfo.Defs[node.Name].(*types.TypeName); ok && !typeName.IsAlias() && types.IsInterface(typeName.Type()) {
+					named[ast.Unparen(node.Type)] = true
+					out = append(out, typeName.Type())
+				}
+			case *ast.InterfaceType:
+				if !named[node] {
+					out = append(out, f.pass.TypesInfo.TypeOf(node))
+				}
+			}
+			return true
+		})
+	}
+	return out
+}
+
+func ofUnnamedInterface(method *types.Func) bool {
+	receiver := method.Signature().Recv()
+	if receiver == nil {
+		return false
+	}
+	_, unnamed := types.Unalias(receiver.Type()).(*types.Interface)
+	return unnamed
 }
 
 func (f *finder) declaredIn(files []*ast.File, pos token.Pos) bool {
@@ -431,7 +465,7 @@ func (f *finder) helperThrough(method *types.Func, implementationType types.Type
 	if m, ok := f.methods[name]; ok {
 		return name, helperOfMethod(method.FullName(), m), true
 	}
-	if entries := f.entriesOf(implementation); storeHelper(entries) {
+	if entries := f.entriesOf(implementation); slices.ContainsFunc(entries, Entry.sendsRequest) {
 		return name, helperOfEntries(method.FullName(), entries), true
 	}
 	return "", nil, false
@@ -553,6 +587,12 @@ func judge(pass *analysis.Pass, list register.List, closure *census) {
 			}
 		}
 		for _, hidden := range pkg.Hidden {
+			if hidden.Unnamed {
+				method := hidden.Call[strings.LastIndex(hidden.Call, ".")+1:]
+				reportSite(pass, hidden.At, "an unnamed interface's %s reaches %s, which sends a $JS.API.STREAM. request, and no entry of %s can name its method: declare the interface as a type",
+					method, hidden.Through, sitesFile)
+				continue
+			}
 			if helpers[hidden.Call] {
 				continue
 			}
@@ -566,14 +606,15 @@ func judge(pass *analysis.Pass, list register.List, closure *census) {
 				hidden.Call, hidden.Through, hidden.Helper.Param, compact(hidden.Helper), sitesFile)
 		}
 		for _, call := range pkg.Unclassified {
+			if call.Value {
+				reportSite(pass, call.At, "%s %s takes %s as a value, which builds the stream-API subject %s from its parameters, and the rule follows no call through the value: call it directly",
+					pkg.Path, call.Function, call.Call, call.Subject)
+				continue
+			}
 			reportSite(pass, call.At, "%s %s calls %s with a stream-API subject whose verb the rule cannot classify: %s: use a supported literal verb or pass the verb as a helper parameter",
 				pkg.Path, call.Function, call.Call, call.Subject)
 		}
 	}
-}
-
-func storeHelper(entries []Entry) bool {
-	return slices.ContainsFunc(entries, func(entry Entry) bool { return !entry.Subject })
 }
 
 func checkVerbs(pass *analysis.Pass, pkg string, site Site, entry register.Site) {

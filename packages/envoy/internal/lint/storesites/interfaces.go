@@ -42,14 +42,24 @@ func interfaceMethods(pass *analysis.Pass, files []*ast.File) []methodSite {
 }
 
 func (f *finder) hiddenUses(files []*ast.File, closure map[string]Package, out []Hidden) []Hidden {
-	seen := map[string]bool{}
+	type declaration struct {
+		call string
+		at   report.Site
+	}
+	key := func(hidden Hidden) declaration {
+		if hidden.Unnamed {
+			return declaration{hidden.Call, hidden.At}
+		}
+		return declaration{call: hidden.Call}
+	}
+	seen := map[declaration]bool{}
 	for _, pkg := range closure {
 		for _, hidden := range pkg.Hidden {
-			seen[hidden.Call] = true
+			seen[key(hidden)] = true
 		}
 	}
 	for _, hidden := range out {
-		seen[hidden.Call] = true
+		seen[key(hidden)] = true
 	}
 	var pairs map[[2]types.Type]bool
 	uses := interfaceUses{info: f.pass.TypesInfo, bind: func(source, target types.Type) {
@@ -73,30 +83,31 @@ func (f *finder) hiddenUses(files []*ast.File, closure map[string]Package, out [
 			if method.Pkg() == nil || !report.InModule(method.Pkg().Path()) {
 				continue
 			}
-			call := method.FullName()
-			if _, listed := f.helpers[call]; listed || seen[call] {
+			hidden := Hidden{Call: method.FullName(), Unnamed: ofUnnamedInterface(method)}
+			if _, listed := f.helpers[hidden.Call]; listed && !hidden.Unnamed {
 				continue
 			}
-			through, helper, ok := f.helperAtBinding(method, source)
-			if !ok || through == call {
-				continue
-			}
-			var at report.Site
+			located := false
 			if method.Pkg() == f.pass.Pkg {
-				at, ok = report.SiteOf(f.pass, method.Pos())
+				hidden.At, located = report.SiteOf(f.pass, method.Pos())
 			} else {
-				ok = false
 				for _, site := range closure[method.Pkg().Path()].InterfaceMethods {
-					if site.Call == call {
-						at, ok = site.At, true
+					if site.Call == hidden.Call {
+						hidden.At, located = site.At, true
 						break
 					}
 				}
 			}
-			if ok {
-				out = append(out, Hidden{Call: call, Through: through, Helper: helper, At: at})
-				seen[call] = true
+			if !located || seen[key(hidden)] {
+				continue
 			}
+			through, helper, ok := f.helperAtBinding(method, source)
+			if !ok || through == hidden.Call {
+				continue
+			}
+			hidden.Through, hidden.Helper = through, helper
+			out = append(out, hidden)
+			seen[key(hidden)] = true
 		}
 	}}
 	for _, file := range files {
