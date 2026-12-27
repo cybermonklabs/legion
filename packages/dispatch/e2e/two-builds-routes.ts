@@ -34,10 +34,6 @@ export const lazyPieces = {
     "(features/inbox/ComposeDialog.tsx)",
   dashboard:
     "today's Dashboard tab, visible inside #issue-dashboard-panel (features/issue/IssuePage.tsx)",
-  "delivery-list":
-    "the Delivery page's list of merged pull requests (features/delivery/PRList.tsx), which its " +
-    "List view shows once the reader presses List (features/delivery/DeliveryPage.tsx)",
-  echarts: "the delivery timeline's chart, echarts (features/delivery/Timeline.tsx)",
   editor:
     "the document editor, @legion/proof-editor and its stylesheet (features/doc/editor.ts), " +
     "and the document's transport, @legion/proof-editor/transport: yjs, @hocuspocus/provider " +
