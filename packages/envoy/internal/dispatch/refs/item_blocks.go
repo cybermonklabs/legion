@@ -33,8 +33,7 @@ const (
 // the column naming the item in every block table, the state table, the block mentions table and
 // the table of each revision's block texts, which a kind with no revisions has none of. makers is
 // whether a block of the kind records its own maker (made_by): an ask's answer part was made by
-// whoever answered, where every block of a comment or a message was made by its author. kind is the
-// constant of the kind, whose text a statement holds in place of the text that a caller gave.
+// whoever answered, where every block of a comment or a message was made by its author.
 type itemTables struct {
 	kind                                    ItemKind
 	items, blocks, item, state, refs, texts string

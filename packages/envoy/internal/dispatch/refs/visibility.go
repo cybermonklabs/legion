@@ -99,8 +99,6 @@ var nodeRegistry map[string]nodeKind
 // these.
 var nodeKinds []string
 
-// registeredKinds is every node kind of nodeRegistry, sorted, those no loader resolves among them
-// (registeredKind).
 var registeredKinds []string
 
 // credentialComparedKinds is every node kind of nodeRegistry whose predicate compares the whole
@@ -145,9 +143,6 @@ func init() {
 	graphstore.AdmitAuthorOnly(authorOnlyKinds()...)
 }
 
-// registeredKind is the registry's own text of kind, or no text for a kind it does not hold, which
-// has no predicate and no row either. A read whose caller names the kind takes the text it writes
-// into a statement from here, so the statement holds a constant of this build.
 func registeredKind(kind string) string {
 	index := slices.Index(registeredKinds, kind)
 	if index < 0 {
@@ -156,9 +151,6 @@ func registeredKind(kind string) string {
 	return registeredKinds[index]
 }
 
-// deriveRegistryLists sets what is read off nodeRegistry once it is built: its kinds
-// (registeredKinds), the kinds it resolves (nodeKinds), the kinds whose predicate compares the whole
-// credential (credentialComparedKinds), and the SQL rendered from them (registrySQL).
 func deriveRegistryLists() {
 	registeredKinds = VisibilityKinds()
 	nodeKinds = registryKinds(func(entry nodeKind) bool { return entry.load != nil })
