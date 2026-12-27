@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"math"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -52,7 +52,7 @@ func (k catchUpKey) after(other catchUpKey) bool {
 // CatchUpRecipients writes the event_recipients rows of what a build before the static recipients
 // published: a 'published' row for each session subject of the published_destinations of each
 // person's event of the types personWordsTypesSQL lists (model.PersonWordsEventTypesSQL, which
-// store may not import), each read by SessionOfSubject. A row is not written at the commit, is of a
+// store may not import), each read by subjectnames.AgentSession. A row is not written at the commit, is of a
 // person's words, takes its event's created_at and its subject's place among the event's sessions,
 // and leaves a row that stands as it is. An owner, role or intent subject, a session past
 // native.NativeSessionIDMaxBytes (recipients.Statement says why), a null element and an event whose
@@ -334,7 +334,7 @@ func (r *catchUpRows) add(eventID int64, createdAt time.Time, destinations []pgt
 		if !subject.Valid {
 			continue
 		}
-		session, ok := SessionOfSubject(subject.String)
+		session, ok := subjectnames.AgentSession(subject.String)
 		if !ok || slices.Contains(r.addressees[first:], session) {
 			continue
 		}
@@ -373,17 +373,4 @@ func (r catchUpRows) insert(ctx context.Context, db interface {
 		return 0, fmt.Errorf("catch up the recipients: write the rows: %w", err)
 	}
 	return tag.RowsAffected(), nil
-}
-
-// SessionOfSubject is the session whose own subject the given subject is, in either form
-// (contracts.TopicForms), and false for a wildcard, a dotted name, an empty session and a subject
-// of another family.
-func SessionOfSubject(subject string) (string, bool) {
-	for _, form := range contracts.TopicForms(subject) {
-		session, ok := strings.CutPrefix(form, contracts.AgentTopicPrefix)
-		if ok && session != "" && session != "*" && session != ">" && !strings.Contains(session, ".") {
-			return session, true
-		}
-	}
-	return "", false
 }

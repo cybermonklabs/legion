@@ -5,11 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
@@ -101,7 +100,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 				continue
 			}
 			if dest.role == "" {
-				if id, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix); ok {
+				if id, ok := subjectnames.AgentSession(dest.subject); ok {
 					answer.Items = append(answer.Items, model.WriteRecipient{Kind: model.RecipientKindSession, ID: id, State: "routed"})
 				}
 				continue

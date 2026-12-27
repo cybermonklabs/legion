@@ -444,20 +444,29 @@ func TestAKeptDeliverysExpiryNoticeReadAgainSettlesNothingMore(t *testing.T) {
 			if notices := storedCopies(t, rig.client, bus.KeptExpiredSubject(role)); notices != 2 {
 				t.Fatalf("the stream holds %d notices of the copy, want the two the test stored", notices)
 			}
+			marks := []string{"another listener's store", bus.KeptExpiryMsgID(role, kept.Sequence)}
 
 			passExpiries(t, outbox)
+			if got := expiryMarks(t, rig.database); !slices.Equal(got, marks) {
+				t.Fatalf("the receipt marks are %q after the first pass, want the two notices' ids %q", got, marks)
+			}
 			expire(t, rig.client, role, kept)
 			if notices := storedCopies(t, rig.client, bus.KeptExpiredSubject(role)); notices != 2 {
 				t.Fatalf("the stream holds %d notices of the copy after the walk that took the claim over stored it, want still two", notices)
 			}
 			passExpiries(t, outbox)
+			if got := expiryMarks(t, rig.database); !slices.Equal(got, marks) {
+				t.Fatalf("the receipt marks are %q after the late store, want still %q", got, marks)
+			}
 			if _, err := rig.database.Pool.Exec(ctx, `
 				update outbox_kept_expiry_cursor set stream_id = 'a-stream-before-this-one', sequence = sequence + 1000
 			`); err != nil {
 				t.Fatalf("name another stream in the cursor, past every notice this one holds: %v", err)
 			}
 			passExpiries(t, outbox)
-
+			if got := expiryMarks(t, rig.database); !slices.Equal(got, marks) {
+				t.Fatalf("the receipt marks are %q after the read again, want still %q", got, marks)
+			}
 			checkKeptDeliverySettled(t, rig, subscription, post, role, []roleAttempt{expiredAttempt(carried)}, []roleAttempt{carried})
 			streamID, err := rig.client.StreamID(ctx)
 			if err != nil {
@@ -513,6 +522,9 @@ func TestAKeptDeliverysExpiryOfAPostTheStoreDoesNotHoldIsPassedOver(t *testing.T
 			}
 			if ends := keptDeliveryExpiryRows(t, rig.database); len(ends) != 0 {
 				t.Fatalf("the outbox recorded the ends %+v of copies, want none for a post the store does not hold", ends)
+			}
+			if marks := expiryMarks(t, rig.database); len(marks) != 0 {
+				t.Fatalf("the receipt marks are %q, want none for a notice of a post the store does not hold", marks)
 			}
 		})
 	}

@@ -4,15 +4,14 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -98,24 +97,25 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 	if event.marked {
 		return nil
 	}
+	recorded := publishedDestinationSet(event.destinations)
 	var rows []eventRecipient
 	for index, dest := range event.destinationsOf {
 		if dest.intent != nil || dest.reason == "" {
 			continue
 		}
-		if !slices.Contains(event.destinations, dest.subject) && !slices.Contains(event.outcome.reached, dest.subject) {
+		if !recorded.has(dest.subject) && !slices.Contains(event.outcome.reached, dest.subject) {
 			continue
 		}
 		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread, Place: index + 1}
 		if dest.role == "" {
-			session, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix)
+			session, ok := subjectnames.AgentSession(dest.subject)
 			if !ok {
 				continue
 			}
 			row.Kind, row.Addressee = model.RecipientKindSession, session
 		}
 		if row.Kind == model.RecipientKindSession && len(row.Addressee) > native.NativeSessionIDMaxBytes {
-			if !slices.Contains(event.destinations, dest.subject) {
+			if !recorded.has(dest.subject) {
 				d.log().Warn("dispatch outbox: a session id is past Envoy's bound, so the event has no row for the session it reached",
 					"event_id", event.event.ID, "reason", row.Reason, "bytes", len(row.Addressee))
 			}

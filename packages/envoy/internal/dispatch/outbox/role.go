@@ -1,6 +1,6 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/session dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/session dispatch://INFRA-7180
 package outbox
 
 import (
@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -250,7 +250,7 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 	}
 	for _, event := range events {
 		for _, dest := range event.destinationsOf {
-			if _, ok := event.delivered[dest.subject]; ok {
+			if event.delivered.has(dest.subject) {
 				continue
 			}
 			if dest.intent != nil {
@@ -532,7 +532,7 @@ func resolveUnpinnedRoleMentions(ctx context.Context, deps Deps, read ...mention
 // wait of its own and is asked first, a live mention being in no settled map at all
 // (mentionHolds.live).
 func roleCopyWaitsForAMention(event *batchEvent, dest destination) bool {
-	if _, reached := event.delivered[dest.subject]; reached {
+	if event.delivered.has(dest.subject) {
 		return false
 	}
 	switch forward := dest.forward; {
@@ -580,7 +580,7 @@ func holdsTheForwardAsARow(ctx context.Context, deps Deps, event *batchEvent, de
 	if forward.keptFor != "" || forward.skip != "" || forward.err != nil || forward.holder == "" {
 		return false
 	}
-	if _, reached := event.delivered[dest.subject]; reached {
+	if event.delivered.has(dest.subject) {
 		return false
 	}
 	if !dest.mentionStates.pastTheUnnamedForwardsBound(forward.holder) {
@@ -697,8 +697,8 @@ func roleFallbackKey(keys, settled map[string]string, unpinned *unpinnedRoleMent
 // mentions by session are the caller's to put on the forward, which has read them to decide the
 // row (decideFallbackCopy), as the batch puts them on the forward of its own role route.
 func fallbackRoleForward(ctx context.Context, deps Deps, item contracts.Envelope, destination string) *roleForward {
-	role, ok := strings.CutPrefix(destination, contracts.RoleTopicPrefix)
-	if !ok || role == "" {
+	role, ok := subjectnames.RoleClaim(destination)
+	if !ok {
 		return nil
 	}
 	resolution, err := resolveRole(ctx, deps, role)
@@ -1154,8 +1154,9 @@ func (h *keptHandovers) handed(role, holder string, seq uint64) {
 
 // KeptLaneReader reads a role's kept lane and its drain cursor, and the stream's identity: the one
 // capability beyond publishing that the handover behind a keep needs (handOverKept,
-// keptCopyLeadsTheLane), and the expiry pass's reads of the listeners' notices and of the copies
-// they name (readKeptExpiries, readExpiredCopy). The cursor read is the one the listener's own
+// keptCopyLeadsTheLane), and the expiry pass's reads of the copies the listeners' notices name and
+// of the stream's identity (noticedCopy, readExpiredCopy, keptExpiryStart); the notices themselves
+// are read through Deps.KeptExpiryNotices. The cursor read is the one the listener's own
 // pass over a lane makes as well (cmd/listener/role_keep.go, readKeptLaneHead), so the two writers
 // of a lane decode one body one way; the lane read differs, a pass reading the lane's last copy
 // and this the first past the cursor. bus.Client answers the lane and cursor reads over the

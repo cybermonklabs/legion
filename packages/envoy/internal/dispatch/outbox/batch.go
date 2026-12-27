@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports
@@ -113,7 +114,7 @@ func destinationKey(subject string) string {
 	if strings.HasPrefix(subject, dispatchTopicPrefix) {
 		return ownerTopicKey
 	}
-	return subject
+	return subjectnames.OldForm(subject)
 }
 
 // key is the destination's key (destinationKey). A role route's forward goes to its holder's agent
@@ -139,7 +140,9 @@ type batchEvent struct {
 	pendingEvent
 	item contracts.Envelope
 	// delivered is the set of the event's published_destinations (publishedDestinationSet) and
-	// of its refused_destinations: every subject the event sends nothing to again.
+	// of its refused_destinations: every subject the event sends nothing to again. A copy recorded
+	// as published in either form counts for the subject this build sends to, and a session's
+	// refused subject only under its own name (recordedKey).
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
 	// when it does, and resolveLost that the error is the batch's context ending (a
 	// recipient read the process's stop cancelled), which releases the event rather than backing
@@ -160,7 +163,7 @@ type batchEvent struct {
 	// mention being as likely to be pinned elsewhere, so leaving either out would let the
 	// owner's next event overtake it at that session, and it stays in the list holding its key
 	// instead (planChains).
-	delivered      map[string]struct{}
+	delivered      recordedSubjects
 	destinationsOf []destination
 	resolveErr     error
 	resolveLost    bool
@@ -474,7 +477,7 @@ func planChains(events []*batchEvent) []*chain {
 			after = topic.sends[len(topic.sends)-1]
 		}
 		for _, dest := range event.destinationsOf {
-			if _, ok := event.delivered[dest.subject]; ok {
+			if event.delivered.has(dest.subject) {
 				continue
 			}
 			if dest.heldAsARow {
@@ -536,13 +539,16 @@ func planChains(events []*batchEvent) []*chain {
 				hold.by = blocker{until: event.nextAttempt}
 			}
 			for _, dest := range event.destinationsOf {
-				if _, ok := event.delivered[dest.subject]; ok {
+				if event.delivered.has(dest.subject) {
 					continue
 				}
 				hold.named[dest.key()] = struct{}{}
 			}
-			for subject := range event.delivered {
-				hold.named[destinationKey(subject)] = struct{}{}
+			for key := range event.delivered {
+				if strings.HasPrefix(key, dispatchTopicPrefix) {
+					key = ownerTopicKey
+				}
+				hold.named[key] = struct{}{}
 			}
 			unknown[event.owner] = append(unknown[event.owner], hold)
 		}
@@ -713,7 +719,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		switch forward := send.dest.forward; {
 		case forward == nil:
-			send.answer = sender.PublishAsync(routed)
+			send.answer = publishCopy(sender, routed)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
@@ -907,6 +913,16 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			}
 		}
 	}
+}
+
+// publishCopy stores a copy on a subject of a project-token form under the id its old form gives, so
+// the stream drops the second of two copies that two builds send while a release rolls.
+func publishCopy(sender bus.Sender, item contracts.Envelope) <-chan error {
+	old := item
+	if old.Topic = subjectnames.OldForm(item.Topic); old.Topic != item.Topic {
+		return sender.PublishStoredAsync(item.Topic, item, bus.StoredMsgID(old))
+	}
+	return sender.PublishAsync(item)
 }
 
 // forwardUnanswered reports whether a role forward NATS took is left unanswered rather than

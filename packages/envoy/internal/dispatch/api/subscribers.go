@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/routing dispatch://INFRA-7347
 package api
 
 import (
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -51,22 +49,13 @@ func documentSubscriberBase(project, slug string) string {
 
 const subscriberSubjectSuffix = ".marker"
 
-func topicMatchesSubject(topic, subject string) bool {
-	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
-}
-
-func matchingTopics(topics []string, bases ...string) []string {
-	candidates := make([]string, len(bases))
-	for index, base := range bases {
-		candidates[index] = base + subscriberSubjectSuffix
-	}
-	matched := make([]string, 0, len(topics))
-	for _, topic := range topics {
-		if slices.ContainsFunc(candidates, func(candidate string) bool { return topicMatchesSubject(topic, candidate) }) {
-			matched = append(matched, topic)
+func mergedTopics(topics, more []string) []string {
+	for _, topic := range more {
+		if !slices.Contains(topics, topic) {
+			topics = append(topics, topic)
 		}
 	}
-	return matched
+	return topics
 }
 
 func exactTopics(topics []string, bases ...string) []string {
@@ -181,11 +170,7 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 		}
 		for _, interest := range rows {
 			if previous, found := interests[interest.SessionID]; found {
-				for _, topic := range interest.Topics {
-					if !slices.Contains(previous.Topics, topic) {
-						previous.Topics = append(previous.Topics, topic)
-					}
-				}
+				previous.Topics = mergedTopics(previous.Topics, interest.Topics)
 				previous.LastSeen = max(previous.LastSeen, interest.LastSeen)
 				previous.UpdatedAt = max(previous.UpdatedAt, interest.UpdatedAt)
 				interests[interest.SessionID] = previous
@@ -194,7 +179,14 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 			}
 		}
 	}
-	sessions, err := s.deps.Envoy.Sessions(r.Context())
+	ids := make([]string, 0, len(interests))
+	for id, interest := range interests {
+		if len(interest.Topics) > 0 {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	sessions, err := s.deps.Envoy.SessionsByID(r.Context(), ids)
 	if err != nil {
 		s.writeEnvoyError(w, r, err)
 		return nil, false
@@ -204,22 +196,19 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 		registered[session.SessionID] = session
 	}
 
-	result := make([]subscriber, 0, len(interests))
-	for _, interest := range interests {
-		matched := matchingTopics(interest.Topics, bases...)
-		if len(matched) == 0 {
-			continue
-		}
-		entry := subscriber{SessionID: interest.SessionID, Topics: matched, LastSeen: interest.UpdatedAt}
+	result := make([]subscriber, 0, len(ids))
+	for _, id := range ids {
+		interest := interests[id]
+		entry := subscriber{SessionID: id, Topics: interest.Topics, LastSeen: interest.UpdatedAt}
 		if interest.LastSeen > 0 {
 			entry.LastSeen = interest.LastSeen
 		}
-		if exact := exactTopics(matched, bases...); len(exact) > 0 {
+		if exact := exactTopics(interest.Topics, bases...); len(exact) > 0 {
 			entry.Removable = true
 		} else {
-			entry.Via = matched[0]
+			entry.Via = interest.Topics[0]
 		}
-		if session, ok := registered[interest.SessionID]; ok {
+		if session, ok := registered[id]; ok {
 			entry.Title = session.Title
 			entry.State = session.State
 			entry.Live = session.State == envoy.StateLive
@@ -489,16 +478,20 @@ func (s *server) unsubscribeSession(
 		return
 	}
 	sessionID := r.PathValue("session_id")
-	interest, err := s.deps.Envoy.Interest(r.Context(), sessionID)
-	if err != nil {
-		if errors.Is(err, envoy.ErrNotFound) {
-			s.finishPendingRemoval(w, r, own, sessionID, actor)
+	var matched []string
+	for _, base := range bases {
+		interest, err := s.deps.Envoy.Interest(r.Context(), sessionID, base+subscriberSubjectSuffix)
+		if err != nil {
+			if errors.Is(err, envoy.ErrNotFound) {
+				s.finishPendingRemoval(w, r, own, sessionID, actor)
+				return
+			}
+			s.writeEnvoyError(w, r, err)
 			return
 		}
-		s.writeEnvoyError(w, r, err)
-		return
+		matched = mergedTopics(matched, interest.Topics)
 	}
-	matched := matchingTopics(interest.Topics, bases...)
+	slices.Sort(matched)
 	if len(matched) == 0 {
 		s.finishPendingRemoval(w, r, own, sessionID, actor)
 		return
