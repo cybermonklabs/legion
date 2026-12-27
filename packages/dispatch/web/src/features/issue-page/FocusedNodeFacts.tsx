@@ -11,7 +11,7 @@ import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type { Actor, UserState } from "../../api/types";
+import type { Actor, MessageDeliveryMode, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { pageHeaderControl, pageRowAct } from "../../theme/classes";
 import {
@@ -23,12 +23,14 @@ import {
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { markdownText } from "../ask-body/ask-text";
+import { latestAttempts, targetHasPost } from "../conversation/conversation-model";
 import {
   type DeliveryOutcome,
   deliveryMode,
   deliveryOutcomeState,
   duplicateText,
   failureGuidance,
+  guidanceSurface,
   isSafeRetry,
   keptForRole,
   queuedAttemptParts,
@@ -36,6 +38,7 @@ import {
   withdrawnText,
   withGuidance,
 } from "../conversation/delivery";
+import { OtherModes } from "../conversation/TargetedMessageCard";
 import { AskRecipients } from "../inbox/AskRecipients";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
@@ -223,8 +226,10 @@ interface Delivery extends DeliveryOutcome {
   readonly error: string | null;
   readonly key: string;
   readonly keptFor: string | undefined;
+  readonly mode: MessageDeliveryMode;
+  readonly offered: boolean;
   readonly recipient: AgentPart;
-  readonly retry: (bounds: WriteBounds) => Promise<unknown>;
+  readonly retry: (mode: MessageDeliveryMode, bounds: WriteBounds) => Promise<unknown>;
   readonly withdrawn: boolean;
 }
 
@@ -271,7 +276,8 @@ function ItemControls({
     label: () => CONTROL_LABELS.retry_delivery,
     method: "POST",
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
-    write: (delivery: Delivery, bounds) => delivery.retry(bounds),
+    write: ({ delivery, mode }: { delivery: Delivery; mode: MessageDeliveryMode }, bounds) =>
+      delivery.retry(mode, bounds),
   });
   const pinId = conversationItemId(item.kind, item.id);
   const pinned = isPinnedConversation(stateForIssue(state, issueKey).dismissed ?? [], pinId);
@@ -287,24 +293,28 @@ function ItemControls({
   const anchored = comment?.anchor !== null && comment?.anchor !== undefined;
   const own = isReader(comment?.author, viewer);
   const deleted = postDeletion(comment) !== null;
+  const surface = comment === undefined ? "mention" : guidanceSurface(comment);
+  const latest = latestAttempts(comment?.deliveries ?? []);
   const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
   const control = `${pageHeaderControl} aria-busy:opacity-50`;
-  const deliveries: Delivery[] = (comment?.deliveries ?? []).map((row) => {
-    const mode = deliveryMode(row.delivery) ?? "steer";
-    return {
-      answeredWithError: rowAnsweredWithError(row),
-      createdAt: row.created_at,
-      duplicate: row.duplicate,
-      error: row.error,
-      key: `${row.target}:${row.attempt}`,
-      keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
-      recipient: recipient(row.session_id, undefined, row.target),
-      retry: (bounds: WriteBounds) =>
-        api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
-      state: deliveryOutcomeState(row.state),
-      withdrawn: row.withdrawn_at != null,
-    };
-  });
+  const deliveries: Delivery[] = (comment?.deliveries ?? []).map((row) => ({
+    answeredWithError: rowAnsweredWithError(row),
+    createdAt: row.created_at,
+    duplicate: row.duplicate,
+    error: row.error,
+    key: `${row.target}:${row.attempt}`,
+    keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
+    mode: deliveryMode(row.delivery) ?? "steer",
+    offered:
+      surface === "mention" ||
+      (!deleted &&
+        latest.get(row.target) === row.attempt &&
+        !targetHasPost({ id: row.comment_id }, row, comments.data ?? [])),
+    recipient: recipient(row.session_id, undefined, row.target),
+    retry: (mode, bounds) => api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
+    state: deliveryOutcomeState(row.state),
+    withdrawn: row.withdrawn_at != null,
+  }));
   const pinControl = useRef<HTMLButtonElement>(null);
   const threadControl = useRef<HTMLButtonElement>(null);
   const held = useRef<PressWatch | null>(null);
@@ -411,7 +421,7 @@ function ItemControls({
       {deliveries.length === 0 ? null : (
         <ul className={`flex flex-col gap-0.5 text-xs ${pageMutedText}`} data-deliveries="">
           {deliveries.map((delivery) => {
-            const guidance = failureGuidance(delivery, "mention");
+            const guidance = delivery.offered ? failureGuidance(delivery, surface) : undefined;
             return (
               <li
                 className="flex flex-wrap items-center gap-x-2"
@@ -441,18 +451,28 @@ function ItemControls({
                     ? ""
                     : ` · ${guidance === undefined ? delivery.error : withGuidance(delivery.error, guidance)}`}
                 </span>
-                {isSafeRetry(delivery) ? (
+                {delivery.offered && isSafeRetry(delivery) ? (
                   <button
                     aria-busy={retry.isPending || undefined}
                     className={control}
                     onClick={() => {
-                      if (!retry.isPending) retry.mutate(delivery);
+                      if (!retry.isPending) retry.mutate({ delivery, mode: delivery.mode });
                     }}
                     type="button"
                     {...pageChrome}
                   >
                     {CONTROL_LABELS.retry}
                   </button>
+                ) : null}
+                {delivery.offered && surface === "card" ? (
+                  <OtherModes
+                    buttonClass={control}
+                    capabilities={undefined}
+                    onRetry={(mode) => retry.mutate({ delivery, mode })}
+                    retrying={retry.isPending}
+                    targetName={delivery.recipient}
+                    used={delivery.mode}
+                  />
                 ) : null}
               </li>
             );

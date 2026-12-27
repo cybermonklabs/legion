@@ -20,6 +20,7 @@ import {
   duplicateText,
   endedByDeleteText,
   failureGuidance,
+  type GuidanceSurface,
   isSafeRetry,
   MODE_LABELS,
   queuedAttemptParts,
@@ -79,7 +80,7 @@ function deliveryHeadline(
   answeredBy: Actor | undefined,
   delivery: TargetedMessageAttempt | undefined,
   targetName: AgentPart,
-  retryRow: boolean
+  surface: GuidanceSurface | undefined
 ): { parts: AgentPart[]; asking: boolean } {
   if (answeredBy !== undefined)
     return { parts: ["Answered by ", { actor: answeredBy }], asking: false };
@@ -92,7 +93,7 @@ function deliveryHeadline(
   }
   if (delivery?.state === "failed") {
     const cause = failedText(delivery);
-    const guidance = retryRow ? failureGuidance(delivery, "card") : undefined;
+    const guidance = surface === undefined ? undefined : failureGuidance(delivery, surface);
     return {
       parts: [guidance === undefined ? cause : withGuidance(cause, guidance)],
       asking: false,
@@ -127,16 +128,16 @@ function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart):
 export function DeliveryStatus({
   answeredBy,
   deliveries,
-  retryRow = false,
+  guidance,
   targetName,
 }: {
   answeredBy?: Actor;
   deliveries: readonly TargetedMessageAttempt[];
-  retryRow?: boolean;
+  guidance: GuidanceSurface | undefined;
   targetName: AgentPart;
 }): ReactNode {
   const delivery = deliveries.at(-1);
-  const headline = deliveryHeadline(answeredBy, delivery, targetName, retryRow);
+  const headline = deliveryHeadline(answeredBy, delivery, targetName, guidance);
   return (
     <>
       <p className={`mt-2 text-sm font-semibold ${textPrimaryOnSurface}`}>
@@ -156,17 +157,67 @@ export function DeliveryStatus({
   );
 }
 
+function takes(capabilities: readonly string[] | undefined, mode: MessageDeliveryMode): boolean {
+  return capabilities?.includes(mode) !== false;
+}
+
+export function OtherModes({
+  buttonClass,
+  capabilities,
+  onRetry,
+  retrying,
+  targetName,
+  used,
+}: {
+  buttonClass: string;
+  capabilities: readonly string[] | undefined;
+  onRetry: (delivery: MessageDeliveryMode) => void;
+  retrying: boolean;
+  targetName: AgentPart;
+  used: MessageDeliveryMode;
+}): ReactNode {
+  return (["btw", "steer"] as const)
+    .filter((mode) => mode !== used)
+    .map((mode) => (
+      <div key={mode}>
+        <button
+          className={buttonClass}
+          disabled={!takes(capabilities, mode)}
+          {...heldPress(retrying, () => onRetry(mode))}
+          type="button"
+        >
+          Use {MODE_LABELS[mode]} instead
+        </button>
+        {takes(capabilities, mode) ? null : (
+          <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
+            <AgentParts
+              parts={[
+                targetName,
+                ` does not support ${MODE_LABELS[mode]}`,
+                mode === "steer" && takes(capabilities, "btw") ? ` — use ${MODE_LABELS.btw}.` : ".",
+              ]}
+            />
+          </p>
+        )}
+      </div>
+    ));
+}
+
+const retryButton = `min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`;
+
 export function DeliveryRetry({
   capabilities,
   latest,
   onRetry,
   retrying,
+  surface,
   targetName,
 }: {
   capabilities: RetryCapabilities;
   latest: TargetedMessageAttempt | undefined;
   onRetry: (delivery: MessageDeliveryMode) => void;
   retrying: boolean;
+  surface: GuidanceSurface;
   targetName: AgentPart;
 }): ReactNode {
   const tabAgents = useTabAgents();
@@ -176,69 +227,35 @@ export function DeliveryRetry({
       : capabilitiesForTarget(capabilities.tabTarget, tabAgents);
   const mode = latest?.delivery ?? "steer";
   const sameModeRetry = latest !== undefined && isSafeRetry(latest);
-  const supports: Record<MessageDeliveryMode, boolean> = {
-    aside: taken?.includes("aside") !== false,
-    btw: taken?.includes("btw") !== false,
-    steer: taken?.includes("steer") !== false,
-  };
+  if (!sameModeRetry && surface === "mention") return null;
   return (
     <div className="mt-3 flex flex-wrap gap-3">
       {!sameModeRetry ? null : (
         <div>
           <button
-            className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            disabled={!supports[mode]}
+            className={retryButton}
+            disabled={!takes(taken, mode)}
             {...heldPress(retrying, () => onRetry(mode))}
             type="button"
           >
             Retry
           </button>
-          {supports[mode] ? null : (
+          {takes(taken, mode) ? null : (
             <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
               <AgentParts parts={[targetName, ` does not support ${MODE_LABELS[mode]}.`]} />
             </p>
           )}
         </div>
       )}
-      {mode === "btw" ? null : (
-        <div>
-          <button
-            className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            disabled={!supports.btw}
-            {...heldPress(retrying, () => onRetry("btw"))}
-            type="button"
-          >
-            Use {MODE_LABELS.btw} instead
-          </button>
-          {supports.btw ? null : (
-            <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
-              <AgentParts parts={[targetName, ` does not support ${MODE_LABELS.btw}.`]} />
-            </p>
-          )}
-        </div>
-      )}
-      {mode === "steer" ? null : (
-        <div>
-          <button
-            className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            disabled={!supports.steer}
-            {...heldPress(retrying, () => onRetry("steer"))}
-            type="button"
-          >
-            Use {MODE_LABELS.steer} instead
-          </button>
-          {supports.steer ? null : (
-            <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
-              <AgentParts
-                parts={[
-                  targetName,
-                  ` does not support ${MODE_LABELS.steer}`,
-                  supports.btw ? ` — use ${MODE_LABELS.btw}.` : ".",
-                ]}
-              />
-            </p>
-          )}
-        </div>
+      {surface === "mention" ? null : (
+        <OtherModes
+          buttonClass={retryButton}
+          capabilities={taken}
+          onRetry={onRetry}
+          retrying={retrying}
+          targetName={targetName}
+          used={mode}
+        />
       )}
     </div>
   );
@@ -257,6 +274,7 @@ interface TargetedMessageCardProps {
   readonly replyDisabled?: boolean;
   readonly register?: DwellRef;
   readonly retrying?: boolean;
+  readonly surface: GuidanceSurface;
   readonly targetName: AgentPart;
   readonly thread?: ReactNode;
   readonly turnID: string;
@@ -275,6 +293,7 @@ export function TargetedMessageCard({
   register,
   replyDisabled = false,
   retrying = false,
+  surface,
   targetName,
   thread,
   turnID,
@@ -300,7 +319,7 @@ export function TargetedMessageCard({
       <DeliveryStatus
         answeredBy={answeredBy}
         deliveries={deliveries}
-        retryRow={retry !== undefined}
+        guidance={retry === undefined ? undefined : surface}
         targetName={targetName}
       />
       {retry === undefined ? null : (
@@ -309,6 +328,7 @@ export function TargetedMessageCard({
           latest={deliveries.at(-1)}
           onRetry={retry}
           retrying={retrying}
+          surface={surface}
           targetName={targetName}
         />
       )}

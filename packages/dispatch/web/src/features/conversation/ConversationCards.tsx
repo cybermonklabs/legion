@@ -46,12 +46,16 @@ import {
   type CommentDeliveryAttempt,
   type Conversation,
   commentDeliveries,
+  latestAttempts,
+  targetHasPost,
 } from "./conversation-model";
 import {
   duplicateText,
   endedByDeleteText,
   failureGuidance,
+  guidanceSurface,
   isSafeRetry,
+  type KeyFormedPost,
   keptForRole,
   MODE_LABELS,
   queuedAttemptParts,
@@ -62,7 +66,7 @@ import {
 import { ReplyButton } from "./ReplyButton";
 import { TurnActions } from "./ReplyTurn";
 import type { SaveCommentEdit } from "./send-request";
-import { capabilitiesForTarget } from "./TargetedMessageCard";
+import { capabilitiesForTarget, OtherModes } from "./TargetedMessageCard";
 import { useTabAgents, useUnread } from "./tab-values";
 import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
 
@@ -189,12 +193,14 @@ function CommentDeliveryList({
   deleted,
   deliveries,
   onRetry,
+  replies,
   retrying,
 }: {
-  comment: Pick<CommentWithTrees, "body" | "body_tree">;
+  comment: KeyFormedPost & Pick<CommentWithTrees, "body" | "body_tree">;
   deleted: PostDeletion | null;
   deliveries: readonly CommentDeliveryAttempt[];
   onRetry: (delivery: CommentDeliveryAttempt, recipient: AgentPart) => void;
+  replies: readonly CommentWithTrees[];
   retrying: boolean;
 }): ReactNode {
   const agents = useTabAgents();
@@ -207,10 +213,8 @@ function CommentDeliveryList({
     [comment.body, comment.body_tree]
   );
   const offered = resendable(deleted);
-  const latest = new Map<string, number>();
-  for (const delivery of deliveries) {
-    latest.set(delivery.target, Math.max(latest.get(delivery.target) ?? 0, delivery.attempt));
-  }
+  const surface = guidanceSurface(comment);
+  const latest = latestAttempts(deliveries);
   return (
     <ul
       aria-label="Mention deliveries"
@@ -225,21 +229,16 @@ function CommentDeliveryList({
           answeredWithError: delivery.answeredWithError,
           error: delivery.error,
         };
-        const actionable = offered && latest.get(delivery.target) === delivery.attempt;
+        const actionable =
+          offered &&
+          latest.get(delivery.target) === delivery.attempt &&
+          (surface === "mention" || !targetHasPost(comment, delivery, replies));
         const safeRetry = actionable && isSafeRetry(outcome);
         const canRetry = capabilities === undefined || capabilities.includes(delivery.delivery);
-        const guidance = actionable ? failureGuidance(outcome, "mention") : undefined;
+        const guidance = actionable ? failureGuidance(outcome, surface) : undefined;
         const recipient = targetPart(delivery.target, mentionTitles);
         const ended = delivery.state === "failed" && delivery.error === DELETED_POST_DELIVERY_ERROR;
         const withdrawn = delivery.withdrawn_at != null;
-        const otherModes =
-          actionable && !ended && (withdrawn || delivery.state === "failed")
-            ? (["btw", "steer"] as const).filter(
-                (mode) =>
-                  mode !== delivery.delivery &&
-                  (capabilities === undefined || capabilities.includes(mode))
-              )
-            : [];
         return (
           <li
             className="flex flex-wrap items-center gap-x-2"
@@ -277,16 +276,16 @@ function CommentDeliveryList({
                 {retrying ? "Retrying…" : "Retry"}
               </button>
             )}
-            {otherModes.map((mode) => (
-              <button
-                className={`min-h-8 font-medium ${linkText}`}
-                key={mode}
-                {...heldPress(retrying, () => onRetry({ ...delivery, delivery: mode }, recipient))}
-                type="button"
-              >
-                Use {MODE_LABELS[mode]} instead
-              </button>
-            ))}
+            {!actionable || surface === "mention" ? null : (
+              <OtherModes
+                buttonClass={`min-h-8 font-medium disabled:cursor-not-allowed disabled:opacity-50 refused:cursor-not-allowed refused:opacity-50 ${linkText}`}
+                capabilities={capabilities}
+                onRetry={(mode) => onRetry({ ...delivery, delivery: mode }, recipient)}
+                retrying={retrying}
+                targetName={recipient}
+                used={delivery.delivery}
+              />
+            )}
             {canRetry ? null : (
               <span className={textMutedOnSurface}>
                 <AgentParts
@@ -482,6 +481,7 @@ export function CommentTurn({
               onRetry={(delivery, recipient) =>
                 retryGuard.guard(() => retry.mutate({ delivery, recipient }))
               }
+              replies={item.replies}
               retrying={retry.isPending}
             />
           );

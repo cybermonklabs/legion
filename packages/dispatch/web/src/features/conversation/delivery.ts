@@ -96,6 +96,17 @@ export function rowAnsweredWithError(row: {
   return row.state === "failed" && row.envelope_id !== null;
 }
 
+export interface KeyFormedPost {
+  readonly id: string;
+  readonly send_key_form?: "comment" | "message" | null;
+}
+
+export type GuidanceSurface = "card" | "mention";
+
+export function guidanceSurface(post: KeyFormedPost): GuidanceSurface {
+  return post.send_key_form == null ? "mention" : "card";
+}
+
 const unlessRestarted = "unless the session restarted since it was sent";
 
 function insideDuplicateWindow(createdAt: string, now: number): boolean {
@@ -145,7 +156,7 @@ export function queuedAttemptParts(recipient: AgentPart, kept: boolean): AgentPa
   return kept ? keptForRoleParts(recipient) : queuedParts(recipient);
 }
 
-export function safeRetryGuidance(surface: "card" | "mention", cause?: string | null): string {
+export function safeRetryGuidance(surface: GuidanceSurface, cause?: string | null): string {
   const safe = `Retry won't deliver it twice ${unlessRestarted}`;
   if (surface === "mention" || cause == null || !POSSIBLY_DELIVERED_CAUSES.includes(cause)) {
     return `${safe}.`;
@@ -153,7 +164,7 @@ export function safeRetryGuidance(surface: "card" | "mention", cause?: string | 
   return `${safe}; sending in a different mode delivers it again.`;
 }
 
-export function answeredWithErrorGuidance(surface: "card" | "mention"): string {
+export function answeredWithErrorGuidance(surface: GuidanceSurface): string {
   const answered = "The session answered with an error";
   return surface === "card"
     ? `${answered}; send it in another mode instead.`
@@ -162,7 +173,7 @@ export function answeredWithErrorGuidance(surface: "card" | "mention"): string {
 
 export function failureGuidance(
   attempt: DeliveryOutcome & { readonly error?: string | null },
-  surface: "card" | "mention",
+  surface: GuidanceSurface,
   now: number = Date.now()
 ): string | undefined {
   if (isSafeRetry(attempt, now)) return safeRetryGuidance(surface, attempt.error);

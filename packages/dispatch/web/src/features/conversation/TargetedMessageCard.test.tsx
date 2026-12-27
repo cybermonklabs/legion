@@ -41,6 +41,7 @@ function card(props: {
         deliveries={props.attempts}
         header={null}
         onRetry={props.onRetry ?? (() => {})}
+        surface="card"
         targetName={props.targetName ?? "planner"}
         turnID="turn-1"
       />

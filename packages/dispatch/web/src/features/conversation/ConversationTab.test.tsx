@@ -10,7 +10,10 @@ import {
   test,
 } from "bun:test";
 import type { CommentThreadPage } from "@legion/contracts";
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
+import {
+  DELETED_POST_DELIVERY_ERROR,
+  RECEIPT_TIMEOUT_CAUSE,
+} from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
@@ -81,7 +84,7 @@ import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
-import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
+import { answeredWithErrorGuidance, type KeyFormedPost, safeRetryGuidance } from "./delivery";
 import { heldSends } from "./held-sends";
 import { threadReplySendKey } from "./usePhoneThread";
 
@@ -102,7 +105,10 @@ function issueState(dismissed: string[] = [], lastReadSeq = 0): UserIssueState {
   return { dismissed, last_read_seq: lastReadSeq, pinned: false, seq: 0 };
 }
 
-function comment(id: string, overrides: Partial<Comment> = {}): Comment {
+function comment(
+  id: string,
+  overrides: Partial<Comment> & Partial<KeyFormedPost> = {}
+): Comment & KeyFormedPost {
   return {
     ...commentDeliveryFields(),
     anchor: null,
@@ -739,7 +745,7 @@ test("a message's attempt its session answered with an error offers a mode chang
 
   try {
     await screen.findByText(
-      wholeText(`session:s1… · failed · side turn failed. ${answeredWithErrorGuidance("mention")}`)
+      wholeText(`session:s1… · failed · side turn failed. ${answeredWithErrorGuidance("card")}`)
     );
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Use Send instead" })).toBeTruthy();
@@ -2776,12 +2782,131 @@ test("a withdrawn mention attempt reads withdrawn", async () => {
   }
 });
 
+const OTHER_MODE = /^Use .* instead$/;
+
+function mentionRows(list: HTMLElement): { buttons: string[]; text: string }[] {
+  return within(list)
+    .getAllByRole("listitem")
+    .map((row) => ({
+      buttons: within(row)
+        .queryAllByRole("button")
+        .map((button) => button.textContent ?? ""),
+      text: row.textContent ?? "",
+    }));
+}
+
+const missed = mentionAttempt({ error: RECEIPT_TIMEOUT_CAUSE });
+const reached = mentionAttempt({
+  delivery: "btw",
+  envelope_id: "envelope-2",
+  session_id: "reviewer-session",
+  state: "sent",
+  target: "session:reviewer-session",
+});
+
+test.each([
+  ["a comment's own", { send_key_form: "comment" }, true],
+  ["a message's", { send_key_form: "message" }, true],
+  ["no", { send_key_form: null }, false],
+  ["an unstated", {}, false],
+] as const)(
+  "the card of a comment with %s key form words each mention's Retry and offers its other modes by that form",
+  async (_name, form, formed) => {
+    const stub = stubLists({
+      agents: [
+        agent("worker-session", "Worker", ["steer", "btw"]),
+        agent("reviewer-session", "Reviewer", ["steer", "btw"]),
+      ],
+      comments: [comment("comment-1", { ...form, deliveries: [missed, reached] })],
+    });
+    const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+    try {
+      const list = await screen.findByRole("list", { name: "Mention deliveries" });
+      await waitFor(() => expect(list).toHaveTextContent("Worker · failed"));
+      const [worker, reviewer] = mentionRows(list);
+      expect(worker?.text).toContain(
+        safeRetryGuidance(formed ? "card" : "mention", RECEIPT_TIMEOUT_CAUSE)
+      );
+      expect(worker?.buttons).toEqual(formed ? ["Retry", "Use BTW instead"] : ["Retry"]);
+      expect(reviewer?.buttons).toEqual(formed ? ["Use Send instead"] : []);
+    } finally {
+      view.unmount();
+      stub.restore();
+    }
+  }
+);
+
+test("a mention offers its other modes whatever its latest attempt's state, until its agent has the post", async () => {
+  const roles = ["pending", "queued", "withdrawn", "answered", "replied", "taken"] as const;
+  const to = (role: (typeof roles)[number], overrides: Partial<CommentDelivery>) =>
+    mentionAttempt({
+      session_id: `${role}-session`,
+      state: "sent",
+      target: `role:${role}`,
+      ...overrides,
+    });
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", {
+        deliveries: [
+          to("pending", { attempt: 1, error: "no live session", state: "failed" }),
+          to("pending", { attempt: 2, session_id: null, state: "pending" }),
+          to("queued", { session_id: null, state: "queued" }),
+          to("withdrawn", { withdrawn_at: "2026-09-20T00:01:00Z" }),
+          to("answered", { reply_id: "comment-9" }),
+          to("replied", {}),
+          to("taken", { accepted_as: "user_turn" }),
+        ],
+        send_key_form: "comment",
+      }),
+      comment("comment-2", {
+        author: { id: "replied-session", kind: "session" },
+        reply_to: "comment-1",
+      }),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    expect(mentionRows(list).map(({ buttons }) => buttons)).toEqual([
+      [],
+      ["Use BTW instead"],
+      ["Use BTW instead"],
+      ["Use BTW instead"],
+      [],
+      [],
+      [],
+    ]);
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test("a mention's other mode its agent does not take is held, and says why", async () => {
+  const stub = stubLists({
+    agents: [agent("worker-session", "Worker", ["steer"])],
+    comments: [comment("comment-1", { deliveries: [missed], send_key_form: "comment" })],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    await within(list).findByText(wholeText("Worker does not support BTW."));
+    expect(within(list).getByRole("button", { name: OTHER_MODE })).toBeDisabled();
+    expect(within(list).getByRole("button", { name: "Retry" })).toBeEnabled();
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 test("a mention row sends its post again in another mode to the attempt's target", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
     agents: [agent("worker-session", "Worker", ["steer", "btw"])],
     comments: [
       comment("comment-1", {
+        send_key_form: "comment",
         body: "@Worker take a look",
         deliveries: [mentionAttempt({ error: "no live session worker" })],
         mentions: [

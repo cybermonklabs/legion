@@ -8,6 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -53,7 +54,12 @@ import type {
   UserState,
 } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
-import { keptForRoleWait, queuedWait } from "../conversation/delivery";
+import {
+  type KeyFormedPost,
+  keptForRoleWait,
+  queuedWait,
+  safeRetryGuidance,
+} from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import {
   DESKTOP_WIDTH,
@@ -1252,7 +1258,10 @@ test("a failed read of the focused question says so in its facts, with Retry", a
   }
 });
 
-function bobsComment(id: string, over: Partial<Comment> = {}): Comment {
+function bobsComment(
+  id: string,
+  over: Partial<Comment> & Partial<KeyFormedPost> = {}
+): Comment & KeyFormedPost {
   return {
     ...commentDeliveryFields(),
     anchor: null,
@@ -1535,9 +1544,9 @@ function drawCommentFacts(comment: Comment) {
           comment.id
         )
       ),
-    read: (next: Comment) =>
+    read: (...next: Comment[]) =>
       act(() => {
-        client.setQueryData(["comments", KEY], [next]);
+        client.setQueryData(["comments", KEY], next);
       }),
     unmount: view.unmount,
   };
@@ -1786,6 +1795,70 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     view.unmount();
     listComments.mockRestore();
     createCommentDelivery.mockRestore();
+  }
+});
+
+test("the facts of a comment word each mention's Retry and offer its other modes by the comment's key form, until its agent has the post", async () => {
+  const deliveries = [
+    attempt("session:planner", { error: "no live session planner", state: "failed" }),
+    attempt("session:planner", { attempt: 2, error: RECEIPT_TIMEOUT_CAUSE, state: "failed" }),
+    attempt("role:reviewer", { delivery: "steer", state: "queued" }),
+    attempt("session:tester", {}),
+  ];
+  const formed = bobsComment("comment-2", { deliveries, send_key_form: "comment" });
+  const createCommentDelivery = spyOn(api, "createCommentDelivery").mockImplementation(
+    async (_id, target, delivery) => attempt(target ?? "", { attempt: 3, delivery })
+  );
+  const listComments = spyOn(api, "listComments").mockResolvedValue([formed]);
+  const facts = drawCommentFacts(formed);
+  const rows = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")].map((row) => ({
+      buttons: within(row)
+        .queryAllByRole("button")
+        .map((button) => button.textContent),
+      text: row.textContent ?? "",
+    }));
+  const buttons = () => rows().map((row) => row.buttons);
+  try {
+    await facts.landed();
+    expect(buttons()).toEqual([
+      [],
+      [CONTROL_LABELS.retry, "Use Send instead"],
+      ["Use BTW instead"],
+      ["Use Send instead"],
+    ]);
+    expect(rows()[1]?.text).toContain(safeRetryGuidance("card", RECEIPT_TIMEOUT_CAUSE));
+
+    facts.read(
+      formed,
+      bobsComment("comment-3", { author: { id: "tester", kind: "session" }, reply_to: "comment-2" })
+    );
+    expect(buttons().at(-1), "an answered mention offers a mode").toEqual([]);
+
+    for (const unformed of [
+      { ...formed, send_key_form: null },
+      { ...formed, send_key_form: undefined },
+    ]) {
+      facts.read(unformed);
+      expect(buttons()).toEqual([[CONTROL_LABELS.retry], [CONTROL_LABELS.retry], [], []]);
+      expect(rows()[1]?.text).toContain(safeRetryGuidance("mention", RECEIPT_TIMEOUT_CAUSE));
+    }
+
+    facts.read(formed);
+    await userEvent.click(screen.getByRole("button", { name: "Use BTW instead" }));
+    await waitFor(() =>
+      expect(createCommentDelivery).toHaveBeenCalledWith(
+        "comment-2",
+        "role:reviewer",
+        "btw",
+        keyedAttempt
+      )
+    );
+    await waitFor(() => expect(listComments).toHaveBeenCalled());
+  } finally {
+    facts.unmount();
+    createCommentDelivery.mockRestore();
+    listComments.mockRestore();
   }
 });
 

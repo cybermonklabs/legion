@@ -755,6 +755,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   - On a page of the earlier build, Retry on a carried post's comment card answers `404` and writes nothing, since that build finds no `comment.created` event of a carried post (`retryCommentMention`).
     The Retry on its message card works, and so does a Retry from a page of this build.
 
+  - A comment that a process of the earlier build answers names no key form, so its card on a page of this build offers Retry in the attempt's own mode alone.
+    A person sends it in another mode once a process of this build answers the page, or mentions the session in a new comment; after a rollback, only the new comment is left until this build serves again.
+
   - A message or a broadcast copy that the earlier build writes waits for its delivery while a process of this build holds the relay, as long as a process of the earlier build is live, and for at most 48 hours after its commit (`earlierBuildHold` and `leftToEarlierBuildOf` in `internal/dispatch/outbox/intents.go`); past that, this build sends it itself.
     A comment mention that the earlier build writes is relayed at once, since its intent is on the comment side.
 

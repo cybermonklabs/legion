@@ -72,6 +72,7 @@ import { messageDeliveryFields } from "./delivery-fixture";
 import "../agent-view/AgentConversationPage";
 import "../margin/Margin";
 import "./BroadcastPage";
+import { type KeyFormedPost, safeRetryGuidance } from "../conversation/delivery";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -223,7 +224,7 @@ function renderAgents({
   listedAgents?: Agent[];
   issues?: IssueSummary[];
   messages?: AgentConversationRead[];
-  rows?: AgentCommentRow[];
+  rows?: (AgentCommentRow & KeyFormedPost)[];
   pods?: AgentPodRow[];
   queryClient?: QueryClient;
 } = {}) {
@@ -1905,6 +1906,31 @@ test.each([
   }
 );
 
+test("Agents offers a mention's Retry alone, in a mention's words, on a comment with no key form", async () => {
+  const user = userEvent.setup();
+  const failed = failedAttempt("message-1", "btw");
+  const root = message("Can this ship?", {
+    deliveries: [{ ...failed, error: RECEIPT_TIMEOUT_CAUSE }],
+    issue_key: "CORE-1",
+  });
+  const page = renderAgents({
+    listedAgents: steerCapableAgents(),
+    rows: [{ ...agentRow({ message: root, replies: [] }), send_key_form: null }],
+  });
+  try {
+    const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    await within(planner).findByText(
+      `Failed: ${RECEIPT_TIMEOUT_CAUSE} ${safeRetryGuidance("mention", RECEIPT_TIMEOUT_CAUSE)}`
+    );
+    expect(within(planner).getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(within(planner).queryByRole("button", { name: /^Use .* instead$/ })).toBeNull();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 test("Use Send instead is disabled when the target does not advertise steer", async () => {
   const user = userEvent.setup();
   const root = message("Can this ship?", {
@@ -2048,6 +2074,7 @@ for (const [name, session, read, headline, retries] of [
       expect(within(target).queryAllByRole("button", { name: "Use BTW instead" })).toHaveLength(
         retries
       );
+      expect(within(target).queryByRole("button", { name: "Retry" })).toBeNull();
     } finally {
       page.view.unmount();
       page.restore();

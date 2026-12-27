@@ -59,6 +59,33 @@ export function commentDeliveries(
   }));
 }
 
+export function latestAttempts(
+  deliveries: readonly Pick<CommentDelivery, "attempt" | "target">[]
+): ReadonlyMap<string, number> {
+  const latest = new Map<string, number>();
+  for (const { attempt, target } of deliveries) {
+    latest.set(target, Math.max(latest.get(target) ?? 0, attempt));
+  }
+  return latest;
+}
+
+export function targetHasPost(
+  post: Pick<CommentWithTrees, "id">,
+  attempt: Pick<CommentDelivery, "accepted_as" | "reply_id" | "session_id" | "target">,
+  thread: readonly Pick<CommentWithTrees, "answers" | "author" | "reply_to">[]
+): boolean {
+  return (
+    attempt.accepted_as === "user_turn" ||
+    attempt.reply_id !== null ||
+    thread.some(
+      ({ answers, author, reply_to }) =>
+        author.kind === "session" &&
+        (author.id === attempt.session_id || attempt.target === `session:${author.id}`) &&
+        (answers === post.id || reply_to === post.id)
+    )
+  );
+}
+
 function isClosedComment(comment: CommentWithTrees): boolean {
   return comment.resolved || (comment.suggestion !== null && comment.suggestion.accepted !== null);
 }

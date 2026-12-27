@@ -144,7 +144,7 @@ function BroadcastRecipientRow({
         <DeliveryStatus
           answeredBy={answeredBy}
           deliveries={attempts}
-          retryRow={answeredBy === undefined && latest.state === "failed"}
+          guidance={answeredBy === undefined && latest.state === "failed" ? "card" : undefined}
           targetName={recipientAgent}
         />
       )}
@@ -154,6 +154,7 @@ function BroadcastRecipientRow({
           latest={latest}
           onRetry={retry.mutate}
           retrying={retrying}
+          surface="card"
           targetName={recipientAgent}
         />
       ) : latest === undefined || stranded ? (

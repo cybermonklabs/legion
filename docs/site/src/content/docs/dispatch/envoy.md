@@ -709,8 +709,8 @@ session the listener returns by its own record of session titles. When the liste
 notice of a kept copy reaches Dispatch, Dispatch records each attempt the copy carried that no
 session answered as `failed`, with no envelope, so a person can retry it. When the notice says
 `forward_unconfirmed`, the attempt's error says the holder may already have the message, and the
-post's card on the Agents page warns beside its Retry that sending it in a different mode delivers
-it again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
+card of a post that names its key form (`send_key_form`) warns beside its Retry that sending it in a
+different mode delivers it again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
 Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`
 when its send reports. A target whose lookup carries neither field, and a send the listener then
 refuses or only stores for the stopped session, keeps the answer the listener gave. Each Legion
