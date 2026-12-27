@@ -20,7 +20,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   Tests that run outside the sandbox must also declare every input they read.
   The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
-  `repository-cache.yaml` saves the Bazel repository cache on each push to `main`, and `ci` restores it.
+  The `ci` job starts without a restored Bazel repository cache and uses the remote action cache when configured.
+  The separate `repository-cache.yaml` workflow fetches and saves Bazel's repository cache on pushes to `main`.
   The build service runs the full suite.
   Releases do not wait for these GitHub checks.
   Run a test yourself with `bazel test --config=ci <label>`.
@@ -64,7 +65,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - To rebuild the pinned Dispatch test inputs, run **Publish Dispatch CI input archives** on `main`.
   Leave `publish` off to build and scan the archives without creating a release.
   With `publish` on, the workflow creates a single non-latest prerelease named `dispatch-ci-inputs-<commit>`.
-  Use the published asset digests for Bazel's archive pins, not the build artifact names.
+  Set the download prefix in `bazel/dispatch_release_archives.bzl` to `https://github.com/cybermonklabs/legion/releases/download/dispatch-ci-inputs-<commit>/`, including the trailing slash.
+  Use the published asset checksums, not the build artifact names.
+  Bazel downloads a matching Linux input and fails the fetch if its SHA-256 checksum does not match.
+  An input outside the bundle still builds from source.
   The scan checks named terms in binary and text files, including the public dependencies.
   It applies the hostname and proper-noun heuristics only to this repository's source.
 
