@@ -226,6 +226,10 @@ var releaseWriteTables = []string{
 	"issue_sessions_fill", "dashboard_builds", "dashboard_assets", "dashboard_build_assets",
 }
 
+// installDDLWitness judges that the server runs no schema command but on a temporary table, which a
+// connection makes for its own writes (store.setUpForWrites) and no other session sees. It counts the
+// commands that start and those that end on temporary objects alone, in sequences, which a rollback
+// leaves as they are: a command that fails starts and never ends.
 func installDDLWitness(t *testing.T, db *store.Store) func() {
 	t.Helper()
 	if !migrateRead[bool](t, db, `select current_setting('is_superuser') = 'on'`) {
@@ -233,19 +237,44 @@ func installDDLWitness(t *testing.T, db *store.Store) func() {
 		return func() {}
 	}
 	migrateSQL(t, db, `
-		create sequence public.boot_ddl_witness;
+		create sequence public.boot_ddl_started;
+		create sequence public.boot_ddl_temporary;
 		create table public.boot_ddl_commands (tag text not null);
-		create function public.witness_boot_ddl() returns event_trigger language plpgsql as $$
+		create function public.witness_boot_ddl_start() returns event_trigger language plpgsql as $$
 		begin
-			perform nextval('public.boot_ddl_witness');
+			perform nextval('public.boot_ddl_started');
+		end $$;
+		create function public.witness_boot_ddl_end() returns event_trigger language plpgsql as $$
+		begin
+			if exists (select from pg_event_trigger_ddl_commands())
+				and not exists (select from pg_event_trigger_ddl_commands() c
+					where c.schema_name is distinct from 'pg_temp' and c.object_identity !~ ' on pg_temp\.') then
+				perform nextval('public.boot_ddl_temporary');
+				return;
+			end if;
 			insert into public.boot_ddl_commands values (tg_tag);
 		end $$;
-		create event trigger witness_boot_ddl on ddl_command_start execute function public.witness_boot_ddl();`)
-	t.Log("DDL event trigger installed")
+		create event trigger witness_boot_ddl_end on ddl_command_end execute function public.witness_boot_ddl_end();
+		create event trigger witness_boot_ddl_start on ddl_command_start execute function public.witness_boot_ddl_start();`)
+	t.Log("DDL event triggers installed")
 	return func() {
 		t.Helper()
-		if migrateRead[bool](t, db, `select is_called or exists (select from public.boot_ddl_commands) from public.boot_ddl_witness`) {
-			t.Error("the DDL event trigger recorded a command")
+		type commands struct {
+			Started, Temporary int64
+			Shared             []string
+		}
+		ran := testwait.Until(t, "every schema command that started to end on temporary objects alone", func() (commands, bool) {
+			var now commands
+			if err := db.Pool.QueryRow(testwait.Context(t), `
+				select (select case when is_called then last_value else 0 end from public.boot_ddl_started),
+					(select case when is_called then last_value else 0 end from public.boot_ddl_temporary),
+					(select coalesce(array_agg(tag), '{}') from public.boot_ddl_commands)`).Scan(&now.Started, &now.Temporary, &now.Shared); err != nil {
+				t.Fatal(err)
+			}
+			return now, now.Started == now.Temporary || len(now.Shared) != 0
+		})
+		if len(ran.Shared) != 0 {
+			t.Errorf("the server ran the schema commands %q on objects that are not temporary", ran.Shared)
 		}
 	}
 }
