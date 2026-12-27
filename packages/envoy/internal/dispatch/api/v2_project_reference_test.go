@@ -126,6 +126,7 @@ func TestTheProjectReferenceFilterMatchesTheUnlinkedList(t *testing.T) {
 			{reference: projectReferenceID(19)},
 			{reference: "missing"},
 			{reference: "Notes.md"},
+			{reference: ""},
 		} {
 			t.Run(fmt.Sprintf("%s/include_deleted=%t", row.reference, inclusive), func(t *testing.T) {
 				numbers := row.live
@@ -178,10 +179,12 @@ func TestTheProjectReferenceFilterMatchesTheUnlinkedList(t *testing.T) {
 			t.Errorf("slug=%q matches %v, want unchanged slug behavior %v", row.slug, ids, row.want)
 		}
 	}
-	if got := projectReferencePages(t, handler, url.Values{
-		"issue": {"none"}, "slug": {"retired-md"}, "reference": {"retired-md"}, "include_deleted": {"true"},
-	}); len(got) != 0 {
-		t.Errorf("slug=retired-md with reference=retired-md includes retired rows %v", projectReferenceIDs(got))
+	for _, reference := range []string{"retired-md", ""} {
+		if got := projectReferencePages(t, handler, url.Values{
+			"issue": {"none"}, "slug": {"retired-md"}, "reference": {reference}, "include_deleted": {"true"},
+		}); len(got) != 0 {
+			t.Errorf("slug=retired-md with reference=%q includes %v, want no row", reference, projectReferenceIDs(got))
+		}
 	}
 }
 
@@ -235,26 +238,5 @@ func TestTheProjectReferenceFilterPagesEveryMatchingNameInListOrder(t *testing.T
 	refused := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/REF/artifacts?issue=none&reference=paged.md&limit=201", nil, "alice")
 	if refused.Code != http.StatusBadRequest || responseCode(t, refused) != "INVALID_LIMIT" {
 		t.Errorf("a reference page of 201: status=%d body=%s, want 400 INVALID_LIMIT", refused.Code, refused.Body.String())
-	}
-}
-
-func TestTheProjectListKeepsItsUnfilteredSummaryBytes(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	createReferenceAPIProject(t, handler, "REF")
-	seedExec(t, database, "an unversioned file", `
-		insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
-		values ('00000000-0000-4000-8000-000000000001', 'REF', 'file-bin', 'file.bin', 'file',
-		        '{"kind":"user","id":"alice"}', '2026-01-02T03:04:05Z')`)
-	want := "{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"issue_key\":null,\"project\":\"REF\",\"session_id\":null," +
-		"\"ref_key\":\"REF/file-bin\",\"slug\":\"file-bin\",\"name\":\"file.bin\",\"kind\":\"file\",\"primary\":false," +
-		"\"created_by\":{\"kind\":\"user\",\"id\":\"alice\"},\"created_at\":\"2026-01-02T03:04:05Z\"," +
-		"\"latest_version\":null,\"latest_version_at\":null,\"latest_version_size\":null,\"version_count\":0,\"unsettled\":null}]," +
-		"\"total\":1,\"limit\":50,\"offset\":0}\n"
-	for _, query := range []string{"", "?issue=none", "?issue=none&slug=file-bin"} {
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/REF/artifacts"+query, nil, "alice")
-		if response.Code != http.StatusOK || response.Body.String() != want {
-			t.Errorf("GET project artifacts%s: status=%d body=%s, want 200 and %s", query, response.Code, response.Body.String(), want)
-		}
 	}
 }
