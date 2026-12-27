@@ -85,6 +85,8 @@ scripts/e2e/claude-backend-tmux.sh	via	scripts/e2e/lib/rig-services.sh
 scripts/e2e/composed-workflows.sh	via	packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go
 scripts/e2e/dispatch-claimant-delivery.sh	sets	
 scripts/e2e/dispatch-cosine-retirement-two-releases.sh	via	scripts/e2e/lib/two-builds.sh
+scripts/e2e/dispatch-delivery-intents.sh	sets	
+scripts/e2e/dispatch-delivery-intents.ts	via	scripts/e2e/dispatch-delivery-intents.sh
 scripts/e2e/dispatch-github-verified.sh	via	packages/dispatch/e2e/run-server.sh
 scripts/e2e/dispatch-live-stop.sh	sets	
 scripts/e2e/dispatch-record-events/run.sh	sets	

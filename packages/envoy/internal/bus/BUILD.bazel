@@ -56,6 +56,7 @@ go_library(
         "legacy_retirement.go",
         "listener_ci_repairs.go",
         "marker_gate.go",
+        "native_removal.go",
         "nats.go",
         "nats_service.go",
         "no_stream.go",

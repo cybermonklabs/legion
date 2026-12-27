@@ -121,6 +121,7 @@ go_library(
         "//packages/envoy/internal/dispatch/webcaps",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/fold",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
@@ -279,6 +280,7 @@ go_test(
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/catchup/catchuptest",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/ciphertest",
@@ -307,6 +309,7 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -449,6 +452,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
@@ -467,6 +471,7 @@ go_test(
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_stretchr_testify//require",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//semaphore",
     ],
@@ -775,11 +780,15 @@ exports_files(
 go_test_part(
     name = "api_catchup_process_test",
     of = "api_test",
-    args = ["-test.run", anchored(CATCHUP_PROCESS)],
+    args = [
+        "-test.run",
+        anchored(CATCHUP_PROCESS),
+    ],
     data = [
         "//packages/envoy:tree",
-        "//packages/envoy/cmd/catchup:catchup",
+        "//packages/envoy/cmd/catchup",
     ],
+    deadline = 60,
     env = _API_ENV | {"ENVOY_TEST_BINARIES": json.encode({
         "command": "envoy-catchup",
         "binaries": [{
@@ -787,7 +796,12 @@ go_test_part(
             "path": "$(rlocationpath //packages/envoy/cmd/catchup:catchup)",
         }],
     })},
-    deadline = 60,
-    tags = ["exclusive", "resources:memory:7500"],
-    tools = ["go", "source_tree"],
+    tags = [
+        "exclusive",
+        "resources:memory:7500",
+    ],
+    tools = [
+        "go",
+        "source_tree",
+    ],
 )
