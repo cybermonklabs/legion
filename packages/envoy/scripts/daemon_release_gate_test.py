@@ -44,7 +44,7 @@ class ProjectsManifestTest(unittest.TestCase):
         stack_files = {
             "sessions/Pulumi.yaml": "name: example-sessions\n",
             "sessions/Pulumi.prod.yaml": f"config:\n  example-sessions:image: {IMAGE}\n",
-            "envoy-cluster/Pulumi.yaml": "name: example-listeners\n",
+            "envoy-cluster/Pulumi.yaml": "name: example-listeners\npackages:\n  envoy-infra: envoy-infra@3.0.0\n",
             "envoy-cluster/Pulumi.prod.yaml": f"config:\n  example-listeners:envoyImage: {IMAGE}\n",
             "dispatch/Pulumi.yaml": "name: example-dispatch\n",
             "dispatch/Pulumi.prod.yaml": f"config:\n  example-dispatch:listenerImage: {IMAGE}\n  example-dispatch:envoyImage: {IMAGE}\n",
@@ -76,6 +76,7 @@ case "$*" in
     'api repos/cybermonklabs/legion/compare/{COMMIT}...{LAGGING_REVISION} --jq {{status,behind_by}}')
         printf '%s\\n' '{{"status":"behind","behind_by":1}}'
         ;;
+    'api repos/cybermonklabs/legion/commits/refs/tags/envoy-infra-v3.0.0 --jq .sha'|\\
     'api repos/cybermonklabs/legion/commits/refs/tags/pi-envoy-v1.2.3 --jq .sha'|\\
     'api repos/cybermonklabs/legion/commits/refs/tags/pi-envoy-v2.0.0 --jq .sha')
         printf '%s\\n' '{RELEASE_REVISION}'

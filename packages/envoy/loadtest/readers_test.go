@@ -50,7 +50,7 @@ func TestTheDriverDrawsEveryReaderOfTheSeed(t *testing.T) {
 			for range 20_000 {
 				rt := mix.pick(rng.Float64())
 				id := rt.reader(readers, rng)
-				if rt.Person {
+				if rt.Identity == identityPerson {
 					got[id.person] = true
 				} else if id.person != "" {
 					t.Fatalf("an agent route drew person %q", id.person)

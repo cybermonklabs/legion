@@ -23,6 +23,7 @@ type api struct {
 	base        string
 	token       string
 	client      *http.Client
+	forms       *http.Client
 	conditional conditionalReads
 }
 
@@ -33,7 +34,10 @@ func newAPI(base, token string, maxIdle int) *api {
 		MaxIdleConnsPerHost: maxIdle,
 		IdleConnTimeout:     90 * time.Second,
 	}
-	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: 30 * time.Second}}
+	forms := tr.Clone()
+	forms.DisableCompression = true
+	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: 30 * time.Second},
+		forms: &http.Client{Transport: forms, Timeout: issueListTimeout}}
 }
 
 func noRedirectClient(timeout time.Duration) *http.Client {
@@ -53,6 +57,7 @@ func redactToken(err error, token string) error {
 
 type who struct {
 	person string
+	token  string
 }
 
 type callResult struct {
@@ -67,6 +72,8 @@ type callResult struct {
 	conn              connInfo
 	err               error
 	connFailure       string
+	cut               bool
+	bytes             int64
 }
 
 type connInfo struct {
@@ -233,6 +240,7 @@ type requestHeaders struct {
 	ifNoneMatch    string
 	userAgent      string
 	trees          bool
+	form           *routeForm
 }
 
 func (a *api) callRawRequest(ctx context.Context, method, path string, w who, contentType string, payload []byte, headers requestHeaders) callResult {
@@ -275,9 +283,12 @@ func (a *api) callRawRequest(ctx context.Context, method, path string, w who, co
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	if w.person != "" {
+	switch {
+	case w.person != "":
 		req.Header.Set("X-Dispatch-User", w.person)
-	} else {
+	case w.token != "":
+		req.Header.Set("Authorization", "Bearer "+w.token)
+	default:
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
 	if headers.idempotencyKey != "" {
@@ -286,14 +297,24 @@ func (a *api) callRawRequest(ctx context.Context, method, path string, w who, co
 	if headers.trees {
 		req.Header.Set("Dispatch-Trees", "1")
 	}
+	client := a.client
+	if headers.form != nil {
+		client = a.forms
+		headers.form.setHeaders(req.Header)
+	}
 	res := callResult{start: time.Now().UnixNano()}
-	resp, err := a.client.Do(req)
+	resp, err := client.Do(req)
 	if err == nil {
 		res.status = resp.StatusCode
 		res.etag = resp.Header.Get("ETag")
 		res.replayed = resp.Header.Get(contracts.IdempotencyReplayedHeader) == "?1"
 		res.attachment = isAttachment(resp.Header.Get("Content-Disposition"))
-		res.body, err = io.ReadAll(resp.Body)
+		if headers.form != nil {
+			res.body, res.bytes, err = headers.form.read(resp)
+			res.cut = err != nil
+		} else {
+			res.body, err = io.ReadAll(resp.Body)
+		}
 		_ = resp.Body.Close()
 	}
 	res.end = time.Now().UnixNano()
