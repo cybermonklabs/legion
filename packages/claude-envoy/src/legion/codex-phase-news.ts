@@ -13,6 +13,7 @@ import {
 } from "node:fs"
 import { lstat, mkdir, open } from "node:fs/promises"
 import { dirname, isAbsolute, join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn"
 import { z } from "zod"
@@ -20,6 +21,9 @@ import { retryHookTake } from "../codex/codex-inbox"
 import { threadIdShape } from "../codex/codex-thread-id"
 import { withStagedStateFile } from "../session-state"
 import { recordTakenMessage } from "../taken-messages"
+
+const JOURNAL_BUSY_MS = 500
+const JOURNAL_RETRY_MS = 5
 
 export function codexPhaseNewsDirectory(home: string, threadId: string): string {
   if (!isAbsolute(home) || !threadIdShape(threadId)) {
@@ -91,7 +95,7 @@ async function openPhaseNews(source: Pick<PhaseSource, "home" | "sessionID">): P
   const database = new Database(path, { strict: true })
   try {
     database.exec(`
-      PRAGMA busy_timeout = 500;
+      PRAGMA busy_timeout = ${JOURNAL_BUSY_MS};
       CREATE TABLE IF NOT EXISTS phase_input (
         sequence INTEGER PRIMARY KEY,
         claim_token TEXT NOT NULL,
@@ -762,18 +766,31 @@ export async function readPreparedCodexHandoffs(
 }
 
 /**
- * `prepare` runs inside the write transaction, so it must not give up the thread: this process
- * has other connections to the same database, and one that asks for the lock blocks the only
- * thread that can commit.
+ * The wait for the lock gives up the thread, so a queue that closes meanwhile is seen before the
+ * commit: `requireOpen` throws then, between two tries and once more under the lock. From the lock
+ * to the commit nothing gives up the thread. This process has other connections to the same
+ * database, and one that asks for the lock blocks the only thread that can commit.
  */
 export async function attemptManagedCodexAdmission(
   source: PhaseSource,
   clientId: string,
-  prepare: () => undefined,
+  requireOpen: () => void,
+  place: () => undefined,
 ): Promise<void> {
   const database = await openPhaseNews(source)
   try {
-    database.exec("BEGIN IMMEDIATE")
+    const deadline = performance.now() + JOURNAL_BUSY_MS
+    database.exec("PRAGMA busy_timeout = 0")
+    while (!database.inTransaction) {
+      try {
+        database.exec("BEGIN IMMEDIATE")
+      } catch (error) {
+        if (!hasErrnoCode(error, "SQLITE_BUSY") || performance.now() >= deadline) throw error
+        await delay(JOURNAL_RETRY_MS)
+        requireOpen()
+      }
+    }
+    database.exec(`PRAGMA busy_timeout = ${JOURNAL_BUSY_MS}`)
     const attempt = database.run(
       `
       UPDATE managed_handoff SET admission = 'attempted'
@@ -786,7 +803,8 @@ export async function attemptManagedCodexAdmission(
     if (attempt.changes !== 1)
       throw new Error("The managed Codex input cannot begin a new queue attempt")
     // A crash during receipt setup rolls back the attempt before any queue add could be sent.
-    prepare()
+    requireOpen()
+    place()
     database.exec("COMMIT")
   } finally {
     if (database.inTransaction) database.exec("ROLLBACK")

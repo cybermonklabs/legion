@@ -4,7 +4,6 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { lstat, readdir, rename, rm, stat } from "node:fs/promises"
 import { createConnection, type Socket } from "node:net"
 import { dirname, isAbsolute, join } from "node:path"
-import { setImmediate } from "node:timers/promises"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import {
@@ -215,8 +214,12 @@ const QueueAddRefusedBeforeAdmission = z.object({
 
 export interface CodexQueueAdmission {
   readonly clientId: string
-  /** `prepare` runs inside a write transaction. Its return type refuses an async callback. */
-  readonly attempt: (prepare: () => undefined) => Promise<void>
+  /**
+   * Record that the add is about to be sent. Send it with nothing awaited in between: a queue that
+   * closes after this is not seen. `requireOpen` throws once the queue has closed. `place` runs
+   * inside a write transaction, and its return type refuses an async callback.
+   */
+  readonly attempt: (requireOpen: () => void, place: () => undefined) => Promise<void>
   readonly accept: () => Promise<void>
   readonly retry: () => Promise<void>
 }
@@ -359,11 +362,11 @@ export async function queueCodexRelayDelivery(
       createConnection: () => createConnection(socketPath),
     })
     const reply = Promise.withResolvers<void>()
-    let closing = false
-    const queueClosed = (): boolean => closing || socket.readyState !== NativeWebSocket.OPEN
     function requireOpenQueue(): void {
       bound.throwIfAborted()
-      if (queueClosed()) throw new Error("The private Codex queue closed before submission")
+      if (socket.readyState !== NativeWebSocket.OPEN) {
+        throw new Error("The private Codex queue closed before submission")
+      }
     }
     const stop = (): void => reply.reject(bound.reason)
     const send = (message: object): void =>
@@ -399,16 +402,8 @@ export async function queueCodexRelayDelivery(
           send({ method: "initialized" })
           if (admission !== undefined) {
             await withStagedStateFile(file, receipt, (placeReceipt) =>
-              admission.attempt(() => {
-                requireOpenQueue()
-                placeReceipt()
-              }),
+              admission.attempt(requireOpenQueue, placeReceipt),
             )
-            await setImmediate()
-            if (queueClosed() || bound.aborted) {
-              await admission.retry()
-              requireOpenQueue()
-            }
           }
           submitted = true
           send({
@@ -448,7 +443,6 @@ export async function queueCodexRelayDelivery(
     try {
       await reply.promise
     } finally {
-      closing = true
       bound.removeEventListener("abort", stop)
       socket.terminate()
     }
