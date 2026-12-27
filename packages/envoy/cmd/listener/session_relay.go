@@ -134,6 +134,7 @@ const (
 	relayRetryFirst           = time.Second
 	relayRetryMax             = 30 * time.Second
 	relayPruneInterval        = 30 * time.Second
+	relayRequeueRepeats       = 2
 	relayRestartLimit         = 32
 	relayRefusedReplyLogEvery = time.Minute
 )
@@ -580,6 +581,7 @@ type relayRun struct {
 	startID           uint64
 	receiptBinding    uint64
 	proofFloorRead    time.Time
+	requeueRepeats    int
 	exitMu            sync.Mutex
 	exiting           bool
 }
@@ -2228,6 +2230,15 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	}
 	streamID, gap, gapReason, owed, carried := start.StreamID, start.Gap, bus.RelayGapRetention, "", ""
 	earlier := map[uint64]uint64{}
+	if start.Requeued > 0 {
+		if pull.AwaitRequeued(ctx, start) == 0 && ctx.Err() == nil && run.requeueRepeats < relayRequeueRepeats {
+			run.requeueRepeats++
+			m.logger.Info("session relay restarts again: none of the unconfirmed messages its restart had the server put back came",
+				slog.String("session_id", sessionID), slog.Int("unconfirmed", start.Requeued), slog.Int("repeat", run.requeueRepeats))
+			return relayRewind
+		}
+		run.requeueRepeats = 0
+	}
 	m.pruneRefusals(run, start)
 	m.pruneProofs(run, start)
 	for {
@@ -2255,7 +2266,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			endedByPull = true
 			return m.pullEnded(run, err)
 		}
-		if start.Requeued && msg.StreamSeq <= start.PriorDelivered {
+		if start.Requeued > 0 && msg.StreamSeq <= start.PriorDelivered {
 			if _, seen := earlier[msg.StreamSeq]; !seen {
 				earlier[msg.StreamSeq] = msg.Delivered - 1
 			}

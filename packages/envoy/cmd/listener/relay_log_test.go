@@ -228,6 +228,7 @@ func interleavedRelayRecords(t *testing.T) {
 	before = streamLastSeq(t, client)
 	for _, sessionID := range sessions {
 		held[sessionID].standIn.silent.Store(false)
+		leavePullWaiting(t, client.Conn, sessionID)
 		rig.followDuringPause(t, sessionID, pauseFollowedTopic)
 	}
 	for _, sessionID := range sessions {

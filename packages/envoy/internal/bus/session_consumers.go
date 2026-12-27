@@ -124,6 +124,7 @@ type SessionConsumers struct {
 	deleteSendFault            func(consumer string) error
 	infoFault                  func(consumer string) error
 	recordFault                func(sessionID string) error
+	requeueHold                func(ctx context.Context) error
 	flushEnded                 func(SessionPullFlushEnd)
 	drainBegun                 func()
 	pullObserver               PullObserver
@@ -238,6 +239,15 @@ func (s *SessionConsumers) SetBeforeNextPull(hold func(sessionID string)) {
 
 func (s *SessionConsumers) SetMaxAckPending(n int) { s.maxAckPending = n }
 
+func (s *SessionConsumers) SetRequeueHold(hold func(ctx context.Context) error) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.requeueHold = hold
+}
+
+// HoldRequeue waits as long as a restart leaves the short AckWait on a consumer.
+func HoldRequeue(ctx context.Context) error { return clock.Real().Sleep(ctx, requeueWait) }
+
 func (s *SessionConsumers) Drain(timeout time.Duration) error { return s.client.Drain(timeout) }
 
 func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg) error {
@@ -270,7 +280,7 @@ type SessionConsumerStart struct {
 	StreamID       string
 	AckFloor       uint64
 	Redeliver      bool
-	Requeued       bool
+	Requeued       int
 	LastSeq        uint64
 	PriorDelivered uint64
 	PriorCreated   time.Time
@@ -408,7 +418,13 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 	if _, err := s.upsert(ctx, name, short, "update"); err != nil {
 		return err
 	}
-	if err := clock.Real().Sleep(ctx, requeueWait); err != nil {
+	s.pendingMu.Lock()
+	hold := s.requeueHold
+	s.pendingMu.Unlock()
+	if hold == nil {
+		hold = HoldRequeue
+	}
+	if err := hold(ctx); err != nil {
 		return namedOn(ctx, s.client.Connection(), err)
 	}
 	_, err := s.upsert(ctx, name, config, "update")
@@ -501,7 +517,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		}
 	}
 	s.setPendingStart(name, 0)
-	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq, Requeued: info.NumAckPending > 0}.withPrior(info), true, nil, nil
+	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq, Requeued: info.NumAckPending}.withPrior(info), true, nil, nil
 }
 
 type judgedEnd struct {

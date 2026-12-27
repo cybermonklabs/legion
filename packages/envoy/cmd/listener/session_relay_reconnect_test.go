@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -343,6 +344,67 @@ func TestRelayRestartsKeepTheConsumerOfASessionWithAnUnconfirmedMessage(t *testi
 			}
 		}
 	}
+	refused := time.Now()
+	standIn.reply(last[0], bus.RelayReplyNak)
+	last = standIn.receive(t, 1)
+	requireFrames(t, last, held)
+	if waited, longest := time.Since(refused), 5*time.Second; waited > longest {
+		t.Fatalf("the first refusal after six restarts brought the message back after %s, want about %s, the first delay, and at most %s", waited, relayNakDelay, longest)
+	}
+	if delivered := last[0].msg.Header.Get(bus.RelayHeaderDelivered); delivered != "2" {
+		t.Fatalf("the refused message came back with %s %q, want 2", bus.RelayHeaderDelivered, delivered)
+	}
 	standIn.reply(last[0], bus.RelayReplyDone)
+	awaitAcked(t, rig.consumers, sessionID, heldSeq)
+}
+
+func TestARelayRestartsAgainWhenTheServerPutNoUnconfirmedMessageBack(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRig(t)
+	sessionID := "ses_relay_put_back_late_" + id.New()
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerReceived)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	held, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	requireFrames(t, standIn.receive(t, 1), held)
+	var holds atomic.Int32
+	rig.deps.consumers.consumers.SetRequeueHold(func(ctx context.Context) error {
+		if holds.Add(1) == 1 {
+			return nil
+		}
+		return bus.HoldRequeue(ctx)
+	})
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	requireFrames(t, standIn.receive(t, 1), held)
+	if again := holds.Load(); again != 2 {
+		t.Fatalf("the relay had the server put the message back %d times, want 2: the first set the ack wait back before the server's timer fired, so only a second brings the message before the ack wait of %s has passed", again, bus.SessionConsumerAckWait)
+	}
+}
+
+func TestAMessageAnEndedListenerPulledAndNeverSentComesAsAFirstDelivery(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	sessionID := "ses_relay_never_sent_" + id.New()
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	held, heldSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	ctx := testwait.Context(t)
+	info, err := rig.consumers.Info(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", sessionID, err)
+	}
+	ended, err := rig.consumers.Pull(ctx, sessionID, info.Name)
+	if err != nil {
+		t.Fatalf("pull as the listener that ends: %v", err)
+	}
+	if msg, err := ended.Next(ctx); err != nil || msg.StreamSeq != heldSeq {
+		t.Fatalf("the ending listener pulled %d, %v; want %d", msg.StreamSeq, err, heldSeq)
+	}
+	ended.Stop()
+	rig.relays.setOwned(true)
+	frames := standIn.receive(t, 1)
+	requireFrames(t, frames, held)
+	if delivered := frames[0].msg.Header.Get(bus.RelayHeaderDelivered); delivered != "1" {
+		t.Fatalf("the message the session was never shown came with %s %q, want 1: a session passes over a side question that comes with more", bus.RelayHeaderDelivered, delivered)
+	}
 	awaitAcked(t, rig.consumers, sessionID, heldSeq)
 }

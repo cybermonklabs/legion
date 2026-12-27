@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -319,6 +320,72 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 			return SessionMessage{}, fmt.Errorf("bus: pull of session consumer %s: %s %s", p.name, status, description)
 		}
 	}
+}
+
+const (
+	requeuedFirstWait = time.Second
+	requeuedNextWait  = 100 * time.Millisecond
+)
+
+// AwaitRequeued waits for the messages that the restart start had the server put back, before the
+// first Next: up to a second for the first of them, and then until all came, a newer message came or
+// none came for a tenth of a second. It puts those that came first, in stream order, and answers how
+// many. The server delivers them in the order they reached its queue, where a message an ending
+// relay returned stands before one it could not return.
+func (p *SessionPull) AwaitRequeued(ctx context.Context, start SessionConsumerStart) int {
+	came, wait := 0, requeuedFirstWait
+	for {
+		timer := clock.Real().NewTimer(wait)
+		waited := false
+		select {
+		case <-p.wake:
+		case <-p.watch.life:
+			waited = true
+		case <-p.watch.changed:
+			waited = true
+		case <-timer.C():
+			waited = true
+		case <-ctx.Done():
+			waited = true
+		}
+		timer.Stop()
+		p.mu.Lock()
+		requeued, rest := p.requeuedLocked(start.PriorDelivered)
+		grew := len(requeued) > came
+		came = len(requeued)
+		if waited && !grew || came >= start.Requeued || came > 0 && len(rest) > 0 {
+			slices.SortFunc(requeued, func(a, b sequencedMsg) int { return cmp.Compare(a.seq, b.seq) })
+			p.queue = p.queue[:0]
+			for _, msg := range requeued {
+				p.queue = append(p.queue, msg.msg)
+			}
+			p.queue = append(p.queue, rest...)
+			p.mu.Unlock()
+			return came
+		}
+		p.mu.Unlock()
+		if came > 0 {
+			wait = requeuedNextWait
+		}
+	}
+}
+
+type sequencedMsg struct {
+	seq uint64
+	msg *nats.Msg
+}
+
+func (p *SessionPull) requeuedLocked(through uint64) (requeued []sequencedMsg, rest []*nats.Msg) {
+	for _, msg := range p.queue {
+		if status, _ := pullStatus(msg); status == "" {
+			if meta, err := msg.Metadata(); err == nil && meta.Sequence.Stream <= through {
+				requeued = append(requeued, sequencedMsg{meta.Sequence.Stream, msg})
+				continue
+			}
+		}
+		rest = append(rest, msg)
+	}
+	return requeued, rest
 }
 
 func (p *SessionPull) take(ctx context.Context) (*nats.Msg, error) {

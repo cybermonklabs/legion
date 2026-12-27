@@ -164,7 +164,7 @@ func TestARestartOnAThreeCopyStreamPutsUnackedMessagesBackInStreamOrder(t *testi
 	if err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if start.Created || !start.Requeued || !start.CreatedAt.Equal(created.CreatedAt) {
+	if start.Created || start.Requeued == 0 || !start.CreatedAt.Equal(created.CreatedAt) {
 		t.Fatalf("RestartAtFloor = %+v, want the consumer created at %s kept with its messages put back", start, created.CreatedAt)
 	}
 	stored = append(stored, publishStored(t, owner, filters[0], "later"))
