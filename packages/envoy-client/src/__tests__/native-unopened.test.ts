@@ -442,8 +442,8 @@ const REPLACED = (["gone from", "kept in"] as const).map((copy) => ({
       expect(service.requestsOf("deadletter", GONE)).toHaveLength(1);
     });
 
-    test("(6) two calls are out, the later one is answered unopened and then the earlier one wait: no dead letter goes out, and both come again in order", async () => {
-      const { clock, host } = await begin(EARLY, hostDirectory());
+    test("(6) two calls are out, the later one is answered unopened and then the earlier one wait: no dead letter goes out, no mail stored meanwhile starts, and both come again in order before it", async () => {
+      const { clock, host, controls } = await begin(EARLY, hostDirectory());
       host.holdCalls(true);
       const earlier = await store(EARLY, "earlier");
       const later = await store(EARLY, "later");
@@ -453,6 +453,9 @@ const REPLACED = (["gone from", "kept in"] as const).map((copy) => ({
       await until("the later one answered", () =>
         answered(host, EARLY.sid, later.digest).includes("unopened")
       );
+      const meanwhile = await store(EARLY, "stored meanwhile");
+      await fence(harness, EARLY.sid, controls);
+      expect(called(host, EARLY.sid)).not.toContain(meanwhile.digest);
       host.answerHeld(earlier.digest, "wait");
       const retry = await until("the host's retry armed", () =>
         clock.pending().find((timer) => timer.ms === periods.hostRetryMs)
@@ -461,9 +464,18 @@ const REPLACED = (["gone from", "kept in"] as const).map((copy) => ({
       const from = host.events().length;
       host.holdCalls(false);
       clock.advance(retry.dueAt - clock.now());
-      await positionWhen(harness, EARLY, "both passed", (p) => p.mailbox_seq === later.seq);
-      expect(called(host, EARLY.sid, from)).toEqual([earlier.digest, later.digest]);
-      expect(shown(host, EARLY.sid)).toEqual([earlier.digest]);
+      await positionWhen(
+        harness,
+        EARLY,
+        "all three passed",
+        (p) => p.mailbox_seq === meanwhile.seq
+      );
+      expect(called(host, EARLY.sid, from)).toEqual([
+        earlier.digest,
+        later.digest,
+        meanwhile.digest,
+      ]);
+      expect(shown(host, EARLY.sid)).toEqual([earlier.digest, meanwhile.digest]);
       expect(await letters(EARLY)).toEqual([[later.seq, UNOPENED_REASON]]);
     });
 

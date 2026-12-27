@@ -393,6 +393,7 @@ _NATIVE_PARTS = [
         "service_reload_state",
         "service",
         [
+            "native-closed-project",
             "native-reload-state",
             "native-store-answers",
         ],

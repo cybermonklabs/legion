@@ -4,6 +4,7 @@ import {
   agentInputSubject,
   decodeCatchup,
   ENVOY_MAILBOXES_STREAM,
+  ENVOY_POSITIONS_BUCKET,
   predecessorProgressKeySubject,
   sessionLiveSubject,
   sessionMailboxSubject,
@@ -144,6 +145,8 @@ const DEAD_CODE = (
 }));
 const DEAD_UNLISTED = sessionUser("sess-inherit-dead-unlisted");
 const PRED_DEAD_UNLISTED = sessionUser("sess-inherit-pred-dead-unlisted");
+const DEAD_CLOSED = sessionUser("sess-inherit-dead-closed");
+const PRED_DEAD_CLOSED = sessionUser("sess-inherit-pred-dead-closed");
 const PRED_DEAD_HELD = sessionUser("sess-inherit-pred-dead-held");
 const TERMINAL_PREFIX = [
   {
@@ -382,7 +385,9 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
       await fence(harness, sid, controls);
       expect(session.counters().frames.unreadable_mailbox).toBe(unreadable + 2);
       expect(host.events()).toHaveLength(events);
-      expect(published).not.toContain(key);
+      expect(
+        published.filter((subject) => subject.startsWith(`$KV.${ENVOY_POSITIONS_BUCKET}.p.`))
+      ).toEqual([]);
 
       await requestsAnswered(clock, periods);
       heartbeat(clock);
@@ -404,7 +409,9 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
       expect(after?.position.read_seq).toBe(before?.position.read_seq as number);
       expect(after?.position.mailbox_seq).toBe(before?.position.mailbox_seq as number);
       expect(shown(host, sid).filter((digest) => digest === first.digest)).toHaveLength(1);
-      expect(published).not.toContain(key);
+      expect(
+        published.filter((subject) => subject.startsWith(`$KV.${ENVOY_POSITIONS_BUCKET}.p.`))
+      ).toEqual([]);
 
       // Catch-up alone writes the progress key: the context's own grant does not reach it, the
       // server refuses the write, and the key keeps the service's record.
@@ -677,6 +684,7 @@ describe.skipIf(!takesStandInRows)(
         DEAD_HELD,
         ...DEAD_CODE.map(({ user }) => user),
         DEAD_UNLISTED,
+        DEAD_CLOSED,
         ...TERMINAL_PREFIX.map(({ user }) => user),
         ...LOST_PREFIX.map(({ user }) => user),
         RETRIED_PREFIX,
@@ -934,6 +942,7 @@ describe.skipIf(!takesStandInRows)(
           DEAD_GONE,
           PRED_DEAD_GONE
         );
+        const before = await readPosition(harness, DEAD_GONE);
         catchup.defer("deadletter");
         heartbeat(clock);
         await until("the dead letter asked", () => {
@@ -982,7 +991,14 @@ describe.skipIf(!takesStandInRows)(
         expect(lines[0]).toContain("copy_not_found");
         expect(lines[0]).toContain("envelope_refused");
         expect(lines[0]).toContain(refused.digest);
-        expect(watch.writes.filter((write) => write.outcome === "refused")).toEqual([]);
+        expect(
+          watch.writes.filter((write) => write.outcome === "handled" || write.outcome === "refused")
+        ).toEqual([]);
+        const after = await readPosition(harness, DEAD_GONE);
+        expect(after?.position.mailbox_seq).toBe(before?.position.mailbox_seq as number);
+        expect(after?.position.read_seq).toBe(before?.position.read_seq as number);
+        expect(await readPosition(harness, PRED_DEAD_GONE)).toBeUndefined();
+        expect(host.record().sessions[sid]?.copies[refused.digest]).toBeUndefined();
       } finally {
         watch.stop();
         errors.mockRestore();
@@ -1071,6 +1087,84 @@ describe.skipIf(!takesStandInRows)(
       const requests = catchup.requestsOf("deadletter", user).map((record) => record.request);
       expect(requests).toEqual([asked.request, asked.request]);
       expect(catchup.deadLettersOf(user)).toHaveLength(1);
+    });
+
+    test("(e, closed project) after a dead-letter code hold on a predecessor's copy, a restart whose later inherited read leaves that copy out keeps its exclusion: no dead letter goes out after the start, the further copy reaches the host once, the progress passes both, and nothing says the refused copy was handled", async () => {
+      const user = DEAD_CLOSED;
+      const predecessor = PRED_DEAD_CLOSED;
+      const { sid, ctx } = user;
+      const errors = spyOn(console, "error").mockImplementation(() => {});
+      const progress = () => catchup.predecessorProgress(sid, ctx, predecessor.sid)?.progress;
+      const directory = hostDirectory();
+      try {
+        const first = await beginOn(cluster, sessions, user, directory);
+        const { refused, further } = await predecessorCopies(first, user, predecessor);
+        catchup.refuse("deadletter", { code: "other_project" });
+        heartbeat(first.clock);
+        await until("the held dead letter counted", () => {
+          first.running();
+          return first.session.counters().deadLetterHolds.other_project === 1;
+        });
+        expect(progress() ?? 0).toBeLessThan(refused.seq);
+        expect(shown(first.host, sid)).toEqual([]);
+        expect(
+          errors.mock.calls
+            .map((call) => String(call[0]))
+            .filter((line) => line.includes(` mailbox_seq ${refused.seq} `))
+        ).toHaveLength(1);
+        for (const session of sessions.splice(0)) await session.close();
+
+        // Deleting X makes the stand-in's next inherited read leave it out, so what the library
+        // sees is a read whose frames do not have X.
+        const jsm = await jetstreamManager(harness, { checkAPI: false });
+        await jsm.streams.deleteMessage(ENVOY_MAILBOXES_STREAM, refused.seq);
+
+        const deadLettersBefore = catchup.requestsOf("deadletter", user).length;
+        const watch = await watchPosition(harness, user);
+        try {
+          const second = await beginOn(cluster, sessions, user, directory);
+          await until("the further copy shown", () => {
+            second.running();
+            return shown(second.host, sid).includes(further.digest);
+          });
+          await requestsAnswered(second.clock, periods);
+          heartbeat(second.clock);
+          await until("the progress past both", () => {
+            second.running();
+            return progress() === further.seq;
+          });
+          await requestsAnswered(second.clock, periods);
+          const tailsBefore = catchup.requestsOf("tail", user).length;
+          heartbeat(second.clock);
+          await until("one more heartbeat answered after restart", () => {
+            second.running();
+            return catchup.requestsOf("tail", user).length > tailsBefore;
+          });
+          expect(catchup.requestsOf("deadletter", user).slice(deadLettersBefore)).toEqual([]);
+          expect(catchup.deadLettersOf(user)).toEqual([]);
+          expect(shown(second.host, sid)).toEqual([further.digest]);
+          expect(second.host.record().sessions[sid]?.copies[refused.digest]).toBeUndefined();
+          expect(
+            watch.writes.filter(
+              (write) => write.outcome === "handled" || write.outcome === "refused"
+            )
+          ).toEqual([]);
+          expect(
+            watch.writes.filter(
+              (write) =>
+                write.mailbox_seq === refused.seq ||
+                write.read_seq === refused.seq ||
+                write.mailbox_seq === further.seq ||
+                write.read_seq === further.seq
+            )
+          ).toEqual([]);
+          expect(await readPosition(harness, predecessor)).toBeUndefined();
+        } finally {
+          watch.stop();
+        }
+      } finally {
+        errors.mockRestore();
+      }
     });
 
     for (const { code, user, predecessor } of TERMINAL_PREFIX) {

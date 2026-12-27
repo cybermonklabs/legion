@@ -1782,6 +1782,14 @@ describe.skipIf(!takesStandInRows)(
       expect(lines[0]).toContain("envelope_refused");
       expect(lines[0]).toContain(refused.digest);
       expect(watch.writes.filter((write) => write.outcome === "refused")).toEqual([]);
+      expect(
+        watch.writes.filter(
+          (write) =>
+            (write.mailbox_seq === refused.seq || write.read_seq === refused.seq) &&
+            write.outcome === "handled"
+        )
+      ).toEqual([]);
+      expect(started.host.record().sessions[user.sid]?.copies[refused.digest]).toBeUndefined();
     }
 
     test("(d1) a dead letter answered copy_not_found, its copy gone from the mailbox by its time limit when the request arrives, is asked once and ends: counted by its code, one ERROR line, no refused write, and the host gets the further copy", async () => {
