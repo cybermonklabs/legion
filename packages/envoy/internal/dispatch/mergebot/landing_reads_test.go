@@ -100,9 +100,46 @@ func TestMergeBotLandingReadsGrowWithTheGroupNotItsSquare(t *testing.T) {
 	if got := len(g.merges()); got != landingReadMembers || !landed(t, r) {
 		t.Fatalf("the group of %d did not land in one step: %d merges, staging=%+v calls=%v logs=%s", landingReadMembers, got, r.first(t), g.calls, r.logs.String())
 	}
+	// Each member's issue facts are read once before the first merge, so the group never lands
+	// in part, and once more before its own merge (R16), except the first unit's, whose first
+	// read is that check: 2n-1 reads for n single-member units, linear and never n².
 	reads, total := c.counted()
-	if reads["issue"] != landingReadMembers || reads["pull"] != landingReadMembers || total > 6*landingReadMembers {
-		t.Fatalf("landing a group of %d read %d times (%v), want %d issue reads, %d pull request reads and at most %d reads in all", landingReadMembers, total, reads, landingReadMembers, landingReadMembers, 6*landingReadMembers)
+	if want := 2*landingReadMembers - 1; reads["issue"] != want || reads["pull"] != landingReadMembers || total > 7*landingReadMembers {
+		t.Fatalf("landing a group of %d read %d times (%v), want %d issue reads, %d pull request reads and at most %d reads in all", landingReadMembers, total, reads, want, landingReadMembers, 7*landingReadMembers)
+	}
+}
+
+// R16 uses the readiness fact "for the recheck before each merge". A member whose issue
+// results fail after an earlier member of the same group merged must not merge in that step:
+// the read before the first merge says nothing about the state at a later merge.
+func TestMergeBotRechecksEachMemberBeforeItsOwnMerge(t *testing.T) {
+	r, g, _ := newIssueLandingRig(t, 3)
+	var mu sync.Mutex
+	failing := map[int]bool{}
+	r.b.Results = func(_ context.Context, _, _, _, _ string, number int) (mergebot.IssueResults, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if failing[number] {
+			return mergebot.IssueResults{Read: true, Failing: []string{"before_merge"}}, nil
+		}
+		return mergebot.IssueResults{Read: true}, nil
+	}
+	first := true
+	g.onMerge = func() {
+		if first {
+			first = false
+			mu.Lock()
+			failing[2] = true
+			mu.Unlock()
+		}
+	}
+	r.step(t)
+	got := g.merges()
+	if slices.Contains(got, "merge #2 head-2") || slices.Contains(got, "merge #3 head-3") {
+		t.Fatalf("merges = %v: #2's results failed after #1 merged, and the step merged it or a member after it", got)
+	}
+	if !slices.Contains(got, "merge #1 head-1") {
+		t.Fatalf("merges = %v, want #1 merged before #2's results changed (control)", got)
 	}
 }
 
