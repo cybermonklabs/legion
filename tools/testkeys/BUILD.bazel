@@ -8,6 +8,7 @@ go_library(
         "cquery.go",
         "main.go",
         "runfiles.go",
+        "source.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/testkeys",
     visibility = ["//visibility:private"],
@@ -33,6 +34,7 @@ go_test(
         "cquery_test.go",
         "options_test.go",
         "runfiles_test.go",
+        "source_test.go",
     ],
     data = [
         "//:.bazelrc",

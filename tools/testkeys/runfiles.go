@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -24,13 +25,20 @@ type runfile struct {
 	owner, path, at string
 }
 
+// listing is what Bazel says of one target's test: the files that it gets, and the build options that the
+// target has, by name.
+type listing struct {
+	files   []runfile
+	options map[string]string
+}
+
 // readRunfiles reads the list that Bazel gives of what a target's test gets.
-func readRunfiles(file, target string) ([]runfile, error) {
+func readRunfiles(file, target string) (*listing, error) {
 	raw, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
 	}
-	var out []runfile
+	out := &listing{options: map[string]string{}}
 	listed, ours := false, false
 	for line := range strings.Lines(string(raw)) {
 		f := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
@@ -39,8 +47,10 @@ func readRunfiles(file, target string) ([]runfile, error) {
 			ours = strings.TrimPrefix(f[1], "@@") == target
 			listed = listed || ours
 		case !ours:
+		case len(f) == 3 && f[0] == "option":
+			out.options[f[1]] = f[2]
 		case len(f) == 5 && (f[0] == "source" || f[0] == "made") && (f[1] == "file" || f[1] == "directory"):
-			out = append(out, runfile{made: f[0] == "made", directory: f[1] == "directory", owner: f[2], path: f[3], at: f[4]})
+			out.files = append(out.files, runfile{made: f[0] == "made", directory: f[1] == "directory", owner: f[2], path: f[3], at: f[4]})
 		default:
 			return nil, fmt.Errorf("%s: testkeys does not know what the line %q says of %s", file, line, target)
 		}
@@ -49,6 +59,33 @@ func readRunfiles(file, target string) ([]runfile, error) {
 		return nil, fmt.Errorf("%s does not list the files of %s", file, target)
 	}
 	return out, nil
+}
+
+// otherwise names an option that the target has in the list and not in the graph, whose configuration is the
+// one that the test ran in: another option can give the test other files. Starlark shows no option of some
+// types, such as test_env, and none of --define once that has a value.
+func (g *graph) otherwise(root *configuredRule, listed map[string]string) string {
+	have, same := g.options[root.config], 0
+	if _, shown := listed["define"]; !shown {
+		return "a --define"
+	}
+	for _, name := range slices.Sorted(maps.Keys(listed)) {
+		switch value, known := have[name]; {
+		case known && value == listed[name]:
+			same++
+		case known || strings.Contains(name, "//"):
+			return fmt.Sprintf("--%s=%s", name, listed[name])
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(have)) {
+		if _, shown := listed[name]; !shown && strings.Contains(name, "//") {
+			return "no --" + name
+		}
+	}
+	if same == 0 {
+		return "no option that both show"
+	}
+	return ""
 }
 
 // repositories gives the name of the directory that Bazel fetches a repository into by the name that this
@@ -119,21 +156,25 @@ var hides = map[string][]string{
 }
 
 // account gives every file of the list one of three places. It is in the key by something finer: the test's
-// binary, and each Go file that is compiled into it, by the declarations that the test uses. Or it is in
+// binary, and each Go file that is compiled into it, by the declarations that the test uses, and by its
+// content as well where the test can read it as text (readAsText). Or it is in
 // every key by its content: any other file of the checkout, a file that Bazel fetched, and all that Bazel
 // builds a made file from, which is a program, a server or a file that a rule writes. A version in
 // MODULE.bazel or go.mod stands for the content of what it names. Or it leaves no key and is named, and so
 // is a file that fits none of these: nothing that the test gets is left out in silence. The go command
 // says which Go files are compiled, so account only collects the files of the checkout, and mismatches
 // parts them.
-func (g *graph) account(v *bazelView, files []runfile) {
+func (g *graph) account(v *bazelView, list *listing) {
 	names := map[string]string{}
 	for name, directory := range g.repos {
 		names[directory] = name
 	}
 	var makers []*configuredRule
 	var whys []string
-	for _, f := range files {
+	if option := g.otherwise(v.run.runners[0], list.options); option != "" {
+		whys = append(whys, "the list of what the test gets was made with "+option+", and the test ran without: run that cquery with the options of the bazel test command")
+	}
+	for _, f := range list.files {
 		from, file := g.repos.origin(f.owner)
 		short := f.path
 		if _, below, ok := strings.Cut(f.path, "/bin/"); ok && f.made {
@@ -147,6 +188,8 @@ func (g *graph) account(v *bazelView, files []runfile) {
 		}
 		switch {
 		case from == bazelPin:
+			// So is a program of one, such as the one that starts servers.
+			v.modules = v.modules || f.made
 		case from == goPin:
 			v.modules = true
 		case !f.made && f.directory:
@@ -206,6 +249,8 @@ func (g *graph) built(v *bazelView, rules []*configuredRule) (whys []string) {
 			rule := g.rules[in]
 			switch {
 			case from == bazelPin:
+				// A Go library of a Bazel module is linked with the versions of this repository's go.mod files.
+				v.modules = v.modules || rule != nil && strings.HasPrefix(rule.RuleClass, "go_")
 			case from == goPin:
 				v.modules = true
 			case from == nowhere:

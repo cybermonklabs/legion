@@ -99,7 +99,7 @@ Each attribute that Bazel writes of such a rule is in one of three lists in `baz
 - inert: changes nothing that a key has to show, with the reason beside it, such as `visibility`.
 
 **Every file that the test gets has a place.**
-`ci` starts from Bazel's own list of the files that it puts before the test (`runfiles.bzl`). Beside these the test action gets two scripts of Bazel's, which `.bazelversion` fixes.
+`ci` starts from Bazel's own list of the target's files, its runfiles (`runfiles.bzl`). Bazel's execution log shows what the test action gets beside them, and each is fixed by a file that is in every key: `test-setup.sh` and `generate-xml.sh` by `.bazelversion`, `_repo_mapping`, the names of the repositories, by `MODULE.bazel` and the list itself, and the program of `--run_under` with its own files, which `ci` accepts only from `bazel/sh`.
 Each file on the list is exactly one of these, and `runfiles.go` holds the rule:
 
 1. in the keys by something finer: the binary, and each Go file that the go command compiles into it, by the declarations that the test uses;
@@ -108,6 +108,12 @@ Each file on the list is exactly one of these, and `runfiles.go` holds the rule:
 
 A file that is none of the three is a fault of `testkeys`, and leaves no key as well, so nothing is left out in silence.
 An edit to a file of the second kind changes every key of the target, a comment in a program included, since the analysis of a test ends where the test opens a file or starts another program.
+
+**A compiled Go file that the test can read as text is in both the first place and the second.**
+Bazel puts a package's Go files before its test (`test_files`), so a test can parse them, and then a declaration that no test uses can change its result.
+`source.go` reads the test's own package for that.
+Where the package imports a reader of Go source, such as `go/parser`, or holds a pattern such as `"*.go"`, every compiled file that the test gets is in every key by its text.
+Where a string only names a file, such as `"rooms.go"`, or is a format that can make its name, such as `"room%s.go"`, that file is.
 
 ## When a test has no key
 
@@ -135,16 +141,16 @@ The command:
 - in `ci`, Bazel compiles other files into a package than the go command lists, or lists them in another order than by name; it cannot embed a file that the go command embeds, or one of our own rules embeds a file that is not in the checkout, such as a generated one; or the library that a test embeds has another import path than the go command gives it. A file that a rule can embed and the go command does not list, as where the race detector leaves out the source that names it, is in every key by its content instead;
 - in `ci`, the output of cquery leaves open what Bazel builds: a source group or a rule whose files it does not show, a linked rule that is no `go_library`, a dependency that a rule takes in two configurations, or a build option of the test's configuration that neither the command nor the rule's `race` and `gotags` explain, as a transition of another rule can set. The reason names it;
 - in `ci`, the rules from the public test on do not lead to one that runs the binary, or one of them is of a kind that `testkeys` does not know;
-- in `ci`, the cquery ran with other options than the test, so its configuration is not the one the test ran in, or without `--transitions=lite`;
+- in `ci`, one of the two cqueries ran with other options than the test, so its configuration is not the one the test ran in, or the first without `--transitions=lite`. Starlark cannot show an option of every type, so the list can differ from the run in `--test_env` with no word of it;
 - in `ci`, one of our own rules sets an attribute that is in no list, such as `pure`, `goarch` or a library's own `gotags`, a compiler option (`gc_goopts`), a link-time value from the workspace status, or a `race` that is none of `on`, `off` and `auto`;
 - in `ci`, the test gets a file that has none of the three places above: a rule of a kind that is not in `hides` (`runfiles.go`) makes it or a part of it, such as a `genrule`, an image or a JavaScript bundle, since such a rule can read a file that cquery leaves out; cquery does not show the rule that makes it; it is a directory; or it cannot be read. The reason names the rule or the file;
-- in `ci`, the `bazel test` command holds an option or a Starlark flag that `testkeys` does not know, such as `--platforms`, `--config=race` or `--config=memory`, or the Build Event Protocol file does not list the options.
+- in `ci`, the `bazel test` command holds an option or a Starlark flag that `testkeys` does not know, such as `--platforms`, `--config=race`, `--config=memory` or a `--run_under` with a program outside `bazel/sh`, or the Build Event Protocol file does not list the options.
 
 ## What no key shows
 
 - the headers in the C compiler's own include directories, those it searches with no `CPATH` or `*INCLUDE_PATH` variable set, such as `/usr/include` with libc's `stdio.h` and the kernel's `linux/futex.h`, and the compiler itself. In `ci` they are those of the toolchain that `MODULE.bazel` pins, and `MODULE.bazel` is in every key. The Go toolchain's `textflag.h` and `funcdata.h` are fixed by the Go version, and `go_asm.h` is made from the package's own Go code;
 - whether a header exists, which a dependency's `__has_include` can ask without including it;
-- the text of a Go file that is compiled into the binary and that a test also reads as a file: the keys hold its declarations as the test uses them. And what a test reads that Bazel does not give it, such as the environment that it takes from the machine;
+- the text of a compiled Go file that a test reads with no word of it in its own package, as through a helper of another package that lists a directory, or `os.ReadDir(".")`: the keys hold its declarations as the test uses them (`source.go`). And what a test reads that Bazel does not give it, such as the environment that it takes from the machine;
 - source positions and the bytes of the test binary. An edit that only moves lines changes no key, not even that of a test that reads line numbers through `runtime.Caller` or hashes its own binary;
 - the list of tests and examples that `testing.M` holds, which a `TestMain` could read only by reflection into private fields;
 - the state that another test left behind (below);

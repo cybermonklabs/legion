@@ -270,6 +270,7 @@ func TestTheOptionsOfTheCommandJoinTheSettingsOrRefuse(t *testing.T) {
 		t.Errorf("another test environment gave the options %v, refused because %q, want it in the settings", got.options, got.unknown)
 	}
 	for _, o := range []string{"--platforms=@rules_go//go/toolchain:linux_arm64", "--compilation_mode=dbg", "--define=x=y", "--features=race",
+		"--run_under=//packages/other:program", "--run_under=//bazel/sh:test_path_ci --flag", "--run_under=strace", "--run_under=//bazel/shell:x",
 		"--nobuild_runfile_manifests", "--an_option_of_a_later_bazel"} {
 		if got := command(append(slices.Clone(harmless), o), itest); !strings.Contains(got.unknown, o) {
 			t.Errorf("%s is refused because %q, want it refused", o, got.unknown)
@@ -523,6 +524,15 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 	expect("with no edit", ci(), "| An unchanged key would have covered | 1 |")
 	write("pkg/sub/more.txt", "two\n")
 	expect("after an edit to a file that Bazel can embed and the go command does not list", ci(), "| Tests with no key (not reusable) | 0 |", "| An unchanged key would have covered | 0 |")
+	// The test uses Read alone, so another function of the same file is in no key, until the test reads the file.
+	const source = "//go:build cgo\n\npackage sub\n\nfunc Read() int { return 2 }\n"
+	write("pkg/sub/cgo.go", source+"\nfunc Unused() {}\n")
+	expect("after a new function that the test does not use", ci(), "| An unchanged key would have covered | 1 |")
+	write("pkg/sub/sub_test.go", "package sub\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestRead(t *testing.T) { _, _ = os.ReadFile(\"cgo.go\"); _ = Read() }\n")
+	expect("after an edit to the test", ci(), "| An unchanged key would have covered | 0 |")
+	expect("with no edit", ci(), "| An unchanged key would have covered | 1 |")
+	write("pkg/sub/cgo.go", source)
+	expect("after an edit to the text of a compiled file that the test reads", ci(), "| An unchanged key would have covered | 0 |")
 	raw, err := os.ReadFile(bep)
 	if err != nil {
 		t.Fatal(err)

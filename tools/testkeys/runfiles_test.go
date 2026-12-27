@@ -47,6 +47,9 @@ func TestEveryFileThatATestGetsHasAPlace(t *testing.T) {
 		}
 		for _, line := range c.gets[1:] {
 			f := strings.Split(line, "\t")
+			if f[0] == "option" {
+				continue
+			}
 			from, _ := repositories(nil).origin(f[2])
 			label := strings.TrimPrefix(f[2], "@@")
 			switch {
@@ -99,24 +102,29 @@ func TestAnEditChangesEveryKeyOnlyWhereTheTestGetsTheFile(t *testing.T) {
 		edit         func(c *captured)
 		moves        bool
 	}{
-		"a source of a program that the test starts":                {qualityTest, main, asCaptured, true},
-		"a source of a library in it":                               {qualityTest, "tools/quality/internal/report/report.go", asCaptured, true},
-		"the versions of the modules in it":                         {qualityTest, "tools/go.mod", asCaptured, true},
-		"the checksums of the modules in it":                        {qualityTest, "tools/go.sum", asCaptured, true},
-		"a source of a program that it carries":                     {qualityTest, other, second(quality, "data"), true},
-		"a source of a program that it embeds":                      {qualityTest, other, second(quality, "embedsrcs"), true},
-		"a script that a shell check calls":                         {jwsTest, "packages/envoy/scripts/database-skips.sh", asCaptured, true},
-		"a script in the data":                                      {steTest, "packages/envoy/internal/dispatch/specform/ste/testdata/run_corpus.py", asCaptured, true},
-		"a file in the data that is no script":                      {steTest, "packages/envoy/internal/dispatch/specform/ste/testdata/corpus.jsonl", asCaptured, true},
-		"a tool that Bazel fetches":                                 {tokenTest, quint, asCaptured, true},
-		"the script that starts a server":                           {coldTest, "bazel/postgres/pg_server.sh", asCaptured, true},
-		"a Go file for another system, that the test gets":          {clockTest, "packages/envoy/clock/clock_windows.go", func(c *captured) { c.gives("source", "//packages/envoy/clock:clock_windows.go") }, true},
-		"such a file that the test does not get":                    {clockTest, "packages/envoy/clock/clock_windows.go", asCaptured, false},
-		"a Go file in the binary, which its declarations stand for": {clockTest, "packages/envoy/clock/clock.go", asCaptured, false},
-		"a source of a program that the test does not get":          {qualityTest, other, second("", ""), false},
-		"the versions of the modules, with none in what it gets":    {clockTest, "tools/go.mod", asCaptured, false},
-		"the versions of the modules, with the Go toolchain in it":  {clockTest, "tools/go.mod", func(c *captured) { c.gives("source", "@@rules_go++go_sdk+main//:bin/go") }, true},
-		"a tool that Bazel fetches for another test":                {steTest, quint, asCaptured, false},
+		"a source of a program that the test starts":                 {qualityTest, main, asCaptured, true},
+		"a source of a library in it":                                {qualityTest, "tools/quality/internal/report/report.go", asCaptured, true},
+		"the versions of the modules in it":                          {qualityTest, "tools/go.mod", asCaptured, true},
+		"the checksums of the modules in it":                         {qualityTest, "tools/go.sum", asCaptured, true},
+		"a source of a program that it carries":                      {qualityTest, other, second(quality, "data"), true},
+		"a source of a program that it embeds":                       {qualityTest, other, second(quality, "embedsrcs"), true},
+		"a script that a shell check calls":                          {jwsTest, "packages/envoy/scripts/database-skips.sh", asCaptured, true},
+		"a script in the data":                                       {steTest, "packages/envoy/internal/dispatch/specform/ste/testdata/run_corpus.py", asCaptured, true},
+		"a file in the data that is no script":                       {steTest, "packages/envoy/internal/dispatch/specform/ste/testdata/corpus.jsonl", asCaptured, true},
+		"a tool that Bazel fetches":                                  {tokenTest, quint, asCaptured, true},
+		"the script that starts a server":                            {coldTest, "bazel/postgres/pg_server.sh", asCaptured, true},
+		"a Go file for another system, that the test gets":           {clockTest, "packages/envoy/clock/clock_windows.go", func(c *captured) { c.gives("source", "//packages/envoy/clock:clock_windows.go") }, true},
+		"such a file that the test does not get":                     {clockTest, "packages/envoy/clock/clock_windows.go", asCaptured, false},
+		"a Go file in the binary, which its declarations stand for":  {clockTest, "packages/envoy/clock/clock.go", asCaptured, false},
+		"a source of a program that the test does not get":           {qualityTest, other, second("", ""), false},
+		"the versions of the modules, with none in what it gets":     {clockTest, "tools/go.mod", asCaptured, false},
+		"the versions of the modules, with the Go toolchain in it":   {clockTest, "tools/go.mod", func(c *captured) { c.gives("source", "@@rules_go++go_sdk+main//:bin/go") }, true},
+		"the versions of the modules, with a Bazel module's program": {clockTest, "tools/go.mod", func(c *captured) { c.gives("made", "@@rules_itest+//cmd/svcinit:svcinit") }, true},
+		"the versions of the modules, with a Bazel module's library in a program": {clockTest, "tools/go.mod", func(c *captured) {
+			c.add("//bazel/casecap:check_lib", "@rules_go//go/runfiles:runfiles", "go_library")
+			c.take("//bazel/casecap:check_lib", "deps", "@rules_go//go/runfiles:runfiles")
+		}, true},
+		"a tool that Bazel fetches for another test": {steTest, quint, asCaptured, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			captured, dir := capture(t, c.target), t.TempDir()
@@ -223,37 +231,90 @@ func TestAFileWithNoPlaceLeavesNoKey(t *testing.T) {
 	}
 }
 
+// The list is of the test that ran only if Bazel made it with the options of that run, which are those of the
+// graph: another option can give the test other files.
+func TestAListMadeWithOtherOptionsLeavesNoKey(t *testing.T) {
+	const link, tmp = "@@rules_go+//go/config:gc_linkopts", "@@rules_itest+//:allow_configuring_tmpdir"
+	option := func(name string) func(line string) bool {
+		return func(line string) bool { return strings.HasPrefix(line, "option\t"+name+"\t") }
+	}
+	for name, c := range map[string]struct {
+		edit func(gets []string) []string
+		want string
+	}{
+		"another value": {func(gets []string) []string {
+			gets[slices.IndexFunc(gets, option(tmp))] = "option\t" + tmp + "\tfalse\n"
+			return gets
+		}, "--" + tmp + "=false"},
+		"a flag more": {func(gets []string) []string { return append(gets, "option\t@@rules_go+//go/config:race\ttrue\n") }, "--@@rules_go+//go/config:race=true"},
+		"a flag less": {func(gets []string) []string { return slices.DeleteFunc(gets, option(link)) }, "no --" + link},
+		"a --define":  {func(gets []string) []string { return slices.DeleteFunc(gets, option("define")) }, "a --define"},
+		"no option to compare": {func(gets []string) []string {
+			return slices.DeleteFunc(gets, func(line string) bool { return strings.HasPrefix(line, "option\t") && !option("define")(line) })
+		}, "no --" + link},
+	} {
+		captured := capture(t, clockTest)
+		if why := captured.view().builds[ownPackage]; why != "" {
+			t.Fatalf("the test has no key as captured: %s", why)
+		}
+		captured.gets = c.edit(captured.gets)
+		want := "the list of what the test gets was made with " + c.want + ", and the test ran without: run that cquery with the options of the bazel test command"
+		if why := captured.view().builds[ownPackage]; why != want {
+			t.Errorf("a list with %s leaves no key because %q, want %q", name, why, want)
+		}
+	}
+	g := &graph{options: map[int]map[string]string{0: {"compilation_mode": "fastbuild"}}}
+	if option := g.otherwise(&configuredRule{}, map[string]string{"define": "[]", "strip": "never"}); option != "no option that both show" {
+		t.Errorf("a list that shares no option with the graph is refused because of %q", option)
+	}
+}
+
 // A file that the keys hold by its content and that cannot be read leaves no key, whether the checkout lacks
 // it, Bazel did not fetch it, or the build events do not say where Bazel fetches to.
 func TestAFileThatCannotBeReadLeavesNoKey(t *testing.T) {
 	c, dir := capture(t, tokenTest).alone("deps"), t.TempDir()
 	c.place(dir)
+	bare := t.TempDir()
+	for _, root := range []string{dir, bare} {
+		put(t, root, "go.work", "go 1.27\n")
+	}
 	view := c.view()
 	view.mismatches("/r", view.listed())
-	for name, dirs := range map[string][2]string{
-		"no checkout":                  {t.TempDir(), dir},
-		"no fetched files":             {dir, t.TempDir()},
-		"no word of where they are":    {dir, ""},
-		"both, which is no such fault": {dir, dir},
+	for name, c := range map[string]struct{ checkout, bazel, file, why string }{
+		"no checkout":               {bare, dir, ".bazelversion", ", which cannot be read: "},
+		"no fetched files":          {dir, bare, "external/", ", which cannot be read: "},
+		"no word of where they are": {dir, "", "external/", ", and the build events do not say where Bazel fetched it"},
 	} {
-		lines, why := view.contents(dirs[0], dirs[1])
-		if fault := name != "both, which is no such fault"; fault != strings.HasPrefix(why, "the test gets ") || fault == (len(lines) > 0) {
+		if lines, why := view.contents(c.checkout, c.bazel); lines != nil || !strings.HasPrefix(why, "the test gets "+c.file) || !strings.Contains(why, c.why) {
 			t.Errorf("with %s, the keys hold %d files and are refused because %q", name, len(lines), why)
 		}
+	}
+	if lines, why := view.contents(dir, dir); len(lines) == 0 || why != "" {
+		t.Errorf("with every file there, the keys hold %d files and are refused because %q", len(lines), why)
 	}
 	if run := c.run(); run.bazel != filepath.Clean(dir) {
 		t.Errorf("the build events say that Bazel fetches below %q, want %q", run.bazel, dir)
 	}
 }
 
-// Of a rule that takes files by itself, which cquery leaves out, those files are in every key too.
-func TestAFileThatARuleTakesByItselfIsInEveryKey(t *testing.T) {
-	c := capture(t, qualityTest)
-	const proxy = "//tools/quality:proxy"
-	c.add(quality, proxy, "go_module_proxy")
-	c.gives("made", proxy)
-	if named := c.view().named; !slices.Contains(named, "bazel/tools/go-module-pinned.sh") {
-		t.Errorf("the keys hold the files %q", named)
+// The walk starts at the rule that makes a file, also where that rule is of a repository that Bazel fetches,
+// whose name in the list is another than in the graph. Of a rule that takes files by itself, which cquery
+// leaves out, those files are in every key too.
+func TestAMadeFileIsInEveryKeyByItsRule(t *testing.T) {
+	for inGraph, inList := range map[string]string{
+		"//tools/quality:proxy":    "//tools/quality:proxy",
+		"@go_module_proxy//:proxy": "@@+_repo_rules8+go_module_proxy//:proxy",
+	} {
+		c := capture(t, qualityTest)
+		c.add(quality, inGraph, "go_module_proxy")
+		c.gives("made", inList)
+		view := c.view()
+		if why := view.builds[ownPackage]; why != "" || !slices.Contains(view.settings, "built "+inGraph+" is a go_module_proxy") {
+			t.Errorf("no key says what %s is: %s", inGraph, why)
+		}
+		if !slices.Contains(view.named, "bazel/tools/go-module-pinned.sh") {
+			t.Errorf("with %s, the keys hold the files %q", inGraph, view.named)
+		}
 	}
 }
 
