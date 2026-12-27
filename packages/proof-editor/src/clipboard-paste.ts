@@ -27,6 +27,7 @@ import {
 import { Transform } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { withPastedIds } from "./block-id-transfers";
 import { htmlTableCells } from "./clipboard-html";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { pastedBlockIdKeeps } from "./editor/schema/block-ids-plugin";
@@ -252,7 +253,7 @@ function fitCells(cells: __Area, rect: TableRect): __Area {
 }
 
 function copiedCells(html: string, schema: Schema, keeps: (id: string) => boolean): __Area | null {
-  const copied = htmlTableCells(html, schema, keeps);
+  const copied = htmlTableCells(html, schema, (nodes) => withPastedIds(nodes, keeps));
   if (copied === null) return null;
   const { cell, row } = tableNodeTypes(schema);
   return gridCells(

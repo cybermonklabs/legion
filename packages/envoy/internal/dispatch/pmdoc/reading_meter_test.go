@@ -6,17 +6,21 @@ func TestAWalkThatEndsLeavesNoCreditToTheNextWalk(t *testing.T) {
 	t.Parallel()
 	walks := &readingWalks{}
 	meter := readingMeter{left: 10, walks: walks}
-	if !meter.chargeWalk(3, 2) {
+	first, ok := meter.chargeWalk(3, 2)
+	if !ok {
 		t.Fatal("the meter refused a walk of 6 units out of 10")
 	}
 	for range 4 {
-		walks.visit()
+		first.visit()
 	}
-	walks.end()
-	walks.visit()
-	if walks.charged != 6 || walks.visited != 5 || walks.overdrawn != 1 || walks.owed != 0 {
-		t.Errorf("a walk charged 6 units visited 4 blocks and ended, then a walk nothing charged visited 1: %d charged, %d visited, %d past their charge, %d owed; want 6, 5, 1 and 0",
-			walks.charged, walks.visited, walks.overdrawn, walks.owed)
+	next, ok := meter.chargeWalk(0)
+	if !ok {
+		t.Fatal("the meter refused a walk of no units out of 4")
+	}
+	next.visit()
+	if walks.charged != 6 || walks.visited != 5 || walks.overdrawn != 1 {
+		t.Errorf("a walk charged 6 units visited 4 blocks, then a walk charged nothing visited 1: %d charged, %d visited, %d past their charge; want 6, 5 and 1",
+			walks.charged, walks.visited, walks.overdrawn)
 	}
 }
 
@@ -74,9 +78,38 @@ func TestEachWalkOfTheMovesPathIsChargedForEveryBlockItVisits(t *testing.T) {
 			if m.spent {
 				t.Fatalf("the moves ran out of their share, %d units left", m.left)
 			}
-			if walks.charged != row.charged || walks.visited != row.visited || walks.overdrawn != 0 || walks.owed != 0 {
-				t.Errorf("the walks were charged %d units and visited %d blocks, %d past their charge, %d units still owed; want %d charged, %d visited, none past and none owed",
-					walks.charged, walks.visited, walks.overdrawn, walks.owed, row.charged, row.visited)
+			if walks.charged != row.charged || walks.visited != row.visited || walks.overdrawn != 0 {
+				t.Errorf("the walks were charged %d units and visited %d blocks, %d past their charge; want %d charged, %d visited and none past",
+					walks.charged, walks.visited, walks.overdrawn, row.charged, row.visited)
+			}
+		})
+	}
+}
+
+func TestTheLinkCandidatesOfALiveQuoteChargeTenUnitsForEachBlockOfItForEachUploadedCopy(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		budget int
+		linked bool
+	}{
+		{name: "19 units, one short of 1 uploaded copy times the quote's 2 blocks times 10, refuse", budget: 19},
+		{name: "20 units, 1 uploaded copy times the quote's 2 blocks times 10, return the one candidate", budget: 20, linked: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m := readingMovesWalked(t, "> a\n", "> a\n", nil)
+			m.left = row.budget
+			candidates, ok := m.linkCandidates([]int{0}, []int{0})
+			if !row.linked {
+				if ok {
+					t.Errorf("over %d units the live quote's link candidates answered %+v with %d units left, want them refused", row.budget, candidates, m.left)
+				}
+				return
+			}
+			if !ok || len(candidates) != 1 || candidates[0].index != 0 || candidates[0].column != 0 || candidates[0].edit || m.left != 0 {
+				t.Errorf("over %d units the live quote's link candidates answered %+v (ok %t) with %d units left, want the one unedited candidate pairing the two quotes and no unit left",
+					row.budget, candidates, ok, m.left)
 			}
 		})
 	}

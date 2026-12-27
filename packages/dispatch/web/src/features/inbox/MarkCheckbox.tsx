@@ -37,7 +37,7 @@ export function MarkCheckbox({
   if (!pressSquare) return box;
   return (
     <label
-      className="relative -my-3.5 -mr-3 -ml-4 flex shrink-0 py-3.5 pr-3 pl-4"
+      className="relative -mt-3 -mr-3 -mb-4 -ml-4 flex shrink-0 pt-3 pr-3 pb-4 pl-4"
       htmlFor={inputId}
     >
       {box}

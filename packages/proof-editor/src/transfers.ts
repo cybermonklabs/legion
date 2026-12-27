@@ -1,4 +1,4 @@
-import { DOMSerializer, type Fragment } from "@milkdown/kit/prose/model";
+import { DOMSerializer, Fragment } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import { CellSelection } from "@milkdown/kit/prose/tables";
 import { __dragMoves, __prefersPlainPaste, type EditorView } from "@milkdown/kit/prose/view";
@@ -7,7 +7,9 @@ import { COPY_TOKEN_ATTR, carriesCopyToken } from "./clipboard-html";
 import { uuidV4 } from "./editor/schema/uuid";
 import { isTheDocumentsOwn } from "./progressive-build";
 
-/** The editor's open cut: the token its clipboard HTML carries, and what it copied. */
+/** The editor's open cut: the token its clipboard HTML carries, and what it copied: the copied
+ *  slice's content, with the open ancestors that prosemirror-view writes into the clipboard's
+ *  `data-pm-slice` rather than its HTML and that a paste of it restores. */
 export interface OpenCut {
   readonly token: string;
   readonly copy: Fragment;
@@ -206,6 +208,7 @@ export function handleDrop(view: EditorView): Arrival {
 export function createTransfersPlugin(): Plugin<OpenCut | null> {
   let editorView: EditorView | null = null;
   let copied: OpenCut | null = null;
+  let copying = Fragment.empty;
   const spentCuts = new WeakSet<OpenCut>();
   let open: Open | null = null;
   let handling = false;
@@ -292,7 +295,7 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
       for (const child of Array.from(dom.childNodes)) {
         if (child.nodeType === 1) (child as Element).setAttribute(COPY_TOKEN_ATTR, token);
       }
-      copied = { token, copy: fragment };
+      copied = { token, copy: copying };
       return dom;
     },
   } as unknown as DOMSerializer;
@@ -331,6 +334,10 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
     },
     props: {
       clipboardSerializer,
+      transformCopied(slice) {
+        copying = slice.content;
+        return slice;
+      },
       handleDOMEvents: {
         paste: (view, event) =>
           classify(view, event, (spent) => {

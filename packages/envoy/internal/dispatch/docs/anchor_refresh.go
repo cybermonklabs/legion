@@ -283,7 +283,8 @@ type StoredAnchor struct {
 	ClearedBlockID string `json:"cleared_block_id,omitempty"`
 }
 
-// RefreshWrites is what a refresh that moves a pending anchor writes for the anchor's row.
+// RefreshWrites is what a refresh that moves a pending anchor writes for the anchor's row. A
+// refresh that moves a pending anchor holding any other value than the three below fails.
 type RefreshWrites uint8
 
 const (
@@ -474,10 +475,16 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		if pending := anchor.mark.pending; pending != nil {
 			row.Writes, row.Event = pending.Writes, pending.Event
 		}
-		if row.Writes == RefreshWritesRowAndEvent && row.Event != nil {
-			if anchor.build, err = row.Event(ctx, tx); err != nil {
-				return err
+		switch row.Writes {
+		case RefreshWritesRowAndEvent:
+			if row.Event != nil {
+				if anchor.build, err = row.Event(ctx, tx); err != nil {
+					return err
+				}
 			}
+		case RefreshWritesRow, RefreshWritesNothing:
+		default:
+			return fmt.Errorf("refresh the anchor of %s: unknown refresh write mode %d", row.ID, row.Writes)
 		}
 		if ledger != nil {
 			ledger.RegisterPendingAnchor(row)

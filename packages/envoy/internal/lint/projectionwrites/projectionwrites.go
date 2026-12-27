@@ -93,7 +93,7 @@ func (s RuntimeTableSite) String() string { return s.Function.String() + ": " + 
 // projected table is then held as a statement naming that table is.
 var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/dispatch/docs/anchor_blocks.go", "docs.*Service.backfillAnchorBlock"}, Verb: "update", Table: "table", Tables: []string{"comments"}, Sets: []string{"the anchor's block_id key"}},
-	{Function: Function{"internal/dispatch/docs/anchor_refresh.go", "docs.*Service.refreshAnchors"}, Verb: "update", Table: "update.table", Tables: []string{"comments"}, Sets: []string{"the anchor's block_id and cleared_block_id and orphaned and quote keys"}},
+	{Function: Function{"internal/dispatch/docs/anchor_refresh.go", "docs.*Service.refreshAnchorsOf"}, Verb: "update", Table: "update.table", Tables: []string{"comments"}, Sets: []string{"the anchor's block_id and cleared_block_id and orphaned and quote keys"}},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.ItemIndexing.queueRecordIndexed"}, Verb: "update", Table: "i.tables.state"},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.clearItemWindowsOwed"}, Verb: "update", Table: "tables.state"},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.ItemIndexing.queueStateLock"}, Verb: "insert into", Table: "i.tables.state"},

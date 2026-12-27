@@ -176,8 +176,9 @@ function documentCounts(state: EditorState): ReadonlyMap<string, number> {
 }
 
 /** Asks, of each block id that a paste parsed from clipboard HTML carries, in document order,
- *  whether its block keeps it (`pastedIdKeeps`, ../../block-id-transfers.ts): for a paste that
- *  parses the HTML itself, as the paste of copied table cells does (../../clipboard-paste.ts). */
+ *  whether its block keeps it (`pastedIdKeeps`, ../../block-id-transfers.ts): for the slice
+ *  prosemirror-view parses, and for a paste that parses the HTML itself, as the paste of copied
+ *  table cells does (../../clipboard-paste.ts). */
 export function pastedBlockIdKeeps(view: EditorView): (id: string) => boolean {
   return pastedIdKeeps(view, () => documentCounts(view.state));
 }
@@ -353,7 +354,7 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
     },
     props: {
       transformPasted: (slice, view, plain) =>
-        transfers.transformPasted(slice, view, plain, () => documentCounts(view.state)),
+        transfers.transformPasted(slice, view, plain, pastedBlockIdKeeps(view)),
     },
     appendTransaction(transactions, oldState, newState) {
       if (!transactions.some((tr) => tr.docChanged)) return null;

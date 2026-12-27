@@ -876,10 +876,45 @@ func (g *settleGate) SettleIssueDocuments(ctx context.Context, issueKey string) 
 	return err
 }
 
+const browserMarkID = "m-browser"
+
+type markWritten struct {
+	ID     string        `json:"id"`
+	Anchor *model.Anchor `json:"anchor"`
+}
+
+func createFromABrowserMark(
+	t *testing.T, kind docs.MarkKind, route string, body map[string]any, peerEdit func(*pmdoc.Node) error,
+) (*anchorRig, *syncedPeer, string, markWritten) {
+	t.Helper()
+	rig, world := newAnchorEventRig(t, testServerOptions{settle: time.Hour, documentSocket: true}, anchorEventSpec)
+	writeBrowserMark(t, rig.database, rig.documents, rig.spec, docs.MarkSpec{
+		Kind: kind, ID: browserMarkID, By: model.Actor{Kind: "user", ID: "alice"},
+	}, "beta")
+	held := rig.blockID(t, "Alpha beta.")
+	peer := rig.peer(t)
+	gate := &markReadGate{API: world.served.deps.Docs, read: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(gate.release) })
+	testcleanup.Add(t, release)
+	world.served.deps.Docs = gate
+
+	target := "/api/v1/issues/" + rig.key + "/" + route
+	created := startJSONRequest(t, testwait.Context(t), rig.handler, http.MethodPost, target, body)
+	testwait.Receive(t, "the create to read the browser's mark", gate.read)
+	peer.edit(t, peerEdit)
+	peer.barrier(t)
+	release()
+	answer := testwait.Receive(t, "the create to answer once the peer's edit reached the room", created)
+	if answer.Code != http.StatusCreated {
+		t.Fatalf("POST %s from the browser's mark: status=%d body=%s", target, answer.Code, answer.Body.String())
+	}
+	return rig, peer, held, decodeBody[markWritten](t, answer)
+}
+
 func TestACreateFromAMarkIDTakesTheBlockAPeerMovedTheMarkTo(t *testing.T) {
 	t.Parallel()
-	const markID, moved = "m-browser", "later-half"
-	anchor := map[string]any{"artifact": "spec", "mark_id": markID}
+	const moved = "later-half"
+	anchor := map[string]any{"artifact": "spec", "mark_id": browserMarkID}
 	for _, create := range []struct {
 		name, route, table, event, refreshed string
 		kind                                 docs.MarkKind
@@ -891,31 +926,9 @@ func TestACreateFromAMarkIDTakesTheBlockAPeerMovedTheMarkTo(t *testing.T) {
 			kind: docs.MarkAsk, body: map[string]any{"question": "Is beta right?", "anchor": anchor}},
 	} {
 		t.Run(create.name, func(t *testing.T) {
-			rig, world := newAnchorEventRig(t, testServerOptions{settle: time.Hour, documentSocket: true}, anchorEventSpec)
-			writeBrowserMark(t, rig.database, rig.documents, rig.spec, docs.MarkSpec{
-				Kind: create.kind, ID: markID, By: model.Actor{Kind: "user", ID: "alice"},
-			}, "beta")
-			held := rig.blockID(t, "Alpha beta.")
-			peer := rig.peer(t)
-			gate := &markReadGate{API: world.served.deps.Docs, read: make(chan struct{}), release: make(chan struct{})}
-			release := sync.OnceFunc(func() { close(gate.release) })
-			testcleanup.Add(t, release)
-			world.served.deps.Docs = gate
-
-			created := startJSONRequest(t, testwait.Context(t), rig.handler, http.MethodPost,
-				"/api/v1/issues/"+rig.key+"/"+create.route, create.body)
-			testwait.Receive(t, "the create to read the browser's mark", gate.read)
-			peer.edit(t, func(tree *pmdoc.Node) error { return splitPeerBlock(tree, "beta", moved) })
-			peer.barrier(t)
-			release()
-			answer := testwait.Receive(t, "the create to answer once the peer's split reached the room", created)
-			if answer.Code != http.StatusCreated {
-				t.Fatalf("create %s from the browser's mark: status=%d body=%s", create.name, answer.Code, answer.Body.String())
-			}
-			written := decodeBody[struct {
-				ID     string        `json:"id"`
-				Anchor *model.Anchor `json:"anchor"`
-			}](t, answer)
+			rig, _, held, written := createFromABrowserMark(t, create.kind, create.route, create.body, func(tree *pmdoc.Node) error {
+				return splitPeerBlock(tree, "beta", moved)
+			})
 
 			if written.Anchor == nil || written.Anchor.BlockID == nil || *written.Anchor.BlockID != moved {
 				t.Errorf("the 201 answer carries the anchor %+v, want block_id %q, the half the peer's split moved the mark to from %q",
@@ -934,31 +947,8 @@ func TestACreateFromAMarkIDTakesTheBlockAPeerMovedTheMarkTo(t *testing.T) {
 	}
 
 	t.Run("a comment whose block the peer deleted", func(t *testing.T) {
-		rig, world := newAnchorEventRig(t, testServerOptions{settle: time.Hour, documentSocket: true}, anchorEventSpec)
-		writeBrowserMark(t, rig.database, rig.documents, rig.spec, docs.MarkSpec{
-			Kind: docs.MarkComment, ID: markID, By: model.Actor{Kind: "user", ID: "alice"},
-		}, "beta")
-		held := rig.blockID(t, "Alpha beta.")
-		peer := rig.peer(t)
-		gate := &markReadGate{API: world.served.deps.Docs, read: make(chan struct{}), release: make(chan struct{})}
-		release := sync.OnceFunc(func() { close(gate.release) })
-		testcleanup.Add(t, release)
-		world.served.deps.Docs = gate
-
-		created := startJSONRequest(t, testwait.Context(t), rig.handler, http.MethodPost,
-			"/api/v1/issues/"+rig.key+"/comments", map[string]any{"body": "On beta.", "anchor": anchor})
-		testwait.Receive(t, "the create to read the browser's mark", gate.read)
-		peer.edit(t, func(tree *pmdoc.Node) error { return dropPeerBlock(tree, "Alpha ") })
-		peer.barrier(t)
-		release()
-		answer := testwait.Receive(t, "the create to answer once the peer's deletion reached the room", created)
-		if answer.Code != http.StatusCreated {
-			t.Fatalf("create the comment from the browser's mark: status=%d body=%s", answer.Code, answer.Body.String())
-		}
-		written := decodeBody[struct {
-			ID     string        `json:"id"`
-			Anchor *model.Anchor `json:"anchor"`
-		}](t, answer)
+		rig, _, held, written := createFromABrowserMark(t, docs.MarkComment, "comments", map[string]any{"body": "On beta.", "anchor": anchor},
+			func(tree *pmdoc.Node) error { return dropPeerBlock(tree, "Alpha ") })
 
 		if row, holds := rowAnchor(t, rig.database, "comments", written.ID); !holds || row.BlockID != nil || !row.Orphaned {
 			t.Errorf("the comments row holds %s, want it orphaned and naming no block", row)
@@ -973,40 +963,17 @@ func TestACreateFromAMarkIDTakesTheBlockAPeerMovedTheMarkTo(t *testing.T) {
 	})
 
 	t.Run("an ask whose block the peer deleted, closed before the block comes back", func(t *testing.T) {
-		rig, world := newAnchorEventRig(t, testServerOptions{settle: time.Hour, documentSocket: true}, anchorEventSpec)
-		writeBrowserMark(t, rig.database, rig.documents, rig.spec, docs.MarkSpec{
-			Kind: docs.MarkAsk, ID: markID, By: model.Actor{Kind: "user", ID: "alice"},
-		}, "beta")
-		held := rig.blockID(t, "Alpha beta.")
-		peer := rig.peer(t)
-		gate := &markReadGate{API: world.served.deps.Docs, read: make(chan struct{}), release: make(chan struct{})}
-		release := sync.OnceFunc(func() { close(gate.release) })
-		testcleanup.Add(t, release)
-		world.served.deps.Docs = gate
-
-		created := startJSONRequest(t, testwait.Context(t), rig.handler, http.MethodPost,
-			"/api/v1/issues/"+rig.key+"/asks", map[string]any{"question": "Is beta right?", "anchor": anchor})
-		testwait.Receive(t, "the create to read the browser's mark", gate.read)
 		var deleted *pmdoc.Node
-		peer.edit(t, func(tree *pmdoc.Node) error {
-			index, block, err := peerBlock(tree, "Alpha ")
-			if err != nil {
-				return err
-			}
-			deleted = block
-			replaceChild(tree, index)
-			return nil
-		})
-		peer.barrier(t)
-		release()
-		answer := testwait.Receive(t, "the create to answer once the peer's deletion reached the room", created)
-		if answer.Code != http.StatusCreated {
-			t.Fatalf("create the ask from the browser's mark: status=%d body=%s", answer.Code, answer.Body.String())
-		}
-		written := decodeBody[struct {
-			ID     string        `json:"id"`
-			Anchor *model.Anchor `json:"anchor"`
-		}](t, answer)
+		rig, peer, held, written := createFromABrowserMark(t, docs.MarkAsk, "asks", map[string]any{"question": "Is beta right?", "anchor": anchor},
+			func(tree *pmdoc.Node) error {
+				index, block, err := peerBlock(tree, "Alpha ")
+				if err != nil {
+					return err
+				}
+				deleted = block
+				replaceChild(tree, index)
+				return nil
+			})
 
 		var stored, latest int
 		if err := rig.database.Pool.QueryRow(context.Background(), `

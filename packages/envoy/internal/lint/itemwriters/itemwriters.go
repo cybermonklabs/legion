@@ -143,8 +143,9 @@ var ItemRowWriters = map[string]map[string]string{
 			"the row is read (refs.LockItemOwner)",
 	},
 	"internal/dispatch/docs/anchor_refresh.go": {
-		"refreshAnchors": "the document's owner lock, which the version write that calls it " +
-			"holds (lockArtifactOwner, writeVersionTx)",
+		"refreshAnchorsOf": "the document's owner lock, which each transaction that calls it holds: " +
+			"the version write's and the rebuild's (lockArtifactOwner, writeVersionTx), and the " +
+			"settlement's and the stamp's (lockArtifactOwner)",
 	},
 	"internal/dispatch/docs/approval_ask.go": {
 		"rewriteApprovalAsk": "the document's owner lock, held by the version write that moves " +

@@ -10,7 +10,7 @@ import { describe, expect, test } from "bun:test";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { GapCursor } from "@milkdown/kit/prose/gapcursor";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
-import { EditorState, NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
+import { AllSelection, EditorState, NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
 import { CellSelection } from "@milkdown/kit/prose/tables";
 import { EditorView } from "@milkdown/kit/prose/view";
 import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
@@ -92,6 +92,19 @@ function holdersOf(doc: ProseMirrorNode, id: string): string[] {
   return everyBlock(doc)
     .filter((block) => block.id === id)
     .map((block) => block.text);
+}
+
+function inlineHtml(doc: ProseMirrorNode): unknown[][] {
+  const found: unknown[][] = [];
+  doc.descendants((node) => {
+    if (node.type.name === "html") found.push([node.attrs.value, node.attrs.blockId]);
+  });
+  return found;
+}
+
+function drawnHolders(view: EditorView, id: string): string[] {
+  const drawn = view.dom.querySelectorAll(`[data-block-id="${id}"]`);
+  return Array.from(drawn, (element) => element.localName);
 }
 
 function selectBlock(view: EditorView, text: string, nth = 0): void {
@@ -320,6 +333,47 @@ describe("a paste of HTML", () => {
     });
   });
 
+  for (const [named, html, type] of [
+    [
+      "a quote with an id around the paragraph",
+      `<p data-pm-slice='0 0 ["paragraph",{},"blockquote",{"blockId":"foreign"}]'>X</p>`,
+      "blockquote",
+    ],
+    [
+      "a paragraph around the paragraph, which names an id",
+      `<p data-pm-slice='0 0 ["paragraph",{}]' data-block-id="foreign">X</p>`,
+      "paragraph",
+    ],
+  ] as const) {
+    test(`a paste over the whole document of a paragraph whose data-pm-slice names ${named} gives the block it inserts a new id`, async () => {
+      await withEditor(DOCUMENT, ({ view }) => {
+        view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
+        withHTMLElementGlobal(() => pasteEvent(view, { html, text: "X" }));
+
+        expect(blocks(view.state.doc)).toEqual([[type, "X"]]);
+        expect(idOf(view.state.doc, "X")).not.toBe("foreign");
+        expect(holdersOf(view.state.doc, "foreign")).toEqual([]);
+      });
+    });
+  }
+
+  test("a paste of an inline HTML node that names a block's id leaves that id on the block alone", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      const end = idOf(view.state.doc, "End.");
+      caretAtEndOf(view, "Alpha.");
+      withHTMLElementGlobal(() =>
+        pasteEvent(view, {
+          html: `<p><span data-type="html" data-value="X" data-block-id="${end}">X</span></p>`,
+          text: "X",
+        })
+      );
+
+      expect(drawnHolders(view, end)).toEqual(["p"]);
+      expect(inlineHtml(view.state.doc)).toEqual([["X", null]]);
+      expect(holdersOf(view.state.doc, end)).toEqual(["End."]);
+    });
+  });
+
   test("a cut and a paste of a block in one editor keep its id", async () => {
     await withEditor(DOCUMENT, ({ view }) => {
       const beta = idOf(view.state.doc, "Beta gamma.");
@@ -477,6 +531,66 @@ describe("a paste of HTML", () => {
         expect(pasted.attrs.blockId).toBe(shared);
       }
     );
+  });
+
+  test("a cut inside a quote whose id a block of the cut also holds, pasted once the quote is gone, keeps that id on the block alone", async () => {
+    await withEditor("> > Alpha\n> >\n> > Beta\n> >\n> > Gamma\n\nEnd.\n", ({ view, ydoc }) => {
+      const quote = idOf(view.state.doc, "AlphaBetaGamma");
+      peerUpdate(ydoc, (fragment) =>
+        childElement(childElement(childElement(fragment, 0), 0), 1).setAttribute("blockId", quote)
+      );
+      expect(holdersOf(view.state.doc, quote)).toEqual(["AlphaBetaGamma", "Beta"]);
+      const end = endOfText(view.state.doc, "End.");
+      view.dispatch(view.state.tr.delete(end - "End.".length, end));
+      const { doc } = view.state;
+      selectRange(view, startOfWords(doc, "Alpha") + 2, startOfWords(doc, "Gamma") + 2);
+      const cut = cutSelection(view);
+      const copied = view.dom.ownerDocument.createElement("div");
+      copied.innerHTML = cut.html;
+      const slice = copied.querySelector("[data-pm-slice]")?.getAttribute("data-pm-slice") ?? "";
+      expect(slice.startsWith("2 2 ")).toBe(true);
+      const context = JSON.parse(slice.slice("2 2 ".length)) as [string, { blockId: unknown }];
+      expect([context[0], context[1].blockId]).toEqual(["blockquote", quote]);
+      view.dispatch(view.state.tr.delete(0, view.state.doc.child(0).nodeSize));
+      expect(blocks(view.state.doc)).toEqual([["paragraph", ""]]);
+      placeCaret(view, 1);
+      withHTMLElementGlobal(() => pasteEvent(view, cut));
+
+      expect(holdersOf(view.state.doc, quote)).toEqual(["Beta"]);
+      for (const { id } of everyBlock(view.state.doc)) {
+        expect(holdersOf(view.state.doc, id), id).toHaveLength(1);
+      }
+    });
+  });
+
+  test("a cut of a quote inside a quote whose id two of its paragraphs hold, pasted once the outer quote is gone, keeps that id on the first of them", async () => {
+    await withEditor("> Lead\n>\n> > One\n> >\n> > Two\n\nEnd.\n", ({ view, ydoc }) => {
+      const quote = idOf(view.state.doc, "LeadOneTwo");
+      peerUpdate(ydoc, (fragment) => {
+        const inner = childElement(childElement(fragment, 0), 1);
+        for (const index of [0, 1]) childElement(inner, index).setAttribute("blockId", quote);
+      });
+      expect(holdersOf(view.state.doc, quote)).toEqual(["LeadOneTwo", "One", "Two"]);
+      let inner = -1;
+      view.state.doc.descendants((node, pos) => {
+        if (node.type.name === "blockquote" && node.textContent === "OneTwo") inner = pos;
+      });
+      view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, inner)));
+      const cut = cutSelection(view);
+      view.dispatch(view.state.tr.delete(0, view.state.doc.child(0).nodeSize));
+      expect(holdersOf(view.state.doc, quote)).toEqual([]);
+      caretAtEndOf(view, "End.");
+      withHTMLElementGlobal(() => pasteEvent(view, cut));
+
+      expect(blocks(view.state.doc)).toEqual([
+        ["paragraph", "End."],
+        ["blockquote", "OneTwo"],
+      ]);
+      expect(holdersOf(view.state.doc, quote)).toEqual(["One"]);
+      for (const { id } of everyBlock(view.state.doc)) {
+        expect(holdersOf(view.state.doc, id), id).toHaveLength(1);
+      }
+    });
   });
 
   test("a drop of the cut's HTML is the cut's move", async () => {
@@ -1058,6 +1172,29 @@ describe("a paste of a table's cells", () => {
         expect(third?.child(1).firstChild?.attrs.blockId).not.toBe(cut2.paragraph);
       }
     );
+  });
+
+  test("a cut of a row's cells, one holding an inline HTML node under the other's paragraph id, pasted into another row keeps that id on the paragraph alone", async () => {
+    await withEditor("| H1 | H2 |\n| --- | --- |\n| A1 | A2 |\n| B1 | B2 |\n", ({ view, ydoc }) => {
+      const moved = cellIds(view, "A2").paragraph;
+      peerUpdate(ydoc, (fragment) => {
+        const html = new Y.XmlElement("html");
+        html.setAttribute("value", "X");
+        html.setAttribute("blockId", moved);
+        const a1 = childElement(childElement(childElement(fragment, 0), 1), 0);
+        childElement(a1, 0).insert(0, [html]);
+      });
+      expect(inlineHtml(view.state.doc)).toEqual([["X", moved]]);
+      const { doc } = view.state;
+      selectCells(view, cellHolding(doc, "A1"), cellHolding(doc, "A2"));
+      const cut = cutSelection(view);
+      selectCells(view, cellHolding(view.state.doc, "B1"), cellHolding(view.state.doc, "B2"));
+      withHTMLElementGlobal(() => pasteEvent(view, cut));
+
+      expect(cellIds(view, "A2").paragraph).toBe(moved);
+      expect(drawnHolders(view, moved)).toEqual(["p"]);
+      expect(inlineHtml(view.state.doc)).toEqual([["X", null]]);
+    });
   });
 
   test("a cut of three body rows keeps each paragraph's id", async () => {

@@ -184,17 +184,16 @@ func (m *readingMoves) linkCandidates(xs, ys []int) ([]readingLinkCandidate, boo
 
 func (m *readingMoves) fits(x, y int) bool {
 	r := m.r
-	if !m.chargeWalk(r.live.end[x] - x - 1) {
+	walk, ok := m.chargeWalk(r.live.end[x] - x - 1)
+	if !ok {
 		return false
 	}
 	for offset := 1; offset < r.live.end[x]-x; offset++ {
-		m.walks.visit()
+		walk.visit()
 		if !r.fitsAt(x, y, offset) {
-			m.walks.end()
 			return false
 		}
 	}
-	m.walks.end()
 	return true
 }
 

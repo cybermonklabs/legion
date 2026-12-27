@@ -20,11 +20,34 @@ function holdersIn(nodes: ChangedNodes, wanted: ReadonlyMap<string, number>): Ma
   return held;
 }
 
+function withKeptIds(
+  fragment: Fragment,
+  keeps: (node: ProseMirrorNode, id: string) => boolean
+): Fragment {
+  let changed = false;
+  const nodes: ProseMirrorNode[] = [];
+  fragment.forEach((node) => {
+    const id = blockIdOf(node);
+    const lost = id !== null && !keeps(node, id);
+    const content = withKeptIds(node.content, keeps);
+    if (!lost && content === node.content) {
+      nodes.push(node);
+      return;
+    }
+    changed = true;
+    nodes.push(
+      lost
+        ? node.type.create({ ...node.attrs, [BLOCK_ID_ATTR]: null }, content, node.marks)
+        : node.copy(content)
+    );
+  });
+  return changed ? Fragment.from(nodes) : fragment;
+}
+
 function identifiedIds(fragment: Fragment): string[] {
   const ids: string[] = [];
-  fragment.descendants((node) => {
-    const id = isIdentifiedBlock(node) ? blockIdOf(node) : null;
-    if (id !== null) ids.push(id);
+  withKeptIds(fragment, (node, id) => {
+    if (isIdentifiedBlock(node)) ids.push(id);
     return true;
   });
   return ids;
@@ -33,10 +56,13 @@ function identifiedIds(fragment: Fragment): string[] {
 const removedByCuts = new WeakMap<OpenCut, ReadonlyMap<string, ReadonlySet<number>>>();
 
 /**
- * Records what the cut `cut`, which `tr` makes, removed for that cut's move: each id its copy
- * holds that fewer blocks hold after the cut than before it (`removedHolders`), with the places,
- * among that id's holders in document order, of the holders the cut deleted. `before` and `after`
- * read the spans `tr` changed.
+ * Records what the cut `cut`, which `tr` makes, removed for that cut's move: each id that a block
+ * of its copy holds, read as `transformPasted` reads a pasted slice, and that fewer blocks hold
+ * after the cut than before it (`removedHolders`), with the places, among that id's holders in the
+ * copy in document order, of the holders the cut deleted. `before` and `after` read the spans `tr`
+ * changed. Those spans hold the copy's blocks in the copy's order, after the ancestors of the cut
+ * that the copy leaves out, as the copy of a whole block inside another leaves out the outer one:
+ * the copy's holders of an id are the last of the spans' holders, and the ancestors take no place.
  */
 export function recordCut(
   tr: Transaction,
@@ -47,17 +73,19 @@ export function recordCut(
   const copied = new Map<string, number>();
   for (const id of identifiedIds(cut.copy)) copied.set(id, (copied.get(id) ?? 0) + 1);
   const removed = new Map<string, ReadonlySet<number>>();
-  const lost = removedHolders(copied.keys(), holdersIn(before, copied), holdersIn(after, copied));
+  const held = holdersIn(before, copied);
+  const lost = removedHolders(copied.keys(), held, holdersIn(after, copied));
   for (const id of lost) {
-    if (copied.get(id) === 1) {
+    const copies = copied.get(id) ?? 0;
+    if (copies === 1) {
       removed.set(id, new Set([0]));
       continue;
     }
     const places = new Set<number>();
-    let place = 0;
+    let place = copies - (held.get(id) ?? 0);
     before((node, pos) => {
       if (!isIdentifiedBlock(node) || blockIdOf(node) !== id) return;
-      if (tr.mapping.mapResult(pos, 1).deleted) places.add(place);
+      if (place >= 0 && tr.mapping.mapResult(pos, 1).deleted) places.add(place);
       place += 1;
     });
     removed.set(id, places);
@@ -118,25 +146,15 @@ export function pastedIdKeeps(
   };
 }
 
-function withKeptIds(fragment: Fragment, keeps: (id: string) => boolean): Fragment {
-  let changed = false;
-  const nodes: ProseMirrorNode[] = [];
-  fragment.forEach((node) => {
-    const id = isIdentifiedBlock(node) ? blockIdOf(node) : null;
-    const lost = id !== null && !keeps(id);
-    const content = node.inlineContent ? node.content : withKeptIds(node.content, keeps);
-    if (!lost && content === node.content) {
-      nodes.push(node);
-      return;
-    }
-    changed = true;
-    nodes.push(
-      lost
-        ? node.type.create({ ...node.attrs, [BLOCK_ID_ATTR]: null }, content, node.marks)
-        : node.copy(content)
-    );
-  });
-  return changed ? Fragment.from(nodes) : fragment;
+/**
+ * `nodes`, which a paste or a drop parsed from clipboard HTML, without the block id of each node
+ * that is not a block, and without each block id that `keeps` (`pastedIdKeeps`), asked of the
+ * blocks in document order, refuses. Every node is read, and the children of a node whatever
+ * content its type allows, as a cut's record reads its copy (`recordCut`): a node that is not a
+ * block takes no place among an id's holders there either.
+ */
+export function withPastedIds(nodes: Fragment, keeps: (id: string) => boolean): Fragment {
+  return withKeptIds(nodes, (node, id) => isIdentifiedBlock(node) && keeps(id));
 }
 
 function textblockFrom(
@@ -234,17 +252,17 @@ function openedNodes(content: Fragment, openStart: number): ProseMirrorNode[] {
  *  `appendTransaction` hand on. */
 export interface BlockIdTransfers {
   /**
-   * `slice`, a paste's or a drop's as prosemirror-view parsed it, without each block id the
-   * arrival may not keep (`pastedIdKeeps`, with `counts`) where prosemirror-view parsed it from
-   * clipboard HTML: unchanged where it parsed plain text (`plain`), whose ids the plugin decides
-   * once the text is in, or where the slice is the drag of this view's own drop. A paste's slice
-   * is noted for `joinedIds` by the nodes it opens on its first side.
+   * `slice`, a paste's or a drop's as prosemirror-view parsed it, decided by `withPastedIds` with
+   * `keeps` where prosemirror-view parsed it from clipboard HTML, the open ancestors that the
+   * clipboard's `data-pm-slice` names included: unchanged where it parsed plain text (`plain`),
+   * whose ids the plugin decides once the text is in, or where the slice is the drag of this view's
+   * own drop. A paste's slice is noted for `joinedIds` by the nodes it opens on its first side.
    */
   transformPasted(
     slice: Slice,
     view: EditorView,
     plain: boolean,
-    counts: () => ReadonlyMap<string, number>
+    keeps: (id: string) => boolean
   ): Slice;
   /**
    * The ids the paste `arrival` gives, by position in `doc`, the document after it, to the
@@ -267,11 +285,11 @@ export interface BlockIdTransfers {
 export function createBlockIdTransfers(): BlockIdTransfers {
   let opened: { arrival: Arrival; nodes: readonly ProseMirrorNode[] } | null = null;
   return {
-    transformPasted(slice, view, plain, counts) {
+    transformPasted(slice, view, plain, keeps) {
       const arrival = arrivingIn(view);
       let decided = slice;
       if (!plain && !(arrival?.kind === "drop" && arrival.local)) {
-        const content = withKeptIds(slice.content, pastedIdKeeps(view, counts));
+        const content = withPastedIds(slice.content, keeps);
         if (content !== slice.content) decided = new Slice(content, slice.openStart, slice.openEnd);
       }
       if (arrival?.kind === "paste") {

@@ -254,7 +254,7 @@ test("a pasted table cell reads no iframe's fallback and no template's content",
 });
 
 function inertCell(cellHtml: string): Element {
-  const cell = inertCells(`<table><tr><td>${cellHtml}</td></tr></table>`, () => true)?.[0]?.[0];
+  const cell = inertCells(`<table><tr><td>${cellHtml}</td></tr></table>`)?.[0]?.[0];
   if (cell === undefined) throw new Error("the HTML is no copy of cells");
   return cell;
 }
@@ -369,19 +369,19 @@ function blockIdsOf(doc: ProseMirrorNode): unknown[] {
 
 const FORM_CLOSED_INSIDE_MATHML = "<form><math><mtext></form><form><mglyph>";
 
-for (const [held, html, text] of [
+for (const [title, html, text] of [
   [
-    "a paragraph in an xmp after a form closed inside MathML",
+    "a paste of HTML holding a paragraph in an xmp after a form closed inside MathML gives no pasted block an id the HTML names",
     `<p data-block-id="a">Y</p>${FORM_CLOSED_INSIDE_MATHML}<xmp></math><p data-block-id="foreign">X</p>`,
     "Alpha.YX",
   ],
   [
-    "a paragraph's markup as text in a noscript",
-    '<p data-block-id="a">Y</p><noscript>&lt;/noscript&gt;&lt;p data-block-id="foreign"&gt;X&lt;/p&gt;</noscript>',
+    "a paste of a closed paragraph beside a noscript holding a paragraph's markup as text gives the paragraph a new id, and the noscript's foreign id guards the removed serialize-and-reparse path",
+    '<p data-pm-slice="0 0 []" data-block-id="a">Y</p><noscript>&lt;/noscript&gt;&lt;p data-block-id="foreign"&gt;X&lt;/p&gt;</noscript>',
     "Alpha.Y",
   ],
 ] as const) {
-  test(`a paste of HTML holding ${held} gives no pasted block an id the HTML names`, async () => {
+  test(title, async () => {
     await withMarksEditor("Alpha.\n", ({ view }) => {
       placeCaret(view, positionAfter(view, "Alpha."));
       withDomGlobals(DOM_GLOBALS, () => pasteEvent(view, { html, text: "Y X" }));

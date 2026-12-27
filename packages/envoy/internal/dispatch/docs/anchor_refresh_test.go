@@ -686,6 +686,35 @@ func TestPendingAnchorBuilderFailureKeepsTheExecutedEventPrefix(t *testing.T) {
 	}
 }
 
+func TestARefreshRefusesAPendingAnchorOfAnUnknownWriteMode(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "The quick brown fox")
+	waitForLandedAppends(t, service, artifactID)
+	const id = "00000000-0000-4000-8000-0000000000f5"
+	insertAnchorRow(t, service, artifactID, "comment", id, "missing-mark", "brown")
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	ledger.RegisterPendingAnchor(PendingAnchor{
+		ID: id, Kind: MarkComment, Open: true, Writes: RefreshWrites(3),
+		Anchor: model.Anchor{ArtifactID: artifactID, MarkID: "missing-mark", Quote: "brown", Version: 1},
+	})
+	err = service.refreshAnchors(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, "")
+	if err == nil || !strings.Contains(err.Error(), "unknown refresh write mode 3") {
+		t.Fatalf("refresh error = %v, want the refusal of write mode 3", err)
+	}
+	if held, _ := ledger.RefreshedAnchor(artifactID, id); held.Orphaned {
+		t.Fatalf("the refused refresh registered the moved anchor %+v", held)
+	}
+}
+
 const (
 	writeCostParagraphs = 6000
 	writeCostComments   = writeCostParagraphs / 2
