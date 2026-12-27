@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
@@ -20,17 +21,24 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
+func jetStreamOf(t *testing.T, proc *cmdtest.Process) nats.JetStreamContext {
+	t.Helper()
+	output := proc.Output.String()
+	address := regexp.MustCompile(`Listening for client connections on (127\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+)`).FindStringSubmatch(output)
+	require.Len(t, address, 2, "natsd output:\n%s", output)
+	conn := testnats.Connect(t, "nats://"+address[1])
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	return js
+}
+
 func TestNatsdProvisionsThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "natsd")
 	proc := cmdtest.Start(t, "natsd", exec.Command(binary, "-p", "-1", "-sd", t.TempDir(), "-envoy-stream", "-private-projects"))
 	proc.WaitForOutput(t, "natsd: provisioned KV_envoy_private_projects")
-	address := regexp.MustCompile(`Listening for client connections on (127\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+)`).FindStringSubmatch(proc.Output.String())
-	require.Len(t, address, 2)
-	conn := testnats.Connect(t, "nats://"+address[1])
-	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
+	js := jetStreamOf(t, proc)
 	info, err := js.StreamInfo("KV_envoy_private_projects")
 	require.NoError(t, err)
 	require.Equal(t, 1, info.Config.Replicas)
@@ -53,13 +61,7 @@ func TestNatsdProvisionsTheEnvoyStream(t *testing.T) {
 
 		proc := cmdtest.Start(t, "natsd", exec.Command(binary, "-p", "-1", "-sd", t.TempDir(), "-envoy-stream"))
 		proc.WaitForOutput(t, provisioned)
-		output := proc.Output.String()
-		address := regexp.MustCompile(`Listening for client connections on (127\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+)`).FindStringSubmatch(output)
-		require.Len(t, address, 2, "natsd output:\n%s", output)
-		conn := testnats.Connect(t, "nats://"+address[1])
-		t.Cleanup(conn.Close)
-		js, err := conn.JetStream(testnats.MaxWait(t))
-		require.NoError(t, err)
+		js := jetStreamOf(t, proc)
 		info, err := js.StreamInfo(bus.Stream)
 		require.NoError(t, err)
 		got := info.Config
@@ -75,12 +77,7 @@ func TestNatsdProvisionsTheEnvoyStream(t *testing.T) {
 	t.Run("ClickHouse's durable stands before the stream is reported", func(t *testing.T) {
 		proc := cmdtest.Start(t, "natsd", exec.Command(binary, "-p", "-1", "-sd", t.TempDir(), "-envoy-stream", "-clickhouse-durable"))
 		proc.WaitForOutput(t, provisioned)
-		address := regexp.MustCompile(`Listening for client connections on (127\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+)`).FindStringSubmatch(proc.Output.String())
-		require.Len(t, address, 2)
-		conn := testnats.Connect(t, "nats://"+address[1])
-		t.Cleanup(conn.Close)
-		js, err := conn.JetStream(testnats.MaxWait(t))
-		require.NoError(t, err)
+		js := jetStreamOf(t, proc)
 		info, err := js.ConsumerInfo(bus.Stream, bus.ClickHouseDurable)
 		require.NoError(t, err)
 		require.Equal(t, bus.ClickHouseFilters(), info.Config.FilterSubjects)
