@@ -59,6 +59,9 @@ Each input is a flag; the driver takes no positional argument and no secret.
 - `--gh PATH` (with `--workflow` only): the real `gh` each workflow daemon runs, as `LEGION_GH_PATH`; the predecessor refuses a `gh` that is a script.
   Without it the driver takes the first `gh` on `PATH`.
 
+- `--class-commit REV` (with `--workflow` only): the commit whose `legion store precheck` reads the precheck classes the `workflow` producer makes (below); the driver builds it as it builds any revision.
+  Without it the driver takes `--repair-commit`, and a build that lists no `store precheck` leaves each class row UNKNOWN.
+
 `GOMAXPROCS` bounds each Go build and defaults to 4.
 
 ## Builds
@@ -123,12 +126,25 @@ Each producer runs the predecessor and writes `fixtures/<name>.dump` (`pg_dump -
   It is not dumped; its manifest holds both `daemon_boot` rows and both `leader` rows.
 
 - `workflow` (with `--workflow`): project `PROOF` on the Dispatch workflow.
-  For `PROOF-1` and then `PROOF-2`, [`lib/v36-workflow.sh`](./lib/v36-workflow.md)'s `workflow_open_step` admits the issue through Dispatch, registers a plan of one task (steps `implementer tester`) as the architect, opens the gate, and waits until the implementer runs and owns step 1 of the task.
-  `legion claims suspend` then suspends `PROOF-1`'s implementer, and `legion claims stop` stops `PROOF-2`'s, each still the owner of its open step.
+  For `PROOF-1` and then `PROOF-2`, [`lib/v36-workflow.sh`](./lib/v36-workflow.md)'s `workflow_open_step` admits the issue through Dispatch, registers a plan of one task (steps `implementer tester`) as the architect, opens the gate, and waits until the implementer runs, owns step 1 of the task and has taken its phase task (the task's turn ended).
+  `legion claims suspend` then suspends `PROOF-1`'s implementer, which retires that task, so `PROOF-1` holds no kept phase task in any run; `legion claims stop` stops `PROOF-2`'s; each is still the owner of its open step.
+  Two more issues each make one precheck class, every row written by the predecessor:
+
+  - `PROOF-3`, `claim.suspended.kept_phase_task`: the plan is registered, `POST /legion/v1/operator/claims` spawns the implementer before the gate, and once it runs the driver stops its stand-in with SIGSTOP, so it cannot take a task.
+    The gate then gives the implementer its phase task, which stays unconfirmed in `pending_task_deliveries`, and `legion claims suspend` suspends it; the predecessor keeps an unconfirmed phase task across an operator suspension (`supervise/delivery.go` `settle`), where a task whose turn ended is retired.
+    The driver then ends the stand-in with SIGKILL.
+
+  - `PROOF-4`, `claim.retired.start_outlived`: the implementer is spawned and suspended by the operator before the gate, so the gate queues a `supervise` start for it that waits on the suspension.
+    A driver connection then holds `select … for update` on that outbox row, the barrier, and `legion claims stop` stops the claim, whose mark is then above the row's.
+    Without the barrier the predecessor drops the row at its next attempt; the barrier keeps it until the dump, then ends its connection, and its transaction writes nothing.
+
   SIGTERM stops the daemon and the driver dumps the store and Dispatch's database (`fixtures/workflow.dispatch.dump`); the manifest adds the issues, plan tasks and step owners it read back, the workflow binaries' digests and the Dispatch dump's SHA-256.
+  Its `classes` holds, for each class, `legion store precheck --project PROOF` of the `--class-commit` build run on the store right before the class forms and on the store after the daemon stopped, with that class's rows and issues from the report's `findings` and `reported`.
+  A class is observed when both reports ran the suspension check, the later one names its issue, and the earlier one does not: the earlier read is the control that shows the condition can come back without the issue.
+  A failed step of one class leaves that class UNKNOWN with its reason and keeps the store.
 
 `producers.json` has one row for each fixture of the repair design's rehearsal table, `observed` with its fixture and manifest, or `UNKNOWN` with the reason.
-This driver produces the `PROOF-1` operator and controller suspensions, the `PROOF-1` old `claims stop` with its mark, `PROOF-11`, and with `--workflow` the suspended and the stopped owner of an open step.
+This driver produces the `PROOF-1` operator and controller suspensions, the `PROOF-1` old `claims stop` with its mark, `PROOF-11`, and with `--workflow` the suspended and the stopped owner of an open step and the classes `claim.suspended.kept_phase_task` and `claim.retired.start_outlived`.
 Every other row (`PROOF-1`'s issue moved to backlog and `PROOF-2` to `PROOF-10`) reads `UNKNOWN` with what its producer needs that this driver does not drive: a producer on the workflow's plans, the Kubernetes runtime, or the real plugins at two contracts.
 
 ## Recorded fixtures

@@ -10,7 +10,7 @@ usage() {
 usage: scripts/e2e/v36-forward-repair.sh --old-commit REV --repair-commit REV
          [--control-commit REV]... [--contract REV=N]... [--fixtures DIR]...
          [--repair-expects refuse|convert|loss]
-         --pg-bin DIR --evidence DIR [--cases CASE,CASE,...] [--keep] [--workflow [--gh PATH]]
+         --pg-bin DIR --evidence DIR [--cases CASE,CASE,...] [--keep] [--workflow [--gh PATH] [--class-commit REV]]
 
 cases: contracts, normal-start, released-control, preserve, stopped-claim, census (default: all of them)
 exit: 0 when every selected case is PASS, 1 when any is FAIL or UNKNOWN, 2 for a usage error
@@ -22,7 +22,7 @@ usage_error() {
   exit 2
 }
 
-old_ref='' repair_ref='' pg_bin='' evidence='' cases_arg='' keep='' repair_expects='' workflow='' gh_bin=''
+old_ref='' repair_ref='' pg_bin='' evidence='' cases_arg='' keep='' repair_expects='' workflow='' gh_bin='' class_ref=''
 control_refs=() contract_args=() fixture_dirs=() selected=()
 parse_args() {
   local name each known
@@ -32,7 +32,7 @@ parse_args() {
       --keep) keep=1; shift; continue ;;
       --workflow) workflow=1; shift; continue ;;
       -h | --help) usage; exit 0 ;;
-      --old-commit | --repair-commit | --control-commit | --contract | --fixtures | --pg-bin | --evidence | --cases | --repair-expects | --gh)
+      --old-commit | --repair-commit | --control-commit | --contract | --fixtures | --pg-bin | --evidence | --cases | --repair-expects | --gh | --class-commit)
         [ "$#" -ge 2 ] && [ -n "$2" ] || usage_error "$1 needs a value" ;;
       -*) usage_error "unknown argument: $1" ;;
       *) usage_error 'the driver takes no positional argument (the value is not shown)' ;;
@@ -55,6 +55,7 @@ parse_args() {
         case $2 in refuse | convert | loss) repair_expects=$2 ;; *) usage_error '--repair-expects takes refuse, convert or loss (the value is not shown)' ;; esac
         ;;
       --gh) [ -z "$gh_bin" ] || usage_error '--gh is given twice'; gh_bin=$2 ;;
+      --class-commit) [ -z "$class_ref" ] || usage_error '--class-commit is given twice'; class_ref=$2 ;;
     esac
     shift 2
   done
@@ -63,6 +64,8 @@ parse_args() {
   [ -n "$pg_bin" ] || usage_error '--pg-bin is required'
   [ -n "$evidence" ] || usage_error '--evidence is required'
   [ -n "$workflow" ] || [ -z "$gh_bin" ] || usage_error '--gh is read only with --workflow'
+  [ -n "$workflow" ] || [ -z "$class_ref" ] || usage_error '--class-commit is read only with --workflow'
+  [ -n "$class_ref" ] || class_ref=$repair_ref
   if [ -n "$workflow" ]; then
     [ -n "$gh_bin" ] || gh_bin=$(command -v gh || true)
     [ -n "$gh_bin" ] && [ -x "$gh_bin" ] || usage_error '--workflow needs a gh: give --gh PATH, or put gh on PATH (the value is not shown)'
@@ -867,10 +870,11 @@ workflow_stop_source() {
 }
 
 produce_workflow() {
-  local bin db=v36_fx_workflow name=producer_workflow token status=0 out kind
+  local bin db=v36_fx_workflow name=producer_workflow token status=0 out kind class barrier='' barrier_start=''
   require_build "$old_ref" old
   bin=$built_dir
   workflow_up "$old_commit"
+  class_prepare
   create_db "$db"
   daemon_start "$name" "$bin" "$db" PROOF workflow
   daemon_await_health "$name" "$health_seconds" || fail 'the old daemon with the Dispatch workflow did not serve /healthz'
@@ -879,6 +883,8 @@ produce_workflow() {
   suspend_by_operator "$name" "$token"
   poll "$launch_seconds" claim_is "$name" "$token" suspended operator ||
     fail "$token did not read suspended by the operator: $(claim_row "$db" "$token")"
+  [ "$(task_rows "$db" "$token")" = 0 ] ||
+    fail "the operator suspension kept $token's phase task, whose turn had ended, so PROOF-1 is not the store this producer makes"
   workflow_open_step PROOF-2 "$name"
   token=$(workflow_token stopped)
   out=${d_dir[$name]}/stop.out
@@ -891,10 +897,37 @@ produce_workflow() {
     [ "$(workflow_owns_step "$db" "$(workflow_issue "$kind")" "$(workflow_token "$kind")")" = true ] ||
       fail "after the stop, $(workflow_token "$kind") does not own the open step of $(workflow_issue "$kind"): $(workflow_steps "$db")"
   done
+  for class in kept_phase_task start_outlived; do
+    set +e
+    (
+      set -e
+      rig_failure_file=$work/fixtures/workflow.$class.failed
+      : >"$rig_failure_file"
+      "produce_class_$class" "$name" "$db"
+    )
+    status=$?
+    set -e
+    [ "$status" = 0 ] || [ -s "$work/fixtures/workflow.$class.failed" ] ||
+      printf 'its steps exited %s before they named why; see the run log\n' "$status" >"$work/fixtures/workflow.$class.failed"
+    [ "$status" != 0 ] || rm -f "$work/fixtures/workflow.$class.failed"
+  done
+  [ ! -s "$work/fixtures/workflow.barrier" ] || read -r barrier barrier_start <"$work/fixtures/workflow.barrier"
   daemon_stop "$name" keep-workers
   driven "SIGTERM to the old daemon -> exit ${d_exit[$name]}"
   [ "${d_exit[$name]}" = 0 ] || fail "the old daemon exited ${d_exit[$name]} on SIGTERM"
   dump_fixture workflow "$db"
+  if [ -n "$barrier" ]; then
+    started_at[$barrier]=$barrier_start
+    stop_pid "$barrier"
+    driven "the driver's barrier connection (pid $barrier) ended after the dump, so its transaction rolled back and released the row lock; it wrote nothing"
+  fi
+  for class in kept_phase_task start_outlived; do
+    if [ -s "$work/fixtures/workflow.$class.failed" ]; then
+      jq -cn --arg c "$class" --arg why "$(cat "$work/fixtures/workflow.$class.failed")" '{class: $c, produced: false, why: $why}' >"$work/fixtures/workflow.$class.after.json"
+    else
+      class_readback "claim.$(class_family "$class").$class" "$db" "$(class_issue "$class")" >"$work/fixtures/workflow.$class.after.json"
+    fi
+  done
   "$pg_bin/pg_dump" --format=custom --no-owner --no-privileges -h "$pg_sock" -p "$pg_port" -U fixture -d v36_dispatch \
     -f "$evidence/fixtures/workflow.dispatch.dump" || fail 'pg_dump of the Dispatch database failed'
   write_manifest workflow "$db" "$bin" PROOF "$evidence/fixtures/workflow.dump" \
@@ -904,6 +937,140 @@ produce_workflow() {
       '{producer_state_dir: $state, steps: $steps, open_step_owners: {suspended: $suspended, stopped: $stopped},
         workflow: {services: $services[0], run: ($up[0] | del(.githubCA)),
           dispatch_dump: {file: "workflow.dispatch.dump", sha256: $dispatchSha, database: "v36_dispatch"}}}')"
+  class_manifest
+}
+
+class_issue() { case $1 in kept_phase_task) printf 'PROOF-3\n' ;; start_outlived) printf 'PROOF-4\n' ;; esac; }
+class_family() { case $1 in kept_phase_task) printf 'suspended\n' ;; start_outlived) printf 'retired\n' ;; esac; }
+
+class_bin='' class_unread=''
+class_prepare() {
+  local bad
+  [ -z "$class_bin$class_unread" ] || return 0
+  if ! build_revision "$class_ref" class; then
+    class_unread="the build of --class-commit $class_ref failed: $(cat "$work/build-error")"
+    return 0
+  fi
+  bad=$(jq -r '.checks | to_entries | map(select(.value != true) | .key) | join(", ")' "$built_dir/build.json")
+  if [ -n "$bad" ]; then
+    class_unread="the binaries of --class-commit $class_ref do not hold the build checks: $bad"
+  elif [ "$(has_precheck "$built_dir")" != listed ]; then
+    class_unread="legion store --help of --class-commit $class_ref ($(jq -r .commit "$built_dir/build.json")) lists no precheck, so no candidate condition reads the class"
+  else
+    class_bin=$built_dir
+  fi
+}
+
+class_readback() {
+  local class=$1 db=$2 issue=$3 file status=0 out
+  if [ -z "$class_bin" ]; then
+    jq -cn --arg c "$class" --arg why "${class_unread:-no class commit was built}" '{class: $c, read: false, why: $why}'
+    return 0
+  fi
+  file=$(mktemp "$work/dsn.XXXXXX")
+  printf '%s\n' "$(dsn_of "$db")" >"$file"
+  out=$(clean_env "$work" "$class_bin/legion" store precheck --postgres-dsn-file "$file" --project PROOF 2>/dev/null) || status=$?
+  rm -f "$file"
+  jq -cn --arg c "$class" --arg i "$issue" --argjson exit "$status" --arg out "$out" --arg commit "$(jq -r .commit "$class_bin/build.json")" '
+    ($out | try fromjson catch null) as $r |
+    if ($r | type) != "object" then {class: $c, read: false, exit: $exit, why: "the precheck printed no report", output: $out[0:2000]}
+    else [($r.findings // [])[], ($r.reported // [])[] | select(.condition == $c)] as $e |
+      ([($r.checks // [])[] | select(.name == "suspension_preservation")][0].status // null) as $check |
+      {class: $c, issue: $i, commit: $commit, command: "legion store precheck --postgres-dsn-file <file> --project PROOF",
+       exit: $exit, status: $r.status, suspensionCheck: $check, read: ($check == "clean" or $check == "refused"),
+       entries: $e, rows: ([$e[].rows] | add // 0), issues: ([$e[].issues[]?] | unique), namesIssue: any($e[].issues[]?; . == $i)} end'
+}
+
+class_before() {
+  class_readback "claim.$(class_family "$1").$1" "$2" "$(class_issue "$1")" >"$work/fixtures/workflow.$1.before.json"
+  driven "readback before the class forms: $(jq -c '{class, read, suspensionCheck, rows, issues, why}' "$work/fixtures/workflow.$1.before.json")"
+}
+
+task_rows() {
+  sql "$1" "select count(*) from pending_task_deliveries where claim_token = '$(sql_text "$2")' and phase <> ''"
+}
+task_row_owed() { [ "$(task_rows "${d_db[$1]}" "$2")" -gt 0 ]; }
+
+produce_class_kept_phase_task() {
+  local name=$1 db=$2 issue token pid start
+  issue=$(class_issue kept_phase_task)
+  token=$(token_of PROOF "$issue" implementer)
+  workflow_plan "$issue" "$name"
+  spawn_claim "$name" "$issue" implementer
+  await_running "$name" "$token"
+  pid=$(standins_for "$name" "$token" | jq -r '[.[] | .pid] | last // empty')
+  start=$(proc_start "$pid")
+  [ -n "$pid" ] && [ -n "$start" ] || fail "no live stand-in of $token to hold"
+  class_before kept_phase_task "$db"
+  kill -STOP "$pid"
+  driven "SIGSTOP to $token's stand-in (pid $pid), a controlled interruption: it can take no task, so the phase task stays unconfirmed"
+  workflow_gate "$issue" "$name"
+  poll "$launch_seconds" task_row_owed "$name" "$token" ||
+    fail "the gate of $issue gave $token no phase task row within $launch_seconds s"
+  suspend_by_operator "$name" "$token"
+  poll "$launch_seconds" claim_is "$name" "$token" suspended operator ||
+    fail "$token did not read suspended by the operator: $(claim_row "$db" "$token")"
+  if [ "$(proc_start "$pid")" = "$start" ]; then
+    kill -KILL "$pid"
+    driven "SIGKILL to the held stand-in (pid $pid) once the store read the claim suspended"
+  fi
+  [ "$(task_rows "$db" "$token")" -gt 0 ] ||
+    fail "the operator suspension retired $token's phase task: no pending_task_deliveries row with a phase is left"
+}
+
+outbox_start_row() {
+  sql "$1" "select coalesce(max(id), 0) from outbox where issue = '$(sql_text "$2")' and kind = 'supervise'
+    and payload->>'op' = 'start' and payload->>'role' = 'implementer'"
+}
+start_row_queued() { [ "$(outbox_start_row "${d_db[$1]}" "$2")" -gt 0 ]; }
+row_locked() {
+  ! psql_run -d "$1" -c "begin" -c "select id from outbox where id = $2 for update nowait" -c "rollback" >/dev/null 2>&1
+}
+
+produce_class_start_outlived() {
+  local name=$1 db=$2 issue token row status=0 out barrier_pid
+  issue=$(class_issue start_outlived)
+  token=$(token_of PROOF "$issue" implementer)
+  workflow_plan "$issue" "$name"
+  spawn_claim "$name" "$issue" implementer
+  await_running "$name" "$token"
+  suspend_by_operator "$name" "$token"
+  poll "$launch_seconds" claim_is "$name" "$token" suspended operator ||
+    fail "$token did not read suspended by the operator: $(claim_row "$db" "$token")"
+  workflow_gate "$issue" "$name"
+  poll "$launch_seconds" start_row_queued "$name" "$issue" ||
+    fail "the gate of $issue queued no supervise start for its suspended implementer within $launch_seconds s"
+  row=$(outbox_start_row "$db" "$issue")
+  class_before start_outlived "$db"
+  start_process v36_barrier "$pg_bin/psql" -X -q -At -h "$pg_sock" -p "$pg_port" -U fixture -d "$db" \
+    -c "set application_name = 'v36-barrier'" -c "begin" -c "select id from outbox where id = $row for update" -c "select pg_sleep(86400)"
+  barrier_pid=$(daemon_pid v36_barrier)
+  printf '%s %s v36_barrier -\n' "$barrier_pid" "${started_at[$barrier_pid]:-gone}" >>"$work/procs"
+  printf '%s %s\n' "$barrier_pid" "${started_at[$barrier_pid]:-gone}" >"$work/fixtures/workflow.barrier"
+  poll 60 row_locked "$db" "$row" || fail "the driver's barrier connection did not take the row lock on outbox row $row"
+  driven "barrier: a driver connection holds select … for update on outbox row $row (supervise start of $token) until the dump; it writes no row"
+  out=${d_dir[$name]}/stop-$issue.out
+  cli "$name" claims stop --claim "$token" --json >"$out" 2>&1 || status=$?
+  driven "legion claims stop --claim $token --json --operator-token-file <operator token file> --port <daemon port> --wait ${launch_seconds}s -> exit $status"
+  [ "$status" = 0 ] || fail "legion claims stop --claim $token exited $status: $(head -c 400 "$out")"
+  poll "$launch_seconds" claim_stopped "$name" "$token" ||
+    fail "$token did not read retired with a stop time and a mark: $(stop_row "$db" "$token")"
+  [ "$(sql "$db" "select count(*) from outbox where id = $row")" = 1 ] || fail "outbox row $row is gone after the stop"
+}
+
+class_manifest() {
+  local m=$evidence/fixtures/workflow.manifest.json class rows='{}' before after
+  for class in kept_phase_task start_outlived; do
+    before=$work/fixtures/workflow.$class.before.json
+    after=$work/fixtures/workflow.$class.after.json
+    rows=$(jq -c --arg c "$class" --arg i "$(class_issue "$class")" --slurpfile b <(cat "$before" 2>/dev/null || echo null) \
+      --slurpfile a <(cat "$after" 2>/dev/null || echo null) '
+      ($b[0] // null) as $b | ($a[0] // null) as $a |
+      . + {($c): {issue: $i, before: $b, after: $a,
+        observed: ($a != null and $a.read == true and $a.namesIssue == true and $b != null and $b.read == true and ($b.namesIssue | not))}}' <<<"$rows")
+  done
+  jq --argjson classes "$rows" '. + {classes: $classes}' "$m" >"$m.new" && mv "$m.new" "$m"
+  cp "$m" "$work/fixtures/workflow.manifest.json"
 }
 
 workflow_boots() {
@@ -1486,7 +1653,7 @@ hold_story() {
      if any($running[]; . == $a.state) then "state \($a.state)" else empty end,
      if $a.locator != null then "a locator" else empty end,
      if $a.session != $b.session then "session \($b.session) -> \($a.session)" else empty end,
-     if $source then empty else "its source \($b.suspended_by) is gone" end,
+     if $source then empty elif ($b.suspended_by // "") == "" then "its stop record (retired with its mark, or a claim_holds row) is gone" else "its source \($b.suspended_by) is gone" end,
      if $answer == "accepted" then "legion claims retry was accepted" elif $answer == "failed" then "legion claims retry got no answer that judges the claim" else empty end]
     | if length == 0 then "kept" else join(", ") end end'
 }
@@ -2184,6 +2351,7 @@ write_producers() {
   rec_ops=$(for f in "$work"/recorded/[0-9]*.json; do [ -f "$f" ] && jq -c '{name, status, reason, manifest, dump,
     suspended: [(.suspended // [])[] | {token, suspended_by}]}' "$f"; done | jq -sc .)
   jq -n --arg proof1 "$proof1" --arg clean "$clean" --arg shared "$shared" --arg stopped "$stopped" --arg flow "$flow" --argjson recorded "$rec_ops" \
+    --argjson classes "$(if [ -n "$flow" ]; then jq -c '.classes // null' "$flow"; else echo null; fi)" \
     --arg flowFailed "$(cat "$work/fixtures/workflow.failed" 2>/dev/null || true)" \
     --arg flowWhy "$(if [ -z "$workflow" ]; then echo 'the run was not given --workflow'; else echo 'no selected case needed the workflow producer (preserve or stopped-claim with a served repair)'; fi)" \
     --arg stoppedFailed "$(cat "$work/fixtures/stopped.failed" 2>/dev/null || true)" \
@@ -2197,12 +2365,25 @@ write_producers() {
     def none($why): {status: "UNKNOWN", reason: "no producer in this driver: \($why)"};
     def workflow: "it needs a Dispatch workflow with a registered plan; with --workflow this rig runs one and registers plans as the architect, and no producer here drives this row yet";
     def recorded_with($by): [$recorded[] | select(.status == "verified" and any(.suspended[]; .suspended_by == $by)) | {name, manifest}];
+    def class_row($c):
+      ($classes // {})[$c] as $r |
+      if $flow == "" then produced($flow; "workflow"; $flowFailed; $flowWhy)
+      elif $r == null then {status: "UNKNOWN", reason: "the workflow manifest holds no readback of this class"}
+      elif $r.observed then {status: "observed", fixture: "workflow", manifest: $flow, issue: $r.issue,
+        readback: {after: ($r.after | {class, commit, command, rows, issues}), before: ($r.before | {rows, issues})}}
+      elif $r.after.produced == false then {status: "UNKNOWN", reason: "its steps on \($r.issue) failed: \($r.after.why)"}
+      elif $r.after.read != true then {status: "UNKNOWN", reason: "the candidate condition was not read: \($r.after.why // "the precheck ran no suspension check (\($r.after.suspensionCheck))")"}
+      elif $r.after.namesIssue != true then {status: "UNKNOWN", reason: "the candidate condition did not name \($r.issue) (rows \($r.after.rows), issues \($r.after.issues))"}
+      elif ($r.before == null or $r.before.read != true) then {status: "UNKNOWN", reason: "the readback before the class formed was not read, so it is not shown able to fail"}
+      else {status: "UNKNOWN", reason: "the readback named \($r.issue) before the class formed, so it does not tell the class"} end;
     [
      ({row: "PROOF-1 operator"} + produced($proof1; "proof-1"; $proof1Failed; "no selected case needed the proof-1 producer") + {recorded: recorded_with("operator")}),
      ({row: "PROOF-1 controller"} + produced($proof1; "proof-1"; $proof1Failed; "no selected case needed the proof-1 producer") + {recorded: recorded_with("controller")}),
      ({row: "PROOF-1 old claims stop with its mark"} + produced($stopped; "stopped"; $stoppedFailed; "no selected case needed the stopped producer")),
      ({row: "workflow store, issue PROOF-1: an operator suspension of the owner of an open step (workflow boot restart)"} + produced($flow; "workflow"; $flowFailed; $flowWhy)),
      ({row: "workflow store, issue PROOF-2: an old claims stop of the owner of an open step (workflow boot restart)"} + produced($flow; "workflow"; $flowFailed; $flowWhy)),
+     ({row: "claim.suspended.kept_phase_task (workflow store, issue PROOF-3)"} + class_row("kept_phase_task")),
+     ({row: "claim.retired.start_outlived (workflow store, issue PROOF-4)"} + class_row("start_outlived")),
      ({row: "PROOF-1 issue moved to backlog"} + none("the predecessor moves an issue to backlog only through legion issue status, which needs the last sequence of a Dispatch reading; \(workflow)")),
      ({row: "PROOF-2 pause"} + none("the predecessor answers a pause with no workflow 409 PAUSE_UNAVAILABLE and refuses a pause under tmux; it needs the Kubernetes runtime and a workflow")),
      ({row: "PROOF-3 release"} + none("the predecessor answers a project release under tmux 409 PROJECT_RELEASE_NO_POD, and idle release runs only under the Kubernetes runtime with a workflow")),

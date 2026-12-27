@@ -41,6 +41,26 @@ expect 'a state that only contains a running state is no running state' \
 expect 'the running state ready is no kept stop' \
   "$(judge_kept "$before" '{"state":"ready","locator":null,"generation":1,"session":"s1"}' '[]' true)" false
 
+retired='{"token":"t","generation":1,"session":"s1","suspended_by":null,"locator":null,"state":"retired"}'
+expect 'a retired claim whose stop is gone names its stop record, not an empty source' \
+  "$(hold_story "$retired" "$restarted" '[{"sessionId":"s1"}]' false none | grep -c 'its stop record')" 1
+expect 'a suspended claim whose source is gone names that source' \
+  "$(hold_story "$before" "$migrated" '[]' false none)" 'its source operator is gone'
+
+expect 'a served repair that keeps the workflow stop holds' \
+  "$(judge_workflow_restart '{"bootState":"served","suspended":{"keptAtBoot":true}}' suspended)" true
+expect 'a served repair that restarts the workflow stop fails' \
+  "$(judge_workflow_restart '{"bootState":"served","stopped":{"keptAtBoot":false}}' stopped)" false
+expect 'a served repair not read while serving decides nothing' \
+  "$(judge_workflow_restart '{"bootState":"served","stopped":{"keptAtBoot":null}}' stopped)" null
+expect 'a refusal before any schema change with the stop kept holds' \
+  "$(judge_workflow_restart '{"bootState":"exited","bootExit":1,"schemaUnchanged":true,"uncontestedServes":true,"stopped":{"refusalLine":"refused: claim.retired.start_outlived PROOF-2","stopKept":true}}' stopped)" true
+expect 'an exit that names no stop decides nothing' \
+  "$(judge_workflow_restart '{"bootState":"exited","bootExit":1,"schemaUnchanged":true,"uncontestedServes":true,"stopped":{"refusalLine":null,"stopKept":true}}' stopped)" null
+expect 'an exit after a schema change decides nothing' \
+  "$(judge_workflow_restart '{"bootState":"exited","bootExit":1,"schemaUnchanged":false,"uncontestedServes":true,"stopped":{"refusalLine":"x","stopKept":true}}' stopped)" null
+expect 'a repair never booted decides nothing' "$(judge_workflow_restart null stopped)" null
+
 expect 'a refused request on a kept claim of a serving daemon holds' "$(judge_under_request refused true true)" true
 expect 'a request that never reached the daemon decides nothing' "$(judge_under_request failed true true)" null
 expect 'an accepted request fails' "$(judge_under_request accepted true true)" false
