@@ -298,7 +298,7 @@ func searchOwnWindowBudgetDescription(lead string) string {
 		searchOwnWindowDocumentWindows, searchOwnWindowCommentWindows)
 }
 
-const searchVectorArmsLead = "A meaning search of the present finds comments and documents by meaning, a comment or a document that shares no word with the query among them, in each searched project, and names the block of the nearest window (block_id): it reads a small project's windows exactly, and a large project's through its meaning vector graph once that graph is read into the database's shared buffers. Where a large project's graph is not ready yet (after a server or database restart, or a rebuild of the graph), it finds that project's comments and documents by their words alone and marks the answer degraded: meaning_partial."
+const searchVectorArmsLead = "Where the server runs the meaning vector arms (DISPATCH_MEANING_VECTOR_ARMS on), a meaning search of the present finds comments and documents by meaning, a comment or a document that shares no word with the query among them, in each searched project, and names the block of the nearest window (block_id): it reads a small project's windows exactly, and a large project's through its meaning vector graph once that graph is read into the database's shared buffers. Where a large project's graph is not ready yet (after a server or database restart, or a rebuild of the graph), it finds that project's comments and documents by their words alone and marks the answer degraded: meaning_partial. With the arms off, a comment or a document must share a word with the query, its meaning can change its rank, and nothing is marked."
 
 const relatedVectorArmsLead = "The related-item check finds comments and documents by their words alone."
 

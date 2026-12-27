@@ -554,7 +554,7 @@ func TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit(t *testing.T) {
 // words, as its statement walks no graph.
 func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlone(t *testing.T) {
 	t.Parallel()
-	const stale, current = "vector indexes of their own", "meaning vector graph"
+	const stale, arms = "vector indexes of their own", "meaning vector arms"
 	described := map[string]string{}
 	for _, document := range []struct {
 		version apiVersion
@@ -588,8 +588,8 @@ func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlon
 		t.Fatalf("read the descriptions of %v, want four", slices.Sorted(maps.Keys(described)))
 	}
 	for name, description := range described {
-		if strings.Contains(description, stale) || !strings.Contains(description, current) {
-			t.Errorf("%s's description says comments and documents wait for %q, or never names the %s they are found through: %q", name, stale, current, description)
+		if strings.Contains(description, stale) || !strings.Contains(description, arms) {
+			t.Errorf("%s's description says comments and documents wait for %q, or never names the %s that find them by meaning: %q", name, stale, arms, description)
 		}
 	}
 }
