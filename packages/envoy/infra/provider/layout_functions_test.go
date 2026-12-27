@@ -3,6 +3,7 @@ package provider_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -72,7 +73,7 @@ func TestLayoutInvokesUseTheServedSchema(t *testing.T) {
 	read, ok := schema.Functions["envoy-infra:index:readLayoutStep"]
 	require.True(t, ok)
 	require.ElementsMatch(t, []string{"kubeconfig", "namespace", "statefulSetName"}, read.Inputs.Required)
-	require.Len(t, read.Inputs.Properties, 5)
+	require.ElementsMatch(t, []string{"kubeconfig", "namespace", "statefulSetName", "lastAppliedStep"}, slices.Collect(maps.Keys(read.Inputs.Properties)))
 	require.True(t, read.Inputs.Properties["kubeconfig"].Secret)
 	for key, value := range read.Inputs.Properties {
 		require.Equal(t, "string", value.Type, key)
@@ -89,10 +90,10 @@ func TestLayoutInvokesUseTheServedSchema(t *testing.T) {
 
 	t.Run("live Kubernetes reads on every invoke", func(t *testing.T) {
 		for _, row := range []struct {
-			name                                  string
-			data                                  map[string]string
-			cmAbsent, stsAbsent                   bool
-			annotation, last, hold, want, refusal string
+			name                            string
+			data                            map[string]string
+			cmAbsent, stsAbsent             bool
+			annotation, last, want, refusal string
 		}{
 			{name: "new hub", cmAbsent: true, stsAbsent: true, want: "none"},
 			{name: "last applied recovery", cmAbsent: true, stsAbsent: true, last: "containment", want: "containment"},
@@ -104,9 +105,11 @@ func TestLayoutInvokesUseTheServedSchema(t *testing.T) {
 			{name: "empty key live step", data: map[string]string{"step": ""}, annotation: "first-hold", refusal: "first-hold"},
 			{name: "explicit none", data: map[string]string{"step": "none"}, annotation: "first-hold", want: "none"},
 			{name: "live step absent hub", data: map[string]string{"step": "containment"}, stsAbsent: true, want: "containment"},
-			{name: "own hold", data: map[string]string{"step": "first-hold", "hold": "held"}, hold: "held", want: "first-hold"},
-			{name: "foreign hold", data: map[string]string{"step": "none", "hold": "held"}, hold: "foreign", refusal: "held"},
-			{name: "missing hold", data: map[string]string{"hold": "held"}, refusal: "held"},
+			{name: "hold with a step", data: map[string]string{"step": "first-hold", "hold": "backup"}, want: "first-hold"},
+			{name: "hold with an explicit none", data: map[string]string{"step": "none", "hold": "backup"}, want: "none"},
+			{name: "hold without a step", data: map[string]string{"hold": "backup"}, want: "none"},
+			{name: "hold and held with a step", data: map[string]string{"step": "first-hold", "hold": "backup", "held": "true"}, want: "first-hold"},
+			{name: "held with a step", data: map[string]string{"step": "first-hold", "held": "true"}, want: "first-hold"},
 			{name: "unknown step", data: map[string]string{"step": "unknown"}, refusal: "step"},
 		} {
 			t.Run(row.name, func(t *testing.T) {
@@ -146,7 +149,7 @@ func TestLayoutInvokesUseTheServedSchema(t *testing.T) {
 					}
 				}))
 				defer server.Close()
-				args := map[string]string{"kubeconfig": invokeKubeconfig(server.URL), "namespace": "hub", "statefulSetName": "hub", "lastAppliedStep": row.last, "holdId": row.hold}
+				args := map[string]string{"kubeconfig": invokeKubeconfig(server.URL), "namespace": "hub", "statefulSetName": "hub", "lastAppliedStep": row.last}
 				response, err := invokeLayout(t, "envoy-infra:index:readLayoutStep", args)
 				faultsMutex.Lock()
 				seen := slices.Clone(faults)

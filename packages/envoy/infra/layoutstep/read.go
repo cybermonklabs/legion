@@ -11,12 +11,9 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-func Read(ctx context.Context, client kubernetes.Interface, namespace, statefulSetName, holdID, lastAppliedStep string) (natslayout.Step, error) {
+func Read(ctx context.Context, client kubernetes.Interface, namespace, statefulSetName, lastAppliedStep string) (natslayout.Step, error) {
 	observation, err := Observe(ctx, client, namespace)
 	if err != nil {
-		return natslayout.StepNone, err
-	}
-	if err := MatchHold(observation.Hold, holdID); err != nil {
 		return natslayout.StepNone, err
 	}
 	statefulSet, err := client.AppsV1().StatefulSets(namespace).Get(ctx, statefulSetName, metav1.GetOptions{})

@@ -69,11 +69,17 @@ func censusAutomationStack(t *testing.T, pluginEnv string, env []string, program
 func TestLayoutStepReadsItsOwnPriorStackOutputThroughASecretKubeconfig(t *testing.T) {
 	var mutex sync.Mutex
 	var reads []string
+	var configMap map[string]string
 	api := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		mutex.Lock()
 		reads = append(reads, request.Method+" "+request.URL.Path)
+		data := configMap
 		mutex.Unlock()
 		writer.Header().Set("Content-Type", "application/json")
+		if data != nil && request.URL.Path == "/api/v1/namespaces/hub/configmaps/envoy-layout-step" {
+			_ = json.NewEncoder(writer).Encode(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]string{"name": "envoy-layout-step", "resourceVersion": "1"}, "data": data})
+			return
+		}
 		writer.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(writer, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`)
 	}))
@@ -114,21 +120,24 @@ func TestLayoutStepReadsItsOwnPriorStackOutputThroughASecretKubeconfig(t *testin
 		ctx.Export("referenceName", pulumi.String(referenceName))
 		return nil
 	})
-	previewEvents := make(chan events.EngineEvent)
-	previewedStep := make(chan any, 1)
-	go func() {
-		var step any
-		for event := range previewEvents {
-			if outputs := event.ResOutputsEvent; outputs != nil && outputs.Metadata.Type == "pulumi:pulumi:Stack" && outputs.Metadata.New != nil {
-				step = outputs.Metadata.New.Outputs["step"]
+	previewStep := func() any {
+		previewEvents := make(chan events.EngineEvent)
+		previewedStep := make(chan any, 1)
+		go func() {
+			var step any
+			for event := range previewEvents {
+				if outputs := event.ResOutputsEvent; outputs != nil && outputs.Metadata.Type == "pulumi:pulumi:Stack" && outputs.Metadata.New != nil {
+					step = outputs.Metadata.New.Outputs["step"]
+				}
 			}
-		}
-		previewedStep <- step
-	}()
-	_, err = stack.Preview(t.Context(), optpreview.EventStreams(previewEvents), optpreview.Parallel(1))
-	require.NoError(t, err)
-	require.Equal(t, read, takeReads(), "the preview reads the ConfigMap and the StatefulSet live")
-	require.Equal(t, "containment", <-previewedStep)
+			previewedStep <- step
+		}()
+		_, err := stack.Preview(t.Context(), optpreview.EventStreams(previewEvents), optpreview.Parallel(1))
+		require.NoError(t, err)
+		require.Equal(t, read, takeReads(), "the preview reads the ConfigMap and the StatefulSet live")
+		return <-previewedStep
+	}
+	require.Equal(t, "containment", previewStep())
 	second, err := stack.Up(t.Context(), optup.Parallel(1))
 	require.NoError(t, err)
 	require.Equal(t, read, takeReads(), "the update reads the ConfigMap and the StatefulSet live")
@@ -157,6 +166,15 @@ func TestLayoutStepReadsItsOwnPriorStackOutputThroughASecretKubeconfig(t *testin
 	require.Len(t, referenced, 1, "the second update reads its own stack through one stack reference")
 	require.Equal(t, "containment", referenced[0]["step"])
 	t.Logf("DIY backend self-reference name: %s", referenceName)
+
+	mutex.Lock()
+	configMap = map[string]string{"step": "first-hold", "hold": "backup", "held": "true"}
+	mutex.Unlock()
+	require.Equal(t, "first-hold", previewStep(), "a preview reads the step while a hold is set")
+	held, err := stack.Up(t.Context(), optup.Parallel(1))
+	require.NoError(t, err)
+	require.Equal(t, read, takeReads(), "the update reads the ConfigMap and the StatefulSet live")
+	require.Equal(t, "first-hold", held.Outputs["step"].Value, "an update reads the step while a hold is set")
 }
 
 func censusAutomationProperties(fixture *censusfixturetest.Fixture, source, output string) pulumi.Map {

@@ -19,7 +19,6 @@ type ReadLayoutStepArgs struct {
 	Kubeconfig      string `pulumi:"kubeconfig" provider:"secret"`
 	Namespace       string `pulumi:"namespace"`
 	StatefulSetName string `pulumi:"statefulSetName"`
-	HoldID          string `pulumi:"holdId,optional"`
 	LastAppliedStep string `pulumi:"lastAppliedStep,optional"`
 }
 
@@ -46,7 +45,7 @@ func (*ReadLayoutStep) Invoke(ctx context.Context, req infer.FunctionRequest[Rea
 	if err != nil {
 		return infer.FunctionResponse[ReadLayoutStepResult]{}, err
 	}
-	step, err := layoutstep.Read(ctx, client, input.Namespace, input.StatefulSetName, input.HoldID, input.LastAppliedStep)
+	step, err := layoutstep.Read(ctx, client, input.Namespace, input.StatefulSetName, input.LastAppliedStep)
 	if err != nil {
 		return infer.FunctionResponse[ReadLayoutStepResult]{}, err
 	}

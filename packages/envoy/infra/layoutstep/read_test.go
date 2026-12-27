@@ -111,14 +111,15 @@ func layoutStatefulSet(annotation string) *appsv1.StatefulSet {
 }
 
 func TestReadLayoutStepUsesLiveObjectsAndLastOutput(t *testing.T) {
-	rows := []struct {
-		name       string
-		cm         *corev1.ConfigMap
-		sts        *appsv1.StatefulSet
-		hold, last string
-		want       natslayout.Step
-		refusal    string
-	}{
+	type row struct {
+		name    string
+		cm      *corev1.ConfigMap
+		sts     *appsv1.StatefulSet
+		last    string
+		want    natslayout.Step
+		refusal string
+	}
+	rows := []row{
 		{name: "new hub", want: natslayout.StepNone},
 		{name: "both absent retains last output", last: "containment", want: natslayout.StepContainment},
 		{name: "both absent external none", last: "none", want: natslayout.StepNone},
@@ -133,36 +134,22 @@ func TestReadLayoutStepUsesLiveObjectsAndLastOutput(t *testing.T) {
 		{name: "live step overrides annotation and last", cm: layoutConfig(map[string]string{"step": "containment"}), sts: layoutStatefulSet("first-hold"), last: "first-hold", want: natslayout.StepContainment},
 		{name: "invalid CM step", cm: layoutConfig(map[string]string{"step": "private-secret-step"}), refusal: "step"},
 		{name: "invalid prior step", last: "private-secret-step", refusal: "lastAppliedStep"},
-		{name: "opaque own hold", cm: layoutConfig(map[string]string{"step": "containment", "hold": " opaque / hold "}), hold: " opaque / hold ", want: natslayout.StepContainment},
+		{name: "opaque hold", cm: layoutConfig(map[string]string{"step": "containment", "hold": " opaque / hold "}), want: natslayout.StepContainment},
+		{name: "hold and held without a step on an annotated hub", cm: layoutConfig(map[string]string{"hold": "own-hold", "held": "true"}), sts: layoutStatefulSet("first-hold"), last: "containment", refusal: "first-hold"},
 	}
-	for _, step := range []string{"", "none", "first-hold"} {
-		for _, hold := range []string{"", "foreign"} {
-			rows = append(rows, struct {
-				name       string
-				cm         *corev1.ConfigMap
-				sts        *appsv1.StatefulSet
-				hold, last string
-				want       natslayout.Step
-				refusal    string
-			}{name: fmt.Sprintf("hold before return step=%q caller=%q", step, hold), cm: layoutConfig(map[string]string{"step": step, "hold": "own-hold"}), hold: hold, last: "containment", refusal: "own-hold"})
+	for step, want := range map[string]natslayout.Step{"": natslayout.StepNone, "none": natslayout.StepNone, "first-hold": natslayout.StepFirstHold} {
+		for name, data := range map[string]map[string]string{
+			"hold":          {"step": step, "hold": "own-hold"},
+			"hold and held": {"step": step, "hold": "own-hold", "held": "true"},
+			"held":          {"step": step, "held": "true"},
+		} {
+			rows = append(rows, row{name: fmt.Sprintf("%s with step=%q", name, step), cm: layoutConfig(data), last: "containment", want: want})
 		}
-		want := natslayout.StepNone
-		if step == "first-hold" {
-			want = natslayout.StepFirstHold
-		}
-		rows = append(rows, struct {
-			name       string
-			cm         *corev1.ConfigMap
-			sts        *appsv1.StatefulSet
-			hold, last string
-			want       natslayout.Step
-			refusal    string
-		}{name: "own hold step " + step, cm: layoutConfig(map[string]string{"step": step, "hold": "own-hold"}), hold: "own-hold", want: want})
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			api := &layoutAPI{cm: row.cm, sts: row.sts}
-			got, err := layoutstep.Read(t.Context(), api.client(t), "hub", "hub", row.hold, row.last)
+			got, err := layoutstep.Read(t.Context(), api.client(t), "hub", "hub", row.last)
 			if row.refusal != "" {
 				require.ErrorContains(t, err, row.refusal)
 				return
@@ -181,7 +168,7 @@ func TestReadLayoutStepUsesLiveObjectsAndLastOutput(t *testing.T) {
 				} else {
 					api.stsStatus = status
 				}
-				_, err := layoutstep.Read(t.Context(), api.client(t), "hub", "hub", "", "")
+				_, err := layoutstep.Read(t.Context(), api.client(t), "hub", "hub", "")
 				require.ErrorContains(t, err, resource)
 			})
 		}
@@ -192,7 +179,7 @@ func TestReadLayoutStepUsesLiveObjectsAndLastOutput(t *testing.T) {
 			} else {
 				api.stsMalformed = true
 			}
-			_, err := layoutstep.Read(t.Context(), api.client(t), "hub", "hub", "", "")
+			_, err := layoutstep.Read(t.Context(), api.client(t), "hub", "hub", "")
 			require.ErrorContains(t, err, resource)
 		})
 		t.Run(resource+" transport error", func(t *testing.T) {
@@ -202,7 +189,7 @@ func TestReadLayoutStepUsesLiveObjectsAndLastOutput(t *testing.T) {
 			} else {
 				api.stsTransport = true
 			}
-			_, err := layoutstep.Read(t.Context(), api.client(t), "hub", "hub", "", "")
+			_, err := layoutstep.Read(t.Context(), api.client(t), "hub", "hub", "")
 			require.ErrorContains(t, err, resource)
 		})
 	}
