@@ -306,11 +306,14 @@ func (r *linesRun) handoverReceipt(t *testing.T) {
 	if started.Boundary == nil || !started.Boundary.Created || started.Boundary.LastSeq < seq {
 		t.Fatalf("UNKNOWN: %s's new run reported %+v, want a recreated consumer whose boundary is at or above %d", id, started.Boundary, seq)
 	}
+	answer.Store(true)
+	control.Release(t, newStart.ID)
+	if got := nextOf(t, stand, "handover").Msg.Header.Get(bus.RelayHeaderStreamSeq); got != strconv.FormatUint(seq, 10) {
+		t.Fatalf("UNKNOWN: %s's new run framed stream sequence %s, want the handed-over %d", id, got, seq)
+	}
 	r.ledger.mu.Lock()
 	r.ledger.handovers = append(r.ledger.handovers, linesReceipt{recipient, seq})
 	r.ledger.mu.Unlock()
-	answer.Store(true)
-	control.Release(t, newStart.ID)
 	awaitConsumerFloor(t, r.publisher, id, seq)
 }
 
