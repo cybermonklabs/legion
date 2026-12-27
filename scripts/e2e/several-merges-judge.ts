@@ -9,6 +9,7 @@ export { Unknown };
 type Step = {
   id: string;
   session: string;
+  agent: string;
   task: string;
   role: string;
   kind: string;
@@ -176,14 +177,15 @@ export function judge(e: Evidence): string[] {
     }
     observed(merge.head, `#${number} names no merged pull request head`);
     const reviewer = passed(task, "step", "reviewer", number, merge.head);
+    const implementers = e.steps.filter(
+      (s) => s.task === task && s.kind === "step" && s.role === "implementer"
+    );
+    observed(
+      reviewer.agent && implementers.every((s) => s.agent && s.session),
+      `${task} lacks a reviewer or implementer identity`
+    );
     check(
-      !e.steps.some(
-        (s) =>
-          s.task === task &&
-          s.kind === "step" &&
-          s.role === "implementer" &&
-          s.session === reviewer.session
-      ),
+      !implementers.some((s) => s.agent === reviewer.agent || s.session === reviewer.session),
       `the reviewer also implemented ${task}`
     );
     const merger = passed(task, "merge", "merger", number);

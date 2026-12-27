@@ -28,6 +28,7 @@ function capture(): Evidence {
     ].map(([task, kind, role, pull, start, end], i) => ({
       id: `step-${i}`,
       session: `agent-${i}`,
+      agent: `claim-${i}`,
       task: String(task),
       kind: String(kind),
       role: String(role),
@@ -95,6 +96,12 @@ test("accepts two deliveries with a dependent start, daemon restart and automati
 test("rejects a reviewer session that also implemented the same task", () => {
   const e = capture();
   e.steps[1].session = e.steps[0].session;
+  expect(() => judge(e)).toThrow("the reviewer also implemented left");
+});
+
+test("rejects the same worker reviewing its work after the session changes", () => {
+  const e = capture();
+  e.steps[1].agent = e.steps[0].agent;
   expect(() => judge(e)).toThrow("the reviewer also implemented left");
 });
 
