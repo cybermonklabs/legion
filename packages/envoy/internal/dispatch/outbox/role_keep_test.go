@@ -147,7 +147,7 @@ type keepRecorder struct {
 	kept []keptPublish
 }
 
-func (p *keepRecorder) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *keepRecorder) WindowUntil(deadline func() time.Time) Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 

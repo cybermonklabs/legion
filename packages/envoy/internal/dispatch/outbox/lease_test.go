@@ -1036,7 +1036,7 @@ type fenceAfterFirstSend struct {
 	passed atomic.Bool
 }
 
-func (p *fenceAfterFirstSend) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *fenceAfterFirstSend) WindowUntil(deadline func() time.Time) Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -1104,7 +1104,7 @@ type reconnectedQuietly struct {
 
 func (p *reconnectedQuietly) Connected() bool { return p.connected.Load() }
 
-func (p *reconnectedQuietly) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *reconnectedQuietly) WindowUntil(deadline func() time.Time) Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 

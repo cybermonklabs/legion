@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf16"
 
-	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/publishertest"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -37,7 +37,7 @@ func capBody(t *testing.T) string {
 	return widestText(t, contracts.DispatchEventBodyMax)
 }
 
-func eventPayload(t *testing.T, received <-chan *natsgo.Msg, topic string) (contracts.Envelope, map[string]any) {
+func eventPayload(t *testing.T, received <-chan publishertest.Message, topic string) (contracts.Envelope, map[string]any) {
 	t.Helper()
 	message := testwait.Receive(t, "an event on "+topic, received)
 	var envelope contracts.Envelope
@@ -58,7 +58,7 @@ func TestRunDeliversACommentBodyAtTheEventShareThroughNATS(t *testing.T) {
 	database := storetest.Open(t)
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
 	issueTopic := "notifications.dispatch.issue.TT.T-1.comment.created"
-	received := subscribe(t, subscriber, issueTopic)
+	received := subscriber.Subscribe(t, issueTopic)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	body := capBody(t)
@@ -91,7 +91,7 @@ func TestRunDeliversTheWidestAnsweredAskThroughNATS(t *testing.T) {
 	database := storetest.Open(t)
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
 	issueTopic := "notifications.dispatch.issue.TT.T-1.ask.answered"
-	received := subscribe(t, subscriber, issueTopic)
+	received := subscriber.Subscribe(t, issueTopic)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	label := widestText(t, 1_000)
@@ -153,10 +153,10 @@ func TestRunDropsDirectCopiesToInvalidStoredSessions(t *testing.T) {
 	const followerTopic = "notifications.agent.session-follower"
 	const slashTopic = "notifications.agent.run-holds/example"
 	client, subscriber, _ := grantedNATS(t, "notifications.>", "_INBOX.>", "$JS.API.>")
-	issue := subscribe(t, subscriber, issueTopic)
-	follower := subscribe(t, subscriber, followerTopic)
-	slashFollower := subscribe(t, subscriber, slashTopic)
-	victim := subscribe(t, subscriber, "notifications.agent.*.victim")
+	issue := subscriber.Subscribe(t, issueTopic)
+	follower := subscriber.Subscribe(t, followerTopic)
+	slashFollower := subscriber.Subscribe(t, slashTopic)
+	victim := subscriber.Subscribe(t, "notifications.agent.*.victim")
 	var logged lockedBuffer
 	stop := runDeps(t, Deps{
 		Store: database, Publisher: client, Broker: broker, Listen: database.Pool.Listener,
@@ -173,7 +173,7 @@ func TestRunDropsDirectCopiesToInvalidStoredSessions(t *testing.T) {
 		}
 	}
 	waitFor(t, "the answer to settle", func() bool { return publishedAt(t, database, event.ID) != nil })
-	flushSubscriber(t, subscriber)
+	subscriber.Flush(t)
 	select {
 	case msg := <-victim:
 		t.Errorf("session victim received the answer on %s", msg.Subject)
@@ -220,7 +220,7 @@ func TestRunDropsDirectCopiesToInvalidStoredSessions(t *testing.T) {
 	}
 }
 
-func readSessionAnswer(t *testing.T, received <-chan *natsgo.Msg, topic, askID string) contracts.Envelope {
+func readSessionAnswer(t *testing.T, received <-chan publishertest.Message, topic, askID string) contracts.Envelope {
 	t.Helper()
 	envelope, payload := eventPayload(t, received, topic)
 	if envelope.Topic != topic || payload["id"] != askID {
@@ -234,7 +234,7 @@ func TestRunPublishesAStandInForAnEventNATSRefuses(t *testing.T) {
 	database := storetest.Open(t)
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
 	issueTopic := "notifications.dispatch.issue.TT.T-1.comment.created"
-	received := subscribe(t, subscriber, issueTopic)
+	received := subscriber.Subscribe(t, issueTopic)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	const commentID = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
@@ -288,7 +288,7 @@ func TestRunPublishesAStandInForAPlanNATSRefuses(t *testing.T) {
 	database := storetest.Open(t)
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
 	recordTopic := contracts.DispatchRecordSubject("TT", "T-1", "plan.recorded")
-	received := subscribe(t, subscriber, recordTopic)
+	received := subscriber.Subscribe(t, recordTopic)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	const planID = "0f6b6a0e-3c8e-4f55-9d3a-6f3e7a1b2c4d"
@@ -365,7 +365,7 @@ func TestRunStandInKeepsAnAsksSessionsWholeThroughNATS(t *testing.T) {
 	database := storetest.Open(t)
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
 	issueTopic := "notifications.dispatch.issue.TT.T-1.comment.created"
-	received := subscribe(t, subscriber, issueTopic)
+	received := subscriber.Subscribe(t, issueTopic)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	const askID = "7f3c9a2e-1b4d-4e8f-9a6c-2d5e8b1f4a70"
@@ -434,7 +434,7 @@ func TestRunStandInKeepsTheDocumentOfADocumentAsksReplyWholeThroughNATS(t *testi
 	}
 	document := seedDocument(t, database, nil, slug, alice)
 	documentTopic := "notifications.dispatch.document.TT." + slug + ".comment.created"
-	received := subscribe(t, subscriber, documentTopic)
+	received := subscriber.Subscribe(t, documentTopic)
 	const askID = "7f3c9a2e-1b4d-4e8f-9a6c-2d5e8b1f4a70"
 	const owner = "01a1e182-0be0-7786-b3f7-a997f855c04b"
 	body := strings.Repeat("a", 1_200_000)
@@ -495,8 +495,8 @@ func TestRunStandInKeepsAnAnswersNamedPartiesWholeThroughNATS(t *testing.T) {
 	}
 	controllerTopic := contracts.LegacyAgentSubject(controller)
 	unnamedTopic := contracts.LegacyAgentSubject(unnamed)
-	received := subscribe(t, subscriber, controllerTopic)
-	unaddressed := subscribe(t, subscriber, unnamedTopic)
+	received := subscriber.Subscribe(t, controllerTopic)
+	unaddressed := subscriber.Subscribe(t, unnamedTopic)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "session-asker"}, "Which region goes first?")
@@ -539,7 +539,7 @@ func TestRunStandInKeepsAnAnswersNamedPartiesWholeThroughNATS(t *testing.T) {
 		t.Fatalf("the stand-in's named_targets is %v, want the answer's %d parties whole and in order: %v",
 			payload["named_targets"], len(named), named)
 	}
-	flushSubscriber(t, subscriber)
+	subscriber.Flush(t)
 	select {
 	case message := <-unaddressed:
 		t.Fatalf("a session the answer does not name received %q", message.Data)

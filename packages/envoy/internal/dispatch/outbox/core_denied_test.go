@@ -16,8 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,32 +24,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const roleTopic = "notifications.role._.reviewer"
 
-func grantedNATS(t *testing.T, allow ...string) (*bus.Client, *natsgo.Conn, *testnats.NkeyGrant) {
+func grantedNATS(t *testing.T, allow ...string) (*envoybus.Publisher, *publishertest.Stream, *testnats.NkeyGrant) {
 	t.Helper()
-	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, allow...)
-	urls := []string{grant.URL}
-	environment := testnats.SeedOnly(seed)
-	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: environment})
-	client, err := bus.Connect(urls, bus.WithEnvironment(environment))
-	if err != nil {
-		t.Fatalf("connect as the granted user: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
-
-	subscriber, err := bus.Dial("test-subscriber", urls, environment)
-	if err != nil {
-		t.Fatalf("connect the subscriber: %v", err)
-	}
-	t.Cleanup(subscriber.Close)
-	return client, subscriber, grant
+	return publishertest.Granted(t, allow...)
 }
 
 func subscribe(t *testing.T, conn *natsgo.Conn, subject string) <-chan *natsgo.Msg {
@@ -88,8 +71,8 @@ func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "notifications.role.>", "_INBOX.>", "$JS.API.>")
-	received := subscribe(t, subscriber, roleTopic)
-	forwarded := subscribe(t, subscriber, holderSubject)
+	received := subscriber.Subscribe(t, roleTopic)
+	forwarded := subscriber.Subscribe(t, holderSubject)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	route := "role:reviewer"
@@ -119,8 +102,8 @@ func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
 	if attempts != 1 {
 		t.Fatalf("attempt_count = %d, want the one backed-off attempt", attempts)
 	}
-	flushSubscriber(t, subscriber)
-	for subject, arrived := range map[string]<-chan *natsgo.Msg{roleTopic: received, holderSubject: forwarded} {
+	subscriber.Flush(t)
+	for subject, arrived := range map[string]<-chan publishertest.Message{roleTopic: received, holderSubject: forwarded} {
 		select {
 		case message := <-arrived:
 			t.Fatalf("%s received %q through a denied forward", subject, message.Data)
@@ -153,8 +136,8 @@ func TestRunDeliversTheGrantedRoutesOfAnEventWhoseRoleForwardNATSDenies(t *testi
 	t.Parallel()
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "notifications.role.>", "notifications.agent.writer", "_INBOX.>", "$JS.API.>")
 	authorTopic := "notifications.agent.writer"
-	authorReceived := subscribe(t, subscriber, authorTopic)
-	forwarded := subscribe(t, subscriber, holderSubject)
+	authorReceived := subscriber.Subscribe(t, authorTopic)
+	forwarded := subscriber.Subscribe(t, holderSubject)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	event := seedRoutedCommentReply(t, database, broker)
@@ -174,7 +157,7 @@ func TestRunDeliversTheGrantedRoutesOfAnEventWhoseRoleForwardNATSDenies(t *testi
 			destinations, attempts, publishedAt(t, database, event.ID))
 	}
 	testwait.Receive(t, "the author's copy, its route granted", authorReceived)
-	flushSubscriber(t, subscriber)
+	subscriber.Flush(t)
 	select {
 	case message := <-forwarded:
 		t.Fatalf("the role's holder received %q through a denied forward", message.Data)
@@ -187,8 +170,8 @@ func TestTheRetryAfterAGrantDeliversOnlyTheDeniedRoute(t *testing.T) {
 	allow := []string{"notifications.dispatch.>", "notifications.agent.writer", "_INBOX.>", "$JS.API.>"}
 	client, subscriber, grant := grantedNATS(t, allow...)
 	authorTopic := "notifications.agent.writer"
-	authorReceived := subscribe(t, subscriber, authorTopic)
-	forwarded := subscribe(t, subscriber, holderSubject)
+	authorReceived := subscriber.Subscribe(t, authorTopic)
+	forwarded := subscriber.Subscribe(t, holderSubject)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	event := seedRoutedCommentReply(t, database, broker)
@@ -212,7 +195,7 @@ func TestTheRetryAfterAGrantDeliversOnlyTheDeniedRoute(t *testing.T) {
 		t.Fatalf("published_destinations = %v, want %v", destinations, want)
 	}
 	testwait.Receive(t, "the role holder's forward after the grant", forwarded)
-	flushSubscriber(t, subscriber)
+	subscriber.Flush(t)
 	if sent := len(authorReceived); sent != 1 {
 		t.Fatalf("the author route was sent %d times across the two attempts, want once", sent)
 	}
@@ -224,8 +207,8 @@ func TestTheRetryAfterAGrantDeliversOnlyTheDeniedRoute(t *testing.T) {
 func TestRunForwardsAGrantedRoleRoute(t *testing.T) {
 	t.Parallel()
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", holderSubject, "_INBOX.>", "$JS.API.>")
-	received := subscribe(t, subscriber, roleTopic)
-	forwarded := subscribe(t, subscriber, holderSubject)
+	received := subscriber.Subscribe(t, roleTopic)
+	forwarded := subscriber.Subscribe(t, holderSubject)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	route := "role:reviewer"
@@ -252,7 +235,7 @@ func TestRunForwardsAGrantedRoleRoute(t *testing.T) {
 	if item.Topic != roleTopic || item.SourceEventID == "" || !strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) {
 		t.Fatalf("the role's holder received %+v, want the event's role forward on %s", item, roleTopic)
 	}
-	flushSubscriber(t, subscriber)
+	subscriber.Flush(t)
 	select {
 	case message := <-received:
 		t.Fatalf("the role's topic carried %q, want nothing", message.Data)
@@ -266,7 +249,7 @@ func TestRunRetriesAnIssueTopicNATSDenies(t *testing.T) {
 
 	client, subscriber, _ := grantedNATS(t, "notifications.role.>", "_INBOX.>", "$JS.API.>")
 	issueTopic := "notifications.dispatch.issue.TT.T-1.message.created"
-	received := subscribe(t, subscriber, issueTopic)
+	received := subscriber.Subscribe(t, issueTopic)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
@@ -285,7 +268,7 @@ func TestRunRetriesAnIssueTopicNATSDenies(t *testing.T) {
 	waitFor(t, "the outbox's first attempt at the event settled", func() bool {
 		_, attempts := publishedDestinations(t, database, event.ID)
 		return attempts > 0 || publishedAt(t, database, event.ID) != nil ||
-			strings.Contains(logged.String(), bus.ErrUnavailable.Error())
+			strings.Contains(logged.String(), envoybus.ErrUnavailable.Error())
 	})
 	destinations, attempts := publishedDestinations(t, database, event.ID)
 	if at := publishedAt(t, database, event.ID); at != nil {
@@ -297,7 +280,7 @@ func TestRunRetriesAnIssueTopicNATSDenies(t *testing.T) {
 	if attempts != 1 {
 		t.Fatalf("attempt_count = %d, want the one backed-off attempt", attempts)
 	}
-	flushSubscriber(t, subscriber)
+	subscriber.Flush(t)
 	select {
 	case message := <-received:
 		t.Fatalf("the issue subscriber received %q through a denied publish", message.Data)
@@ -305,7 +288,7 @@ func TestRunRetriesAnIssueTopicNATSDenies(t *testing.T) {
 	}
 	lines := 0
 	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, bus.ErrUnavailable.Error()) {
+		if strings.Contains(line, envoybus.ErrUnavailable.Error()) {
 			t.Fatalf("line %q reports the denied publish as an outage", line)
 		}
 		if !strings.Contains(line, `msg="dispatch outbox: publish event"`) {
@@ -351,7 +334,7 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 		t.Fatalf("the appended event does not notify, so it has no session route and proves nothing: %#v", event)
 	}
 	registry := metrics.New()
-	hold := &holdPassingDuringAcknowledgement{Client: client, sends: 2}
+	hold := &holdPassingDuringAcknowledgement{Publisher: client, sends: 2}
 	deps := Deps{Store: database, Publisher: hold, Broker: broker,
 		PublishFailures: registry.NewCounter("envoy_dispatch_outbox_publish_failures_total",
 			"Destinations of an outbox publish attempt that did not reach NATS")}
@@ -366,7 +349,7 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 			logged.String())
 	}
 	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, bus.ErrUnavailable.Error()) {
+		if strings.Contains(line, envoybus.ErrUnavailable.Error()) {
 			t.Fatalf("line %q reports a denied publish as an outage of the bus", line)
 		}
 	}
@@ -394,7 +377,7 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 }
 
 type holdPassingDuringAcknowledgement struct {
-	*bus.Client
+	*envoybus.Publisher
 	sends   int64
 	written atomic.Int64
 	passed  atomic.Bool
@@ -407,12 +390,12 @@ func (h *holdPassingDuringAcknowledgement) Deadline() time.Time {
 	return openDeadline
 }
 
-func (h *holdPassingDuringAcknowledgement) WindowUntil(deadline func() time.Time) bus.Sender {
-	return passingWindow{Sender: h.Client.WindowUntil(deadline), hold: h}
+func (h *holdPassingDuringAcknowledgement) WindowUntil(deadline func() time.Time) Sender {
+	return passingWindow{Sender: h.Publisher.WindowUntil(deadline), hold: h}
 }
 
 type passingWindow struct {
-	bus.Sender
+	Sender
 	hold *holdPassingDuringAcknowledgement
 }
 
@@ -459,10 +442,10 @@ func TestRunCountsADeniedSubjectOncePerRefusedMessage(t *testing.T) {
 		_, firstAttempts := publishedDestinations(t, database, first.ID)
 		_, secondAttempts := publishedDestinations(t, database, second.ID)
 		return (firstAttempts > 0 && secondAttempts > 0) ||
-			strings.Contains(logged.String(), bus.ErrUnavailable.Error())
+			strings.Contains(logged.String(), envoybus.ErrUnavailable.Error())
 	})
 	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, bus.ErrUnavailable.Error()) {
+		if strings.Contains(line, envoybus.ErrUnavailable.Error()) {
 			t.Fatalf("line %q reports a denied publish as an outage of the bus", line)
 		}
 	}
@@ -502,7 +485,7 @@ func TestAPublishFailureThatEndsTheAttemptIsCountedOnce(t *testing.T) {
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "NATS is unreachable"},
 	})
 	registry := metrics.New()
-	publisher := &countingPublisher{fail: fmt.Errorf("bus: %w", bus.ErrUnavailable)}
+	publisher := &countingPublisher{fail: fmt.Errorf("bus: %w", envoybus.ErrUnavailable)}
 	deps := Deps{Store: database, Publisher: publisher,
 		PublishFailures: registry.NewCounter("envoy_dispatch_outbox_publish_failures_total",
 			"Destinations of an outbox publish attempt that did not reach NATS")}

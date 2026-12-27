@@ -10,14 +10,14 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -274,19 +274,15 @@ func seedNamedComment(t *testing.T) (*store.Store, namedComment) {
 }
 
 type storedCopyRig struct {
-	client *bus.Client
+	client *envoybus.Publisher
 	reader *natsgo.Conn
 }
 
 func newStoredCopyRig(t *testing.T) storedCopyRig {
 	t.Helper()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url})
-	if err != nil {
-		t.Fatalf("connect the outbox's client: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client := publishertest.Connect(t, []string{url}, nil, envoybus.PublisherClocks{})
 	return storedCopyRig{client: client, reader: testnats.Connect(t, url)}
 }
 
@@ -320,7 +316,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 				t.Fatalf("plant the fallback row of %s: %v", form, err)
 			}
 		}
-		stop := runOutbox(t, database, rig.client, broker)
+		stop := runOn(t, New(windowed(Deps{Store: database, Publisher: rig.client, Broker: broker, Listen: database.Pool.Listener, Roles: rig.client.RoleReads(0, 0)})))
 		defer stop()
 		waitFor(t, "the fallback pass to settle every row", func() bool {
 			var settled int
@@ -336,7 +332,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 			}
 			var want []string
 			if old {
-				want = []string{bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", eventOf[form]), sessionForms[0])}
+				want = []string{envoybus.ForwardMsgID(fmt.Sprintf("dispatch-%d", eventOf[form]), sessionForms[0])}
 			}
 			if got := storedMsgIDs(t, rig.reader, form); !slices.Equal(got, want) {
 				t.Errorf("the stream holds the fallback copy of %s under %q, want %q", form, got, want)
@@ -365,12 +361,12 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		if owed := owedKeys(batch[1], nil, nil); !slices.Equal(owed, sessionForms[:1]) {
 			t.Errorf("an event bound for %s owes %q, want the old form %q", sessionForms[1], owed, sessionForms[0])
 		}
-		sendChains(testwait.Context(t), Deps{}, unfenced{}, uuid.Nil, busWindow{rig.client.WindowUntil(nil)}, chains, func(string) {})
+		sendChains(testwait.Context(t), Deps{}, unfenced{}, uuid.Nil, rig.client.WindowUntil(nil), chains, func(string) {})
 		for index, form := range sessionForms {
 			if send := batch[index].sends[0]; send.state != reached {
 				t.Fatalf("the send to %s came to %v (%v), want it reached", form, send.state, send.err)
 			}
-			want := []string{bus.ForwardMsgID(batch[index].item.DedupeKey, sessionForms[0])}
+			want := []string{envoybus.ForwardMsgID(batch[index].item.DedupeKey, sessionForms[0])}
 			if got := storedMsgIDs(t, rig.reader, form); !slices.Equal(got, want) {
 				t.Errorf("the stream holds the batch's copy to %s under %q, want %q", form, got, want)
 			}
@@ -388,7 +384,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 			t.Fatalf("open the project's follower stream: %v", err)
 		}
 		follower, err := js.SubscribeSync(contracts.DispatchIssueTopicPrefix+"TT.>",
-			natsgo.BindStream(bus.Stream), natsgo.Durable("project-form-follower"),
+			natsgo.BindStream(publishertest.StreamName), natsgo.Durable("project-form-follower"),
 			natsgo.DeliverNew(), natsgo.ManualAck(), natsgo.AckExplicit())
 		if err != nil {
 			t.Fatalf("subscribe to the project's stored issues: %v", err)
@@ -402,12 +398,12 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 			IssueKey: new("TT-1"), Type: "message.created", Actor: alice,
 			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("TT-1"), Body: "To the issue's followers."},
 		})
-		stop := runOutbox(t, database, rig.client, broker)
+		stop := runOn(t, New(windowed(Deps{Store: database, Publisher: rig.client, Broker: broker, Listen: database.Pool.Listener, Roles: rig.client.RoleReads(0, 0)})))
 		defer stop()
 		waitFor(t, "the issue's event published", func() bool { return publishedAt(t, database, event.ID) != nil })
 		key := fmt.Sprintf("dispatch-%d", event.ID)
 		for _, subject := range []string{contracts.DispatchIssueSubject("TT", "TT-1", event.Type)} {
-			if got, want := storedMsgIDs(t, rig.reader, subject), []string{bus.ForwardMsgID(key, subject)}; !slices.Equal(got, want) {
+			if got, want := storedMsgIDs(t, rig.reader, subject), []string{envoybus.ForwardMsgID(key, subject)}; !slices.Equal(got, want) {
 				t.Errorf("the stream holds the issue's copy on %s under %q, want %q", subject, got, want)
 			}
 		}
@@ -441,7 +437,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		`, event.ID, old); err != nil {
 			t.Fatalf("record the old-form copy reached alone: %v", err)
 		}
-		stop := runOutbox(t, database, rig.client, broker)
+		stop := runOn(t, New(windowed(Deps{Store: database, Publisher: rig.client, Broker: broker, Listen: database.Pool.Listener, Roles: rig.client.RoleReads(0, 0)})))
 		defer stop()
 		waitFor(t, "the issue's event published", func() bool { return publishedAt(t, database, event.ID) != nil })
 		if reached, _ := publishedDestinations(t, database, event.ID); !slices.Equal(reached, []string{old, project}) {
@@ -450,7 +446,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		if got := storedMsgIDs(t, rig.reader, old); len(got) != 0 {
 			t.Errorf("the stream holds %d copies on %s, which was reached before, want none", len(got), old)
 		}
-		if got, want := storedMsgIDs(t, rig.reader, project), []string{bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", event.ID), project)}; !slices.Equal(got, want) {
+		if got, want := storedMsgIDs(t, rig.reader, project), []string{envoybus.ForwardMsgID(fmt.Sprintf("dispatch-%d", event.ID), project)}; !slices.Equal(got, want) {
 			t.Errorf("the stream holds the project-form copy under %q, want %q", got, want)
 		}
 	})

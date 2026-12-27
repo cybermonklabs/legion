@@ -15,7 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -612,7 +612,7 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 		},
 		{
 			name:       "an unavailable connection releases the event",
-			failTopics: map[string]error{authorTopic: fmt.Errorf("bus: %w", bus.ErrUnavailable)},
+			failTopics: map[string]error{authorTopic: fmt.Errorf("bus: %w", envoybus.ErrUnavailable)},
 			state:      released,
 			reached:    []string{projectTopic, roleTopic},
 		},
@@ -1095,7 +1095,7 @@ type failingPublisher struct {
 	failures int
 }
 
-func (p *failingPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p *failingPublisher) WindowUntil(func() time.Time) Sender { return p }
 
 func (p *failingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	p.mu.Lock()
@@ -1248,7 +1248,7 @@ func TestAFallbackCopyNATSDeniesIsRetriedPastTheDeadLetterThresholdUntilItIsPubl
 
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
-	publisher := &failingPublisher{topic: sessionTopic, answer: bus.ErrPublishDenied}
+	publisher := &failingPublisher{topic: sessionTopic, answer: envoybus.ErrPublishDenied}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
 	commentID := seedHeldFallbackCopy(ctx, t, deps)
 	pass := func() {
@@ -1342,7 +1342,7 @@ func TestAFallbackCopyOutlivesANATSOutageLongerThanTheDeadLetterThreshold(t *tes
 
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
-	publisher := &failingPublisher{topic: sessionTopic, answer: bus.ErrUnavailable}
+	publisher := &failingPublisher{topic: sessionTopic, answer: envoybus.ErrUnavailable}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
 	commentID := seedHeldFallbackCopy(ctx, t, deps)
 	pass := func() {
@@ -1403,7 +1403,7 @@ type takeoverPublisher struct {
 	takeOver func()
 }
 
-func (p *takeoverPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p *takeoverPublisher) WindowUntil(func() time.Time) Sender { return p }
 
 func (p *takeoverPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	if item.Topic != p.topic {
@@ -1421,8 +1421,8 @@ func TestAFallbackPassWritesNothingToARowClaimedSinceItsClaim(t *testing.T) {
 		answer error
 	}{
 		{name: "the copy is published", answer: nil},
-		{name: "the copy is denied", answer: fmt.Errorf("publish %s: %w", sessionTopic, bus.ErrPublishDenied)},
-		{name: "NATS is unreachable", answer: fmt.Errorf("publish %s: %w", sessionTopic, bus.ErrUnavailable)},
+		{name: "the copy is denied", answer: fmt.Errorf("publish %s: %w", sessionTopic, envoybus.ErrPublishDenied)},
+		{name: "NATS is unreachable", answer: fmt.Errorf("publish %s: %w", sessionTopic, envoybus.ErrUnavailable)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := poolguard.WithTransactionTracking(context.Background())

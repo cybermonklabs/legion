@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -199,7 +199,7 @@ func (p *answeringTopics) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(p.Publish(item))
 }
 
-func (p *answeringTopics) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *answeringTopics) WindowUntil(deadline func() time.Time) Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -235,8 +235,8 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	})
 
 	publisher := &answeringTopics{answers: map[string]error{
-		contracts.DispatchIssueSubject("TT", "T-1", "message.created"): fmt.Errorf("bus: %w", bus.ErrUnavailable),
-		contracts.LegacyAgentSubject("writer"):                         fmt.Errorf("bus: %w", bus.ErrPublishDenied),
+		contracts.DispatchIssueSubject("TT", "T-1", "message.created"): fmt.Errorf("bus: %w", envoybus.ErrUnavailable),
+		contracts.LegacyAgentSubject("writer"):                         fmt.Errorf("bus: %w", envoybus.ErrPublishDenied),
 	}}
 	deps := Deps{Store: database, Publisher: publisher}
 	holder := holding(t, deps).instance
@@ -250,7 +250,7 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	}
 	reached := []string{contracts.DispatchIssueSubject("TT", "T-2", denied.Type)}
 	attempts, failure, destinations := eventState(t, database, denied.ID)
-	if attempts != 1 || failure == nil || !strings.Contains(*failure, bus.ErrPublishDenied.Error()) || !slices.Equal(destinations, reached) {
+	if attempts != 1 || failure == nil || !strings.Contains(*failure, envoybus.ErrPublishDenied.Error()) || !slices.Equal(destinations, reached) {
 		t.Fatalf("event %d has attempt_count %d, publish_error %s and published_destinations %v, want the one attempt its denial counts, naming the denial, with %v reached",
 			denied.ID, attempts, publishFailure(failure), destinations, reached)
 	}

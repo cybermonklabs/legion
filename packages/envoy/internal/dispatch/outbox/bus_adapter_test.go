@@ -24,7 +24,9 @@ func windowed(deps Deps) Deps {
 	switch p := deps.Publisher.(type) {
 	case interface{ WindowUntil(func() time.Time) Sender }:
 		deps.WindowUntil = p.WindowUntil
-	case interface{ WindowUntil(func() time.Time) *envoybus.PublishWindow }:
+	case interface {
+		WindowUntil(func() time.Time) *envoybus.PublishWindow
+	}:
 		deps.WindowUntil = func(deadline func() time.Time) Sender { return p.WindowUntil(deadline) }
 	case busWindows:
 		deps.WindowUntil = func(deadline func() time.Time) Sender { return busWindow{p.WindowUntil(deadline)} }

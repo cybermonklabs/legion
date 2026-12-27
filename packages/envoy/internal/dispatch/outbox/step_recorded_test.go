@@ -16,9 +16,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -120,7 +117,7 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
-	client, _, _ := grantedNATS(t, "notifications.>", "_INBOX.>", "$JS.API.>", "$JS.ACK.>")
+	client, stream, _ := grantedNATS(t, "notifications.>", "_INBOX.>", "$JS.API.>", "$JS.ACK.>")
 	broker := events.NewBroker()
 	route := "role:tester"
 	seedIssue(t, database, recordIssueKey, &route)
@@ -149,30 +146,8 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 		}
 	}
 
-	js := client.JS()
-	issueConsumer, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
-		Durable: "record-issue", FilterSubject: "notifications.dispatch.issue.>", AckPolicy: natsgo.AckExplicitPolicy,
-	})
-	if err != nil {
-		t.Fatalf("create the issue consumer: %v", err)
-	}
-	if issueConsumer.NumPending != 0 {
-		t.Fatalf("the issue subjects hold %d messages, want none: a record goes out on its record subject alone", issueConsumer.NumPending)
-	}
-	if _, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
-		Durable: "record-family", FilterSubject: "notifications.dispatch.record.>", AckPolicy: natsgo.AckExplicitPolicy,
-	}); err != nil {
-		t.Fatalf("create the record consumer: %v", err)
-	}
-	sub, err := js.PullSubscribe("notifications.dispatch.record.>", "record-family", natsgo.Bind(bus.Stream, "record-family"))
-	if err != nil {
-		t.Fatalf("bind to the record consumer: %v", err)
-	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	messages, err := sub.Fetch(len(recorded), natsgo.Context(ctx))
-	if err != nil || len(messages) != len(recorded) {
-		t.Fatalf("fetched %d record messages, want %d: %v", len(messages), len(recorded), err)
-	}
+	stream.FetchDurable(t, ctx, "record-issue", "notifications.dispatch.issue.>", 0)
+	messages := stream.FetchDurable(t, ctx, "record-family", "notifications.dispatch.record.>", len(recorded))
 	captured := map[string][]json.RawMessage{}
 	for index, message := range messages {
 		row := recorded[index]

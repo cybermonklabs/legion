@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,10 +30,10 @@ const StreamName = bus.Stream
 
 var ErrNoStreamID = bus.ErrNoStreamID
 
-// ProvisionStream provisions the notification stream on urls with s.
-func ProvisionStream(t testing.TB, urls []string, s testnatsstream.Settings) {
+// ProvisionStream provisions the notification stream on urls with s and returns its subjects.
+func ProvisionStream(t testing.TB, urls []string, s testnatsstream.Settings) []string {
 	t.Helper()
-	bustest.ProvisionStream(t, urls, s)
+	return bustest.ProvisionStream(t, urls, s).Subjects
 }
 
 // Connect opens a public publisher on urls and waits until it is connected.
@@ -48,13 +49,6 @@ func Connect(t testing.TB, urls []string, env func(string) (string, bool), clock
 	t.Cleanup(publisher.Close)
 	testwait.Eventually(t, "the publisher connection", publisher.Connected)
 	return publisher
-}
-
-// ConnectPromptReconnect opens a public publisher on urls whose reconnect wait is short for tests
-// that cut and restore a proxy.
-func ConnectPromptReconnect(t testing.TB, urls []string, clocks envoybus.PublisherClocks) *envoybus.Publisher {
-	t.Helper()
-	return Connect(t, urls, nil, clocks)
 }
 
 // MarkFixture marks conn as a test fixture connection so registries may create copied buckets on it.
@@ -104,9 +98,12 @@ type RoleReads struct {
 }
 
 // RoleReadsAt returns role-claim reads on publisher's connection judged by live, horizon and now.
-func RoleReadsAt(t testing.TB, publisher *envoybus.Publisher, live, horizon time.Duration, now func() time.Time) *RoleReads {
-	t.Helper()
-	return &RoleReads{reader: roles.NewBuckets(requireClient(t, publisher), roles.Windows{Live: live, Horizon: horizon, Now: now})}
+func RoleReadsAt(publisher *envoybus.Publisher, live, horizon time.Duration, now func() time.Time) *RoleReads {
+	client := clientWithin(reflect.ValueOf(publisher))
+	if client == nil {
+		panic("publishertest: publisher holds no bus client")
+	}
+	return &RoleReads{reader: roles.NewBuckets(client, roles.Windows{Live: live, Horizon: horizon, Now: now})}
 }
 
 // Resolve reads the role claim and its holder state.
@@ -196,6 +193,13 @@ func OpenStream(t testing.TB, urls []string, env func(string) (string, bool)) *S
 		t.Cleanup(sub.Close)
 	}
 	return &Stream{client: client, subscriber: sub}
+}
+
+// StreamOf returns stream and bucket test behaviours on publisher's existing connection without
+// exposing the private client or closing it.
+func StreamOf(t testing.TB, publisher *envoybus.Publisher) *Stream {
+	t.Helper()
+	return &Stream{client: requireClient(t, publisher)}
 }
 
 // Granted starts an NKey-granted NATS server, provisions the notification stream and returns a
@@ -383,12 +387,79 @@ func (s *Stream) Fill(t *testing.T) {
 	bustest.FillStream(t, s.client)
 }
 
+// PublishStoredAs stores item on subject under msgID.
+func (s *Stream) PublishStoredAs(t testing.TB, ctx context.Context, subject string, item contracts.Envelope, msgID string) {
+	t.Helper()
+	if err := s.client.PublishStoredAs(ctx, subject, item, msgID); err != nil {
+		t.Fatalf("publishertest: store %s under %q: %v", subject, msgID, err)
+	}
+}
+
 // Purge deletes all messages in the notification stream.
 func (s *Stream) Purge(t testing.TB) {
 	t.Helper()
 	if err := s.client.JS().PurgeStream(bus.Stream); err != nil {
 		t.Fatalf("publishertest: purge stream: %v", err)
 	}
+}
+
+// StreamMsgCount returns the message count of stream name.
+func (s *Stream) StreamMsgCount(t testing.TB, name string) uint64 {
+	t.Helper()
+	info, err := s.client.JS().StreamInfo(name)
+	if err != nil {
+		t.Fatalf("publishertest: read stream %s: %v", name, err)
+	}
+	return info.State.Msgs
+}
+
+// IsKeptRoleSubject reports whether subject is on a role's kept lane.
+func IsKeptRoleSubject(subject string) bool {
+	return strings.HasPrefix(subject, bus.KeptRoleSubjectPrefix)
+}
+
+// StreamMessages reads every message in the notification stream on conn in stream order.
+func StreamMessages(t testing.TB, conn *natsgo.Conn) []*natsgo.RawStreamMsg {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("publishertest: open JetStream: %v", err)
+	}
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("publishertest: read stream: %v", err)
+	}
+	if info.State.Msgs == 0 {
+		return nil
+	}
+	sub, err := js.SubscribeSync(">", natsgo.BindStream(bus.Stream), natsgo.OrderedConsumer(), natsgo.StartSequence(info.State.FirstSeq))
+	if err != nil {
+		t.Fatalf("publishertest: subscribe to stream snapshot: %v", err)
+	}
+	defer func() {
+		if err := sub.Unsubscribe(); err != nil {
+			t.Errorf("publishertest: unsubscribe stream snapshot: %v", err)
+		}
+	}()
+	ctx := testwait.Context(t)
+	messages := make([]*natsgo.RawStreamMsg, 0, info.State.Msgs)
+	for sequence := info.State.FirstSeq; sequence <= info.State.LastSeq; sequence++ {
+		msg, err := sub.NextMsgWithContext(ctx)
+		if err != nil {
+			t.Fatalf("publishertest: read stream message %d: %v", sequence, err)
+		}
+		meta, err := msg.Metadata()
+		if err != nil {
+			t.Fatalf("publishertest: read metadata for message %d: %v", sequence, err)
+		}
+		if meta.Sequence.Stream != sequence {
+			t.Fatalf("publishertest: stream sequence = %d, want %d", meta.Sequence.Stream, sequence)
+		}
+		messages = append(messages, &natsgo.RawStreamMsg{
+			Subject: msg.Subject, Sequence: sequence, Header: msg.Header, Data: msg.Data, Time: meta.Timestamp,
+		})
+	}
+	return messages
 }
 
 // PurgeBefore purges messages below seq from the notification stream.

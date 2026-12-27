@@ -17,8 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -64,7 +64,7 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 	const body = "A new build's mention while an old publisher holds the outbox."
 
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	reader := testnats.Connect(t, url)
 	t.Cleanup(reader.Close)
 	js, err := reader.JetStream(testnats.MaxWait(t))
@@ -102,11 +102,7 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 		}
 	})
 
-	publisher, err := bus.Connect([]string{url})
-	if err != nil {
-		t.Fatalf("connect the new publisher: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, publisher) })
+	publisher := publishertest.Connect(t, []string{url}, nil, envoybus.PublisherClocks{})
 	deps := rig.deps(t)
 	deps.Publisher = publisher
 	newOutbox := New(windowed(deps))
@@ -209,8 +205,8 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 			t.Fatal("the one-copy oracle accepted the different-key control")
 		}
 		wantIDs := []string{
-			bus.ForwardMsgID(contracts.AgentSendDedupeKey(session, oldKey), contracts.LegacyAgentSubject(session)),
-			bus.ForwardMsgID(contracts.AgentSendDedupeKey(session, wrong), contracts.LegacyAgentSubject(session)),
+			envoybus.ForwardMsgID(contracts.AgentSendDedupeKey(session, oldKey), contracts.LegacyAgentSubject(session)),
+			envoybus.ForwardMsgID(contracts.AgentSendDedupeKey(session, wrong), contracts.LegacyAgentSubject(session)),
 		}
 		if len(sends) != 2 || sends[0].key != oldKey || sends[0].answered != sendStored ||
 			sends[1].key != wrong || sends[1].answered != sendStored || !slices.Equal(ids, wantIDs) {
@@ -320,7 +316,7 @@ func oldHoldListener(t *testing.T, listener *standInListener, js natsgo.JetStrea
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		key := bus.ForwardMsgID(item.DedupeKey, item.Topic)
+		key := envoybus.ForwardMsgID(item.DedupeKey, item.Topic)
 		ack, err := js.Publish(item.Topic, data, natsgo.MsgId(key), natsgo.Context(r.Context()))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
@@ -342,7 +338,7 @@ func oldHoldListener(t *testing.T, listener *standInListener, js natsgo.JetStrea
 }
 
 func oldHoldOneCopy(sends []standInSend, ids []string, session, oldKey string) error {
-	wantID := bus.ForwardMsgID(contracts.AgentSendDedupeKey(session, oldKey), contracts.LegacyAgentSubject(session))
+	wantID := envoybus.ForwardMsgID(contracts.AgentSendDedupeKey(session, oldKey), contracts.LegacyAgentSubject(session))
 	if len(sends) != 2 || sends[0].session != session || sends[1].session != session ||
 		sends[0].key != oldKey || sends[1].key != oldKey ||
 		sends[0].answered != sendStored || sends[1].answered != sendDuplicate ||

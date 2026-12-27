@@ -384,7 +384,7 @@ type answeredOnce struct {
 	answered chan struct{}
 }
 
-func (p *answeredOnce) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p *answeredOnce) WindowUntil(func() time.Time) Sender { return p }
 
 func (p *answeredOnce) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no publish (to %q)", item.Topic))
@@ -395,7 +395,7 @@ func (p *answeredOnce) Probe(time.Duration) error {
 		close(p.answered)
 		return nil
 	}
-	return fmt.Errorf("test connection: %w: the flush probe got no answer", bus.ErrUnavailable)
+	return fmt.Errorf("test connection: %w: the flush probe got no answer", envoybus.ErrUnavailable)
 }
 
 func TestAnExpiryPassThatReturnsAfterAnAnsweredProbeIsProbedAgain(t *testing.T) {

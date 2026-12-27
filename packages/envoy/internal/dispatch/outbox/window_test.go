@@ -13,6 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -36,7 +37,7 @@ type heldPublisher struct {
 	again    []string
 }
 
-func (p *heldPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *heldPublisher) WindowUntil(deadline func() time.Time) Sender {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.windows++
@@ -47,7 +48,7 @@ func (p *heldPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return p.send(0, item)
 }
 
-func (p *heldPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *heldPublisher) ForwardToSession(_ string, item contracts.Envelope, _ envoybus.ForwardOptions) <-chan error {
 	return p.send(0, item)
 }
 
@@ -79,7 +80,7 @@ func (w heldWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	return w.publisher.send(w.window, item)
 }
 
-func (w heldWindow) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (w heldWindow) ForwardToSession(_ string, item contracts.Envelope, _ envoybus.ForwardOptions) <-chan error {
 	return w.publisher.send(w.window, item)
 }
 

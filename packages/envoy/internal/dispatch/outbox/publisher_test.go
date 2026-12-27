@@ -20,7 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -41,8 +41,8 @@ func answered(err error) <-chan error {
 
 type publishOnly struct{}
 
-func (publishOnly) Request(subject string, _ contracts.Envelope, _ bus.RequestOptions) <-chan error {
-	return answered(fmt.Errorf("test publisher serves no Request (to %q)", subject))
+func (publishOnly) ForwardToSession(session string, _ contracts.Envelope, _ envoybus.ForwardOptions) <-chan error {
+	return answered(fmt.Errorf("test publisher serves no forward (to %q)", session))
 }
 
 func (publishOnly) PublishStoredAsync(subject string, _ contracts.Envelope, _ string) <-chan error {
@@ -56,7 +56,7 @@ func (publishOnly) Connected() bool { return true }
 func (publishOnly) ConnectionChanged() <-chan struct{} { return nil }
 
 type deadlineWindow struct {
-	bus.Sender
+	Sender
 	deadline func() time.Time
 }
 
@@ -68,21 +68,21 @@ func defaultHoldClock() clock.Clock { return (&Outbox{}).holdTime() }
 
 func (w deadlineWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	if w.passed() {
-		return answered(fmt.Errorf("test window: %w", bus.ErrWindowDeadline))
+		return answered(fmt.Errorf("test window: %w", envoybus.ErrWindowDeadline))
 	}
 	return w.Sender.PublishAsync(item)
 }
 
-func (w deadlineWindow) Request(subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan error {
+func (w deadlineWindow) ForwardToSession(session string, item contracts.Envelope, opts envoybus.ForwardOptions) <-chan error {
 	if w.passed() {
-		return answered(fmt.Errorf("test window: %w", bus.ErrWindowDeadline))
+		return answered(fmt.Errorf("test window: %w", envoybus.ErrWindowDeadline))
 	}
-	return w.Sender.Request(subject, item, opts)
+	return w.Sender.ForwardToSession(session, item, opts)
 }
 
 func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
 	if w.passed() {
-		return answered(fmt.Errorf("test window: %w", bus.ErrWindowDeadline))
+		return answered(fmt.Errorf("test window: %w", envoybus.ErrWindowDeadline))
 	}
 	return w.Sender.PublishStoredAsync(subject, item, msgID)
 }
@@ -157,7 +157,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 		if err != nil {
 			return err
 		}
-		if err := answerErr; err != nil && !errors.Is(err, bus.ErrRefused) {
+		if err := answerErr; err != nil && !errors.Is(err, envoybus.ErrPublicationRefused) {
 			failures = append(failures, fmt.Errorf("%s %q: %w", dest.label, dest.id, err))
 		}
 	}
@@ -216,20 +216,20 @@ func (p *recordingPublisher) Publish(item contracts.Envelope) error {
 	return nil
 }
 
-func (p *recordingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *recordingPublisher) WindowUntil(deadline func() time.Time) Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
 func (p *recordingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
-	if !bus.StreamCaptures(item.Topic) {
-		return answered(fmt.Errorf("%w: %q", bus.ErrNotCaptured, item.Topic))
+	if !envoybus.StreamCaptures(item.Topic) {
+		return answered(fmt.Errorf("%w: %q", envoybus.ErrNotCaptured, item.Topic))
 	}
 	return answered(p.Publish(item))
 }
 
-func (p *recordingPublisher) Request(subject string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
-	if subject != contracts.LegacyAgentSubject(roleHolder) || !strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) {
-		return answered(fmt.Errorf("a Request to %q with dedupe key %q is no role forward to %s", subject, item.DedupeKey, roleHolder))
+func (p *recordingPublisher) ForwardToSession(session string, item contracts.Envelope, _ envoybus.ForwardOptions) <-chan error {
+	if session != roleHolder || !strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) {
+		return answered(fmt.Errorf("a forward to %q with dedupe key %q is no role forward to %s", session, item.DedupeKey, roleHolder))
 	}
 	return answered(p.Publish(item))
 }
@@ -261,7 +261,7 @@ func (p *blockingFailPublisher) Publish(contracts.Envelope) error {
 	return errors.New("publisher unavailable")
 }
 
-func (p *blockingFailPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *blockingFailPublisher) WindowUntil(deadline func() time.Time) Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -269,7 +269,7 @@ func (p *blockingFailPublisher) PublishAsync(item contracts.Envelope) <-chan err
 	return answered(p.Publish(item))
 }
 
-func (p *blockingFailPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *blockingFailPublisher) ForwardToSession(_ string, item contracts.Envelope, _ envoybus.ForwardOptions) <-chan error {
 	return answered(p.Publish(item))
 }
 
