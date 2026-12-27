@@ -1,10 +1,13 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -92,6 +95,39 @@ func TestALongLivedPluginReadsTheTreeAgain(t *testing.T) {
 	}
 }
 
+// The plug-in reads the sources, asks the go command for its settings a second time, and then takes the time
+// of each file. This go command changes a source just before it answers that second question.
+func TestAnEditDuringTheAnalysisIsSeenByTheNextRequest(t *testing.T) {
+	h := newHost(t)
+	goes, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(h.root, "shape", "shape.go")
+	data, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	h.write("edited.txt", strings.Replace(string(data), "return s.Side * s.Side", "return s.Side * s.Side * 1", 1))
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = env ] && ! mkdir '%[1]s/first' 2>/dev/null && mkdir '%[1]s/second' 2>/dev/null; then cat '%[2]s' > '%[3]s'; fi\nexec '%[4]s' \"$@\"\n",
+		dir, filepath.Join(h.root, "edited.txt"), source, goes)
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.env = []string{"PATH=" + dir + ":" + os.Getenv("PATH")}
+	c := h.start()
+	const asker = "example.com/project"
+	area := own(kindCode, "example.com/project/shape.(Square).Area")
+	before, _ := c.ask(asker, area)
+	if now, err := os.ReadFile(source); err != nil || string(now) == string(data) {
+		t.Fatalf("the source was not edited during the analysis: %v", err)
+	}
+	if after, _ := c.ask(asker, area); after[0] == before[0] {
+		t.Errorf("the answer after the edit is still %s", after[0])
+	}
+}
+
 // The marks are of the sources that the rewriter read, and the answers of those that the analysis read.
 func TestAnEditWhileTheBinaryIsBuiltLeavesNoCompleteRecord(t *testing.T) {
 	h := newHost(t)
@@ -172,5 +208,54 @@ func TestAPathThroughALinkNamesTheFileThatWasRead(t *testing.T) {
 	h.write("far/said.txt", "two")
 	if ran := h.settle(); ran["TestThroughALink"] == "" {
 		t.Errorf("the file that the test read changed, and only %v ran", ran)
+	}
+}
+
+// The answer for the names of a repository's files rests on what git reads them from, so whatever changes
+// the answer changes one of those files.
+func TestTheNamesOfARepositoryRestOnWhatGitReads(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("there is no git here")
+	}
+	root := project(t)
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if none := names(t.Context(), root); none.Complete == true {
+		t.Errorf("outside a repository the answer is complete: %v", none)
+	}
+	git("init", "-q")
+	git("add", ".")
+	behind := func(answer full) (contents string) {
+		t.Helper()
+		if answer.Complete != true {
+			t.Fatalf("in a repository the answer is not complete: %v", answer)
+		}
+		for _, q := range answer.RestsOn {
+			if q.kind == "file" {
+				data, _ := os.ReadFile(q.of)
+				contents += fmt.Sprintf("%s %x\n", q.of, sha256.Sum256(data))
+			}
+		}
+		return contents
+	}
+	before := names(t.Context(), root)
+	was := behind(before)
+	if again := names(t.Context(), root); again.Answer != before.Answer || behind(again) != was {
+		t.Errorf("with no edit the answer is %v and then %v", before, again)
+	}
+	if err := os.WriteFile(filepath.Join(root, "new.h"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "new.h")
+	after := names(t.Context(), root)
+	if after.Answer == before.Answer {
+		t.Error("a new file of the repository does not change the answer")
+	}
+	if behind(after) == was {
+		t.Error("the answer changed, and no file that it rests on did")
 	}
 }
