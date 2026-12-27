@@ -650,9 +650,9 @@ func (o *Outbox) nextIntentPass(ctx context.Context, failed bool) intentPassDue 
 // and whose sender is gone has lapsed by the next.
 const adoptEvery = model.DeliveryClaimLapse
 
-// adoptRetry is when an adoption that failed runs again. A pass whose adoption fails relays
-// nothing, so the retry leaves room for a pass that only relays (nextIntentPass, after
-// retry.BaseDelay): an adoption that keeps failing holds up no send.
+// adoptRetry is how long after an adoption failed the next one runs. A pass whose adoption fails
+// relays nothing, so the wait counts from the end of that pass, however long the failure took, and
+// leaves room for one that only relays (nextIntentPass, after retry.BaseDelay).
 const adoptRetry = 2 * retry.BaseDelay
 
 // adoption is what the adoption of one pass did: how many attempts it took, and whether it failed.
@@ -716,7 +716,7 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 			case adopted.took > 0:
 				adoptAt = time.Time{}
 			case adopted.failed:
-				adoptAt = now.Add(adoptRetry)
+				adoptAt = o.clock.Now().Add(adoptRetry)
 			}
 			due = full || adopted.took > 0
 			stopTimer()

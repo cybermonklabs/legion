@@ -3,10 +3,13 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -444,9 +447,24 @@ func TestSteadyWakesDoNotPutOffTheAdoption(t *testing.T) {
 	}
 }
 
+// slowAdoptionRead is a statementTracer under which each adoption's read takes took of timers.
+type slowAdoptionRead struct {
+	statementTracer
+	timers *clocktest.Fake
+	took   time.Duration
+}
+
+func (s *slowAdoptionRead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, adoptionRead) {
+		s.timers.StepWall(s.took)
+	}
+	return s.statementTracer.TraceQueryStart(ctx, conn, data)
+}
+
 // TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend: a pass whose adoption fails relays nothing. So
-// while the adoption keeps failing, passes between its tries still send what is due, and once it
-// can work again the old attempt waits for adoptRetry and not for adoptEvery.
+// while the adoption keeps failing, passes between its tries still send what is due, also when each
+// failure takes longer than adoptRetry, as one that ends at a statement timeout does. Once it can
+// work again, the old attempt waits for adoptRetry and not for adoptEvery.
 func TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend(t *testing.T) {
 	t.Parallel()
 	const oldSession, newSession = "s-old-after-failure", "s-new-beside-failure"
@@ -454,14 +472,6 @@ func TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend(t *testing.T) {
 	rig := newRelayRig(t, listener)
 	old := seedMessageAttempt(t, rig.database, oldSession, 2*model.DeliveryClaimLapse)
 	due := seedMessageAttempt(t, rig.database, newSession, 2*model.DeliveryClaimLapse)
-	if _, err := rig.database.Pool.Exec(t.Context(), `
-		insert into delivery_intents (
-			post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, next_attempt_at
-		)
-		values ('message', $1, $2, 1, $3, 'direct', 'steer', $4, now())
-	`, due, "session:"+newSession, newSession, due+":steer"); err != nil {
-		t.Fatalf("seed the intent that is due: %v", err)
-	}
 
 	// The adoption's read names artifacts, and the relay of a message does not.
 	rename := func(from, to string) {
@@ -473,16 +483,36 @@ func TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend(t *testing.T) {
 	rename("artifacts", "artifacts_away")
 
 	timers := clocktest.New(time.Time{})
-	tracer := &statementTracer{}
 	deps := rig.deps(t)
-	deps.IntentStore = tracedStore(t, rig.database, tracer)
+	deps.IntentStore = tracedStore(t, rig.database, &slowAdoptionRead{timers: timers, took: 30 * time.Second})
 	outbox := New(deps)
 	outbox.clock = timers
+	failed := make(chan struct{})
+	var once sync.Once
+	outbox.afterIntentPassArmed = func(time.Duration) { once.Do(func() { close(failed) }) }
+	atRest := restReading(t, outbox)
 	t.Cleanup(runOn(t, outbox))
-	waitFor(t, "the first pass's adoption to fail", func() bool { return len(tracer.matching(adoptionRead)) > 0 })
+	waitFor(t, "the first pass, whose adoption fails, to end", func() bool {
+		select {
+		case <-failed:
+			return true
+		default:
+			return false
+		}
+	})
 
+	atRest("the holder resting, whose start wakes the pass no more")
+
+	// The insert's notice wakes one pass, a retry.BaseDelay after the failure.
 	timers.StepWall(retry.BaseDelay)
-	outbox.signalIntents()
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into delivery_intents (
+			post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, next_attempt_at
+		)
+		values ('message', $1, $2, 1, $3, 'direct', 'steer', $4, now())
+	`, due, "session:"+newSession, newSession, due+":steer"); err != nil {
+		t.Fatalf("seed the intent that is due: %v", err)
+	}
 	waitFor(t, "the due intent to be sent while the adoption fails", func() bool {
 		return len(listener.sendsUnder(due+":steer")) == 1
 	})
