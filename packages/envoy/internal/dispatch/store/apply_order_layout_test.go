@@ -765,8 +765,13 @@ func (c *applyLayoutCatalog) assess(changed map[string]bool) (uses []applyLayout
 			continue
 		}
 		owner := c.signature(id)
-		declared := append([]uint32{applyLayoutOID(p, "prorettype")}, applyLayoutIDs(p["proargtypes"])...)
-		declared = append(declared, applyLayoutIDs(p["proallargtypes"])...)
+		review, reviewed := applyLayoutReviews[owner]
+		declared := append([]uint32{applyLayoutOID(p, "prorettype")}, applyLayoutIDs(p["proallargtypes"])...)
+		for position, typeID := range applyLayoutIDs(p["proargtypes"]) {
+			if !c.namedRowInput(id, review, position) {
+				declared = append(declared, typeID)
+			}
+		}
 		if aggregate := c.aggregates[id]; aggregate != nil {
 			declared = append(declared, applyLayoutOID(aggregate, "aggtranstype"), applyLayoutOID(aggregate, "aggmtranstype"))
 		}
@@ -790,7 +795,6 @@ func (c *applyLayoutCatalog) assess(changed map[string]bool) (uses []applyLayout
 			uses = append(uses, c.aggregateUses(owner, aggregate)...)
 			continue
 		}
-		review, reviewed := applyLayoutReviews[owner]
 		if !reviewed {
 			if applyLayoutString(p, "prosqlbody") != "" || c.harmless(p) {
 				continue
@@ -798,30 +802,7 @@ func (c *applyLayoutCatalog) assess(changed map[string]bool) (uses []applyLayout
 			uses = append(uses, applyLayoutUse{owner, "*", "necessary body has no reviewed effect", true})
 			continue
 		}
-		if applyLayoutHash(applyLayoutString(p, "prosrc")) != review.source || c.routineMetadata(p) != review.metadata ||
-			(review.parsed != "" && applyLayoutHash(applyLayoutString(p, "sqlbody")) != review.parsed) {
-			uses = append(uses, applyLayoutUse{owner, "*", "reviewed definition or execution metadata is stale", true})
-			continue
-		}
-		for _, reason := range c.reviewBindings(review.columns) {
-			uses = append(uses, applyLayoutUse{owner, "*", "binding " + reason, true})
-		}
-		for _, use := range c.reviewOperations(owner, review) {
-			uses = append(uses, use)
-		}
-		for _, reason := range c.reviewCalls(review.calls) {
-			uses = append(uses, applyLayoutUse{owner, "*", "binding " + reason, true})
-		}
-		for _, name := range strings.Fields(review.calls) {
-			uses = append(uses, c.callbackUses(owner, name)...)
-		}
-		for _, reason := range c.reviewTriggers(id, owner) {
-			uses = append(uses, applyLayoutUse{owner, "*", "binding " + reason, true})
-		}
-		for _, table := range strings.Fields(review.ordered) {
-			schema, name, _ := strings.Cut(table, ".")
-			uses = append(uses, applyLayoutUse{owner, applyLayoutName(schema, name), review.review, false})
-		}
+		uses = append(uses, c.reviewUses(id, review)...)
 	}
 	for id, op := range c.operators {
 		if id < 16384 {
@@ -884,6 +865,68 @@ func (c *applyLayoutCatalog) harmless(p applyLayoutObject) bool {
 		return body == "begin return new; end" || body == "begin return new; end;"
 	}
 	return false
+}
+
+func (c *applyLayoutCatalog) reviewUses(id uint32, review applyLayoutReview) []applyLayoutUse {
+	p, owner := c.routines[id], c.signature(id)
+	if applyLayoutHash(applyLayoutString(p, "prosrc")) != review.source || c.routineMetadata(p) != review.metadata ||
+		(review.parsed != "" && applyLayoutHash(applyLayoutString(p, "sqlbody")) != review.parsed) {
+		return []applyLayoutUse{{owner, "*", "reviewed definition or execution metadata is stale", true}}
+	}
+	var uses []applyLayoutUse
+	for _, reason := range c.reviewBindings(review.columns) {
+		uses = append(uses, applyLayoutUse{owner, "*", "binding " + reason, true})
+	}
+	uses = append(uses, c.reviewOperations(owner, review)...)
+	for _, reason := range c.reviewCalls(review.calls) {
+		uses = append(uses, applyLayoutUse{owner, "*", "binding " + reason, true})
+	}
+	for _, name := range strings.Fields(review.calls) {
+		uses = append(uses, c.callbackUses(owner, name)...)
+	}
+	for _, reason := range c.reviewTriggers(id, owner) {
+		uses = append(uses, applyLayoutUse{owner, "*", "binding " + reason, true})
+	}
+	for _, table := range strings.Fields(review.ordered) {
+		schema, name, _ := strings.Cut(table, ".")
+		uses = append(uses, applyLayoutUse{owner, applyLayoutName(schema, name), review.review, false})
+	}
+	return uses
+}
+
+func (c *applyLayoutCatalog) namedRowInput(id uint32, review applyLayoutReview, position int) bool {
+	table := review.namedRows[position]
+	p := c.routines[id]
+	if table == "" || applyLayoutString(p, "prokind") != "f" {
+		return false
+	}
+	for _, key := range []string{"proargmodes", "proallargtypes"} {
+		if value, known := p[key]; !known || value != nil {
+			return false
+		}
+	}
+	inputs := applyLayoutIDs(p["proargtypes"])
+	return position < len(inputs) && c.tableRowType(inputs[position]) &&
+		c.relationName(applyLayoutOID(c.types[inputs[position]], "typrelid")) == table &&
+		c.reviewApplies(id, review, map[uint32]bool{})
+}
+
+func (c *applyLayoutCatalog) reviewApplies(id uint32, review applyLayoutReview, seen map[uint32]bool) bool {
+	if seen[id] {
+		return true
+	}
+	seen[id] = true
+	if len(c.reviewUses(id, review)) != 0 {
+		return false
+	}
+	for _, name := range strings.Fields(review.calls) {
+		for _, callee := range c.routineNames[name] {
+			if required, reviewed := applyLayoutReviews[c.signature(callee)]; reviewed && !c.reviewApplies(callee, required, seen) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (c *applyLayoutCatalog) reviewBindings(bindings string) []string {

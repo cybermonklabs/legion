@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 func TestTheApplyOrderTestAlignsColumnsByName(t *testing.T) {
@@ -1046,6 +1047,220 @@ $$;
 	}
 	logicalObservation(t, one, other, "select value as current from h", "alpha", "alpha")
 	logicalLayoutRefusal(t, one, other, "public.search_text", "binding routine candidate public.regexp_replace")
+}
+
+func namedInputRowStores(t *testing.T) (*Store, *Store) {
+	t.Helper()
+	const common = `create table pull_request_heads (repo text,number integer,event_at timestamptz);
+		create table merge_bot_pull_request_claims (repo text,number integer,head_sha text,updated_at timestamptz,body_issue_key text);
+		create table issue_external_links (issue_key text,url text);
+		create table issues (key text,project_key text,parent_key text,repo text);
+		create table projects (key text,default_repo text);`
+	const head = "alter table pull_request_heads add column head_sha text;"
+	const url = "alter table pull_request_heads add column url text;"
+	const seed = `insert into pull_request_heads (repo,number,event_at,head_sha,url) values
+		('example/repo',1,'2026-01-01T00:00:00Z','head-one','https://example.test/one'),
+		('example/repo',2,'2026-01-02T00:00:00Z','head-two','https://example.test/two');
+		insert into issue_external_links (issue_key,url) values ('LINK-1','https://example.test/one');
+		insert into projects (key,default_repo) values ('KEY','example/repo');
+		insert into issues (key,project_key,parent_key,repo) values ('KEY-2','KEY',null,'example/repo');
+		insert into merge_bot_pull_request_claims (repo,number,head_sha,updated_at,body_issue_key)
+			values ('example/repo',2,'head-two','2026-01-02T00:00:00Z','KEY-2');`
+	one, other := logicalStores(t, common+url+head+seed, common+head+url+seed)
+	for _, fixture := range []struct{ file, prefix string }{
+		{"20261206090012_check_states.up.sql", "create function check_states_issue_repo("},
+		{"20261221220000_merge_bot_pull_request_claims.up.sql", "create function merge_bot_linked_issue("},
+		{"20261222135800_merge_bot_claim_held.up.sql", "create or replace function merge_bot_claimed_issue("},
+	} {
+		text, err := migrationFiles.ReadFile("migrations/" + fixture.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, statement := range pgmigrate.Statements(string(text)) {
+			if strings.HasPrefix(statement, fixture.prefix) {
+				logicalExec(t, one, statement)
+				logicalExec(t, other, statement)
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("migration %s lacks %s", fixture.file, fixture.prefix)
+		}
+	}
+	logicalObservation(t, one, other, `select string_agg(attname,',' order by attnum) from pg_attribute
+		where attrelid='pull_request_heads'::regclass and attnum>0 and not attisdropped`,
+		"repo,number,event_at,url,head_sha", "repo,number,event_at,head_sha,url")
+	return one, other
+}
+
+func TestTheApplyOrderTestAcceptsReviewedNamedInputRows(t *testing.T) {
+	t.Parallel()
+	one, other := namedInputRowStores(t)
+	logicalObservation(t, one, other, `select string_agg(merge_bot_claimed_issue(h),',' order by h.number)
+		from pull_request_heads h`, "LINK-1,KEY-2", "LINK-1,KEY-2")
+	logicalEquality(t, one, other)
+}
+
+func TestTheApplyOrderTestRefusesChangedNamedInputBody(t *testing.T) {
+	t.Parallel()
+	one, other := namedInputRowStores(t)
+	logicalEquality(t, one, other)
+	for _, store := range []*Store{one, other} {
+		logicalExec(t, store, `create or replace function merge_bot_claimed_issue(p_head pull_request_heads,
+			p_updated_at timestamptz default null) returns text language sql stable as 'select p_head::text'`)
+	}
+	before := logicalText(t, one, "select merge_bot_claimed_issue(h) from pull_request_heads h where number=1")
+	after := logicalText(t, other, "select merge_bot_claimed_issue(h) from pull_request_heads h where number=1")
+	if before == after {
+		t.Fatal("whole-row text did not observe the reordered read fields")
+	}
+	logicalLayoutRefusal(t, one, other, "public.merge_bot_claimed_issue", "reviewed definition or execution metadata is stale", "declared ordered routine interface")
+}
+
+func TestTheApplyOrderTestKeepsPositionalMarkedInputRows(t *testing.T) {
+	t.Parallel()
+	one, other := namedInputRowStores(t)
+	logicalEquality(t, one, other)
+	for _, store := range []*Store{one, other} {
+		logicalExec(t, store, `create view positional_input as select merge_bot_claimed_issue(
+			row('example/repo',1,'2026-01-01T00:00:00Z'::timestamptz,'head-one','https://example.test/one')
+			::public.pull_request_heads) as issue_key`)
+	}
+	logicalObservation(t, one, other, "select (issue_key is null)::text from positional_input", "true", "false")
+	logicalObservation(t, one, other, "select (issue_key is not distinct from 'LINK-1')::text from positional_input", "false", "true")
+	logicalDifference(t, one, other, true, "table-rowtype", "head_sha", "url", "explicit ordered composite type")
+}
+
+func TestTheApplyOrderTestRefusesReboundNamedInputField(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, change string }{
+		{"renamed", "alter table pull_request_heads rename column url to previous_url"},
+		{"retyped", "alter table pull_request_heads alter column url type varchar(200)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			one, other := namedInputRowStores(t)
+			logicalEquality(t, one, other)
+			for _, store := range []*Store{one, other} {
+				logicalExec(t, store, row.change)
+			}
+			logicalLayoutRefusal(t, one, other, "public.merge_bot_claimed_issue(public.pull_request_heads,pg_catalog.timestamptz): binding public.pull_request_heads.url", "declared ordered routine interface")
+		})
+	}
+}
+
+func TestTheApplyOrderTestKeepsOtherMarkedRowInterfaces(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, definition, reason string }{
+		{"output", `create function row_output() returns public.pull_request_heads language sql
+			return row('example/repo',1,'2026-01-01T00:00:00Z'::timestamptz,'head-one','https://example.test/one')::public.pull_request_heads`, "declared ordered routine interface"},
+		{"INOUT", `create function row_inout(INOUT h public.pull_request_heads) language sql return h`, "declared ordered routine interface"},
+		{"TABLE", `create function row_table() returns table(h public.pull_request_heads,n integer) language sql
+			return row(row('example/repo',1,'2026-01-01T00:00:00Z'::timestamptz,'head-one','https://example.test/one')::public.pull_request_heads,1)`, "declared ordered routine interface"},
+		{"array", "create table row_array(h public.pull_request_heads[])", "declared composite column"},
+		{"domain", "create domain head_domain as public.pull_request_heads; create table row_domain(h head_domain)", "declared composite domain/range base"},
+		{"cast", "create cast (public.pull_request_heads as varchar) with inout", "declared cast interface"},
+		{"state", `create aggregate row_state(jsonb) (sfunc=pg_catalog.jsonb_populate_record,
+			stype=public.pull_request_heads,finalfunc=pg_catalog.to_jsonb)`, "declared ordered routine interface"},
+		{"stored row", "create view row_view as select h from pull_request_heads h", "explicit ordered composite type"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			one, other := namedInputRowStores(t)
+			logicalEquality(t, one, other)
+			for _, store := range []*Store{one, other} {
+				logicalExec(t, store, row.definition)
+			}
+			logicalDifference(t, one, other, true, "table-rowtype", row.reason)
+		})
+	}
+}
+
+func TestTheApplyOrderTestLimitsNamedRowInputSlots(t *testing.T) {
+	t.Parallel()
+	one, _ := namedInputRowStores(t)
+	logicalExec(t, one, "create domain head_domain as public.pull_request_heads")
+	tables, err := applyLayoutTables(t.Context(), one.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := applyLayoutRead(t.Context(), one.Pool, tables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.assess(map[string]bool{applyLayoutName("public", "pull_request_heads"): true}); err != nil {
+		t.Fatal(err)
+	}
+	var id uint32
+	for candidate := range catalog.routines {
+		if catalog.signature(candidate) == "public.merge_bot_claimed_issue(public.pull_request_heads,pg_catalog.timestamptz)" {
+			id = candidate
+			break
+		}
+	}
+	if id == 0 {
+		t.Fatal("named-row fixture function is missing")
+	}
+	original := catalog.routines[id]
+	review := applyLayoutReviews[catalog.signature(id)]
+	if !catalog.namedRowInput(id, review, 0) {
+		t.Fatalf("current pure-IN row slot refused: %v", catalog.reviewUses(id, review))
+	}
+	inputs := applyLayoutIDs(original["proargtypes"])
+	var array, domain uint32
+	for typeID, kind := range catalog.types {
+		if applyLayoutOID(kind, "typelem") == inputs[0] {
+			array = typeID
+		}
+		if catalog.typeName(typeID) == "public.head_domain" {
+			domain = typeID
+		}
+	}
+	if array == 0 || domain == 0 {
+		t.Fatal("fixture array or domain type is missing")
+	}
+	for _, row := range []struct {
+		name, key string
+		value     any
+		absent    bool
+	}{
+		{"INOUT", "proargmodes", []any{"b", "i"}, false},
+		{"OUT", "proargmodes", []any{"i", "o"}, false},
+		{"TABLE", "proargmodes", []any{"i", "t"}, false},
+		{"variadic", "proargmodes", []any{"v", "i"}, false},
+		{"all arguments", "proallargtypes", []any{float64(inputs[0]), float64(inputs[1])}, false},
+		{"unknown argument modes", "proargmodes", nil, true},
+		{"unknown all arguments", "proallargtypes", nil, true},
+		{"aggregate", "prokind", "a", false},
+		{"array", "proargtypes", []any{float64(array), float64(inputs[1])}, false},
+		{"domain", "proargtypes", []any{float64(domain), float64(inputs[1])}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			candidate := applyLayoutObject{}
+			for key, value := range original {
+				candidate[key] = value
+			}
+			if row.absent {
+				delete(candidate, row.key)
+			} else {
+				candidate[row.key] = row.value
+			}
+			catalog.routines[id] = candidate
+			delete(catalog.metadataHashes, id)
+			current := review
+			current.metadata = catalog.routineMetadata(candidate)
+			if uses := catalog.reviewUses(id, current); len(uses) != 0 {
+				t.Fatalf("control review is not current: %v", uses)
+			}
+			if catalog.namedRowInput(id, current, 0) {
+				t.Fatal("non-plain-IN or wrapped row slot was admitted with a current review")
+			}
+			catalog.routines[id] = original
+			delete(catalog.metadataHashes, id)
+		})
+	}
 }
 
 func TestTheApplyOrderTestRefusesDefinitionReadingMetadataChanges(t *testing.T) {

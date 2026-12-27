@@ -46,6 +46,10 @@ Equality of two whole rows of a table's own type permits reordering only when ev
 These exceptions apply to that occurrence, not to another ordered consumer in the same expression.
 The comparison reads catalog uses and accepts a routine or extension only when an existing rule or reviewed summary covers its effect.
 `apply_order_layout_summaries_test.go` holds the summaries, with the exact implementation, relevant names and types, and either the tables whose order each uses or why it uses none.
+A review may identify one exact plain-IN argument slot whose table row is read only by named fields with value-only operations.
+That slot admits a different table-column placement only while its exact definition, metadata, fields and transitive bindings remain current.
+The mark does not apply to stored-expression occurrences, result or output slots, INOUT arguments, arrays, domains, aggregate states, casts or operators.
+Reviewed callers establish separately that they pass an ordinary row of the table rather than a positionally constructed row.
 A changed definition, overload, column, trigger or other assumption invalidates the summaries that depend on it.
 When any table's layout differs, every SQL or PL/pgSQL function body that PostgreSQL keeps as text needs a current review, called or not and regardless of extension membership, except the recognized constant-return and unchanged-trigger-row forms.
 Equal layouts need no body review.

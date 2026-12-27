@@ -3,6 +3,8 @@ body: |-
   The migration apply-order test compares table columns and row values by name when only their
   positions differ. It still fails for other schema or row differences, including table row types
   whose order another object uses. A type name alone does not make its columns ordered.
+  A function whose current review shows that it reads a table's row by field name only no longer
+  makes that table's column order count.
   When an implementation needed to decide the comparison lacks a current review, the failure
   explains how to review it or avoid the reordered migration pair. The down-file test and
   baseline command keep their exact column-order comparisons.
