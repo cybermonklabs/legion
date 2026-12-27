@@ -32,9 +32,9 @@
 //   - a "no responders" answer is refused, ReasonUncaptured, only when a read of the stream's
 //     configuration (STREAM.INFO) confirms the stream does not capture the subject; a read that
 //     finds the subject captured is ReasonNoLeader, since no copy of the stream took the publish,
-//     and a read that fails is ReasonUnconfirmed, a read the connection's grant does not hold among
-//     them: the server's refusal of that read ends it at once, as it ends a publish outside the
-//     grant;
+//     and a read that fails, or is still open when the call's wait ends, is ReasonUnconfirmed. So is
+//     a read the connection's grant does not hold: the server's refusal of that read ends it at
+//     once, as it ends a publish outside the grant;
 //   - another stream answering for the subject (JetStream 10060, an expected stream that does not
 //     match) is refused, ReasonUncaptured, since no two streams of an account capture one subject;
 //   - a full stream under its discard-new rule (JetStream 10077 naming a limit) is ReasonStreamFull,
@@ -103,12 +103,25 @@ type refusalWait struct {
 	mu        sync.Mutex
 	ended     bool
 	violation error
+	unserved  error
 }
 
-func (w *refusalWait) refusal() error {
+func (w *refusalWait) noResponders(answer error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.violation
+	w.unserved = answer
+}
+
+func (w *refusalWait) atTheEnd(subject string, ended error) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	switch {
+	case w.violation != nil:
+		return &Refused{Reason: ReasonOutsideGrant, Subject: subject, Err: w.violation}
+	case w.unserved != nil:
+		return unconfirmed(subject, w.unserved, ended)
+	}
+	return &Outage{Reason: ReasonNoAcknowledgement, Subject: subject, Err: ended}
 }
 
 // New makes a Publisher on nc, which stays its owner's. The first New on nc takes nc's error handler
@@ -193,8 +206,9 @@ const (
 	// ReasonNoLeader is a "no responders" answer for a subject the stream's configuration captures:
 	// no copy of the stream took the publish.
 	ReasonNoLeader Reason = "no_leader"
-	// ReasonUnconfirmed is a "no responders" answer whose read of the stream's configuration failed,
-	// a stream that is not there and a grant that does not hold the read among the reasons.
+	// ReasonUnconfirmed is a "no responders" answer whose read of the stream's configuration failed
+	// or did not end within the wait, a stream that is not there and a grant that does not hold the
+	// read among the reasons.
 	ReasonUnconfirmed Reason = "unconfirmed"
 	// ReasonInProcess is a publish under an id the stream still has in process from an earlier
 	// publish, which answers as a duplicate once that publish is stored.
@@ -297,17 +311,14 @@ func (p *Publisher) publish(ctx context.Context, subject, msgID string, body []b
 		return a.stored, a.err
 	default:
 	}
-	if violation := wait.refusal(); violation != nil {
-		return Stored{}, &Refused{Reason: ReasonOutsideGrant, Subject: subject, Err: violation}
-	}
-	return Stored{}, &Outage{Reason: ReasonNoAcknowledgement, Subject: subject, Err: waited.Err()}
+	return Stored{}, wait.atTheEnd(subject, waited.Err())
 }
 
 func (p *Publisher) send(ctx context.Context, wait *refusalWait, subject, msgID string, body []byte) (Stored, error) {
 	wait.ctx, wait.cancel = context.WithCancel(ctx)
 	defer wait.cancel()
 	if err := p.calls.begin(subject, wait); err != nil {
-		return Stored{}, p.failure(ctx, subject, err)
+		return Stored{}, failure(subject, err)
 	}
 	open := !p.calls.conn.IsClosed()
 	ack, err := p.js.PublishMsg(wait.ctx, &nats.Msg{
@@ -328,8 +339,11 @@ func (p *Publisher) send(ctx context.Context, wait *refusalWait, subject, msgID 
 		return Stored{}, &Refused{Reason: ReasonOutsideGrant, Subject: subject, Err: violation}
 	case open && (errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected)):
 		return Stored{}, &Outage{Reason: ReasonNoAcknowledgement, Subject: subject, Err: err}
+	case errors.Is(err, jetstream.ErrNoStreamResponse):
+		wait.noResponders(err)
+		return Stored{}, p.confirm(ctx, subject, err)
 	}
-	return Stored{}, p.failure(ctx, subject, err)
+	return Stored{}, failure(subject, err)
 }
 
 func envelopeBody(subject string, env listenerwire.Envelope) ([]byte, error) {
@@ -346,13 +360,11 @@ func envelopeBody(subject string, env listenerwire.Envelope) ([]byte, error) {
 	return body, nil
 }
 
-func (p *Publisher) failure(ctx context.Context, subject string, err error) error {
+func failure(subject string, err error) error {
 	var answered *jetstream.APIError
 	switch {
 	case errors.Is(err, nats.ErrMaxPayload):
 		return &Refused{Reason: ReasonTooLarge, Subject: subject, Err: err}
-	case errors.Is(err, jetstream.ErrNoStreamResponse):
-		return p.noResponders(ctx, subject, err)
 	case errors.As(err, &answered):
 		return streamAnswer(subject, answered.ErrorCode, answered.Description, err)
 	case errors.Is(err, nats.ErrConnectionClosed), errors.Is(err, nats.ErrConnectionDraining),
@@ -383,7 +395,12 @@ func streamAnswer(subject string, code jetstream.ErrorCode, description string, 
 
 const streamInfoSubject = "$JS.API.STREAM.INFO." + bus.Stream
 
-func (p *Publisher) noResponders(ctx context.Context, subject string, answer error) error {
+func unconfirmed(subject string, answer, err error) error {
+	return &Outage{Reason: ReasonUnconfirmed, Subject: subject,
+		Err: fmt.Errorf("%w, and the read of stream %s's configuration failed: %w", answer, bus.Stream, err)}
+}
+
+func (p *Publisher) confirm(ctx context.Context, subject string, answer error) error {
 	wait := new(refusalWait)
 	wait.ctx, wait.cancel = context.WithCancel(ctx)
 	defer wait.cancel()
@@ -396,8 +413,7 @@ func (p *Publisher) noResponders(ctx context.Context, subject string, answer err
 		}
 	}
 	if err != nil {
-		return &Outage{Reason: ReasonUnconfirmed, Subject: subject,
-			Err: fmt.Errorf("%w, and the read of stream %s's configuration failed: %w", answer, bus.Stream, err)}
+		return unconfirmed(subject, answer, err)
 	}
 	subjects := stream.CachedInfo().Config.Subjects
 	if !slices.ContainsFunc(subjects, func(pattern string) bool { return bus.SubjectContains(pattern, subject) }) {

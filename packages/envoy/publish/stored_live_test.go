@@ -118,6 +118,15 @@ func (r *rig) createStream(t *testing.T, change func(*natsgo.StreamConfig), rout
 	}
 }
 
+func (r *rig) createStreamWithout(t *testing.T, subjects []string) {
+	t.Helper()
+	r.createStream(t, func(config *natsgo.StreamConfig) {
+		config.Subjects = slices.DeleteFunc(config.Subjects, func(pattern string) bool {
+			return slices.ContainsFunc(subjects, func(subject string) bool { return bus.SubjectContains(pattern, subject) })
+		})
+	}, contracts.AgentSubject("INFRA", session))
+}
+
 func (r *rig) daemon(t *testing.T, member int, options ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
 	return r.daemonAt(t, r.cluster.Servers[member].URL(), options...)
@@ -516,11 +525,7 @@ func TestASubjectTheStreamsConfigurationConfirmsItDoesNotCaptureIsRefused(t *tes
 	onEachLane(t, func(t *testing.T, l lane) {
 		r := startRig(t)
 		subjects := l.subjects(t, token)
-		r.createStream(t, func(config *natsgo.StreamConfig) {
-			config.Subjects = slices.DeleteFunc(config.Subjects, func(pattern string) bool {
-				return slices.ContainsFunc(subjects, func(subject string) bool { return bus.SubjectContains(pattern, subject) })
-			})
-		}, contracts.AgentSubject("INFRA", session))
+		r.createStreamWithout(t, subjects)
 		p, _ := publisher(t, r.daemon(t, 0))
 
 		for _, subject := range subjects {
@@ -547,11 +552,7 @@ func TestUnderTheNarrowedDaemonGrantANoRespondersAnswerIsAnUnconfirmedOutage(t *
 	onEachLane(t, func(t *testing.T, l lane) {
 		r := startRigWith(t, narrowedDaemonGrant(t))
 		subjects := l.subjects(t, token)
-		r.createStream(t, func(config *natsgo.StreamConfig) {
-			config.Subjects = slices.DeleteFunc(config.Subjects, func(pattern string) bool {
-				return slices.ContainsFunc(subjects, func(subject string) bool { return bus.SubjectContains(pattern, subject) })
-			})
-		}, contracts.AgentSubject("INFRA", session))
+		r.createStreamWithout(t, subjects)
 		p, _ := publisher(t, r.daemon(t, 0))
 
 		for _, subject := range subjects {
@@ -559,6 +560,36 @@ func TestUnderTheNarrowedDaemonGrantANoRespondersAnswerIsAnUnconfirmedOutage(t *
 			requireOutage(t, err, publish.ReasonUnconfirmed)
 			require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
 			require.ErrorIs(t, err, natsgo.ErrPermissionViolation, "the read's refusal by the server")
+		}
+		require.Zero(t, r.messages(t))
+	})
+}
+
+// The server answers "no responders", so nothing took the publish, and the call's wait ends while
+// the read of the stream's configuration is still unanswered. The stream does not capture the
+// subject, so that read would have made a refusal. It catches a call that answers its ended wait as
+// a publish that the stream may hold.
+func TestAWaitThatEndsDuringTheConfirmingReadIsAnUnconfirmedOutage(t *testing.T) {
+	t.Parallel()
+	onEachLane(t, func(t *testing.T, l lane) {
+		r := startRig(t)
+		subjects := l.subjects(t, token)
+		r.createStreamWithout(t, subjects)
+		proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
+		p, fake := publisher(t, r.daemonAt(t, proxy.URL()))
+		for _, subject := range subjects {
+			held := proxy.Withhold("$JS.API.STREAM.INFO."+bus.Stream, "")
+			answered := make(chan error, 1)
+			go func() {
+				_, err := newRow(t, subject, keyOf("INFRA:slow-read", subject)).stored(r.ctx, p)
+				answered <- err
+			}()
+			testwait.Receive(t, "the read of the stream's configuration held", held.Held())
+			fake.Advance(publish.DefaultAcknowledgementWait)
+			err := testwait.Receive(t, "the publish to "+subject+" to end at its wait", answered)
+			requireOutage(t, err, publish.ReasonUnconfirmed)
+			require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
+			held.Release()
 		}
 		require.Zero(t, r.messages(t))
 	})
@@ -778,7 +809,7 @@ func TestAnAnswerThatIsNotTheStreamsIsNoAcknowledgement(t *testing.T) {
 	conn := r.admin.Conn()
 	_, err := conn.Subscribe(subject, func(msg *natsgo.Msg) { _ = msg.Respond([]byte(<-next)) })
 	require.NoError(t, err)
-	require.NoError(t, conn.FlushWithContext(r.ctx))
+	r.cluster.AwaitInterest(t, subject)
 	for i, answer := range answers {
 		next <- answer
 		stored, err := newRow(t, subject, fmt.Sprintf("INFRA:not-the-stream:%d", i)).stored(r.ctx, p)
