@@ -26,7 +26,7 @@
 # test argument). A `-test.v` of our own would reach a script target as one of its own positional
 # arguments, which `forced-order.sh` ends with usage on.
 #
-# The commit's labels are cut into chunks of at most SF_BAZEL_LABELS (400), one Job each, because
+# The commit's labels are cut into chunks of at most SF_BAZEL_LABELS (200), one Job each, because
 # the runner writes them all into one argv string of its pod's command three times over and the
 # kernel refuses a single argument longer than 131072 bytes. The reference of the commit is the
 # union of what those Jobs reported, and a chunk holds whole rows of the label list, so no
@@ -82,8 +82,9 @@ fi
 # the reference of the commit is the union of what those Jobs reported. A chunk holds whole rows,
 # so every target of one program stays in one Job, and it keeps its own rows beside its labels: the
 # refmap of a chunk reads those rows alone and leaves every other chunk's rows as they are. 400
-# labels make 67875 bytes of that argument, half of what the kernel allows.
-cap=${SF_BAZEL_LABELS:-400}
+# labels fit that argument, and filled a 64Gi work disk: four of those pods were evicted for it.
+# 200 labels with 150Gi ran every chunk of the window.
+cap=${SF_BAZEL_LABELS:-200}
 chunks=$W/bazel/$commit/chunks
 bad=()
 if [ ! -s "$chunks" ]; then
@@ -211,7 +212,7 @@ leg() {
 			# of packages/envoy, which the overlay does not touch.
 			ref_of_job=$(cat "$W/bazel/$commit/legref" 2>/dev/null)
 			[[ $ref_of_job =~ ^[0-9a-f]{40}$ ]] ||
-				{ say "$commit $kind: no leg ref in $W/bazel/$commit/legref; run make_leg_refs.sh"; return 1; }
+				{ say "$commit $kind: no leg ref in $W/bazel/$commit/legref; run make_leg_refs.sh $W"; return 1; }
 			args=(--class "${SF_LEG_CLASS:-build-nosandbox}" --store-key "$key"
 				--script tools/testkeys/check/storedfresh/bazelleg.sh "$base" "$commit" "${labels[@]}")
 		else
@@ -227,7 +228,7 @@ leg() {
 		# readings below would read a file that is not there.
 		"$runner" --owner "${SF_OWNER:-sami}" --project "${SF_PROJECT:-infra}" --ref "$ref_of_job" \
 			--deadline "${SF_BAZEL_DEADLINE:-43200}" --expect-secs "${SF_BAZEL_EXPECT:-21600}" \
-			--mem "${SF_BAZEL_MEM:-32Gi}" --work-disk "${SF_BAZEL_DISK:-64Gi}" \
+			--mem "${SF_BAZEL_MEM:-32Gi}" --work-disk "${SF_BAZEL_DISK:-150Gi}" \
 			--out "$log" --tail 40 "${extra[@]}" "${args[@]}" >"$log.runner" 2>&1
 		status=$?
 		say "$commit $kind: the Job of try $try exited $status ($(tail -n 2 "$log.runner" | tr '\n' ' ' | cut -c1-300))"

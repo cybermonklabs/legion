@@ -26,6 +26,7 @@ tool does not write.
 | `launch.sh` | starts the Jobs: `controls`, `arms`, `collect`, `reference`, `gotest` |
 | `run.sh` | one shard inside a Job: `run.sh <shard> <shards> [in-pod\|bazel]` |
 | `reference.sh` | the executed reference of one commit, from that commit's own test targets |
+| `bazelleg.sh`, `make_leg_refs.sh` | the leg that stages the change base in its own pod, and the refs it runs at |
 | `refmap.py` | what the run reported, by program: `observe` for a target, the log by import path for a script target |
 | `lists.py` | the label and filter lists of a commit, from `tools/inventory`'s plan and its census |
 | `subtestnames-kind.patch` | a column that says what the source makes of a refused name, and the early return |
@@ -129,8 +130,12 @@ $H/launch.sh arms "$RUN" 12
 $H/launch.sh collect "$RUN" 12 "$W"
 
 # 4. The executed reference: each commit's own test targets, run at that commit, in chunks of at
-#    most 400 labels (three Jobs at f2129c8d5a47, one after the other).
+#    most 200 labels (six Jobs a commit, one after the other). It needs SF_INVENTORY and SF_RULES.
 $H/launch.sh reference "$RUN" "$H/labels" "$W" $(grep -v '^#' $H/commits.txt)
+#    The chunk of internal/dispatch/store stores nothing that way. Run it as a script leg: the same
+#    call again, which skips each chunk that has its answer.
+$H/make_leg_refs.sh "$W"
+SF_LEG=script SF_BAZEL_MEM=48Gi $H/launch.sh reference "$RUN" "$H/labels" "$W" $(grep -v '^#' $H/commits.txt)
 
 # 5. The two programs no test target runs, from `go test -v` at each commit, in one Job.
 $H/launch.sh gotest "$RUN" "$W" $(grep -v '^#' $H/commits.txt)
@@ -181,14 +186,26 @@ rule query, and the `bazel test` itself (`legion-remote-test.sh`, `rt_cmd`) — 
 refuses a single argument longer than 131072 bytes. The 1014 labels of `f2129c8d5a47` make 192946
 bytes of it, and the first Job of the whole window, at 2026-12-26T20:40:36Z, died with
 `/usr/bin/jq: Argument list too long` after 109 s, before any Job was made. So `reference.sh` cuts
-the rows into chunks of at most `SF_BAZEL_LABELS` (400, which makes 67875 bytes of that argument),
-one Job each, run one after the other so the second chunk builds against the remote cache the first
+the rows into chunks of at most `SF_BAZEL_LABELS` (200), one Job each with a 150Gi work disk (400 labels
+fit the argument and filled 64Gi: four of those pods were evicted), run one after the other so the second chunk builds against the remote cache the first
 one filled. A chunk holds whole rows, so every target of one program stays in one Job, and it keeps
 its own rows in `rows.<chunk>.tsv` beside `labels.<chunk>`: the `refmap.py` of a chunk reads those
 rows alone and leaves every other chunk's rows as they are. The reference of the commit is the
-union over its chunks. Measured on the label list of `f2129c8d5a47`: 444 rows over three chunks of
-160, 136 and 148 rows, no row in two chunks, no program split between two, and every label of a row
-in its own chunk's list.
+union over its chunks.
+
+**One chunk needs the change base.** The targets of `//packages/envoy/internal/dispatch/store` read
+`@dispatch_migrations_base`, whose rule ends the build unless `LEGION_BASE_SNAPSHOTS` names a staged
+directory. A repository rule reads the Bazel client's environment, and the runner's `--bazel` mode
+stages nothing and takes no variable of ours. `bazelleg.sh` stages it with the commit's own
+`bazel/stage-change-base.py` and runs the same `bazel test` in a `--script` Job (`SF_LEG=script`). Such a
+Job takes a script that its own ref tracks, so `make_leg_refs.sh` gives each window commit a ref: that
+commit's tree with this directory laid over it, and nothing else changed.
+
+**One row needs a script leg for another reason.** Bazel writes the report of
+`formal_model_stall_notice_envoy_go_tests` (`internal/mergestate`), so its tests are in the Go test
+wrapper's own record, which a `--bazel` archive does not keep. Where that row is without its three
+model tests, run a label list of that one row with `SF_LEG=script SF_LEG_KEY=merge-` into a workdir of its
+own that holds the commit's `legref`, and copy its `inventory/<commit>/*.run*` into `$W`.
 
 **What the run reported is read by `tools/inventory`, not by hand.** `cli.py observe` takes the
 build event file and the report of each test action and gives, for each target, its status,
