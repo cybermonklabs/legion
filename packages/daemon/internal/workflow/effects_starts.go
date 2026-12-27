@@ -61,6 +61,7 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 			// R20: no step is added and the saved attempt stands. With no pull request to reuse,
 			// this step prepares the branch itself rather than waiting for one that nobody opens.
 			begun.StartPull = record.PullRequestSnapshot{Known: true}
+			pull.given = &begun.StartPull
 		}
 	}
 	if err := e.reviveArchitect(ctx, tx, s.issue, s.workPhase()); err != nil {

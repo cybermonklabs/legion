@@ -14,7 +14,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -163,7 +162,7 @@ func TestTheOwnerDoesTheRetroOfATaskWithNoImplementationStep(t *testing.T) {
 	if want := "`legion working-copy --branch " + test.branch + " --from " + r.lasts["d"] + "`"; !strings.Contains(test.text, want) {
 		t.Fatalf("the tester's start of e is %q, want it to hold %s", test.text, want)
 	}
-	r.preparedByItsFirstStep(tester, test)
+	r.prepareTaskBranch(tester, test)
 	r.restartAttestation()
 	if task := r.taskRows()["e"]; task.state != record.TaskRunning || !task.open {
 		t.Fatalf("after the restart, task e stands %+v; want its already-running tester step", task)
@@ -243,7 +242,7 @@ func TestAReviewingTaskWithoutImplementationPreparesBeforeReview(t *testing.T) {
 			if launch.PrepareBranch != step.branch {
 				t.Errorf("launch prepares %q, want %q", launch.PrepareBranch, step.branch)
 			}
-			r.preparedByItsFirstStep(preparer, step)
+			r.prepareTaskBranch(preparer, step)
 			joined := r.repo.Head(t, step.branch)
 			for _, input := range []string{"a", "c"} {
 				if !r.ancestor(r.lasts[input], joined) {
@@ -287,7 +286,7 @@ func TestAReviewingTaskWithoutImplementationPreparesBeforeReview(t *testing.T) {
 	}
 }
 
-func TestAMigratedLaterReviewerWaitsForPreparationOrReadsItsBoundPullRequest(t *testing.T) {
+func TestAMigratedLaterReviewerPreparesItsBranchOrReadsItsBoundPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -299,44 +298,43 @@ func TestAMigratedLaterReviewerWaitsForPreparationOrReadsItsBoundPullRequest(t *
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r, input, attempt := seedMigratedReviewerJoin(t, tc.bound)
-			r.boot()
 			reviewer := r.token(claim.RoleReviewer)
 			branch := claim.TaskBranch(r.key, stepplan.TaskSlug("join"))
-			if !tc.bound {
-				const reason = "Task join needs a step that can prepare its branch, added before the review at step 2."
-				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the preparation wait or a reviewer launch", func() bool {
-					return r.taskRows()["join"].wait == record.StepWait("preparation") || launchesOfToken(r.rt, reviewer) != 0
-				})
-				if launched := launchesOfToken(r.rt, reviewer); launched != 0 {
-					t.Fatalf("the migrated reviewer launched %d times, want no launch while task join waits for preparation", launched)
-				}
-				var state, cause, why string
-				if err := r.st.Pool().QueryRow(t.Context(), `select state, step_wait, start_reason from plan_tasks
-					where issue = $1 and generation = 1 and task = 'join'`, r.key).Scan(&state, &cause, &why); err != nil {
-					t.Fatal(err)
-				}
-				if state != "running" || cause != "preparation" || why != reason || r.openPullOf(branch) != 0 {
-					t.Fatalf("the migrated task stands %s and waits for %q (%q), want preparation with its cause and no pull request", state, cause, why)
-				}
-				want := reason + " In the plan, insert a non-review step that prepares the branch immediately before step 2 of task join. Register the new plan version."
-				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the architect to receive the preparation wait", func() bool {
-					return slices.ContainsFunc(r.architectNotices(r.key, "task-preparation-wait"), func(notice listenerPublish) bool { return notice.Payload == want })
-				})
-				if status, body := r.d.request(http.MethodGet, "/healthz", nil, false); status != http.StatusOK {
-					t.Fatalf("the daemon's health after the preparation wait = %d %s, want HTTP 200", status, body)
-				}
-				return
+			boundNumber := r.openPullOf(branch)
+			if (boundNumber != 0) != tc.bound {
+				t.Fatalf("the seeded branch %s has pull request number %d, want bound=%t", branch, boundNumber, tc.bound)
 			}
+			r.boot()
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the migrated reviewer's step-2 run to open", func() bool {
 				row := r.taskRows()["join"]
 				return row.position == 2 && row.open
 			})
+			wantPull, wantGrant := record.PullRequestSnapshot{Known: true}, branch
+			if tc.bound {
+				wantPull.Repo, wantPull.Number = liveRepo, boundNumber
+				wantGrant = ""
+			}
+			var savedRun record.Run
 			if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				run, found, err := r.records.RunOfClaim(ctx, tx, r.key, 1, reviewer)
-				if err == nil && (!found || run.Entry.GivenPull != (record.PullRequestSnapshot{})) {
-					t.Fatalf("the carried review's recorded pull selection = %+v (run found: %t), want unknown", run.Entry.GivenPull, found)
+				if err != nil {
+					return err
 				}
-				return err
+				if !found || run.Mark != record.RunOpen || run.Ref.Task().String() != "join" || run.Ref.Position() != 2 {
+					t.Fatalf("the saved reviewer's run = %+v (found %t), want the open join at step 2", run, found)
+				}
+				stored, err := r.records.Plan(ctx, tx, r.key, 1)
+				if err != nil {
+					return err
+				}
+				if grants, err := preparationOfRun(ctx, tx, r.records, stored, run); err != nil || grants != wantGrant {
+					t.Errorf("the saved reviewer's preparation authorization = %q, %v; want %q", grants, err, wantGrant)
+				}
+				if run.Entry.GivenPull != wantPull {
+					t.Fatalf("the saved reviewer's recorded pull selection = %+v, want %+v", run.Entry.GivenPull, wantPull)
+				}
+				savedRun = run
+				return nil
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -350,9 +348,14 @@ func TestAMigratedLaterReviewerWaitsForPreparationOrReadsItsBoundPullRequest(t *
 				}
 				return false
 			})
-			if launch.PrepareBranch != "" || launch.PhaseCommits.Commits || launch.ReviewHead != input {
-				t.Fatalf("the reviewer with a bound pull request launches preparing %q, commits=%t, head=%q; want review of %s",
-					launch.PrepareBranch, launch.PhaseCommits.Commits, launch.ReviewHead, input)
+			if tc.bound {
+				if launch.PrepareBranch != "" || launch.PhaseCommits.Commits || launch.ReviewHead != input {
+					t.Fatalf("the reviewer with a bound pull request launches preparing %q, commits=%t, head=%q; want review of %s",
+						launch.PrepareBranch, launch.PhaseCommits.Commits, launch.ReviewHead, input)
+				}
+			} else if launch.PrepareBranch != branch || !launch.PhaseCommits.Commits || launch.ReviewHead != "" {
+				t.Fatalf("the unbound reviewer launches preparing %q, commits=%t, review head=%q; want preparation of %s",
+					launch.PrepareBranch, launch.PhaseCommits.Commits, launch.ReviewHead, branch)
 			}
 
 			c, step := r.stepWhere("the migrated reviewer's saved start", func(step taskStep) bool {
@@ -363,16 +366,42 @@ func TestAMigratedLaterReviewerWaitsForPreparationOrReadsItsBoundPullRequest(t *
 				t.Fatalf("the saved review went to %s: %+v; want the reviewer at step 2 on %s with its saved instructions", c.token, step, branch)
 			}
 			var generation, position, keptAttempt, plannerStarts int
-			var forkHead string
+			var forkHead, roles string
 			if err := r.st.Pool().QueryRow(t.Context(), `select generation, position, join_attempt, coalesce(joined_inputs->>'a', ''),
-				(select count(*) from step_starts s where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.role = 'planner')
-				from plan_tasks t where issue = $1 and task = 'join'`, r.key).Scan(&generation, &position, &keptAttempt, &forkHead, &plannerStarts); err != nil {
+				(select count(*) from step_starts s where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.role = 'planner'),
+				(select string_agg(s.role, ' ' order by s.position) from plan_steps s where s.issue = t.issue and s.generation = t.generation and s.task = t.task)
+				from plan_tasks t where issue = $1 and task = 'join'`, r.key).Scan(&generation, &position, &keptAttempt, &forkHead, &plannerStarts, &roles); err != nil {
 				t.Fatal(err)
 			}
-			if generation != 1 || position != 2 || keptAttempt != attempt || forkHead != input || plannerStarts != 1 ||
+			if generation != 1 || position != 2 || keptAttempt != attempt || forkHead != input || plannerStarts != 1 || roles != "planner reviewer" ||
 				launchesOfToken(r.rt, r.token(claim.RolePlanner)) != 0 || launchesOfToken(r.rt, reviewer) != 1 {
-				t.Fatalf("migration changed the saved review: generation %d, position %d, attempt %d, input %q, planner starts %d",
-					generation, position, keptAttempt, forkHead, plannerStarts)
+				t.Fatalf("migration changed the saved review: generation %d, position %d, attempt %d, input %q, planner starts %d, steps %q",
+					generation, position, keptAttempt, forkHead, plannerStarts, roles)
+			}
+			if !tc.bound {
+				number := r.prepareTaskBranch(c, step)
+				head := r.repo.Head(t, branch)
+				if !r.ancestor(input, head) {
+					t.Fatalf("prepared branch %s at %s lacks its saved input %s", branch, head, input)
+				}
+				if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					pull, err := r.records.PullRequestRowOfTask(ctx, tx, savedRun.Ref.Task())
+					if err != nil {
+						return err
+					}
+					if pull == nil || pull.Repo != liveRepo || pull.Number != number || pull.Branch != branch || pull.HeadSHA != head || pull.State != record.PullRequestOpen {
+						t.Fatalf("the saved task's bound pull request = %+v, want open %s#%d on %s at %s", pull, liveRepo, number, branch, head)
+					}
+					run, found, err := r.records.RunOfClaim(ctx, tx, r.key, 1, reviewer)
+					if err == nil && (!found || run.Ref != savedRun.Ref || run.Entry.Entry != savedRun.Entry.Entry || run.Mark != record.RunOpen) {
+						t.Fatalf("binding the pull request left run %+v (found %t), want the same open step-2 run %+v", run, found, savedRun)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				c.endTurn()
+				return
 			}
 			if strings.Contains(step.text, "`legion working-copy --branch ") || strings.Contains(step.text, "`gh pr create") {
 				t.Fatalf("the carrier offered to prepare a branch with a bound pull request: %q", step.text)
@@ -391,6 +420,9 @@ func TestAMigratedLaterReviewerWaitsForPreparationOrReadsItsBoundPullRequest(t *
 				return found && row.wait == record.StepWaitNone
 			})
 			r.completeReview(c, step, head)
+			if pulls := r.repo.PullRequests(); len(pulls) != 1 || pulls[0].Number != boundNumber || pulls[0].Head != branch {
+				t.Fatalf("GitHub holds %+v, want only the original pull request %d on %s", pulls, boundNumber, branch)
+			}
 		})
 	}
 }
@@ -398,7 +430,9 @@ func TestAMigratedLaterReviewerWaitsForPreparationOrReadsItsBoundPullRequest(t *
 func seedMigratedReviewerJoin(t *testing.T, bound bool) (*tasksRig, string, int) {
 	t.Helper()
 	ctx := t.Context()
-	st, dsn := storeBefore(t, migrationsFrom(t, "_task_preparation_removed.up.sql")...)
+	later := migrationsFrom(t, "20261223125516_pull_request_merge_read_fence.up.sql")[1:]
+	st, dsn := storeBefore(t, later...)
+	requireV34Store(t, st.Pool())
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	r := newTasksPodRig(t, &proof, false)
@@ -455,10 +489,10 @@ func seedMigratedReviewerJoin(t *testing.T, bound bool) (*tasksRig, string, int)
 		exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, state, running_kind, position)
 			values ($1, 1, 'a', 1, '', '{}', false, 'passed', 'step', 1),
 			       ($1, 1, 'join', 1, '', '{a}', true, 'running', 'step', 2)`, r.key)
-		exec(`insert into plan_steps (issue, generation, task, position, role, type)
-			values ($1, 1, 'a', 1, 'implementer', 'implementation'),
-			       ($1, 1, 'join', 1, 'planner', 'planning'),
-			       ($1, 1, 'join', 2, 'reviewer', 'review')`, r.key)
+		exec(`insert into plan_steps (issue, generation, task, position, role, type, agent)
+			values ($1, 1, 'a', 1, 'implementer', 'implementation', 'implementer'),
+			       ($1, 1, 'join', 1, 'planner', 'planning', 'planner'),
+			       ($1, 1, 'join', 2, 'reviewer', 'review', 'reviewer')`, r.key)
 		exec(`update plan_tasks set branch = $2, passed_head = $3, joined_head = $3 where issue = $1 and task = 'a'`, r.key, inputBranch, input)
 		exec(`update plan_tasks set branch = $2 where issue = $1 and task = 'join'`, r.key, joinBranch)
 		exec(`insert into plan_branches (issue, generation, branch, one_task) values ($1, 1, $2, false), ($1, 1, $3, false)`,
@@ -691,7 +725,7 @@ func (r *tasksRig) examplePreparation() {
 	}
 }
 
-func (r *tasksRig) preparedByItsFirstStep(c *stepClaimant, step taskStep) {
+func (r *tasksRig) prepareTaskBranch(c *stepClaimant, step taskStep) int {
 	r.t.Helper()
 	r.inPod(step.dir, "fetch", "--quiet", "origin")
 	r.inPod(step.dir, "merge", "--quiet", "--ff-only", "origin/"+step.branch)
@@ -715,6 +749,7 @@ func (r *tasksRig) preparedByItsFirstStep(c *stepClaimant, step taskStep) {
 	if opened {
 		r.waitProcessed(fmt.Sprintf("%s-pr-%d-opened", r.cfg.Project, number))
 	}
+	return number
 }
 
 func (r *tasksRig) inOnePod() {
