@@ -52,6 +52,43 @@ func newResetRig(t *testing.T, start time.Time) *resetRig {
 	return rig
 }
 
+func (r *resetRig) meter(at string, reset time.Time, used int) {
+	r.t.Helper()
+	r.now = clockAt(r.t, at)
+	r.server.set(reset, used)
+	call(r.t, r.client, r.path, "Bearer ghs_first", "outbox")
+}
+
+func TestMeteredRepliesCarryNoCountOfAnEarlierReset(t *testing.T) {
+	rig := newResetRig(t, clockAt(t, "09:59:10"))
+	earlier, later := clockAt(t, "10:59:00"), clockAt(t, "11:03:00")
+	rig.meter("09:59:10", earlier, 500)
+	rig.meter("10:03:10", later, 2)
+	got := rig.counter.Windows("101")
+	if want := []Window{coreWindow(500, earlier), coreWindow(2, later)}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the emitted windows are %s, want %s", windowsText(got), windowsText(want))
+	}
+	for _, window := range got {
+		if window.Reset.Equal(later) && window.Used != 2 {
+			t.Errorf("the window under 11:03:00 says %d, want 2: the count of reset 10:59:00 carried into it", window.Used)
+		}
+	}
+}
+
+func TestMeteredRepliesOutOfOrderEmitOneWindowForEachReset(t *testing.T) {
+	rig := newResetRig(t, clockAt(t, "10:02:00"))
+	for _, answer := range []struct {
+		at, reset string
+		used      int
+	}{{"10:02:00", "11:03:00", 6000}, {"10:03:00", "11:01:00", 6001}, {"10:04:00", "11:07:00", 6002}} {
+		rig.meter(answer.at, clockAt(t, answer.reset), answer.used)
+	}
+	want := []Window{coreWindow(6001, clockAt(t, "11:01:00")), coreWindow(6000, clockAt(t, "11:03:00")), coreWindow(6002, clockAt(t, "11:07:00"))}
+	if got := rig.counter.Windows("101"); !reflect.DeepEqual(got, want) {
+		t.Errorf("the emitted windows are %s, want %s", windowsText(got), windowsText(want))
+	}
+}
+
 func (r *resetRig) answer(at string, reset time.Time, used int) (Bucket, Bucket, error) {
 	r.t.Helper()
 	r.now = clockAt(r.t, at)
