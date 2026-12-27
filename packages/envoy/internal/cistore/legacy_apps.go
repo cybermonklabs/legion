@@ -7,8 +7,11 @@ import (
 )
 
 func appIDNumber(app string) uint64 {
-	id, _ := strconv.ParseUint(app, 10, 64)
-	return id
+	number, err := strconv.ParseUint(app, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return number
 }
 
 // AppRun keeps the existing per-App wire shape for other Dispatch and listener replicas.
