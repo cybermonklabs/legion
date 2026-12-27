@@ -29,10 +29,16 @@ set -uo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/../../../.." && pwd)
-base=${1:?usage: bazelleg.sh <base sha> <label>...}
-shift
-(($#)) || { echo "usage: bazelleg.sh <base sha> <label>..." >&2; exit 64; }
+# The commit under test is given, not read from the checkout: this Job runs at the leg ref, whose
+# tree is that commit's with this harness laid over it, and the build metadata must name the
+# commit, or `observe` reports that the run's events name another one and every row of the chunk
+# loses its reference.
+base=${1:?usage: bazelleg.sh <base sha> <commit sha> <label>...}
+commit=${2:?usage: bazelleg.sh <base sha> <commit sha> <label>...}
+shift 2
+(($#)) || { echo "usage: bazelleg.sh <base sha> <commit sha> <label>..." >&2; exit 64; }
 [[ $base =~ ^[0-9a-f]{40}$ ]] || { echo "FATAL: '$base' is no full commit hash" >&2; exit 64; }
+[[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "FATAL: '$commit' is no full commit hash" >&2; exit 64; }
 
 W=${SF_LEG_OUT:-${TMPDIR:-/tmp}/storedfresh-leg}
 TIMEOUT=${SF_LEG_TIMEOUT:-18000}
@@ -49,8 +55,7 @@ stage_note() { # NAME TEXT
 	publish "stage-$1.txt" "$W/logs/stage-$1.txt"
 }
 
-commit=$(git -C "$root" rev-parse HEAD)
-say "$commit: $# label(s), base $base, out $W"
+say "$commit: $# label(s), base $base, leg ref $(git -C "$root" rev-parse HEAD), out $W"
 stage_note 00-start "the tools and the change base"
 
 # ---------------------------------------------------------------- Bazel, from this commit's pins

@@ -211,7 +211,7 @@ leg() {
 			[[ $ref_of_job =~ ^[0-9a-f]{40}$ ]] ||
 				{ say "$commit $kind: no leg ref in $W/bazel/$commit/legref; run make_leg_refs.sh"; return 1; }
 			args=(--class "${SF_LEG_CLASS:-build-nosandbox}" --store-key "$key"
-				--script tools/testkeys/check/storedfresh/bazelleg.sh "$base" "${labels[@]}")
+				--script tools/testkeys/check/storedfresh/bazelleg.sh "$base" "$commit" "${labels[@]}")
 		else
 			for label in "${labels[@]}"; do args+=(--bazel "$label"); done
 		fi
