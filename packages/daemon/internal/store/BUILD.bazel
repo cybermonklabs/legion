@@ -55,6 +55,7 @@ go_library(
         "upgrade_compat.go",
         "upgrade_conversion.go",
         "upgrade_conversion_steps.go",
+        "upgrade_inverse.go",
         "upgrade_old_versions.go",
         "upgrade_precheck.go",
         "upgrade_precheck_result.go",
