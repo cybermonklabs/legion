@@ -1160,8 +1160,25 @@ func TestAFailedDiscoveryKeepsAnOffMainResultUnknownBesideALinkedPass(t *testing
 			rig.record(t, "the scoped own off-main result", "d3", "fail", unheadedCommit)
 			rig.stack.github.answersCompare(func(string, string) (int, string) { return http.StatusOK, "diverged" })
 			rig.github.answer(parityPull+" of "+parityRepo, discoveryServerError)
-			rig.github.answer(pullsKey(parityRepo, secondUnheadedCommit), discoveryBadGateway)
-			rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryBadGateway)
+			const failure = "GitHub answered 502"
+			own := delivery.MissingFact{Kind: delivery.FactCommitPulls, Repo: parityRepo, Commit: secondUnheadedCommit}
+			linked := delivery.MissingFact{Kind: delivery.FactCommitPulls, Repo: parityLinkedRepo, Commit: linkedUnheadedCommit}
+			writers := map[delivery.MissingFact]string{own: "the own result write", linked: "the linked result write"}
+			awaitBackgroundWrites(t, rig.served)
+			pool := rig.stack.rig.database.Pool
+			for fact, writer := range writers {
+				if _, err := pool.Exec(t.Context(), `delete from commit_pull_coverage where repo = lower($1) and sha = $2`,
+					fact.Repo, fact.Commit); err != nil {
+					t.Fatalf("forget the read the record made of %s: %v", fact, err)
+				}
+				if err := delivery.StoreUnread(t.Context(), pool, fact, delivery.UnreadReadFailed, writer, errors.New(failure)); err != nil {
+					t.Fatalf("store %s unread: %v", fact, err)
+				}
+				coverage, err := delivery.StoredCommitPullCoverage(t.Context(), pool, fact.Repo, []string{fact.Commit})
+				if covered := coverage[fact.Commit]; err != nil || covered.Read || covered.Unread.By != writer || covered.Unread.Cause != failure {
+					t.Fatalf("setup: %s is stored %+v (%v), want it unread by %s for %q", fact, covered, err, writer, failure)
+				}
+			}
 
 			read, logID, lines := rig.readLogged(t, caller, "uncertain attribution beside own and linked discovery failures")
 			rig.wantStands(t, read, "d1", "the unscoped linked branch result", notKnownResult+" of "+parityLinkedRepo)
@@ -1175,11 +1192,11 @@ func TestAFailedDiscoveryKeepsAnOffMainResultUnknownBesideALinkedPass(t *testing
 				}
 			}
 			wantCauseOnceFor(t, lines, logID, causeWant{dependencyCommitPulls, map[string]any{
-				"repo": parityRepo, "commit": secondUnheadedCommit,
-			}, "502"}, "k1", "d1", "d3")
+				"repo": parityRepo, "commit": secondUnheadedCommit, "earlier_log_id": writers[own], "earlier_error": failure,
+			}, "stored the fact unread"}, "k1", "d1", "d3")
 			wantCauseOnceFor(t, lines, logID, causeWant{dependencyCommitPulls, map[string]any{
-				"repo": parityLinkedRepo, "commit": linkedUnheadedCommit,
-			}, "502"}, "k1", "d1", "d2")
+				"repo": parityLinkedRepo, "commit": linkedUnheadedCommit, "earlier_log_id": writers[linked], "earlier_error": failure,
+			}, "stored the fact unread"}, "k1", "d1", "d2")
 		})
 	})
 }
