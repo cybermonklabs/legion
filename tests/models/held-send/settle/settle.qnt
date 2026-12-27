@@ -16,6 +16,8 @@ module settle {
     fromFirst: bool,  // the first try is marked too, when the item was never held before
     readDup: bool,    // "duplicate" for the item's publish counts by the message that holds the id
     rowGuard: bool,   // a write of the row is refused if its try or its state has moved on
+    neverTried: bool, // after a restore of Dispatch's database, an item shown as never tried is covered too
+    moveAll: bool,    // after a restore of the stream, the fence of every item moves, not only an open try's
     oneCopy: bool     // the outbox's own copy of the same event waits while a try is open or unknown
   }
   const BUDGET: str -> int
@@ -189,7 +191,7 @@ module settle {
     has("dbRestore"), dbCopy != [], env.nats, left' = spend(left, "dbRestore"),
     val old = dbCopy[0]
     all {
-      row' = if (not(RULES.restored) or old.st == "stored") old
+      row' = if (not(RULES.restored) or old.st == "stored" or (not(RULES.neverTried) and old.st == "held" and old.try == 0)) old
         else if (live(stream, now) != Set()) { ...old, st: "stored", try: truth.tries } else { ...old, st: "unknown" },
       stream' = if (RULES.restored) { ...stream, fence: stream.fence + 1 } else stream,
     },
@@ -198,7 +200,7 @@ module settle {
   }
   action restoreStream = all {
     has("streamRestore"), streamCopy != [], left' = spend(left, "streamRestore"),
-    stream' = { ...aged(streamCopy[0], now), fence: if (RULES.restored) stream.fence + 1 else streamCopy[0].fence },
+    stream' = { ...aged(streamCopy[0], now), fence: if (RULES.restored and (RULES.moveAll or row.st == "open")) stream.fence + 1 else streamCopy[0].fence },
     row' = if (RULES.restored and row.st == "open")
         { ...row, st: if (live(aged(streamCopy[0], now), now).exists(c => c.try == row.try)) "stored" else "unknown" }
       else row,

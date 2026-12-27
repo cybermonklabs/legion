@@ -1,3 +1,6 @@
+f_neverTried_db
+f_moveAll_stream
+x_both_lost
 f_marker_calm
 f_fence_outage
 f_inWindow_outage
