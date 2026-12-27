@@ -378,6 +378,7 @@ func TestAFirstSessionUseWaitsPastTheRolesDefault(t *testing.T) {
 func openFirstUseStore(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStore(t)
+	setSessionHistory(t, database, "-infinity")
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}

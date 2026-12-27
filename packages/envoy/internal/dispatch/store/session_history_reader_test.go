@@ -233,6 +233,7 @@ func TestAGoingRunKeepsTheReadersOfTheSessionsItListed(t *testing.T) {
 func TestNoRequestReadsOrChangesWhenSessionHistoryIsComplete(t *testing.T) {
 	t.Parallel()
 	database, request := openSessionHistoryStore(t)
+	setSessionHistory(t, database, "-infinity")
 	ctx := WithViewer(t.Context(), Viewer{Person: "dave", Open: true})
 	for _, statement := range []string{
 		`select complete_from from public.session_history_complete`,
@@ -269,6 +270,7 @@ func TestNoRequestReadsOrChangesWhenSessionHistoryIsComplete(t *testing.T) {
 func TestSessionHistoryIsCompleteFromOneMoment(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	setSessionHistory(t, database, "-infinity")
 	for _, row := range []struct{ statement, state string }{
 		{`insert into session_history_complete (complete_from) values (now())`, "23505"},
 		{`insert into session_history_complete (singleton, complete_from) values (false, now())`, "23514"},
