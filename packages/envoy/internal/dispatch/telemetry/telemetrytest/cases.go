@@ -552,6 +552,13 @@ func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, subj
 	}
 	s.Settle(t)
 	s.storedSince(t, name+": second way, after the last publish", subjects, stored, nil)
+	if len(anew) > 0 {
+		last := anew[len(anew)-1]
+		newest := s.Query(t, Admin, "SELECT max(written_at) FROM events.bus WHERE "+copiesOf(last.Message))
+		before := s.copies(t, last.Message)
+		s.exec(t, "ALTER TABLE events.bus DELETE WHERE "+copiesOf(last.Message)+" AND written_at = toDateTime64('"+newest+"', 3, 'UTC') SETTINGS mutations_sync = 2")
+		t.Logf("PLANTED %s: the newest of %d copies of the message on %s is taken out of events.bus, %d are left", last.publish, before, last.Subject, s.copies(t, last.Message))
+	}
 	for _, message := range anew {
 		if got, want := s.copies(t, message.Message), copies[copiesOf(message.Message)]; got < want {
 			t.Errorf("%s: second way: events.bus holds %d copies of the message on %s, want at least %d: one that the route stored did not reach it", message.publish, got, message.Subject, want)
