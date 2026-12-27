@@ -2,9 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { placeArming } from "@legion/test-fixtures/timer-record";
 
-const NATS_CORE_ROOT = dirname(
-  Bun.resolveSync("@nats-io/nats-core/package.json", import.meta.dir)
-);
+const NATS_CORE_ROOT = dirname(Bun.resolveSync("@nats-io/nats-core/package.json", import.meta.dir));
 
 /** The roots of nats.js's own code, its core and its Node transport, as the frames of its stacks
  *  name them. */
