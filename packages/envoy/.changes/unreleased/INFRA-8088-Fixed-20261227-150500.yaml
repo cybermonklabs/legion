@@ -1,10 +1,11 @@
 kind: Fixed
 body: |-
-  `webhook-corpus_test` does about half the work it did: each refusal subtest
-  generates from a mix of only the planted file's pairs instead of scanning all 31
-  payloads, and `TestAMixFileIsBuiltFromAReading` writes its corpus without the
-  632 MB large-body phase that it never reads. The generator's default output is
-  unchanged.
+  `webhook-corpus_test` does about half the work it did, and does the rest side by
+  side: each refusal subtest generates from a mix of only the planted file's pairs
+  instead of scanning all 31 payloads, `TestAMixFileIsBuiltFromAReading` writes its
+  corpus without the large-body phase that it never reads, and the large bodies are
+  checked in parallel. `webhook-corpus` writes, hashes and signs its deliveries in
+  parallel; its output is unchanged.
 time: 2026-12-27T15:05:00Z
 custom:
   Issue: INFRA-8088
