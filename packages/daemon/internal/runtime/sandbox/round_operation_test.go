@@ -535,7 +535,7 @@ func TestARoundWhoseSandboxCannotBeReadWaitsAndWritesNothing(t *testing.T) {
 // round has decided and open a second round over it.
 func TestARoundAnswersOnlyOnceTheSweepReadsItsPodAsDecided(t *testing.T) {
 	t.Parallel()
-	g, _, recorded, letGo := lagRig(t)
+	g, sandboxName, recorded, letGo := lagRig(t)
 	done := make(chan error, 1)
 	go func() {
 		mark, err := g.r.ReplaceIssuePod(g.ctx, testTree, recorded, stillDue)
@@ -544,10 +544,15 @@ func TestARoundAnswersOnlyOnceTheSweepReadsItsPodAsDecided(t *testing.T) {
 		}
 		done <- err
 	}()
+	g.eventually("the API server to hold the round's mark", func() bool {
+		return g.sandbox(sandboxName).Annotations[roundDisplacedAnnotation] == recorded
+	})
+	// Once its mark is written, a round that does not wait for the store answers within moments,
+	// while the store still lacks the mark; one that waits answers only once the store is let go.
 	var err error
 	select {
 	case err = <-done:
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(2 * time.Second):
 		letGo()
 		err = testwait.Receive(t, "the round", done)
 	}
