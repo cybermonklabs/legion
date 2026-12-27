@@ -1,0 +1,39 @@
+kind: Added
+body: |-
+  `loadgen ci-requested` runs a real webhook listener and two real Dispatch processes on disposable
+  NATS and Postgres against a GitHub fake, and `ci-requested-judge` judges whether every listener
+  verify and read request is answered within 10 minutes. One run makes two faults: it kills the
+  `ci-verify` holder at minute 60 of 120 warm minutes, freezes the warm census at the end of the warm
+  drain and copies it out of the pod, then kills the surviving Dispatch, starts one fresh
+  replacement and drives a 30-minute cold workload and a second drain. The judge keeps the frozen
+  warm verdict, judges the appended census separately, and passes a run only when both phases pass.
+  The run seals every boundary when it happens (each minute, W, O and every exit), and the judge
+  reads only what a seal holds; `loadgen ci-requested-seal` seals a run whose loadgen exited without
+  one. Boundary-attempt stamps survive stalled record writes and failed atomic seals in later
+  evidence. The judge recovers the actual cold signal from verified prefixes, cuts every candidate
+  before source fallback and prior-prefix coverage, even after a present boundary seal, and
+  validates the frozen archive independently of live marker damage. Recovery does not clear an
+  actual boundary's target or catch-up failure, hide verified phase-eligible gaps outside request
+  windows after later suffix damage, or drop recovered in-phase arm faults. Earlier independently
+  established exact-request proof horizons survive later capture margins without overriding current
+  answers or exclusions.
+  Gap reporting and request exclusions share source-aware assembly while retaining each
+  consumer's eligible capture range and each gap's own verified KV interval evidence.
+  Successful same-stream target witnesses keep wholly later KV gaps out of an earlier phase,
+  even when only a later postphase record marker is pending, without hiding in-phase or
+  straddling gaps. When the cold end is unknown, only positively in-phase evidence can exclude
+  an earlier failure.
+  Verified survivor-exit and fresh replacement-start events can establish only a missed-start
+  exclusion without extending that evidence horizon or reconstructing the cold signal.
+  Legacy seals retain established failures but cannot qualify a pass or negative control.
+  Final recovery retains stalls for sources with multiple pending event rows, and an in-phase
+  calls-file fault leaves no request of its dependent kinds judged from an incomplete call record.
+  The fake sends responses without waiting for its main evidence writer. Optional call-timing
+  diagnostics use an independent lossy queue; summaries list slow and undelivered calls without
+  changing any request classification or verdict.
+  The fake lists each head's workflow runs with the same delay, pagination and conditional
+  responses as its other CI lists, without sending workflow-run webhooks. A head's first read
+  therefore pays for the workflow facts that production normally receives by webhook.
+time: 2026-12-23T22:29:00Z
+custom:
+    Issue: INFRA-7885
