@@ -1304,6 +1304,7 @@ func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(
 	opts.Clock = fake
 	opts.CheckpointEvery = 100 * time.Millisecond
 	opts.AuthorityPassEvery, opts.AuthorityRewriteEvery, opts.FenceRefreshEvery = 1000*time.Hour, 1000*time.Hour, 1000*time.Hour
+	opts.ReadinessEvery = 1000 * time.Hour
 	opts.Settings.Batch = 4
 	opts.HoldHooks.Turn = caller.turn
 	end := func(ctx context.Context, s string) (bool, error) {
