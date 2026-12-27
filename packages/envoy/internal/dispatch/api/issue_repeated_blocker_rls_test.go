@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 
@@ -52,5 +53,43 @@ func TestABlockerNamedTwiceCountsOnceWhenItsRankMoveIsTriedAgain(t *testing.T) {
 				t.Errorf("blocked_by = %v, want PUB-3 once", got)
 			}
 		})
+	}
+}
+
+func TestANeedsChangeIsRefusedAlikeForACallerWhoMissesIssues(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssueWriteProjects(t, database)
+	seedIssueWriteRow(t, database, "PRIV-1", "", "triage", "A", nil)
+	seedIssueWriteRow(t, database, "PUB-1", "", "triage", "B", nil)
+	for number := 2; number <= 21; number++ {
+		seedIssueWriteRow(t, database, "PUB-"+strconv.Itoa(number), "", "triage", "C"+strconv.Itoa(number), nil)
+	}
+	mounted := newRLSServer(t, database, true, testServerOptions{})
+	changes := map[string]map[string]any{
+		"more than twenty added, one of them missing": {"needs_add": append(publicIssueKeys(2, 21), "PUB-999")},
+		"a missing key both added and removed":        {"needs_add": []string{"PUB-999"}, "needs_remove": []string{"PUB-999"}},
+	}
+	type answer struct {
+		status int
+		body   string
+	}
+	send := func() map[string]answer {
+		t.Helper()
+		answers := map[string]answer{}
+		for name, change := range changes {
+			for _, version := range []string{"v1", "v2"} {
+				response := issueWriteRequest(t, mounted, "bob", http.MethodPatch, "/api/"+version+"/issues/PUB-1", change)
+				answers[version+", "+name] = answer{response.Code, response.Body.String()}
+			}
+		}
+		return answers
+	}
+	public := send()
+	takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+	for name, got := range send() {
+		if want := public[name]; want.status != http.StatusBadRequest || got != want {
+			t.Errorf("%s: a caller who misses an issue is answered %d %s, and %d %s while every project is public", name, got.status, got.body, want.status, want.body)
+		}
 	}
 }
