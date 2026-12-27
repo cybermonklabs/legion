@@ -49,7 +49,8 @@ func commentOwnScopeFor(visible scopeVisibility) string {
 	if visible == nil {
 		return commentOwnScope
 	}
-	return commentOwnScopeOf(`case when ` + askReservedFrom(visible) + ` then null::uuid else ` + askScope + ` end`)
+	return commentOwnScopeOf(`case when ` + askReservedFrom(visible) + ` then null::uuid when not ` + visible("ask", `k.id::text`) +
+		` then '00000000-0000-4000-8000-000000000000'::uuid else ` + askScope + ` end`)
 }
 
 func askReservedFrom(visible scopeVisibility) string {
