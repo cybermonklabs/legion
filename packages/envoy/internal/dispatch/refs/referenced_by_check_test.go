@@ -50,7 +50,7 @@ func TestTheCheckOfEverySourceKindAnswersTheWholeReadsRows(t *testing.T) {
 
 func checkedRows(t *testing.T, ctx context.Context, fixture referencedByArmsFixture, query ReferencedByQuery, only []inEdgeKey) []string {
 	t.Helper()
-	edges, err := resolveEdges(ctx, fixture.database.Pool, referencedByBob.who, Query{
+	edges, err := resolveEdges(ctx, fixture.database.Pool, referencedByBob.actor(), Query{
 		Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue, list: checkRead(query.Viewer, only, nil),
 	})
 	if err != nil {

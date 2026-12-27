@@ -163,6 +163,7 @@ func recordedReads(t *testing.T, ctx context.Context, seed linkedIntoIssue, read
 	if !ok {
 		t.Fatalf("resolve the reader of the references request: status=%d body=%s", refused.Code, refused.Body.String())
 	}
+	who.Viewer = model.ServerViewer
 	tx, err := seed.served.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the references read: %v", err)

@@ -81,7 +81,7 @@ func TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHo
 		if err != nil {
 			t.Fatalf("read the statement's rows: %v", err)
 		}
-		edges, err := Edges(ctx, countFixture.database.Pool, privateReader, Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: countFixture.issue})
+		edges, err := Edges(ctx, countFixture.database.Pool, recordedReader(t, countFixture.database.Pool, privateReader), Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: countFixture.issue})
 		if err != nil {
 			t.Fatalf("read the whole list: %v", err)
 		}

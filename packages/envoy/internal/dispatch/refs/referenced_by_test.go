@@ -33,6 +33,12 @@ type referencedByReader struct {
 	viewer model.Viewer
 }
 
+func (reader referencedByReader) actor() model.Actor {
+	who := reader.who
+	who.Viewer = &reader.viewer
+	return who
+}
+
 var (
 	referencedByAlice = referencedByReader{"alice, who reads PRIV", privateAuthor,
 		model.Viewer{Person: "alice", Open: true, Sees: []string{"ACME", "PRIV"}, AnyPrivate: true}}
@@ -272,7 +278,7 @@ func TestReferencedByPageBreaksTiesInTodaysOrder(t *testing.T) {
 	seed.commit()
 
 	query := referencedByQueryFor("ACME-1", ReferencedByHeader, referencedByBob)
-	whole, err := Edges(ctx, database.Pool, referencedByBob.who, Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: "ACME-1"})
+	whole, err := Edges(ctx, database.Pool, referencedByBob.actor(), Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: "ACME-1"})
 	if err != nil {
 		t.Fatalf("read the whole list: %v", err)
 	}
@@ -711,6 +717,7 @@ func firstDifferingRow(got, wanted []Edge) string {
 func joinPages(t *testing.T, ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery, size int) ([]Edge, []ReferencedByPage) {
 	t.Helper()
 	joined := []Edge{}
+	who.Viewer = &query.Viewer
 	var pages []ReferencedByPage
 	for offset := 0; ; offset += size {
 		page, err := ReferencedByRows(ctx, q, who, query, offset, size)
@@ -742,7 +749,7 @@ func rowOf(edge Edge) referencedByArmRow {
 
 func referencedByOracle(t *testing.T, q BatchQueryer, who model.Actor, query ReferencedByQuery) referencedByList {
 	t.Helper()
-	return referencedByOracleWithout(t, q, who, query, nil, nil)
+	return referencedByOracleWithout(t, q, who, query, nil, nil, nil)
 }
 
 func referencedByThrough(kind, id string) [2]string {
@@ -769,8 +776,9 @@ func referencedByUnnamed(node model.GraphNode, whole map[[2]string]model.GraphNo
 	return node
 }
 
-func referencedByOracleWithout(t *testing.T, q BatchQueryer, who model.Actor, query ReferencedByQuery, whole map[[2]string]model.GraphNode, taken map[[2]string]bool) referencedByList {
+func referencedByOracleWithout(t *testing.T, q BatchQueryer, who model.Actor, query ReferencedByQuery, whole map[[2]string]model.GraphNode, taken map[[2]string]bool, evidence map[string]riskBlockParentEvidence) referencedByList {
 	t.Helper()
+	who.Viewer = &query.Viewer
 	edges, err := Edges(context.Background(), q, who, Query{Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue})
 	if err != nil {
 		t.Fatalf("read the whole list of %s: %v", query.Issue, err)
@@ -789,7 +797,9 @@ func referencedByOracleWithout(t *testing.T, q BatchQueryer, who model.Actor, qu
 				continue
 			}
 		}
-		edge.Node = referencedByUnnamed(edge.Node, whole, taken)
+		preMask := edge.Node
+		edge.Node = applyRiskBlockParentMask(t, who, query, edge.Node, whole, taken, evidence)
+		observeReferencedByRiskMask(t, who, query, preMask, edge.Node, whole, taken)
 		listed = append(listed, edge)
 	}
 	var order []string
@@ -836,6 +846,9 @@ func oracleBlockItem(node model.GraphNode) *model.NodeParent {
 
 func oracleFootnoteDocuments(t *testing.T, q BatchQueryer, who model.Actor, issue string, max int) []string {
 	t.Helper()
+	if who.Viewer == nil {
+		who = recordedReader(t, q, who)
+	}
 	ctx := context.Background()
 	query := Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: issue}
 	whole, err := Edges(ctx, q, who, query)
