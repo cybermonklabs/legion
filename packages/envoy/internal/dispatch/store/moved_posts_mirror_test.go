@@ -198,18 +198,17 @@ const mirrorRequestKeysCommentSide = "a recovery point that names a comment alon
 
 // TestEveryWriteToAMovedPostReachesTheOtherSide writes, on a database migrated through every
 // migration, each insert, update and delete each build makes on each side of each pair of
-// storetest.MovedPairs, and after each write
-// holds every pair to its rules row by row; an audit trigger counts the rows the mirror wrote on the
-// twin's table, one, or none for a delete of a pair whose delete no trigger carries
-// (storetest.MovedPair.UncarriedDelete), and none back on the written table, no echo. It writes
-// too the rows the plan names: an attempt to a second target of a moved issue comment, a pending
-// attempt to a role with no session yet, a release-1 answer to a carried attempt, a session's
-// answer and follow-up post to a moved direct message, a release-1 reply in a moved direct
-// conversation and its reference queue rows, a person's release-1 reply on an issue that mentions
-// the thread's session, the same reply with a second mention and with that mention deleted, and a
-// session's answers in a role thread carried before and after the head takes its owner.
-// Production change that fails it: a mirror trigger of this release that misses a write, writes a
-// twin that breaks its column's rule, writes it twice or writes the written side back.
+// storetest.MovedPairs, and after each write holds every pair to its rules row by row; an audit
+// trigger counts the rows the mirror wrote on the twin's table, one, or none for a delete of a pair
+// whose delete no trigger carries (storetest.MovedPair.UncarriedDelete), and none back on the
+// written table, no echo. It writes too the rows the plan names: an attempt to a second target of a
+// moved issue comment, a pending attempt to a role with no session yet, a release-1 answer to a
+// carried attempt, a session's answer and follow-up post to a moved direct message, a release-1
+// reply in a moved direct conversation and its reference queue rows, a person's release-1 reply on
+// an issue that mentions the thread's session, the same reply with a second mention and with that
+// mention deleted, and a session's answers in a role thread carried before and after the head takes
+// its owner. Production change that fails it: a mirror trigger of this release that misses a write,
+// writes a twin that breaks its column's rule, writes it twice or writes the written side back.
 func TestEveryWriteToAMovedPostReachesTheOtherSide(t *testing.T) {
 	t.Parallel()
 	w := newMirrorWorld(t, store.OpenLatestMigratedTestStore(t))
@@ -879,10 +878,9 @@ func mirrorBeforeTheCopy(t *testing.T) *store.Store {
 // base stores as a message, migrates the database through the mirror triggers but not the copy, as
 // a deployment stands while its boot runs the copy, and has the base update each message: each
 // update carries the whole message, its attempts and its side records, so every pair of
-// storetest.MovedPairs holds each shape's rows by its rules, as the copy would have
-// left them. Production change that fails it: a mirror that carries only the row a base write
-// changed, or that writes the comment of a message whose parent, attempts or history the comment
-// side lacks.
+// storetest.MovedPairs holds each shape's rows by its rules, as the copy would have left them.
+// Production change that fails it: a mirror that carries only the row a base write changed, or that
+// writes the comment of a message whose parent, attempts or history the comment side lacks.
 func TestABaseWriteToAMessageTheCopyHasNotReachedCarriesItWholeFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

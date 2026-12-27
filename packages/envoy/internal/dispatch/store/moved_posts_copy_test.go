@@ -642,8 +642,8 @@ var movedMessageSideAudits = []struct{ table, events, when string }{
 // its own number, which changes no other column: each batch runs under the mirroring guard, so no
 // pair function carries its comment-side writes back, and it leaves the message's windows, the
 // pending ones the base's queue embeds among them, as they stand. Production change that fails it:
-// a copy that runs with the guard off, that
-// rewrites a message-side payload, or that writes a witness other than the frozen original address.
+// a copy that runs with the guard off, that rewrites a message-side payload, or that writes a
+// witness other than the frozen original address.
 func TestTheCopyWritesNoMessageSideRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -965,10 +965,10 @@ func TestTheCopyCarriesEveryMessage(t *testing.T) {
 // TestTheCopyOwesNoBlockOfAMovedPost runs the copy over the shapes one source row to a batch,
 // through the copy of the attempts, the last step before the copy of the block states, and lists
 // after each committed batch the comments owed a block index (refs.OwedItemBlocks) and those owed
-// windows (refs.ItemsOwedWindows): none is a moved post, so a base tick between two batches
-// indexes and re-windows no moved owner. Production change that fails it: a copy of messages that
-// runs with the mirroring guard off, so the comments' owed-record triggers owe each inserted
-// comment a block index.
+// windows (refs.ItemsOwedWindows): none is a moved post, so a base tick between two batches indexes
+// and windows no moved owner. Production change that fails it: a copy of messages that runs with
+// the mirroring guard off, so the comments' owed-record triggers owe each inserted comment a block
+// index.
 func TestTheCopyOwesNoBlockOfAMovedPost(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1081,13 +1081,13 @@ type movedBatch struct {
 // TestACopyBatchRetriesALockCycle has a probe, release 1's edit of the comment of the oldest root
 // (movedOldestRoot, which the mirror carried), hold that comment and, through the mirror in the
 // same statement, its message; the copy, one source row to a batch, then waits in the first batch
-// of the messages' comments for that message `for share`, and the probe waits for the copy's record,
-// which that batch holds `for update`: a lock cycle, which the batch's lock_timeout ends as a lock
-// timeout (55P03) before either deadlock_timeout runs out. The probe then commits, and the batch
-// runs again from the copy's last commit and commits: AfterBatch receives 2 attempts for that
-// batch and 1 for every other, and each pair of storetest.MovedPairs compares
-// equal, the oldest root's two sides holding the probe's body. Production change that fails it: a
-// batch whose lock timeout or deadlock fails the copy instead of running the batch again.
+// of the messages' comments for that message `for share`, and the probe waits for the copy's
+// record, which that batch holds `for update`: a lock cycle, which the batch's lock_timeout ends as
+// a lock timeout (55P03) before either deadlock_timeout runs out. The probe then commits, and the
+// batch runs again from the copy's last commit and commits: AfterBatch receives 2 attempts for that
+// batch and 1 for every other, and each pair of storetest.MovedPairs compares equal, the oldest
+// root's two sides holding the probe's body. Production change that fails it: a batch whose lock
+// timeout or deadlock fails the copy instead of running the batch again.
 func TestACopyBatchRetriesALockCycle(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1296,10 +1296,10 @@ func TestTwoCopyRunnersTakeDifferentBatches(t *testing.T) {
 // batch, once the first batch of the messages' comments has committed (StopAt), and runs the copy
 // again: the record names that step and the first post of its order, and the second run starts at
 // the step's second batch, the first batch it commits recording the second post, then each later
-// post in order. The second run inserts the comment of each post the first batch did not reach
-// once and none of that post, and once the copy has ended each pair compares
-// equal. Production change that fails it: a run that starts its step again from the first batch,
-// so the second run's first batch copies the first post again.
+// post in order. The second run inserts the comment of each post the first batch did not reach once
+// and none of that post, and once the copy has ended each pair compares equal. Production change
+// that fails it: a run that starts its step again from the first batch, so the second run's first
+// batch copies the first post again.
 func TestACopyRunResumesWhereItStopped(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

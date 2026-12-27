@@ -16,21 +16,21 @@ import (
 
 // TestEachMessageShapeIsCarriedIntoItsComment writes one post of each shape a base build stores as
 // a message (storetest.SeedMessageShapes) into a database migrated through the base's newest
-// migration, applies this release's migrations and runs the copy (store.CopyMovedPosts) as the
-// next release does, and compares each pair of storetest.MovedPairs row by row and column by
-// column by its rule, naming the shape, the table and the column of each difference, and each
-// comment-side table or column the catalog lacks. Each direct post (no issue) then holds its
-// reference queue rows on the comment side alone (refs_grammar_owed, refs_forms_owed, and
-// block_grammar_owed where its body holds a block ref), since main queues a message's references
-// only on an issue; so does a direct post the base writes after the copy, which the mirror carries.
-// The one-source queues of a direct post are owed on the comment side alone too: the base's seed
-// owes its comment, and a settle of its forms row relays into refs_one_source_owed, also under the
-// mirroring guard, as a mirrored or copied write of it owes (20261227170105).
-// Production changes that fail it: a migration of this release, or the copy, that
-// leaves a moved post, or a row that names one, without its comment-side twin, or writes a twin
-// whose column breaks its rule; queue owes that return under the guard for every comment, so a
-// direct post's comment owes no reference queue; and a relay that returns under the guard for every
-// comment, or a mirror that pairs a direct post's one-source rows.
+// migration, applies this release's migrations and runs the copy (store.CopyMovedPosts) as the next
+// release does, and compares each pair of storetest.MovedPairs row by row and column by column by
+// its rule, naming the shape, the table and the column of each difference, and each comment-side
+// table or column the catalog lacks. Each direct post (no issue) then holds its reference queue
+// rows on the comment side alone (refs_grammar_owed, refs_forms_owed, and block_grammar_owed where
+// its body holds a block ref), since main queues a message's references only on an issue; so does a
+// direct post the base writes after the copy, which the mirror carries. The one-source queues of a
+// direct post are owed on the comment side alone too: the base's seed owes its comment, and a
+// settle of its forms row relays into refs_one_source_owed, also under the mirroring guard, as a
+// mirrored or copied write of it owes (20261227170105). Production changes that fail it: a
+// migration of this release, or the copy, that leaves a moved post, or a row that names one,
+// without its comment-side twin, or writes a twin whose column breaks its rule; queue owes that
+// return under the guard for every comment, so a direct post's comment owes no reference queue; and
+// a relay that returns under the guard for every comment, or a mirror that pairs a direct post's
+// one-source rows.
 func TestEachMessageShapeIsCarriedIntoItsComment(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

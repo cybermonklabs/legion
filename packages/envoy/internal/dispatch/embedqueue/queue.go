@@ -5,15 +5,16 @@
 // (issues_embeddings_enqueue on an insert or a title update, and
 // artifact_versions_issue_embeddings_enqueue on a new version of its spec, through
 // embeddings_enqueue), and the block-index tick's window arm, which writes the windows of each
-// document, comment, message and ask in a transaction of its own (refs.WriteDocumentWindows,
+// document, comment and ask in a transaction of its own (refs.WriteDocumentWindows,
 // refs.WriteItemWindows, through embeddings_enqueue_window). This package's scan loop, woken by
-// that announcement, embeds whatever they left pending, with the same claim-then-retry shape as
-// the event outbox (internal/dispatch/outbox): a write never fails because the embedder did,
-// since the model service is never called inside the enqueueing transaction. A text with nothing
-// to embed (nothingToEmbed) is settled with no vector and no model call instead. The coverage pass
-// (coverage.go) adds the issues no trigger saw - issues written before the triggers existed or
-// with them off - and, once the configured embedder has answered, drops vectors another model or
-// place made, so the server keeps meaning search's coverage itself.
+// that announcement, embeds whatever they left pending, a message's window that a build before
+// release 1 wrote among it, with the same claim-then-retry shape as the event outbox
+// (internal/dispatch/outbox): a write never fails because the embedder did, since the model service
+// is never called inside the enqueueing transaction. A text with nothing to embed (nothingToEmbed)
+// is settled with no vector and no model call instead. The coverage pass (coverage.go) adds the
+// issues no trigger saw - issues written before the triggers existed or with them off - and, once
+// the configured embedder has answered, drops vectors another model or place made, so the server
+// keeps meaning search's coverage itself.
 package embedqueue
 
 import (

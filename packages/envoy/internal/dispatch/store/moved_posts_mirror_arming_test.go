@@ -44,9 +44,8 @@ func mirrorEmbeddedMigrations(t *testing.T) (map[string]int, []int) {
 
 // mirrorArmChangingWrites are the base writes of the message-side tables whose mirror returns
 // before its gate on an update that keeps the row's mirrored columns: each changes them, so the
-// trigger reaches the gate. $1 is a message each points the row at, which the
-// base wrote before (a person's pins become the one pin of it, so the row holds no pin the copy
-// alone would twin).
+// trigger reaches the gate. $1 is a message the base wrote before, which each points the row at (a
+// person's pins become the one pin of it, so the row holds no pin the copy alone would twin).
 var mirrorArmChangingWrites = map[string]string{
 	"ask_rewrites":                  `update ask_rewrites set question_message = $1 where question_message is not null`,
 	"outbox_role_undelivered_notes": `update outbox_role_undelivered_notes set message_id = $1 where message_id is not null`,
@@ -315,23 +314,22 @@ const mirrorArmTableLocks = `select coalesce(string_agg(locktype || ' ' || mode,
 // before which no mirror makes a twin and at which every mirror trigger stands, and every
 // message-side entry point of storetest.MovedPairs to the gate (mirror_armed). (i) It applies this
 // release's migrations one at a time through the arm, and after each the base writes a new message
-// and every row of every message-side table the pairs name: before the arm no comment has a
-// message of its id, at the arm every mirror trigger stands, and the arm's writes make twins. (ii)
-// Right after the arm, the base carries a message whole, then writes on the comment side for that
-// twin a comment reply in the moved thread and a row of each table that holds both sides of a
-// pair: in the writer's transaction each reaches the message side. Each pair, named by
-// mirrorPairKey, has a case of its own in each of three schedules, whose measured transaction
-// makes that pair's message-side write alone (mirrorArmSelectedWrite): (iii) made while unarmed
-// and still open, it holds the arm's key shared and the arm stays unarmed with the arm migration
-// queued behind it, and once it commits the copy leaves its rows and their twins equal; (iii-b)
-// made while the test holds the arm's key, it queues behind the key, and once the test arms and
-// commits it reads the row again and writes the twins; (iv) made once armed, it writes the twins in
-// its own transaction, holds no arm key and holds on mirror_carry_armed only the lock of a plain
-// read. Production change that fails it: a mirror function that carries before
-// the arm, or an entry point that skips the gate; a mirror trigger whose migration sorts after the
-// arm; a gate that takes no shared key (the arm then commits while the write is open, and a
-// message the write inserted has no comment after the copy), or does not read the row again
-// after it, or that takes the key or a locking read once armed.
+// and every row of every message-side table the pairs name: before the arm no comment has a message
+// of its id, at the arm every mirror trigger stands, and the arm's writes make twins. (ii) Right
+// after the arm, the base carries a message whole, then writes on the comment side for that twin a
+// comment reply in the moved thread and a row of each table that holds both sides of a pair: in the
+// writer's transaction each reaches the message side. Each pair, named by mirrorPairKey, has a case
+// of its own in each of three schedules, whose measured transaction makes that pair's message-side
+// write alone (mirrorArmSelectedWrite): (iii) made while unarmed and still open, it holds the arm's
+// key shared and the arm stays unarmed with the arm migration queued behind it, and once it commits
+// the copy leaves its rows and their twins equal; (iii-b) made while the test holds the arm's key,
+// it queues behind the key, and once the test arms and commits it reads the row again and writes
+// the twins; (iv) made once armed, it writes the twins in its own transaction, holds no arm key and
+// holds on mirror_carry_armed only the lock of a plain read. Production change that fails it: a
+// mirror function that carries before the arm, or an entry point that skips the gate; a mirror
+// trigger whose migration sorts after the arm; a gate that takes no shared key (the arm then
+// commits while the write is open, and a message the write inserted has no comment after the copy),
+// or does not read the row again after it, or that takes the key or a locking read once armed.
 func TestNoMirrorCarriesBeforeItsArm(t *testing.T) {
 	t.Parallel()
 	named, versions := mirrorEmbeddedMigrations(t)

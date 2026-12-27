@@ -14,21 +14,20 @@
 -- (mirror_armed) before it writes a twin and before any return for an owner that has no comment.
 -- The gate reads mirror_carry_armed plainly: armed, the function carries, and takes no advisory
 -- lock and no locking read. Unarmed, it takes the arm's key, the advisory lock
--- (x'41524d44'::int, 0) ('ARMD'),
--- shared, and reads the row again in a statement of its own: armed by then, it carries; still
--- unarmed, it writes no twin, and its writer's transaction holds the shared key until it ends. This
--- migration leaves the row unarmed, and the arm (20261227170109), after every mirror trigger
--- migration and just before the copy, takes the key alone under its lock_timeout and then arms
--- the row: it commits only after every transaction that wrote while unarmed, a shared request
--- made while it waits queues behind it, and the copy's snapshot holds every write the mirror
--- skipped. A trigger of a message-side table carries a message the copy has not reached whole and
--- so makes its twin, and fifteen of them carry their own table's comment-side rows too, so no
--- order of the one-table migrations could put every comment-side direction before the first twin;
--- with the arm, a write of a twin's comment side finds every trigger standing. Until the arm no
--- comment is marked moved, so the comment-side functions find nothing to carry either. Every base
--- write that fires a message-side trigger runs at READ COMMITTED, so the second read sees the
--- arm's commit; a repeatable-read snapshot taken before the arm would read it unarmed and skip the
--- carry.
+-- (x'41524d44'::int, 0) ('ARMD'), shared, and reads the row again in a statement of its own: armed
+-- by then, it carries; still unarmed, it writes no twin, and its writer's transaction holds the
+-- shared key until it ends. This migration leaves the row unarmed, and the arm (20261227170109),
+-- after every mirror trigger migration and just before the copy, takes the key alone under its
+-- lock_timeout and then arms the row: it commits only after every transaction that wrote while
+-- unarmed, a shared request made while it waits queues behind it, and the copy's snapshot holds
+-- every write the mirror skipped. A trigger of a message-side table carries a message the copy has
+-- not reached whole and so makes its twin, and fifteen of them carry their own table's comment-side
+-- rows too, so no order of the one-table migrations could put every comment-side direction before
+-- the first twin; with the arm, a write of a twin's comment side finds every trigger standing.
+-- Until the arm no comment is marked moved, so the comment-side functions find nothing to carry
+-- either. Every base write that fires a message-side trigger runs at READ COMMITTED, so the second
+-- read sees the arm's commit; a repeatable-read snapshot taken before the arm would read it unarmed
+-- and skip the carry.
 --
 -- The echo guard. A trigger function returns at once while the transaction-local setting
 -- dispatch.mirroring is 'on'; otherwise it saves the setting (mirror_enter), sets it 'on', applies

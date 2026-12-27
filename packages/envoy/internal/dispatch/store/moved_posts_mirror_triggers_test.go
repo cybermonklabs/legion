@@ -59,7 +59,7 @@ const (
 	mirrorKeepsVectors    = "meaning_vectors follows each window and owner, the mirror's writes among them"
 	mirrorKeepsWatermark  = "the comment lists' watermarks move on every write of a comment, the mirror's among them"
 	mirrorKeepsScopeMarks = "a list's row names the document its comment resolves against, read from the comments above it and the item it quotes, so a write of any of those, the mirror's among them, marks the comments below it"
-	mirrorKeepsCoverage   = "the search coverage counts every window, the mirror's among them"
+	mirrorKeepsCoverage   = "the search coverage counts every window, so its count follows the windows the mirror of a delete removes"
 	mirrorKeepsBacklinks  = "the kept backlink count of an ask reads these rows (the base's on both sides, release 1's on the comment side), so the mirror's write of a twin changes what a count reads and marks the ask as the writer's write does; a mark asks the worker to count again, so a second mark costs a recount, never a wrong count"
 	mirrorKeepsAddress    = "every attempt's address is checked against its reservation or its twin, the mirror's and the copy's writes among them, since they write addresses too"
 	mirrorKeepsTruncate   = "a truncate of a table the kept backlink count reads marks every ask, whoever truncates; no mirror truncates"
@@ -163,7 +163,7 @@ var mirrorSortedTriggers = map[string]mirrorSortedTrigger{
 	"embeddings.meaning_vectors_delete":                            {sort: sortedKept, reason: mirrorKeepsVectors},
 	"embeddings.meaning_vectors_clear":                             {sort: sortedKept, reason: mirrorKeepsVectors},
 	"embeddings.meaning_vectors_truncate":                          {sort: sortedKept, reason: mirrorKeepsVectors},
-	"embeddings.embeddings_project_key_label":                      {sort: sortedKept, reason: "a window's project_key is its owner's, which the mirror's window write needs as the writer's does"},
+	"embeddings.embeddings_project_key_label":                      {sort: sortedKept, reason: "a window's project_key is its owner's, whichever build's arm writes the window; no mirror writes one"},
 	"embeddings.search_coverage_embeddings_insert":                 {sort: sortedKept, reason: mirrorKeepsCoverage},
 	"embeddings.search_coverage_embeddings_update":                 {sort: sortedKept, reason: mirrorKeepsCoverage},
 	"embeddings.search_coverage_embeddings_delete":                 {sort: sortedKept, reason: mirrorKeepsCoverage},
@@ -458,13 +458,13 @@ var mirrorOwedExclusions = map[string]string{
 	"merge_window_base_moves_owed": "a base branch's merge-window move debt (20261223120055): it names a repository and a base ref, never a post",
 }
 
-// TestEveryOwedRecordTableIsAPair finds every debt table, a table with an owed_at or an
-// enqueued_at column or one an owed-record trigger writes, and holds each whose rows can name a
-// message (a message_* table, or one whose kind admits message or message_block) to a mirror
-// trigger and a pair of storetest.MovedPairs; a debt
-// table on the comment side of a pair needs its mirror too, and every other is excluded with its
-// reason. Production change that fails it: a debt table that can name a message added with no pair
-// and no mirror, so a moved post owes on one side alone and both builds index it.
+// TestEveryOwedRecordTableIsAPair finds every debt table, a table with an owed_at or an enqueued_at
+// column or one an owed-record trigger writes, and holds each whose rows can name a message (a
+// message_* table, or one whose kind admits message or message_block) to a mirror trigger and a
+// pair of storetest.MovedPairs; a debt table on the comment side of a pair needs its mirror too,
+// and every other is excluded with its reason. Production change that fails it: a debt table that
+// can name a message added with no pair and no mirror, so a moved post owes on one side alone and
+// both builds index it.
 func TestEveryOwedRecordTableIsAPair(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

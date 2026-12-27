@@ -160,11 +160,10 @@ type droppedSchemaSide struct {
 // seedDroppedSchemaSide makes the side's issue and the project the issue moves to through a
 // process of the stamped head, writes one post of each message shape by SQL as the base leaves
 // them (storetest.SeedMessageShapes), which the mirror carries, runs the copy's release pass to
-// done (copyMovedPosts: the copy, the drain of the block texts it queued, and its done mark), and
-// runs the vector copy to done, so both copies are done before any message table is dropped. The
-// shapes are written after the side's migrations, where the copy's record starts done; a
-// deployment's messages precede them, so the record starts at the copy's first step, as it is set
-// here before the pass.
+// done (copyMovedPosts: the copy, the drain of the block texts it queued, and its done mark), so
+// the copy is done before any message table is dropped. The shapes are written after the side's
+// migrations, where the copy's record starts done; a deployment's messages precede them, so the
+// record starts at the copy's first step, as it is set here before the pass.
 func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string, env map[string]string) {
 	t.Helper()
 	side.process = startDispatchProcessWith(t, databaseURLOf(t, side.database), dispatchOptions{Binary: binary, Env: env})
@@ -310,7 +309,7 @@ func droppedSchemaFilledTexts(p *dispatchProcess) (filled []string) {
 }
 
 // TestTheHeadServesOnTheDroppedSchema: two databases at this tree's schema hold one post of each
-// message shape, which the mirror carried, with the copy of the moved posts and the vector copy
+// message shape, which the mirror carried, with the copy of the moved posts
 // done; on one of them the dropped schema's script runs, and comment_block_texts_owed is dropped
 // too, before any read. On each, before the head boots, the issue moves to another project and a
 // forms pass of a moved post is owed. The stamped head's step-off boot runs its release passes on
