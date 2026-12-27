@@ -256,14 +256,14 @@ function copiedCells(html: string, schema: Schema, keeps: (id: string) => boolea
   const copied = htmlTableCells(html, schema);
   if (copied === null) return null;
   const { cell, row } = tableNodeTypes(schema);
-  const rows: ProseMirrorNode[] = [];
-  copied.forEach((copiedRow) => {
-    const cells: ProseMirrorNode[] = [];
-    copiedRow.forEach(({ attrs, content }) => {
-      cells.push(fitCell(cell, inlineSlice(content, schema), attrs, firstParagraphId(content)));
-    });
-    rows.push(row.create(null, cells));
-  });
+  const rows = copied.map((cells) =>
+    row.create(
+      null,
+      cells.map(({ attrs, content }) =>
+        fitCell(cell, inlineSlice(content, schema), attrs, firstParagraphId(content))
+      )
+    )
+  );
   return gridCells(withPastedIds(Fragment.from(rows), keeps));
 }
 

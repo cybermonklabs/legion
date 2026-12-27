@@ -1,7 +1,7 @@
 import {
   type Attrs,
   DOMParser,
-  Fragment,
+  type Fragment,
   type Schema,
   type TagParseRule,
 } from "@milkdown/kit/prose/model";
@@ -184,21 +184,21 @@ function cellAttributes(cell: HTMLElement, rules: readonly TagParseRule[]): Attr
   return { alignment: "none", [BLOCK_ID_ATTR]: null };
 }
 
-/** The cells `inertCells` rebuilds from `html`, read through `schema`: a row node of each row's
- *  cells, each a cell node with its alignment and block id, by the schema's cell rules, holding
- *  the content it parses to, and every block id `html` names. */
-export function htmlTableCells(html: string, schema: Schema): Fragment | null {
+/** The cells `inertCells` rebuilds from `html`, read through `schema`, row by row: each cell's
+ *  alignment and block id, by the schema's cell rules, and the content it parses to, with every
+ *  block id `html` names. */
+export function htmlTableCells(
+  html: string,
+  schema: Schema
+): { attrs: Attrs; content: Fragment }[][] | null {
   const rows = inertCells(html);
   if (rows === null) return null;
   const parser = DOMParser.fromSchema(schema);
   const rules = cellParseRules(schema);
-  const { row, cell } = tableNodeTypes(schema);
-  return Fragment.from(
-    rows.map((cells) =>
-      row.create(
-        null,
-        cells.map((dom) => cell.create(cellAttributes(dom, rules), parser.parseSlice(dom).content))
-      )
-    )
+  return rows.map((cells) =>
+    cells.map((dom) => ({
+      attrs: cellAttributes(dom, rules),
+      content: parser.parseSlice(dom).content,
+    }))
   );
 }

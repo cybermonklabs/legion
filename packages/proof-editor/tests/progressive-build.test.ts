@@ -569,6 +569,33 @@ describe("a document built in batches", () => {
     expect(holdersOf(written, "k")).toEqual([paragraph(UNDRAWN_DOCUMENT_BLOCKS - 1)]);
   });
 
+  test("a plain-text paste of a typed block whose id an inline node not drawn yet carries keeps that id", async () => {
+    let written: WrittenBlock[] = [];
+    await build(paragraphs(UNDRAWN_DOCUMENT_BLOCKS), () => {}, {
+      blockSchema: serverBlockSchema,
+      seed: (fragment) => {
+        const html = new Y.XmlElement("html");
+        html.setAttribute("value", "<b>");
+        html.setAttribute("blockId", "k");
+        (fragment.get(UNDRAWN_PARAGRAPH) as Y.XmlElement).insert(0, [html]);
+      },
+      heldAfterTheFirstBatch: ({ fragment, view }) => {
+        if (view.state.doc.childCount >= UNDRAWN_DOCUMENT_BLOCKS) {
+          throw new Error("the build had drawn the whole document when the row acted");
+        }
+        caretIn(view, 0, paragraph(0).length);
+        withHTMLElementGlobal(() =>
+          pasteEvent(view, { text: ':::callout{#k kind="note" title="T"}\nPasted.\n:::\n' })
+        );
+        written = writtenBlocks(fragment);
+      },
+    });
+
+    const pasted = written.find((block) => block.text === "Pasted.");
+    expect(pasted, "the pasted callout in the Yjs document").toBeDefined();
+    expect(pasted?.blockId).toBe("k");
+  });
+
   test("a copy pasted while the build runs carries no mark of a comment on a block not drawn yet", async () => {
     let held: WrittenBlock[] = [];
     let adopted: WrittenBlock[] = [];

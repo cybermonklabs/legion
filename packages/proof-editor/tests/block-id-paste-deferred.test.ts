@@ -205,6 +205,30 @@ describe("a paste the editor puts off", () => {
     });
   });
 
+  test("of two pastes of a cut during a composition, the first moves the cut's block and the second copies it", async () => {
+    await withEditor(DOCUMENT, async ({ view }) => {
+      const beta = blockOf(view.state.doc, "Beta gamma.").pos;
+      const { id } = comment(view, "Beta gamma.", BY, "", { from: beta + 1, to: beta + 12 });
+      const moved = idOf(view.state.doc, "Beta gamma.");
+      selectBlock(view, "Beta gamma.");
+      const clipboard = cutSelection(view);
+      caretAtEndOf(view, "End.");
+      inputOf(view).composing = true;
+      offerToTheDomHandlers(view, clipboardPasteEvent(clipboard));
+      offerToTheDomHandlers(view, clipboardPasteEvent(clipboard));
+      await endTheComposition(view);
+
+      expect(blocks(view.state.doc).slice(-3)).toEqual([
+        ["paragraph", "End."],
+        ["paragraph", "Beta gamma."],
+        ["paragraph", "Beta gamma."],
+      ]);
+      expect(idOf(view.state.doc, "Beta gamma."), "the first paste's block").toBe(moved);
+      expect(idOf(view.state.doc, "Beta gamma.", 1), "the second paste's block").not.toBe(moved);
+      expect(markedText(view.state.doc, id)).toBe("Beta gamma.");
+    });
+  });
+
   test("a paste with no clipboard data is captured and keeps the cut's id", async () => {
     await withEditor("Alpha.\n\nBeta *gamma*.\n\nEnd.\n", async ({ view }) => {
       const beta = idOf(view.state.doc, "Beta gamma.");

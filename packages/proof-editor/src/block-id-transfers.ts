@@ -63,32 +63,39 @@ function identifiedIds(fragment: Fragment): string[] {
 
 /**
  * `copy`, what a cut copied, with the block id of each copied block whose source the cut deletes
- * (`mapping`) and with no other block id. The source of a copied block is the block of `sources`,
- * read in document order, that holds the same attrs object: slicing, cutting and copying a node
+ * (`mapping`) and with no other block id. The source of a copied block is the one block of `doc`,
+ * the document the cut reads, that holds the same attrs object: slicing, cutting and copying a node
  * keep that object, so this holds for every kind of copy, a text selection's with its parents and
- * a node or a cell selection's without them, where counting holders in order would not.
+ * a node or a cell selection's without them, where counting holders in order would not. A copied
+ * block whose attrs object no block or more than one block of `doc` holds, as the two halves of a
+ * split do until the later one takes a new id, keeps no id.
  */
-export function markedCopy(copy: Fragment, sources: ChangedNodes, mapping: Mapping): Fragment {
-  const at = new Map<Attrs, number[]>();
-  sources((node, pos) => {
+export function markedCopy(copy: Fragment, doc: ProseMirrorNode, mapping: Mapping): Fragment {
+  const at = new Map<Attrs, number | null>();
+  doc.descendants((node, pos) => {
     if (!isIdentifiedBlock(node) || blockIdOf(node) === null) return;
-    const held = at.get(node.attrs);
-    if (held === undefined) at.set(node.attrs, [pos]);
-    else held.push(pos);
+    at.set(node.attrs, at.has(node.attrs) ? null : pos);
   });
   return withKeptIds(copy, (node) => {
-    const pos = at.get(node.attrs)?.shift();
-    return pos !== undefined && mapping.mapResult(pos, 1).deleted;
+    const pos = at.get(node.attrs);
+    return pos !== undefined && pos !== null && mapping.mapResult(pos, 1).deleted;
   });
 }
 
-const movedByCuts = new WeakMap<OpenCut, ReadonlySet<string>>();
+interface RecordedCut {
+  readonly moved: ReadonlySet<string>;
+  readonly emptied: ReadonlySet<string>;
+}
+
+const recordedCuts = new WeakMap<OpenCut, RecordedCut>();
 
 /**
- * Records the block ids the cut `cut`, which `tr` makes, moves: each that its copy keeps once
- * marked against `tr` (`markedCopy`), and that fewer blocks hold after the cut than before it
- * (`removedHolders`), since a cut can delete a block's start and open a block of the same id and
- * text in its place. `before` and `after` read the spans `tr` changed.
+ * Records what the cut `cut`, which `tr` makes, does to block ids. It moves each id that its copy
+ * keeps once marked against `tr` (`markedCopy`) and that fewer blocks hold after the cut than
+ * before it (`removedHolders`), since a cut can delete a block's start and open a block of the
+ * same id and text in its place. It empties each textblock of the spans it changed that it leaves
+ * in place with no content, into which a paste of the cut can join (`joinedIds`). `before` and
+ * `after` read the spans `tr` changed.
  */
 export function recordCut(
   tr: Transaction,
@@ -96,8 +103,18 @@ export function recordCut(
   before: ChangedNodes,
   after: ChangedNodes
 ): void {
-  const kept = new Set(identifiedIds(markedCopy(cut.copy, before, tr.mapping)));
-  movedByCuts.set(cut, removedHolders(kept, holdersIn(before, kept), holdersIn(after, kept)));
+  const kept = new Set(identifiedIds(markedCopy(cut.copy, tr.before, tr.mapping)));
+  const emptied = new Set<string>();
+  before((node, pos) => {
+    const id = node.isTextblock && isIdentifiedBlock(node) ? blockIdOf(node) : null;
+    if (id === null) return;
+    const { pos: at, deleted } = tr.mapping.mapResult(pos, 1);
+    if (!deleted && tr.doc.nodeAt(at)?.content.size === 0) emptied.add(id);
+  });
+  recordedCuts.set(cut, {
+    moved: removedHolders(kept, holdersIn(before, kept), holdersIn(after, kept)),
+    emptied,
+  });
 }
 
 /**
@@ -138,7 +155,7 @@ export function pastedIdKeeps(
   counts: () => ReadonlyMap<string, number>
 ): (id: string) => boolean {
   const arrival = arrivingIn(view);
-  const moved = arrival?.cut ? movedByCuts.get(arrival.cut) : undefined;
+  const moved = arrival?.cut ? recordedCuts.get(arrival.cut)?.moved : undefined;
   if (moved === undefined) return () => false;
   let held: ReadonlyMap<string, number> | undefined;
   let undrawn: ReadonlySet<string> | undefined;
@@ -182,7 +199,7 @@ function joinedParagraphIds(
   mapping: Mapping,
   counts: ReadonlyMap<string, number>,
   opened: readonly ProseMirrorNode[],
-  cut: ReadonlySet<string> | null
+  cut: RecordedCut | null
 ): Map<number, string | null> {
   const restamp = new Map<number, string | null>();
   const { $from, $to } = selection;
@@ -223,7 +240,7 @@ function joinedParagraphIds(
   }
   if (
     cut === null ||
-    !cut.has(own) ||
+    !cut.emptied.has(own) ||
     blockIdOf(before.node) === own ||
     counts.has(own) ||
     $before.depth !== $from.depth
@@ -273,7 +290,9 @@ export interface BlockIdTransfers {
    * around it, null for a new id: that paragraph keeps its own id with its own text, its text
    * before the caret keeping it as a split does, and its text after the caret where none of it
    * stands before the caret, wherever that lands; the pasted text it joins takes a new id, or the
-   * id its cut's move keeps.
+   * id its cut's move keeps. Where the paste's cut emptied that paragraph (`recordCut`) and the
+   * paste replaced it, the pasted text in its place takes its id, and each block around that text
+   * the id of the block of its type around the paragraph, while no block holds that id.
    */
   joinedIds(
     doc: ProseMirrorNode,
@@ -307,7 +326,7 @@ export function createBlockIdTransfers(): BlockIdTransfers {
         mapping,
         counts,
         opened?.arrival === arrival ? opened.nodes : [],
-        arrival.cut === null ? null : new Set(identifiedIds(arrival.cut.copy))
+        arrival.cut === null ? null : (recordedCuts.get(arrival.cut) ?? null)
       );
     },
   };

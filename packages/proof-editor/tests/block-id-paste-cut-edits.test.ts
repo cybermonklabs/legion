@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { AllSelection } from "@milkdown/kit/prose/state";
 import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
 import {
   BLOCKS,
@@ -13,6 +14,7 @@ import {
   idOf,
   peerUpdate,
   selectBlock,
+  selectRange,
   withEditor,
 } from "./block-id-paste-fixture";
 import { blocks, serverBlockSchema } from "./block-schema-fixture";
@@ -76,6 +78,28 @@ describe("a cut's paste and the edits between", () => {
         }
       }
     );
+  });
+
+  test("a cut of the whole document pasted over a block's text after an undo gives the pasted blocks new ids", async () => {
+    await withEditor("A\n\nB\n", ({ view, press }) => {
+      const a = idOf(view.state.doc, "A");
+      const b = idOf(view.state.doc, "B");
+      view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
+      const cut = cutSelection(view);
+      press("Mod-z");
+      expect(holdersOf(view.state.doc, a)).toEqual(["A"]);
+      expect(holdersOf(view.state.doc, b)).toEqual(["B"]);
+      selectRange(view, 4, 5);
+      pasteEvent(view, cut);
+
+      expect(blocks(view.state.doc)).toEqual([
+        ["paragraph", "A"],
+        ["paragraph", "A"],
+        ["paragraph", "B"],
+      ]);
+      expect(holdersOf(view.state.doc, a)).toEqual(["A"]);
+      expect(holdersOf(view.state.doc, b)).toEqual([]);
+    });
   });
 
   test("a drag that moves a block keeps its id", async () => {

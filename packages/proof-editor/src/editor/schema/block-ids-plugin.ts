@@ -361,12 +361,7 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
       transformCopied: (slice, view) => {
         if (!cuttingIn(view)) return slice;
         const cut = view.state.tr.deleteSelection();
-        const spans = changedSpans(cut.before, cut.doc, [cut]);
-        const content = markedCopy(
-          slice.content,
-          (f) => forEachInSpans(cut.before, spans.before, { read: 0 }, f),
-          cut.mapping
-        );
+        const content = markedCopy(slice.content, cut.before, cut.mapping);
         return content === slice.content
           ? slice
           : new Slice(content, slice.openStart, slice.openEnd);

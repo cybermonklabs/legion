@@ -1,5 +1,5 @@
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
+import { BLOCK_ID_ATTR, isIdentifiedBlockType } from "./editor/schema/block-ids";
 
 /** A node of the ProseMirror JSON `yXmlFragmentToProsemirrorJSON` answers for a fragment: each
  *  element's attributes, `blockId` among them, and each text's marks with their attributes, so a
@@ -50,15 +50,25 @@ export function undrawnOf(view: EditorView): (() => UndrawnNode) | undefined {
 
 /** The block ids the blocks `view`'s build has not drawn yet hold, none where no build of this
  *  view is running; read once and kept until the build reports a change of those blocks
- *  (`undrawnBlocksChanged`). */
+ *  (`undrawnBlocksChanged`). Only an identified block of `view`'s schema holds one, as in the
+ *  drawn blocks (`isIdentifiedBlockType`). */
 export function undrawnBlockIds(view: EditorView): ReadonlySet<string> {
   const undrawn = published.get(view);
   if (undrawn === undefined) return NO_IDS;
   if (undrawn.ids === null) {
     const ids = new Set<string>();
+    const { nodes } = view.state.schema;
     const walk = (node: UndrawnNode): void => {
+      const type = nodes[node.type];
       const id = node.attrs?.[BLOCK_ID_ATTR];
-      if (typeof id === "string" && id !== "") ids.add(id);
+      if (
+        type !== undefined &&
+        isIdentifiedBlockType(type) &&
+        typeof id === "string" &&
+        id !== ""
+      ) {
+        ids.add(id);
+      }
       for (const child of node.content ?? []) walk(child);
     };
     walk(undrawn.read());

@@ -180,7 +180,7 @@ export function cuttingIn(view: EditorView): boolean {
 /**
  * Puts off the paste of `event` to a later task, which pastes it inside `arriveLater` with the
  * same event: called during the event's handling, it hands that later paste the open cut the
- * event spent. A new paste or drop event drops that hand-off first.
+ * event spent, whatever paste or drop events come between them.
  */
 export function deferArrival(view: EditorView, event: Event): void {
   channels.get(view)?.defer(event);
@@ -221,7 +221,7 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
   const spentCuts = new WeakSet<OpenCut>();
   let open: Open | null = null;
   let handling = false;
-  let held: { spent: OpenCut | null; event: Event } | null = null;
+  const handoffs = new WeakMap<Event, OpenCut>();
   let cutting = false;
 
   const spend = (state: EditorState): OpenCut | null => {
@@ -260,7 +260,6 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
     arrival: (spent: OpenCut | null) => Arrival
   ) => {
     if (handling) return false;
-    held = null;
     const spent = spend(view.state);
     const record: Open = { arrival: arrival(spent), event, deferred: false };
     handling = true;
@@ -269,7 +268,7 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
     } finally {
       handling = false;
     }
-    if (record.deferred) held = { spent, event };
+    if (record.deferred && spent !== null) handoffs.set(event, spent);
     return true;
   };
 
@@ -280,13 +279,12 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
       if (open !== null && open.event === event) open.deferred = true;
     },
     later(event, data, run) {
-      const spent = held !== null && held.event === event ? held.spent : null;
-      held = null;
+      const spent = handoffs.get(event) ?? null;
+      handoffs.delete(event);
       const arrival = pasteArrival(view, readsAsText(view, data), data.html, spent);
       return within({ arrival, event, deferred: false }, run);
     },
     handleDrop() {
-      held = null;
       spend(view.state);
       return HANDLE_DROP;
     },

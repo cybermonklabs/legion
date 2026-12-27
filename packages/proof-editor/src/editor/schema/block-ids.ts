@@ -1,5 +1,6 @@
 import type {
   DOMOutputSpec,
+  NodeType,
   Node as ProseMirrorNode,
   TagParseRule,
 } from "@milkdown/kit/prose/model";
@@ -41,8 +42,13 @@ export function mintBlockId(): string {
   return generator();
 }
 
+export function isIdentifiedBlockType(type: NodeType): boolean {
+  const { attrs } = type.spec;
+  return type.isBlock && type.name !== "doc" && attrs !== undefined && BLOCK_ID_ATTR in attrs;
+}
+
 export function isIdentifiedBlock(node: ProseMirrorNode): boolean {
-  return node.isBlock && node.type.name !== "doc" && BLOCK_ID_ATTR in node.type.spec.attrs!;
+  return isIdentifiedBlockType(node.type);
 }
 
 export function blockIdOf(node: ProseMirrorNode): string | null {

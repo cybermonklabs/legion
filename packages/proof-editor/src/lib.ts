@@ -79,6 +79,7 @@ import {
   type BlockSchema,
   creatableDomParser,
   type HostBlockRenderer,
+  writingClipboardMarkdown,
 } from "./block-schema";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { caretBeforeEnterPlugin } from "./caret-before-enter";
@@ -643,14 +644,16 @@ async function theConstruction(
         join: [...(prev.join ?? []), nonInterruptingSublistJoin],
       }));
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
-      // The view's own, read before Milkdown's clipboard plugin's: a copy's plain text writes a
-      // typed block's id and no record mark (./record-mark-copies.ts).
+      // The view's own, read before Milkdown's clipboard plugin's: a copy's plain text writes the
+      // id each typed block of the copy holds and no record mark (./record-mark-copies.ts).
       const typedBlocks = new Set(opts.blockSchema?.types.map((type) => type.name));
       ctx.update(editorViewOptionsCtx, (prev) => ({
         ...prev,
         clipboardTextSerializer: (slice) =>
-          copiedText(slice, ctx.get(schemaCtx), ctx.get(serializerCtx), (node) =>
-            typedBlocks.has(node.type.name)
+          writingClipboardMarkdown(() =>
+            copiedText(slice, ctx.get(schemaCtx), ctx.get(serializerCtx), (node) =>
+              typedBlocks.has(node.type.name)
+            )
           ),
       }));
     })

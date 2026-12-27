@@ -298,6 +298,47 @@ describe("a paste of HTML", () => {
     );
   });
 
+  test("a cut of the later half of a split whose halves share one attrs object gives the pasted half a new id once the other half is gone", async () => {
+    await withEditor("AB\n\nEnd.\n", ({ view }) => {
+      const k = idOf(view.state.doc, "AB");
+      view.dispatch(view.state.tr.split(2).setMeta("document-load", true));
+      expect(blockOf(view.state.doc, "B").node.attrs).toBe(blockOf(view.state.doc, "A").node.attrs);
+      selectBlock(view, "B");
+      const cut = cutSelection(view);
+      view.dispatch(view.state.tr.delete(0, blockOf(view.state.doc, "A").node.nodeSize));
+      expect(holdersOf(view.state.doc, k)).toEqual([]);
+      caretAtEndOf(view, "End.");
+      pasteEvent(view, cut);
+
+      expect(blocks(view.state.doc)).toEqual([
+        ["paragraph", "End."],
+        ["paragraph", "B"],
+      ]);
+      expect(holdersOf(view.state.doc, k)).toEqual([]);
+    });
+  });
+
+  test("a cut of one of two callouts that share one attrs object writes the callout with no id to the clipboard's text and HTML", async () => {
+    await withEditor(
+      ':::callout{#k kind="note" title="T"}\nMine.\n\nTheirs.\n:::\n',
+      ({ view }) => {
+        const between = startOfWords(view.state.doc, "Theirs.") - 1;
+        view.dispatch(view.state.tr.split(between, 1).setMeta("document-load", true));
+        const { doc } = view.state;
+        expect(blockOf(doc, "Theirs.").node.attrs).toBe(blockOf(doc, "Mine.").node.attrs);
+        selectBlock(view, "Theirs.");
+        const cut = cutSelection(view);
+
+        expect(cut.text).toBe(':::callout{kind="note" title="T"}\nTheirs.\n:::\n');
+        const copied = view.dom.ownerDocument.createElement("div");
+        copied.innerHTML = cut.html;
+        const section = copied.querySelector('section[data-proof-block-type="callout"]');
+        expect(section?.textContent).toBe("Theirs.");
+        expect(section?.hasAttribute("data-block-id")).toBe(false);
+      }
+    );
+  });
+
   test("a cut inside a quote whose id a block of the cut also holds, pasted once the quote is gone, keeps that id on the block alone", async () => {
     await withEditor("> > Alpha\n> >\n> > Beta\n> >\n> > Gamma\n\nEnd.\n", ({ view, ydoc }) => {
       const quote = idOf(view.state.doc, "AlphaBetaGamma");
