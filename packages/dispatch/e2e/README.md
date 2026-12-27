@@ -587,16 +587,21 @@ The cross-build comparison runs in these targets under `//packages/dispatch`:
 | `e2e_cross_build_previous_compatibility` | Lazy loads, comments, references, and the other saved-edit compatibility rows |
 | `e2e_cross_build_previous_earlier_input` | An earlier page typing through a delete and restore |
 | `e2e_cross_build_previous_stale_reconnect` | The earlier page reconnecting after restore with its pre-delete count |
-| `e2e_cross_build_previous_returning_tab` | A tab returning after a delete and restore |
-| `e2e_cross_build_previous_safe_delete` | Deleted on return, count 0, and other callers |
+| `e2e_cross_build_previous_returning_tab` | Returning after restore, returning while deleted, and writing at count 0 |
+| `e2e_cross_build_previous_safe_delete` | The current page and callers without a page build |
 | `e2e_cross_build_previous_reload` | Kept writes and the retired tab |
 | `e2e_cross_build_previous_transport` | Both cross-build page and server walks |
 | `e2e_cross_build_previous_store` | A lock held during a write and the cross-process store ordering rows |
 
-All take the earlier server and web app from
-`//packages/envoy/scripts:dispatch_previous_release` and check its `COMMIT` before starting Playwright.
-Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
-you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.
+The earlier-input, stale-reconnect and returning-tab targets need a page that does not advertise `document-delete`.
+They take Dispatch B from `//packages/envoy/scripts:dispatch_earlier_page_release` (`EARLIER_PAGE_COMMIT`, `legion-envoy-v44.1.0`).
+The other six targets use `//packages/envoy/scripts:dispatch_previous_release` (`PREVIOUS_RELEASE_COMMIT`), including the safe-delete checks for other callers.
+Both pins are in `packages/envoy/scripts/dispatch-build-pins.txt`.
+An explicit `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` selects that release for all nine targets, including its server, web app and PostgreSQL template.
+Each target checks B's `COMMIT` before Playwright starts.
+The four delete targets fail if any selected case skips.
+A capable or read-only page cannot satisfy the earlier-page checks. The separate single-build dashboard run skips rows that need another build.
+
 To supply B yourself outside Bazel:
 
 ```bash

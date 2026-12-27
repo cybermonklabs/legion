@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { runWithPrivateStack } from "./cross-build-driver";
+import { requireExecutedCases, runWithPrivateStack } from "./cross-build-driver";
 
 const protocol = fileURLToPath(new URL("./cross-build-channel.ts", import.meta.url));
 const client = `
@@ -73,6 +73,13 @@ test("a browser command that exits early cancels private stack startup", async (
   expect(status).toBe(7);
   expect(canceled).toBe(true);
   expect(stopped).toBe(true);
+});
+
+test("a successful browser exit cannot hide a skipped required case", () => {
+  expect(() => requireExecutedCases({ expected: 0, skipped: 1 })).toThrow();
+  expect(() => requireExecutedCases({ expected: 1, skipped: 2 })).toThrow();
+  expect(() => requireExecutedCases({ expected: 0, skipped: 0 })).toThrow();
+  requireExecutedCases({ expected: 3, skipped: 0 });
 });
 
 test("a zero exit without reading the stack cannot pass", async () => {
