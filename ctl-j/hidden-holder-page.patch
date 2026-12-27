@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/refs/graph.go b/packages/envoy/internal/dispatch/refs/graph.go
+index 7bc217914a..ba1e64ffd3 100644
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1625,7 +1625,7 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
+ 	admitted, hiddenLast := readable, ""
+ 	if reader == nil && !scope.placement {
+ 		admitted = visible
+-		hiddenLast = `case when holders.shared then not (` + readable + `) else false end, `
++		hiddenLast = `case when holders.shared and false then not (` + readable + `) else false end, `
+ 	}
+ 	if planned {
+ 		args = plannedWithValues(args)

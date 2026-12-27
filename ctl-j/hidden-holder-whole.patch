@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/refs/graph.go b/packages/envoy/internal/dispatch/refs/graph.go
+index 7bc217914a..765789f0f4 100644
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1622,7 +1622,7 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
+ 	storedJoin, storedColumns, visible := visibleStoredKind("block", address, "$2")
+ 	const standing = `a.ref_key = split_part(d.node_id, '#', 1)`
+ 	readable := documentReadable("a", "$2", viewer) + ` and ` + unhiddenKind(BlockNodeKind, blockStoreAddress("d"), "$2")
+-	admitted, hiddenLast := readable, ""
++	admitted, hiddenLast := `true`, ""
+ 	if reader == nil && !scope.placement {
+ 		admitted = visible
+ 		hiddenLast = `case when holders.shared then not (` + readable + `) else false end, `
