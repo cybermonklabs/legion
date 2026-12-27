@@ -178,9 +178,9 @@ func readAs(t *testing.T, tx pgx.Tx, role, query string) error {
 
 func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	t.Parallel()
-	st := openMigratedTestStore(t, migrationBefore(t, messageIDReaderCompanionVersion))
+	st := openMigratedTestStore(t, migrationBefore(t, messageIDReaderCompanion[0].version))
 	historical := migrationSubset(t, migrationFiles, func(version int) bool {
-		return version <= readerGrantVersion && version != messageIDReaderCompanionVersion
+		return version <= readerGrantVersion && !inMessageIDReaderCompanion(version)
 	})
 	if err := st.migrate(t.Context(), historical); err != nil {
 		t.Fatal(err)
@@ -278,6 +278,11 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			tx := readerTx(t, st)
 			wantUnread := append(slices.Clone(readerRunReportColumns),
 				"artifact_version_forms.task_run_starts",
+				"issue_folds.key",
+				"issue_folds.key_folded",
+				"issue_folds.project_key",
+				"issue_folds.title_folded",
+				"issues_never_appended.key",
 				"pull_request_heads.commit_keys",
 				"pull_request_heads.commit_keys_base",
 				"pull_request_heads.commit_keys_head",
@@ -308,7 +313,8 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
 			migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
 				switch version {
-				case 20261224115352, 20261224144057, 20261224210442, 20261225110123, 20261225111033, 20261225134546:
+				case 20261224090108, 20261224115352, 20261224142603, 20261224144057, 20261224163837, 20261224210442,
+					20261225110123, 20261225111033, 20261225113000, 20261225134546, 20261225135946:
 					return true
 				default:
 					return false

@@ -19,11 +19,21 @@ import (
 )
 
 const (
-	messageIDReaderCompanionVersion = 20261223233630
-	messageIDReaderCompanionFile    = "20261223233630_message_id_values.up.sql"
-	messageIDReaderPrivateValue     = "f66920ca-fd3c-4a19-bf7b-2dbdc54fdb21"
-	messageIDReaderInstance         = "347fb0b6-3673-4322-bf64-96326bcd183c"
+	messageIDReaderPrivateValue = "f66920ca-fd3c-4a19-bf7b-2dbdc54fdb21"
+	messageIDReaderInstance     = "347fb0b6-3673-4322-bf64-96326bcd183c"
 )
+
+var messageIDReaderCompanion = []struct {
+	version int
+	file    string
+}{
+	{20261223233629, "20261223233629_duty_holds_build_holder.up.sql"},
+	{20261223233630, "20261223233630_message_id_values.up.sql"},
+}
+
+func inMessageIDReaderCompanion(version int) bool {
+	return version == messageIDReaderCompanion[0].version || version == messageIDReaderCompanion[1].version
+}
 
 var messageIDReaderSafeColumns = []struct{ table, column string }{
 	{"event_message_ids", "event_id"},
@@ -43,8 +53,8 @@ func TestTheMessageIDReaderGrantsSurviveBothMigrationOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 	canonicalSQL := string(canonical)
-	t.Logf("canonical migration %s sha256:%x; companion fixture %s sha256:%x", readerGrantFile,
-		sha256.Sum256(canonical), messageIDReaderCompanionFile, sha256.Sum256([]byte(companionSQL)))
+	t.Logf("canonical migration %s sha256:%x; companion fixture %s and %s sha256:%x", readerGrantFile,
+		sha256.Sum256(canonical), messageIDReaderCompanion[0].file, messageIDReaderCompanion[1].file, sha256.Sum256([]byte(companionSQL)))
 	withoutTail := canonicalSQL
 	for _, c := range messageIDReaderSafeColumns {
 		grant := fmt.Sprintf("grant select (%s) on %s to dispatch_reader;", c.column, c.table)
@@ -53,9 +63,9 @@ func TestTheMessageIDReaderGrantsSurviveBothMigrationOrders(t *testing.T) {
 		}
 		withoutTail = strings.Replace(withoutTail, grant, "null;", 1)
 	}
-	st := openMigratedTestStore(t, migrationBefore(t, messageIDReaderCompanionVersion))
+	st := openMigratedTestStore(t, migrationBefore(t, messageIDReaderCompanion[0].version))
 	if err := st.migrate(t.Context(), migrationSubset(t, migrationFiles, func(version int) bool {
-		return version < readerGrantVersion && version != messageIDReaderCompanionVersion
+		return version < readerGrantVersion && !inMessageIDReaderCompanion(version)
 	})); err != nil {
 		t.Fatal(err)
 	}
@@ -268,11 +278,15 @@ func absentReaderTx(t *testing.T, st *Store, role string) pgx.Tx {
 
 func messageIDReaderCompanionSQL(t *testing.T) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", messageIDReaderCompanionFile))
-	if err != nil {
-		t.Fatal(err)
+	var sql strings.Builder
+	for _, migration := range messageIDReaderCompanion {
+		data, err := os.ReadFile(filepath.Join("testdata", migration.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql.Write(data)
 	}
-	return string(data)
+	return sql.String()
 }
 
 func seedMessageIDReaderRows(t *testing.T, tx pgx.Tx) int64 {
