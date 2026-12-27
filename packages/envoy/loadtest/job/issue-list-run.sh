@@ -384,6 +384,10 @@
 #                 at its first snapshot of the heap of issues, a base run with none of an index of
 #                 issues the base has, and a head run with none of such an index it has, are
 #                 refused (exit 2), each naming its run (and kind or size). Touches no cluster.
+#   kinds-corpus FILE
+#                 exits 0 when FILE, a seed's issue-list-corpus.json, names a largest project that
+#                 is a project key and lists issue keys alone, which the kinds phase writes into
+#                 its SQL, and 1 when not, naming what it found. Touches no cluster.
 #   v2-start-state STEP_DIR
 #                 run-step.sh's, through job/v2-tenfold-start-state.sh, in v2-tenfold's Job,
 #                 with STEP_DIR the step's directory and the stack that LOADTEST_ROOT's stack.json
@@ -499,6 +503,8 @@ set -Eeuo pipefail
 
 job_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 hex40='^[0-9a-f]{40}$'
+project_key='[A-Z][A-Z0-9]{1,9}'
+issue_key="$project_key-[1-9][0-9]*"
 bucket_re='^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)*$'
 run_re='^[A-Za-z0-9._-]+$'
 pg_bin=/usr/lib/postgresql/18/bin
@@ -3134,16 +3140,20 @@ kind_write() {
 
 
 
-kinds_pick() {
-  local keys picked from=""
+kinds_corpus() {
   kinds_project=$(jq -r '.largest_project // ""' "$1")
-  keys=$(jq -r '.keys // [] | join(",")' "$1")
-  [[ $kinds_project =~ ^[A-Z][A-Z0-9]*$ ]] || fail "$1 names no largest project of the form [A-Z][A-Z0-9]*: '$kinds_project'"
-  [[ $keys =~ ^[A-Z][A-Z0-9]*-[0-9]+(,[A-Z][A-Z0-9]*-[0-9]+)*$ ]] || fail "$1 lists no issue keys of the form <project>-<number>"
+  kinds_keys=$(jq -r '.keys // [] | join(",")' "$1")
+  [[ $kinds_project =~ ^$project_key$ ]] || { note "$1 names no largest project that is a project key: '$kinds_project'"; return 1; }
+  [[ $kinds_keys =~ ^$issue_key(,$issue_key)*$ ]] || { note "$1 lists no issue keys, or a value that is no issue key"; return 1; }
+}
+
+kinds_pick() {
+  local picked from=""
+  kinds_corpus "$1" || fail "$1 names no project and issues for the kinds phase"
   picked=$(stack_psql dispatch -F ' ' -c "select key, status, parent_key is null and not exists (
         select 1 from issues c where c.parent_key = i.key and c.status <> 'done')
       from issues i where project_key = '$kinds_project' and status <> 'done' and not ('legion' = any(labels))
-      order by key = any('{$keys}'::text[]) desc, number limit 1000") || fail "could not read the open issues of $kinds_project"
+      order by key = any('{$kinds_keys}'::text[]) desc, number limit 1000") || fail "could not read the open issues of $kinds_project"
   kinds_status_key="" kinds_append_key="" kinds_rank_key="" kinds_rank_anchor=""
   read -r kinds_status_key from < <(awk '$3 == "t" && ($2 == "todo" || $2 == "backlog") { print $1, $2; exit }' <<<"$picked") || true
   case $from in
@@ -3345,7 +3355,7 @@ claims_pick() {
       and claimed_by is null and not ('legion' = any(labels))
       and key not in ('$kinds_append_key', '$kinds_status_key', '$kinds_rank_key', '$kinds_rank_anchor')
       order by number limit 1") || fail "could not read an open unclaimed issue of $kinds_project for the claims phase"
-  [[ $claims_key =~ ^[A-Z][A-Z0-9]*-[0-9]+$ ]] || fail "$kinds_project holds no open unclaimed issue for the claims phase"
+  [ -n "$claims_key" ] || fail "$kinds_project holds no open unclaimed issue for the claims phase"
 }
 
 claim_write() {
@@ -4026,6 +4036,11 @@ case $mode in
     heap_only_judge "$@"
     exit
     ;;
+  kinds-corpus)
+    shift
+    kinds_corpus "$@"
+    exit
+    ;;
   v2-start-state)
     shift
     v2_start_state "$@"
@@ -4033,7 +4048,7 @@ case $mode in
     ;;
   load | heap-only | v2-explain | v2-tenfold | check-stream | v1-same | lint-counts | scale-tests) ;;
   *)
-    printf 'issue-list-run: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, check-stream, v1-same, lint-counts, scale-tests, render, heap-only-judge, v2-start-state and help\n\n' "$mode" >&2
+    printf 'issue-list-run: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, check-stream, v1-same, lint-counts, scale-tests, render, heap-only-judge, kinds-corpus, v2-start-state and help\n\n' "$mode" >&2
     usage >&2
     exit 2
     ;;

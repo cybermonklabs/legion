@@ -4,6 +4,10 @@ body: |-
   carries an info string no longer closes a block, and a heading inside the block is not read as a
   section. The load test's `cluster.sh` takes an issue key and a project key only as Dispatch writes
   them, so it refuses `CORE-0`, `INFRA-007` and a project key longer than ten characters.
+  `issue-list-run.sh` reads the project and issue keys of a seed by the same rule, and its new
+  `kinds-corpus` mode checks a seed's keys alone.
+  `card-questions.sh load` takes the documents it loads out of the one-source re-index queues and
+  ends that seed's document cursor, so a restarted server no longer deletes the loaded blocks.
   Role visibility SQL derives its lowercase project segment from the shared project-key rule.
   Pull-request attribution and Dispatch's text readers share generated key shapes through an
   import-free leaf under internal/contracts, without a dependency cycle through webhook
