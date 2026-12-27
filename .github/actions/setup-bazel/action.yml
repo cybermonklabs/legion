@@ -193,6 +193,9 @@ runs:
         fi
         sudo -n mkdir -p /mnt/legion-bazel-sandbox
         sudo -n mount -t tmpfs -o "size=50%,nosuid,nodev,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs /mnt/legion-bazel-sandbox
+        # CONTROL of line 136: the request id ends in -d and the whole seconds that runner.sh waits before Bun starts.
+        delay=$(jq -r .request_id "$BEP_DIR/request.json" | sed -n 's/.*-d\([0-9][0-9]*\)$/\1/p')
+        echo "test --test_env=LEGION_SETUP_DELAY_S=${delay:?the request id must end in -d and the whole seconds of set-up delay before Bun starts}" >> "$HOME/.bazelrc"
         bash "$GITHUB_ACTION_PATH/sandbox-rc.sh" >> "$HOME/.bazelrc"
         # linux-sandbox mounts all but an action's own directories read-only. A test that runs go
         # writes the build and module caches export-go-env passes it (.bazelrc's GOCACHE and
