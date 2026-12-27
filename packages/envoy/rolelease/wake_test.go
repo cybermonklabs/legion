@@ -96,7 +96,7 @@ func TestWhichMessageWakes(t *testing.T) {
 		{"nobody knows the live holder's context", facts(noContext, seen(0)), []rolelease.Unread{shown}, private, 0, ""},
 		{"the holder that is gone does not see it", facts(heldBy()), []rolelease.Unread{hidden}, private, 0, ""},
 		{"the holder that is gone sees the second one", facts(heldBy()), []rolelease.Unread{hidden, shown}, private, rolelease.NudgeRole, "shown"},
-		{"after a loss, the key's session that is gone does not see it", facts(leaseless(), keyOfS1), []rolelease.Unread{hidden}, private, 0, ""},
+		{"after a loss, the key's session that is gone does not see it", facts(leaseless(), keyOfS1, markEnded(minute)), []rolelease.Unread{hidden}, private, 0, ""},
 		{"after a loss, the key's session that is gone sees the second one", facts(leaseless(), keyOfS1, markEnded(minute)), []rolelease.Unread{hidden, shown}, private, rolelease.NudgeRole, "shown"},
 	} {
 		var n rolelease.Nudge
