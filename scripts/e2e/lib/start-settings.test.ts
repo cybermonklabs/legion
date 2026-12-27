@@ -1507,7 +1507,7 @@ function programsOf(args: readonly ShellNode[]): Program[] {
     at = next + skip;
   }
   // A shell's program: its `-c` text and the words after it, or its standard input.
-  const shellAt = (at: number, runs = true): void => {
+  const shellAt = (at: number): Program[] => {
     let next = at + 1;
     let string = false;
     let stdin = false;
@@ -1529,9 +1529,8 @@ function programsOf(args: readonly ShellNode[]): Program[] {
     const operand = args[next];
     const command = literals[at] ?? nameAt(at) ?? "a command word that may be a shell, with";
     if (string && operand !== undefined)
-      found.push({ kind: "string", command, text: operand, args: args.slice(next + 1), own: true });
-    else if (runs && !string && (stdin || operand === undefined))
-      found.push({ kind: "stdin", command });
+      return [{ kind: "string", command, text: operand, args: args.slice(next + 1), own: true }];
+    return !string && (stdin || operand === undefined) ? [{ kind: "stdin", command }] : [];
   };
   for (const at of candidates) {
     const word = args[at] as ShellNode;
@@ -1540,7 +1539,7 @@ function programsOf(args: readonly ShellNode[]): Program[] {
       found.push({ kind: "word", word });
       // A command word the reader cannot read may be a shell: a `-c` after it gives its text.
       if (/^-[A-Za-z]*c/.test(literals[at + 1] ?? "")) {
-        shellAt(at);
+        found.push(...shellAt(at));
         continue;
       }
     }
@@ -1563,11 +1562,12 @@ function programsOf(args: readonly ShellNode[]): Program[] {
       if (callback !== undefined)
         found.push({ kind: "string", command: name, text: callback, args: [], own: false });
     }
-    if (shells.test(name)) shellAt(at);
+    if (shells.test(name)) found.push(...shellAt(at));
   }
   // A shell named among another command's arguments with a `-c` (a wrapper's `"$@"` runs it).
   for (let at = first + 1; at < args.length; at++)
-    if (!candidates.includes(at) && shells.test(nameAt(at) ?? "")) shellAt(at, false);
+    if (!candidates.includes(at) && shells.test(nameAt(at) ?? ""))
+      found.push(...shellAt(at).filter(({ kind }) => kind === "string"));
   return found;
 }
 

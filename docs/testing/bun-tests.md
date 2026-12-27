@@ -81,7 +81,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   `callerMiseEnvironment` names the caller's mise configuration directory itself, because a forwarded `XDG_CONFIG_HOME` is not enough: where the caller has none, mise looks for its default `~/.config/mise` under the child's `HOME`.
   The state directory is the child's own so that mise's writes stay out of the caller's state; the copied trust and ignore records keep the caller's decisions without sharing the writable directory.
 
-- Start a hook of a plugin with a directory of the row's own as its `cwd`: the hook reads `<cwd>/.envoy/envoy.json`, so a file that another process left in a shared directory such as `/tmp` would configure the row's Dispatch.
+- Start a hook of a plugin with a directory of the row's own as its `cwd`, and without the caller's `CLAUDE_PROJECT_DIR`, which Claude Code's hook prefers to it: the hook reads `<cwd>/.envoy/envoy.json`, so a file that another process left in a shared directory such as `/tmp` would configure the row's Dispatch.
 
 - `mock.module` at module scope outlives the file that wrote it:
   a filtered run that selects no row of the file still applies it, Bun 1.4.4 has no API that takes a module mock off again, and every later file of the process reads the mocked module (`packages/pi-shared/test/host-registry.ts` says what that costs the suites that mock the host package).

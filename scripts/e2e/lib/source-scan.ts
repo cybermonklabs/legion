@@ -2193,7 +2193,7 @@ export function scanSources(
     return "tree" in script && script.text.startsWith("#!");
   };
   for (const path of scripts) if (runs(path)) start(path, true);
-  for (const path of scripts) if (!runs(path) && !walk.read.has(path)) start(path, false);
+  for (const path of scripts) if (!walk.read.has(path)) start(path, false);
   return {
     read: [...walk.read],
     refused: [...walk.refused].map(([at, why]) => `${at}: ${why}`),
