@@ -446,7 +446,7 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 		solve()
 		started := time.Now()
 		walk := r.activity("walk", unit, walked)
-		parallel(walked, walk, func() []bool { return make([]bool, p.funcs+1) }, func(_, i int, marks []bool) {
+		parallel(r, walked, walk, func() []bool { return make([]bool, p.funcs+1) }, func(_, i int, marks []bool) {
 			t := &reads[i]
 			found, bodies := b.walk(t.node, marks)
 			t.entry.Helpers = sortedKeys(found.helpers)
@@ -477,7 +477,7 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 		}
 		order := b.layer(nodes)
 		activity := r.activity("refinement", unit, len(order))
-		parallel(len(order), activity, func() struct{} { return struct{}{} }, func(worker, i int, _ struct{}) {
+		parallel(r, len(order), activity, func() struct{} { return struct{}{} }, func(worker, i int, _ struct{}) {
 			t := &reads[refine[order[i]]]
 			began := time.Now()
 			r.progress("per-test fixpoint start worker=%d binary=%s test=%s", worker, name, t.key.name)
@@ -523,7 +523,7 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 	return entries
 }
 
-func parallel[S any](n int, activity *activity, scratch func() S, work func(worker, i int, s S)) {
+func parallel[S any](r *runner, n int, activity *activity, scratch func() S, work func(worker, i int, s S)) {
 	var next, done atomic.Int64
 	var wg sync.WaitGroup
 	var failed sync.Mutex
@@ -535,7 +535,7 @@ func parallel[S any](n int, activity *activity, scratch func() S, work func(work
 			s := scratch()
 			for {
 				i := int(next.Add(1)) - 1
-				if i >= n || activity.r.ctx.Err() != nil {
+				if i >= n || r.ctx.Err() != nil {
 					return
 				}
 				guard(func(d runnerDefect) {
@@ -551,7 +551,7 @@ func parallel[S any](n int, activity *activity, scratch func() S, work func(work
 	}
 	wg.Wait()
 	activity.end()
-	activity.r.checkStopped()
+	r.checkStopped()
 	if first != "" {
 		panic(first)
 	}

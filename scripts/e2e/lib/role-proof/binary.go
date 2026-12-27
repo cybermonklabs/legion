@@ -296,7 +296,7 @@ func (b *binary) releaseOriginal() {
 
 func (b *binary) readsOn(base *state, bodies []*funcNode) map[*funcNode]baseRead {
 	each := make([]baseRead, len(bodies))
-	parallel(len(bodies), nil, func() struct{} { return struct{}{} }, func(_, i int, _ struct{}) {
+	parallel(b.p.l.r, len(bodies), nil, func() struct{} { return struct{}{} }, func(_, i int, _ struct{}) {
 		track := newConsulted()
 		view := &state{p: base.p, bin: b, parent: base, track: track}
 		each[i] = baseRead{read: newReader(view).body(bodies[i]), base: base, track: track}

@@ -41,10 +41,7 @@ func (r *runner) runAhead(runs []*goRun, workers int) func() {
 		running.Go(func() {
 			for i := next.Add(1) - 1; i < int64(len(runs)) && ctx.Err() == nil; i = next.Add(1) - 1 {
 				run := runs[i]
-				cmd := r.command(ctx, run.mod, run.env, "go", run.args)
-				cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-				cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-				run.stdout, run.stderr, run.exit = execute(cmd)
+				run.stdout, run.stderr, run.exit = execute(r.command(ctx, run.mod, run.env, "go", run.args))
 				close(run.done)
 			}
 		})
@@ -65,7 +62,10 @@ func (r *runner) output(run *goRun) ([]byte, int) {
 	if run.done == nil {
 		return r.runLogged(run.mod, run.prefix, run.env, "go", run.args)
 	}
-	<-run.done
+	select {
+	case <-run.done:
+	case <-r.ctx.Done():
+	}
 	r.checkStopped()
 	stdout, stderr := run.stdout, run.stderr
 	run.stdout, run.stderr = nil, nil
@@ -92,6 +92,8 @@ func (r *runner) command(ctx context.Context, mod module, env []string, name str
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = filepath.Join(r.headTree, filepath.FromSlash(mod.dir))
 	cmd.Env = append(os.Environ(), env...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	return cmd
 }
 
