@@ -738,6 +738,13 @@ func TestAGuardedDropFindsTheNameAttachedAgainAndSkipsItHoldingNoLockOnTheParent
 func TestRuntimeTextTreePartitionsKeepTheActivatedReaderBoundary(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
+	for _, role := range []string{"dispatch_reader", "dispatch_dump_reader", "dispatch_row_limited"} {
+		if _, err := store.Pool.Exec(ctx, `do $$ begin
+			if to_regrole('`+role+`') is null then create role `+role+` nologin nobypassrls; end if;
+		exception when duplicate_object or unique_violation then null; end $$`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := store.Pool.Exec(ctx, `revoke all privileges on public.text_trees from dispatch_reader;
 		grant select on public.text_trees to dispatch_dump_reader;
 		alter default privileges in schema public grant select, insert on tables to dispatch_reader, dispatch_dump_reader, dispatch_row_limited`); err != nil {
