@@ -620,10 +620,11 @@
 //   - The owner lock (store.LockOwner, LockOwners, LockOwnersShared, LockOwnerAndRead,
 //     LockOwnersAndRead and QueueLockOwner), and so docs' lockArtifactOwner and api's
 //     lockIssueOwners. A try (TryLockOwners) waits for nothing.
-//   - The decision step's boot lock (docs/decision_step.go), a room's append lock
-//     (docs/room_appends.go) and lockRoom's waiting room lock (docs/persistence.go, for
-//     withRoomLock writers and a failed room's eviction through passRoomLock or writeCompaction),
-//     all session-level.
+//   - The decision step's boot lock (docs/decision_step.go) and a prune's room lock on a connection
+//     of its own (docs/persistence.go, PruneAfter), both session-level.
+//   - A room's append lock (docs/room_appends.go) and withRoomTx's waiting room lock
+//     (docs/persistence.go, for its writers and a failed room's eviction through passRoomLock or
+//     writeCompaction), both transaction-level.
 //   - In docs: a document's room (lockDocumentRoom), a project's documents (LockProjectArtifacts), a
 //     project's copied asks (lockProjectCopies), a document's conditional edit queue
 //     (lockConditionalEditQueue) and a settlement's take of the document's revision fence row
