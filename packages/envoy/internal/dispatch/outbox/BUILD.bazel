@@ -21,6 +21,9 @@ ALONE = [
 # with those files, so an edit there runs this test again, not outbox_test.
 EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
 
+# keep
+EVENT_ID_TESTS = ["TestRaisingEventIDsPublishesAfterRepeatedDatabaseRestores"]
+
 go_library(
     name = "outbox",
     srcs = [
@@ -184,7 +187,7 @@ go_test(
     # of the contracts (EXPECTS_REPLY), which outbox_expects_reply_test runs.
     args = [
         "-test.skip",
-        anchored(ALONE + EXPECTS_REPLY),
+        anchored(ALONE + EXPECTS_REPLY + EVENT_ID_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_test.tsv",
     data = [
@@ -287,5 +290,20 @@ go_test_part(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_expects_reply_test.tsv",
     data = ["//packages/contracts:files_src_dispatch_apiany_ts"],
     services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "outbox_event_ids_restore_test",
+    size = "small",
+    timeout = "short",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(EVENT_ID_TESTS),
+    ],
+    deadline = 60,
+    shards = 1,
     shared = True,
 )

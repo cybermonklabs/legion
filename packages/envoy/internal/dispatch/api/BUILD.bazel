@@ -183,6 +183,9 @@ _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
 
+# keep
+EVENT_ID_TESTS = ["TestTheEventFeedMarksARestoreErasedResumeIncompleteEvenPastAHighEvent"]
+
 go_test(
     name = "api_test",
     size = "medium",  # keep
@@ -190,7 +193,7 @@ go_test(
     args = [
         "-test.skip",
         anchored(
-            NO_DATABASE +
+            NO_DATABASE + EVENT_ID_TESTS +
             _TEST_MEMBERSHIP["dispatch_cli"] +
             _TEST_MEMBERSHIP["access_plan"] +
             _TEST_MEMBERSHIP["access_cases"] +
@@ -525,6 +528,23 @@ go_test_part(
         "git",
         "source_tree",
     ],
+)
+
+# keep
+go_test_part(
+    name = "api_event_ids_restore_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(EVENT_ID_TESTS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    shards = 1,
+    shared = True,
+    tags = _API_PART_TAGS,
 )
 
 # keep

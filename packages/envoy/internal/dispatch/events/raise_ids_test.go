@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,6 +22,15 @@ func readSequence(t *testing.T, database *store.Store) (int64, bool) {
 	return value, called
 }
 
+func readClockMillis(t *testing.T, database *store.Store) int64 {
+	t.Helper()
+	var millis int64
+	if err := database.Pool.QueryRow(t.Context(), `select (extract(epoch from clock_timestamp()) * 1000)::bigint`).Scan(&millis); err != nil {
+		t.Fatal(err)
+	}
+	return millis
+}
+
 func sequenceSQL(t *testing.T, database *store.Store, sql string, args ...any) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), sql, args...); err != nil {
@@ -34,10 +42,7 @@ func TestRaiseIDsRaisesAnUnusedSequenceToTheDatabaseClock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	sequenceSQL(t, database, `select setval('public.events_id_seq', 1, false)`)
-	var before int64
-	if err := database.Pool.QueryRow(t.Context(), `select (extract(epoch from clock_timestamp()) * 1000)::bigint`).Scan(&before); err != nil {
-		t.Fatal(err)
-	}
+	before := readClockMillis(t, database)
 	if err := RaiseIDs(t.Context(), database.Pool); err != nil {
 		t.Fatal(err)
 	}
@@ -47,22 +52,47 @@ func TestRaiseIDsRaisesAnUnusedSequenceToTheDatabaseClock(t *testing.T) {
 	}
 }
 
-func TestRaiseIDsLeavesASequenceAboveTheClockUntouched(t *testing.T) {
+func TestRaiseIDsRaisesASequenceJustOutsideTheMargin(t *testing.T) {
 	t.Parallel()
-	for _, called := range []bool{false, true} {
-		database := storetest.Open(t)
-		const ahead = int64(8_000_000_000_000_000)
-		sequenceSQL(t, database, `select setval('public.events_id_seq', $1, $2)`, ahead, called)
-		if err := RaiseIDs(t.Context(), database.Pool); err != nil {
-			t.Fatal(err)
-		}
-		if value, gotCalled := readSequence(t, database); value != ahead || gotCalled != called {
-			t.Fatalf("sequence = %d (called %t), want unchanged %d (called %t)", value, gotCalled, ahead, called)
-		}
+	database := storetest.Open(t)
+	before := readClockMillis(t, database)
+	sequenceSQL(t, database, `select setval('public.events_id_seq', $1, true)`, before-1001)
+	if err := RaiseIDs(t.Context(), database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	value, called := readSequence(t, database)
+	if value < before || !called {
+		t.Fatalf("sequence = %d (called %t), want at least %d and called", value, called, before)
 	}
 }
 
-func TestRaiseIDsRefusesAnOpenEventWriterWithoutChangingTheSequence(t *testing.T) {
+func TestRaiseIDsLeavesASequenceAboveOrWithinTheMarginOfTheClockUntouched(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		target func(clock int64) int64
+	}{
+		{name: "above the clock", target: func(int64) int64 { return 8_000_000_000_000_000 }},
+		{name: "within the margin", target: func(clock int64) int64 { return clock - 200 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, called := range []bool{false, true} {
+				database := storetest.Open(t)
+				want := tc.target(readClockMillis(t, database))
+				sequenceSQL(t, database, `select setval('public.events_id_seq', $1, $2)`, want, called)
+				if err := RaiseIDs(t.Context(), database.Pool); err != nil {
+					t.Fatal(err)
+				}
+				if value, gotCalled := readSequence(t, database); value != want || gotCalled != called {
+					t.Fatalf("sequence = %d (called %t), want unchanged %d (called %t)", value, gotCalled, want, called)
+				}
+			}
+		})
+	}
+}
+
+func TestRaiseIDsSucceedsWhileAnEventWriterHoldsADrawnIDOpen(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	tx, err := database.Pool.Begin(t.Context())
@@ -77,21 +107,34 @@ func TestRaiseIDsRefusesAnOpenEventWriterWithoutChangingTheSequence(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := RaiseIDs(t.Context(), database.Pool); !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.Fatalf("an open writer answered %v, want lock timeout 55P03", err)
+	before := readClockMillis(t, database)
+	if err := RaiseIDs(t.Context(), database.Pool); err != nil {
+		t.Fatalf("raise while an event writer holds a drawn id open: %v", err)
 	}
-	if value, called := readSequence(t, database); value != event.ID || !called {
-		t.Fatalf("sequence under an open writer = %d (called %t), want unchanged %d", value, called, event.ID)
+	raised, called := readSequence(t, database)
+	if raised < before || !called {
+		t.Fatalf("raised sequence = %d (called %t), want at least database clock %d and called", raised, called, before)
 	}
-	if err := tx.Rollback(t.Context()); err != nil {
+	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := RaiseIDs(t.Context(), database.Pool); err != nil {
-		t.Fatalf("raise after the open writer rolled back: %v", err)
+	var storedID int64
+	if err := database.Pool.QueryRow(t.Context(), `select id from public.events where id = $1`, event.ID).Scan(&storedID); err != nil {
+		t.Fatalf("read the open writer's committed event %d: %v", event.ID, err)
+	}
+	if storedID != event.ID {
+		t.Fatalf("committed event id = %d, want original drawn id %d", storedID, event.ID)
+	}
+	after := appendEvent(t, database, NewBroker(), model.Event{
+		Type: "priority.updated", Actor: model.Actor{Kind: "system", ID: "test"},
+		Payload: model.PriorityEventPayload{ID: "test", Change: model.PriorityChanged},
+	})
+	if after.ID <= raised {
+		t.Fatalf("next event after raise = %d, want above %d", after.ID, raised)
 	}
 }
 
-func TestRaiseIDsReturnsAnErrorOtherThanALockTimeout(t *testing.T) {
+func TestRaiseIDsReturnsAnErrorWhenTheSequenceIsMissing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	sequenceSQL(t, database, `alter sequence public.events_id_seq rename to missing_events_id_seq`)
@@ -100,7 +143,7 @@ func TestRaiseIDsReturnsAnErrorOtherThanALockTimeout(t *testing.T) {
 	}
 }
 
-func TestTwoRaiseIDsSerializeWithDrawsBetweenThem(t *testing.T) {
+func TestTwoRaiseIDsSerializeWithoutMovingTheSequenceBack(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	gate := storetest.NewStatementGate()
@@ -125,59 +168,45 @@ func TestTwoRaiseIDsSerializeWithDrawsBetweenThem(t *testing.T) {
 	raised := make(chan error, 1)
 	go func() { raised <- RaiseIDs(t.Context(), first.Pool) }()
 	firstRaise := testwait.Receive(t, "the first raise before its commit", atCommit)
-	drawn := make(chan int64, 1)
-	failed := make(chan error, 1)
-	go func() {
-		var id int64
-		err := database.Pool.QueryRow(t.Context(), `select nextval('public.events_id_seq')`).Scan(&id)
-		if err != nil {
-			failed <- err
-			return
-		}
-		drawn <- id
-	}()
-	testwait.Until(t, "a draw waiting behind the raise", func() (int, bool) {
+
+	second := make(chan error, 1)
+	go func() { second <- RaiseIDs(t.Context(), database.Pool) }()
+	testwait.Until(t, "the second raise queued behind the first's advisory lock", func() (int, bool) {
 		var waiting int
-		if err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_locks where not granted and $1::integer = any(pg_blocking_pids(pid))`, firstRaise.pid).Scan(&waiting); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), `
+			select count(*) from pg_locks
+			where not granted and locktype = 'advisory' and $1::integer = any(pg_blocking_pids(pid))
+		`, firstRaise.pid).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		return waiting, waiting > 0
 	})
-	second := make(chan error, 1)
-	go func() { second <- RaiseIDs(t.Context(), database.Pool) }()
-	testwait.Until(t, "the second raise queued behind the first", func() (int, bool) {
-		var waiting int
-		if err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_locks where not granted and $1::integer = any(pg_blocking_pids(pid))`, firstRaise.pid).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return waiting, waiting >= 2
-	})
+
+	var drawn int64
+	if err := database.Pool.QueryRow(t.Context(), `select nextval('public.events_id_seq')`).Scan(&drawn); err != nil {
+		t.Fatalf("draw while the first raise holds its advisory lock: %v", err)
+	}
+	if drawn <= firstRaise.floor {
+		t.Fatalf("drawn id %d is not above first raise %d", drawn, firstRaise.floor)
+	}
+
 	release <- struct{}{}
 	if err := testwait.Receive(t, "the first raise", raised); err != nil {
 		t.Fatal(err)
-	}
-	var id int64
-	select {
-	case id = <-drawn:
-	case err := <-failed:
-		t.Fatal(err)
-	case <-t.Context().Done():
-		t.Fatal(t.Context().Err())
 	}
 	if err := testwait.Receive(t, "the second raise", second); err != nil {
 		t.Fatal(err)
 	}
 	value, _ := readSequence(t, database)
-	if value < id || id <= firstRaise.floor {
-		t.Fatalf("sequence %d after draw %d and two raises, first raise %d", value, id, firstRaise.floor)
+	if value < drawn {
+		t.Fatalf("sequence moved backward to %d below drawn id %d (first raise %d)", value, drawn, firstRaise.floor)
 	}
 }
 
-func TestAnUnlockedRaiseCanMoveTheSequenceBackAfterADraw(t *testing.T) {
+func TestTwoUnlockedRaisesCanMoveTheSequenceBack(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	const initial = int64(8_000_000_000_000_000)
-	sequenceSQL(t, database, `select setval('public.events_id_seq', $1, true)`, initial)
+	sequenceSQL(t, database, `select setval('public.events_id_seq', 1, false)`)
 	hold, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -186,27 +215,41 @@ func TestAnUnlockedRaiseCanMoveTheSequenceBackAfterADraw(t *testing.T) {
 	if _, err := hold.Exec(t.Context(), `select pg_advisory_xact_lock(7351, 1)`); err != nil {
 		t.Fatal(err)
 	}
-	ended := make(chan error, 1)
+	type result struct {
+		millis int64
+		err    error
+	}
+	ended := make(chan result, 1)
 	go func() {
-		_, err := database.Pool.Exec(t.Context(), `with observed as materialized (
-			select last_value from public.events_id_seq
+		var millis, set int64
+		err := database.Pool.QueryRow(t.Context(), `with snap as materialized (
+			select last_value, (extract(epoch from clock_timestamp()) * 1000)::bigint as millis
+			from public.events_id_seq
 		), waited as materialized (
-			select last_value, pg_advisory_xact_lock(7351, 1) from observed
-		) select setval('public.events_id_seq', greatest(last_value,
-			(extract(epoch from clock_timestamp()) * 1000)::bigint), true) from waited`)
-		ended <- err
+			select last_value, millis, pg_advisory_xact_lock(7351, 1) from snap
+		) select millis, setval('public.events_id_seq', millis, true) from waited where last_value < millis - 1000`).Scan(&millis, &set)
+		ended <- result{millis: millis, err: err}
 	}()
 	storetest.WaitForLockWaiters(t, hold, 1)
-	sequenceSQL(t, database, `select nextval('public.events_id_seq')`)
+	afterSnap := readClockMillis(t, database)
+	testwait.Until(t, "the database clock to advance past the paused raise's reading", func() (int64, bool) {
+		now := readClockMillis(t, database)
+		return now, now > afterSnap+1
+	})
+	if err := RaiseIDs(t.Context(), database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := readSequence(t, database)
 	if err := hold.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := testwait.Receive(t, "the unlocked raise", ended); err != nil {
-		t.Fatal(err)
+	first := testwait.Receive(t, "the unlocked raise", ended)
+	if first.err != nil {
+		t.Fatal(first.err)
 	}
 	value, _ := readSequence(t, database)
-	if value != initial {
-		t.Fatalf("unlocked control left sequence %d, want stale value %d", value, initial)
+	if first.millis >= second || value != first.millis {
+		t.Fatalf("unlocked control: first=%d second=%d final=%d, want final == first < second", first.millis, second, value)
 	}
-	t.Logf("control: unlocked greatest moved the sequence backward from %d to %d", initial+1, value)
+	t.Logf("control: unlocked raise moved the sequence backward from %d to %d", second, value)
 }

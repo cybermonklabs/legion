@@ -403,7 +403,7 @@ value but `--heap-samples` and `--replay`, which take none.
 | `--schedule` | none | The load over the window, `<factor>x:<duration>,...` (Load schedule and recovery, below). |
 | `--recovery-ref-p99` | the last three recovery windows | Only with a `--schedule` that has a drop: the reference request p99, in ms, of the recovery criterion (Load schedule and recovery, below). |
 | `--live-resume` | `0` | `1`: each live socket reconnects as the dashboard does, subscribing with `resume: {since: <last id>}`, and its reconnects are measured (The restart scenario, below). |
-| `--live-stale` | `0` | Of the `--live` sockets, how many reconnect once at the restart with `since = max(id) - 12600`. Needs `--live-resume 1`, `--restart-at` and an event log of at least 12,600 rows (`stack.sh seed --min-events 13000`). |
+| `--live-stale` | `0` | Of the `--live` sockets, how many reconnect once at the restart with `since` the event 12,600 rows below the newest. Needs `--live-resume 1`, `--restart-at` and an event log of at least 12,600 rows (`stack.sh seed --min-events 13000`). |
 | `--restart-at` | none | A Go duration into the window, less than `--duration`: `stack.sh restart-dispatch` runs then. |
 | `--mention-frac` | `0` | The share of comment writes (`comment`, `anchored`, `reply`) that mention `--mentions` live sessions, 0 to 1. |
 | `--mentions` | `3` | The sessions each such comment mentions: 1 to 10, and fewer than `--sessions`. |
@@ -3019,7 +3019,7 @@ A subscription's `events_start` says `replay_complete` true only when Dispatch r
 event after the resume it was sent. `internal/dispatch/api/live_events.go` (`maxLiveReplay`,
 `maxLiveReplayBytes`) replays at most 3000 events whose encodings, display trees included, total
 at most 16 MiB; past either bound it replays nothing and says false, as it does for a
-subscription that named no resume and for a resume above the head of a log this one replaced.
+subscription that named no resume and for a resume whose event the log no longer holds.
 The bounds limit the memory and the work of one replay, not a span of time: how many events
 commit in a minute varies.
 
@@ -3028,11 +3028,12 @@ stream, above) is refused before the window: its streams are read without resumi
 
 ### Stale sockets (`--live-stale`)
 
-The first K sockets (0 to K − 1) subscribe once with `since = max(id) − 12600`, the head read just
-before the dial less 12,600: a tab that comes back after an hour at the outage night's 3.5
+The first K sockets (0 to K − 1) subscribe once with `since` the event that has 12,600 rows above it,
+read just before the dial: a tab that comes back after an hour at the outage night's 3.5
 events per second. They do it at their first reconnect that starts after `stack.sh
 restart-dispatch` has begun, and resume from their last id at every other reconnect.
-Event ids have gaps, so that `since` can cover fewer than 12,600 rows. `loadgen run` refuses
+The cursor is counted in rows because each start of Dispatch raises the event ids to the database's
+clock, so a distance of ids can cover a handful of rows. `loadgen run` refuses
 `-live-stale` when the event log holds fewer than 12,600 rows; `stack.sh seed --min-events 13000`
 gives it more (The seed, above).
 
@@ -3715,8 +3716,8 @@ sampler has `xid_holds` null, and its row is all `-`.
 
 The reconnects of the resuming live sockets (`--live-resume`, The restart scenario, above) whose
 dial started in the window. There is one row per step for `all` reconnects, then one per kind that
-occurred: `last_id` (`since` the last event id received), `stale` (`since = max(id) − 12600`, at the
-restart) and `no_id` (no resume). A step without `--live-resume` has one row of `-`. "Per
+occurred: `last_id` (`since` the last event id received), `stale` (`since` the event 12,600 rows below
+the newest, at the restart) and `no_id` (no resume). A step without `--live-resume` has one row of `-`. "Per
 reconnect" columns hold one value for each reconnect, a reconnect that replayed nothing as 0.
 
 | Column | Unit | What it shows | Source |

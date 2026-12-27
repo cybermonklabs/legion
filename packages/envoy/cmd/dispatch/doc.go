@@ -670,7 +670,8 @@
 //   - In dashboard: the boot's publish and prune (lockAssetsShared, lockAssets). In processes: the
 //     registry, which a process's registration and renewal, the dashboard prune and the live run
 //     capability's read take (LockRegistry). In embedqueue: the coverage counts' lock,
-//     under the counts transaction's own bound (lockCounts). In legion: the observations' lock
+//     under the counts transaction's own bound (lockCounts). In events: the event id raise's
+//     advisory lock (lockEventIDs). In legion: the observations' lock
 //     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
 //     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
@@ -690,9 +691,8 @@
 // lock_timeout, the meaning vectors partition attach its own 500 ms lock_timeout
 // (attachMeaningVectorPartitionInTx), the text trees' partition key its own 500 ms lock_timeout
 // (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
-// (guardedDropTextTreePartition), the event sequence raise its own 1 s lock_timeout
-// (events.RaiseIDs), and the write counts' triggers install its own 500 ms lock_timeout
-// (store.InstallEmbeddingsWriteCountsTriggers), and a migration's lock waits run under
+// (guardedDropTextTreePartition) and the write counts' triggers install its own 500 ms
+// lock_timeout (store.InstallEmbeddingsWriteCountsTriggers), and a migration's lock waits run under
 // pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
 // default like every lock-only statement, and returns at once where the read phase holds it.
 //

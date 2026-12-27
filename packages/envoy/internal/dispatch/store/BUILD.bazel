@@ -7,6 +7,12 @@ ISOLATED = {
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
 }
 
+# keep
+EVENT_ID_TESTS = [
+    "TestTextVersionsReachCountsWaitingRowsAcrossAnIDJump",
+    "TestTextVersionsQueriesBoundSparseRowsAndKeepAPastCursorUnavailable",
+]
+
 go_library(
     name = "store",
     srcs = glob(
@@ -50,7 +56,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values()),
+        anchored(ISOLATED.values() + EVENT_ID_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -209,4 +215,19 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":store",
     patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
+)
+
+# keep
+go_test_part(
+    name = "store_text_versions_ids_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(EVENT_ID_TESTS),
+    ],
+    deadline = 60,
+    shards = 1,
+    shared = True,
 )

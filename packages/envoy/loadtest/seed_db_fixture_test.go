@@ -224,3 +224,28 @@ func loopSeedWritesByPath(t *testing.T, writes []seedDispatchWrite) map[string]s
 	}
 	return byPath
 }
+
+func TestEventHeadStaleCursorCountsRowsAcrossAnIDJump(t *testing.T) {
+	t.Parallel()
+	pool, dsn := seedTestDB(t)
+	seedTestExec(t, pool, `create table events (id bigint primary key)`)
+	seedTestExec(t, pool, `insert into events (id) values (1), (2), (3), (1800000000001), (1800000000002)`)
+	eh := &eventHead{url: dsn}
+	defer eh.close()
+
+	head, since, err := eh.readStale(t.Context(), 3)
+	if err != nil {
+		t.Fatalf("readStale(3): %v", err)
+	}
+	if head != 1800000000002 || since != 2 {
+		t.Fatalf("readStale(3) = (head %d, since %d), want (1800000000002, 2)", head, since)
+	}
+
+	head, since, err = eh.readStale(t.Context(), 5)
+	if err != nil {
+		t.Fatalf("readStale(5): %v", err)
+	}
+	if head != 1800000000002 || since != 0 {
+		t.Fatalf("readStale(5) = (head %d, since %d), want (1800000000002, 0)", head, since)
+	}
+}

@@ -69,31 +69,3 @@ func TestProjectOwnerRaisesEventIDsBeforeItsFirstEvent(t *testing.T) {
 	guardFirstEventID(t, db)
 	releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 0, "is owned by next@example.com", "project-owner", "IDS", "next@example.com")
 }
-
-func TestMigrateRefusesADryRunHoldingEventIDsAndSucceedsAfterItsRollback(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	env := migrateEnv(t, db.Pool.Config().ConnString())
-	migrateSQL(t, db, `insert into people (email, member_kind) values ('operator@example.com', 'full')`)
-	migrateSQL(t, db, migrateOwnerless)
-	guardFirstEventID(t, db)
-	holder, err := db.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(t.Context()) }()
-	if _, err := holder.Exec(t.Context(), `select nextval('public.events_id_seq')`); err != nil {
-		t.Fatal(err)
-	}
-	releaseResult(t, env, 1, "raise event ids: lock the event sequence:", "migrate")
-	if count := migrateRead[int](t, db, `select count(*) from events`); count != 0 {
-		t.Fatalf("failed migrate committed %d events", count)
-	}
-	if err := holder.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	releaseResult(t, env, 0, "completed release build", "migrate")
-	if count := migrateRead[int](t, db, `select count(*) from events`); count != 1 {
-		t.Fatalf("migrate after rollback committed %d events, want its project-owner event", count)
-	}
-}

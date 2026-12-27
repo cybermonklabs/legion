@@ -618,6 +618,39 @@ func TestTheEventFeedResumesAfterTheEventLogIsResetBeneathTheReader(t *testing.T
 	}
 }
 
+func TestTheEventFeedMarksARestoreErasedResumeIncompleteEvenPastAHighEvent(t *testing.T) {
+	t.Parallel()
+	rig := newLiveSocketRig(t, testServerOptions{}, nil)
+	issue := createInteractionIssue(t, rig.handler, "TEST", "Before restore", "A spec")
+	renameIssue(t, rig.handler, issue.Key, "Erased by restore")
+	erased := eventHead(t, rig.database)
+	if _, err := rig.database.Pool.Exec(t.Context(), `delete from events where id = $1`, erased); err != nil {
+		t.Fatalf("erase the post-backup event: %v", err)
+	}
+	if err := events.RaiseIDs(t.Context(), rig.database.Pool); err != nil {
+		t.Fatalf("raise event ids after the restore: %v", err)
+	}
+	other := createPlainIssue(t, rig.handler, "OTHER")
+	head := eventHead(t, rig.database)
+	if head <= erased {
+		t.Fatalf("post-restore event id %d is not above erased id %d", head, erased)
+	}
+
+	client := rig.dial(t, withBearer("agent-token"))
+	if start := subscribeEventsStart(t, client, "events", new(erased)); start != liveEventsStart("events", head, false) {
+		t.Fatalf("erased resume %d: events_start = %+v, want %+v", erased, start, liveEventsStart("events", head, false))
+	}
+	renameIssue(t, rig.handler, other, "Live after restore")
+	if _, event := eventOfType(t, client, "events", "issue.updated"); !strings.Contains(string(event.Payload), "Live after restore") {
+		t.Fatalf("subscription after erased resume received %+v, want the live rename", event)
+	}
+
+	zero := rig.dial(t, withBearer("agent-token"))
+	if start := subscribeEventsStart(t, zero, "events", new(int64(0))); start != liveEventsStart("events", 0, true) {
+		t.Fatalf("zero resume after restore: events_start = %+v, want %+v", start, liveEventsStart("events", 0, true))
+	}
+}
+
 type gatedStream struct {
 	gate   chan struct{}
 	frames chan any

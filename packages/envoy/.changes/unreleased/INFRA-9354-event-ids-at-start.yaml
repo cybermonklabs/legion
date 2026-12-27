@@ -1,5 +1,5 @@
 kind: Fixed
-body: Dispatch raises event ids to the database clock before writing events, preventing restored databases from reusing lost event ids when the average write rate since the last start stays below 1,000 events a second. As-of search measures its keyword fill backlog in rows rather than id distance.
+body: Dispatch raises event ids to the database clock at start when more than a second behind. Restored databases do not reuse lost event ids provided fewer than 500 ids a second are drawn on average since the last start, including rolled-back transactions, at least two seconds pass between that start and the start after the restore, the database clock does not go back, and the first writer after the restore runs a build with this raise. Live event subscriptions report an incomplete replay when a restore erased their resume id, and as-of search counts waiting rows rather than id distance.
 time: 2026-12-27T00:00:00Z
 custom:
   Issue: INFRA-9354

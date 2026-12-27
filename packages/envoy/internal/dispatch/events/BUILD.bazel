@@ -1,4 +1,16 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+EVENT_ID_TESTS = [
+    "TestRaiseIDsRaisesAnUnusedSequenceToTheDatabaseClock",
+    "TestRaiseIDsRaisesASequenceJustOutsideTheMargin",
+    "TestRaiseIDsLeavesASequenceAboveOrWithinTheMarginOfTheClockUntouched",
+    "TestRaiseIDsSucceedsWhileAnEventWriterHoldsADrawnIDOpen",
+    "TestRaiseIDsReturnsAnErrorWhenTheSequenceIsMissing",
+    "TestTwoRaiseIDsSerializeWithoutMovingTheSequenceBack",
+    "TestTwoUnlockedRaisesCanMoveTheSequenceBack",
+    "TestTheEventIDRaiseWaitsForAnotherRaisePastTheRolesDefault",
+]
 
 go_library(
     name = "events",
@@ -24,7 +36,6 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
-        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
@@ -47,6 +58,10 @@ go_test(
         "reset_test.go",
         "stream_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(EVENT_ID_TESTS),
+    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/events/events_test.tsv",
     embed = [":events"],
     services = ["postgres"],
@@ -56,8 +71,22 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
-        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
+)
+
+# keep
+go_test_part(
+    name = "events_raise_ids_test",
+    size = "small",
+    timeout = "short",
+    of = "events_test",
+    args = [
+        "-test.run",
+        anchored(EVENT_ID_TESTS),
+    ],
+    deadline = 60,
+    shards = 1,
+    shared = True,
 )

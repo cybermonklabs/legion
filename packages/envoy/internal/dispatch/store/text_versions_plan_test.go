@@ -147,33 +147,56 @@ func TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey(t *testing.T)
 	if err := store.Pool.QueryRow(ctx, `select max(id) from events`).Scan(&newest); err != nil {
 		t.Fatalf("read the newest event: %v", err)
 	}
-	cursor := newest - 10
-
 	connection, err := store.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
 	parameters := []string{"bigint", "bigint"}
-	literals := []string{strconv.FormatInt(cursor, 10), strconv.Itoa(textVersionsFillWindow)}
+	keys := explaintest.NewIndexKeys(store.Pool)
 
-	newValued := explaintest.AnalyzedPlanUnder(t, ctx, store.Pool, textVersionsUnwrittenQuery, nil, cursor, textVersionsFillWindow)
-	newGeneric := explaintest.AnalyzedGenericPlan(t, ctx, connection, "text_versions_unwritten", textVersionsUnwrittenQuery, parameters, literals)
+	for _, query := range []struct {
+		name, sql string
+	}{
+		{"textVersionsUnwrittenQuery", textVersionsUnwrittenQuery},
+		{"textVersionsStartQuery", textVersionsStartQuery},
+	} {
+		for _, pos := range []struct {
+			label  string
+			cursor int64
+		}{
+			{"near", newest - 10},
+			{"far behind", newest - 100000},
+		} {
+			literals := []string{strconv.FormatInt(pos.cursor, 10), strconv.Itoa(textVersionsFillWindow)}
+			valued := explaintest.AnalyzedPlanUnder(t, ctx, store.Pool, query.sql, nil, pos.cursor, textVersionsFillWindow)
+			prepared := strings.ReplaceAll(strings.ToLower(query.name+"_"+pos.label), " ", "_")
+			generic := explaintest.AnalyzedGenericPlan(t, ctx, connection, prepared, query.sql, parameters, literals)
+			explaintest.LogPlan(t, query.name+" ("+pos.label+") with its values", valued)
+			explaintest.LogPlan(t, query.name+" ("+pos.label+") under the generic plan", generic)
+			requireTextVersionsUnwrittenBounded(t, keys, valued, query.name+" ("+pos.label+") with its values")
+			requireTextVersionsUnwrittenBounded(t, keys, generic, query.name+" ("+pos.label+") under the generic plan")
+		}
+	}
+
+	cursor := newest - 10
+	literals := []string{strconv.FormatInt(cursor, 10), strconv.Itoa(textVersionsFillWindow)}
 	mainValued := explaintest.AnalyzedPlanUnder(t, ctx, store.Pool, textVersionsUnwrittenMainQuery, nil, cursor, textVersionsFillWindow)
 	mainGeneric := explaintest.AnalyzedGenericPlan(t, ctx, connection, "text_versions_unwritten_main", textVersionsUnwrittenMainQuery, parameters, literals)
-
-	explaintest.LogPlan(t, "textVersionsUnwrittenQuery with its values", newValued)
-	explaintest.LogPlan(t, "textVersionsUnwrittenQuery under the generic plan", newGeneric)
 	explaintest.LogPlan(t, "main's statement at 6fe28d84be with its values", mainValued)
 	explaintest.LogPlan(t, "main's statement at 6fe28d84be under the generic plan", mainGeneric)
-
-	keys := explaintest.NewIndexKeys(store.Pool)
-	requireTextVersionsUnwrittenBounded(t, keys, newValued, "textVersionsUnwrittenQuery with its values")
-	requireTextVersionsUnwrittenBounded(t, keys, newGeneric, "textVersionsUnwrittenQuery under the generic plan")
 	explaintest.RequireControlFails(t, "main's statement at 6fe28d84be under the generic plan", "the control",
 		"a read of events_created_at from its start from a bounded read of events_pkey", mainGeneric,
 		func(tb testing.TB) {
 			requireTextVersionsUnwrittenBounded(tb, keys, mainGeneric, "main's statement at 6fe28d84be under the generic plan")
+		})
+
+	unbounded := strings.Replace(textVersionsUnwrittenQuery, " order by e.id limit $2 + 1", "", 1)
+	unboundedPlan := explaintest.AnalyzedPlanUnder(t, ctx, store.Pool, unbounded, nil, newest-100000, textVersionsFillWindow)
+	explaintest.RequireControlFails(t, "textVersionsUnwrittenQuery without its ordered limit", "the control",
+		"a full backlog read from a window-bounded primary-key read", unboundedPlan,
+		func(tb testing.TB) {
+			requireTextVersionsUnwrittenBounded(tb, keys, unboundedPlan, "textVersionsUnwrittenQuery without its ordered limit")
 		})
 }
 

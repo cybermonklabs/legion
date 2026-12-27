@@ -32,11 +32,14 @@
 //
 // The id-draw rule: online event writers draw each event id through the insert's column default;
 // no event row takes its id any other way. RaiseIDs alone may move events_id_seq while a server
-// runs, and only upward. Its ALTER SEQUENCE takes ShareRowExclusiveLock, waiting for every
-// transaction that drew an id to release its RowExclusiveLock, and blocks new draws until it
-// commits. Draws therefore stay in time order across a raise. Nothing else may draw an event id
-// or move the sequence. Two tests check the migrations for the conditions below, and for no
-// others; semantic review covers every other route outside that default and RaiseIDs.
+// runs, and only upward when it stands more than 1,000 below the database's clock in milliseconds.
+// Raisers serialize on a transaction advisory lock so none writes an older clock over a newer one,
+// and the sequence itself takes no lock. The horizon needs only that the sequence never move
+// backwards: a forward jump is indistinguishable from rolled-back draws, and the 1,000 margin keeps
+// concurrent draws between the read and setval from overtaking the new value unless more than 1,000
+// ids are drawn within one statement. Nothing else may draw an event id or move the sequence. Two
+// tests check the migrations for the conditions below, and for no others; semantic review covers
+// every other route outside that default and RaiseIDs.
 //
 // store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault reads the migrations the store runs,
 // each *.up.sql but a migration baseline (below). It fails when it reads none, and otherwise
@@ -168,9 +171,9 @@
 // function's SET clause sets one of eventidtest.TextReadingSettings; and each function in a
 // language other than sql or plpgsql was made by initdb or belongs to an extension.
 //
-// Four writers set event ids on purpose, outside these checks. RaiseIDs raises events_id_seq to
-// the database's clock before a server or an event-writing command writes its first event; it
-// waits for earlier draws and blocks new ones until commit, and only moves upward. The offline
+// Four writers move events_id_seq on purpose, outside these checks. RaiseIDs raises events_id_seq
+// to the database's clock in milliseconds before a server or command writes events, serialized with
+// other raisers by an advisory lock and moving only upward past a 1,000 margin. The offline
 // seed copies events with explicit ids and setvals events_id_seq past them
 // (packages/envoy/cmd/dispatch-seed/write_events.go), into an empty database it migrated, which
 // no server is expected to serve while it runs; the seed does not enforce that. The E2E reset
