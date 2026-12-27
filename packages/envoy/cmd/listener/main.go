@@ -1473,6 +1473,11 @@ func main() {
 					err := receiver.resubscribe(ctx)
 					if err == nil {
 						durableErr = nil
+					} else if grantRefused(err) {
+						select {
+						case receiver.reconnects <- struct{}{}:
+						default:
+						}
 					}
 					return err
 				})

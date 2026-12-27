@@ -870,6 +870,7 @@ go_test(
         "multiprocess_handback_test.go",
         "multiprocess_harness_test.go",
         "multiprocess_machine_signin_test.go",
+        "multiprocess_replaced_connection_test.go",
         "multiprocess_state_test.go",
         "multiprocess_takeover_test.go",
         "narrowing_pending_test.go",
@@ -1407,6 +1408,10 @@ go_test_part(
                 "TestTwoPodsReceiveConnectionBackInsideTheBoundKeepsTheLease",
                 "TestTwoPodsStandbyAcrossANATSRestartLogsNoResubscribeFailure",
             ],
+        ),
+        (
+            "replaced_connection",
+            ["TestTwoPodsLiveSessionsReceiveWhileTheInterestWatchCannotReopen"],
         ),
         (
             "election_1_to_5",

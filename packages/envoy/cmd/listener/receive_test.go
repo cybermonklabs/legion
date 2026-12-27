@@ -207,9 +207,9 @@ func deliveredLast(t *testing.T, client *bus.Client, consumer string) time.Time 
 
 func recordingHandler() (durableHandler, <-chan receivedMessage) {
 	received := make(chan receivedMessage, 64)
-	return func(_ context.Context, msg *natsgo.Msg) {
+	return func(ctx context.Context, msg *natsgo.Msg) {
 		received <- describeReceived(msg)
-		_ = msg.Ack()
+		deliveryMessage{mode: durableDelivery, msg: msg, ctx: ctx}.finalize(false)
 	}, received
 }
 

@@ -138,8 +138,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Of the listener pods that share a machine id, only the delivery lease holder delivers from the machine's durable, relays the session consumers and runs the holder-only loops.
   Each receive term ends at its lease validity deadline, even while a bucket call is unanswered, and handles only that term's messages.
+  A term replies through the client's current connection; after it ends, it takes no new message but keeps its in-hand message alive and answers it once.
   A receiver follows connection changes independently of reconnect hooks, which can stop at an earlier failed hook.
-  With fixed consumer names it reads the cutover marker itself before it writes or subscribes to the durable, and a marker that it cannot read refuses both.
+  With fixed consumer names it reads the cutover marker itself before it writes or subscribes to the durable.
+  An unreadable marker refuses both, except when the NATS grant refuses the read: that refusal means no marker and opens the gate.
+  Interest-row reads can use a replacement connection before its watch succeeds, but those reads never fill the watch's cache under its earlier epoch.
   After a pre-lease build leaves an unbound durable under its policy, the holder proves a new subscription before moving the durable to it.
   A reconnect is judged before policy correction, so the old build cannot regain delivery after that judgment through its automatically restored subscription.
   A listener without a lease, including an edge listener, runs as its machine id's only pod.

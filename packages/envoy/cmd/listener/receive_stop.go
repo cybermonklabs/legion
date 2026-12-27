@@ -63,7 +63,7 @@ func (r *durableReceiver) endLost(ctx context.Context, t *receiveTerm) {
 		case <-t.leave:
 			sortByStreamSequence(queued)
 			for _, msg := range queued {
-				if msg.Nak() == nil {
+				if t.publishAnswer(msg, durableNak, 0) == nil {
 					naked++
 				}
 			}
@@ -98,7 +98,7 @@ func (r *durableReceiver) endLost(ctx context.Context, t *receiveTerm) {
 	r.settleInHand(t, nil)
 	queued := t.takeQueued()
 	for _, m := range queued {
-		_ = m.Nak()
+		_ = t.publishAnswer(m, durableNak, 0)
 	}
 	r.logger.Info("stopped receiving the durable", slog.String("consumer", r.consumer), slog.Int("naked", len(queued)))
 }
@@ -106,13 +106,14 @@ func (r *durableReceiver) endLost(ctx context.Context, t *receiveTerm) {
 func (r *durableReceiver) endWithoutLease(t *receiveTerm) {
 	t.stopHandling()
 	r.settleInHand(t, nil)
-	conn := r.drain(t)
+	r.drain(t)
 	t.close()
 	queued := t.takeQueued()
 	sortByStreamSequence(queued)
 	for _, m := range queued {
-		_ = m.Nak()
+		_ = t.publishAnswer(m, durableNak, 0)
 	}
+	conn := r.client.Connection()
 	if conn != nil {
 		_ = conn.FlushTimeout(receiveFlushWait)
 	}
@@ -130,9 +131,7 @@ func (r *durableReceiver) handBack(t *receiveTerm) {
 	}
 	t.handBack(r.timing.handBackDelay)
 	r.lease.Unsettle(t.leaseTerm)
-	r.mu.Lock()
-	conn := t.conn
-	r.mu.Unlock()
+	conn := r.client.Connection()
 	_ = conn.FlushTimeout(receiveFlushWait)
 	releaseCtx, cancel := context.WithTimeout(budget, handBackReleaseWait)
 	err := r.lease.Release(releaseCtx)

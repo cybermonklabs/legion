@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -463,9 +464,9 @@ func TestARefusedResubscriptionKeepsTheLeaseUntilTheGrantReturns(t *testing.T) {
 	different := allowed
 	different.Grant.Publish.Deny = []string{readSubject}
 	server.Regrant(t, different)
-	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the retry to report a different failure after the subscription refusal", func() bool {
-		return len(linesIn(rig.logs.String(), "durable resubscribe failed; retrying", nil)) > 0 ||
-			len(linesIn(rig.logs.String(), "durable resubscribe failed; the self-health monitor retries it", nil)) > 0
+	testwait.WithinPolling(t, 15*time.Second, testwait.Poll, "the retry to report the denied durable read at ERROR", func() bool {
+		return len(linesIn(rig.logs.String(), durableGrantRefusedLine,
+			map[string]any{"level": "ERROR", "subject": readSubject})) > 0
 	})
 	rig.receiver.mu.Lock()
 	since, reason, stillRefused := rig.receiver.failingSince, rig.receiver.failingReason, rig.receiver.failingRefused
@@ -477,7 +478,7 @@ func TestARefusedResubscriptionKeepsTheLeaseUntilTheGrantReturns(t *testing.T) {
 
 	server.Regrant(t, allowed)
 	publishDurable(t, rig.client, "after the grant returned")
-	if got := awaitReceived(t, received, 5*time.Second, "the retry to deliver without a self-health monitor tick"); got.data != "after the grant returned" {
+	if got := awaitReceived(t, received, 15*time.Second, "the retry to deliver without a self-health monitor tick"); got.data != "after the grant returned" {
 		t.Fatalf("the pod received %q, want the message published after the grant returned", got.data)
 	}
 	if status := rig.lease.Status(); !status.Holding || status.Term != before.Term {
@@ -490,4 +491,185 @@ func TestARefusedResubscriptionKeepsTheLeaseUntilTheGrantReturns(t *testing.T) {
 	}) {
 		t.Fatalf("/healthz after the grant returned = %d %v, want 200 healthy, role active and no refusal", code, body)
 	}
+}
+
+func TestARefusedDurableReadAfterReplacementKeepsTheLeaseUntilTheGrantReturns(t *testing.T) {
+	t.Parallel()
+	const subject = "refused.read.delivery"
+	seed, public := testnats.User(t)
+	allowed := testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{">"}},
+		Subscribe: testnats.GrantRules{Allow: []string{">"}},
+	}}
+	server := testnats.StartGranted(t, allowed)
+	handle, received := recordingHandler()
+	leaseTiming := patientLeaseTiming()
+	leaseTiming.receiveLost = leaseReceiveLost
+	timing := testReceiveTiming()
+	timing.alarmAfter = 300 * time.Millisecond
+	rig := newReceiverRigAs(t, server.URL(), server.URL(), seed, "box-refused-read", "pod-a", handle, timing, leaseTiming)
+	config := natsgo.ConsumerConfig{Durable: rig.consumer, DeliverSubject: subject}
+	applyListenerConsumerPolicy(&config)
+	if _, err := rig.client.JS().AddConsumer(bus.Stream, &config); err != nil {
+		t.Fatalf("create the durable: %v", err)
+	}
+	deps := openHealthzDeps(t, rig.client, rig.receiver)
+	hookListenerKVWatchers(rig.client, deps.caches)
+	subscribeRoleLane(t, rig.client)
+	deps.roleLane = rig.client
+	get := healthzOver(deps)
+	rig.lease.Start(context.Background(), rig.receiver.receiveUp)
+	rig.receiver.Start(nil)
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	before := rig.lease.Status()
+	if code, body := get(); code != http.StatusOK || body["role"] != listenerwire.RoleActive {
+		t.Fatalf("control: /healthz before the replacement = %d %v, want 200 active", code, body)
+	}
+
+	readSubject := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + rig.consumer
+	refusing := allowed
+	refusing.Grant.Publish.Deny = []string{readSubject}
+	server.Regrant(t, refusing)
+	rig.client.ConnectedConn().Close()
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the refused durable read to be named at ERROR", func() bool {
+		return len(linesIn(rig.logs.String(), durableGrantRefusedLine, map[string]any{"level": "ERROR", "subject": readSubject})) > 0
+	})
+	var code int
+	var body map[string]any
+	refusalReported := func() bool {
+		code, body = get()
+		ms, _ := body["receive_failing_ms"].(float64)
+		return code == http.StatusServiceUnavailable && body["status"] == listenerwire.HealthUnhealthy && body["role"] == listenerwire.RoleActive &&
+			strings.Contains(fmt.Sprint(body["error"]), bus.ErrPublishDenied.Error()) && ms > 0
+	}
+	if !testwait.Holds(10*time.Second, testwait.Poll, refusalReported) {
+		t.Fatalf("/healthz while the durable read is refused = %d %v, want 503 unhealthy, role active, with the refusal and how long it has lasted", code, body)
+	}
+	var status leaseStatus
+	if testwait.Holds(leaseTiming.receiveLost+2*leaseTiming.renewEvery, testwait.Poll, func() bool {
+		status = rig.lease.Status()
+		return !status.Holding || status.Term != before.Term
+	}) {
+		t.Fatalf("the refused durable read cost the pod its lease: %+v, want term %d held; logs:\n%s", status, before.Term, rig.logs.String())
+	}
+	if !refusalReported() {
+		t.Fatalf("/healthz past receiveLost = %d %v, want 503 unhealthy, role active with the refusal", code, body)
+	}
+
+	server.Regrant(t, allowed)
+	publishDurable(t, rig.client, "after the read grant returned")
+	if got := awaitReceived(t, received, 15*time.Second, "the retry to deliver once the read grant returns"); got.data != "after the read grant returned" {
+		t.Fatalf("the pod received %q, want the message published after the grant returned", got.data)
+	}
+	if status = rig.lease.Status(); !status.Holding || status.Term != before.Term {
+		t.Fatalf("the lease after the read grant returned = %+v, want term %d held", status, before.Term)
+	}
+	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+		code, body = get()
+		return code == http.StatusOK && body["status"] == listenerwire.HealthHealthy && body["role"] == listenerwire.RoleActive &&
+			body["error"] == nil && body["receive_failing_ms"] == nil
+	}) {
+		t.Fatalf("/healthz after the read grant returned = %d %v, want 200 healthy, role active and no refusal", code, body)
+	}
+}
+
+func TestARefusedInPlaceResubscriptionKeepsTheLeaseAcrossMonitorRounds(t *testing.T) {
+	t.Parallel()
+	const machineID, instance = "refused-monitor", "pod-refused-monitor"
+	seed, public := testnats.User(t)
+	allowed := testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{">"}},
+		Subscribe: testnats.GrantRules{Allow: []string{">"}},
+	}}
+	server := testnats.StartGranted(t, allowed)
+	listener := startListenerProcess(t, fastHealthHeldWindowsListenerBinary(t), server.URL(), machineID,
+		bus.NkeySeedEnvVar+"="+seed, "ENVOY_INSTANCE_ID="+instance)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("listener output:\n%s", listener.Output.String())
+		}
+	})
+	listener.waitHealthy(t)
+	admin := testnats.Connect(t, server.AdminURL)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer := bus.ListenerDurable(machineID)
+	info, err := js.ConsumerInfo(bus.Stream, consumer)
+	if err != nil {
+		t.Fatalf("read the active durable: %v", err)
+	}
+	kv, err := js.KeyValue(bus.ListenerStateBucket)
+	if err != nil {
+		t.Fatalf("open the active lease: %v", err)
+	}
+	record := func() leaseRecord {
+		t.Helper()
+		entry, err := kv.Get(bus.ListenerLeaseKey(machineID))
+		if err != nil {
+			t.Fatalf("read the active lease: %v", err)
+		}
+		record, err := decodeLeaseRecord(entry.Value())
+		if err != nil {
+			t.Fatalf("decode the active lease: %v", err)
+		}
+		return record
+	}
+	before := record()
+	var rounds atomic.Int32
+	if _, err := admin.Subscribe("$JS.API.STREAM.INFO.KV_"+bus.SessionBucket, func(*natsgo.Msg) { rounds.Add(1) }); err != nil {
+		t.Fatalf("observe the monitor's bucket reads: %v", err)
+	}
+	if err := admin.Flush(); err != nil {
+		t.Fatalf("flush the monitor observer: %v", err)
+	}
+	refusing := allowed
+	refusing.Grant.Subscribe.Deny = []string{info.Config.DeliverSubject}
+	server.Regrant(t, refusing)
+	listener.WaitForOutput(t, "self-health rebuild failed")
+	testwait.WithinPolling(t, 10*time.Second, 20*time.Millisecond, "the receiver to report the monitor's refused subscription", func() bool {
+		select {
+		case <-listener.Exited:
+			t.Fatal("the listener exited while the subscription grant was refused")
+		default:
+		}
+		return len(linesIn(listener.Output.String(), durableGrantRefusedLine,
+			map[string]any{"level": "ERROR", "subject": info.Config.DeliverSubject})) > 0
+	})
+	afterRefusal := rounds.Load()
+	testwait.WithinPolling(t, 10*time.Second, 20*time.Millisecond, "more than three real monitor rounds after the refusal", func() bool {
+		select {
+		case <-listener.Exited:
+			t.Fatal("the listener exited during the refused-subscription monitor rounds")
+		default:
+		}
+		return rounds.Load() >= afterRefusal+5
+	})
+	code, raw := callListener(t, listener.port, http.MethodGet, "/healthz", "")
+	var body map[string]any
+	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		t.Fatalf("decode /healthz: %v: %s", err, raw)
+	}
+	duration, _ := body["receive_failing_ms"].(float64)
+	if code != http.StatusServiceUnavailable || body["role"] != listenerwire.RoleActive ||
+		!strings.Contains(fmt.Sprint(body["error"]), bus.ErrSubscriptionRefused.Error()) || duration <= 0 {
+		t.Fatalf("/healthz during the refusal = %d %s, want 503 active naming the refusal and its duration", code, raw)
+	}
+	after := record()
+	if after.AcquisitionID != before.AcquisitionID || after.Released {
+		t.Fatalf("the refusal changed the lease: before %+v, after %+v", before.leaseFields, after.leaseFields)
+	}
+	if line := disconnectLine(listener.Output.String(), "envoy-listener "+instance); line != "" {
+		t.Fatalf("the receive connection changed during the in-place refusal: %s", line)
+	}
+	if code, raw := callListener(t, listener.port, http.MethodGet, "/livez", ""); code != http.StatusNoContent {
+		t.Fatalf("/livez during the refusal = %d %s, want 204", code, raw)
+	}
+	server.Regrant(t, allowed)
+	testwait.WithinPolling(t, 15*time.Second, 50*time.Millisecond, "the same process to recover after the subscription grant returns", func() bool {
+		code, raw = callListener(t, listener.port, http.MethodGet, "/healthz", "")
+		return code == http.StatusOK && strings.Contains(raw, `"status":"healthy"`)
+	})
 }

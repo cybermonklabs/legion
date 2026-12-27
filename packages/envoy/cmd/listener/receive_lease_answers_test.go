@@ -418,16 +418,17 @@ func TestATermSettlesWhatTheDurableShowsOutstanding(t *testing.T) {
 	for _, known := range []bool{false, true} {
 		t.Run(fmt.Sprintf("the next pod had read the lost record %v", known), func(t *testing.T) {
 			uri := testnats.URL(t)
+			acks := watchAcks(t, uri)
 			const machineID = "outstanding-order"
 			inHand, finish := make(chan struct{}, 1), make(chan struct{})
 			finishFirst := sync.OnceFunc(func() { close(finish) })
 			defer finishFirst()
 			holderTiming := patientLeaseTiming()
 			holderTiming.ttl, holderTiming.margin = time.Minute, time.Minute-2*time.Second
-			a := startReceiverRig(t, uri, machineID, "pod-a", func(_ context.Context, msg *natsgo.Msg) {
+			a := startReceiverRig(t, uri, machineID, "pod-a", func(ctx context.Context, msg *natsgo.Msg) {
 				inHand <- struct{}{}
 				<-finish
-				_ = msg.Ack()
+				deliveryMessage{mode: durableDelivery, msg: msg, ctx: ctx}.finalize(false)
 			}, testReceiveTiming(), holderTiming)
 			a.awaitState(t, receiveActive, 10*time.Second)
 			handle, received := recordingHandler()
@@ -445,7 +446,7 @@ func TestATermSettlesWhatTheDurableShowsOutstanding(t *testing.T) {
 				entry, err := a.lease.bucket().Get(a.lease.key)
 				return err == nil && entry.Revision() > 50
 			})
-			publishDurable(t, a.client, "first")
+			first := publishDurable(t, a.client, "first")
 			testwait.Receive(t, "pod-a to have the first message in hand", inHand)
 			publishDurable(t, a.client, "second")
 			publishDurable(t, a.client, "third")
@@ -458,7 +459,18 @@ func TestATermSettlesWhatTheDurableShowsOutstanding(t *testing.T) {
 				b = startReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), patientLeaseTiming())
 			}
 			waitFor(t, "pod-a to stop receiving", func() bool { return a.receiver.report().State == receiveStandby })
+			progress := func() int {
+				return len(slices.DeleteFunc(acks.of(a.consumer, first), func(answer ackRecord) bool { return answer.answer != "+WPI" }))
+			}
+			before := progress()
+			testwait.Pause(consumerAckWait + 100*time.Millisecond)
+			if after := progress(); after <= before {
+				t.Errorf("the ended handler sent no progress for its in-hand message during %s: before %d, after %d", consumerAckWait, before, after)
+			}
 			finishFirst()
+			if answer := acks.answer(t, a.consumer, first, 1); !answer.acknowledged() {
+				t.Fatalf("the ended handler answered its in-hand message %s, want an ACK", answer)
+			}
 			b.awaitState(t, receiveActive, 15*time.Second)
 			publishDurable(t, b.client, "fourth")
 			var got []string

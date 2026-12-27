@@ -1,8 +1,10 @@
 kind: Changed
 body: |-
     **Breaking:** `/healthz` is every listener pod's readiness. It answers `503 {"status":"starting"}`
-    until the listener serves (NATS connected, the webhook and `/v1` gates open, the receive loop
-    started, and the interest copy's first read of its bucket complete), where it
+    until the listener serves (NATS connected, the spent-proof bucket open, the webhook and `/v1`
+    gates open, the receive loop started, the interest and session copies' first usable reads
+    complete, fresh naming's selection admitted when enabled, and a delivery lease held or
+    observed advancing when enabled), where it
     answered 200 `starting` from the moment its port was bound; then `200` with `"role":"active"`
     (with the durable's lag) or `"role":"standby"` (with `active_instance`, the holder). A pod that
     is the machine's deliverer and does not receive yet - it holds the lease, runs without one,

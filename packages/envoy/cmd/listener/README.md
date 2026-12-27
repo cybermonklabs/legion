@@ -35,7 +35,7 @@ Every pod of a machine id, active or standby:
   each report says that this pod can report wakes, not that it holds the delivery lease.
 
 Only the pod holding the machine's **delivery lease** receives the durable consumer, writes its policy, and runs the loops one deliverer runs (`holderLoops`, `holder_loops.go`):
-the interest reaper, the role-claim reaper, the session reaper, the interest marker collector, the sweep of the kept role lanes with the takeover passes it runs (`startKeptRoleSweep`), the session consumer sweep and, on a listener with the GitHub webhook route, the CI summary loop.
+the interest reaper, the role-claim reaper, the session reaper, the interest marker collector, the sweep of the kept role lanes with the takeover passes it runs (`startKeptRoleSweep`), the session consumer sweep and, on a listener with the GitHub webhook route, the CI summary and merge-state loops.
 A listener without a lease, including an edge listener or one whose NATS user lacks the grant for `envoy_listener`, runs as its machine id's only pod.
 It receives while no other subscriber holds the durable and runs those loops, plus the edge repository loop on an edge listener.
 A standby runs none of them, never creates or updates the durable, and registers no JetStream subscription, so a NATS restart leaves it nothing to re-subscribe.
@@ -59,7 +59,7 @@ a field this build does not know is kept across every rewrite.
 | `leaseReceiveLost` | 3 s | How long this pod's receive connection may be down before the holder stops renewing and releases the record ("Take-over" below). |
 
 A standby takes an absent record with a create, a released one at once, and an unreleased one only once the TTL has passed; no wall clocks are compared.
-A pod that has read or written a record, or confirmed its bucket's stream gone, treats a later absent record as possible bucket loss and carries `unsettled` when it takes it ("Take-over" below).
+A pod that has read or written a record, or seen its bucket answer no responders or no stream, treats a later absent record as possible bucket loss and carries `unsettled` when it takes it ("Take-over" below).
 It takes that record only once every poll has found it absent for the TTL, timed from the first (`lease.absentSince`).
 That wait outlasts the former holder's remaining validity when no renewal succeeds.
 A poll whose read fails or finds a record, and one made while the pod's receive connection is down, start the timing again.
@@ -86,7 +86,7 @@ The holder receives with a core subscription on the durable's deliver subject, n
 It becomes active only after a round trip shows that the server did not refuse that subscription.
 An independent timer ends the term at its validity deadline, cancels its holder loops and revokes its relays even while a lease call is unanswered.
 Renewals move that timer to their new validity; an answer after the previous validity ended starts a new settling term, never revives the old one.
-Every lease call is bounded: renewal and its own-record read by the validity being renewed, take by its proposed validity, a try after a lapse by the 2 s request wait, and release by the stop's remaining budget.
+Every lease call is bounded: renewal and its own-record read by the validity being renewed, take by its proposed validity, a try after a lapse by the 2 s request wait, and release by 2 s (`handBackReleaseWait`) within the stop's remaining budget.
 A deadline leaves a write's outcome unknown, so the next read reconciles it.
 Messages received by a term that no longer holds are dropped without acknowledgement and return at the durable's ack wait.
 
@@ -103,7 +103,7 @@ Agent messages and the listener's own wake reports do not wait for these copies.
 
 Renewing is not the whole of holding.
 The lease renews on a NATS connection of its own (`envoy-listener-lease <instance>`), while the durable is received on the pod's main client (`envoy-listener <instance>`), so the one can be up while the other is down.
-The receive loop gives the lease one signal for that as the lease starts (`durableReceiver.receiveUp`, `lease.Start`), the same state that makes `/healthz` 503 on the active pod:
+The receive loop gives the lease one signal for that as the lease starts (`durableReceiver.receiveUp`, `lease.Start`), the connection and subscription state `/healthz` checks on the active pod (except during a grant-refused resubscription or durable read, where `/healthz` is 503 while the signal stays up):
 the main client has a connected connection, and a term that is receiving is subscribed on that very connection.
 A pod still preparing - reading the durable, waiting out a binding, settling before it has subscribed - counts as receiving, as `/healthz` counts it a standby rather than an inactive subscription.
 The lease judges that signal once a round, for the holder's release and the standby's take alike ("Take-over" below).
@@ -121,13 +121,21 @@ The watcher updates the receiver's copy even while it prepares, waits out an old
 It wakes the receive loop to repair an active subscription or take the lease when no term runs.
 The receive signal compares that copy and the term's subscription with `bus.Client.ConnectedConn`; it stays down until they name the current connected connection.
 A reconnect in place keeps the connection and nats.go re-sends its subscriptions.
+Durable replies use the client's current connection, including replies for messages queued before a replacement.
+A term that has ended takes no new message, but keeps its in-hand message alive with `InProgress` and answers it once: ACK when done, NAK when cancelled.
+Queued messages that it never began are dropped on lease loss, or handed back with a NAK when it leaves for an old build or stops.
 
 With fixed consumer names, the receiver opens the cutover marker's gate itself (`bus.Client.OpenMarker`) before it creates, corrects or subscribes to the durable.
 It does not wait for the reconnect hook that reads the same marker, which runs late or never when an earlier hook is slow or fails.
 It opens the gate before the read that a policy change is judged by, and the change itself is refused at once if the gate has shut since, so no wait comes between the judgment and the write.
 A marker that the pod cannot read, or that says the cutover is done, still refuses all three.
+The exception is a read that the NATS grant refuses: as for the listener beside Dispatch, that refusal means no marker and opens the gate.
 A resubscription that such a marker refuses is tried again after 1 s (`durablePoll`) in the same term, until the lease's 3 s bound on a lost receive connection ends that term.
 Fresh names and a host's listener have no such gate.
+The interest registry also opens a read handle on the replacement connection before it restarts its watch, so a failed watch does not stop a live session's relay from reading its row.
+Rows read through that handle do not enter the cache until the watch has reopened with its matching epoch.
+Interest-row writes still use the watch's handle.
+A registration, a subscribe or the claim of a role that is new to the session, which adds the role's topic to its row, can therefore fail until the watch succeeds or the monitor restarts the pod, about 75 s later.
 
 The spent-proof store changes its bucket handle when the client replaces its connection.
 It keeps one verifier, so introspection answers, broker-call limits and the live-token peak survive the replacement.
@@ -199,8 +207,9 @@ it fails with messages missing on v2.10.29.
 
 
 - **A holder that cannot use the durable.**
-  A holder whose reads, creations, policy corrections or subscribes of the durable fail retries every second (`durablePoll`) and times the failures from the start of the first since its term began or an attempt last succeeded.
-  Once they have lasted 135 s (`durableTakeoverAlarmAfter`) it logs `lease holder cannot deliver from the durable` at ERROR, with the failure as `reason` and `waited_ms`, which the AWS `subscribe-exhausted` alarm matches, and gives the lease up:
+  A holder whose reads, creations, policy corrections or subscribes of the durable fail retries every second (`durablePoll`), timing the give-up from the start of the first failure since its term began or an attempt last succeeded.
+  The alarm counts from the start of the take-over until the pod receives, and from that first failure afterwards:
+  at 135 s (`durableTakeoverAlarmAfter`) it logs `lease holder cannot deliver from the durable` at ERROR, with the failure as `reason` and `waited_ms`, which the AWS `subscribe-exhausted` alarm matches; once failures themselves have lasted 135 s it gives the lease up:
   it releases the record, keeping `unsettled` as its term left it, so the next holder settles as this one would have, and a standby takes the record at its next poll.
   The pod goes back to standby and does not take back the record it released for two standby polls (1 s), so every other standby has its chance first;
   a pod that runs alone takes it back after that and tries again, alarming again at the end of each stuck term.
@@ -254,10 +263,10 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
    Its handler has a second more (`inflightCancelWait`) to return.
    A retry NAKs with the 2 s hand-back delay, while a delivery call already under way runs to its own time limit.
    A no-record delivery still decides whether to return the message or store its wake report, including on the last delivery.
-   Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order, the lease is marked released and `unsettled`, and the subscription drains (2 s at most):
-   the flush, release and drain have their own bounds, and the second release write after the drain uses only the remaining stop budget.
+   Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order, the lease is marked released and `unsettled` (2 s at most), and the subscription drains (2 s at most):
+   the stop budget bounds the release, the post-drain durable read (250 ms at most) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
    The session relays are not in `handBackMax`: the term's end only cancels them.
-   The budget bounds none of those waits: it is how long the shutdown waits for the receive stop.
+   The budget also bounds how long the shutdown waits for the receive stop.
    Past it the shutdown goes on to the relays and the HTTP stop with no time left, then to the NATS drains and `os.Exit(1)`, while the hand-back may still be running.
    The listener's own shutdown, not the runtime's kill, cuts that hand-back off:
    `client.Drain` ends the subscription of a hand-back still draining.
@@ -351,7 +360,7 @@ The listener state bucket's grant refusal ends nothing either: the pod delivers 
 `/healthz` takes no credential and answers within 5 s (`healthzDeadline`): a check that has not answered by then makes the answer `503 {"status":"unhealthy"}`.
 
 - `503 {"status":"starting"}`:
-  Until the pod can serve: NATS connected, with broker access tokens configured the spent-proof bucket open, the webhook and `/v1` gates open, and the interest and session copies' first usable reads complete.
+  Until the pod can serve: NATS connected, the spent-proof bucket open, the webhook and `/v1` gates open, and the interest and session copies' first usable reads complete.
   Fresh naming also needs one admitted selection; fixed naming has no selection gate.
   A pod with a lease must have held it once or observed another holder's current unreleased record advance in revision since its first observation; an unchanged dead record does not admit readiness.
   No-lease and edge listeners have no lease-readiness condition.
@@ -410,7 +419,7 @@ A stopped cache watcher still answers `503 unhealthy`.
 An unreadable, untakeable or unrenewable lease is named with its failure duration, including before first readiness.
 A lease holder or listener without a lease whose registry copies have not completed their first reads also reports that failure, while it continues to deliver messages those copies do not decide.
 A pod that was ready stays at `200 degraded` during these failures.
-After 135 s, an affected pod logs the alarm line at ERROR and repeats it every five minutes, with the pod and failure in `reason`.
+After 135 s, an affected pod logs the alarm line at ERROR and repeats it every five minutes, with the failure in `reason` (and the pod name for a lease failure).
 A standby behind a live holder does not report its own unread copies.
 A lease failure on a standby can still raise the alarm while another pod delivers, and the standby names no active holder once its observed record has stopped advancing for the TTL.
 The self-health monitor still ends a pod whose copies stay unread after about 90 s.
@@ -515,7 +524,7 @@ During a roll two builds run for one machine id, and each must deliver what the 
 - **The durable takes every stored message.**
   Its filter is `>` (`consumerFilterAll`), not a build's own list of stream subjects, so a build whose stream carries a subject the other does not know still has it delivered.
   It is `>` and not empty because nats-server 2.10 accepts an update that clears a push durable's filter and then delivers nothing published after it.
-  Before receiving, a holder corrects a push-bound durable's policy only when the record carries `stale_binding`; otherwise it waits for the binding to end first.
+  Before receiving, a holder corrects no push-bound durable's policy: it waits for another build's binding to end, and receives beside its own when the record carries `stale_binding`.
   An active holder also corrects a failed start's policy when its receive connection has not reconnected.
 
 - **A session's consumer takes what its filter captures.**
@@ -552,6 +561,8 @@ Another policy or another deliver subject ends its subscription, and it waits ag
 A durable bound on this pod's subject under this build's policy can be its own dead connection, so the pod subscribes beside it at once.
 Without a reconnect, another policy is a failed bind attempt of an old build: the holder corrects it at its next self-health check, up to 30 s later, without ending its subscription.
 Until then the durable has the old build's 60 s ack wait.
+While an old build writes that policy, a message sent back with a delay can return up to 54 s later than requested.
+No live session waits for that return, because its own consumer delivers the message; for a session with no record, the wake or hand-off to Legion is decided at that return and can come up to 54 s later.
 An unanswered policy correction ends the subscription too, since its outcome is unknown.
 After a reconnect in place, nats.go restores the subscription before the holder can read the durable.
 If an old build bound the durable during the cut, both builds can handle a message for about one round trip before that read ends this pod's subscription.

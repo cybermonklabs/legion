@@ -140,6 +140,7 @@ type durableReceiver struct {
 	failingReason  string
 	failingRefused bool
 	failAlarm      alarmThrottle
+	taking         *durableTake
 }
 
 func newDurableReceiver(options durableReceiverOptions) *durableReceiver {
@@ -334,6 +335,14 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 	var info *nats.ConsumerInfo
 	var subject string
 	take := &durableTake{start: start}
+	r.mu.Lock()
+	r.taking = take
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.taking = nil
+		r.mu.Unlock()
+	}()
 	refused := newRefusedBackoff(r.timing.durablePoll)
 	for {
 		var err error
@@ -457,6 +466,9 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 			return false, false
 		}
 	}
+	r.mu.Lock()
+	r.taking = nil
+	r.mu.Unlock()
 	taken := "unavailable"
 	if l != nil {
 		taken = status.How.String()
@@ -613,6 +625,7 @@ func (r *durableReceiver) awaitUnbound(ctx context.Context, acquisition *bindAcq
 
 func (r *durableReceiver) begin(termCtx context.Context, subject string, hold time.Duration, term uint64, acquisition *bindAcquisition) error {
 	t := &receiveTerm{
+		receiver:  r,
 		subject:   subject,
 		bindCtx:   termCtx,
 		queue:     make(chan *nats.Msg, receiveQueueCapacity),
@@ -627,7 +640,7 @@ func (r *durableReceiver) begin(termCtx context.Context, subject string, hold ti
 		holding:   hold > 0,
 	}
 	handling, cancel := context.WithCancelCause(context.Background())
-	t.handling, t.cancel = handling, cancel
+	t.handling, t.cancel = context.WithValue(handling, durableReplyContextKey{}, t), cancel
 	t.stopObserving = func() {}
 	if r.observeSessionConsumerEnds != nil {
 		t.stopObserving = r.observeSessionConsumerEnds(termCtx)
@@ -674,7 +687,12 @@ func (r *durableReceiver) repair(ctx context.Context, refused *refusedBackoff) t
 	switch {
 	case err == nil || ctx.Err() != nil:
 		return 0
-	case errors.Is(err, bus.ErrSubscriptionRefused):
+	case grantRefused(err):
+		r.mu.Lock()
+		if r.term == t {
+			r.subscribed.Store(&termSubscription{conn: conn})
+		}
+		r.mu.Unlock()
 		wait := refused.take()
 		r.logger.Error(durableGrantRefusedLine, slog.String("consumer", r.consumer),
 			slog.String("subject", refusedSubject(err)), slog.String("error", err.Error()), slog.String("retry_in", wait.String()))
@@ -805,13 +823,6 @@ func (r *durableReceiver) subscribe(ctx context.Context, t *receiveTerm, subject
 	if err != nil {
 		if sub != nil {
 			_ = sub.Unsubscribe()
-		}
-		if errors.Is(err, bus.ErrSubscriptionRefused) {
-			r.mu.Lock()
-			if r.term == t {
-				r.subscribed.Store(&termSubscription{conn: conn})
-			}
-			r.mu.Unlock()
 		}
 		return err
 	}

@@ -583,3 +583,46 @@ func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
 		})
 	}
 }
+
+func TestOneDurableTakeoverFailureAlarmsOnceAtEachBound(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused=%t", refused), func(t *testing.T) {
+			t.Parallel()
+			const subject = "refused.durable.delivery"
+			timing := testReceiveTiming()
+			timing.alarmAfter, timing.alarmEvery = 300*time.Millisecond, 2*time.Second
+			handle, _ := recordingHandler()
+			var rig *receiverRig
+			if refused {
+				seed, public := testnats.User(t)
+				_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>", "$KV.>"), []string{"-js"}, false)
+				rig = newReceiverRigAs(t, uri, uri, seed, "alarm-refused", "pod-a", handle, timing, patientLeaseTiming())
+				config := natsgo.ConsumerConfig{Durable: rig.consumer, DeliverSubject: subject}
+				applyListenerConsumerPolicy(&config)
+				if _, err := rig.client.JS().AddConsumer(bus.Stream, &config); err != nil {
+					t.Fatalf("create the durable outside the subscription grant: %v", err)
+				}
+			} else {
+				uri := testnats.URL(t)
+				rig = newReceiverRig(t, uri, "alarm-bound", "pod-a", handle, timing, patientLeaseTiming())
+				durableHeldElsewhere(t, uri, rig.consumer)
+			}
+			rig.lease.now = clocktest.New(time.Now()).Now
+			rig.lease.Start(t.Context(), nil)
+			rig.receiver.Start(nil)
+			for bound := 1; bound <= 2; bound++ {
+				testwait.WithinPolling(t, 10*time.Second, 5*time.Millisecond, "the takeover alarm to reach its next bound", func() bool {
+					return durableAlarms(rig.logs) >= bound
+				})
+				testwait.Pause(100 * time.Millisecond)
+				alarms := durableAlarmRecords(rig.logs)
+				if len(alarms) != bound {
+					t.Fatalf("the takeover alarm logged %d times at bound %d, want once per bound: %v", len(alarms), bound, alarms)
+				}
+				if waited, _ := alarms[bound-1]["waited_ms"].(float64); waited < float64(timing.alarmAfter.Milliseconds()) {
+					t.Fatalf("the takeover alarm fired before its bound: %v", alarms[bound-1])
+				}
+			}
+		})
+	}
+}
