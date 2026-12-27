@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -253,4 +254,223 @@ func (c *comparedPairs) count() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.pairs)
+}
+
+func (c *comparedPairs) pairSet() map[string]bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	seen := make(map[string]bool, len(c.pairs))
+	for pair := range c.pairs {
+		seen[pair] = true
+	}
+	return seen
+}
+
+func seedLiveReason(t *testing.T, ctx context.Context, pool *store.Pool, records record.Store, issue record.Issue, task, head string, at time.Time) {
+	t.Helper()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := records.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation,
+			Kind: record.DefectKindUnmergedHead, Head: head, UnmergedTask: task,
+			Text: "task " + task + " passed at " + head + ", which no merged head holds", ReportedAt: at})
+		return err
+	}); err != nil {
+		t.Fatalf("seed the reason of %s for %s: %v", issue.Key, head, err)
+	}
+}
+
+func seedMergedHead(t *testing.T, ctx context.Context, pool *store.Pool, records record.Store, issue record.Issue, number int, head string, at time.Time) {
+	t.Helper()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Number: number, Head: head, SHA: head,
+			Base: "main", Repo: issue.Repo, MergedAt: at})
+		return err
+	}); err != nil {
+		t.Fatalf("seed the merge %d of %s: %v", number, issue.Key, err)
+	}
+}
+
+// seedMergedPull adds a second merged head of the issue, which the read takes from its pull request
+// rows rather than from the one merge snapshot.
+func seedMergedPull(t *testing.T, ctx context.Context, pool *store.Pool, records record.Store, issue record.Issue, number int, head string, at time.Time) {
+	t.Helper()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.ReplacePullRequestLinks(ctx, tx, issue.Key, []record.PullRequestLink{{Repo: issue.Repo, Number: number}}); err != nil {
+			return err
+		}
+		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: number,
+			Branch: claim.IssueBranch(issue.Key), Base: "main", HeadSHA: head, MergeSHA: head,
+			State: record.PullRequestMerged, MergedAt: at, Failing: []string{}})
+	}); err != nil {
+		t.Fatalf("seed the merged pull %d of %s: %v", number, issue.Key, err)
+	}
+}
+
+// TestAnUnreadableComparisonEndsNoReasonAndOpensNoChange is "unreadable evidence remains held": a
+// read whose comparison errors answers nothing, so no reason ends and no change opens from one.
+func TestAnUnreadableComparisonEndsNoReasonAndOpensNoChange(t *testing.T) {
+	t.Parallel()
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	repo.Commit(t, "main", map[string]string{"README": "widgets\n"}, "The first state")
+	passed := repo.Commit(t, "task", map[string]string{"task": "work\n"}, "The task passed")
+	merged := repo.Commit(t, "other", map[string]string{"other": "elsewhere\n"}, "A head that does not hold it")
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if strings.Contains(req.URL.Path, "/compare/") {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if !repo.Handler(w, req) {
+			githubtest.Unexpected(t, w, req)
+		}
+	}})
+	ctx := context.Background()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	since := time.Date(2026, 12, 25, 17, 0, 0, 0, time.UTC)
+	now := since.Add(time.Hour)
+	issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+	putOutboxIssue(t, pool, records, issue)
+	seedLiveReason(t, ctx, pool, records, issue, "t", passed, since)
+	seedMergedHead(t, ctx, pool, records, issue, 12, merged, now)
+	handler := &outboxFactHandler{}
+	runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: api,
+		dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}},
+		handlers: []intake.Handler{handler}, now: func() time.Time { return now }}
+	row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now)
+	if err := runner.execute(ctx, row); err == nil {
+		t.Fatal("the read with an unreadable comparison answered without an error, want the read to fail")
+	}
+	if live := openUnmergedReasons(t, ctx, pool, issue.Key, passed); live != 1 {
+		t.Fatalf("after an unreadable comparison %s has %d open reasons, want the one it had", passed, live)
+	}
+	if proved, _ := endedReason(t, ctx, pool, issue.Key, passed); proved {
+		t.Fatalf("an unreadable comparison proved %s", passed)
+	}
+	if after := storedIssueOf(t, ctx, pool, records, issue.Key); after.NextChange != 0 {
+		t.Fatalf("an unreadable comparison opened change %d of %s", after.NextChange, issue.Key)
+	}
+}
+
+// TestAnUncountedReadEndsNoReason pins the other half of the same rule: an answer the issue's own
+// state does not count ends nothing, however held its heads look.
+func TestAnUncountedReadEndsNoReason(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	since := time.Date(2026, 12, 25, 17, 0, 0, 0, time.UTC)
+	now := since.Add(time.Hour)
+	issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+	putOutboxIssue(t, pool, records, issue)
+	passed := "1111111111111111111111111111111111111111"
+	seedLiveReason(t, ctx, pool, records, issue, "t", passed, since)
+	clock := func() time.Time { return now }
+	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories, Clock: clock}, quietLogger(), workflowtest.Core)
+	admission := admit.New(records, engine, 2, issue.Project, quietLogger())
+	admission.UseClock(clock)
+	answer := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: issue.Key}, HeldCarriedHeads: []string{passed}}
+	applyFact(t, pool, "github", "uncounted-read", intake.CloseChecksRead{Issue: issue.Key,
+		Generation: issue.Generation + 1, ReadAt: now, Answer: &answer}, engine, admission)
+	if live := openUnmergedReasons(t, ctx, pool, issue.Key, passed); live != 1 {
+		t.Fatalf("an uncounted read left %s with %d open reasons, want the one it had", passed, live)
+	}
+	if proved, _ := endedReason(t, ctx, pool, issue.Key, passed); proved {
+		t.Fatalf("an uncounted read proved %s", passed)
+	}
+}
+
+// TestTheReadComparesEachLiveHeadAgainstEachMergedHeadOnce measures the GitHub cost of reading every
+// live reason: one comparison per live head per merged head, inside the read that already runs.
+func TestTheReadComparesEachLiveHeadAgainstEachMergedHeadOnce(t *testing.T) {
+	t.Parallel()
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	repo.Commit(t, "main", map[string]string{"README": "widgets\n"}, "The first state")
+	first := repo.Commit(t, "one", map[string]string{"one": "work\n"}, "The first task passed")
+	second := repo.Commit(t, "two", map[string]string{"two": "work\n"}, "The second task passed")
+	third := repo.Commit(t, "three", map[string]string{"three": "work\n"}, "The third task passed")
+	mergedA := repo.Commit(t, "mergeda", map[string]string{"a": "elsewhere\n"}, "A merged head holding none of them")
+	mergedB := repo.Commit(t, "mergedb", map[string]string{"b": "elsewhere\n"}, "Another merged head holding none of them")
+	compares := &comparedPairs{}
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		compares.saw(req.URL.Path)
+		if !repo.Handler(w, req) {
+			githubtest.Unexpected(t, w, req)
+		}
+	}})
+	ctx := context.Background()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	since := time.Date(2026, 12, 25, 17, 0, 0, 0, time.UTC)
+	now := since.Add(time.Hour)
+	issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+	putOutboxIssue(t, pool, records, issue)
+	live := []string{first, second, third}
+	for i, head := range live {
+		seedLiveReason(t, ctx, pool, records, issue, fmt.Sprintf("t%d", i), head, since)
+	}
+	seedMergedHead(t, ctx, pool, records, issue, 12, mergedA, now)
+	seedMergedPull(t, ctx, pool, records, issue, 13, mergedB, now)
+	handler := &outboxFactHandler{}
+	runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: api,
+		dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}},
+		handlers: []intake.Handler{handler}, now: func() time.Time { return now }}
+	row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now)
+	if err := runner.execute(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	// One comparison per live reason per merged head, and nothing else: every pair names one live
+	// head and one merged head, and there are as many pairs as there are of those.
+	merges := []string{mergedA, mergedB}
+	got := compares.pairSet()
+	if len(got) != len(live)*len(merges) {
+		t.Fatalf("the read compared %d pairs for %d live heads and %d merged heads, want %d: %v",
+			len(got), len(live), len(merges), len(live)*len(merges), got)
+	}
+	for pair := range got {
+		base, head, split := strings.Cut(pair, "...")
+		if !split || !(slices.Contains(live, base) && slices.Contains(merges, head) ||
+			slices.Contains(merges, base) && slices.Contains(live, head)) {
+			t.Fatalf("the read compared %q, which is not one live head against one merged head", pair)
+		}
+	}
+}
+
+// TestTheNextChangeTakesOnlyTheHeadsTheReadReported is the selection: a read that answers one head
+// and reports another leaves the change holding only the one it reported.
+func TestTheNextChangeTakesOnlyTheHeadsTheReadReported(t *testing.T) {
+	t.Parallel()
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	repo.Commit(t, "main", map[string]string{"README": "widgets\n"}, "The first state")
+	answered := repo.Commit(t, "answered", map[string]string{"answered": "work\n"}, "The answered task passed")
+	standing := repo.Commit(t, "standing", map[string]string{"standing": "work\n"}, "The standing task passed")
+	merged := repo.Commit(t, "answered", map[string]string{"after": "more\n"}, "A merged head holding the answered one")
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if !repo.Handler(w, req) {
+			githubtest.Unexpected(t, w, req)
+		}
+	}})
+	ctx := context.Background()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	since := time.Date(2026, 12, 25, 17, 0, 0, 0, time.UTC)
+	now := since.Add(time.Hour)
+	issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+	putOutboxIssue(t, pool, records, issue)
+	seedLiveReason(t, ctx, pool, records, issue, "answered", answered, since)
+	seedLiveReason(t, ctx, pool, records, issue, "standing", standing, since)
+	seedMergedHead(t, ctx, pool, records, issue, 12, merged, now)
+	handler := &outboxFactHandler{}
+	runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: api,
+		dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}},
+		handlers: []intake.Handler{handler}, now: func() time.Time { return now }}
+	row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now)
+	if err := runner.execute(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	reported := capturedUnmergedHeads(t, handler)
+	if len(reported) != 1 || reported[0].Head != standing {
+		t.Fatalf("the read reported %+v, want only the standing head %s", reported, standing)
+	}
+	applyRead(t, ctx, pool, records, issue, handler, now)
+	if live := openUnmergedReasons(t, ctx, pool, issue.Key, answered); live != 0 {
+		t.Fatalf("the answered head %s still has %d open reasons", answered, live)
+	}
+	if live := openUnmergedReasons(t, ctx, pool, issue.Key, standing); live != 1 {
+		t.Fatalf("the standing head %s has %d open reasons, want the one it had", standing, live)
+	}
 }
