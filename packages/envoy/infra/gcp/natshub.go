@@ -70,23 +70,23 @@ var (
 var healthCheckRanges = []string{"130.211.0.0/22", "35.191.0.0/16"}
 
 type NatsHubArgs struct {
-	Users           []NATSUserArgs        `pulumi:"users,optional"`
-	TailnetAuthKey  pulumi.StringInput    `pulumi:"tailnetAuthKey" provider:"secret"`
-	Hostname        string                `pulumi:"hostname"`
-	Tags            []string              `pulumi:"tags"`
-	Zone            string                `pulumi:"zone"`
-	MachineType     *string               `pulumi:"machineType,optional"`
-	DiskType        *string               `pulumi:"diskType,optional"`
-	DiskSizeGb      *int                  `pulumi:"diskSizeGb,optional"`
-	NatsImage       string                `pulumi:"natsImage"`
-	TailscaleImage  string                `pulumi:"tailscaleImage"`
-	TailnetDnsName  string                `pulumi:"tailnetDnsName,optional"`
-	Network         pulumi.StringPtrInput `pulumi:"network,optional"`
-	Subnetwork      pulumi.StringPtrInput `pulumi:"subnetwork,optional"`
-	Listener        *HubListenerArgs      `pulumi:"listener,optional"`
-	SessionUser     *SessionUserArgs      `pulumi:"sessionUser,optional"`
-	AuthCallout     *nats.AuthCalloutArgs `pulumi:"authCallout,optional"`
-	PrivateProjects bool                  `pulumi:"privateProjects,optional"`
+	Users              []NATSUserArgs               `pulumi:"users,optional"`
+	TailnetAuthKey     pulumi.StringInput           `pulumi:"tailnetAuthKey" provider:"secret"`
+	Hostname           string                       `pulumi:"hostname"`
+	Tags               []string                     `pulumi:"tags"`
+	Zone               string                       `pulumi:"zone"`
+	MachineType        *string                      `pulumi:"machineType,optional"`
+	DiskType           *string                      `pulumi:"diskType,optional"`
+	DiskSizeGb         *int                         `pulumi:"diskSizeGb,optional"`
+	NatsImage          string                       `pulumi:"natsImage"`
+	TailscaleImage     string                       `pulumi:"tailscaleImage"`
+	TailnetDnsName     string                       `pulumi:"tailnetDnsName,optional"`
+	Network            pulumi.StringPtrInput        `pulumi:"network,optional"`
+	Subnetwork         pulumi.StringPtrInput        `pulumi:"subnetwork,optional"`
+	Listener           *HubListenerArgs             `pulumi:"listener,optional"`
+	SessionUser        *SessionUserArgs             `pulumi:"sessionUser,optional"`
+	AuthCallout        *nats.AuthCalloutArgs        `pulumi:"authCallout,optional"`
+	PrivateProjects    bool                         `pulumi:"privateProjects,optional"`
 	ProtectedConsumers *nats.ProtectedConsumersArgs `pulumi:"protectedConsumers,optional"`
 }
 

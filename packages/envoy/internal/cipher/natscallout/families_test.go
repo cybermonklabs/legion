@@ -11,7 +11,7 @@ import (
 
 func TestServiceFamilyDeniesKeepRoleProfilesSeparate(t *testing.T) {
 	for _, row := range []struct {
-		kind config.NATSServiceKind
+		kind           config.NATSServiceKind
 		fence, binding bool
 	}{
 		{config.NATSListener, true, true},

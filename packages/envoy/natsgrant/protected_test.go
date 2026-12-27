@@ -21,7 +21,7 @@ func TestProtectedConsumerOwnersKeepOnlyTheirCalls(t *testing.T) {
 	dispatch := pc.Deny(natsgrant.Dispatch("listener-a"), natsgrant.DispatchOwner("listener-a"))
 	require.True(t, rolePublishes(dispatch, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events"))
 	require.False(t, rolePublishes(dispatch, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci"))
-	for _, invalid := range []struct { projects, machines []string }{
+	for _, invalid := range []struct{ projects, machines []string }{
 		{nil, []string{"listener-a"}},
 		{[]string{"infra"}, []string{"listener-a"}},
 		{[]string{"INFRA", "INFRA"}, []string{"listener-a"}},

@@ -227,7 +227,7 @@ func (s *Server) armMetadata(w http.ResponseWriter, r *http.Request) {
 		status: metadataStatus{ID: arm.ID, Mode: arm.Mode, State: "armed", Trace: make([]metadataEvent, 0)},
 		bucket: arm.Bucket, object: arm.Object, generation: generation,
 		deadline: time.Now().Add(time.Duration(arm.TimeoutMS) * time.Millisecond),
-		opened: make(chan struct{}), changed: make(chan struct{}),
+		opened:   make(chan struct{}), changed: make(chan struct{}),
 		mismatchGeneration: strconv.FormatInt(mismatchGeneration, 10), mismatchTimeCreated: arm.MismatchTimeCreated,
 	}
 	c.gate = gate
@@ -419,7 +419,7 @@ func (c *metadataControl) begin(r *http.Request, route Route) *metadataRequest {
 		Kind: kind, API: api, Method: r.Method, Bucket: bucket, Object: name,
 		Generation: query.Get("generation"), IfGenerationMatch: query.Get("ifGenerationMatch"),
 		IfMetagenerationMatch: query.Get("ifMetagenerationMatch"),
-		WithAuthorization: r.Header.Get("Authorization") != "", State: "observed",
+		WithAuthorization:     r.Header.Get("Authorization") != "", State: "observed",
 	}
 	if event.IfGenerationMatch == "" {
 		event.IfGenerationMatch = r.Header.Get("X-Goog-If-Generation-Match")

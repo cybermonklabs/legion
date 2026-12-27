@@ -15,14 +15,14 @@ import (
 const envoyLane = bus.NotificationTopicPrefix + "envoy."
 
 const (
-	writerBrokerWake = "kind:broker-wake"
-	writerCatchupStore = "kind:catchup-store"
-	writerFanout = "kind:fanout"
-	writerOwner = "kind:owner"
-	writerRoleService = "kind:" + KindRoleStorage
+	writerBrokerWake     = "kind:broker-wake"
+	writerCatchupStore   = "kind:catchup-store"
+	writerFanout         = "kind:fanout"
+	writerOwner          = "kind:owner"
+	writerRoleService    = "kind:" + KindRoleStorage
 	writerHeldOperatorIn = "OperatorHeldIn(" + bus.Stream + ")"
-	writerHeldMailboxes = "OperatorHeldIn(" + native.MailboxStream + ")"
-	writerHeldOperator = "Operator(" + string(OperatorPhaseHeld) + ")"
+	writerHeldMailboxes  = "OperatorHeldIn(" + native.MailboxStream + ")"
+	writerHeldOperator   = "Operator(" + string(OperatorPhaseHeld) + ")"
 )
 
 // ProtectedFamily is a set of subjects that only its Writers publish. A writer names a Builder,
@@ -136,7 +136,7 @@ func FamilyDenyForWriter(p Permissions, writer string) Permissions {
 
 // Builder is one issued grant by its builder name, with a service profile named as kind:<kind>.
 type Builder struct {
-	Name string
+	Name  string
 	Grant Permissions
 }
 
@@ -265,9 +265,9 @@ func DeniedFamilies(families []ProtectedFamily, builders []Builder) []string {
 }
 
 const (
-	DeniedFamiliesRecordMessage = "auth service denied families"
+	DeniedFamiliesRecordMessage  = "auth service denied families"
 	DeniedFamiliesRecordInterval = time.Minute
-	DeniedFamiliesRecordKey = "denied_families"
+	DeniedFamiliesRecordKey      = "denied_families"
 )
 
 // ParseDeniedFamilies returns the last complete denied-families log record, or an empty list.

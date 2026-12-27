@@ -76,32 +76,32 @@ func clusteredHubSelector(release string) map[string]string {
 }
 
 type ClusteredNatsHubArgs struct {
-	Kubeconfig             pulumi.StringInput         `pulumi:"kubeconfig" provider:"secret"`
-	Namespace              string                     `pulumi:"namespace"`
-	Name                   string                     `pulumi:"name"`
-	ServiceName            string                     `pulumi:"serviceName"`
-	NatsImage              string                     `pulumi:"natsImage"`
-	ReloaderImage          string                     `pulumi:"reloaderImage"`
-	ExporterImage          string                     `pulumi:"exporterImage"`
-	NatsReplicas           *int                       `pulumi:"natsReplicas,optional"`
-	StreamMaxBytes         *int                       `pulumi:"streamMaxBytes,optional"`
-	NotificationsRetention *string                    `pulumi:"notificationsRetention,optional"`
-	MaxFileStoreGb         *int                       `pulumi:"maxFileStoreGb,optional"`
-	SyncAlways             bool                       `pulumi:"syncAlways,optional"`
-	DiskSizeGb             *int                       `pulumi:"diskSizeGb,optional"`
-	StorageClassName       *string                    `pulumi:"storageClassName,optional"`
-	NatsCpu                *string                    `pulumi:"natsCpu,optional"`
-	NatsMemory             *string                    `pulumi:"natsMemory,optional"`
-	PriorityClassName      *string                    `pulumi:"priorityClassName,optional"`
-	ClientNamespaces       []string                   `pulumi:"clientNamespaces"`
-	MonitorNamespaces      []string                   `pulumi:"monitorNamespaces,optional"`
-	MetricsNamespaces      []string                   `pulumi:"metricsNamespaces,optional"`
-	Users                  []NATSUserArgs             `pulumi:"users,optional"`
-	SessionUser            *SessionUserArgs           `pulumi:"sessionUser,optional"`
-	AuthCallout            *nats.AuthCalloutArgs      `pulumi:"authCallout,optional"`
-	Websocket              *ClusteredHubWebsocketArgs `pulumi:"websocket,optional"`
-	PrivateProjects        bool                       `pulumi:"privateProjects,optional"`
-	ProtectedConsumers *nats.ProtectedConsumersArgs `pulumi:"protectedConsumers,optional"`
+	Kubeconfig             pulumi.StringInput           `pulumi:"kubeconfig" provider:"secret"`
+	Namespace              string                       `pulumi:"namespace"`
+	Name                   string                       `pulumi:"name"`
+	ServiceName            string                       `pulumi:"serviceName"`
+	NatsImage              string                       `pulumi:"natsImage"`
+	ReloaderImage          string                       `pulumi:"reloaderImage"`
+	ExporterImage          string                       `pulumi:"exporterImage"`
+	NatsReplicas           *int                         `pulumi:"natsReplicas,optional"`
+	StreamMaxBytes         *int                         `pulumi:"streamMaxBytes,optional"`
+	NotificationsRetention *string                      `pulumi:"notificationsRetention,optional"`
+	MaxFileStoreGb         *int                         `pulumi:"maxFileStoreGb,optional"`
+	SyncAlways             bool                         `pulumi:"syncAlways,optional"`
+	DiskSizeGb             *int                         `pulumi:"diskSizeGb,optional"`
+	StorageClassName       *string                      `pulumi:"storageClassName,optional"`
+	NatsCpu                *string                      `pulumi:"natsCpu,optional"`
+	NatsMemory             *string                      `pulumi:"natsMemory,optional"`
+	PriorityClassName      *string                      `pulumi:"priorityClassName,optional"`
+	ClientNamespaces       []string                     `pulumi:"clientNamespaces"`
+	MonitorNamespaces      []string                     `pulumi:"monitorNamespaces,optional"`
+	MetricsNamespaces      []string                     `pulumi:"metricsNamespaces,optional"`
+	Users                  []NATSUserArgs               `pulumi:"users,optional"`
+	SessionUser            *SessionUserArgs             `pulumi:"sessionUser,optional"`
+	AuthCallout            *nats.AuthCalloutArgs        `pulumi:"authCallout,optional"`
+	Websocket              *ClusteredHubWebsocketArgs   `pulumi:"websocket,optional"`
+	PrivateProjects        bool                         `pulumi:"privateProjects,optional"`
+	ProtectedConsumers     *nats.ProtectedConsumersArgs `pulumi:"protectedConsumers,optional"`
 
 	AccountLayout             string                              `pulumi:"accountLayout,optional"`
 	AccountLayoutEdgeMachines []string                            `pulumi:"accountLayoutEdgeMachines,optional"`

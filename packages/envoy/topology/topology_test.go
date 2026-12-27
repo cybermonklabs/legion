@@ -861,7 +861,6 @@ func TestOnlyTheReadersBucketsAndTheNotificationStreamCarryAStreamID(t *testing.
 	}
 }
 
-
 type measuredFixture struct {
 	Readings []struct {
 		Name            string       `json:"name"`

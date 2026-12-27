@@ -76,14 +76,14 @@ type Request struct {
 }
 
 type Server struct {
-	root          string
-	email         string
-	now           func() time.Time
-	requireToken  bool
-	token         string
-	key           *rsa.PrivateKey
-	keyID         string
-	verifier      Verifier
+	root         string
+	email        string
+	now          func() time.Time
+	requireToken bool
+	token        string
+	key          *rsa.PrivateKey
+	keyID        string
+	verifier     Verifier
 
 	enableSDKMedia bool
 	metadata       metadataControl

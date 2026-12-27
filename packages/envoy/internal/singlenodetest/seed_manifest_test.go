@@ -34,7 +34,7 @@ func TestSeedManifestRejectsWrongRunBuildAndOwner(t *testing.T) {
 
 func TestSeedManifestRejectsIncompleteAndUnsafeArchives(t *testing.T) {
 	for _, row := range []struct {
-		name string
+		name   string
 		change func(*seedManifest)
 	}{
 		{"version", func(m *seedManifest) { m.Version++ }},
@@ -51,7 +51,9 @@ func TestSeedManifestRejectsIncompleteAndUnsafeArchives(t *testing.T) {
 		{"digest", func(m *seedManifest) { m.Volumes[0].SHA256 = "" }},
 		{"mode", func(m *seedManifest) { m.Volumes[0].Mode = "invalid" }},
 		{"captures", func(m *seedManifest) { m.Captures = nil }},
-		{"created", func(m *seedManifest) { m.Captures["ENVOY_CONTROL"] = seedCapture{ConfigSHA256: strings.Repeat("e", 64)} }},
+		{"created", func(m *seedManifest) {
+			m.Captures["ENVOY_CONTROL"] = seedCapture{ConfigSHA256: strings.Repeat("e", 64)}
+		}},
 		{"config", func(m *seedManifest) { m.Captures["ENVOY_CONTROL"] = seedCapture{Created: time.Unix(1, 0).UTC()} }},
 		{"provision", func(m *seedManifest) { m.FirstProvision = "" }},
 		{"volume-group", func(m *seedManifest) { m.Volumes[0].GID = 998 }},

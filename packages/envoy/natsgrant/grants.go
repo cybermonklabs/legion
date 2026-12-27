@@ -41,10 +41,10 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		"HeldAPI(JSRead())":   HeldAPI(JSRead()),
 		"HeldAPI(StepDown())": HeldAPI(StepDown()),
 
-		"OperatorHeldIn(" + bus.Stream + ")": OperatorHeldIn([]string{bus.Stream}),
+		"OperatorHeldIn(" + bus.Stream + ")":           OperatorHeldIn([]string{bus.Stream}),
 		"OperatorHeldIn(" + native.MailboxStream + ")": OperatorHeldIn([]string{native.MailboxStream}),
-		"WithFlowControlDeny(HoldProbe())":   WithFlowControlDeny(HoldProbe()),
-		"WithRoleLeaseKeyDeny(HoldProbe())":  WithRoleLeaseKeyDeny(HoldProbe()),
+		"WithFlowControlDeny(HoldProbe())":             WithFlowControlDeny(HoldProbe()),
+		"WithRoleLeaseKeyDeny(HoldProbe())":            WithRoleLeaseKeyDeny(HoldProbe()),
 	}
 	roleSession, err := RoleSession(sessionID, "0000000000000000000000000000000000000000000000000000000000000000")
 	if err != nil {

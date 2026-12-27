@@ -20,7 +20,9 @@ func TestHubProtectedInventoryRetainsOwnDurableAndDeniesOtherListener(t *testing
 	require.NoError(t, err)
 	found := false
 	for _, user := range users {
-		if user.Name != "example-hub" { continue }
+		if user.Name != "example-hub" {
+			continue
+		}
 		found = true
 		grant := natsgrant.Permissions{Publish: user.Publish.Allow, PublishDeny: user.Publish.Deny}
 		require.False(t, natsgrant.PassesFamily(grant, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-hub"))

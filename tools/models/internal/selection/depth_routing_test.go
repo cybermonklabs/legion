@@ -45,7 +45,7 @@ func depthRoutingModel(t *testing.T) manifest.Model {
 func TestCIExhaustivePropertiesSelectEffectiveRoutes(t *testing.T) {
 	m := depthRoutingModel(t)
 	for _, tc := range []struct {
-		leg string
+		leg  string
 		want []manifest.Property
 		java bool
 	}{

@@ -57,8 +57,8 @@ func TestProtectedFamilyDenyLeavesApprovedStaticWriters(t *testing.T) {
 func TestPassesFamilyAccountsForCombinedDenies(t *testing.T) {
 	for _, row := range []struct {
 		name, capture string
-		allow, deny []string
-		passes bool
+		allow, deny   []string
+		passes        bool
 	}{
 		{"no matching allow", "a.b.>", []string{"a.c.>"}, nil, true},
 		{"open allow", "a.b.>", nil, nil, false},
@@ -92,10 +92,13 @@ func TestDeniedFamiliesRejectsNarrowedNonWriterDeny(t *testing.T) {
 func TestParseDeniedFamiliesUsesLastCompleteRecord(t *testing.T) {
 	const older = `{"message":"auth service denied families","denied_families":["a","b"]}` + "\n"
 	const newer = `{"message":"auth service denied families","denied_families":["a"]}` + "\n"
-	for _, row := range []struct { log string; want []string }{
-		{older+newer, []string{"a"}},
-		{older+newer[:len(newer)/2], []string{"a", "b"}},
-		{older+`{"message":"auth service denied families","denied_families":[]}`, []string{}},
+	for _, row := range []struct {
+		log  string
+		want []string
+	}{
+		{older + newer, []string{"a"}},
+		{older + newer[:len(newer)/2], []string{"a", "b"}},
+		{older + `{"message":"auth service denied families","denied_families":[]}`, []string{}},
 		{`{"message":"other","denied_families":["wrong"]}`, []string{}},
 		{"", []string{}},
 	} {

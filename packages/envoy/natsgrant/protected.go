@@ -46,7 +46,7 @@ const consumerReaderCalls = consumerCreate | consumerPull | consumerAck
 const consumerListenerCalls = consumerReaderCalls | consumerDelete
 
 var protectedCallForms = [...]struct {
-	call consumerCalls
+	call       consumerCalls
 	first, end int
 }{
 	{consumerCreate, 0, 3},
@@ -58,17 +58,17 @@ var protectedCallForms = [...]struct {
 }
 
 type protectedConsumer struct {
-	family consumerFamily
-	key string
+	family     consumerFamily
+	key        string
 	generation int
-	forms [9]string
+	forms      [9]string
 }
 
 // ProtectedConsumers is the configured inventory of consumer names and their owners' exceptions.
 type ProtectedConsumers struct {
 	projects, listenerMachineIDs []string
-	names []protectedConsumer
-	retentionGeneration int
+	names                        []protectedConsumer
+	retentionGeneration          int
 }
 
 type consumerOwnerKind uint8
@@ -90,10 +90,10 @@ const (
 
 // ConsumerOwner identifies which operations an issued grant retains on protected consumers.
 type ConsumerOwner struct {
-	kind consumerOwnerKind
+	kind      consumerOwnerKind
 	machineID string
-	projects []string
-	phase OperatorPhase
+	projects  []string
+	phase     OperatorPhase
 }
 
 func SessionListenerOwner(machineID string) ConsumerOwner {
@@ -145,7 +145,7 @@ var protectedProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 // NewProtectedConsumers validates and copies the complete configured project and listener inventory.
 func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedConsumers, error) {
 	for _, list := range []struct {
-		name string
+		name    string
 		entries []string
 		project bool
 	}{
@@ -179,9 +179,9 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 		}
 	}
 	pc := &ProtectedConsumers{
-		projects: slices.Clone(projects),
+		projects:           slices.Clone(projects),
 		listenerMachineIDs: slices.Clone(listenerMachineIDs),
-		names: make([]protectedConsumer, 0, 46+2*len(listenerMachineIDs)+13*len(projects)),
+		names:              make([]protectedConsumer, 0, 46+2*len(listenerMachineIDs)+13*len(projects)),
 	}
 	for _, name := range DispatchDurables() {
 		pc.addPair(name, consumerDispatch, "")

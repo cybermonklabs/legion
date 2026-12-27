@@ -32,32 +32,32 @@ var seedVolumeNames = []string{
 }
 
 type seedCapture struct {
-	Created time.Time `json:"created"`
-	ConfigSHA256 string `json:"config_sha256"`
+	Created      time.Time `json:"created"`
+	ConfigSHA256 string    `json:"config_sha256"`
 }
 
 type seedVolume struct {
-	Name string `json:"name"`
+	Name   string `json:"name"`
 	SHA256 string `json:"sha256"`
-	Bytes int64 `json:"bytes"`
-	UID int `json:"uid"`
-	GID int `json:"gid"`
-	Mode string `json:"mode"`
+	Bytes  int64  `json:"bytes"`
+	UID    int    `json:"uid"`
+	GID    int    `json:"gid"`
+	Mode   string `json:"mode"`
 }
 
 type seedManifest struct {
-	Version int `json:"version"`
-	Run string `json:"run"`
-	Commit string `json:"commit"`
-	ImageID string `json:"image_id"`
-	UID int `json:"uid"`
-	GID int `json:"gid"`
-	ArchiveSHA256 string `json:"archive_sha256"`
-	ArchiveBytes int64 `json:"archive_bytes"`
-	Volumes []seedVolume `json:"volumes"`
-	Captures map[string]seedCapture `json:"captures"`
-	FirstProvision string `json:"first_provision"`
-	FirstProvisionState json.RawMessage `json:"first_provision_state"`
+	Version             int                    `json:"version"`
+	Run                 string                 `json:"run"`
+	Commit              string                 `json:"commit"`
+	ImageID             string                 `json:"image_id"`
+	UID                 int                    `json:"uid"`
+	GID                 int                    `json:"gid"`
+	ArchiveSHA256       string                 `json:"archive_sha256"`
+	ArchiveBytes        int64                  `json:"archive_bytes"`
+	Volumes             []seedVolume           `json:"volumes"`
+	Captures            map[string]seedCapture `json:"captures"`
+	FirstProvision      string                 `json:"first_provision"`
+	FirstProvisionState json.RawMessage        `json:"first_provision_state"`
 }
 
 func seedHex(value string, size int) bool {
@@ -124,7 +124,9 @@ func decodeSeedManifest(data []byte) (seedManifest, error) {
 			return manifest, errors.New("seed captures require stream creation and config identities")
 		}
 	}
-	var provision struct { ExitCode *int `json:"ExitCode"` }
+	var provision struct {
+		ExitCode *int `json:"ExitCode"`
+	}
 	if manifest.FirstProvision == "" || len(manifest.FirstProvisionState) == 0 || json.Unmarshal(manifest.FirstProvisionState, &provision) != nil || provision.ExitCode == nil || *provision.ExitCode != 0 {
 		return manifest, errors.New("seed first provision did not record successful completion")
 	}
@@ -132,7 +134,7 @@ func decodeSeedManifest(data []byte) (seedManifest, error) {
 }
 
 func (manifest seedManifest) matches(run, commit, image string) error {
-	for _, field := range []struct { name, actual, wanted string }{
+	for _, field := range []struct{ name, actual, wanted string }{
 		{"run", manifest.Run, run}, {"commit", manifest.Commit, commit}, {"image", manifest.ImageID, image},
 	} {
 		if field.actual != field.wanted {
@@ -389,9 +391,9 @@ func TestOneMachineComposeSeed(t *testing.T) {
 func (s *scenario) exportSeed(t *testing.T, output string, captures map[string]seedCapture) seedManifest {
 	t.Helper()
 	manifest := seedManifest{Version: 1, Run: os.Getenv("ONEMACHINE_SEED_RUN"),
-		Commit: strings.TrimSpace(must(t, "git", "-C", s.checkout, "rev-parse", "HEAD")),
+		Commit:  strings.TrimSpace(must(t, "git", "-C", s.checkout, "rev-parse", "HEAD")),
 		ImageID: strings.TrimSpace(mustDocker(t, "image", "inspect", "-f", "{{.Id}}", s.envoyImage)),
-		UID: integer(t, s.settings["ENVOY_UID"]), GID: integer(t, s.settings["ENVOY_GID"]),
+		UID:     integer(t, s.settings["ENVOY_UID"]), GID: integer(t, s.settings["ENVOY_GID"]),
 		Captures: captures, FirstProvision: s.firstProvision, FirstProvisionState: s.firstProvisionState}
 	stage := strings.TrimSpace(mustSudo(t, "mktemp", "-d", s.root+"/seed-export.XXXXXXXX"))
 	t.Cleanup(func() { _, _, _ = command(nil, commandBound, "sudo", "-n", "rm", "-rf", "--", stage) })
