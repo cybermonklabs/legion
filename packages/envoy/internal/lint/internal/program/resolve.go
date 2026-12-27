@@ -234,7 +234,7 @@ func PackageOf(file string) string {
 // may hold a pgx.QueryRewriter is read as its text only where no package of the program declares a
 // rewriter of its own.
 func (p *Program) Reads(statement SQL) bool {
-	return statement.Known && !(statement.Rewritable && p.rewriter)
+	return statement.Known && (!statement.Rewritable || !p.rewriter)
 }
 
 func Stale(fn *Func, pkg *Package) report.Site {
