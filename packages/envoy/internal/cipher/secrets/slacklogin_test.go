@@ -487,7 +487,8 @@ func TestSlackSourceLockWaitsUnderTheShippedLimitWithNoGiveUpSet(t *testing.T) {
 	t.Parallel()
 	const source = "fixture/slack"
 	ctx := testwait.Context(t)
-	db := storetest.Open(t).SecretStoreDatabase()
+	st := storetest.Open(t)
+	db := st.SecretStoreDatabase()
 	lockTimedOut := func(err error) bool { return err != nil && strings.Contains(err.Error(), "SQLSTATE 55P03") }
 	second := make(chan error, 1)
 	if err := db.InTx(ctx, func(holder secretstore.Tx) error {
@@ -495,31 +496,29 @@ func TestSlackSourceLockWaitsUnderTheShippedLimitWithNoGiveUpSet(t *testing.T) {
 			return err
 		}
 		var limit string
-		if err := holder.QueryRow(ctx, `select current_setting('lock_timeout')`).Scan(&limit); err != nil {
+		var holderPID int32
+		if err := holder.QueryRow(ctx, `select current_setting('lock_timeout'), pg_backend_pid()`).Scan(&limit, &holderPID); err != nil {
 			return err
 		}
 		if limit != "20s" {
 			t.Errorf("the source's lock waits under lock_timeout %s, want 20s", limit)
 		}
+		asked := time.Now()
 		go func() {
 			second <- db.InTx(ctx, func(tx secretstore.Tx) error { return lockSlackSource(ctx, tx, source, nil) })
 		}()
-		testwait.Until(t, "a second caller to wait for the source's lock", func() (int, bool) {
+		testwait.Until(t, "a second caller to wait for the source's lock", func() ([]int32, bool) {
 			select {
 			case err := <-second:
 				second <- err
-				if !lockTimedOut(err) {
-					t.Fatalf("a second caller ended with %v while the first held the source's lock, want it to wait until its lock_timeout (SQLSTATE 55P03)", err)
+				if waited := time.Since(asked); !lockTimedOut(err) || waited < 20*time.Second {
+					t.Fatalf("a second caller ended with %v after %s while the first held the source's lock, want it to wait until its 20s lock_timeout (SQLSTATE 55P03)", err, waited)
 				}
-				return 0, true
+				return nil, true
 			default:
 			}
-			var waiting int
-			if err := holder.QueryRow(ctx, `select count(*) from pg_locks where locktype='advisory' and not granted
-				and database=(select oid from pg_database where datname=current_database())`).Scan(&waiting); err != nil {
-				t.Fatalf("read the waiting locks: %v", err)
-			}
-			return waiting, waiting == 1
+			waiting := storetest.LockWaitersBehind(t, st.Pool, uint32(holderPID))
+			return waiting, len(waiting) == 1
 		})
 		return nil
 	}); err != nil {

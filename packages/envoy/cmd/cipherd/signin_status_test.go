@@ -148,10 +148,9 @@ func TestClientCheckRunsWithNoGiveUpSet(t *testing.T) {
 		}
 		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 	})
-	ctx := testwait.Context(t)
 	var logged clientCheckLog
-	checkSignInClient(ctx, approval.SignIn{Issuer: issuer, ClientID: "client"}, nil, st, &logged)
-	status, err := st.SignInStatus(ctx)
+	checkSignInClient(t.Context(), approval.SignIn{Issuer: issuer, ClientID: "client"}, nil, st, &logged)
+	status, err := st.SignInStatus(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("SignInStatus: %v", err)
 	}
