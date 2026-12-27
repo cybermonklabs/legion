@@ -119,6 +119,7 @@ type ReferencesAccessWorld struct {
 	values          map[string]string
 	marks           []referencesAccessMark
 	stored          map[string]referencesAccessStored
+	citing          map[string][]string
 	windows         int
 	scalars         map[string]referencesAccessScalar
 	scalarTimes     map[time.Time]string
@@ -210,7 +211,7 @@ func newReferencesAccessSeeder(t testing.TB, client Client, database ReferencesA
 	t.Helper()
 	world := &ReferencesAccessWorld{
 		seed: seed, addresses: map[string]string{}, keys: map[string]string{}, documents: map[string]string{}, values: map[string]string{},
-		blocks: map[string][]string{}, stored: map[string]referencesAccessStored{},
+		blocks: map[string][]string{}, stored: map[string]referencesAccessStored{}, citing: map[string][]string{},
 	}
 	world.full = world
 	if full != nil {
@@ -272,8 +273,8 @@ func (s *referencesAccessSeeder) seedAccess() {
 		s.send("delete the second comment of P", http.MethodDelete, "/api/v1/comments/"+s.id("deleted comment of P"), nil, http.StatusOK)
 	})
 	s.ask("ask of P", true, "P4", "Does "+s.address("X")+" ship first?", "notes of P", "These cite")
-	s.message("message of P", "This message cites "+s.address("X")+".")
-	s.message("second message of P", "This message cites "+s.address("X")+" from its block.")
+	s.message("message of P", "P4", true, "This message cites "+s.address("X")+".")
+	s.message("second message of P", "P4", true, "This message cites "+s.address("X")+" from its block.")
 	s.write("component of P", true, func() {
 		s.exec("store P's architecture source", `
 			insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
@@ -341,10 +342,11 @@ func (s *referencesAccessSeeder) seedAccess() {
 	}
 	s.document("footnoted of P", true, "P4", "footnoted.md", footnoted(s.address("X"), "footnoted of P"))
 
-	s.ask("followed ask", false, "X", "Who follows this?", "", "")
+	s.ask("followed ask", false, "X", "Who follows "+s.address("Y")+"?", "", "")
 	s.write("followed ask followed by the session of P", true, func() {
 		s.send("follow the ask", http.MethodPut, "/api/v1/asks/"+s.id("followed ask")+"/followers/"+referencesAccessSession, nil, http.StatusNoContent)
 	})
+	s.message("message on X", "X", false, "This message names "+s.address("Y")+".")
 	s.linkingComment("comment that links the hidden nodes", "conversation file", "direct message", "component of P", "constraint of P", "Y")
 	s.linkingComment("comment that links the reserved items", "reserved constraint", "reserved lens")
 }
@@ -581,15 +583,15 @@ func (s *referencesAccessSeeder) project(label, key string) {
 	})
 }
 
-func (s *referencesAccessSeeder) issue(label string, hidden bool, project, title, parent, spec string) {
+func (s *referencesAccessSeeder) issue(label string, hidden bool, project, title, parent, text string) {
 	s.t.Helper()
 	s.write(label, hidden, func() {
 		body := map[string]any{"project": project, "title": title, "force": true}
 		if key, held := s.world.keys[parent]; held {
 			body["parent"] = key
 		}
-		if spec != "" {
-			body["spec"] = spec
+		if text != "" {
+			body["spec"] = text
 		}
 		created := s.send("create "+label, http.MethodPost, "/api/v1/issues", body, http.StatusCreated)
 		key := stringField(s.t, created, "key")
@@ -599,6 +601,7 @@ func (s *referencesAccessSeeder) issue(label string, hidden bool, project, title
 		if spec, _ := created["primary_artifact_id"].(string); spec != "" {
 			s.value(spec, label+"'s spec")
 			s.world.documents[label+"'s spec"] = spec
+			s.cites(label+"'s spec", hidden, text)
 			s.hold(label+"'s spec", "dispatch://"+key+"/spec")
 		}
 	})
@@ -615,7 +618,19 @@ func (s *referencesAccessSeeder) document(label string, hidden bool, issue, name
 		s.value(id, label)
 		s.world.documents[label] = id
 		s.hold(label, "dispatch://"+key+"/artifact/"+stringField(s.t, artifact, "slug"))
+		s.cites(label, hidden, content)
 	})
+}
+
+// cites records the row at label as one the second reader's reads of an issue owe, where it is
+// readable and its text links to that issue.
+func (s *referencesAccessSeeder) cites(label string, hidden bool, text string) {
+	for _, issue := range []string{"X", "Y"} {
+		key, held := s.world.keys[issue]
+		if !hidden && held && regexp.MustCompile(`dispatch://`+key+`(?:[^-/#@0-9A-Za-z]|$)`).MatchString(text) {
+			s.world.citing[issue] = append(s.world.citing[issue], "{"+label+"}")
+		}
+	}
 }
 
 func (s *referencesAccessSeeder) holdItem(label, kind, issue, id string) {
@@ -638,14 +653,16 @@ func (s *referencesAccessSeeder) comment(label, issue string, hidden bool, body 
 	s.write(label, hidden, func() {
 		created := s.send("write "+label, http.MethodPost, "/api/v1/issues/"+s.world.keys[issue]+"/comments", map[string]any{"body": body}, http.StatusCreated)
 		s.holdItem(label, "comment", issue, stringField(s.t, created, "id"))
+		s.cites(label, hidden, body)
 	})
 }
 
-func (s *referencesAccessSeeder) message(label, body string) {
+func (s *referencesAccessSeeder) message(label, issue string, hidden bool, body string) {
 	s.t.Helper()
-	s.write(label, true, func() {
-		created := s.send("write "+label, http.MethodPost, "/api/v1/issues/"+s.world.keys["P4"]+"/messages", map[string]any{"body": body}, http.StatusCreated)
-		s.holdItem(label, "message", "P4", stringField(s.t, created, "id"))
+	s.write(label, hidden, func() {
+		created := s.send("write "+label, http.MethodPost, "/api/v1/issues/"+s.world.keys[issue]+"/messages", map[string]any{"body": body}, http.StatusCreated)
+		s.holdItem(label, "message", issue, stringField(s.t, created, "id"))
+		s.cites(label, hidden, body)
 	})
 }
 
@@ -668,6 +685,7 @@ func (s *referencesAccessSeeder) ask(label string, hidden bool, issue, question,
 		}
 		created := s.send("open "+label, http.MethodPost, "/api/v1/issues/"+s.world.keys[issue]+"/asks", input, http.StatusCreated)
 		s.holdItem(label, "ask", issue, stringField(s.t, created, "id"))
+		s.cites(label, hidden, question)
 	})
 }
 
@@ -812,6 +830,10 @@ func (w *ReferencesAccessWorld) address(label string) string {
 	}
 	return w.full.addresses[label]
 }
+
+// Citing is each row whose text links to the issue named by label and that the second reader may
+// read, as an answer Normalize normalized names it.
+func (w *ReferencesAccessWorld) Citing(issue string) []string { return w.citing[issue] }
 
 type referencesAccessNode struct {
 	label    string

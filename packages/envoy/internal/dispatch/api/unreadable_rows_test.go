@@ -34,17 +34,19 @@ func TestAProjectTokensWriteReadsTheProjectItNames(t *testing.T) {
 	requireTaken(t, "the token's read of the lens", rig.send(t, token, http.MethodGet, "/api/v1/references?to="+lens.Address, nil), http.StatusNotFound)
 }
 
-// TestALensOnAHiddenResultIsNotPlacedOnItsIssue: an issue of a private project records a result
-// against a check of a public issue, and a lens of the public issue stands on that result. The
+// TestALensOnAHiddenResultIsNotPlacedOnItsIssue: a public issue's child in a private project records
+// a result against a check of the public issue, and a lens of that issue stands on the result. The
 // public issue's list of proposed nodes and a write on the lens once it is gone say which issue the
 // lens is on, so a reader who may not read the result gets the lens from neither: not in the list,
 // and the 404 of a lens nobody holds.
 func TestALensOnAHiddenResultIsNotPlacedOnItsIssue(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
-	hidden := createInteractionIssue(t, rig.handler, "HIDE", "An issue of a hidden project", "# The hidden issue\n").Key
+	createTestProject(t, rig.handler, "HIDE")
+	hidden := createdIssue(t, "file the hidden child", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "HIDE", "title": "A child in a hidden project", "parent": rig.issue, "force": true}, "alice")).Key
 	recorded := wantStatus(t, "record the hidden issue's result", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+hidden+"/results",
-		map[string]any{"check": rig.check, "verdict": "pass", "commit": strings.Repeat("a", 40), "negative_control": "Broke the write and the run failed."}, "alice"),
+		map[string]any{"check": "k1", "verdict": "pass", "commit": strings.Repeat("a", 40), "negative_control": "Broke the write and the run failed."}, "alice"),
 		http.StatusCreated)
 	result := decodeBody[struct {
 		Result struct {
@@ -92,8 +94,8 @@ func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 	const words = "The answer's words."
 	ask := func(login string) (run, given string) {
 		t.Helper()
-		reader := model.Actor{Kind: "user", ID: login}
-		asked, err := served.recordGoingRequest(ctx, reader, "", "How many children are open?")
+		reader := model.BrowserActor(login)
+		asked, err := served.recordGoingRequest(ctx, reader.Recorded(), "", "How many children are open?")
 		if err != nil {
 			t.Fatal(err)
 		}

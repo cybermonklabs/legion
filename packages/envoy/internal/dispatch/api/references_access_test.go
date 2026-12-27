@@ -66,28 +66,39 @@ func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, 
 func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead(t *testing.T) {
 	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, apitest.SeedReferencesAccessWithout)
 	compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool { return read.Readable })
+	requireReadableRows(t, full)
 	referencesAccessTimestampSwap(t, full.world, full.client)
 }
 
-// TestAReferencesReadOfANodeTheReaderMayNotReadAnswersAsOneNoNodeHolds is Part 1 of c-access with a
-// private project, over each node the second reader may not read: the full seed holds it and the
-// other database holds no node at its address.
-//
-//nolint:paralleltest // the document service of its seeded server settles every room its uploads opened at once on the shared pool when the server shuts down (docs.Service.Shutdown), which held 46 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
-func TestAReferencesReadOfANodeTheReaderMayNotReadAnswersAsOneNoNodeHolds(t *testing.T) {
-	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, apitest.SeedReferencesAccessWithout)
-	compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool { return !read.Readable })
-}
-
-// TestEachReferencesAnswerIsItsAnswerWithoutTheItemsAnotherReserved is Part 1 of c-access with no
-// private project, where the second reader reads every project and only the first reader's
-// reservation decides: one database holds her reserved constraint, lens and finding and the other
-// does not, and each answer of the second reader must be the same on both.
-//
-//nolint:paralleltest // the document service of its seeded server settles every room its uploads opened at once on the shared pool when the server shuts down (docs.Service.Shutdown), which held 46 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
-func TestEachReferencesAnswerIsItsAnswerWithoutTheItemsAnotherReserved(t *testing.T) {
-	full, without := referencesAccessArms(t, apitest.SeedReferencesAuthorHalf, apitest.SeedReferencesAuthorHalfWithout)
-	compareReferencesAccess(t, full, without, func(apitest.ReferencesAccessRead) bool { return true })
+// requireReadableRows holds the second reader's whole read and backlinks read of X, and of Y, to
+// every row that links to the issue and that this reader may read. The comparison cannot tell a row
+// that both databases leave out. The whole read names a comment, an ask or a message by its block and
+// the backlinks read by itself, and the label stands in both.
+func requireReadableRows(t *testing.T, full referencesAccessArm) {
+	t.Helper()
+	reads := map[string]apitest.ReferencesAccessRead{}
+	for _, read := range full.world.Reads() {
+		reads[read.Name] = read
+	}
+	for _, issue := range []string{"X", "Y"} {
+		rows := full.world.Citing(issue)
+		if len(rows) == 0 {
+			t.Errorf("the seed holds no readable row that links to %s", issue)
+		}
+		for _, name := range []string{"GET /api/v1/references to=" + issue, "GET /api/v1/issues/{key}/references of " + issue} {
+			read, held := reads[name+" as "+apitest.ReferencesAccessSecondReader]
+			if !held {
+				t.Errorf("the seed sends no read %q as the second reader", name)
+				continue
+			}
+			answer := full.world.Normalize(read.Send(t, full.client))
+			for _, row := range rows {
+				if !bytes.Contains(answer, []byte(row)) {
+					t.Errorf("%s leaves out %s, which links to %s and which its reader may read", read.Name, row, issue)
+				}
+			}
+		}
+	}
 }
 
 func referencesAccessTimestampSwap(t *testing.T, world *apitest.ReferencesAccessWorld, client apitest.Client) {

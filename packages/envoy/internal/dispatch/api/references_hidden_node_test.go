@@ -108,12 +108,12 @@ func TestAReadOfABlockThatACommentDoesNotHoldSaysWhy(t *testing.T) {
 	keptBlock, deletedBlock := firstBlock(kept), firstBlock(deleted)
 	wantStatus(t, "delete the second comment", dispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+deleted, nil, "alice"),
 		http.StatusOK)
-	for _, read := range []struct{ what, comment, block, words string }{
-		{"a block pinned past the comment's current revision", kept, keptBlock + "@v2", "its current revision is 1"},
-		{"a block id the comment does not hold", kept, "the-block-it-does-not-hold", `no block "the-block-it-does-not-hold" in comment ` + kept},
-		{"a block of the deleted comment", deleted, deletedBlock, "this comment is deleted"},
+	for _, read := range []struct{ what, comment, block, pin, words string }{
+		{"a block pinned past the comment's current revision", kept, keptBlock, "@v2", "its current revision is 1"},
+		{"a block id the comment does not hold", kept, "the-block-it-does-not-hold", "", `no block "the-block-it-does-not-hold" in comment ` + kept},
+		{"a block of the deleted comment", deleted, deletedBlock, "", "this comment is deleted"},
 	} {
-		refused := referencesAt(t, handler, "to", refs.BlockRef("dispatch://"+issue+"/comment/"+read.comment, read.block), "alice")
+		refused := referencesAt(t, handler, "to", refs.BlockRef("dispatch://"+issue+"/comment/"+read.comment, read.block)+read.pin, "alice")
 		if text := requireRefusedNaming(t, read.what, refused, http.StatusNotFound, "NOT_FOUND").Error; !strings.Contains(text, read.words) {
 			t.Errorf("%s is refused %q, want its own words, %q", read.what, text, read.words)
 		}
