@@ -1,12 +1,16 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { defineRoute } from "./http";
 import { runService, type ServiceEntry, start } from "./index";
 import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
 
-/** The child processes of `pid` with their command lines, one per line. Reads /proc directly:
- * `pgrep` scans every process and takes seconds on a loaded box. */
+/**
+ * The child processes of `pid` with their command lines, one per line. Reads /proc directly:
+ * `pgrep` scans every process and takes seconds on a loaded box. A kernel built without
+ * `CONFIG_PROC_CHILDREN` has no `task/<tid>/children` files; then the children are the processes
+ * whose parent in `/proc/<n>/stat` is `pid`.
+ */
 export function childProcesses(pid: number): string {
   const read = (path: string) => {
     try {
@@ -21,8 +25,16 @@ export function childProcesses(pid: number): string {
   } catch {
     return "";
   }
+  const listed = tasks.some((task) => existsSync(`/proc/${pid}/task/${task}/children`));
   const children = new Set(
-    tasks.flatMap((task) => read(`/proc/${pid}/task/${task}/children`).trim().split(/\s+/))
+    listed
+      ? tasks.flatMap((task) => read(`/proc/${pid}/task/${task}/children`).trim().split(/\s+/))
+      : readdirSync("/proc").filter((entry) => {
+          if (!/^\d+$/.test(entry)) return false;
+          // The parent is the second field after the command, which sits in parentheses.
+          const stat = read(`/proc/${entry}/stat`);
+          return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1] === String(pid);
+        })
   );
   return [...children]
     .filter(Boolean)
