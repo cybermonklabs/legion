@@ -1,7 +1,10 @@
 package cedarconvert
 
 import (
+	"errors"
+	"maps"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,6 +109,73 @@ func TestLegacyRequestMachineJudgeLifetimes(t *testing.T) {
 				} else if ok || seconds != 0 {
 					t.Fatalf("a dead or absent judge tag produced a converted bound: %d, %t", seconds, ok)
 				}
+			}
+		})
+	}
+}
+
+// TestConvertedFieldAgreesWithTheRequestMachine asks the broker's own request route, with the github_app
+// field, for an App that no tag holds to the proxy and for one that each of the two tags does. The
+// converted policy must answer each as that route does.
+func TestConvertedFieldAgreesWithTheRequestMachine(t *testing.T) {
+	const owner = "ada@example.com"
+	const audience = "https://broker.example.com"
+	const profile = `{"name": "EXAMPLE_READ", "source": "EXAMPLE_APP", "github": {"accounts": ["acme"], "permissions": {"contents": "read", "metadata": "read"}}`
+	const refusal = testApp + " is no github-app profile the field may narrow"
+	for _, tc := range []struct {
+		name, profile string
+		tags          map[string]string
+		served        bool
+	}{
+		{"an App with neither tag", profile + `}`, nil, true},
+		{"proxy-narrowed", profile + `, "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/repos/acme/"}]}`,
+			map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}, false},
+		{"project-channels", profile + `}`, map[string]string{policy.TagProjectChannels: policy.ProjectChannelsSlack}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := storetest.Open(t)
+			raw := policytest.Secret(testApp, owner, policy.TierAgent, kmsValue)
+			raw.Tags[policy.TagType] = policy.TypeGitHubAppKMS
+			raw.Tags[policy.TagGitHubOwners] = "acme"
+			maps.Copy(raw.Tags, tc.tags)
+			local := memory.New(raw)
+			file := policytest.KindsFile(tc.profile)
+			profiles := policytest.Profiles(t, file)
+			current := policytest.BoundProfiled(t, local, db, file)
+			loader := policytest.Loader(local)
+			loader.Profiles = profiles
+			listed, err := loader.Load(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			sources, unserved := listed.GitHubAppConversionSources(policytest.Prefix, current.Get())
+			if _, known := sources[testApp]; !known || unserved[testApp] != "" || current.Get().Secrets["EXAMPLE_READ"].Profile == nil {
+				t.Fatalf("the policy does not serve the App through its profile: %q, refused %+v", unserved[testApp], current.Get().Refused)
+			}
+			enr := &enroll.Service{Store: db}
+			machine := &requests.Machine{Store: db, Policy: current, Secrets: local, Persons: enr, Replay: enr.Replay, Audience: audience, Skew: time.Minute, PendingTTL: time.Hour, GitHubAppFieldSecrets: []string{testApp}}
+			machine.Chain = requests.NewChainVerifier(db, audience, time.Minute, current)
+			enrollment, key := ciphertest.InsertSession(t, db.Pool, owner)
+			compact, err := record.Sign(key, audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: testApp, Actions: []string{"inject"}}}, "ask with the github_app field", "", nil, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply, err := machine.CreateNarrowed(t.Context(), ciphertest.Principal(t, machine, enrollment), compact, "", requests.GitHubAppNarrowing{Owner: "acme", Repositories: []string{"widgets"}}, "")
+			served := err == nil && reply.State == "granted"
+			refused := errors.Is(err, requests.ErrGitHubAppFieldRefused) && strings.Contains(err.Error(), refusal)
+			if served != tc.served || refused == tc.served {
+				t.Fatalf("the broker answered the field with state %q and error %v; want it served: %t, and otherwise refused as %q", reply.State, err, tc.served, refusal)
+			}
+
+			in := Inputs{Set: current.Get(), Profiles: profiles, Sources: sources, Owners: map[string]string{testApp: owner}, AppIDs: map[string]string{testApp: testAppID}}
+			in.Legacy.FieldSecrets = []string{testApp}
+			snapshot, err := cedarpolicy.NewSnapshot(1, converted(t, in))
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := snapshot.Compiled().Authorize(cedarpolicy.Request{Action: policy.ActionAppField, Name: testApp, Requester: policy.Requester{Holder: enrollment, Operator: owner}, Groups: administrationTestGroups{}, Decision: policy.Automatic})
+			if answer.Err != nil || len(answer.Errors) != 0 || (answer.Kind == policy.Automatic) != served {
+				t.Fatalf("the converted policy answers the field %+v; the broker served it: %t", answer, served)
 			}
 		})
 	}

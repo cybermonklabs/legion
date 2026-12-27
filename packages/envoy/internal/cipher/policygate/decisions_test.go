@@ -398,24 +398,23 @@ func TestDecisionGateCatchesAppFieldAndByNameScopeChanges(t *testing.T) {
 }
 
 // An App that a tag holds to the proxy is refused by the github_app field today, so the comparison must
-// name a permit for it as a difference.
+// name a permit for it as a difference. cedarconvert's TestConvertedFieldAgreesWithTheRequestMachine holds
+// the converted rows of the same three Apps to the broker's own answer.
 func TestDecisionGateCatchesAFieldPermitForAnAppHeldToTheProxy(t *testing.T) {
+	narrowed := policytest.KindsFileOf(declaredKinds,
+		`{"name":"EXAMPLE_READ","source":"EXAMPLE_APP",`+scopedGitHub+`,"proxy":"github","allow":[{"method":"GET","pathPrefix":"/repos/acme/widgets"}]}`)
 	for _, tc := range []struct {
-		name     string
-		tags     map[string]string
-		narrowed bool
-		want     int
+		name, file string
+		tags       map[string]string
+		want       int
 	}{
-		{name: "an App with neither tag"},
-		{name: "proxy-narrowed", narrowed: true, want: 1},
-		{name: "project-channels", tags: map[string]string{policy.TagProjectChannels: policy.ProjectChannelsSlack}, want: 1},
+		{"an App with neither tag", policytest.ProfilesFile(decisionProfile), nil, 0},
+		{"proxy-narrowed", narrowed, map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}, 1},
+		{"project-channels", policytest.ProfilesFile(decisionProfile), map[string]string{policy.TagProjectChannels: policy.ProjectChannelsSlack}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			in := decisionFixture(t, decisionOwner, policy.TierAgent, tc.tags, policytest.ProfilesFile(decisionProfile))
+			in := decisionFixture(t, decisionOwner, policy.TierAgent, tc.tags, tc.file)
 			in.Legacy.FieldSecrets = []string{decisionApp}
-			app := in.Sources[decisionApp]
-			app.ProxyNarrowed = tc.narrowed
-			in.Sources[decisionApp] = app
 			fieldDifferences := func(rows policyrev.Rows) (found []Difference) {
 				t.Helper()
 				var report Report
