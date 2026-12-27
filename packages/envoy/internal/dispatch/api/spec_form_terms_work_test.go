@@ -132,6 +132,7 @@ func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 	}
 	for _, row := range termListWalks() {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			sizes := []int{row.n, 4 * row.n}
 			found := []int{row.walk(t, sizes[0])(), row.walk(t, sizes[1])()}
 			if found[0] == 0 || found[1] == 0 {
