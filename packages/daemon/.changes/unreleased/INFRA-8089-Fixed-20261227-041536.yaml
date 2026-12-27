@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  A launcher configured with its own GitHub directory and no roles directory now writes a
+  credential refresh into that directory, where its starts wait for the credential. It wrote the
+  refresh under a relative `<role>/gh` instead and refused it, so the daemon's start of a role in a
+  kept pod failed three times and its claim failed. A refresh with neither directory is refused
+  without writing in the working directory.
+time: 2026-12-27T04:15:36Z
+custom:
+    Issue: INFRA-8089

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -194,7 +195,7 @@ func edgeFrameRules(sessionID, subject string, data []byte, canonical func(strin
 		if _, _, err := exactFrameField(data, "role"); err != nil {
 			return refuse(frameKeyWithheld(err).reason)
 		}
-		if frame, err := readRoleFrame(data); err == nil && frame.role != "" {
+		if frame, err := roleframe.Read(data); err == nil && frame.Role != "" {
 			needed, judged := roleFrameProjects(frame)
 			for _, project := range needed {
 				need(project)
@@ -248,15 +249,15 @@ func exactFrameTopic(data []byte) (string, bool, error) {
 	return exactFrameField(data, "topic")
 }
 
-func roleFrameProjects(frame roleFrame) (needed []string, judged bool) {
-	topic, _ := fieldText("topic", frame.topic)
-	if mark, _ := fieldText("role", frame.mark); mark != "" {
+func roleFrameProjects(frame roleframe.Frame) (needed []string, judged bool) {
+	topic, _ := roleframe.FieldText("topic", frame.Topic)
+	if mark, _ := roleframe.FieldText("role", frame.Mark); mark != "" {
 		if role := store.RoleClaimKeyOf(mark); role != "" {
 			project, _ := contracts.ParseRoleClaimKey(role)
 			needed = append(needed, project)
 		}
 	}
-	if _, lane := roleOfLaneTopic(topic); !lane {
+	if _, lane := roleframe.RoleOfTopic(topic); !lane {
 		rest, agent := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
 		project, target, scoped := strings.Cut(rest, ".")
 		if !scoped {
@@ -269,7 +270,7 @@ func roleFrameProjects(frame roleFrame) (needed []string, judged bool) {
 			needed = append(needed, project)
 		}
 	}
-	project, _ := contracts.ParseRoleClaimKey(frame.role)
+	project, _ := contracts.ParseRoleClaimKey(frame.Role)
 	return append(needed, project), true
 }
 
@@ -278,11 +279,11 @@ var errAmbiguousFrameKey = errors.New("a frame names the field under more than o
 var errPrototypeFrameKey = errors.New(`a frame holds a "__proto__" key, whose fields the plugin reads as the envelope's own`)
 
 func frameIsJSON(data []byte) bool {
-	return json.Valid(bytes.TrimPrefix(data, utf8BOM))
+	return json.Valid(roleframe.TrimBOM(data))
 }
 
 func exactFrameField(data []byte, key string) (string, bool, error) {
-	return exactJSONString(bytes.TrimPrefix(data, utf8BOM), key)
+	return exactJSONString(roleframe.TrimBOM(data), key)
 }
 
 func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
@@ -357,7 +358,7 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
 	}
-	envelope, err := exactJSONObject(bytes.TrimPrefix(data, utf8BOM))
+	envelope, err := exactJSONObject(roleframe.TrimBOM(data))
 	if err != nil {
 		return frameKeyWithheld(err)
 	}
@@ -460,8 +461,8 @@ func exactJSONObject(doc []byte) (map[string]json.RawMessage, error) {
 	fields := map[string]json.RawMessage{}
 	folded := map[string]bool{}
 	ambiguous, prototype := false, false
-	_, err := topLevelJSONFields(doc, func(token, raw []byte) {
-		name := jsonKey(token)
+	_, err := roleframe.TopLevelJSONFields(doc, func(token, raw []byte) {
+		name := roleframe.JSONKey(token)
 		if name == "__proto__" {
 			prototype = true
 			return
@@ -526,8 +527,8 @@ func exactJSONString(doc []byte, key string) (string, bool, error) {
 func exactJSONField(doc []byte, key string) (json.RawMessage, bool, error) {
 	var value json.RawMessage
 	found, ambiguous, prototype := false, false, false
-	_, err := topLevelJSONFields(doc, func(token, raw []byte) {
-		name := jsonKey(token)
+	_, err := roleframe.TopLevelJSONFields(doc, func(token, raw []byte) {
+		name := roleframe.JSONKey(token)
 		if name == "__proto__" {
 			prototype = true
 			return

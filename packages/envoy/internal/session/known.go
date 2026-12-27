@@ -150,6 +150,7 @@ type knownSessionsOpts struct {
 	serveWait  time.Duration
 	watch      []kvwatch.Option
 	touches    KnownSessionTouches
+	openings   func(nats.JetStreamContext) nats.JetStreamContext
 	counters   KnownSessionCounters
 	bucketWrap func(bus.KeyValue) bus.KeyValue
 	censusView bool
@@ -235,6 +236,7 @@ type KnownSessions struct {
 	chunkBarrierWait time.Duration
 	bucketMissing    atomic.Bool
 	touches          KnownSessionTouches
+	openings         func(nats.JetStreamContext) nats.JetStreamContext
 	counters         KnownSessionCounters
 	bucketWrap       func(bus.KeyValue) bus.KeyValue
 	repairs          func(error)
@@ -287,6 +289,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		retryMax:     opts.retryMax,
 		watchOptions: opts.watch,
 		touches:      opts.touches,
+		openings:     opts.openings,
 		counters:     opts.counters,
 		bucketWrap:   opts.bucketWrap,
 		censusView:   opts.censusView,

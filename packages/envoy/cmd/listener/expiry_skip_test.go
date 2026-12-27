@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,6 +48,12 @@ func (m *missedReads) add(rule missedRead) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.rules = append(m.rules, &rule)
+}
+
+func (m *missedReads) clear() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rules = nil
 }
 
 func (m *missedReads) requireMet(t *testing.T) {
@@ -207,6 +217,151 @@ func TestAnOwedMessageThatItsReadsMissIsNoLossWhileTheFrontIsBeforeIt(t *testing
 			rig.requireOwed(t, "after the missed reads", owed)
 			rig.ageOut(t, owed)
 			rig.requireLoss(t, "once the message is lost", expiryReturn{}, owed)
+		})
+	}
+}
+
+func TestTheWalkWaitsBeforeAMessageTheServerCannotLoad(t *testing.T) {
+	t.Parallel()
+	const warned = "the server holds a message that it cannot load; the expiry walk waits before it until the server loads it or it expires"
+	for _, row := range []struct {
+		name    string
+		later   bool
+		deletes bool
+	}{
+		{"with its whole block, so the server answers none", false, false},
+		{"alone, so the server answers a later one", true, false},
+		{"beside a deleted one", false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, misses := missedReadsRig(t)
+			rig.join(t, expirySession)
+			first, before := rig.storeBeside(t), rig.storeBeside(t)
+			unreadable, last := rig.store(t, rig.inbox()), rig.storeBeside(t)
+			answered := pastEveryMessage
+			if row.later {
+				answered = last
+			}
+			misses.add(missedRead{sequence: unreadable, asks: answered, times: math.MaxInt})
+			if row.deletes {
+				if err := rig.harness.client.JS().DeleteMsg(bus.Stream, before); err != nil {
+					t.Fatalf("delete the message at %d: %v", before, err)
+				}
+				misses.add(missedRead{sequence: before, asks: answered, times: math.MaxInt})
+			}
+			misses.add(missedRead{sequence: unreadable, exact: true, asks: pastEveryMessage, times: math.MaxInt})
+			walk := func(cycle int) error {
+				return rig.relays.walkExpiry(testwait.Context(t), time.Now().Add(walkedAge+time.Duration(cycle)*presenceInterval))
+			}
+			for cycle := range 2 {
+				if err := walk(cycle); !errors.Is(err, errExpiryUnreadable) {
+					t.Fatalf("cycle %d over a message that the server holds and cannot load: %v, want %v", cycle, err, errExpiryUnreadable)
+				}
+				if lines := linesIn(rig.harness.logs.String(), warned, map[string]any{"level": "ERROR", "stream_seq": float64(unreadable)}); len(lines) != 1 {
+					t.Fatalf("after cycle %d the walk has named the message in %d ERROR lines, want 1: %v", cycle, len(lines), lines)
+				}
+				if place := rig.readPlace(t); place.Through != before || place.KnownFrom > first {
+					t.Fatalf("cycle %d left the walk at %+v, want it through the message at %d and before the one at %d", cycle, place, before, unreadable)
+				}
+				if age := rig.relays.expiryPlaceAgeSeconds(); age == 0 {
+					t.Fatalf("after cycle %d the place's age is 0, which says that the walk has passed every message", cycle)
+				}
+			}
+			misses.clear()
+			if err := walk(2); err != nil {
+				t.Fatalf("the walk once the server loads the message again: %v", err)
+			}
+			rig.ageOut(t, last)
+			rig.requireLoss(t, "after the message expired unread", expiryReturn{}, unreadable)
+		})
+	}
+}
+
+func TestTheWalkReadsTheListOfDeletedSequencesOnceForEachItLacks(t *testing.T) {
+	t.Parallel()
+	var lists atomic.Int64
+	relayed := testnats.StartPublishRewriteRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+bus.Stream, func(request []byte) ([]byte, error) {
+		if bytes.Contains(request, []byte("deleted_details")) {
+			lists.Add(1)
+		}
+		return request, nil
+	})
+	rig := expiryRigOn(t, newRelayRigUnownedOn(t, relayRigClient(t, relayed.URL(), bus.WithKeepInterval(backgroundReadsHeld)), relayed.URL(), relayPauseFirst, relayPauseMax))
+	hole := func() {
+		t.Helper()
+		deleted := rig.storeBeside(t)
+		rig.storeBeside(t)
+		if err := rig.harness.client.JS().DeleteMsg(bus.Stream, deleted); err != nil {
+			t.Fatalf("delete the message at %d: %v", deleted, err)
+		}
+	}
+	rig.storeBeside(t)
+	hole()
+	hole()
+	for cycle, want := range []int64{1, 1, 2} {
+		if cycle == 2 {
+			hole()
+		}
+		rig.pass(t, walkedAge+time.Duration(cycle)*presenceInterval)
+		if got := lists.Load(); got != want {
+			t.Fatalf("after cycle %d the walk had read the list of deleted sequences %d times, want %d", cycle, got, want)
+		}
+	}
+}
+
+func TestASkippedSequenceIsJudgedWithNoListWhereNoneIsNeededOrOneIsTooLong(t *testing.T) {
+	t.Parallel()
+	relays := &sessionRelays{}
+	for deleted, want := range map[int]uint64{0: 7, expiryDeletedListed + 1: 0} {
+		c := &expiryCycle{stream: bus.ExpiryStreamState{Deleted: deleted}}
+		if got, err := relays.firstUndeletedExpiry(t.Context(), c, 7, 9); err != nil || got != want {
+			t.Errorf("of a stream with %d deleted sequences, the first undeleted one from 7 through 9 is %d (%v), want %d", deleted, got, err, want)
+		}
+	}
+}
+
+func TestTheWalkWarnsEachTimeTheStreamHasTooManyDeletedSequencesToList(t *testing.T) {
+	t.Parallel()
+	const warned = "the stream has more deleted sequences than the expiry walk reads a list of; until it has fewer, a message that the server cannot load counts as deleted, and its loss is told to nobody"
+	rig := newExpiryRig(t)
+	for step, row := range []struct{ deleted, lines int }{
+		{expiryDeletedListed, 0}, {expiryDeletedListed + 1, 1}, {expiryDeletedListed + 2, 1}, {expiryDeletedListed, 1}, {expiryDeletedListed + 3, 2},
+	} {
+		rig.relays.noteExpiryDeletions(bus.ExpiryStreamState{StreamID: rig.streamID(t), Deleted: row.deleted})
+		lines := linesIn(rig.harness.logs.String(), warned, map[string]any{"level": "WARN"})
+		if len(lines) != row.lines {
+			t.Fatalf("step %d, with %d deleted sequences: %d WARN lines, want %d: %v", step, row.deleted, len(lines), row.lines, lines)
+		}
+		if row.deleted > expiryDeletedListed && step != 2 && lines[len(lines)-1]["num_deleted"] != float64(row.deleted) {
+			t.Fatalf("step %d: the WARN names %v deleted sequences, want %d", step, lines[len(lines)-1]["num_deleted"], row.deleted)
+		}
+	}
+}
+
+func TestARefillKeepsItsPlaceAtAMessageTheServerCannotLoad(t *testing.T) {
+	t.Parallel()
+	for _, loads := range []bool{true, false} {
+		t.Run(fmt.Sprintf("it loads before it expires: %t", loads), func(t *testing.T) {
+			t.Parallel()
+			rig, misses := missedReadsRig(t)
+			rig.join(t, expirySession)
+			settled, next := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
+			rig.pass(t, walkedAge)
+			misses.add(missedRead{sequence: next, subject: rig.inbox(), asks: pastEveryMessage, times: math.MaxInt})
+			rig.relays.settleExpiry(rig.sessionID, session.ExpiryKey{StreamID: rig.streamID(t), Sequence: settled})
+			held := rig.readExpiry(t, rig.sessionID)
+			if len(held.Owed)+len(held.Lost) != 0 || len(held.Refill) != 1 || held.Refill[0].From != next {
+				t.Fatalf("a search that met a message the server cannot load left owed %v, lost %v and the places %+v, want only the place %d",
+					expirySequences(held.Owed), expirySequences(held.Lost), held.Refill, next)
+			}
+			if loads {
+				misses.clear()
+				rig.requireNoLoss(t, "while the message is stored", expiryReturn{})
+				rig.requireOwed(t, "once the server loads it", next)
+			}
+			rig.ageOut(t, next)
+			rig.requireLoss(t, "after it expired unread", expiryReturn{}, next)
 		})
 	}
 }

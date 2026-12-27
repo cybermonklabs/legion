@@ -41,10 +41,10 @@ You are done when the required local checks pass and you see the changed behavio
 3. **REQUIRED: Make the change and pass the named local checks.**
    Before writing, read the existing code most like what you need to change. Follow its conventions.
 
-   - **Fix the code that defines the behaviour.** Fix the whole class of inputs, not just the reported example.
+   - **Fix the code that defines the behaviour.** Fix the whole class of inputs that a caller or an attacker can send, not just the reported example.
      If that code is outside your writable paths, report which paths you need. Do not write a workaround.
      Make the smallest correct change.
-     Add no fallback, retry or shim for cases the types, callers or assignment exclude.
+     Add no fallback, retry, shim, refusal or input check for cases the types, callers or assignment exclude, unless an attacker can reach them.
 
    - **Update both sides of changed contracts.**
      For each changed field, endpoint, command, refusal or file format, find every producer and consumer.
@@ -70,7 +70,7 @@ You are done when the required local checks pass and you see the changed behavio
 
 4. **REQUIRED: Use the change.**
    Run the changed behaviour as its user does. Run the command, call the endpoint or use a short program that calls the library.
-   Also use it with one wrong input.
+   Also use it with one wrong input that a caller or an attacker can send.
    Fix each defect within your assignment's scope, including prose your edits make false.
    Read the final diff for the comment rule in step 3, including any fixes and merge resolutions already present.
    Check each consumer against the changed contract.

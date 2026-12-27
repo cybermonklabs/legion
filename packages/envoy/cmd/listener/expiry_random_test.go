@@ -511,9 +511,7 @@ func (s *randomSchedule) miss() {
 
 func (s *randomSchedule) clearMisses() {
 	for _, listener := range s.listeners {
-		listener.misses.mu.Lock()
-		listener.misses.rules = nil
-		listener.misses.mu.Unlock()
+		listener.misses.clear()
 	}
 }
 

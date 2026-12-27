@@ -23,7 +23,10 @@ go_test(
     name = "ci-retire_test",
     size = "small",  # keep
     srcs = [
+        "fixture_linux_test.go",
         "main_linux_test.go",
+        "outcome_linux_test.go",
+        "registration_linux_test.go",
         "review_linux_test.go",
     ],
     deadline = 60,  # keep
@@ -31,9 +34,11 @@ go_test(
     tools = ["git"],  # keep
     deps = select({
         "@rules_go//go/platform:android": [
+            "//packages/envoy/testexec",
             "//packages/envoy/testwait",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/testexec",
             "//packages/envoy/testwait",
         ],
         "//conditions:default": [],

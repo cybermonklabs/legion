@@ -301,7 +301,7 @@ func (m *sessionRelays) expiryEnded(ctx context.Context, streamID string, owed s
 }
 
 // refillExpiry records the next message still stored of each cleared set, and goes on with the searches that an
-// earlier refill left at its bound. A set's Sequence is the last one accounted for. What left the stream between
+// earlier refill left unfinished: at its bound, or at a message that the server cannot load. A set's Sequence is the last one accounted for. What left the stream between
 // it and the front was read by nobody, so it is a loss of that set unless a saved position covers it: a floor
 // moves past expired mail too, and shows nothing of it.
 func (m *sessionRelays) refillExpiry(ctx context.Context, record *session.KnownSession, streamID string, floor uint64, cleared []session.ExpiryCandidate) error {
@@ -329,24 +329,25 @@ func (m *sessionRelays) refillExpiry(ctx context.Context, record *session.KnownS
 	if err != nil || stream.StreamID != streamID {
 		return err
 	}
+	owner := bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, record.SessionID)
 	reads := 0
 	for _, search := range searches {
 		unfilled := slices.Clone(search.Sets)
 		for sequence := max(search.From, floor+1); sequence <= stream.Last && len(unfilled) > 0; {
-			stored, err := m.cfg.client.NextStoredMessage(ctx, search.Filter, sequence)
-			if errors.Is(err, nats.ErrMsgNotFound) {
-				stored, err = m.cfg.client.NextStoredMessage(ctx, search.Filter, sequence)
-			}
+			stored, err := m.cfg.client.NextStoredMessage(owner, search.Filter, sequence)
 			if errors.Is(err, nats.ErrMsgNotFound) {
 				break
 			}
-			if err != nil {
+			unreadable := errors.Is(err, bus.ErrUnreadableSubject)
+			if unreadable {
+				stored.Sequence = sequence
+			} else if err != nil {
 				return err
 			}
 			if stored.Sequence > stream.Last {
 				break
 			}
-			if reads == expiryRefillReads {
+			if unreadable || reads == expiryRefillReads {
 				for i := range unfilled {
 					unfilled[i].Sequence = stored.Sequence - 1
 				}

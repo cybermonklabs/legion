@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -18,18 +17,26 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testwait"
 )
 
 func TestMain(m *testing.M) {
 	if role := os.Getenv("CI_RETIRE_FIXTURE_ROLE"); role != "" {
+		os.Unsetenv("CI_RETIRE_FIXTURE_ROLE")
+		if limit := os.Getenv("CI_RETIRE_FIXTURE_EXPUNGE_LIMIT"); limit != "" {
+			parsed, err := time.ParseDuration(limit)
+			if err != nil || parsed <= 0 {
+				fmt.Fprintf(os.Stderr, "invalid fixture expunge limit %q: %v\n", limit, err)
+				os.Exit(86)
+			}
+			expungeCommandWait = parsed
+		}
 		if role == "cli" {
-			os.Unsetenv("CI_RETIRE_FIXTURE_ROLE")
 			os.Exit(runCLI(os.Args[1:]))
 		}
 		if role == "settle-cli" {
 			procDir := os.Getenv("CI_RETIRE_SETTLE_PROC")
-			os.Unsetenv("CI_RETIRE_FIXTURE_ROLE")
 			os.Unsetenv("CI_RETIRE_SETTLE_PROC")
 			taskDir := filepath.Join(procDir, strconv.Itoa(os.Getpid()), "task", "1")
 			if err := os.MkdirAll(taskDir, 0700); err != nil {
@@ -97,6 +104,9 @@ type recordedCall struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	if err := fixtureCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
 	binary := os.Getenv("CI_RETIRE_BINARY")
 	if binary == "" {
 		exe, err := os.Executable()
@@ -125,10 +135,7 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{t: t, root: root, binary: binary}
 	if os.Getenv("CI_RETIRE_BINARY") == "" {
 		f.binary = filepath.Join(root, "ci-retire")
-		f.write(f.binary, "#!/bin/sh\nCI_RETIRE_FIXTURE_ROLE=cli exec "+shellQuote(binary)+" \"$@\"\n")
-		if err := os.Chmod(f.binary, 0700); err != nil {
-			t.Fatal(err)
-		}
+		f.executable(f.binary, "#!/bin/sh\nCI_RETIRE_FIXTURE_ROLE=cli exec "+shellQuote(binary)+" \"$@\"\n")
 	}
 	f.repository = filepath.Join(root, "repository")
 	f.scratch = filepath.Join(root, "scratch")
@@ -158,25 +165,9 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	f.raw = filepath.Join(root, "raw-bazel")
-	f.write(f.raw, "#!/bin/sh\nCI_RETIRE_FIXTURE_ROLE=bazel exec "+shellQuote(exe)+" \"$@\"\n")
-	if err := os.Chmod(f.raw, 0700); err != nil {
-		t.Fatal(err)
-	}
+	f.executable(f.raw, "#!/bin/sh\nCI_RETIRE_FIXTURE_ROLE=bazel exec "+shellQuote(exe)+" \"$@\"\n")
 	f.env = append(f.env, "LEGION_INVENTORY_BAZEL="+f.raw, "LEGION_TARGET_BAZEL="+f.raw)
-	t.Cleanup(func() {
-		for _, name := range []string{"server.pid", "reader.pid", "leader.pid", "info.pid", "initial-git.pid"} {
-			data, err := os.ReadFile(filepath.Join(root, name))
-			if err == nil {
-				pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-				if pid > 1 {
-					environment, _ := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
-					if bytes.Contains(environment, []byte("CI_RETIRE_FIXTURE_ROOT="+root+"\x00")) {
-						syscall.Kill(pid, syscall.SIGKILL)
-					}
-				}
-			}
-		}
-	})
+	t.Cleanup(func() { stopFixtureProcesses(root) })
 	return f
 }
 
@@ -185,6 +176,13 @@ func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'
 func (f *fixture) write(path, body string) {
 	f.t.Helper()
 	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) executable(path, body string) {
+	f.t.Helper()
+	if err := testexec.WriteFile(path, []byte(body), 0700); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -202,8 +200,13 @@ func (f *fixture) git(args ...string) string {
 
 func (f *fixture) command(kind, body string, env ...string) *exec.Cmd {
 	f.t.Helper()
+	if err := fixtureCopyRefusal(); err != nil {
+		f.t.Fatal(err)
+	}
 	script := filepath.Join(f.root, "work.sh")
-	f.write(script, "set -e\n"+body+"\n")
+	if err := testexec.WriteFile(script, []byte("set -e\n"+body+"\n"), 0600); err != nil {
+		f.t.Fatal(err)
+	}
 	args := []string{"run", "--kind", kind, "--repository", f.repository, "--scratch", f.scratch, "--workspace", f.workspace, "--head", f.head, "--bazel", f.raw, "--protect", f.protected, "--protect", f.selected, "--protect", f.complete}
 	if kind == "selector" {
 		args = append(args, "--output", f.output)
@@ -489,14 +492,7 @@ func TestCancellationAndExitedLeaderSettleDistinctGroups(t *testing.T) {
 			cmd := f.command("inventory", body)
 			var output bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &output, &output
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if cmd.ProcessState == nil {
-					cmd.Process.Kill()
-				}
-			})
+			running := startFixtureCommand(t, cmd)
 			reader := waitPID(t, filepath.Join(f.root, "reader.pid"))
 			leader := waitPID(t, filepath.Join(f.root, "leader.pid"))
 			rg, rs, _ := fixtureStat(reader)
@@ -516,22 +512,7 @@ func TestCancellationAndExitedLeaderSettleDistinctGroups(t *testing.T) {
 			if mode == "timeout" {
 				want = 124
 			}
-			done := make(chan error, 1)
-			go func() { done <- cmd.Wait() }()
-			settleDeadline := time.NewTimer(8 * time.Second)
-			defer settleDeadline.Stop()
-			select {
-			case err := <-done:
-				status := 0
-				if err != nil {
-					status = cmd.ProcessState.ExitCode()
-				}
-				if status != want {
-					t.Fatalf("status %d want %d: %s", status, want, output.String())
-				}
-			case <-settleDeadline.C:
-				t.Fatal("owned session did not settle")
-			}
+			running.wait(t, &output, want)
 			if _, _, state := fixtureStat(reader); state != "" && state != "Z" {
 				t.Fatalf("reader remains alive: %d %s", reader, state)
 			}
@@ -545,28 +526,10 @@ func TestCancellationDuringOriginalCaptureStopsMetadataClient(t *testing.T) {
 	cmd := f.command("inventory", rawQuery, "CI_RETIRE_FIXTURE_MODE=stalled-info")
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if cmd.ProcessState == nil {
-			cmd.Process.Kill()
-		}
-	})
+	running := startFixtureCommand(t, cmd)
 	metadata := waitPID(t, filepath.Join(f.root, "info.pid"))
 	cmd.Process.Signal(syscall.SIGTERM)
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	settleDeadline := time.NewTimer(8 * time.Second)
-	defer settleDeadline.Stop()
-	select {
-	case <-done:
-		if status := cmd.ProcessState.ExitCode(); status != 143 {
-			t.Fatalf("status %d want 143: %s", status, output.String())
-		}
-	case <-settleDeadline.C:
-		t.Fatal("capture cancellation did not settle")
-	}
+	running.wait(t, &output, 143)
 	if _, _, state := fixtureStat(metadata); state != "" && state != "Z" {
 		t.Fatalf("metadata client remains alive: %d %s", metadata, state)
 	}
@@ -575,6 +538,9 @@ func TestCancellationDuringOriginalCaptureStopsMetadataClient(t *testing.T) {
 
 func TestInvalidCLI(t *testing.T) {
 	f := newFixture(t)
+	if err := fixtureCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(f.binary, "run", "--kind", "unknown")
 	cmd.Dir, cmd.Env = f.repository, f.env
 	out, err := cmd.CombinedOutput()
@@ -646,14 +612,23 @@ func fixtureProcess(role string) int {
 		return 0
 	}
 	if role == "leader" {
-		exe, _ := os.Executable()
-		cmd := exec.Command(exe)
+		cmd, err := fixtureRoleCommand("reader")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 97
+		}
 		cmd.Dir = root
-		cmd.Env = append(os.Environ(), "CI_RETIRE_FIXTURE_ROLE=reader")
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		if err := cmd.Start(); err != nil {
 			return 97
 		}
+		published := false
+		defer func() {
+			if !published {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			}
+		}()
 		if os.Getenv("CI_RETIRE_FIXTURE_EXIT_LEADER") != "" {
 			deadline := time.NewTimer(time.Second)
 			defer deadline.Stop()
@@ -661,6 +636,7 @@ func fixtureProcess(role string) int {
 			defer ticker.Stop()
 			for {
 				if _, err := os.Stat(filepath.Join(root, "reader.pid")); err == nil {
+					published = true
 					return 0
 				}
 				select {
@@ -673,6 +649,7 @@ func fixtureProcess(role string) int {
 		signals := make(chan os.Signal, 1)
 		signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 		<-signals
+		published = true
 		return 0
 	}
 	cwd, _ := os.Getwd()
@@ -722,105 +699,7 @@ func fixtureProcess(role string) int {
 			}
 		}
 	case "clean":
-		if fifo := os.Getenv("CI_RETIRE_FIXTURE_CLEAN_FIFO"); fifo != "" {
-			held, err := os.OpenFile(fifo, os.O_RDWR|syscall.O_NONBLOCK, 0)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				return 86
-			}
-			defer held.Close()
-			if err := held.SetReadDeadline(time.Now().Add(8 * time.Second)); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				return 86
-			}
-			var released [1]byte
-			if _, err := io.ReadFull(held, released[:]); err != nil || released[0] != 'r' {
-				fmt.Fprintf(os.Stderr, "fixture cleanup release = %q, want %q (%v)\n", released[:], "r", err)
-				return 86
-			}
-		}
-		if procDir := os.Getenv("CI_RETIRE_FIXTURE_CLEAN_SETTLE"); procDir != "" {
-			cli, err := os.ReadFile(filepath.Join(procDir, "cli.pid"))
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				return 86
-			}
-			children := filepath.Join(procDir, strings.TrimSpace(string(cli)), "task", "1", "children")
-			if os.Getenv("CI_RETIRE_FIXTURE_CLEAN_TIMEOUT") != "" {
-				signals := make(chan os.Signal, 1)
-				signal.Notify(signals, syscall.SIGTERM)
-				pid := strconv.Itoa(os.Getpid())
-				task := filepath.Join(procDir, pid, "task", "1")
-				if err := os.MkdirAll(task, 0700); err != nil {
-					fmt.Fprintln(os.Stderr, err)
-					return 86
-				}
-				stat, err := os.ReadFile("/proc/self/stat")
-				if err != nil {
-					fmt.Fprintln(os.Stderr, err)
-					return 86
-				}
-				if err := os.WriteFile(filepath.Join(procDir, pid, "stat"), stat, 0600); err != nil {
-					fmt.Fprintln(os.Stderr, err)
-					return 86
-				}
-				if err := os.WriteFile(filepath.Join(task, "children"), nil, 0600); err != nil {
-					fmt.Fprintln(os.Stderr, err)
-					return 86
-				}
-				if err := os.WriteFile(children, []byte(pid), 0600); err != nil {
-					fmt.Fprintln(os.Stderr, err)
-					return 86
-				}
-				bound := time.NewTimer(expungeCommandWait + sessionWait)
-				select {
-				case <-signals:
-					bound.Stop()
-				case <-bound.C:
-					fmt.Fprintln(os.Stderr, "fixture cleanup did not receive its timeout signal")
-					return 86
-				}
-			}
-			if err := os.WriteFile(children, []byte("999999\n"), 0600); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				return 86
-			}
-		}
-		if data, err := os.ReadFile(filepath.Join(root, "reader.pid")); err == nil {
-			pid, _ := strconv.Atoi(string(data))
-			if _, _, state := fixtureStat(pid); state != "" && state != "Z" {
-				return 31
-			}
-		}
-		if status := os.Getenv("CI_RETIRE_FIXTURE_CLEAN_STATUS"); status != "" {
-			value, _ := strconv.Atoi(status)
-			return value
-		}
-		if data, err := os.ReadFile(filepath.Join(output, "server", "server.pid.txt")); err == nil {
-			pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-			syscall.Kill(pid, syscall.SIGTERM)
-			deadline := time.NewTimer(2 * time.Second)
-			ticker := time.NewTicker(time.Millisecond)
-			defer deadline.Stop()
-			defer ticker.Stop()
-			for {
-				err := syscall.Kill(pid, 0)
-				if err == syscall.ESRCH {
-					break
-				}
-				if err != nil {
-					return 90
-				}
-				select {
-				case <-ticker.C:
-				case <-deadline.C:
-					return 124
-				}
-			}
-		}
-		if err := os.RemoveAll(output); err != nil {
-			return 94
-		}
+		return fixtureClean(root, output)
 	case "query", "build":
 		if status := os.Getenv("CI_RETIRE_FIXTURE_QUERY_STATUS"); status != "" && mode != "fail-after-server" {
 			if mode == "state-write-failure" {
@@ -851,48 +730,13 @@ func fixtureProcess(role string) int {
 			os.MkdirAll(serverDir, 0700)
 			pidfile := filepath.Join(serverDir, "server.pid.txt")
 			if _, err := os.Stat(pidfile); os.IsNotExist(err) {
-				exe, _ := os.Executable()
 				workspace := cwd
 				if mode == "wrong-server" {
 					workspace = root
 				}
-				cmd := exec.Command(exe, "--workspace_directory="+workspace, "--output_base="+output)
-				cmd.Dir = root
-				cmd.Env = append(os.Environ(), "CI_RETIRE_FIXTURE_ROLE=server")
-				cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-				ready, publication, err := os.Pipe()
-				if err != nil {
+				if err := startFixtureServer(root, pidfile, workspace, output, mode == "dead-server"); err != nil {
+					fmt.Fprintln(os.Stderr, err)
 					return 93
-				}
-				defer ready.Close()
-				cmd.Stdout = publication
-				startErr := cmd.Start()
-				publication.Close()
-				if startErr != nil {
-					return 93
-				}
-				published := false
-				defer func() {
-					if !published {
-						cmd.Process.Kill()
-						cmd.Wait()
-					}
-				}()
-				if err := ready.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
-					return 93
-				}
-				var acknowledged [1]byte
-				if _, err := io.ReadFull(ready, acknowledged[:]); err != nil || acknowledged[0] != 'r' {
-					fmt.Fprintf(os.Stderr, "fixture server readiness = %q, want %q (%v)\n", acknowledged[:], "r", err)
-					return 93
-				}
-				if err := os.WriteFile(pidfile, []byte(strconv.Itoa(cmd.Process.Pid)), 0600); err != nil {
-					return 93
-				}
-				published = true
-				if mode == "dead-server" {
-					cmd.Process.Kill()
-					cmd.Wait()
 				}
 			}
 			if mode == "metadata-symlink" {

@@ -46,14 +46,19 @@ func storeExpiryReadAheadMail(t *testing.T, rig *expiryRig, subjects []string) [
 	return sequences
 }
 
+// Three production minutes hold 4,316 messages, and a read takes 10 ms there. A tenth of the messages at ten times the
+// round trip leaves a cycle as many waits for each message, with a tenth of the work that a slow machine adds to them.
+const (
+	threeProductionMinutes = 432
+	readRoundTrip          = 100 * time.Millisecond
+)
+
 func TestTheExpiryWalkPassesThreeProductionMinutesEachCycle(t *testing.T) {
 	t.Parallel()
 	const (
-		threeProductionMinutes = 4316
-		readRoundTrip          = 10 * time.Millisecond
-		coveredTopic           = "notifications.team.expiry-read-ahead-covered"
-		unmatchedTopic         = "notifications.team.expiry-read-ahead-unmatched"
-		stoppedSession         = "ses_expiry_read_ahead_stopped"
+		coveredTopic   = "notifications.team.expiry-read-ahead-covered"
+		unmatchedTopic = "notifications.team.expiry-read-ahead-unmatched"
+		stoppedSession = "ses_expiry_read_ahead_stopped"
 	)
 	ctx := testwait.Context(t)
 	rig, proxy := expiryReadAheadRig(t)
@@ -109,13 +114,11 @@ func TestTheExpiryWalkPassesThreeProductionMinutesEachCycle(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // the walk has 10 s of real time for its messages, which tests beside it would use up.
 func TestTheExpiryWalkPassesThreeProductionMinutesOfMailItsSessionsHaveRead(t *testing.T) {
+	t.Parallel()
 	const (
-		threeProductionMinutes = 4316
-		readRoundTrip          = 10 * time.Millisecond
-		readers                = 3 * expiryWalkReadAhead
-		topic                  = "notifications.team.expiry-read-ahead-read"
+		readers = 3 * expiryWalkReadAhead
+		topic   = "notifications.team.expiry-read-ahead-read"
 	)
 	ctx := testwait.Context(t)
 	rig, proxy := expiryReadAheadRig(t)

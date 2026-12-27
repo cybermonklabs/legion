@@ -14,10 +14,11 @@ import (
 
 const (
 	infoCommandWait     = 10 * time.Second
-	expungeCommandWait  = 10 * time.Second
 	worktreeCommandWait = 10 * time.Second
 	sessionWait         = 5 * time.Second
 )
+
+var expungeCommandWait = 10 * time.Second
 
 type identity struct {
 	Path   string
@@ -185,7 +186,7 @@ func (s *lifetime) initialize() error {
 	if directory := os.Getenv("GITHUB_WORKSPACE"); directory != "" {
 		s.Protected = append(s.Protected, directory)
 		if directory != s.Repository {
-			common, err := s.gitOutput(directory, "rev-parse", "--path-format=absolute", "--git-common-dir")
+			common, err := gitOutput(directory, true, nil, "rev-parse", "--path-format=absolute", "--git-common-dir")
 			if err != nil {
 				return err
 			}
@@ -194,7 +195,7 @@ func (s *lifetime) initialize() error {
 			}
 		}
 	}
-	objects, err := s.gitOutput(s.Repository, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	objects, err := gitOutput(s.Repository, true, nil, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return err
 	}
@@ -281,12 +282,12 @@ func (s *lifetime) checkProtection() error {
 	return nil
 }
 
-func (s *lifetime) gitOutput(directory string, args ...string) (string, error) {
+func gitOutput(directory string, stopOnCancel bool, outcome *lifetimeResult, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = directory
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, os.Stderr
-	status, settled := runOwned(cmd, infoCommandWait, !s.teardown)
+	status, settled := runOwned(cmd, infoCommandWait, stopOnCancel, outcome)
 	if settled != nil {
 		return "", settled
 	}
@@ -297,17 +298,17 @@ func (s *lifetime) gitOutput(directory string, args ...string) (string, error) {
 }
 
 func (s *lifetime) registerSource() error {
-	if err := s.validateWorktree(); err != nil {
+	if err := s.validateWorktree(true, nil); err != nil {
 		return err
 	}
-	common, err := s.gitOutput(s.Workspace, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	common, err := gitOutput(s.Workspace, true, nil, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return err
 	}
 	if err := s.protectObjects(filepath.Join(common, "objects"), make(map[string]bool)); err != nil {
 		return err
 	}
-	gitdir, err := s.gitOutput(s.Workspace, "rev-parse", "--absolute-git-dir")
+	gitdir, err := gitOutput(s.Workspace, true, nil, "rev-parse", "--absolute-git-dir")
 	if err != nil {
 		return err
 	}
@@ -319,8 +320,10 @@ func (s *lifetime) registerSource() error {
 	return s.checkProtection()
 }
 
-func (s *lifetime) validateWorktree() error {
-	return s.validateWorktreeWith(s.gitOutput)
+func (s *lifetime) validateWorktree(stopOnCancel bool, outcome *lifetimeResult) error {
+	return s.validateWorktreeWith(func(directory string, args ...string) (string, error) {
+		return gitOutput(directory, stopOnCancel, outcome, args...)
+	})
 }
 
 func (s *lifetime) validateWorktreeWith(gitOutput func(string, ...string) (string, error)) error {
@@ -379,7 +382,7 @@ func (s *lifetime) captureInventory() error {
 	if err := verifyIdentities(s.Roots); err != nil {
 		return err
 	}
-	if err := s.validateWorktree(); err != nil {
+	if err := s.validateWorktree(true, nil); err != nil {
 		return err
 	}
 	args := append(append([]string(nil), s.Startup...), "info", "workspace", "output_base", "execution_root")
@@ -387,7 +390,7 @@ func (s *lifetime) captureInventory() error {
 	cmd.Dir = s.Workspace
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, os.Stderr
-	status, settled := runOwned(cmd, infoCommandWait, !s.teardown)
+	status, settled := runOwned(cmd, infoCommandWait, true, nil)
 	if settled != nil {
 		return settled
 	}

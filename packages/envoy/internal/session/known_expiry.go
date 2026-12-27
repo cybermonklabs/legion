@@ -84,8 +84,8 @@ const DamagedRecordStream = "damaged"
 // key it has confirmed, and the last message before the front can itself be a loss, so the two never share a key.
 func FrontKeyStream(streamID string) string { return "front:" + streamID }
 
-// ExpiryRefill records where a capped refill search stopped so the next reconciliation continues
-// from there, or tells if the stream's front passes that sequence first.
+// ExpiryRefill records where a refill search stopped before its end, at its cap or at a message the server cannot
+// load, so the next reconciliation continues from there, or tells if the stream's front passes that sequence first.
 type ExpiryRefill struct {
 	StreamID string            `json:"stream_id"`
 	Filter   string            `json:"filter"`
