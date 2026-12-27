@@ -226,7 +226,7 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	held := func(project string) bool { return project != "" && slices.Contains(projects, project) }
 	switch {
 	case held(project) && (child == "" || held(child)):
-		projected := frame.project(data, held, nil)
+		projected := frame.project(data, held, nil, nil)
 		return projected, projected.action != framePass
 	case project != "":
 		return frameDrops(withheldProjectNotHeld), true
@@ -238,7 +238,7 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	case err != nil:
 		return frameKeyWithheld(err), true
 	case direct && ownFrameAgentSubject(sessionID, projects, subject):
-		projected := frame.project(data, held, nil)
+		projected := frame.project(data, held, nil, nil)
 		return projected, projected.action != framePass
 	}
 	return frameDrops(withheldDispatchProjectUnread), true
@@ -252,7 +252,9 @@ type dispatchProjectableFrame struct {
 	session  string
 }
 
-func (frame dispatchProjectableFrame) project(data []byte, sees func(string) bool, seesUnplaced func() bool) frameVerdict {
+// project is what the frame's reader may see of it. sees answers for a project, seesUnplaced for a session or a referenced
+// item that no project is recorded for, and seesUnknownQuote for a quote whose source is not recorded; nil answers no.
+func (frame dispatchProjectableFrame) project(data []byte, sees func(string) bool, seesUnplaced, seesUnknownQuote func() bool) frameVerdict {
 	if frame.event == nil {
 		return framePasses()
 	}
@@ -271,7 +273,8 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 		originalFollower = payload["session_id"]
 	}
 	originalBody, originalSessions := payload["body"], payload["ask_sessions"]
-	projected, err := contracts.ProjectableDispatchEvent(kind).Apply(frame.event["payload"], payload, source, sees, seesUnplaced, nil)
+	projected, err := contracts.ProjectableDispatchEvent(kind).Apply(frame.event["payload"], payload, source, sees, seesUnknownQuote,
+		func(string, string) bool { return seesUnplaced != nil && seesUnplaced() })
 	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
 	}

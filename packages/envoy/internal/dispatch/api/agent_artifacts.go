@@ -98,7 +98,6 @@ func (s *server) withinConversationUpload(route apiRoute, handler http.HandlerFu
 	}
 }
 
-// withinSessionScope refuses another session's path before the handler runs, so what is left
 func (s *server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request) {
 	session, err := requestSessionID(r)
 	if err != nil {

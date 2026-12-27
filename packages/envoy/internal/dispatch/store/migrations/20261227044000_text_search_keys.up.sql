@@ -87,8 +87,7 @@ as $$
        and not (select public.dispatch_search_sees_every_project())
        and (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open())))))
        and t.project_key = project
-       and coalesce((select i.project_key from public.issues i where i.key = t.issue_key),
-         (select a.project_key from public.artifacts a where a.id = t.artifact_id)) = project
+       and (select i.project_key from public.issues i where i.key = t.issue_key) = project
   ), taken as materialized (
     select case when k.entry is null then k.search else held.old_search end as search
       from (select named.id, min(named.entry) as entry, (array_agg(named.search) filter (where named.entry is null))[1] as search

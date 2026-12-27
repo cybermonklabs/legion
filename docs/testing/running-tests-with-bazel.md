@@ -70,10 +70,11 @@ A production function called from a test counts as a server sender from its prod
 A direct read or write of a table whose request policy is `false` also fails, including when `dispatch_app` privileges on that table are revoked, unless its sending function has a documented server-table use.
 Schema-constrained one-row tables are reported separately; other protected tables must have enough seeded rows to distinguish a lookup from a whole read.
 The sixteen controls calibrate plans and closed-table detection, not the bodies of owner-run functions.
-The summary line names the PostgreSQL version, and a result counts only on the version that `bazel/postgres/extensions.bzl` pins.
-PostgreSQL 18.7 drops an index condition that applies a leaky function to a value from an outer query ([CVE-2026-116327](https://www.postgresql.org/docs/release/18.7/)); 18.6 keeps it, so a run there misses the loss.
+The summary line names the PostgreSQL version, which a Bazel run takes from `bazel/postgres/extensions.bzl`.
+PostgreSQL 18.7 drops an index condition that applies a leaky function to a value from an outer query ([CVE-2026-116327](https://www.postgresql.org/docs/release/18.7/)).
+An older server keeps it and would hide the loss, so there the check at process end judges nothing, writes no evidence and says so.
 Each security-definer function of schema `public` executable by `dispatch_app` that is not a trigger and reaches a protected table is proved once by its listed calls in `storetest` (`TestEveryRequestOwnerFunctionFindsItsRowsByIndex`), with at least 100 seeded rows per non-singleton reached table and sequential scans disabled.
-At process end, a listed owner-run function still fails on any whole read or execution error, defers only `found no row`, `also reads the table itself` and dynamic SQL to its catalogue proof (counted as `N proved by the function catalogue`), and an unlisted owner-run function fails by name.
+At process end, a listed owner-run function still fails on a whole read or an execution error, defers only `found no row`, `also reads the table itself`, dynamic SQL and a whole read beside another function of the statement that `indexExceptions` lets read that table whole to its catalogue proof (counted as `N proved by the function catalogue`), and an unlisted owner-run function fails by name.
 A call finds a row when an index scan fetches a live row (`idx_tup_fetch`), with index-only scans off for the calls: the entries that an index returns (`idx_tup_read`) include those of rows that an earlier proof rolled back.
 A name that stands only in a string literal counts as a reached table or function only where a reached function builds SQL.
 A body of language `sql` is parsed, so a parameter that has the name of a table is no reached table.

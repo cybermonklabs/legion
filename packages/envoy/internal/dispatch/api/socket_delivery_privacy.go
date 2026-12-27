@@ -70,6 +70,8 @@ func (h *deliveryHub) renewReaderLocked(g *hubGeneration, sub *deliverySub, view
 	if g.conns[sub.conn][sub.id] != sub {
 		return
 	}
+	withheld := sub.withheld
+	sub.withheld = false
 	reader := sub.caller
 	reader.Viewer = &viewer
 	view, spec := sub.view, sub.view.spec
@@ -86,7 +88,7 @@ func (h *deliveryHub) renewReaderLocked(g *hubGeneration, sub *deliverySub, view
 	sub.caller, sub.readerEpoch = reader, epoch
 	if spec.key == view.spec.key {
 		view.spec.reader, view.spec.readerEpoch = &reader, epoch
-		if view.body != nil && (!view.dirty || viewerSeesEveryRow(viewer)) {
+		if withheld && view.body != nil && (!view.dirty || viewerSeesEveryRow(viewer)) {
 			h.answerLocked(g, sub)
 		}
 		return

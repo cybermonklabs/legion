@@ -52,11 +52,11 @@ func seedMessageClosure(t *testing.T, database *Store, reverse bool) {
 
 func messageClosureRefreshSQL(t *testing.T, classes RowSecurityList) string {
 	t.Helper()
-	targets, err := classes.targetRows("messages", true)
+	targets, err := classes.targetRowsFrom("messages", true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	owners, err := classes.ownerGuardRows("messages", true)
+	owners, err := classes.ownerGuardRowsFrom("messages", true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		t.Fatal(err)
 	}
 	wantUpdated := slices.DeleteFunc(append(slices.Clone(names), "going_requests"), func(name string) bool {
-		return slices.Contains([]string{"delivery_intents", "events", "message_deliveries", "post_body_history", "request_keys", "search_term_queue"}, name)
+		return slices.Contains([]string{"delivery_intents", "events", "message_deliveries", "post_body_history", "request_keys", "search_term_queue", "user_threads"}, name)
 	})
 	slices.Sort(wantUpdated)
 	slices.Sort(updated)
@@ -351,6 +351,8 @@ func TestLateMessageProtectionTakesRepliesInCreationOrder(t *testing.T) {
 			database, classes := openTestStore(t), contentSQLRegistry()
 			installPropagation(t, database, classes, "messages", "broadcasts")
 			seedMessageClosure(t, database, reverse)
+			// A message's new keys reach only its replies without a project, which name the person that it is from.
+			changeRow(t, database, `update messages set author = '{"kind":"user","id":"dave"}' where in_reply_to = $1`, closureMessage)
 			changeRow(t, database, `update messages set copied_project_keys = array_append(copied_project_keys, 'BETA') where id = $1`, closureSource)
 			places := messageClosurePlace(t, database)
 

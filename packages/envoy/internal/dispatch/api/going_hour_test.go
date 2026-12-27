@@ -272,6 +272,10 @@ func TestTheSweepReadsOfTheRunsPastTheHourAreBounded(t *testing.T) {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
+	// Without statistics the primary key of a table this small costs almost the same as the index.
+	if _, err := connection.Exec(ctx, `analyze graph_nodes`); err != nil {
+		t.Fatalf("analyze graph_nodes: %v", err)
+	}
 	keys := explaintest.NewIndexKeys(rig.database.Pool)
 	hour := contracts.GoingRequestTTL.Seconds()
 	literals := []string{fmt.Sprint(hour), fmt.Sprint(goingGoneBatch), "null"}

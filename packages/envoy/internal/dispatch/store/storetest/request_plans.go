@@ -168,7 +168,7 @@ func searchesOf(ctx context.Context, tx pgx.Tx, statements []requestStatement, p
 	return planned, nil
 }
 
-// A cursor's query is planned with its declare, so its fetch needs no plan.
+// A fetch is among them because its cursor's query is judged where the cursor is declared.
 var sessionCommands = []string{
 	"set", "reset", "show", "lock", "notify", "listen", "unlisten", "savepoint", "release", "rollback", "fetch",
 }

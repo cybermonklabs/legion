@@ -252,8 +252,7 @@ func TestTheIndexCheckGivesAReasonForEachTextThatItSkips(t *testing.T) {
 		{"set local lock_timeout = '1s'", []string{"set"}},
 		{"-- a comment; of its own line\nSET LOCAL lock_timeout = '1;s' -- and one at the end", []string{"set"}},
 		{"savepoint kept; set local statement_timeout = 5;", []string{"savepoint", "set"}},
-		{"fetch forward 500 from a_cursor", []string{"fetch"}},
-		{"declare a_cursor no scroll cursor for select 1", nil},
+		{"fetch forward 500 from listed", []string{"fetch"}},
 		{"/* only */ -- comments", []string{"no command"}},
 		{"-- a comment\nselect 1 -- and one at the end", nil},
 		{"set local statement_timeout = 5; select 1", nil},
@@ -263,6 +262,28 @@ func TestTheIndexCheckGivesAReasonForEachTextThatItSkips(t *testing.T) {
 		if (reason != "") != (len(tc.names) != 0) || slices.ContainsFunc(tc.names, func(name string) bool { return !strings.Contains(reason, name) }) {
 			t.Errorf("the reason to skip %q is %q, want one that names %q, or none", tc.sql, reason, tc.names)
 		}
+	}
+}
+
+func TestTheIndexCheckJudgesACursorWhereItIsDeclared(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+
+	report, err := checkStatements(ctx, conn, []requestStatement{
+		{sql: "declare listed no scroll cursor for select i.key from unnest($1::text[], $2::text[]) p(a, b) join issues i on i.key = coalesce(p.a, p.b)", place: "the declaration"},
+		{sql: "fetch forward 500 from listed", place: "the fetch"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.ContainsFunc(report.faults, func(f IndexFault) bool {
+		return f.Table == "issues" && slices.Equal(f.Without, []string{"key"})
+	}) || slices.ContainsFunc(report.faults, func(f IndexFault) bool { return f.Place != "the declaration" }) {
+		t.Errorf("the check answered %v, want the loss of issues.key at the declaration alone", report.faults)
+	}
+	if len(report.skipped) != 1 || report.skipped[0].first.place != "the fetch" {
+		t.Errorf("the check skipped %v, want the fetch alone", report.skipped)
 	}
 }
 
@@ -719,6 +740,29 @@ func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T)
 		return f.Refused != nil && strings.Contains(f.Refused.Error(), "no calls") && strings.Contains(f.String(), "probe_unlisted_owner_fn")
 	}) {
 		t.Errorf("process-end check answered %v for unlisted function, want a missing-catalogue fault naming probe_unlisted_owner_fn", got)
+	}
+}
+
+func TestAWholeReadOnPurposeIsNotLaidOnAFunctionBesideIt(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+	report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
+		{sql: "select public.session_content_visible($1, $2::jsonb), public.dispatch_search_sees_every_project()",
+			place: "prod.caller (caller.go:1)", args: []any{"absent-session", `{"open":true,"sees":[]}`}, kept: true},
+	}, nil, ownerFunctionProofs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := faultsOf(report.faults, "dispatch_search_sees_every_project"); !slices.ContainsFunc(got, func(f IndexFault) bool { return f.Table == "projects" && f.Whole }) {
+		t.Fatalf("the function that reads every project answered %v, so the statement shows no whole read to lay on another", got)
+	}
+	if got := faultsOf(report.faults, "session_content_visible"); len(got) != 0 {
+		t.Errorf("the function beside it answered %v, want no fault", got)
+	}
+	if !slices.ContainsFunc(report.deferred, func(d deferredFunction) bool {
+		return d.function == "session_content_visible" && d.table == "projects"
+	}) {
+		t.Errorf("the check left %+v to the catalogue, want how session_content_visible reads projects", report.deferred)
 	}
 }
 

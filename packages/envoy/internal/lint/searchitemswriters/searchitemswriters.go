@@ -9,8 +9,8 @@
 // from, merges into, copies into, truncates or updates the table, wherever in the statement it
 // sits (program.SearchItemsWriteStatement), or a pgx.Identifier that names it as the table a copy
 // goes into (program.CopiesIntoSearchItems). The rule reads the non-test files of the module alone.
-// It reads no write through a SQL function a migration defines, which no Go statement spells; no
-// migration defines one that writes search_items.
+// It reads no write through a SQL function a migration defines, which no Go statement spells: the triggers that pass
+// protection keys on write search_items, and change neither column that a count depends on.
 //
 // The lock is judged in the pass of each package. A function's writes run under the lock where its
 // body, its function literals' included, names the store's constant lockSearchItemsQuery, or ends

@@ -48,6 +48,7 @@ go_test(
         "importer_supersede_test.go",
         "importer_test.go",
         "push_test.go",
+        "sync_project_test.go",
         "ticker_lease_test.go",
         "ticker_test.go",
         "write_recipients_test.go",
