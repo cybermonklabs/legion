@@ -57,6 +57,7 @@ type ModelReply struct {
 	Finish      string `json:"finish"`
 	Fault       *Fault `json:"fault,omitempty"`
 	RequestSeq  int64  `json:"request_seq"`
+	AttemptID   string `json:"attempt_id,omitempty"`
 }
 
 // Usage is what a model call consumed, with agentloop.Usage's fields.
@@ -69,6 +70,14 @@ type Usage struct {
 	CostUSD    float64 `json:"cost_usd"`
 	Metered    bool    `json:"metered"`
 	Estimated  bool    `json:"estimated,omitempty"`
+}
+
+// ModelCharge records priced usage from one model attempt without storing its rejected reply.
+type ModelCharge struct {
+	Turn      int    `json:"turn"`
+	Step      int    `json:"step"`
+	AttemptID string `json:"attempt_id"`
+	Usage     Usage  `json:"usage"`
 }
 
 // Fault is a provider's failure of a model call.
@@ -179,6 +188,7 @@ type CompactionFailed struct {
 	Usage             Usage     `json:"usage"`
 	Reason            string    `json:"reason"`
 	HistoryRefusalSeq int64     `json:"history_refusal_seq,omitempty"`
+	RequestSeq        int64     `json:"request_seq,omitempty"`
 }
 
 // ReasonNothingToCompact is a compaction_failed's reason when the core finds no exchange boundary
@@ -380,6 +390,7 @@ type Checkpoint struct {
 	Totals            CheckpointTotals `json:"totals"`
 	Usage             Usage            `json:"usage"`
 	HistoryRefusalSeq int64            `json:"history_refusal_seq,omitempty"`
+	RequestSeq        int64            `json:"request_seq,omitempty"`
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the
@@ -456,7 +467,7 @@ type DocRevision struct {
 // DocNotes is the working-memory document.
 const DocNotes = "notes"
 
-// Summary is a session's end as recorded facts.
+// Summary reports what a stretch of work cost and changed.
 type Summary struct {
 	Model        string   `json:"model"`
 	Tokens       int64    `json:"tokens"`

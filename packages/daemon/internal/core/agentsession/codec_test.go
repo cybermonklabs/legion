@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// A checkpoint names the layout of its core_state, and Init reads that layout: a state this release
-// wrote reads back whole, and a state in a layout a later release wrote is refused by its layout,
-// even when its bytes would decode as this release's state. A state of layout 0 or 1 reads with its
-// session end dropped and no stop or hold.
 func TestInitReadsTheCheckpointsLayout(t *testing.T) {
 	s := State{
 		Seq: 41, Parent: "parent", Turn: 3, Phase: Running, Step: 2, Calling: true, Cancel: Cancelling,
@@ -40,12 +36,12 @@ func TestInitReadsTheCheckpointsLayout(t *testing.T) {
 	if _, err := Init(StateVersion, append(encoded, 0)); err == nil || !strings.Contains(err.Error(), "1 bytes remain after the fields of layout") {
 		t.Fatalf("a byte after the layout's fields: %v; want it refused", err)
 	}
-	// Layouts 0 and 1 end with the session's end state and end code, Lost and (layout 1) Shown.
+
 	head := EncodeState(State{Seq: 41, Parent: "parent", Turn: 3, Phase: Running, Step: 2, Calling: true, Cancel: Cancelling,
 		Started: []int64{7}, Taken: []int64{8}, Joined: []int64{9}, Waiting: []int64{10, 11},
 		Calls: s.Calls, Floor: 5, Compacting: true, Method: "soft", CoversTo: 6})
 	var w writer
-	w.int64(1) // SessionClosing
+	w.int64(1)
 	w.int64(int64(CodeCancelled))
 	w.bool(false)
 	layout0 := append(head[:len(head)-8*2-4-1-8], w.buf...)

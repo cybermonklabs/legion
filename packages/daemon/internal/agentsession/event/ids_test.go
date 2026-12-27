@@ -22,6 +22,71 @@ func TestStopIDsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestModelChargeCarriesUsageOnly(t *testing.T) {
+	t.Parallel()
+	want := ModelCharge{Turn: 2, Step: 3, AttemptID: "attempt-1", Usage: Usage{Input: 11, Output: 4, CostUSD: 0.25, Metered: true}}
+	ev, err := New(KindModelCharge, AuthorDriver, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode[ModelCharge](ev.Body)
+	if err != nil || got != want {
+		t.Fatalf("charge = %+v, %v; want %+v", got, err, want)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(ev.Body, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if len(fields) != 4 || string(fields["attempt_id"]) != `"attempt-1"` {
+		t.Fatalf("charge has unexpected fields: %s", ev.Body)
+	}
+	reply, err := Encode(ModelReply{Turn: want.Turn, Step: want.Step, AttemptID: want.AttemptID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replyFields map[string]json.RawMessage
+	if err := json.Unmarshal(reply, &replyFields); err != nil || string(replyFields["attempt_id"]) != `"attempt-1"` {
+		t.Fatalf("reply attempt identity missing: %s (%v)", reply, err)
+	}
+}
+
+func TestCompactionRequestSeqRoundTrip(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		value any
+	}{
+		{"checkpoint", Checkpoint{RequestSeq: 41}},
+		{"failure", CompactionFailed{RequestSeq: 41}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(tc.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if string(fields["request_seq"]) != "41" {
+				t.Fatalf("request_seq = %s, want 41", fields["request_seq"])
+			}
+			switch tc.name {
+			case "checkpoint":
+				var decoded Checkpoint
+				if err := json.Unmarshal(body, &decoded); err != nil || decoded.RequestSeq != 41 {
+					t.Fatalf("decoded checkpoint request = %d, %v", decoded.RequestSeq, err)
+				}
+			case "failure":
+				var decoded CompactionFailed
+				if err := json.Unmarshal(body, &decoded); err != nil || decoded.RequestSeq != 41 {
+					t.Fatalf("decoded failure request = %d, %v", decoded.RequestSeq, err)
+				}
+			}
+		})
+	}
+}
+
 func TestStopKinds(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []Kind{

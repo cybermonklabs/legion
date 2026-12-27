@@ -7,26 +7,8 @@ import (
 	"unicode/utf8"
 )
 
-// StateVersion is the core_state layout EncodeState writes, which a checkpoint records beside the
-// bytes (event.Checkpoint's core_state_version). Layout 0 is the first: a checkpoint that records no
-// layout holds it. A change to the layout (a field added, removed or moved) raises StateVersion, and
-// Init keeps reading every earlier layout, so a driver of the new release resumes every session an
-// earlier one checkpointed. A value added at the end of an enum needs no new layout: no earlier state
-// holds it, and an earlier reader refuses it by the enum's bound.
-//
-// Layout 1 adds Shown after Lost. A layout-0 state reads Shown as 0, which only holds compaction
-// back until the session's next answered reply.
-//
-// Layout 2 replaces the session's end state and end code after CoversTo with Stops, Awaiting, Held,
-// AwaitingEvidence, Asking and EvidenceRound. A state of layout 0 or 1 reads them as empty and
-// drops its end state, so a session that an earlier release ended continues.
 const StateVersion = 2
 
-// EncodeState writes a checkpoint's core_state in layout StateVersion, the format the Lean copy
-// reads: an int64 as 8 bytes little-endian, a bool as one byte, a length as an unsigned varint, a
-// string as its length and UTF-8 bytes, a list as its length and elements, a struct as its fields in
-// declaration order, and an enum as its value in an int64.
-// Every string must be UTF-8, or Init refuses the state.
 func EncodeState(s State) []byte {
 	var w writer
 	w.int64(s.Seq)
@@ -87,11 +69,6 @@ func EncodeState(s State) []byte {
 	return w.buf
 }
 
-// Init decodes a checkpoint's core_state written in layout version; an empty one is a new session.
-// A field that a later layout added reads as its zero value from an earlier layout. Init refuses a
-// layout newer than StateVersion, which a later release wrote, rather than read the part it knows
-// and drop the rest. A state holds exactly its layout's fields: bytes after them are refused, since
-// no layout writes them.
 func Init(version int, state []byte) (State, error) {
 	switch {
 	case version > StateVersion:
@@ -130,7 +107,6 @@ func Init(version int, state []byte) (State, error) {
 	s.Method = r.string()
 	s.CoversTo = r.int64()
 	if version < 2 {
-		// The end state (open to closed) and end code of layouts 0 and 1, which no state holds now.
 		r.enum(4)
 		if code := TurnCode(r.enum(uint64(CodeHistoryRefused))); code == reservedTurnCode {
 			r.fail(fmt.Errorf("reserved turn code %d", code))
