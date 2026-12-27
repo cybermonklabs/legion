@@ -1,3 +1,4 @@
+//line testdata/full/src/named.go:1
 package full
 
 //go:linkname pushed example.com/elsewhere.pushed

@@ -1,3 +1,4 @@
+//line testdata/full/src/constrained.go:1
 //go:build linux && !race
 
 package full

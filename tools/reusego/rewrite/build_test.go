@@ -291,6 +291,8 @@ func TestTheRewrittenFixtureBuildsRunsAndRecordsWhatItExecuted(t *testing.T) {
 		"TestLiteralOfABlankVariable":      {runPath + ".TestLiteralOfABlankVariable", runPath + "._#literals.go#0", runPath + ".want"},
 		"TestInstalls":                     {runPath + ".Install", runPath + ".TestInstalls"},
 		"TestRunsWhatAnotherTestInstalled": {runPath + ".Install", runPath + ".Installed", runPath + ".TestRunsWhatAnotherTestInstalled", runPath + ".want"},
+
+		"TestARewrittenFileNamesThePathAPersonWrote": {runPath + ".SourcePath", runPath + ".TestARewrittenFileNamesThePathAPersonWrote"},
 	}
 	for name, ids := range want {
 		if got := tests[name]; !slices.Equal(got, ids) {
