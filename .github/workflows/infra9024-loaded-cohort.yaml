@@ -1,8 +1,8 @@
-name: INFRA-9024 Docker remainder qualification
+name: INFRA-9024 seven-target loaded observation
 
 on:
   push:
-    branches: [scratch/infra-9024-docker-remainder-20261226]
+    branches: [scratch/infra-9024-loaded-cohort-plan260]
 
 permissions:
   contents: read
@@ -12,16 +12,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  docker-remainder:
+  loaded-cohort:
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        unit: [catchup-1, catchup-2, catchup-3, catchup-4, catchup-5, collection, testnats]
     env:
-      REMAINDER_UNIT: ${{ matrix.unit }}
+      LOADED_UNIT: loaded
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,16 +26,16 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
-      - name: Bind orchestration and disjoint product selection
+      - name: Bind one loaded cohort observation
         id: binding
         run: |
-          export PROOF_HOME="$RUNNER_TEMP/docker-remainder-driver"
-          export PROOF_OUT="$RUNNER_TEMP/docker-remainder"
+          export PROOF_HOME="$RUNNER_TEMP/loaded-cohort-driver"
+          export PROOF_OUT="$RUNNER_TEMP/loaded-cohort"
           printf 'PROOF_HOME=%s\nPROOF_OUT=%s\n' "$PROOF_HOME" "$PROOF_OUT" >> "$GITHUB_ENV"
           mkdir -p "$PROOF_HOME" "$PROOF_OUT"
-          cp -a .github/infra9024-docker-remainder/. "$PROOF_HOME/"
+          cp -a .github/infra9024-loaded-cohort/. "$PROOF_HOME/"
           cp -a .github/infra9024-selected-tail-proof "$RUNNER_TEMP/infra9024-selected-tail-proof"
-          python3 "$PROOF_HOME/remainder.py" bind >> "$GITHUB_OUTPUT"
+          python3 "$PROOF_HOME/loaded.py" bind >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: source
@@ -50,7 +46,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify exact clean product source
-        run: python3 "$PROOF_HOME/remainder.py" source
+        run: python3 "$PROOF_HOME/loaded.py" source
 
       - name: Free disk space
         run: |
@@ -70,25 +66,25 @@ jobs:
           cache-r2-secret-access-key: ''
 
       - name: Start isolated test Docker
-        run: python3 "$PROOF_HOME/remainder.py" docker-start
+        run: python3 "$PROOF_HOME/loaded.py" docker-start
 
-      - name: Inventory build and execute assigned full public targets once
+      - name: Build and execute the seven public targets once
         timeout-minutes: 20
         run: bash "$PROOF_HOME/run.sh"
 
       - name: Check clean source and stop isolated test Docker
         if: always() && steps.source.outcome == 'success'
-        run: python3 "$PROOF_HOME/remainder.py" cleanup
+        run: python3 "$PROOF_HOME/loaded.py" cleanup
 
-      - name: Collect and qualify exact complete wrapper evidence
+      - name: Collect independent target outcomes and worker exposure
         if: always() && steps.binding.outcome == 'success'
         timeout-minutes: 4
-        run: python3 "$PROOF_HOME/remainder.py" finish
+        run: python3 "$PROOF_HOME/loaded.py" finish
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: infra9024-remainder-${{ matrix.unit }}-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/docker-remainder/
+          name: infra9024-loaded-cohort-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/loaded-cohort/
           retention-days: 14
           if-no-files-found: error

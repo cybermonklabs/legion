@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-: "${PROOF_HOME:?}" "${PROOF_OUT:?}" "${REMAINDER_UNIT:?}"
+: "${PROOF_HOME:?}" "${PROOF_OUT:?}" "${LOADED_UNIT:?}"
 source .github/scripts/ci-build-and-test.sh
 ci_bazel_prepare 1190
-proof() { python3 "$PROOF_HOME/remainder.py" "$@"; }
+proof() { python3 "$PROOF_HOME/loaded.py" "$@"; }
 run_bazel() {
   local id=$1 status=0
   shift
@@ -23,12 +23,10 @@ record() {
 export TESTED_SHA
 TESTED_SHA=$(proof source-sha)
 proof source
-package=catchup
-if [[ $REMAINDER_UNIT == testnats ]]; then package=testnats; fi
 run_bazel graph query --lockfile_mode=error --output=streamed_jsonproto --noproto:locations \
   --proto:rule_inputs_and_outputs --proto:flatten_selects \
   --proto:output_rule_attrs=srcs,tags,env,env_inherit,args,data,size,timeout,gotags,embed,embedsrcs,shard_count \
-  "//packages/envoy/internal/$package:*"
+  "//packages/envoy/internal/catchup:*"
 proof graph
 run_bazel testlogs info --config=ci bazel-testlogs
 proof testlogs
@@ -39,16 +37,6 @@ metadata=("--build_metadata=COMMIT_SHA=$TESTED_SHA"
 flags=("${common[@]}" --nocache_test_results "${metadata[@]}" --build_tests_only
   --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200
   --nozip_undeclared_test_outputs)
-if [[ $REMAINDER_UNIT == testnats ]]; then
-  status=0
-  run_bazel inventory test "${flags[@]}" \
-    "--build_event_json_file=$PROOF_OUT/runs/inventory/bep.json" \
-    "--execution_log_compact_file=$PROOF_OUT/runs/inventory/exec.binpb.zst" \
-    //packages/envoy/internal/testnats:testnats_natslive_sharded_test_shards_test || status=$?
-  record inventory
-  ((status == 0)) || exit "$status"
-  proof inventory
-fi
 proof targets
 status=0
 run_bazel build build "${common[@]}" "${metadata[@]}" \
@@ -60,10 +48,13 @@ record build
 proof source
 proof budget "$((ci_bazel_deadline - SECONDS))"
 status=0
-run_bazel remainder test "${flags[@]}" \
-  "--build_event_json_file=$PROOF_OUT/runs/remainder/bep.json" \
-  "--execution_log_compact_file=$PROOF_OUT/runs/remainder/exec.binpb.zst" \
-  "--target_pattern_file=$PROOF_OUT/targets.txt" || status=$?
-record remainder
-((status == 0)) || exit "$status"
+run_bazel loaded test "${flags[@]}" \
+  "--build_event_json_file=$PROOF_OUT/runs/loaded/bep.json" \
+  "--execution_log_compact_file=$PROOF_OUT/runs/loaded/exec.binpb.zst" \
+  "--target_pattern_file=$PROOF_OUT/targets.txt" \
+  "--profile=$PROOF_OUT/runs/loaded/profile.gz" \
+  --experimental_collect_pressure_stall_indicators \
+  --experimental_profile_include_target_label || status=$?
+record loaded
 proof source
+exit "$status"
