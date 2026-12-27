@@ -4,3 +4,4 @@ import LeanPlug.Toolchain
 import LeanPlug.Project
 import LeanPlug.Compile
 import LeanPlug.Serve
+import LeanPlug.Captured

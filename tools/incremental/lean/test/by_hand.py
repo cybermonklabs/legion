@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Asks the plug-in by hand, with no engine, what the engine's tests ask of every language, in its Lean form.
+
+    by_hand.py --work DIR --toolchain DIR --plugin PROGRAM --cache DIR [--wrap COMMAND]
+
+It compiles a part of the garden through `run`, then changes files and asks again.
+"""
+
+import argparse
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+
+
+def own(kind, key):
+    return {"own": [kind, key]}
+
+
+class PlugIn:
+    def __init__(self, options, project):
+        env = {"HOME": os.environ["HOME"], "PATH": f"{options.toolchain}/bin:/usr/bin:/bin", "LEAN_SYSROOT": options.toolchain}
+        command = [*options.wrap.split(), options.plugin, options.cache]
+        self.process = subprocess.Popen(command, cwd=project, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.names, self.facts, self.runs = [], [], 0
+        assert "plugin" in self.read()
+
+    def say(self, message):
+        self.process.stdin.write(json.dumps(message) + "\n")
+        self.process.stdin.flush()
+
+    def read(self):
+        line = self.process.stdout.readline()
+        if not line:
+            sys.exit("the plug-in ended")
+        message = json.loads(line)
+        if isinstance(message, dict) and "failed" in message:
+            sys.exit(f"the plug-in failed: {message['failed']}")
+        return message
+
+    def answer(self, *questions, asker=None):
+        self.say({"answer": {"asker": asker, "questions": list(questions), "values": []}})
+        return self.read()["answers"]
+
+    def one(self, question, asker=None):
+        given = self.answer(question, asker=asker)[0]
+        return given["answer"] if isinstance(given, dict) and "answer" in given else given
+
+    def run(self, *units):
+        """What each unit asked, by its name; fails if one fails."""
+        self.say({"run": {"id": self.runs, "units": [{"unit": u, "why": "no_record"} for u in units]}})
+        self.runs += 1
+        asked = {}
+        while "done" not in (message := self.read()):
+            self.names += message.get("names", [])
+            self.facts += message.get("facts", [])
+            if ran := message.get("ran"):
+                if ran["ended"] != "done" or ran["complete"] is not True:
+                    sys.exit(f"{ran['unit']}: {ran.get('word')} {ran.get('complete')}")
+                facts = [self.facts[n] for n in ran["asked"] if isinstance(n, int)]
+                asked[ran["unit"]] = {json.dumps(self.names[q]): a for q, a in facts}
+        return asked
+
+
+failures = []
+
+
+def check(what, holds, seen=""):
+    print(f"{'ok  ' if holds else 'FAIL'} {what}{f': {seen}' if seen else ''}", flush=True)
+    if not holds:
+        failures.append(what)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for name in ("work", "toolchain", "plugin", "cache"):
+        parser.add_argument(f"--{name}", required=True)
+    parser.add_argument("--wrap", default="")
+    options = parser.parse_args()
+    project = pathlib.Path(options.work) / "by-hand"
+    if project.exists():
+        shutil.rmtree(project)
+    shutil.copytree(HERE / "garden", project)
+    lean = PlugIn(options, project)
+
+    units = {u["unit"]: u for u in lean.answer({"units": None})[0]["value"]}
+    sources = {str(p.relative_to(project).with_suffix("")).replace("/", ".") for p in project.rglob("*.lean")}
+    check("each source file is a unit", units.keys() == sources, len(units))
+    check("a unit needs what it imports", units["Garden.Near"]["needs"] == ["Garden.Shed"])
+    check("a module may not be kept before what it needs has a record", lean.one({"may_keep": "Garden.Near"}) is None)
+
+    asked = {}
+    for unit in ("Garden.Basic", "Garden.Tools", "Garden.Shed", "Garden.Near", "Garden.Seeds", "Garden.Count"):
+        asked |= lean.run(unit)
+    check("a module whose imports have records may be kept", lean.one({"may_keep": "Garden.Near"}) is not None)
+
+    differ = 0
+    wrong = 0
+    for unit, facts in asked.items():
+        questions = list(facts)
+        for question, given in zip(questions, lean.answer(*map(json.loads, questions), asker=unit), strict=True):
+            wrong += given["answer"] != facts[question]
+    check("asked again, every question has the answer that the compile saw", wrong == 0, f"{sum(map(len, asked.values()))} answers")
+    both = asked["Garden.Near"].keys() & asked["Garden.Seeds"].keys()
+    two = [q for q in both if asked["Garden.Near"][q] != asked["Garden.Seeds"][q]]
+    for question in two:
+        differ += lean.one(json.loads(question), "Garden.Near") != lean.one(json.loads(question), "Garden.Seeds")
+    check("an answer for one module is not given to another (test 5)", two and differ == len(two), f"{len(two)} of {len(both)} shared questions differ")
+
+    # Test 11: `Garden.Near` looks for `rake` in `Garden.Shed` first and does not find it there
+    nearer = own("resolve", "Garden.Shed.rake @privateConst")
+    check("the compile asked for the nearer name, and it was absent", asked["Garden.Near"].get(json.dumps(nearer)) is False)
+    before = lean.one(nearer), lean.one(own("sees", "Garden.Near")), lean.one(nearer, "Garden.Near")
+    shed = project / "Garden/Shed.lean"
+    shed.write_text(shed.read_text().replace("end Garden.Shed", "def rake (n : Nat) : Nat := n + 100\n\nend Garden.Shed"))
+    lean.run("Garden.Shed")
+    after = lean.one(nearer), lean.one(own("sees", "Garden.Near")), lean.one(nearer, "Garden.Near")
+    check("the module sees the same", before[1] == after[1])
+    check("its answer is another one", before[2] is False and after[2] not in (False, None))
+    check("so an answer for all from before the import was compiled must not be used after it (test 11)", before[0] != after[0])
+
+    # Test 1: an empty module before the others
+    listed = own("modules", "")
+    check("the compile asked for the list of its imports", json.dumps(listed) in asked["Garden.Count"])
+    before = lean.one(listed), lean.one(own("sees", "Garden.Count")), lean.one(listed, "Garden.Count")
+    (project / "Garden/Empty.lean").write_text("/-! Nothing. -/\n")
+    basic = project / "Garden/Basic.lean"
+    basic.write_text("import Garden.Empty\n" + basic.read_text())
+    lean.answer({"units": None})
+    for unit in ("Garden.Empty", "Garden.Basic", "Garden.Tools"):
+        lean.run(unit)
+    after = lean.one(listed), lean.one(own("sees", "Garden.Count")), lean.one(listed, "Garden.Count")
+    check("a new, empty import changes the list", before[2] != after[2])
+    check("the answer for all does not show it, since it holds no list of any module", before[0] == after[0])
+    check("so what the module sees must show it (test 1)", before[1] != after[1])
+
+    lean.process.stdin.close()
+    lean.process.wait()
+    print(f"{len(failures)} failed")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

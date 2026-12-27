@@ -1,4 +1,4 @@
-import LeanPlug
+import LeanPlug.Captured
 
 /-!
 # Records of real builds, decided by the contract's rule
@@ -19,66 +19,6 @@ of the imports), `flags` (it forgets how each is imported), `free=KIND` (the ask
 
 open Lean Lean.ModuleUsage Lake Lake.Usage System
 open LeanPlug
-
-structure Captured where
-  trace : String := ""
-  contrib : String := ""
-  olean : String := ""
-
-def readManifest (path : FilePath) : IO (Std.HashMap Name Captured) := do
-  let mut out : Std.HashMap Name Captured := {}
-  for line in (← IO.FS.readFile path).splitOn "\n" do
-    let [file, _, sha] := line.splitOn "\t" | continue
-    let some i := (file.splitOn "lib/lean/")[1]? | continue
-    let set (ext : String) (f : Captured → Captured) (out : Std.HashMap Name Captured) : Std.HashMap Name Captured :=
-      match i.dropSuffix? ext with
-      | none => out
-      | some stem =>
-        let name := (stem.toString.splitOn "/").foldl Name.str .anonymous
-        out.insert name (f (out.getD name {}))
-    out := set ".qtrace" ({· with trace := sha}) (set ".qcontrib" ({· with contrib := sha}) (set ".olean" ({· with olean := sha}) out))
-  return out
-
-/-- One state of the project: its records and its headers. -/
-structure World where
-  tool : Tool
-  records : Records
-  headers : Std.HashMap Name Header
-
-def loadWorld (tool : Tool) (contribs : FilePath) (tree : Std.HashMap Name Captured) : IO World := do
-  let records ← Records.new tool.memo tool.records
-  let mut headers : Std.HashMap Name Header := {}
-  let mut loaded := #[]
-  for (m, e) in tree do
-    if e.contrib.isEmpty then continue
-    let path := contribs / s!"{e.contrib}.qcontrib"
-    let c ← match ← ((private% Lake.Build.Usage.Decide Lake.Usage.Memo.loadContrib) tool.memo path).run with
-      | .ok c => pure c
-      | .error r => throw <| IO.userError r.render
-    unless c.contrib.module == m do throw <| IO.userError s!"{path} is the record of {c.contrib.module}, not of {m}"
-    let f (part : String) : FilePath := s!"{m}.{part}"
-    let files := if c.contrib.isModule then .module (f "olean") (f "olean.server") (f "olean.private") (f "ir.sig") (f "ir")
-      else .legacy (f "olean")
-    headers := headers.insert m {imports := c.contrib.imports, files, contrib := path}
-    loaded := loaded.push (m, c)
-  let outside := headers.fold (init := ({} : Std.HashSet Name)) fun s _ h =>
-    h.imports.foldl (init := s) fun s i => if headers.contains i.module then s else s.insert i.module
-  tool.addTo records outside.toArray
-  for (m, c) in loaded do records.put m c
-  return {tool, records, headers}
-
-def World.answerer (w : World) (m : Name) (githash : String) : IO Answerer := do
-  let some h := w.headers[m]? | throw <| IO.userError s!"no module {m}"
-  let some held := (← w.records.held.get)[m]? | throw <| IO.userError s!"no record of {m}"
-  let isModule := held.loaded.contrib.isModule
-  let arts ← w.tool.importArts m (UsagePlan.importerLevel isModule) h.imports (w.headers[·]?)
-  let setup : ModuleSetup := {name := m, isModule, importArts := arts, importArtsComplete := true}
-  let source : ContribSource := fun n => do
-    match (← w.records.held.get)[n]? with
-    | some held => return held.loaded
-    | none => w.tool.record arts n
-  let c ← Closure.ofSetup setup source h.imports isModule
-  Answerer.ofClosure c githash w.tool.memo w.tool.exact?
 
 /-- The bytes of a tar's next entry, or `none` at its end; `want` says by its name whether they are needed. -/
 partial def nextEntry (h : IO.FS.Stream) (want : String → Bool) : IO (Option (String × ByteArray)) := do
@@ -145,16 +85,12 @@ def main (args : List String) : IO UInt32 := do
   let ps := plants.foldl (init := ({} : Plants)) fun ps p =>
     if p == "plant=order" then {ps with order := true} else if p == "plant=flags" then {ps with flags := true}
     else if p.startsWith "plant=free=" then {ps with free := (p.drop 11).toString :: ps.free} else ps
-  let root := FilePath.mk toolchain
-  let man ← ofExcept "the toolchain's manifest" <| ← Toolchain.readManifest root
-  let store ← Store.ofDir (FilePath.mk cache / "usage" / "v1") "."
-  let index ← ToolchainIndex.load store.root root (.ok man) store.memo
-  let tool ← Tool.new store.memo root man.exact?
+  let (tool, githash, finish) ← openTool toolchain cache
   let t0 ← nanos
   let trees := (← readManifest before, ← readManifest after)
-  let old ← loadWorld tool contribs trees.1
-  let new ← loadWorld tool contribs trees.2
-  discard <| ToolchainIndex.save store.root index store.memo
+  let old ← World.load tool contribs trees.1
+  let new ← World.load tool contribs trees.2
+  finish
   let t1 ← nanos
   IO.eprintln s!"loaded {old.headers.size} and {new.headers.size} modules in {(t1 - t0) / 1000000} ms"
   let names := (← IO.FS.readFile decided).splitOn "\n" |>.filter (!·.isEmpty)
@@ -167,7 +103,6 @@ def main (args : List String) : IO UInt32 := do
   -- whether a question's asker-free answer changed, found once
   let moved ← Std.Mutex.new ({} : Std.HashMap Question Bool)
   let said ← Std.Mutex.new ({} : Std.HashMap Question (Option Digest × Bool × Nat))
-  let githash := man.githash
   let freeMoved (q : Question) : IO Bool := do
     if let some b := (← moved.atomically (m := BaseIO) get)[q]? then return b
     let b ← if ps.free.contains q.kind.label then pure false

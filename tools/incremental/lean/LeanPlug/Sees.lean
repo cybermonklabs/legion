@@ -38,6 +38,8 @@ that were replaced, so what is read from it counts only where `held` names the s
 structure Records where
   memo : Memo
   held : IO.Ref (Std.HashMap Name Held)
+  /-- Another number after each change of `held`. -/
+  state : IO.Ref Nat
   /-- The names that a project module declares for the kernel and another module does too, the toolchain's included. -/
   twice : IO.Ref (Std.HashSet Name)
   /-- The project modules that run code at start-up. -/
@@ -49,7 +51,7 @@ structure Records where
 
 def Records.new (memo : Memo) (toolchain : IO.Ref (Std.HashSet String)) : BaseIO Records :=
   return {
-    memo, toolchain, held := ← IO.mkRef {}, twice := ← IO.mkRef {}, starts := ← IO.mkRef {}
+    memo, toolchain, held := ← IO.mkRef {}, state := ← IO.mkRef 0, twice := ← IO.mkRef {}, starts := ← IO.mkRef {}
     lock := ← Std.Mutex.new () }
 
 /-- The slot under which the index holds view `v` of a project record for `free`. -/
@@ -97,8 +99,7 @@ def Records.addToolchain (r : Records) (c : Closure) : BaseIO Unit := r.lock.ato
 /-- Module `m` has the record `loaded?` from now on, or none. -/
 def Records.put (r : Records) (m : Name) (loaded? : Option LoadedContrib) : BaseIO Unit := r.lock.atomically (m := BaseIO) do
   let old? := (← r.held.get)[m]?
-  if let (some old, some new) := (old?, loaded?) then
-    if old.loaded.sha256 == new.sha256 then return
+  if old?.map (·.loaded.sha256) == loaded?.map (·.sha256) then return
   match loaded? with
   | none => r.held.modify (·.erase m); r.starts.modify (·.erase m)
   | some loaded =>
@@ -114,6 +115,7 @@ def Records.put (r : Records) (m : Name) (loaded? : Option LoadedContrib) : Base
     r.starts.modify fun s => if loaded.contrib.inits.isEmpty then s.erase m else s.insert m
   for h in [old?.map (·.loaded), loaded?] do
     if let some h := h then r.lookAtNames h.contrib
+  r.state.modify (· + 1)
 
 /-- Rows as one digest, whatever order they come in. -/
 def ofRows (tag : String) (rows : Array (Name × String × Digest × UInt8)) : Digest :=
