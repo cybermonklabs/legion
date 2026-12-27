@@ -208,6 +208,7 @@ describe("one registration", () => {
     });
     const heartbeat = () =>
       registerWithRelay({
+        counts: () => true,
         relay,
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
