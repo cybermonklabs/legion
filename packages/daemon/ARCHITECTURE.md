@@ -3,7 +3,7 @@
 `packages/daemon` is the Go module `github.com/sjawhar/legion/daemon`: the Legion daemon and the `legion` CLI.
 The daemon is Legion's deterministic half: it hears Dispatch and GitHub events through Envoy, decides each issue's phase, supervises the agents, and holds the issue record and the credentials.
 Agents call its API through the Legion integration of their host: Oh My Pi, Claude Code, or Codex.
-Only a Codex implementer's bound parent thread can act on the daemon claim through its Legion tool.
+Only a Codex role's bound parent thread can act on the daemon claim through its Legion tool.
 `docs/site/src/content/docs/legion/concepts.md` describes the workflow as people see it.
 
 ## Shape

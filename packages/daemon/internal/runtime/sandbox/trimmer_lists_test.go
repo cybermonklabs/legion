@@ -152,16 +152,11 @@ func volumePathOptions(backend runtime.Backend) Options {
 	return opts
 }
 
-func backendsRunning(t *testing.T, role claim.Role) []runtime.Backend {
+func backendsRunning(t *testing.T, _ claim.Role) []runtime.Backend {
 	t.Helper()
-	var backends []runtime.Backend
-	for _, backend := range slices.Sorted(maps.Keys(runtime.Backends)) {
-		if runtime.Backends[backend].Runs(role) {
-			backends = append(backends, backend)
-		}
-	}
+	backends := slices.Sorted(maps.Keys(runtime.Backends))
 	if len(backends) == 0 {
-		t.Fatalf("runtime.Backends declares no backend that runs %s, so there is no start environment to read", role)
+		t.Fatal("runtime.Backends declares no backend, so there is no start environment to read")
 	}
 	return backends
 }

@@ -1605,11 +1605,12 @@ What each part is for:
   A rate below 0, a burst below 1 and a value that is not a whole number are
   each refused by name. What the pacing is holding right now is in the state's `wakesWaiting`
   ([Observe](#observe)).
-- **`worker_backends`** (optional) runs a role on Claude Code instead of Oh My Pi:
-  `worker_backends: {implementer: claude}`. Each key is an issue role, each value `omp` (the
-  default) or `claude`. Claude Code runs the phase workers (`planner`, `implementer`, `tester`,
-  `reviewer` and `merger`) under either runtime; the loader refuses `claude` for the architect, naming
-  why, and refuses any other value. The controller always runs on Oh My Pi. A tmux daemon running a
+- **`worker_backends`** (optional) names the program a role runs on instead of Oh My Pi:
+  `worker_backends: {implementer: claude}`. Each key is one of Legion's roles, the controller, or a
+  role an issue's plan defines; each value is `omp` (the default), `claude` or `codex`. Every
+  program runs every role, and a role no entry names runs Oh My Pi. The loader refuses a value that
+  is no program's name, and refuses a role on a program whose own needs the deployment does not
+  meet, naming what is missing. A tmux daemon running a
   Claude Code role resolves `claude` from `LEGION_CLAUDE_PATH` (else `PATH`), the `bun` its MCP
   server runs on from `LEGION_BUN_PATH` (else `PATH`), and a built `packages/claude-envoy` from
   `LEGION_CLAUDE_PLUGIN_DIR`, and refuses to boot without any of them. A Kubernetes daemon
@@ -1618,9 +1619,9 @@ What each part is for:
   Such a role's pod installs the pinned Claude Code at every launch, verifies it against the pin,
   and runs `legion claude-bridge -- claude -p …` with it in place of Oh My Pi; a fetch that fails
   or does not verify fails that launch, and the pod needs to reach the npm registry. Give that
-  role its model route yourself, as you do Oh My Pi's: `ANTHROPIC_API_KEY` through `provider_keys`,
-  and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`. The repository's
-  `docs/deployment.md` ("Phase workers on Claude Code") and `docs/kubernetes/configuration.md` cover the rest.
+  role its model route yourself, as you do Oh My Pi's: the command that prints its key in
+  `claude_api_key_command`, and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`. The repository's
+  `docs/deployment.md` ("A role on Claude Code") and `docs/kubernetes/configuration.md` cover the rest.
 - **`role_config_files`** (optional) gives one role Oh My Pi settings overlays no other role gets,
   for example a model fallback chain for the roles whose output a machine checks:
 
