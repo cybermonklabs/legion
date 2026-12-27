@@ -230,7 +230,6 @@
 ["TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable"]	300
 ["TestARegistrationWithNoBasisAfterOneOnABasisIsItsOwnFact"]	300
 ["TestARelaunchRegistersTheResumedSession"]	300
-["TestARelaunchableCheckerOnAnOlderPluginIsAnsweredByItsMachine"]	300
 ["TestAReleaseRecordsTheBootTokenItsClaimCarries"]	300
 ["TestARepeatOfAnAcceptedBehindCompletionIsAnsweredAsARepeat"]	300
 ["TestAReplayRunsToItsEndWhenItsCallerHangsUp"]	300
@@ -276,7 +275,6 @@
 ["TestAStaleCompletionDoesNotTakeTheNewRunsKey"]	300
 ["TestAStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn"]	300
 ["TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases"]	300
-["TestAStaleRegistrationsRefusalIsFlushedWholeBeforeItsStop"]	300
 ["TestAStalledReleaseNamesOnlyAnArchitectItTold"]	300
 ["TestAStampNumbersTheEntriesInItsOrder"]	300
 ["TestAStampOfAnotherSetOfEntriesIsRefused"]	300
@@ -690,9 +688,6 @@
 ["TestSpawnNamingAPlanTaskSelectsItsClaimAmongSameRole"]	300
 ["TestSpawnOfALaunchedClaimIsRefused"]	300
 ["TestSpawnRefusesARequestItCannotName"]	300
-["TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld"]	300
-["TestStaleClaimIsRefusedOnHandoffComplete"]	300
-["TestStaleClaimIsRefusedOnReadyAndGrantsAndLogsAWarn"]	300
 ["TestStartWaitViewUnmarshalsABareRole"]	300
 ["TestStartedByReleaseIsAFirstPhaseTheReleaseBegan"]	300
 ["TestStateNarrowedRepositoriesGolden"]	300
@@ -759,7 +754,6 @@
 ["TestTheGiveUpRoutesReplayABulkSelectorThroughBothDoors"]	300
 ["TestTheGiveUpRoutesReplayARecordThroughBothDoors"]	300
 ["TestTheGrantFindsItsClaimAmongTenThousandRetiredClaims"]	300
-["TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal"]	300
 ["TestTheImplementersCompletionRecordsEachOpenPullRequestOnItsBranch"]	300
 ["TestTheLaunchedControllersRegistrationCarriesItsRepositorysSkills"]	300
 ["TestTheLaunchsBootTokenReportsTheSameClaimsTurns"]	300
@@ -851,9 +845,6 @@
 ["TestTurnOutcomeRetiredAfterAuthenticationNamesTheRetiredClaim"]	300
 ["TestTwoClaimsOfOneRoleCompleteUnderKeysOfTheirOwn"]	300
 ["TestTwoReviewSubmissionsInOneSecondKeepTheirOwnDecisions"]	300
-["TestUndecodableGrantsBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne"]	300
-["TestUndecodableHandoffCompleteBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne"]	300
-["TestUndecodableReadyBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne"]	300
 ["TestUndecodableRegisterBodyReachesRegistration"]	300
 ["TestUnknownPathIsARefusedRoute"]	300
 ["TestUnrelaunchableDaemonRefusesNoCallForAStaleClaim"]	300
@@ -894,4 +885,3 @@
 ["TestWhyStateIsServedOnTheIssueThatCarriesOne"]	300
 ["TestWithdrawDefectAnswersEachCase"]	300
 ["TestWithoutStartWaitTokensServesEachRoleOnce"]	300
-["TestWrongSecretStillRefusedBeforeAnyStaleCheck"]	300

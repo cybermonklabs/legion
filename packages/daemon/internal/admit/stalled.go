@@ -134,7 +134,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	for _, root := range stopped {
 		roots = append(roots, root.Key)
 	}
-	pending, err := a.store.ControllerNoticesPending(ctx, tx, a.project, record.TreeStalledNotice, roots, "")
+	pending, err := a.store.ControllerNoticesPending(ctx, tx, a.project, record.TreeStalledNotice, roots)
 	if err != nil {
 		return err
 	}

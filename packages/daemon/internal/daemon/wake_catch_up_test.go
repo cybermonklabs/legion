@@ -440,7 +440,7 @@ func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 		t.Fatalf("wake lines = %d, want the one the catch-up wrote: %s", len(lines), logged.String())
 	}
 	want := map[string]any{
-		"level": "INFO", "msg": "supervise: wake ran", "claim": string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect)),
+		"level": "INFO", "msg": "supervise: wake ran", "claim": string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect)), "row": float64(id),
 		"kind": "catch-up", "waited": true, "waitedFor": float64(held), "paced": true,
 		"queue": "other", "turnsWaited": float64(3), "letOutAt": now.UTC().Format(time.RFC3339Nano),
 		"dueAtJoin": wakeOrigin.Add(held).Format(time.RFC3339Nano), "passedBy": float64(0), "leftAhead": float64(0),
@@ -450,6 +450,36 @@ func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 	delete(got, "time")
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("the wake line is %v, want %v", got, want)
+	}
+}
+
+func TestARestoredCatchUpWithNoPacerIsLoggedAsUnpaced(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
+	clock := &waveClock{now: wakeOrigin}
+	var logged bytes.Buffer
+	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
+		notices: &holderPublisher{}, supervisor: sup, project: "legion", now: clock.Now}
+	id := pacedCatchUp(t, pool, records, "LEGION-1", 1, clock.Now().Add(-time.Minute), record.CatchUpHeldAt)
+	pacing := &catchUpPacing{ctx: t.Context(), pool: pool, now: clock.Now, log: quietLogger()}
+	if err := pacing.restore(t.Context(), records, "LEGION"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.RunOnce(t.Context()); err != nil {
+		t.Fatalf("run the restored catch-up with pacing off: %v", err)
+	}
+	lines := wakeLines(t, logged.String())
+	if len(lines) != 1 || lines[0]["row"] != float64(id) || lines[0]["paced"] != false || lines[0]["waited"] != false || lines[0]["rate"] != float64(0) {
+		t.Fatalf("the restored unpaced catch-up's wake lines are %v", lines)
+	}
+	for _, key := range []string{"queue", "turnsWaited", "letOutAt", "dueAtJoin", "waitedFor"} {
+		if _, present := lines[0][key]; present {
+			t.Errorf("an unpaced catch-up names %s: %v", key, lines[0])
+		}
 	}
 }
 
@@ -487,7 +517,7 @@ func TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing(t *testing.T) {
 				t.Fatalf("wake lines = %d, want the one the catch-up wrote: %s", len(lines), logged.String())
 			}
 			want := map[string]any{
-				"level": "INFO", "msg": "supervise: wake ran", "claim": string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect)),
+				"level": "INFO", "msg": "supervise: wake ran", "claim": string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect)), "row": float64(id),
 				"kind": "catch-up", "waited": false, "paced": true,
 				"queue": "other", "turnsWaited": float64(0), "letOutAt": clock.Now().UTC().Format(time.RFC3339Nano),
 				"rate": float64(testWakeRate), "burst": float64(testWakeBurst),
@@ -590,6 +620,9 @@ func TestAReHeldPacedCatchUpWritesItsOneWakeLineWhenItsCopyPublishes(t *testing.
 	}
 	if waitedFor := lines[0]["waitedFor"]; waitedFor != float64(held) {
 		t.Fatalf("the wake line waited for %v, want %v, the wait the reservation gave the row this copies", waitedFor, float64(held))
+	}
+	if row := lines[0]["row"]; row != float64(id) {
+		t.Fatalf("the copy's wake line names row %v, want %d, the row the pacing held, which the copy copies", row, id)
 	}
 	published := publisher.publishes()
 	if len(published) != 2 || !published[1].payload.(record.Notice).PacedAt.IsZero() {
@@ -733,5 +766,85 @@ func TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace(t *testing.T) 
 	if len(rows) != 2 || rows[0].id != ids[0] || rows[1].id != ids[2] ||
 		!rows[0].nextAt.Equal(wakeOrigin.Add(testWakeInterval)) || !rows[1].nextAt.Equal(wakeOrigin.Add(2*testWakeInterval)) {
 		t.Fatalf("restored catch-ups after two turns = %+v; want the first at turn 1, the last at turn 2", rows)
+	}
+}
+
+const restoredCatchUpLine = "wake: restored a held catch-up into the pacing"
+
+func TestARestoreLogsTheRowOfEachHeldCatchUpItRestores(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		pacer func(*waveClock) *wakepace.Pacer
+	}{
+		{"a pacer with a rate", func(clock *waveClock) *wakepace.Pacer {
+			return wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), clock).Pacer
+		}},
+		{"no pacer", func(*waveClock) *wakepace.Pacer { return nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			clock := &waveClock{now: wakeOrigin}
+			logged := &syncBuffer{}
+			pacing := &catchUpPacing{ctx: t.Context(), pool: pool, pacer: tc.pacer(clock), now: clock.Now,
+				log: slog.New(slog.NewJSONHandler(logged, nil))}
+			records := projectRecords{Store: record.NewStore(), project: "LEGION", catchUps: pacing}
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			keys := []string{"LEGION-1", "LEGION-2", "LEGION-3"}
+			var ids []int64
+			heldFrom := map[int64]time.Time{}
+			for i, key := range keys {
+				runningArchitect(t, pool, records, sup, key)
+				from := wakeOrigin.Add(time.Duration(i-len(keys)) * time.Minute)
+				id := pacedCatchUp(t, pool, records, key, 1, from, record.CatchUpHeldAt)
+				ids, heldFrom[id] = append(ids, id), from
+			}
+			runningArchitect(t, pool, records, sup, "LEGION-4")
+			undecodable := pacedCatchUp(t, pool, records, "LEGION-4", 1, wakeOrigin, record.CatchUpHeldAt)
+			if _, err := pool.Exec(t.Context(), `update outbox set payload = payload || '{"field_no_daemon_knows": true}' where id = $1`, undecodable); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := records.DropCatchUps(ctx, tx, keys[1])
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if joined, err := pacing.join(t.Context(), ids[1], keys[1]); err != nil || joined {
+				t.Fatalf("the join of row %d, which a newer catch-up dropped = %t, %v; want no place and no error", ids[1], joined, err)
+			}
+			if err := pacing.restore(t.Context(), records, "LEGION"); err != nil {
+				t.Fatalf("restore with an undecodable held row = %v, want nil: the row's decode is for its heldFrom alone", err)
+			}
+
+			var got []string
+			for line := range strings.Lines(logged.String()) {
+				entry := map[string]any{}
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					t.Fatalf("decode log line %q: %v", line, err)
+				}
+				if entry["msg"] == restoredCatchUpLine {
+					delete(entry, "time")
+					if entry["row"] == float64(undecodable) {
+						if reason, _ := entry["payloadError"].(string); reason == "" {
+							t.Fatalf("the undecodable row's line %v carries no payloadError", entry)
+						}
+						delete(entry, "payloadError")
+					}
+					got = append(got, fmt.Sprint(entry))
+				}
+			}
+			var want []string
+			for _, i := range []int{0, 2} {
+				want = append(want, fmt.Sprint(map[string]any{"level": "INFO", "msg": restoredCatchUpLine, "row": float64(ids[i]),
+					"issue": keys[i], "heldFrom": heldFrom[ids[i]].Format(time.RFC3339Nano)}))
+			}
+			want = append(want, fmt.Sprint(map[string]any{"level": "INFO", "msg": restoredCatchUpLine, "row": float64(undecodable), "issue": "LEGION-4"}))
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("the restore's lines are\n%v\nwant one for each row it restored, in id order, and none for the dropped row:\n%v", got, want)
+			}
+		})
 	}
 }

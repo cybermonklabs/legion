@@ -115,6 +115,7 @@ type Options struct {
 	P0BoundConfigured    *int
 	PodReleases          PodReleaseConfirmer
 	IssuePods            runtime.IssuePodReader
+	grantAuthenticated   func()
 }
 
 type TreeLifecycles interface {
@@ -134,86 +135,87 @@ type AcceptanceJudge interface {
 }
 
 type server struct {
-	state                     StateSource
-	stateTransactions         store.TxPool
-	stateBound                time.Duration
-	consumerLag               func(ctx context.Context) []intake.ConsumerLag
-	giveUps                   GiveUps
-	callerPod                 func(addr netip.Addr) (runtime.CallerPod, bool)
-	supervisor                Supervisor
-	awaitStream               func(ctx context.Context, token claim.Token)
-	streamPoint               func(ctx context.Context) (intake.StreamPoint, error)
-	podUpdateRounds           func() PodUpdateRounds
-	requestPodUpdate          func(ctx context.Context, issue string) (PodUpdateResponse, error)
-	bootTokens                *BootTokens
-	project                   string
-	dispatchProject           string
-	operatorSet               bool
-	operatorHash              [sha256.Size]byte
-	stateTokenSet             bool
-	stateTokenHash            [sha256.Size]byte
-	controller                ControllerStore
-	steps                     []record.DesignStep
-	deployment                plan.Deployment
-	productionCheckRole       *string
-	repositoryRoles           func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
-	controllerRepository      func(ctx context.Context) (ControllerRepository, error)
-	controllerSkills          func() []RepositorySkillFile
-	controllerLaunched        bool
-	controllerRegistered      func(ctx context.Context, c supervise.Claim)
-	pluginRelaunchable        bool
-	noPluginInstall           func(c supervise.Claim) bool
-	backend                   func(role claim.Role) runtime.Backend
-	controllerMu              sync.Mutex
-	tokens                    appauth.Source
-	served                    func(ghrepo.Repository) bool
-	renames                   ghrepo.Renames
-	serving                   func(recorded ghrepo.Repository) ghrepo.Repository
-	repositoryVisibilityRead  RepositoryVisibilityReader
-	githubAPI                 string
-	grants                    *credential.Grants
-	releaser                  store.TreeReleaser
-	trees                     TreeLifecycles
-	experiments               []config.Experiment
-	source                    func(uint64) (uint64, error)
-	now                       func() time.Time
-	pool                      *store.Pool
-	handlers                  []intake.Handler
-	prepare                   func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
-	unread                    func(resolved string) bool
-	await                     func(repo, tree, child, parent string) bool
-	records                   record.Store
-	dispatch                  dispatch.Client
-	taskTaker                 TaskTaker
-	claimReady                func(c supervise.Claim)
-	claimRegistered           func(c supervise.Claim)
-	handoffCompleted          func(issue, task string)
-	confirmReportedMerge      func(context.Context, record.PullRequest, string, string) (bool, error)
-	workingCopyArg            func(issue record.Issue, branch string) string
-	promptAgents              []string
-	capabilityReported        func(ctx context.Context, c supervise.Claim, report capabilities.Report)
-	roleHoldersChanged        func(ctx context.Context, c supervise.Claim) error
-	claimActivity             ClaimActivityStore
-	gateRead                  func(ctx context.Context, issue string)
-	statusWriteRead           func(ctx context.Context, route, issue string)
-	acceptance                AcceptanceJudge
-	claimTasks                ClaimTaskReader
-	completions               workflowcore.CompletionRunner
-	reportCompletion          completionWork
-	issueLocks                *issuelock.Locks
-	reviewSubmissions         issuelock.Locks
-	pause                     PauseService
-	p0BoundConfigured         *int
-	podReleases               PodReleaseConfirmer
-	issuePods                 runtime.IssuePodReader
-	readiness                 func() bool
-	stopping                  context.Context
-	drained                   context.Context
-	decisions                 *RouteDecisions
-	releaseHolds              func() bool
-	projectRelease            ProjectRelease
-	log                       *slog.Logger
-	otherViews                otherViewWarnings
+	state                    StateSource
+	stateTransactions        store.TxPool
+	stateBound               time.Duration
+	consumerLag              func(ctx context.Context) []intake.ConsumerLag
+	giveUps                  GiveUps
+	callerPod                func(addr netip.Addr) (runtime.CallerPod, bool)
+	supervisor               Supervisor
+	awaitStream              func(ctx context.Context, token claim.Token)
+	streamPoint              func(ctx context.Context) (intake.StreamPoint, error)
+	podUpdateRounds          func() PodUpdateRounds
+	requestPodUpdate         func(ctx context.Context, issue string) (PodUpdateResponse, error)
+	bootTokens               *BootTokens
+	project                  string
+	dispatchProject          string
+	operatorSet              bool
+	operatorHash             [sha256.Size]byte
+	stateTokenSet            bool
+	stateTokenHash           [sha256.Size]byte
+	controller               ControllerStore
+	steps                    []record.DesignStep
+	deployment               plan.Deployment
+	productionCheckRole      *string
+	repositoryRoles          func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
+	controllerRepository     func(ctx context.Context) (ControllerRepository, error)
+	controllerSkills         func() []RepositorySkillFile
+	controllerLaunched       bool
+	controllerRegistered     func(ctx context.Context, c supervise.Claim)
+	pluginRelaunchable       bool
+	noPluginInstall          func(c supervise.Claim) bool
+	grantAuthenticated       func()
+	backend                  func(role claim.Role) runtime.Backend
+	controllerMu             sync.Mutex
+	tokens                   appauth.Source
+	served                   func(ghrepo.Repository) bool
+	renames                  ghrepo.Renames
+	serving                  func(recorded ghrepo.Repository) ghrepo.Repository
+	repositoryVisibilityRead RepositoryVisibilityReader
+	githubAPI                string
+	grants                   *credential.Grants
+	releaser                 store.TreeReleaser
+	trees                    TreeLifecycles
+	experiments              []config.Experiment
+	source                   func(uint64) (uint64, error)
+	now                      func() time.Time
+	pool                     *store.Pool
+	handlers                 []intake.Handler
+	prepare                  func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
+	unread                   func(resolved string) bool
+	await                    func(repo, tree, child, parent string) bool
+	records                  record.Store
+	dispatch                 dispatch.Client
+	taskTaker                TaskTaker
+	claimReady               func(c supervise.Claim)
+	claimRegistered          func(c supervise.Claim)
+	handoffCompleted         func(issue, task string)
+	confirmReportedMerge     func(context.Context, record.PullRequest, string, string) (bool, error)
+	workingCopyArg           func(issue record.Issue, branch string) string
+	promptAgents             []string
+	capabilityReported       func(ctx context.Context, c supervise.Claim, report capabilities.Report)
+	roleHoldersChanged       func(ctx context.Context, c supervise.Claim) error
+	claimActivity            ClaimActivityStore
+	gateRead                 func(ctx context.Context, issue string)
+	statusWriteRead          func(ctx context.Context, route, issue string)
+	acceptance               AcceptanceJudge
+	claimTasks               ClaimTaskReader
+	completions              workflowcore.CompletionRunner
+	reportCompletion         completionWork
+	issueLocks               *issuelock.Locks
+	reviewSubmissions        issuelock.Locks
+	pause                    PauseService
+	p0BoundConfigured        *int
+	podReleases              PodReleaseConfirmer
+	issuePods                runtime.IssuePodReader
+	readiness                func() bool
+	stopping                 context.Context
+	drained                  context.Context
+	decisions                *RouteDecisions
+	releaseHolds             func() bool
+	projectRelease           ProjectRelease
+	log                      *slog.Logger
+	otherViews               otherViewWarnings
 }
 
 func NewServer(bind string, port int, opts Options) *http.Server {
@@ -265,6 +267,7 @@ func newServer(opts Options) *server {
 		controllerRegistered:     opts.ControllerRegistered,
 		pluginRelaunchable:       opts.PluginRelaunchable,
 		noPluginInstall:          opts.NoPluginInstall,
+		grantAuthenticated:       opts.grantAuthenticated,
 		backend:                  opts.Backend,
 		tokens:                   opts.Tokens,
 		served:                   served,

@@ -195,6 +195,13 @@ func populatedState(t *testing.T) State {
 	return composedFixture(t, apifixture.Path("state.json"))
 }
 
+func populatedStateToRefresh(t *testing.T) State {
+	t.Helper()
+	state := populatedState(t)
+	state.ClaimsToRefresh = 1
+	return state
+}
+
 func pausedState(t *testing.T) State {
 	t.Helper()
 	return composedFixture(t, apifixture.Path("state-paused.json"))

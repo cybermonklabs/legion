@@ -194,11 +194,12 @@ func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held := s.current.PodReplacement
+	row := s.current
 	c.PodReplacement = supervise.PodReplacementHold{}
-	if held.Matches(c.Locator) {
-		c.PodReplacement = held
+	if row.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement = row.PodReplacement
 	}
+	c.MessageMarkAt = supervisetest.WrittenMark(row, row.Token == c.Token, c)
 	s.currentHash = c.BootTokenHash
 	s.current = c
 	return c.Over, nil
@@ -209,8 +210,13 @@ func (s *relaunchingStore) ReleaseHolds(ctx context.Context, c supervise.Claim, 
 }
 
 func (s *relaunchingStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	_, err := s.PutClaim(ctx, c)
-	return c, err
+	if _, err := s.PutClaim(ctx, c); err != nil {
+		return supervise.Claim{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c.MessageMarkAt = s.current.MessageMarkAt
+	return c, nil
 }
 
 func (s *relaunchingStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
@@ -411,7 +417,6 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 			Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 			Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 			PluginContract: api.DaemonAPIVersion(),
-			RefreshGate:    supervise.NewRefreshGate(0),
 		}
 		if launches != nil {
 			sup.deps.Runtime = launches
@@ -490,7 +495,6 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 				Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 				PluginContract: api.DaemonAPIVersion(),
 				Secrets:        enroller,
-				RefreshGate:    supervise.NewRefreshGate(0),
 			}
 			t.Cleanup(sup.stop)
 			enrollment := supervise.Enrollment{ID: "enr-" + string(state), Incarnation: "pod-" + string(state)}
@@ -529,7 +533,7 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 				t.Errorf("logged %q, want the repair named with the state it was stored in", got)
 			}
 
-			s := &supervision{log: quietLogger(), supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}
+			s := &supervision{log: quietLogger(), supervisor: sup}
 			if refused := s.launchUnfinished(context.Background(), waitingLaunches(unfinished)); len(refused) != 0 {
 				t.Fatalf("the relaunch refused %v", refused)
 			}

@@ -65,7 +65,7 @@ func TestARetainedFirstMessageWaitsForTheAffectedIssueRead(t *testing.T) {
 
 func TestARetainedFirstMessageReleasesTheNextRoleRowAfterTheIssueRead(t *testing.T) {
 	t.Parallel()
-	for _, age := range []time.Duration{0, firstMessageKeepBound + time.Minute} {
+	for _, age := range []time.Duration{0, 3*time.Hour + 6*time.Minute} {
 		t.Run(age.String(), func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()

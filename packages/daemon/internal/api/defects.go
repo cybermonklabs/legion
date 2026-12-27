@@ -52,7 +52,7 @@ func defectCheckInvalid(check string) string {
 
 func (s *server) reportDefect(w http.ResponseWriter, r *http.Request) {
 	var req DefectReportRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
 		return
 	}
 	if !claim.IsIssueKey(req.Issue) {
@@ -104,7 +104,7 @@ func (s *server) reportDefect(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) withdrawDefect(w http.ResponseWriter, r *http.Request) {
 	var req DefectWithdrawRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) ||
+	if !s.readBody(w, r, &req, nil) ||
 		!s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"defect", req.Defect}) {
 		return
 	}

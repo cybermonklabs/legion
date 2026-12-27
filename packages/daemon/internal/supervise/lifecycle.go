@@ -46,11 +46,12 @@ const (
 )
 
 type StartWork struct {
-	Phase      phase.Phase
-	Generation uint64
-	PlanTask   string
-	Agent      plan.AgentID
-	Obligation StartObligation
+	Phase             phase.Phase
+	Generation        uint64
+	PlanTask          string
+	Agent             plan.AgentID
+	Obligation        StartObligation
+	MinPluginContract int
 }
 
 func (start StartWork) kept() StartWork {
@@ -118,6 +119,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 		return m.writeFailed("AdmitClaim", err)
 	}
 	m.confirmWork(c.WorkAdvance)
+	m.claim.MessageMarkAt = bound.MessageMarkAt
 	m.rowState, m.claim.Over = bound.State, bound.Over
 	m.settleOwedWrite(ctx, "AdmitClaim")
 	m.recorded(ctx, nil)
@@ -155,7 +157,7 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, req
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
 		"request", request, "state", found, "writesWaitUntil", until)
-	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
+	m.relaunchLater(until.Sub(m.deps.Clock.Now()), func(ctx context.Context) error {
 		m.claim.State = found
 		switch err := m.startHolds(ctx, start); {
 		case errors.Is(err, ErrStartLeft):
@@ -172,28 +174,32 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, req
 	})
 }
 
+func treeRefusal(err error) bool {
+	return errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrEpochStale) ||
+		errors.Is(err, treelifecycle.ErrLifecycleClosed) || errors.Is(err, treelifecycle.ErrLifecycleAbsent)
+}
+
 func (m *Machine) checkLaunch(ctx context.Context) error {
 	return m.deps.Store.CheckLaunch(ctx, m.claim)
 }
 
-func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
+func (m *Machine) relaunchRefused(ctx context.Context, relaunch func(context.Context) error, err error) error {
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
-		if (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrEpochStale) ||
-			errors.Is(err, treelifecycle.ErrLifecycleClosed) || errors.Is(err, treelifecycle.ErrLifecycleAbsent)) && m.spendStart() {
+		if treeRefusal(err) && m.spendStart() {
 			return errors.Join(err, m.persistSpentStart(ctx))
 		}
 		return err
 	}
-	if errors.Is(err, treelifecycle.ErrCleanupReserved) {
-		m.log.Warn("supervise: the tree's cleanup is reserved and the retired process is stopped; ending the claim's session for the tree's close", "error", err)
+	if treeRefusal(err) {
+		m.log.Warn("supervise: the tree's lifecycle refuses the relaunch of a claim whose process is let go; ending the claim's session", "error", err)
 		return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
 	}
 	if !wait.OnlyRoutine(err) {
 		m.launchCheckWaiting = false
 		m.log.Warn(relaunchRefusedLine, "error", err)
-		return m.retryLaunchAtProbe(ctx, kind, relaunch, err)
+		return m.retryLaunchAtProbe(ctx, relaunch, err)
 	}
-	m.relaunchLater(m.deps.Timeouts.Probe, kind, m.retryHolding(m.pluginRelaunch, relaunch))
+	m.relaunchLater(m.deps.Timeouts.Probe, m.retryHolding(m.pluginRelaunch, relaunch))
 	level := slog.LevelDebug
 	if !m.launchCheckWaiting {
 		level = slog.LevelInfo
@@ -203,8 +209,8 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 	return m.persist(ctx)
 }
 
-func (m *Machine) retryLaunchAtProbe(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
-	m.relaunchLater(m.deps.Timeouts.Probe, kind, m.retryHolding(m.pluginRelaunch, relaunch))
+func (m *Machine) retryLaunchAtProbe(ctx context.Context, relaunch func(context.Context) error, err error) error {
+	m.relaunchLater(m.deps.Timeouts.Probe, m.retryHolding(m.pluginRelaunch, relaunch))
 	return errors.Join(err, m.persist(ctx))
 }
 
@@ -240,21 +246,19 @@ func (m *Machine) watchAgain() {
 
 type waitingRelaunch struct {
 	retry  func(context.Context) error
-	kind   WakeKind
 	until  time.Time
 	report ReportWait
 }
 
-func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func(context.Context) error) {
+func (m *Machine) relaunchLater(wait time.Duration, relaunch func(context.Context) error) {
 	m.claim.State = StateLaunching
-	m.relaunch = &waitingRelaunch{retry: relaunch, kind: kind}
+	m.relaunch = &waitingRelaunch{retry: relaunch}
 	m.arm(TimerRelaunch, wait, "")
 }
 
 func (m *Machine) waitForReport(ctx context.Context, report ReportWait, again func(context.Context) error) error {
 	m.disarm(TimerRelaunch)
-	m.relaunch = &waitingRelaunch{report: report, kind: m.pluginRelaunch.waitsUnder(),
-		retry: m.retryHolding(m.pluginRelaunch, again)}
+	m.relaunch = &waitingRelaunch{report: report, retry: m.retryHolding(m.pluginRelaunch, again)}
 	if m.claim.Locator == nil && m.claim.State != StateLaunching {
 		m.claim.State = StateLaunching
 		return m.persist(ctx)
