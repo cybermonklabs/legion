@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -16,6 +18,43 @@ import (
 )
 
 const loadTestSeriesPrefix = "envoy_dispatch_"
+
+var plantedIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$`)
+
+func testRouteHooks(env settingValues, testHooksEnabled bool, problems *settingProblems) api.TestRouteHooks {
+	var hooks api.TestRouteHooks
+	read := func(name string) (route, value string, ok bool) {
+		raw := strings.TrimSpace(env.get(name))
+		if raw == "" {
+			return "", "", false
+		}
+		if !testHooksEnabled {
+			problems.invalid(name, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name))
+			return "", "", false
+		}
+		route, value, err := api.ParseTestRouteHook(raw)
+		if err != nil {
+			problems.invalid(name, fmt.Errorf("%s: %w", name, err))
+			return "", "", false
+		}
+		return route, value, true
+	}
+	if route, value, ok := read("DISPATCH_TEST_ROUTE_DELAY"); ok {
+		if delay, err := time.ParseDuration(value); err != nil || delay <= 0 {
+			problems.invalid("DISPATCH_TEST_ROUTE_DELAY", fmt.Errorf("DISPATCH_TEST_ROUTE_DELAY: %q is not a positive Go duration", value))
+		} else {
+			hooks.DelayRoute, hooks.Delay = route, delay
+		}
+	}
+	if route, value, ok := read("DISPATCH_TEST_PLANT_ITEM"); ok {
+		if !plantedIssueKey.MatchString(value) {
+			problems.invalid("DISPATCH_TEST_PLANT_ITEM", fmt.Errorf("DISPATCH_TEST_PLANT_ITEM: %q is not an issue key", value))
+		} else {
+			hooks.PlantRoute, hooks.PlantIssue = route, value
+		}
+	}
+	return hooks
+}
 
 func finalMetricsLog(env settingValues) (bool, error) {
 	switch raw := strings.TrimSpace(env.get("DISPATCH_FINAL_METRICS_LOG")); raw {

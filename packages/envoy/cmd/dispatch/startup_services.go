@@ -302,6 +302,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SearchAddedIssues = boot.SearchAddedIssues
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
+	built.TestRouteHooks = boot.TestRouteHooks
 	built.SafeDeleteHooks = boot.SafeDeleteHooks
 	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
 	built.RouteRosterTTL = boot.RouteRosterTTL

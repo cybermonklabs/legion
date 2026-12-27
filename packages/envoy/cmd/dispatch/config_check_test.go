@@ -225,6 +225,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_DEV_EMBEDDER":                      {"invalid-secret", nil},
 	"DISPATCH_TEST_CUTOVER_HOLD_DIR":             {"invalid-secret", nil},
 	"DISPATCH_TEST_SETTLE_DELAY":                 {"invalid-secret", nil},
+	"DISPATCH_TEST_ROUTE_DELAY":                  {"invalid-secret", nil},
+	"DISPATCH_TEST_PLANT_ITEM":                   {"invalid-secret", nil},
 	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD":     {"invalid-secret", nil},
 	"DISPATCH_TEST_STREAM_KEEP_PERIOD":           {"invalid-secret", nil},
 	"DISPATCH_TEST_MARK_WAIT":                    {"invalid-secret", nil},
