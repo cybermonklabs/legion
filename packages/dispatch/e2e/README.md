@@ -788,8 +788,11 @@ Both comparison builds use these same settings.
 The observer captures each request's native initiator ancestry immediately, including inline `parent` links and `parentId` links resolved with `Debugger.getStackTrace`.
 Each retained segment includes Chrome's generated frames, its link type and any native parent ID, including its debugger namespace.
 Mapped frames retain their segment depth.
-Source-mapped synchronous or native async ancestor frames identify the review's exact invalidation callsite only after the browser's script bytes match the built chunk.
-A Promise scheduling label alone proves no callsite.
+`DISPATCH_E2E_SERVER_WEB_DIST` and `DISPATCH_E2E_SERVER_WEB_SRC`, both absolute paths, name the web build the server serves and the `web/src` it was built from.
+The clock reads the chunks, source maps and source lines of that build, or this tree's where neither is set, and refuses one without the other: a comparison sets both for each build that is not this tree's.
+A stack frame counts only after the browser's script bytes match the served build's chunk.
+A read belongs to the review only where those frames run from `ApprovalChip.tsx`'s invalidation through the query client's awaited `query.fetch` to the API client's `fetch`, at the lines of the served build's sources.
+A refetch that follows another, a read a timer starts and a Promise's scheduling label alone prove no such path, so each leaves the intervals unproved.
 A missing parent, failed lookup, conflicting links, cycle or reached capture limit leaves the intervals unproved, even if an earlier frame matches.
 Network completion uses `loadingFinished` mapped through `Request.timing().startTime` after `requestfinished` confirms the complete response body.
 Visible boundaries use the document's clock.

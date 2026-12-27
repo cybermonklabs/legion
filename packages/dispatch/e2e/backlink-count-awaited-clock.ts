@@ -120,8 +120,6 @@ export interface NativeClockTrace {
       readonly sha256: string;
       readonly callLine: number;
       readonly fetchLine: number;
-      readonly followUpLine: number;
-      readonly recurseLine: number;
       readonly transport: {
         readonly file: string;
         readonly sha256: string;
@@ -286,8 +284,25 @@ function originalFrame(
   return { column: null, line: null, source: null };
 }
 
+/**
+ * The web build the page is served and the web/src it was built from. A server that serves another
+ * build names both, since the lines of one build's sources prove nothing of another's stack.
+ */
+export function servedWebBuild(env: Readonly<Record<string, string | undefined>> = process.env): {
+  readonly dist: string;
+  readonly sourceRoot: string;
+} {
+  const { DISPATCH_E2E_SERVER_WEB_DIST: dist, DISPATCH_E2E_SERVER_WEB_SRC: sourceRoot } = env;
+  if (dist && sourceRoot) return { dist, sourceRoot };
+  if (dist || sourceRoot)
+    throw new Error(
+      "DISPATCH_E2E_SERVER_WEB_DIST and DISPATCH_E2E_SERVER_WEB_SRC name one web build: set both or neither"
+    );
+  return { dist: webDistOf("a"), sourceRoot: LOCAL_SOURCE_ROOT };
+}
+
 export function requestChangesSource(
-  sourceRoot: string = LOCAL_SOURCE_ROOT
+  sourceRoot: string
 ): Pick<NativeClockTrace, "source" | "problems"> {
   if (!isAbsolute(sourceRoot))
     throw new Error("The Request changes source root must be an absolute web/src directory");
@@ -333,8 +348,6 @@ export function requestChangesSource(
           refetchLines,
           "const fetched = query.fetch(undefined, { ...options, cancelRefetch: false });"
         ),
-        followUpLine: uniqueLine(refetchLines, ".then(() => {"),
-        recurseLine: uniqueLine(refetchLines, "return this.#refetch(query, options);"),
         transport: {
           file: API_CLIENT_SOURCE,
           sha256: createHash("sha256").update(transportBytes).digest("hex"),
@@ -349,11 +362,8 @@ export function requestChangesSource(
 }
 
 /** Uses Request.timing() after requestfinished, never callback arrival or response headers. */
-export function requestChangesClock(
-  page: Page,
-  reviewed: ReviewedDocument,
-  sourceRoot: string = LOCAL_SOURCE_ROOT
-): PageClock {
+export function requestChangesClock(page: Page, reviewed: ReviewedDocument): PageClock {
+  const { dist, sourceRoot } = servedWebBuild();
   const requests = new Map<
     Request,
     { readonly id: number; finished: boolean; failed: string | null }
@@ -581,7 +591,6 @@ export function requestChangesClock(
                 }
                 const served = await response.body();
                 const name = basename(new URL(frame.url).pathname);
-                const dist = webDistOf("a");
                 const built = readFileSync(join(dist, "assets", name));
                 if (!served.equals(built))
                   throw new Error(
@@ -829,21 +838,8 @@ function awaitedRefetchProblem(
   const fetch = frames.findIndex((frame) => at(frame, refetch.file, refetch.fetchLine));
   if (fetch < 0) return "No byte-verified query.fetch call proves the awaited refetch path";
   const caller = frames.slice(fetch + 1).find((frame) => frame.source === refetch.file);
-  if (caller !== undefined && at(caller, refetch.file, refetch.recurseLine)) {
-    if (frames.some((frame) => at(frame, source.file, source.callLine)))
-      return "The follow-up and invalidation share an unproved awaited refetch path";
-    depth += 1;
-    frames = native.stack.filter((frame) => frame.ancestryDepth === depth);
-    if (
-      segments[depth]?.description !== "Promise.then" ||
-      frames[0] === undefined ||
-      !at(frames[0], refetch.file, refetch.followUpLine)
-    )
-      return "The native follow-up reaction does not prove the awaited refetch path";
-    return "The native follow-up has an awaited refetch path, but cannot prove that the invalidation adopted it rather than taking the paused-query branch";
-  } else if (caller === undefined || !at(caller, refetch.file, refetch.callLine)) {
+  if (caller === undefined || !at(caller, refetch.file, refetch.callLine))
     return "The query.fetch caller does not prove the awaited refetch path";
-  }
   const call = frames.findIndex((frame) => at(frame, refetch.file, refetch.callLine));
   const invalidation = frames.findIndex((frame) => at(frame, source.file, source.callLine));
   if (call < 0 || invalidation <= call || callsite.ancestryDepth !== depth)
@@ -908,16 +904,10 @@ export function requestChangesTimes(
   const { refetch } = trace.source;
   if (
     refetch === undefined ||
-    ![
-      refetch.callLine,
-      refetch.fetchLine,
-      refetch.followUpLine,
-      refetch.recurseLine,
-      refetch.transport?.fetchLine,
-    ].every((line) => typeof line === "number" && Number.isSafeInteger(line) && line > 0) ||
-    refetch.callLine >= refetch.fetchLine ||
-    refetch.fetchLine >= refetch.followUpLine ||
-    refetch.followUpLine >= refetch.recurseLine
+    ![refetch.callLine, refetch.fetchLine, refetch.transport?.fetchLine].every(
+      (line) => typeof line === "number" && Number.isSafeInteger(line) && line > 0
+    ) ||
+    refetch.callLine >= refetch.fetchLine
   )
     return invalidReads(
       "The byte-verified awaited refetch source coordinates are absent or invalid"

@@ -12,8 +12,10 @@ import {
   nativeRequestIdentity,
   requestChangesSource,
   requestChangesTimes,
+  servedWebBuild,
 } from "./backlink-count-awaited-clock";
 import { type ChromeStackTrace, nativeInitiatorStack } from "./backlink-count-native-stack";
+import { webDistOf } from "./harness-processes";
 
 const origin = 1_800_000_000_000;
 const reviewed = { id: "document-1", issue_key: "CORE-1", project: "CORE" };
@@ -160,8 +162,6 @@ function fixture(): NativeClockTrace {
         sha256: "refetch-source-digest",
         callLine: 186,
         fetchLine: 198,
-        followUpLine: 211,
-        recurseLine: 225,
         transport: {
           file: "packages/dispatch/web/src/api/client.ts",
           sha256: "transport-source-digest",
@@ -191,8 +191,6 @@ describe("Request changes source selection", () => {
     const refetch = [
       "const ended = this.#refetch(query, options);",
       "const fetched = query.fetch(undefined, { ...options, cancelRefetch: false });",
-      ".then(() => {",
-      "return this.#refetch(query, options);",
     ].join("\n");
     const transport = "\n\n(...args) => Promise.resolve().then(() => fetch(...args)),";
     writeFileSync(join(sources, "features/doc/ApprovalChip.tsx"), approval);
@@ -207,8 +205,6 @@ describe("Request changes source selection", () => {
       sha256: createHash("sha256").update(refetch).digest("hex"),
       callLine: 1,
       fetchLine: 2,
-      followUpLine: 3,
-      recurseLine: 4,
       transport: {
         file: "packages/dispatch/web/src/api/client.ts",
         sha256: createHash("sha256").update(transport).digest("hex"),
@@ -223,6 +219,22 @@ describe("Request changes source selection", () => {
 
   test.each(["", "relative/web/src"])("refuses the non-absolute source root %j", (root) => {
     expect(() => requestChangesSource(root)).toThrow("absolute web/src directory");
+  });
+
+  test("takes the served build and its sources together, or this tree's of both", () => {
+    const served = {
+      DISPATCH_E2E_SERVER_WEB_DIST: "/base/packages/dispatch/web/dist",
+      DISPATCH_E2E_SERVER_WEB_SRC: "/base/packages/dispatch/web/src",
+    };
+    expect(servedWebBuild(served)).toEqual({
+      dist: served.DISPATCH_E2E_SERVER_WEB_DIST,
+      sourceRoot: served.DISPATCH_E2E_SERVER_WEB_SRC,
+    });
+    const own = servedWebBuild({});
+    expect(own.dist).toBe(webDistOf("a"));
+    expect(requestChangesSource(own.sourceRoot).problems).toEqual([]);
+    for (const name of Object.keys(served) as (keyof typeof served)[])
+      expect(() => servedWebBuild({ [name]: served[name] })).toThrow("set both or neither");
   });
 });
 
@@ -472,6 +484,7 @@ describe("native cross-session request identity", () => {
 });
 
 describe("native async initiator ancestry", () => {
+  const builds = temporaryDirectory("request-changes-builds");
   const client = {
     columnNumber: 50,
     functionName: "",
@@ -759,7 +772,7 @@ describe("native async initiator ancestry", () => {
     expect(trace.attributed).toEqual([2]);
   });
 
-  test("refuses a source-proved follow-up whose paused-branch adoption is unobservable", async () => {
+  test("refuses a refetch that follows another, whose adoption is unobservable", async () => {
     const trace = await withAncestry({
       callFrames: [client],
       parent: {
@@ -774,8 +787,52 @@ describe("native async initiator ancestry", () => {
     const times = measure(trace);
     expect(times.limits.read_sent_ms).toBeNull();
     expect(times.limits.drawn_after_read_ms).toBeNull();
-    expect(times.missing.read_sent_ms).toContain("paused");
+    expect(times.missing.read_sent_ms).toContain("query.fetch caller");
     expect(trace.attributed).toEqual([]);
+  });
+
+  test("reads a page by the sources of the build it was served, and by no other build's", async () => {
+    const at = (line: number, ...statements: string[]) =>
+      [...Array.from({ length: line - 1 }, () => ""), ...statements].join("\n");
+    const sourceTree = (root: string, transportLine: number) => {
+      mkdirSync(join(root, "features/doc"), { recursive: true });
+      mkdirSync(join(root, "api"), { recursive: true });
+      writeFileSync(
+        join(root, "features/doc/ApprovalChip.tsx"),
+        at(469, "    onSuccess: () =>", at(7, "      queryClient.invalidateQueries({ queryKey })"))
+      );
+      writeFileSync(
+        join(root, "api/query-client.ts"),
+        at(
+          186,
+          "const ended = this.#refetch(query, options);",
+          at(12, "const fetched = query.fetch(undefined, { ...options, cancelRefetch: false });")
+        )
+      );
+      writeFileSync(
+        join(root, "api/client.ts"),
+        at(transportLine, "(...args) => Promise.resolve().then(() => fetch(...args)),")
+      );
+      return requestChangesSource(root).source;
+    };
+    const main = sourceTree(join(builds, "main"), 2507);
+    const head = sourceTree(join(builds, "head"), 2525);
+    const mainClient = { ...client, lineNumber: 2506 };
+    const page = await withAncestry({
+      callFrames: [mainClient],
+      parent: {
+        callFrames: [mainClient, queryFetch, refetchCall, approval],
+        description: "Promise.then",
+      },
+    });
+    expect(measure({ ...page, source: main }).limits).toEqual({
+      drawn_after_read_ms: 20,
+      read_sent_ms: 10,
+      sign_ms: 16,
+    });
+    expect(measure({ ...page, source: head }).missing.read_sent_ms).toContain(
+      "awaited refetch path"
+    );
   });
 
   test("refuses a Promise-only fork whose older ancestry contains the awaited fetch", async () => {
