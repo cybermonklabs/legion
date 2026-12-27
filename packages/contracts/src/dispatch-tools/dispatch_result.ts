@@ -30,7 +30,7 @@ export const dispatch_result = {
     "The check owner's issue receives the event and lists the result. " +
     "If either issue is closed, only after_merge and default_branch checks accept new results. " +
     "A pass cannot report failed, skipped or excluded cases. " +
-    "For a before_merge pass from a run, give --negative-control. Dispatch returns 400 NEGATIVE_CONTROL_REQUIRED if it is missing, empty or only whitespace. " +
+    "For a pass from a run of a check of any when, give --negative-control. Dispatch returns 400 NEGATIVE_CONTROL_REQUIRED if it is missing, empty or only whitespace. A fail can omit it. " +
     "Use the check's canonical reference if CHECK_AMBIGUOUS lists more than one document. " +
     "A versioned reference (…#b-<id>@v<N>) returns 400 UNKNOWN_CHECK if that version does not contain the check's current words. " +
     "If the words match but the block index still cannot confirm them after one retry, Dispatch returns 409 BLOCK_INDEX_OWED and records nothing. " +
@@ -114,9 +114,9 @@ export const dispatch_result = {
     negative_control: z
       .string()
       .describe(
-        "Required for a before_merge pass from a run. Omit it when using carried_from. Say how you broke the behavior and saw the check fail. " +
-          "Remove the property the check proves or use an input the rule must reject. Missing or invalid input alone is not enough. " +
-          "A fail, after_merge pass or default_branch pass can omit it."
+        "Required with issue for every pass from a run, whatever the check's when. A fail can omit it. " +
+          "Omit it with project, and with carried_from, which copies the source pass's control. Say how you broke the behavior and saw the check fail. " +
+          "Remove the property the check proves or use an input the rule must reject. Missing or invalid input alone is not enough."
       )
       .optional(),
     failed: z
