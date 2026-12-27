@@ -171,7 +171,7 @@ func seedVersions(ctx context.Context, tx pgx.Tx, documents []SeededDocument) er
 	for _, document := range documents {
 		for number := 1; number <= SeededVersions; number++ {
 			row, err := versions.HeadForm.CopyRow(uuid.NewString(), document.ID, number,
-				fmt.Sprintf("Version %d of %s", number, slugOf[document.ID]), `[{"kind":"user","id":"alice"}]`, false, at, seededSchemaVersion)
+				fmt.Sprintf("Version %d of %s", number, slugOf[document.ID]), `[{"kind":"user","id":"alice"}]`, false, at, seededSchemaVersion, map[string]int{})
 			if err != nil {
 				return err
 			}

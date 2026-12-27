@@ -76,6 +76,10 @@ def _deb_package_impl(rctx):
         "package(default_visibility = [\"//visibility:public\"])",
         "filegroup(name = \"files\", srcs = [\"host-runtime.json\"] + glob([\"bin/**\", \"root/**\"], exclude_directories = 1))",
     ]
+    for path in rctx.attr.static_executables:
+        if not rctx.path("root/" + path).exists:
+            fail("deb_package: no %s in %s" % (path, rctx.attr.lock))
+        build.append("exports_files([%s])" % json.encode("root/" + path))
     for name, path in rctx.attr.executables.items():
         if not rctx.path("root/" + path).exists:
             fail("deb_package: no %s in %s" % (path, rctx.attr.lock))
@@ -88,6 +92,7 @@ deb_package = repository_rule(
     attrs = {
         "executables": attr.string_dict(mandatory = True),
         "lock": attr.label(mandatory = True, allow_single_file = True),
+        "static_executables": attr.string_list(),
     },
     doc = "A Debian package with its own lockfile and a wrapper for each executable.",
 )

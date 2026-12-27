@@ -8,6 +8,7 @@ import {
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 
+import { timeTitle } from "../../components/list/age";
 import { HELD_IMAGE_SOURCE } from "./held-markdown";
 import type { MarkdownEngine } from "./markdown-engine";
 import {
@@ -17,7 +18,6 @@ import {
   referenceHref,
 } from "./routes";
 import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
-import { timeTitle } from "./Timestamp";
 import { instantOf, isTimeAddress, TIME_LINK_ATTRIBUTE } from "./time-link";
 
 function pictureSerializer(schema: Schema, held = false): DOMSerializer {

@@ -295,7 +295,7 @@ func readingOfTheSeededEntry(t *testing.T, database *store.Store, statement expl
 		if err != nil {
 			t.Fatalf("read the seeded entry: %v", err)
 		}
-		body, err := json.Marshal(values[len(values)-1])
+		body, err := json.Marshal(values[len(values)-2])
 		if err != nil {
 			t.Fatalf("write the seeded entry's readings: %v", err)
 		}

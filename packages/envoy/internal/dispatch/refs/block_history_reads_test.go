@@ -633,7 +633,7 @@ func oracleBlockNodes(ctx context.Context, database *store.Store, documents []re
 					Kind: "block", ID: r.document.node(r.block), BlockID: r.block, IssueKey: document.IssueKey,
 					Project: document.Project, Ref: refs.BlockRef(document.Ref, r.block), Document: document.Ref,
 					MadeBy: madeBy, MadeAt: madeAt, ChangedBy: changedBy, ChangedAt: removedAt,
-					Parent:        &model.NodeParent{Kind: "artifact", ID: r.document.id, Ref: document.Ref},
+					Parent:        &model.NodeParent{Kind: "artifact", ID: r.document.id, Ref: document.Ref, NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: r.document.id})},
 					ParentVersion: held,
 				}
 				node.State, node.Visibility = refs.StoredStateAndVisibility(stored)

@@ -655,7 +655,6 @@ func New(deps Deps) *Service {
 		service.hooks = newTestHooks()
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
-	// kept for one release: decisions-step
 	if deps.NoCompactionQueue {
 		service.compactions.shutDown()
 	}
@@ -1299,7 +1298,7 @@ func (s *Service) settlementCredit(ctx context.Context, tx pgx.Tx, state *roomSt
 	if err != nil {
 		return settlementVersionCredit{}, err
 	}
-	durableLatest, err := readLastPerson(ctx, tx, room)
+	durableLatest, err := transactionLastPerson(ctx, tx, room)
 	if err != nil {
 		return settlementVersionCredit{}, err
 	}

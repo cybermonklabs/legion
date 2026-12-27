@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"gopkg.in/yaml.v3"
@@ -49,7 +48,6 @@ type Kubernetes struct {
 	RepositoryCache        RepositoryCacheConfig
 	TestPostgres           bool
 	TestPostgresDisk       string
-	IdleRelease            IdleReleaseConfig
 	MemoryGuard            MemoryGuardConfig
 	VolumeTrim             VolumeTrimConfig
 }
@@ -69,23 +67,6 @@ var defaultRepositoryCache = RepositoryCacheConfig{
 }
 
 func DefaultRepositoryCache() RepositoryCacheConfig { return defaultRepositoryCache }
-
-type IdleReleaseConfig struct {
-	IdleMinutes     int
-	BackstopMinutes int
-}
-
-func (c IdleReleaseConfig) Releases() bool { return c.IdleMinutes > 0 }
-
-func (c IdleReleaseConfig) Idle() time.Duration { return time.Duration(c.IdleMinutes) * time.Minute }
-
-func (c IdleReleaseConfig) Backstop() time.Duration {
-	return time.Duration(c.BackstopMinutes) * time.Minute
-}
-
-var defaultIdleRelease = IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 60}
-
-func DefaultIdleRelease() IdleReleaseConfig { return defaultIdleRelease }
 
 type MemoryGuardConfig struct {
 	IssuePods              MemoryGuardPodConfig
@@ -183,8 +164,6 @@ const (
 	VirtualListingWhole VirtualListing = "whole"
 	VirtualListingLazy  VirtualListing = "lazy"
 )
-
-const defaultVirtualGitCache = "https://git-cache-serving.git-cache.svc.cluster.local"
 
 func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {
 	v := c.Virtual
@@ -548,9 +527,6 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	if block.RepositoryCache, err = readRepositoryCache(fields["repository_cache"], block.Pod); err != nil {
 		return nil, err
 	}
-	if block.IdleRelease, err = readIdleRelease(fields["idle_release"]); err != nil {
-		return nil, err
-	}
 	if block.MemoryGuard, err = readMemoryGuard(fields["memory_guard"]); err != nil {
 		return nil, err
 	}
@@ -710,44 +686,19 @@ func readCacheBucket(fields map[string]*yaml.Node, key string, pod PodConfig) (b
 	return bucket, account, nil
 }
 
-func readIdleRelease(value *yaml.Node) (IdleReleaseConfig, error) {
-	const key = kubernetesKey + ".idle_release"
-	settled := defaultIdleRelease
-	if value == nil || value.Tag == "!!null" {
-		return settled, nil
-	}
-	if value.Kind != yaml.MappingNode {
-		return IdleReleaseConfig{}, fmt.Errorf("%s must be a mapping", key)
-	}
-	fields, err := describedMembers(value, key, kubernetesKey+".idle_release")
-	if err != nil {
-		return IdleReleaseConfig{}, err
-	}
-	idle, err := readInt(fields["idle_minutes"], key+".idle_minutes")
-	if err != nil {
-		return IdleReleaseConfig{}, err
-	}
-	if idle != nil {
-		if *idle < 0 {
-			return IdleReleaseConfig{}, fmt.Errorf("%s.idle_minutes must be a positive number of minutes, or 0 to release no pod", key)
+var retiredKubernetesKeys = map[string]string{
+	"idle_release": "no pod is released for idle time, so an admitted issue keeps its pod until a person or the controller changes the issue's status; remove idle_release from runtime.kubernetes",
+}
+
+func retiredKubernetesWarnings(value *yaml.Node) []string {
+	var warnings []string
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		name := value.Content[i].Value
+		if reason, retired := retiredKubernetesKeys[name]; retired {
+			warnings = append(warnings, fmt.Sprintf("setting %s.%s changes nothing: %s", kubernetesKey, name, reason))
 		}
-		if *idle > maxTimerMinutes {
-			return IdleReleaseConfig{}, fmt.Errorf("%s.idle_minutes must be at most %d", key, maxTimerMinutes)
-		}
-		settled.IdleMinutes = *idle
 	}
-	backstop, err := readPositiveInteger(fields["backstop_minutes"], key+".backstop_minutes", maxTimerMinutes)
-	if err != nil {
-		return IdleReleaseConfig{}, err
-	}
-	if backstop != nil {
-		settled.BackstopMinutes = *backstop
-	}
-	if settled.BackstopMinutes < settled.IdleMinutes {
-		return IdleReleaseConfig{}, fmt.Errorf("%s.backstop_minutes (%d) is below %s.idle_minutes (%d): a backstop that short would wake a pod the daemon has only just released",
-			key, settled.BackstopMinutes, key, settled.IdleMinutes)
-	}
-	return settled, nil
+	return warnings
 }
 
 const (
@@ -847,7 +798,7 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 	if err != nil {
 		return nil, err
 	}
-	block := &VirtualConfig{DiskSize: defaultVirtualDiskSize, Listing: VirtualListingWhole, GitCache: defaultVirtualGitCache}
+	block := &VirtualConfig{DiskSize: defaultVirtualDiskSize, Listing: VirtualListingWhole}
 	if issues := fields["issues"]; issues != nil {
 		if block.Issues, err = readIssueKeys(issues, virtualKey+".issues"); err != nil {
 			return nil, err
@@ -910,7 +861,7 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 	}
 	if gitCache != nil {
 		if _, ok := GitCacheAddress(*gitCache); !ok {
-			return nil, fmt.Errorf("%s.git_cache must be https:// in lowercase, a host of letters, digits, . and - with an optional :port, and a path of /-separated segments of A-Z a-z 0-9 - . _ ~ alone, with no empty segment or trailing /", virtualKey)
+			return nil, fmt.Errorf("%s.git_cache must be https:// in lowercase, a host of letters, digits, . and - with an optional :port from 1 to 65535, and a path of /-separated segments of A-Z a-z 0-9 - . _ ~ alone, with no empty segment or trailing /", virtualKey)
 		}
 		block.GitCache = *gitCache
 	}
@@ -918,6 +869,9 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 		if block.WarmPool, err = readWarmPool(pool, block.Repositories); err != nil {
 			return nil, err
 		}
+	}
+	if block.GitCache == "" && (len(block.Issues) > 0 || len(block.Repositories) > 0) {
+		return nil, fmt.Errorf("%s.git_cache is required when issues or repositories are selected", virtualKey)
 	}
 	return block, nil
 }
@@ -929,9 +883,14 @@ func GitCacheAddress(address string) (path string, ok bool) {
 	}
 	authority, segments, hasPath := strings.Cut(rest, "/")
 	host, port, hasPort := strings.Cut(authority, ":")
-	if host == "" || !onlyOf(host, func(c rune) bool { return isASCIIAlnum(c) || c == '.' || c == '-' }) ||
-		hasPort && (port == "" || !onlyOf(port, func(c rune) bool { return c >= '0' && c <= '9' })) {
+	if host == "" || !onlyOf(host, func(c rune) bool { return isASCIIAlnum(c) || c == '.' || c == '-' }) {
 		return "", false
+	}
+	if hasPort {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return "", false
+		}
 	}
 	if !hasPath {
 		return "", true

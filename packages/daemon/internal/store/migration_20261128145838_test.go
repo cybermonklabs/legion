@@ -36,7 +36,7 @@ func TestAWorkspaceDeclinesRecipientSurvivesMigrationAndRollsBack(t *testing.T) 
 	assertDecline("")
 	now := time.Now().UTC()
 	decline := IdleReleaseDecline{At: now, Role: claim.RoleImplementer, Reason: pods.DeclineUnpushedWork,
-		Head: "kept-head", Commits: 1, Claim: releasedToken,
+		Head: "kept-head", Commits: 1, Claim: podToken,
 		Message: &IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-implementer","body":"push your work"}`)}}
 	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, decline); err != nil || told {
 		t.Fatalf("the role's own claim was told again after the upgrade = %t, %v; want no repeat", told, err)

@@ -4,15 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -23,7 +23,7 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 	if r.readPullRequest == nil || r.applyMergeability == nil || r.mergeStateWait == nil {
 		return errors.New("merge-queue read executor has no read of a pull request from GitHub")
 	}
-	_, pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
+	pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
 	if err != nil {
 		return err
 	}
@@ -82,7 +82,7 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 	if err != nil {
 		return err
 	}
-	issue, pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
+	pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
 	if err != nil {
 		return err
 	}
@@ -91,15 +91,13 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 		r.log.Info("outbox merge-queue removal finished undelivered: the issue left merging at that head", append(attributes, "why", left)...)
 		return nil
 	}
-	return r.deliverHeld(ctx, row, heldMessage{issue: issue, phase: issue.Phase, token: token, role: claim.RoleMerger,
+	return r.deliverHeld(ctx, row, heldMessage{token: token, role: claim.RoleMerger,
 		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
-		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired",
-		delivered:  "outbox merge-queue removal delivered to the merger"})
+		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed",
+		delivered:  "outbox merge-queue removal delivered to the merger", mergeRules: true})
 }
 
 type heldMessage struct {
-	issue      record.Issue
-	phase      phase.Phase
 	token      claim.Token
 	role       claim.Role
 	what       string
@@ -108,71 +106,85 @@ type heldMessage struct {
 	claimEnded string
 	delivered  string
 	end        func(ctx context.Context, delivered bool, told uint64) error
+	mergeRules bool
 	reviews    bool
 }
 
 func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
-	held, err := r.heldClaim(ctx, nil, m.token)
+	launch, err := r.heldClaim(ctx, nil, m.token)
 	if err != nil {
 		return err
 	}
-	if supervise.FailedOrRetired(held.State) {
+	gone, err := r.claimNotComing(ctx, launch)
+	if err != nil {
+		return err
+	}
+	if gone == "" {
+		if r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
+			if reviewWait := r.supervisor.deps.DeliveryWaits(launch.Claim, m.reviews, outboxHoldSource(row.ID)); reviewWait != nil {
+				return reviewWait
+			}
+		}
+		coming, err := r.deliveryLaunchOf(ctx, m.token)
+		if err != nil {
+			return err
+		}
+		if coming.parked {
+			return r.parkedWait(coming.turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
+				m.what, m.role, coming.turn.UTC().Format(time.RFC3339)))
+		}
+		if coming.bootStart {
+			return bootStartWait(m.what, coming.view, coming.bootUntil)
+		}
+		launch, err = r.heldClaim(ctx, nil, m.token)
+		if err != nil {
+			return err
+		}
+		gone, err = r.claimNotComing(ctx, launch)
+		if err != nil {
+			return err
+		}
+	}
+	if gone != "" {
 		if m.end != nil {
 			if err := m.end(ctx, false, 0); err != nil {
 				return err
 			}
 		}
-		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
+		r.log.Info(m.claimEnded, append(m.attributes, "state", launch.State)...)
 		r.releaseReviewHold(row.Issue, m.token, row.ID)
 		return nil
-	}
-	var reviewWait error
-	if r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
-		reviewWait = r.supervisor.deps.DeliveryWaits(held.Claim, m.reviews, outboxHoldSource(row.ID))
-		if reviewWait != nil && !held.Released() {
-			return reviewWait
-		}
-	}
-	if held.Released() {
-		if m.role == claim.RoleMerger {
-			if err := r.mergerWaitsForTheDesignGate(ctx, m.issue, m.role); err != nil {
-				return err
-			}
-		} else if closed, err := r.designGateClosed(ctx, m.issue); err != nil {
-			return err
-		} else if closed {
-			return wait.Errorf("%s waits for the design gate of %s to open before it wakes the released %s", m.what, m.issue.Tree, m.role)
-		}
-	}
-	if err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {
-		if reviewWait != nil && errors.Is(err, runtime.ErrAwaitingPodRound) {
-			return reviewWait
-		}
-		return err
-	}
-	if reviewWait != nil {
-		return reviewWait
-	}
-	launch, err := r.heldClaim(ctx, nil, m.token)
-	if err != nil {
-		return err
 	}
 	if launch.Generation == 0 {
 		return wait.Errorf("%s waits for its %s's claim's first launch to register its session: no launch of that claim holds the role yet",
 			m.what, m.role)
 	}
-	if supervise.Unregistered(launch.State) {
+	if launch.Session == "" || (supervise.Unregistered(launch.State) && launch.State != supervise.StateQueued) {
 		return wait.Errorf("%s waits for its %s's launch %d, which is %s, to register its session: a publish now would reach an earlier launch's session or none",
 			m.what, m.role, launch.Generation, launch.State)
 	}
+	message := m.message
 	if m.reviews {
 		if err := r.reviewerAtRecordedHead(ctx, m); err != nil {
 			return err
 		}
 	}
-	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
+	if r.supervisedClaim(m.token).Role == claim.RoleReviewer {
+		message += reviewround.Contract("", r.commentReviews())
+	}
+	if m.mergeRules {
+		message = supervise.MergingTask(message, row.Issue, r.commentReviews())
+	}
+	if err := r.launchHolds(ctx, m, launch); err != nil {
+		return err
+	}
+	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), message, message, m.role)
 	switch {
-	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
+	case published == nil && holder != "" && !launch.HoldsSession(holder):
+		if err := r.countAttempt(ctx, row); err != nil {
+			return fmt.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d, and counting the take did not confirm its commit: %w",
+				m.what, holder, launch.Session, m.role, launch.Generation, err)
+		}
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
 			m.what, holder, launch.Session, m.role, launch.Generation)
 	case published == nil:
@@ -191,6 +203,18 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for its %s, whose session the listener reports %s: %w", m.what, m.role, notify.StateUnresponsive, published)
 	}
 	return fmt.Errorf("publish %s to its %s: %w", m.what, m.role, published)
+}
+
+func (r *outbox) launchHolds(ctx context.Context, m heldMessage, launch supervise.ClaimView) error {
+	holder, state, err := r.notices.RoleHolder(ctx, string(m.token))
+	if err != nil {
+		return fmt.Errorf("read the holder of its %s's role before %s goes out: %w", m.role, m.what, err)
+	}
+	if holder != "" && !launch.HoldsSession(holder) {
+		return wait.Errorf("%s waits for session %s of its %s's launch %d to hold the role (the listener names %s): a publish now would be handed to that session",
+			m.what, launch.Session, m.role, launch.Generation, holderNamed(holder, state))
+	}
+	return nil
 }
 
 func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) error {
@@ -213,7 +237,7 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 	return nil
 }
 
-func (r *outbox) mergingAt(ctx context.Context, key string, repoOf func(issueRepo string) string, number int, head string) (record.Issue, *record.PullRequest, string, error) {
+func (r *outbox) mergingAt(ctx context.Context, key string, repoOf func(issueRepo string) string, number int, head string) (*record.PullRequest, string, error) {
 	var issue *record.Issue
 	var pr *record.PullRequest
 	var left string
@@ -222,10 +246,10 @@ func (r *outbox) mergingAt(ctx context.Context, key string, repoOf func(issueRep
 		issue, pr, left, err = workflow.MergingAt(ctx, r.records, tx, key, repoOf, number, head)
 		return err
 	}); err != nil {
-		return record.Issue{}, nil, "", fmt.Errorf("read the merging phase of %s: %w", key, err)
+		return nil, "", fmt.Errorf("read the merging phase of %s: %w", key, err)
 	}
 	if issue == nil {
-		return record.Issue{}, nil, "the issue is not recorded", nil
+		return nil, "the issue is not recorded", nil
 	}
-	return *issue, pr, left, nil
+	return pr, left, nil
 }
