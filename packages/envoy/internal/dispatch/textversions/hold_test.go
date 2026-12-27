@@ -300,8 +300,10 @@ func (h *handOver) standbyTakes(t *testing.T, id int64, before time.Time) {
 // TestAStandbyTakesAFreeHoldWithNoNotification gives the standby a released wake that is never
 // signalled, as a standby whose listener is down has: the holder releases its hold and nothing
 // tells the standby, which leaves the hold free until its next retry. The standby's ticker of
-// standbyRetry runs on a fake clock (Config.Clock), which the test moves to each tick once the
-// ticker has armed it, as standbyRetry passing does, until a try at a tick takes the free hold.
+// standbyRetry runs on a fake clock (Config.Clock), which the test moves to the ticker's first tick
+// after the hold came free once the ticker has armed it, as standbyRetry passing does. The try at
+// that tick takes the free hold, as standbyRetry promises after a missed release, and the test
+// moves the clock to a further tick only where the standby's log shows that the try before failed.
 // Its hold runs on that clock too, which the test does not move again, so it is never renewed: its
 // expiry is planted a day ahead once it holds (plantHoldExpiry), so no check after the take waits
 // on the hold's TTL on the database's clock, and the wait for the take holds the hold's expiry,
@@ -343,9 +345,12 @@ func TestAStandbyTakesAFreeHoldWithNoNotification(t *testing.T) {
 		t.Fatalf("the standby took the hold before its tick, with no wake for the release: the hold names %q live:\n%s", live, second.Log())
 	}
 
-	// A try at a tick that found no free hold, or failed, arms the next tick standbyRetry later.
+	// A try at a tick that failed logs its error and arms the next tick standbyRetry later; a try at
+	// a tick with the hold free takes it.
+	const tryFailedMessage = "dispatch: the keyword fill could not try for its hold"
 	var standby string
 	for standby == "" {
+		failed := len(second.Lines(t, tryFailedMessage))
 		before := databaseNow(t, database)
 		standbyClock.Set(tick)
 		next := tick.Add(standbyRetry)
@@ -357,6 +362,10 @@ func TestAStandbyTakesAFreeHoldWithNoNotification(t *testing.T) {
 				armed := standbyClock.Armed()
 				return fmt.Sprintf("%s; the standby's clock holds %v", holdRow(t, database), armed), slices.Contains(armed, next)
 			})
+		if standby == "" && len(second.Lines(t, tryFailedMessage)) == failed {
+			t.Fatalf("the standby's try at its tick %s armed its next tick, with the hold free and no failed try in its log; want it to take the free hold at that tick:\n%s",
+				tick.Format(time.RFC3339), second.Log())
+		}
 		tick = next
 	}
 	// The standby's clock does not move again, so its hold is never renewed: its expiry is planted
