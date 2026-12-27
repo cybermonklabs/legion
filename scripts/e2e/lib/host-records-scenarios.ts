@@ -255,8 +255,12 @@ export class Scenarios {
   async echo(host: Host): Promise<void> {
     const inputUuid = randomUUID();
     const first = marker("repeat-origin");
-    const accepted = await host.socket("inbox", { id: randomUUID(), inputUuid, message: randomUUID(), content: first });
-    assert.equal(accepted.ok, true);
+    // Claude Code can end its step before it takes the line, and a host then sends the message again.
+    let answered: Json | undefined;
+    await until("Claude Code to take the first message", async () => {
+      answered = await host.socket("inbox", { id: randomUUID(), inputUuid, message: randomUUID(), content: first });
+      return answered.ok === true || matching(await host.file("transcript"), host.id, first).length === 1 ? true : undefined;
+    }, 60_000, () => answered);
     await this.shown(host, first);
     await host.kill();
     await host.start(true);
