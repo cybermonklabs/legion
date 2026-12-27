@@ -26,13 +26,6 @@ func TestPoolSizesHoldEveryPoolConnectionsPerProcessCounts(t *testing.T) {
 	}
 }
 
-// A budget scales every pool between its minimum and its production size and uses the whole
-// budget, the test hooks' listener counted; a budget that holds production's sizes gets exactly
-// them; and one below the minimums is refused. One connection above MinBudget holds every pool at
-// the minimum its own argument names (minimumPoolSizes), the four connections the lease pool needs
-// for three intake take-overs at once among them, and gives the one connection left over to the
-// request pool, which gives up the most of production's size. The sizes are written out, so a
-// minimum lowered below its argument fails here.
 func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	t.Parallel()
 	production := ConnectionsPerTestProcess
@@ -60,19 +53,13 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1,
 	}
 	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != minPlusOne {
-		t.Errorf("budget %d, one above MinBudget: %+v, %v; want every pool at its minimum, the request pool at 2, and the lease pool at 5", MinBudget()+1, sizes, err)
+		t.Errorf("budget %d, one above MinBudget: %+v, %v; want the lease pool at 5 and every other pool at its minimum", MinBudget()+1, sizes, err)
 	}
 	if _, err := ScaledPoolSizes(MinBudget() - 1); err == nil || !strings.Contains(err.Error(), "store.MinBudget") {
 		t.Errorf("budget %d, one below MinBudget: err = %v, want the refusal naming store.MinBudget", MinBudget()-1, err)
 	}
 }
 
-// WithPoolBudget opens each pool PoolSizes names at the size its budget gives, the request pool
-// opened beside the system pool among them, keeps the URL's nondefault idle
-// time and health-check period when WithMaxConnIdleTime is omitted, and still holds the lease
-// pool's callers to LeasePoolSize, the wiring a deployment runs, whatever connections the budget
-// left them. The database is a migrated one of the test's own, since the request pool runs as the
-// role the migrations make.
 func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	t.Parallel()
 	budget := MinBudget()
@@ -109,9 +96,10 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	if pool.Sizes() != want {
 		t.Errorf("Sizes = %+v, want %+v", pool.Sizes(), want)
 	}
+
 	request, err := OpenRequestPool(context.Background(), pool)
 	if err != nil {
-		t.Fatalf("open the request pool within the budget: %v", err)
+		t.Fatalf("open request pool within budget: %v", err)
 	}
 	rooms, err := pool.Rooms()
 	if err != nil {
@@ -176,8 +164,8 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	}
 
 	for name, cfg := range map[string]*pgxpool.Config{
-		"system":  pool.Config(),
 		"request": request.Config(),
+		"system":  pool.Config(),
 		"rooms":   rooms.Config(),
 	} {
 		if cfg.MaxConnIdleTime != 7*time.Minute || cfg.HealthCheckPeriod != 13*time.Second {
@@ -217,8 +205,8 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 	databaseURL := testdb.DatabaseURL(*parsed, connConfig.Database, "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
 	ctx := testwait.Context(t)
 
-	// Omitted option keeps the URL's nondefault idle time and health-check period on the system
-	// and request pools and copied separate pools.
+	// Omitted option keeps the URL's nondefault idle time and health-check period on the shared
+	// pool and copied separate pools.
 	plain, err := Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open with default options: %v", err)
@@ -226,7 +214,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 	t.Cleanup(plain.Pool.Close)
 	plainRequest, err := OpenRequestPool(ctx, plain.Pool)
 	if err != nil {
-		t.Fatalf("open the request pool without an idle option: %v", err)
+		t.Fatal(err)
 	}
 	plainRooms, err := plain.Pool.Rooms()
 	if err != nil {
@@ -244,7 +232,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 	}
 
 	// Configured idle time alone preserves production pool sizes and sets HealthCheckPeriod=idle/5
-	// across the system pool, the request pool and every copied separate pool.
+	// across the shared pool and every copied separate pool.
 	const idle15s = 15 * time.Second
 	wantPeriod15s := 3 * time.Second
 	withIdle, err := Open(ctx, databaseURL, WithMaxConnIdleTime(idle15s))
@@ -258,7 +246,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 	}
 	request15, err := OpenRequestPool(ctx, withIdle.Pool)
 	if err != nil {
-		t.Fatalf("open the request pool with idle %v: %v", idle15s, err)
+		t.Fatal(err)
 	}
 	rooms15, err := withIdle.Pool.Rooms()
 	if err != nil {
@@ -311,7 +299,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 	}
 
 	// Coexistence with WithPoolBudget and observable idle retirement plus subsequent reuse across
-	// the system pool and copied separate pools, with HealthCheckPeriod floored at 1s.
+	// the shared pool and copied separate pools, with HealthCheckPeriod floored at 1s.
 	budget := MinBudget()
 	const shortIdle = 100 * time.Millisecond
 	wantScaled, err := ScaledPoolSizes(budget)
@@ -339,7 +327,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		t.Fatal(err)
 	}
 	for name, cfg := range map[string]*pgxpool.Config{
-		"system": both.Pool.Config(),
+		"shared": both.Pool.Config(),
 		"rooms":  rooms.Config(),
 		"outbox": outbox.Config(),
 	} {
@@ -354,7 +342,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 	}
 
 	for name, query := range map[string]func() error{
-		"system": func() error { var n int; return both.Pool.QueryRow(ctx, "select 1").Scan(&n) },
+		"shared": func() error { var n int; return both.Pool.QueryRow(ctx, "select 1").Scan(&n) },
 		"rooms":  func() error { var n int; return rooms.QueryRow(ctx, "select 1").Scan(&n) },
 		"outbox": func() error { var n int; return outbox.QueryRow(ctx, "select 1").Scan(&n) },
 	} {
@@ -364,28 +352,28 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 	}
 
 	type retirement struct {
-		systemTotal, roomsTotal, outboxTotal             int32
-		systemDestroyed, roomsDestroyed, outboxDestroyed int64
+		sharedTotal, roomsTotal, outboxTotal             int32
+		sharedDestroyed, roomsDestroyed, outboxDestroyed int64
 	}
-	testwait.Until(t, "system, rooms and outbox pools to retire their idle connections", func() (retirement, bool) {
+	testwait.Until(t, "shared, rooms and outbox pools to retire their idle connections", func() (retirement, bool) {
 		s, r, o := both.Pool.Stat(), rooms.Stat(), outbox.Stat()
 		got := retirement{
-			systemTotal:     s.TotalConns(),
+			sharedTotal:     s.TotalConns(),
 			roomsTotal:      r.TotalConns(),
 			outboxTotal:     o.TotalConns(),
-			systemDestroyed: s.MaxIdleDestroyCount(),
+			sharedDestroyed: s.MaxIdleDestroyCount(),
 			roomsDestroyed:  r.MaxIdleDestroyCount(),
 			outboxDestroyed: o.MaxIdleDestroyCount(),
 		}
-		return got, got.systemTotal == 0 && got.roomsTotal == 0 && got.outboxTotal == 0 &&
-			got.systemDestroyed >= 1 && got.roomsDestroyed >= 1 && got.outboxDestroyed >= 1
+		return got, got.sharedTotal == 0 && got.roomsTotal == 0 && got.outboxTotal == 0 &&
+			got.sharedDestroyed >= 1 && got.roomsDestroyed >= 1 && got.outboxDestroyed >= 1
 	})
 
-	systemAfterRetire := both.Pool.Stat().NewConnsCount()
+	sharedAfterRetire := both.Pool.Stat().NewConnsCount()
 	roomsAfterRetire := rooms.Stat().NewConnsCount()
 	outboxAfterRetire := outbox.Stat().NewConnsCount()
 	for name, query := range map[string]func() error{
-		"system": func() error { var n int; return both.Pool.QueryRow(ctx, "select 1").Scan(&n) },
+		"shared": func() error { var n int; return both.Pool.QueryRow(ctx, "select 1").Scan(&n) },
 		"rooms":  func() error { var n int; return rooms.QueryRow(ctx, "select 1").Scan(&n) },
 		"outbox": func() error { var n int; return outbox.QueryRow(ctx, "select 1").Scan(&n) },
 	} {
@@ -393,11 +381,11 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 			t.Fatalf("query %s pool after idle retirement: %v", name, err)
 		}
 	}
-	if both.Pool.Stat().NewConnsCount() <= systemAfterRetire ||
+	if both.Pool.Stat().NewConnsCount() <= sharedAfterRetire ||
 		rooms.Stat().NewConnsCount() <= roomsAfterRetire ||
 		outbox.Stat().NewConnsCount() <= outboxAfterRetire {
-		t.Errorf("expected fresh connections after idle retirement: system %d->%d, rooms %d->%d, outbox %d->%d",
-			systemAfterRetire, both.Pool.Stat().NewConnsCount(),
+		t.Errorf("expected fresh connections after idle retirement: shared %d->%d, rooms %d->%d, outbox %d->%d",
+			sharedAfterRetire, both.Pool.Stat().NewConnsCount(),
 			roomsAfterRetire, rooms.Stat().NewConnsCount(),
 			outboxAfterRetire, outbox.Stat().NewConnsCount())
 	}

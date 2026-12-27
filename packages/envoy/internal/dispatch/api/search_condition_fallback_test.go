@@ -75,10 +75,22 @@ func (d *firstReadAhead) clock() clock.Clock {
 }
 
 func (d *firstReadAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, searchBM25ReadMark) && d.moved.CompareAndSwap(false, true) {
+	d.see(data.SQL)
+	return d.StatementRecorder.TraceQueryStart(ctx, conn, data)
+}
+
+// TraceBatchStart sees a read that a request sends as the tables' owner: the change of role goes in one batch with it.
+func (d *firstReadAhead) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, statement := range data.Batch.QueuedQueries {
+		d.see(statement.SQL)
+	}
+	return d.StatementRecorder.TraceBatchStart(ctx, conn, data)
+}
+
+func (d *firstReadAhead) see(sql string) {
+	if strings.Contains(sql, searchBM25ReadMark) && d.moved.CompareAndSwap(false, true) {
 		d.ahead.Add(int64(d.by))
 	}
-	return d.StatementRecorder.TraceQueryStart(ctx, conn, data)
 }
 
 type fallbackSearch struct {

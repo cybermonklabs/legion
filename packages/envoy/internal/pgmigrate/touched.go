@@ -246,7 +246,6 @@ func readMigration(sql string, code *strings.Builder, out []touch, inBody bool) 
 			open := strings.IndexByte(text[1:], '$') + 2
 			body := strings.TrimSuffix(text[open:], text[:open])
 			code.WriteByte(' ')
-			// EXECUTE runs its literal as SQL, so the tables it locks need the first lock too.
 			out = readMigration(body, code, out, !executes)
 			code.WriteByte(' ')
 		case token.kind == sqlDollarString:

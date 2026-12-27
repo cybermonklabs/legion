@@ -407,6 +407,7 @@ func TestRunInteractionVisibilityUsesPersonScopeAndShortAnswersUseTheWholeCreden
 	}
 }
 
+// predicateHolds runs one statement that answers whether a rendered predicate holds.
 func predicateHolds(t *testing.T, ctx context.Context, tx store.Queryer, statement string, args ...any) bool {
 	t.Helper()
 	var holds bool

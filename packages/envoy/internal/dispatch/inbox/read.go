@@ -37,10 +37,8 @@ func importsFirst(ctx context.Context) bool {
 	return first
 }
 
-// ReadAtCut reads r's page at the cut ctx carries: the ask half alone, one statement on q. It
-// answers the asks open at the cut and no thread and no agent conversation, which user_threads and
-// the agent marks keep no history of. A caller that reads more in the page's snapshot passes its
-// repeatable-read transaction.
+// ReadAtCut is Read at the cut ctx carries, on q. A caller that reads more in the page's snapshot
+// passes its repeatable-read transaction.
 func ReadAtCut(ctx context.Context, q store.Queryer, r Request) (Page, error) {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
@@ -64,7 +62,9 @@ func ReadAtCut(ctx context.Context, q store.Queryer, r Request) (Page, error) {
 // thread half runs on a second connection that imports it, or, where that connection is not yet
 // held when the ask statement ends, on the exporter's own transaction; Read refuses an answer
 // whose halves report two snapshots. A read that counts runs its halves side by side on the pool
-// with no transaction (readCounts). A read at the cut ctx carries is ReadAtCut on the pool.
+// with no transaction (readCounts). A read at the cut ctx carries is the ask half alone, one
+// statement on the pool: it answers the asks open at the cut and no thread and no agent
+// conversation, which user_threads and the agent marks keep no history of.
 func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return ReadAtCut(ctx, pool, r)

@@ -17,8 +17,6 @@ func socketViewerKey(viewer model.Viewer) string {
 	return string(encoded)
 }
 
-// readerContext resolves the view's reader again for each read. Creating a project ends no access
-// epoch, so the viewer of the subscription would hide a new public project from an open page.
 func (h *deliveryHub) readerContext(ctx context.Context, spec deliveryLiveSpec) (context.Context, error) {
 	reader := *spec.reader
 	if reader.Credential != nil {
@@ -34,8 +32,6 @@ func (h *deliveryHub) readerContext(ctx context.Context, spec deliveryLiveSpec) 
 	return h.server.requestContext(socketReaderContext(ctx, reader)), nil
 }
 
-// refreshSocketReaders moves each subscription whose access epoch ended to the view of what its
-// reader sees in epoch, and reports whether it could read every such reader.
 func (h *deliveryHub) refreshSocketReaders(g *hubGeneration, epoch <-chan struct{}) bool {
 	pending := map[deliveryLiveConn][]*deliverySub{}
 	h.mu.Lock()
@@ -90,7 +86,7 @@ func (h *deliveryHub) renewReaderLocked(g *hubGeneration, sub *deliverySub, view
 	sub.caller, sub.readerEpoch = reader, epoch
 	if spec.key == view.spec.key {
 		view.spec.reader, view.spec.readerEpoch = &reader, epoch
-		if view.body != nil && !view.dirty {
+		if view.body != nil && (!view.dirty || viewerSeesEveryRow(viewer)) {
 			h.answerLocked(g, sub)
 		}
 		return

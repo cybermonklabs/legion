@@ -542,7 +542,9 @@ A project counts as private from the start of its change to private: while its n
 - `sightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message, a check result, a handoff or a broadcast.
   For a caller that does not see every row, a row it does not see and a row nobody holds get one answer from the gate, before the project check, the body's decoder, the idempotency key or the route read anything: a 404 with the code the route answers for a missing row of that kind, or, on a write by a credential that names one project, the project check's `403 PROJECT_SCOPE`.
   A session whose credential proves it can still accept and answer a message that was sent to it and that it may not read.
-  An ask its path names by its id, and the issue a comment's create names, are judged instead by the hidden-target check in front of the gate, the one check of that row: it hands a request for a row its caller does not see on, marked, so the route answers it exactly as it answers a missing row, the decoder's refusal included, and the gate reads no second check of it.
+  An ask that the path names by its id, the target of a mark, the search record of an opened hit and the issue that a comment's create names are judged instead by the hidden-target check in front of the gate, the one check of that row.
+  It answers a write to a row that its caller does not see as the route answers a missing row, before the body is decoded or the idempotency key is claimed.
+  It hands such a read on, marked, and the route then answers it the same way.
   A check result is also held to the project of the issue its check belongs to.
   A route that admits a bearer alone answers a signed-in browser as the gate answers any other caller while the path names a row that the browser does not see, and otherwise with its own refusal.
 
@@ -577,6 +579,10 @@ A project counts as private from the start of its change to private: while its n
 - `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
 
 An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.
+Where an agent that the caller may not see acted, an answer gives `{"kind":"system","id":"dispatch"}` as its actor.
+A field that holds such an agent's id as text, such as the `session` of a step or a check result, a handoff's `step_session` or an issue's `route_holder`, is empty, null or left out.
+A message's `in_reply_to` and `broadcast_id` and a node's `parent` are null where the caller may not see what they name.
+A text, a route or a target that somebody typed stays as it was typed, also where it names a hidden agent or issue.
 An event feed that is kept is keyed by the projects its caller sees.
 A kept comment list is shared by the full members who see the same projects, and a limited member has a list of their own.
 A limited member's event feed includes a person in `thread_logins` only if that person is visible on a readable item in the event's project now.

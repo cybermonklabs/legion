@@ -397,11 +397,9 @@ func TestTwoPeopleWhoSeeEverythingShareOneKeptCommentList(t *testing.T) {
 	}
 }
 
-// While a project is private, full members share a kept list with whoever sees the same projects,
-// and a limited member shares none. Each answer is the one the same reader gets where nothing is
-// kept, so a hidden writer and a hidden issue are named to nobody outside: on a first read, on a
-// read after more was written, and once a member has lost the project. A reader's entity tag gets
-// 304 for that reader alone.
+// While a project is private, full members share a kept list with whoever sees the same projects, and a limited member
+// shares none. Each answer is the one that the same reader gets where nothing is kept: on a first read, after more was
+// written, and once a member has lost the project. A reader's entity tag gets 304 for that reader alone.
 func TestACommentListIsSharedOnlyByReadersWhoSeeTheSameProjects(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -487,8 +485,6 @@ func TestACommentListIsSharedOnlyByReadersWhoSeeTheSameProjects(t *testing.T) {
 	read(insider, true, "once the member lost the private project")
 }
 
-// hiddenWriterWrites sends each write as a session of the private project, whose token names that
-// project alone.
 func hiddenWriterWrites(t *testing.T, rig *privateProjectRig) func(method, path string, body map[string]any, status int) *httptest.ResponseRecorder {
 	t.Helper()
 	const token = "a-token-of-the-hidden-writer"

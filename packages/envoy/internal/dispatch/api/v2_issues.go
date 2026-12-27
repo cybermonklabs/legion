@@ -804,7 +804,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if wants("reach") {
 		reach := issueReachV2{}
 		if parts.issue.Route != nil || issueClaimSession(parts.issue.Claim) != "" {
-			roster := s.routeRosterOrUnknown(r.Context())
+			roster := s.shownRosterOrUnknown(r.Context())
 			reach.IssueRouteReach = roster.reach(parts.issue.Route)
 			reach.IssueClaimLiveness = roster.claimLiveness(parts.issue.Claim, time.Now())
 		}
@@ -1252,7 +1252,12 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	return issueStepTasks(key, plans[key].Versions, steps).Tasks, true
+	tasks = issueStepTasks(key, plans[key].Versions, steps).Tasks
+	if err := s.hideStepSessions(r.Context(), tasks); err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	return tasks, true
 }
 
 func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {

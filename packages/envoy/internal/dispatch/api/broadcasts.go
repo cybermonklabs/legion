@@ -231,7 +231,6 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 			return
 		}
 		for _, item := range point.Excluded {
-			// An id that names nothing stays listed for a full member, so an omission would mark a hidden session.
 			if !seen[item.SessionID] {
 				item.Title, item.Reason = "", contracts.NoLiveSession
 			} else if titles != nil {
@@ -249,7 +248,6 @@ func (s *server) resolveBroadcastSessions(
 	budget := s.broadcastResolveAllowance()
 	ctx, cancel := s.clock().WithTimeout(ctx, budget)
 	defer cancel()
-	// The reads of what the caller sees spend the listener's budget, so one that outlasts it is the listener's refusal.
 	readFailure := func(err error) error {
 		if ctx.Err() == nil {
 			return err

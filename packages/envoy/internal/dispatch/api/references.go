@@ -1176,7 +1176,6 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 	if err != nil || !viewerHidesRows(ctx) {
 		return list, err
 	}
-	// Which followers the reader sees can turn on the listener, which no transaction waits for.
 	list.edges, err = s.visibleFollowerEdges(ctx, s.deps.Store.Pool, query, list.edges)
 	return list, err
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -81,7 +82,7 @@ func TestAFollowerWithoutARowShowsWhereItsReaderListsIt(t *testing.T) {
 				t.Errorf("%s, %s removes an id that does not follow from %s: %d %s, want 404 FOLLOWER_NOT_FOUND", when, login, surface.remove, absent.Code, absent.Body)
 			}
 			for _, session := range sessions {
-				if differences := answerDifferences(remove(login, surface.remove, session), absent, strings.NewReplacer()); len(differences) > 0 {
+				if differences := answerDifferences(remove(login, surface.remove, session), absent, strings.NewReplacer(seenNever, session)); len(differences) > 0 {
 					t.Errorf("%s, %s removes %s from %s apart from an id that does not follow: %s", when, login, session, surface.remove, strings.Join(differences, "; "))
 				}
 			}
@@ -194,7 +195,6 @@ const (
 	lastListed   = "listed-session-c-of-the-shown-project"
 )
 
-// sessionListRig serves followerReaders and three live agents. Each list orders the hidden one between the other two.
 type sessionListRig struct {
 	*privateProjectRig
 	live           atomic.Pointer[[]byte]
@@ -248,7 +248,6 @@ func (rig *sessionListRig) follow(t *testing.T, method string, sessions ...strin
 	rig.changeFollowers(t, brokerTestPerson, method, "/api/v1/comments/"+rig.root, sessions...)
 }
 
-// planToFollow builds the plan of a command bar run in which session, an agent of login, asks to follow the question.
 func (rig *sessionListRig) planToFollow(t *testing.T, login, session string) string {
 	t.Helper()
 	arguments, err := json.Marshal(map[string]string{"ask": rig.ask})
@@ -279,10 +278,9 @@ func (rig *sessionListRig) planToFollow(t *testing.T, login, session string) str
 	return string(encoded)
 }
 
-// TestAChangeOfAHiddenAgentChangesNoByteOfAList: a hidden agent stops, unfollows and gives up its role. A reader outside
-// its project gets the same answer before and after, in the followers, the agents and their states, the collaborators,
-// the role holders and the plan of a command bar run. A page of N holds N rows with the hidden agent inside its window,
-// so no list filters a page that it has already cut. The same change of a visible agent changes each list.
+// TestAChangeOfAHiddenAgentChangesNoByteOfAList: a hidden agent stops, unfollows and leaves its role to another one of its
+// project, which gives it up, and each list that a reader outside the project gets stays the same. A page of N holds N rows
+// with the hidden agent inside its window. The control is the same change of a visible agent, which changes each list.
 func TestAChangeOfAHiddenAgentChangesNoByteOfAList(t *testing.T) {
 	t.Parallel()
 	rig := newSessionListRig(t)
@@ -348,6 +346,10 @@ func TestAChangeOfAHiddenAgentChangesNoByteOfAList(t *testing.T) {
 
 	before := readAll()
 	rig.follow(t, http.MethodDelete, hiddenListed)
+	const successor = "listed-session-d-of-the-hidden-project"
+	seedExec(t, rig.database, "another agent of the hidden project", `insert into agent_sessions (id, project_key, placed_by_broker, person)
+		values ($1, $2, true, $3)`, successor, privateTestProject, brokerTestPerson)
+	hold(architect, issueRoleHolderSetEntry{Role: "implementer", Session: successor}, tester)
 	hold(architect, tester)
 	rig.list(t, firstListed, lastListed)
 	expireStoredRoster(t, rig.served)
@@ -384,5 +386,193 @@ func TestAChangeOfAHiddenAgentChangesNoByteOfAList(t *testing.T) {
 		if got := rig.planToFollow(t, login, planner(login)); got == plan {
 			t.Errorf("the plan of %s does not show that its own agent follows by now: %s", login, got)
 		}
+	}
+}
+
+type shownReach struct{ status, holder string }
+
+func shownReachesIn(t *testing.T, body []byte) (reaches []shownReach, claimants []string) {
+	t.Helper()
+	var answer any
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	var walk func(value any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			if status, routed := value["route_status"].(string); routed {
+				holder, _ := value["route_holder"].(string)
+				reaches = append(reaches, shownReach{status, holder})
+			}
+			if claimed, carried := value["claimant"]; carried {
+				claimant, _ := claimed.(string)
+				claimants = append(claimants, claimant)
+			}
+			for _, member := range value {
+				walk(member)
+			}
+		case []any:
+			for _, member := range value {
+				walk(member)
+			}
+		}
+	}
+	walk(answer)
+	return reaches, claimants
+}
+
+// TestARouteToAHiddenAgentLeadsNowhere: for a reader outside a hidden agent's project, a role that only this agent holds
+// answers as one that nobody holds, and its session as an unknown one. A role that a visible agent holds too names the
+// visible one, and the filters list each issue by what its fields show.
+func TestARouteToAHiddenAgentLeadsNowhere(t *testing.T) {
+	t.Parallel()
+	rig := newSessionListRig(t)
+	live := func(session string, lastSeen int, roles ...string) map[string]any {
+		return map[string]any{"session_id": session, "title": "", "state": "live", "roles": roles, "capabilities": []string{"aside"}, "last_seen": lastSeen}
+	}
+	listed, err := json.Marshal([]map[string]any{
+		live(firstListed, 100, "shared-role"), live(hiddenListed, 200, "hidden-role", "shared-role"), live(lastListed, 100, "visible-role"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.live.Store(&listed)
+	expireStoredRoster(t, rig.served)
+
+	nobody := shownReach{status: model.RouteNoHolder}
+	heldBy := func(session string) shownReach { return shownReach{model.RouteLive, session} }
+	routes := []struct {
+		route           string
+		inside, outside shownReach
+		claimant        string
+		key, ask        string
+	}{
+		{route: "role:hidden-role", inside: heldBy(hiddenListed), outside: nobody},
+		{route: "role:shared-role", inside: heldBy(hiddenListed), outside: heldBy(firstListed), claimant: hiddenListed},
+		{route: "role:visible-role", inside: heldBy(lastListed), outside: heldBy(lastListed)},
+		{route: "role:vacant-role", inside: nobody, outside: nobody, claimant: firstListed},
+		{route: "session:" + hiddenListed, inside: heldBy(hiddenListed), outside: nobody, claimant: hiddenListed},
+		{route: "session:" + lastListed, inside: heldBy(lastListed), outside: heldBy(lastListed), claimant: firstListed},
+		{route: "session:" + seenNever, inside: nobody, outside: nobody},
+	}
+	projects := map[string]string{hiddenListed: privateTestProject, firstListed: brokerTestProject}
+	for index := range routes {
+		each := &routes[index]
+		each.key = rig.issue(t, brokerTestProject, fmt.Sprintf("Routed issue %d", index), nil)
+		each.ask = createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+each.key+"/asks", map[string]any{"question": "Ship?"}))
+		seedExec(t, rig.database, "the route of "+each.key, `update issues set route = $2 where key = $1`, each.key, each.route)
+		if each.claimant != "" {
+			rig.claimAs(t, each.key, each.claimant, projects[each.claimant])
+		}
+	}
+
+	readers := append([]followerReader{{login: brokerTestPerson, kind: "full"}}, followerReaders...)
+	for _, reader := range readers {
+		inside := reader.login == brokerTestPerson
+		for _, each := range routes {
+			want, claimant := each.outside, each.claimant
+			if inside {
+				want = each.inside
+			} else if claimant == hiddenListed {
+				claimant = ""
+			}
+			issues := []string{"/api/v1/issues/" + each.key, "/api/v2/issues/" + each.key + "?include=reach"}
+			questions := []string{
+				"/api/v1/asks/" + each.ask, "/api/v2/asks/" + each.ask + "?include=thread",
+				"/api/v1/issues/" + each.key + "/asks?thread=1", "/api/v2/issues/" + each.key + "/asks?include=thread",
+			}
+			if reader.kind == "full" {
+				questions = append(questions, "/api/v2/me/inbox?waiting_on=anyone&issue="+each.key)
+			}
+			for _, path := range slices.Concat(issues, questions) {
+				response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, reader.login)
+				requireTaken(t, "GET "+path+" as "+reader.login, response, http.StatusOK)
+				reaches, claimants := shownReachesIn(t, response.Body.Bytes())
+				if len(reaches) == 0 || slices.ContainsFunc(reaches, func(got shownReach) bool { return got != want }) {
+					t.Errorf("%s shows %s that %s leads to %+v, want %+v", path, reader.login, each.route, reaches, want)
+				}
+				if slices.Contains(questions, path) &&
+					(len(claimants) == 0 || slices.ContainsFunc(claimants, func(got string) bool { return got != claimant })) {
+					t.Errorf("%s shows %s the claimants %q, want %q", path, reader.login, claimants, claimant)
+				}
+				if !inside && !strings.Contains(each.route, hiddenListed) && strings.Contains(response.Body.String(), hiddenListed) {
+					t.Errorf("%s names the hidden agent to %s: %s", path, reader.login, response.Body)
+				}
+			}
+		}
+		for _, status := range []string{model.RouteLive, model.RouteNoHolder} {
+			for _, listing := range []struct {
+				path     string
+				takeable bool
+			}{
+				{path: "/api/v1/issues?project=" + brokerTestProject},
+				{path: "/api/v2/issues?limit=100&project=" + brokerTestProject},
+				{path: "/api/v2/issues?limit=100&claim=takeable&project=" + brokerTestProject, takeable: true},
+			} {
+				path := listing.path + "&route_status=" + status
+				response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, reader.login)
+				requireTaken(t, "GET "+path+" as "+reader.login, response, http.StatusOK)
+				for _, each := range routes {
+					if listing.takeable && each.claimant != "" {
+						continue
+					}
+					want := each.outside
+					if inside {
+						want = each.inside
+					}
+					if got := strings.Contains(response.Body.String(), `"key":"`+each.key+`"`); got != (want.status == status) {
+						t.Errorf("%s lists the issue routed to %s for %s: %t, want %t", path, each.route, reader.login, got, !got)
+					}
+				}
+			}
+		}
+	}
+}
+
+func (rig *sessionListRig) claimAs(t *testing.T, key, session, project string) {
+	t.Helper()
+	seedExec(t, rig.database, "the claim of "+session, `update issues set claimed_at = now(),
+		claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text, 'project', $3::text) where key = $1`, key, session, project)
+}
+
+// TestAPlanHidesAHolderThatItsPersonMayNotSee: the plan of a command bar run gives a claim's hidden holder as the actor
+// that names nobody, as the issue does. The run still finds that another agent took the claim, although both holders look
+// alike to its person.
+func TestAPlanHidesAHolderThatItsPersonMayNotSee(t *testing.T) {
+	t.Parallel()
+	rig := newSessionListRig(t)
+	for _, login := range []string{brokerTestPerson, followerReaders[0].login} {
+		rig.claimAs(t, rig.key, hiddenListed, privateTestProject)
+		path, _ := proposeClaim(t, rig.privateProjectRig, login, rig.key)
+		require := func(when string, response *httptest.ResponseRecorder, session string) goingplan.Plan {
+			t.Helper()
+			requireTaken(t, when+" as "+login, response, http.StatusOK)
+			body, want := response.Body.String(), goingplan.Holder{Kind: "session", ID: session}
+			if login != brokerTestPerson {
+				want = goingplan.Holder{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+			}
+			plan := decodeBody[goingplan.Plan](t, response)
+			if len(plan.Rows) != 1 || plan.Rows[0].Claim == nil || *plan.Rows[0].Claim != want ||
+				!goingplan.SameValue(plan.Rows[0].Before, goingValue(want)) || strings.Contains(body, session) != (want.ID == session) {
+				t.Fatalf("%s, the plan of %s is %s, want the holder %+v", when, login, body, want)
+			}
+			return plan
+		}
+		read := func() *httptest.ResponseRecorder {
+			t.Helper()
+			return dispatchRequest(t, rig.handler, http.MethodGet, path+"/plan", nil, login)
+		}
+		shown := require("once proposed", read(), hiddenListed)
+		rig.claimAs(t, rig.key, firstListed, privateTestProject)
+		review := dispatchRequest(t, rig.handler, http.MethodPut, path+"/plan-review", map[string]any{
+			"decision": "approve", "plan": shown.Number, "version": shown.Version, "rows": []commandTick{{Row: 0, Tick: true}},
+		}, login)
+		reviewed := require("approved after another agent took the claim", review, firstListed)
+		if reviewed.State != "waiting" || reviewed.Version == shown.Version {
+			t.Errorf("another agent took the claim, and the approval of %s left the plan %s in version %s, want a new version that waits",
+				login, reviewed.State, reviewed.Version)
+		}
+		require("read again", read(), firstListed)
 	}
 }

@@ -90,7 +90,7 @@ func init() {
 		RowSecurityClasses[name] = table
 	}
 	messages := RowSecurityClasses["messages"]
-	messages.Changes = append(messages.Changes, rowOf("messages", "p.in_reply_to = t.id"))
+	messages.Changes = append(messages.Changes, rowOf("messages", "p.in_reply_to = t.id and p.project_key is null"))
 	RowSecurityClasses["messages"] = messages
 	for _, name := range []string{"user_agent_state", "user_agent_read", "user_agent_pin", "user_agent_reply_read"} {
 		table := RowSecurityClasses[name]
@@ -130,7 +130,7 @@ func init() {
 	runEvents.Targets = append(runEvents.Targets, copiedRowOf(plan), copiedRowOf(secondProjectOf(plan)))
 	RowSecurityClasses["going_run_events"] = runEvents
 	replay := RowSecurityClasses["request_keys"]
-	replay.Source, replay.Key, replay.EachTarget = true, "subject_project", true
+	replay.Source, replay.Key, replay.EachTarget, replay.Owner = true, "subject_project", true, deploymentOwned
 	for _, name := range []string{"going_request_sources", "going_events"} {
 		table := RowSecurityClasses[name]
 		if name == "going_request_sources" {
@@ -160,10 +160,10 @@ func init() {
 	replay.Parents = copiedRowsOf(from{
 		rowOf("messages", "p.id::text = t.recovery ->> 'message_id'"),
 		rowOf("comments", "p.id::text = t.recovery ->> 'comment_id'"),
-		rowOf("broadcasts", "p.id::text = t.recovery ->> 'broadcast_id'"),
-		rowOf("artifact_versions", "p.artifact_id::text = t.recovery ->> 'artifact_id' and p.number::text = t.recovery ->> 'version'"),
+		rowOf("broadcasts", uuidNamed("id", "t.recovery ->> 'broadcast_id'")),
+		rowOf("artifact_versions", uuidNamed("artifact_id", "t.recovery ->> 'artifact_id'")+" and "+numberNamed("number", "t.recovery ->> 'version'")),
 		rowOf("artifacts", "p.id::text = t.recovery ->> 'artifact_id'"),
-		rowOf("definitions", "p.id::text = t.recovery ->> 'definition_id'"),
+		rowOf("definitions", uuidNamed("id", "t.recovery ->> 'definition_id'")),
 		rowOf("issues", "p.key = t.recovery -> 'issue' ->> 'key' or p.key = t.recovery -> 'answer' ->> 'issue'"),
 		rowOf("projects", "p.key = t.recovery -> 'answer' ->> 'project'"),
 	})
@@ -171,15 +171,15 @@ func init() {
 		"messages":       "p.id::text = t.source_id",
 		"comments":       "p.id::text = t.source_id",
 		"asks":           "p.id::text = t.source_id",
-		"broadcasts":     "p.id::text = t.source_id",
+		"broadcasts":     uuidNamed("id", "t.source_id"),
 		"artifacts":      "p.id::text = t.source_id",
-		"definitions":    "p.id::text = t.source_id",
+		"definitions":    uuidNamed("id", "t.source_id"),
 		"issues":         "p.key = t.source_id",
 		"projects":       "p.key = t.source_id",
 		"check_results":  "p.id::text = t.source_id",
-		"handoffs":       "p.id::text = t.source_id",
-		"going_requests": "p.id::text = t.source_id",
-		"going_runs":     "p.id::text = t.source_id",
+		"handoffs":       uuidNamed("id", "t.source_id"),
+		"going_requests": uuidNamed("id", "t.source_id"),
+		"going_runs":     uuidNamed("id", "t.source_id"),
 	}
 	for _, relation := range slices.Sorted(maps.Keys(identities)) {
 		replay.Parents = append(replay.Parents, copiedRowOf(rowOf(relation, "t.source_relation = '"+relation+"' and "+identities[relation])))
@@ -202,8 +202,8 @@ func init() {
 	event.Targets = append(event.Targets, rowOf("agent_sessions", "t.type = 'user_agent_state.updated' and p.id = (t.payload ->> 'session_id')"))
 	event.Targets = append(event.Targets, copiedRowsOf(from{
 		secondProjectOf(message),
-		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and p.message_id::text = t.payload ->> 'message_id' and p.attempt::text = t.payload ->> 'attempt'")),
-		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and p.comment_id::text = t.payload ->> 'comment_id' and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
+		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
+		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
 	})...)
 	RowSecurityClasses["events"] = event
 	contentMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)
@@ -328,8 +328,6 @@ func visibleToWriter(column string) string {
 	return "(" + viewerAbsent + " or " + column + " = any((select public.dispatch_viewer_projects())::text[]))"
 }
 
-// Where a row's keys are empty, or were taken from a source whose keys are, nobody can tell whom it is
-// hidden from. So only a reader from whom no project is hidden passes.
 const fullMemberOfEveryProject = `((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project()))`
 
 func goingEvidenceReadPolicy(name string) (RowSecurityPolicy, bool) {
@@ -367,8 +365,9 @@ func goingEvidenceSourcePresent(classes RowSecurityList, name string, read *stam
 }
 
 func goingEvidenceReaderPolicy(name string) RowSecurityPolicy {
-	using := `(select not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
-		and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false))`
+	using := `(select coalesce(pg_has_role(current_user, to_regrole('dispatch_dump_reader')::oid, 'USAGE'), false)
+		or (not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
+			and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false)))`
 	if name == "going_events" {
 		using = `"name" <> 'item' or ` + using
 	}

@@ -15,7 +15,6 @@ const closedToRequests = `(c.relrowsecurity
 		and (pg_get_expr(rule.polqual, rule.polrelid) is distinct from 'false'
 			or coalesce(pg_get_expr(rule.polwithcheck, rule.polrelid), 'false') <> 'false')))`
 
-// A partition counts as closed because its table is, so one that lacks the policy is still found.
 const withClosedRelations = `with recursive closed as (
 	select c.oid from pg_catalog.pg_class c
 	where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and ` + closedToRequests + `

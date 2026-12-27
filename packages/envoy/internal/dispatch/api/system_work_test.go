@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheServersOwnWorkRunsAsSystemWork: each loop that cmd/dispatch runs through Background sends
-// its statements as the tables' owner, though the server's Store is a request store, which refuses
-// a statement with no viewer.
 func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.NotFoundHandler())
@@ -70,9 +67,6 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan struct{})
 			go func() { defer close(done); background.RunCheckStates(ctx, nil, make(chan struct{})) }()
-			// The loop reports its boot attempt before the boot pass, armed for at once (the zero
-			// time); the next report follows that pass: a rest where nothing is owed, a retry where
-			// the pass failed.
 			boot := testwait.Receive(t, "the settler to arm its boot pass", waits)
 			after := testwait.Receive(t, "the settler's boot pass to end", waits)
 			cancel()

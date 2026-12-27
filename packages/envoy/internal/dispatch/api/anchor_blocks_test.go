@@ -94,9 +94,9 @@ func (posts anchoredPosts) write(t *testing.T, database *store.Store, issue stri
 		from generate_series(1, $4::int)`, arguments...)
 }
 
-// TestBlockCountsAreMainsForEveryFormOfAnchor: the counts find an anchor by its document in an index, so an anchor that
-// names a document in another spelling, no block or an empty one has to count, or not count, as it did in main's
-// statement, for every reader of the document.
+// TestBlockCountsAreMainsForEveryFormOfAnchor holds the counts, which find an anchor by its document in an index, for an
+// anchor that spells its document another way and for one that names no block or an empty one. Each reader of the
+// document gets the counts of main's statement.
 func TestBlockCountsAreMainsForEveryFormOfAnchor(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

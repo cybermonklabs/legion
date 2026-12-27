@@ -80,10 +80,6 @@ func FillRetryPauseForTest(fake *clocktest.Fake, move bool) bool {
 	return armed
 }
 
-// fillRetryPause answers the pause that the fill has armed on fake: a deadline as far from the
-// fake's moment as one of the pauses the fill takes, from issueSessionsFillFirstPause to
-// issueSessionsFillLongestPause. The reading and the move are one hold of the fake's lock
-// (clocktest.Fake.SetWhen), so no timer is armed between them, as theRunnersPause reads the runner's.
 func fillRetryPause(fake *clocktest.Fake, move bool) (pause time.Duration, armed bool) {
 	fake.SetWhen(func(now time.Time, deadlines []time.Time) (time.Time, bool) {
 		pause = issueSessionsFillFirstPause

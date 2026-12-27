@@ -874,7 +874,6 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 	})
 	roster.Store("[" + first + "," + newSecond + "]")
 	expireStoredRoster(t, served)
-	// The run keeps the project of each row it read, so it leaves its reader's sight with the first of them.
 	readRefused := func(t *testing.T) {
 		t.Helper()
 		_, err := client.Call(ctx, agentwire.CallRequest{Run: run, LeaseToken: token, Kind: agentwire.KindRoute, Tool: agentwire.ReadRoster})

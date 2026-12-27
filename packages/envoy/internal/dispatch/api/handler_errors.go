@@ -410,8 +410,6 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 }
 
-// refusalContext is the context of the request a refusal answers. A refusal that is only worded, for work that outlives
-// its request, has none.
 func refusalContext(r *http.Request) context.Context {
 	if r == nil {
 		return context.Background()

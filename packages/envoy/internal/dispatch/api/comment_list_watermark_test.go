@@ -464,9 +464,7 @@ func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 	answered := served.listAnswers.answered()
 	counter.take()
 	second := listRead(t, handler, target, listReadOptions{trees: true, counted: true})
-	trips, batched := counter.takeBatched()
-	counted := withoutViewerResolve(t, trips)
-	statements := callersStatements(counted, batched)
+	counted := withoutViewerResolve(t, counter.take())
 
 	if got := listETagOf(t, second, "the second read of "+target); got != etag {
 		t.Fatalf("the second read of %s answers %s, want the %s the first gave", target, got, etag)
@@ -474,11 +472,11 @@ func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 	if written := served.listAnswers.answered() - answered; written != 1 {
 		t.Errorf("the cache wrote %d answers over the second read of %s, want the one it kept", written, target)
 	}
-	if len(counted) != 1 || len(batched) != 2 || len(statements) != 1 || !strings.Contains(statements[0], "comment_watermarks") {
-		t.Fatalf("the warm read made %d round trips and ran %d statements, want one round trip of its viewer's settings and the one statement its validator is read with:\n%s\nits batches hold:\n%s",
-			len(counted), len(statements), strings.Join(roundTripLines(counted), "\n"), strings.Join(roundTripLines(batched), "\n"))
+	if len(counted) != 1 || !strings.Contains(counted[0], "comment_watermarks") {
+		t.Fatalf("the warm read ran %d statements, want the one its validator is read with:\n%s",
+			len(counted), strings.Join(roundTripLines(counted), "\n"))
 	}
-	t.Logf("a warm comment-list read costs %d round trip: %s", len(counted), strings.Join(roundTripLines(statements), "\n"))
+	t.Logf("a warm comment-list read costs %d round trip: %s", len(counted), strings.Join(roundTripLines(counted), "\n"))
 }
 
 // No two comment lists of one deploy share a validator: not two issues standing at the same

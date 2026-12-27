@@ -29,9 +29,9 @@ func seedMessageClosure(t *testing.T, database *Store, reverse bool) {
 	changeRow(t, database, `insert into broadcasts (id, author, body, delivery)
 		values ($1, '{"kind":"user","id":"carol","project":"ALPHA"}', 'summary', 'btw')`, closureBroadcast)
 	changeRow(t, database, `insert into messages (id, author, target, body, created_at)
-		values ($1, '{"kind":"user","id":"carol","project":"ALPHA"}', 'person:dave', 'quoted source', '2026-01-01T00:00:00Z')`, closureSource)
-	changeRow(t, database, `insert into messages (id, issue_key, author, body, in_reply_to, replies_to_quote, broadcast_id, broadcast_position, created_at)
-		values ($1, 'ALPHA-1', '{"kind":"user","id":"carol"}', 'filled summary', $2, 'quoted source', $3, 1, '2026-01-02T00:00:00Z')`,
+		values ($1, '{"kind":"user","id":"carol","project":"ALPHA"}', 'session:closure', 'quoted source', '2026-01-01T00:00:00Z')`, closureSource)
+	changeRow(t, database, `insert into messages (id, target, author, body, in_reply_to, replies_to_quote, broadcast_id, broadcast_position, created_at)
+		values ($1, 'session:closure', '{"kind":"user","id":"carol","project":"ALPHA"}', 'filled summary', $2, 'quoted source', $3, 1, '2026-01-02T00:00:00Z')`,
 		closureMessage, closureSource, closureBroadcast)
 	replies := []string{closureFirst, closureSecond}
 	if reverse {
@@ -43,7 +43,7 @@ func seedMessageClosure(t *testing.T, database *Store, reverse bool) {
 			at = "2026-01-02T02:00:00Z"
 		}
 		changeRow(t, database, `insert into messages (id, author, target, body, in_reply_to, replies_to_quote, created_at)
-			values ($1, '{"kind":"user","id":"dave","project":"GAMMA"}', 'person:erin', 'captured reply', $2, 'filled summary', $3)`,
+			values ($1, '{"kind":"user","id":"dave","project":"GAMMA"}', 'session:closure', 'captured reply', $2, 'filled summary', $3)`,
 			reply, closureMessage, at)
 	}
 	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1`, closureMessage),
@@ -274,7 +274,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		t.Errorf("late maintenance restamped %v, want %v", updated, wantUpdated)
 	}
 	changeRow(t, database, `insert into messages (id, author, target, body, in_reply_to, replies_to_quote, created_at)
-		values ($1, '{"kind":"user","id":"dave","project":"GAMMA"}', 'person:erin', 'later reply', $2, 'filled summary', '2026-01-02T03:00:00Z')`,
+		values ($1, '{"kind":"user","id":"dave","project":"GAMMA"}', 'session:closure', 'later reply', $2, 'filled summary', '2026-01-02T03:00:00Z')`,
 		closureLateReply, closureMessage)
 	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1`, closureLateReply),
 		`{"project_key":"GAMMA","target_project_keys":["ALPHA","BETA"],"copied_project_keys":["ALPHA","BETA"]}`)

@@ -2224,6 +2224,18 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	}
 }
 
+// TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie: a session's first request ties
+// it to its person (recordSessionToken), and that tie waits on the table session_owners
+// (access.TieSession), which the test holds. A tie held to the deadline of the answer the request
+// was decided on has the broker asked once more before anything is admitted: a token revoked
+// during the hold is refused, a whoami and a live socket's upgrade alike, and a token still live is
+// admitted on the fresh answer, whose end the socket counts its first check from. The broker dates
+// each answer on the verifier's clock (ciphertoken.Options.Now), a fake the row moves to the
+// deadline while the lock is held; a proof's acceptance stays on the real clock.
+//
+// Control: take the re-check out of brokerTokenActor (ciphertoken.Verifier.Recheck), and every row
+// costs one introspection, the revoked rows are admitted, and the live socket counts its first
+// check from no answer at all.
 func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// withoutTriggers runs statements as a release before the keys left their rows, with nothing stamped.
 func withoutTriggers(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) {
 	t.Helper()
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
@@ -64,7 +63,6 @@ func requireSourceProject(t *testing.T, database *store.Store, table, id, want s
 	}
 }
 
-// addBeforeKeys is the control of these tests: it takes a source without keys for one that needs no protection.
 func addBeforeKeys(p *goingCopyProtection, source displaymodel.SearchProtection) {
 	if deref(source.Project) != "" {
 		p.projects = append(p.projects, *source.Project)
@@ -83,7 +81,6 @@ type sourceRunner struct {
 	requests *store.Store
 }
 
-// newSourceRunner starts the runs of bob, a full member whom no project lists.
 func newSourceRunner(t *testing.T, rig *privateProjectRig) *sourceRunner {
 	t.Helper()
 	seedMember(t, rig.database, rig.deps, "bob", "full", "")
@@ -167,7 +164,6 @@ func (r sourceRun) copied(t *testing.T) []string {
 	return projects
 }
 
-// requireRead holds the run, its steps and its frames to what bob may read once the private project is closed to him.
 func (r sourceRun) requireRead(t *testing.T, what string, readable bool) {
 	t.Helper()
 	get := func(id string) *httptest.ResponseRecorder {
@@ -492,6 +488,56 @@ func TestARostersTitlesAreCopiedOnlyWithTheirProtection(t *testing.T) {
 	requireRunsOncePrivate(t, rig, runs)
 }
 
+// TestARunKeepsNoProjectOfASessionThatItsRosterLeftOut: the roster shows a run at most 50 sessions, and lists more. The
+// control reads a roster that shows the same session, and keeps its project.
+func TestARunKeepsNoProjectOfASessionThatItsRosterLeftOut(t *testing.T) {
+	t.Parallel()
+	const leftOut = "zz-past-the-cut"
+	roster := &replacedRoster{}
+	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: roster.serve(t)})
+	runner := newSourceRunner(t, rig)
+	seedExec(t, rig.database, "the sessions", `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys)
+		select 'ses-' || lpad(n::text, 2, '0'), $1::text, true, array[$1::text] from generate_series(1, 50) n
+		union all select $3::text, $2::text, true, array[$2::text]`, brokerTestProject, privateTestProject, leftOut)
+	last := `{"session_id":"` + leftOut + `","title":"The hidden launch","last_seen":300}`
+	rows := []string{last}
+	for n := range 50 {
+		rows = append(rows, fmt.Sprintf(`{"session_id":"ses-%02d","title":"An open launch","last_seen":200}`, n+1))
+	}
+	read := func(run sourceRun) string {
+		t.Helper()
+		answer, err := run.client.Call(t.Context(), agentwire.CallRequest{Run: run.id, LeaseToken: run.token, Kind: agentwire.KindRoute, Tool: agentwire.ReadRoster})
+		if err != nil || answer.Status != http.StatusOK {
+			t.Fatalf("read the roster = %d %s, %v", answer.Status, answer.Body, err)
+		}
+		return string(answer.Body)
+	}
+	var runs []keptRun
+	for _, listed := range []struct {
+		what, sessions string
+		shown          bool
+	}{
+		{"control: a roster that shows the session", "[" + last + "]", true},
+		{"a roster that leaves the session out", "[" + strings.Join(rows, ",") + "]", false},
+	} {
+		roster.sessions.Store(listed.sessions)
+		expireStoredRoster(t, rig.served)
+		run := runner.start(t)
+		if body := read(run); strings.Contains(body, leftOut) != listed.shown {
+			t.Fatalf("%s: the roster holds %s, naming %s: want %t", listed.what, body, leftOut, listed.shown)
+		}
+		run.write(t, "The launches are listed.")
+		if got := run.copied(t); slices.Contains(got, privateTestProject) != listed.shown {
+			t.Errorf("%s: the run names the projects %v, want %s among them: %t", listed.what, got, privateTestProject, listed.shown)
+		}
+		runs = append(runs, keptRun{listed.what, run, !listed.shown})
+	}
+	requireRunsOncePrivate(t, rig, runs)
+	if body := read(runs[1].run); strings.Contains(body, leftOut) {
+		t.Errorf("once the project is private, the roster holds %s", body)
+	}
+}
+
 // TestEveryReadOfTheAgentKeepsTheProjectsThatItsAnswerShows goes over the routes that goingAgentReadRoute admits, so a
 // route added there fails until it has its reads here. A read that shows nothing says that no answer of the route holds
 // an item of a project.
@@ -508,12 +554,8 @@ func TestEveryReadOfTheAgentKeepsTheProjectsThatItsAnswerShows(t *testing.T) {
 	seedExec(t, rig.database, "the listed session", `insert into agent_sessions (id, target_project_keys) values ('ses-launch', array[$1::text])`, privateTestProject)
 	roster.sessions.Store(`[{"session_id":"ses-launch","title":"The launch session","last_seen":100}]`)
 	expireStoredRoster(t, rig.served)
-	for _, statement := range []string{
-		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by) values ($1, 1, 'example/launch', 'main', 1, '{"kind":"system","id":"test"}')`,
-		`insert into architecture_snapshots (id, project_key, commit, files) values (904, $1, 'c1', '{}')`,
-		`insert into components (project_key, id, title, prose, parent, snapshot_id, source_id) values ($1, 'pad', 'The launch pad', '', null, 904, 1)`,
-	} {
-		seedExec(t, rig.database, "the component model", statement, privateTestProject)
+	for snapshot, project := range map[int]string{904: privateTestProject, 905: brokerTestProject} {
+		seedLaunchPad(t, rig.database, project, snapshot)
 	}
 	change := func(fields map[string]any) func() {
 		return func() {
@@ -546,6 +588,10 @@ func TestEveryReadOfTheAgentKeepsTheProjectsThatItsAnswerShows(t *testing.T) {
 		},
 		"/api/v2/projects/{key}/architecture": {
 			{what: "the components of a project", tool: agentwire.ReadArchitecture, arguments: `{"project":"` + privateTestProject + `"}`, shows: "The launch pad"},
+			{what: "an issue of no component, below a priority that its row does not show", tool: agentwire.ReadArchitecture, before: change(map[string]any{"priority": 1}), arguments: `{"project":"` + brokerTestProject + `"}`},
+			{what: "the parent of an issue under a component", tool: agentwire.ReadArchitecture, before: func() {
+				requireTaken(t, "attach the issue", patchComponents(t, rig.handler, below, map[string]any{"mode": "explicit", "ids": []string{"pad"}}), http.StatusOK)
+			}, arguments: `{"project":"` + brokerTestProject + `"}`, shows: hidden},
 		},
 	}
 	under := rig.served.agentReads

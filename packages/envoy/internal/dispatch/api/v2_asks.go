@@ -829,10 +829,22 @@ func actorIdentity(actor model.Actor) string {
 	return actor.Kind + ":" + actor.ID
 }
 
+func (s *server) followerCallerV2(r *http.Request) (followerCaller, error) {
+	actor, human, err := s.optionalActor(r)
+	if err != nil {
+		return followerCaller{}, err
+	}
+	caller := followerCallerOf(actor, human)
+	if !human {
+		caller.person, caller.named = s.callerHoldsScope(r, model.ScopePerson), v2Body[actorInput](r).Actor
+	}
+	return caller, nil
+}
+
 func (s *server) changeAskFollowerV2(
 	w http.ResponseWriter, r *http.Request, follow bool, readBack func(ctx context.Context, q queryer, askID, sessionID string) error,
 ) bool {
-	actor, human, err := s.optionalActor(r)
+	caller, err := s.followerCallerV2(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return false
@@ -845,11 +857,8 @@ func (s *server) changeAskFollowerV2(
 	if !ok {
 		return false
 	}
-	caller := followerCaller{actor: actor.Recorded(), human: human}
-	if !human {
-		caller.person, caller.named = s.callerHoldsScope(r, model.ScopePerson), v2Body[actorInput](r).Actor
-	}
-	if actor, ok = s.admitFollower(w, r, caller, sessionID, follow, askNotFollowed, nil); !ok {
+	actor, ok := s.admitFollower(w, r, caller, sessionID, follow, askNotFollowed, nil)
+	if !ok {
 		return false
 	}
 	var back func(ctx context.Context, q queryer) error
@@ -877,6 +886,35 @@ func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) authorizeStoredFollow(w http.ResponseWriter, r *http.Request, status int, _ []byte) bool {
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return true
+	}
+	r, viewer, resolved, err := s.requestViewerOf(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return false
+	}
+	if !resolved || viewerSeesEveryRow(viewer) {
+		return true
+	}
+	every, err := s.seesEveryProject(r.Context(), viewer)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if every {
+		return true
+	}
+	caller, err := s.followerCallerV2(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return false
+	}
+	sessionID, ok := followerPathSession(w, r, true)
+	return ok && s.requireFollowerSession(w, r, caller, sessionID, true, "", nil)
 }
 
 func (s *server) unfollowAskV2(w http.ResponseWriter, r *http.Request) {

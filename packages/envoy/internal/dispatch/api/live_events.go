@@ -240,15 +240,13 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 	return true
 }
 
-// liveEventNeedsProjection reports whether the event can name what a reader may not see. An event
-// that cannot goes out without a read of its reader, which every socket would make for itself.
 func liveEventNeedsProjection(event model.Event) bool {
 	if contracts.IsDispatchChildEvent(event.Type) || contracts.ProjectableDispatchEvent(event.Type).Needed() ||
 		projectOwnEvents[event.Type] || followerEvents[event.Type] || event.Actor.Kind == "session" {
 		return true
 	}
 	payload, ok := event.Payload.(json.RawMessage)
-	return !ok || contracts.MayNameDispatchSession(payload) || bytes.Contains(payload, askSessionsMember) || bytes.Contains(payload, referencesChangedMember)
+	return !ok || contracts.MayNameDispatchSession(payload) || bytes.Contains(payload, askSessionsMember) || bytes.Contains(payload, referencesChangedPrefix)
 }
 
 func (d *socketEventDelivery) readableAgentMarks(viewer model.Viewer, marks []int64) ([]int64, error) {

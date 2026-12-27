@@ -27,7 +27,6 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		// By then the stamp has filled each copy that was null, so only the mark of a source without keys is left open.
 		fresh = "if array_position(t.copied_project_keys, null) is null then\n" + fresh + "else\nselect * into k from (" + openKeys + ") expected;\nend if;\n"
 	}
 	var body strings.Builder
@@ -40,7 +39,11 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	fmt.Fprintf(&body, "if tg_op = 'UPDATE' then replacing := %s; copy_replacing := %s; was_unfilled := %s; end if;\n", changedColumns(replaced), changedColumns(table.CopyChanges), unfilled)
+	wasUnfilled := unfilled
+	if table.Owner == deploymentOwned && slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }) {
+		wasUnfilled += " or old.owner is not distinct from " + deploymentOwned
+	}
+	fmt.Fprintf(&body, "if tg_op = 'UPDATE' then replacing := %s; copy_replacing := %s; was_unfilled := %s; end if;\n", changedColumns(replaced), changedColumns(table.CopyChanges), wasUnfilled)
 	if name == "going_request_sources" || name == "going_request_posts" || name == "going_events" {
 		body.WriteString("if tg_op = 'UPDATE' and copy_replacing then\n  new.copied_project_keys := null;\n  new.copied_owner_required := null;\n  new.copied_parties := null;\nend if;\n")
 	}
@@ -194,15 +197,12 @@ func (l RowSecurityList) unfilledRow(name, row string) string {
 	return unfilled
 }
 
-// stampSource is one parent row that a stamp of a table reads, under every edge that names it by the same condition.
 type stampSource struct {
 	RowSecurityParent
 	When, Join string
 	copied     bool
-	// live says that the row's keys follow the source's.
-	live bool
-	// reversed says that the source's own Changes stamp the row again.
-	reversed bool
+	live       bool
+	reversed   bool
 }
 
 func (l RowSecurityList) stampSources(name string) []stampSource {
@@ -237,7 +237,6 @@ func recopiesEveryStamp(name string) bool {
 
 var namedParentID = regexp.MustCompile(`\bp\.id = (\(t\.[a-z_]+ ->> '(?:[^']|'')+'\)|t\.[a-z_]+)(?:$|[[:space:]]+and\b|[[:space:]]+or\b)`)
 
-// namedSession returns the edge's session condition and its child-only text expression for the session id.
 func namedSession(edge RowSecurityParent) (named, session string, err error) {
 	match := namedParentID.FindStringSubmatchIndex(edge.On)
 	if match == nil {
@@ -252,7 +251,6 @@ func namedSession(edge RowSecurityParent) (named, session string, err error) {
 	return named, session, nil
 }
 
-// stampSessionSteps orders an absent session reference before its first use; the source read is the fresh second look.
 func (l RowSecurityList) stampSessionSteps(name string) (string, error) {
 	sessions, err := l.stampSessionPlan(name)
 	if err != nil {
@@ -297,9 +295,6 @@ func changedColumns(columns []string) string {
 	return "(" + strings.Join(changes, " or ") + ")"
 }
 
-// replacedColumns are the columns whose change makes a write a replacement, which records its credential. Beside the
-// row's content, they hold what a writer's placement is read from, or the row would keep its former writer's keys. The
-// recipient's decided keys are no part of them: the stamp puts back a write of those, so it replaces nothing.
 func (l RowSecurityList) replacedColumns(name string) ([]string, error) {
 	table, replaced := l[name], slices.Clone(replacedContent[name])
 	if !table.Writer || table.TargetOnly {

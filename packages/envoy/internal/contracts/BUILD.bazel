@@ -59,6 +59,7 @@ go_test(
         "dispatch_actor_json_test.go",
         "dispatch_frame_test.go",
         "dispatch_issue_event_test.go",
+        "dispatch_reference_test.go",
         "export_test.go",
         "flow_fixture_test.go",
         "generated_test.go",

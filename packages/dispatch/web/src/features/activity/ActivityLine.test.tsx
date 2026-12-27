@@ -464,7 +464,7 @@ const sessionEvents = [
   },
 ] as const;
 
-test.each(sessionEvents)(
+test.each([...sessionEvents])(
   "$type renders missing and empty sessions without links and keeps its public session reference",
   (kind) => {
     for (const sessionId of [undefined, "", "session-visible"]) {

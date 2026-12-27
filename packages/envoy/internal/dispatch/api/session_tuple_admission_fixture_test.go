@@ -24,8 +24,9 @@ import (
 )
 
 const (
-	busySession         = "00000000-0000-4000-8000-000000014000"
-	busySessionTuples   = 14_000
+	busySession = "00000000-0000-4000-8000-000000001000"
+	// busySessionTuples is past the number that gets a session its mark, and takes five steps to follow it.
+	busySessionTuples   = 1_000
 	busySessionStepRows = 200
 	busySeedBatch       = 200
 	busySourceProject   = "OTHER"
@@ -38,8 +39,6 @@ const (
 
 var errBusySessionStepStopped = &pgconn.PgError{Severity: "ERROR", Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"}
 
-// No migration installs the stored keys of these tables, so the fixture does. Each table comes after the tables that its
-// rows take their keys from, because installBusySessionGraph stamps the stored rows once, in this order.
 var busySessionGraphTables = []string{
 	"graph_nodes", "priority_nodes", "workflow_nodes",
 	"refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs",
@@ -65,7 +64,7 @@ func newBusySessionRig(t *testing.T, filled storetest.Filled, options testServer
 func busySessionFilled(t *testing.T) storetest.Filled {
 	t.Helper()
 	return storetest.Filled{
-		Key: "api session that 14,000 comments name, with the stored keys of the graph (busySessionFilled)",
+		Key: "api session that 1,000 comments name, with the stored keys of the graph (busySessionFilled)",
 		Fill: func(ctx context.Context, database *store.Store) error {
 			if err := database.FillKeys(ctx, testServerLogger(t)); err != nil {
 				return err
@@ -99,7 +98,6 @@ func installBusySessionGraph(t *testing.T, database *store.Store) {
 		t.Fatalf("render the stored keys of the graph tables: %v", err)
 	}
 	seedExec(t, database, "the stored keys of the graph tables", installed)
-	// FillKeys reads store.RowSecurityClasses alone, which leaves these tables out.
 	for _, name := range busySessionGraphTables {
 		key := store.RowSecurityColumns(classes, name)[0].Name
 		seedExec(t, database, "the keys of the stored rows of "+name, fmt.Sprintf(`update public.%[1]s set %[2]s = %[2]s`, name, key))

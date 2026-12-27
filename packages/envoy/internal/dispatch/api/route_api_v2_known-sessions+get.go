@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: fmt.Sprintf("Which of the sessions the repeated id parameter names (1 to %d session ids) "+
 			"Dispatch holds a visible record of, in the order asked and each once. Hidden and missing sessions "+
 			"are omitted. For a caller who does not see every project, so is a session whose use Dispatch has not "+
-			"recorded, unless the listener lists it. "+
+			"recorded, unless GET /api/v2/agents lists it for them. "+
 			"Identity follows the immutable initial project, not later work. A title follows its "+
 			"last writer's protection: a hidden stored title is null and never falls back to an older listener "+
 			"title. A listener title with no stored title requires complete-transcript access. "+

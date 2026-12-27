@@ -127,7 +127,6 @@ func TestTheEarlierBuildWritesToASessionAfterEachMigration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("apply %s beside the earlier build: %v", migration.Name, err)
 		}
-		// The earlier build applies its own deferred indexes in the background, so it can record one first.
 		if len(applied) == 0 {
 			continue
 		}

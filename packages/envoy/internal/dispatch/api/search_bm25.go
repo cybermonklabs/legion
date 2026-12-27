@@ -865,8 +865,6 @@ func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters searchParamete
 		return searchBM25Read{path: first.path}, err
 	}
 	read := first
-	// AsOwner rolls back a transaction that it cannot give back, so a read that ends at its bound is undone before the
-	// rule ends.
 	err = candidates.asOwner(ctx, tx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "savepoint "+searchBM25BroadenedSavepoint+"; "+store.StatementTimeoutSetting(bound)); err != nil {
 			return err

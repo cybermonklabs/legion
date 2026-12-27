@@ -16,9 +16,12 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -1819,7 +1822,9 @@ func (s *Service) rejectUnindexedTableMarks(ctx context.Context, artifactID, axi
 	if len(markIDs) == 0 {
 		return nil
 	}
-	rows, err := queryAnchoredRows(ctx, s.queryFrom(ctx), tableAnchorRecordsQuery, artifactID, markIDs)
+	rows, err := queryAnchoredRows(ctx, s.queryFrom(ctx), func(q store.Queryer) (pgx.Rows, error) {
+		return q.Query(ctx, tableAnchorRecordsQuery, artifactID, markIDs)
+	})
 	if err != nil {
 		return fmt.Errorf("list table anchor records: %w", err)
 	}
@@ -1927,7 +1932,9 @@ func (s *Service) rejectLiveTableAnchors(ctx context.Context, artifactID, axis s
 	if len(markIDs) == 0 {
 		return nil
 	}
-	rows, err := queryAnchoredRows(ctx, s.queryFrom(ctx), activeTableAnchorsQuery, artifactID, markIDs)
+	rows, err := queryAnchoredRows(ctx, s.queryFrom(ctx), func(q store.Queryer) (pgx.Rows, error) {
+		return q.Query(ctx, activeTableAnchorsQuery, artifactID, markIDs)
+	})
 	if err != nil {
 		return fmt.Errorf("list active table anchors: %w", err)
 	}

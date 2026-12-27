@@ -41,7 +41,6 @@ func (call receiverCall) bodyOf(session string) map[string]any {
 	return body
 }
 
-// receiverCalls are the three writes a session makes about attempt 1 of a message, by name.
 func receiverCalls(version string) map[string]receiverCall {
 	accept, replies := receiverCall{http.MethodPost, "/deliveries/1/accept", map[string]any{}}, "/reply"
 	if version == "v2" {
@@ -54,8 +53,6 @@ func receiverCalls(version string) map[string]receiverCall {
 	}
 }
 
-// newReceiverRig serves a session that bob, a limited member, and dave have both used, so that bob may not
-// read what others send to it.
 func newReceiverRig(t *testing.T) *privateProjectRig {
 	t.Helper()
 	listener := newRoleRouteListener(t)
@@ -221,17 +218,17 @@ func TestASessionAnswersAMessageThatItsPersonMayNotRead(t *testing.T) {
 	}
 }
 
-// TestAReplysNodeNamesNoMessageThatItsReaderMayNotRead reads a reply as what cites an issue: its node names the
-// message that it answers as its parent, to a reader of that message alone.
+// TestAReplysNodeNamesNoMessageThatItsReaderMayNotRead reads the node of a reply in a direct conversation: it names the
+// message that it answers as its parent, to a reader of that message alone. An address names a message by its id, and
+// the issue in it is not compared.
 func TestAReplysNodeNamesNoMessageThatItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	rig := newReceiverRig(t)
-	issue := rig.issue(t, brokerTestProject, "The issue that the reply cites", nil)
-	asked := deliverToShared(t, rig, "Which issue is it?")
-	reply := createdID(t, sendAsReceiver(t, rig, bobAsShared, sharedReceiver, "", "v1", asked,
-		receiverCall{http.MethodPost, "/reply", map[string]any{"attempt": 1, "body": "It is dispatch://" + issue + " here."}}))
+	issue := rig.issue(t, brokerTestProject, "The issue in the address", nil)
+	asked := deliverToShared(t, rig, "Which day is it?")
+	reply := createdID(t, sendAsReceiver(t, rig, bobAsShared, sharedReceiver, "", "v1", asked, receiverCalls("v1")["reply"]))
 	for _, version := range []string{"v1", "v2"} {
-		path := "/api/" + version + "/references?to=dispatch://" + issue
+		path := "/api/" + version + "/references?to=dispatch://" + issue + "/message/" + reply
 		read := func(login string) string {
 			t.Helper()
 			response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
@@ -328,12 +325,17 @@ func TestADelegatedReplyAnswersAMessageThatItsSubjectsPersonMayNotRead(t *testin
 	rig := newDelegationAPIRig(t)
 	seedProject(t, rig.brokerTokenRig, "ACME", "Delegated text answers")
 	seedMember(t, rig.database, rig.deps, rig.person, "restricted", "ACME")
-	for _, version := range []string{"v1", "v2"} {
+	versions := []string{"v1", "v2"}
+	wordsOver := func(version string) string { return "The conversation question over " + version + "." }
+	received := map[string]string{}
+	for _, version := range versions {
+		received[version] = rig.deliveredMessage(t, func() string {
+			return createdID(t, postAgentMessage(t, rig.handler, rig.subject, map[string]any{"body": wordsOver(version), "delivery": "btw"}, brokerTestPerson))
+		})
+	}
+	for _, version := range versions {
 		t.Run(version, func(t *testing.T) {
-			words := "The conversation question over " + version + "."
-			asked := rig.deliveredMessage(t, func() string {
-				return createdID(t, postAgentMessage(t, rig.handler, rig.subject, map[string]any{"body": words, "delivery": "btw"}, brokerTestPerson))
-			})
+			words, asked := wordsOver(version), received[version]
 			requireAnsweredAsMissing(t, "the subject's read of the message", asked, func(message string) *httptest.ResponseRecorder {
 				return rig.send(t, http.MethodGet, "/api/"+version+"/messages/"+message, nil, "")
 			})

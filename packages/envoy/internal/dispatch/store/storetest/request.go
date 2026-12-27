@@ -8,23 +8,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// Request returns the request store beside database, a test's system store: a copy of database
-// whose statements run as store.RequestRole under the viewer their context carries. Its pool holds
-// no more connections than database's own, and closes after t ends.
+// Request opens a request store beside the isolated system store and closes it after the test.
 func Request(t testing.TB, database *store.Store) *store.Store {
 	t.Helper()
 	return RequestClosedBy(t, database, func(step func()) { testcleanup.Add(t, step) })
 }
 
-// RequestClosedBy is Request whose pool closes in the step it hands atEnd, for a server that must
-// leave no session on its database before the test ends.
+// RequestClosedBy closes the request pool through atEnd before a server destroys its database.
 func RequestClosedBy(t testing.TB, database *store.Store, atEnd func(func())) *store.Store {
 	t.Helper()
 	return beside(t, database, store.OpenRequestPoolForTest, atEnd)
 }
 
-// RequestAsOwner is Request on connections that run as the tables' owner, so its statements carry
-// the same viewer and meet no policy.
+// RequestAsOwner carries request viewer settings on owner-authorized connections for differential tests.
 func RequestAsOwner(t testing.TB, database *store.Store) *store.Store {
 	t.Helper()
 	return beside(t, database, store.OpenRequestPoolAsOwnerForTest, func(step func()) { testcleanup.Add(t, step) })
@@ -34,7 +30,7 @@ func beside(t testing.TB, database *store.Store, open func(context.Context, *sto
 	t.Helper()
 	pool, err := open(context.Background(), database.Pool)
 	if err != nil {
-		t.Fatalf("storetest: open the request pool beside the test's database: %v", err)
+		t.Fatalf("storetest: open request pool: %v", err)
 	}
 	atEnd(func() { closeAtTheSharedWait(t, "the request pool beside the test's database", pool) })
 	return database.RequestStore(pool)

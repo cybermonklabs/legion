@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -36,7 +37,6 @@ func withheldAnswer(code string) string {
 		`send the request under a new Idempotency-Key"}`
 }
 
-// quotedSessionToken is a token of quotedSession that names the project the tests later make private.
 func quotedSessionToken(rig *privateProjectRig) string {
 	const token = "a-token-of-the-quoted-session"
 	answer := liveNamedToken(rig.caller.jkt)
@@ -88,8 +88,6 @@ func proposeClaim(t *testing.T, rig *privateProjectRig, person, issue string) (s
 	return commandBarRuns + "/" + id, plan
 }
 
-// contendedDocs runs contend once an edit of artifact is applied and before its version is taken, which is when
-// another writer's change can take the edit back.
 type contendedDocs struct {
 	docs.API
 	artifact string
@@ -104,8 +102,6 @@ func (d contendedDocs) ApplyOps(ctx context.Context, artifactID string, ops []mo
 	return outcome, err
 }
 
-// contendedDocument is a document that quotedSession has open. While a request replaces its last paragraph, a person
-// deletes that paragraph in the browser.
 func contendedDocument(t *testing.T, rig *privateProjectRig, issue, token, paragraph string) string {
 	t.Helper()
 	document := uploadDocument(t, rig.handler, issue, "contended.md", "Stays.\n\n"+paragraph+"\n").Artifact.ID
@@ -115,12 +111,19 @@ func contendedDocument(t *testing.T, rig *privateProjectRig, issue, token, parag
 	browser := openRigRoom(t, server, document, http.Header{"X-Dispatch-User": {brokerTestPerson}}, "the person in the browser")
 	person := &syncedPeer{conn: browser, doc: browser.Doc}
 	person.barrier(t)
-	rig.served.deps.Docs = contendedDocs{API: rig.served.deps.Docs, artifact: document, contend: func() {
+	documents := rig.served.deps.Docs
+	rig.served.deps.Docs = contendedDocs{API: documents, artifact: document, contend: func() {
 		person.edit(t, func(tree *pmdoc.Node) error {
 			tree.Children = tree.Children[:len(tree.Children)-1]
 			return nil
 		})
-		person.barrier(t)
+		testwait.Until(t, "the room to hold the person's deletion (its text)", func() (string, bool) {
+			text, err := documents.Text(store.WithSystemWork(t.Context()), document)
+			if err != nil {
+				t.Fatalf("read the room of the contended document: %v", err)
+			}
+			return text, text == "Stays.\n"
+		})
 	}}
 	return document
 }
@@ -301,10 +304,12 @@ func TestTheRefusalOfAGoneApprovedVersionTellsNothingOfAHiddenDocument(t *testin
 		if root.Key != document.root {
 			t.Fatalf("issue %d of %s is %s, and the server's spec root is %s", index+1, privateTestProject, root.Key, document.root)
 		}
-		approved := root.PrimaryArtifactID
+		var approved string
 		if document.name == "terms.md" {
 			uploadFormDocument(t, rig.handler, root.Key, document.name, termsMd(termLine("gale", "A strong wind.")))
 			approved = uploadFormDocument(t, rig.handler, root.Key, document.name, termsMd(termLine("gale", "A very strong wind."))).ID
+		} else {
+			approved = file(privateTestProject, map[string]any{"parent": root.Key}).PrimaryArtifactID
 		}
 		approveFormDocument(t, rig.handler, approved)
 		document.judged = file(brokerTestProject, map[string]any{"parent": root.Key}).PrimaryArtifactID

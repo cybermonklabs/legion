@@ -90,10 +90,6 @@ func (c *claimRenewal) due(need time.Duration) time.Duration {
 	return max(min(claimWindow-need, renewClaimInterval)-c.clock.Now().Sub(c.last), 0)
 }
 
-// lockedInKeyOrder ends a CTE that locks the rows of embeddings which its statement then writes. A
-// change of an owner's protection keys takes its rows in this order too (store.RowSecurityClasses),
-// so a statement that can wait for one row while it holds another takes them so, or the two can
-// deadlock. A statement whose lock skips locked rows never waits for one, and needs no order.
 const lockedInKeyOrder = `order by e.kind, e.id for no key update of e`
 
 // extendClaim pushes next_attempt_at of each of rows claimWindow past now, keeping scanPending's
