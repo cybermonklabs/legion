@@ -22,6 +22,8 @@ func init() {
 var raw = struct {
 	dir string
 
+	// Nothing that runs under mu may call what the os package tells Go's test logger of (Saw), because Saw
+	// waits for mu.
 	mu       sync.Mutex
 	file     *os.File
 	packages []*Pkg
