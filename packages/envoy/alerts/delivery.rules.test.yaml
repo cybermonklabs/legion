@@ -2,12 +2,12 @@
 # render, from this directory (test-rules.sh). README.md, "The rule tests", says what they give
 # and what TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot holds them to.
 #
-# Each group's input samples are the listener's, every 60 s, or the probe's, every 10 s, and every
-# evaluation is 30 s apart. A group that tests a rule of a count gives, in a promql_expr_test, the
-# value the rule compares with its threshold at the evaluation its alert_rule_test names, and every
-# alert that fires is listed at the evaluation it fires at and empty at each evaluation before it.
-# The input series carry the scrape's target labels (pod, instance), which every rule aggregates
-# away.
+# Each group's input samples are every 60 s for the listener, Dispatch and the floor census, or
+# every 10 s for the probe, and every evaluation is 30 s apart. A group that tests a rule of a
+# count gives, in a promql_expr_test, the value the rule compares with its threshold at the
+# evaluation its alert_rule_test names, and every alert that fires is listed at the evaluation it
+# fires at and empty at each evaluation before it. The input series carry the scrape's target
+# labels (pod, instance), which every rule aggregates away.
 rule_files:
   - delivery.rules.rendered.yaml
 
@@ -636,3 +636,451 @@ tests:
       - {eval_time: 3m, alertname: envoy_probe_stopped, exp_alerts: []}
       - {eval_time: 6m, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
       - {eval_time: 6m, alertname: envoy_probe_stopped, exp_alerts: []}
+
+  - name: 'envoy_edge_frame_withheld: the first frame that a listener ever withholds, from no series, and the next one'
+    interval: 1m
+    input_series:
+      - series: 'envoy_edge_github_withheld_total{reason="dispatch_project_unread",job="envoy-edge-listener",pod="envoy-edge-listener-a",instance="10.0.0.31:9020"}'
+        values: '_ _ _ 1x12 2x2'
+    promql_expr_test:
+      - expr: sum by (job, reason) ((envoy_edge_github_withheld_total unless envoy_edge_github_withheld_total offset 10m) or increase(envoy_edge_github_withheld_total[10m]))
+        eval_time: 3m
+        exp_samples:
+          - labels: '{job="envoy-edge-listener", reason="dispatch_project_unread"}'
+            value: 1
+      - expr: sum by (job, reason) (increase(envoy_edge_github_withheld_total[10m]))
+        eval_time: 4m
+        exp_samples:
+          - labels: '{job="envoy-edge-listener", reason="dispatch_project_unread"}'
+            value: 0
+      - expr: sum by (job, reason) ((envoy_edge_github_withheld_total unless envoy_edge_github_withheld_total offset 10m) or increase(envoy_edge_github_withheld_total[10m]))
+        eval_time: 13m
+        exp_samples:
+          - labels: '{job="envoy-edge-listener", reason="dispatch_project_unread"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_edge_frame_withheld, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_edge_frame_withheld, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_edge_frame_withheld, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_edge_frame_withheld, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_edge_frame_withheld, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_edge_frame_withheld, exp_alerts: []}
+      - eval_time: 3m
+        alertname: envoy_edge_frame_withheld
+        exp_alerts:
+          - exp_labels:
+              job: envoy-edge-listener
+              reason: dispatch_project_unread
+            exp_annotations:
+              summary: An edge listener withheld a frame from a session, for the reason that this alert names.
+      - {eval_time: 13m, alertname: envoy_edge_frame_withheld, exp_alerts: []}
+      - eval_time: 16m
+        alertname: envoy_edge_frame_withheld
+        exp_alerts:
+          - exp_labels:
+              job: envoy-edge-listener
+              reason: dispatch_project_unread
+            exp_annotations:
+              summary: An edge listener withheld a frame from a session, for the reason that this alert names.
+
+  - name: 'envoy_private_frame_withheld: the first frames of two reasons, from no series, beside frames of private_project_not_named'
+    interval: 1m
+    input_series:
+      - series: 'envoy_private_frames_withheld_total{reason="private_project_not_named",job="envoy-listener",pod="envoy-listener-a",instance="10.0.0.11:9020"}'
+        values: '_ 40+40x16'
+      - series: 'envoy_private_frames_withheld_total{reason="frame_unread",job="envoy-listener",pod="envoy-listener-a",instance="10.0.0.11:9020"}'
+        values: '_ _ _ 1x14'
+      - series: 'envoy_private_frames_withheld_total{reason="dispatch_project_unread",job="envoy-webhook-listener",pod="envoy-webhook-listener-a",instance="10.0.0.12:9020"}'
+        values: '_ _ _ _ _ 1x12'
+    promql_expr_test:
+      - expr: sum by (job, reason) ((envoy_private_frames_withheld_total{reason!="private_project_not_named"} unless envoy_private_frames_withheld_total{reason!="private_project_not_named"} offset 10m) or increase(envoy_private_frames_withheld_total{reason!="private_project_not_named"}[10m]))
+        eval_time: 2m30s
+        exp_samples: []
+      - expr: sum by (job, reason) ((envoy_private_frames_withheld_total{reason!="private_project_not_named"} unless envoy_private_frames_withheld_total{reason!="private_project_not_named"} offset 10m) or increase(envoy_private_frames_withheld_total{reason!="private_project_not_named"}[10m]))
+        eval_time: 3m
+        exp_samples:
+          - labels: '{job="envoy-listener", reason="frame_unread"}'
+            value: 1
+      - expr: sum by (job, reason) ((envoy_private_frames_withheld_total{reason!="private_project_not_named"} unless envoy_private_frames_withheld_total{reason!="private_project_not_named"} offset 10m) or increase(envoy_private_frames_withheld_total{reason!="private_project_not_named"}[10m]))
+        eval_time: 5m
+        exp_samples:
+          - labels: '{job="envoy-listener", reason="frame_unread"}'
+            value: 1
+          - labels: '{job="envoy-webhook-listener", reason="dispatch_project_unread"}'
+            value: 1
+      - expr: sum by (job, reason) ((envoy_private_frames_withheld_total{reason!="private_project_not_named"} unless envoy_private_frames_withheld_total{reason!="private_project_not_named"} offset 10m) or increase(envoy_private_frames_withheld_total{reason!="private_project_not_named"}[10m]))
+        eval_time: 15m
+        exp_samples:
+          - labels: '{job="envoy-listener", reason="frame_unread"}'
+            value: 0
+          - labels: '{job="envoy-webhook-listener", reason="dispatch_project_unread"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_private_frame_withheld, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_private_frame_withheld, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_private_frame_withheld, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_private_frame_withheld, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_private_frame_withheld, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_private_frame_withheld, exp_alerts: []}
+      - eval_time: 3m
+        alertname: envoy_private_frame_withheld
+        exp_alerts:
+          - exp_labels:
+              job: envoy-listener
+              reason: frame_unread
+            exp_annotations:
+              summary: A listener withheld a frame from a session for the reason that this alert names, which is not a private project that the session's token leaves out.
+      - eval_time: 5m
+        alertname: envoy_private_frame_withheld
+        exp_alerts:
+          - exp_labels:
+              job: envoy-listener
+              reason: frame_unread
+            exp_annotations:
+              summary: A listener withheld a frame from a session for the reason that this alert names, which is not a private project that the session's token leaves out.
+          - exp_labels:
+              job: envoy-webhook-listener
+              reason: dispatch_project_unread
+            exp_annotations:
+              summary: A listener withheld a frame from a session for the reason that this alert names, which is not a private project that the session's token leaves out.
+      - {eval_time: 15m, alertname: envoy_private_frame_withheld, exp_alerts: []}
+
+  - name: 'envoy_listener_floor_probe_admitted: one admitted probe on a hub whose callout rolls between two builds'
+    interval: 1m
+    input_series:
+      - series: 'envoy_dispatch_listener_floor_probes_admitted_total{hub="hub.example:4222",pod="envoy-dispatch-a",instance="10.0.0.41:8766"}'
+        values: '0 0 0 1x3'
+      - series: 'envoy_dispatch_listener_floor_probes_admitted_total{hub="hub.example:4222",pod="envoy-dispatch-b",instance="10.0.0.42:8766"}'
+        values: '0x6'
+      - series: 'envoy_dispatch_listener_floor_probes_admitted_total{hub="other.example:4222",pod="envoy-dispatch-c",instance="10.0.0.43:8766"}'
+        values: '0x6'
+      - series: 'envoy_floor_census_callout_build{hub="hub.example:4222",build="legion@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",pod="envoy-floor-census-a",instance="10.0.0.51:9090"}'
+        values: '1x6'
+      - series: 'envoy_floor_census_callout_build{hub="hub.example:4222",build="legion@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",pod="envoy-floor-census-a",instance="10.0.0.51:9090"}'
+        values: '1x6'
+      - series: 'envoy_floor_census_callout_build{hub="other.example:4222",build="legion@cccccccccccccccccccccccccccccccccccccccc",pod="envoy-floor-census-a",instance="10.0.0.51:9090"}'
+        values: '1x6'
+    promql_expr_test:
+      - expr: sum by (hub) ((envoy_dispatch_listener_floor_probes_admitted_total unless envoy_dispatch_listener_floor_probes_admitted_total offset 10m) or increase(envoy_dispatch_listener_floor_probes_admitted_total[10m]))
+        eval_time: 2m
+        exp_samples:
+          - labels: '{hub="hub.example:4222"}'
+            value: 0
+          - labels: '{hub="other.example:4222"}'
+            value: 0
+      - expr: sum by (hub) ((envoy_dispatch_listener_floor_probes_admitted_total unless envoy_dispatch_listener_floor_probes_admitted_total offset 10m) or increase(envoy_dispatch_listener_floor_probes_admitted_total[10m]))
+        eval_time: 3m
+        exp_samples:
+          - labels: '{hub="hub.example:4222"}'
+            value: 1
+          - labels: '{hub="other.example:4222"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - eval_time: 3m
+        alertname: envoy_listener_floor_probe_admitted
+        exp_alerts:
+          - exp_labels:
+              build: legion@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+              hub: hub.example:4222
+            exp_annotations:
+              summary: A hub's auth callout admitted Dispatch's probe below the listener protocol floor, so it runs a build from before the floor, which this alert names where the floor census reads it.
+          - exp_labels:
+              build: legion@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+              hub: hub.example:4222
+            exp_annotations:
+              summary: A hub's auth callout admitted Dispatch's probe below the listener protocol floor, so it runs a build from before the floor, which this alert names where the floor census reads it.
+
+  - name: 'envoy_listener_floor_probe_admitted: the first probe, from no series, on a hub whose callout build the census does not read'
+    interval: 1m
+    input_series:
+      - series: 'envoy_dispatch_listener_floor_probes_admitted_total{hub="hub.example:4222",pod="envoy-dispatch-a",instance="10.0.0.41:8766"}'
+        values: '_ _ _ 1x3'
+      - series: 'envoy_floor_census_callout_build{hub="other.example:4222",build="legion@cccccccccccccccccccccccccccccccccccccccc",pod="envoy-floor-census-a",instance="10.0.0.51:9090"}'
+        values: '1x6'
+    promql_expr_test:
+      - expr: sum by (hub) ((envoy_dispatch_listener_floor_probes_admitted_total unless envoy_dispatch_listener_floor_probes_admitted_total offset 10m) or increase(envoy_dispatch_listener_floor_probes_admitted_total[10m]))
+        eval_time: 3m
+        exp_samples:
+          - labels: '{hub="hub.example:4222"}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - eval_time: 3m
+        alertname: envoy_listener_floor_probe_admitted
+        exp_alerts:
+          - exp_labels:
+              hub: hub.example:4222
+            exp_annotations:
+              summary: A hub's auth callout admitted Dispatch's probe below the listener protocol floor, so it runs a build from before the floor, which this alert names where the floor census reads it.
+
+  - name: 'envoy_listener_floor_probe_admitted: the first probe, from no series, with no floor census'
+    interval: 1m
+    input_series:
+      - series: 'envoy_dispatch_listener_floor_probes_admitted_total{hub="hub.example:4222",pod="envoy-dispatch-a",instance="10.0.0.41:8766"}'
+        values: '_ _ _ 1x12'
+    promql_expr_test:
+      - expr: sum by (hub) ((envoy_dispatch_listener_floor_probes_admitted_total unless envoy_dispatch_listener_floor_probes_admitted_total offset 10m) or increase(envoy_dispatch_listener_floor_probes_admitted_total[10m]))
+        eval_time: 3m
+        exp_samples:
+          - labels: '{hub="hub.example:4222"}'
+            value: 1
+      - expr: sum by (hub) ((envoy_dispatch_listener_floor_probes_admitted_total unless envoy_dispatch_listener_floor_probes_admitted_total offset 10m) or increase(envoy_dispatch_listener_floor_probes_admitted_total[10m]))
+        eval_time: 13m
+        exp_samples:
+          - labels: '{hub="hub.example:4222"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+      - eval_time: 3m
+        alertname: envoy_listener_floor_probe_admitted
+        exp_alerts:
+          - exp_labels:
+              hub: hub.example:4222
+            exp_annotations:
+              summary: A hub's auth callout admitted Dispatch's probe below the listener protocol floor, so it runs a build from before the floor, which this alert names where the floor census reads it.
+      - {eval_time: 13m, alertname: envoy_listener_floor_probe_admitted, exp_alerts: []}
+
+  - name: 'envoy_listener_below_floor: listener connections of an old build and of none, beside a build at the floor'
+    interval: 1m
+    input_series:
+      - series: 'envoy_floor_census_listener_below_floor{hub="hub.example:4222",build="legion@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",pod="envoy-floor-census-a",instance="10.0.0.51:9090"}'
+        values: '_ _ 2x2'
+      - series: 'envoy_floor_census_listener_below_floor{hub="hub.example:4222",build="legion@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",pod="envoy-floor-census-a",instance="10.0.0.51:9090"}'
+        values: '0x4'
+      - series: 'envoy_floor_census_listener_below_floor{hub="hub.example:4222",build="none",pod="envoy-floor-census-a",instance="10.0.0.51:9090"}'
+        values: '_ _ 1x2'
+    promql_expr_test:
+      - expr: max by (hub, build) (envoy_floor_census_listener_below_floor)
+        eval_time: 1m
+        exp_samples:
+          - labels: '{build="legion@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", hub="hub.example:4222"}'
+            value: 0
+      - expr: max by (hub, build) (envoy_floor_census_listener_below_floor)
+        eval_time: 2m
+        exp_samples:
+          - labels: '{build="legion@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", hub="hub.example:4222"}'
+            value: 2
+          - labels: '{build="legion@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", hub="hub.example:4222"}'
+            value: 0
+          - labels: '{build="none", hub="hub.example:4222"}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_listener_below_floor, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_listener_below_floor, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_listener_below_floor, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_listener_below_floor, exp_alerts: []}
+      - eval_time: 2m
+        alertname: envoy_listener_below_floor
+        exp_alerts:
+          - exp_labels:
+              build: legion@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+              hub: hub.example:4222
+            exp_annotations:
+              summary: A hub holds a listener connection below the listener protocol floor. Roll that listener forward, or, once the hub's Cipher is at or above the floor, end its connection.
+          - exp_labels:
+              build: none
+              hub: hub.example:4222
+            exp_annotations:
+              summary: A hub holds a listener connection below the listener protocol floor. Roll that listener forward, or, once the hub's Cipher is at or above the floor, end its connection.
+
+  - name: 'envoy_floor_census_stopped: a census that runs and no longer completes, beside another hub whose census does'
+    interval: 1m
+    input_series:
+      - series: 'envoy_floor_census_last_complete_timestamp_seconds{hub="hub.example:4222",pod="envoy-floor-census-h",instance="10.0.0.51:9090"}'
+        values: '0x4 300x16'
+      - series: 'envoy_floor_census_last_complete_timestamp_seconds{hub="other.example:4222",pod="envoy-floor-census-o",instance="10.0.0.52:9090"}'
+        values: '0x4 300x4 600x4 900x4 1200x4'
+    promql_expr_test:
+      - expr: time() - max by (hub) (max_over_time(envoy_floor_census_last_complete_timestamp_seconds{hub="hub.example:4222"}[15m]))
+        eval_time: 20m
+        exp_samples:
+          - labels: '{hub="hub.example:4222"}'
+            value: 900
+      - expr: time() - max by (hub) (max_over_time(envoy_floor_census_last_complete_timestamp_seconds{hub="hub.example:4222"}[15m]))
+        eval_time: 20m30s
+        exp_samples:
+          - labels: '{hub="hub.example:4222"}'
+            value: 930
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 13m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 13m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 14m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 14m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 15m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 16m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 16m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 17m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 17m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 18m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 18m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 19m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 19m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - eval_time: 20m30s
+        alertname: envoy_floor_census_stopped
+        exp_alerts:
+          - exp_labels:
+              hub: hub.example:4222
+            exp_annotations:
+              summary: No complete floor census of the hub that this alert names was taken for 15 minutes, or its series are absent, so a listener below the floor could raise no alert.
+
+  - name: 'envoy_floor_census_stopped: a census that never completes and whose process then ends, until its series leave the 15-minute range and after'
+    interval: 1m
+    input_series:
+      - series: 'envoy_floor_census_last_complete_timestamp_seconds{hub="hub.example:4222",pod="envoy-floor-census-h",instance="10.0.0.51:9090"}'
+        values: '0x9 stale'
+    promql_expr_test:
+      - expr: time() - max by (hub) (max_over_time(envoy_floor_census_last_complete_timestamp_seconds{hub="hub.example:4222"}[15m]))
+        eval_time: 15m30s
+        exp_samples:
+          - labels: '{hub="hub.example:4222"}'
+            value: 930
+      - expr: absent_over_time(envoy_floor_census_last_complete_timestamp_seconds{hub="hub.example:4222"}[15m])
+        eval_time: 23m30s
+        exp_samples: []
+      - expr: time() - max by (hub) (max_over_time(envoy_floor_census_last_complete_timestamp_seconds{hub="hub.example:4222"}[15m]))
+        eval_time: 24m
+        exp_samples: []
+      - expr: absent_over_time(envoy_floor_census_last_complete_timestamp_seconds{hub="hub.example:4222"}[15m])
+        eval_time: 24m
+        exp_samples:
+          - labels: '{hub="hub.example:4222"}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 13m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 13m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 14m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 14m30s, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_floor_census_stopped, exp_alerts: []}
+      - eval_time: 15m30s
+        alertname: envoy_floor_census_stopped
+        exp_alerts:
+          - exp_labels:
+              hub: hub.example:4222
+            exp_annotations:
+              summary: No complete floor census of the hub that this alert names was taken for 15 minutes, or its series are absent, so a listener below the floor could raise no alert.
+      - eval_time: 23m30s
+        alertname: envoy_floor_census_stopped
+        exp_alerts:
+          - exp_labels:
+              hub: hub.example:4222
+            exp_annotations:
+              summary: No complete floor census of the hub that this alert names was taken for 15 minutes, or its series are absent, so a listener below the floor could raise no alert.
+      - eval_time: 24m
+        alertname: envoy_floor_census_stopped
+        exp_alerts:
+          - exp_labels:
+              hub: hub.example:4222
+            exp_annotations:
+              summary: No complete floor census of the hub that this alert names was taken for 15 minutes, or its series are absent, so a listener below the floor could raise no alert.
+
+  - name: 'envoy_floor_census_stopped: no floor census at all, from the first evaluation'
+    interval: 1m
+    input_series:
+      - series: 'envoy_floor_census_last_complete_timestamp_seconds{hub="hub.example:4222",pod="envoy-floor-census-h",instance="10.0.0.51:9090"}'
+        values: '_x3'
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: envoy_floor_census_stopped
+        exp_alerts:
+          - exp_labels:
+              hub: hub.example:4222
+            exp_annotations:
+              summary: No complete floor census of the hub that this alert names was taken for 15 minutes, or its series are absent, so a listener below the floor could raise no alert.
+      - eval_time: 3m
+        alertname: envoy_floor_census_stopped
+        exp_alerts:
+          - exp_labels:
+              hub: hub.example:4222
+            exp_annotations:
+              summary: No complete floor census of the hub that this alert names was taken for 15 minutes, or its series are absent, so a listener below the floor could raise no alert.
+
+  - name: 'envoy_floor_census_stopped: a hub with no series beside another hub whose series is current'
+    interval: 1m
+    input_series:
+      - series: 'envoy_floor_census_last_complete_timestamp_seconds{hub="other.example:4222",pod="envoy-floor-census-o",instance="10.0.0.52:9090"}'
+        values: '0x4 300x4 600x4 900x4'
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: envoy_floor_census_stopped
+        exp_alerts:
+          - exp_labels:
+              hub: hub.example:4222
+            exp_annotations:
+              summary: No complete floor census of the hub that this alert names was taken for 15 minutes, or its series are absent, so a listener below the floor could raise no alert.
+      - eval_time: 18m
+        alertname: envoy_floor_census_stopped
+        exp_alerts:
+          - exp_labels:
+              hub: hub.example:4222
+            exp_annotations:
+              summary: No complete floor census of the hub that this alert names was taken for 15 minutes, or its series are absent, so a listener below the floor could raise no alert.

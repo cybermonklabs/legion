@@ -28,6 +28,8 @@ deadline_test(
         "//:bazel_pins",
         "//packages/envoy/alertrules:all_files",
         "//packages/envoy/alerts/check:check_binary",
+        "//packages/envoy/cmd/dispatch:testdata/alert-series.txt",
+        "//packages/envoy/cmd/envoy-floor-census:testdata/served-series.txt",
         "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",
         "//packages/envoy/cmd/listener:testdata/served-series.txt",
         "@promtool_linux_amd64//:promtool",

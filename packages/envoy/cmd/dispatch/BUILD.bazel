@@ -7,6 +7,7 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test", "dispatch_next_release_build", "dispatch_tree_build")  # keep
 load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
+load(":compatible_base_tests.bzl", "COMPATIBLE_BASE_TESTS", "dispatch_compatible_base_tests")  # keep
 load(":planted_migration_builds.bzl", "dispatch_planted_migration_builds")  # keep
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
 load(":test_servers.bzl", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
@@ -605,6 +606,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
@@ -649,6 +651,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
@@ -988,30 +991,32 @@ dispatch_tree_build(
     web = "//packages/dispatch:web_dist",
 )
 
+_CURRENT_SERVER = {
+    "binaries": [
+        {
+            "flags": [
+                "-tags",
+                SERVER_TAG,
+            ],
+            "path": "$(rlocationpath :dispatch_test_plain)",
+        },
+        {
+            "flags": [
+                "-tags",
+                SERVER_TAG,
+                "-ldflags",
+                "-X main.buildCommit=" + _CURRENT_COMMIT,
+            ],
+            "path": "$(rlocationpath :dispatch_test_current)",
+        },
+    ],
+    "command": "envoy-dispatch",
+}
+
 _CURRENT_ENV = {
     "DISPATCH_CURRENT_COMMIT": _CURRENT_COMMIT,
     "ENVOY_TEST_BINARIES": json.encode([
-        {
-            "binaries": [
-                {
-                    "flags": [
-                        "-tags",
-                        SERVER_TAG,
-                    ],
-                    "path": "$(rlocationpath :dispatch_test_plain)",
-                },
-                {
-                    "flags": [
-                        "-tags",
-                        SERVER_TAG,
-                        "-ldflags",
-                        "-X main.buildCommit=" + _CURRENT_COMMIT,
-                    ],
-                    "path": "$(rlocationpath :dispatch_test_current)",
-                },
-            ],
-            "command": "envoy-dispatch",
-        },
+        _CURRENT_SERVER,
         {
             "binaries": [{
                 "flags": [
@@ -1107,6 +1112,7 @@ dispatch_build_test(
         ]),
     ),
     inner = ":dispatch_twobuild_inner",
+    leave_out = COMPATIBLE_BASE_TESTS,
     services = ["postgres"],
     shard_count = 24,
     tag = "twobuild",
@@ -1178,6 +1184,7 @@ dispatch_build_test(
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES),
     ),
     inner = ":dispatch_twobuild_inner",
+    leave_out = COMPATIBLE_BASE_TESTS,
     services = ["postgres"],
     shard_count = 20,
     tag = "twobuild",
@@ -1187,6 +1194,17 @@ dispatch_build_test(
         "x86_64",
     ],
     tools = ["bun"],
+)
+
+# keep
+dispatch_compatible_base_tests(
+    commit = _CURRENT_COMMIT,
+    inner = ":dispatch_twobuild_inner",
+    server = _CURRENT_SERVER,
+    server_data = [
+        ":dispatch_test_current",
+        ":dispatch_test_plain",
+    ],
 )
 
 # keep
@@ -1276,4 +1294,10 @@ exports_files(
         "startup_github_loops.go",
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["testdata/alert-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
 )

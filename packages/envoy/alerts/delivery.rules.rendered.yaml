@@ -26,3 +26,28 @@ groups:
         for: 0s
         annotations:
           summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
+      - alert: envoy_edge_frame_withheld
+        expr: sum by (job, reason) ((envoy_edge_github_withheld_total unless envoy_edge_github_withheld_total offset 10m) or increase(envoy_edge_github_withheld_total[10m])) > 0
+        for: 0s
+        annotations:
+          summary: An edge listener withheld a frame from a session, for the reason that this alert names.
+      - alert: envoy_private_frame_withheld
+        expr: sum by (job, reason) ((envoy_private_frames_withheld_total{reason!="private_project_not_named"} unless envoy_private_frames_withheld_total{reason!="private_project_not_named"} offset 10m) or increase(envoy_private_frames_withheld_total{reason!="private_project_not_named"}[10m])) > 0
+        for: 0s
+        annotations:
+          summary: A listener withheld a frame from a session for the reason that this alert names, which is not a private project that the session's token leaves out.
+      - alert: envoy_listener_floor_probe_admitted
+        expr: (max by (hub, build) (envoy_floor_census_callout_build) and on (hub) sum by (hub) ((envoy_dispatch_listener_floor_probes_admitted_total unless envoy_dispatch_listener_floor_probes_admitted_total offset 10m) or increase(envoy_dispatch_listener_floor_probes_admitted_total[10m])) > 0) or on (hub) sum by (hub) ((envoy_dispatch_listener_floor_probes_admitted_total unless envoy_dispatch_listener_floor_probes_admitted_total offset 10m) or increase(envoy_dispatch_listener_floor_probes_admitted_total[10m])) > 0
+        for: 0s
+        annotations:
+          summary: A hub's auth callout admitted Dispatch's probe below the listener protocol floor, so it runs a build from before the floor, which this alert names where the floor census reads it.
+      - alert: envoy_listener_below_floor
+        expr: max by (hub, build) (envoy_floor_census_listener_below_floor) > 0
+        for: 0s
+        annotations:
+          summary: A hub holds a listener connection below the listener protocol floor. Roll that listener forward, or, once the hub's Cipher is at or above the floor, end its connection.
+      - alert: envoy_floor_census_stopped
+        expr: time() - max by (hub) (max_over_time(envoy_floor_census_last_complete_timestamp_seconds{hub="hub.example:4222"}[15m])) > 900 or absent_over_time(envoy_floor_census_last_complete_timestamp_seconds{hub="hub.example:4222"}[15m])
+        for: 0s
+        annotations:
+          summary: No complete floor census of the hub that this alert names was taken for 15 minutes, or its series are absent, so a listener below the floor could raise no alert.

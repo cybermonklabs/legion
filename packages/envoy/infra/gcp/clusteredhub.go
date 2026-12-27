@@ -86,6 +86,7 @@ type ClusteredNatsHubArgs struct {
 	ClientNamespaces       []string                            `pulumi:"clientNamespaces"`
 	MonitorNamespaces      []string                            `pulumi:"monitorNamespaces,optional"`
 	MetricsNamespaces      []string                            `pulumi:"metricsNamespaces,optional"`
+	FloorCensus            *ClusteredHubFloorCensusArgs        `pulumi:"floorCensus,optional"`
 	Users                  []NATSUserArgs                      `pulumi:"users,optional"`
 	SessionUser            *SessionUserArgs                    `pulumi:"sessionUser,optional"`
 	AuthCallout            *nats.AuthCalloutArgs               `pulumi:"authCallout,optional"`
@@ -181,6 +182,7 @@ type clusteredHubSettings struct {
 	clientNamespaces             []string
 	monitorNamespaces            []string
 	metricsNamespaces            []string
+	floorCensus                  *ClusteredHubFloorCensusArgs
 	authConf                     string
 	sessionNKey                  string
 	calloutDigest                string
@@ -234,6 +236,10 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	list("clientNamespaces", args.ClientNamespaces)
 	list("monitorNamespaces", args.MonitorNamespaces)
 	list("metricsNamespaces", args.MetricsNamespaces)
+	if c := args.FloorCensus; c != nil {
+		fields = append(fields, field{"floorCensus.image", c.Image})
+		list("floorCensus.namespaces", c.Namespaces)
+	}
 	list("staticPublishDeny", args.StaticPublishDeny)
 	for i, u := range args.Users {
 		for _, kind := range userKinds(u) {
@@ -383,6 +389,10 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if args.PrivateProjects && len(s.monitorNamespaces) > 0 {
 		return clusteredHubSettings{}, monitorBesidePrivateProjects(s.monitorNamespaces)
 	}
+	if err := checkClusteredHubFloorCensus(args.FloorCensus); err != nil {
+		return clusteredHubSettings{}, err
+	}
+	s.floorCensus = args.FloorCensus
 	s.privateProjects = args.PrivateProjects
 	if s.route, err = newClusteredHubRoute(args.RouteAuthorization, s.namespace); err != nil {
 		return clusteredHubSettings{}, err
@@ -434,7 +444,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 func monitorBesidePrivateProjects(namespaces []string) error {
 	return core.InputErrorf("monitorNamespaces", "monitorNamespaces and privateProjects: nats-server's monitoring port, 8222, answers /connz, /subsz and /jsz with no authentication, "+
 		"naming the subjects, connections and consumers of every client, a private project's among them, to every pod of %q; "+
-		"leave monitorNamespaces empty: the kubelet's probes, the exporter in each pod, kubectl port-forward and exec, and Managed Prometheus need none of it", namespaces)
+		"leave monitorNamespaces empty: the kubelet's probes, the exporter and the floor census's reader (floorCensus) in each pod, kubectl port-forward and exec, and Managed Prometheus need none of it", namespaces)
 }
 
 func openListenerBesidePrivateProjects() error {
@@ -558,16 +568,20 @@ func tenNinths(n int) (int, bool) {
 }
 
 func clusteredHubPod(args *ClusteredNatsHubArgs, defaultMemory string) (cpu, memory string, err error) {
+	sidecars := []autopilotSidecar{
+		{name: "the reloader", cpu: clusteredHubReloaderCPU, memory: clusteredHubReloaderMemory},
+		{name: "the exporter", cpu: clusteredHubExporterCPU, memory: clusteredHubExporterMemory},
+	}
+	if args.FloorCensus != nil {
+		sidecars = append(sidecars, autopilotSidecar{name: "the floor census's reader", cpu: clusteredHubFloorCensusCPU, memory: clusteredHubFloorCensusMemory})
+	}
 	return autopilotPodSize(autopilotPod{
 		name:     "the hub pod",
 		cpuInput: "natsCpu", memoryInput: "natsMemory",
 		cpu: args.NatsCpu, memory: args.NatsMemory,
 		defaultCPU: defaultClusteredHubNatsCPU, defaultMemory: defaultMemory,
 		memoryExamples: "2Gi or 4096Mi",
-		sidecars: []autopilotSidecar{
-			{name: "the reloader", cpu: clusteredHubReloaderCPU, memory: clusteredHubReloaderMemory},
-			{name: "the exporter", cpu: clusteredHubExporterCPU, memory: clusteredHubExporterMemory},
-		},
+		sidecars:       sidecars,
 	})
 }
 
