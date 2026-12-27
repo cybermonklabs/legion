@@ -5588,6 +5588,28 @@ test.each([
   ["plain e2e-token", "e2e-token", "E2E-TOKEN", "[redacted]"],
   ["underscore e2e-token", "_e2e-token_", "_E2E-TOKEN_", "_[redacted]_"],
   ["e2e-token suffix", "e2e-token_suffix", "E2E-TOKEN_suffix", "[redacted]_suffix"],
+  [
+    "multiple literals with invalid Dispatch shapes",
+    [
+      `dsp_${"a".repeat(42)}`,
+      `dsp_${"a".repeat(20)}.${"a".repeat(22)}`,
+      `Bearer\t${"a".repeat(16)}`,
+      `eyJ${"a".repeat(4)}.${"b".repeat(4)}.${"c".repeat(4)}`,
+      "e2e-token",
+    ].join(" "),
+    [
+      `dsp_${"a".repeat(42)}`,
+      `dsp_${"a".repeat(20)}.${"a".repeat(22)}`,
+      `Bearer\t${"b".repeat(16)}`,
+      `eyJ${"d".repeat(4)}.${"e".repeat(4)}.${"f".repeat(4)}`,
+      "E2E-TOKEN",
+    ].join(" "),
+    [
+      `dsp_${"a".repeat(42)}`,
+      `dsp_${"a".repeat(20)}.${"a".repeat(22)}`,
+      "[redacted] [redacted] [redacted]",
+    ].join(" "),
+  ],
 ] as const)(
   "controller-p0 credential redaction: %s swaps preserve both bindings without token bytes",
   (_shape, originalText, replacementText, redacted) => {
