@@ -14,7 +14,10 @@ go_library(
         "tools.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/pidurabletrial",
-    visibility = ["//packages/daemon:__subpackages__"],
+    visibility = [
+        "//packages/daemon/internal/pidurabletrial:__subpackages__",
+        "//packages/daemon/internal/platform/pg/gatewalk:__pkg__",
+    ],
     deps = [
         "//packages/daemon/internal/answer",
         "//packages/daemon/internal/answerloop",

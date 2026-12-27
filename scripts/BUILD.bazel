@@ -455,6 +455,23 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_pi_durable_trial_judge",
+    size = "small",
+    srcs = ["e2e/pi-durable-trial/judge.test.ts"],
+    bun_args = ["scripts/e2e/pi-durable-trial/judge.test.ts"],
+    data = [
+        "e2e/pi-durable-trial/evidence.ts",
+        "e2e/pi-durable-trial/judge.ts",
+        "e2e/pi-durable-trial/plan.ts",
+        "e2e/pi-durable-trial/rows.ts",
+        "e2e/pi-durable-trial/server.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_single_node_project_key",
     size = "small",
     srcs = ["e2e/single-node-project-key.test.ts"],

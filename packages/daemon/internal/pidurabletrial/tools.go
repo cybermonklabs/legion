@@ -68,7 +68,6 @@ type toolsConfig struct {
 
 type toolServer struct {
 	opened openTools
-	to     *destination
 	log    *slog.Logger
 
 	mu   sync.Mutex
