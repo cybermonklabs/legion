@@ -291,8 +291,10 @@ func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 				}
 				continue
 			}
-			if served := messageDeliveriesOn(t, reader, key, message); len(served) != 1 || served[0].ReplyID == nil {
-				t.Errorf("the %s serves the %s's message after the agent's reply as %+v, want its attempt answered",
+			// The current build stored the reply as a comment alone, which the previous build's message
+			// attempt cannot name.
+			if served := messageDeliveriesOn(t, reader, key, message); len(served) != 1 || (served[0].ReplyID != nil) != (reader == current) {
+				t.Errorf("the %s serves the %s's message after the agent's reply as %+v, want one attempt, answered on the current build alone",
 					builds.buildName(reader), name, served)
 			}
 		}
