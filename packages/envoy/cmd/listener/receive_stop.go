@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
 	"github.com/nats-io/nats.go"
 )
+
+var errEndedHandlerWait = errors.New("waiting for the ended term's handler to finish")
 
 func (r *durableReceiver) end(ctx context.Context) {
 	r.mu.Lock()
@@ -53,9 +56,27 @@ func (r *durableReceiver) endLost(ctx context.Context, t *receiveTerm) {
 		r.logger.Info("listener lease lost; stopped receiving the durable", slog.String("consumer", r.consumer), slog.Int("dropped", dropped))
 		select {
 		case <-t.handled:
+			return
 		case <-ctx.Done():
+			return
+		default:
 		}
-		return
+		attempt := time.Now()
+		r.failed(attempt, errEndedHandlerWait)
+		defer r.succeeded()
+		wait := time.NewTimer(time.Until(attempt.Add(r.timing.alarmAfter)))
+		defer wait.Stop()
+		for {
+			select {
+			case <-t.handled:
+				return
+			case <-ctx.Done():
+				return
+			case <-wait.C:
+				r.failed(attempt, errEndedHandlerWait)
+				wait.Reset(r.timing.alarmEvery)
+			}
+		}
 	}
 	r.settleInHand(t, nil)
 	queued := t.takeQueued()
@@ -104,14 +125,12 @@ func (r *durableReceiver) handBack(t *receiveTerm) {
 	}
 	drained := r.drainComplete(t)
 	if drained {
+		readCtx, cancel := context.WithTimeout(budget, handBackReadWait)
+		info, readErr := listenerDurable(readCtx, r.client, r.consumer)
+		cancel()
 		clearCtx, cancel := context.WithTimeout(budget, handBackClearWait)
-		if clearCtx.Err() == nil {
-			info, readErr := listenerDurable(clearCtx, r.client, r.consumer)
-			if clearCtx.Err() == nil {
-				if err := r.lease.Drained(clearCtx, readErr == nil && (info == nil || !info.PushBound)); err != nil {
-					r.logger.Warn("listener lease subscription evidence not cleared after drain", slog.String("error", err.Error()))
-				}
-			}
+		if err := r.lease.Drained(clearCtx, readErr == nil && (info == nil || !info.PushBound)); err != nil {
+			r.logger.Warn("listener lease subscription evidence not cleared after drain", slog.String("error", err.Error()))
 		}
 		cancel()
 	}

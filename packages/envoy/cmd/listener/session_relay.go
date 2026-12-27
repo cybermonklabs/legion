@@ -555,7 +555,8 @@ func relayCancelledFor(ctx context.Context) relayCancelReason {
 
 type relayRun struct {
 	sessionID         string
-	epoch             string
+	entry             session.SessionEntry
+	entryRevision     uint64
 	id                string
 	cancel            context.CancelCauseFunc
 	endedFor          atomic.Uint32
@@ -565,6 +566,7 @@ type relayRun struct {
 	lockedAt, heardAt time.Time
 	sentFrame         bool
 	restartedAt       atomic.Uint64
+	attemptedAt       atomic.Uint64
 	resume            chan uint64
 	pausedOn          uint64
 	probe             *relayFrame
@@ -645,12 +647,16 @@ func (r *relayRun) exit() (uint64, bool) {
 }
 
 func (r *relayRun) owes(heard uint64) bool {
-	return heard > r.restartedAt.Load()
+	return heard > r.attemptedAt.Load()
 }
 
 func (r *relayRun) restartedBefore(heard uint64) bool {
 	at := r.restartedAt.Load()
 	return at != 0 && at < heard
+}
+
+func registeredAgain(was, now session.SessionEntry) bool {
+	return now.AdmissionToken != was.AdmissionToken || now.RepositoryGap == was.RepositoryGap
 }
 
 func (r *relayRun) dropWake() {
@@ -925,11 +931,7 @@ func (m *sessionRelays) onChange(change session.Change) {
 		m.moves.cacheChanged(change.SessionID)
 	}
 	if m.owned.Load() {
-		if entry := change.Entry; entry != nil && entry.Delivery == session.DeliveryConsumer && entry.MachineID == m.machineID {
-			m.registered(change.SessionID, false, m.delivery.mark(), relayConsumerFloor{})
-		} else {
-			m.enqueue(change.SessionID, relayCheck, 0, relayConsumerFloor{})
-		}
+		m.enqueue(change.SessionID, relayCheck, 0, relayConsumerFloor{})
 	}
 }
 
@@ -1096,13 +1098,18 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 		m.gaps.notWanted(sessionID, why, revision)
 		return
 	}
+	entry, revision, err := m.sessions.GetRevision(sessionID)
 	epochChanged := false
-	if entry, err := m.sessions.Get(sessionID); err == nil && run != nil && run.epoch != entry.Epoch {
-		epochChanged = true
-		run.epoch = entry.Epoch
-		event |= relayRestart | relayResume
-		heard := m.delivery.mark()
-		notice.heard, notice.woke = max(notice.heard, heard), max(notice.woke, heard)
+	if run != nil && err == nil {
+		epochChanged = entry.Epoch != run.entry.Epoch
+		if epochChanged {
+			event |= relayRestart
+		}
+		if epochChanged || revision != run.entryRevision && registeredAgain(run.entry, entry) {
+			event |= relayResume
+			notice.woke = max(notice.woke, m.delivery.mark())
+		}
+		run.entry, run.entryRevision = entry, revision
 	}
 	_, registering := m.registering[sessionID]
 	cause := startCauseOf(m.gaining, event, registering)
@@ -1115,18 +1122,18 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	}
 	switch {
 	case run == nil:
-		m.start(sessionID, nil, cause, "")
+		m.start(sessionID, entry, revision, nil, cause, "")
 	case run.ended():
 		if event&relayResume != 0 && run.owes(notice.woke) {
-			m.start(sessionID, run, cause, runReplacedResumedAfterEnd)
+			m.start(sessionID, entry, revision, run, cause, runReplacedResumedAfterEnd)
 		}
 	case epochChanged || event&relayRestart != 0 && run.restartedBefore(notice.heard):
 		run.stop(m.ctx, relayCancelNewEpoch)
-		m.start(sessionID, run, cause, runReplacedNewEpoch)
+		m.start(sessionID, entry, revision, run, cause, runReplacedNewEpoch)
 	case event&relayResume != 0:
 		m.floorOffered(run, notice.floor)
 		if !run.wake(notice.woke) && run.owes(notice.woke) {
-			m.start(sessionID, run, cause, runReplacedReturning)
+			m.start(sessionID, entry, revision, run, cause, runReplacedReturning)
 		}
 	}
 }
@@ -1305,7 +1312,7 @@ func (m *sessionRelays) listConsumers() (map[string]*jetstream.ConsumerInfo, boo
 	return nil, false
 }
 
-func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayStartCause, replaced runReplacedCause) {
+func (m *sessionRelays) start(sessionID string, entry session.SessionEntry, revision uint64, previous *relayRun, cause relayStartCause, replaced runReplacedCause) {
 	waitFor := m.stopped[sessionID]
 	delete(m.stopped, sessionID)
 	if previous != nil {
@@ -1313,10 +1320,7 @@ func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayS
 	}
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	m.runStarts++
-	run := &relayRun{sessionID: sessionID, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, gain: m.gain, startID: m.runStarts}
-	if entry, err := m.sessions.Get(sessionID); err == nil {
-		run.epoch = entry.Epoch
-	}
+	run := &relayRun{sessionID: sessionID, entry: entry, entryRevision: revision, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, gain: m.gain, startID: m.runStarts}
 	m.framesMu.Lock()
 	run.receiptBinding = m.receiptBinding
 	m.framesMu.Unlock()
@@ -1534,6 +1538,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	if listed := run.listed; listed != nil {
 		run.listed = nil
+		run.attemptedAt.Store(run.listedAt)
 		unlock := m.delivery.locks.lock(sessionID)
 		run.lockedAt, run.sentFrame = m.clk().Now(), false
 		callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
@@ -1593,6 +1598,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	}
 	at := m.delivery.mark()
+	run.attemptedAt.Store(at)
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
 	locked := bus.WithLockHeld(callCtx)

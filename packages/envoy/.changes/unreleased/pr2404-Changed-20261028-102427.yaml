@@ -16,11 +16,15 @@ body: |-
     old build's binding. A graceful stop releases before draining for a fast handover, then
     clears its subscription evidence with a second fenced write after the drain. The successor
     settles outstanding messages before handling them in stream order. The durable keeps its
-    name, cursor and 6 s ack wait; a standby never rewrites its policy.
+    name and cursor; a standby never rewrites its policy.
 
-    First readiness proves both registry copies, fresh naming admission and a current lease
-    observation when a lease applies. A later loss stays degraded. An unusable lease is named
-    with its duration and emits the existing ERROR alarm after 135 s, then every five minutes.
+    First readiness proves both registry copies, fresh naming admission and a current
+    lease observation when a lease applies. Until both copies have completed one usable
+    read, followed-topic messages retry with a bounded delay and at most 128 waiting.
+    Agent messages continue. Later losses do not repeat the first-readiness wait; a
+    stopped cache watcher still answers 503. Unread copies and unusable leases report their
+    duration and emit the ERROR alarm after 135 s, then every five minutes. If the
+    self-health monitor ends the pod sooner, a standing no-deliverer failure alarms at exit.
     A refused durable subscription keeps the lease and answers 503 from its first refused try.
     Start-time reads retry unanswered requests, and bucket or stream subject overlap waits for
     the other stream to release its subjects. Retry steps use the client's current connection.

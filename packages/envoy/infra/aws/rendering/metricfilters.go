@@ -126,16 +126,16 @@ var ListenerLogSignals = []LogSignal{
 		filters: []struct{ name, pattern string }{
 			{"subscribe-exhausted-filter", `{ $.level = "ERROR" && $.msg = "lease holder cannot deliver from the durable" }`},
 		},
-		description: "An Envoy listener has failed for 135 s (`lease holder cannot deliver from the durable`, " +
-			"again every 5 min); read `reason` and `waited_ms` in %s. A reason naming a pod and lease call: " +
-			"that pod cannot read, take or renew its lease. All pods logging it means no delivery; a " +
-			"standby can log it while the active pod delivers. Check `/healthz` and the NATS grant for " +
-			"`envoy_listener`. Reason `another subscriber holds the durable's push binding`: usually " +
-			"a build from before the lease still runs. Find it with `nats consumer info ENVOY_NOTIFICATIONS " +
-			"listener-<machine id>` (push_bound; with ENVOY_CONSUMER_NAMES=fresh, the consumer that key " +
-			"`durable.listener-<machine id>` of `envoy_session_consumers` names) and stop it. Any other " +
-			"reason: a durable call failed. The holder gives the lease up, but keeps it if the NATS " +
-			"grant refuses the call.",
+		description: "An Envoy listener cannot decide delivery (`lease holder cannot deliver from the durable`): " +
+			"135 s, again every 5 min, or at an earlier monitor exit. Read `reason` and `waited_ms` in %s. " +
+			"A pod and lease call name a failed read, take or renewal; a never-read copy also alarms, " +
+			"although agent messages still flow. A standby can alarm while another pod delivers. " +
+			"Check `/healthz` and the NATS grant for `envoy_listener`. Reason " +
+			"`another subscriber holds the durable's push binding`: usually a build from before the lease. " +
+			"Find it with `nats consumer info ENVOY_NOTIFICATIONS listener-<machine id>` " +
+			"(push_bound; with fresh names, use the consumer key `durable.listener-<machine id>` " +
+			"of `envoy_session_consumers` names) and stop it. Other reasons name a failed durable call. " +
+			"The holder gives the lease up unless the NATS grant refuses the call.",
 	},
 	{
 		alarm:  "bucket-missing",

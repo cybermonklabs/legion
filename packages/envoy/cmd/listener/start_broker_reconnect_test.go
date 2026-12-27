@@ -223,8 +223,13 @@ func TestBrokerTokensAreServedAfterTheServerRefusedTheListenersCredential(t *tes
 	var answer string
 	var err error
 	if !testwait.Holds(servedWithin, 200*time.Millisecond, func() bool {
-		status, answer, err = presentSigned(recovered, listener.port, caller.Signed(t, http.MethodPost, listenerBrokerOrigin+path, token), body)
-		if err != nil || status != http.StatusOK {
+		code, response, requestErr := presentSigned(recovered, listener.port, caller.Signed(t, http.MethodPost, listenerBrokerOrigin+path, token), body)
+		err = requestErr
+		if requestErr != nil {
+			return false
+		}
+		status, answer = code, response
+		if status != http.StatusOK {
 			return false
 		}
 		for line := range strings.SplitSeq(listener.Output.String(), "\n") {
@@ -235,9 +240,8 @@ func TestBrokerTokensAreServedAfterTheServerRefusedTheListenersCredential(t *tes
 		}
 		return false
 	}) {
-		shared, sharedAnswer := callListener(t, listener.port, http.MethodPost, path, body)
-		t.Fatalf("no broker token's request with a new proof was served within %s of the main connection's recovery, the last = %d %s (%v), while the shared token's = %d %s:\n%s",
-			servedWithin, status, answer, err, shared, sharedAnswer, listener.Output.String())
+		t.Fatalf("no broker token's request with a new proof was served within %s after the credential was restored: last HTTP answer = %d %s, last request error = %v:\n%s",
+			servedWithin, status, answer, err, listener.Output.String())
 	}
 	status, answer, err = presentSigned(testwait.Context(t), listener.port, used, body)
 	if age := time.Since(usedAt); age >= ciphertoken.ProofClockSkew {

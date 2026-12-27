@@ -3,16 +3,21 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // heldProbe is how long a read of a lock may take before awaitHeldLock counts the lock held.
@@ -24,7 +29,7 @@ const heldProbe = 100 * time.Millisecond
 // may wait on the receive connection: nats.go holds its connection's lock across every reconnect
 // dial and the connect init after it, which a route that drops the pod's packets leaves hanging
 // for the connect timeout, and durableReceiver.begin holds the receiver's lock across the
-// subscribe that waits for that same lock. The row holds the receiver's lock until the lease has
+// unsubscribe that waits for that same lock. The row holds the receiver's lock until the lease has
 // let go. A read of the signal counts only where nats.go still holds its connection's lock
 // heldProbe after the read returned, and a read still waiting signalReadBound into the hold fails
 // the row. The lease reads a fake clock the row moves past receiveLost, so no round waits on
@@ -42,7 +47,7 @@ func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testin
 	fake := clocktest.New(time.Now())
 	rig.lease.now = fake.Now
 	setReceiveSignal(rig.lease, rig.receiver.receiveUp)
-	info, err := ensureListenerDurable(context.Background(), rig.client, rig.consumer)
+	info, _, err := attemptListenerDurable(context.Background(), rig.client, rig.consumer, durableReceivable, nil, "")
 	if err != nil {
 		t.Fatalf("create the durable: %v", err)
 	}
@@ -120,9 +125,6 @@ func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testin
 	}
 }
 
-// holdReceiverLockAcrossASubscribe takes the receiver's lock and, holding it, subscribes on the
-// receive connection, as durableReceiver.begin does. It holds the lock until the returned release
-// is called, or the test ends.
 func holdReceiverLockAcrossASubscribe(t *testing.T, rig *receiverRig) (release func()) {
 	t.Helper()
 	held, done := make(chan struct{}), make(chan struct{})
@@ -170,63 +172,154 @@ func awaitHeldLock(t *testing.T, complaint string, read func()) {
 	}
 }
 
-// The signal reads the bus client's installed, connected connection itself, and requires the
-// receive loop's own copy and the term's subscription to name it. A run of the reconnect hooks
-// stops at the first hook that fails (bus.Client.runReconnectHooks) and main registers the KV
-// rewatch hook ahead of the receiver's (durableReceiver.reconnected), so a rewatch that keeps
-// failing leaves the receiver's copy and the term's subscription both naming the connection the
-// client has replaced. A signal that compared those two would find them the same closed
-// connection and read up, so the holder would go on renewing a lease it received nothing on while
-// /healthz answered 503; and once it released, a pod with no term left would read up and take
-// the lease back, only to subscribe on the closed connection.
-func TestAReplacedConnectionBehindAFailingHookReadsDownAndReleasesTheLease(t *testing.T) {
-	// Not parallel: the release must come within 2 s past the round it falls due in.
-	uri := testnats.URL(t)
-	const machineID = "box-replaced-behind-a-failing-hook"
-	handle, _ := recordingHandler()
-	leaseTiming := testLeaseTiming()
+func TestAReplacedConnectionBehindAFailingHookStillDelivers(t *testing.T) {
+	for _, row := range []struct {
+		name, machineID string
+		state           receiveState
+	}{
+		{name: "during a term that receives", machineID: "box-replaced-receiving", state: receiveActive},
+		{name: "with no term", machineID: "box-replaced-no-term", state: receiveStandby},
+		{name: "during a term that waits out an old build's binding", machineID: "box-replaced-waiting", state: receiveAwaitingBinding},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			uri := testnats.URL(t)
+			handle, received := recordingHandler()
+			leaseTiming := patientLeaseTiming()
+			leaseTiming.receiveLost = leaseReceiveLost
+			rig := newReceiverRig(t, uri, row.machineID, "pod-a", handle, testReceiveTiming(), leaseTiming)
+			endOldBinding := func() {}
+			if row.state == receiveAwaitingBinding {
+				old, _ := durableHeldElsewhere(t, uri, rig.consumer)
+				endOldBinding = old.Close
+			}
+			if row.state != receiveStandby {
+				rig.lease.Start(context.Background(), rig.receiver.receiveUp)
+			}
+			rig.receiver.Start(nil)
+			rig.awaitState(t, row.state, 10*time.Second)
+			before := rig.lease.Status()
+
+			errHook := errors.New("rewatch interest cache: nats: no responders available for request")
+			closed := rig.client.ConnectedConn()
+			var failures atomic.Int32
+			rig.hookBeforeTheReceivers(func(conn *natsgo.Conn) error {
+				if conn != closed {
+					failures.Add(1)
+				}
+				return errHook
+			})
+			resumeRepair := func() {}
+			if row.state == receiveActive {
+				rig.receiver.rebindMu.Lock()
+				resumeRepair = sync.OnceFunc(rig.receiver.rebindMu.Unlock)
+				defer resumeRepair()
+			}
+			closed.Close()
+			waitFor(t, "the earlier hook to fail on the replacement connection", func() bool { return failures.Load() > 0 })
+			replacement := rig.client.ConnectedConn()
+			if replacement == nil || replacement == closed {
+				t.Fatalf("the client reads connected on %p after its connection %p closed, want a replacement", replacement, closed)
+			}
+
+			switch row.state {
+			case receiveActive:
+				testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the receive loop to name the replacement connection", func() bool { return rig.receiver.clientConn.Load() == replacement })
+				if rig.receiver.receiveUp() {
+					t.Fatal("the receive signal reads up while the term's subscription is on the connection the client replaced")
+				}
+				resumeRepair()
+			case receiveStandby:
+				rig.lease.Start(context.Background(), rig.receiver.receiveUp)
+			case receiveAwaitingBinding:
+				testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the receive signal to read up on the replacement while the old build's binding stands", rig.receiver.receiveUp)
+				if state := rig.receiver.report().State; state != receiveAwaitingBinding {
+					t.Fatalf("the receive loop is %s while the old build's binding stands, want it waiting", state)
+				}
+				endOldBinding()
+			}
+			testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the durable's subscription to be on the replacement connection", func() bool {
+				report := rig.receiver.report()
+				return report.State == receiveActive && report.SubscriptionValid && rig.receiver.clientConn.Load() == replacement
+			})
+			if !rig.receiver.receiveUp() {
+				t.Fatal("the receive signal reads down with the durable's subscription on the replacement connection")
+			}
+			publishDurable(t, rig.client, "after the replacement")
+			if got := awaitReceived(t, received, 10*time.Second, "the pod on its replacement connection"); got.data != "after the replacement" {
+				t.Fatalf("the pod received %q, want the message published after the replacement", got.data)
+			}
+			if status := rig.lease.Status(); !status.Holding || before.Holding && status.Term != before.Term {
+				t.Fatalf("the lease after the delivery = %+v, want it held, in the term from before the replacement if there was one (%+v)", status, before)
+			}
+
+			failed := failures.Load()
+			waitFor(t, "the earlier hook to fail again after the delivery", func() bool { return failures.Load() > failed })
+			if _, err := rig.client.HookStall(); !errors.Is(err, errHook) {
+				t.Fatalf("the client's last hook failure = %v, want the earlier hook's", err)
+			}
+		})
+	}
+}
+
+func TestARefusedResubscriptionKeepsTheLeaseUntilTheGrantReturns(t *testing.T) {
+	const subject = "refused.rebind.delivery"
+	seed, public := testnats.User(t)
+	allowed := testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{">"}},
+		Subscribe: testnats.GrantRules{Allow: []string{">"}},
+	}}
+	server := testnats.StartGranted(t, allowed)
+	handle, received := recordingHandler()
+	leaseTiming := patientLeaseTiming()
 	leaseTiming.receiveLost = leaseReceiveLost
-	rig := newReceiverRig(t, uri, machineID, "pod-a", handle, testReceiveTiming(), leaseTiming)
+	rig := newReceiverRigAs(t, server.URL(), server.URL(), seed, "box-refused-rebind", "pod-a", handle, testReceiveTiming(), leaseTiming)
+	config := natsgo.ConsumerConfig{Durable: rig.consumer, DeliverSubject: subject}
+	applyListenerConsumerPolicy(&config)
+	if _, err := rig.client.JS().AddConsumer(bus.Stream, &config); err != nil {
+		t.Fatalf("create the durable: %v", err)
+	}
+	deps := openHealthzDeps(t, rig.client, rig.receiver)
+	hookListenerKVWatchers(rig.client, deps.caches)
+	subscribeRoleLane(t, rig.client)
+	deps.roleLane = rig.client
+	get := healthzOver(deps)
 	rig.lease.Start(context.Background(), rig.receiver.receiveUp)
 	rig.receiver.Start(nil)
 	rig.awaitState(t, receiveActive, 10*time.Second)
-	if !rig.lease.Holding() {
-		t.Fatal("pod-a does not hold the lease it subscribed under")
+	before := rig.lease.Status()
+	if code, body := get(); code != http.StatusOK || body["role"] != listenerwire.RoleActive {
+		t.Fatalf("control: /healthz before the replacement = %d %v, want 200 active", code, body)
 	}
 
-	rig.hookBeforeTheReceivers(func(*natsgo.Conn) error {
-		return errors.New("rewatch interest cache: nats: no responders available for request")
+	refusing := allowed
+	refusing.Grant.Subscribe.Deny = []string{subject}
+	server.Regrant(t, refusing)
+	rig.client.ConnectedConn().Close()
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the refused resubscription to be named at ERROR", func() bool {
+		return len(linesIn(rig.logs.String(), durableGrantRefusedLine, map[string]any{"level": "ERROR", "subject": subject})) > 0
 	})
-	closed := rig.client.ConnectedConn()
-	cut := time.Now()
-	closed.Close()
-	waitFor(t, "the client to install a connection in place of the closed one", func() bool {
-		installed := rig.client.ConnectedConn()
-		return installed != nil && installed != closed
-	})
-	if rig.receiver.receiveUp() {
-		t.Fatalf("the receive signal reads up %s after the client replaced the connection the term is subscribed on:\n%s",
-			time.Since(cut).Round(time.Millisecond), rig.logs.String())
-	}
-
-	within := leaseTiming.receiveLost + leaseTiming.renewEvery + 2*time.Second
-	released := rig.logRecord(t, "listener lease released: the receive connection is down", within)
-	if took := time.Since(cut); took > within {
-		t.Fatalf("the holder released %s after the cut, want it within %s", took.Round(time.Millisecond), within)
-	}
-	if down, ok := released["down_ms"].(float64); !ok || down < float64(leaseTiming.receiveLost.Milliseconds()) {
-		t.Fatalf("the release names down_ms %v, want at least the %s bound", released["down_ms"], leaseTiming.receiveLost)
-	}
-	if rig.lease.Holding() {
-		t.Fatal("pod-a still holds the lease it released")
-	}
-
-	var held, up bool
-	if testwait.Holds(10*leaseTiming.standbyPoll, leaseTiming.standbyPoll/2, func() bool {
-		held, up = rig.lease.Holding(), rig.receiver.receiveUp()
-		return held || up
+	var code int
+	var body map[string]any
+	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+		code, body = get()
+		return code == http.StatusServiceUnavailable && strings.Contains(fmt.Sprint(body["error"]), "subscri")
 	}) {
-		t.Fatalf("pod-a reads its receive signal up (%v) or holds the lease again (%v) while its receive loop names the connection the client replaced:\n%s",
-			up, held, rig.logs.String())
+		t.Fatalf("/healthz while the resubscription is refused = %d %v, want 503 for the subscription", code, body)
+	}
+	var status leaseStatus
+	if testwait.Holds(leaseTiming.receiveLost+2*leaseTiming.renewEvery, testwait.Poll, func() bool {
+		status = rig.lease.Status()
+		return !status.Holding || status.Term != before.Term
+	}) {
+		t.Fatalf("the refused resubscription cost the pod its lease: %+v, want term %d held", status, before.Term)
+	}
+
+	server.Regrant(t, allowed)
+	publishDurable(t, rig.client, "after the grant returned")
+	if got := awaitReceived(t, received, listenerWaitBound(t), "the pod whose grant returned"); got.data != "after the grant returned" {
+		t.Fatalf("the pod received %q, want the message published after the grant returned", got.data)
+	}
+	if status := rig.lease.Status(); !status.Holding || status.Term != before.Term {
+		t.Fatalf("the lease after the grant returned = %+v, want term %d held", status, before.Term)
 	}
 }

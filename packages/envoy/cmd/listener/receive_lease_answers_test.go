@@ -114,6 +114,12 @@ func TestAPodKilledWhileItWaitsOutABindingLeavesTheWaitToTheNextPod(t *testing.T
 				state = next.receiver.report().State
 				return next.lease.Holding() && (state == receiveActive || state == receiveAwaitingBinding)
 			})
+			if (take.lose || take.afterWrite != nil) && !take.written.Load() {
+				t.Fatalf("the %q row never applied its take fault", row)
+			}
+			if take.afterRead != nil && !take.read.Load() {
+				t.Fatalf("the %q row never delayed its read-back", row)
+			}
 			if state != receiveAwaitingBinding {
 				t.Errorf("the next pod is %s beside the old build's binding, want it waiting the binding out: %+v", state, next.lease.Status())
 			}
@@ -224,7 +230,7 @@ func TestATermHandlesOnlyItsOwnMessages(t *testing.T) {
 	t.Run("a lease call left unanswered past the validity", func(t *testing.T) {
 		handle, _ := recordingHandler()
 		timing := productionLeaseConfig()
-		timing.renewEvery, timing.ttl, timing.margin = 100*time.Millisecond, 1500*time.Millisecond, 500*time.Millisecond
+		timing.renewEvery, timing.ttl, timing.margin = 100*time.Millisecond, 4*time.Second, 2*time.Second
 		rig := newReceiverRig(t, testnats.URL(t), "blocked-renewal", "pod-a", handle, testReceiveTiming(), timing)
 		relays := &sessionRelays{delivery: &sessionDelivery{}, bindings: &bindEvidenceHolder{}, logger: logging.New("expiry-test")}
 		rig.receiver.relays = relays
@@ -249,8 +255,18 @@ func TestATermHandlesOnlyItsOwnMessages(t *testing.T) {
 		rig.lease.kv = bus.NewKeyValue(kv.Legacy(), blocked, kv.Streams())
 		rig.lease.mu.Unlock()
 		testwait.Receive(t, "a renewal to be left unanswered", blocked.started)
+		validUntil := rig.lease.Status().ValidUntil
+		beforeTakeover := validUntil.Add(timing.margin)
 		testwait.Receive(t, "the holder's loops to stop while the renewal is unanswered", loopStopped)
+		if at := time.Now(); !at.Before(beforeTakeover) {
+			t.Fatalf("holder loops stopped at %s, want before a standby can take at %s (validity %s plus margin %s)",
+				at, beforeTakeover, validUntil, timing.margin)
+		}
 		testwait.Eventually(t, "the ended term to give up the session relays", func() bool { return !relays.owned.Load() })
+		if at := time.Now(); !at.Before(beforeTakeover) {
+			t.Fatalf("relay ownership ended at %s, want before a standby can take at %s (validity %s plus margin %s)",
+				at, beforeTakeover, validUntil, timing.margin)
+		}
 		if rig.lease.Holding() || rig.receiver.report().State == receiveActive || blocked.answered.Load() {
 			t.Fatalf("holding %v, receive state %s, renewal answered %v; want the term over before the answer",
 				rig.lease.Holding(), rig.receiver.report().State, blocked.answered.Load())
@@ -505,6 +521,9 @@ func TestAReceiverWhoseConnectionIsReplacedDuringItsStartTakesTheLease(t *testin
 		connected := rig.client.ConnectedConn()
 		return connected != nil && connected != closed
 	})
+	if rig.receiver.receiveUp() {
+		t.Fatal("the receiver reports its replaced connection usable before Start observes the replacement")
+	}
 	rig.lease.Start(context.Background(), rig.receiver.receiveUp)
 	rig.receiver.Start(nil)
 	rig.awaitState(t, receiveActive, 10*time.Second)

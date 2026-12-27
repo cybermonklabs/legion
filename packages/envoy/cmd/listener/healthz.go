@@ -108,8 +108,7 @@ func latched(fact *atomic.Bool, proven func() bool) bool {
 }
 
 func (f *firstReadiness) hold(ctx context.Context, d *listenerDeps, answer healthAnswer) healthAnswer {
-	interests := latched(&f.interests, func() bool { return d.registry == nil || d.registry.Servable() == nil })
-	sessions := latched(&f.sessions, func() bool { return d.sessions.Servable() == nil })
+	copies := f.unreadCopies(d.registry, d.sessions) == nil
 	lease := latched(&f.lease, func() bool {
 		report := d.receiver.report()
 		return report.NoLease || report.Lease.Ready
@@ -122,7 +121,7 @@ func (f *firstReadiness) hold(ctx context.Context, d *listenerDeps, answer healt
 		}
 		return unadmitted == nil
 	})
-	if interests && sessions && lease && selection {
+	if copies && lease && selection {
 		return answer
 	}
 	switch reported := answer.body.Error; {
@@ -166,6 +165,9 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 	answer := runningHealth(ctx, d, missing)
 	if answer.code != http.StatusOK {
 		return answer
+	}
+	if d.receiver != nil && d.receiver.undecided != nil {
+		ready = d.receiver.undecided.copies
 	}
 	return ready.hold(ctx, d, answer)
 }
@@ -270,6 +272,11 @@ func receiveHealth(ctx context.Context, response listenerwire.Health, d *listene
 	}
 	response.Role = listenerwire.RoleActive
 	carryLease(&response, report)
+	if report.FailingReason != "" {
+		carryReport(&response, "durable consumer", errors.New(report.FailingReason))
+		failing := max(report.Failing, report.Lease.Failing).Milliseconds()
+		response.ReceiveFailingMS = &failing
+	}
 	var unknown listenerwire.Health
 	if err != nil {
 		unknown = listenerwire.Health{ConsumerNames: "UNKNOWN", ConsumerNamesUnknown: fmt.Sprintf(

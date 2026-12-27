@@ -33,7 +33,7 @@ func bindAsAHolder(t *testing.T, uri, machineID string, handle natsgo.MsgHandler
 	}
 	t.Cleanup(client.Close)
 	consumer := bus.ListenerDurable(machineID)
-	info, err := ensureListenerDurable(context.Background(), client, consumer)
+	info, _, err := attemptListenerDurable(context.Background(), client, consumer, durableReceivable, nil, "")
 	if err != nil {
 		t.Fatalf("create the durable: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestASettleHoldWaitsForAMessageOutstandingWithADeadHolderAndDeliversInStrea
 	// Not parallel: the older message's ack wait times the row. Its lease is patient
 	uri := testnats.URL(t)
 	const machineID = "box-expired"
-	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef"}`)
+	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef","subscribed":true}`)
 	client := bindAsADeadHolder(t, uri, machineID)
 	pushed := publishToTheDeadHolder(t, client, machineID, "older")
 
@@ -234,7 +234,7 @@ func TestASettleHoldEndsAtItsCap(t *testing.T) {
 	}
 	uri := testnats.URL(t)
 	const machineID = "box-expired-cap"
-	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef"}`)
+	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef","subscribed":true}`)
 	client := bindAsADeadHolder(t, uri, machineID)
 	publishToTheDeadHolder(t, client, machineID, "older")
 
@@ -276,7 +276,7 @@ func TestASettleHoldWhoseDurableReadHangsEndsAtItsCap(t *testing.T) {
 	// Not parallel: the hold's end is timed against its cap.
 	server, uri := testnats.Start(t)
 	const machineID = "box-cap-hung-read"
-	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef"}`)
+	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef","subscribed":true}`)
 	client := bindAsADeadHolder(t, uri, machineID)
 	publishToTheDeadHolder(t, client, machineID, "older")
 
@@ -311,7 +311,7 @@ func TestASettleHoldsCapIsWhatThePreviousHolderCanStillHaveOutstanding(t *testin
 		how                     leaseAcquisition
 		limit                   time.Duration
 	}{
-		{"expired", "box-cap-expired", `{"holder":"pod-dead","boot":"0123456789abcdef"}`, leaseTakenExpired, consumerAckWait + settleMargin},
+		{"expired", "box-cap-expired", `{"holder":"pod-dead","boot":"0123456789abcdef","subscribed":true}`, leaseTakenExpired, consumerAckWait + settleMargin},
 		{"released with a stale binding", "box-cap-stale", `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"stale_binding":true}`, leaseTakenReleased, consumerAckWait + settleMargin},
 		{"handed back", "box-cap-handed-back", `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"unsettled":true}`, leaseTakenReleased, consumerAckWait + settleMargin},
 	} {
@@ -349,12 +349,6 @@ func TestASettleHoldsCapIsWhatThePreviousHolderCanStillHaveOutstanding(t *testin
 	}
 }
 
-// A released record that is unsettled (its holder handed its messages back) or carries
-// stale_binding (its holder subscribed beside an expired holder's lingering binding) tells the next
-// holder that a binding it finds is a pod of this build's, not a pre-lease build's: it subscribes
-// at once beside the binding and settles, delivering a message the binding had before a newer one.
-// It marks the record stale_binding for a binding it did not wait out. A released record with
-// neither flag still counts a binding as a pre-lease build's, and waits it out.
 func TestAReleasedRecordUnsettledOrWithAStaleBindingSettlesBesideTheBinding(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	for _, row := range []struct {
@@ -362,7 +356,7 @@ func TestAReleasedRecordUnsettledOrWithAStaleBindingSettlesBesideTheBinding(t *t
 		settle                  bool
 		handBack                bool
 	}{
-		{"unsettled", "box-released-unsettled", `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"unsettled":true}`, true, true},
+		{"unsettled", "box-released-unsettled", `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"unsettled":true,"subscribed":true}`, true, true},
 		{"stale binding", "box-released-stale", `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"stale_binding":true}`, true, false},
 		{"neither flag", "box-released-plain", `{"holder":"pod-gone","boot":"0123456789abcdef","released":true}`, false, false},
 	} {
@@ -421,7 +415,7 @@ func TestAGracefulStopDuringASettleHoldHandsTheHoldOn(t *testing.T) {
 	// settles anew, and the row's subject is the hand-on, not the lease's timing.
 	uri := testnats.URL(t)
 	const machineID = "box-stop-in-hold"
-	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef"}`)
+	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef","subscribed":true}`)
 	client := bindAsADeadHolder(t, uri, machineID)
 	publishToTheDeadHolder(t, client, machineID, "older")
 

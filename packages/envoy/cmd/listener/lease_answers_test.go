@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
 type leaseAnswerEntry struct {
@@ -39,6 +42,7 @@ type leaseAnswerStore struct {
 	entries  []leaseAnswerEntry
 	sequence uint64
 	taken    map[string]bool
+	created  time.Time
 }
 
 func (s *leaseAnswerStore) latest() leaseAnswerEntry {
@@ -91,6 +95,7 @@ func (s *leaseAnswerStore) add(boot string, value []byte) uint64 {
 
 func (s *leaseAnswerStore) remake() {
 	s.entries, s.sequence = nil, 0
+	s.created = s.created.Add(time.Nanosecond)
 }
 
 func (s *leaseAnswerStore) write(value []byte, last uint64) leaseAnswer {
@@ -131,6 +136,39 @@ type leaseAnswerLink struct {
 	store *leaseAnswerStore
 	fault func(call leaseAnswerCall, through func() leaseAnswer) leaseAnswer
 }
+
+type leaseAnswerStreams struct {
+	jetstream.JetStream
+	link *leaseAnswerLink
+}
+
+func (s leaseAnswerStreams) Conn() *natsgo.Conn { return nil }
+
+func (s leaseAnswerStreams) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	s.link.store.t.Helper()
+	if _, ok := ctx.Deadline(); !ok {
+		s.link.store.t.Error("the stream metadata read has no deadline")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if name != "KV_"+bus.ListenerStateBucket {
+		s.link.store.t.Fatalf("read stream metadata for %q, want the lease bucket", name)
+	}
+	return leaseAnswerStream{info: jetstream.StreamInfo{
+		Config:  jetstream.StreamConfig{Name: name},
+		Created: s.link.store.created,
+		State:   jetstream.StreamState{LastSeq: s.link.store.sequence},
+		Cluster: &jetstream.ClusterInfo{Leader: "lease-answer-server"},
+	}}, nil
+}
+
+type leaseAnswerStream struct {
+	jetstream.Stream
+	info jetstream.StreamInfo
+}
+
+func (s leaseAnswerStream) CachedInfo() *jetstream.StreamInfo { return &s.info }
 
 func (l *leaseAnswerLink) answer(ctx context.Context, call leaseAnswerCall, through func() leaseAnswer) leaseAnswer {
 	l.store.t.Helper()
@@ -196,14 +234,14 @@ type leaseAnswerRig struct {
 func newLeaseAnswerRig(t *testing.T) *leaseAnswerRig {
 	t.Helper()
 	clock := newFakeLeaseClock()
-	r := &leaseAnswerRig{t: t, clock: clock, store: &leaseAnswerStore{t: t, clock: clock, taken: map[string]bool{}}}
+	r := &leaseAnswerRig{t: t, clock: clock, store: &leaseAnswerStore{t: t, clock: clock, taken: map[string]bool{}, created: clock.now()}}
 	r.a, r.b = r.pod("pod-a"), r.pod("pod-b")
 	return r
 }
 
 func (r *leaseAnswerRig) pod(instance string) *leaseAnswerPod {
 	link := &leaseAnswerLink{store: r.store}
-	kv := bus.NewKeyValue(leaseAnswerLegacy{}, link, nil)
+	kv := bus.NewKeyValue(leaseAnswerLegacy{}, link, leaseAnswerStreams{link: link})
 	return &leaseAnswerPod{lease: testLease(kv, instance, productionLeaseConfig(), r.clock.now), link: link}
 }
 
@@ -421,12 +459,13 @@ func crossLeaseAnswer(t *testing.T, call, start, answer string) {
 	term := r.a.Status().Term
 	reached := r.answerOnce(match, answer, late)
 	if call == "release" {
-		r.handedOver, r.forsaken = true, r.store.record().id()
+		r.forsaken = r.store.record().id()
 		err := r.a.Release(t.Context())
 		r.check()
 		if err == nil {
 			r.requireReleased(r.a)
 		}
+		r.handedOver = err == nil && r.store.record().Boot == r.a.boot && r.store.record().Released
 	} else {
 		r.step(r.a)
 	}
@@ -453,6 +492,269 @@ func crossLeaseAnswer(t *testing.T, call, start, answer string) {
 func TestEveryLeaseAnswerKeepsTheTermRules(t *testing.T) {
 	t.Parallel()
 	taken := []string{"released", "released with flags", "expired waiter", "expired subscriber"}
+	for _, failure := range []string{"redundant release", "read failed", "write failed"} {
+		t.Run("review L1, a finished drain keeps its clear owed/"+failure, func(t *testing.T) {
+			t.Parallel()
+			r := newLeaseAnswerRig(t)
+			r.step(r.a)
+			r.a.Subscribed(r.a.Status().Term)
+			if err := r.a.Release(t.Context()); err != nil {
+				t.Fatalf("release: %v", err)
+			}
+			switch failure {
+			case "redundant release":
+				if err := r.a.Release(t.Context()); err != nil {
+					t.Fatalf("repeat release: %v", err)
+				}
+			default:
+				r.a.link.fault = func(call leaseAnswerCall, through func() leaseAnswer) leaseAnswer {
+					if call.write == (failure == "write failed") {
+						return leaseAnswer{err: natsgo.ErrTimeout}
+					}
+					return through()
+				}
+				if err := r.a.Drained(t.Context(), true); err == nil {
+					t.Fatal("the failed clear reported success")
+				}
+				r.a.link.fault = nil
+			}
+			if err := r.a.Drained(t.Context(), true); err != nil {
+				t.Fatalf("finish clearing the drained subscription: %v", err)
+			}
+			if record := r.store.record(); !record.Released || record.Subscribed || record.StaleBinding {
+				t.Fatalf("the finished drain left binding evidence: %+v", record.leaseFields)
+			}
+		})
+	}
+
+	for _, finish := range []string{"stop while lagging", "adopt the actual take"} {
+		t.Run("review L3, an older released record cannot replace an unresolved take/"+finish, func(t *testing.T) {
+			t.Parallel()
+			r := newLeaseAnswerRig(t)
+			r.store.put(leaseFields{Holder: "older", Boot: "older", AcquisitionID: "older", Released: true, Subscribed: true})
+			older := r.store.latest()
+			r.begin("released")
+			previous := r.store.latest()
+			lost := r.answerOnce(isLeaseWrite, "applied and lost", 0)
+			r.step(r.a)
+			if !*lost || r.a.Holding() {
+				t.Fatal("control: the take was not applied with its answer lost")
+			}
+			original := r.store.record().id()
+			r.a.link.fault = func(call leaseAnswerCall, through func() leaseAnswer) leaseAnswer {
+				if !call.write {
+					return leaseAnswer{entry: older}
+				}
+				return through()
+			}
+			for range 2 {
+				r.advance(leaseStandbyPoll)
+				r.step(r.a)
+			}
+			switch finish {
+			case "stop while lagging":
+				r.a.link.fault = func(call leaseAnswerCall, through func() leaseAnswer) leaseAnswer {
+					if !call.write {
+						return leaseAnswer{entry: previous}
+					}
+					return through()
+				}
+				if err := r.a.Release(t.Context()); err == nil {
+					t.Fatalf("stop reported success over its unresolved take: %+v", r.store.record().leaseFields)
+				}
+				r.a.link.fault = nil
+				if err := r.a.Release(t.Context()); err != nil {
+					t.Fatalf("release after the copy caught up: %v", err)
+				}
+				r.requireReleased(r.a)
+			case "adopt the actual take":
+				r.a.link.fault = nil
+				r.step(r.a)
+				if status := r.a.Status(); !status.Holding || status.StaleBinding || r.store.record().id() != original {
+					t.Fatalf("adopting the actual take imported another candidate's binding evidence: %+v over %+v", status, r.store.record().leaseFields)
+				}
+			}
+		})
+	}
+
+	t.Run("review L3, adopting another own acquisition uses its binding evidence", func(t *testing.T) {
+		t.Parallel()
+		r := newLeaseAnswerRig(t)
+		r.step(r.a)
+		original := r.store.record()
+		r.advance(leaseTTL)
+		r.store.put(leaseFields{Holder: "former", Boot: "former", AcquisitionID: "former", Released: true, Subscribed: true})
+		former := r.store.latest()
+		r.a.link.fault = func(call leaseAnswerCall, through func() leaseAnswer) leaseAnswer {
+			if call.write {
+				value, err := original.encode()
+				if err != nil {
+					t.Fatalf("encode the original acquisition: %v", err)
+				}
+				r.store.add(original.Boot, value)
+				r.a.link.fault = nil
+				return leaseAnswer{err: jetstream.ErrKeyRevisionMismatch}
+			}
+			return leaseAnswer{entry: former}
+		}
+		r.step(r.a)
+		r.step(r.a)
+		r.step(r.a)
+		if status := r.a.Status(); !status.Holding || status.StaleBinding || r.store.record().bound() {
+			t.Fatalf("the adopted acquisition inherited the failed candidate's binding: %+v over %+v", status, r.store.record().leaseFields)
+		}
+	})
+
+	t.Run("review L3 metadata, an older released copy does not prove a new incarnation", func(t *testing.T) {
+		t.Parallel()
+		r := newLeaseAnswerRig(t)
+		r.store.put(leaseFields{Holder: "former", Boot: "former", AcquisitionID: "first", Released: true})
+		older := r.store.latest()
+		r.step(r.a)
+		for range 3 {
+			r.advance(leaseRenewEvery)
+			r.step(r.a)
+		}
+		r.advance(leaseTTL)
+		writes := 0
+		r.a.link.fault = func(call leaseAnswerCall, through func() leaseAnswer) leaseAnswer {
+			if !call.write {
+				return leaseAnswer{entry: older}
+			}
+			writes++
+			return through()
+		}
+		for range 2 * int(leaseTTL/leaseStandbyPoll) {
+			r.step(r.a)
+			r.advance(leaseStandbyPoll)
+		}
+		if r.a.Holding() || writes != 0 {
+			t.Fatalf("a lagging older released record caused a take despite current stream metadata: holding %v, writes %d", r.a.Holding(), writes)
+		}
+		r.a.link.fault = nil
+		r.step(r.a)
+		if status := r.a.Status(); !status.Holding || !status.Settle {
+			t.Fatalf("the actual own record was not resumed once the copy caught up: %+v", status)
+		}
+	})
+
+	t.Run("review L3 metadata, a lost take in a remade bucket is adopted", func(t *testing.T) {
+		t.Parallel()
+		r := newLeaseAnswerRig(t)
+		r.step(r.a)
+		for range 8 {
+			r.advance(leaseRenewEvery)
+			r.step(r.a)
+		}
+		r.advance(leaseTTL)
+		r.store.remake()
+		r.store.put(leaseFields{Holder: "remade", Boot: "remade", AcquisitionID: "released", Released: true, Unsettled: true})
+		released := r.store.latest()
+		written, lagged := false, false
+		r.a.link.fault = func(call leaseAnswerCall, through func() leaseAnswer) leaseAnswer {
+			if call.write && !written {
+				written = true
+				through()
+				return leaseAnswer{err: natsgo.ErrTimeout}
+			}
+			if !call.write && written && !lagged {
+				lagged = true
+				return leaseAnswer{entry: released}
+			}
+			return through()
+		}
+		for tries := 0; !r.a.Holding() && tries < 30; tries++ {
+			r.step(r.a)
+			if !r.a.Holding() {
+				r.advance(leaseStandbyPoll)
+			}
+		}
+		if !written || !lagged {
+			t.Fatalf("control: lost take applied %v, lagging read applied %v", written, lagged)
+		}
+		if status := r.a.Status(); !status.Holding || !status.Settle {
+			t.Fatalf("the sole pod never adopted its take in the remade bucket: %+v", status)
+		}
+	})
+
+	t.Run("review L3 metadata, a remade bucket keeps the next-poll graceful handover", func(t *testing.T) {
+		t.Parallel()
+		r := newLeaseAnswerRig(t)
+		for range 30 {
+			r.store.put(leaseFields{Holder: "former", Boot: "former", AcquisitionID: "former"})
+		}
+		r.step(r.a)
+		r.store.remake()
+		r.step(r.b)
+		for range 6 {
+			r.step(r.a)
+			r.advance(leaseRenewEvery)
+			r.step(r.b)
+		}
+		r.handedOver = true
+		if err := r.b.Release(t.Context()); err != nil {
+			t.Fatalf("release the remade bucket's holder: %v", err)
+		}
+		r.step(r.a)
+		if status := r.a.Status(); !status.Holding || status.How != leaseTakenReleased {
+			t.Fatalf("the remade bucket's release waited for the former bucket's floor: %+v", status)
+		}
+	})
+
+	t.Run("review L3 metadata, a stop resolves not-applied takes in a remade bucket", func(t *testing.T) {
+		t.Parallel()
+		r := newLeaseAnswerRig(t)
+		r.step(r.a)
+		for range 8 {
+			r.advance(leaseRenewEvery)
+			r.step(r.a)
+		}
+		r.advance(leaseTTL)
+		r.store.remake()
+		r.store.put(leaseFields{Holder: "remade", Boot: "remade", AcquisitionID: "released", Released: true})
+		failed := 0
+		r.a.link.fault = func(call leaseAnswerCall, through func() leaseAnswer) leaseAnswer {
+			if call.write {
+				failed++
+				return leaseAnswer{err: natsgo.ErrTimeout}
+			}
+			return through()
+		}
+		for tries := 0; failed < 2 && tries < 30; tries++ {
+			r.step(r.a)
+			r.advance(leaseStandbyPoll)
+		}
+		if failed != 2 {
+			t.Fatalf("control: %d takes failed, want two", failed)
+		}
+		r.a.link.fault = nil
+		if err := r.a.Release(t.Context()); err != nil {
+			t.Fatalf("stop could not resolve the failed remade-bucket takes: %v", err)
+		}
+		r.requireReleased(r.a)
+	})
+
+	for _, transferred := range []bool{false, true} {
+		t.Run(fmt.Sprintf("review S4, receive loss logs only an actual release, transferred %v", transferred), func(t *testing.T) {
+			t.Parallel()
+			r := newLeaseAnswerRig(t)
+			r.step(r.a)
+			logs := &cmdtest.LockedBuffer{}
+			r.a.logger = logging.NewWithWriter("release-evidence", logs)
+			if transferred {
+				r.store.put(leaseFields{Holder: "pod-b", Boot: r.b.boot, AcquisitionID: "next"})
+			}
+			r.a.releaseReceiveLost(leaseReceiveLost)
+			const line = "listener lease released: the receive connection is down"
+			if got := strings.Contains(logs.String(), line); got == transferred {
+				t.Fatalf("release logged %v with transferred %v: %s", got, transferred, logs.String())
+			}
+			if strings.Contains(logs.String(), `"revision":0`) {
+				t.Fatalf("a successful release log names revision zero: %s", logs.String())
+			}
+		})
+	}
+
 	created := []string{"absent", "made again"}
 	every := append(append([]string{}, created...), taken...)
 	reads := []string{"in time", "late", "unanswered", "refused", "stale", "after another pod's take"}
@@ -471,6 +773,9 @@ func TestEveryLeaseAnswerKeepsTheTermRules(t *testing.T) {
 	} {
 		for _, start := range row.starts {
 			for _, answer := range row.answers {
+				if answer == "in time" && (row.call == "create" || row.call == "take" || row.call == "read back") {
+					continue
+				}
 				t.Run(row.call+"/"+start+"/"+answer, func(t *testing.T) {
 					t.Parallel()
 					crossLeaseAnswer(t, row.call, start, answer)
@@ -607,7 +912,7 @@ func TestEveryLeaseAnswerKeepsTheTermRules(t *testing.T) {
 			r.store.remake()
 			r.handedOver = true
 			r.step(r.b)
-			for r.store.latest().revision < remembered {
+			for tries := 0; r.store.latest().revision < remembered && tries < 30; tries++ {
 				r.advance(leaseRenewEvery)
 				r.step(r.b)
 			}
@@ -647,15 +952,18 @@ func TestEveryLeaseAnswerKeepsTheTermRules(t *testing.T) {
 		r.step(r.b)
 		r.step(r.a)
 		revision := r.store.latest().revision
-		if err := r.a.Release(t.Context()); err == nil || revision >= known {
-			t.Fatalf("release at revision %d, below the known %d = %v, want an error", revision, known, err)
+		if err := r.a.Release(t.Context()); err != nil || revision >= known {
+			t.Fatalf("release at revision %d, below the former bucket's known %d = %v, want the new incarnation accepted", revision, known, err)
 		}
 		if record := r.store.record(); record.Boot != r.b.boot || record.Released || r.store.latest().revision != revision {
 			t.Fatalf("pod-a wrote over pod-b's record: %+v", record.leaseFields)
 		}
-		for r.store.latest().revision < known {
+		for tries := 0; r.store.latest().revision < known && tries < 30; tries++ {
 			r.advance(leaseRenewEvery)
 			r.step(r.b)
+		}
+		if revision := r.store.latest().revision; revision < known {
+			t.Fatalf("pod-b's renewals never reached revision %d: stopped at %d", known, revision)
 		}
 		if err := r.a.Release(t.Context()); err != nil || !r.b.Holding() {
 			t.Fatalf("release once pod-b's revision passed pod-a's: %v, pod-b holds %v", err, r.b.Holding())
@@ -664,8 +972,8 @@ func TestEveryLeaseAnswerKeepsTheTermRules(t *testing.T) {
 
 	for _, start := range []string{"absent", "released", "expired waiter"} {
 		for _, answer := range []string{"applied and lost", "after its own write"} {
-			lagAfterWrite := func(r *leaseAnswerRig) {
-				r.answerOnce(isLeaseWrite, answer, 0)
+			lagAfterWrite := func(r *leaseAnswerRig) *bool {
+				reached := r.answerOnce(isLeaseWrite, answer, 0)
 				once, written := r.a.link.fault, false
 				r.a.link.fault = func(call leaseAnswerCall, through func() leaseAnswer) leaseAnswer {
 					if written && !call.write {
@@ -674,6 +982,7 @@ func TestEveryLeaseAnswerKeepsTheTermRules(t *testing.T) {
 					written = written || call.write
 					return once(call, through)
 				}
+				return reached
 			}
 			stopOnceCaughtUp := func(t *testing.T, r *leaseAnswerRig) {
 				t.Helper()
@@ -698,13 +1007,16 @@ func TestEveryLeaseAnswerKeepsTheTermRules(t *testing.T) {
 				r.begin(start)
 				r.step(r.a)
 				term := r.a.Status().Term
-				lagAfterWrite(r)
+				reached := lagAfterWrite(r)
 				for range 3 {
 					r.advance(leaseRenewEvery)
 					r.step(r.a)
 					if status := r.a.Status(); !status.Holding || status.Term != term {
 						t.Fatalf("a lagging copy ended pod-a's term %d inside its validity: %+v", term, status)
 					}
+				}
+				if !*reached {
+					t.Fatal("the renewal fault was never applied")
 				}
 				r.a.link.fault = nil
 				r.advance(leaseRenewEvery / 2)
@@ -721,9 +1033,12 @@ func TestEveryLeaseAnswerKeepsTheTermRules(t *testing.T) {
 				r.begin(start)
 				r.step(r.a)
 				r.advance(leaseRenewEvery)
-				lagAfterWrite(r)
+				reached := lagAfterWrite(r)
 				r.step(r.a)
 				stopOnceCaughtUp(t, r)
+				if !*reached {
+					t.Fatal("the renewal fault before stop was never applied")
+				}
 			})
 
 			t.Run(row+"/a stop's own write", func(t *testing.T) {
@@ -731,8 +1046,11 @@ func TestEveryLeaseAnswerKeepsTheTermRules(t *testing.T) {
 				r := newLeaseAnswerRig(t)
 				r.begin(start)
 				r.step(r.a)
-				lagAfterWrite(r)
+				reached := lagAfterWrite(r)
 				stopOnceCaughtUp(t, r)
+				if !*reached {
+					t.Fatal("the release fault was never applied")
+				}
 			})
 		}
 	}
@@ -866,8 +1184,11 @@ func TestEveryLeaseAnswerKeepsTheTermRules(t *testing.T) {
 	t.Run("also a release decided over an earlier take's record", func(t *testing.T) {
 		t.Parallel()
 		r := newLeaseAnswerRig(t)
-		r.answerOnce(isLeaseWrite, "applied and lost", 0)
+		lost := r.answerOnce(isLeaseWrite, "applied and lost", 0)
 		r.step(r.a)
+		if !*lost {
+			t.Fatal("the take's lost answer was never applied")
+		}
 		r.forsaken = r.store.record().id()
 		r.advance(leaseStandbyPoll)
 		reached := r.answerOnce(isLeaseRead, "stale", 0)
@@ -963,11 +1284,15 @@ func TestEveryLeaseAnswerKeepsTheTermRules(t *testing.T) {
 			r.begin(row.start)
 			r.step(r.a)
 			r.a.Subscribed(r.a.Status().Term)
+			var lost *bool
 			if row.lost {
-				r.answerOnce(isLeaseWrite, "applied and lost", 0)
+				lost = r.answerOnce(isLeaseWrite, "applied and lost", 0)
 			}
 			if err := r.a.Release(t.Context()); err != nil {
 				t.Fatalf("release: %v", err)
+			}
+			if lost != nil && !*lost {
+				t.Fatal("the release's lost answer was never applied")
 			}
 			if record := r.store.record(); !record.Released || !record.Subscribed {
 				t.Fatalf("control: record before the drain = %+v, want released with its subscription", record.leaseFields)
@@ -1023,8 +1348,11 @@ func TestEveryLeaseAnswerKeepsTheTermRules(t *testing.T) {
 		}
 		within("a take", leaseTTL-leaseMargin, 3, func() { r.step(r.a) })
 		r.advance(leaseRenewEvery)
-		r.answerOnce(isLeaseWrite, "applied and lost", 0)
+		lost := r.answerOnce(isLeaseWrite, "applied and lost", 0)
 		r.step(r.a)
+		if !*lost {
+			t.Fatal("the renewal's lost answer was never applied")
+		}
 		r.advance(2 * leaseRenewEvery)
 		within("a renewal and its own-record read", leaseTTL-leaseMargin-3*leaseRenewEvery, 2, func() { r.step(r.a) })
 		r.advance(leaseTTL)

@@ -1595,7 +1595,8 @@ Until their gates open, these routes answer `503` `service starting`.
 Fresh naming also requires one admitted selection; fixed naming has no selection gate.
 With a delivery lease, the pod must have held it once or observed the revision of another holder's current unreleased record advance; no-lease and edge listeners have no lease-readiness condition.
 The durable need not be subscribed, so a holder waiting for an old subscription can become ready without a new startup wait.
-Once each fact has been proved, a later loss is reported as degraded rather than closing first readiness again.
+Once each fact has been proved, a later loss is reported without closing first readiness again.
+A stopped cache watcher still answers `503 unhealthy`.
 `GET /v1/sessions` and `GET /v1/interests/` answer their own `503 refilling` while a copy they need cannot be served.
 A readiness check on `/healthz` sends traffic to the active listener and the standbys alike once those first-readiness facts hold.
 A liveness check should restart only a listener that does not answer at all, not one that answers `503`.

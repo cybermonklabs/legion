@@ -29,7 +29,7 @@ func durableAlarmRecords(logs *cmdtest.LockedBuffer) []map[string]any {
 	var records []map[string]any
 	for line := range strings.SplitSeq(logs.String(), "\n") {
 		var record map[string]any
-		if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == durableTakeoverAlarmLine && record["level"] == "ERROR" {
+		if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == "lease holder cannot deliver from the durable" && record["level"] == "ERROR" {
 			records = append(records, record)
 		}
 	}
@@ -249,7 +249,7 @@ func TestAHolderThatCannotPrepareItsDurableAlarmsAndGivesTheLeaseUp(t *testing.T
 	granted, denied := consumerInfoUnansweredNATS(t, machineID)
 	handle, received := recordingHandler()
 	standby := newReceiverRig(t, granted, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
-	if _, err := ensureListenerDurable(context.Background(), standby.client, standby.consumer); err != nil {
+	if _, _, err := attemptListenerDurable(context.Background(), standby.client, standby.consumer, durableReceivable, nil, ""); err != nil {
 		t.Fatalf("create the durable: %v", err)
 	}
 	timing := testReceiveTiming()

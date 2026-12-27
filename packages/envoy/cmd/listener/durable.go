@@ -189,6 +189,7 @@ const (
 	durableDeliver durableVerdict = iota
 	durableAcknowledge
 	durableHoldForConsumer
+	durableUndecided
 )
 
 func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
@@ -201,6 +202,13 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject), storedSeq, heldForConsumer)
 	}
+	if cfg.undecided.unread(cfg) != nil {
+		return durableUndecided, 0
+	}
+	return followedTopicNeedsDelivery(cfg, subject, storedSeq)
+}
+
+func followedTopicNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64) (durableVerdict, int) {
 	var interval time.Time
 	var overlapsPrivate bool
 	wakeOwed := func(sessionID string) bool {

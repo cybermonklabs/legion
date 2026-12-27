@@ -545,7 +545,6 @@ func startReceiverForBindLog(t *testing.T, client *bus.Client, consumer string, 
 		logger:   logging.NewWithWriter("test", logs),
 		timing:   testReceiveTiming(),
 	})
-	client.AddReconnectHook(receiver.reconnected)
 	receiver.Start(nil)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

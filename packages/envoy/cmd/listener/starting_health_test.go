@@ -169,7 +169,7 @@ func TestTheHoldersPreparationLogsTheSentinelsRefusalOncePerChange(t *testing.T)
 		}
 	}
 	time.Sleep(300 * time.Millisecond)
-	if strings.Count(log.String(), "durable consumer preparation failed; retrying") == 0 {
+	if strings.Count(log.String(), "durable consumer read failed; retrying") == 0 {
 		t.Fatal("control: the preparation's own retry line is missing")
 	}
 	writeSentinel(consumernames.SessionFamily)(t, conn)

@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -197,7 +198,11 @@ func TestAStopThatCancelsAMessageToASessionWithNoRecordStillStoresItsOneWake(t *
 				t.Error("the stop returned while pod-a was still deciding the message it had in hand")
 			}
 
-			awaitDurableState(t, harness.client, stopping.consumer, 0, ack.Sequence)
+			testwait.WithinPolling(t, consumerAckWait+timing.handBackDelay+5*time.Second, testwait.Poll,
+				"the stopped delivery to leave the durable after its decision or hand-back", func() bool {
+					info, err := harness.client.JS().ConsumerInfo(bus.Stream, stopping.consumer)
+					return err == nil && info.NumAckPending == 0 && info.AckFloor.Stream >= ack.Sequence
+				})
 			answer := acks.answer(t, stopping.consumer, ack.Sequence, row.delivered)
 			if got := storedWakeCount(t, harness.client); got != 1 {
 				t.Fatalf("the stream holds %d wake reports once the durable holds the message no longer, want one; the stopping pod sent %s", got, answer)

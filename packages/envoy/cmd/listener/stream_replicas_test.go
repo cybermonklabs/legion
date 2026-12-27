@@ -70,7 +70,7 @@ func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 	durable := bus.ListenerDurable(first.MachineID)
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the lease holder to create "+durable, func() (error, bool) {
-		_, err := ensureListenerDurable(ctx, client, durable)
+		_, _, err := attemptListenerDurable(ctx, client, durable, durableReceivable, nil, "")
 		return err, err == nil
 	})
 	if info := testnats.AwaitSettledStream(t, js, bus.Stream); info.Config.Replicas != 1 || testnats.Copies(info.Cluster) != 1 {

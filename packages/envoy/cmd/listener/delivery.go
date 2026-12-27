@@ -53,6 +53,7 @@ type listenerDeliveryHandlerConfig struct {
 	registry                   *store.Registry
 	sessions                   *session.SessionRegistry
 	followedWakes              *followedWakeMemo
+	undecided                  *undecidedMessages
 	wakesWithoutProject        *metrics.Counter
 	known                      *session.KnownSessions
 	machineID                  string
@@ -202,6 +203,9 @@ func (message deliveryMessage) retryAfter(delay time.Duration) {
 type durableHandler func(ctx context.Context, msg *nats.Msg)
 
 func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler {
+	if cfg.undecided == nil {
+		panic("listener durable handler built without its undecided-message count (undecided)")
+	}
 	handler := listenerDeliveryHandler(cfg)
 	return func(ctx context.Context, msg *nats.Msg) {
 		if isLegionHandoffSubject(msg.Subject) {
@@ -214,6 +218,12 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
 		verdict, skipped := durableNeedsDelivery(cfg, msg.Subject, message.storedSeq(), message.heldForConsumer)
+		if verdict == durableUndecided {
+			if cfg.undecided.sendBack(cfg, message) {
+				return
+			}
+			verdict, skipped = followedTopicNeedsDelivery(cfg, msg.Subject, message.storedSeq())
+		}
 		switch verdict {
 		case durableAcknowledge:
 			for range skipped {

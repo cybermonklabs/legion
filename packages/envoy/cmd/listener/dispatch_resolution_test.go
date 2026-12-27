@@ -386,6 +386,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 		deferredUnplaceable:    newUnplaceableDeferrals(dispatchRigAgentWait),
 		roleKeepDrains:         newRoleKeepGuards(),
 		followedWakes:          &followedWakeMemo{},
+		undecided:              newUndecidedMessages(&firstReadiness{}),
 		clock:                  d.delivery.clock,
 		now:                    time.Now,
 		publishDeadLetter:      d.client.PublishStoredAs,

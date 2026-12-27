@@ -1956,7 +1956,7 @@ func TestDurableConsumerSurvivesUnsubscribe(t *testing.T) {
 		t.Fatalf("consumer after the unsubscribe: created %s, inactive threshold %v; want the one created at %s with %v",
 			info.Created, info.Config.InactiveThreshold, created.Created, consumerInactiveThreshold)
 	}
-	again, err := ensureListenerDurable(ctx, rig.client, rig.consumer)
+	again, _, err := attemptListenerDurable(ctx, rig.client, rig.consumer, durableReceivable, nil, "")
 	if err != nil {
 		t.Fatalf("read the durable again: %v", err)
 	}
@@ -1997,7 +1997,7 @@ func TestASettingNATSCannotChangeOnTheListenerDurableIsRefused(t *testing.T) {
 				t.Fatalf("add a durable with a %v the policy forbids: %v", tc.settings, err)
 			}
 
-			_, err = ensureListenerDurable(context.Background(), client, consumer)
+			_, _, err = attemptListenerDurable(context.Background(), client, consumer, durableReceivable, nil, "")
 			if err == nil {
 				t.Fatalf("the listener took a durable whose %v the policy forbids", tc.settings)
 			}
@@ -3075,6 +3075,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		deferredUnplaceable:   newUnplaceableDeferrals(0),
 		roleKeepDrains:        newRoleKeepGuards(),
 		followedWakes:         &followedWakeMemo{},
+		undecided:             newUndecidedMessages(&firstReadiness{}),
 		now:                   time.Now,
 		takeoverFaults:        &takeoverFaultHooks{},
 		handoffGiveUpWindow:   legionHandoffGiveUpWindow,
@@ -4537,8 +4538,8 @@ func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T
 
 	bind := func(consumer string) {
 		t.Helper()
-		if _, err := ensureListenerDurable(context.Background(), client, consumer); err != nil {
-			t.Fatalf("ensureListenerDurable(%s): %v", consumer, err)
+		if _, _, err := attemptListenerDurable(context.Background(), client, consumer, durableReceivable, nil, ""); err != nil {
+			t.Fatalf("prepare the durable %s: %v", consumer, err)
 		}
 	}
 	settle := func(count func() int32, want int32, what string) {

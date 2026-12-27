@@ -341,13 +341,7 @@ func TestAListenerWithoutTheLeaseGrantDeliversWithoutALease(t *testing.T) {
 	}
 }
 
-// A holder whose renewals lapse stops receiving while its record still names it, so no other pod
-// has taken the lease and nothing of the durable reaches a session. Its /healthz must not call
-// that healthy: it answers 200 degraded, a standby naming itself, until it resumes or another pod
-// takes the record. A degraded branch that asked only whether the record named a holder would
-// read the lapsed pod's own record as an answer and call the pod delivering nothing healthy.
 func TestALapsedHolderDoesNotAnswerHealthy(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-lapsed-health"
 	handle, _ := recordingHandler()
@@ -367,6 +361,9 @@ func TestALapsedHolderDoesNotAnswerHealthy(t *testing.T) {
 		return strings.Contains(active.logs.String(), "listener lease lapsed")
 	})
 	active.awaitState(t, receiveStandby, 10*time.Second)
+	testwait.Eventually(t, "the lapsed holder's record to stop counting as current", func() bool {
+		return active.lease.Status().ActiveInstance == ""
+	})
 	code, body := get()
 	if code != http.StatusOK || body["status"] != "degraded" || body["role"] != "standby" || body["active_instance"] != nil {
 		t.Fatalf("a lapsed holder's /healthz = %d %v, want 200 degraded, role standby and no current holder", code, body)

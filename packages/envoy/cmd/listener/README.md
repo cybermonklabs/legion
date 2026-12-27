@@ -66,18 +66,21 @@ A poll whose read fails or finds a record, and one made while the pod's receive 
 A new pod with no earlier record or bucket-loss evidence takes an absent record at once, including an empty remade bucket while an older holder is still valid.
 Without earlier subscription evidence, it waits for the old push binding, receives nothing and owns no session relays until the old holder unsubscribes.
 The old term gives up relay ownership before unsubscribing.
-Every receiving start also checks the durable's outstanding messages and settles when it finds messages this term did not receive, after the binding wait.
+Every lease-backed receiving start also checks the durable's outstanding messages and settles when it finds messages this term did not receive, after the binding wait.
+Messages delayed for unread copies stay outstanding, so a take-over waits the full settle cap before deciding other messages.
 A take whose answer is lost or whose read-back lags keeps an unresolved ownership obligation.
 The pod reconciles that obligation from the record before holding or reporting a successful stop.
 An absent read after this pod's own write, or a read behind a known revision, proves neither that the write failed nor that ownership transferred.
-Such a result stays unknown, so a stop returns an error rather than reporting release; the existing validity deadline still ends the receive term.
+A lower-revision read checks the stream's creation time and last sequence to distinguish a recreated bucket from a lagging copy.
+A stop that reads no key tries to create a released record: a conflict means that it reads again, and an unanswered create remains unknown.
+A stop returns an error while ownership stays unknown; the existing validity deadline still ends the receive term.
 Lease reads never use `GetFromLeader`: the per-machine grant permits reads by key, not the unscoped stream get that helper needs.
 A record's acquisition identity and revision are compared together, since a recreated bucket can repeat a revision even when the same process took it again.
 After validity expires, the holder reads and checks that the record belongs to this pod and is unreleased before renewing or releasing, then writes at the revision that read returned.
 Still-valid renewals and releases do not read before every write.
-If another pod reaches the same revision in a remade bucket between renewals, the old holder's renewal or release can overwrite its record.
+If another pod reaches the same revision in a remade bucket, an in-flight take, renewal or release can overwrite its record.
 The displaced pod sees the conflict at its next renewal, within 1 s, and steps down.
-The expired-holder read does not prevent that inside-validity race.
+The expired-holder read does not prevent those in-flight writes.
 A stop that meets its own unconfirmed renewal releases the current revision, rather than treating the conflict as another holder.
 The holder receives with a core subscription on the durable's deliver subject, never `nats.Bind`, and handles a message only while that exact receive term holds the lease.
 It becomes active only after a round trip shows that the server did not refuse that subscription.
@@ -86,6 +89,14 @@ Renewals move that timer to their new validity; an answer after the previous val
 Every lease call is bounded: renewal and its own-record read by the validity being renewed, take by its proposed validity, a try after a lapse by the 2 s request wait, and release by the stop's remaining budget.
 A deadline leaves a write's outcome unknown, so the next read reconciles it.
 Messages received by a term that no longer holds are dropped without acknowledgement and return at the durable's ack wait.
+
+The durable cannot decide a followed-topic message until its interest and session copies have each completed one usable read.
+Until then it sends the message back after 30 s, 1 min, 2 min, 4 min, then 5 min at each later delivery.
+At most 128 messages can wait; a later first delivery above that limit follows the current decision path and logs a WARN no more than once a minute.
+A stopped session can miss that wake, as it does without this wait, but still reads the message when it registers again unless its consumer was deleted meanwhile.
+A new term counts every outstanding message already on the durable against that limit, including messages it has not received.
+At the last of 20 deliveries, the listener logs that it could not decide the message and follows the current decision path.
+Agent messages do not wait for these copies.
 
 Renewing is not the whole of holding.
 The lease renews on a NATS connection of its own (`envoy-listener-lease <instance>`), while the durable is received on the pod's main client (`envoy-listener <instance>`), so the one can be up while the other is down.
@@ -101,11 +112,12 @@ A try that fails logs `listener lease bucket reopen failed; retrying` at WARN, a
 A reopen, its dial included, runs under the lease's run, so a graceful stop's release ends it with no line logged.
 The start dials the connection again too when nats.go closes it for good while the start's open of the bucket is still failing, and waits a refusal of the credential out as it does a first dial's.
 
-The term's connection is compared with the bus client's own (`bus.Client.ConnectedConn`), not with the receive loop's copy of it:
-a run of the reconnect hooks stops at the first hook that fails and main registers the KV rewatch hook ahead of the receive loop's (`durableReceiver.reconnected`), so a rewatch that keeps failing leaves the loop's copy naming the connection the client replaced - the same closed connection the term is subscribed on, which read against each other said this pod was receiving while it delivered nothing.
-A reconnect in place keeps the connection and nats.go re-sends its subscriptions, so the signal reads up throughout one, its hooks included.
-The loop's copy must name the client's connection too, term or no term:
-the loop subscribes on its copy, so a standby whose copy still names a replaced connection takes no lease, since every term it started would subscribe nowhere.
+The receiver watches `bus.Client.ConnectionChanged` for its lifetime, independently of reconnect hooks.
+It takes the change channel before reading the current connection, so a replacement between those reads is not missed.
+The watcher updates the receiver's copy even while it prepares, waits out an old build's binding or backs off a failed subscription.
+It wakes the receive loop to repair an active subscription or take the lease when no term runs.
+The receive signal compares that copy and the term's subscription with `bus.Client.ConnectedConn`; it stays down until they name the current connected connection.
+A reconnect in place keeps the connection and nats.go re-sends its subscriptions.
 
 The spent-proof store changes its bucket handle when the client replaces its connection.
 It keeps one verifier, so introspection answers, broker-call limits and the live-token peak survive the replacement.
@@ -116,7 +128,7 @@ A failed move retries after 1 s, doubling to 30 s, with a WARN naming the `store
 
 The signal loads atomics and waits for nothing.
 The lease reads it from the loop that renews the record, so it may wait on no lock a call into nats.go can hold:
-nats.go holds its connection's lock across every reconnect dial and the connect init after it, which a route that drops the pod's packets leaves hanging for the 5 s connect timeout, and the receive loop's own lock is held across the subscribe that waits for that same lock.
+nats.go holds its connection's lock across every reconnect dial and the connect init after it, which a route that drops the pod's packets leaves hanging for the 5 s connect timeout, and the receive loop's own lock is held across an unsubscribe that waits for that same lock.
 The receive loop keeps its atomic current from each term's subscribe and end, and the bus client keeps its connected flag from its connection's connect, reconnect, disconnect and close callbacks (`bus.Client.Connected`), so no caller of it waits on a connection either.
 Those events are the flag's only source:
 an install sets it from what its connection's events have reported so far, under the same lock the events take, and never asks the connection, so no event that lands around an install is lost.
@@ -188,6 +200,8 @@ it fails with messages missing on v2.10.29.
   Restarting each pod would delay recovery once the grant is fixed.
   The holder keeps the lease and tries again, logging `durable consumer refused by the NATS grant; retrying` at ERROR at every try, with the refused `subject`, the server's text in `error` and `retry_in`, which starts at 1 s and doubles up to 30 s (`refusedBackoff`);
   its alarm line comes again every 5 min while the refusal lasts, and `/healthz` answers 503 from the first refused try until a try succeeds.
+  The same rule applies to a refused resubscription after the client replaces its connection.
+  That refusal does not count as a lost receive connection.
 
 - **A holder whose receive connection is lost.**
   The lease and the durable ride two connections, so a pod can renew a lease it receives nothing on:
@@ -232,7 +246,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
    A no-record delivery still decides whether to return the message or store its wake report, including on the last delivery.
    Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order, the lease is marked released and `unsettled`, and the subscription drains (2 s at most):
    the flush, release and drain have their own bounds, and the second release write after the drain uses only the remaining stop budget.
-   The session relays are not in that sum: the term's end only cancels them.
+   The session relays are not in `handBackMax`: the term's end only cancels them.
    The budget bounds none of those waits: it is how long the shutdown waits for the receive stop.
    Past it the shutdown goes on to the relays and the HTTP stop with no time left, then to the NATS drains and `os.Exit(1)`, while the hand-back may still be running.
    The listener's own shutdown, not the runtime's kill, cuts that hand-back off:
@@ -381,11 +395,16 @@ The listener state bucket's grant refusal ends nothing either: the pod delivers 
 
 Every healthy answer also carries the body fields it always did (`ci_cache`, the session registry's fields).
 A standby is ready: route traffic to it.
-A pod stays unready until it has proved each first-readiness fact above; a later loss of those facts is degraded.
+A pod stays unready until it has proved each first-readiness fact above; a later loss is reported without closing first readiness again.
+A stopped cache watcher still answers `503 unhealthy`.
 An unreadable, untakeable or unrenewable lease is named with its failure duration, including before first readiness.
-A pod that was ready stays at `200 degraded` during that lease failure.
-After 135 s the affected pod logs the alarm line at ERROR and repeats it every five minutes, with the pod, failed call and lease key in `reason`.
-A standby may raise that alarm while another pod still delivers, and names no active holder once its observed record has stopped advancing for the TTL.
+A lease holder or listener without a lease whose registry copies have not completed their first reads also reports that failure, while it continues to deliver messages those copies do not decide.
+A pod that was ready stays at `200 degraded` during these failures.
+After 135 s, an affected pod logs the alarm line at ERROR and repeats it every five minutes, with the pod and failure in `reason`.
+A standby behind a live holder does not report its own unread copies.
+A lease failure on a standby can still raise the alarm while another pod delivers, and the standby names no active holder once its observed record has stopped advancing for the TTL.
+The self-health monitor still ends a pod whose copies stay unread after about 90 s.
+Before that exit, it logs the same alarm with the standing failure's reason, even before 135 s, unless this pod delivers with both copies read or another holder's record advances.
 
 A probe contract that fits these answers:
 
@@ -621,13 +640,13 @@ Each fact has its own proof and ownership.
 | Fresh consumer naming admits this pod | First readiness proves selection once; later selection loss is degraded. Fixed naming has no selection gate. | `TestAPodIsFirstReadyOnlyOnceEachFactIsProven` |
 | A lease-backed pod has observed a live delivery term | It has held once or observed another holder's current unreleased record advance in revision; a binding wait may still be ready. | `TestAPodIsFirstReadyOnlyOnceEachFactIsProven` |
 | The server accepted the durable subscription | A subscribe/flush/refusal round trip precedes activation; health and the probe also require `PushBound` and matching subject. | `TestARefusedDurableSubscriptionIsNotActive` |
-| The receiver uses the current connection | Its reconnect hook is registered before its first connection read. | `TestAReceiverWhoseConnectionIsReplacedDuringItsStartTakesTheLease` |
+| The receiver uses the current connection | Its lifetime connection watcher takes the change channel before the current connection, without waiting for reconnect hooks. | `TestAReceiverWhoseConnectionIsReplacedDuringItsStartTakesTheLease`, `TestAReplacedConnectionBehindAFailingHookStillDelivers` |
 | Broker tokens use the current connection without losing cached answers | A reconnect hook replaces only the spent-proof bucket handle. | `TestBrokerTokensAreCheckedOnAReplacedConnection`, `TestBrokerTokensAreServedAfterTheServerRefusedTheListenersCredential` |
 | A store follows a replacement before hook registration | The hook checks the current connection after registration and repairs a missed replacement. | `TestAStoreWhoseConnectionIsReplacedBeforeItsHookMovesToTheNewOne` |
 | A lost or unanswered lease call grants no extra validity | The term's timer expires independently of bucket I/O; each call has a deadline and unknown writes are reconciled. | `TestEveryLeaseAnswerKeepsTheTermRules`, `TestATermHandlesOnlyItsOwnMessages`, `TestTwoPodsFailingRenewalsEndTheOldPodsRelaysBeforeTheTakeover` |
 | Durable lag and policy describe this receiver | Only the accepted holder reads active lag and corrects the policy; a standby never writes it. | `TestHealthzConsumerLag`, `TestHealthzReportsARecreatedDurableUnhealthy` |
 | NATS, caches, missing buckets and the role lane remain visible | Every pod runs its process-local health monitor and repairs its copies, apart from delivery-term ownership. | `TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound`, `TestAMissingBucketDoesNotHideAnotherFailureFromHealthz`, `TestHealthzAnswersUnhealthyWithoutTheRoleLane` |
-| A durable with immutable refused settings stops the listener | The durable's existing setting refusal remains fatal. | `TestTheStartRuleClassifiesEachFailureInOneOrder` |
+| A durable with immutable refused settings stops the listener | The durable's existing setting refusal remains fatal. | `TestARefusedDurableStopsTheListenerAtOnce`, `TestADurableRefusedInTheMiddleOfATermStopsTheListener` |
 | Failure to deliver or use the lease cannot stay silent | Affected pods time failures, report their reason and duration, and emit the bounded ERROR alarm. | `TestALeaseNoPodCanUseIsReportedAndAlarmed`, `TestAPreLeaseBindingIsWaitedOutAndAlarmedOn` |
 | Reapers, interest-marker collection, kept-role sweep and session-consumer sweep have one owner | Holder loops start for the accepted receive term and stop when it ends; no-lease mode has one pod. | `TestATermHandlesOnlyItsOwnMessages` |
 | Failed consumer deletes observed from a standby get a retry | The term installs record hooks before relay ownership starts its consumer list. Retries and full sweeps remain holder-owned. | `TestTheHolderRetriesAStandbysFailedDeleteAfterItsEmptyTermListBeforeItsLoopsStart`, `TestAFailedConsumerDeleteIsTriedAgainByNameWithNoList` |

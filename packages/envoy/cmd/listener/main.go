@@ -1168,6 +1168,7 @@ func main() {
 	if edge == nil {
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
 	}
+	copiesRead := &firstReadiness{}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		edge:                  edge,
@@ -1208,6 +1209,7 @@ func main() {
 		deferredUnplaceable:    newUnplaceableDeferrals(max(unplaceableRetryWindow, consumerCopyHold)),
 		roleKeepDrains:         newRoleKeepGuards(),
 		followedWakes:          &followedWakeMemo{},
+		undecided:              newUndecidedMessages(copiesRead),
 		handoff:                handoff,
 		handoffGiveUpWindow:    legionHandoffWindow(),
 		now:                    time.Now,
@@ -1331,11 +1333,15 @@ func main() {
 
 	ciDebounce := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_CI_DEBOUNCE", 5*time.Second)
 	receiver := newDurableReceiver(durableReceiverOptions{
-		client:   client,
-		consumer: consumer,
-		lease:    deliveryLease,
-		handle:   jetStreamDeliveryHandler(deliveryConfig),
-		relays:   relays,
+		client:    client,
+		consumer:  consumer,
+		lease:     deliveryLease,
+		undecided: deliveryConfig.undecided,
+		unreadCopies: func() error {
+			return copiesRead.unreadCopies(registry, sessions)
+		},
+		handle: jetStreamDeliveryHandler(deliveryConfig),
+		relays: relays,
 		refused: func(err error) {
 			logger.Error(durableRefusedLine, slog.String("error", err.Error()))
 			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
@@ -1426,7 +1432,11 @@ func main() {
 	startPresenceObserver(wakesCtx, relays, streamPresenceReads{consumers: delivery.consumers, client: client}, presenceClock(), listenerPresenceInterval, logger)
 
 	monitorCtx, monitorCancel := context.WithCancel(context.Background())
-	probeDurable := func() error { return receiver.probe(monitorCtx) }
+	var durableErr error
+	probeDurable := func() error {
+		durableErr = receiver.probe(monitorCtx)
+		return durableErr
+	}
 	monitorDone := make(chan struct{})
 	go func() {
 		defer close(monitorDone)
@@ -1447,9 +1457,19 @@ func main() {
 			},
 			client.Connected,
 			func() error {
-				return rebuildListenerDependencies(monitorCtx, client, caches, probeDurable, receiver.resubscribe)
+				return rebuildListenerDependencies(monitorCtx, client, caches, probeDurable, func(ctx context.Context) error {
+					err := receiver.resubscribe(ctx)
+					if err == nil {
+						durableErr = nil
+					}
+					return err
+				})
 			},
-			func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) },
+			func() {
+				receiver.terminate(durableErr, func() {
+					_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+				})
+			},
 			listenerSelfHealthInterval,
 			3,
 		)

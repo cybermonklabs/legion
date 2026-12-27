@@ -249,7 +249,7 @@ func noneReceived(t *testing.T, received <-chan receivedMessage, within time.Dur
 }
 
 func subscribeListenerDurable(client *bus.Client, consumer string, handler natsgo.MsgHandler) (*natsgo.Subscription, error) {
-	info, err := ensureListenerDurable(context.Background(), client, consumer)
+	info, _, err := attemptListenerDurable(context.Background(), client, consumer, durableReceivable, nil, "")
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +280,7 @@ func TestADurableMessageReceivedWithoutTheLeaseIsDroppedAndRedeliveredToTheHolde
 		strayHandled.Add(1)
 		_ = msg.Ack()
 	}, testReceiveTiming(), testLeaseTiming())
-	info, err := ensureListenerDurable(context.Background(), stray.client, stray.consumer)
+	info, _, err := attemptListenerDurable(context.Background(), stray.client, stray.consumer, durableReceivable, nil, "")
 	if err != nil {
 		t.Fatalf("create the durable: %v", err)
 	}

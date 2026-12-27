@@ -33,9 +33,10 @@ const (
 	handBackNaksMax           = 3
 	handBackDrainWait         = 2 * time.Second
 	handBackReleaseWait       = 2 * time.Second
-	handBackClearWait         = 500 * time.Millisecond
+	handBackClearWait         = 250 * time.Millisecond
+	handBackReadWait          = 250 * time.Millisecond
 	receiveFlushWait          = time.Second
-	handBackMax               = inflightGrace + inflightCancelWait + receiveFlushWait + handBackReleaseWait + handBackDrainWait + handBackClearWait
+	handBackMax               = inflightGrace + inflightCancelWait + receiveFlushWait + handBackReleaseWait + handBackDrainWait + handBackReadWait + handBackClearWait
 	receiveQueueCapacity      = 2 * consumerMaxAckPending
 )
 
@@ -106,6 +107,8 @@ type durableReceiverOptions struct {
 	client                     *bus.Client
 	consumer                   string
 	lease                      *lease
+	undecided                  *undecidedMessages
+	unreadCopies               func() error
 	bindings                   *bindEvidenceHolder
 	handle                     durableHandler
 	relays                     *sessionRelays
@@ -117,6 +120,7 @@ type durableReceiverOptions struct {
 
 type durableReceiver struct {
 	durableReceiverOptions
+	copyFailure receiveCopyFailure
 
 	reconnects chan struct{}
 	clientConn atomic.Pointer[nats.Conn]
@@ -137,12 +141,14 @@ type durableReceiver struct {
 }
 
 func newDurableReceiver(options durableReceiverOptions) *durableReceiver {
+	if options.undecided == nil {
+		options.undecided = newUndecidedMessages(&firstReadiness{})
+	}
 	r := &durableReceiver{
 		durableReceiverOptions: options,
 		reconnects:             make(chan struct{}, 1),
 	}
-	options.client.AddReconnectHook(r.reconnected)
-	r.clientConn.CompareAndSwap(nil, options.client.Connection())
+	r.clientConn.Store(options.client.Connection())
 	return r
 }
 
@@ -188,15 +194,11 @@ func (r *durableReceiver) Stop(ctx context.Context) {
 	if err := l.Release(ctx); err != nil {
 		r.logger.Warn("listener lease not released; a standby takes it once it expires", slog.String("error", err.Error()))
 	}
-}
-
-func (r *durableReceiver) reconnected(_ context.Context, conn *nats.Conn) error {
-	r.clientConn.Store(conn)
-	select {
-	case r.reconnects <- struct{}{}:
-	default:
+	clearCtx, cancel := context.WithTimeout(ctx, handBackClearWait)
+	defer cancel()
+	if err := l.clearDrained(clearCtx); err != nil {
+		r.logger.Warn("listener lease subscription evidence not cleared after drain", slog.String("error", err.Error()))
 	}
-	return nil
 }
 
 type termSubscription struct {
@@ -233,6 +235,9 @@ func (r *durableReceiver) report() receiveReport {
 		report.Refused = r.failingRefused
 	}
 	r.mu.Unlock()
+	if report.FailingReason == "" {
+		report.Failing, report.FailingReason = r.copyFailure.status(time.Now())
+	}
 	if l == nil {
 		report.Deliverer = true
 		return report
@@ -245,6 +250,7 @@ func (r *durableReceiver) report() receiveReport {
 }
 
 func (r *durableReceiver) run(ctx context.Context) {
+	defer r.followConnection(ctx)()
 	var served uint64
 	if r.lease == nil {
 		r.serve(ctx, ctx, leaseStatus{How: leaseTakenAbsent})
@@ -301,6 +307,7 @@ func (r *durableReceiver) serveTerm(ctx context.Context, status leaseStatus) boo
 func (r *durableReceiver) serve(ctx, termCtx context.Context, status leaseStatus) bool {
 	defer r.setState(receiveStandby)
 	defer r.succeeded()
+	defer r.followCopies(termCtx)()
 	l := r.lease
 	start := time.Now()
 	settle := status.Settle
@@ -339,6 +346,12 @@ func (r *durableReceiver) serve(ctx, termCtx context.Context, status leaseStatus
 		if info, err = r.prepare(termCtx, durableReceivable, nil); err != nil {
 			return r.abandon(err, status)
 		}
+		if !info.PushBound {
+			beside = false
+			if l != nil {
+				l.SetStaleBinding(status.Term, false)
+			}
+		}
 		if info.PushBound && !beside {
 			continue
 		}
@@ -356,6 +369,7 @@ func (r *durableReceiver) serve(ctx, termCtx context.Context, status leaseStatus
 			}
 		}
 		attempt := time.Now()
+		r.undecided.begin(info.NumAckPending)
 		err = r.begin(termCtx, info.Config.DeliverSubject, hold, status.Term, acquisition)
 		if err == nil {
 			r.succeeded()
@@ -396,6 +410,14 @@ func (r *durableReceiver) receive(ctx, termCtx context.Context) bool {
 	if r.loops != nil {
 		loops = r.loops(loopsCtx)
 	}
+	var retry <-chan time.Time
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	refused := newRefusedBackoff(r.timing.durablePoll)
 	for {
 		select {
 		case <-termCtx.Done():
@@ -405,7 +427,21 @@ func (r *durableReceiver) receive(ctx, termCtx context.Context) bool {
 			waitLoops(r.logger, loops, stopped.Add(holderLoopsStopWait))
 			return false
 		case <-r.reconnects:
-			r.repair(termCtx)
+		case <-retry:
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+		retry = nil
+		if wait := r.repair(termCtx, &refused); wait > 0 {
+			if timer == nil {
+				timer = time.NewTimer(wait)
+			} else {
+				timer.Reset(wait)
+			}
+			retry = timer.C
+		} else {
+			refused = newRefusedBackoff(r.timing.durablePoll)
 		}
 	}
 }
@@ -548,17 +584,28 @@ func (r *durableReceiver) begin(termCtx context.Context, subject string, hold ti
 	return nil
 }
 
-func (r *durableReceiver) repair(ctx context.Context) {
+func (r *durableReceiver) repair(ctx context.Context, refused *refusedBackoff) time.Duration {
 	r.mu.Lock()
 	t := r.term
 	stale := t != nil && !t.liveOn(r.clientConn.Load())
 	r.mu.Unlock()
 	if !stale {
-		return
+		return 0
 	}
-	if err := r.resubscribe(ctx); err != nil {
-		r.logger.Warn("durable resubscribe failed; the self-health monitor retries it", slog.String("consumer", r.consumer), slog.String("error", err.Error()))
+	attempt := time.Now()
+	err := r.resubscribe(ctx)
+	switch {
+	case err == nil || ctx.Err() != nil:
+		return 0
+	case errors.Is(err, bus.ErrSubscriptionRefused):
+		wait := refused.take()
+		r.logger.Error(durableGrantRefusedLine, slog.String("consumer", r.consumer),
+			slog.String("subject", refusedSubject(err)), slog.String("error", err.Error()), slog.String("retry_in", wait.String()))
+		r.failed(attempt, err)
+		return wait
 	}
+	r.logger.Warn("durable resubscribe failed; the self-health monitor retries it", slog.String("consumer", r.consumer), slog.String("error", err.Error()))
+	return 0
 }
 
 func (r *durableReceiver) resubscribe(ctx context.Context) error {
@@ -606,6 +653,7 @@ func (r *durableReceiver) resubscribe(ctx context.Context) error {
 	if err := r.subscribe(bindCtx, t, subject, acquisition); err != nil {
 		return fmt.Errorf("subscribe to the durable's deliver subject: %w", err)
 	}
+	r.succeeded()
 	r.mu.Lock()
 	t.rebinding = nil
 	r.mu.Unlock()
@@ -634,6 +682,13 @@ func (r *durableReceiver) subscribe(ctx context.Context, t *receiveTerm, subject
 	if err != nil {
 		if sub != nil {
 			_ = sub.Unsubscribe()
+		}
+		if errors.Is(err, bus.ErrSubscriptionRefused) {
+			r.mu.Lock()
+			if r.term == t {
+				r.subscribed.Store(&termSubscription{conn: conn})
+			}
+			r.mu.Unlock()
 		}
 		return err
 	}

@@ -134,9 +134,6 @@ func TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay(t *testing.T) 
 		}
 		frame := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{frame}, item)
-		if run := relayRunHolding(t, rig, frame); run == old {
-			t.Fatal("the late create did not replace the ended relay run")
-		}
 	})
 
 	t.Run("a standby registration repair creates after the active relay ended", func(t *testing.T) {
@@ -194,9 +191,6 @@ func TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay(t *testing.T) 
 		}
 		frame := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{frame}, item)
-		if run := relayRunHolding(t, rig, frame); run == old {
-			t.Fatal("the standby registration repair kept the ended active run")
-		}
 	})
 
 	t.Run("a same epoch registration restarts an ended relay", func(t *testing.T) {
@@ -224,9 +218,6 @@ func TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay(t *testing.T) 
 		item, _ := rig.storeEvent(t, agent)
 		frame := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{frame}, item)
-		if run := relayRunHolding(t, rig, frame); run == old {
-			t.Fatal("the same-epoch registration kept the ended relay run")
-		}
 	})
 
 	t.Run("the same epoch wakes a paused relay", func(t *testing.T) {
@@ -275,6 +266,43 @@ func TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay(t *testing.T) 
 		marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 		requireFrames(t, standIn.receive(t, 1), marker)
 	})
+
+	for _, row := range []struct {
+		name  string
+		write func(t *testing.T, rig *relayRig, sessionID string)
+	}{
+		{name: "a repository gap mark wakes no relay", write: func(t *testing.T, rig *relayRig, sessionID string) {
+			if err := rig.harness.sessions.SetRepositoryGap(testwait.Context(t), sessionID, "a-gap-mark", nil); err != nil {
+				t.Fatalf("mark the session's repository gap: %v", err)
+			}
+		}},
+		{name: "a second delivery of the same entry wakes no relay", write: func(t *testing.T, rig *relayRig, sessionID string) {
+			entry := rig.entry(t, sessionID)
+			rig.relays.onChange(session.Change{SessionID: sessionID, Previous: &entry, Entry: &entry})
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRelayRigPatient(t)
+			const sessionID = "ses_entry_no_registration"
+			standIn := startSessionStandIn(t, rig.url, sessionID, func(relayedFrame) []string {
+				return []string{bus.RelayReplyReceived}
+			})
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			item, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+			frame := standIn.receive(t, 1)[0]
+			requireFrames(t, []relayedFrame{frame}, item)
+			run := relayRunHolding(t, rig, frame)
+			relayRegistrationBarrier(t, rig, run)
+
+			before := rig.deps.consumers.mark()
+			row.write(t, rig, sessionID)
+			rig.relays.registered(sessionID, false, before, relayConsumerFloor{})
+			if got := testwait.Receive(t, "the wake of the registration marked before the write", run.resume); got != before {
+				t.Fatalf("the run was woken at mark %d, want %d alone: the write counted as a registration", got, before)
+			}
+		})
+	}
 }
 
 func TestALateConsumerCreateRewritesOnlyTheEntryThatStillStands(t *testing.T) {

@@ -134,6 +134,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Of the listener pods that share a machine id, only the delivery lease holder delivers from the machine's durable, relays the session consumers and runs the holder-only loops.
   Each receive term ends at its lease validity deadline, even while a bucket call is unanswered, and handles only that term's messages.
+  A receiver follows connection changes independently of reconnect hooks, which can stop at an earlier failed hook.
   A listener without a lease, including an edge listener, runs as its machine id's only pod.
 
 - A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
