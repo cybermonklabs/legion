@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The native ClickHouse fixture builder returns the first DDL-readiness error and
+  retries startup transport failures separately. An unready probe waits 100 ms
+  after it finishes before the next probe starts. Both readiness waits retain
+  the owned process-exit observation and the existing two-minute bound.
+time: 2026-12-26T11:57:07Z
+custom:
+  Issue: INFRA-9932
