@@ -622,7 +622,8 @@ It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E
 The Bazel release comparisons preload the compiled Chromium network shim and load
 the built contracts without transforming them again. Playwright loads while the
 launcher starts a private stack, then checks that stack before the first test.
-The launcher stops the whole stack when either side exits.
+The launcher stops the stack if startup fails or when Playwright exits.
+After startup, the pool logs unexpected service exits.
 Both release comparisons use `/dev/shm` for Playwright's private transform cache
 and require at least 1 GiB free on that memory-backed filesystem for each private
 PostgreSQL cluster.
