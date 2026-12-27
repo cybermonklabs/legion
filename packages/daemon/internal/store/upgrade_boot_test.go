@@ -445,8 +445,9 @@ func TestAWriteThatLandsAfterThePreCheckIsCaughtInsideTheVersionsTransaction(t *
 }
 
 // A writer that lands after one guarded version committed is refused inside the next version's
-// transaction, and the refusal names that version and the one version the boot applied before it.
-// A second boot of the same store refuses before its first migration and applies nothing.
+// transaction, and the refusal names that version and the one version the boot applied before it,
+// with that migration's way back, and the versions the store records. A second boot of the same
+// store refuses before its first migration, applies nothing and names the same recorded versions.
 func TestARefusalAfterAVersionCommittedNamesWhatTheBootAppliedAndASecondBootAppliesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -502,6 +503,7 @@ func TestARefusalAfterAVersionCommittedNamesWhatTheBootAppliedAndASecondBootAppl
 	if strings.Contains(text, "before any schema change") {
 		t.Errorf("the refusal %q says no schema changed, after the boot applied %s", text, firstText)
 	}
+	assertTheRefusalNamesTheRecordedSetAndEachWayBack(t, refused, recorded)
 
 	again, err := st.MigrateForBoot(ctx, bootPrecheckProject)
 
@@ -513,6 +515,7 @@ func TestARefusalAfterAVersionCommittedNamesWhatTheBootAppliedAndASecondBootAppl
 	if got := schemaVersionRows(t, st); !slices.Equal(got, recorded) {
 		t.Fatalf("schema_version holds %v after the second boot; want %v", got[len(before)-1:], recorded[len(before)-1:])
 	}
+	assertTheRefusalNamesTheRecordedSetAndEachWayBack(t, second, recorded)
 }
 
 func versionsInApplyOrder(t *testing.T, st *Store) []int64 {
@@ -528,14 +531,83 @@ func versionsInApplyOrder(t *testing.T, st *Store) []int64 {
 	return versions
 }
 
+func migrationHeaderOf(t *testing.T, version int64) (string, bool) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return int64(migration.Version) == version })
+	if at < 0 {
+		t.Fatalf("no embedded migration has version %d", version)
+	}
+	name := strings.TrimSuffix(all[at].Name, ".up.sql")
+	var paragraph []string
+	for line := range strings.SplitSeq(all[at].SQL, "\n") {
+		comment, isComment := strings.CutPrefix(line, "--")
+		if !isComment {
+			break
+		}
+		if strings.TrimSpace(comment) == "" {
+			paragraph = nil
+			continue
+		}
+		paragraph = append(paragraph, strings.TrimSpace(comment))
+	}
+	switch {
+	case len(paragraph) > 0 && strings.HasSuffix(paragraph[len(paragraph)-1], ";"):
+		return name, true
+	case strings.Contains(strings.Join(strings.Fields(strings.Join(paragraph, " ")), " "), "carries no way back"):
+		return name, false
+	}
+	t.Fatalf("the last paragraph of the header of %s neither ends with ';' nor says it carries no way back: %q", name, paragraph)
+	return "", false
+}
+
+func assertTheRefusalNamesTheRecordedSetAndEachWayBack(t *testing.T, refused *UpgradeRefusedError, recorded []string) {
+	t.Helper()
+	named := make([]string, 0, len(refused.RecordedVersions))
+	for _, version := range refused.RecordedVersions {
+		named = append(named, strconv.FormatInt(version, 10))
+	}
+	if !slices.Equal(named, recorded) {
+		t.Errorf("the refusal names %d recorded versions, %v; schema_version records %d, %v",
+			len(named), named, len(recorded), recorded)
+	}
+	text := refused.Error()
+	if !namesToken(text, strconv.Itoa(len(recorded))) {
+		t.Errorf("the refusal %q does not name %d, the number of versions schema_version records", text, len(recorded))
+	}
+	var versions []int64
+	for _, way := range refused.WaysBack {
+		versions = append(versions, way.Version)
+	}
+	if !slices.Equal(versions, refused.AppliedVersions) {
+		t.Errorf("the refusal names the ways back of %v; want one for each version this boot applied, %v, in that order",
+			versions, refused.AppliedVersions)
+	}
+	for _, way := range refused.WaysBack {
+		migration, carries := migrationHeaderOf(t, way.Version)
+		if way.Migration != migration || way.WayBack != carries {
+			t.Errorf("the refusal names version %d as %s with a way back %t; its header names %s with a way back %t",
+				way.Version, way.Migration, way.WayBack, migration, carries)
+		}
+		if !namesToken(text, migration) {
+			t.Errorf("the refusal %q does not name %s, a migration this boot applied", text, migration)
+		}
+	}
+}
+
 var fourteenDigits = regexp.MustCompile(`\b[0-9]{14}\b`)
 
 // On a store that recorded a later migration early, a refusal inside a version's transaction names
 // the versions this boot committed, in the order it applied them, and the last of them, and names
 // no version the store recorded before the boot: a start rule that names one version would admit
-// the release that ran before, which holds that early version. The remedy the refusal names runs
-// on what the boot left: the ways back of those versions, newest first, take the store back to the
-// versions it recorded before the boot, and only a version that carries no way back stays.
+// the release that ran before, which holds that early version. It counts the versions the store
+// records, and names each applied migration with whether its header carries a way back. The remedy
+// the refusal names runs on what the boot left: the ways back it names, newest first, take the
+// store back to the versions it recorded before the boot, and only a version it names as carrying
+// no way back stays.
 func TestARefusalOnAStoreThatRecordedALaterVersionEarlyNamesTheVersionsThisBootApplied(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -571,6 +643,7 @@ func TestARefusalOnAStoreThatRecordedALaterVersionEarlyNamesTheVersionsThisBootA
 		t.Errorf("the refusal names %d applied, %v, the last %d; schema_version gained %v in that order, so want %d applied and the last %d",
 			refused.Applied, refused.AppliedVersions, refused.LastApplied, added, len(added), added[len(added)-1])
 	}
+	assertTheRefusalNamesTheRecordedSetAndEachWayBack(t, refused, schemaVersionRows(t, st))
 
 	text := refused.Error()
 	var named []int64
@@ -597,14 +670,14 @@ func TestARefusalOnAStoreThatRecordedALaterVersionEarlyNamesTheVersionsThisBootA
 	}
 
 	var kept []int64
-	for _, version := range slices.Backward(added) {
-		wayBack, err := migrations.WayBack(int(version))
-		if errors.Is(err, migrations.ErrNoWayBack) {
-			kept = append(kept, version)
+	for _, way := range slices.Backward(refused.WaysBack) {
+		if !way.WayBack {
+			kept = append(kept, way.Version)
 			continue
 		}
+		wayBack, err := migrations.WayBack(int(way.Version))
 		if err != nil {
-			t.Fatalf("read the way back of %d: %v", version, err)
+			t.Fatalf("read the way back of %s, which the refusal says its header carries: %v", way.Migration, err)
 		}
 		execAll(t, st, wayBack)
 	}

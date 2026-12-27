@@ -2089,11 +2089,13 @@ Closing the terminal leaves the project without one, and the daemon logs
    and each finding names the migration, the condition and its issues; end those with the old
    daemon and check again. Exit 3 (`unknown`) means the store was not checked, and `error` says
    why.
-   A daemon of this release runs the same checks before its first migration and again inside the transaction of each migration a check guards, and on a refusal it exits non-zero with one error line that names `migration`, `applied`, `last_applied` and `applied_versions`.
+   A daemon of this release runs the same checks before its first migration and again inside the transaction of each migration a check guards, and on a refusal it exits non-zero with one error line that names `migration`, `applied`, `last_applied`, `applied_versions`, `recorded_versions` and `ways_back`.
    Each migration commits in its own transaction: where `applied` is 0 the boot changed no schema, and where it is above 0 the migrations `applied_versions` lists stay applied.
-   Start no release on the store that does not hold every version its `schema_version` records, since such a release does not refuse that store.
+   `recorded_versions` lists every version the store's `schema_version` recorded when the boot refused.
+   Start no release on the store that does not hold every one of them, since such a release does not refuse that store.
    The old daemon may start there again only after a rollback takes back the versions it lacks.
    The repository's `docs/kubernetes/the-ways-back-a-rollback-runs.md` ("The ways back a rollback runs") gives that rollback: with every daemon stopped, the way back of each of those versions, newest first, or a restore of the database where a migration's header requires one.
+   `ways_back` names each migration of `applied_versions` as `{version, migration, way_back}`: where `way_back` is true, its way back is the last paragraph of its header, and where it is false, going back past it restores the database from a point-in-time clone taken before its `schema_version.applied_at`.
    The repository's `docs/kubernetes/checking-a-store-before-an-upgrade.md` ("Checking a store before an upgrade") has the file the command takes, each key it prints and each code.
 
    **After the first upgrade to a release that counts the moves back by kind,** every issue starts
