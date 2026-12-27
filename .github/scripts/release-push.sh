@@ -632,7 +632,22 @@ case "$command" in
     tag=$2
     [[ $tag == "$pin_tag_prefix"* ]] ||
       fail_error "the tag $(quote_all "$tag") is no $pin_tag_prefix* release: release-pin pins the previous Dispatch release alone"
+    tag_ref="refs/tags/$tag"
+    git check-ref-format "$tag_ref" > /dev/null 2>&1 ||
+      fail_error "invalid release tag; refusing it"
     run_commit_sha
+    if ! git show-ref --verify --quiet "$tag_ref"; then
+      tag_refs=$(git ls-remote --refs origin "$tag_ref" 2> /dev/null) ||
+        fail_error "reading the requested release tag from origin failed"
+      tag_object=''
+      while IFS=$'\t' read -r object ref; do
+        [ "$ref" != "$tag_ref" ] || tag_object=$object
+      done <<< "$tag_refs"
+      [[ $tag_object =~ ^[0-9a-f]{40}$ ]] ||
+        fail_error "origin has no requested release tag"
+      git fetch -q --no-tags --no-write-fetch-head origin "$tag_object:$tag_ref" > /dev/null 2>&1 ||
+        fail_error "fetching the requested release tag from origin failed"
+    fi
     pin_commit_for "$tag" "$GITHUB_SHA"
     leak_guard 'the pin push' -- "$pin_branch" "$pin_message"
     commit=$pin_commit
