@@ -20,6 +20,7 @@ go_library(
 go_test(
     name = "deliveryaudit_test",
     srcs = [
+        "comments_dispatch_form_test.go",
         "deliveryaudit_test.go",
         "statement_timeout_test.go",
     ],
