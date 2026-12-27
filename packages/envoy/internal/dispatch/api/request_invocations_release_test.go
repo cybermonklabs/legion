@@ -10,15 +10,13 @@ import (
 func TestInvocationDigestRemainsBoundAfterAReleasedStep(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
-	mounted := mountRow(routeRow{Method: http.MethodPost, Pattern: "/test/{thing}/writes", Versions: onlyV2})[0]
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/v2/test/{thing}/writes", routeContext(withAPIVersion(apiV2, rig.server.keyedWrites(mounted, func(w http.ResponseWriter, r *http.Request) {
+	mux := rig.v2Writes(func(w http.ResponseWriter, r *http.Request) {
 		if rig.runs.Add(1) == 1 {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
-	}))))
+	})
 	send := func(digest string) *httptest.ResponseRecorder {
 		return invocationRequest(t, mux, http.MethodPost, "/api/v2/test/a/writes", nil, "alice", "released-call", digest, "step")
 	}

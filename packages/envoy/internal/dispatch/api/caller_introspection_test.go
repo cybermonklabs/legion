@@ -347,11 +347,11 @@ func introspectionRoute(t *testing.T, table []apiRoute, name string) apiRoute {
 
 func futureIntrospectionRoutes() []apiRoute {
 	check := mountRow(routeRow{
-		Method: http.MethodPost, Pattern: "/me/capability-checks", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/me/capability-checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Resource: "capability-checks", Kind: kindComputation, CallerIntrospection: true,
 	})[0]
 	read := mountRow(routeRow{
-		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Resource: "invocations", Kind: kindItem, Key: "{id}", Read: readNoHistory, CallerIntrospection: true,
 	})[0]
 	return []apiRoute{check, read}
@@ -450,6 +450,21 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 				response := rig.serve(credential.request(http.MethodPost, "/api/v2/issues"))
 				if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != "SIGN_IN_REQUIRED" {
 					t.Fatalf("POST /api/v2/issues = %d %s, want 403 SIGN_IN_REQUIRED", response.Code, response.Body)
+				}
+			case "deploys-only":
+				for _, route := range routes {
+					if route.Method != http.MethodPost {
+						continue
+					}
+					request := admitCaller(credential.request(route.Method, route.Pattern), resolvedCaller{actor: model.Actor{
+						Kind: "session", ID: deploysTokenSession, Service: new(deploysTokenService),
+						Credential: &model.Credential{DeploysOnly: true, ProjectScope: ciphertoken.ProjectScopeDeploys},
+					}})
+					recorder, response := &cutRecorder{}, httptest.NewRecorder()
+					rig.served.writeNeedsASignedInPerson(route, recorder.handler)(response, request)
+					if response.Code != http.StatusNoContent || len(recorder.runs) != 1 {
+						t.Fatalf("%s %s past the sign-in gate of a write = %d %s, want one handler run", route.Method, route.Pattern, response.Code, response.Body)
+					}
 				}
 			}
 			for _, route := range routes {

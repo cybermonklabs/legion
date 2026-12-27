@@ -19,11 +19,9 @@ func TestInvocationExpiryKeepsALateHolderAndItsPhysicalKey(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(t.Context(), `create table invocation_late_writes (run integer not null)`); err != nil {
 		t.Fatal(err)
 	}
-	mounted := mountRow(routeRow{Method: http.MethodPost, Pattern: "/test/{thing}/writes", Versions: onlyV2})[0]
 	release, releaseOnce := heldUntilReleased(t)
 	holding := make(chan struct{}, 1)
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/v2/test/{thing}/writes", routeContext(withAPIVersion(apiV2, rig.server.keyedWrites(mounted, func(w http.ResponseWriter, r *http.Request) {
+	mux := rig.v2Writes(func(w http.ResponseWriter, r *http.Request) {
 		run := rig.runs.Add(1)
 		if r.PathValue("thing") == "late" {
 			holding <- struct{}{}
@@ -47,7 +45,7 @@ func TestInvocationExpiryKeepsALateHolderAndItsPhysicalKey(t *testing.T) {
 			return
 		}
 		answerRun(run, w, r)
-	}))))
+	})
 	send := func(thing, step, digest string) *httptest.ResponseRecorder {
 		return invocationRequest(t, mux, http.MethodPost, "/api/v2/test/"+thing+"/writes", nil, "alice", "late-call", digest, step)
 	}

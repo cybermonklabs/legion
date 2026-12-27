@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/state", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/state", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Set an issue's state, recording an optional reason in the same write as the state " +
 			"and any option moves, a bearer naming its session in actor. state: backlog puts it on the " +

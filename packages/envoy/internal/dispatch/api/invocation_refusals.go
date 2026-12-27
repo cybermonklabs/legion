@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
 func (s *server) addInvocationStepsToRefusals(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -25,6 +24,7 @@ func (s *server) addInvocationStepsToRefusals(route apiRoute, handler http.Handl
 			return
 		}
 		answer := &invocationRefusalWriter{ResponseWriter: w}
+		r = r.WithContext(context.WithValue(r.Context(), refusalCallerKey{}, new(refusalCaller)))
 		handler(answer, r)
 		if answer.holding {
 			if body, added := s.withInvocationRefusalSteps(r, answer.body, ""); added {
@@ -33,6 +33,29 @@ func (s *server) addInvocationStepsToRefusals(route apiRoute, handler http.Handl
 			}
 			_ = answer.release()
 		}
+	}
+}
+
+type refusalCallerKey struct{}
+
+// refusalCaller holds the caller that a gate behind addInvocationStepsToRefusals resolved, so the
+// refusal's steps are read for that caller and its credential is not verified a second time. The
+// first caller stays: a handler that sends a write of its own through another route's gate shares
+// this request's context, and the refusal is of the outer request.
+type refusalCaller struct {
+	caller resolvedCaller
+	known  bool
+}
+
+func noteRefusalCaller(ctx context.Context, caller resolvedCaller) {
+	if noted, ok := ctx.Value(refusalCallerKey{}).(*refusalCaller); ok && !noted.known && caller.err == nil {
+		noted.caller, noted.known = caller, true
+	}
+}
+
+func noteLimitedCaller(r *http.Request) {
+	if caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok {
+		noteRefusalCaller(r.Context(), caller)
 	}
 }
 
@@ -140,18 +163,13 @@ func (s *server) withInvocationRefusalSteps(r *http.Request, body []byte, exclud
 	if err != nil || input == nil {
 		return nil, false
 	}
-	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-		if _, presented := ciphertoken.Presented(r); presented {
-			return nil, false
-		}
+	noted, ok := r.Context().Value(refusalCallerKey{}).(*refusalCaller)
+	if !ok || !noted.known {
+		return nil, false
 	}
 	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()
-	actor, human, err := s.optionalActor(r.WithContext(ctx))
-	if err != nil {
-		return nil, false
-	}
-	steps, err := s.durableInvocationSteps(ctx, requestKeyLogin(actor, human), input)
+	steps, err := s.durableInvocationSteps(ctx, requestKeyLogin(noted.caller.actor, noted.caller.human), input)
 	if err != nil {
 		slog.ErrorContext(ctx, "dispatch: read durable invocation steps for a refusal", "error", err)
 		return nil, false

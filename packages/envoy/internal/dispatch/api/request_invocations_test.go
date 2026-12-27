@@ -87,9 +87,7 @@ func TestInvocationStepRecoveryKeepsItsLogicalEchoAndRunsOnce(t *testing.T) {
 func TestInvocationMetadataOnlyWritesDoNotMarkAStepCommitted(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
-	mounted := mountRow(routeRow{Method: http.MethodPost, Pattern: "/test/{thing}/writes", Versions: onlyV2})[0]
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/v2/test/{thing}/writes", routeContext(withAPIVersion(apiV2, rig.server.keyedWrites(mounted, func(w http.ResponseWriter, r *http.Request) {
+	mux := rig.v2Writes(func(w http.ResponseWriter, r *http.Request) {
 		run := rig.runs.Add(1)
 		tx, err := rig.database.Pool.Begin(r.Context())
 		if err != nil {
@@ -118,7 +116,7 @@ func TestInvocationMetadataOnlyWritesDoNotMarkAStepCommitted(t *testing.T) {
 			return
 		}
 		answerRun(run, w, r)
-	}))))
+	})
 	send := func() *httptest.ResponseRecorder {
 		return invocationRequest(t, mux, http.MethodPost, "/api/v2/test/a/writes", nil, "alice", "metadata-only", strings.Repeat("a", 64), "step")
 	}

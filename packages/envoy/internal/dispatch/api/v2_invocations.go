@@ -25,9 +25,8 @@ type invocationReadV2Query struct {
 }
 
 func (s *server) getInvocationV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")

@@ -215,11 +215,9 @@ func TestInvocationStepsKeepEveryKeyOutcome(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(t.Context(), `create table invocation_outcome_writes (run integer not null)`); err != nil {
 		t.Fatal(err)
 	}
-	mounted := mountRow(routeRow{Method: http.MethodPost, Pattern: "/test/{thing}/writes", Versions: onlyV2})[0]
 	release, releaseOnce := heldUntilReleased(t)
 	running := make(chan struct{}, 1)
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/v2/test/{thing}/writes", routeContext(withAPIVersion(apiV2, rig.server.keyedWrites(mounted, func(w http.ResponseWriter, r *http.Request) {
+	mux := rig.v2Writes(func(w http.ResponseWriter, r *http.Request) {
 		run := rig.runs.Add(1)
 		if r.PathValue("thing") == "held" {
 			running <- struct{}{}
@@ -249,7 +247,7 @@ func TestInvocationStepsKeepEveryKeyOutcome(t *testing.T) {
 			}
 		}
 		answerRun(run, w, r)
-	}))))
+	})
 	rig.handler = mux
 	send := func(thing, step string, body any) *httptest.ResponseRecorder {
 		return invocationRequest(t, rig.handler, http.MethodPost, "/api/v2/test/"+thing+"/writes", body, "alice", "outcomes", strings.Repeat("a", 64), step)

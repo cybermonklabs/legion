@@ -78,12 +78,24 @@ func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, an
 	_, database, _, served := newRegisteredTestServer(t, options)
 	rig := &keyedRig{database: database, server: served}
 	mux := http.NewServeMux()
-	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.keyedWrites(
-		v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern}, nil),
+	route := v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}}, nil)
+	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.gateCallerScopes(route, served.keyedWrites(
+		route,
 		func(w http.ResponseWriter, r *http.Request) { answer(rig.runs.Add(1), w, r) },
-	)))
+	))))
 	rig.handler = mux
 	return rig
+}
+
+func (rig *keyedRig) v2Writes(write http.HandlerFunc) http.Handler {
+	route := mountRow(routeRow{
+		Method: http.MethodPost, Pattern: "/test/{thing}/writes", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+	})[0]
+	gated := rig.server.gateCallerScopes(route, rig.server.keyedWrites(route, write))
+	mux := http.NewServeMux()
+	mux.HandleFunc(route.Method+" "+route.Pattern,
+		routeContext(withAPIVersion(apiV2, rig.server.addInvocationStepsToRefusals(route, gated))))
+	return mux
 }
 
 func (rig *keyedRig) send(t *testing.T, thing string, body any, login, key string) *httptest.ResponseRecorder {
@@ -581,11 +593,11 @@ func TestV2KeyOutcomesEchoTheCurrentRequest(t *testing.T) {
 func TestV2PreKeyLookupFailureEchoesTheCurrentRequest(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
-	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{
-		actor: model.Actor{Kind: "user", ID: "alice"}, human: true,
-	}))
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/test/a/writes", nil)
+	request := admitCaller(httptest.NewRequestWithContext(ctx, http.MethodPost, "/test/a/writes", nil), resolvedCaller{
+		actor: model.Actor{Kind: "user", ID: "alice"}, human: true,
+	})
 	request.Header.Set(contracts.IdempotencyKeyHeader, `"lookup-1"`)
 	request.Header.Set(contracts.GoingRunHeader, "not-a-run")
 	response := httptest.NewRecorder()
@@ -1250,12 +1262,12 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			ctx := t.Context()
 			switch route {
 			case "results":
-				_, _, err := served.readIssueChecks(ctx, issue, noCommitNamed, nil, nil)
+				_, _, err := served.readIssueChecks(ctx, issue, noCommitNamed, false, nil, nil)
 				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "read recorded text of block") {
 					t.Fatalf("results read returned %v, want the original block-text query error", err)
 				}
 			case "close preflight":
-				read, err := served.readCloseChecks(ctx, issue, nil)
+				read, err := served.readCloseChecks(ctx, issue, nil, false)
 				if err != nil || read == nil || !errors.Is(read.refusal, context.Canceled) ||
 					!strings.Contains(read.refusal.Error(), "read recorded text of block") {
 					t.Fatalf("close preflight returned %+v, %v, want the original block-text query error", read, err)

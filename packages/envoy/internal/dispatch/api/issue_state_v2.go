@@ -164,13 +164,9 @@ func (run *issueStateRun) write(ctx context.Context) (statusChangeAnswer, error)
 		if checkAttempts > closeCheckAttempts {
 			return statusChangeAnswer{}, closeCheckInputsChanged(run.key)
 		}
-		readCtx := ctx
-		if run.change.dryRun {
-			readCtx = context.WithValue(ctx, readOnlyCheckDiscoveryKey{}, true)
-		}
 		for _, key := range discovery.keys {
 			projection := discovery.projections[key]
-			read, err := run.server.readProjectedCloseChecks(readCtx, key, nil, projection)
+			read, err := run.server.readProjectedCloseChecks(ctx, key, nil, run.change.dryRun, projection)
 			if err != nil {
 				return statusChangeAnswer{}, err
 			}

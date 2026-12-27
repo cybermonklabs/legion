@@ -20,6 +20,18 @@ type invocationInput struct {
 
 type invocationInputKey struct{}
 
+func withInvocation(r *http.Request, input *invocationInput) *http.Request {
+	if input == nil {
+		return r
+	}
+	return r.WithContext(context.WithValue(r.Context(), invocationInputKey{}, input))
+}
+
+func invocationOf(r *http.Request) *invocationInput {
+	input, _ := r.Context().Value(invocationInputKey{}).(*invocationInput)
+	return input
+}
+
 func parseInvocation(r *http.Request) (*invocationInput, error) {
 	if requestAPIVersion(r) != apiV2 {
 		return nil, nil

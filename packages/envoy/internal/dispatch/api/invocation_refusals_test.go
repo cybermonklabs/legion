@@ -329,9 +329,7 @@ func TestInvocationRefusalEnriches5xxAndUnboundedStepLists(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(t.Context(), `create table invocation_refusal_5xx_writes (run integer not null)`); err != nil {
 		t.Fatal(err)
 	}
-	mounted := mountRow(routeRow{Method: http.MethodPost, Pattern: "/test/{thing}/writes", Versions: onlyV2})[0]
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/v2/test/{thing}/writes", routeContext(withAPIVersion(apiV2, rig.server.addInvocationStepsToRefusals(mounted, rig.server.keyedWrites(mounted, func(w http.ResponseWriter, r *http.Request) {
+	mux := rig.v2Writes(func(w http.ResponseWriter, r *http.Request) {
 		run := rig.runs.Add(1)
 		switch r.PathValue("thing") {
 		case "ok", "commit-500":
@@ -359,10 +357,13 @@ func TestInvocationRefusalEnriches5xxAndUnboundedStepLists(t *testing.T) {
 			answerRun(run, w, r)
 		case "fail-500":
 			WriteJSON(w, http.StatusInternalServerError, errorBody{Code: "INTERNAL", Error: "later 500"})
+		case "nested-write":
+			admitCaller(r, resolvedCaller{actor: model.Actor{Kind: "user", ID: "bob", Credential: personCredential, Proven: true}, human: true})
+			WriteJSON(w, http.StatusInternalServerError, errorBody{Code: "INTERNAL", Error: "failed after a write of its own"})
 		case "refused":
 			writeError(w, r, requestKeyMalformedRefusal.Code, "stored refusal")
 		}
-	})))))
+	})
 	digest := strings.Repeat("a", 64)
 	send := func(thing, id, d, key string) *httptest.ResponseRecorder {
 		return invocationRequest(t, mux, http.MethodPost, "/api/v2/test/"+thing+"/writes", nil, "alice", id, d, key)
@@ -387,6 +388,10 @@ func TestInvocationRefusalEnriches5xxAndUnboundedStepLists(t *testing.T) {
 	wantLater := `[{"key":"step-1","state":"answered","status":201},{"key":"step-2","state":"committed","status":null}]`
 	if got := string(decodeBody[map[string]json.RawMessage](t, later500)["steps"]); got != wantLater {
 		t.Fatalf("later 500 steps = %s, want %s", got, wantLater)
+	}
+	nested := send("nested-write", "refusal-5xx", digest, "step-4")
+	if got := string(decodeBody[map[string]json.RawMessage](t, nested)["steps"]); nested.Code != http.StatusInternalServerError || got != wantLater {
+		t.Fatalf("a refusal after a write that another caller's gate admitted: %d steps = %s, want the request's own caller's %s", nested.Code, got, wantLater)
 	}
 
 	largeDigest := strings.Repeat("c", 64)
