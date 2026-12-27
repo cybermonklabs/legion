@@ -28,10 +28,9 @@ type Reopener interface {
 
 // Move continues the conversation of session in dir. A Codex session has one directory, and a resume of an open
 // session answers well and keeps the old one, so the session closes first. The close ends the session's background
-// commands and children: move only while no turn runs and Wakes.Running is empty. After an
-// error that is ErrStayed, session goes on where it was: a checkout that does not exist yet is such an error, and
-// fs.ErrNotExist too. After any other error session is closed, and a session beside that error is one that Codex holds
-// open, as Resume answers it.
+// commands and children: move only while no turn runs and Wakes.Running is empty. After an error that is ErrStayed,
+// session goes on where it was: a checkout that does not exist yet is such an error, and fs.ErrNotExist too. After any
+// other error session is closed, and a session beside that error is one that Codex holds open, as Resume answers it.
 func Move(ctx context.Context, agent Reopener, session OpenSession, home, dir string) (*acpclient.Session, error) {
 	if err := enterCheckout(home, dir); err != nil {
 		return nil, errors.Join(ErrStayed, err)

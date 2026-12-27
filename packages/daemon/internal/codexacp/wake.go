@@ -126,9 +126,10 @@ func (w *Wakes) TurnEnded() {
 
 // Update reads one session/update. An async_task_spawned arms a background command, and an async_task_state_update of
 // completed, failed or stopped ends it. A tool_call of a subagent (_meta.jetbrains.air.subagent) arms a child on the
-// activityKind started, or on interacted for a child of an earlier launch, and ends one turn of it on completed. Each turn of a child ends at most once, whether the update
-// or the child's thread tells it first. An interrupted child has no answer to collect and starts no turn, and neither
-// does an end of work this process did not see start, or an update this profile does not read.
+// activityKind started, or on interacted for a child of an earlier launch, and ends one turn of it on completed. Each
+// turn of a child ends at most once, whether the update or the child's thread tells it first. An interrupted child has
+// no answer to collect and starts no turn, and neither does an end of work this process did not see start, or an
+// update this profile does not read.
 func (w *Wakes) Update(u Update) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -148,9 +149,10 @@ func (w *Wakes) Update(u Update) {
 	}
 }
 
-// Due answers the text of the turn the client must start and true, where work this session started has
-// ended and no turn runs, and clears the ends that text names: a later call with nothing new answers
-// false. So a caller whose turn failed keeps the text and starts a turn with it again. It answers false while a turn runs and while the session replays its history.
+// Due answers the text of the turn the client must start and true, where work this session started has ended and no
+// turn runs, and clears the ends that text names: a later call with nothing new answers false. So a caller whose turn
+// failed keeps the text and starts a turn with it again. It answers false while a turn runs and while the session
+// replays its history.
 func (w *Wakes) Due() (string, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
