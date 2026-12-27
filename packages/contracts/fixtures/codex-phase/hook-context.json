@@ -1,0 +1,18 @@
+{
+  "matching": {
+    "context": "New messages for this turn:\n\nExample delivery",
+    "event": {
+      "event": "hook-context",
+      "turnId": "019bff36-a138-7711-84e7-8179c9080630",
+      "digest": "1b5eb8ea852ae1a0c4c0545673ca8290981cf493101c2ce09e6ea5f25958281e"
+    }
+  },
+  "conflicting": {
+    "context": "New messages for this turn:\n\nDifferent delivery",
+    "event": {
+      "event": "hook-context",
+      "turnId": "019bff36-a138-7711-84e7-8179c9080630",
+      "digest": "d7cceae93def7b72c864ada3d084b32aa537ac4d066fe5d9dd38562ce13a10e8"
+    }
+  }
+}

@@ -95,6 +95,9 @@ func TestTheScopeSubjectFitsTheRelaysFrame(t *testing.T) {
 		{"a role forward whose origin role subject names a project", agent, contracts.RoleTopicPrefix + "ACME.reviewer", agent, contracts.RoleTopicPrefix + "ACME.reviewer"},
 		{"a drained role copy whose origin is a project's kept lane", agent, bus.KeptRoleSubject("ACME.reviewer"), agent, bus.KeptRoleSubject("ACME.reviewer")},
 		{"a role forward whose origin role subject names no project", agent, contracts.RoleTopicPrefix + "reviewer", agent, ""},
+		{"a copy whose origin is a role subject with an empty last token", agent, contracts.RoleTopicPrefix + "ACME.", agent, ""},
+		{"a copy whose origin is an agent subject with a space in it", agent, contracts.AgentTopicPrefix + "bad id", agent, ""},
+		{"a copy whose origin is a wildcard over a project's roles", agent, contracts.RoleTopicPrefix + "ACME.*", agent, ""},
 		{"a message on a project agent subject whose origin header is no listener's", contracts.AgentSubject("ACME", session), native.NoticePrefix + "ACME." + previous, contracts.AgentSubject("ACME", session), ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -128,10 +131,6 @@ func TestTheScopeSubjectFitsTheRelaysFrame(t *testing.T) {
 	}
 }
 
-// TestTheRelayNamesEachOriginItJudgesACopyBy holds the scope subjects to every kind of subject a
-// listener's forward or keep can name as a message's origin: the relay names the origin to the edge
-// socket exactly where the copy is judged by a project or a session that the origin names, the
-// socket reads it back, and the room the listener leaves for it is what it takes.
 func TestTheRelayNamesEachOriginItJudgesACopyBy(t *testing.T) {
 	t.Parallel()
 	const session, previous = "ses_scope_set", "ses_scope_set_previous"
