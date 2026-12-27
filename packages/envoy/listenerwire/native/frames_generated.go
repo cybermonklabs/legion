@@ -161,7 +161,7 @@ const (
 	JetStreamHeaderMaxBytes            = 65535
 	JSONSequenceMax                    = 9007199254740991
 	FanoutCopyHeaderBaseBytes          = 4715
-	RoleCopyHeaderMaxBytes             = 4496
+	RoleCopyHeaderMaxBytes             = 4529
 	SessionContextsMaxIDs              = 870
 	RepublishHeaderGrowthBytes         = 4206
 	SessionServiceFrameHeaderBaseBytes = 6742

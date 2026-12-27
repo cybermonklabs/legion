@@ -50,6 +50,7 @@ type CopyHeaderVectorInput = {
   readonly fence_partition?: string;
   readonly fence_seq?: string;
   readonly nonce?: string;
+  readonly activation_id?: string;
   readonly predecessor?: string;
 };
 
@@ -156,6 +157,7 @@ function buildCopyHeader(vector: (typeof fixture.copy_headers)[number]): NativeH
     mailboxSubject: input.mailbox_subject,
     mailboxStreamId: input.mailbox_stream_id,
     predecessor: BigInt(input.predecessor as string),
+    ...(input.activation_id === undefined ? {} : { activationId: input.activation_id }),
   });
 }
 

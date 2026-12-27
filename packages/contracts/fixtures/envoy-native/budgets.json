@@ -1,6 +1,6 @@
 {
   "fanout_copy_header_base_bytes": 4715,
-  "role_copy_header_max_bytes": 4496,
+  "role_copy_header_max_bytes": 4529,
   "session_contexts_max_ids": 870,
   "copy_header_bounds": [
     {
@@ -88,7 +88,7 @@
         ["Nats-TTL", "never"],
         [
           "Nats-Msg-Id",
-          "role-copy:fe349ed3eedadef6cee3792a93a7dadc953ee08ad37b38867eb6addf99f58e72"
+          "role-copy:fe349ed3eedadef6cee3792a93a7dadc953ee08ad37b38867eb6addf99f58e72:0123456789abcdef0123456789abcdef"
         ],
         ["Nats-Expected-Last-Subject-Sequence", "18446744073709551615"],
         [
@@ -106,7 +106,7 @@
         ],
         ["Envoy-Role-Predecessor", "18446744073709551615"]
       ],
-      "bytes": 4496,
+      "bytes": 4529,
       "fits": true
     },
     {

@@ -113,6 +113,7 @@ func buildCopyHeader(t *testing.T, writer string, in copyHeaderInput) (native.He
 		MailboxSubject:  in.MailboxSubject,
 		MailboxStreamID: in.MailboxStreamID,
 		Predecessor:     in.Predecessor,
+		ActivationID:    in.ActivationID,
 	})
 }
 

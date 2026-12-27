@@ -658,6 +658,7 @@ func TestTheLargestRoleServiceFrame(t *testing.T) {
 		MailboxSubject:  mailbox,
 		MailboxStreamID: strings.Repeat("s", native.StreamIDMaxBytes),
 		Predecessor:     math.MaxUint64 - 1,
+		ActivationID:    strings.Repeat("0123456789abcdef", 2),
 	})
 	if err != nil {
 		t.Fatal(err)
