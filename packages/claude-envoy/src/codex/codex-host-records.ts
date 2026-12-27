@@ -66,7 +66,10 @@ export interface CodexHostRecords extends HostFileRecords {
   /** Saves the runs of an earlier release that these records do not hold yet. */
   importRuns(runs: readonly CodexQueueRun[]): Promise<HostWrite>
   /** The person's message this session accepted under the id, as its row will be recorded. */
-  acceptedIdentity(messageId: string): Promise<HandledIdentity | undefined>
+  acceptedIdentity(
+    messageId: string,
+    eventId: string | undefined,
+  ): Promise<HandledIdentity | undefined>
   /** Every message that the rollouts show, for records that do not hold it yet. */
   listLegacyRows(): Promise<HostRead<readonly CodexLegacyRow[]>>
   /** Closes the rollouts that the store keeps open. Every later look at them is unavailable. */
@@ -410,13 +413,15 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
         missing.flatMap((run) => runRecords(binding, run, now())),
       )
     },
-    async acceptedIdentity(messageId) {
+    async acceptedIdentity(messageId, eventId) {
       const read = await records.read(binding)
       if (read.kind === "unavailable") throw new Error(read.reason)
       if (read.kind === "absent") return undefined
-      return [...read.value.attempts.values()]
+      const accepted = [...read.value.attempts.values()]
         .map(({ payload }) => payload.identity)
-        .findLast(({ person }) => person?.resource === "message" && person.id === messageId)
+        .filter(({ person }) => person?.resource === "message" && person.id === messageId)
+      // An attempt that an earlier release recorded names no event.
+      return accepted.findLast((identity) => identity.eventId === eventId) ?? accepted.at(-1)
     },
     async listLegacyRows() {
       const read = await records.read(binding)

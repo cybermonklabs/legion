@@ -84,6 +84,8 @@ const RetainedAccept = AcceptedDeliverySchema.extend({
 });
 
 const acceptDidNotLand: Readonly<Record<string, true>> = {
+  // Another attempt was taken, or an earlier request of ours whose answer nobody got. Neither showed this frame.
+  ACCEPT_ALREADY_ACCEPTED: true,
   ACCEPT_FAILED: true,
   ACCEPT_NOT_ASIDE_OR_STEER: true,
   ACCEPT_NOT_DIRECT: true,

@@ -115,6 +115,39 @@ test("a fork imports the marked card its source was shown, though the mark was m
   expect(rows.map(({ identity }) => identity)).toEqual([mail(FORK, words)])
 })
 
+test("a person's message is recorded for the attempt of its own event, also after a Retry of it", async () => {
+  const records = homes().open(THREAD)
+  const attempt = (number: number, eventId?: string): HandledIdentity => ({
+    sessionId: THREAD,
+    source: "dispatch",
+    ...(eventId === undefined ? {} : { eventId }),
+    person: {
+      resource: "message",
+      id: "message-1",
+      target: `session:${THREAD}`,
+      mode: "steer",
+      attempt: number,
+    },
+  })
+  const attempts = [attempt(1, "evt-first"), attempt(2, "evt-retry")]
+  await records.append(
+    { sessionId: THREAD, journalId: THREAD },
+    attempts.map((identity, index) => ({
+      format: 1,
+      required: true,
+      sessionId: THREAD,
+      journalId: THREAD,
+      id: `attempt-${index}`,
+      recordedAt: index,
+      kind: "acceptance-attempt",
+      payload: { identity, acceptedAt: index },
+    })),
+  )
+  expect(await records.acceptedIdentity("message-1", "evt-first")).toEqual(attempts[0])
+  expect(await records.acceptedIdentity("message-1", "evt-retry")).toEqual(attempts[1])
+  expect(await records.acceptedIdentity("message-1", undefined)).toEqual(attempts[1])
+})
+
 test("a deleted record file is unavailable, and the rollouts still list its marked card", async () => {
   const { home, state, open } = homes()
   const words = "the build is green"
