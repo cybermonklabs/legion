@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
-  Rebalances the catch-up natslive suite across 679 shard targets after the added
-  socket and recovery cases changed its compiled test order. The 60-second
-  deadlines, CPU booking and Docker declarations are unchanged.
+  Runs the catch-up natslive suite in separate targets for long cases and
+  shards for the others. The thousand-cycle head case books 2 CPUs, and the
+  thousand-cycle collection case books 4 CPUs and dials the servers directly.
+  Every other target keeps 0.34 CPU and a 60-second deadline.
 time: 2026-12-26T04:16:00Z
 custom:
     Issue: INFRA-8632

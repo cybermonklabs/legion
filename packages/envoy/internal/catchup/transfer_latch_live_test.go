@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -481,31 +480,14 @@ func TestLatchWriteBackFifthRunAKeyAboveTheChainsPlaceCountsAndAnUnregisteredCon
 	}
 }
 
-// The latch write-back's seventh run, the second restore the write-back repairs. Host A activates T1
-// on context C0, T1's key turns activated, envoy_transfers is snapshotted, C0 retires and T1's key is
-// deleted. The collector deletes C0's head 72 hours after its retirement, by the replica's clock, and
-// the slot record, whose latch names T1, once two passes an hour apart find the same delete marker in
-// T1's key. envoy_transfers is then restored from the snapshot, so T1's key is activated again while
-// no slot record holds the latch. A's registration of C2, a context that never registered, which
-// acknowledges its restored challenge, is ordinary, and its batch, the slot record's first write,
-// writes the latch back at T1's place, counted once with one error; no missing key is counted.
-func TestALatchWriteBackAfterEnvoyTransfersRestoredPastTheCollectedSlotRecordIsCounted(t *testing.T) {
+func TestARestoredTransferKeepsTheCollectedSessionsLatchAndWritesNothingBack(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
 	g, _ := startSightingsWith(t, r, 0, replicaConfig{now: clock.now})
 	transferID := id.New()
 	history := moved(t, transferID)
 	g.histories.Set(rigSession, history)
-	d := droppedLatch{r: r, a: g.a, g: g, logs: g.logs, transferID: transferID, latch: &listenerwire.CatchupSlotLatch{Transfer: transferID, Place: history.NewestMove.Place}}
-	config := r.streamInfo(transfersKV).Config
-	config.Metadata = maps.Clone(config.Metadata)
-	if config.Metadata == nil {
-		config.Metadata = map[string]string{}
-	}
-	config.Metadata[bus.StreamIDMetadataKey] = "transfers-before"
-	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
-		t.Fatal(err)
-	}
+	latch := &listenerwire.CatchupSlotLatch{Transfer: transferID, Place: history.NewestMove.Place}
 	open := g.put(g.key(native.TransferOpen, transferID, ""))
 	c0, answer := g.register(0, nil)
 	g.activation(c0, answer, open)
@@ -515,29 +497,45 @@ func TestALatchWriteBackAfterEnvoyTransfersRestoredPastTheCollectedSlotRecordIsC
 	c0.retired()
 	landedHead(t, r, c0)
 	g.deleteKey()
-
-	slotKey, err := native.ContextSlotKey(rigSession)
-	if err != nil {
-		t.Fatal(err)
-	}
 	clock.advance(73 * time.Hour)
 	collector := passCollector(g.a)
-	monotonic := time.Now()
-	catchup.SetCollectorClockForTest(collector, func() time.Time { return monotonic })
 	collectionPass(t, collector)
 	headMarked(t, r, c0.ctx)
-	collectionPresent(t, r, slotKey)
-	latchIs(t, r, "the first pass after C0's retirement", rigSession, d.latch)
-	monotonic = monotonic.Add(time.Hour)
+	latchIs(t, r, "after collection of the last head", rigSession, latch)
+	clock.advance(2 * time.Hour)
 	collectionPass(t, collector)
-	collectionDeleted(t, r, slotKey, "72h")
-
+	latchIs(t, r, "after a later pass with the transfer deleted", rigSession, latch)
+	_, retained := slotRecord(t, r, rigSession)
 	restoreTransfersFrom(t, r, snapshot)
-	d.hostA = r.contextOf(1, rigSession, 2)
+	c2 := r.contextOf(1, rigSession, 2)
+	challenge := flaggedChallenge(t, c2, native.ContextChallengeUnknown)
+	if challenge.SessionTransfer != transferID || !at(challenge.SessionPlace, latch.Place) || challenge.Restored != nil {
+		t.Errorf("the new context's challenge is %s, want retained transfer %s at place %d and no restored flag", jsonText(t, challenge), transferID, latch.Place)
+	}
+	if _, now := slotRecord(t, r, rigSession); now != retained {
+		t.Errorf("the challenge moved the retained slot record from %d to %d", retained, now)
+	}
+	registered := c2.registerWith(acknowledging(c2.registerRequest(betaTopic), challenge.Challenge))
+	ordinaryRegistration(t, r, c2, "the new context's registration after the transfer restore", registered)
+	latchIs(t, r, "after the new context registered", rigSession, latch)
+	if n := counter(t, g.a.service, catchup.TransferLatchWrittenBackSeries); n != 0 {
+		t.Errorf("the registration beside the retained latch counted %d write-backs, want none", n)
+	}
+	if n := g.logs.errorsNaming(rigSession); n != 0 {
+		t.Errorf("the registration beside the retained latch logged %d errors naming the session, want none\n%s", n, g.logs)
+	}
+	g.missingIs("after the new context registered", [3]int64{})
+}
+
+func TestLatchWriteBackSeventhRunAContextThatNeverRegisteredWritesTheLatchWithNoSlotRecord(t *testing.T) {
+	d := dropActivationLatch(t)
+	if _, revision := slotRecord(t, d.r, rigSession); revision != 0 {
+		t.Fatalf("the restored bucket holds the session's slot record at %d, want none", revision)
+	}
+	d.hostA = d.r.contextOf(1, rigSession, 2)
 	challenge := d.restoredChallenge(t, d.latch.Place)
-	collectionDeleted(t, r, slotKey, "72h")
+	d.wroteNoneBack(t, "the restored challenge of C2, which never registered")
 	registered := d.hostA.registerWith(acknowledging(d.hostA.registerRequest(betaTopic), challenge.Challenge))
-	ordinaryRegistration(t, r, d.hostA, "host A's registration of C2 after the restore of envoy_transfers", registered)
-	d.writtenBackOnce(t, "host A's registration of C2 after the restore of envoy_transfers")
-	g.missingIs("after host A's registration of C2", [3]int64{})
+	ordinaryRegistration(t, d.r, d.hostA, "host A's registration of C2 after the restore", registered)
+	d.writtenBackOnce(t, "host A's registration of C2 after the restore")
 }

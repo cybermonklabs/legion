@@ -189,10 +189,6 @@ func (confirmationStepOff) StepOn(context.Context) (bool, string) {
 	return false, "the test holds Dispatch's native removal step off"
 }
 
-// newConfirmationSendCase is closingPaths' fixture on a rig whose callout caps each sending user at
-// life, set before any replica dials: N and M, P's authority over acme/closing, a public copy of P,
-// three of P's copies on path's source and three GitHub copies of acme/closing. It starts no
-// replica.
 func newConfirmationSendCase(t *testing.T, path closingPath, life time.Duration) *closingSendCase {
 	t.Helper()
 	r := newRig(t, rigConfig{store: func(store *topology.Store) {
@@ -214,8 +210,18 @@ func newConfirmationSendCase(t *testing.T, path closingPath, life time.Duration)
 		case "inherited_read":
 			sid, cid = confirmationSender, newContext()
 		}
-		for range 3 {
-			seq := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: sid, ContextID: cid, OriginSubject: contracts.AgentSubject(closingP, sid), Data: []byte("P's copy")})
+		count := 3
+		if path.name == "merged_view" {
+			count = 4
+		}
+		for i := range count {
+			subject, body := contracts.AgentSubject(closingP, sid), []byte("P's copy")
+			stamps := []string{cid}
+			if path.name == "merged_view" && i >= 2 {
+				subject, body = c.subject, repositoryEvent(t, c.subject, "acme/closing")
+				stamps = append(stamps, c.n.ctx, c.m.ctx)
+			}
+			seq := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: sid, ContextID: cid, OriginSubject: subject, Data: body, SessionContexts: stamps})
 			if n == c.n {
 				c.copies = append(c.copies, seq)
 			}

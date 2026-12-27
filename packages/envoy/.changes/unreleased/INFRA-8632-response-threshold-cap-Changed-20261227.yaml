@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `envoy-catchup` and the `ClusteredNatsHub` component refuse a response threshold above one hour,
+  the longest time the request queue keeps a request.
+time: 2026-12-27T02:00:00Z
+custom:
+    Issue: INFRA-8632

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The collector no longer deletes a slot record that holds a transfer latch, so a delayed transfer
+  record cannot bind a second registration.
+  It deletes a key whose context has no head only after a read fence on that head is acknowledged.
+  Before, a server that had lost its quorum could answer that a head was absent and have its keys
+  deleted.
+time: 2026-12-27T02:00:00Z
+custom:
+    Issue: INFRA-8632

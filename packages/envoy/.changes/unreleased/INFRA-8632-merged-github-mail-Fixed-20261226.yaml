@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  Preserves unread GitHub topic mail when a session changes scope and the new
+  context may still read the repository. Merged reads check a copy's mailbox
+  floor and topic eligibility before repository authority, so an unrelated
+  undecided copy does not hold back later mail.
+  Merged reads also report every unread gap marker from the session's other
+  mailboxes without changing the reading context's stream or registration,
+  and count undecided eligible copies when measuring the oldest mail still owed.
+  A sibling copy or gap that the frame builder cannot read stops the merged
+  read before the item instead of passing it in silence.
+  An inherited read also gives a successor every unhandled gap marker of its
+  ended predecessor, including a retention marker stored after the link ended.
+time: 2026-12-26T22:24:01Z
+custom:
+    Issue: INFRA-8632

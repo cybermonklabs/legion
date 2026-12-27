@@ -28,11 +28,16 @@ func SendOnForTest(ctx context.Context, s *Service, client *bus.Client, msg bus.
 	if found == nil {
 		return bus.ErrConnectionEnded
 	}
-	return found.send(ctx, msg)
+	_, err := found.sendSelected(ctx, msg, nil, nil)
+	return err
 }
 
 func SendDecidedForTest(ctx context.Context, s *Service, msg bus.SubjectWrite, decide func() (bus.SubjectWrite, bool, error)) (bool, error) {
-	return s.sendDecided(ctx, msg, decide)
+	return s.sendSelected(ctx, msg, decide, nil)
+}
+
+func SendCheckedAnswerForTest(ctx context.Context, s *Service, msg bus.SubjectWrite, unchanged func() bool) (bool, error) {
+	return s.sendSelected(ctx, msg, nil, unchanged)
 }
 
 func SendingStartPassedForTest(s *Service) bool { return s.causeHolds(servingStartWait) }

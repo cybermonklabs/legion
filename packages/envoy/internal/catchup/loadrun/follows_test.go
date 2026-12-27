@@ -41,6 +41,7 @@ type FollowersRead struct {
 type FollowersWindow struct {
 	Contexts                                     int             `json:"contexts"`
 	RunSeconds                                   int             `json:"run_seconds"`
+	EndpointServer                               string          `json:"endpoint_server"`
 	Reads                                        []FollowersRead `json:"reads"`
 	Measure                                      Measure         `json:"measure"`
 	Over500ms                                    int             `json:"over_500ms"`
@@ -426,7 +427,10 @@ func runFollowers(t *testing.T, contexts, seconds int) FollowersWindow {
 	}
 	endpoint := &followersEndpoint{}
 	l := newLoad(t, Run{Name: t.Name(), Replicas: 1, Duration: time.Duration(seconds) * time.Second}, options{
-		holdCollection: true, sessionIDs: sessions, configureReplica: endpoint.capture,
+		holdCollection: true, sessionIDs: sessions, configureReplica: func(config *catchup.Config) {
+			config.Settings.NATSURLs = config.Settings.NATSURLs[:1]
+			endpoint.capture(config)
+		},
 	})
 	dispatch := l.cluster.Connect(t, 0, l.cluster.Dispatch(t, "load"), natsgo.Name(t.Name()+"-dispatch"))
 	expected := make(map[string][]string)
@@ -456,6 +460,23 @@ func runFollowers(t *testing.T, contexts, seconds int) FollowersWindow {
 	for topic := range expected {
 		slices.Sort(expected[topic])
 	}
+	leaders := map[string]string{catchuptest.ContextRecordsStream: l.cluster.Name(1), bus.Stream: l.cluster.Name(2)}
+	js := must(l.operator.JetStream())
+	for _, stream := range []string{catchuptest.ContextRecordsStream, bus.Stream} {
+		want := leaders[stream]
+		request := must(json.Marshal(map[string]any{"placement": map[string]string{"preferred": want}}))
+		testwait.Until(t, stream+" to be led by "+want+" with every copy current", func() (string, bool) {
+			leader := testnats.AwaitSettledStream(t, js, stream).Cluster.Leader
+			if leader == want {
+				return leader, true
+			}
+			answer, err := l.operator.Request("$JS.API.STREAM.LEADER.STEPDOWN."+stream, request, natsgo.DefaultTimeout)
+			if err != nil {
+				return fmt.Sprintf("led by %s, step-down request: %v", leader, err), false
+			}
+			return fmt.Sprintf("led by %s, step-down answer: %s", leader, answer.Data), false
+		})
+	}
 	l.awaitSlots(t)
 	read := func(ctx context.Context, topic string) FollowersRead {
 		return readFollowers(ctx, dispatch, topic)
@@ -464,6 +485,10 @@ func runFollowers(t *testing.T, contexts, seconds int) FollowersWindow {
 	remaining := time.Duration(seconds)*time.Second + time.Minute + endpoint.requestTime + time.Second
 	endpoint.reconnect(t, l)
 	admission := endpoint.prepare(t, l, remaining+5*time.Second)
+	server := endpoint.client.Load().Connection().ConnectedServerName()
+	if server != l.cluster.Name(0) {
+		t.Fatalf("the followers endpoint is on server %q, want %q", server, l.cluster.Name(0))
+	}
 	warmup, cancelWarmup := context.WithDeadline(ctx, admission.expires.Add(-remaining))
 	defer cancelWarmup()
 	for range 5 {
@@ -475,7 +500,7 @@ func runFollowers(t *testing.T, contexts, seconds int) FollowersWindow {
 			}
 		}
 	}
-	window := FollowersWindow{Contexts: contexts, RunSeconds: seconds}
+	window := FollowersWindow{Contexts: contexts, RunSeconds: seconds, EndpointServer: server}
 	window.CPUStart = must(l.sample(ctx))
 	if endpoint.admission(l) != admission || time.Until(admission.expires) <= remaining {
 		t.Fatal("followers endpoint admission cannot cover measurement, outstanding replies, and the baseline")
@@ -510,7 +535,7 @@ func runFollowers(t *testing.T, contexts, seconds int) FollowersWindow {
 		t.Error("the followers endpoint reconnected or expired during measurement")
 	}
 	window.CPUEnd = must(l.sample(ctx))
-	window.LeaderCPUSeconds = leaderCPU(t, window.Windows)
+	window.LeaderCPUSeconds = leaderCPU(t, leaders, window.Windows)
 	window.BaselineStart = must(l.sample(ctx))
 	baselineStart := time.Now()
 	previous = window.BaselineStart
@@ -525,7 +550,7 @@ func runFollowers(t *testing.T, contexts, seconds int) FollowersWindow {
 	if endpoint.admission(l) != admission || !time.Now().Before(admission.expires) {
 		t.Error("the followers endpoint reconnected or expired before the baseline finished")
 	}
-	window.BaselineCPUSeconds = leaderCPU(t, baseline)
+	window.BaselineCPUSeconds = leaderCPU(t, leaders, baseline)
 	window.NetCPUSeconds = window.LeaderCPUSeconds - window.BaselineCPUSeconds*float64(seconds)/60
 	var observations []Request
 	for _, answer := range window.Reads {
@@ -562,13 +587,15 @@ func runFollowers(t *testing.T, contexts, seconds int) FollowersWindow {
 	return window
 }
 
-func leaderCPU(t *testing.T, windows []Second) float64 {
+func leaderCPU(t *testing.T, leaders map[string]string, windows []Second) float64 {
 	t.Helper()
+	leader := leaders[catchuptest.ContextRecordsStream]
 	total := 0.0
 	for _, window := range windows {
-		leader := window.Start.Leaders["KV_"+native.ContextRecordsBucket]
-		if leader == "" || window.End.Leaders["KV_"+native.ContextRecordsBucket] != leader {
-			t.Fatalf("followers window %d changed leader: %v -> %v", window.Index, window.Start.Leaders, window.End.Leaders)
+		for stream, want := range leaders {
+			if window.Start.Leaders[stream] != want || window.End.Leaders[stream] != want {
+				t.Fatalf("followers window %d: %s is led by %q then %q, want %q at both edges", window.Index, stream, window.Start.Leaders[stream], window.End.Leaders[stream], want)
+			}
 		}
 		delta := window.End.CPU[leader] - window.Start.CPU[leader]
 		if delta < 0 || math.IsNaN(delta) {

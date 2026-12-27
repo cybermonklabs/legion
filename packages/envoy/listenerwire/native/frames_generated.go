@@ -271,8 +271,8 @@ const (
 
 // The version every catch-up request and answer of catchup.go carries in its v, the field of a
 // heartbeat tail check's request and of an inherited-read request that holds the progress report,
-// the field of a tail check's answer that says whether a predecessor holds a copy that can reach
-// its successor, and the field of a tail answer that names a restore's restored_through.
+// the field of a tail check's answer that asks the library to inspect a predecessor's unhandled
+// mail, and the field of a tail answer that names a restore's restored_through.
 const (
 	CatchupFormVersion   = 1
 	ProgressReportField  = "progress"

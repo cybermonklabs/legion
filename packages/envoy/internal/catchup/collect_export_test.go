@@ -171,10 +171,6 @@ func RecordCollectionForTest(ctx context.Context, s *Service, sid, cid string) (
 // CountedFaultsKeptForTest is how many retirements s remembers having counted a store fault for.
 func CountedFaultsKeptForTest(s *Service) int { return len(s.collections.counted()) }
 
-func SetCollectorClockForTest(c *CollectorForTest, now func() time.Time) {
-	c.collector.monotonic = now
-}
-
 func HeadBeforeForTest(ctx context.Context, s *Service, sid, cid string, seq uint64) (bool, error) {
 	conn, err := s.pinned()
 	if err != nil {

@@ -22,7 +22,8 @@ func ConnectLegacyRelayRetirement(name string, urls []string, environment func(s
 	return &LegacyRelayRetirementReader{reader: reader}, nil
 }
 
-// Read reads the exact legacy-relay key within ctx. Only the writer's canonical put returns true.
+// Read reads the exact legacy-relay key within ctx.
+// A canonical put returns true; its headers do not authenticate the writer.
 // No message returns false without an error. Every other invalid or unreadable answer returns an error.
 func (r *LegacyRelayRetirementReader) Read(ctx context.Context) (listenerwire.LegacyRelayRetirementRecord, bool, error) {
 	return r.reader.Read(ctx)
