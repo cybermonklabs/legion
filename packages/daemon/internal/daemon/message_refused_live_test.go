@@ -301,7 +301,7 @@ func (p *refusalProof) refusedOnce() {
 	})
 	p.keepPublishes()
 	if repeated {
-		p.fails("413-once", "%s after the last first refusal at %s, the listener was sent %s; want each row once", refusedSettle, clockAt(last), strings.Join(again, "; "))
+		p.fails("413-once", "%s after the last first refusal at %s, the listener was sent %s; want each row once", time.Since(last).Round(time.Second), clockAt(last), strings.Join(again, "; "))
 	}
 	p.note("%s after the last first refusal at %s, each of the eight rows had been published once", refusedSettle, clockAt(last))
 }

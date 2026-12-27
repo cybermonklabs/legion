@@ -138,7 +138,7 @@ the_go_row() {
 }
 
 the_run() {
-  local report claim token first second started elapsed grace_ms stub_pid ignored
+  local report claim token first second started elapsed grace_ms stub_pid ignored pane said
   pane_user_box_daemon pane-user-sudo pane-user-sudo "${PANE_USER_SUDO_EVIDENCE_DIR:-}" \
     "worker_stop_timeout_seconds: $stop_grace"
 
@@ -196,13 +196,19 @@ the_run() {
     fail "the signals that the stub of $second, pid $stub_pid, ignores could not be read"
   ((0x$ignored & 1 << 14)) ||
     fail "the stub of $second, pid $stub_pid, does not ignore SIGTERM: its SigIgn is $ignored"
+  pane=$(pane_rig_at "$(pane_rig_claim "$second")" locator.tmux.pane)
+  said=$evidence/logs/pane-$second.log
+  TMUX_TMPDIR=$tmux_tmpdir tmux -L "$daemon_socket" pipe-pane -o -t "$pane" "cat >>'$said'" ||
+    fail "the output of the pane $pane of $second could not be sent to $said"
   started=$(date +%s%3N)
   pane_rig_stop "$second"
   elapsed=$(($(date +%s%3N) - started))
   until_true 60 "the pane of the claim $second to be gone" pane_user_box_gone "$second_pane" "$second_start"
   [ "$elapsed" -lt "$grace_ms" ] ||
     fail "the stop of $second took ${elapsed}ms, the whole of its ${grace_ms}ms stop grace: its stub ignores SIGTERM and the end of its input, and its shim did not kill its process tree"
-  observed "the stop of $second returned in ${elapsed}ms, inside its ${grace_ms}ms stop grace, and its pane's process $second_pane is gone: its stub ignored SIGTERM and the end of its input, and its shim killed its process tree"
+  until_true 10 "the shim of $second to have said in its pane, whose output is $said, that it stops the process tree on the daemon's shutdown" \
+    grep -qsF "[worker-shim] the daemon's shutdown: stopping the worker's process tree" "$said"
+  observed "the stop of $second returned in ${elapsed}ms, inside its ${grace_ms}ms stop grace, and its pane's process $second_pane is gone: its stub ignored SIGTERM and the end of its input, and its shim said that it stops the process tree on the daemon's shutdown"
   pass
 
   begin the-pane-user-has-nothing-left

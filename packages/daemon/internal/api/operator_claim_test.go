@@ -304,8 +304,8 @@ func TestAPodsRecordedContractNeverDecidesTheFormOfAnOperatorClaim(t *testing.T)
 	listed := headerless.ask(h, http.MethodGet, route+"?token="+string(architectToken), nil)
 	var page operatorClaimsWire
 	decodeInto(t, listed, &page)
-	if listed.Code != http.StatusOK || len(page.Claims) != 1 {
-		t.Fatalf("the list = %d with %d claims, want 200 with the architect's; body %s", listed.Code, len(page.Claims), listed.Body)
+	if listed.Code != http.StatusOK || len(page.Claims) != 1 || page.Next != "" {
+		t.Fatalf("the list = %d with %d claims and next %q, want 200 with the architect's and no next; body %s", listed.Code, len(page.Claims), page.Next, listed.Body)
 	}
 	wantOperatorClaimWire(t, page.Claims[0], headerless, supervise.StateLaunching, "starting", false)
 }
