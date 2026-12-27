@@ -188,7 +188,9 @@ def run_names(path):
             reported.add(name)
         elif action in ("pass", "fail", "skip"):
             reported.add(name)
-            result[name] = action
+            # Two targets can run one test: where one ran it to a pass, it ran.
+            if result.get(name) != "pass":
+                result[name] = action
     return reported, result
 
 
@@ -440,6 +442,15 @@ for index, commit in enumerate(COMMITS):
                                   % (len(unsettled), unsettled[:3]))
             spoke = {site for _, site, _ in settled.values() if site}
             quiet = [r for r in here if r[3] == "constant" and r not in spoke]
+            # The silence of a run is an answer only where the test the call is in ran to a pass. One
+            # that skipped or failed, itself or in a subtest that may hold the call, may have stopped
+            # before the call, so the run shows nothing about the name.
+            stopped = {n for n, r in result.items() if r in ("skip", "fail")}
+            unshown = sorted("%s at %s (%s)" % (r[0][1:], r[1], r[2]) for r in quiet if r[0][1:] and
+                             any(n == r[0][1:] or n.startswith(r[0][1:] + "/") for n in stopped))
+            if unshown:
+                incomplete.append("the reference run reports no event for %d refused constant name(s) of "
+                                  "a test that skipped or failed: %s" % (len(unshown), unshown[:3]))
             if quiet:
                 notes.append("%d constant name(s) that the scanner refuses are reported by no run" % len(quiet))
                 for r in quiet:

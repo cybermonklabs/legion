@@ -397,6 +397,17 @@ build "$W"
 refused TestOne a_test.go:9 'a condition decides whether it runs: "off"' constant
 expect "a refused constant name no run reports" PASS "a_test.go:9 TestOne (a condition decides whether it runs: \"off\")" "$W"
 
+# The run shows nothing about it where its test did not run to a pass, or a subtest of it did not.
+for ended in TestOne:skip TestOne:fail TestOne/sub:skip; do
+	build "$W"
+	refused TestOne a_test.go:9 'a condition decides whether it runs: "off"' constant
+	f=$W/inventory/$C2/$SLUG.plain.run.jsonl
+	grep -vF "\"pass\",\"Test\":\"${ended%:*}\"" "$f" >"$W/without"
+	[ "$(wc -l <"$W/without")" = "$(($(wc -l <"$f") - 1))" ] || { echo "the fixture has no pass of ${ended%:*}"; exit 70; }
+	printf '{"Action":"%s","Test":"%s"}\n' "${ended#*:}" "${ended%:*}" >>"$W/without" && mv "$W/without" "$f"
+	expect "the same where ${ended%:*} ended in a ${ended#*:}" INCOMPLETE "no event for 1 refused constant name(s) of a test that skipped or failed: ['TestOne at a_test.go:9" "$W"
+done
+
 build "$W"
 refused '' a_test.go:9 'no test that this program follows reaches it: "lost"' constant
 expect "the same at a call no test is seen to reach" PASS "a_test.go:9 no known test (no test that this program follows reaches it: \"lost\")" "$W"

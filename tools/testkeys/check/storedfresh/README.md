@@ -250,8 +250,10 @@ Both arms must give that test a key, or the tool's reason that it has none; wher
 the row is incomplete. Each row says how many of its names run with their parent and why, and the
 last lines give the totals beside the count of rows that pass.
 
-A refused constant name that no run reports decides nothing. The findings list every such name with
-its site and its reason.
+A refused constant name that no run reports decides nothing where its test ran to a pass, and the
+findings list it with its site and its reason. Where the test skipped or failed, or a subtest of it
+did, the run may have stopped before the call: it shows nothing about the name, and the row is
+incomplete.
 
 What the source says of a refused name is the scanner's own answer. `subtestnames-kind.patch` changes
 a copy of `check/subtestnames` in two ways, and `check/subtestnames` on the tool branch stays as it
