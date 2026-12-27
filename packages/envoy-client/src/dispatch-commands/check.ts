@@ -1,6 +1,7 @@
 import {
   dispatchToolSchema,
   dispatchToolSpecs,
+  isBareCommentReply,
   isIdPrefix,
   PROJECT_KEY_PATTERN,
   PROJECT_KEY_RULE,
@@ -594,13 +595,11 @@ export async function resolveOwnerArguments(
   ) {
     return { args, ref, owner: null };
   }
-  const { reply_to: replyTo, quote } = args;
+  const { reply_to: replyTo } = args;
   if (
     tool === "dispatch_comment" &&
-    typeof replyTo === "string" &&
-    normalizeUUID(replyTo) !== undefined &&
-    artifactArgument === undefined &&
-    quote === undefined
+    isBareCommentReply(args) &&
+    normalizeUUID(replyTo as string) !== undefined
   ) {
     return { args, ref, owner: null };
   }

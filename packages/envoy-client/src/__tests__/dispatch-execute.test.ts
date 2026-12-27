@@ -2063,6 +2063,28 @@ describe("executeDispatchTool", () => {
     ).toBe(true);
   });
 
+  test("dispatch read --comment names the project of a project document's comment and its references", async () => {
+    const dispatch = recordingDispatch((_method, path) => {
+      if (path.startsWith("/api/v1/references")) return response(emptyGraph("comment"));
+      return path.startsWith("/api/v1/artifacts/")
+        ? response({ id: "doc-1", project: "DSP", slug: "plan", issue_key: null })
+        : response({ comment: commentAt(NAMED_COMMENT, { artifact_id: "doc-1" }), replies: [] });
+    });
+
+    const result = await sessionCall(
+      "dispatch_read",
+      { comment: NAMED_COMMENT },
+      dispatch.fetchImpl
+    );
+
+    expect(result.details).toEqual({ comment: NAMED_COMMENT, project: "DSP" });
+    expect(
+      dispatch.calls.some(({ path }) =>
+        decodeURIComponent(path).includes(`dispatch://DSP/artifact/plan/comment/${NAMED_COMMENT}`)
+      )
+    ).toBe(true);
+  });
+
   test("dispatch read --comment of an id no comment has says so", async () => {
     const dispatch = recordingDispatch(() =>
       response({ code: "NOT_FOUND", error: "comment not found" }, 404)

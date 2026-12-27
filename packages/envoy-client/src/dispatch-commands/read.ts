@@ -139,16 +139,28 @@ export async function readCommand(
       .catch((error: unknown) => {
         throw refuseMissingPost(error, { kind: "comment", id });
       });
-    const issueKey = thread.comment.issue_key;
+    const { issue_key: issueKey, artifact_id: documentId } = thread.comment;
+    const document =
+      issueKey !== null || documentId === null
+        ? undefined
+        : await client.getArtifact(documentId, cut);
+    const ownerRef =
+      issueKey !== null
+        ? dispatchIssueRef(issueKey)
+        : document && dispatchDocumentRef(document.project, document.slug);
     const [pictures, graph] = await Promise.all([
       picturesOf(datedBodies([thread.comment, ...(thread.replies ?? [])])),
-      issueKey === null
+      ownerRef === undefined
         ? []
-        : graphSections(client, dispatchChildRef(dispatchIssueRef(issueKey), "comment", id), cut),
+        : graphSections(client, dispatchChildRef(ownerRef, "comment", id), cut),
     ]);
     return {
       text: commentSummary(thread, [...pictures.lines, ...graph], cut?.asOf),
-      details: { comment: id, ...(issueKey === null ? {} : { issue: issueKey }) },
+      details: {
+        comment: id,
+        ...(issueKey === null ? {} : { issue: issueKey }),
+        ...(document === undefined ? {} : { project: document.project }),
+      },
       ...showImages(pictures),
     };
   }

@@ -445,19 +445,24 @@ function mentionProblem(mentions: unknown): string | undefined {
   return deliveryCount > MAX_COMMENT_MENTIONS ? COMMENT_MENTION_LIMIT_RULE : undefined;
 }
 
+/** Whether a `dispatch_comment` call names its place by `reply_to` alone, so the comment is posted
+ *  in that comment's own conversation. */
+export function isBareCommentReply(input: Readonly<Record<string, unknown>>): boolean {
+  return (
+    typeof input["reply_to"] === "string" &&
+    COMMENT_BARE_REPLY_EXCLUDES.every((name) => input[name] === undefined)
+  );
+}
+
 function commentProblem(value: unknown): string | undefined {
   const input = value as Readonly<Record<string, unknown>> & {
-    readonly reply_to?: unknown;
     readonly turn?: unknown;
     readonly reply_to_ask?: unknown;
     readonly mentions?: unknown;
   };
   const mention = mentionProblem(input.mentions);
-  const bareReply =
-    typeof input.reply_to === "string" &&
-    COMMENT_BARE_REPLY_EXCLUDES.every((name) => input[name] === undefined);
   return brokenParts([
-    [bareReply || commentOwner.check(value), COMMENT_OWNER_RULE],
+    [isBareCommentReply(input) || commentOwner.check(value), COMMENT_OWNER_RULE],
     [input.turn === undefined || typeof input.reply_to_ask === "string", COMMENT_TURN_RULE],
     [mention === undefined, mention ?? ""],
   ]);
