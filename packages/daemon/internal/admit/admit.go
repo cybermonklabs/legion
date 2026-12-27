@@ -1148,7 +1148,8 @@ func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summa
 }
 
 func waitsAsStarted(stored record.Issue, observation intake.DispatchIssue) bool {
-	return stored.Status == "todo" && claim.IsTreeRoot(stored.Key, stored.Tree) && observation.StartedRoot()
+	return stored.Status == "todo" && record.ActiveStatus(stored.DispatchStatus) && claim.IsTreeRoot(stored.Key, stored.Tree) &&
+		observation.StartedRoot()
 }
 
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {

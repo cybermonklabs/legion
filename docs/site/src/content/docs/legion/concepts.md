@@ -388,9 +388,10 @@ of the tree's root.
 Legion works only the issues handed to it with the Dispatch label **`legion`** (in any case), so it
 can share a Dispatch project with people and other agents. A root issue is admitted when it carries
 the label, Dispatch reports it eligible, it is in `todo`, and a slot is free; its admission moves it
-to `in_progress` before its first turn. A labelled root that a person already started, in
-`in_progress`, `testing`, `needs_review` or `retro`, which the daemon does not run, waits in the same
-line and takes its slot without a status write. A slot is one issue the daemon has started, a root or a
+to `in_progress` before its first turn. A labelled root that a person started before Legion queued
+it, in `in_progress`, `testing`, `needs_review` or `retro`, waits in the same line and takes its slot
+without a status write. A root already waiting in the line that a person or an outside session moves
+to one of those statuses leaves the workflow: Legion runs nothing another owner took. A slot is one issue the daemon has started, a root or a
 child, so a tree of four started issues holds four of them. The number of slots is `admission_cap`
 in the daemon's configuration, four by default; an issue that finds no free slot waits in line, and
 a labelled root takes its place in that line by its delivery rank, Dispatch's one board order
@@ -473,8 +474,9 @@ the board, then its creation time, then its key, and no priority orders it.
 An unfinished start prerequisite takes the rank of each issue it blocks, through every unfinished
 `blocked_by` link of a chain, in any project.
 Dispatch publishes the order with a new revision whenever a write changes it (`rank_order` on
-`project.updated`), and the daemon reads it again at boot, after a gap in its event stream, and
-after it gives up a `project.updated` (`GET /api/v2/projects/{key}/rank-order`); it asks for no
+`project.updated`), and the daemon reads it again at boot, after a gap in its event stream, after
+it gives up a `project.updated`, and when Dispatch no longer stores the `project.updated` it was
+sent (`GET /api/v2/projects/{key}/rank-order`); it asks for no
 decision and re-reads nothing on a timer. It takes only an order newer than the one it holds, so an
 event delivered again or a read that races an event cannot set an older order back.
 The whole line, the issues whose work came back and the new starts alike, stands in Dispatch's
