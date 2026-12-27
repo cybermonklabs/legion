@@ -1430,9 +1430,15 @@ _SELECTED_QUESTION_FEEDBACK_PARTS = 12
             "release-comparison",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + ["cc", "tar"],
+        tools = _HOST_BROWSER_TOOLS + [
+            "cc",
+            "tar",
+        ],
     )
-    for part in range(1, _SELECTED_QUESTION_FEEDBACK_PARTS + 1)
+    for part in range(
+        1,
+        _SELECTED_QUESTION_FEEDBACK_PARTS + 1,
+    )
 ]
 
 bun_script_test(
