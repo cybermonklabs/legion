@@ -1,0 +1,3 @@
+kind: Changed
+body: 'Operators supply listener pins, including the envoy-infra plugin pin (envoyInfra), with --listener-pins and the session image pin with --session-pin. The legacy subject gate and purge command take the Kubernetes listener target from the operator. Purge requires a reading for that target.'
+time: 2026-12-26T23:49:43Z

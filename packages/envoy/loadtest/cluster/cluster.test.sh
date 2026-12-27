@@ -165,7 +165,7 @@ cleanup() {
     deadline=$((10#$now + cleanup_term_seconds * 1000000))
     until part_processes_gone "$action" >/dev/null; do
       now=${EPOCHREALTIME/[.,]/}
-      if ((10#$now >= deadline)); then action=kill; fi
+      if ((10#$now >= deadline)); then action='kill'; fi
       "$real_sleep" 0.1 || true
     done
   fi
@@ -603,13 +603,30 @@ esac
 exit 0
 EOF
 
+export LOADTEST_PRODUCTION_READER="$bin/read-production"
+cat >"$LOADTEST_PRODUCTION_READER" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+[[ $1 == example/deploy && $2 == "$(printf '%040d' 7)" && $3 == prod ]] || exit 84
+extra=''
+case ${BAD_PRODUCTION:-} in
+  failed) exit 1 ;;
+  repository) set -- other/deployment "$2" ;;
+  revision) set -- "$1" "$(printf '%040d' 8)" ;;
+  duplicate-revision) extra='"revision":"stale",' ;;
+  duplicate-major) extra='"pgMajor":16,' ;;
+  duplicate-image) extra='"listener\u0049mage":"example.invalid/other:old",' ;;
+esac
+image=$(printf 'example.invalid/bus@sha256:%064d' 1)
+[[ ${BAD_PRODUCTION:-} != image ]] || image=''
+printf '{%s"repository":"%s","revision":"%s","pgMajor":%s,"listenerImage":"%s"}\n' "$extra" "$1" "$2" "${FAKE_PG_MAJOR:-18}" "$image"
+EOF
+
 cat >"$bin/gh" <<'EOF'
 #!/usr/bin/env bash
-# The fake gh: the production repository's two files.
 printf '%s\n' "$*" >>"$FAKE_DIR/gh.log"
 case $* in
-  *contents/dispatch/main.go*) printf 'const (\n\tdatabaseVersion = "POSTGRES_18"\n)\n' ;;
-  *contents/dispatch/Pulumi.prod.yaml*) printf 'config:\n  example:listenerImage: ghcr.io/cybermonklabs/legion/envoy@sha256:%064d\n' 1 ;;
+  'api repos/example/deploy/commits/main --jq .sha') printf '%040d\n' 7 ;;
   *)
     echo "fake gh: unexpected call: $*" >&2
     exit 1
@@ -1329,6 +1346,21 @@ all_gone() {
 
 part_refusals() {
 reset_fake
+for bad in '' read-production "$tmp/missing"; do
+  LOADTEST_PRODUCTION_READER=$bad run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+  ((RC != 0)) || fail "accepted untrusted production reader '$bad'"
+  grep -q LOADTEST_PRODUCTION_READER "$tmp/out" || fail "did not diagnose an untrusted reader"
+done
+for bad in failed repository revision image duplicate-revision duplicate-major duplicate-image; do
+  BAD_PRODUCTION=$bad run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+  ((RC != 0)) || fail "accepted bad production settings: $bad"
+  grep -q 'production settings' "$tmp/out" || fail "did not diagnose bad production settings: $bad"
+done
+FAKE_PG_MAJOR=16 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC != 0)) || fail "accepted the wrong database major"
+grep -q "differs from production's Postgres 16" "$tmp/out" || fail "did not diagnose the database major"
+[[ ! -s $fake/kubectl.log ]] || fail "a production settings refusal reached the cluster"
+reset_fake
 FAKE_BT_NO_PERSON=1 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --browsertype-commit "$commit_bt"
 ((RC != 0)) || fail "up accepted a browsertype with no -person"
 grep -qF -- "has no -person flag" "$tmp/out" || fail "up's refusal of a browsertype without -person does not say so: $(tail -3 "$tmp/out")"
@@ -1364,6 +1396,8 @@ applied=$(cat "$fake/applied.yaml" "$fake/created.yaml") || fail "up produced no
 candidate_digest=$(printf '%s' "https://ghcr.io/v2/cybermonklabs/legion/envoy/manifests/test-$commit_ok" | sha256sum | cut -c1-64)
 grep -qF -- "ghcr.io/cybermonklabs/legion/envoy@sha256:$candidate_digest" "$fake/applied.yaml" ||
   fail "up did not use the branch candidate's digest when the production tag was absent"
+grep -qF -- "example.invalid/bus@sha256:$(printf '%064d' 1)" "$fake/applied.yaml" ||
+  fail "up did not apply the listener selected by the production reader"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
 [ "$(jq -r '.data."holder-pod"' "$fake/lock.json")" = test-worker-0 ] || fail "the lock does not name this pod"

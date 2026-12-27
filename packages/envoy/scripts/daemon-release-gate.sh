@@ -3,8 +3,10 @@ set -euo pipefail
 
 usage() {
   [ -z "${1:-}" ] || echo "daemon-release-gate.sh: $1" >&2
-  echo "usage: daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha> | --listeners | --clients [--dotfiles <dir>]] <commit>" >&2
-  echo "  <owner/repo> is the deployment repository for the listener and session stack pins" >&2
+  echo "usage: daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha> | --listeners --listener-pins <pins> | --clients --session-pin <file> [--dotfiles <dir>]] <commit>" >&2
+  echo "  <owner/repo> is the deployment repository for the listener and session pins" >&2
+  echo "  <pins> is the operator's JSON list of the deployment's listener pins, which --listeners reads: each pin's name, file and fully qualified setting, the program that may declare a VM hub, and the name and Pulumi project file of the envoy-infra plugin pin (envoyInfra)" >&2
+  echo "  --session-pin names the JSON file with the deployment repository and the sessions image pin for --clients" >&2
   echo "  DAEMON_RELEASE_GATE_PROJECTS names the deployment's JSON project manifest, required for daemon and client checks" >&2
   echo "  DAEMON_RELEASE_GATE_PROJECTS_RENDERER names the trusted deployment executable that renders the same production revision" >&2
   echo "  --deployment-ref selects a candidate deployment commit for daemon checks; the default is the deployment's default branch" >&2
@@ -22,7 +24,11 @@ projects_renderer=${DAEMON_RELEASE_GATE_PROJECTS_RENDERER:-}
 dotfiles=${HOME:+${HOME}/.dotfiles}
 dotfiles_given=0
 listeners=0
+listener_pins=""
+listener_pins_given=0
 clients=0
+session_pin=""
+session_pin_given=0
 
 renderer_path_valid() {
   [[ $projects_renderer = /* ]] && [ -f "$projects_renderer" ] && [ -x "$projects_renderer" ]
@@ -34,6 +40,10 @@ while [ "$#" -gt 1 ]; do
     --clients) clients=1; shift ;;
     --deployment) deployment=$2; shift 2 ;;
     --deployment=*) deployment=${1#--deployment=}; shift ;;
+    --listener-pins) listener_pins=$2; listener_pins_given=1; shift 2 ;;
+    --listener-pins=*) listener_pins=${1#--listener-pins=}; listener_pins_given=1; shift ;;
+    --session-pin) session_pin=$2; session_pin_given=1; shift 2 ;;
+    --session-pin=*) session_pin=${1#--session-pin=}; session_pin_given=1; shift ;;
     --deployment-ref) deployment_ref=$2; deployment_ref_given=1; shift 2 ;;
     --deployment-ref=*) deployment_ref=${1#--deployment-ref=}; deployment_ref_given=1; shift ;;
     --dotfiles) dotfiles=$2; dotfiles_given=1; shift 2 ;;
@@ -47,6 +57,10 @@ done
 [[ $deployment =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || usage "--deployment ${deployment} is not <owner>/<repo>"
 [ "$listeners$clients" != 11 ] || usage "--listeners and --clients read different readers; give one"
 [ "$dotfiles_given" = 0 ] || [ "$clients" = 1 ] || usage "--dotfiles is read only by --clients"
+[ "$listener_pins_given" = 0 ] || [ "$listeners" = 1 ] || usage "--listener-pins is read only by --listeners"
+[ "$session_pin_given" = 0 ] || [ "$clients" = 1 ] || usage "--session-pin is read only by --clients"
+[ "$listeners" = 0 ] || [ -n "$listener_pins" ] || usage "--listeners needs --listener-pins <pins>: the deployment's listener pins, which the gate does not guess"
+[ "$clients" = 0 ] || [ -n "$session_pin" ] || usage "--clients needs --session-pin <file> for the session image"
 [ "$listeners" = 0 ] || mode=listeners
 [ "$clients" = 0 ] || mode=clients
 if [ "$deployment_ref_given" = 1 ]; then
@@ -55,7 +69,7 @@ if [ "$deployment_ref_given" = 1 ]; then
 fi
 [ "$mode" = listeners ] || [ -n "$projects_manifest" ] || usage "DAEMON_RELEASE_GATE_PROJECTS is required: name the deployment's project manifest"
 [ "$mode" = listeners ] || renderer_path_valid || usage "DAEMON_RELEASE_GATE_PROJECTS_RENDERER must name an absolute executable path"
-readonly commit=$1 deployment deployment_ref dotfiles mode projects_manifest projects_renderer
+readonly commit=$1 deployment deployment_ref dotfiles mode listener_pins session_pin projects_manifest projects_renderer
 readonly legion_source="https://github.com/cybermonklabs/legion"
 readonly image_reference='^[A-Za-z0-9][A-Za-z0-9._/:@+-]*$'
 
@@ -375,50 +389,6 @@ fetch() {
   fi
 }
 
-stack_file() {
-  if ! fetch "$1" "$work/stack.yaml"; then
-    printf 'UNKNOWN: %s\n' "$fetch_error"
-    return 1
-  fi
-}
-
-project_of() {
-  project=""
-  project_error=""
-  if ! fetch "$1/Pulumi.yaml" "$work/project.yaml"; then
-    project_error=$fetch_error
-    return 1
-  fi
-  if ! gate_python "$work/python.out" "$work/project.yaml" <<'PY'; then
-import json
-import re
-import sys
-
-import yaml
-
-try:
-    with open(sys.argv[1], encoding="utf-8") as handle:
-        document = yaml.safe_load(handle)
-except UnicodeDecodeError:
-    sys.exit("it is not UTF-8 text")
-except yaml.YAMLError as error:
-    sys.exit(f"it is not YAML: {str(error).splitlines()[0]}")
-name = document.get("name") if isinstance(document, dict) else None
-if isinstance(name, str) and name.strip():
-    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", name.strip()):
-        sys.exit(f"its name {json.dumps(name.strip())} is no Pulumi project name")
-    print(name.strip())
-PY
-    project_error="cannot read ${deployment} $1/Pulumi.yaml: $(first_line "$work/err")"
-    return 1
-  fi
-  project=$(<"$work/python.out")
-  if [ -z "$project" ]; then
-    project_error="${deployment} $1/Pulumi.yaml declares no project name, so no key of $1/Pulumi.prod.yaml is known to be its own"
-    return 1
-  fi
-}
-
 entries_state=unread
 entries_error=""
 
@@ -595,15 +565,26 @@ for key, entry in projects.items():
 PY
 }
 
-config_value() {
-  gate_python "$1" "$work/stack.yaml" "${@:2}" <<'PY'
+read_image_setting() {
+  gate_python "$work/python.out" "$work/stack.yaml" "$1" "$image_reference" <<'PY'
+import re
 import sys
 
 import yaml
 
+
+class StackLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep=deep)
+        if len(mapping) != len(node.value):
+            raise yaml.YAMLError("duplicate mapping key")
+        return mapping
+
+
+path, setting, image_reference = sys.argv[1:]
 try:
-    with open(sys.argv[1], encoding="utf-8") as handle:
-        document = yaml.safe_load(handle) or {}
+    with open(path, encoding="utf-8") as handle:
+        document = yaml.load(handle, Loader=StackLoader)
 except UnicodeDecodeError:
     sys.exit("it is not UTF-8 text")
 except yaml.YAMLError as error:
@@ -613,10 +594,11 @@ if not isinstance(document, dict):
 config = document.get("config") or {}
 if not isinstance(config, dict):
     sys.exit("its config is not a mapping")
-for key in sys.argv[2:]:
-    if config.get(key):
-        print(config[key])
-        break
+if setting in config:
+    value = config[setting]
+    if not isinstance(value, str) or not re.fullmatch(image_reference, value):
+        sys.exit(f"{setting} is not an image reference")
+    print(value)
 PY
 }
 
@@ -799,46 +781,153 @@ compare_revision() {
   esac
 }
 
-stack_pin() {
-  local key=$1 stack=$2 setting=$3
+read_image_pins() {
+  gate_python "$work/image-pins" "$1" "$deployment" "$mode" <<'PY'
+import json
+import re
+import sys
+
+NAME = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?")
+SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+SETTING = re.compile(r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+")
+
+
+def object_pairs(pairs):
+    found = {}
+    for key, value in pairs:
+        if key in found:
+            raise ValueError(f"it holds the field {json.dumps(key)} twice")
+        found[key] = value
+    return found
+
+
+def reject_constant(value):
+    raise ValueError(f"it holds {value}, which is no JSON value")
+
+
+def fields(where, value, required, optional=()):
+    if not isinstance(value, dict):
+        sys.exit(f"{where} is not an object")
+    for field in value:
+        if field not in required and field not in optional:
+            sys.exit(f"{where} holds the field {json.dumps(field)}, which the gate does not read")
+    for field in required:
+        if field not in value:
+            sys.exit(f"{where} has no {field}")
+
+
+def repository_path(where, field, value, kind):
+    if not (isinstance(value, str) and all(SEGMENT.fullmatch(part) and part not in (".", "..") for part in value.split("/"))):
+        sys.exit(f"{where}'s {field} {json.dumps(value)} is no {kind} of the repository: segments of letters, digits, '.', '_' and '-', with no leading '/' and no '.' or '..' segment")
+    return value
+
+
+def pin_name(where, name):
+    if not (isinstance(name, str) and NAME.fullmatch(name)):
+        sys.exit(f"{where}'s name {json.dumps(name)} is no pin name: lower-case letters, digits and inner hyphens")
+    return name
+
+
+def pin(where, value):
+    fields(where, value, ("name", "path", "setting"))
+    name, setting = pin_name(where, value["name"]), value["setting"]
+    path = repository_path(where, "path", value["path"], "file")
+    if not (isinstance(setting, str) and SETTING.fullmatch(setting)):
+        sys.exit(f"{where}'s setting {json.dumps(setting)} is no fully qualified setting (<namespace>:<key>)")
+    return [name, path, setting]
+
+
+manifest, deployment, mode = sys.argv[1:4]
+try:
+    with open(manifest, "rb") as handle:
+        text = handle.read().decode("utf-8")
+except OSError as error:
+    sys.exit(f"it cannot be read: {error.strerror}")
+except UnicodeDecodeError:
+    sys.exit("it is not UTF-8 text")
+try:
+    document = json.loads(text, object_pairs_hook=object_pairs, parse_constant=reject_constant)
+except json.JSONDecodeError as error:
+    sys.exit(f"it is not JSON: {error}")
+except ValueError as error:
+    sys.exit(str(error))
+if mode == "clients":
+    fields("it", document, ("repository", "sessions"))
+else:
+    fields("it", document, ("repository", "listeners", "envoyInfra"), ("vmHub",))
+repository = document["repository"]
+if not (isinstance(repository, str) and repository.lower() == deployment.lower()):
+    sys.exit(f"its repository {json.dumps(repository)} is not the deployment {deployment}")
+if mode == "clients":
+    print("\t".join(["SESSION", *pin("its sessions pin", document["sessions"])]))
+    sys.exit(0)
+listeners = document["listeners"]
+if not (isinstance(listeners, list) and listeners):
+    sys.exit("its listeners is no list of one pin or more, and a gate that reads no pin reads nothing")
+rows = []
+if "vmHub" in document:
+    hub = document["vmHub"]
+    fields("its vmHub", hub, ("program", "listener"))
+    program = repository_path("its vmHub", "program", hub["program"], "directory")
+    rows.append(["HUB", *pin("its vmHub's listener", hub["listener"]), program])
+for index, entry in enumerate(listeners, start=1):
+    rows.append(["LISTENER", *pin(f"its listener {index}", entry)])
+plugin = document["envoyInfra"]
+fields("its envoyInfra", plugin, ("name", "path"))
+rows.append(["ENVOY_INFRA", pin_name("its envoyInfra", plugin["name"]),
+             repository_path("its envoyInfra", "path", plugin["path"], "file")])
+names = [row[1] for row in rows]
+for name in names:
+    if names.count(name) > 1:
+        sys.exit(f"it names the pin {name} more than once")
+for row in rows:
+    print("\t".join(row))
+PY
+}
+
+image_pin() {
+  local name=$1 path=$2 setting=$3
   pin=""
-  if ! project_of "$stack"; then
-    printf 'UNKNOWN: %s: %s\n' "$key" "$project_error"
+  if ! fetch "$path" "$work/stack.yaml"; then
+    printf 'UNKNOWN: %s: %s\n' "$name" "$fetch_error"
     unknown=$((unknown + 1))
     return 1
   fi
-  setting="${project}:${setting}"
-  if ! stack_file "$stack/Pulumi.prod.yaml"; then
-    unknown=$((unknown + 1))
-    return 1
-  fi
-  if ! config_value "$work/python.out" "$setting"; then
-    printf 'UNKNOWN: %s: cannot read %s/Pulumi.prod.yaml: %s\n' "$key" "$stack" "$(first_line "$work/err")"
+  if ! read_image_setting "$setting"; then
+    printf 'UNKNOWN: %s: cannot read %s at %s: %s\n' "$name" "$path" "$deployment_head" "$(first_line "$work/err")"
     unknown=$((unknown + 1))
     return 1
   fi
   pin=$(<"$work/python.out")
   if [ -z "$pin" ]; then
-    printf 'UNKNOWN: %s: %s/Pulumi.prod.yaml sets no %s\n' "$key" "$stack" "$setting"
-    unknown=$((unknown + 1))
-    return 1
-  fi
-  if ! [[ $pin =~ $image_reference ]]; then
-    printf 'UNKNOWN: %s: %s/Pulumi.prod.yaml sets %s to %s, which is no image reference\n' "$key" "$stack" "$setting" "$(printable "$pin")"
+    printf 'UNKNOWN: %s: %s at %s sets no %s\n' "$name" "$path" "$deployment_head" "$setting"
     unknown=$((unknown + 1))
     return 1
   fi
 }
 
 listener() {
-  if stack_pin "$@"; then
+  if image_pin "$@"; then
     judge "$1" "$pin"
   fi
 }
 
+vm_listener() {
+  local name=$1 path=$2 setting=$3 program=$4
+  if ! vm_hub "$name" "$program"; then
+    unknown=$((unknown + 1))
+  elif [ "$hub" = yes ]; then
+    printf 'VM HUB: %s at %s %s\n' "$hub_use" "$deployment_head" "$hub_how"
+    listener "$name" "$path" "$setting"
+  else
+    printf 'NO VM HUB: %s/ at %s declares no gcp:NatsHub\n' "$program" "$deployment_head"
+  fi
+}
+
 envoy_infra() {
-  if ! fetch "$1/Pulumi.yaml" "$work/project.yaml"; then
-    printf 'UNKNOWN: envoy-infra: %s\n' "$fetch_error"
+  local name=$1 path=$2
+  if ! fetch "$path" "$work/project.yaml"; then
+    printf 'UNKNOWN: %s: %s\n' "$name" "$fetch_error"
     unknown=$((unknown + 1))
     return
   fi
@@ -847,9 +936,18 @@ import sys
 
 import yaml
 
+
+class ProjectLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep=deep)
+        if len(mapping) != len(node.value):
+            raise yaml.YAMLError("duplicate mapping key")
+        return mapping
+
+
 try:
     with open(sys.argv[1], encoding="utf-8") as handle:
-        document = yaml.safe_load(handle)
+        document = yaml.load(handle, Loader=ProjectLoader)
 except UnicodeDecodeError:
     sys.exit("it is not UTF-8 text")
 except yaml.YAMLError as error:
@@ -862,16 +960,41 @@ if not isinstance(pin, str) or not pin.startswith("envoy-infra@"):
     sys.exit(f"its envoy-infra package is {pin!r}, not envoy-infra@<version>")
 print(pin.removeprefix("envoy-infra@"))
 PY
-    printf 'UNKNOWN: envoy-infra: cannot read %s %s/Pulumi.yaml: %s\n' "$deployment" "$1" "$(first_line "$work/err")"
+    printf 'UNKNOWN: %s: cannot read %s at %s: %s\n' "$name" "$path" "$deployment_head" "$(first_line "$work/err")"
     unknown=$((unknown + 1))
     return
   fi
   if [ ! -s "$work/python.out" ]; then
-    printf 'UNKNOWN: envoy-infra: %s %s/Pulumi.yaml pins no envoy-infra plugin (packages: envoy-infra: envoy-infra@<version>)\n' "$deployment" "$1"
+    printf 'UNKNOWN: %s: %s at %s pins no envoy-infra plugin (packages: envoy-infra: envoy-infra@<version>)\n' "$name" "$path" "$deployment_head"
     unknown=$((unknown + 1))
     return
   fi
-  judge_release envoy-infra envoy-infra "$(<"$work/python.out")"
+  judge_release "$name" envoy-infra "$(<"$work/python.out")"
+}
+
+load_image_pins() {
+  local label=$1 manifest=$2 name
+  if ! read_image_pins "$manifest"; then
+    printf 'UNKNOWN: %s %s: %s\n' "$label" "$(printable "$manifest")" "$(first_line "$work/err")"
+    return 1
+  fi
+  if ! resolve_deployment_head; then
+    while IFS=$'\t' read -r _ name _; do
+      printf 'UNKNOWN: %s: %s\n' "$name" "$deployment_error"
+    done <"$work/image-pins"
+    return 1
+  fi
+}
+
+listener_census() {
+  local kind name path setting program
+  while IFS=$'\t' read -r kind name path setting program; do
+    case "$kind" in
+      HUB) vm_listener "$name" "$path" "$setting" "$program" ;;
+      ENVOY_INFRA) envoy_infra "$name" "$path" ;;
+      *) listener "$name" "$path" "$setting" ;;
+    esac
+  done <"$work/image-pins"
 }
 
 gate_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
@@ -885,21 +1008,17 @@ source "${gate_lib}/daemon-release-gate-read-developer-box.sh"
 
 gate_reader_start || :
 
+case "$mode" in
+  listeners) load_image_pins "listener pins" "$listener_pins" || { echo UNKNOWN; exit 3; } ;;
+  clients) load_image_pins "session pin" "$session_pin" || { echo UNKNOWN; exit 3; } ;;
+esac
+
 if [ "$mode" = listeners ]; then
-  if ! vm_hub; then
-    unknown=$((unknown + 1))
-  elif [ "$hub" = yes ]; then
-    deployment_head=$hub_head
-    printf 'VM HUB: %s at %s %s\n' "$hub_use" "$hub_head" "$hub_how"
-    listener envoy envoy listenerImage
-  else
-    deployment_head=$hub_head
-    printf 'NO VM HUB: envoy/ at %s declares no gcp:NatsHub\n' "$hub_head"
+  listener_census
+  if [ "$compared" -eq 0 ] && [ "$unknown" -eq 0 ]; then
+    echo "UNKNOWN: the listener pins name no pin this gate read, so no pin was compared"
+    unknown=1
   fi
-  listener envoy-cluster envoy-cluster envoyImage
-  listener dispatch dispatch listenerImage
-  listener dispatch-server dispatch envoyImage
-  envoy_infra envoy-cluster
 else
   load_entries
   if [ "$entries_state" = failed ]; then

@@ -86,8 +86,9 @@ Check with `kubectl auth can-i create pods --subresource=portforward -n "$PREVIE
   | `build`, `serve`, `finish` | `PREVIEW_NAMESPACE` selects the Job namespace on the manager and workers. |
   | `build`, `serve` | `PREVIEW_MANAGED_BY` is the expected `spec.managedBy` from admission. `PREVIEW_OWNER` and `PREVIEW_PROJECT` supply the `owner` and `project` label values. |
   | `build`, `serve` | `PREVIEW_SESSION_LABEL`, `PREVIEW_SESSION_TITLE_ANNOTATION`, `PREVIEW_COMMIT_ANNOTATION`, `PREVIEW_KIND_LABEL` and `PREVIEW_SIZE_ANNOTATION` are Kubernetes metadata keys. |
-  | `build` | `PREVIEW_BUILD_JOB_PREFIX` supplies `metadata.generateName` for build Jobs. |
-  | `serve` | `PREVIEW_SERVE_JOB_PREFIX` supplies `metadata.generateName` for serving Jobs. `PREVIEW_TAILSCALE_TAG` is the Tailscale tag to advertise, such as `tag:example-preview`. |
+  | `build`, `serve` | `PREVIEW_COMPUTE_LABEL` is the node selector key and `PREVIEW_STORAGE_CLASS` is the work volume's storage class for both Jobs. |
+  | `build` | `PREVIEW_BUILD_JOB_PREFIX` supplies `metadata.generateName` for build Jobs. `PREVIEW_BUILD_CLASS` is the node selector value and `PREVIEW_BUILD_RUNTIME` is the build sandbox's runtime class. |
+  | `serve` | `PREVIEW_SERVE_JOB_PREFIX` supplies `metadata.generateName` for serving Jobs. `PREVIEW_TAILSCALE_TAG` is the Tailscale tag to advertise, such as `tag:example-preview`. `PREVIEW_SERVE_CLASS` is the node selector value. |
   | `finish` | `PREVIEW_FINISH_JOB_PREFIX` is the literal prefix that eligible Job names must match. |
 
 - `PREVIEW_BUCKET` for `build` and `serve`, set to the same Google Cloud Storage bucket name.
@@ -116,6 +117,11 @@ Replace the example values with the values from the installation.
 Build a commit that includes these preview scripts, since the build runs the selected commit's `build.sh` and the serving Job uses the scripts from that archive.
 
 ```bash
+export PREVIEW_COMPUTE_LABEL=scheduling.example/class
+export PREVIEW_STORAGE_CLASS=example-work
+export PREVIEW_BUILD_CLASS=example-build
+export PREVIEW_SERVE_CLASS=example-serve
+export PREVIEW_BUILD_RUNTIME=example-sandbox
 export PREVIEW_BUCKET=example-preview-bucket
 export PREVIEW_ARCHIVE_PREFIX=previews/dispatch
 export PREVIEW_SERVICE_ACCOUNT=example-preview-server

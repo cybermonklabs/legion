@@ -30,6 +30,27 @@ class ProjectsManifestTest(unittest.TestCase):
         self.manifest = self.scratch / "release projects.json"
         self.rendered = self.scratch / "trusted.json"
         self.calls = self.scratch / "requests"
+        self.session_pin = self.scratch / "session pin.json"
+        self.session_pin.write_text(json.dumps({
+            "repository": DEPLOYMENT,
+            "sessions": {"name": "sessions", "path": "sessions/Pulumi.prod.yaml", "setting": "example-sessions:image"},
+        }), encoding="utf-8")
+        self.listener_pins = self.scratch / "listener pins.json"
+        self.listener_pins.write_text(json.dumps({
+            "repository": DEPLOYMENT,
+            "listeners": [
+                {"name": "envoy-cluster", "path": "envoy-cluster/Pulumi.prod.yaml", "setting": "example-listeners:envoyImage"},
+                {"name": "dispatch", "path": "dispatch/Pulumi.prod.yaml", "setting": "example-dispatch:listenerImage"},
+                {"name": "dispatch-server", "path": "dispatch/Pulumi.prod.yaml", "setting": "example-dispatch:envoyImage"},
+            ],
+            "envoyInfra": {"name": "envoy-infra", "path": "envoy-cluster/Pulumi.yaml"},
+            "vmHub": {
+                "program": "envoy",
+                "listener": {"name": "envoy", "path": "envoy/Pulumi.prod.yaml", "setting": "example-envoy:listenerImage"},
+            },
+        }), encoding="utf-8")
+        self.clients = ("--clients", "--session-pin", str(self.session_pin))
+        self.listeners = ("--listeners", "--listener-pins", str(self.listener_pins))
         self.environment = {
             **os.environ,
             "HOME": str(self.scratch),
@@ -347,9 +368,14 @@ cat "$(dirname "$0")/trusted.json"
         self.listener_graph()
         self.environment.pop("DAEMON_RELEASE_GATE_PROJECTS")
         self.environment.pop("DAEMON_RELEASE_GATE_PROJECTS_RENDERER")
-        result = self.run_gate("--listeners")
+        result = self.run_gate(*self.listeners)
         self.verdict(result, 0, "GATE OPEN")
         self.assertIn("PASS: dispatch-server", result.stdout)
+        self.assertIn(
+            f"PASS: envoy-infra runs envoy-infra 3.0.0 from envoy-infra-v3.0.0 at {RELEASE_REVISION} (ahead of {COMMIT})",
+            result.stdout,
+        )
+        self.assertIn(f"contents/envoy-cluster/Pulumi.yaml?ref={DEPLOYMENT_HEAD}", self.calls.read_text(encoding="utf-8"))
 
     def test_listener_alias_requires_a_matching_render(self):
         self.listener_graph()
@@ -360,7 +386,7 @@ cat "$(dirname "$0")/trusted.json"
             "repositoryRenames": [{"from": "example-org/previous-source", "to": "cybermonklabs/legion"}],
         }, trusted=False)
         self.environment["GATE_TEST_SOURCE"] = "https://github.com/example-org/previous-source"
-        result = self.run_gate("--listeners")
+        result = self.run_gate(*self.listeners)
         self.verdict(result, 3, "UNKNOWN")
         self.assertIn("project EXAMPLE does not match the production render", result.stdout)
 
@@ -371,7 +397,7 @@ cat "$(dirname "$0")/trusted.json"
                 if config is not None:
                     project["daemonConfig"] = config
                 self.projects(project)
-                result = self.run_gate("--clients")
+                result = self.run_gate(*self.clients)
                 self.verdict(result, 3, "UNKNOWN")
                 self.assertIn("UNKNOWN: EXAMPLE daemonImage (the pi-envoy its daemon installs)", result.stdout)
                 self.assertIn("daemonConfig", result.stdout)
@@ -400,7 +426,7 @@ cat "$(dirname "$0")/trusted.json"
                     {"key": "OFF", "replicas": 0},
                     **snapshot,
                 )
-                result = self.run_gate("--clients")
+                result = self.run_gate(*self.clients)
                 self.verdict(result, 3, "UNKNOWN")
                 self.assertIn("project manifest", result.stdout)
                 self.assertNotIn("PASS: EXAMPLE", result.stdout)
@@ -412,9 +438,9 @@ cat "$(dirname "$0")/trusted.json"
 
     def test_clients_require_the_default_branch(self):
         self.projects({"key": "EXAMPLE", "image": IMAGE}, revision=CANDIDATE_HEAD)
-        result = self.run_gate("--clients", "--deployment-ref", CANDIDATE_HEAD)
+        result = self.run_gate(*self.clients, "--deployment-ref", CANDIDATE_HEAD)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn("--deployment-ref", result.stderr)
+        self.assertIn("--deployment-ref is for direct daemon checks", result.stderr)
         self.assertFalse(self.calls.exists())
 
     def test_clients_refuse_a_missing_or_mismatched_worker_pin(self):
@@ -426,7 +452,7 @@ cat "$(dirname "$0")/trusted.json"
                 if pin is not None:
                     project["image"] = pin
                 self.projects(project)
-                result = self.run_gate("--clients")
+                result = self.run_gate(*self.clients)
                 self.verdict(result, 3, "UNKNOWN")
                 self.assertIn("runtime.kubernetes.image", result.stdout)
 
@@ -438,7 +464,7 @@ cat "$(dirname "$0")/trusted.json"
         ):
             with self.subTest(config=config):
                 self.projects({"key": "EXAMPLE", "image": IMAGE, "daemonConfig": config})
-                result = self.run_gate("--clients")
+                result = self.run_gate(*self.clients)
                 self.verdict(result, 0, "GATE OPEN")
                 self.assertIn(f"PASS: EXAMPLE image (the pi-envoy its daemon installs) runs {expected}", result.stdout)
                 self.assertIn(

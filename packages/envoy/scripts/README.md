@@ -1472,13 +1472,12 @@ DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
   packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha>] <commit>
 DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
 DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
-  packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>
-packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --listeners <commit>
+  packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --clients --session-pin <file> [--dotfiles <dir>] <commit>
+packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --listeners --listener-pins <file> <commit>
 ```
 
-`--deployment` names the deployment repository for the listener and session stack pins on its default branch.
-The gate reads each stack's config keys under the name declared in its `Pulumi.yaml`.
-A missing or invalid project name prints `UNKNOWN`.
+`--deployment` names the deployment repository for the listener and session pins on its default branch.
+The listener and session inputs supply fully qualified settings directly.
 
 Produce the project manifest from the deployment's production stack.
 The gate requires its repository and revision to match the selected deployment and the default branch head it resolves from GitHub.
@@ -1529,61 +1528,68 @@ is refused by name and never compared. A revision label that is not a commit id,
 hex digits, prints `UNKNOWN` and is never compared: GitHub's compare resolves any ref, so a label
 naming a branch (`main`) would compare as wherever that branch points now.
 
-With `--listeners` it reads the listener pins the same way: envoy-cluster's `envoyImage`,
-dispatch's `listenerImage`, which that stack sets on its listener in place of `envoyImage`, the
-Dispatch server's (a dispatch stack that sets none reads `UNKNOWN`, since its deployment requires
-that key, deployment `dispatch/main.go`, and the listener runs no other image), and envoy's
-`listenerImage` when the deployment declares the VM hub, `gcp:NatsHub`, whose listener is that
-pin's only reader. It judges the Dispatch server's own `envoyImage` too, under the key
-`dispatch-server` and never in the listener's place: the server connects to the hub itself
-(`cmd/dispatch`: its intakes in `startup_delivery.go` and its agent conversation relay in
-`startup_message_bus.go`), and
-`legacy-subjects-gate.sh`'s fact (a3) maps each user of the hub that may publish a notification
-subject to one of these keys. The VM hub's removal deletes its pin with it, so the gate decides the
-hub from the deployment's program, never from the pin: it fetches the deployment repository as one archive at
-the head of its default branch and reads every Go file in it that is not a `_test.go`, outside
-comments and strings, a link at its target. GitHub makes the archive as `git archive` does, which
-leaves out each path a `.gitattributes` marks `export-ignore` and rewrites each it marks
-`export-subst`, so the gate also reads the commit's tree (`git/trees/<sha>?recursive=1`) and holds
-the archive to it: each Go and module file the tree holds must be in the archive, and each file it
-reads must be the tree's blob, by git's own hash of it. A use of `NewNatsHub` anywhere but as the
-name of the func that defines it, which Go declares only outside every brace, declares the hub, and
-so does the hub's type token, `envoy-infra:gcp:NatsHub`, written as one string, anywhere but inside
-the generated SDK's own `NewNatsHub` and as a `case` of its switch of the types it rebuilds: the
-gate prints `VM HUB: <file>:<line> at <sha> uses NewNatsHub` (or `registers
-envoy-infra:gcp:NatsHub`) and reads the pin, which, if absent, stays `UNKNOWN`. Used nowhere, every
-file read, it prints `NO VM HUB: envoy/ at <sha> declares no gcp:NatsHub` and reads no VM pin. A
-head, tree, archive or file it cannot read, a tree GitHub lists only in part, a file the archive
-leaves out or changed, a Go or module file that is a Git LFS pointer, a hard link, a link that
-leaves the repository, a submodule (a tree entry of type commit, or a `.gitmodules`), whose code
-GitHub's archive does not hold, a local `replace` or `use` of `envoy/go.mod` or a `go.work` that
-leaves it, and an `envoy/` with no Go file or no `go.mod` print `UNKNOWN`, so a missing pin never
-reads as a hub that is gone. A stack pin that is no plain image reference prints `UNKNOWN` and is
-never read.
+For `--listeners`, supply an inventory of every listener and server that publishes to the bus.
 
-`--listeners` also judges, under the key `envoy-infra`, the envoy-infra plugin
-`envoy-cluster/Pulumi.yaml` pins in its packages (`envoy-infra: envoy-infra@<version>`): the writer
-hold's operator runs that plugin's commands, and its held grant publishes the stream barriers, so
-(a3) maps the operator's entry to this key. The version is judged as a client's is, by the commit
-its release tag `envoy-infra-v<version>` names in cybermonklabs/legion, compared with `<commit>`;
-a `Pulumi.yaml` it cannot read, one that pins no envoy-infra plugin, a pin of another source and a
-version no release tag names print `UNKNOWN`.
+```json
+{
+  "repository": "example-org/deployment",
+  "listeners": [
+    {"name": "listener", "path": "stacks/listener/production.yaml", "setting": "example-listener:image"},
+    {"name": "server", "path": "stacks/server/production.yaml", "setting": "example-server:image"}
+  ],
+  "envoyInfra": {"name": "operator", "path": "stacks/listener/Pulumi.yaml"},
+  "vmHub": {
+    "program": "legacy/vm-hub",
+    "listener": {"name": "vm", "path": "legacy/vm-hub/production.yaml", "setting": "example-vm:image"}
+  }
+}
+```
+
+Use the same repository as `--deployment`, at least one entry in `listeners` and an `envoyInfra` pin.
+Each entry supplies a unique lower-case pin name, a repository-relative YAML file and a fully qualified key in its `config` mapping.
+Use distinct names when the listener and server publish separately.
+The gate resolves the deployment head once and reads each file at that commit.
+The gate rejects duplicate YAML keys and checks the decoded image reference before passing it to the shell.
+Unreadable files, missing keys, invalid image references and an empty census return `UNKNOWN`.
+
+Include `vmHub` when the deployment has a program that can declare a virtual-machine NATS hub.
+The gate checks the deployment's Go source for a `NewNatsHub` call or a resource registration for `envoy-infra:gcp:NatsHub`.
+It compares the archive with the complete Git tree at the same commit, including linked Go sources and module inputs.
+The program needs a `go.mod` in its own directory or a parent directory inside the repository.
+Local `replace` and `use` paths in the module and workspace files along that path must stay inside the repository.
+A declared hub requires its listener pin.
+The gate skips that pin only when it can read the source and find no hub declaration.
+An incomplete archive, unreadable source or module input, or declared hub without a readable pin returns `UNKNOWN`.
+
+`envoyInfra` supplies a unique lower-case pin name and the repository-relative Pulumi project file that pins the envoy-infra plugin in its packages (`envoy-infra: envoy-infra@<version>`).
+The writer hold's operator runs that plugin's commands, and its held grant publishes the stream barriers, so (a3) maps the operator's entry to this pin name.
+The gate reads the file at the deployment head and judges the version as a client's: by the commit its release tag `envoy-infra-v<version>` names in cybermonklabs/legion, compared with `<commit>`.
+An unreadable file, duplicate YAML keys, a file that pins no envoy-infra plugin, a pin of another source and a version no release tag names return `UNKNOWN`.
+
+For `--clients`, pass the session image pin in a separate JSON file with `--session-pin`.
+Use the same repository as `--deployment` and the same pin fields as a listener.
+
+```json
+{
+  "repository": "example/deployment",
+  "sessions": {"name": "sessions", "path": "custom/prod.yaml", "setting": "example:image"}
+}
+```
+
+The gate resolves the deployment head once and reads the session file at that commit.
+If it cannot read the file or the named image setting, it reports `UNKNOWN`.
 
 With `--clients` it reads the clients that deliver to a session, each of which must carry the
 client follow filter of `<commit>`, since an older one passes a frame in a form it does not match
 in silence:
 
-- In each `image` a running project names (each read once however many projects name it), and in
-  the agent-session image the deployment's `sessions/` stack pins (`sessions/Pulumi.prod.yaml`
-  `<project>:image`, `<project>` the name `sessions/Pulumi.yaml` declares; that image is built FROM
-  the worker image and links its `/opt/legion/pi-envoy`), the two clients the worker build puts at
-  `/opt/legion`: `/opt/legion/pi-envoy/package.json` and `/opt/legion/claude-envoy/package.json`
-  must both be there, each the package it should be, and the image is judged by the commit its
+- The gate checks each running project's `image` and the session image once per distinct pin.
+  Both `/opt/legion/pi-envoy/package.json` and `/opt/legion/claude-envoy/package.json`
+  must name the corresponding packages. The gate judges each image by the commit its
   build ran at, which `/opt/legion/bin/legion version` in the same image prints (`legion <version>
   commit <sha>`). A manifest's version names no build: claude-envoy's keeps its source's static
-  version, and pi-envoy's names a release only when a release build sets it. A `sessions/` stack
-  or pin the gate cannot read prints `UNKNOWN` by name. The gate reads pins, not running pods: a
-  session launched with an image of its own (a per-launch `--image`) runs clients outside them, and
+  version, and pi-envoy's names a release only when a release build sets it.
+  A session launched with an image of its own (a per-launch `--image`) runs clients outside these pins, and
   a pod keeps the image it started with until it is rolled or repinned, so right after a pin moves,
   `GATE OPEN` speaks for the pins while running sessions may still load the older pi-envoy.
 - For each running project's daemon, its `daemonImage`, else its `image`. No session loads the
@@ -1681,22 +1687,25 @@ packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record
 DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
 DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
 packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record second.json --since first.json [--listener <machine>=<url>]... [--bus-alias <nats-urls>]... \
-  --deployment <owner/repo> --new-form-commit <commit> --hub-statefulset <name> [--hub-server <name>]... \
-  --publisher <identity>=<pin key>... [--broker <namespace>/<deployment>]
+  --deployment <owner/repo> --new-form-commit <commit> --session-pin <file> --hub-statefulset <name> [--hub-server <name>]... \
+  --listener-pins <file> --publisher <identity>=<pin name>... [--broker <namespace>/<deployment>]
 # once the second reading prints (a1), (a2), (a3) and (b) true and (c) false:
 packages/envoy/scripts/legacy-subjects-purge.sh --context <kube-context> --reading second.json
 # then a new pair of readings, which opens only when (c) is true too
 ```
 
+Set `LEGACY_SUBJECTS_NAMESPACE` to the listener's Kubernetes namespace and `LEGACY_SUBJECTS_LISTENER_DEPLOYMENT` to its Deployment name before running either command.
+Take both readings and run any purge with the same target.
+The record stores the target.
+Take a new pair of readings if an existing record lacks it.
+
 A listener outside the cluster is read over `https`; `--insecure` takes an `http://` URL, whose
 answer anyone on the way could read or change. `--bus-alias <nats-urls>` names another `NATS_URLS`
 that reaches the same NATS servers as the listener Deployment's: a listener container that dials
-it is read as one of the bus's. When Service `envoy-hub`, which `envoy-listener` dials, selects a
-hub's pods in the cluster, the hub's own Service `envoy-nats` reaches the same servers, and the
-hub's session listener `envoy-nats-listener` dials that one, so a reading of such a cluster names
-it: `--bus-alias nats://envoy-nats.envoy.svc.cluster.local:4222`. Give the same `--bus-alias` at
-both readings: a listener the first reading read and the second skips prints `UNKNOWN`. Once the
-hub is not static, `--token-file <path>` names where the listener Deployment mounts its projected
+it is read as one of the bus's.
+Use the same `--bus-alias` values at both readings.
+A listener the first reading found and the second skips gives `UNKNOWN`.
+When the hub uses an auth callout, `--token-file <path>` names where the listener Deployment mounts its projected
 NATS token, which the Job then connects with in place of the seed, and `--inbox-prefix <prefix>`
 the inbox prefix the listener identity's grant subscribes, which every `nats` call of the Job then
 takes.
@@ -1710,7 +1719,7 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
 `unknown`, never `true`.
 
 - **(a1) The pins**, for the clients that start later. The gate runs `daemon-release-gate.sh
-  --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>` with the manifest and renderer
+  --deployment <owner/repo> --clients --session-pin <file> [--dotfiles <dir>] <commit>` with the manifest and renderer
   it inherits in `DAEMON_RELEASE_GATE_PROJECTS` and `DAEMON_RELEASE_GATE_PROJECTS_RENDERER`.
   The commit is `--new-form-commit`, the full commit from which every client writes only new-form names.
   The fact is true when the release gate prints `GATE OPEN` after reading at least one pin, false on any
@@ -1754,23 +1763,18 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   and a session's token; natscallout's
   `TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject` holds it to those kinds
   and to the grants the service answers (`dispatch`, `edge-listener`, `listener`, `operator`, whose
-  held grant publishes the stream barriers, and `webhook-listener` publish today). Nothing the gate
-  reads links a user to the stack that runs it, so the operator maps each
-  with `--publisher <identity>=<pin key>`, repeated for a user more than one process runs, to a key
-  of `daemon-release-gate.sh --listeners`, run beside the gate: `envoy` (the VM hub's listener),
-  `envoy-cluster`, `dispatch` (Dispatch's listener), `dispatch-server` or `envoy-infra`. The
-  operator's entry (`operator/<account>`) maps to `envoy-infra`, the plugin whose commands the hold
-  runs as the operator. An edge listener's entry
-  (`edge-listener/<machine id>`) maps to `envoy-cluster`: the deployment names the edge listener's
-  replicas as that stack's. No edge listener runs yet, so until that stack runs one on a pin
-  `--listeners` reads, the mapping is the operator's claim. It is true when every such user is
+  held grant publishes the stream barriers, and `webhook-listener` publish today).
+  Supply the listener inventory with `--listener-pins`.
+  Use `--publisher <identity>=<pin name>` for each matching hub user and repeat the flag for a user served by several readers.
+  Map the operator's entry (`operator/<account>`) to the name of the inventory's `envoyInfra` pin: the hold runs that plugin's commands as the operator.
+  The check is true when every such user is
   mapped and every key it maps to printed `PASS`; a key that printed `GATE SHUT` makes it false; a
   user no `--publisher` maps, a key with no `PASS`, a `--hub-server` (whose users cannot be read),
   an `auth.conf` of another shape, a callout with no `--broker`, whose Deployment cannot be read,
   is rolling out or sets the variable through `valueFrom`, or whose auth service admits an entry
   of a kind the list does not classify, and no such user at all make it unknown, never a pass. The
   record keeps each `--publisher` as given, with its key's verdict (`facts.publishers`). The
-  operator's account needs `get` of the ConfigMaps the StatefulSet mounts in `envoy` and, with
+  operator's account needs `get` of the ConfigMaps the StatefulSet mounts in `LEGACY_SUBJECTS_NAMESPACE` and, with
   `--broker`, of that Deployment in its namespace; a read it is refused is `UNKNOWN`, naming
   kubectl's answer, and the reading exits 3, the gate's `UNKNOWN`, never 2, which stays the usage
   error that reads nothing and writes no record. A user is judged by the pin it is mapped to, not
@@ -1878,14 +1882,10 @@ hub with a private project refuses every static client user). It publishes exact
 `$SYS.REQ.SERVER.PING.CONNZ`, `$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS`,
 `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`, `$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS` and
 `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, and subscribes `_INBOX_legacy_cutover.>` alone.
-Its Jobs run in `envoy` as the ServiceAccount `legacy-cutover`, mount its nkey seed through the
-SecretProviderClass `legacy-cutover-nats-seed` as the file `nats-seed`, and take the inbox prefix
-`_INBOX_legacy_cutover`. The deployment grants that ServiceAccount alone the read of the seed, and
-no developer box's own identity reads it, but any principal that may create pods in `envoy` can
-start one as that ServiceAccount with that class mounted, as these Jobs do, and read the seed:
-the gate's operator already holds that role. So while the deployment keeps the user, the boundary
-around its grant, the purge of `ENVOY_NOTIFICATIONS` among it, is who may create pods in `envoy`,
-the boundary the listener's own seed has.
+The Jobs use the `legacy-cutover` ServiceAccount in `LEGACY_SUBJECTS_NAMESPACE`.
+They mount its NKey seed as `nats-seed` through the `legacy-cutover-nats-seed` SecretProviderClass and use the inbox prefix `_INBOX_legacy_cutover`.
+Restrict who can create pods in that namespace.
+Anyone who can create a pod using that ServiceAccount and mount the class can read the seed and use the grant, including the purge of `ENVOY_NOTIFICATIONS`.
 
 ### legacy-subjects-purge.sh
 
@@ -1916,7 +1916,7 @@ What it reads, all of it read-only:
   `ENVOY_MACHINE_ID`. The listeners in the cluster are found by what they run, not by name: every
   container, in any namespace, of an image whose path ends `legion/envoy` that runs the image's own
   entrypoint (`envoy-listener`), on the bus the reading is about: the `NATS_URLS` of the
-  `envoy-listener` Deployment, or a `NATS_URLS` named with `--bus-alias`. A listener container on
+  configured listener Deployment, or a `NATS_URLS` named with `--bus-alias`. A listener container on
   another bus (a load-test stack's, on its own NATS) is named (`SKIP`), with its machine and its
   `NATS_URLS` (any user, password or token in it masked: `user:***@`, `***@`), and not read. Each
   is read from its pod's log: a listener logs the two metrics, as `/metrics` serves them, on a
@@ -1949,7 +1949,7 @@ What it reads, all of it read-only:
   machine is read trimmed of white space, as the listener reads it. A listener container that lists
   `ENVOY_MACHINE_ID` or `NATS_URLS` more than once prints `UNKNOWN`, naming every value: the
   kubelet takes the last entry of a name, and the gate would read the first.
-- **Over NATS**, from a one-off Job in namespace `envoy` that connects as the in-cluster listener
+- **Over NATS**, from a one-off Job in `LEGACY_SUBJECTS_NAMESPACE` that connects as the in-cluster listener
   does (`lib/legacy-subjects-gate-nats.sh`): who the server says the connection is
   (`$SYS.REQ.USER.INFO`, which the in-cluster listener's static grant refuses, so the gate then
   names the credential: the seed's nkey user, or the token's subject); the stream's info; every
@@ -2010,8 +2010,8 @@ readings is compared only while both readings show it is the one process. A judg
 on what it was given prints `UNKNOWN` and writes its record too.
 
 The Job takes the ServiceAccount, the NATS URL, and the NATS seed file (or, with `--token-file`,
-the projected token) and the volume holding it from the listener Deployment `envoy/envoy-listener`
-as deployed, runs the nats-box image the deployment pins for its own NATS Jobs as nobody (65534)
+the projected token) and the volume holding it from the configured listener Deployment,
+then runs the pinned nats-box image as nobody (65534)
 with every capability dropped, no Kubernetes API token mounted and a scratch directory in memory,
 with `backoffLimit: 0`, `activeDeadlineSeconds: 300`, `ttlSecondsAfterFinished: 600`, and labels
 `created-by: legacy-subjects-gate` and `owner: <your login>` (`unknown` for a uid with no name).
@@ -2036,17 +2036,15 @@ It writes the reading to `--record` in every case, as a new file in a directory 
 the gate starts: a file made at that path meanwhile is left as it is, and the reading prints
 `UNKNOWN`. A second reading that opened is a first reading for the next one. A usage error exits
 2 and reads nothing. It
-needs `kubectl` signed in to the cluster as an account that may list pods in every namespace, read
-the logs of the listener pods in each namespace that runs one, read the listener Deployment, and
-create, read, read the logs of and delete Jobs and pods in `envoy` (a developer box's account: list
-through its `container.viewer` role, the rest through its `edit` role in `envoy` and its `pods/log`
-read in `dispatch`), plus `jq`, `curl` and `base64`; at a second reading, `gh` (read access to
-cybermonklabs/legion), read of the hub StatefulSet and of the ConfigMaps its pods mount in `envoy`,
-with `--broker` read of that Deployment in its namespace, and what `daemon-release-gate.sh` needs.
+needs `kubectl`, `jq`, `curl` and `base64`.
+The operator must be able to list pods across namespaces and read logs in each namespace that runs a listener.
+In `LEGACY_SUBJECTS_NAMESPACE`, the operator must be able to read the listener Deployment, create, read and delete Jobs and pods, and read pod logs.
+The second reading also needs `gh` with read access to `cybermonklabs/legion`, read access to the hub StatefulSet and its mounted ConfigMaps in that namespace, and the inputs of `daemon-release-gate.sh`.
+With `--broker`, the operator must be able to read that Deployment in its own namespace.
 
 ## Measuring search on a copy of the corpus
 
-Measure search against a copy of the production corpus in a `builds` Job as the evaluation account.
+Measure search against a copy of the production corpus in a Job using the namespace and evaluation account from the copy profile.
 Start the Job with the command in [The copy run](../../../scripts/search-measure/README.md#the-copy-run).
 The copy stays in the Job.
 
@@ -3335,7 +3333,7 @@ the refresh of the issues' state rows, then the issue's group, the window kinds'
 After each recount it checks that the kept counts and `main`'s two statements answer the same rows in one snapshot, for the state's configured identity (the new one from `embedder` on).
 It drops the database before the next scale.
 
-It runs as a Job in the cluster's `builds` namespace, never in an issue pod.
+Run the Job in the operator's build namespace, never in an issue pod.
 It starts a Postgres of its own on 127.0.0.1:5433 with `legion-testpg ensure`, where an issue pod's own test server already listens,
 and a corpus of production's size is more disk than an issue pod may use;
 the script refuses to start where a server already answers on that port.
@@ -3390,7 +3388,7 @@ It then vacuums and analyzes `events` and `issues`, checkpoints, and times `Migr
 A run fails when its store holds fewer events than the floor, when the span's runner applied anything but the four (its failure still reads `Migrate applied <n> of the slice's 4 migrations`), when the fill left a session without its title, or when the span took more than 60 s,
 the bound that, with the boot's 30 s database probe and its other steps before `/healthz`, keeps the boot inside the compose deployer's 90 s (`wait_for_health` in `deploy/scripts/autodeploy.sh`).
 
-It runs as a Job in the cluster's `builds` namespace, beside a Postgres of the Job's own, never against a server that holds anything of value.
+Run the Job in the operator's build namespace, beside a Postgres of the Job's own, never against a server that holds anything of value.
 The Job runs it from `packages/envoy` of a clone of the commit under test:
 
 ```bash

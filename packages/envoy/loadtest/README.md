@@ -2816,6 +2816,7 @@ does on the copy. Dispatch's access lines on a machine are its container's stand
   production's pods had on 2026-11-30 (21 GiB):
 
   ```bash
+  export LOADTEST_PRODUCTION_READER=/trusted/bin/read-production
   packages/envoy/loadtest/cluster/cluster.sh up --namespace <ns> --storage-class <sc> \
     --dispatch-commit <sha> --pg-major <n> --production-repo <owner/repo> --dispatch-memory 21Gi
   packages/envoy/loadtest/cluster/cluster.sh seed --namespace <ns>
@@ -5380,8 +5381,8 @@ read, so those metric columns stay empty.
 
 ### Prerequisites
 
-- **A namespace.** `--namespace` names it on every subcommand. There is no default: a Legion pod's
-  own namespace is `builds`. Every `kubectl` call names the namespace.
+- **A namespace.** Supply the copy's namespace with `--namespace` on every subcommand.
+  There is no default. Every `kubectl` call names the namespace.
 - **These rights in the namespace.** Check each row with `kubectl -n <ns> auth can-i <verb>
   <resource>`:
 
@@ -5443,9 +5444,11 @@ read, so those metric columns stay empty.
 - **The tools on the worker's `PATH`:** `kubectl`, `jq`, `curl`, `gh`, `go`, `git` (`up`'s
   stored-order checker and `--browsertype-commit`), `setsid`, `timeout`, `tar`, `gzip` and
   `base64` (the stored-order evidence), `sha256sum`, `uv` (collect's zstd compression) and
-  `dispatch` (only for `--upload-issue`). `gh` must read the deployment repository that
-  `--production-repo` names: `up` reads its main's `dispatch/main.go` (`databaseVersion`) and
-  `dispatch/Pulumi.prod.yaml` (`<project>:listenerImage`).
+  `dispatch` (only for `--upload-issue`). `gh` must read the `main` commit of `--production-repo`.
+- **For `up` and `all`:** Install `python3` and set `LOADTEST_PRODUCTION_READER` to the absolute path of an executable supplied by trusted deployment tooling, not by the candidate under test.
+  The command receives the deployment repository, its resolved full `main` commit and `prod`.
+  It must read that revision and print one JSON object with unique keys: `repository`, `revision`, `pgMajor` (a positive integer) and `listenerImage` (an image reference).
+  A missing or failing reader, a mismatched repository or revision, or an invalid setting stops the run before it creates anything.
 - **For the replay:** `LOADTEST_REPLAY_ISSUE`, the issue the parts are file artifacts of (the
   manifest names none), and `DISPATCH_URL` and `DISPATCH_TOKEN_FILE` (a token that may read that
   issue's artifacts), from which `replay-prepare` downloads the parts, as
@@ -5526,6 +5529,7 @@ cluster's own token issuer is out of their reach. The copy has an issuer of its 
 ### The one command
 
 ```bash
+export LOADTEST_PRODUCTION_READER=/trusted/bin/read-production
 packages/envoy/loadtest/cluster/cluster.sh all --namespace loadtest --storage-class premium-rwo \
   --dispatch-commit <sha> --pg-major <n> --production-repo <owner/repo> \
   --profile full
@@ -5551,11 +5555,11 @@ hold `cluster.sh hold --namespace <ns> --for <duration>` extends while you type 
 | `--namespace` | The namespace of the copy. Required. |
 | `--storage-class` | The storage class of the Postgres and NATS claims. Required. For GKE: `premium-rwo`. |
 | `--dispatch-commit` | The full 40-hex commit whose envoy image Dispatch runs. Required. |
-| `--pg-major` | `16` or `18`. Required. It must equal production's major (`databaseVersion` in the deployment repository), else `up` refuses and names both. |
+| `--pg-major` | `18`, the major with a pinned copy image. Required. It must equal the production reader's `pgMajor`, else `up` refuses and names both. |
 | `--production-repo` | The deployment repository, `owner/repo`. Required. |
 | `--pg-volume` | The size of the Postgres data volume, a whole number of Gi (`100Gi`). Default `100Gi`. `up` refuses more than `240Gi`, which is what the namespace's quota leaves beside NATS's three 20Gi claims. `db-size` keeps the claim, so one run has one volume size. |
 | `--dispatch-memory` | Dispatch's memory request and limit, a whole number of Gi from 1 to 96 (`21Gi`). Default `32Gi`. `up` refuses any other value. `state.json` keeps it as `dispatch_memory`, and `redeploy` renders Dispatch with it. |
-| `--listener-image` | The listener's image. Default: production's `listenerImage` from the deployment repository. |
+| `--listener-image` | Override the production reader's `listenerImage`. The chosen image must resolve to a digest. |
 | `--stored-order-source` | The full 40-hex commit whose INFRA-707 files (`internal/dispatch/docs/storedorder.go`, `cmd/dispatch/storedorder.go`) and `stored-order` registration are added to the `--dispatch-commit` tree to build the stored-order checker (The stored-order check, below). Required when that tree has no `cmd/dispatch/storedorder.go`; refused when it has one. For INFRA-598's 9b92ac14: INFRA-707's head. |
 | `--stored-order-checker-commit` | The escape: the full 40-hex commit the stored-order checker is built from wholly, in place of the `--dispatch-commit` tree. `up` warns that its renderer may differ from Dispatch's and records `renderer_matches: false`. Refused beside `--stored-order-source`. |
 | `--browsertype-commit` | The full 40-hex commit whose INFRA-707 `browsertype` types into documents for `step --typing` and `replay --typing` (Browser typing, below). Optional: without it, `--typing` is refused. `all` itself runs no typing. |

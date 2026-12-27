@@ -36,9 +36,12 @@ METADATA = {
     "PREVIEW_KIND_LABEL": "metadata.example/kind",
     "PREVIEW_SIZE_ANNOTATION": "metadata.example/size-source",
 }
+PLACEMENT = {"PREVIEW_COMPUTE_LABEL": "scheduling.example/class", "PREVIEW_STORAGE_CLASS": "example-work"}
 MODE_INPUTS = {
-    "build": {**METADATA, "PREVIEW_BUILD_JOB_PREFIX": "example-preview-build-"},
-    "serve": {**METADATA, "PREVIEW_SERVE_JOB_PREFIX": "example-preview-serve-", "PREVIEW_TAILSCALE_TAG": "tag:example-preview"},
+    "build": {**METADATA, **PLACEMENT, "PREVIEW_BUILD_JOB_PREFIX": "example-preview-build-",
+              "PREVIEW_BUILD_CLASS": "example-build", "PREVIEW_BUILD_RUNTIME": "example-sandbox"},
+    "serve": {**METADATA, **PLACEMENT, "PREVIEW_SERVE_JOB_PREFIX": "example-preview-serve-", "PREVIEW_TAILSCALE_TAG": "tag:example-preview",
+              "PREVIEW_SERVE_CLASS": "example-serve"},
     "finish": {"PREVIEW_NAMESPACE": "example-runtime", "PREVIEW_FINISH_JOB_PREFIX": "example-preview-"},
 }
 
@@ -215,6 +218,14 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
         pod = job["spec"]["template"]
         self.assertEqual(pod["metadata"]["labels"], {**labels, "metadata.example/kind": pod_kind})
         self.assertEqual(pod["metadata"]["annotations"], {"metadata.example/session-title": "Example preview", "metadata.example/size-source": "placeholder"})
+        spec = pod["spec"]
+        inputs = MODE_INPUTS[mode]
+        selector_value = inputs["PREVIEW_BUILD_CLASS" if mode == "build" else "PREVIEW_SERVE_CLASS"]
+        self.assertEqual(spec["nodeSelector"], {inputs["PREVIEW_COMPUTE_LABEL"]: selector_value})
+        self.assertEqual(spec.get("runtimeClassName"), inputs.get("PREVIEW_BUILD_RUNTIME"))
+        claims = [volume["ephemeral"]["volumeClaimTemplate"]["spec"]["storageClassName"]
+                  for volume in spec["volumes"] if "ephemeral" in volume]
+        self.assertEqual(claims, [inputs["PREVIEW_STORAGE_CLASS"]])
         calls = [call for call in self.calls("kube") if not call.startswith("config ")]
         submitted = f"example-preview-{mode}-abcde"
         self.assertTrue(calls[0].startswith("--context manager -n example-runtime create --dry-run=server "), calls)

@@ -35,19 +35,19 @@ spec:
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
-      runtimeClassName: gvisor
+      runtimeClassName: '@PREVIEW_BUILD_RUNTIME@'
       activeDeadlineSeconds: 3600
       terminationGracePeriodSeconds: 60
       securityContext: {runAsNonRoot: true, runAsUser: 1001, runAsGroup: 1001, fsGroup: 1001, seccompProfile: {type: RuntimeDefault}}
       nodeSelector:
-        cloud.google.com/compute-class: build
+        '@PREVIEW_COMPUTE_LABEL@': '@PREVIEW_BUILD_CLASS@'
       volumes:
       - name: work
         ephemeral:
           volumeClaimTemplate:
             spec:
               accessModes: [ReadWriteOnce]
-              storageClassName: build-scratch
+              storageClassName: '@PREVIEW_STORAGE_CLASS@'
               resources: {requests: {storage: 40Gi}}
       containers:
       - name: build

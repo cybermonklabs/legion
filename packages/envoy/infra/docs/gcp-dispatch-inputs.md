@@ -640,7 +640,7 @@ was the only reason it did (the app's waits for it in no mode). Both containers 
 `NATS_URLS` and `ENVOY_ALLOW_REMOTE_NATS=1`. A `natsUrl` that names a local server is refused
 once it resolves, naming `natsUrl`: the pods dial the URL themselves, so a loopback address would
 have them dial themselves. Point it at the hub's own Service, such as
-`nats://envoy-hub.envoy.svc.cluster.local:4222`, and change `natsUrl` in the same apply that sets
+`nats://example-hub.example-bus.svc.cluster.local:4222`, and change `natsUrl` in the same apply that sets
 `natsInCluster`: with no proxy the pods resolve the URL with their cluster's own DNS, which answers
 no tailnet name unless the cluster forwards it to Tailscale's. The hub must also admit the
 namespace the pods run in to its client port before that apply (for `gcp:ClusteredNatsHub`, list

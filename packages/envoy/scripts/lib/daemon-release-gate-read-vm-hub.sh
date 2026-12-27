@@ -1,28 +1,21 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2154 # deployment and work are the gate's
-# shellcheck disable=SC2034 # hub, hub_use, hub_how and hub_head are the gate's to read
+# shellcheck disable=SC2154 # deployment, deployment_head and work are the gate's
+# shellcheck disable=SC2034 # hub, hub_use and hub_how are the gate's to read
 
 vm_hub() {
+  local name=$1 program=$2
   hub=""
   hub_use=""
   hub_how=""
-  if ! hub_head=$(gh api "repos/${deployment}/commits/HEAD" --jq .sha 2>"$work/err"); then
-    printf 'UNKNOWN: envoy: cannot read the head of %s: %s\n' "$deployment" "$(first_line "$work/err")"
+  if ! gh api "repos/${deployment}/git/trees/${deployment_head}?recursive=1" >"$work/tree.json" 2>"$work/err"; then
+    printf 'UNKNOWN: %s: cannot read the tree of %s at %s: %s\n' "$name" "$deployment" "$deployment_head" "$(first_line "$work/err")"
     return 1
   fi
-  if ! [[ $hub_head =~ ^[0-9a-f]{40}$ ]]; then
-    printf 'UNKNOWN: envoy: GitHub answered %s for the head of %s, which is no commit id\n' "$(printable "$hub_head")" "$deployment"
+  if ! gh api "repos/${deployment}/tarball/${deployment_head}" >"$work/repo.tgz" 2>"$work/err"; then
+    printf 'UNKNOWN: %s: cannot fetch %s at %s: %s\n' "$name" "$deployment" "$deployment_head" "$(first_line "$work/err")"
     return 1
   fi
-  if ! gh api "repos/${deployment}/git/trees/${hub_head}?recursive=1" >"$work/tree.json" 2>"$work/err"; then
-    printf 'UNKNOWN: envoy: cannot read the tree of %s at %s: %s\n' "$deployment" "$hub_head" "$(first_line "$work/err")"
-    return 1
-  fi
-  if ! gh api "repos/${deployment}/tarball/${hub_head}" >"$work/repo.tgz" 2>"$work/err"; then
-    printf 'UNKNOWN: envoy: cannot fetch %s at %s: %s\n' "$deployment" "$hub_head" "$(first_line "$work/err")"
-    return 1
-  fi
-  if ! gate_python "$work/go.hub" "$work/repo.tgz" "$work/tree.json" <<'PY'; then
+  if ! gate_python "$work/go.hub" "$work/repo.tgz" "$work/tree.json" "$program" <<'PY'; then
 import ast
 import bisect
 import hashlib
@@ -87,7 +80,15 @@ def held(path, data):
 
 # Every Go file but the tests, and the go.mod and go.work files a local replace or use is read from,
 # by its path in the repository: GitHub's archive holds the repository under one top directory.
-modules = ("envoy/go.mod", "go.work", "envoy/go.work")
+program = sys.argv[3]
+modules = set()
+directory = program
+while True:
+    for filename in ("go.mod", "go.work"):
+        modules.add(posixpath.join(directory, filename))
+    if not directory:
+        break
+    directory = posixpath.dirname(directory)
 
 
 def wanted(name):
@@ -160,8 +161,8 @@ def go_files(top):
     return sorted(n for n in sources if n.startswith(top) and n.endswith(".go"))
 
 
-if not go_files("envoy/"):
-    fail("envoy/ holds no Go file to read the VM hub from")
+if not go_files(f"{program}/"):
+    fail(f"{program}/ holds no Go file to read the VM hub from")
 
 
 def tokens(line, name):
@@ -234,10 +235,10 @@ def local_paths(name):
             yield path
 
 
-if "envoy/go.mod" not in sources:
-    fail("envoy/ holds no go.mod")
-for name in modules:
-    for path in local_paths(name) if name in sources else ():
+if not any(posixpath.basename(name) == "go.mod" for name in modules.intersection(sources)):
+    fail(f"neither {program}/ nor its parents hold a go.mod")
+for name in sorted(modules.intersection(sources)):
+    for path in local_paths(name):
         joined = posixpath.normpath(posixpath.join(posixpath.dirname(name), path))
         if path.startswith("/") or "\\" in path or joined == ".." or joined.startswith("../"):
             fail(f"{name} names {path}, a directory outside this repository")
@@ -345,7 +346,7 @@ for name in go_files(""):
         uses.append((f"{name}:{source.count(chr(10), 0, offset) + 1}", how))
 print(f"yes\t{shown(uses[0][0])}\t{uses[0][1]}" if uses else "no")
 PY
-    printf 'UNKNOWN: envoy: cannot read the Go files of %s at %s: %s\n' "$deployment" "$hub_head" "$(last_line "$work/err")"
+    printf 'UNKNOWN: %s: cannot read the Go files of %s at %s: %s\n' "$name" "$deployment" "$deployment_head" "$(last_line "$work/err")"
     return 1
   fi
   IFS=$'\t' read -r hub hub_use hub_how <"$work/go.hub"

@@ -4,13 +4,17 @@
 # worker pod (INFRA-598). It installs the copy from manifests/, seeds it, runs loadgen steps from a
 # runner pod inside it, samples every copy container's cgroup, collects, and removes the copy.
 #
+#   up and all require LOADTEST_PRODUCTION_READER, the absolute path of a trusted executable.
+#   It receives OWNER/REPO, the full commit of main and prod. It must print one JSON object
+#   with unique keys: repository, revision, pgMajor (a positive integer) and listenerImage.
+#
 #   cluster.sh up --namespace NS --storage-class SC --dispatch-commit SHA --pg-major 18
 #                 --production-repo OWNER/REPO [--pg-volume 100Gi] [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
 #                 [--browsertype-commit SHA] [--dispatch-memory 32Gi] [--attribute-spend]
 #       Refuses, before it creates anything, a commit with no released or candidate image (naming
 #       the newest first-parent ancestor that has one), a --pg-major other than 18 or one that
-#       differs from production's dispatch/main.go databaseVersion, an image tag that does not resolve to a
+#       differs from the production reader's result, an image tag that does not resolve to a
 #       digest, a stored-order checker it cannot build (below: a --dispatch-commit that this
 #       checkout's git store does not hold; a dispatch tree without the stored-order command and
 #       no --stored-order-source, or with it and a --stored-order-source; a source without
@@ -360,12 +364,12 @@
 # (STORED_ORDER_SCRIPT), browser typing is given none, and the open-documents drive the Dispatch
 # agent token alone, on its start's standard input (DRIVE_START).
 #
-# Every subcommand needs --namespace (no default; a Legion pod's own namespace is builds), and
+# Every subcommand needs --namespace (no default), and
 # every kubectl call names it. Subcommands after up find the run from the lock's `run` and its
 # directory ${LOADTEST_CLUSTER_ROOT:-$TMPDIR/dispatch-loadtest-cluster}/<run id>/ (state.json, mode
 # 600, holds the digests and the run's random credentials; cgroup.jsonl; steps/; logs/); --run ID
 # names the run instead. Needs kubectl, jq, curl, gh, go, setsid, timeout, tar, gzip, base64,
-# sha256sum, uv (collect), git (up), dispatch (collect --upload-issue), and LOADTEST_REPLAY_ISSUE
+# sha256sum, uv (collect), git and python3 (up and all), dispatch (collect --upload-issue), and LOADTEST_REPLAY_ISSUE
 # with DISPATCH_URL and DISPATCH_TOKEN_FILE (replay-prepare's downloads; the issue even with
 # --from-dir, since the manifest names none).
 set -euo pipefail
@@ -583,7 +587,7 @@ parse() {
         ;;
     esac
   done
-  [ -n "${OPT[namespace]:-}" ] || die "$CMD: --namespace is required: name the copy's namespace (there is no default; a Legion pod's own namespace is builds)"
+  [ -n "${OPT[namespace]:-}" ] || die "$CMD: --namespace is required: name the copy's namespace (there is no default)"
   valid namespace "${OPT[namespace]}" || die "$CMD: --namespace '${OPT[namespace]}' is not a namespace name"
   NS=${OPT[namespace]}
 }
@@ -665,9 +669,44 @@ image_for_commit() {
   die "no production or candidate image for $commit, and none of its 100 newest first-parent ancestors on $LEGION_REPO has a production image"
 }
 
-production_file() {
-  gh api "repos/$PRODUCTION_REPO/contents/$1?ref=main" -H 'Accept: application/vnd.github.raw' ||
-    die "gh api could not read $1 on $PRODUCTION_REPO main"
+production_settings() {
+  local reader=${LOADTEST_PRODUCTION_READER:-} revision
+  [[ $reader = /* && -f $reader && -x $reader ]] ||
+    die "up: LOADTEST_PRODUCTION_READER must name an absolute executable path from trusted deployment tooling"
+  if ! revision=$(gh api "repos/$PRODUCTION_REPO/commits/main" --jq .sha) || ! valid commit "$revision"; then
+    die "up: cannot identify $PRODUCTION_REPO main"
+  fi
+  timeout --kill-after=5s 60s "$reader" "$PRODUCTION_REPO" "$revision" prod </dev/null |
+    python3 -c '
+import json
+import re
+import sys
+
+
+def unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate field")
+    return result
+
+
+def invalid_constant(value):
+    raise ValueError("not a JSON number")
+
+
+try:
+    data = json.load(sys.stdin, object_pairs_hook=unique, parse_constant=invalid_constant)
+except ValueError:
+    sys.exit("expected one JSON object with unique fields")
+if not isinstance(data, dict) or data.get("repository") != sys.argv[1] or data.get("revision") != sys.argv[2]:
+    sys.exit("production reader returned the wrong repository or revision")
+major, image = data.get("pgMajor"), data.get("listenerImage")
+if type(major) is not int or major < 1:
+    sys.exit("expected a positive integer pgMajor")
+if not isinstance(image, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@+-]*", image):
+    sys.exit("expected a listenerImage reference")
+print(major, image, sep="\t")
+' "$PRODUCTION_REPO" "$revision"
 }
 
 
@@ -3605,7 +3644,7 @@ up_run() {
   local pg_volume=${OPT[pg-volume]:-$PG_VOLUME_DEFAULT} dispatch_memory=${OPT[dispatch-memory]:-$DISPATCH_MEMORY_DEFAULT}
   PRODUCTION_REPO=${OPT[production-repo]:-}
   local tool
-  for tool in kubectl jq curl gh go git setsid timeout sha256sum awk tar gzip base64; do
+  for tool in kubectl jq curl gh go git python3 setsid timeout sha256sum awk tar gzip base64; do
     command -v "$tool" >/dev/null || die "up needs $tool on PATH"
   done
   [ -n "$sc" ] || die "up: --storage-class is required (for GKE: premium-rwo)"
@@ -3640,15 +3679,11 @@ up_run() {
       "so it has no browsertype for browser typing (INFRA-707)"
   fi
 
-  local prod_major listener_ref
-  prod_major=$(production_file dispatch/main.go | sed -n 's/^[[:space:]]*databaseVersion[[:space:]]*=[[:space:]]*"POSTGRES_\([0-9][0-9]*\)".*$/\1/p' | head -n1)
-  [ -n "$prod_major" ] || die "up: $PRODUCTION_REPO main's dispatch/main.go holds no databaseVersion = \"POSTGRES_<n>\""
-  [ "$prod_major" = "$major" ] || die "up: --pg-major $major differs from production's Postgres $prod_major ($PRODUCTION_REPO main, dispatch/main.go databaseVersion POSTGRES_$prod_major); the copy runs production's major"
-  listener_ref=${OPT[listener-image]:-}
-  if [ -z "$listener_ref" ]; then
-    listener_ref=$(production_file dispatch/Pulumi.prod.yaml | sed -n 's/^[[:space:]]*[A-Za-z0-9_.-]*:listenerImage:[[:space:]]*"\{0,1\}\([^"[:space:]]*\)"\{0,1\}.*$/\1/p' | head -n1)
-    [ -n "$listener_ref" ] || die "up: $PRODUCTION_REPO main's dispatch/Pulumi.prod.yaml holds no <project>:listenerImage; give --listener-image"
-  fi
+  local settings prod_major listener_ref
+  settings=$(production_settings) || die "up: cannot verify production settings for $PRODUCTION_REPO main"
+  IFS=$'\t' read -r prod_major listener_ref <<<"$settings"
+  [ "$prod_major" = "$major" ] || die "up: --pg-major $major differs from production's Postgres $prod_major ($PRODUCTION_REPO main); the copy runs production's major"
+  listener_ref=${OPT[listener-image]:-$listener_ref}
 
   local dispatch_image listener_image socat_image runner_image nats_images
   dispatch_image=$(image_for_commit "$commit")

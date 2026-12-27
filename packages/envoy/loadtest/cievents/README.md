@@ -52,12 +52,12 @@ Push the commit first. From the repository root of a dev box:
 ```sh
 # The one-minute run and its signature control.
 legion-remote-test.sh --ref <dispatch-commit> --second-ref <listener-commit> \
-  --class build-nosandbox --postgres-cpus 2 --work-disk 20Gi --deadline 3600 \
+  --class <native-build-class> --postgres-cpus 2 --work-disk 20Gi --deadline 3600 \
   --script packages/envoy/loadtest/cievents/load.sh --smoke
 
 # Step 3b: 1x, 10x, 1x, then the rebind.
 legion-remote-test.sh --ref <dispatch-commit> --second-ref <listener-commit> \
-  --class build-nosandbox --cpus 24 --mem 48Gi --postgres-cpus 8 --postgres-mem 16Gi \
+  --class <native-build-class> --cpus 24 --mem 48Gi --postgres-cpus 8 --postgres-mem 16Gi \
   --work-disk 160Gi --deadline 14400 --script packages/envoy/loadtest/cievents/load.sh
 ```
 

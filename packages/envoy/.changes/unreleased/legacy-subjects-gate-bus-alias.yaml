@@ -1,14 +1,10 @@
 kind: Fixed
 body: |-
   `scripts/legacy-subjects-gate.sh` takes `--bus-alias <nats-urls>`, as often as needed: another
-  `NATS_URLS` that reaches the same NATS servers as the `envoy-listener` Deployment's, and a
-  listener container that dials it is read as one of the bus's. The gate compared each listener's
-  `NATS_URLS` with the Deployment's as text, so once Service `envoy-hub` selects a hub's own pods
-  in the cluster, the hub's session listener `envoy-nats-listener`, which dials the hub's Service
-  `envoy-nats` and serves as machine `envoy-hub`, was skipped as on another bus, and its bound
-  durable `listener-envoy-hub` made every reading `UNKNOWN`: the gate could never open. Such a
-  cluster is read with `--bus-alias nats://envoy-nats.envoy.svc.cluster.local:4222` at both
-  readings. A `SKIP` line now names the skipped listener's machine, prints its `NATS_URLS` with
+  `NATS_URLS` that reaches the same NATS servers as the configured listener Deployment's.
+  This includes session listeners that dial a different Service for the same hub.
+  Supply the same aliases at both readings.
+  A `SKIP` line now names the skipped listener's machine, prints its `NATS_URLS` with
   any user, password or token masked, as every line of a reading now prints a URL (a `nats` error
   naming its server included), and says to name its `NATS_URLS` with `--bus-alias` if it reaches
   the same servers, and so does the `UNKNOWN` line for a listener durable that no listener the

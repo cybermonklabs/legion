@@ -35,7 +35,7 @@ QUOTA = "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE"
 AZURE = {"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "${profile.azure.endpoint}",
          "DISPATCH_AZURE_EMBED_DEPLOYMENT": "eval-embed-v-4-0", QUOTA: "200000"}
 ENTRY = "test \"$1\" != \"\" && echo $$ $(date)"
-WORKER_KUBECTL = ["kubectl", "-n", "builds"]
+WORKER_KUBECTL = ["kubectl", "-n", "example-jobs"]
 JOB_UID = "12345678-1234-1234-1234-123456789abc"
 WORKLOADS = "workloads.kueue.x-k8s.io"
 
@@ -90,7 +90,7 @@ class Runner:
     """Stand in for git, the seed binary, and both clusters' Kubernetes calls."""
 
     def __init__(self, manager_kubeconfig):
-        self.manager = ["kubectl", "--kubeconfig", str(manager_kubeconfig), "-n", "builds"]
+        self.manager = ["kubectl", "--kubeconfig", str(manager_kubeconfig), "-n", "example-jobs"]
         self.kube = []
         self.git = []
         self.missing = set()

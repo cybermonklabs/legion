@@ -5,6 +5,7 @@ usage() {
   [ -z "${1:-}" ] || echo "legacy-subjects-purge.sh: $1" >&2
   echo "usage: legacy-subjects-purge.sh --context <kube-context> --reading <record>" >&2
   echo "  <record> is a second reading's --record of legacy-subjects-gate.sh, which read (a1), (a2), (a3) and (b) true" >&2
+  echo "  LEGACY_SUBJECTS_NAMESPACE and LEGACY_SUBJECTS_LISTENER_DEPLOYMENT select the same listener as the reading" >&2
   exit 2
 }
 
@@ -19,6 +20,13 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$context" ] || usage "--context <kube-context> is required"
 [ -n "$reading" ] || usage "--reading <record> is required: the driver purges only on a reading that read (a1), (a2), (a3) and (b) true"
+job_namespace=${LEGACY_SUBJECTS_NAMESPACE:-}
+listener_deployment=${LEGACY_SUBJECTS_LISTENER_DEPLOYMENT:-}
+dns_label='[a-z0-9]([-a-z0-9]*[a-z0-9])?'
+[[ ${#job_namespace} -le 63 && $job_namespace =~ ^$dns_label$ ]] ||
+  usage "set LEGACY_SUBJECTS_NAMESPACE to the listener's Kubernetes namespace"
+[[ ${#listener_deployment} -le 253 && $listener_deployment =~ ^$dns_label(\.$dns_label)*$ ]] ||
+  usage "set LEGACY_SUBJECTS_LISTENER_DEPLOYMENT to the listener's Kubernetes Deployment name"
 for tool in kubectl jq base64 od; do
   command -v "$tool" >/dev/null 2>&1 || usage "$tool is required and is not on PATH"
 done
@@ -26,20 +34,22 @@ done
 record=$(jq -c . "$reading" 2>/dev/null) || usage "--reading $reading is no JSON"
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-readonly here context reading record
+readonly here context reading record job_namespace listener_deployment
 readonly job_script="$here/lib/legacy-subjects-purge-nats.sh"
 readonly cutover_account=legacy-cutover
 readonly cutover_seed_class=legacy-cutover-nats-seed
 readonly cutover_seed_file=nats-seed
 readonly cutover_inbox=_INBOX_legacy_cutover
 readonly nats_box="mirror.gcr.io/natsio/nats-box:0.19.0@sha256:00f10dd4156f28ece84bb3a52cf356ef220ebaa0494310caa90dec184d9e2b89"
-readonly job_namespace=envoy
 readonly job_deadline=300
 
-refusals=$(jq -r --arg context "$context" --arg path "$reading" '
+refusals=$(jq -r --arg context "$context" --arg path "$reading" \
+  --arg namespace "$job_namespace" --arg listener "$listener_deployment" '
   {a1: "(a1) the pins", a2: "(a2) the running clients", a3: "(a3) the publishers", b: "(b) the consumers"} as $names
   | if .gate != "legacy-subjects-gate" or .version != 3 then "the reading \($path) is no legacy-subjects-gate reading of version 3"
     elif .context != $context then "the reading \($path) read the cluster \(.context), not \($context)"
+    elif .namespace == null or .listener_deployment == null then "the reading \($path) predates listener target selection; take a new pair of readings"
+    elif .namespace != $namespace or .listener_deployment != $listener then "the reading \($path) used listener \(.namespace)/\(.listener_deployment), not \($namespace)/\($listener)"
     elif .compared_with == null or (.facts | type) != "object" then "the reading \($path) is a first reading, which reads no fact"
     elif (.stream.id | type) != "string" then "the reading \($path) recorded no identity of the stream"
     else ($names | to_entries[] | . as $f | ($f.key as $k | $record_facts[$k]) // "unread" | select(. != "true") | "the reading \($path) read \($f.value) \(.), not true")
@@ -98,13 +108,13 @@ verdict() {
   case "$1" in PURGED) exit 0 ;; REFUSED) exit 1 ;; *) exit 3 ;; esac
 }
 
-if ! kc -n "$job_namespace" get deployment envoy-listener -o json >"$work/deployment.json" 2>"$work/deployment.err"; then
-  echo "UNKNOWN: the listener Deployment $job_namespace/envoy-listener, whose NATS_URLS the Job dials, could not be read: $(first_line "$work/deployment.err")"
+if ! kc -n "$job_namespace" get deployment "$listener_deployment" -o json >"$work/deployment.json" 2>"$work/deployment.err"; then
+  echo "UNKNOWN: the listener Deployment $job_namespace/$listener_deployment, whose NATS_URLS the Job dials, could not be read: $(first_line "$work/deployment.err")"
   verdict UNKNOWN
 fi
 nats_url=$(jq -r '[.spec.template.spec.containers[]? | .env[]? | select(.name == "NATS_URLS") | .value // empty] | first // ""' "$work/deployment.json")
 if [ -z "$nats_url" ]; then
-  echo "UNKNOWN: the listener Deployment $job_namespace/envoy-listener names no NATS_URLS"
+  echo "UNKNOWN: the listener Deployment $job_namespace/$listener_deployment names no NATS_URLS"
   verdict UNKNOWN
 fi
 name="legacy-subjects-purge-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"

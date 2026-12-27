@@ -1,17 +1,17 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  generateName: infra5577-r7-
-  namespace: builds
+  generateName: legion-r7-
+  namespace: "${JOB_NAMESPACE}"
   labels:
-    owner: infra-5577-bench
+    owner: "${JOB_OWNER}"
     ${LABEL_DOMAIN}/omp-session: &omp-session "${OMP_SESSION}"
   annotations:
     ${LABEL_DOMAIN}/omp-session-title: &omp-session-title "${OMP_SESSION_TITLE}"
     ${LABEL_DOMAIN}/cost-usd: "0.22"
     ${LABEL_DOMAIN}/expected-cpu-hours: "4"
     ${LABEL_DOMAIN}/expected-memory-gib-hours: "13"
-    ${LABEL_DOMAIN}/branch: "legion/INFRA-5577"
+    ${LABEL_DOMAIN}/branch: "${BRANCH}"
     ${LABEL_DOMAIN}/head: "${HEAD}"
 spec:
   backoffLimit: 1
@@ -29,11 +29,11 @@ spec:
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
-      runtimeClassName: gvisor
+      runtimeClassName: "${RUNTIME_CLASS}"
       activeDeadlineSeconds: 14400
       terminationGracePeriodSeconds: 30
       nodeSelector:
-        cloud.google.com/compute-class: default
+        "${CLASS_SELECTOR_KEY}": "${COMPUTE_CLASS}"
       volumes:
       - name: scratch
         emptyDir: {sizeLimit: 46Gi}
@@ -51,7 +51,8 @@ spec:
         - {name: AFTER, value: "${AFTER}"}
         - {name: READ_TIMEOUT, value: "${READ_TIMEOUT}"}
         - {name: ARMS, value: "${ARMS}"}
-        - {name: BUCKET, value: "${BUCKET}"}
+        - {name: BUNDLE_URI, value: "${BUNDLE_URI}"}
+        - {name: RECORD_URI, value: "${RECORD_URI}"}
         - name: NODE_NAME
           valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
         volumeMounts:
@@ -62,7 +63,7 @@ spec:
           set -euo pipefail
           mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE"
           echo "MARK start $(date -u +%FT%TZ) run=$RUN head=$HEAD scale=$SCALE after=$AFTER read_timeout=$READ_TIMEOUT arms=[$ARMS] node=$NODE_NAME"
-          gcloud storage cp "gs://$BUCKET/in/builds/infra-5577/$RUN/legion.bundle" /scratch/legion.bundle
+          gcloud storage cp "$BUNDLE_URI" /scratch/legion.bundle
           git clone --filter=blob:none --no-checkout https://github.com/cybermonklabs/legion /scratch/src
           cd /scratch/src
           git bundle verify /scratch/legion.bundle
@@ -76,7 +77,7 @@ spec:
           echo "MARK end $(date -u +%FT%TZ) rc=$rc"
           # The record: the log and the servers' logs.
           tar -C /scratch -czf /scratch/record.tgz out.txt $(cd /scratch && ls work/*.log work/run/*.log 2>/dev/null) || true
-          gcloud storage cp /scratch/record.tgz "gs://$BUCKET/out/builds/infra-5577/$RUN/r7-record.tgz" || echo "MARK the record did not reach the bucket"
+          gcloud storage cp /scratch/record.tgz "$RECORD_URI" || echo "MARK the record did not reach the bucket"
           # The verdict: a pass is r7.sh exiting 0 with no FAIL line. The run is over once it is
           # printed, so the container exits 0 and the Job retries no failed check.
           failures=$(grep -c '^FAIL' /scratch/out.txt || true)

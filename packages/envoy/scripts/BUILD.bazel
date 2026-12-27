@@ -229,6 +229,31 @@ exports_files(
     ],
 )
 
+tool_harness_test(
+    name = "daemon_release_gate_listeners_test",
+    size = "small",
+    src = "daemon_release_gate_listeners_test.py",
+    data = [
+        "daemon-release-gate.sh",
+        "legacy-subjects-gate.sh",
+        "lib/daemon-release-gate-read-developer-box.sh",
+        "lib/daemon-release-gate-read-image-clients.sh",
+        "lib/daemon-release-gate-read-vm-hub.sh",
+    ] + glob(["lib/legacy-subjects-gate-*"]),
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
+)
+
+tool_harness_test(
+    name = "legacy_subjects_operator_test",
+    size = "small",
+    src = "legacy_subjects_operator_test.py",
+    data = ["legacy-subjects-purge.sh"],
+    tools = ["jq"],
+)
+
 # keep
 exports_files(
     ["excerpt-writes.sh"],

@@ -716,7 +716,7 @@ resolves sets `natsInCluster` and points `natsUrl` at that address instead, and 
 JetStream numbers both containers carry; every other property above is unchanged:
 
 ```yaml
-      natsUrl: nats://envoy-hub.envoy.svc.cluster.local:4222
+      natsUrl: nats://example-hub.example-bus.svc.cluster.local:4222
       natsInCluster: true
       natsReplicas: 3
       streamMaxBytes: 1073741824
@@ -755,7 +755,7 @@ resources:
       hostname: example-dispatch
       envoyImage: example/envoy@sha256:<digest>
       cloudSqlProxyImage: example/cloud-sql-proxy@sha256:<digest>
-      natsUrl: nats://envoy-hub.envoy.svc.cluster.local:4222
+      natsUrl: nats://example-hub.example-bus.svc.cluster.local:4222
       natsInCluster: true
       natsSeedSecret: projects/example-project/secrets/example-nats-seed
       allowedNamespaces: [example-agents]
@@ -790,7 +790,7 @@ resources:
       hostname: example-dispatch
       envoyImage: example/envoy@sha256:<digest>
       cloudSqlProxyImage: example/cloud-sql-proxy@sha256:<digest>
-      natsUrl: nats://envoy-hub.envoy.svc.cluster.local:4222
+      natsUrl: nats://example-hub.example-bus.svc.cluster.local:4222
       natsInCluster: true
       natsSeedSecret: projects/example-project/secrets/example-nats-seed
       publicOrigin: https://dispatch.example.com
@@ -873,7 +873,7 @@ Steps 1 and 3 are each one `pulumi up`.
 
    ```yaml
          publicOrigin: https://dispatch.example.com
-         natsUrl: nats://envoy-hub.envoy.svc.cluster.local:4222
+         natsUrl: nats://example-hub.example-bus.svc.cluster.local:4222
          natsInCluster: true
          formerOrigins: [https://example-dispatch.example-tailnet.ts.net]
          trustedProxyRanges: [10.129.0.0/23]
