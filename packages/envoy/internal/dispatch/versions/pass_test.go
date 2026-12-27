@@ -968,3 +968,65 @@ func TestADocumentWithACorruptChainStopsOnlyItself(t *testing.T) {
 		t.Fatalf("version 4's form row: %s, %v", stored, err)
 	}
 }
+
+func TestCountLeftReadsOnlyOwedDocumentsOnceSweepFinished(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	repacked := seedDocument(t, db, "CNT", "CNT-1", 1, "repacked")
+	writeVersions(t, db, repacked, distinctTexts("repacked", 40))
+	passToTheEnd(t, db, versions.DefaultPassLimits)
+	if owed, _ := markOf(t, db, repacked); owed {
+		t.Fatal("repacked document still holds an owed mark")
+	}
+
+	owedDoc := seedDocument(t, db, "CNT", "CNT-1", 1, "owed")
+	writeVersions(t, db, owedDoc, distinctTexts("owed", 5))
+
+	if _, err := db.Pool.Exec(ctx, `delete from artifact_version_pass_owed where artifact_id = $1`, owedDoc); err != nil {
+		t.Fatalf("remove owed mark before finish: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `update artifact_version_pass_sweep set finished_at = null, left_at = null`); err != nil {
+		t.Fatalf("reset sweep before finish: %v", err)
+	}
+	left, counted, err := versions.CountLeft(ctx, db.Pool)
+	if err != nil || !counted || left != 4 {
+		t.Fatalf("CountLeft before sweep finished = (%d, %t, %v), want (4, true, nil)", left, counted, err)
+	}
+
+	if _, err := db.Pool.Exec(ctx, `insert into artifact_version_pass_owed (artifact_id, owed_at) values ($1, now()) on conflict do nothing`, owedDoc); err != nil {
+		t.Fatalf("restore owed mark: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `update artifact_version_pass_sweep set finished_at = now(), left_at = null`); err != nil {
+		t.Fatalf("mark sweep finished: %v", err)
+	}
+	tracer := &queryAuditTracer{}
+	traced := storetest.Traced(t, db.Pool, tracer, nil)
+	left, counted, err = versions.CountLeft(ctx, traced)
+	if err != nil || !counted || left != 4 {
+		t.Fatalf("CountLeft after sweep finished = (%d, %t, %v), want (4, true, nil)", left, counted, err)
+	}
+	for _, q := range tracer.Queries() {
+		if queryNamesID(q, repacked) {
+			t.Errorf("CountLeft after sweep finished read non-owed repacked document %s: %s", repacked, q.sql)
+		}
+		if strings.Contains(q.sql, "select distinct v.artifact_id::text from artifact_versions") {
+			t.Errorf("CountLeft after sweep finished scanned all artifact_versions: %s", q.sql)
+		}
+	}
+
+	if _, err := db.Pool.Exec(ctx, `delete from artifact_version_pass_owed where artifact_id = $1`, owedDoc); err != nil {
+		t.Fatalf("clear owed mark: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `update artifact_version_pass_sweep set left_at = null`); err != nil {
+		t.Fatalf("clear left_at: %v", err)
+	}
+	left, counted, err = versions.CountLeft(ctx, db.Pool)
+	if err != nil || !counted || left != 0 {
+		t.Fatalf("CountLeft with no owed marks after sweep finished = (%d, %t, %v), want (0, true, nil)", left, counted, err)
+	}
+	fullLeft, err := versions.Left(ctx, db.Pool)
+	if err != nil || fullLeft != 4 {
+		t.Fatalf("Left = (%d, %v), want (4, nil) unchanged over every document", fullLeft, err)
+	}
+}

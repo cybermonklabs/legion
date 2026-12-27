@@ -47,8 +47,7 @@ const versionWritesSettle = 11 * time.Second
 // left. It logs one `version size:` line for each relation and each column sum before the uploads
 // and after them, and what the uploads added: the bytes of the version text storage, the vectors
 // and each other relation, and the rows inserted, updated and deleted in each other relation,
-// which VACUUM FULL would otherwise hide. The pass condition compares what the uploads added at
-// this commit with what they added at the merge base, from a run of this file at each.
+// which VACUUM FULL would otherwise hide.
 //
 // Its subtests assert that a save of unchanged text stores no second body, and that a run of
 // VERSION_SIZE_RUN (default 300) versions of equal text stores one body, whose middle version reads

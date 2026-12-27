@@ -26,12 +26,10 @@ const postgresLibraries = "/usr/lib/postgresql"
 // RequireDumpTools answers the pg_dump and the pg_restore the restore runs, both of the
 // server's major version or later, which a dump of the server needs ("pg_dump N dumps servers
 // <= N", packages/envoy/deploy/scripts/autodeploy.sh). It takes the two PATH gives where both run
-// and print such a major, else the two of the newest postgresLibraries/<major>/bin where both
-// run and print such a major: PATH can give an older major first, as on CI's runner, whose
-// /usr/bin/pg_dump, postgresql-common's pg_wrapper, printed 16.16 after
-// postgresql-client-18 installed its two in /usr/lib/postgresql/18/bin. It logs the two it takes,
-// with their versions, and where no pair is it fails t, naming each pair it tried, with what each
-// tool printed for --version or why it did not run, and the server's version.
+// and print such a major, else the two of the newest postgresLibraries/<major>/bin where both run
+// and print such a major. It logs the two it takes, with their versions, and where no pair is it
+// fails t, naming each pair it tried, with what each tool printed for --version or why it did not
+// run, and the server's version.
 func RequireDumpTools(t *testing.T, database *store.Store) DumpTools {
 	t.Helper()
 	var serverVersion string

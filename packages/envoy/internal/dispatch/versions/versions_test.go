@@ -13,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var (
@@ -1201,6 +1203,358 @@ func TestReadableTaskRunStartsRepeatSkipsPrefilledText(t *testing.T) {
 	strict := trace.Statements()[len(first)+len(repeat):]
 	if !readsBodies(strict) {
 		t.Error("strict fill did not read prefilled stored text before cutover")
+	}
+}
+
+type recordedQuery struct {
+	sql  string
+	args []any
+	err  error
+}
+
+type queryAuditTracer struct {
+	mu      sync.Mutex
+	queries []recordedQuery
+}
+
+type queryAuditIndexKey struct{}
+
+func (r *queryAuditTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.mu.Lock()
+	idx := len(r.queries)
+	r.queries = append(r.queries, recordedQuery{sql: data.SQL, args: slices.Clone(data.Args)})
+	r.mu.Unlock()
+	return context.WithValue(ctx, queryAuditIndexKey{}, idx)
+}
+
+func (r *queryAuditTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	idx, ok := ctx.Value(queryAuditIndexKey{}).(int)
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	r.queries[idx].err = data.Err
+	r.mu.Unlock()
+}
+
+func (r *queryAuditTracer) Queries() []recordedQuery {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.queries)
+}
+
+func queryNamesID(q recordedQuery, id string) bool {
+	for _, arg := range q.args {
+		switch v := arg.(type) {
+		case string:
+			if v == id {
+				return true
+			}
+		case []string:
+			if slices.Contains(v, id) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestReadableTaskRunStartsFillSkipsPrefilledDocuments(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Open(t)
+	prefilled := seedDocument(t, db, "SKIP", "SKIP-1", 1, "repacked-plan")
+	corruptPrefilled := seedDocument(t, db, "SKIP", "SKIP-1", 1, "corrupt-prefilled")
+	pending := seedDocument(t, db, "SKIP", "SKIP-1", 1, "pending-plan")
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	texts := make([]string, 20)
+	for i := range texts {
+		texts[i] = fmt.Sprintf("version %d\n\n%s", i+1, task)
+	}
+	writeVersions(t, db, prefilled, texts)
+	passToTheEnd(t, db, versions.DefaultPassLimits)
+	if form := storedForms(t, db.Pool, prefilled)[1]; form.form != "delta" {
+		t.Fatalf("prefilled version 1 = %+v, want delta after pass", form)
+	}
+	insertWholeVersion(t, db, corruptPrefilled, 1, task, 1)
+	insertWholeVersion(t, db, corruptPrefilled, 2, task, 1)
+	if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); err != nil || written != 22 {
+		t.Fatalf("seed fill wrote %d versions, %v; want 22", written, err)
+	}
+	sum := sha256.Sum256([]byte(task))
+	plantDelta(t, db, corruptPrefilled, 1, 2, `{}`, sum[:], len(task))
+
+	insertWholeVersion(t, db, pending, 1, task, 1)
+	if _, err := db.Pool.Exec(ctx, `
+		update artifact_version_forms f set task_run_starts = '{"review": 1}'
+		from artifact_versions v where v.artifact_id = $1 and v.number = 1 and f.version_id = v.id`, pending); err != nil {
+		t.Fatal(err)
+	}
+	insertWholeVersion(t, db, pending, 2, task, 1)
+
+	tracer := &queryAuditTracer{}
+	traced := storetest.Traced(t, db.Pool, tracer, nil)
+	written, err := store.FillReadableTaskRunStarts(ctx, traced)
+	if err != nil || written != 1 {
+		t.Fatalf("FillReadableTaskRunStarts wrote %d versions, %v; want 1", written, err)
+	}
+	var got string
+	if err := db.Pool.QueryRow(ctx, `
+		select f.task_run_starts::text
+		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and v.number = 2`, pending).Scan(&got); err != nil || got != `{"review": 1}` {
+		t.Fatalf("pending version 2 starts = %q, %v; want {\"review\": 1}", got, err)
+	}
+	textQueries := 0
+	for _, q := range tracer.Queries() {
+		if store.ReadSQLState(q.err).Is("XX001", "22021") {
+			t.Errorf("readable fill hit unreadable delta error (read prefilled corrupt document): %v on %s", q.err, q.sql)
+		}
+		if !strings.Contains(q.sql, "artifact_version_text(") {
+			continue
+		}
+		textQueries++
+		if queryNamesID(q, prefilled) || queryNamesID(q, corruptPrefilled) {
+			t.Errorf("readable fill queried text naming a prefilled document: %s (args=%v)", q.sql, q.args)
+		}
+		if !queryNamesID(q, pending) {
+			t.Errorf("readable fill queried text without restricting to pending document %s: %s (args=%v)", pending, q.sql, q.args)
+		}
+	}
+	if textQueries == 0 {
+		t.Fatal("tracer saw no artifact_version_text query during fill of pending document")
+	}
+}
+
+func TestFindTaskRunPlanHistoriesPagesBy128(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Open(t)
+	document := seedDocument(t, db, "PAGE", "PAGE-1", 1, "plan")
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	if _, err := db.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown)
+		select $1, n, case when n = 260 then $2 else 'plain version ' || n end
+		from generate_series(1, 260) n`, document, task); err != nil {
+		t.Fatal(err)
+	}
+
+	tracer := &queryAuditTracer{}
+	traced := storetest.Traced(t, db.Pool, tracer, nil)
+	var plans []string
+	if err := pgx.BeginTxFunc(ctx, traced, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		plans, err = versions.FindTaskRunPlanHistories(ctx, tx, "", true)
+		return err
+	}); err != nil {
+		t.Fatalf("FindTaskRunPlanHistories: %v", err)
+	}
+	if !slices.Equal(plans, []string{document}) {
+		t.Fatalf("plans = %v, want [%s]", plans, document)
+	}
+	planPages := 0
+	for _, q := range tracer.Queries() {
+		if strings.Contains(q.sql, "strpos(markdown,") {
+			planPages++
+		}
+	}
+	if planPages < 3 {
+		t.Fatalf("FindTaskRunPlanHistories issued %d page queries over 260 versions, want at least 3 at 128 rows per page", planPages)
+	}
+}
+
+func TestTaskRunStartsFillRetriesDeadlockWithDeltaWrite(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Open(t)
+	document := seedDocument(t, db, "DLK", "DLK-1", 1, "plan")
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	texts := make([]string, 4)
+	versionIDs := make([]string, 4)
+	for i := range texts {
+		texts[i] = fmt.Sprintf("body %d\n\n%s", i+1, task)
+		versionIDs[i] = insertWholeVersion(t, db, document, i+1, texts[i], 1)
+	}
+	if _, err := db.Pool.Exec(ctx, `
+		update artifact_version_forms f set task_run_starts = '{"review": 1}'
+		from artifact_versions v where v.artifact_id = $1 and v.number in (1, 4) and f.version_id = v.id`, document); err != nil {
+		t.Fatal(err)
+	}
+
+	var maySetDeadlockTimeout bool
+	if err := db.Pool.QueryRow(ctx, `select has_parameter_privilege('deadlock_timeout', 'SET')`).Scan(&maySetDeadlockTimeout); err != nil {
+		t.Fatalf("check deadlock_timeout privilege: %v", err)
+	}
+
+	const cycleGate = "select pg_advisory_xact_lock(hashtext('task run starts fill deadlock test gate'))"
+	var gateTx pgx.Tx
+	if maySetDeadlockTimeout {
+		if _, err := db.Pool.Exec(ctx, fmt.Sprintf(`
+			create function test_task_run_fill_gate() returns trigger language plpgsql as $$
+			begin
+				if new.version_id = tg_argv[0]::uuid and new.task_run_starts is not null then
+					perform pg_advisory_xact_lock(hashtext('task run starts fill deadlock test gate'));
+					perform set_config('deadlock_timeout', '100ms', true);
+				end if;
+				return new;
+			end $$;
+			create trigger test_task_run_fill_gate before insert on artifact_version_forms
+				for each row execute function test_task_run_fill_gate('%s')
+		`, versionIDs[2])); err != nil {
+			t.Fatalf("install fill deadlock gate trigger: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = db.Pool.Exec(context.Background(), `
+				drop trigger if exists test_task_run_fill_gate on artifact_version_forms;
+				drop function if exists test_task_run_fill_gate()`)
+		})
+		var err error
+		gateTx, err = db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin gate tx: %v", err)
+		}
+		defer func() { _ = gateTx.Rollback(ctx) }()
+		if _, err := gateTx.Exec(ctx, cycleGate); err != nil {
+			t.Fatalf("hold gate lock: %v", err)
+		}
+	}
+
+	passTx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin pass tx: %v", err)
+	}
+	defer func() { _ = passTx.Rollback(ctx) }()
+	if maySetDeadlockTimeout {
+		if _, err := passTx.Exec(ctx, `set local deadlock_timeout = '1h'`); err != nil {
+			t.Fatalf("raise pass tx deadlock_timeout: %v", err)
+		}
+	}
+	var passPID int
+	if err := passTx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&passPID); err != nil {
+		t.Fatalf("read pass tx pid: %v", err)
+	}
+	demoteInTx := func(number int) error {
+		delta := versions.Encode(texts[number], texts[number-1])
+		sum := sha256.Sum256([]byte(texts[number-1]))
+		tag, err := passTx.Exec(ctx, versions.DemoteStatement, versionIDs[number-1], number+1, string(delta), sum[:], len(texts[number-1]))
+		if err == nil && tag.RowsAffected() != 1 {
+			return fmt.Errorf("demote version %d affected %d rows, want 1", number, tag.RowsAffected())
+		}
+		return err
+	}
+	if err := demoteInTx(3); err != nil {
+		t.Fatalf("demote version 3 in pass tx: %v", err)
+	}
+
+	tracer := &queryAuditTracer{}
+	fillPool := storetest.Traced(t, db.Pool, tracer, nil)
+	type fillOutcome struct {
+		written int64
+		err     error
+	}
+	done := make(chan fillOutcome, 1)
+	go func() {
+		written, err := store.FillReadableTaskRunStarts(ctx, fillPool)
+		done <- fillOutcome{written: written, err: err}
+	}()
+
+	waitQuery := `
+		select exists (
+			select 1 from pg_stat_activity
+			where datname = current_database()
+			  and pid <> pg_backend_pid()
+			  and query like '%artifact_version_forms%'
+			  and $1 = any(pg_blocking_pids(pid))
+		)`
+	blockerPID := passPID
+	if maySetDeadlockTimeout {
+		if err := gateTx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&blockerPID); err != nil {
+			t.Fatalf("read gate tx pid: %v", err)
+		}
+	}
+	if ended := testwait.Until(t, "fill batch to block before version 3", func() (bool, bool) {
+		select {
+		case out := <-done:
+			done <- out
+			return true, true
+		default:
+		}
+		var waiting bool
+		if err := db.Pool.QueryRow(ctx, waitQuery, blockerPID).Scan(&waiting); err != nil {
+			t.Fatalf("inspect pg_stat_activity: %v", err)
+		}
+		return false, waiting
+	}); ended {
+		out := <-done
+		t.Fatalf("FillReadableTaskRunStarts ended before waiting on version 3: written=%d err=%v", out.written, out.err)
+	}
+
+	if maySetDeadlockTimeout {
+		demote2Done := make(chan error, 1)
+		go func() { demote2Done <- demoteInTx(2) }()
+		if ended := testwait.Until(t, "pass tx to wait on version 2 lock", func() (bool, bool) {
+			select {
+			case err := <-demote2Done:
+				demote2Done <- err
+				return true, true
+			default:
+			}
+			var waiting bool
+			if err := db.Pool.QueryRow(ctx, `
+				select exists (
+					select 1 from pg_locks
+					where pid = $1 and not granted
+				)`, passPID).Scan(&waiting); err != nil {
+				t.Fatalf("inspect pg_locks for pass tx: %v", err)
+			}
+			return false, waiting
+		}); ended {
+			t.Fatalf("pass tx demote(2) returned before waiting on version 2: %v", <-demote2Done)
+		}
+		if err := gateTx.Commit(ctx); err != nil {
+			t.Fatalf("release gate tx: %v", err)
+		}
+		if err := testwait.Receive(t, "pass tx demote(2)", demote2Done); err != nil {
+			t.Fatalf("demote version 2 in pass tx failed (want fill to be deadlock victim): %v", err)
+		}
+	} else {
+		testwait.Span(t, 250*time.Millisecond, "so the fill's deadlock detector fires before the demotion transaction's")
+		if err := demoteInTx(2); err != nil {
+			t.Fatalf("demote version 2 in pass tx failed (want fill to be deadlock victim): %v", err)
+		}
+	}
+	if err := passTx.Commit(ctx); err != nil {
+		t.Fatalf("commit pass tx: %v", err)
+	}
+	out := testwait.Receive(t, "FillReadableTaskRunStarts", done)
+	if out.err != nil || out.written != 2 {
+		t.Fatalf("FillReadableTaskRunStarts = (%d, %v), want (2, nil)", out.written, out.err)
+	}
+	deadlocks := 0
+	for _, q := range tracer.Queries() {
+		if store.ReadSQLState(q.err).Is("40P01") {
+			deadlocks++
+		}
+	}
+	if deadlocks == 0 {
+		t.Fatal("fill tracer observed no 40P01 deadlock; test did not prove the fill was ended and retried")
+	}
+	var starts string
+	if err := db.Pool.QueryRow(ctx, `
+		select jsonb_agg(f.task_run_starts order by v.number)::text
+		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and v.number in (2, 3)`, document).Scan(&starts); err != nil || starts != `[{"review": 1}, {"review": 1}]` {
+		t.Fatalf("versions 2 and 3 starts = %q, %v; want both filled", starts, err)
+	}
+	forms := storedForms(t, db.Pool, document)
+	for _, n := range []int{2, 3} {
+		if forms[n].form != "delta" {
+			t.Errorf("version %d form = %+v, want delta", n, forms[n])
+		}
+	}
+	got, err := versions.Texts(ctx, db.Pool, document, []int{2, 3})
+	if err != nil || got[2].Text != texts[1] || got[3].Text != texts[2] {
+		t.Fatalf("read back versions 2 and 3 after retry: %+v, %v", got, err)
 	}
 }
 

@@ -213,7 +213,9 @@ To read where it stands:
 
 - The log line `dispatch: version pass` of each call that changed, marked or failed anything: its `owed_left` counts documents still owed, and its `changed` counts rows.
 
-- The line `dispatch: version pass sweep finished`, once, on the call whose sweep finished, with the documents the sweep marked (`marked`) and the rows the pass still owed then (`left`), and the line `dispatch: version pass left` (`rows`), the count that at most one process an hour takes while documents are owed, which also writes `left_rows` and `left_at`.
+- The line `dispatch: version pass sweep finished`, once, on the call whose sweep finished, with the documents the sweep marked (`marked`) and the rows the pass still owed then (`left`), counted over every document that holds a whole version below its newest (`versions.Left`).
+
+- The line `dispatch: version pass left` (`rows`), the count that at most one process an hour takes while documents are owed (`versions.CountLeft`), which also writes `left_rows` and `left_at`: before the sweep finishes it counts over every document holding a whole version below its newest, and once the sweep has finished it counts only documents in `artifact_version_pass_owed`.
 
 `owed_left` counts documents and `left` counts rows: each version the pass would still make a delta, and each member of a run whose base it would still move to the run's highest version.
 

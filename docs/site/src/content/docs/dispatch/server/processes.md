@@ -686,7 +686,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   This is the one statement of that rule; the other documents point here for it.
 
 - **Stored versions.**
-  A version row holds its whole text, or a delta (`artifact_version_forms.text_form` 2) against the version after it, and every reader of version text goes through one accessor (`internal/dispatch/versions`).
+  A version row holds its whole text, or a delta (`artifact_version_forms.text_form` 2) against the version after it — or, in a run of versions with equal text, against the run's highest version — and every reader of version text goes through one accessor (`internal/dispatch/versions`).
   The version form's metadata (the delta, the text's length and SHA-256, and the schema version) is stored in `artifact_version_forms`, keyed by the version row, with no foreign key (migration `20261222010748_artifact_versions_text_form`).
   A version write stores a whole row, as every build before this release does, and the version pass that every process of this release runs (`versions.Pass`, [Backfills](/legion/dispatch/server/backfills/#the-version-pass)) then stores each older version as a delta.
   Every process of this release records that it reads delta rows in a registration table of its own, `server_process_version_forms`, keyed by its instance, with no foreign key: `version_forms = 2` (`processes.VersionForms`, migration `20261222010750_server_processes_version_forms`), written in the statement that writes its `server_processes` row and deleted with that row; a process of an earlier build writes no row there.
@@ -694,7 +694,20 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Each call of the pass first reads the live processes (`processes.LackingVersionForms`), and a call that finds one with no row in `server_process_version_forms`, a process of an earlier build, writes nothing and logs `dispatch: version pass waits for every live process to read delta rows`, naming each such process by its commit and instance, once each time that set changes.
   So the first delta row is written once the roll has replaced every process of the earlier build.
   From then on, the lowest build a rollback can go to is the first release that carries migration `20261222010750_server_processes_version_forms`: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it (`internal/dispatch/files/backfill.go`, `nextVersion`).
-  A deployment that must keep a rollback past that release open starts every process with `DISPATCH_VERSION_PASS=off`, which writes no delta row, until it no longer needs it.
+  A release from `legion-envoy-v46.0.0` up to the last one before this release fills `task_run_starts` by reading every version: if any version with text lacks it, that release's start-up or `migrate` step reads every version over deltas and can pass the 30-second statement timeout.
+  Before a rollback to one of them, the query below must answer `false`.
+  If it answers `true`, start one process of this release first, or run its `migrate`, so that its fill writes the missing records.
+  A version the fill cannot read keeps the answer `true`: the fill logs `dispatch: defer task run starts for an unreadable version` with the document and the first such version, and each such version must be repaired before the rollback.
+
+  ```sql
+  select exists (
+    select 1 from artifact_versions v
+    left join public.artifact_version_forms f on f.version_id = v.id
+    where f.task_run_starts is null
+      and coalesce(octet_length(v.markdown), f.text_length, 0) > 0);
+  ```
+
+  A deployment that must keep a rollback past the delta-reading release open starts every process with `DISPATCH_VERSION_PASS=off`, which writes no delta row, until it no longer needs it.
   The two-build test reads every version the previous release wrote back through this release as the previous release answered it, and each build reads every version the other writes (`twobuild_versions_test.go`).
 
 - **NATS.**

@@ -658,14 +658,16 @@ func recordLeft(ctx context.Context, db DB) (int, error) {
 	return left, nil
 }
 
-// CountLeft counts Left and records it where no process has counted it within the hour, and
-// answers the count and whether this call counted it: a short statement first stamps the sweep's
-// row, so at most one process an hour counts it.
+// CountLeft counts the rows the version pass still owes and records that count where no process has
+// counted it within the hour, answering the count and whether this call counted it: a short
+// statement first stamps the sweep's row, so at most one process an hour counts it. Before the
+// sweep finishes it counts through Left over every document; once the sweep has finished it counts
+// only documents in artifact_version_pass_owed.
 func CountLeft(ctx context.Context, db DB) (left int, counted bool, err error) {
 	rows, err := db.Query(ctx, `
 		update artifact_version_pass_sweep set left_at = now()
 		 where left_at is null or left_at < now() - interval '1 hour'
-		returning true`)
+		returning finished_at is not null`)
 	if err != nil {
 		return 0, false, fmt.Errorf("take the hourly count of the rows the version pass owes: %w", err)
 	}
@@ -676,6 +678,42 @@ func CountLeft(ctx context.Context, db DB) (left int, counted bool, err error) {
 	if len(took) == 0 {
 		return 0, false, nil
 	}
-	left, err = recordLeft(ctx, db)
-	return left, err == nil, err
+	if !took[0] {
+		left, err = recordLeft(ctx, db)
+		return left, err == nil, err
+	}
+	left, err = countOwedLeft(ctx, db)
+	if err != nil {
+		return 0, false, err
+	}
+	if _, err := db.Exec(ctx, `update artifact_version_pass_sweep set left_rows = $1, left_at = now()`, left); err != nil {
+		return 0, false, fmt.Errorf("record the rows the version pass owes: %w", err)
+	}
+	return left, true, nil
+}
+
+func countOwedLeft(ctx context.Context, q Querier) (int, error) {
+	rows, err := q.Query(ctx, `select artifact_id::text from artifact_version_pass_owed`)
+	if err != nil {
+		return 0, fmt.Errorf("read the owed documents the version pass may count: %w", err)
+	}
+	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0, fmt.Errorf("read the owed documents the version pass may count: %w", err)
+	}
+	left := 0
+	for _, artifactID := range documents {
+		read, err := readPlanRows(ctx, q, artifactID)
+		if err != nil {
+			return 0, err
+		}
+		for _, c := range plan(planRowsOf(read)) {
+			if c.kind == repoint {
+				left += c.moves
+			} else {
+				left++
+			}
+		}
+	}
+	return left, nil
 }
