@@ -375,6 +375,8 @@ type Store interface {
 
 	EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
 
+	EntryRaisedAt(ctx context.Context, tx pgx.Tx, run Run) (time.Time, error)
+
 	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time) error
 
 	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)

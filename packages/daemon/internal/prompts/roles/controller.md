@@ -23,7 +23,7 @@ After each board change, read the live Dispatch record to check that the change 
    - A direct message to your session or role, or a comment that mentions either.
    - A reply in a thread you started, or a broadcast that names you as a recipient.
    - A request to explain text you wrote, sent through Dispatch's `Define` action.
-   - A mention of you in the project's Slack channel, or a task from the operator.
+   - A task from the operator.
 
    Record each request on its issue before acting.
 

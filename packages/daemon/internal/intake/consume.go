@@ -60,7 +60,8 @@ type ConsumerSpec struct {
 
 	RankWatch func(key string, blockers []string) bool
 
-	Renames     ghrepo.Renames
+	Renames ghrepo.Renames
+
 	AckWait     time.Duration
 	NakDelay    time.Duration
 	NakDelayCap time.Duration
@@ -824,6 +825,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
+
 	if decoded.Source != "dispatch" || decoded.Fact == nil {
 		for _, field := range decoded.Unread {
 			logMessage(spec.Logger, slog.LevelWarn, unreadFieldLine, message, "event_id", decoded.EventID, "field", field)

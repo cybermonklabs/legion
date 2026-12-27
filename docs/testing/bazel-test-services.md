@@ -84,6 +84,7 @@ It keeps four endpoint ports and one interserver port for each of migration, res
 ClickHouse can bind beside the reservations; an unrelated listener cannot take a port by binding normally or requesting port zero.
 Test services still receive their ports from the test runner.
 These outputs do not contain a server's data directory, stored password hashes or Keeper log.
+On restart, the launcher replaces the private configuration files rather than writing into the old copies, which can inherit read-only modes from the declared inputs.
 Each service restores its own replicated store and Keeper state before answering its health check.
 It checks the restored rows and refreshes the snapshots that depend on the current time without rerunning the migrations or the volume fill.
 The restorer pauses default-volume merges while it loads the fixture, checks the active-part row count and refreshes snapshots.

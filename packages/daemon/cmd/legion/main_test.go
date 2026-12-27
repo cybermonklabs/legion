@@ -776,26 +776,6 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 }
 
 //nolint:paralleltest // legiontest.LegionState changes the process environment.
-func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
-	legiontest.LegionState(t)
-	config := projectsConfig(t, "projects:\n  DEMO:\n    watched_workflows:\n"+
-		"      - acme/widgets/x.yaml@schedule,push\n      - acme/widgets/y.yml\n  OTHER: {}\n")
-
-	var out, errb bytes.Buffer
-	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-
-	head := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines
-	entries := `projects.DEMO.watched_workflows: ["acme/widgets/x.yaml@schedule,push", "acme/widgets/y.yml@schedule"] — `
-	tail := projectLines("OTHER") + modelsNoneLine + tmuxCapabilityGaps
-	got := out.String()
-	line, rest, cut := strings.Cut(strings.TrimPrefix(got, head), "\n")
-	if code != 0 || errb.Len() != 0 || !strings.HasPrefix(got, head) || !cut || !strings.HasPrefix(line, entries) ||
-		!strings.Contains(line, "does not watch these workflows") || rest != tail {
-		t.Fatalf("exit code = %d, stdout %q, stderr %q; want the configured workflows and a statement that the daemon does not watch them", code, got, errb.String())
-	}
-}
-
-//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 	t.Run("a guidance file beside the configuration", func(t *testing.T) {
 		legiontest.LegionState(t)

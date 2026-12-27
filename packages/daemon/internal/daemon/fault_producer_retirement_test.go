@@ -32,7 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestAConfiguredCancelledRunMakesNoActionsReadOrAlert(t *testing.T) {
+func TestACancelledDefaultBranchRunMakesNoActionsReadOrAlert(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.github.sjawhar.legion.default_branch.workflow.release_yaml.completed.push"
 	ctx := t.Context()
@@ -60,20 +60,13 @@ github_apps:
   review: {app_id: "2", private_key_command: "exit 1"}
 nats_urls: [nats://127.0.0.1:4222]
 projects:
-  CAPTURE:
-    watched_workflows:
-      - sjawhar/legion/release.yaml@push
-      - acme/gadgets/nightly.yaml
+  CAPTURE: {}
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.LoadForValidation(path, func(string) string { return "" })
 	if err != nil {
-		t.Fatalf("parse the deployed watched_workflows shape: %v", err)
-	}
-	watched := cfg.Projects["CAPTURE"].WatchedWorkflows
-	if len(watched) != 2 || watched[0].String() != "sjawhar/legion/release.yaml@push" || watched[1].String() != "acme/gadgets/nightly.yaml@schedule" {
-		t.Fatalf("the deployment config parsed %v; want the explicit push trigger and the default schedule trigger", watched)
+		t.Fatalf("parse the daemon configuration: %v", err)
 	}
 	cfg.NatsURLs = []string{uri}
 	var logs syncBuffer
@@ -98,7 +91,7 @@ projects:
 	topic := &pubsubStandin{}
 	pubsub := httptest.NewServer(topic)
 	t.Cleanup(pubsub.Close)
-	w.alerts, err = alertline.NewRoute(ctx, w.log, cfg.Project, "projects/scratch-project/topics/alerts-to-slack",
+	w.alerts, err = alertline.NewRoute(ctx, w.log, cfg.Project, "projects/scratch-project/topics/legion-alerts",
 		option.WithEndpoint(pubsub.URL+"/"), option.WithoutAuthentication())
 	if err != nil {
 		t.Fatal(err)
@@ -214,16 +207,14 @@ projects:
 	if err != nil || len(info.Config.FilterSubjects) == 0 {
 		t.Fatalf("could not read the GitHub consumer's nonempty filter list: info %v, error %v", info, err)
 	}
-	for _, filter := range info.Config.FilterSubjects {
-		if strings.HasPrefix(filter, "notifications.github.acme.gadgets.") {
-			t.Errorf("GitHub intake still subscribes to %s for a repository with only the obsolete watch", filter)
-		}
+	if info.Delivered.Consumer != 3 {
+		t.Errorf("GitHub intake received %d messages; want the cancellation and both pull request controls", info.Delivered.Consumer)
 	}
 	if len(facts) != 0 {
 		t.Errorf("GitHub intake applied %d additional facts; the standalone run is not an issue fact", len(facts))
 	}
 	if got := actionsReads.Load(); got != 0 {
-		t.Errorf("configured cancellation made %d GitHub Actions reads; want none", got)
+		t.Errorf("cancelled default-branch run made %d GitHub Actions reads; want none", got)
 	}
 	if attempts, got := topic.state(); attempts != 1 || len(got) != 1 {
 		t.Errorf("alert topic saw %d publishes, messages %v; want only the launch-fact alert, no watched-run alert", attempts, got)

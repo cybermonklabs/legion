@@ -863,17 +863,7 @@ the kubeconfig it names exist and `LEGION_POSTGRES_DSN` (or `postgres_dsn`) name
 What each part is for:
 
 - **`project`** is the Dispatch project key, and it must also be a key of `projects`, which names
-  each Dispatch project the daemon runs ([its repositories](#the-projects-repositories) come from Dispatch). A project's
-  optional `slack_channels` lists Slack channel ids (`C…` or `G…`) whose
-  mentions of the Legion Slack app reach the project's controller, which answers in the thread. It
-  needs `controller: daemon` and `runtime.kubernetes.agent_secrets`, and the loader refuses it
-  otherwise: the controller replies with the Slack bot token, which the secrets broker grants it
-  only once the daemon enrolls it with the broker
-  ([Envoy](/legion/dispatch/envoy/#how-slack-mentions-arrive-and-how-an-agent-replies) says how
-  the mentions arrive and where the controller's reply token is stored). A channel belongs to one
-  project: the loader refuses one named twice. A daemon restarted with a changed list relaunches the
-  controller, which resumes its session hearing the new list, unless the session is older than
-  `controller_session_max_age_hours`, when the relaunch starts a fresh session.
+  each Dispatch project the daemon runs ([its repositories](#the-projects-repositories) come from Dispatch).
 - **`projects.<KEY>.production_check`** (optional) decides whether the close of one of the
   project's issues waits for a
   [production check](/legion/legion/concepts/#the-production-check) after its merge, and which
@@ -1110,32 +1100,6 @@ What each part is for:
   The loader refuses a name that is no `owner/name` and a repository the list names twice,
   compared without case and through `repository_renames`, and a daemon that predates the key
   refuses it at boot, as it does any key it does not know.
-
-- **`projects.<KEY>.watched_workflows`** is accepted for compatibility.
-  It does not subscribe to workflows, read GitHub Actions, or send deployment alerts.
-
-  ```yaml
-  projects:
-    WIDGETS:
-      watched_workflows:
-        - acme/widgets/nightly.yaml@schedule,workflow_dispatch
-        - acme/widgets/release.yml
-  ```
-
-  An entry is `<owner>/<repo>/<file>`: a repository, and the name of a file in its
-  `.github/workflows/`, of letters, digits, `.`, `_` and `-`, ending in `.yml` or `.yaml`.
-  It can end with `@` and a comma-separated list of [GitHub trigger events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows).
-  An entry with no `@` still parses as `schedule`.
-  Write one entry a line, as above: in a flow list (`[…]`) a comma ends the entry, unless the entry
-  is quoted.
-  The loader refuses an entry of the wrong shape, an `@` with no event, an empty event, an unrecognized event, a duplicate event, or the same workflow in two entries.
-  It compares event and workflow file names with case, and owner and repository names without case.
-  The refusal gives the key and the entry's place in the list.
-  It includes the entry itself only if its parts have the shapes above and it contains no token-shaped run.
-  A token-shaped run is 8 or more hex digits, or 10 or more letters or digits that contain a digit or span at least 16 bytes, ignoring case.
-  `legion config check` prints the project's entries, each with its events, and prints no such
-  line for a project that names none.
-  A daemon that predates the key refuses it at boot, as it does any key it does not know.
 - **`repository_renames`** (optional) tells the daemon that two names are one repository, for a
   repository that moved: after a transfer GitHub's events name the new repository while every tree
   Legion has already recorded names the old one.
@@ -1284,9 +1248,11 @@ What each part is for:
   but where a step runs again at its own place (`testing-implementing`, `reviewing-implementing`,
   `merging-implementing`, `step-implementing`, `step-step`, or any other of the 44 moves a task's
   line can make, such as `testing-reviewing` on a task whose reviewer step comes before its tester
-  step, or `testing-testing` and `reviewing-reviewing`, a tester's or a reviewer's fail with no
-  implementation step before it, which runs that step again, and `implementing-implementing`), or
+  step, or `implementing-implementing`), or
   the word `any`, which is also what a hook that leaves the key out takes.
+  A failed tester or reviewer can run again at the same step when no implementation step precedes it.
+  Use `testing-testing` to count those tester retries and `reviewing-reviewing` to count those reviewer retries.
+  [A failed attestation can send work back to an input task instead](/legion/legion/concepts/#review-signalling).
   A pair that no line makes as a move back is refused, since the hook would never
   fire: a move from `planning`, `implementing`, `testing`, `reviewing`, `accepting` or `step` into
   `retro` or `merging`, or from `retro` into `merging`, since the merge ends every line, with the
@@ -2622,6 +2588,8 @@ Closing the terminal leaves the project without one, and the daemon logs
 ### Alerts
 
 The daemon sends alerts to the people who run the deployment, not to the project's controller.
+It drops queued controller copies of `claim-write-refused`, `session-store-fault`,
+`worker-stalled`, `stall-stopped` and `core-obligation-alert` without publishing them.
 
 A `terminal-fact-failed` alert is a claim's ready or failure that the daemon could not apply, and a
 `launch-fact-failed` alert is a claim's launch fact that it could not apply, live or in the boot's
@@ -2663,20 +2631,20 @@ Configure the receiver to accept the `legion` origin before updating the daemon.
 The message is a JSON object of nine strings (`programNotification` in
 `packages/daemon/internal/alertline/alertline.go`):
 `origin`, `legion`; `level`, `notification`; `subject`, `Legion daemon of <KEY>: ` and the
-summary; `url`, the alert's own link where it has one, else this section; `program`,
-`Legion daemon of <KEY>`; `key`, `legion/<KEY>/<alert key>`; `state`, `firing`; `summary`,
-`<kind> on <issue>`, then `, role <role>` where the alert names a role, then `: <detail>` where
-named; and `instructions`, the whole text.
+summary; `url`, this section; `program`, `Legion daemon of <KEY>`; `key`,
+`legion/<KEY>/<alert key>`; `state`, `firing`; `summary`, `<kind> on <issue>`, then `, role <role>`
+where the alert names a role; and `instructions`, the whole text.
 
 The daemon publishes as its own Google identity, through Application Default Credentials: on GKE
 its pod's Workload Identity principal, which needs `roles/pubsub.publisher` on the topic. A value
 that is not a topic's full name stops the daemon at boot, naming the variable;
 `legion config check` does not read it.
-If publishing fails, the daemon retries while it is running.
+The daemon retries a failed publish for an unapplied claim fact after five seconds, doubling the
+wait up to five minutes, until the publish succeeds or the daemon stops.
 With the variable unset, alerts reach no one and never the controller.
 Each alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
 naming the alert and the variable.
-Without a topic, the daemon does not retry publication.
+The daemon does not retry publication without a topic.
 Set the variable before upgrading.
 
 ### Read a wait on a delivery issue
