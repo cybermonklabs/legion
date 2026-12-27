@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,17 +13,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -298,14 +294,8 @@ func enterTestingAgain(t *testing.T, h *harness, engine *workflow.Engine, implem
 
 func testingEntered(t *testing.T) (*harness, *workflow.Engine, liveClaim, liveClaim) {
 	t.Helper()
-	h, engine, _ := newEntryHarness(t)
-	implementer, tester := enterTesting(t, h)
-	return h, engine, implementer, tester
-}
-
-func enterTesting(t *testing.T, h *harness) (liveClaim, liveClaim) {
-	t.Helper()
 	const key = "LEGION-208"
+	h, engine, _ := newEntryHarness(t)
 	implementsWithPullRequest(t, h)
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
@@ -313,7 +303,7 @@ func enterTesting(t *testing.T, h *harness) (liveClaim, liveClaim) {
 	assertIssuePhase(t, h, phase.Testing)
 	tester := newLiveClaim(t, h, key, claim.RoleTester)
 	takeStart(t, h, tester.token, key, claim.RoleTester)
-	return implementer, tester
+	return h, engine, implementer, tester
 }
 
 func handoffWrites(h *harness, issue, word string) []writtenHandoff {

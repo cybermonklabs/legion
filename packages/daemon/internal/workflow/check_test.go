@@ -678,6 +678,251 @@ func TestReenterChildKeepsItsOpenCheckAndItsLook(t *testing.T) {
 	}
 }
 
+<<<<<<< HEAD
+||||||| merged common ancestors
+func TestAnEarlierRunsCheckClosesAtTheMergeOfTheRunThatRanAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, issue, mergeSHA string
+		setup                 func(t *testing.T) checkRig
+		merge                 func(t *testing.T, rig checkRig)
+	}{
+		{
+			name: "a re-entered child", issue: "LEGION-209", mergeSHA: "merge-44",
+			setup: func(t *testing.T) checkRig {
+				rig := childCheckRig(t)
+				reenterChild(t, rig)
+				parent := "LEGION-209"
+				seedAt(t, rig.pool, record.Issue{Key: "LEGION-210", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "grandchild", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "W", LastDispatchSeq: 1}, phase.Implementing)
+				return rig
+			},
+			merge: func(t *testing.T, rig checkRig) { mergeRerun(t, rig, rig.clock.now.Add(time.Hour)) },
+		},
+		{
+			name: "a re-admitted root", issue: "LEGION-208", mergeSHA: "merge-45",
+			setup: func(t *testing.T) checkRig {
+				rig := readmittedRootRig(t)
+				parent := "LEGION-208"
+				seedAt(t, rig.pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Implementing)
+				return rig
+			},
+			merge: func(t *testing.T, rig checkRig) { mergeRunOf(t, rig, "LEGION-208", 45, rig.clock.now.Add(time.Hour)) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := tc.setup(t)
+			before := productionCheck(t, rig.pool, tc.issue)
+			if before == nil || !before.Open() {
+				t.Fatalf("the check before the merge = %+v, want the earlier run's check open", before)
+			}
+			mark := rig.logged.Len()
+			tc.merge(t, rig)
+			if got := issueAt(t, rig.pool, tc.issue); got != phase.Verifying {
+				t.Fatalf("%s after its merge = %s, want verifying", tc.issue, got)
+			}
+			check := productionCheck(t, rig.pool, tc.issue)
+			if check == nil || check.Open() || check.Outcome != record.CheckNotRun || !check.OpenedAt.Equal(before.OpenedAt) {
+				t.Fatalf("the check after the merge = %+v, want the earlier check closed as not run, and no check of the merge open", check)
+			}
+			if closes := checkCloseLines(rig.logged.String()[mark:], tc.issue); len(closes) != 1 || !strings.Contains(closes[0], "replacedBy="+tc.mergeSHA) {
+				t.Fatalf("check closes at the merge = %q, want one naming %s as the merge that replaced it", closes, tc.mergeSHA)
+			}
+			starts := len(lookStarts(t, rig.pool, tc.issue))
+			rig.clock.now = rig.clock.now.Add(time.Hour)
+			rig.apply("wake", intake.CheckWakeDue{Issue: tc.issue, Look: before.Looks, OpenedAt: before.OpenedAt, Reason: "the deploy has not carried the merge"})
+			if got := len(lookStarts(t, rig.pool, tc.issue)); got != starts {
+				t.Fatalf("look starts after the earlier check's wake = %d, want %d: no look of a closed check starts", got, starts)
+			}
+			result := rig.apply("fail", intake.CheckReport{Issue: tc.issue, Claim: "tester", Look: before.Looks, OpenedAt: before.OpenedAt,
+				Verdict: "fail", Summary: "broken in production"})
+			if got := refusalCode(result); got != "CHECK_NOT_OPEN" {
+				t.Fatalf("the fail on the earlier check = %q, want CHECK_NOT_OPEN", got)
+			}
+			var defects int
+			if err := rig.pool.QueryRow(t.Context(), "select count(*) from defects where issue = $1", tc.issue).Scan(&defects); err != nil || defects != 0 {
+				t.Fatalf("defects of %s = %d (%v), want none", tc.issue, defects, err)
+			}
+			if issue := issueRecord(t, rig.pool, tc.issue); issue.Phase != phase.Verifying || issue.NextChange != 0 {
+				t.Fatalf("%s after the fail = %s with next change %d, want verifying with none", tc.issue, issue.Phase, issue.NextChange)
+			}
+		})
+	}
+}
+
+func TestAReplacedOpenCheckClosesNotRunNamingTheMergeThatReplacedIt(t *testing.T) {
+	t.Parallel()
+	rerun := checkOpened.Add(24 * time.Hour)
+	merge := func(t *testing.T, earlier bool) (checkRig, []string, int) {
+		t.Helper()
+		rig := childCheckRig(t)
+		reenterChild(t, rig)
+		if !earlier {
+			if _, err := rig.pool.Exec(context.Background(), "delete from production_checks where issue = 'LEGION-209'"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		after, retires := lastOutboxID(t, rig.pool), len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
+		mergeRerun(t, rig, rerun)
+		closeAskedThenClosed(t, rig.pool, rig.apply, "LEGION-209")
+		return rig, closeAndSuspendRows(t, rig.pool, after), retires
+	}
+	rig, rows, retires := merge(t, true)
+	_, twin, _ := merge(t, false)
+	if len(rows) == 0 || !slices.Equal(rows, twin) {
+		t.Fatalf("rows the rerun's merge queued = %q, want those of a twin with no earlier check %q: the replaced check's close queues none of its own", rows, twin)
+	}
+	if got := superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look")[retires:]; len(got) != 1 || got[0].Role != claim.RoleTester ||
+		got[0].CheckLook != 1 || !got[0].CheckOpenedAt.Equal(checkOpened) || got[0].Reported {
+		t.Fatalf("retire_look rows of the merge = %+v, want one, unreported, of look 1 of the earlier check", got)
+	}
+	check := productionCheck(t, rig.pool, "LEGION-209")
+	if check == nil || !check.Open() || check.MergeSHA != "merge-44" || check.Number != 44 || !check.OpenedAt.Equal(rerun) ||
+		check.OpenedGeneration != 8 || check.Looks != 1 || !check.LookOpen {
+		t.Fatalf("the check after the rerun's merge = %+v, want the check of merge-44 opened at %s at generation 8, at look 1", check, rerun)
+	}
+	closed, opened := -1, -1
+	lines := strings.Split(rig.logged.String(), "\n")
+	for i, line := range lines {
+		switch {
+		case strings.Contains(line, `msg="workflow: production check closed"`) && strings.Contains(line, "replacedBy="):
+			closed = i
+		case strings.Contains(line, `msg="workflow: production check opened"`) && strings.Contains(line, "mergeCommit=merge-44"):
+			opened = i
+		}
+	}
+	if closed < 0 || opened < 0 || closed > opened {
+		t.Fatalf("the journal =\n%s\nwant the replaced check's close (line %d) before the new check's open (line %d)", rig.logged.String(), closed, opened)
+	}
+	for _, key := range []string{"issue=LEGION-209", "mergeCommit=merge-43", "outcome=not_run", "looks=1", "replacedBy=merge-44"} {
+		if !strings.Contains(lines[closed], key) {
+			t.Fatalf("the replaced check's close = %q, want %s", lines[closed], key)
+		}
+	}
+}
+
+=======
+func TestAnEarlierRunsCheckClosesAtTheMergeOfTheRunThatRanAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, issue, mergeSHA string
+		setup                 func(t *testing.T) checkRig
+		merge                 func(t *testing.T, rig checkRig)
+	}{
+		{
+			name: "a re-entered child", issue: "LEGION-209", mergeSHA: "merge-44",
+			setup: func(t *testing.T) checkRig {
+				rig := childCheckRig(t)
+				reenterChild(t, rig)
+				parent := "LEGION-209"
+				seedAt(t, rig.pool, record.Issue{Key: "LEGION-210", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "grandchild", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "W", LastDispatchSeq: 1}, phase.Implementing)
+				return rig
+			},
+			merge: func(t *testing.T, rig checkRig) { mergeRerun(t, rig, rig.clock.now.Add(time.Hour)) },
+		},
+		{
+			name: "a re-admitted root", issue: "LEGION-208", mergeSHA: "merge-45",
+			setup: func(t *testing.T) checkRig {
+				rig := readmittedRootRig(t)
+				parent := "LEGION-208"
+				seedAt(t, rig.pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Implementing)
+				return rig
+			},
+			merge: func(t *testing.T, rig checkRig) { mergeRunOf(t, rig, "LEGION-208", 45, rig.clock.now.Add(time.Hour)) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := tc.setup(t)
+			before := productionCheck(t, rig.pool, tc.issue)
+			if before == nil || !before.Open() {
+				t.Fatalf("the check before the merge = %+v, want the earlier run's check open", before)
+			}
+			mark := rig.logged.Len()
+			tc.merge(t, rig)
+			if got := issueAt(t, rig.pool, tc.issue); got != phase.Verifying {
+				t.Fatalf("%s after its merge = %s, want verifying", tc.issue, got)
+			}
+			check := productionCheck(t, rig.pool, tc.issue)
+			if check == nil || check.Open() || check.Outcome != record.CheckNotRun || !check.OpenedAt.Equal(before.OpenedAt) {
+				t.Fatalf("the check after the merge = %+v, want the earlier check closed as not run, and no check of the merge open", check)
+			}
+			if closes := checkCloseLines(rig.logged.String()[mark:], tc.issue); len(closes) != 1 || !strings.Contains(closes[0], "replacedBy="+tc.mergeSHA) {
+				t.Fatalf("check closes at the merge = %q, want one naming %s as the merge that replaced it", closes, tc.mergeSHA)
+			}
+			starts := len(lookStarts(t, rig.pool, tc.issue))
+			rig.clock.now = rig.clock.now.Add(time.Hour)
+			rig.apply("wake", intake.CheckWakeDue{Issue: tc.issue, Look: before.Looks, OpenedAt: before.OpenedAt, Reason: "the deploy has not carried the merge"})
+			if got := len(lookStarts(t, rig.pool, tc.issue)); got != starts {
+				t.Fatalf("look starts after the earlier check's wake = %d, want %d: no look of a closed check starts", got, starts)
+			}
+			result := rig.apply("fail", intake.CheckReport{Issue: tc.issue, Claim: "tester", Look: before.Looks, OpenedAt: before.OpenedAt,
+				Verdict: "fail", Summary: "broken in production"})
+			if got := refusalCode(result); got != "CHECK_NOT_OPEN" {
+				t.Fatalf("the fail on the earlier check = %q, want CHECK_NOT_OPEN", got)
+			}
+			var defects int
+			if err := rig.pool.QueryRow(t.Context(), "select count(*) from defects where issue = $1", tc.issue).Scan(&defects); err != nil || defects != 0 {
+				t.Fatalf("defects of %s = %d (%v), want none", tc.issue, defects, err)
+			}
+			if issue := issueRecord(t, rig.pool, tc.issue); issue.Phase != phase.Verifying || issue.NextChange != 0 {
+				t.Fatalf("%s after the fail = %s with next change %d, want verifying with none", tc.issue, issue.Phase, issue.NextChange)
+			}
+		})
+	}
+}
+
+func TestAReplacedOpenCheckClosesNotRunNamingTheMergeThatReplacedIt(t *testing.T) {
+	t.Parallel()
+	rerun := checkOpened.Add(24 * time.Hour)
+	merge := func(t *testing.T, earlier bool) (checkRig, []string, int) {
+		t.Helper()
+		rig := childCheckRig(t)
+		reenterChild(t, rig)
+		if !earlier {
+			if _, err := rig.pool.Exec(context.Background(), "delete from production_checks where issue = 'LEGION-209'"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		after, retires := lastOutboxID(t, rig.pool), len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
+		mergeRerun(t, rig, rerun)
+		return rig, closeAndSuspendRows(t, rig.pool, after), retires
+	}
+	rig, rows, retires := merge(t, true)
+	_, twin, _ := merge(t, false)
+	if !slices.Equal(rows, twin) {
+		t.Fatalf("rows the rerun's merge queued = %q, want those of a twin with no earlier check %q: the replaced check's close queues none of its own", rows, twin)
+	}
+	if got := superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look")[retires:]; len(got) != 1 || got[0].Role != claim.RoleTester ||
+		got[0].CheckLook != 1 || !got[0].CheckOpenedAt.Equal(checkOpened) || got[0].Reported {
+		t.Fatalf("retire_look rows of the merge = %+v, want one, unreported, of look 1 of the earlier check", got)
+	}
+	check := productionCheck(t, rig.pool, "LEGION-209")
+	if check == nil || !check.Open() || check.MergeSHA != "merge-44" || check.Number != 44 || !check.OpenedAt.Equal(rerun) ||
+		check.OpenedGeneration != 8 || check.Looks != 1 || !check.LookOpen {
+		t.Fatalf("the check after the rerun's merge = %+v, want the check of merge-44 opened at %s at generation 8, at look 1", check, rerun)
+	}
+	closed, opened := -1, -1
+	lines := strings.Split(rig.logged.String(), "\n")
+	for i, line := range lines {
+		switch {
+		case strings.Contains(line, `msg="workflow: production check closed"`) && strings.Contains(line, "replacedBy="):
+			closed = i
+		case strings.Contains(line, `msg="workflow: production check opened"`) && strings.Contains(line, "mergeCommit=merge-44"):
+			opened = i
+		}
+	}
+	if closed < 0 || opened < 0 || closed > opened {
+		t.Fatalf("the journal =\n%s\nwant the replaced check's close (line %d) before the new check's open (line %d)", rig.logged.String(), closed, opened)
+	}
+	for _, key := range []string{"issue=LEGION-209", "mergeCommit=merge-43", "outcome=not_run", "looks=1", "replacedBy=merge-44"} {
+		if !strings.Contains(lines[closed], key) {
+			t.Fatalf("the replaced check's close = %q, want %s", lines[closed], key)
+		}
+	}
+}
+
+>>>>>>> d4c493a1
 type ranAgainLeave struct {
 	name  string
 	issue string

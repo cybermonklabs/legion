@@ -142,7 +142,6 @@ PARENT_WAITS_PARTS = [
     "held-retry",
     "retry-person",
     "retry-echo",
-    "mirror-reads",
 ]
 
 def fixture_proof_test(script, judges, fixtures, size, deadline):

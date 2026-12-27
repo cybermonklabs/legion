@@ -234,9 +234,17 @@ func (r *ownerMoveRig) catchUpThrough(last int64) {
 func (r *ownerMoveRig) run() {
 	r.t.Helper()
 	r.writesStatuses()
+<<<<<<< HEAD
 	if r.dispatch.onRead != nil || r.dispatch.onWrite != nil {
 		r.t.Fatalf("no status row of the child made the read or the write this row's order needs the owner's moves at")
 	}
+||||||| merged common ancestors
+	if r.dispatch.onRead != nil || r.dispatch.onWrite != nil {
+		r.t.Fatalf("no status row of the child made the read or the write this row's order needs the owner's moves at")
+	}
+>>>>>>>>> Temporary merge branch 2
+=======
+>>>>>>> d4c493a1
 	r.catchUp()
 }
 

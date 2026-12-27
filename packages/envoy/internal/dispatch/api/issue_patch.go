@@ -372,6 +372,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, parentProvided, parent, replacement, labelsAdd); err != nil {
 			return issueWriteResult{}, err
 		}
+<<<<<<< HEAD
 		if call.close != nil {
 			s.settleIssueBeforeClose(call.outliving, key)
 			read, err := s.readVerifiedCloseChecks(ctx, key)
@@ -380,6 +381,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			}
 			verifiedRead = read
 		} else if call.closeRead == nil {
+||||||| merged common ancestors
+		if call.closeRead == nil {
+=======
+		if call.close == nil && call.closeRead == nil {
+>>>>>>> d4c493a1
 			edit, err := newCloseBasisEdit(input.ExternalLinks, repo, repoProvided, parent, parentProvided)
 			if err != nil {
 				return issueWriteResult{}, err
@@ -1137,6 +1143,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
+<<<<<<< HEAD
 	goingCommit := s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)
 	var admissionReply json.RawMessage
 	if _, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim); keyed && input.CheckAdmission && statusChanged {
@@ -1169,6 +1176,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	if err := ledger.CommitReading(ctx, goingCommit); err != nil {
+||||||| merged common ancestors
+	if err := ledger.Commit(ctx); err != nil {
+||||||||| cd97440ff9a
+	if err := ledger.Commit(ctx); err != nil {
+=========
+	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+>>>>>>>>> Temporary merge branch 2
+=======
+	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+>>>>>>> d4c493a1
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)

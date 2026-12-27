@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -63,7 +62,7 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 		runner.releaseOutsideForTeam = w.releaseExecutingTeamTasks
 	}
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
-	runner.requestClose = w.requestClose
+	runner.requestClose, runner.closeState = w.requestClose, w.closeState
 	if w.stateRun != "" {
 		runner.queueWorkerEvent = w.queueWorkerEvent
 	}
@@ -83,6 +82,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.reportSender = publisher.Send
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
+<<<<<<< HEAD
 	w.completeReport = api.NewReportCompleter(api.Options{
 		Pool: w.pool, Record: w.records, Handlers: w.handlers,
 		Project: w.projectID, Completions: w.runner,
@@ -93,6 +93,18 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	})
 	w.outbox.readRunReport = w.readRunReport
 	w.outbox.prepareReport = w.prepareReport
+||||||| merged common ancestors
+	w.completeReport = api.NewReportCompleter(api.Options{
+		Pool: w.pool, Record: w.records, Handlers: w.handlers,
+		Project: w.projectID, Completions: w.runner,
+		Tokens: w.apps, GitHubAPI: w.githubAPI, StreamPoint: w.streamAt, Log: w.log,
+		RepositoryRenames: supervision.cfg.RepositoryRenames, Serving: w.repositories.serving,
+		HandoffCompleted: w.handoffCompleted, WorkingCopyArg: w.engine.WorkingCopyArg,
+	})
+	w.outbox.readRunReport = w.readRunReport
+	w.outbox.prepareReport = w.prepareReport
+=======
+>>>>>>> d4c493a1
 	w.outbox.laneCount = supervision.plan.outboxLaneCount
 	w.outbox.coreClock = supervision.plan.clock
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish

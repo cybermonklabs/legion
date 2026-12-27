@@ -14,11 +14,16 @@ go_library(
         "outage.go",
         "read_failure.go",
         "replies.go",
+<<<<<<< HEAD
         "report.go",
         "task_launch_end.go",
         "task_wait.go",
         "task_workflow.go",
         "task_workflow_import.go",
+||||||| merged common ancestors
+        "report.go",
+=======
+>>>>>>> d4c493a1
         "types.go",
         "wire.go",
     ],
@@ -28,7 +33,6 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/redact",
         "//packages/envoy/clock",
-        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/httpoutage",
         "//packages/envoy/tlsalert",
     ],
@@ -102,15 +106,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
-    [
-    ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
     ],
 )
 

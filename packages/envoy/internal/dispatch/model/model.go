@@ -4246,6 +4246,7 @@ type IssueSteps struct {
 
 // PlanTask describes either a role and its attested tasks or a list of positional steps.
 type PlanTask struct {
+<<<<<<< HEAD
 	ID               string                 `json:"id"`
 	BlockID          string                 `json:"block_id,omitempty"`
 	Steps            []string               `json:"steps,omitempty"`
@@ -4290,6 +4291,62 @@ type TaskDependencyResult struct {
 	Repository string `json:"repository,omitempty"`
 	Revision   string `json:"revision,omitempty"`
 	Evidence   string `json:"evidence,omitempty"`
+||||||| merged common ancestors
+<<<<<<<<< Temporary merge branch 1
+	ID          string          `json:"id"`
+	BlockID     string          `json:"block_id,omitempty"`
+	Steps       []string        `json:"steps,omitempty"`
+	Needs       *[]string       `json:"needs"`
+	Attesters   *[]PlanAttester `json:"attesters"`
+	Role        string          `json:"role,omitempty"`
+	Type        string          `json:"type,omitempty"`
+	Agent       string          `json:"agent,omitempty"`
+	Model       string          `json:"model,omitempty"`
+	Attests     []string        `json:"attests,omitempty"`
+	Workspace   *string         `json:"workspace,omitempty" enum:"issue,worktree,pod"`
+	Merges      *bool           `json:"merges,omitempty"`
+	Repository  string          `json:"repository,omitempty"`
+	PullRequest int             `json:"pull_request,omitempty"`
+	FixesDefect string          `json:"fixes_defect,omitempty" format:"uuid"`
+||||||||| cd97440ff9a
+	ID        string          `json:"id"`
+	BlockID   string          `json:"block_id,omitempty"`
+	Steps     []string        `json:"steps"`
+	Needs     *[]string       `json:"needs"`
+	Attesters *[]PlanAttester `json:"attesters"`
+=========
+	ID          string          `json:"id"`
+	BlockID     string          `json:"block_id,omitempty"`
+	Steps       []string        `json:"steps,omitempty"`
+	Needs       *[]string       `json:"needs"`
+	Attesters   *[]PlanAttester `json:"attesters"`
+	Role        string          `json:"role,omitempty"`
+	Type        string          `json:"type,omitempty"`
+	Agent       string          `json:"agent,omitempty"`
+	Model       string          `json:"model,omitempty"`
+	Attests     []string        `json:"attests,omitempty"`
+	Workspace   *string         `json:"workspace,omitempty" enum:"issue,worktree,pod"`
+	Merges      *bool           `json:"merges,omitempty"`
+	Repository  string          `json:"repository,omitempty"`
+	PullRequest int             `json:"pull_request,omitempty"`
+>>>>>>>>> Temporary merge branch 2
+=======
+	ID          string          `json:"id"`
+	BlockID     string          `json:"block_id,omitempty"`
+	Steps       []string        `json:"steps,omitempty"`
+	Needs       *[]string       `json:"needs"`
+	Attesters   *[]PlanAttester `json:"attesters"`
+	Role        string          `json:"role,omitempty"`
+	Type        string          `json:"type,omitempty"`
+	Agent       string          `json:"agent,omitempty"`
+	Model       string          `json:"model,omitempty"`
+	Attests     []string        `json:"attests,omitempty"`
+	Workspace   *string         `json:"workspace,omitempty" enum:"issue,worktree,pod"`
+	Merges      *bool           `json:"merges,omitempty"`
+	Repository  string          `json:"repository,omitempty"`
+	PullRequest int             `json:"pull_request,omitempty"`
+	FixesDefect string          `json:"fixes_defect,omitempty" format:"uuid"`
+>>>>>>> d4c493a1
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task, by its id,

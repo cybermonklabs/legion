@@ -96,7 +96,6 @@ type Options struct {
 	Dispatch             dispatch.Client
 	TakeTask             TaskTaker
 	ClaimReady           func(c supervise.Claim)
-	ClaimRegistered      func(c supervise.Claim)
 	HandoffCompleted     func(issue, task string)
 	WorkingCopyArg       func(issue record.Issue, branch string) string
 	PromptAgents         []string
@@ -282,7 +281,6 @@ func newServer(opts Options) *server {
 		dispatch:                 opts.Dispatch,
 		taskTaker:                opts.TakeTask,
 		claimReady:               opts.ClaimReady,
-		claimRegistered:          opts.ClaimRegistered,
 		handoffCompleted:         opts.HandoffCompleted,
 		workingCopyArg:           completion.workingCopyArg,
 		promptAgents:             opts.PromptAgents,

@@ -52,8 +52,15 @@ const (
 	OutboxKindStateBoot                OutboxKind = stateevent.KindBoot
 	OutboxKindWorkerEvent              OutboxKind = "worker_event"
 	OutboxKindStepRecord               OutboxKind = "step_record"
+<<<<<<< HEAD
 	OutboxKindReportRead               OutboxKind = "report_read"
 	OutboxKindReportReturn             OutboxKind = "report_return"
+||||||| merged common ancestors
+	OutboxKindReportRead               OutboxKind = "report_read"
+	OutboxKindConflictConfirm          OutboxKind = "conflict_confirm"
+=======
+	OutboxKindConflictConfirm          OutboxKind = "conflict_confirm"
+>>>>>>> d4c493a1
 	OutboxKindPlanRecord               OutboxKind = "plan_record"
 	OutboxKindAttestationRecord        OutboxKind = "attestation_record"
 	OutboxKindTaskLaunchExecution      OutboxKind = workerevent.TaskLaunchExecutionKind
@@ -84,8 +91,22 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCoreOutage},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage, OutboxKindReportReturn},
 	LaneClaim:        {OutboxKindClaimRelease},
+<<<<<<< HEAD
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindGoalCheckDue, OutboxKindReportRead},
 	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution},
+||||||| merged common ancestors
+<<<<<<<<< Temporary merge branch 1
+	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindReportRead},
+||||||||| cd97440ff9a
+	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
+=========
+	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindGoalCheckDue},
+>>>>>>>>> Temporary merge branch 2
+	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord},
+=======
+	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindGoalCheckDue},
+	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord},
+>>>>>>> d4c493a1
 	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 	LaneWorker:       {OutboxKindWorkerEvent},
 	LaneCorePoint:    {OutboxKindCorePoint},
@@ -536,6 +557,7 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+<<<<<<< HEAD
 	case OutboxKindReportReturn:
 		value := ReturnedReport{}
 		if err := decoder.Decode(&value); err != nil {
@@ -548,6 +570,15 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+||||||| merged common ancestors
+	case OutboxKindReportRead:
+		value := RunReportRead{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+=======
+>>>>>>> d4c493a1
 	case OutboxKindPlanRecord:
 		value := PlanRecord{}
 		if err := decoder.Decode(&value); err != nil {

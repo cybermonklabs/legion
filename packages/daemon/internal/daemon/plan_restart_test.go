@@ -294,6 +294,239 @@ func (r *ownerStepsRig) newestIssueEventSeq(key string) int64 {
 	return newest
 }
 
+<<<<<<< HEAD
+||||||| merged common ancestors
+func (r *ownerStepsRig) continueRunningChildChange(child string, defect int64, task string, pass int, queuedRead int64) {
+	t := r.t
+	t.Helper()
+	before := r.restartStateOf(child)
+	if !before.issue.Merge.Complete() || before.issue.Merge.Number != before.issue.NextChangeFollows || before.pull != nil {
+		t.Fatalf("the child's retained merge = %+v, follows %d, pull %+v; want a complete earlier merge and no new pull request",
+			before.issue.Merge, before.issue.NextChangeFollows, before.pull)
+	}
+	starts := r.stepStartsOfGeneration(child, 2)
+	if want := []string{fmt.Sprintf("%s step 1 starts 1 run open", task)}; !reflect.DeepEqual(starts, want) {
+		t.Fatalf("the child's persistent starts before todo = %v, want %v", starts, want)
+	}
+	identity := func(when string) {
+		t.Helper()
+		r.runningChildIdentity(child, before, starts, when)
+	}
+	todo := func() createdIssue {
+		t.Helper()
+		was := readIssue(t, r.st.Pool(), child).LastDispatchSeq
+		var written createdIssue
+		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "todo"}, http.StatusOK, &written)
+		if written.LastSeq <= was {
+			t.Fatalf("the child's todo sequence = %d, want strictly newer than %d", written.LastSeq, was)
+		}
+		return written
+	}
+	reasserted := func(when string, written createdIssue) {
+		t.Helper()
+		testwait.Eventually(t, "the child's "+when+" todo to reach the record", func() bool {
+			return readIssue(t, r.st.Pool(), child).LastDispatchSeq >= written.LastSeq
+		})
+		identity("after " + when + " todo")
+		testwait.Eventually(t, "the child's "+when+" reassertion and Dispatch echo", func() bool {
+			var shown struct {
+				Status string `json:"status"`
+			}
+			if err := r.personRead("/api/v1/issues/"+child, &shown); err != nil {
+				t.Fatal(err)
+			}
+			newest := r.newestIssueEventSeq(child)
+			got := readIssue(t, r.st.Pool(), child)
+			return shown.Status == "in_progress" && newest > written.LastSeq &&
+				got.Status == "in_progress" && got.DispatchStatus == "in_progress" && got.LastDispatchSeq >= newest
+		})
+		identity("after " + when + " reassertion and echo")
+	}
+	reasserted("live", todo())
+	var offline createdIssue
+	var boots int
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'daemon' and event_id like $1`,
+		"boot:"+r.cfg.Project+":%").Scan(&boots); err != nil {
+		t.Fatal(err)
+	}
+	r.restartWith(func() { offline = todo() })
+	r.waitBoots(boots + 1)
+	reasserted("boot-recovered", offline)
+
+	status, body := r.d.request(http.MethodPost, "/legion/v1/defects/withdraw", api.DefectWithdrawRequest{
+		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: child, Defect: strconv.FormatInt(defect, 10),
+		Reason: "The merged fix already prevents the retry from exceeding its budget."}, false)
+	var withdrawn api.DefectWithdrawResponse
+	if status != http.StatusOK || json.Unmarshal(body, &withdrawn) != nil || withdrawn.State != "withdrawn" {
+		t.Fatalf("withdraw the child's last report = %d %s, want 200 withdrawn", status, body)
+	}
+	stillOpen := func(when string) {
+		t.Helper()
+		got := r.restartStateOf(child)
+		if got.issue.Phase != phase.Implementing || got.issue.Generation != 2 || got.issue.NextChange != 2 ||
+			got.pull != nil || got.defect(defect).WithdrawnAt == nil || !reflect.DeepEqual(r.stepStartsOfGeneration(child, 2), starts) ||
+			!reflect.DeepEqual(got.plan, before.plan) || !reflect.DeepEqual(got.gates, before.gates) || !reflect.DeepEqual(got.phases, before.phases) {
+			t.Fatalf("the child's change ended %s: issue %+v, defect %+v, pull %+v, starts %v; want change 2 still implementing with no new start or pull request",
+				when, got.issue, got.defect(defect), got.pull, r.stepStartsOfGeneration(child, 2))
+		}
+	}
+	stillOpen("at withdrawal without a fresh read")
+	var queuedReads int
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'close_read'`,
+		child).Scan(&queuedReads); err != nil || queuedReads != 1 {
+		t.Fatalf("the withdrawal's queued close reads = %d, %v, want one", queuedReads, err)
+	}
+	applyRead := func(id string, fact intake.CloseChecksRead) { r.applyChildCheckRead(child, id, fact) }
+	passing := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child, Checks: []dispatch.CheckBlock{{
+		BlockID: "c-after", When: dispatch.CheckAfterMerge, PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes},
+		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: before.issue.Merge.SHA}},
+	}}}}
+	stale := passing
+	stale.Results.Checks = slices.Clone(passing.Results.Checks)
+	stale.Results.Checks[0].ComparedWith = []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: strings.Repeat("5", 40)}}
+	reads := []struct {
+		name string
+		fact intake.CloseChecksRead
+	}{
+		{name: "a passing read that names an earlier merge", fact: intake.CloseChecksRead{Issue: child, Generation: 2, Answer: &stale}},
+		{name: "a failed read of this generation", fact: intake.CloseChecksRead{Issue: child, Generation: 2,
+			Failure: "Dispatch did not answer the check read"}},
+	}
+	for n, read := range reads {
+		applyRead(strconv.Itoa(n), read.fact)
+		stillOpen("after " + read.name)
+	}
+	if queuedRead == 0 {
+		applyRead("fresh", intake.CloseChecksRead{Issue: child, Generation: 2, Answer: &passing})
+	} else {
+		r.finishChildChangeWithQueuedRead(child, queuedRead, before.issue.Generation)
+	}
+	r.waitPhaseOf(child, phase.Verifying)
+	ended := r.restartStateOf(child)
+	endedStarts := r.stepStartsOfGeneration(child, 2)
+	if ended.issue.Generation != 2 || ended.issue.NextChange != 0 || ended.issue.Status != "testing" || ended.pull != nil ||
+		ended.issue.Merge != before.issue.Merge || !reflect.DeepEqual(endedStarts, []string{fmt.Sprintf("%s step 1 starts 1 run ended", task)}) ||
+		len(ended.plan.Tasks) != 1 || ended.plan.Tasks[0].Task != task || ended.plan.Tasks[0].Counts.Pass != pass || ended.plan.Tasks[0].State != record.TaskDone {
+		t.Fatalf("the fresh read's final transition = %+v, task %+v, pull %+v, starts %v; want verifying at generation 2 with no change or new pull request, "+
+			"task %s done at pass %d, its one start ended and no new pull request", ended.issue, ended.plan.Tasks, ended.pull, endedStarts, task, pass)
+	}
+}
+
+=======
+func (r *ownerStepsRig) continueRunningChildChange(child string, defect int64, task string, pass int, queuedRead int64) {
+	t := r.t
+	t.Helper()
+	before := r.restartStateOf(child)
+	if !before.issue.Merge.Complete() || before.issue.Merge.Number != before.issue.NextChangeFollows || before.pull != nil {
+		t.Fatalf("the child's retained merge = %+v, follows %d, pull %+v; want a complete earlier merge and no new pull request",
+			before.issue.Merge, before.issue.NextChangeFollows, before.pull)
+	}
+	starts := r.stepStartsOfGeneration(child, 2)
+	if want := []string{fmt.Sprintf("%s step 1 starts 1 run open", task)}; !reflect.DeepEqual(starts, want) {
+		t.Fatalf("the child's persistent starts before todo = %v, want %v", starts, want)
+	}
+	identity := func(when string) {
+		t.Helper()
+		r.runningChildIdentity(child, before, starts, when)
+	}
+	move := func(status string) createdIssue {
+		t.Helper()
+		was := readIssue(t, r.st.Pool(), child).LastDispatchSeq
+		var written createdIssue
+		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": status}, http.StatusOK, &written)
+		if written.LastSeq <= was {
+			t.Fatalf("the child's %s sequence = %d, want strictly newer than %d", status, written.LastSeq, was)
+		}
+		return written
+	}
+	kept := func(when, status string, written createdIssue) {
+		t.Helper()
+		testwait.Eventually(t, "the child's "+when+" "+status+" to reach the record", func() bool {
+			return readIssue(t, r.st.Pool(), child).LastDispatchSeq >= written.LastSeq
+		})
+		identity("after " + when + " " + status)
+		var shown struct {
+			Status string `json:"status"`
+		}
+		if err := r.personRead("/api/v1/issues/"+child, &shown); err != nil {
+			t.Fatal(err)
+		}
+		if got := readIssue(t, r.st.Pool(), child); shown.Status != status || got.DispatchStatus != status {
+			t.Fatalf("after the %s %s Dispatch shows %q and the record holds %q, want %q: the daemon writes nothing over a person's status",
+				when, status, shown.Status, got.DispatchStatus, status)
+		}
+	}
+	kept("live", "todo", move("todo"))
+	var offline createdIssue
+	var boots int
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'daemon' and event_id like $1`,
+		"boot:"+r.cfg.Project+":%").Scan(&boots); err != nil {
+		t.Fatal(err)
+	}
+	r.restartWith(func() { offline = move("in_progress") })
+	r.waitBoots(boots + 1)
+	kept("boot-recovered", "in_progress", offline)
+
+	status, body := r.d.request(http.MethodPost, "/legion/v1/defects/withdraw", api.DefectWithdrawRequest{
+		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: child, Defect: strconv.FormatInt(defect, 10),
+		Reason: "The merged fix already prevents the retry from exceeding its budget."}, false)
+	var withdrawn api.DefectWithdrawResponse
+	if status != http.StatusOK || json.Unmarshal(body, &withdrawn) != nil || withdrawn.State != "withdrawn" {
+		t.Fatalf("withdraw the child's last report = %d %s, want 200 withdrawn", status, body)
+	}
+	stillOpen := func(when string) {
+		t.Helper()
+		got := r.restartStateOf(child)
+		if got.issue.Phase != phase.Implementing || got.issue.Generation != 2 || got.issue.NextChange != 2 ||
+			got.pull != nil || got.defect(defect).WithdrawnAt == nil || !reflect.DeepEqual(r.stepStartsOfGeneration(child, 2), starts) ||
+			!reflect.DeepEqual(got.plan, before.plan) || !reflect.DeepEqual(got.gates, before.gates) || !reflect.DeepEqual(got.phases, before.phases) {
+			t.Fatalf("the child's change ended %s: issue %+v, defect %+v, pull %+v, starts %v; want change 2 still implementing with no new start or pull request",
+				when, got.issue, got.defect(defect), got.pull, r.stepStartsOfGeneration(child, 2))
+		}
+	}
+	stillOpen("at withdrawal without a fresh read")
+	var queuedReads int
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'close_read'`,
+		child).Scan(&queuedReads); err != nil || queuedReads != 1 {
+		t.Fatalf("the withdrawal's queued close reads = %d, %v, want one", queuedReads, err)
+	}
+	applyRead := func(id string, fact intake.CloseChecksRead) { r.applyChildCheckRead(child, id, fact) }
+	passing := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child, Checks: []dispatch.CheckBlock{{
+		BlockID: "c-after", When: dispatch.CheckAfterMerge, PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes},
+		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: before.issue.Merge.SHA}},
+	}}}}
+	stale := passing
+	stale.Results.Checks = slices.Clone(passing.Results.Checks)
+	stale.Results.Checks[0].ComparedWith = []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: strings.Repeat("5", 40)}}
+	reads := []struct {
+		name string
+		fact intake.CloseChecksRead
+	}{
+		{name: "a passing read that names an earlier merge", fact: intake.CloseChecksRead{Issue: child, Generation: 2, Answer: &stale}},
+		{name: "a failed read of this generation", fact: intake.CloseChecksRead{Issue: child, Generation: 2,
+			Failure: "Dispatch did not answer the check read"}},
+	}
+	for n, read := range reads {
+		applyRead(strconv.Itoa(n), read.fact)
+		stillOpen("after " + read.name)
+	}
+	if queuedRead == 0 {
+		applyRead("fresh", intake.CloseChecksRead{Issue: child, Generation: 2, Answer: &passing})
+	} else {
+		r.finishChildChangeWithQueuedRead(child, queuedRead, before.issue.Generation)
+	}
+	r.waitPhaseOf(child, phase.Verifying)
+	ended := r.restartStateOf(child)
+	endedStarts := r.stepStartsOfGeneration(child, 2)
+	if ended.issue.Generation != 2 || ended.issue.NextChange != 0 || ended.issue.Status != "testing" || ended.pull != nil ||
+		ended.issue.Merge != before.issue.Merge || !reflect.DeepEqual(endedStarts, []string{fmt.Sprintf("%s step 1 starts 1 run ended", task)}) ||
+		len(ended.plan.Tasks) != 1 || ended.plan.Tasks[0].Task != task || ended.plan.Tasks[0].Counts.Pass != pass || ended.plan.Tasks[0].State != record.TaskDone {
+		t.Fatalf("the fresh read's final transition = %+v, task %+v, pull %+v, starts %v; want verifying at generation 2 with no change or new pull request, "+
+			"task %s done at pass %d, its one start ended and no new pull request", ended.issue, ended.plan.Tasks, ended.pull, endedStarts, task, pass)
+	}
+}
+
+>>>>>>> d4c493a1
 func (r *ownerStepsRig) runningChildIdentity(child string, before restartState, starts []string, when string) {
 	r.t.Helper()
 	got := r.restartStateOf(child)
@@ -349,6 +582,295 @@ func (r *ownerStepsRig) finishChildChangeWithQueuedRead(child string, row int64,
 	}
 }
 
+<<<<<<< HEAD
+||||||| merged common ancestors
+func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int64) {
+	t := r.t
+	t.Helper()
+	child, defect := r.seedMergedChildForChange()
+	prior := r.restartStateOf(child)
+	passing := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child, Checks: []dispatch.CheckBlock{{
+		BlockID: "c-after", When: dispatch.CheckAfterMerge, PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes},
+		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: prior.issue.Merge.SHA}},
+	}}}}
+	stale := passing
+	stale.Results.Checks = slices.Clone(passing.Results.Checks)
+	stale.Results.Checks[0].ComparedWith = []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: strings.Repeat("5", 40)}}
+	r.applyChildCheckRead(child, "await-create", intake.CloseChecksRead{Issue: child, Generation: prior.issue.Generation, Answer: &stale})
+	var queuedRead int64
+	if err := r.st.Pool().QueryRow(context.Background(), `select id from outbox where issue = $1 and kind = 'close_read'
+		and (payload->>'generation')::bigint = $2 and lease_until is null`, child, prior.issue.Generation).Scan(&queuedRead); err != nil {
+		t.Fatalf("the verifying child's real queued read at generation %d: %v", prior.issue.Generation, err)
+	}
+	generation, changes := prior.issue.Generation+1, prior.issue.NextChanges+1
+	createdIdentity := func(when string) restartState {
+		t.Helper()
+		got := r.restartStateOf(child)
+		if got.issue.Generation != generation || got.issue.NextChange != generation || got.issue.NextChanges != changes ||
+			got.issue.Tree != prior.issue.Tree || got.issue.NextChangeFollows != prior.issue.NextChangeFollows ||
+			got.issue.Merge != prior.issue.Merge || got.defect(defect).CarriedBy != generation ||
+			!got.defect(defect).Open() || !reflect.DeepEqual(got.gates, prior.gates) || got.pull != nil {
+			t.Fatalf("created-child responsibility changed %s: issue %+v, defect %+v, gates %+v, pull %+v; "+
+				"want generation/change %d, count %d, carried report and retained merge/follows/gates",
+				when, got.issue, got.defect(defect), got.gates, got.pull, generation, changes)
+		}
+		return got
+	}
+	slots := func() []string {
+		t.Helper()
+		rows, err := r.st.Pool().Query(context.Background(), `select issue from slots order by issue`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var keys []string
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				t.Fatal(err)
+			}
+			keys = append(keys, key)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return keys
+	}
+	var holders []string
+	if held {
+		holders = []string{r.issues[1].key}
+		if got := slots(); r.cfg.AdmissionCap != 1 || !reflect.DeepEqual(got, holders) {
+			t.Fatalf("held-capacity setup: cap %d, slots %v, want cap 1 full with %v", r.cfg.AdmissionCap, got, holders)
+		}
+	}
+	r.heldOutbox.hold(child, record.OutboxKindDispatchStatus)
+	r.applyChildCheckRead(child, "create", intake.CloseChecksRead{Issue: child, Generation: prior.issue.Generation, Answer: &passing})
+	created := createdIdentity("after the creation read")
+	var oldReadKept bool
+	if err := r.st.Pool().QueryRow(context.Background(), `select exists(select 1 from outbox
+		where id = $1 and kind = 'close_read' and (payload->>'generation')::bigint = $2 and lease_until is null)`,
+		queuedRead, prior.issue.Generation).Scan(&oldReadKept); err != nil || !oldReadKept {
+		t.Fatalf("creation replaced or relabelled the old queued read %d: kept %t, %v", queuedRead, oldReadKept, err)
+	}
+	var todoRows int
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox
+		where issue = $1 and kind = 'dispatch_status' and payload->>'status' = 'todo' and lease_until is null`,
+		child).Scan(&todoRows); err != nil || todoRows != 1 {
+		t.Fatalf("the creation's deferred todo rows = %d, %v, want one unleased real status write", todoRows, err)
+	}
+	if held {
+		if created.issue.Phase != phase.Admitted || len(r.stepStartsOfGeneration(child, generation)) != 0 {
+			t.Fatalf("the full-cap creation = %+v, starts %v, want admitted with no implementation start", created.issue, r.stepStartsOfGeneration(child, generation))
+		}
+		const obsoleteTask = "This obsolete planner start must finish before capacity frees."
+		var row int64
+		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			if err := workflow.StartOrOwe(ctx, tx, r.records, child, record.SuperviseRequest{Op: "start", Tree: r.key,
+				Role: claim.RolePlanner, Generation: generation, Phase: phase.Planning, Task: obsoleteTask, Entry: 1}, time.Now().UTC()); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'
+				and payload->>'task' = $2 and payload->>'needsSlot' = 'true' and lease_until is null`, child, obsoleteTask).Scan(&row)
+		}); err != nil {
+			t.Fatalf("queue the exact unleased slot-held planner start: %v", err)
+		}
+		result, err := r.apply(context.Background(), "controller", "retire-planner:"+child, intake.ControllerTick{})
+		if err != nil || result.Duplicate || result.Unspent || result.Refusal != nil {
+			t.Fatalf("the full-cap admission pass = %+v, %v, want an applied controller fact", result, err)
+		}
+		var remains bool
+		if err := r.st.Pool().QueryRow(context.Background(), `select exists(select 1 from outbox where id = $1)`, row).Scan(&remains); err != nil {
+			t.Fatal(err)
+		}
+		if remains {
+			t.Fatalf("held-capacity exact-row-finished: obsolete planner row %d remains after the full-cap admission pass, before capacity frees", row)
+		}
+		after := createdIdentity("after the full-cap admission pass")
+		if after.issue.Phase != phase.Admitted || !reflect.DeepEqual(after.plan, created.plan) ||
+			!reflect.DeepEqual(after.phases, created.phases) || !reflect.DeepEqual(slots(), holders) || len(r.stepStartsOfGeneration(child, generation)) != 0 {
+			t.Fatalf("the fenced-start repair changed admitted work: issue %+v, plan %+v, phases %+v, slots %v, starts %v",
+				after.issue, after.plan, after.phases, slots(), r.stepStartsOfGeneration(child, generation))
+		}
+		r.person(http.MethodPatch, "/api/v1/issues/"+r.issues[1].key, map[string]string{"status": "done"}, http.StatusOK, nil)
+	}
+	r.waitPhaseOf(child, phase.Implementing)
+	promoted := createdIdentity("after gate opening")
+	starts := r.stepStartsOfGeneration(child, generation)
+	if want := []string{planwords.DefaultTask + " step 1 starts 1 run open"}; !reflect.DeepEqual(starts, want) ||
+		promoted.plan == nil || promoted.plan.Version.Source != record.PlanSourceDefault ||
+		len(promoted.plan.Tasks) != 1 || promoted.plan.Tasks[0].Task != planwords.DefaultTask ||
+		promoted.plan.Tasks[0].Counts.Pass != 0 || promoted.plan.Tasks[0].State != record.TaskRunning ||
+		promoted.plan.Tasks[0].Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+		t.Fatalf("the gate opening = %+v, plan %+v, starts %v, want one default implementation at step 1 pass 0",
+			promoted.issue, promoted.plan, starts)
+	}
+	client := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil))
+	r.heldOutbox.releaseKind(child, record.OutboxKindDispatchStatus)
+	var echo intake.DispatchIssue
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the creation's real delayed todo echo to be consumed after gate opening", func() bool {
+		for _, event := range issueFactsOf(loggedEventsAfter(t, client, child, promoted.issue.LastDispatchSeq)) {
+			if event.Status == "todo" {
+				echo = event
+				break
+			}
+		}
+		return echo.Seq > promoted.issue.LastDispatchSeq && readIssue(t, r.st.Pool(), child).LastDispatchSeq >= echo.Seq
+	})
+	if !echo.DaemonActor || echo.ActorSession != "" {
+		t.Fatalf("the delayed creation echo = %+v, want Dispatch's daemon actor with no session", echo)
+	}
+	r.runningChildIdentity(child, promoted, starts, "after delayed creation todo echo")
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the creation's status work and reassertion echoes to settle", func() bool {
+		shown, err := client.IssueRow(context.Background(), child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		newest := r.newestIssueEventSeq(child)
+		got := readIssue(t, r.st.Pool(), child)
+		return shown.Status == "in_progress" && newest > echo.Seq &&
+			got.Status == "in_progress" && got.DispatchStatus == "in_progress" && got.LastDispatchSeq >= newest
+	})
+	r.runningChildIdentity(child, promoted, starts, "after delayed creation reassertion and echo")
+	for _, call := range r.rt.Calls() {
+		if call.Spec.Issue == child && call.Spec.Role == claim.RolePlanner && (call.Method == "Spawn" || call.Method == "Resume") {
+			t.Fatalf("the obsolete planner started: %+v", call)
+		}
+	}
+	return child, defect, queuedRead
+}
+
+=======
+func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int64) {
+	t := r.t
+	t.Helper()
+	child, defect := r.seedMergedChildForChange()
+	prior := r.restartStateOf(child)
+	passing := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child, Checks: []dispatch.CheckBlock{{
+		BlockID: "c-after", When: dispatch.CheckAfterMerge, PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes},
+		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: prior.issue.Merge.SHA}},
+	}}}}
+	stale := passing
+	stale.Results.Checks = slices.Clone(passing.Results.Checks)
+	stale.Results.Checks[0].ComparedWith = []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: strings.Repeat("5", 40)}}
+	r.applyChildCheckRead(child, "await-create", intake.CloseChecksRead{Issue: child, Generation: prior.issue.Generation, Answer: &stale})
+	var queuedRead int64
+	if err := r.st.Pool().QueryRow(context.Background(), `select id from outbox where issue = $1 and kind = 'close_read'
+		and (payload->>'generation')::bigint = $2 and lease_until is null`, child, prior.issue.Generation).Scan(&queuedRead); err != nil {
+		t.Fatalf("the verifying child's real queued read at generation %d: %v", prior.issue.Generation, err)
+	}
+	generation, changes := prior.issue.Generation+1, prior.issue.NextChanges+1
+	createdIdentity := func(when string) restartState {
+		t.Helper()
+		got := r.restartStateOf(child)
+		if got.issue.Generation != generation || got.issue.NextChange != generation || got.issue.NextChanges != changes ||
+			got.issue.Tree != prior.issue.Tree || got.issue.NextChangeFollows != prior.issue.NextChangeFollows ||
+			got.issue.Merge != prior.issue.Merge || got.defect(defect).CarriedBy != generation ||
+			!got.defect(defect).Open() || !reflect.DeepEqual(got.gates, prior.gates) || got.pull != nil {
+			t.Fatalf("created-child responsibility changed %s: issue %+v, defect %+v, gates %+v, pull %+v; "+
+				"want generation/change %d, count %d, carried report and retained merge/follows/gates",
+				when, got.issue, got.defect(defect), got.gates, got.pull, generation, changes)
+		}
+		return got
+	}
+	slots := func() []string {
+		t.Helper()
+		rows, err := r.st.Pool().Query(context.Background(), `select issue from slots order by issue`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var keys []string
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				t.Fatal(err)
+			}
+			keys = append(keys, key)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return keys
+	}
+	var holders []string
+	if held {
+		holders = []string{r.issues[1].key}
+		if got := slots(); r.cfg.AdmissionCap != 1 || !reflect.DeepEqual(got, holders) {
+			t.Fatalf("held-capacity setup: cap %d, slots %v, want cap 1 full with %v", r.cfg.AdmissionCap, got, holders)
+		}
+	}
+	r.heldOutbox.hold(child, record.OutboxKindDispatchStatus)
+	r.applyChildCheckRead(child, "create", intake.CloseChecksRead{Issue: child, Generation: prior.issue.Generation, Answer: &passing})
+	created := createdIdentity("after the creation read")
+	var oldReadKept bool
+	if err := r.st.Pool().QueryRow(context.Background(), `select exists(select 1 from outbox
+		where id = $1 and kind = 'close_read' and (payload->>'generation')::bigint = $2 and lease_until is null)`,
+		queuedRead, prior.issue.Generation).Scan(&oldReadKept); err != nil || !oldReadKept {
+		t.Fatalf("creation replaced or relabelled the old queued read %d: kept %t, %v", queuedRead, oldReadKept, err)
+	}
+	var todoRows int
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox
+		where issue = $1 and kind = 'dispatch_status' and payload->>'status' = 'todo'`,
+		child).Scan(&todoRows); err != nil || todoRows != 0 {
+		t.Fatalf("the creation's todo writes = %d, %v, want none: the daemon writes no todo for a next change", todoRows, err)
+	}
+	if held {
+		if created.issue.Phase != phase.Admitted || len(r.stepStartsOfGeneration(child, generation)) != 0 {
+			t.Fatalf("the full-cap creation = %+v, starts %v, want admitted with no implementation start", created.issue, r.stepStartsOfGeneration(child, generation))
+		}
+		const obsoleteTask = "This obsolete planner start must finish before capacity frees."
+		var row int64
+		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			if err := workflow.StartOrOwe(ctx, tx, r.records, child, record.SuperviseRequest{Op: "start", Tree: r.key,
+				Role: claim.RolePlanner, Generation: generation, Phase: phase.Planning, Task: obsoleteTask, Entry: 1}, time.Now().UTC()); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'
+				and payload->>'task' = $2 and payload->>'needsSlot' = 'true' and lease_until is null`, child, obsoleteTask).Scan(&row)
+		}); err != nil {
+			t.Fatalf("queue the exact unleased slot-held planner start: %v", err)
+		}
+		result, err := r.apply(context.Background(), "controller", "retire-planner:"+child, intake.ControllerTick{})
+		if err != nil || result.Duplicate || result.Unspent || result.Refusal != nil {
+			t.Fatalf("the full-cap admission pass = %+v, %v, want an applied controller fact", result, err)
+		}
+		var remains bool
+		if err := r.st.Pool().QueryRow(context.Background(), `select exists(select 1 from outbox where id = $1)`, row).Scan(&remains); err != nil {
+			t.Fatal(err)
+		}
+		if remains {
+			t.Fatalf("held-capacity exact-row-finished: obsolete planner row %d remains after the full-cap admission pass, before capacity frees", row)
+		}
+		after := createdIdentity("after the full-cap admission pass")
+		if after.issue.Phase != phase.Admitted || !reflect.DeepEqual(after.plan, created.plan) ||
+			!reflect.DeepEqual(after.phases, created.phases) || !reflect.DeepEqual(slots(), holders) || len(r.stepStartsOfGeneration(child, generation)) != 0 {
+			t.Fatalf("the fenced-start repair changed admitted work: issue %+v, plan %+v, phases %+v, slots %v, starts %v",
+				after.issue, after.plan, after.phases, slots(), r.stepStartsOfGeneration(child, generation))
+		}
+		r.person(http.MethodPatch, "/api/v1/issues/"+r.issues[1].key, map[string]string{"status": "done"}, http.StatusOK, nil)
+	}
+	r.waitPhaseOf(child, phase.Implementing)
+	promoted := createdIdentity("after gate opening")
+	starts := r.stepStartsOfGeneration(child, generation)
+	if want := []string{planwords.DefaultTask + " step 1 starts 1 run open"}; !reflect.DeepEqual(starts, want) ||
+		promoted.plan == nil || promoted.plan.Version.Source != record.PlanSourceDefault ||
+		len(promoted.plan.Tasks) != 1 || promoted.plan.Tasks[0].Task != planwords.DefaultTask ||
+		promoted.plan.Tasks[0].Counts.Pass != 0 || promoted.plan.Tasks[0].State != record.TaskRunning ||
+		promoted.plan.Tasks[0].Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+		t.Fatalf("the gate opening = %+v, plan %+v, starts %v, want one default implementation at step 1 pass 0",
+			promoted.issue, promoted.plan, starts)
+	}
+	r.heldOutbox.releaseKind(child, record.OutboxKindDispatchStatus)
+	r.runningChildIdentity(child, promoted, starts, "after the release of the held status rows")
+	for _, call := range r.rt.Calls() {
+		if call.Spec.Issue == child && call.Spec.Role == claim.RolePlanner && (call.Method == "Spawn" || call.Method == "Resume") {
+			t.Fatalf("the obsolete planner started: %+v", call)
+		}
+	}
+	return child, defect, queuedRead
+}
+
+>>>>>>> d4c493a1
 type seededChild struct {
 	createdIssue
 	PrimaryArtifactID string `json:"primary_artifact_id"`

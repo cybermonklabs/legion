@@ -2325,7 +2325,8 @@ moment of the move, which `legion state --json` also shows on the issue as `repo
 
 Dispatch commits the issue status. An authorized change on a running issue stands. A change
 to `done`, `backlog`, `icebox` or `triage` takes the issue out of the workflow. The daemon requests
-`in_progress` when it starts an issue and asks Dispatch for verified close when the work is ready to close.
+`in_progress` when it starts a `todo` issue and asks Dispatch for verified close when the work is ready to close;
+it writes no `testing`, `needs_review` or `retro` and sets no status back.
 Read the issue's task records for work in progress.
 
 When the daemon's own status writes to Dispatch are failing, `legion state` says so on its

@@ -549,6 +549,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 	}
 }
 
+<<<<<<< HEAD
 func TestReportReadsAreClaimableWhileAProjectIsPaused(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -593,6 +594,46 @@ func TestReportReadsAreClaimableWhileAProjectIsPaused(t *testing.T) {
 	})
 }
 
+||||||| merged common ancestors
+func TestReportReadsAreClaimableWhileAProjectIsPaused(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx, records, now := t.Context(), NewStore(), time.Now()
+	const issue = "LEGION-208"
+	const run = "ecf5a91f-8791-46cb-985e-741a81c75aa4"
+	read, err := NewOutboxRow(issue, RunReportRead{Run: run}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice, err := NewOutboxRow(issue, AgentMessage{Role: claim.RoleImplementer, Session: "ses_original", Text: "A notice waits for resume."}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, row := range []OutboxRow{read, notice} {
+			must(t, records.Enqueue(ctx, tx, row))
+		}
+		kinds := []OutboxKind{OutboxKindReportRead, OutboxKindAgentMessage}
+		due, err := records.DueRows(ctx, tx, "LEGION", issue, kinds, now)
+		must(t, err)
+		if len(due) != 2 {
+			t.Fatalf("unpaused: got %d of the two queued rows", len(due))
+		}
+		_, err = tx.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
+			values ('LEGION', $1, 'operator', 'a test pause')`, now)
+		must(t, err)
+		for _, row := range due {
+			_, claimed, err := records.ClaimRow(ctx, tx, row.ID, now, time.Minute)
+			must(t, err)
+			if want := row.Kind == OutboxKindReportRead; claimed != want {
+				t.Errorf("while paused, claimed %s = %t, want %t", row.Kind, claimed, want)
+			}
+		}
+	})
+}
+
+=======
+>>>>>>> d4c493a1
 func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)

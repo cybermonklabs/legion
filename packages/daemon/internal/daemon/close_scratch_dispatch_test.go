@@ -2,14 +2,16 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -20,13 +22,47 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
+type closeAsks struct {
+	ask     func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
+	answers []string
+}
+
+func (c *closeAsks) request(ctx context.Context, issue string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
+	answer, err := c.ask(ctx, issue, request)
+	var refusal *dispatch.Error
+	switch {
+	case errors.As(err, &refusal):
+		c.answers = append(c.answers, refusal.Code)
+	case err != nil:
+		c.answers = append(c.answers, err.Error())
+	default:
+		c.answers = append(c.answers, answer.Outcome)
+	}
+	return answer, err
+}
+
+func scratchCloses(t *testing.T, baseURL string) *closeAsks {
+	t.Helper()
+	cfg := config.Config{Project: "LEGION", DispatchURL: baseURL, DispatchTokenBroker: true}
+	environ := sharedScratchBroker().withDaemonIdentity(nil)
+	transport, err := settledDispatch(t.Context(), cfg, func(name string) string {
+		value, _ := envValue(environ, name)
+		return value
+	}, quietLogger())
+	if err != nil {
+		t.Fatalf("authenticate the daemon to scratch Dispatch: %v", err)
+	}
+	return &closeAsks{ask: daemonDispatchClient(cfg, transport, "", quietLogger()).RequestClose}
+}
+
+func TestTheDaemonsCloseRequestIsAskedAgainOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
+		shown string
 		close func(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, issue, baseURL string)
 	}{
-		{name: "an architect's close_root", close: architectClosesTheRoot},
+		{name: "an architect's close_root", shown: "in_progress", close: architectClosesTheRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			baseURL, token := startScratchDispatch(t)
@@ -40,20 +76,29 @@ func TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t 
 			client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), act: func() {
 				dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
 			}}
-			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client,
+			closes := scratchCloses(t, baseURL)
+			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, requestClose: closes.request,
 				handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			if err := runner.RunOnce(context.Background()); err != nil {
-				t.Fatalf("run the close: %v", err)
+				t.Fatalf("run the close request: %v", err)
 			}
 
 			if !client.done {
 				t.Fatal("the comment was never made, so nothing overtook the row's read")
 			}
-			if got := dispatchStatusOf(t, baseURL, token, issue); got != "done" {
-				t.Fatalf("Dispatch shows %s at %q, want done: the close read again and wrote", issue, got)
+			if want := []string{dispatch.CloseRevisionStale, "CLOSE_DELIVERY_MISSING"}; !slices.Equal(closes.answers, want) {
+				t.Fatalf("Dispatch answered the close requests %q, want %q: the stale revision asked again at the new one, then Dispatch's own basis judged", closes.answers, want)
+			}
+			if got := dispatchStatusOf(t, baseURL, token, issue); got != tc.shown {
+				t.Fatalf("Dispatch shows %s at %q, want %s: the daemon writes no status, and Dispatch refused the close", issue, got, tc.shown)
 			}
 			if rows := statusRowsOf(t, pool, issue); rows != 0 {
-				t.Fatalf("status rows after the close = %d, want the close's finished", rows)
+				t.Fatalf("status rows after the refused close = %d, want the close finished", rows)
+			}
+			var told int
+			if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = 'close-refused'`,
+				issue, string(record.OutboxKindNotice)).Scan(&told); err != nil || told != 1 {
+				t.Fatalf("close-refused notices queued after the refused close = %d, %v; want the architect's one", told, err)
 			}
 		})
 	}

@@ -41,7 +41,115 @@ func (s *server) readIssueClose(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, key) {
 		return
 	}
+<<<<<<< HEAD
 	answer, err := s.verifiedCloseState(ctx, key)
+||||||| merged common ancestors
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var status string
+	if err := pool.QueryRow(ctx, `select status from issues where key = $1`, key).Scan(&status); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var checks []displaymodel.CheckBlock
+	if status != "done" {
+		if checks, err = s.readCloseChecks(ctx, key); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	answer := issueCloseState{Issue: key, Blockers: []issueCloseBlocker{}}
+	sees := closeSight(ctx)
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		issue := model.Issue{Key: key}
+		if err := tx.QueryRow(ctx, `select project_key, status, last_seq from issues where key = $1`, key).
+			Scan(&issue.Project, &issue.Status, &issue.LastSeq); err != nil {
+			return err
+		}
+		answer.Revision = int64(issue.LastSeq)
+		if issue.Status == "done" {
+			answer.State = "closed"
+			disposition := model.IssueCloseOrdinary
+			err := tx.QueryRow(ctx, `select coalesce(payload->'close'->>'disposition', $2) from events
+				where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1`, key, model.IssueCloseOrdinary).Scan(&disposition)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			answer.Disposition = &disposition
+		} else {
+			answer.State = "open"
+			blocks, err := closeBlockers(ctx, tx, issue, checks, sees)
+			if err != nil {
+				return err
+			}
+			for _, block := range blocks {
+				answer.Blockers = append(answer.Blockers, block.blocker())
+			}
+		}
+		request, err := readNewestCloseRecord(ctx, tx, key)
+		if request != nil {
+			read := readerCloseRecord(*request, sees)
+			answer.Request = &read
+		}
+		return err
+	})
+=======
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var status string
+	if err := pool.QueryRow(ctx, `select status from issues where key = $1`, key).Scan(&status); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var checks []displaymodel.CheckBlock
+	if status != "done" {
+		if checks, err = s.readVerifiedCloseChecks(ctx, key); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	answer := issueCloseState{Issue: key, Blockers: []issueCloseBlocker{}}
+	sees := closeSight(ctx)
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		issue := model.Issue{Key: key}
+		if err := tx.QueryRow(ctx, `select project_key, status, last_seq from issues where key = $1`, key).
+			Scan(&issue.Project, &issue.Status, &issue.LastSeq); err != nil {
+			return err
+		}
+		answer.Revision = int64(issue.LastSeq)
+		if issue.Status == "done" {
+			answer.State = "closed"
+			disposition := model.IssueCloseOrdinary
+			err := tx.QueryRow(ctx, `select coalesce(payload->'close'->>'disposition', $2) from events
+				where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1`, key, model.IssueCloseOrdinary).Scan(&disposition)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			answer.Disposition = &disposition
+		} else {
+			answer.State = "open"
+			blocks, err := closeBlockers(ctx, tx, issue, checks, sees)
+			if err != nil {
+				return err
+			}
+			for _, block := range blocks {
+				answer.Blockers = append(answer.Blockers, block.blocker())
+			}
+		}
+		request, err := readNewestCloseRecord(ctx, tx, key)
+		if request != nil {
+			read := readerCloseRecord(*request, sees)
+			answer.Request = &read
+		}
+		return err
+	})
+>>>>>>> d4c493a1
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -41,7 +41,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var tokens appauth.Source
 	var grants *credential.Grants
 	var claimReady func(supervise.Claim)
-	var claimRegistered func(supervise.Claim)
 	var handoffCompleted func(issue, task string)
 	var roleHoldersChanged func(context.Context, supervise.Claim) error
 	var prepare func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error)
@@ -160,7 +159,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Trees:                st,
 		Experiments:          cfg.ExperimentsDeclared(),
 		ClaimReady:           claimReadyHook(keeper, claimReady),
-		ClaimRegistered:      claimRegistered,
 		HandoffCompleted:     handoffCompleted,
 		WorkingCopyArg:       workingCopyArg,
 		PromptAgents:         promptAgents(p.roleReferences),

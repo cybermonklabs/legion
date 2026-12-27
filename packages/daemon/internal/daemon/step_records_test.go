@@ -72,6 +72,143 @@ func besideTheMerge(read stepRecordsRead, rating record.PlanRating) error {
 	return nil
 }
 
+<<<<<<< HEAD
+||||||| merged common ancestors
+func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
+	t.Parallel()
+	r := newStepRecordsRig(t, 1)
+	r.plan()
+	r.implement()
+	r.test()
+	r.dispatch.stop()
+	r.review("APPROVED", phase.Accepting)
+	architect := r.worker(claim.RoleArchitect)
+	architect.ownTurn()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": r.key}, false)
+	if status != http.StatusBadGateway || !strings.Contains(string(body), `"DISPATCH_FAILED"`) {
+		t.Fatalf("the architect's sign-off of %s while Dispatch is stopped = %d %s, want 502 DISPATCH_FAILED", r.key, status, body)
+	}
+	if got := recordOf(t, r.st.Pool(), record.NewStore(), r.key).Phase; got != phase.Accepting {
+		t.Fatalf("%s after the refused sign-off stands at %s, want accepting: nothing is recorded", r.key, got)
+	}
+	r.dispatch.start()
+	r.accept()
+	r.dispatch.stop()
+	r.retro()
+
+	t.Run("control", func(t *testing.T) {
+		if unfinished := r.unfinishedRows(record.OutboxKindStepRecord); unfinished == 0 {
+			t.Fatal("the outbox holds no unfinished step record of the issue while Dispatch is stopped: either Dispatch took each record (no outage) or the daemon wrote none")
+		}
+		if _, err := r.readSteps(); err == nil {
+			t.Fatal("GET steps answered while Dispatch is stopped, so the walk rode through no outage")
+		}
+	})
+
+	r.dispatch.start()
+	r.merge()
+	want := stepRecordsSeven
+	within := fault.BackoffMost + outboxLease
+	started := time.Now()
+	if !testwait.Holds(within, time.Second, func() bool { got, err := r.readSteps(); return err == nil && stepsHold(got, want) == nil }) {
+		got, err := r.readSteps()
+		t.Fatalf("within %s of Dispatch's start the issue's steps read %+v (%v), and the assertion says: %v", within, got, err, stepsHold(got, want))
+	}
+	t.Logf("the seven records reached Dispatch %s after its start", time.Since(started).Round(time.Second))
+}
+
+func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
+	t.Parallel()
+	r := newStepRecordsRig(t, 1)
+	r.plan()
+	r.implement()
+	tester := r.worker(claim.RoleTester)
+	tester.take()
+	var started stepRecordsRead
+	r.waitSteps("the start of testing", func(got stepRecordsRead) error {
+		started = got
+		if found := got.find("step", 3, 1); found.ID == "" || found.StartedAt == nil {
+			return errors.New("no started record of step 3 attempt 1")
+		}
+		return nil
+	})
+	r.restart()
+	tester.ownTurn()
+	r.finish(tester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
+	r.review("APPROVED", phase.Accepting)
+	r.accept()
+	r.retro()
+	r.merge()
+	var read stepRecordsRead
+	r.waitSteps("the seven records of the walk across the restart", func(got stepRecordsRead) error { read = got; return stepsHold(got, stepRecordsSeven) })
+	if before, after := started.find("step", 3, 1), read.find("step", 3, 1); before.ID != after.ID {
+		t.Fatalf("the testing record read after the restart is %s, want the one its start wrote before it, %s", after.ID, before.ID)
+	}
+}
+
+=======
+func TestOnlyTheMergeWaitsForDispatch(t *testing.T) {
+	t.Parallel()
+	r := newStepRecordsRig(t, 1)
+	r.plan()
+	r.implement()
+	r.test()
+	r.dispatch.stop()
+	r.review("APPROVED", phase.Accepting)
+	r.accept()
+	r.retro()
+
+	t.Run("control", func(t *testing.T) {
+		if unfinished := r.unfinishedRows(record.OutboxKindStepRecord); unfinished == 0 {
+			t.Fatal("the outbox holds no unfinished step record of the issue while Dispatch is stopped: either Dispatch took each record (no outage) or the daemon wrote none")
+		}
+		if _, err := r.readSteps(); err == nil {
+			t.Fatal("GET steps answered while Dispatch is stopped, so the walk rode through no outage")
+		}
+	})
+
+	r.dispatch.start()
+	r.merge()
+	want := stepRecordsSeven
+	within := fault.BackoffMost + outboxLease
+	started := time.Now()
+	if !testwait.Holds(within, time.Second, func() bool { got, err := r.readSteps(); return err == nil && stepsHold(got, want) == nil }) {
+		got, err := r.readSteps()
+		t.Fatalf("within %s of Dispatch's start the issue's steps read %+v (%v), and the assertion says: %v", within, got, err, stepsHold(got, want))
+	}
+	t.Logf("the seven records reached Dispatch %s after its start", time.Since(started).Round(time.Second))
+}
+
+func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
+	t.Parallel()
+	r := newStepRecordsRig(t, 1)
+	r.plan()
+	r.implement()
+	tester := r.worker(claim.RoleTester)
+	tester.take()
+	var started stepRecordsRead
+	r.waitSteps("the start of testing", func(got stepRecordsRead) error {
+		started = got
+		if found := got.find("step", 3, 1); found.ID == "" || found.StartedAt == nil {
+			return errors.New("no started record of step 3 attempt 1")
+		}
+		return nil
+	})
+	r.restart()
+	tester.ownTurn()
+	r.finish(tester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
+	r.review("APPROVED", phase.Accepting)
+	r.accept()
+	r.retro()
+	r.merge()
+	var read stepRecordsRead
+	r.waitSteps("the seven records of the walk across the restart", func(got stepRecordsRead) error { read = got; return stepsHold(got, stepRecordsSeven) })
+	if before, after := started.find("step", 3, 1), read.find("step", 3, 1); before.ID != after.ID {
+		t.Fatalf("the testing record read after the restart is %s, want the one its start wrote before it, %s", after.ID, before.ID)
+	}
+}
+
+>>>>>>> d4c493a1
 var stepRecordsSeven = []stepWant{
 	{kind: "step", step: 1, attempt: 1, role: "planner", typ: "planning", result: "passed"},
 	{kind: "step", step: 2, attempt: 1, role: "implementer", typ: "implementation", result: "passed"},

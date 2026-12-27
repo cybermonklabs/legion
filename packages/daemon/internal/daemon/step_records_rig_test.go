@@ -535,6 +535,68 @@ func (r *stepRecordsRig) signOff(issue string) phase.Phase {
 	return into
 }
 
+<<<<<<< HEAD
+||||||| merged common ancestors
+func (r *stepRecordsRig) merge() {
+	r.t.Helper()
+	r.awaitLaunch(r.token(claim.RoleMerger))
+	number, head := r.number, stepRecordsHead
+	if r.github.servedRepository() != nil {
+		number, head = r.github.mergedServed(claim.IssueBranch(r.key))
+	} else {
+		r.github.merged(r.number)
+	}
+	r.publishMergeOf(number, r.key, head, "main")
+	r.waitPhaseOf(r.key, phase.Verifying, phase.Done)
+}
+
+=======
+func (r *stepRecordsRig) merge() {
+	r.t.Helper()
+	r.awaitLaunch(r.token(claim.RoleMerger))
+	number, head := r.number, stepRecordsHead
+	if r.github.servedRepository() != nil {
+		number, head = r.github.mergedServed(claim.IssueBranch(r.key))
+	} else {
+		r.github.merged(r.number)
+	}
+	r.publishMergeOf(number, r.key, head, "main")
+	r.waitPhaseOf(r.key, phase.Verifying, phase.Done)
+	if r.d.state().Issues[r.key].Phase == phase.Done {
+		r.closeAsAPerson(r.key)
+	}
+}
+
+const closeRefusedLine = "outbox close request refused by Dispatch; its architect is told"
+
+func (r *stepRecordsRig) closeAsAPerson(issue string) {
+	t := r.t
+	t.Helper()
+	var shown struct {
+		Status string `json:"status"`
+	}
+	asked := false
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the daemon's request of Dispatch's verified close of "+issue, func() bool {
+		for _, msg := range []string{closeRefusedLine, closeAnsweredLine} {
+			for _, line := range loggedMessages(t, r.logs.String(), msg) {
+				if line["issue"] == issue {
+					asked = true
+				}
+			}
+		}
+		return asked || r.personRead("/api/v1/issues/"+issue, &shown) == nil && shown.Status == record.DoneStatus
+	})
+	if err := r.personRead("/api/v1/issues/"+issue, &shown); err != nil {
+		t.Fatalf("read %s from Dispatch: %v", issue, err)
+	}
+	if shown.Status != record.DoneStatus {
+		var moved createdIssue
+		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": record.DoneStatus}, http.StatusOK, &moved)
+		r.relayIssueEvent(issue, record.DoneStatus, "issue.closed", moved)
+	}
+}
+
+>>>>>>> d4c493a1
 func (r *stepRecordsRig) waitPhase(want phase.Phase) {
 	r.t.Helper()
 	r.waitPhaseOf(r.key, want)

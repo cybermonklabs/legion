@@ -192,3 +192,78 @@ func TestACloseRootKeepsTheTreeThroughAdmissionUntilDispatchClosesIt(t *testing.
 		}
 	}
 }
+
+func TestNoOutboxFinishWritesTheRecordsDispatchStatus(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	const key = "LEGION-208"
+	putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: key, Title: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "todo",
+		Rank: "U", HandedOver: true, LastDispatchSeq: 1})
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, key, record.OrdinaryStatusWrite("in_progress", "todo", ""), time.Now()))
+	client := &outboxDispatch{issue: dispatch.Issue{Key: key, Status: "todo", LastSeq: 1}}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(), issueLocks: &issuelock.Locks{},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+	if err := runner.RunOnce(context.Background()); err != nil {
+		t.Fatalf("drain the outbox: %v", err)
+	}
+
+	if want := []string{"in_progress"}; !slices.Equal(client.statuses, want) {
+		t.Fatalf("Dispatch was written %v, want the start's %v", client.statuses, want)
+	}
+	if got := outboxRows(t, pool); got != 0 {
+		t.Fatalf("outbox rows after the write = %d, want the row finished", got)
+	}
+	if got := readIssue(t, pool, key); got == nil || got.Status != "in_progress" || got.DispatchStatus != "todo" || got.LastDispatchSeq != 1 {
+		t.Fatalf("the record = %+v, want status in_progress and the todo Dispatch last told the daemon at 1: the write's own event records it", got)
+	}
+}
+
+// An issue the daemon closed on its checks keeps the status it ended in until Dispatch's close
+// arrives, so its record never carries a status of done in the window between Dispatch committing
+// the verified close and the record applying issue.closed. A status row that runs in that window
+// must still write nothing over the close, which record.ClosedByItsRecord states: a recorded
+// status of done is only one of its two forms. The row observes the done Dispatch shows, since a
+// row whose observed status Dispatch has moved away from is dropped before the close is judged
+// (statusMoved). A record whose checks have not closed it is still written, so the read drops no
+// row of an issue the daemon has not finished with.
+func TestAStatusRowWritesNothingOverTheCloseOfAnIssueClosedOnItsChecks(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	closedAt := time.Date(2026, 12, 25, 19, 59, 43, 0, time.UTC)
+	for _, tc := range []struct {
+		name, key, status string
+		at                phase.Phase
+		closedOnChecks    bool
+		writes            []string
+	}{
+		{name: "closed on its checks, before the record applies Dispatch's close", key: "LEGION-791",
+			at: phase.Done, status: "testing", closedOnChecks: true},
+		{name: "the close applied, the record at done", key: "LEGION-792", at: phase.Done, status: record.DoneStatus},
+		{name: "verifying, its checks still to come", key: "LEGION-793", at: phase.Verifying, status: "testing",
+			writes: []string{"in_progress"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := record.Issue{Key: tc.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: tc.key, Title: tc.key, Phase: tc.at, Generation: 1, Status: tc.status,
+				DispatchStatus: tc.status, LastDispatchSeq: 4}
+			if tc.closedOnChecks {
+				issue.ClosedOnChecksAt = &closedAt
+			}
+			putOutboxIssue(t, pool, records, issue)
+			client := &outboxDispatch{issue: dispatch.Issue{Key: tc.key, Status: record.DoneStatus, LastSeq: 9}}
+			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), issueLocks: &issuelock.Locks{}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			row := mustOutboxRow(t, tc.key, record.OrdinaryStatusWrite("in_progress", record.DoneStatus, ""), time.Now())
+			if err := runner.execute(context.Background(), leasedOutboxRow(t, pool, records, row)); err != nil {
+				t.Fatalf("execute the row: %v", err)
+			}
+			if !slices.Equal(client.statuses, tc.writes) {
+				t.Fatalf("Dispatch writes with the record at %s holding %s (closed on its checks: %t) = %q, want %q",
+					tc.at, tc.status, tc.closedOnChecks, client.statuses, tc.writes)
+			}
+		})
+	}
+}

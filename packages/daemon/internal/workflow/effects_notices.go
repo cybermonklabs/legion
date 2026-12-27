@@ -14,12 +14,12 @@ import (
 func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, status, reason string) error {
 	switch {
 	case status == record.DoneStatus && issue.DispatchStatus != record.DoneStatus:
-		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
+		if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
 			return err
 		}
 		return e.enqueue(ctx, tx, issue.Key, record.CloseRequest(issue.DispatchStatus, reason, issue.Generation))
 	case status == PhaseStatus(phase.Implementing) && issue.DispatchStatus == "todo":
-		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
+		if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
 			return err
 		}
 		return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, issue.DispatchStatus, reason))

@@ -86,6 +86,7 @@ type outbox struct {
 	handlers              []intake.Handler
 	putProjectController  func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	requestClose          func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
+	closeState            func(context.Context, string) (dispatch.CloseState, error)
 	controllerP0          bool
 	project               string
 	dispatchProject       string
@@ -326,6 +327,13 @@ func (r *outbox) logger() *slog.Logger {
 const outboxErrorInFull = "outbox row's error in full; the row and the lines about it keep its start"
 
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
+	var finished *finishedWith
+	if errors.As(err, &finished) {
+		if err := r.finish(ctx, row, finished.follow...); err != nil {
+			r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+		}
+		return
+	}
 	if err != nil {
 		var leftAdmitted designGateReminderLeftAdmitted
 		if errors.As(err, &leftAdmitted) {
@@ -401,7 +409,7 @@ func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause e
 	return true
 }
 
-func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
+func (r *outbox) finish(ctx context.Context, row record.OutboxRow, follow ...record.OutboxRow) error {
 	if r.failFinish != nil {
 		if err := r.failFinish(row); err != nil {
 			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
@@ -421,6 +429,11 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 		}
 		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
+		}
+		for _, next := range follow {
+			if err := r.records.Enqueue(ctx, tx, next); err != nil {
+				return err
+			}
 		}
 		return r.expediteNextRoleMessage(ctx, tx, row)
 	}); err != nil {
@@ -878,8 +891,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.publishDesignGates(ctx, value)
 	case record.RoleHoldersPublish:
 		return r.publishRoleHolders(ctx, value)
-	case record.RunReportRead:
-		return r.readRunReport(ctx, row.Issue, value)
 	case record.StepRecord:
 		publish := r.publishStepRecord
 		if value.PlanRating != nil {
@@ -1130,6 +1141,14 @@ func closeRequestID(project string, row record.OutboxRow, revision int64) string
 
 const closedOutcome = "closed"
 
+type finishedWith struct {
+	follow []record.OutboxRow
+}
+
+func (f *finishedWith) Error() string {
+	return fmt.Sprintf("the row's run is done, and its finish queues %d rows", len(f.follow))
+}
+
 func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) error {
 	if r.requestClose == nil {
 		return errors.New("the close request executor has no Dispatch close route")
@@ -1142,6 +1161,15 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 		if err != nil {
 			return fmt.Errorf("read Dispatch issue %s before its close request: %w", row.Issue, err)
 		}
+		if issue.Status == record.DoneStatus {
+			closed, err := r.closedByRow(ctx, row)
+			if err != nil {
+				return err
+			}
+			r.log.Info("outbox close request found the issue closed in Dispatch and asked nothing; the daemon takes the close from its event",
+				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "closed_by_this_row", closed)
+			return r.closeTaken(row, payload, closed)
+		}
 		request := dispatch.CloseRequest{RequestID: closeRequestID(r.dispatchProject, row, issue.LastSeq), ExpectedRevision: issue.LastSeq}
 		answer, err := r.requestClose(ctx, row.Issue, request)
 		var refusal *dispatch.Error
@@ -1151,14 +1179,41 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 		if err != nil {
 			return fmt.Errorf("ask Dispatch to close %s: %w", row.Issue, err)
 		}
-		r.log.Info("outbox close request answered: Dispatch closed the issue, and the daemon takes the close from its event",
-			"row", row.ID, "issue", row.Issue, "request", request.RequestID, "revision", answer.Revision, "outcome", answer.Outcome)
-		if payload.Reason == "" || answer.Outcome != closedOutcome {
-			return nil
+		closed := answer.Outcome == closedOutcome
+		message := closeAnsweredLine + "Dispatch closed the issue at this request, and the daemon takes the close from its event"
+		if !closed {
+			message = closeAnsweredLine + "another close had closed the issue, and the daemon takes the close from its event"
 		}
-		return r.message(ctx, row, record.MessagePost{Body: payload.Reason})
+		r.log.Info(message, "row", row.ID, "issue", row.Issue, "request", request.RequestID, "revision", answer.Revision, "outcome", answer.Outcome)
+		return r.closeTaken(row, payload, closed)
 	}
 	return fmt.Errorf("ask Dispatch to close %s: the issue changed under each of the %d reads this attempt made", row.Issue, statusWriteReads)
+}
+
+const closeAnsweredLine = "outbox close request answered: "
+
+func (r *outbox) closedByRow(ctx context.Context, row record.OutboxRow) (bool, error) {
+	if r.closeState == nil {
+		return false, errors.New("the close request executor has no read of Dispatch's close state")
+	}
+	state, err := r.closeState(ctx, row.Issue)
+	if err != nil {
+		return false, fmt.Errorf("read the close of %s, which Dispatch shows done: %w", row.Issue, err)
+	}
+	newest := state.Request
+	return state.Disposition == "verified" && newest != nil && newest.Outcome == closedOutcome &&
+		newest.RequestID == closeRequestID(r.dispatchProject, row, newest.ExpectedRevision), nil
+}
+
+func (r *outbox) closeTaken(row record.OutboxRow, payload record.StatusWrite, closed bool) error {
+	if !closed || payload.Reason == "" {
+		return nil
+	}
+	reason, err := record.NewOutboxRow(row.Issue, record.MessagePost{Body: payload.Reason}, r.now().UTC())
+	if err != nil {
+		return fmt.Errorf("outbox row %d: queue the reason of its close: %w", row.ID, err)
+	}
+	return &finishedWith{follow: []record.OutboxRow{reason}}
 }
 
 func closeRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func()) {
@@ -1281,6 +1336,11 @@ func statusMoved(payload record.StatusWrite, issue dispatch.Issue) bool {
 	return issue.Status != payload.ObservedStatus && issue.Status != payload.Status
 }
 
+// overAcceptance drops an ordinary status row whose issue the daemon has already accepted or
+// closed, where Dispatch shows that acceptance or close. The close reads record.ClosedByItsRecord,
+// the one condition the listing gates and record.ChildOpen read: a recorded status of done no
+// longer says on its own that the daemon finished, since a close on the issue's checks leaves the
+// status the issue ended in until Dispatch's close arrives, and the row runs inside that window.
 func (r *outbox) overAcceptance(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, shown dispatch.Issue) (bool, error) {
 	if payload.Kind != record.OrdinaryStatusRow ||
 		payload.Status == shown.Status {
@@ -1291,7 +1351,7 @@ func (r *outbox) overAcceptance(ctx context.Context, row record.OutboxRow, paylo
 	case workflow.PhaseStatus(phase.Retro):
 		holds = record.Accepted
 	case record.DoneStatus:
-		holds = func(recorded record.Issue) bool { return recorded.Status == record.DoneStatus }
+		holds = record.ClosedByItsRecord
 	default:
 		return false, nil
 	}
@@ -1517,11 +1577,6 @@ func (r *outbox) publishStepRecord(ctx context.Context, row record.OutboxRow, pa
 	}
 	if err := r.dispatch.PutStep(ctx, row.Issue, payload.ID, stepWriteOf(payload)); err != nil {
 		return fmt.Errorf("write the step record %s of %s: %w", payload.ID, row.Issue, err)
-	}
-	if payload.Reportable && payload.EndedAt == nil && r.prepareReport != nil {
-		if machine, ok := r.supervisor.Machine(claim.Token(payload.Agent)); ok {
-			r.prepareReport(machine.Claim())
-		}
 	}
 	return nil
 }

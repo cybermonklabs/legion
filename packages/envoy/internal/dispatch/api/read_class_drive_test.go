@@ -190,8 +190,9 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v2/issues/{key}/tree": {target: "/api/v2/issues/$issue/tree",
 		statement: statementOf(`\bfrom\s+comments\s+c\s+where\s+c\.issue_key\s*=\s*\$1\s+and\s+c\.deleted_at\s+is\s+null`)},
 	"GET /api/v2/issues/{key}/workflow": {
-		target:    "/api/v2/issues/$workflowIssue/workflow",
-		statement: taskSlotReadStatement,
+		target:        "/api/v2/issues/$workflowIssue/workflow",
+		statement:     taskSlotReadStatement,
+		alsoStatement: statementOf(`\bfrom\s+pull_request_heads\s+h\s+left\s+join\s+merge_window_repositories\b`),
 	},
 	taskLaunchReadRow: {
 		target:        "/api/v2/issues/$liveLaunchIssue/runs/$liveLaunchRun/launches/1?task=" + readProbeTask,

@@ -210,15 +210,45 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+<<<<<<< HEAD
 			raw := retainedSessionEdit(t, source, repository, tc.retained)
 			subject := "notifications.dispatch.issue." + project + "." + key + ".issue.updated"
 			envelope, err := json.Marshal(dispatchEnvelope(subject, edit.ID, raw))
+||||||| merged common ancestors
+			var resolved *string
+			if !tc.retained {
+				repo := "acme/widgets"
+				resolved = &repo
+			}
+			ack, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-300.issue.updated",
+				client.events.shelve(t, retainedIssueEnvelope(t, root.Key, 102, 2, "backlog", map[string]string{"kind": "session", "id": "outside-session"}, resolved)))
+=======
+			var resolved *string
+			if !tc.retained {
+				repo := "acme/widgets"
+				resolved = &repo
+			}
+			ack, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-300.issue.updated",
+				client.events.shelve(t, retainedIssueEnvelope(t, root.Key, 102, 2, "needs_review", map[string]string{"kind": "session", "id": "outside-session"}, resolved)))
+>>>>>>> d4c493a1
 			if err != nil {
 				t.Fatal(err)
 			}
+<<<<<<< HEAD
 			ack, err := js.Publish(ctx, subject, client.events.shelve(t, envelope))
 			if err != nil {
 				t.Fatal(err)
+||||||| merged common ancestors
+			reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{{Key: root.Key, Title: root.Title, Rank: "A", Status: "backlog", LastSeq: 2, HandedOver: true,
+				ResolvedRepo: "acme/widgets"}}, int64(ack.Sequence), intake.DispatchConsumerPosition{})
+			if !admission.Held() {
+				t.Fatal("the boot summary is not held behind the retained event")
+=======
+			reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{{Key: root.Key, Title: root.Title, Rank: "A", Status: "needs_review", LastSeq: 2, HandedOver: true,
+				ResolvedRepo: "acme/widgets"}}, int64(ack.Sequence), intake.DispatchConsumerPosition{})
+			if !admission.Held() {
+				t.Fatal("the boot summary is not held behind the retained event")
+>>>>>>> d4c493a1
 			}
 			seen := make(chan intake.DispatchIssue, 1)
 			observe := applyFunc(func(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -256,6 +286,7 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+<<<<<<< HEAD
 			if got == nil || got.Title != editedTitle || got.LastDispatchSeq != edit.Seq || got.Status != root.Status ||
 				got.Phase != root.Phase || got.Generation != root.Generation || got.LingerUntil != nil || got.Repo != repository {
 				t.Fatalf("after the session's title edit: %+v; want the edit recorded at %d and the root still running on %s", got, edit.Seq, repository)
@@ -263,6 +294,17 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 			var holdsSlot bool
 			if err := pool.QueryRow(ctx, `select exists(select 1 from slots where issue = $1 and index = 0)`, key).Scan(&holdsSlot); err != nil || !holdsSlot {
 				t.Fatalf("the root's slot remains after the retained edit = %t, %v; want slot zero held", holdsSlot, err)
+||||||| merged common ancestors
+			if got.Status != root.Status || got.Phase != root.Phase || got.LingerUntil != nil || got.Repo != "acme/widgets" {
+				t.Fatalf("after the session's backlog: status %s, phase %s, linger %v, repo %s; want the root running on acme/widgets",
+					got.Status, got.Phase, got.LingerUntil, got.Repo)
+=======
+			if got.Status != root.Status || got.Phase != root.Phase || got.LingerUntil != nil || got.Repo != "acme/widgets" ||
+				got.DispatchStatus != "needs_review" || got.LastDispatchSeq != 2 {
+				t.Fatalf("after the session's needs_review: status %s, phase %s, linger %v, repo %s, Dispatch's %s at %d; "+
+					"want the root running on acme/widgets with the session's needs_review kept at 2",
+					got.Status, got.Phase, got.LingerUntil, got.Repo, got.DispatchStatus, got.LastDispatchSeq)
+>>>>>>> d4c493a1
 			}
 			if reads := client.readCount(); reads != 0 {
 				t.Fatalf("Dispatch was read %d times for a recorded issue, want none", reads)

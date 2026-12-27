@@ -199,6 +199,7 @@ type afterMergeRig struct {
 	database *store.Store
 	served   *server
 	github   *afterMergeGitHub
+	served   *server
 	issues   int
 }
 
@@ -264,7 +265,21 @@ func afterMergeGitHubOptions(t *testing.T, source githubapp.RepositoryTokenSourc
 		mux.ServeHTTP(w, r)
 	}})
 	options.githubAPIBase = upstream
+<<<<<<< HEAD
 	return options, github
+||||||| merged common ancestors
+	handler, database, deps, _ := newRegisteredTestServer(t, options)
+	if source != nil && deps.GitHub != nil {
+		t.Fatal("the results token source enabled the App client")
+	}
+	return &afterMergeRig{handler: handler, database: database, github: github}
+=======
+	handler, database, deps, served := newRegisteredTestServer(t, options)
+	if source != nil && deps.GitHub != nil {
+		t.Fatal("the results token source enabled the App client")
+	}
+	return &afterMergeRig{handler: handler, database: database, github: github, served: served}
+>>>>>>> d4c493a1
 }
 
 func (r *afterMergeRig) issue(t *testing.T, title, verification string) string {

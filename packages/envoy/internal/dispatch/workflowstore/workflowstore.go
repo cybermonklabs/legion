@@ -305,6 +305,7 @@ type StepRead struct {
 
 // PlanTask stores the task's definition in the issue's selected plan.
 type PlanTask struct {
+<<<<<<< HEAD
 	ID               string                 `json:"id"`
 	BlockID          string                 `json:"block_id,omitempty"`
 	Steps            []string               `json:"steps,omitempty"`
@@ -329,6 +330,70 @@ type PlanTask struct {
 	RolePrompt *string                `json:"role_prompt" nullable:"true"`
 
 	slotKey string
+||||||| merged common ancestors
+<<<<<<<<< Temporary merge branch 1
+	ID          string          `json:"id"`
+	BlockID     string          `json:"block_id,omitempty"`
+	Steps       []string        `json:"steps,omitempty"`
+	Needs       *[]string       `json:"needs,omitempty"`
+	Attesters   *[]PlanAttester `json:"attesters,omitempty"`
+	Role        string          `json:"role,omitempty"`
+	Type        string          `json:"type,omitempty"`
+	Agent       string          `json:"agent,omitempty"`
+	Model       string          `json:"model,omitempty"`
+	Attests     []string        `json:"attests,omitempty"`
+	Workspace   *string         `json:"workspace,omitempty"`
+	Merges      *bool           `json:"merges,omitempty"`
+	Repository  string          `json:"repository,omitempty"`
+	PullRequest int             `json:"pull_request,omitempty"`
+	FixesDefect string          `json:"fixes_defect,omitempty"`
+||||||||| cd97440ff9a
+	ID      string   `json:"id"`
+	BlockID string   `json:"block_id,omitempty"`
+	Steps   []string `json:"steps"`
+	// Needs are the tasks of the plan this task needs, each by its id, as the daemon resolved
+	// them when it took the plan; [] for a task that needs none, and nil where the write carried
+	// no needs (a daemon of the release before), which stores no member and reads as not recorded.
+	// A Dispatch of the release before ignores the member, so a node it stored reads the same.
+	Needs *[]string `json:"needs,omitempty"`
+	// Attesters are the steps of the plan whose attested inputs hold this task, each its task and
+	// its place in that task, as the daemon's engine computes them when it takes the plan; [] for a
+	// task the plan requires no attestation of, and nil where the daemon does not record
+	// attesters. A reader that needs attesters must not treat an omitted list as none required.
+	Attesters *[]PlanAttester `json:"attesters,omitempty"`
+=========
+	ID          string          `json:"id"`
+	BlockID     string          `json:"block_id,omitempty"`
+	Steps       []string        `json:"steps,omitempty"`
+	Needs       *[]string       `json:"needs,omitempty"`
+	Attesters   *[]PlanAttester `json:"attesters,omitempty"`
+	Role        string          `json:"role,omitempty"`
+	Type        string          `json:"type,omitempty"`
+	Agent       string          `json:"agent,omitempty"`
+	Model       string          `json:"model,omitempty"`
+	Attests     []string        `json:"attests,omitempty"`
+	Workspace   *string         `json:"workspace,omitempty"`
+	Merges      *bool           `json:"merges,omitempty"`
+	Repository  string          `json:"repository,omitempty"`
+	PullRequest int             `json:"pull_request,omitempty"`
+>>>>>>>>> Temporary merge branch 2
+=======
+	ID          string          `json:"id"`
+	BlockID     string          `json:"block_id,omitempty"`
+	Steps       []string        `json:"steps,omitempty"`
+	Needs       *[]string       `json:"needs,omitempty"`
+	Attesters   *[]PlanAttester `json:"attesters,omitempty"`
+	Role        string          `json:"role,omitempty"`
+	Type        string          `json:"type,omitempty"`
+	Agent       string          `json:"agent,omitempty"`
+	Model       string          `json:"model,omitempty"`
+	Attests     []string        `json:"attests,omitempty"`
+	Workspace   *string         `json:"workspace,omitempty"`
+	Merges      *bool           `json:"merges,omitempty"`
+	Repository  string          `json:"repository,omitempty"`
+	PullRequest int             `json:"pull_request,omitempty"`
+	FixesDefect string          `json:"fixes_defect,omitempty"`
+>>>>>>> d4c493a1
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task and the place

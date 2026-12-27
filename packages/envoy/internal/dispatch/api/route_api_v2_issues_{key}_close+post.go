@@ -115,7 +115,25 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		s.writeCloseRecord(w, held)
 		return
 	}
+<<<<<<< HEAD
 	request := &issueCloseRequest{requestID: input.RequestID, expected: *input.ExpectedRevision, actor: actor, sees: closeSight(ctx)}
+||||||| merged common ancestors
+	checks, err := s.readCloseChecks(ctx, key)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	request := &issueCloseRequest{requestID: input.RequestID, expected: *input.ExpectedRevision, actor: actor, checks: checks,
+		sees: closeSight(ctx)}
+=======
+	checks, err := s.readVerifiedCloseChecks(ctx, key)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	request := &issueCloseRequest{requestID: input.RequestID, expected: *input.ExpectedRevision, actor: actor, checks: checks,
+		sees: closeSight(ctx)}
+>>>>>>> d4c493a1
 	done := "done"
 	if _, err := s.writeIssue(ctx, issueWriteCall{
 		writer: writer, key: key, fields: updateIssueInput{Status: &done},

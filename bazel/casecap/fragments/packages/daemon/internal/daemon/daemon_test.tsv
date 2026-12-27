@@ -862,7 +862,6 @@
 ["TestReconnectWatchdogEndsWhenItsConnectionCloses"]	120
 ["TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected"]	120
 ["TestRecordMatchesStateForCarriedAndEndedClaims"]	120
-["TestRegistrationIsRefusedOnceAnotherProjectsDaemonAcceptsTheAncestor"]	120
 ["TestReplayLaunchesSendsItsReadOfTheProjectsLaunches"]	120
 ["TestRepositoryCorrectionFollowsAChangeOfTheProjectsDefaultRepositoryForEveryIssueThatInheritsIt"]	120
 ["TestRepositoryCorrectionFollowsAHandOverTheOutboxCompletes"]	120

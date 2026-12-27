@@ -1019,11 +1019,24 @@ var (
 	// reservation serves.
 	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound)
 
+<<<<<<< HEAD
 	RunReportInput      = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
 	RunReportForbidden  = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
 	RunReportMissing    = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
 	RunReportConflict   = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
 	WorkflowWaitMissing = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound)
+||||||| merged common ancestors
+<<<<<<<<< Temporary merge branch 1
+	RunReportInput     = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
+	RunReportForbidden = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
+	RunReportMissing   = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
+	RunReportConflict  = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
+=======
+	RunReportInput     = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
+	RunReportForbidden = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
+	RunReportMissing   = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
+	RunReportConflict  = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
+>>>>>>> d4c493a1
 
 	CloseInput           = v2Only("CLOSE_INPUT", http.StatusBadRequest)
 	CloseCallerForbidden = v2Only("CLOSE_CALLER_FORBIDDEN", http.StatusForbidden)

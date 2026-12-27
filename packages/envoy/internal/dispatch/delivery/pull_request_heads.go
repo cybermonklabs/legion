@@ -445,8 +445,16 @@ type headWritten struct {
 
 func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
 	seedsBranch := head.seedsBranch()
+<<<<<<< HEAD
 	records := broker != nil && head.AttributionComplete && head.keep == nil
 	if err := lockHeadLinkReadOf(ctx, tx, head.Repo, head.Number); err != nil {
+||||||| merged common ancestors
+	records := broker != nil && head.AttributionComplete
+	if err := lockHeadLinkReadOf(ctx, tx, head.Repo, head.Number); err != nil {
+=======
+	records := broker != nil && head.AttributionComplete
+	if err := store.ExecLockWait(ctx, tx, pullRequestHeadWriteLocks, head.Repo, head.Number); err != nil {
+>>>>>>> d4c493a1
 		return headWritten{}, markHeadNotStored(err)
 	}
 	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
@@ -901,6 +909,14 @@ func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int
 func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
 	return store.ExecLockWait(ctx, tx, refs.PullRequestHeadLock, repo, number)
 }
+
+var pullRequestHeadWriteLocks = `
+	with repository_locked as materialized (
+		select pg_advisory_xact_lock_shared(` + repositoryBranchLockKey + `)
+		from (values ($1::text)) named(repo)
+	)
+	select pg_advisory_xact_lock(` + refs.PullRequestHeadLockKey + `)
+	from repository_locked cross join (values ($2::bigint)) pr(number)`
 
 const linkReadHeadState = `h.state in ('open', 'merged')`
 

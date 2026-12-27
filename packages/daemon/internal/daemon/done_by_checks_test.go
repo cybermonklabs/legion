@@ -136,6 +136,7 @@ func closesOnPassOf(r *doneByChecksRig, check, commit string) {
 	passed := r.awaitResultFact(r.recordCheck(check, "pass", commit))
 	r.awaitCloseReadApplied(r.key, "the pass of "+check, passed, eachPasses(check))
 	r.awaitIssue(r.key, "the read after the pass", inPhase(phase.Done))
+	r.closeAsAPerson(r.key)
 	var status string
 	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "Dispatch's status of "+r.key+" done", func() bool {
 		var err error

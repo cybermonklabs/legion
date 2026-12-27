@@ -59,6 +59,53 @@ func closedDone(t *testing.T, pool *pgxpool.Pool, key, after string) {
 	}
 }
 
+<<<<<<< HEAD
+||||||| merged common ancestors
+func readTheChecks(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string) {
+	t.Helper()
+	issue := storedIssue(t, pool, key)
+	wait, err := storedWaitOf(issue)
+	if err != nil || wait.Entered.IsZero() {
+		t.Fatalf("the stored wait of %s = %+v, %v; want an entry into verifying", key, wait, err)
+	}
+	mustSpend(t, "the read of "+key+"'s checks", apply("close-read-"+key, intake.CloseChecksRead{Issue: key, Generation: issue.Generation,
+		ReadAt: wait.Entered.Add(time.Second), Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}))
+}
+
+func closedAtRead(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key, after string) {
+	t.Helper()
+	closedDone(t, pool, key, after)
+	readTheChecks(t, pool, apply, key)
+	if got := storedIssue(t, pool, key); got.Phase != phase.Done || got.Status != "done" {
+		t.Fatalf("after %s and the read of its checks %s stands in %s at %s, want done", after, key, got.Phase, got.Status)
+	}
+}
+
+=======
+func readTheChecks(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string) {
+	t.Helper()
+	issue := storedIssue(t, pool, key)
+	wait, err := storedWaitOf(issue)
+	if err != nil || wait.Entered.IsZero() {
+		t.Fatalf("the stored wait of %s = %+v, %v; want an entry into verifying", key, wait, err)
+	}
+	mustSpend(t, "the read of "+key+"'s checks", apply("close-read-"+key, intake.CloseChecksRead{Issue: key, Generation: issue.Generation,
+		ReadAt: wait.Entered.Add(time.Second), Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}))
+}
+
+func closedAtRead(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key, after string) {
+	t.Helper()
+	closedDone(t, pool, key, after)
+	readTheChecks(t, pool, apply, key)
+	if got := storedIssue(t, pool, key); got.Status != "done" {
+		closeAskedThenClosed(t, pool, apply, key)
+	}
+	if got := storedIssue(t, pool, key); got.Phase != phase.Done || got.Status != "done" {
+		t.Fatalf("after %s and the read of its checks %s stands in %s at %s, want done", after, key, got.Phase, got.Status)
+	}
+}
+
+>>>>>>> d4c493a1
 func holdToldOnce(t *testing.T, pool *pgxpool.Pool, key, name, after string) {
 	t.Helper()
 	holds := noticesOf(t, pool, key, "pr-holds-close")
