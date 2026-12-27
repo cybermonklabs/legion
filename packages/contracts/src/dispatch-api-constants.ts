@@ -474,8 +474,7 @@ export const REFERENCE_TARGETS_MAX = 256;
  * again - unless the first attempt's write committed before its answer was lost, which a repeat
  * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` keeps a 5xx
  * given once it has begun to record the definition, so a repeat receives that answer or the
- * definition it committed,
- * without another model call. `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
+ * definition it committed. `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
  * verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check
  * states. A repeat under that key receives the refusal again and never writes the handoff after a
  * later settle.
@@ -630,7 +629,7 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  *   the bus and each of them.
  * - Each host hands its agent at most one frame per such key inside this window, through
  *   `createDeliveryDedupe` in `@legion/envoy-client/delivery`, which catches a repeat the
- *   stream's own window no longer holds. A frame the host answered with an error instead (a BTW
+ *   stream's own window no longer holds. A frame the host answered with an error instead (under Oh My Pi, a BTW
  *   whose side turn failed) was never handed over, so the host releases its key, though the stream
  *   still suppresses a same-mode re-send inside its window.
  *

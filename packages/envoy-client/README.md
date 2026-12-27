@@ -496,7 +496,7 @@ go build -o <dir>/agent-secrets ./cmd/cipher
 The Bazel targets start their own `//packages/envoy:envoy_stack_binaries` runfile.
 They do not inherit a path from the CI job or build binaries during the test.
 
-`test/dispatch-stack.ts` (Bun source, imported by relative path) starts
+`test/dispatch-stack.ts` (Bun source) starts
 a real Dispatch server: by default the `dispatch` of the directory `LEGION_ENVOY_STACK_BIN` names,
 else one it builds with `go build` from `packages/envoy` into its
 own scratch directory, makes a database of its own on the server `DISPATCH_TEST_DATABASE_URL`
@@ -514,8 +514,7 @@ and what the CLI prints of it, `src/__tests__/typed-block-insert.live.test.ts` p
 `dispatch doc-edit`'s insert anchored on a paragraph of a requirement lands inside that
 requirement, and `src/__tests__/retired-document-read.live.test.ts` proves the reads of a retired
 document (Retired documents, below); each is the real CLI reading from or writing to that server,
-the server's record and the client's sentence together. They share `test/dispatch-cli-live.ts`
-(also imported by relative path), which holds the real CLI's `docEdit`,
+the server's record and the client's sentence together. They share `test/dispatch-cli-live.ts`, which holds the real CLI's `docEdit`,
 `docEditOps` (one edit of the operations a row names) and `read`, `runAs` (one run of the CLI as
 the session a row names, with its exit status and both streams), `holdRoles` (an issue's role holders, published through `PUT /api/v1/issues/{key}/role-holders`), the person's and the machine's writes,
 and the issue and document a row writes about; each file keeps the constants and the sentences

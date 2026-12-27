@@ -1625,8 +1625,8 @@ it, not from the copy's own store time (`keptCopyStart`), so a message moved fro
 ends, with its dead letter, one window after its publish.
 
 A receipt tells a sender that a session of the role took its message: that the holder's session
-answered the frame done to the relay that sent it, which is the message delivered into that
-session. Neither the stream's acknowledgement of a forward nor the session consumer's ack floor is
+answered the frame done to the relay that sent it, which it also does after three failed tries to
+show the message. Neither the stream's acknowledgement of a forward nor the session consumer's ack floor is
 one: the first says the frame is on the holder's subject, and the relay acknowledges frames the
 session never receives - a frame it copies to the role's kept lane because the role's claim does not name the session (`takeOverFrame`), one too large to relay, which it acknowledges at the session's
 `done` to the notice sent in its place (`noticeReply`), and one an edge's relay socket withholds

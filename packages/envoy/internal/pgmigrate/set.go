@@ -77,7 +77,7 @@ type Migration struct {
 // identifiers out, which migrationid.Check holds Dispatch's set to and
 // pgmigratetest.CheckNumberedOneToN the broker's, which is numbered throughout.
 //
-// A runner reads its set with LoadBuilt rather than this, and reads a marked migration's
+// A Postgres runner reads its set with LoadBuilt rather than this, and reads a marked migration's
 // statement when it applies it with this package's own scanner (ExecNonTransactional,
 // scanConcurrentIndex), not with the libpg_query parse this makes.
 func Load(fsys fs.FS, dir string) ([]Migration, error) {
