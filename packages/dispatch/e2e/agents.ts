@@ -139,6 +139,26 @@ export async function setSessionRecord(sessionID: string, record: SessionRecord)
   await fixtureRequest(`/__fixture/sessions/${encodeURIComponent(sessionID)}`, "PATCH", { record });
 }
 
+export interface SessionResolutionHold {
+  readonly aborted: number;
+  readonly held: boolean;
+  readonly reads: number;
+}
+
+export async function setSessionResolutionHeld(sessionID: string, held: boolean): Promise<void> {
+  await fixtureRequest(`/__fixture/registry-holds/${encodeURIComponent(sessionID)}`, "PUT", {
+    held,
+  });
+}
+
+export async function sessionResolutionHold(sessionID: string): Promise<SessionResolutionHold> {
+  const response = await fixtureRequest(
+    `/__fixture/registry-holds/${encodeURIComponent(sessionID)}`,
+    "GET"
+  );
+  return response.json() as Promise<SessionResolutionHold>;
+}
+
 export async function setSessionStopped(sessionID: string, stopped: boolean): Promise<void> {
   await fixtureRequest(`/__fixture/sessions/${encodeURIComponent(sessionID)}`, "PATCH", {
     stopped,
