@@ -825,6 +825,11 @@ Set `DISPATCH_NATS_TOKEN_DIR` in `compose/.env` when Dispatch's hub admits its c
 Dispatch then connects as the user `service` and presents a platform identity token, which the auth service verifies as it verifies every service's token.
 An issuer that the hub's auth service trusts writes the token, and the broker's `BROKER_NATS_SERVICES` names Dispatch's principal.
 
+For a remote hub, use `tls://` or a link already encrypted end-to-end, such as the tailnet described above.
+Dispatch sends the identity token as the NATS password.
+`ENVOY_ALLOW_REMOTE_NATS=1` permits a remote connection; it does not encrypt it.
+A user name or password in any `NATS_URLS` entry overrides the file credential, so leave credentials out of those URLs.
+
 - `DISPATCH_NATS_TOKEN_DIR` is the host directory that holds the token, as the file `token`.
   Compose binds the directory read-only at `/run/dispatch-nats` and sets Dispatch's `NATS_SERVICE_TOKEN_FILE` to `/run/dispatch-nats/token`.
   The directory is Dispatch's alone: it holds only `token` and the writer's temporary files.

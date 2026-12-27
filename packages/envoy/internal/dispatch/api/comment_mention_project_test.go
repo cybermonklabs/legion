@@ -8,14 +8,18 @@ import (
 	"slices"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type mentionFrame struct {
 	Event struct {
-		IssueKey   *string `json:"issue_key"`
-		ArtifactID *string `json:"artifact_id"`
-		Project    string  `json:"project"`
-		Type       string  `json:"type"`
+		IssueKey   *string                   `json:"issue_key"`
+		ArtifactID *string                   `json:"artifact_id"`
+		Project    string                    `json:"project"`
+		Type       string                    `json:"type"`
+		Actor      model.Actor               `json:"actor"`
+		Payload    model.CommentEventPayload `json:"payload"`
 	} `json:"event"`
 	Delivery struct {
 		Attempt   int    `json:"attempt"`
