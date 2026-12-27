@@ -410,6 +410,14 @@ harness_test(
 )
 
 tool_harness_test(
+    name = "v36_acceptance_verdicts_test",
+    size = "small",
+    src = "v36-acceptance-verdicts.test.sh",
+    data = ["//scripts:e2e/v36-acceptance.sh"],
+    tools = ["jq"],
+)
+
+tool_harness_test(
     name = "v36_forward_repair_judges_test",
     size = "medium",
     src = "v36-forward-repair-judges.test.sh",
