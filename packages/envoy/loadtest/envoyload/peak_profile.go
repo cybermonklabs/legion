@@ -511,7 +511,7 @@ func (b *peakBuilder) allocateMinutes(steady time.Duration) error {
 	peak := peakNear(b.axes.Burst.Value)
 	targets := make([]int, minutes)
 	if total < peak {
-		return errors.New("profiles schedule: burst minute exceeds the available stored messages")
+		return fmt.Errorf("profiles schedule: a %s steady window stores %d messages, fewer than the %d of its busiest minute; use a longer steady window", steady, total, peak)
 	}
 	targets[0] = peak
 	if minutes == 1 {
@@ -525,6 +525,9 @@ func (b *peakBuilder) allocateMinutes(steady time.Duration) error {
 		}
 		if two < peak || two > 2*peak {
 			return errors.New("profiles schedule: stored two-minute burst is infeasible")
+		}
+		if total < two {
+			return fmt.Errorf("profiles schedule: a %s steady window stores %d messages, fewer than the %d of its two-minute burst; use a longer steady window", steady, total, two)
 		}
 		targets[1] = two - peak
 		if minutes == 2 {
@@ -553,9 +556,15 @@ func (b *peakBuilder) allocateMinutes(steady time.Duration) error {
 			left[cause.pinned] -= cause.count
 		}
 	}
-	for _, count := range left {
+	for minute, count := range left {
 		if count < 0 {
-			return errors.New("physical schedule: pinned causal stores exceed minute capacity")
+			demand := map[string]int{}
+			for _, cause := range b.causes {
+				if cause.pinned == minute {
+					demand[cause.family+" "+cause.kind] += cause.count
+				}
+			}
+			return fmt.Errorf("physical schedule: pinned causal stores exceed minute capacity: minute %d of the %s steady window, counted from 0, holds %d stores and its pinned causes need %d: %v; use a longer steady window", minute, steady, targets[minute], targets[minute]-count, demand)
 		}
 	}
 	for i := range b.causes {

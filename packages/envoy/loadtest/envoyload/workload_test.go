@@ -642,6 +642,7 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 				},
 				ReloadAuth: func(context.Context, AuthClusterSpec) error { return server.Reload() },
 				Schedule: func(resolved ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
+					resolved.construction = nil
 					generated, err := planRampedSchedule(resolved, seed, 0, duration)
 					if err != nil {
 						return Schedule{}, err
@@ -3495,6 +3496,7 @@ func TestANormalLoadLeavesNoSessionMessageUnacknowledged(t *testing.T) {
 	w, _ := startWorkloadTestListeners(ctx, t, run, "load-settles", program)
 	client := w.clients[instance]
 
+	profile.construction = nil
 	schedule, err := planRampedSchedule(profile, run.effective.Run.Seed, 0, run.effective.Phases[0].Duration)
 	if err != nil {
 		t.Fatal(err)

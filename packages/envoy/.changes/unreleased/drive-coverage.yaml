@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Harness run files can declare a non-empty `drive_coverage` list of catalogue drives. The judge requires complete evidence for each selected drive and leaves unselected drives' evidence clauses out of the report. Omission still requires all ten drives. The historical interest-registration run declares its one drive without changing its workload or expected failures.
+custom:
+  Issue: drive-coverage

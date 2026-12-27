@@ -239,7 +239,7 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
 
    The judge reads storage with the issue pod's metadata credential, never from the worker after the Job ends.
    It refuses a Job record that is still active or that names another run.
-   It prints a verdict for every clause of the check and exits 0 only when every required clause passes, or when the control's exact expected-failure set fails and every other clause passes.
+   It prints a verdict for every clause the run requires and exits 0 only when every required clause passes, or when the control's exact expected-failure set fails and every other required clause passes.
    `-record <file>` judges a committed record in place of a run; `-copy <kind>` judges a registered copy of a run's record.
 
 6. Keep the saved Job record with the run's result, then delete the Job on the manager.
@@ -318,6 +318,7 @@ expect_fail: []
 | --- | --- | --- |
 | `checks` | required | The ids of the checks this run serves (`h-v-job`, …). The record keeps the list. |
 | `variant` | `normal` | Every check has `normal` and `pre_counter_baseline` (a build before the delivery change, whose receipt and move comparisons are `not_available`); each requires the check's clauses that name no variant in `Only`. A check has another variant where a clause of its manifest in `clauses.go` names it in `Only`, and the table `variantKinds` there gives it its kind: a *case* variant requires only the clauses that name it, and an *addition* variant requires the normal clauses and its own. The case variants are `invalid_build` (the run names a build that cannot be fetched, and its check requires the stored failure, the build error and no offered load: `job.invalid-build`), `repair_window` (`h-v-counters`: `counters.repair-window`), `gauge_two_process` (`h-v-traffic`: `traffic.binding-gauges`) and `gauge_binding_expiry` (`traffic.binding-freshness`). The one addition variant is `unrelayed_plant` (the never-relayed plant control of `h-v-events`: its normal clauses and `events.unrelayed-population`). A run of a variant of the table is refused, naming the check, where a check's manifest has no clause of that variant, since the judge could never pass it. Any other variant is refused with the table's variants listed. The judge reads each record alone: a check whose clauses are split across case runs passes only when the record of each of its run files passes its own variant's clauses. A variant is fixed in the run file, never chosen after a run. |
+| `drive_coverage` | every catalogue drive | An optional non-empty list of distinct drive names from the event catalogue. `h-v-drive-events` requires only the listed drives' evidence clauses, plus `drives.event-exists` and `drives.refusals`. Unselected drives have no evidence-clause verdict in the report. Omission, or YAML null as for the other optional run fields, requires all ten drives, not just those scheduled in the phases. An explicit empty list, an unknown name or a non-drive event is refused. The effective run preserves a list and omits an unset declaration. |
 | `driver` | `listener` | The session driver. Every other value is refused. |
 | `executor` | `load` | `load` runs the phases below. `external_test` runs the `external_test` command instead ("External tests"). Another side may register an executor by name. |
 | `external_test` | none | The command of an external test. Required with `executor: external_test`; a registered executor supplies its own descriptor through the same execution boundary. |
@@ -721,6 +722,11 @@ An event names the evidence outside the program under test that shows it happene
 <!-- envoyload:catalogue:end -->
 
 A drive event runs at whatever build its run names, so the work that runs the drives can run each at its fix's build and at that build's first parent.
+A run may declare the catalogue drives it covers with `drive_coverage`.
+`runs/h-v-drive-22a9041a.yaml` covers `interest_registration` alone; `runs/h-v-drive-events.yaml` omits that field and requires all ten.
+Each selected drive still needs its complete made record and every required evidence read.
+The declaration does not excuse an unknown scheduled event, a missing scheduled drive record or incomplete evidence of another recorded drive; those fail `drives.event-exists`.
+
 A drive's parse is checked against a real run's lines only through `testdata/captured/logs/<drive>.txt`, the lines of the drive's first run at its fix's build, which that run's native proof Job captures.
 No such file is committed, so no drive's parse of a real run's lines has been checked; `TestEachDriveParsesItsCapturedLogLines` checks each parse against lines written in each program's own format.
 A store fault's record compares three observations of it, each with its own source and its own read time: `sender_status`, the sender's own call outcomes (`accepted` for a 2xx answer, `refused` for another answer, `unknown` for none, and `mixed` where its sends differ), at its last send's return; `recipient_transcript`, one effect, the stored message's event id, for each distinct session and stream sequence receipt of the fault's messages in the transcripts at the comparison cut, so a second session's copy is a second effect; and `committed_effect`, each of the fault's messages read again from the stream by its sequence after the settle, with the kept-lane copies of a role fault's messages.
@@ -1068,6 +1074,15 @@ The doubled-webhook phase uses 6,922 GitHub arrivals in its busiest minute; othe
 Standard ten-times and both derived stress profiles use 34,610.
 The observed result is `phases[].offered.github_busiest_minute`, counted from actual GitHub request starts in minute buckets anchored at the steady window's start.
 It is a component of the webhook axis, not a twelfth axis or a count of stored notifications.
+
+A steady window must store at least its two-minute burst, and each minute must hold the stores whose times the construction fixes: those of the kept roles, the listeners' ready records and the rate reports.
+A plan and a run of a step use one construction, which refuses an infeasible window with its available and required store counts.
+At the provisional profile the shortest accepted window of whole minutes is 5 minutes, at one and at ten times.
+Lengthen the window: a lower burst or fewer stores would be another profile.
+The render resolves a run file's axes and builds no schedule, so a refused window ends the run after its servers start and before any load.
+`TestEveryCommittedRunHasAFeasibleSchedule` builds the schedule of each phase and step of the run files and the controls without a cluster.
+`TestTenTimesAndStressScalesHaveFeasibleSchedules` covers the `10`, `fanout` and `topics` scales.
+Run the committed-run test on a changed run file under `runs/` before its Job.
 
 ### The axes and their measures
 

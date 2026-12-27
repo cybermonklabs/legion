@@ -43,6 +43,7 @@ func resolveTestProfile(t *testing.T, pf *ProfilesFile, scale string, axes map[s
 
 func buildTestProfileSchedule(t *testing.T, resolved ResolvedProfile, seed int64) Schedule {
 	t.Helper()
+	resolved.construction = nil
 	schedule, err := planRampedSchedule(resolved, seed, 97*time.Second, 20*time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -298,6 +299,7 @@ func TestEachStressProfileChangesItsOwnAxisAlone(t *testing.T) {
 						}
 					}
 				}
+				resolved.construction = nil
 				schedule, err := planRampedSchedule(resolved, 731, 0, 3*time.Minute)
 				if err != nil {
 					t.Fatal(err)
@@ -520,6 +522,7 @@ func TestRampedSchedulePreservesTheSteadyWindow(t *testing.T) {
 	const steady = 20 * time.Minute
 	for _, burstMultiplier := range []float64{1, 2} {
 		resolved := resolveTestProfile(t, pf, "1", map[string]float64{"burst": burstMultiplier})
+		resolved.construction = nil
 		raw, err := planRampedSchedule(resolved, seed, 0, steady)
 		if err != nil {
 			t.Fatal(err)
@@ -586,6 +589,7 @@ func TestRampedSchedulePreservesTheSteadyWindow(t *testing.T) {
 
 func TestRampedScheduleRaisesEveryActionRateLinearly(t *testing.T) {
 	resolved := resolveTestProfile(t, committedTestProfiles(t), "1", nil)
+	resolved.construction = nil
 	const ramp = 4 * time.Minute
 	schedule, err := planRampedSchedule(resolved, 917, ramp, 20*time.Minute)
 	if err != nil {
@@ -634,25 +638,27 @@ func TestRampedScheduleRaisesEveryActionRateLinearly(t *testing.T) {
 
 func TestRampedScheduleIsDeterministicAndRejectsInvalidWindows(t *testing.T) {
 	resolved := resolveTestProfile(t, committedTestProfiles(t), "1", nil)
-	first, err := planRampedSchedule(resolved, 841, 73*time.Second, 20*time.Minute+11*time.Second)
+	abstract := resolved
+	abstract.construction = nil
+	first, err := planRampedSchedule(abstract, 841, 73*time.Second, 20*time.Minute+11*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := planRampedSchedule(resolved, 841, 73*time.Second, 20*time.Minute+11*time.Second)
+	second, err := planRampedSchedule(abstract, 841, 73*time.Second, 20*time.Minute+11*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(first, second) {
 		t.Fatal("the same seed changed the ramped schedule")
 	}
-	other, err := planRampedSchedule(resolved, 842, 73*time.Second, 20*time.Minute+11*time.Second)
+	other, err := planRampedSchedule(abstract, 842, 73*time.Second, 20*time.Minute+11*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if reflect.DeepEqual(first, other) {
 		t.Fatal("a different seed did not change the ramped schedule")
 	}
-	raw, err := planRampedSchedule(resolved, 841, 0, 20*time.Minute+11*time.Second)
+	raw, err := planRampedSchedule(abstract, 841, 0, 20*time.Minute+11*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -782,6 +788,10 @@ import "time"
 
 type resolvedSchedule struct{}
 
+func buildPeakPhysicalSchedule(ResolvedProfile, int64, time.Duration, time.Duration) (Schedule, error) {
+    panic("the abstract profile control must not construct a physical schedule")
+}
+
 func ControlPlannedRegistrations(profile ResolvedProfile, seed int64, duration time.Duration) (float64, error) {
     schedule, err := planRampedSchedule(profile, seed, 0, duration)
     if err != nil { return 0, err }
@@ -860,22 +870,9 @@ func main() {
 func TestBuildScheduleResolvesFeasibleProfilesAndRefusesInfeasibleOnes(t *testing.T) {
 	t.Parallel()
 	profiles := committedTestProfiles(t)
-	provisional := resolveTestProfile(t, profiles, "1", nil)
-	for _, scale := range []string{"1", "10", "fanout", "topics"} {
-		t.Run(scale, func(t *testing.T) {
-			profile := resolveTestProfile(t, profiles, scale, nil)
-			schedule, err := BuildSchedule(profile, 731, 20*time.Minute)
-			if err != nil {
-				t.Fatalf("accepted profile cannot execute: %v", err)
-			}
-			want, got := profileComponents(profile.Axes), offeredComponents(schedule.MeasureOffered())
-			for _, axis := range profileAxisNames {
-				if differences := axisDiffers(got, want, axis, 1, 0.2); len(differences) > 0 {
-					t.Errorf("%s", differences)
-				}
-			}
-		})
-	}
+	abstract := resolveTestProfile(t, profiles, "1", nil)
+	abstract.construction = nil
+	checkBuildScheduleProfile(t, profiles, "1")
 	for _, axis := range profileAxisNames {
 		t.Run(axis, func(t *testing.T) {
 			profile := resolveTestProfile(t, profiles, "1", map[string]float64{axis: 2})
@@ -891,7 +888,7 @@ func TestBuildScheduleResolvesFeasibleProfilesAndRefusesInfeasibleOnes(t *testin
 			}
 		})
 	}
-	planned, err := planRampedSchedule(provisional, 731, 0, 5*time.Minute)
+	planned, err := planRampedSchedule(abstract, 731, 0, 5*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -957,6 +954,79 @@ func TestBuildScheduleResolvesFeasibleProfilesAndRefusesInfeasibleOnes(t *testin
 	}
 	if err := first.validatePhysical(); err == nil || !strings.Contains(err.Error(), "realizes session recipients") {
 		t.Fatalf("changed actual follows were accepted against planned recipients: %v", err)
+	}
+}
+
+func checkBuildScheduleProfile(t *testing.T, profiles *ProfilesFile, scale string) {
+	t.Helper()
+	profile := resolveTestProfile(t, profiles, scale, nil)
+	schedule, err := BuildSchedule(profile, 731, 20*time.Minute)
+	if err != nil {
+		t.Fatalf("accepted profile cannot execute: %v", err)
+	}
+	want, got := profileComponents(profile.Axes), offeredComponents(schedule.MeasureOffered())
+	for _, axis := range profileAxisNames {
+		if differences := axisDiffers(got, want, axis, 1, 0.2); len(differences) > 0 {
+			t.Errorf("%s", differences)
+		}
+	}
+}
+
+func TestTenTimesBuildSchedulePreservesOfferedComponents(t *testing.T) {
+	checkBuildScheduleProfile(t, committedTestProfiles(t), "10")
+}
+
+func TestFanoutBuildSchedulePreservesOfferedComponents(t *testing.T) {
+	checkBuildScheduleProfile(t, committedTestProfiles(t), "fanout")
+}
+
+func TestTopicsBuildSchedulePreservesOfferedComponents(t *testing.T) {
+	checkBuildScheduleProfile(t, committedTestProfiles(t), "topics")
+}
+
+func TestSchedulePlanAndRuntimeAgreeOnFeasibleWindows(t *testing.T) {
+	profiles := committedTestProfiles(t)
+	for _, test := range []struct {
+		scale                 string
+		stores, minute, burst int
+	}{
+		{"1", 4293, 1798, 3595},
+		{"10", 42930, 17980, 35952},
+	} {
+		t.Run("window at scale "+test.scale, func(t *testing.T) {
+			const seed, ramp = 20261201, time.Minute
+			profile := resolveTestProfile(t, profiles, test.scale, nil)
+			for _, window := range []struct {
+				steady   time.Duration
+				accepted bool
+			}{{3 * time.Minute, false}, {5 * time.Minute, true}} {
+				planned, planErr := planRampedSchedule(profile, seed, ramp, window.steady)
+				built, buildErr := buildRampedSchedule(profile, seed, ramp, window.steady)
+				if (planErr == nil) != window.accepted || (buildErr == nil) != window.accepted {
+					t.Fatalf("a %s window: the plan returned %v and the runtime construction %v, want accepted %t from both", window.steady, planErr, buildErr, window.accepted)
+				}
+				if !reflect.DeepEqual(planned, built) {
+					t.Fatalf("a %s window: the plan is not the schedule the runtime runs", window.steady)
+				}
+				if !window.accepted {
+					continue
+				}
+				stores, minutes := 0, make([]int, 5)
+				for _, message := range built.Messages {
+					if message.At >= ramp {
+						stores++
+						minutes[(message.At-ramp)/time.Minute]++
+					}
+				}
+				busiest := 0
+				for i := range len(minutes) - 1 {
+					busiest = max(busiest, minutes[i]+minutes[i+1])
+				}
+				if stores != test.stores || slices.Max(minutes) != test.minute || busiest != test.burst {
+					t.Fatalf("steady minutes store %v, want %d stores, %d in the busiest minute and %d in the busiest two", minutes, test.stores, test.minute, test.burst)
+				}
+			}
+		})
 	}
 }
 

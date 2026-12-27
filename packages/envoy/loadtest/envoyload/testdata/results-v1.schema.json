@@ -715,6 +715,25 @@
         "pod_name": { "type": "string", "minLength": 1 }
       }
     },
+    "drive_coverage": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "interest_registration",
+          "held_first_delivery_mention",
+          "role_holder_kill",
+          "takeover_stalled_handback",
+          "role_lane_refused_revoked",
+          "two_failed_requests",
+          "resend_in_process",
+          "webhook_replay_in_process",
+          "undecodable_role_envelope",
+          "unreadable_role_frame_kept"
+        ]
+      }
+    },
     "run": {
       "$comment": "The run file as the driver applied it: effective holds every field of the run file after the render's flags and the -observers override, the form README \"The run file\" gives.",
       "type": "object",
@@ -745,7 +764,12 @@
             "gauge_binding_expiry"
           ]
         },
-        "effective": { "type": "object" },
+        "effective": {
+          "type": "object",
+          "properties": {
+            "drive_coverage": { "$ref": "#/$defs/drive_coverage" }
+          }
+        },
         "observers": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 },
@@ -2791,7 +2815,7 @@
           "properties": {
             "file": { "type": "string", "minLength": 1 },
             "file_sha256": { "$ref": "#/$defs/sha256" },
-            "effective": { "type": "object" }
+            "effective": { "$ref": "#/$defs/run/properties/effective" }
           }
         },
         "harness": {

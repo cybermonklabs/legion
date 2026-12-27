@@ -250,6 +250,57 @@ func TestARunFileNamesItsBuildsPhasesEventsAndFault(t *testing.T) {
 		}
 	})
 
+	t.Run("an invalid drive coverage declaration is refused before rendering", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			declaration, refusal string
+		}{
+			{"[]", "drive_coverage"},
+			{"[no_such_drive]", "drive_coverage"},
+			{"[register]", "drive_coverage"},
+			{"[drop_after_storage]", "drive_coverage"},
+			{"[interest_registration, interest_registration]", "drive_coverage"},
+			{"interest_registration", "cannot unmarshal"},
+		} {
+			t.Run(row.declaration, func(t *testing.T) {
+				declaration := row.declaration
+				text := runTestLoadRun + "drive_coverage: " + declaration + "\n"
+				rf, err := ParseRunFile([]byte(text))
+				if err == nil {
+					_, err = ValidateRunFile(rf, nil)
+				}
+				if err == nil || !strings.Contains(err.Error(), row.refusal) {
+					t.Fatalf("coverage %s was accepted: %v", declaration, err)
+				}
+				if _, err := RenderJobManifest(jobTestOptions(text)); err == nil || !strings.Contains(err.Error(), row.refusal) {
+					t.Fatalf("coverage %s was rendered: %v", declaration, err)
+				}
+				var constructed EffectiveRun
+				if err := yaml.Unmarshal([]byte(text), &constructed.Run); err == nil {
+					if _, err := constructed.Meta("runs/coverage.yaml", []byte(text)); err == nil || !strings.Contains(err.Error(), "drive_coverage") {
+						t.Fatalf("constructed coverage %s was recorded: %v", declaration, err)
+					}
+				}
+				var coverage any
+				if err := yaml.Unmarshal([]byte(declaration), &coverage); err != nil {
+					t.Fatal(err)
+				}
+				if err := resultsSchema(t, "#/$defs/run/properties/effective").Validate(map[string]any{"drive_coverage": coverage}); err == nil {
+					t.Fatalf("the results schema accepts coverage %s", declaration)
+				}
+			})
+		}
+		t.Run("duplicate declaration keys", func(t *testing.T) {
+			text := runTestLoadRun + "drive_coverage: [interest_registration]\ndrive_coverage: [role_holder_kill]\n"
+			if _, err := ParseRunFile([]byte(text)); err == nil {
+				t.Fatal("duplicate drive_coverage keys were accepted")
+			}
+			if _, err := RenderJobManifest(jobTestOptions(text)); err == nil {
+				t.Fatal("duplicate drive_coverage keys were rendered")
+			}
+		})
+	})
+
 	t.Run("each broken rule is refused", func(t *testing.T) {
 		t.Parallel()
 		rows := []struct {

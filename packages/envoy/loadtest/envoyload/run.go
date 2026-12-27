@@ -62,6 +62,7 @@ const (
 type RunFile struct {
 	Checks         []string         `yaml:"checks"`
 	Variant        string           `yaml:"variant"`
+	DriveCoverage  *[]string        `yaml:"drive_coverage,omitempty"`
 	Driver         string           `yaml:"driver"`
 	Executor       string           `yaml:"executor"`
 	ExternalTest   *RunExternalTest `yaml:"external_test"`
@@ -353,6 +354,9 @@ type EffectivePhase struct {
 
 // Meta is the record's run: the file's name and SHA-256, and the run as the driver applies it.
 func (e *EffectiveRun) Meta(file string, data []byte) (RunMeta, error) {
+	if err := validateDriveCoverage(e.Run.DriveCoverage); err != nil {
+		return RunMeta{}, fmt.Errorf("run file: %w", err)
+	}
 	encoded, err := yaml.Marshal(e.Run)
 	if err != nil {
 		return RunMeta{}, fmt.Errorf("run file: %w", err)
@@ -602,6 +606,7 @@ func ValidateRunFile(rf *RunFile, observersOverride []string) (*EffectiveRun, er
 	eff.Builds = c.builds(run.Builds)
 	c.expectations(run)
 	c.extras(run)
+	c.join(validateDriveCoverage(run.DriveCoverage))
 	eff.NATSMemory = c.nats(run.NATS)
 
 	if run.Executor == ExecutorLoad {
@@ -636,6 +641,9 @@ func (rf RunFile) withDefaults() RunFile {
 	rf.NATS.Memory = cmp.Or(rf.NATS.Memory, DefaultNATSMemory)
 	rf.NATS.StoreGiB = cmp.Or(rf.NATS.StoreGiB, DefaultNATSStoreGiB)
 	rf.ExpectFail = nonNilSlice(slices.Clone(rf.ExpectFail))
+	if rf.DriveCoverage != nil {
+		rf.DriveCoverage = new(slices.Clone(*rf.DriveCoverage))
+	}
 	rf.RuleOverrides = nonNilSlice(slices.Clone(rf.RuleOverrides))
 	rf.Phases = slices.Clone(rf.Phases)
 	for i := range rf.Phases {
@@ -665,6 +673,26 @@ func (c *runCheck) observers(file, override []string) (effective, saved []string
 		}
 	}
 	return slices.Clone(list), saved
+}
+
+func validateDriveCoverage(drives *[]string) error {
+	if drives == nil {
+		return nil
+	}
+	if len(*drives) == 0 {
+		return errors.New("drive_coverage must name at least one catalogue drive")
+	}
+	eventMakers.RLock()
+	defer eventMakers.RUnlock()
+	for i, name := range *drives {
+		if eventMakers.kinds[name] != "drive" {
+			return fmt.Errorf("drive_coverage[%d] %q is not a catalogue drive", i, name)
+		}
+		if slices.Contains((*drives)[:i], name) {
+			return fmt.Errorf("drive_coverage[%d] %q is named twice", i, name)
+		}
+	}
+	return nil
 }
 
 func (c *runCheck) builds(builds []RunBuild) []BuildSpec {

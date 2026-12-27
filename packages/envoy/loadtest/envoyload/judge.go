@@ -397,11 +397,12 @@ func VerifyManagerJobRecord(job ManagerJobRecord, expectedRunID string, rec *End
 }
 
 // JudgeRecord judges check from rec with envoy-judge's registry. It refuses a check the manifest
-// lacks, a variant the check has not, an unregistered copy kind, a Job record that is active or
-// of another run, and a record of another run or of a run that does not serve the check. A nil
-// rec with an ended Job record is a killed attempt (A5), which fails. Each required clause with no
-// verdict is incomplete, and an incomplete clause never passes. A check with no registered judge
-// is refused with every clause incomplete.
+// lacks, a variant the check has not, an invalid drive_coverage declaration, an unregistered copy
+// kind, a Job record that is active or of another run, and a record of another run or of a run
+// that does not serve the check. The manifest's variant clauses are narrowed by drive_coverage
+// for h-v-drive-events. A nil rec with an ended Job record is a killed attempt (A5), which fails.
+// Each required clause with no verdict is incomplete, and an incomplete clause never passes.
+// A check with no registered judge is refused with every required clause incomplete.
 func JudgeRecord(ctx context.Context, check string, rec *EndRecord, opts JudgeOptions) (JudgeReport, error) {
 	return defaultJudges.judge(ctx, check, rec, opts)
 }
@@ -444,6 +445,26 @@ func (r *judgeRegistry) judge(ctx context.Context, check string, rec *EndRecord,
 	required, err := m.RequiredClauses(run.Variant)
 	if err != nil {
 		return report, err
+	}
+	if check == "h-v-drive-events" {
+		if stated, declared := run.Effective["drive_coverage"]; declared {
+			var coverage []string
+			data, err := json.Marshal(stated)
+			if err == nil {
+				err = json.Unmarshal(data, &coverage)
+			}
+			if err == nil {
+				err = validateDriveCoverage(&coverage)
+			}
+			if err != nil {
+				return report, fmt.Errorf("invalid drive_coverage: %w", err)
+			}
+			for _, c := range driveClauses {
+				if !slices.Contains(coverage, c.drive) {
+					required = slices.DeleteFunc(required, func(id string) bool { return id == c.id })
+				}
+			}
+		}
 	}
 	expected, err := expectedFailures(m, run)
 	if err != nil {
@@ -3367,8 +3388,13 @@ func listLen(value any) int {
 func judgeDriveEvents(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	v := readJudgeView(in.Record)
 	var out verdictList
+	var outside issueList
 	for _, c := range driveClauses {
-		out.from(v, c.id, []string{"drives"}, func() ([]string, string) {
+		required := slices.Contains(in.Required, c.id)
+		if !required && len(v.drives[c.drive]) == 0 {
+			continue
+		}
+		check := func() ([]string, string) {
 			var issues issueList
 			recs := v.drives[c.drive]
 			if len(recs) == 0 {
@@ -3395,10 +3421,16 @@ func judgeDriveEvents(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error
 				issues = append(issues, driveSpecificIssues(c.id, at, d)...)
 			}
 			return issues, fmt.Sprintf("%s was made with each read the catalogue names", c.drive)
-		})
+		}
+		if required {
+			out.from(v, c.id, []string{"drives"}, check)
+		} else {
+			issues, _ := check()
+			outside = append(outside, issues...)
+		}
 	}
 	out.from(v, "drives.event-exists", []string{"drives", "phases"}, func() ([]string, string) {
-		var issues issueList
+		issues := outside
 		kinds := RegisteredEventMakers()
 		named := 0
 		for _, p := range v.phases {

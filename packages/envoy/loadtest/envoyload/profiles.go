@@ -745,17 +745,17 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 }
 
 func buildRampedSchedule(resolved ResolvedProfile, seed int64, ramp, steady time.Duration) (Schedule, error) {
-	if resolved.construction != nil {
-		return buildPeakPhysicalSchedule(resolved, seed, ramp, steady)
-	}
 	schedule, err := planRampedSchedule(resolved, seed, ramp, steady)
-	if err != nil {
-		return Schedule{}, err
+	if err != nil || schedule.resolved != nil {
+		return schedule, err
 	}
 	return buildPhysicalSchedule(schedule, ramp)
 }
 
 func planRampedSchedule(resolved ResolvedProfile, seed int64, ramp, steady time.Duration) (Schedule, error) {
+	if resolved.construction != nil {
+		return buildPeakPhysicalSchedule(resolved, seed, ramp, steady)
+	}
 	if seed == 0 {
 		return Schedule{}, errors.New("profiles schedule: seed must not be zero")
 	}

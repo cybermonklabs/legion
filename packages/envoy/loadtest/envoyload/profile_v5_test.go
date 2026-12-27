@@ -1,8 +1,14 @@
 package envoyload
 
 import (
+	"cmp"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"math"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -129,6 +135,80 @@ func TestPeakConstructionExecutesCausesInsteadOfPublishingTheirEffectsTwice(t *t
 	}
 	if err := schedule.validatePhysical(); err == nil {
 		t.Fatal("altered follower identities still satisfy planned recipients")
+	}
+}
+
+func TestEveryCommittedRunHasAFeasibleSchedule(t *testing.T) {
+	profiles := committedTestProfiles(t)
+	type window struct {
+		version, scale, axes string
+		seed                 int64
+		ramp, steady         time.Duration
+	}
+	built := map[window]error{}
+	check := func(t *testing.T, phase, version, scale string, axes map[string]float64, seed int64, ramp, steady time.Duration) {
+		t.Helper()
+		key := window{version, scale, fmt.Sprint(axes), seed, ramp, steady}
+		err, found := built[key]
+		if !found {
+			var profile ResolvedProfile
+			if profile, err = ResolveProfile(profiles, version, scale, axes); err == nil {
+				_, err = buildRampedSchedule(profile, seed, ramp, steady)
+			}
+			built[key] = err
+			runtime.GC()
+		}
+		if err != nil {
+			t.Errorf("phase %s: %s at scale %s with axes %v, seed %d, ramp %s and steady window %s has no schedule: %v", phase, version, scale, axes, seed, ramp, steady, err)
+		}
+	}
+	runs, err := filepath.Glob("runs/*.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	controls, err := filepath.Glob("runs/controls/*.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) == 0 || len(controls) == 0 {
+		t.Fatalf("found %d run files and %d control files", len(runs), len(controls))
+	}
+	for _, file := range slices.Concat(runs, controls) {
+		t.Run(file, func(t *testing.T) {
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := planCommittedRun(data)
+			if file == unknownEventControl {
+				if err == nil || !strings.Contains(err.Error(), "no_such_drive") {
+					t.Fatalf("the unknown-event control planned a run: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, phase := range run.Phases {
+				axes := maps.Clone(run.Run.Phases[i].Axes)
+				maps.DeleteFunc(axes, func(name string, multiplier float64) bool { return name == questionMapAxis && multiplier == 0 })
+				for _, profile := range phase.Profiles {
+					check(t, phase.Name, profile.Version, profile.Scale, axes, run.Run.Seed, phase.Ramp, cmp.Or(phase.StepDuration, phase.Duration))
+				}
+			}
+		})
+	}
+}
+
+func TestTenTimesAndStressScalesHaveFeasibleSchedules(t *testing.T) {
+	profiles := committedTestProfiles(t)
+	for _, scale := range []string{"10", "fanout", "topics"} {
+		t.Run(scale, func(t *testing.T) {
+			if _, err := buildRampedSchedule(resolveTestProfile(t, profiles, scale, nil), 20261201, time.Minute, 10*time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			runtime.GC()
+		})
 	}
 }
 

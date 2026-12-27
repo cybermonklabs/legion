@@ -94,6 +94,22 @@ GROUPS = [
     [
         "TestALostAnswerAndAnExpiredStreamArePlantedThroughTheStep",
     ],
+    [
+        "TestEveryCommittedRunHasAFeasibleSchedule",
+        "TestSchedulePlanAndRuntimeAgreeOnFeasibleWindows",
+    ],
+    [
+        "TestTenTimesAndStressScalesHaveFeasibleSchedules",
+    ],
+    [
+        "TestTenTimesBuildSchedulePreservesOfferedComponents",
+    ],
+    [
+        "TestFanoutBuildSchedulePreservesOfferedComponents",
+    ],
+    [
+        "TestTopicsBuildSchedulePreservesOfferedComponents",
+    ],
 ]
 
 POSTGRES_GROUPS = [

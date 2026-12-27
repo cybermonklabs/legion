@@ -232,12 +232,15 @@ func fails(ids ...string) map[string]ClauseStatus {
 	return want
 }
 
-func checkJudgeRows(t *testing.T, reg *judgeRegistry, check string, base func() jobj, opts JudgeOptions, rows []judgeRow) {
+func checkJudgeRows(t *testing.T, reg *judgeRegistry, check string, base func() jobj, opts JudgeOptions, rows []judgeRow, selected ...[]string) {
 	t.Helper()
 	manifest, _ := CheckClauseManifest(check)
 	required, err := manifest.RequiredClauses(VariantNormal)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(selected) > 0 {
+		required = selected[0]
 	}
 	report := judgeOK(t, reg, check, base(), opts)
 	var ids []string
@@ -253,6 +256,13 @@ func checkJudgeRows(t *testing.T, reg *judgeRegistry, check string, base func() 
 		r := judgeOK(t, reg, check, m, opts)
 		if r.Passed {
 			t.Errorf("%s %s: the changed record passes", check, row.name)
+		}
+		ids = ids[:0]
+		for _, v := range r.Clauses {
+			ids = append(ids, v.ID)
+		}
+		if !slices.Equal(ids, required) {
+			t.Errorf("%s %s: report clauses %v, want %v", check, row.name, ids, required)
 		}
 		for _, v := range r.Clauses {
 			want, changed := row.want[v.ID]
@@ -1138,6 +1148,140 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			t.Fatalf("no moment %s of the held mention", step)
 			return nil
 		}
+		fromRunFile := func(file string) jobj {
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			eff, err := planCommittedRun(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta, err := eff.Meta(file, data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := base()
+			m["run"] = meta
+			phaseOf(m, 0)["events"] = jlist(runEventNames(&eff.Run)...)
+			return m
+		}
+		historical := func() jobj {
+			m := fromRunFile("runs/h-v-drive-22a9041a.yaml")
+			drives := m["drives"].(jobj)
+			for name := range drives {
+				if name != "interest_registration" {
+					delete(drives, name)
+				}
+			}
+			interest(m, "interest_record")["value"].(jobj)["topics_bytes"] = 1182682
+			record(m, "interest_registration")["params"].(jobj)["total_bytes"] = 1182682
+			return m
+		}
+		t.Run("the historical run requires its complete selected drive", func(t *testing.T) {
+			checkJudgeRows(t, sideAJudges(), "h-v-drive-events", historical, JudgeOptions{}, []judgeRow{
+				{"the selected drive is absent", fails("drives.registration", "drives.event-exists"), func(m jobj) {
+					delete(m["drives"].(jobj), "interest_registration")
+				}},
+				{"the selected drive is not made", fails("drives.registration"), func(m jobj) {
+					record(m, "interest_registration")["outcome"] = "failed"
+				}},
+				{"the selected drive lacks a read", fails("drives.registration"), func(m jobj) {
+					d := record(m, "interest_registration")
+					d["reads"] = slices.DeleteFunc(d["reads"].([]any), func(r any) bool { return r.(jobj)["name"] == "second_listener" })
+				}},
+				{"the selected drive has an incomplete read", fails("drives.registration"), func(m jobj) {
+					interest(m, "second_listener")["value"].(jobj)["missing"] = 1
+				}},
+				{"the selected drive is absent from both schedule and record", fails("drives.registration", "drives.event-exists"), func(m jobj) {
+					delete(m["drives"].(jobj), "interest_registration")
+					phaseOf(m, 0)["events"] = []any{}
+				}},
+				{"another recorded drive has incomplete evidence", fails("drives.event-exists"), func(m jobj) {
+					other := base()["drives"].(jobj)["role_holder_kill"]
+					m["drives"].(jobj)["role_holder_kill"] = other
+					read(m, "role_holder_kill", "log")["value"] = jobj{"shown": false}
+				}},
+			}, []string{"drives.registration", "drives.event-exists", "drives.refusals"})
+			m := historical()
+			m["drives"].(jobj)["role_holder_kill"] = base()["drives"].(jobj)["role_holder_kill"]
+			r := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{})
+			if !r.Passed || statusOf(r, "drives.role-kill") != "" {
+				t.Fatalf("a complete extra record changes the selected clauses\n%s", verdictText(r))
+			}
+		})
+		t.Run("the head run and an omitted declaration require every drive", func(t *testing.T) {
+			expected := []struct {
+				drive   string
+				clauses []string
+			}{
+				{"interest_registration", []string{"drives.registration"}},
+				{"held_first_delivery_mention", []string{"drives.first-delivery"}},
+				{"role_holder_kill", []string{"drives.role-kill"}},
+				{"takeover_stalled_handback", []string{"drives.handback"}},
+				{"role_lane_refused_revoked", []string{"drives.refused-role", "drives.revoked-role"}},
+				{"two_failed_requests", []string{"drives.failed-requests"}},
+				{"resend_in_process", []string{"drives.resends"}},
+				{"webhook_replay_in_process", []string{"drives.replay-inflight"}},
+				{"undecodable_role_envelope", []string{"drives.bad-envelope"}},
+				{"unreadable_role_frame_kept", []string{"drives.unreadable-role"}},
+			}
+			var rows []judgeRow
+			for _, entry := range expected {
+				rows = append(rows, judgeRow{entry.drive, fails(append(entry.clauses, "drives.event-exists")...), func(m jobj) {
+					delete(m["drives"].(jobj), entry.drive)
+				}})
+			}
+			for _, file := range []string{"", "runs/h-v-drive-events.yaml"} {
+				t.Run(file, func(t *testing.T) {
+					source := base
+					if file != "" {
+						source = func() jobj { return fromRunFile(file) }
+					}
+					checkJudgeRows(t, sideAJudges(), "h-v-drive-events", source, JudgeOptions{}, rows)
+				})
+			}
+		})
+		t.Run("one selected drive can require two evidence clauses", func(t *testing.T) {
+			selected := func() jobj {
+				m := base()
+				m["run"].(jobj)["effective"].(jobj)["drive_coverage"] = jlist("role_lane_refused_revoked")
+				m["drives"] = jobj{"role_lane_refused_revoked": m["drives"].(jobj)["role_lane_refused_revoked"]}
+				phaseOf(m, 0)["events"] = jlist("role_lane_refused_revoked")
+				return m
+			}
+			checkJudgeRows(t, sideAJudges(), "h-v-drive-events", selected, JudgeOptions{}, []judgeRow{
+				{"no refused-role evidence", fails("drives.refused-role"), func(m jobj) {
+					read(m, "role_lane_refused_revoked", "self_health_probe")["value"] = jlist("p1")
+				}},
+				{"no revoked-role evidence", fails("drives.revoked-role"), func(m jobj) {
+					read(m, "role_lane_refused_revoked", "rebind")["value"] = []any{}
+				}},
+			}, []string{"drives.refused-role", "drives.revoked-role", "drives.event-exists", "drives.refusals"})
+		})
+		t.Run("the judge refuses invalid recorded coverage", func(t *testing.T) {
+			for _, coverage := range []any{[]any{}, jlist("no_such_drive"), jlist("register"), jlist("interest_registration", "interest_registration"), "interest_registration", nil} {
+				m := base()
+				m["run"].(jobj)["effective"].(jobj)["drive_coverage"] = coverage
+				r, err := sideAJudges().judge(context.Background(), "h-v-drive-events", judgeRecordOf(t, m), JudgeOptions{})
+				if err == nil || !strings.Contains(err.Error(), "drive_coverage") || r.Passed {
+					t.Errorf("coverage %v reads %s, error %v", coverage, r.Status, err)
+				}
+			}
+		})
+		t.Run("the reading proxy still matches only its expected failure", func(t *testing.T) {
+			m := fromRunFile("runs/controls/h-v-drive-events-reading-proxy.yaml")
+			d := record(m, "takeover_stalled_handback")
+			d["outcome"], d["error"], d["handback_proxy"], d["bytes_held_in_client_send_queue"] = "failed", "the hand-back's bytes left the client's send queue", "reading", false
+			r := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{})
+			if !r.Passed || !slices.Equal(r.ExpectFail, []string{"drives.handback"}) || statusOf(r, "drives.handback") != ClauseFail {
+				t.Fatalf("the reading proxy control reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
+			}
+			delete(m["drives"].(jobj), "role_holder_kill")
+			if r := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{}); r.Passed || statusOf(r, "drives.role-kill") != ClauseFail {
+				t.Fatalf("the reading proxy control forgives another missing drive\n%s", verdictText(r))
+			}
+		})
 		checkJudgeRows(t, sideAJudges(), "h-v-drive-events", base, JudgeOptions{}, []judgeRow{
 			{"no interest key", fails("drives.registration"), func(m jobj) { interest(m, "interest_keys_after_register")["value"] = []any{} }},
 			{"a chunk the registration did not store", fails("drives.registration"), func(m jobj) {
