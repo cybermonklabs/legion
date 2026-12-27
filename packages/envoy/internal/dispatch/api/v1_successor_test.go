@@ -173,7 +173,8 @@ func TestEveryProjectsSourcesLinkEachProjectTheyHold(t *testing.T) {
 func TestTheV1StreamFlushesThroughItsSuccessorLink(t *testing.T) {
 	t.Parallel()
 	route := apiRoute{
-		Pattern:   "/api/v1/widgets/{id}/stream",
+		routeRow:  routeRow{Method: http.MethodGet, Pattern: "/api/v1/widgets/{id}/stream"},
+		Version:   apiV1,
 		Successor: successorIs(http.MethodGet, "/widgets/{id}/stream"),
 	}
 	handler := linkSuccessor(route,
