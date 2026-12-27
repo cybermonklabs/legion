@@ -17,18 +17,24 @@ with tempfile.TemporaryDirectory() as directory:
     def run(arguments, environment):
         return subprocess.run(arguments, cwd=work, env=environment, text=True, capture_output=True, timeout=30)
 
+    def settings(output):
+        return dict(word.split('=', 1) for word in output.split() if word.startswith('V1SAME_'))
+
     repository = work / 'repository'
     source = repository / 'packages/envoy/loadtest/limits-job'
     source.mkdir(parents=True)
-    (source / 'make-part.sh').write_text('''#!/usr/bin/env bash
+    maker = source / 'make-part.sh'
+    maker.write_text('''#!/usr/bin/env bash
 printf "%s\\n" "$@" > "$CAPTURE"
-printf '%s\\n' '{"metadata":{"labels":{}},"spec":{"template":{"metadata":{"labels":{}},"spec":{"containers":[{"resources":{"requests":{"cpu":"16"}}}]}}}}'
+jq -n --arg parallel "${V1SAME_PARALLEL:-128}" --arg most "${V1SAME_LARGEST_MAX:-}" '
+  [{name: "V1SAME_PARALLEL", value: $parallel}, (if $most == "" then empty else {name: "V1SAME_LARGEST_MAX", value: $most} end)] as $env |
+  {metadata: {labels: {}}, spec: {template: {metadata: {labels: {}}, spec: {containers: [{resources: {requests: {cpu: "16"}}, env: $env}]}}}}'
 ''')
     (source / 'climits_report.py').write_text('print("fixture report")\n')
     (source / 'lib.sh').write_text('BUCKET=example-frozen-bucket\n')
     (source / 'stage.sh').write_text('url=https://storage.googleapis.com/upload/storage/v1/b/example-frozen-bucket/o?uploadType=media\n')
     environment = {key: value for key, value in os.environ.items()
-                   if not key.startswith('GIT_') and key not in ('FROZEN_LIMITS_CACHE', 'COPY_BUCKET', 'BASH_ENV', 'ENV')}
+                   if not key.startswith('GIT_') and key not in ('FROZEN_LIMITS_CACHE', 'COPY_BUCKET', 'BASH_ENV', 'ENV', 'V1SAME_PARALLEL', 'V1SAME_LARGEST_MAX')}
     environment.pop('LABEL', None)
     environment.update(GIT_AUTHOR_NAME='fixture', GIT_AUTHOR_EMAIL='fixture@example.test',
                        GIT_COMMITTER_NAME='fixture', GIT_COMMITTER_EMAIL='fixture@example.test',
@@ -63,6 +69,7 @@ printf '%s\\n' '{"metadata":{"labels":{}},"spec":{"template":{"metadata":{"label
     result = run(['bash', str(tools / 'render/climits.sh'), 'lv'], configured)
     assert result.returncode == 0, result.stdout + result.stderr
     assert capture.read_text().splitlines() == ['L-V', environment['LIMITS_COPY'], environment['BASE'], environment['HEAD'], environment['LIMITS_MEASURE'], environment['LIMITS_INPUTS'], 'frozen-limits-lv']
+    assert settings(result.stdout) == {'V1SAME_PARALLEL': '128', 'V1SAME_LARGEST_MAX': 'unset'}, result.stdout
     staged = cache / commit
     manifest = (staged / '.source-files.sha256').read_bytes()
     inode = staged.stat().st_ino
@@ -72,7 +79,7 @@ printf '%s\\n' '{"metadata":{"labels":{}},"spec":{"template":{"metadata":{"label
     assert staged.stat().st_ino == inode and (staged / '.source-files.sha256').read_bytes() == manifest
     active = work / 'run'
     active.mkdir()
-    (active / 'run.conf').write_text(f'LABEL=fixture\nCAP=1\nLIMITS_SCRIPTS={commit}\n')
+    (active / 'run.conf').write_text(f'LABEL=fixture\nCAP=1\nLIMITS_SCRIPTS={commit}\nV1SAME_PARALLEL=1\nV1SAME_LARGEST_MAX=115\n')
     (active / 'manifest.jsonl').write_text('')
     (active / 'copy-bucket.sha256').write_text(hashlib.sha256(b'example-frozen-bucket').hexdigest() + '\n')
     analysis_env = {**configured, 'COPY_BUCKET': 'example-frozen-bucket'}
@@ -87,9 +94,9 @@ printf '%s\\n' '{"metadata":{"labels":{}},"spec":{"template":{"metadata":{"label
     cloud.chmod(0o755)
     before_tree = {path.relative_to(tools): (hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mode)
                    for path in tools.rglob('*') if path.is_file()}
-    entry = {'id': 'climits-lv', 'check': 'c-limits', 'timed': False,
-             'render': 'bash ' + shlex.quote(str(tools / 'render/climits.sh')) + ' lv'}
-    (active / 'manifest.jsonl').write_text(json.dumps(entry) + '\n')
+    entries = [{'id': part, 'check': 'c-limits', 'timed': False, 'render': shlex.join(['bash', str(tools / surface[0]), *surface[1:]])}
+               for part, surface in zip(('climits-lv', 'v1same6916'), surfaces)]
+    (active / 'manifest.jsonl').write_text(''.join(json.dumps(entry) + '\n' for entry in entries))
     dry_env = {**analysis_env, 'PATH': str(commands) + os.pathsep + os.environ['PATH'],
                'MANAGER_KUBECONFIG': '/dev/null', 'MANAGER_CALLED': str(manager_called), 'CLOUD_CALLED': str(cloud_called),
                'TMPDIR': str(work)}
@@ -100,7 +107,12 @@ printf '%s\\n' '{"metadata":{"labels":{}},"spec":{"template":{"metadata":{"label
         assert not manager_called.exists() and not cloud_called.exists()
     capture.unlink()
     result = run(['bash', str(tools / 'submitter.sh'), str(active), '--dry-run'], dry_env)
-    assert result.returncode == 0 and '1 parts, 0 failed; nothing created' in result.stdout, result.stdout + result.stderr
+    assert result.returncode == 0 and '2 parts, 0 failed; nothing created' in result.stdout, result.stdout + result.stderr
+    for entry in entries:
+        job = json.loads((active / 'specs' / (entry['id'] + '.json')).read_text())
+        given = {item['name']: item['value'] for item in job['spec']['template']['spec']['containers'][0]['env']}
+        printed = settings((active / 'specs' / (entry['id'] + '.render.log')).read_text())
+        assert given == printed == {'V1SAME_PARALLEL': '1', 'V1SAME_LARGEST_MAX': '115'}, (entry['id'], given, printed)
     assert manager_called.exists() and not cloud_called.exists()
     assert before_tree == {path.relative_to(tools): (hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mode)
                            for path in tools.rglob('*') if path.is_file()}
@@ -142,6 +154,19 @@ printf '%s\\n' '{"metadata":{"labels":{}},"spec":{"template":{"metadata":{"label
     result = run(['bash', str(checkout_tools / 'render/climits.sh'), 'lv'], {**configured, 'FROZEN_LIMITS_CACHE': str(checkout_cache)})
     assert result.returncode != 0 and 'outside' in result.stderr, result.stdout + result.stderr
     assert not checkout_cache.exists()
+    # A LIMITS_SCRIPTS pin older than the two params makes its Job without them, whatever the params say.
+    current = maker.read_bytes()
+    maker.write_bytes(current.replace(b'${V1SAME_PARALLEL:-128}', b'128').replace(b'${V1SAME_LARGEST_MAX:-}', b''))
+    for arguments in (['-C', str(repository), 'add', '.'], ['-C', str(repository), 'commit', '-qm', 'older maker']):
+        result = run(['git', *arguments], environment)
+        assert result.returncode == 0, result.stdout + result.stderr
+    older = run(['git', '-C', str(repository), 'rev-parse', 'HEAD'], environment).stdout.strip()
+    maker.write_bytes(current)
+    for surface in surfaces:
+        result = run(['bash', str(tools / surface[0]), *surface[1:]],
+                     {**configured, 'LIMITS_SCRIPTS': older, 'V1SAME_PARALLEL': '1', 'V1SAME_LARGEST_MAX': '115'})
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert settings(result.stdout) == {'V1SAME_PARALLEL': '128', 'V1SAME_LARGEST_MAX': 'unset'}, result.stdout
     for changed in ('stage.sh', 'lib.sh'):
         target = source / changed
         original = target.read_bytes()
@@ -159,4 +184,4 @@ printf '%s\\n' '{"metadata":{"labels":{}},"spec":{"template":{"metadata":{"label
         assert not capture.exists()
         target.write_bytes(original)
 
-print('PASS limits-cache-test: both renderers and analyzer use pinned external atomic cache, reuse preserves staging, missing/changed/checkout-local inputs are refused')
+print('PASS limits-cache-test: both renderers and analyzer use pinned external atomic cache, reuse preserves staging, missing/changed/checkout-local inputs are refused; both renderers pass the params V1SAME_PARALLEL and V1SAME_LARGEST_MAX and print what the Job holds')

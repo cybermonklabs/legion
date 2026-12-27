@@ -70,3 +70,11 @@ frozen_limits_scripts_prepare() {
     { echo 'limits-cache: COPY_BUCKET has no unique pinned upload URL in limits-job/stage.sh' >&2; return 1; }
   frozen_limits_scripts_dir=$scripts
 }
+
+# frozen_limits_job_settings JOB: the two settings of c-v1-same's reads as the rendered Job holds them.
+# make-part.sh takes them from the environment, and one at an older LIMITS_SCRIPTS takes neither, so
+# the params alone do not say what the Job runs with.
+frozen_limits_job_settings() {
+  jq -r '[.spec.template.spec.containers[].env[]? | {(.name): .value}] | add // {} |
+    "V1SAME_PARALLEL=\(.V1SAME_PARALLEL // "unset") V1SAME_LARGEST_MAX=\(.V1SAME_LARGEST_MAX // "unset")"' "$1"
+}
