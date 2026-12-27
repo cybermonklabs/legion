@@ -107,13 +107,7 @@ func (d *intakeDelivery) settledBeforeRelease() bool {
 }
 
 func subscribeDurable(client *bus.Client, wanted natsgo.ConsumerConfig, deliverSubject string, deliver natsgo.MsgHandler) (*natsgo.Subscription, error) {
-	options := []natsgo.SubOpt{
-		natsgo.Bind(bus.Stream, wanted.Durable),
-		natsgo.ManualAck(),
-		natsgo.DeliverSubject(deliverSubject),
-		natsgo.SkipConsumerLookup(),
-	}
-	return client.Subscribe(wanted.FilterSubject, deliver, options...)
+	return client.DispatchDurable(wanted.Durable).Bind(wanted.FilterSubject, deliverSubject, deliver)
 }
 
 const intakeStopBudget = 15 * time.Second

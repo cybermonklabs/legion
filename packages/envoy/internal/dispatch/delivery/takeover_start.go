@@ -1,5 +1,4 @@
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
-//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7349
 package delivery
 
 import (
@@ -17,9 +16,7 @@ type streamEnds struct {
 }
 
 func (d *heldDurable) readStreamEnds(ctx context.Context) (streamEnds, bool) {
-	stream, err := readHeld(ctx, d, func(call context.Context) (*natsgo.StreamInfo, error) {
-		return d.nats.JS().StreamInfo(bus.Stream, natsgo.Context(call))
-	})
+	stream, err := d.nats.DispatchDurable(d.name).StreamInfoWhileHeld(ctx)
 	if err != nil {
 		d.tuning.log.Error("dispatch delivery: read the stream's ends to take NATS consumer over", "name", d.name, "error", err)
 		return streamEnds{}, false

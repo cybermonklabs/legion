@@ -5,6 +5,8 @@ body: |-
   role-holder reads, and redelivery bucket operations through envoybus without returning
   raw NATS handles. Dispatch's server publisher, merge-state loop, CI repair/backfill,
   CI record readers, and webhook redelivery production paths use envoybus.
+  Dispatch's delivery, job and Legion-state intakes bind and manage their durables through one
+  Envoy implementation, which drops a delivery that carries another consumer's reply subject.
 time: 2026-12-27T04:18:00Z
 custom:
     Issue: INFRA-7347

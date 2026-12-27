@@ -245,7 +245,7 @@ func (d *heldDurable) lookupDurable(ctx context.Context) (*natsgo.ConsumerInfo, 
 	bounded, cancel := d.withinHold(ctx, intakeHoldRenew)
 	defer cancel()
 	lookup, _ := clock.WithShownDeadline(bounded)
-	return onConnection(lookup, d.nats, d.consumerInfo)
+	return d.nats.DispatchDurable(d.name).InfoTransport(lookup)
 }
 
 func (d *heldDurable) withinHold(parent context.Context, within time.Duration) (context.Context, context.CancelFunc) {

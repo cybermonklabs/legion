@@ -1,5 +1,4 @@
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
-//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7349
 package delivery
 
 import (
@@ -14,20 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-func (d *heldDurable) consumerInfo(call context.Context) (*natsgo.ConsumerInfo, error) {
-	return d.nats.JS().ConsumerInfo(bus.Stream, d.name, natsgo.Context(call))
-}
-
-func onConnection[T any](ctx context.Context, client *bus.Client, request func(context.Context) (T, error)) (T, error) {
-	return bus.RequestOnConnection(ctx, client, request)
-}
-
 func (d *heldDurable) readDurable(ctx context.Context) (*natsgo.ConsumerInfo, error) {
-	return readHeld(ctx, d, d.consumerInfo)
-}
-
-func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Context) (T, error)) (T, error) {
-	return bus.RequestOnConnectionWithoutWait(ctx, d.nats, read)
+	return d.nats.DispatchDurable(d.name).InfoWhileHeldTransport(ctx)
 }
 
 func (d *heldDurable) takeOver(ctx context.Context) {
@@ -115,9 +102,7 @@ const (
 
 func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst bool, pastEnd uint64) {
 	deleteDurable := func(call context.Context) error {
-		_, err := onConnection(call, d.nats, func(request context.Context) (struct{}, error) {
-			return struct{}{}, d.nats.JS().DeleteConsumer(bus.Stream, d.name, natsgo.Context(request))
-		})
+		err := d.nats.DispatchDurable(d.name).Delete(call)
 		if err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 			return err
 		}
@@ -168,9 +153,7 @@ func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.C
 	}
 	floor := resumeAt - 1
 	if d.retryHeld(finish, "update NATS consumer to take it over", func(call context.Context) error {
-		_, err := onConnection(call, d.nats, func(request context.Context) (*natsgo.ConsumerInfo, error) {
-			return d.updateDurable(request, kept)
-		})
+		_, err := d.updateDurable(call, kept)
 		if errors.Is(err, bus.ErrPublishDenied) && d.fallback != nil && !isFallbackConfig(kept) {
 			d.refused(err, kept)
 		}
@@ -183,7 +166,7 @@ func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.C
 }
 
 func (d *heldDurable) updateDurable(call context.Context, config natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
-	return d.nats.UpdateExistingConsumer(call, bus.Stream, config)
+	return d.nats.DispatchDurable(d.name).UpdateTransport(call, config)
 }
 
 func (d *heldDurable) subscribeHeld(finish context.Context, config natsgo.ConsumerConfig) bool {
@@ -214,9 +197,7 @@ func (d *heldDurable) recordBound(finish context.Context, config natsgo.Consumer
 }
 
 func (d *heldDurable) createOn(call context.Context, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
-	return onConnection(call, d.nats, func(request context.Context) (*natsgo.ConsumerInfo, error) {
-		return d.tuning.createDurable(d.nats.JS(), config, natsgo.Context(request))
-	})
+	return d.tuning.createDurable(call, d.nats.DispatchDurable(d.name), config)
 }
 
 const grantRefusesConfig = "dispatch delivery: the NATS grant refuses this config of the consumer; the intake uses the fallback config until retry_in has passed"
