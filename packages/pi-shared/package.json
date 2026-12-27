@@ -97,6 +97,14 @@
       "types": "./src/legion-phase-ops.ts",
       "bun": "./src/legion-phase-ops.ts"
     },
+    "./legion-role-descriptions": {
+      "types": "./src/legion-role-descriptions.ts",
+      "bun": "./src/legion-role-descriptions.ts"
+    },
+    "./legion-role-ops": {
+      "types": "./src/legion-role-ops.ts",
+      "bun": "./src/legion-role-ops.ts"
+    },
     "./legion-claim-core": {
       "types": "./src/legion-claim-core.ts",
       "bun": "./src/legion-claim-core.ts"
