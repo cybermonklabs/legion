@@ -121,7 +121,7 @@ type callerCredential struct {
 	session                  bool
 	admission, ruleAdmission callerAdmission
 	unasked                  error
-	named                    string
+	named, unread            string
 }
 
 func (w *callerWorld) credentialOf(t *testing.T, mount callerMount, kind capturedCaller, built callerBuilt) callerCredential {
@@ -133,7 +133,10 @@ func (w *callerWorld) credentialOf(t *testing.T, mount callerMount, kind capture
 	credential := callerCredential{resolves: true, person: call.holds(model.ScopePerson), hidden: call.hidden, session: provesControllerSession(call.actor)}
 	credential.admission = call.admission(w, mount)
 	asked := kind.present(t, w, built.send.rekeyed(), built.target)
-	credential.named = callerHeaderValue(meOf(asked, call.actor, call.human))
+	credential.unread = w.leavesTheCallerUnread(mount, asked)
+	if credential.unread == "" {
+		credential.named = callerHeaderValue(meOf(asked, call.actor, call.human))
+	}
 	for name, value := range call.path {
 		asked.SetPathValue(name, value)
 	}
@@ -220,12 +223,18 @@ func (mount callerMount) refusedByRule(reply callerReply, credential callerCrede
 	return "", false
 }
 
-func (mount callerMount) leavesTheCallerUnread(kind capturedCaller) string {
-	switch {
-	case mount.rule().Kind == callerNone:
-		return "a route that admits no credential reads none"
-	case mount.socket && mount.pattern == documentSocketPattern && slices.Contains([]string{"shared", "service-account-listed", "service-account-unlisted"}, kind.id):
-		return "the document socket refuses the kind of token before it resolves one"
+func (w *callerWorld) leavesTheCallerUnread(mount callerMount, asked *http.Request) string {
+	presents, _ := w.served.credentialOf(asked)
+	switch presents {
+	case credentialBrokerToken, credentialPersonalToken:
+		return ""
+	case credentialSharedToken, credentialServiceToken:
+		if mount.socket && mount.pattern == documentSocketPattern {
+			return "the document socket refuses the kind of token before it resolves one"
+		}
+	}
+	if mount.rule().Kind == callerNone {
+		return "a route that admits no credential reads no sign-in, shared token or service token"
 	}
 	return ""
 }
@@ -280,11 +289,11 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		}
 	}
 	credential := w.credentialOf(t, mount, kind, built)
-	switch unread := mount.leavesTheCallerUnread(kind); {
-	case want.caller == "" && unread != "" && credential.resolves:
-		run.count(passNamed, "names none: "+unread)
+	switch {
 	case want.caller != credential.named:
 		run.fail(passNamed, "%s answered %s and names the caller %q, want %q", where, want, want.caller, credential.named)
+	case credential.unread != "":
+		run.count(passNamed, "names none: "+credential.unread)
 	case want.caller == "":
 		run.count(passNamed, "names none: no caller resolves")
 	case want.status >= http.StatusBadRequest:
