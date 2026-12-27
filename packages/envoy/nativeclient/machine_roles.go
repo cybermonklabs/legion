@@ -924,17 +924,6 @@ func (m *Machine) roleHostAnswer(c *contextState, mb *roleMailbox, now time.Time
 		m.disarmTimer(mb.timer(c, TimerHost))
 		return
 	}
-	if e := it.entry; outcome == HostUnopened && e.copy != nil {
-		mb.hostWaiting = false
-		m.disarmTimer(mb.timer(c, TimerHost))
-		if mb.replacing != "" {
-			mb.item = nil
-			return
-		}
-		it.ticket, e.refusal = 0, &deadLetter{reason: native.UnopenedReason}
-		mb.owe(receipt{seq: e.frame.Sequence, storedAt: e.frame.StoredAt(), refusal: &native.RoleReceiptRefusal{Reason: native.UnopenedReason}})
-		return
-	}
 	if outcome != HostApplied && outcome != HostAlreadyApplied {
 		mb.hostWaiting = true
 		if !m.releaseWaitingRole(c, mb) {
@@ -1639,7 +1628,7 @@ func (m *Machine) restartRole(c *contextState, mb *roleMailbox) {
 // holdAgain gives n, the mailbox of a new hold, what goes on from mb, which the context gave up at a
 // scope change; everything else starts as at a first hold. These go on:
 //   - an open host call, whose answer still has to find it;
-//   - a refused copy whose refusal receipt is owed, or a read brings the copy to the host again;
+//   - a refused copy whose refusal receipt is owed, or a read meets the copy and refuses it again;
 //   - the receipts at the same pair, which the role service still expects by their first deadline;
 //   - the committed position and the stored order passed at the same pair, and the retention gaps the
 //     host recorded, past which the read goes on;

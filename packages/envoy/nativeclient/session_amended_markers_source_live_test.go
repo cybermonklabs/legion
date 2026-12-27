@@ -3,7 +3,6 @@
 package nativeclient_test
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -199,28 +198,6 @@ func TestGoVAmendedMarkersCase7OrdinaryRestart(t *testing.T) {
 		s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) { cfg.Host = host })
 		r.positionOf(r.ctx, "withheld copy passed", func(p native.NativePosition) bool { return p.MailboxSeq == wSeq && p.Outcome == native.OutcomeGap })
 		awaitRecorded(t, "the copy the service withheld told to the host", durable.withheld, func(all []hostWithheld) (int, bool) { return len(all), len(all) == 1 && all[0].count == 1 })
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
-		checkWholeRestart(t, r, durable, host, &nativeclient.SourcePlace{StreamID: c1.source, Seq: c1.sourceSeq})
-	})
-
-	t.Run("after-unopened", func(t *testing.T) {
-		t.Parallel()
-		r := newLiveRig(t, true)
-		r.position()
-		durable := r.durableHost()
-		host := newAmendedMarkerHost(durable.run(nil))
-		c1 := mailOf("INFRA", 10)
-		r.copyIn(r.ctx, c1, "")
-		uSeq := r.copyIn(r.ctx, mailOf("INFRA", 11), "")
-		host.handleHook = func(_ context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, error, bool) {
-			return nativeclient.HostUnopened, nil, c.MailboxSeq == uSeq
-		}
-		s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) { cfg.Host = host })
-		r.positionOf(r.ctx, "unopened copy passed", func(p native.NativePosition) bool {
-			return p.MailboxSeq == uSeq && p.Outcome == native.OutcomeGap
-		})
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
 		}

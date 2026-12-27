@@ -30,7 +30,7 @@ func accessGatedRole(t *testing.T, tap *wireTap) (r *roleLive, late roleCall[nat
 	entered, gate := make(chan struct{}), make(chan struct{})
 	var calls atomic.Uint32
 	r = accessRole(t, tap, func(h *standIn) nativeclient.Host {
-		return &unopenedHost{standIn: h, answer: func(ctx context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, bool) {
+		return &answeringHost{standIn: h, answer: func(ctx context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, bool) {
 			if c.Envelope.EventID == "live-event-1" && calls.Add(1) == 1 {
 				close(entered)
 				select {
@@ -74,7 +74,7 @@ func TestGoVAccessChangeCase4TwoChangesWaitForTheFirstContextOnRealNATS(t *testi
 			} else {
 				r.heldBack("the middle context's registration", register)
 			}
-			svcM := unopenedRoleServiceFor(r.liveRig, liveSession, m, 1, 7, 10, []stored{roleCopy(11, 10), roleCopy(12, 11)})
+			svcM := roleServiceFor(r.liveRig, liveSession, m, 1, 7, 10, []stored{roleCopy(11, 10), roleCopy(12, 11)})
 			r.moveTo(r.s, "DOCS", "INFRA", "OPS")
 			r.registered(r.s, m)
 			r.hold(m, liveHeldRole(1, 7, 10))
@@ -275,7 +275,7 @@ func TestGoVAccessChangeCase6ACrashWithARecordedMessageAndAnUnsavedMarkerOnRealN
 	if got := r.svc.receiptsOf(11); got != 0 {
 		t.Fatalf("the old context sent %d receipts of role copy 11 before the host answered", got)
 	}
-	unopenedRoleServiceFor(r.liveRig, liveSession, n, 1, 7, 10, []stored{roleCopy(11, 10)})
+	roleServiceFor(r.liveRig, liveSession, n, 1, 7, 10, []stored{roleCopy(11, 10)})
 	after := newAmendedMarkerHost(r.host.run(nil))
 	r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name()+"-after", func(cfg *nativeclient.SessionConfig) {
 		tap.on(cfg)

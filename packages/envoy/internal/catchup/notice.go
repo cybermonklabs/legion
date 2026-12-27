@@ -24,7 +24,7 @@ type noticeSenders struct {
 	waiting map[string][]chan noticeOutcome
 }
 
-// sendNotice sends the notice of stored's record under the nonce it holds (publishNotice) until the stream
+// sendNotice sends record's notice under the nonce record holds (publishNotice) until the stream
 // holds it, and answers the channel its outcome comes on and forget, which a caller whose wait ends
 // first calls to take that channel from the sender's waiters. The sender runs on a goroutine of its
 // own until the replica stops, not for the request that asked, so a request whose wait ends first
@@ -32,9 +32,9 @@ type noticeSenders struct {
 // of a nonce whose sender runs waits for that sender. Stop waits for each sender as it waits for
 // the request handlers (goTracked); once Stop has begun no sender starts, and the outcome is
 // unavailable.
-func (s *Service) sendNotice(stored storedDeadLetter, eventID string) (<-chan noticeOutcome, func()) {
+func (s *Service) sendNotice(record listenerwire.CatchupDeadLetterRecord, eventID string) (<-chan noticeOutcome, func()) {
 	out := make(chan noticeOutcome, 1)
-	nonce := stored.record.NoticeNonce
+	nonce := record.NoticeNonce
 	forget := func() { s.notices.forget(nonce, out) }
 	s.notices.mu.Lock()
 	defer s.notices.mu.Unlock()
@@ -45,9 +45,9 @@ func (s *Service) sendNotice(stored storedDeadLetter, eventID string) (<-chan no
 	started := s.goTracked(func() {
 		ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
 		defer cancel()
-		held, err := s.publishNotice(ctx, stored, eventID)
+		held, err := s.publishNotice(ctx, record, eventID)
 		if err != nil {
-			s.logger.Warn("catch-up stopped sending a dead letter's notice before it landed", "subject", stored.record.NoticeSubject, "error", err)
+			s.logger.Warn("catch-up stopped sending a dead letter's notice before it landed", "subject", record.NoticeSubject, "error", err)
 		}
 		s.notices.mu.Lock()
 		waiting := s.notices.waiting[nonce]

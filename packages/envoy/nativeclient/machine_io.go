@@ -386,8 +386,6 @@ const (
 	HostWait HostOutcome = "wait"
 	// HostError: the host failed; nothing advances.
 	HostError HostOutcome = "error"
-	// HostUnopened: the host ends the wait for a copy the agent never opened; only Handle takes it.
-	HostUnopened HostOutcome = native.UnopenedReason
 )
 
 // Effect is one thing the driver does for the machine. Only this package's types are Effects.

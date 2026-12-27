@@ -55,7 +55,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A host may call `UnfollowInEachContext` from `Handle`, so the recovery's required `ReportGap` may run during that `Handle`; no other `Handle` or `ReportGap` of the context overlaps.
   That overlap holds only when the call runs on the `ctx` that `Handle` was given or one derived from it: with any other `ctx` the recovery waits for that `Handle`, which waits for the call.
   `ContextIsNew` and the other host methods keep their independent contracts.
-  The host alone says when a message is finished, and the library ends no wait by age: the answer `unopened` to `Handle` ends a message that the agent never opened, as a gap, so Envoy counts it as neither handled nor refused.
+  The host alone says when a message is finished, and the library ends no wait by age.
   The host's record of a message is durable before the context's position passes the message.
   So before the first `Handle` of a start the library gives the host the source place of the saved position, and a place that the host's record lacks shows the host that an older conversation was put back.
   A context's session mail is one lane and each role mailbox it holds is another, and what one lane waits for holds up no other lane.

@@ -551,10 +551,6 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 		m.count(c, CountStaleAnswer, "host")
 		return
 	}
-	if outcome == HostUnopened && it.copy != nil {
-		m.unopened(c, it)
-		return
-	}
 	if outcome != HostApplied && outcome != HostAlreadyApplied {
 		c.hostWaiting = true
 		if c.leaving() && repeatable(it) {
@@ -593,16 +589,6 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 			m.queueWrite(c, native.OutcomeGap)
 		}
 	}
-}
-
-func (m *Machine) unopened(c *contextState, it *item) {
-	c.hostWaiting = false
-	m.disarm(c, TimerHost)
-	if it.copy.Replay != "" || c.replacing != "" || it.frame.MailboxStreamID != c.pos.MailboxStreamID {
-		c.item = nil
-		return
-	}
-	it.ticket, it.copy, it.refusal = 0, nil, &deadLetter{reason: native.UnopenedReason}
 }
 
 func (m *Machine) markerTold(c *contextState, now time.Time, it *item) {

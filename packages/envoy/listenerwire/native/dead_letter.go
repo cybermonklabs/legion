@@ -3,7 +3,6 @@ package native
 import (
 	"fmt"
 	"slices"
-	"time"
 	"unicode/utf8"
 )
 
@@ -11,15 +10,6 @@ var (
 	deadLetterKeys = []string{"form", "identity", "recipient", "mailbox_stream_id", "reason", "sender_routing"}
 	holderKeys     = []string{"holder", "holder_generation", "holder_epoch"}
 )
-
-// UnopenedNotice is what the sender of a message that ended as UnopenedReason reads, whichever
-// service tells it. at is when the message's dead letter was stored, written in UTC to the second,
-// so that a notice sent again says the same.
-func UnopenedNotice(at time.Time) string {
-	return "The agent had your message and did not confirm it. It is not known whether the agent acted on it. By " +
-		at.UTC().Format(time.RFC3339) +
-		" the agent had not opened it again, and it is not sent again by itself. The agent may still open it. Check what was done before you send it again."
-}
 
 func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 	r := readRecord("dead letter", body, 0)

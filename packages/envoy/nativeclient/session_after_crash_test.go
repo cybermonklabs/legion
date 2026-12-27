@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/nativeclient"
 )
 
-func TestGoVUnopenedHostAnswerValidation(t *testing.T) {
+func TestGoVAfterCrashAnUnknownAnswerIsAnErrorInTheSession(t *testing.T) {
 	t.Parallel()
 	var attempts atomic.Uint32
 	r := startPreparedSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil, func(r *sessionRig) {
@@ -27,9 +27,9 @@ func TestGoVUnopenedHostAnswerValidation(t *testing.T) {
 			case 1:
 				return nativeclient.HostOutcome("expired"), nil
 			case 2:
-				return nativeclient.HostUnopened, errors.New("host has not saved its answer")
+				return nativeclient.HostApplied, errors.New("host has not saved its answer")
 			default:
-				return nativeclient.HostUnopened, nil
+				return nativeclient.HostApplied, nil
 			}
 		}
 	})
@@ -61,28 +61,22 @@ func TestGoVUnopenedHostAnswerValidation(t *testing.T) {
 		}
 		r.clock.Advance(sessionPeriods.Retry)
 	}
-	p := r.requestOf(listenerwire.CatchupVerbDeadLetter, 1)
-	req, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterRequest](p.msg.Data)
-	if err != nil {
-		t.Fatal(err)
+	if again := r.hostCall(3); again.copy == nil || again.copy.MailboxSeq != 3 {
+		t.Fatalf("host call %+v after two invalid answers, want copy 3 again", again)
 	}
-	if req.Reason != native.UnopenedReason || req.MailboxSeq != 3 || !req.StoredAt.Equal(storedAt(3)) {
-		t.Fatalf("valid unopened answer sent %+v, want copy 3 with its original stored time", req)
-	}
-	answerOn(r, p, listenerwire.CatchupDeadLetterAnswer{RequestID: req.RequestID, Result: &listenerwire.CatchupRecordResult{RecordSeq: 900}}, listenerwire.EncodeCatchup[listenerwire.CatchupDeadLetterAnswer])
 	if next := r.hostCall(4); next.copy == nil || next.copy.MailboxSeq != 4 {
-		t.Fatalf("after durable unopened completion host call %+v, want later copy 4", next)
+		t.Fatalf("after a valid answer host call %+v, want later copy 4", next)
 	}
 	r.positionAtLeast(4)
 }
 
-func TestGoVUnopenedIsNotAReportGapAnswer(t *testing.T) {
+func TestGoVAfterCrashAnUnknownReportAnswerIsAnErrorInTheSession(t *testing.T) {
 	t.Parallel()
 	var reports atomic.Uint32
 	r := startPreparedSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil, func(r *sessionRig) {
 		r.host.report = func(context.Context, nativeclient.Gap) (nativeclient.HostOutcome, error) {
 			if reports.Add(1) == 1 {
-				return nativeclient.HostUnopened, nil
+				return nativeclient.HostOutcome("expired"), nil
 			}
 			return nativeclient.HostApplied, nil
 		}
@@ -96,10 +90,10 @@ func TestGoVUnopenedIsNotAReportGapAnswer(t *testing.T) {
 	}
 	r.clock.AwaitArmedAt(t, "unaccepted report answer retry", r.clock.Now().Add(sessionPeriods.Retry))
 	if p, _, _ := r.bucket.held(t); p.MailboxSeq != 2 || p.ReadSeq != 2 {
-		t.Fatalf("unopened report answer passed the gap: %+v", p)
+		t.Fatalf("the unknown report answer passed the gap: %+v", p)
 	}
 	if calls := r.host.calls.all(); len(calls) != 1 {
-		t.Fatalf("unopened report answer released later mail: %+v", calls)
+		t.Fatalf("the unknown report answer released later mail: %+v", calls)
 	}
 	r.clock.Advance(sessionPeriods.Retry)
 	if c := r.hostCall(2); c.gap == nil || c.gap.MailboxSeq != 3 {

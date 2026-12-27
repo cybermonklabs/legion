@@ -48,12 +48,8 @@ body: |-
   copy stays held and its dead letter is asked for again after
   `Periods.Heartbeat`; each answer is counted, and each copy is logged once in a
   context's run.
-  A host ends the wait for a message that the agent never opened by answering
-  `HostUnopened` from `Handle`: the library stores a dead letter of the reason
-  `unopened`, or sends a role message's refusal receipt of that reason, and then
-  passes the copy with outcome `gap`, neither handled nor refused. The library
-  never ends that wait itself. `Copy.StoredAt` gives the host the copy's stored
-  time to count from.
+  The library never ends a host's wait itself, and `Copy.StoredAt` gives the
+  host the copy's stored time.
   Before the first `Handle` of a start, `Host.SavedSourcePlace` gives the host
   the source place that the context's saved position holds, or nil where it
   holds none, and `Copy.Source` names each session copy's own source place, so a

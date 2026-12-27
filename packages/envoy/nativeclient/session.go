@@ -140,11 +140,8 @@ type Host interface {
 	// Handle shows the host one copy, keyed by the receiving session and c.PublicationDigest.
 	// HostApplied only once the host's durable record holds the message, HostAlreadyApplied when
 	// it already held it, and HostWait or an error while it cannot answer: nothing advances then,
-	// and the same copy comes again after Periods.Retry. HostUnopened ends the wait for a message
-	// the agent never opened, which the library never does itself: the copy is then finished as a
-	// gap, neither handled nor refused, once its dead letter of the reason unopened is stored, or
-	// a role copy's refusal receipt of that reason is durable. c.StoredAt is the time the host
-	// counts the wait from. A replay's copy (c.Replay) moves no position, whatever the answer.
+	// and the same copy comes again after Periods.Retry. The library never ends that wait itself.
+	// A replay's copy (c.Replay) moves no position, whatever the answer.
 	Handle(ctx context.Context, c Copy) (HostOutcome, error)
 	// SavedSourcePlace tells the host the start's saved source, or nil when none was saved.
 	// It is called once per context start, not on reconnect or a restarted view, and must return.
@@ -1063,7 +1060,7 @@ func (s *Session) hostAnswered(cid string, ticket uint64, outcome HostOutcome, e
 	switch {
 	case err != nil:
 		outcome = HostError
-	case outcome == HostApplied, outcome == HostAlreadyApplied, outcome == HostWait, outcome == HostError, outcome == HostUnopened:
+	case outcome == HostApplied, outcome == HostAlreadyApplied, outcome == HostWait, outcome == HostError:
 	default:
 		outcome = HostError
 	}

@@ -18,8 +18,7 @@ import (
 // registers each on its metrics registry, which its health port serves on /metrics.
 const (
 	// RefusedSeries counts each permanent refusal a library reports for a message: each dead-letter
-	// request the service answers with its record, a refusal sent again among them, but for the end
-	// of a message the agent did not open (native.UnopenedReason), which is no refusal
+	// request the service answers with its record, a refusal sent again among them
 	// (serveDeadLetter).
 	RefusedSeries = "envoy_messages_refused_total"
 	// DeadLetteredSeries counts each dead-letter record the service stored durably, once for each
