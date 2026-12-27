@@ -24,7 +24,8 @@ case "$mode" in
     : > "$cpu"
     while :; do
       awk '/^MemAvailable:/ { print $2 }' /proc/meminfo >> "$memory"
-      ps -eo pid=,args= | awk '
+      # cat goes on after a stat that opens and cannot be read, as a process that ends in between leaves it; mawk would end there.
+      { cat /proc/[0-9]*/stat 2>/dev/null || :; echo; ps -eo pid=,args=; } | awk '
         function group(args, program) {
           if (args ~ /ms-playwright/)     return "browser"
           if (args ~ /(^|\/)bun( |$)/)    return "bun"
@@ -34,10 +35,9 @@ case "$mode" in
           return ""
         }
         BEGIN { while ((getline l < "/proc/stat") > 0) if (l ~ /^cpu /) { split(l, c); print "machine", c[2]+c[3]+c[4]+c[7]+c[8]+c[9]; break } }
-        { g = group($0, $2); if (g == "") next
-          if ((getline l < ("/proc/" $1 "/stat")) <= 0) next
-          close("/proc/" $1 "/stat"); sub(/^[^ ]+ \(.*\) /, "", l); split(l, s)
-          print $1, s[12] + s[13], g }' >> "$cpu"
+        !listed && !NF { listed = 1; next }
+        !listed { pid = $1; sub(/^[^ ]+ \(.*\) /, ""); split($0, s); ticks[pid] = s[12] + s[13]; next }
+        { g = group($0, $2); if (g != "" && ($1 in ticks)) print $1, ticks[$1], g }' >> "$cpu"
       sleep 5
     done
     ;;
