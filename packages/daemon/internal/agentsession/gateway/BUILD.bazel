@@ -67,6 +67,7 @@ go_test(
         "peer_identity_test.go",
         "peer_linux_test.go",
         "podevidence_test.go",
+        "podverify_pg_test.go",
         "podverify_test.go",
         "podwatch_test.go",
         "quarantine_test.go",

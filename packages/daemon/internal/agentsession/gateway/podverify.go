@@ -23,12 +23,10 @@ type PodReader interface {
 
 // PodFencer is the fencer login, the one credential that may record a pod's final state and write
 // a pod_deleted fence. It is separate from the gateway's own login (D19), so no other request
-// path can fence anything. ImplA3 is adding `IncarnationPlacement(ctx, id, incarnation)
-// (sessionlog.Placement, error)`; this takes the same reading in the parts the gateway uses, and
-// moves to that one type when the pin lands.
+// path can fence anything. *sessionlog.PG opened on the fencer login is one.
 type PodFencer interface {
 	PodFinalStateRecorder
-	IncarnationPlacement(ctx context.Context, executorID string, incarnation uuid.UUID) (hostRef string, pod *sessionlog.PodPlacement, err error)
+	IncarnationPlacement(ctx context.Context, executorID string, incarnation uuid.UUID) (sessionlog.Placement, error)
 	FinalState(ctx context.Context, uid string) (json.RawMessage, error)
 	FenceExecutor(ctx context.Context, f sessionlog.Fence) (int64, []uuid.UUID, error)
 }
@@ -65,7 +63,7 @@ func (c *conn) verifyPodDeleted(ctx context.Context, actor event.Actor, p legion
 	if err != nil || p.ExecutorID == "" || incarnation == uuid.Nil {
 		return legionacp.VerifyPodDeletedResult{}, invalidParams("name an executor and the incarnation to verify")
 	}
-	hostRef, pod, err := c.g.opts.Pods.Fencer.IncarnationPlacement(ctx, p.ExecutorID, incarnation)
+	placement, err := c.g.opts.Pods.Fencer.IncarnationPlacement(ctx, p.ExecutorID, incarnation)
 	switch {
 	case errors.Is(err, sessionlog.ErrNoExecutor):
 		return legionacp.VerifyPodDeletedResult{}, refusal(codeResourceNotFound, "Resource not found",
@@ -73,14 +71,15 @@ func (c *conn) verifyPodDeleted(ctx context.Context, actor event.Actor, p legion
 	case err != nil:
 		return legionacp.VerifyPodDeletedResult{}, internal(err)
 	}
-	if pod == nil {
+	if placement.Pod == nil {
 		return unknownPod("this incarnation did not run in a pod"), nil
 	}
+	uid := podUID(placement.HostRef)
 	reg := podRegistration{
-		namespace: pod.Namespace, name: pod.Name, container: pod.Container,
-		uid: podUID(hostRef), incarnation: incarnation.String(),
+		namespace: placement.Pod.Namespace, name: placement.Pod.Name, container: placement.Pod.Container,
+		uid: uid, incarnation: incarnation.String(),
 	}
-	final, err := recordedPod(ctx, c.g.opts.Pods.Fencer, podUID(hostRef))
+	final, err := recordedPod(ctx, c.g.opts.Pods.Fencer, uid)
 	if err != nil {
 		return legionacp.VerifyPodDeletedResult{}, internal(err)
 	}
@@ -90,7 +89,7 @@ func (c *conn) verifyPodDeleted(ctx context.Context, actor event.Actor, p legion
 	}
 	fence := sessionlog.Fence{
 		ExecutorID: p.ExecutorID, Incarnation: incarnation,
-		HostRef: hostRef, Method: "pod_deleted", Proof: podVerified,
+		HostRef: placement.HostRef, Method: "pod_deleted", Proof: podVerified,
 	}
 	if _, _, err := c.g.opts.Pods.Fencer.FenceExecutor(ctx, fence); err != nil {
 		// The log holds the evidence and judges it. Its refusal is not an outcome of its own: the

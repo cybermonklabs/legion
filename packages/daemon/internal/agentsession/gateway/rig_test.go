@@ -27,6 +27,7 @@ type rig struct {
 	t    *testing.T
 	ctx  context.Context
 	log  *sessionlog.PG
+	dsn  string
 	g    *Gateway
 	logs logBuffer
 
@@ -62,7 +63,8 @@ func newRigWith(t *testing.T, opts Options, cfg sessionlog.Config, wrap func(r *
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	t.Cleanup(cancel)
-	log, err := sessionlog.Open(ctx, testdb.Database(t, "legion_gateway"), cfg)
+	dsn := testdb.Database(t, "legion_gateway")
+	log, err := sessionlog.Open(ctx, dsn, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +72,7 @@ func newRigWith(t *testing.T, opts Options, cfg sessionlog.Config, wrap func(r *
 	if _, err := log.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{t: t, ctx: ctx, log: log, epochs: map[uuid.UUID]int64{}}
+	r := &rig{t: t, ctx: ctx, log: log, dsn: dsn, epochs: map[uuid.UUID]int64{}}
 	var gatewayLog Log = log
 	if wrap != nil {
 		gatewayLog = wrap(r, log)

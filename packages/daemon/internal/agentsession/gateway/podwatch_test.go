@@ -79,7 +79,8 @@ func TestPodWatchStopsWhenWatchCloses(t *testing.T) {
 	watcher := watch.NewRaceFreeFake()
 	done := make(chan error, 1)
 	go func() {
-		done <- consumePodEvents(context.Background(), new(finalStateRecorder), watcher)
+		_, err := consumePodWatch(context.Background(), new(finalStateRecorder), watcher, "")
+		done <- err
 	}()
 	watcher.Stop()
 	if err := <-done; err == nil {

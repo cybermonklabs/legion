@@ -58,17 +58,17 @@ type podPlacement struct {
 	pod     *sessionlog.PodPlacement
 }
 
-func (f *fakeFencer) IncarnationPlacement(_ context.Context, executorID string, incarnation uuid.UUID) (string, *sessionlog.PodPlacement, error) {
+func (f *fakeFencer) IncarnationPlacement(_ context.Context, executorID string, incarnation uuid.UUID) (sessionlog.Placement, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.placementErr != nil {
-		return "", nil, f.placementErr
+		return sessionlog.Placement{}, f.placementErr
 	}
 	p, ok := f.placements[executorID+"/"+incarnation.String()]
 	if !ok {
-		return "", nil, sessionlog.ErrNoExecutor
+		return sessionlog.Placement{}, sessionlog.ErrNoExecutor
 	}
-	return p.hostRef, p.pod, nil
+	return sessionlog.Placement{HostRef: p.hostRef, Pod: p.pod}, nil
 }
 
 func (f *fakeFencer) FinalState(_ context.Context, uid string) (json.RawMessage, error) {

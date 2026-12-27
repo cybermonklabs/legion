@@ -13,24 +13,12 @@ import (
 
 // Retirements is the log's side of a directory retirement: while one stands, the log refuses any
 // workspace that overlaps the directory, so the taker can read it, decide and remove it without
-// a session taking it up again. Only the taker may end its own.
-//
-// ImplA3 is adding these to *sessionlog.PG with exactly these signatures.
+// a session taking it up again. Only the taker may end its own. *sessionlog.PG is one; host is
+// the executor id, as a workspace carries it.
 type Retirements interface {
 	RetireDirectory(ctx context.Context, taker event.Actor, host, dir string) (int64, error)
 	FinishRetire(ctx context.Context, taker event.Actor, id int64, removed bool) error
-	OpenRetirements(ctx context.Context, host string) ([]DirectoryRetirement, error)
-}
-
-// DirectoryRetirement is one retirement that stands. ImplA3 is adding the same record to
-// sessionlog as `DirectoryRetirement`; when that pin lands this type goes and the interface takes
-// theirs, so *sessionlog.PG satisfies it directly.
-type DirectoryRetirement struct {
-	ID        int64
-	Host      string
-	Directory string
-	Taker     event.Actor
-	StartedAt time.Time
+	OpenRetirements(ctx context.Context, host string) ([]sessionlog.DirectoryRetirement, error)
 }
 
 // retireDirectory takes an exclusive retirement of one directory on this harness's executor. A

@@ -34,26 +34,6 @@ func recordPodEvent(ctx context.Context, recorder PodFinalStateRecorder, ev watc
 	return recorder.RecordFinalState(ctx, string(pod.UID), body)
 }
 
-func consumePodEvents(ctx context.Context, recorder PodFinalStateRecorder, events watch.Interface) error {
-	defer events.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case ev, ok := <-events.ResultChan():
-			if !ok {
-				return errors.New("pod watch closed")
-			}
-			if ev.Type == watch.Error {
-				return fmt.Errorf("pod watch returned an error: %v", ev.Object)
-			}
-			if err := recordPodEvent(ctx, recorder, ev); err != nil {
-				return err
-			}
-		}
-	}
-}
-
 func consumePodWatch(ctx context.Context, recorder PodFinalStateRecorder, events watch.Interface, version string) (string, error) {
 	defer events.Stop()
 	for {
