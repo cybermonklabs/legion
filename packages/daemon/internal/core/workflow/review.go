@@ -450,8 +450,11 @@ func (st *stepping) tellRejection(t Task, row Row, other int) {
 		return
 	}
 	st.tellReviewerOnce(t, row, other, kind, func(pull, head string) string {
-		if kind == ToldLinkedUndecided {
+		switch {
+		case kind == ToldLinkedUndecided:
 			return linkedUndecidedWords(pull, head, t.ID)
+		case onMain(t):
+			return ownWorkOnMainWords(pull, head, t.ID)
 		}
 		return failureOnMainWords(pull, head, t.ID, failed)
 	})
