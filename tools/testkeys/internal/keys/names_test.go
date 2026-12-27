@@ -21,25 +21,14 @@ type registered struct {
 	Inner []string
 }
 
-// orders is a test that makes the registrations of each of a list of orders with testing itself,
-// each order under a parent of its own, and writes for each registration the name testing gave it:
-// first those of the order, then those of their closures, both as they stand in the list.
-const orders = `package orders
+// ordersIn names the environment variable that makes this binary name the orders of a directory.
+const ordersIn = "TESTKEYS_ORDERS"
 
-import (
-	"encoding/json"
-	"os"
-	"strings"
-	"testing"
-)
-
-type registered struct {
-	Name  string
-	Inner []string
-}
-
-func TestOrders(t *testing.T) {
-	raw, err := os.ReadFile("orders.json")
+// nameOrders makes the registrations of each order in the file orders.json of dir with testing
+// itself, each order under a parent of its own, and writes to names.json the names that testing
+// gave each registration: its own, and then those of what its closure registers.
+func nameOrders(t *testing.T, dir string) {
+	raw, err := os.ReadFile(filepath.Join(dir, "orders.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,11 +54,10 @@ func TestOrders(t *testing.T) {
 	if raw, err = json.Marshal(out); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile("names.json", raw, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "names.json"), raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
-`
 
 // graphOf is the graph of one test, TestX, that makes these registrations. The closure of the
 // i-th has the ID run<i>, and the j-th that it registers run<i>.<j>.
@@ -130,6 +118,10 @@ func permutations(n int) [][]int {
 // whichever way the code orders the registrations, and none where that order decides it. testing
 // itself is the judge: a test runs every order of these registrations and says which name each got.
 func TestTheNamesWithAKeyAreThoseThatTestingGives(t *testing.T) {
+	if dir := os.Getenv(ordersIn); dir != "" {
+		nameOrders(t, dir)
+		return
+	}
 	t.Parallel()
 	var sets [][]registered
 	names := func(names ...string) (out []registered) {
@@ -163,13 +155,18 @@ func TestTheNamesWithAKeyAreThoseThatTestingGives(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := newCheckout(t, map[string]string{"orders/orders_test.go": orders, "orders/orders.json": string(raw)})
-	run := exec.Command("go", "test", "-count=1", "./orders")
-	run.Dir, run.Env = c.dir, c.goEnv()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "orders.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// This binary runs again for that. Its environment holds nothing of this run, so none of Bazel's
+	// variables gives it a shard or a report of its own.
+	run := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1")
+	run.Env = []string{ordersIn + "=" + dir, "TMPDIR=" + dir}
 	if out, err := run.CombinedOutput(); err != nil {
 		t.Fatalf("the run that asks testing for the names failed: %v: %s", err, out)
 	}
-	if raw, err = os.ReadFile(filepath.Join(c.dir, "orders", "names.json")); err != nil {
+	if raw, err = os.ReadFile(filepath.Join(dir, "names.json")); err != nil {
 		t.Fatal(err)
 	}
 	var given [][][]string

@@ -201,21 +201,39 @@ func (c *checkout) turns(edits map[string]func(c *checkout) []string) {
 	}
 }
 
-func TestAnEditThatFailsASubtestWithANamedBodyMovesItsKey(t *testing.T) {
+// The runs of both fixtures share one build cache here, so the standard library is compiled once.
+func TestAnEditThatFailsASubtestMovesItsKey(t *testing.T) {
 	t.Parallel()
-	c := newCheckout(t, bodies)
-	c.pkg = "./subs"
+	named := newCheckout(t, bodies)
+	named.pkg = "./subs"
 	in := func(old, replacement string, fails ...string) func(c *checkout) []string {
 		return func(c *checkout) []string {
 			c.edit("subs/subs.go", old, replacement)
 			return fails
 		}
 	}
-	c.turns(map[string]func(c *checkout) []string{
+	named.turns(map[string]func(c *checkout) []string{
 		"what a named function uses":                          in("order() int { return 1", "order() int { return 0", "TestNamed/order"),
 		"a method value that changes its receiver":            in("raised() int { return 2", "raised() int { return 0", "TestReceiver/two"),
 		"a closure that changes the receiver of the next one": in("changed() int { return 3", "changed() int { return 0", "TestReceiver/three"),
 		"what the receiver is made from":                      in("start() int { return 1", "start() int { return 0", "TestReceiver/one", "TestApart/made_at_the_call"),
+	})
+
+	proxy := t.TempDir()
+	module(t, proxy, "v1.0.0", handedModule)
+	stricter := maps.Clone(handedModule)
+	stricter["third.go"] = strings.Replace(checks, "want != got", "want == got", 1)
+	module(t, proxy, "v1.1.0", stricter)
+	newUser(t, proxy, handedUser).turns(map[string]func(c *checkout) []string{
+		"what a call of another module is given": func(c *checkout) []string {
+			c.edit("use/use.go", "own() int { return 1", "own() int { return 2")
+			return []string{"TestReports/own"}
+		},
+		"the version of that module": func(c *checkout) []string {
+			c.edit("use/use.go", "beside() int { return 1", "beside() int { return 2")
+			c.edit("go.mod", "v1.0.0", "v1.1.0")
+			return []string{"TestReports/own", "TestReports/next"}
+		},
 	})
 }
 

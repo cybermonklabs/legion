@@ -185,27 +185,6 @@ func Stop(t interface{ FailNow() }) {
 	}
 }
 
-func TestAnEditThatFailsASubtestBesideACallOfAnotherModuleMovesItsKey(t *testing.T) {
-	t.Parallel()
-	proxy := t.TempDir()
-	module(t, proxy, "v1.0.0", handedModule)
-	stricter := maps.Clone(handedModule)
-	stricter["third.go"] = strings.Replace(checks, "want != got", "want == got", 1)
-	module(t, proxy, "v1.1.0", stricter)
-	c := newUser(t, proxy, handedUser)
-	c.turns(map[string]func(c *checkout) []string{
-		"what the call is given": func(c *checkout) []string {
-			c.edit("use/use.go", "own() int { return 1", "own() int { return 2")
-			return []string{"TestReports/own"}
-		},
-		"the version of the module": func(c *checkout) []string {
-			c.edit("use/use.go", "beside() int { return 1", "beside() int { return 2")
-			c.edit("go.mod", "v1.0.0", "v1.1.0")
-			return []string{"TestReports/own", "TestReports/next"}
-		},
-	})
-}
-
 func TestTheCodeOfAnotherModuleIsReadOnceForEveryPackageThatGivesItATest(t *testing.T) {
 	t.Parallel()
 	proxy := t.TempDir()

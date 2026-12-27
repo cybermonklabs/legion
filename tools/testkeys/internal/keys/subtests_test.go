@@ -392,29 +392,30 @@ func ranNames(t *testing.T, c *checkout) []string {
 	return ran
 }
 
+// Each name with a key is one that a run of the package reports, and the run reports no other but
+// those that the analysis leaves out. The runs share this test's build cache, in which only the
+// first compiles the standard library.
 func TestTheNamesOfTheSubtestsAreTheNamesGoReports(t *testing.T) {
 	t.Parallel()
-	c := newCheckout(t, subtestFixture)
-	c.pkg = "./subs"
-	keyed := keyedNames(c.run(engine()))
-	ran := ranNames(t, c)
-	unnamed := []string{"TestDynamic/chosen", "TestDynamic/looped", "TestDynamic/looped#01"}
-	for _, name := range keyed {
-		if !slices.Contains(ran, name) {
-			t.Errorf("%s has a key, and the run of the package reports no test of that name: %v", name, ran)
+	for _, tc := range []struct {
+		what         string
+		files        map[string]string
+		keyed, other []string
+	}{
+		{"closures", subtestFixture, subtestNames, []string{"TestDynamic/chosen", "TestDynamic/looped", "TestDynamic/looped#01"}},
+		{"two packages with a test of one name", twoPackages, twoPackagesKeyed, nil},
+		{"helpers", helperRegistrations, helperKeyed, []string{"TestMethod/runtime"}},
+		{"code that registers without a name", unnamedCode, unnamedKeyed, []string{"TestFunctionValue/reg", "TestInClosure/reg",
+			"TestInterface/reg", "TestLoopReads/one#01", "TestMethodExpression/reg"}},
+	} {
+		c := newCheckout(t, tc.files)
+		c.pkg = "./subs"
+		if got := keyedNames(c.run(engine())); !slices.Equal(got, tc.keyed) {
+			t.Errorf("%s: the names with a key are %v, want %v", tc.what, got, tc.keyed)
 		}
-	}
-	for _, name := range ran {
-		if !slices.Contains(keyed, name) && !slices.Contains(unnamed, name) {
-			t.Errorf("the run reports %s, which has no key and is not one the analysis leaves out (%v)", name, unnamed)
-		}
-	}
-	for _, name := range unnamed {
-		if !slices.Contains(ran, name) {
-			t.Errorf("the run reports no %s, so the names the analysis leaves out are not what this fixture runs: %v", name, ran)
-		}
-		if slices.Contains(keyed, name) {
-			t.Errorf("%s has a key, though the source does not say that it runs once", name)
+		want := slices.Sorted(slices.Values(slices.Concat(tc.keyed, tc.other)))
+		if got := slices.Compact(ranNames(t, c)); !slices.Equal(got, want) {
+			t.Errorf("%s: a run reports %v, want the names with a key and %v: %v", tc.what, got, tc.other, want)
 		}
 	}
 }
@@ -459,19 +460,21 @@ func TestEveryBuildVariantKeysEverySubtest(t *testing.T) {
 	}
 }
 
+var twoPackages = map[string]string{
+	"subs/subs.go":         "package subs\n\nfunc first() int { return 1 }\n",
+	"subs/subs_test.go":    "package subs\n\nimport \"testing\"\n\nfunc TestSiblings(t *testing.T) {\n\tt.Run(\"first\", func(t *testing.T) {\n\t\tif first() != 1 {\n\t\t\tt.Fatal(\"first\")\n\t\t}\n\t})\n}\n",
+	"subs/outside_test.go": "package subs_test\n\nimport \"testing\"\n\nfunc TestSiblings(t *testing.T) {\n\tt.Run(\"first\", func(t *testing.T) {\n\t\tt.Log(\"outside\")\n\t})\n}\n",
+}
+
+// testing runs the tests of both packages under the one name and numbers the names below them against
+// each other, so the second package's subtest is first#01.
+var twoPackagesKeyed = []string{"TestSiblings", "TestSiblings/first", "TestSiblings/first#01"}
+
 func TestASubtestOfATestOfTwoPackagesCoversBoth(t *testing.T) {
 	t.Parallel()
-	const inside = "package subs\n\nimport \"testing\"\n\nfunc TestSiblings(t *testing.T) {\n\tt.Run(\"first\", func(t *testing.T) {\n\t\tif first() != 1 {\n\t\t\tt.Fatal(\"first\")\n\t\t}\n\t})\n}\n"
-	const outside = "package subs_test\n\nimport \"testing\"\n\nfunc TestSiblings(t *testing.T) {\n\tt.Run(\"first\", func(t *testing.T) {\n\t\tt.Log(\"outside\")\n\t})\n}\n"
-	c := newCheckout(t, map[string]string{
-		"subs/subs.go":         "package subs\n\nfunc first() int { return 1 }\n",
-		"subs/subs_test.go":    inside,
-		"subs/outside_test.go": outside,
-	})
+	c := newCheckout(t, twoPackages)
 	c.pkg = "./subs"
-	// testing runs both tests under the one name and numbers the names below them against each
-	// other, so the second package's subtest is first#01.
-	both := []string{"TestSiblings", "TestSiblings/first", "TestSiblings/first#01"}
+	both := twoPackagesKeyed
 	last := c.steps(both, []step{
 		{"the closure of the test of the package itself", func() { c.edit("subs/subs_test.go", "first() != 1", "first() != 0") }, both},
 		{"the closure of the test of the external test package", func() { c.edit("subs/outside_test.go", "\"outside\"", "\"other\"") }, both},
@@ -479,10 +482,6 @@ func TestASubtestOfATestOfTwoPackagesCoversBoth(t *testing.T) {
 	if keys := byName(last); keys["TestSiblings/first"] != keys["TestSiblings/first#01"] {
 		t.Errorf("the subtests of the two tests of one name have the keys %s and %s, want one key: which test runs under which name is not what the source says",
 			keys["TestSiblings/first"], keys["TestSiblings/first#01"])
-	}
-	// The run reports the name of each of the two tests, and the tool keys the name once.
-	if got := slices.Compact(ranNames(t, c)); !slices.Equal(got, both) {
-		t.Errorf("a run of the package reports %v, want %v", got, both)
 	}
 }
 
@@ -572,10 +571,6 @@ func TestTaken(t *testing.T) {
 	c.edit("subs/subs_test.go", `"two"`, `"second"`)
 	if got := changedTests(last, c.run(engine())); !slices.Contains(got, "TestTaken") {
 		t.Errorf("an edit in a closure without a key changed the keys of %v, want its test's among them", got)
-	}
-	if got, want := ranNames(t, c), []string{"TestNumbers", "TestNumbers/same", "TestNumbers/same#01", "TestNumbers/the_branch_was_made_before_#4557",
-		"TestTaken", "TestTaken/other", "TestTaken/same", "TestTaken/same#01", "TestTaken/same#01#01", "TestTaken/same#01#01/below"}; !slices.Equal(got, want) {
-		t.Errorf("a run of the package reports %v, want %v", got, want)
 	}
 }
 
@@ -761,10 +756,8 @@ func TestHidden(t *testing.T) {
 	})
 }
 
-func TestAHelperRegistrationIsSeenBySiblingsAndByAMethod(t *testing.T) {
-	t.Parallel()
-	c := newCheckout(t, map[string]string{
-		"subs/subs.go": `package subs
+var helperRegistrations = map[string]string{
+	"subs/subs.go": `package subs
 
 import "testing"
 
@@ -798,7 +791,7 @@ func (fixture) Check(t *testing.T) {
 	})
 }
 `,
-		"subs/subs_test.go": `package subs
+	"subs/subs_test.go": `package subs
 
 import "testing"
 
@@ -816,12 +809,17 @@ func TestMethod(t *testing.T) {
 	t.Run("sub", func(t *testing.T) {})
 }
 `,
-	})
+}
+
+var helperKeyed = []string{"TestGate", "TestGate/second", "TestGate/x", "TestMethod", "TestMethod/one", "TestMethod/sub"}
+
+func TestAHelperRegistrationIsSeenBySiblingsAndByAMethod(t *testing.T) {
+	t.Parallel()
+	c := newCheckout(t, helperRegistrations)
 	c.pkg = "./subs"
 	// The method registering a constant name gives TestMethod/one, and the one registering a name
 	// its caller decides gives none, as a loop does.
-	c.steps([]string{"TestGate", "TestGate/second", "TestGate/x",
-		"TestMethod", "TestMethod/one", "TestMethod/sub"}, []step{
+	c.steps(helperKeyed, []step{
 		{"the closure a helper registers before the code reads the test",
 			func() { c.edit("subs/subs.go", `t.Fatal("inner")`, `t.Fatal("deep")`) },
 			[]string{"TestGate", "TestGate/second", "TestGate/x"}},
@@ -832,17 +830,11 @@ func TestMethod(t *testing.T) {
 			func() { c.edit("subs/subs.go", `t.Fatal("check")`, `t.Fatal("read")`) },
 			[]string{"TestMethod", "TestMethod/one", "TestMethod/sub"}},
 	})
-	if got, want := slices.Compact(ranNames(t, c)), []string{"TestGate", "TestGate/second", "TestGate/x",
-		"TestMethod", "TestMethod/one", "TestMethod/runtime", "TestMethod/sub"}; !slices.Equal(got, want) {
-		t.Errorf("a run of the package reports %v, want %v", got, want)
-	}
 }
 
-func TestCodeThatRegistersWithoutANameIsInTheKeysOfTheNamesBesideIt(t *testing.T) {
-	t.Parallel()
-	c := newCheckout(t, map[string]string{
-		"subs/subs.go": "package subs\n\nfunc ok() bool { return true }\n",
-		"subs/subs_test.go": `package subs
+var unnamedCode = map[string]string{
+	"subs/subs.go": "package subs\n\nfunc ok() bool { return true }\n",
+	"subs/subs_test.go": `package subs
 
 import "testing"
 
@@ -902,26 +894,21 @@ func TestLoopReadsAfter(t *testing.T) {
 	t.Run("own", func(t *testing.T) {})
 }
 `,
-	})
+}
+
+var unnamedKeyed = []string{"TestFunctionValue", "TestFunctionValue/own", "TestInClosure", "TestInClosure/own",
+	"TestInterface", "TestInterface/own", "TestLoopReads", "TestLoopReads/one", "TestLoopReads/own",
+	"TestLoopReadsAfter", "TestLoopReadsAfter/a", "TestLoopReadsAfter/own",
+	"TestMethodExpression", "TestMethodExpression/own"}
+
+func TestCodeThatRegistersWithoutANameIsInTheKeysOfTheNamesBesideIt(t *testing.T) {
+	t.Parallel()
+	c := newCheckout(t, unnamedCode)
 	c.pkg = "./subs"
-	keyed := []string{"TestFunctionValue", "TestFunctionValue/own", "TestInClosure", "TestInClosure/own",
-		"TestInterface", "TestInterface/own", "TestLoopReads", "TestLoopReads/one", "TestLoopReads/own",
-		"TestLoopReadsAfter", "TestLoopReadsAfter/a", "TestLoopReadsAfter/own",
-		"TestMethodExpression", "TestMethodExpression/own"}
-	var unnamed []string
-	for _, name := range slices.Compact(ranNames(t, c)) {
-		if !slices.Contains(keyed, name) {
-			unnamed = append(unnamed, name)
-		}
-	}
-	if want := []string{"TestFunctionValue/reg", "TestInClosure/reg", "TestInterface/reg", "TestLoopReads/one#01",
-		"TestMethodExpression/reg"}; !slices.Equal(unnamed, want) {
-		t.Errorf("a run reports %v beside the names with a key, want %v", unnamed, want)
-	}
 	fails := func(word string) func() {
 		return func() { c.edit("subs/subs_test.go", `t.Log("`+word+`")`, `t.Error("`+word+`")`) }
 	}
-	c.steps(keyed, []step{
+	c.steps(unnamedKeyed, []step{
 		{"what a function value registers", fails("value"), []string{"TestFunctionValue", "TestFunctionValue/own"}},
 		{"what a method expression registers", fails("expression"), []string{"TestMethodExpression", "TestMethodExpression/own"}},
 		{"what an interface method registers", fails("interface"), []string{"TestInterface", "TestInterface/own"}},
