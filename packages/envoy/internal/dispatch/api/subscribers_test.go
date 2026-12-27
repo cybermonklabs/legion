@@ -1484,10 +1484,10 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 			return agentRequest(t, rig.handler, method, path, body, token)
 		}
 	}
-	proving := func(proven string) sender {
+	proving := func(proven string, body map[string]any) sender {
 		return func(t *testing.T, method, path string) *httptest.ResponseRecorder {
 			t.Helper()
-			return brokered.serve(caller.presenting(t, method, path, "a-token-of-"+proven, naming(proven)))
+			return brokered.serve(caller.presenting(t, method, path, "a-token-of-"+proven, body))
 		}
 	}
 	awaitSettledDocuments(t, rig.database)
@@ -1498,10 +1498,23 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		code  apicode.Code
 		words string
 	}
-	refusals := []refusal{{
-		name: "a credential that proves another session", send: proving(another), code: apicode.OAuthScopeRequired,
-		words: "a session may remove only its own subscription; removing session " + session + "'s needs the person scope",
-	}}
+	ownAlone := "a session may remove only its own subscription; removing session " + session + "'s needs the person scope"
+	refusals := []refusal{
+		{
+			name: "a credential that proves another session and names it", send: proving(another, naming(another)),
+			code: apicode.OAuthScopeRequired, words: ownAlone,
+		},
+		{
+			name: "a credential that proves another session and names nobody", send: proving(another, map[string]any{}),
+			code: apicode.OAuthScopeRequired, words: ownAlone,
+		},
+		{
+			name: "a credential that proves another session and names the session", send: proving(another, naming(session)),
+			code: apicode.ActorSessionMismatch,
+			words: "this request's credential acts for a session of its own, and its actor names another writer; " +
+				"GET /api/v1/whoami names the credential's session",
+		},
+	}
 	for _, credential := range unproven {
 		for _, named := range []string{session, another} {
 			refusals = append(refusals, refusal{
@@ -1631,7 +1644,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		}{
 			{"a personal token with the person scope that names the session", bearer(person, naming(session)), personActing(session)},
 			{"a personal token with the person scope that names no session", bearer(person, map[string]any{}), personActing("")},
-			{"a credential that proves the session", proving(session), model.Actor{
+			{"a credential that proves the session", proving(session, naming(session)), model.Actor{
 				Kind: "session", ID: session, Owner: new(brokerTestPerson), Project: new(brokerTestProject), Proven: true,
 				Act: &model.ActorAct{Session: session, SessionProven: true},
 			}},
@@ -1670,13 +1683,13 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		}
 		follow := func(t *testing.T) {
 			t.Helper()
-			if added := proving(session)(t, http.MethodPut, path); added.Code >= http.StatusBadRequest || !follows(t) {
+			if added := proving(session, naming(session))(t, http.MethodPut, path); added.Code >= http.StatusBadRequest || !follows(t) {
 				t.Fatalf("the session follows: status=%d body=%s", added.Code, added.Body.String())
 			}
 		}
 		t.Run("a follow of "+followed.name+"/a credential that proves another session", func(t *testing.T) {
 			follow(t)
-			refused := proving(another)(t, http.MethodDelete, path)
+			refused := proving(another, naming(another))(t, http.MethodDelete, path)
 			if code, _ := refusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.FollowerForbidden.Name() || !follows(t) {
 				t.Fatalf("status=%d body=%s, want 403 FOLLOWER_FORBIDDEN and the follow kept", refused.Code, refused.Body.String())
 			}

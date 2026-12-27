@@ -398,8 +398,8 @@ test("the dialog that unfollows an agent with an open request says that answers 
   });
 });
 
-// SLOW(>=2s): two people load the issue, and one of them presses.
-test("a second page open on the issue during a press shows the mark and no button without a reload", async ({
+// SLOW(>=2s): two people load the issue, one of them presses, and a report follows.
+test("a second page open on the issue during a press shows the mark and no button, and then no agent, without a reload", async ({
   browser,
 }) => {
   const seeded = await seedIssue();
@@ -419,6 +419,9 @@ test("a second page open on the issue during a press shows the mark and no butto
       await expectRequested(second, watching, 1);
       answers.letThrough();
       await expectRequested(first, pressing, 1);
+
+      await reportUnsubscribeRequest(WORKER.session_id);
+      await expectReported(watching);
       expect(loads, "the second page loaded once").toHaveLength(1);
     })
   );
