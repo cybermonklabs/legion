@@ -854,6 +854,9 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 				sockets[who] = rig.readerSocket(t, capable)
 				readers[who] = rig.watch(who, sockets[who], anEdit(heldEdit))
 			}
+			for who, frames := range readers {
+				awaitJoined(t, frames, who)
+			}
 			editLiveTree(t, rig.service, rig.artifactID, appendUnidentifiedBlocks(t, heldEdit))
 			awaitEveryReader(t, readers, heldEdit)
 
