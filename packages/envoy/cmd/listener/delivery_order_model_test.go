@@ -941,16 +941,16 @@ func (o *orderOracle) inFrameAnswer(frame int) {
 }
 
 func (o *orderOracle) ack() {
+	o.nakPending = false
 	if !o.held() {
-		if o.completed && !o.acked {
-			o.acked = true
-			if o.role == orderRoleOwed {
-				o.claim(-1)
-			}
+		first := !o.acked
+		o.acked = true
+		if first && o.completed && o.role == orderRoleOwed {
+			o.claim(-1)
 		}
 		return
 	}
-	o.acked, o.nakPending = true, false
+	o.acked = true
 	if !o.settled {
 		o.settled = true
 		o.settlements++

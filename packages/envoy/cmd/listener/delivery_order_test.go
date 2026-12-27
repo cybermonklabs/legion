@@ -693,6 +693,7 @@ type orderScope struct {
 	receiptSteps   bool
 	deliveredFrom  uint64
 	onlyEvicted    bool
+	pulled         bool
 }
 
 type orderWalk struct {
@@ -769,7 +770,7 @@ func (w *orderWalk) explore(visit func([]orderEvent)) {
 		}
 	}
 	framed := w.next == len(w.message.copies)
-	if framed && !w.removed {
+	if (framed || w.scope.pulled && w.next > 0) && !w.removed {
 		for _, removal := range []struct {
 			feature orderFeature
 			kind    orderEventKind
@@ -1392,18 +1393,23 @@ func TestTheRelayCountsEveryOrderOfTwoCopiesToAClientWithoutItsHostAsTheOracleDo
 		features: orderRemoving | orderRestartingClient | orderClosing, roles: []bool{true}}, 21_700)
 }
 
-// Three copies under separate frames must match the oracle, including forgotten notice tokens.
+// Three copies under separate frames must match the oracle, including forgotten notice tokens and a
+// copy the relay's run had pulled when a removal or a sweep dropped its message.
 func TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	scope, floor := orderScope{copies: 3, frames: 3, plain: true, firstHandling: true, extras: 1, breaks: 1, features: orderRemoving,
 		roles: []bool{true}}, 136_000
+	pulled, pulledFloor := orderScope{copies: 3, chosen: [][]orderCopy{{{frame: 0}, {frame: 1}, {frame: 2}}}, plain: true, pulled: true, extras: 2, breaks: 1,
+		features: orderSweeping | orderFailingHost, forgets: []orderEventKind{orderRestart}, roles: []bool{true}}, 44_000
 	if raceEnabled || testing.Short() {
 		scope.chosen, scope.firstHandling, floor = [][]orderCopy{
 			{{frame: 0, notice: true}, {frame: 1, notice: true}, {frame: 2, notice: true}},
 			{{frame: 0, notice: true}, {frame: 1}, {frame: 2, notice: true}},
 		}, false, 18_000
+		pulled.copies, pulled.chosen, pulled.features, pulledFloor = 2, [][]orderCopy{{{frame: 0}, {frame: 1}}}, pulled.features|orderRemoving, 4_900
 	}
 	checkOrderScope(t, scope, floor)
+	checkOrderScope(t, pulled, pulledFloor)
 }
 
 func threeCopyFailureScopes() []orderScope {

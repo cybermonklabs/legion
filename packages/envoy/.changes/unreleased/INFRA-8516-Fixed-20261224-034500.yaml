@@ -93,7 +93,10 @@ body: |-
   A read of the stream that began before a relay started on the stream made again in its place
   no longer drops that relay's messages, so their retries and done sequences stay. Once a stream is
   made again, a copy of an old message that a relay had already pulled counts as one more copy of
-  that message, so its receipt, its completion and its role receipt count once each.
+  that message, so its receipt, its completion and its role receipt count once each. A relay that
+  ends then sends the role receipt such a message still owes.
+  A copy sent because the session naked the one before counts in `nak`, and no longer also in
+  `redelivered`, when its message was removed from the stream before the relay framed it.
   A first-handling proof write that fails logs its storage error with the session and event.
   The listener's ten mode-dependent answer-order tests select their cuts at the top-level test
   and gain full plain-build Bazel routes alongside their unchanged race routes, without reducing

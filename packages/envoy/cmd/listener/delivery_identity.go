@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -38,6 +39,7 @@ type relayRecord struct {
 	move          relayMoveJudgment
 	identities    map[relayIdentityKey]*relayIdentity
 	receipting    map[relayIdentityKey]*relayIdentity
+	unacked       map[relayIdentityKey]bool
 	stream        string
 	streamRetired bool
 	done          map[string]*seqRanges
@@ -228,6 +230,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 			m.floorReadLocked(record, identity)
 		}
 	}
+	record.unacked = nil
 	captured := relayStartRecord{sessionID: record.sessionID, relayID: record.id, runID: run.id, cause: record.cause, lastSeq: start.LastSeq, move: record.move}
 	boundary := position.boundary
 	m.framesMu.Unlock()
@@ -279,6 +282,9 @@ func (m *sessionRelays) floorPassedLocked(record *relayRecord, key relayIdentity
 			m.floorReadLocked(record, identity)
 		}
 	}
+	record.dropUnackedLocked(func(dropped relayIdentityKey) bool {
+		return dropped.streamID == key.streamID && dropped.seq <= floor.ackFloor
+	})
 	record.pending = relayConsumerFloor{}
 }
 
@@ -292,8 +298,15 @@ func (m *sessionRelays) floorReadLocked(record *relayRecord, identity *relayIden
 	}
 }
 
+func (r *relayRecord) dropUnackedLocked(gone func(relayIdentityKey) bool) {
+	maps.DeleteFunc(r.unacked, func(key relayIdentityKey, _ bool) bool { return gone(key) })
+}
+
 func (m *sessionRelays) streamLeftLocked(record *relayRecord, next string) {
-	if record.streamRetired && record.stream != next {
+	if record.stream == next {
+		return
+	}
+	if record.streamRetired {
 		for key, identity := range record.identities {
 			if key.streamID == record.stream {
 				m.dropAfterReceiptCheckLocked(record, identity)
@@ -303,8 +316,16 @@ func (m *sessionRelays) streamLeftLocked(record *relayRecord, next string) {
 	record.stream, record.streamRetired = next, false
 }
 
-func (r *relayRecord) retiredLocked(identity *relayIdentity) bool {
+func (r *relayRecord) replacedLocked(identity *relayIdentity) bool {
 	return r.streamRetired && identity.key.streamID == r.stream
+}
+
+func (r *relayRecord) streamGoneLocked(streamID string) bool {
+	return r.stream != "" && (r.streamRetired || streamID != r.stream)
+}
+
+func (r *relayRecord) stillFramesLocked(streamID string) bool {
+	return streamID == r.stream && !r.owner.returned
 }
 
 func (m *sessionRelays) identityLocked(record *relayRecord, key relayIdentityKey) *relayIdentity {
@@ -329,6 +350,12 @@ func (m *sessionRelays) identityLocked(record *relayRecord, key relayIdentityKey
 func (m *sessionRelays) dropIdentityLocked(record *relayRecord, identity *relayIdentity) {
 	m.dropForgottenLocked(identity)
 	delete(record.identities, identity.key)
+	if !identity.phase.acknowledged() {
+		if record.unacked == nil {
+			record.unacked = map[relayIdentityKey]bool{}
+		}
+		record.unacked[identity.key] = identity.nakPending
+	}
 	if identity.role != relayRoleInFlight {
 		return
 	}
@@ -360,9 +387,15 @@ func (m *sessionRelays) frameRecordedLocked(frame *relayFrame, msg bus.SessionMe
 	if record == nil || record.ended {
 		return
 	}
-	identity := m.identityLocked(record, relayIdentityKey{streamID: frame.streamID, seq: frame.streamSeq})
+	key := relayIdentityKey{streamID: frame.streamID, seq: frame.streamSeq}
+	identity := m.identityLocked(record, key)
 	if identity == nil {
-		frame.whole.again, frame.folded = true, true
+		frame.folded, frame.afterNak = true, record.unacked[key]
+		if frame.afterNak {
+			record.unacked[key] = false
+		} else {
+			frame.whole.again = true
+		}
 		return
 	}
 	if identity.storedAt.IsZero() {
@@ -454,7 +487,7 @@ func (m *sessionRelays) unseenLocked() map[*relayIdentity]bool {
 }
 
 func owedNow(record *relayRecord, identity *relayIdentity, unseen map[*relayIdentity]bool) bool {
-	return !record.retiredLocked(identity) && !identity.phase.completed() && (identity.entry != 0 || identity.sends > 0 && (!identity.phase.settled() || unseen[identity]))
+	return !record.replacedLocked(identity) && !identity.phase.completed() && (identity.entry != 0 || identity.sends > 0 && (!identity.phase.settled() || unseen[identity]))
 }
 
 func (m *sessionRelays) framePublishFailed(frame *relayFrame) {
@@ -462,7 +495,21 @@ func (m *sessionRelays) framePublishFailed(frame *relayFrame) {
 	defer m.framesMu.Unlock()
 	proven := frame.whole.is(relayTokenPublished) || frame.notice != nil && frame.notice.is(relayTokenPublished)
 	m.unsentLocked(frame.whole)
-	if identity := frame.identity; frame.afterNak && !proven && identity != nil && !identity.phase.acknowledged() {
+	if frame.afterNak && !proven {
+		m.nextFollowsNakLocked(frame)
+	}
+}
+
+func (m *sessionRelays) nextFollowsNakLocked(frame *relayFrame) {
+	if frame.relay == nil {
+		return
+	}
+	key := relayIdentityKey{streamID: frame.streamID, seq: frame.streamSeq}
+	if _, dropped := frame.relay.unacked[key]; dropped {
+		frame.relay.unacked[key] = true
+		return
+	}
+	if identity := frame.identity; identity != nil && !identity.phase.acknowledged() {
 		identity.nakPending = true
 	}
 }
@@ -503,7 +550,7 @@ func (m *sessionRelays) floorReadDueLocked(record *relayRecord, streamID string)
 	if !record.floorReadAt.IsZero() && now.Sub(record.floorReadAt) < m.floorReadInterval {
 		return
 	}
-	if len(*record.done[streamID])+keptOn(record, streamID) <= m.doneRangesBound {
+	if len(*record.done[streamID])+keptOn(record, streamID)+len(record.unacked) <= m.doneRangesBound {
 		return
 	}
 	ctx, end := context.WithCancel(m.ctx)
@@ -669,13 +716,17 @@ func (m *sessionRelays) finishLocked(record *relayRecord) int {
 	open := record.open
 	m.openReceipts -= record.open
 	for _, identity := range record.identities {
-		if !record.retiredLocked(identity) && !identity.phase.settled() && (len(identity.notices) > 0 || identity.noticeEvicted) {
+		if record.streamGoneLocked(identity.key.streamID) {
+			m.dropAfterReceiptCheckLocked(record, identity)
+			continue
+		}
+		if !identity.phase.settled() && (len(identity.notices) > 0 || identity.noticeEvicted) {
 			m.refusedLocked(identity, refusalTooLarge)
 		}
 		m.dropForgottenLocked(identity)
 	}
 	delete(m.records, record)
-	record.identities, record.done, record.open = nil, nil, 0
+	record.identities, record.done, record.unacked, record.open = nil, nil, nil, 0
 	record.owner.releaseEndedLocked()
 	return open
 }

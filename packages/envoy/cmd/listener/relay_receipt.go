@@ -110,10 +110,10 @@ func roleReceiptItem(item contracts.Envelope) contracts.Envelope {
 }
 
 func (m *sessionRelays) ackFrame(frame *relayFrame) {
-	held := relayHeldMessage{record: frame.relay, identity: frame.identity}
+	held := relayHeldMessage{record: frame.relay, key: relayIdentityKey{streamID: frame.streamID, seq: frame.streamSeq}, identity: frame.identity}
 	if held.identity == nil {
 		m.framesMu.Lock()
-		held.identity = frame.relay.messageLocked(relayIdentityKey{streamID: frame.streamID, seq: frame.streamSeq})
+		held.identity = frame.relay.messageLocked(held.key)
 		m.framesMu.Unlock()
 	}
 	err := frame.acker.Ack()

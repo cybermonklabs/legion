@@ -145,7 +145,7 @@ func cellRoleReceipt(storedAt time.Time) *relayRoleReceipt {
 		item: roleReceiptItem(item), storedAt: storedAt, delivered: 1}
 }
 
-func newCellRig(t *testing.T, s cellState) *cellRig {
+func newCellRig(t testing.TB, s cellState) *cellRig {
 	t.Helper()
 	if why := s.cannotOccur(); why != "" {
 		t.Fatalf("the builder makes no state that cannot occur: %s", why)
@@ -335,6 +335,16 @@ var cellInFrameRows = []cellRow{
 	{"C·c/none C·c/sent", cellWant{next: "G", counts: cellAck}},
 	{"C·c/flight", cellWant{next: "F", counts: cellAck}},
 }
+
+var cellGoneStreamRows = []cellRow{
+	{"C·c C·o", cellWant{next: "G", claims: true}},
+	{"G/done G", cellWant{}},
+	{"*", cellWant{next: "G"}},
+}
+
+var cellGoneStreamEndRows = append([]cellRow{
+	{"S·c+r S·o S·o/refused D·c D·o A·c A·o", cellWant{next: "G", counts: orderCounts{openReceiptsTotal: 1}}},
+}, cellGoneStreamRows...)
 
 var cellFloorRows = []cellRow{
 	{"D·c D·c-r D·c/seen A·c A·c-r A·c/seen C·c/none C·c/flight C·c/sent F F·o", cellWant{next: "G"}},
@@ -581,11 +591,13 @@ var cellEvents = []cellEvent{
 		c.record.stream = "stream-other"
 		c.m.framesMu.Unlock()
 		c.retire()
-	}, rows: []cellRow{
-		{"C·c C·o", cellWant{next: "G", claims: true}},
-		{"G/done G", cellWant{}},
-		{"*", cellWant{next: "G"}},
-	}},
+	}, rows: cellGoneStreamRows},
+	{name: "E14c removal, another stream, once the run that pulled the message's has returned", apply: func(c *cellRig) {
+		c.m.framesMu.Lock()
+		c.r.run.returned = true
+		c.m.framesMu.Unlock()
+		c.retire()
+	}, rows: cellGoneStreamRows},
 	{name: "E14d a sweep read before the relay started on its stream", apply: (*cellRig).staleSweep, rows: cellNothing},
 	{name: "E15 floor read, the start floor", apply: (*cellRig).floor, rows: cellFloorRows},
 	{name: "E15 floor read, the start floor of another stream", apply: func(c *cellRig) {
@@ -609,18 +621,14 @@ var cellEvents = []cellEvent{
 		c.retire()
 		c.m.relayStarted(c.r.run, bus.SessionConsumerStart{StreamID: "stream-other", CreatedAt: c.r.created})
 		c.end()
-	}, rows: []cellRow{
-		{"S·c+r S·o S·o/refused D·c D·o A·c A·o", cellWant{next: "G", counts: orderCounts{openReceiptsTotal: 1}}},
-		{"C·c C·o", cellWant{next: "G", claims: true}},
-		{"G/done G", cellWant{}},
-		{"*", cellWant{next: "G"}},
-	}},
-	{name: "E16 relay end, after a read of another stream", apply: func(c *cellRig) { c.retire(); c.end() }, rows: []cellRow{
-		{"S·c+r S·o S·o/refused D·c D·o A·c A·o", cellWant{next: "G", counts: orderCounts{openReceiptsTotal: 1}}},
-		{"C·c C·o", cellWant{next: "G", claims: true}},
-		{"G/done G", cellWant{}},
-		{"*", cellWant{next: "G"}},
-	}},
+	}, rows: cellGoneStreamEndRows},
+	{name: "E16 relay end, the message as it stands on a stream already retired", apply: func(c *cellRig) {
+		c.m.framesMu.Lock()
+		c.record.streamRetired = true
+		c.m.framesMu.Unlock()
+		c.end()
+	}, rows: cellGoneStreamEndRows},
+	{name: "E16 relay end, after a read of another stream", apply: func(c *cellRig) { c.retire(); c.end() }, rows: cellGoneStreamEndRows},
 }
 
 func (c *cellRig) refuse(acker bus.SessionAcker) {

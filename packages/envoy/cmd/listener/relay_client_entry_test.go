@@ -544,6 +544,70 @@ func TestASweepAfterTheRelaysAcknowledgementCountsNoRemoval(t *testing.T) {
 	}
 }
 
+// A copy that a session's nak asked for, and that the relay's run had pulled when its message left
+// the record with no acknowledgement, counts in nak and not as a redelivery, whatever dropped the
+// message. A nak of such a copy asks for the next one again, and one after an acknowledgement does
+// not.
+func TestACopyPulledAfterANakCountsInNakOnceItsMessageIsDropped(t *testing.T) {
+	t.Parallel()
+	completedLate := []orderEvent{
+		frameCopy(0, 1), publishCopy(0), replyTo(0, false, bus.RelayReplyReceived), {kind: orderRestart, priorDelivered: true},
+		replyTo(0, false, bus.RelayReplyDone), frameCopy(1, 2), publishCopy(1), replyTo(1, false, bus.RelayReplyNak),
+	}
+	naked := []orderEvent{frameCopy(0, 1), publishCopy(0), replyTo(0, false, bus.RelayReplyNak)}
+	for _, row := range []struct {
+		name        string
+		before      []orderEvent
+		drop        orderEventKind
+		copies      int
+		after       []orderEvent
+		redelivered int
+	}{
+		{"completed late, swept", completedLate, orderSwept, 3, nil, 1},
+		{"naked alone, removed", naked, orderRemoved, 2, nil, 0},
+		{"naked alone, swept", naked, orderSwept, 2, nil, 0},
+		{"naked alone, swept, the next publish fails", naked, orderSwept, 3, []orderEvent{frameCopy(1, 2), {kind: orderPublishFailed, copy: 1}}, 0},
+		{"naked alone, swept, naked again", naked, orderSwept, 3, []orderEvent{frameCopy(1, 2), publishCopy(1), replyTo(1, false, bus.RelayReplyNak)}, 0},
+		{"naked alone, swept, then acknowledged", naked, orderSwept, 3, []orderEvent{frameCopy(1, 2), publishCopy(1), replyTo(1, false, bus.RelayReplyDone)}, 1},
+		{"naked alone, swept, then acknowledged by another path", naked, orderSwept, 2, []orderEvent{{kind: orderAckedOutOfBand}}, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var copies []orderCopy
+			for i := range row.copies {
+				copies = append(copies, orderCopy{frame: i})
+			}
+			last := row.copies - 1
+			s := orderSequence{message: orderMessage{age: time.Hour, copies: copies},
+				events: slices.Concat(row.before, []orderEvent{{kind: row.drop}}, row.after, []orderEvent{frameCopy(last, uint64(row.copies)), publishCopy(last)})}
+			after, err := expectedOrderCounts(s.message, s.events)
+			if err != nil {
+				t.Fatalf("the oracle refused the order: %v", err)
+			}
+			if got := after[len(after)-1].redelivered; got != row.redelivered {
+				t.Fatalf("the oracle counts %d redeliveries, want %d", got, row.redelivered)
+			}
+			if failure := checkOrder(s, 0); failure != nil {
+				t.Fatal(failure)
+			}
+		})
+	}
+	t.Run("completed late, its stream replaced", func(t *testing.T) {
+		t.Parallel()
+		r := newOrderRelay(orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 1}, {frame: 2}}})
+		defer close(r.abandoned)
+		for _, e := range completedLate {
+			r.step(e)
+		}
+		r.relays.presenceSweep("stream-replacing", 1, r.relays.presenceReadStarts())
+		r.step(frameCopy(2, 3))
+		r.step(publishCopy(2))
+		if got, want := r.counts(), (orderCounts{sent: 3, redelivered: 1, received: 1, done: 1, nak: 1, consumerNaks: 1}); got != want {
+			t.Fatalf("the relay counts %+v, want %+v", got, want)
+		}
+	})
+}
+
 // A live nak after a retryable receipt failure must make the next copy count in nak, and that
 // copy's done must retry the receipt and acknowledge the message.
 func TestACopyAfterANakFollowingAFailedReceiptCountsInNak(t *testing.T) {

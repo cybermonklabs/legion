@@ -31,6 +31,13 @@ type detachedRig struct {
 	rawSeq  uint64
 }
 
+func detachedGate(t *testing.T) (reached chan struct{}, wait, release func()) {
+	reached, resume := make(chan struct{}), make(chan struct{})
+	release = sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(release)
+	return reached, sync.OnceFunc(func() { close(reached); <-resume }), release
+}
+
 func (r *detachedRig) storeRoleMessage(t *testing.T, role string) {
 	t.Helper()
 	item, header, receipt := owedFrame(role, receiptDaemon, detachedHolder, detachedKey, true)
@@ -131,14 +138,8 @@ func TestACopyOfAMessageRemovedWhileItsReceiptIsSentIsAcknowledgedOnce(t *testin
 			t.Parallel()
 			rig := &detachedRig{delivererRig: newDelivererRig(t), private: listedCopy()}
 			rig.relays.private = rig.private
-			gate := func() (reached chan struct{}, wait, release func()) {
-				reached, resume := make(chan struct{}), make(chan struct{})
-				release = sync.OnceFunc(func() { close(resume) })
-				t.Cleanup(release)
-				return reached, sync.OnceFunc(func() { close(reached); <-resume }), release
-			}
-			judging, holdJudging, releaseJudging := gate()
-			sending, holdSending, releaseSending := gate()
+			judging, holdJudging, releaseJudging := detachedGate(t)
+			sending, holdSending, releaseSending := detachedGate(t)
 			var second atomic.Bool
 			setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{
 				relayClaimRead: func(string) error {
@@ -233,10 +234,7 @@ func TestACopyFramedAfterItsMessagesStreamWasReplacedCountsAsOneOfItsCopies(t *t
 			rig := &detachedRig{delivererRig: newDelivererRig(t)}
 			met := countOutcomes(rig.relayRig)
 			var second atomic.Bool
-			judging, judged := make(chan struct{}), make(chan struct{})
-			release := sync.OnceFunc(func() { close(judged) })
-			t.Cleanup(release)
-			hold := sync.OnceFunc(func() { close(judging); <-judged })
+			judging, hold, release := detachedGate(t)
 			setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayClaimRead: func(string) error {
 				if second.Load() {
 					hold()
@@ -304,6 +302,175 @@ func TestACopyFramedAfterItsMessagesStreamWasReplacedCountsAsOneOfItsCopies(t *t
 				t.Errorf("the relay sent %d role receipts for the message, want %d", got, receipts)
 			}
 		})
+	}
+}
+
+// A relay that ends with a message of a replaced stream settles the role receipt that message owes,
+// since no later relay is handed the message: a receipt left owed is sent, and one being sent gives
+// up a failure that can pass and acknowledges its copy, where a nak would ask for a copy that
+// cannot come.
+func TestARelaysEndSettlesTheRoleReceiptOfAReplacedStreamsMessage(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, role string
+		sending    bool
+	}{
+		{name: "left owed by a completion after the read", role: "replaced-owed"},
+		{name: "being sent", role: "replaced-sending", sending: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := &detachedRig{delivererRig: newDelivererRig(t)}
+			met := countOutcomes(rig.relayRig)
+			var second atomic.Bool
+			judging, hold, releaseJudging := detachedGate(t)
+			setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayClaimRead: func(string) error {
+				if second.Load() {
+					hold()
+				}
+				return nil
+			}})
+			publishing, published := make(chan struct{}, 8), make(chan struct{})
+			releasePublish := sync.OnceFunc(func() { close(published) })
+			t.Cleanup(releasePublish)
+			publish := rig.relays.cfg.publishDeadLetter
+			rig.relays.cfg.publishDeadLetter = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
+				publishing <- struct{}{}
+				if row.sending {
+					<-published
+					return errOrderReceiptUnstored
+				}
+				return publish(ctx, subject, item, msgID)
+			}
+			watcher := testnats.Connect(t, rig.url)
+			answers, err := watcher.SubscribeSync("$JS.ACK." + bus.Stream + ".>")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			standIn := startSessionStandIn(t, rig.url, detachedHolder, nil)
+			rig.subscribe(t, consumerRegistration(detachedHolder, "epoch-1"))
+			awaitSessionConsumerStored(t, rig.harness.client.Conn, detachedHolder)
+			rig.storeRoleMessage(t, row.role)
+			first := standIn.next(t, rig.item)
+			if !row.sending {
+				second.Store(true)
+				rig.subscribe(t, consumerRegistration(detachedHolder, "epoch-2"))
+				testwait.Receive(t, "the relay to judge a copy of its second run", judging)
+			}
+			rig.relays.presenceSweep("stream-replacing", 1, rig.relays.presenceReadStarts())
+			standIn.reply(first, bus.RelayReplyDone)
+			awaitCounts(t, met, outcomeCounts{doneOutcome: 1})
+			if row.sending {
+				testwait.Receive(t, "the role receipt's publish", publishing)
+			}
+			if out := len(publishing); out != 0 {
+				t.Fatalf("the relay sent %d role receipts before its end, want none beside the one held", out)
+			}
+			rig.relays.setOwned(false)
+			releaseJudging()
+			testwait.Eventually(t, "the relay to end", func() bool {
+				rig.relays.framesMu.Lock()
+				defer rig.relays.framesMu.Unlock()
+				return len(rig.relays.records) == 0
+			})
+			releasePublish()
+			testwait.Until(t, "the relay's receipts to end", func() (int, bool) {
+				pending := rig.relays.lines.pending()
+				return pending, pending == 0
+			})
+			if !row.sending {
+				requireReceipt(t, rig.relayRig, rig.item, rig.receipt, detachedKey, detachedHolder, row.role)
+				if sent := len(publishing); sent != 1 {
+					t.Errorf("the relay's end sent %d role receipts, want one", sent)
+				}
+				return
+			}
+			for {
+				answer, err := answers.NextMsgWithContext(testwait.Context(t))
+				if err != nil {
+					t.Fatalf("read the relay's answer to the copy whose receipt was being sent: %v", err)
+				}
+				named := *answer
+				named.Reply = answer.Subject
+				meta, err := named.Metadata()
+				if err != nil {
+					t.Fatalf("read the delivery %q names: %v", answer.Subject, err)
+				}
+				if meta.Sequence.Stream != rig.seq || string(answer.Data) == "+WPI" {
+					continue
+				}
+				if string(answer.Data) != "+ACK" {
+					t.Errorf("the relay answered the copy %q after its receipt's failed write, want +ACK", answer.Data)
+				}
+				return
+			}
+		})
+	}
+}
+
+// A run whose consumer is gone ends and leaves its relay to the session's next registration. It can
+// frame no copy, so a read of another stream clears the messages of its stream at once and leaves
+// their open receipts open.
+func TestAReadOfAnotherStreamClearsTheMessagesOfARunThatEndedAtOnce(t *testing.T) {
+	t.Parallel()
+	rig := newOutcomeRig(t)
+	rig.relays.setOwned(true)
+	const sessionID = "ses_replaced_run_ended"
+	standIn, open := rig.openReceipt(t, sessionID)
+	returnRun(t, relayEndCase{rig: rig, sessionID: sessionID, standIn: standIn, open: open})
+	if view, live := rig.relayOf(sessionID); !live || len(view.identities) == 0 || view.open != 1 {
+		t.Fatalf("the plant did not take: after its run ended the relay is live %t and holds %+v, want its messages and one open receipt", live, view)
+	}
+	rig.relays.presenceSweep("stream-replacing", 1, rig.relays.presenceReadStarts())
+	if view, live := rig.relayOf(sessionID); !live || !view.empty() || view.open != 1 {
+		t.Errorf("after a read of another stream the relay is live %t and holds %+v, want no message and the one open receipt", live, view)
+	}
+	requireCounts(t, rig.met, outcomeCounts{openReceiptsMetric: 1, openReceiptsTotalMetric: 0, awaitingReceiptMetric: 0})
+}
+
+// A run that finds its session moved away ends its relay. Where the session is back before the loop
+// looks, the loop keeps that run until a registration, and the run keeps nothing of the relay.
+func TestARunTheLoopKeepsAfterItsSessionCameBackKeepsNothingOfItsEndedRelay(t *testing.T) {
+	t.Parallel()
+	rig := newOutcomeRig(t)
+	gate := newLoopGate(t, rig.relays)
+	const sessionID = "ses_replaced_came_back"
+	var back atomic.Bool
+	looked := make(chan *relayRun, 64)
+	rig.relays.beforeApplyLock = func(applied string, _ relayEvent) {
+		if applied == sessionID && back.Load() {
+			looked <- rig.relays.relays[sessionID]
+		}
+	}
+	rig.relays.setOwned(true)
+	standIn, open := rig.openReceipt(t, sessionID)
+	run := rig.runOf(t, open)
+	stays, _ := rig.harness.sessions.Lookup(sessionID)
+	_, deadline := rig.pauseOn(t, standIn, sessionID)
+	gate.holdLoop(t, rig.relays)
+	moveElsewhere(t, rig, sessionID)
+	rig.fake.Set(deadline)
+	awaitEnded(t, run)
+	if err := rig.harness.sessions.Put(sessionID, stays); err != nil {
+		t.Fatalf("move %s back: %v", sessionID, err)
+	}
+	testwait.Eventually(t, "the listener to read that the session is back", func() bool {
+		ours, _, _ := rig.relays.wanted(sessionID)
+		return ours
+	})
+	back.Store(true)
+	gate.release()
+	if kept := testwait.Receive(t, "the loop to look at the session", looked); kept != run {
+		t.Fatalf("the loop holds run %p, want the one that ended, %p", kept, run)
+	}
+	rig.relays.framesMu.Lock()
+	record := run.relay
+	rig.relays.framesMu.Unlock()
+	if record != nil {
+		t.Errorf("the run the loop keeps still holds its ended relay %s", record.id)
 	}
 }
 

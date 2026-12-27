@@ -29,7 +29,7 @@ func (c *cellRig) sendReceipt(frame *relayFrame) {
 	}()
 }
 
-func (c *cellRig) answerReceipt(t *testing.T, result error, meanwhile func(*cellRig)) {
+func (c *cellRig) answerReceipt(t testing.TB, result error, meanwhile func(*cellRig)) {
 	t.Helper()
 	call := testwait.Receive(t, "the role receipt's publish", c.r.receiptCalls)
 	if meanwhile != nil {
@@ -75,7 +75,25 @@ func TestARoleReceiptsResultReadsItsMessageAtTheResult(t *testing.T) {
 		}}
 		retired  = receiptDrop{"a read of another stream", (*cellRig).retire}
 		withheld = receiptDrop{"a copy the relay withholds", func(c *cellRig) { c.refuse(orderAcker{relay: c.r}) }}
-		absent   = receiptDrop{"an absent CI copy", func(c *cellRig) { c.ackAbsentCopy(orderAcker{relay: c.r}) }}
+		replaced = receiptDrop{"the relay's end, its stream replaced before it finished", func(c *cellRig) {
+			c.m.framesMu.Lock()
+			c.record.streamRetired = true
+			c.m.framesMu.Unlock()
+			c.end()
+		}}
+		left = receiptDrop{"the relay's end, on another stream since before it finished", func(c *cellRig) {
+			c.m.framesMu.Lock()
+			c.record.stream = "stream-other"
+			c.m.framesMu.Unlock()
+			c.end()
+		}}
+		foldedLate = receiptDrop{"the relay's end, then a folded copy's Ack()", func(c *cellRig) {
+			folded := c.framed()
+			c.m.framePublished(folded, true)
+			c.end()
+			c.m.ackFrame(folded)
+		}}
+		absent = receiptDrop{"an absent CI copy", func(c *cellRig) { c.ackAbsentCopy(orderAcker{relay: c.r}) }}
 	)
 	type resultRow struct {
 		column     string
@@ -113,8 +131,9 @@ func TestARoleReceiptsResultReadsItsMessageAtTheResult(t *testing.T) {
 		{"F", []receiptDrop{floor, removal, retired, end}, orderCounts{}, 0, false},
 		{"G", []receiptDrop{floor.then(acked), removal.then(acked), end.then(acked)}, orderCounts{}, 0, false},
 		{"G", []receiptDrop{removal.then(queued), retired.then(queued)}, orderCounts{sent: 1, redelivered: 1, acks: 1}, 0, false},
+		{"G", []receiptDrop{floor.then(foldedLate), removal.then(foldedLate)}, orderCounts{sent: 1, redelivered: 1, acks: 1}, 0, false},
 		{"G", []receiptDrop{removal.then(withheld), removal.then(absent)}, orderCounts{acks: 1}, 0, false},
-		{"G", []receiptDrop{floor, removal, retired, floor.then(end), removal.then(end)}, orderCounts{}, 1, false},
+		{"G", []receiptDrop{floor, removal, retired, floor.then(end), removal.then(end), replaced, left}, orderCounts{}, 1, false},
 		{"G", []receiptDrop{end}, orderCounts{}, 1, true},
 	} {
 		for _, drop := range group.drops {
@@ -196,19 +215,10 @@ func (a cellHeldAcker) Ack() error {
 	return a.SessionAcker.Ack()
 }
 
-func (c *cellRig) answerReceiptInBubble(result error, meanwhile func(*cellRig)) {
-	call := <-c.r.receiptCalls
-	if meanwhile != nil {
-		meanwhile(c)
-	}
-	call.result <- result
-	synctest.Wait()
-}
-
-func inBubble(t *testing.T, run func(*testing.T, *cellRig)) {
+func inBubble(t *testing.T, run func(testing.TB, *cellRig)) {
 	t.Helper()
 	orderWaitDone()
-	synctest.Test(t, func(t *testing.T) {
+	testwait.Bubble(t, func(t testing.TB) {
 		c := newCellRig(t, cellState{phase: cellC, receipt: relayReceiptClosed, role: relayRoleInFlight})
 		c.r.wait = nil
 		run(t, c)
@@ -250,7 +260,7 @@ func TestALateAcknowledgementSendsTheReceiptAFailedWriteLeftOwed(t *testing.T) {
 		} {
 			t.Run(fmt.Sprintf("%s, then %v", end.name, row.result), func(t *testing.T) {
 				t.Parallel()
-				inBubble(t, func(t *testing.T, c *cellRig) {
+				inBubble(t, func(t testing.TB, c *cellRig) {
 					before := cellCounted(c.r.counts())
 					acker := cellHeldAcker{orderAcker{relay: c.r}, make(chan struct{}), make(chan struct{})}
 					if row.result == errCellAck {
@@ -273,7 +283,7 @@ func TestALateAcknowledgementSendsTheReceiptAFailedWriteLeftOwed(t *testing.T) {
 						}
 					}
 					waits("the first receipt's publish out")
-					c.answerReceiptInBubble(errOrderReceiptUnstored, end.during)
+					c.answerReceipt(t, errOrderReceiptUnstored, end.during)
 					waits("an Ack() before its transition")
 					if naks := c.r.naks.Load(); naks != 1 {
 						t.Fatalf("the first copy was naked %d times after its receipt's failed write, want once", naks)
@@ -284,7 +294,7 @@ func TestALateAcknowledgementSendsTheReceiptAFailedWriteLeftOwed(t *testing.T) {
 					release()
 					if row.result != errCellAck {
 						waits("the receipt sent again still out")
-						c.answerReceiptInBubble(row.result, nil)
+						c.answerReceipt(t, row.result, nil)
 					}
 					synctest.Wait()
 					if !stopped.Load() {
@@ -307,7 +317,7 @@ func TestALateAcknowledgementSendsTheReceiptAFailedWriteLeftOwed(t *testing.T) {
 
 func TestAStopWithNoAcknowledgementOutWaitsForTheReceiptBeingSent(t *testing.T) {
 	t.Parallel()
-	inBubble(t, func(t *testing.T, c *cellRig) {
+	inBubble(t, func(t testing.TB, c *cellRig) {
 		before := cellCounted(c.r.counts())
 		c.sendReceipt(c.claimingFrame(orderAcker{relay: c.r}, 1))
 		stopped := c.stop()
@@ -315,7 +325,8 @@ func TestAStopWithNoAcknowledgementOutWaitsForTheReceiptBeingSent(t *testing.T) 
 		if stopped.Load() {
 			t.Fatal("the listener's stop returned with the receipt's publish out")
 		}
-		c.answerReceiptInBubble(nil, (*cellRig).end)
+		c.answerReceipt(t, nil, (*cellRig).end)
+		synctest.Wait()
 		if got, want := cellDelta(before, cellCounted(c.r.counts())), (orderCounts{acks: 1, roleReceipts: 1}); !stopped.Load() || got != want {
 			t.Errorf("the listener's stop returned %t with counts %+v, want true with %+v", stopped.Load(), got, want)
 		}

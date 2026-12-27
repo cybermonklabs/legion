@@ -293,18 +293,27 @@ func (m *sessionRelays) boundAcknowledgedLocked(record *relayRecord) {
 
 type relayHeldMessage struct {
 	record   *relayRecord
+	key      relayIdentityKey
 	identity *relayIdentity
 }
 
 func (m *sessionRelays) messageHeld(run *relayRun, streamID string, seq uint64) relayHeldMessage {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	return relayHeldMessage{record: run.relay, identity: run.relay.messageLocked(relayIdentityKey{streamID: streamID, seq: seq})}
+	key := relayIdentityKey{streamID: streamID, seq: seq}
+	return relayHeldMessage{record: run.relay, key: key, identity: run.relay.messageLocked(key)}
 }
 
 func (m *sessionRelays) acknowledged(held relayHeldMessage) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
+	m.heldAcknowledgedLocked(held)
+}
+
+func (m *sessionRelays) heldAcknowledgedLocked(held relayHeldMessage) {
+	if held.record != nil {
+		delete(held.record.unacked, held.key)
+	}
 	m.acknowledgedLocked(held.record, held.identity)
 }
 
@@ -441,7 +450,5 @@ func (m *sessionRelays) refuse(run *relayRun, streamID string, msg bus.SessionMe
 		return
 	}
 	m.acknowledgedLocked(record, identity)
-	if held.identity != identity {
-		m.acknowledgedLocked(held.record, held.identity)
-	}
+	m.heldAcknowledgedLocked(held)
 }
