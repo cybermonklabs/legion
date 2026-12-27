@@ -2496,13 +2496,16 @@ The live row must preserve the session's identity, projects and scope, and the r
 return `not_active`.
 A second compiled broker, with the project-access check on, answers three people: one with a future
 not-held deadline, one held, and one whose deadline passed.
-The released verifier must keep its own behaviour for each: it verifies all three, it reports the
-held caller as held, and its own `Lapsed` judges only the passed deadline as lapsed, so no reader
-of that release takes it as a fresh admission.
+The released verifier verifies the future-deadline and held callers and reports the held caller as held.
+For the passed deadline, it must either verify with its own `Lapsed` judging the caller lapsed or refuse with `standing_lapsed`.
+Neither outcome admits a fresh caller.
 The test logs the candidate binary's VCS revision and modified flag, and the client's version and commit.
 
 The second test starts the released broker on another isolated database and captures four of its
 actual scalar answers: live, inactive (a revoked token), held, and a future not-held deadline.
+It uses `projectaccesstest.NewReleasedServer` for every release, so both `/api/v1/projects/{key}/membership` and the old `/api/v1/access/projects/{key}` read the same mutable rows and people through one authenticated fixture handler.
+The first test uses the strict `NewServer` fixture, which refuses the old route.
+Both starts wait for the released broker's listening and token-exchange lines, then poll an authenticated inactive-token read at a one-second pace (retrying `503 ISSUER_UNAVAILABLE`) so the broker has read its issuer's keys before registration and before the six-second future-hold window starts.
 It logs, for each, whether `valid_for` is present, and holds the released verifier to its own
 producer's live, held and deadline answers.
 A release that omits validity does not thereby satisfy a strict reader.

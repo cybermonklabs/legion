@@ -1350,7 +1350,7 @@ go_test_part(
         "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
     },
     services = [
-        "clickhouse_migrated",
+        "clickhouse_migrated_in_memory",
         "nats_event_store",
     ],
     shared_inner = True,
