@@ -1,6 +1,6 @@
 kind: Fixed
 body: >-
-  Dispatch holds an outside task until the current grant’s confirmed workers have recorded their ends or an authorized operator verifies the stop. Artifact responses conceal private author and approval names from readers outside those projects.
+  Dispatch holds an outside task until the current grant's confirmed workers and their task processes end. If the daemon does not return, an authorized person can verify and release an exact launch even if its worker never registered. For such a launch, use the binding in Close's stop_proof_launches in the ended list of the verified Open request. Artifact responses conceal private author and approval names from readers outside those projects.
 time: 2026-12-26T23:37:23Z
 custom:
   Issue: INFRA-3570

@@ -20,6 +20,12 @@
       },
       "type": "array"
     },
+    "stop_proof_launches": {
+      "items": {
+        "$ref": "#/components/schemas/LaunchEnd"
+      },
+      "type": "array"
+    },
     "task": {
       "type": "string"
     },

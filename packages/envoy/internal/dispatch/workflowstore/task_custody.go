@@ -46,7 +46,7 @@ type TaskAuthority struct {
 type storedTaskDefinition struct {
 	PlanTask
 	TaskAuthority
-	CustodyPrevious *string         `json:"custody_previous,omitempty"`
+	CustodyPrevious *string          `json:"custody_previous,omitempty"`
 	LaunchRoleTypes map[int64]string `json:"launch_role_types,omitempty"`
 }
 
@@ -68,6 +68,7 @@ type TaskRelease struct {
 	ClosedAt          *time.Time  `json:"closed_at,omitempty"`
 	Launches          []LaunchEnd `json:"launches" nullable:"false"`
 	RetiredWithoutEnd []LaunchEnd `json:"retired_without_end,omitempty" nullable:"false"`
+	StopProofLaunches []LaunchEnd `json:"stop_proof_launches,omitempty" nullable:"false"`
 }
 
 type LaunchEnd struct {
@@ -489,6 +490,38 @@ func (w *TaskWorkflow) CloseTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot,
 	return result, true, w.custodyChanged(ctx, tx, slot)
 }
 
+// TaskStopProofLaunches names the launches for which a person must provide an exact binding.
+func (w *TaskWorkflow) TaskStopProofLaunches(slot *TaskSlot, closed TaskRelease) []LaunchEnd {
+	var result []LaunchEnd
+	for _, end := range closed.Launches {
+		if launch := w.unregisteredOutsideStopLaunch(end); launch != nil && launch.bindingID != "" {
+			end.BindingID = launch.bindingID
+			result = append(result, end)
+		}
+	}
+	for _, end := range w.retiredOutsideLaunchesWithoutEnd(slot, true) {
+		if launch := w.unregisteredOutsideStopLaunch(end); launch != nil && launch.bindingID != "" {
+			end.BindingID = launch.bindingID
+			result = append(result, end)
+		}
+	}
+	return result
+}
+
+func (w *TaskWorkflow) unregisteredOutsideStopLaunch(end LaunchEnd) *AttemptLaunch {
+	a := w.Attempt(end.Attempt)
+	if a == nil || a.TeamIssue == "" || a.TeamIssue == w.Issue {
+		return nil
+	}
+	for i := range a.Launches {
+		launch := &a.Launches[i]
+		if launch.Number == end.Number && launch.Session == "" && launch.EndedAt == nil && launch.EndResult == "" {
+			return launch
+		}
+	}
+	return nil
+}
+
 func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, releaseID string, ended []LaunchEnd, personAttested bool) (TaskRelease, bool, error) {
 	result := TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, Launches: []LaunchEnd{}}
 	if slot.Cancelled || slot.ReleaseID != releaseID {
@@ -497,41 +530,43 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	if slot.ClosedAt == nil {
 		return result, false, nil
 	}
-	if len(w.retiredOutsideLaunchesWithoutEnd(slot, personAttested)) != 0 {
+	retired := w.retiredOutsideLaunchesWithoutEnd(slot, personAttested)
+	if !personAttested && len(retired) != 0 {
 		return result, false, fmt.Errorf("%w: a retired outside launch needs an exact recorded end", ErrTaskStale)
 	}
 	actual, recorded := w.taskLaunchEnds(slot.Key)
-	if ended == nil || len(actual) != len(ended) {
-		return result, false, fmt.Errorf("%w: the end proof must name each confirmed launch of the closed task", ErrTaskStale)
+	if ended == nil || len(actual)+len(retired) != len(ended) {
+		return result, false, fmt.Errorf("%w: the end proof must name each launch that requires an end", ErrTaskStale)
 	}
 	for _, end := range actual {
 		if personAttested {
-			attempt := w.Attempt(end.Attempt)
-			if attempt == nil || attempt.TeamIssue != "" && attempt.TeamIssue != w.Issue &&
-				!slices.ContainsFunc(attempt.Launches, func(launch AttemptLaunch) bool {
-					return launch.Number == end.Number && (launch.Session != "" || launch.EndedAt != nil)
-				}) {
-				return result, false, fmt.Errorf("%w: a confirmed launch without a registered session needs an exact recorded end", ErrTaskStale)
-			}
-		} else {
-			attempt := w.Attempt(end.Attempt)
-			if attempt == nil {
-				return result, false, ErrTaskStale
-			}
-			launch, err := ReadTaskLaunchExecution(ctx, tx, w.Issue, end.Attempt, end.Number)
-			if err != nil {
+			if err := w.acceptPersonTaskStop(ctx, tx, end, ended, false); err != nil {
 				return result, false, err
 			}
-			if attempt.TeamIssue != "" && attempt.TeamIssue != w.Issue && launch.EndedAt == nil {
-				return result, false, fmt.Errorf("%w: a confirmed outside launch needs an exact recorded end", ErrTaskStale)
-			}
-			if launch.BindingID != "" && launch.EndedAt != nil && slices.Contains(ended, end) {
-				continue
-			}
-			end.BindingID = launch.BindingID
+			continue
 		}
-		if !personAttested && end.BindingID == "" || !slices.Contains(ended, end) {
+		attempt := w.Attempt(end.Attempt)
+		if attempt == nil {
+			return result, false, ErrTaskStale
+		}
+		launch, err := ReadTaskLaunchExecution(ctx, tx, w.Issue, end.Attempt, end.Number)
+		if err != nil {
+			return result, false, err
+		}
+		if attempt.TeamIssue != "" && attempt.TeamIssue != w.Issue && launch.EndedAt == nil {
+			return result, false, fmt.Errorf("%w: a confirmed outside launch needs an exact recorded end", ErrTaskStale)
+		}
+		if launch.BindingID != "" && launch.EndedAt != nil && slices.Contains(ended, end) {
+			continue
+		}
+		end.BindingID = launch.BindingID
+		if end.BindingID == "" || !slices.Contains(ended, end) {
 			return result, false, fmt.Errorf("%w: a confirmed launch is missing from the end proof", ErrTaskStale)
+		}
+	}
+	for _, end := range retired {
+		if err := w.acceptPersonTaskStop(ctx, tx, end, ended, true); err != nil {
+			return result, false, err
 		}
 	}
 	if _, err := tx.Exec(ctx, `update workflow_run_launches l set retired = true
@@ -562,6 +597,29 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	}
 	result.Launches = recorded
 	return result, true, w.custodyChanged(ctx, tx, slot)
+}
+
+func (w *TaskWorkflow) acceptPersonTaskStop(ctx context.Context, tx pgx.Tx, end LaunchEnd, ended []LaunchEnd, requireBinding bool) error {
+	if w.Attempt(end.Attempt) == nil {
+		return ErrTaskStale
+	}
+	if launch := w.unregisteredOutsideStopLaunch(end); launch != nil {
+		end.BindingID = launch.bindingID
+		requireBinding = true
+	}
+	if !slices.Contains(ended, end) || requireBinding && end.BindingID == "" {
+		return fmt.Errorf("%w: verified stop must name the exact launch and binding for a sessionless outside launch", ErrTaskStale)
+	}
+	if requireBinding {
+		tag, err := tx.Exec(ctx, `update workflow_run_launches set ended_at = clock_timestamp()
+			where issue_key = $1 and run_id = $2 and launch = $3 and binding_id = $4::uuid and ended_at is null`,
+			w.Issue, end.Attempt, end.Number, end.BindingID)
+		if err == nil && tag.RowsAffected() != 1 {
+			return ErrTaskStale
+		}
+		return err
+	}
+	return nil
 }
 
 func (w *TaskWorkflow) custodyChanged(ctx context.Context, tx pgx.Tx, slot *TaskSlot) error {

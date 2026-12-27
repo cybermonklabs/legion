@@ -72,6 +72,8 @@ type AttemptLaunch struct {
 	EndedAt           *time.Time        `json:"ended_at" required:"true"`
 	RoleType          string            `json:"role_type,omitempty"`
 	ReviewBase        string            `json:"-"`
+	BindingID         string            `json:"binding_id,omitempty"`
+	bindingID         string
 }
 
 type TaskAttempt struct {
@@ -336,6 +338,19 @@ func (w *TaskWorkflow) FilterTaskTeamIdentity(visible func(string) bool) {
 	}
 }
 
+func (w *TaskWorkflow) ExposeOutsideLaunchBindings(ownsProject func(string) bool) {
+	for i := range w.Attempts {
+		attempt := &w.Attempts[i]
+		if attempt.TeamProject == "" || attempt.TeamIssue == "" || attempt.TeamIssue == w.Issue || !ownsProject(attempt.TeamProject) {
+			continue
+		}
+		for j := range attempt.Launches {
+			launch := &attempt.Launches[j]
+			launch.BindingID = launch.bindingID
+		}
+	}
+}
+
 func (w *TaskWorkflow) Slot(key string) *TaskSlot {
 	if key == PlanningTaskKey {
 		return w.PlanCustody
@@ -556,12 +571,13 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 	issue := w.Issue
 	if err := readTaskRows(ctx, q, issue, `
 		select run_id::text, launch, session, retired, agent_key, placement,
-		       coalesce(end_result, ''), coalesce(readiness_revision, 0), execution_model, ended_at, coalesce(review_base, '')
+		       coalesce(end_result, ''), coalesce(readiness_revision, 0), execution_model, ended_at,
+		       coalesce(review_base, ''), coalesce(binding_id::text, '')
 		from workflow_run_launches where issue_key = $1 order by run_id, launch`, func(row pgx.Rows) error {
 		var id string
 		var launch AttemptLaunch
 		if err := row.Scan(&id, &launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement,
-			&launch.EndResult, &launch.ReadinessRevision, &launch.ExecutionModel, &launch.EndedAt, &launch.ReviewBase); err != nil {
+			&launch.EndResult, &launch.ReadinessRevision, &launch.ExecutionModel, &launch.EndedAt, &launch.ReviewBase, &launch.bindingID); err != nil {
 			return err
 		}
 		if a := w.Attempt(id); a != nil {

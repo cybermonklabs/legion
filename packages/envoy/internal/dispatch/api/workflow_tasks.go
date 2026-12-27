@@ -63,6 +63,7 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		})
 		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
 	}
+	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.provesProjectDaemon)
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots()
 	WriteJSON(w, http.StatusOK, answer)
 }
@@ -387,7 +388,11 @@ func (s *server) closeTask(w http.ResponseWriter, r *http.Request) {
 		if slot.Attempt != attempt {
 			return nil, false, workflowstore.ErrTaskStale
 		}
-		return workflow.CloseTask(ctx, tx, slot, release)
+		closed, changed, err := workflow.CloseTask(ctx, tx, slot, release)
+		if err == nil && closed.ClosedAt != nil && writer.credential.IsPerson() {
+			closed.StopProofLaunches = workflow.TaskStopProofLaunches(slot, closed)
+		}
+		return closed, changed, err
 	})
 }
 

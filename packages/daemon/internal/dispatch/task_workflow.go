@@ -280,6 +280,8 @@ type WorkflowLaunch struct {
 	Agent     string            `json:"agent_key,omitempty"`
 	Placement *report.Placement `json:"placement,omitempty"`
 	EndedAt   *time.Time        `json:"ended_at,omitempty"`
+	BindingID string            `json:"binding_id,omitempty"`
+	EndResult string            `json:"result,omitempty"`
 }
 
 type WorkflowFailureRound struct {

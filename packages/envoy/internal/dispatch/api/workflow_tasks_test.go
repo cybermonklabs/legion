@@ -669,6 +669,80 @@ func TestManualTaskOpenRequiresExactEndForAnUnregisteredLaunch(t *testing.T) {
 		"/runs/"+next+"/launches/1?task=work", worker, nil), http.StatusOK)
 }
 
+func TestPersonReopensExactPreparedOutsideLaunchWithoutItsDaemon(t *testing.T) {
+	rig, taker, team, take := manualOutsideTask(t)
+	attempt := take()
+	binding := uuid.NewString()
+	launch := "/runs/" + attempt + "/launches/1"
+	prepared := map[string]any{"team_run": team, "binding_id": binding, "readiness_revision": rig.launchRevision(t, attempt)}
+	wantStatus(t, "prepare before any worker registers", rig.call(t, http.MethodPut, launch, taker.daemon, prepared), http.StatusOK)
+	person := tourPerson("alice")
+	for _, reader := range []struct {
+		name   string
+		caller tourCaller
+		want   string
+	}{{"executing daemon", taker.daemon, binding}, {"source daemon", rig.daemon, ""}, {"person", person, ""}} {
+		show := decodeBody[issueWorkflowSnapshot](t, wantStatus(t, "read the prepared launch",
+			rig.call(t, http.MethodGet, "/workflow", reader.caller, nil), http.StatusOK))
+		shown := slices.IndexFunc(show.TaskWorkflow.Attempts, func(a workflowstore.TaskAttempt) bool { return a.ID == attempt })
+		if shown < 0 || len(show.TaskWorkflow.Attempts[shown].Launches) != 1 ||
+			show.TaskWorkflow.Attempts[shown].Launches[0].BindingID != reader.want {
+			t.Fatalf("workflow read has incorrect launch binding scope for the %s", reader.name)
+		}
+	}
+	closed := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "the person closes the prepared launch",
+		rig.call(t, http.MethodPost, "/tasks/work/release/close", person, map[string]any{"team_run": team, "attempt": attempt}), http.StatusOK))
+	if closed.ClosedAt == nil || len(closed.Launches) != 1 || closed.Launches[0].Attempt != attempt {
+		t.Fatalf("Close did not identify the exact launch: %+v", closed)
+	}
+	if !slices.Equal(closed.StopProofLaunches, []workflowstore.LaunchEnd{{Attempt: attempt, Number: 1, BindingID: binding}}) {
+		t.Fatalf("the authorized Close omitted the binding to verify: %+v", closed.StopProofLaunches)
+	}
+	openPath := "/tasks/work/release/open"
+	ends := []workflowstore.LaunchEnd{{Attempt: attempt, Number: 1, BindingID: uuid.NewString()}}
+	open := map[string]any{"team_run": team, "release_id": closed.ReleaseID, "ended": ends, "verified_team_stop": true}
+	wantStatus(t, "independent stop must provide the exact binding", rig.call(t, http.MethodPost, openPath, person, open), http.StatusConflict)
+	ends[0] = closed.StopProofLaunches[0]
+	wantStatus(t, "a daemon cannot impersonate the person who verified the stop",
+		rig.call(t, http.MethodPost, openPath, taker.daemon, open), http.StatusConflict)
+	withoutAttestation := withFields(open, map[string]any{"verified_team_stop": false})
+	wantStatus(t, "an exact binding alone is not stop evidence", rig.call(t, http.MethodPost, openPath, person, withoutAttestation), http.StatusConflict)
+	held := taskSlotIn(t, *readDependencyWorkflow(t, rig).TaskWorkflow, "work")
+	if held.Attempt != attempt || held.ClosedAt == nil || held.ReleaseID != closed.ReleaseID {
+		t.Fatalf("refusing inexact proof changed the stopped grant: %+v", held)
+	}
+	// The authorized person obtained the scope's exact identity independently.
+	// The old daemon sends no execution end or other write after this point.
+	wantStatus(t, "the authorized person reopens the stopped launch with exact proof",
+		rig.call(t, http.MethodPost, openPath, person, open), http.StatusOK)
+	snapshot := readDependencyWorkflow(t, rig)
+	predecessor := slices.IndexFunc(snapshot.TaskWorkflow.Attempts, func(a workflowstore.TaskAttempt) bool { return a.ID == attempt })
+	if predecessor < 0 || len(snapshot.TaskWorkflow.Attempts[predecessor].Launches) != 1 {
+		t.Fatal("Open lost the prepared launch")
+	}
+	stopped := snapshot.TaskWorkflow.Attempts[predecessor].Launches[0]
+	if stopped.EndedAt == nil || stopped.EndedAt.Before(*closed.ClosedAt) || !stopped.Retired {
+		t.Fatalf("the person did not durably end and retire the exact launch: %+v", stopped)
+	}
+	wantStatus(t, "replay the verified release",
+		rig.call(t, http.MethodPost, openPath, person, open), http.StatusOK)
+	takeRequest := outsideTaskTakeBody(taker.issue.Key, team, rig.revision(t, "work"), "acme/source", "implementer")
+	newGrant := func() string {
+		return decodeBody[taskTakeResult](t, wantStatus(t, "take the newly open task",
+			rig.call(t, http.MethodPost, "/tasks/work/take", taker.daemon, takeRequest), http.StatusOK)).Attempt
+	}
+	next := newGrant()
+	if next == attempt || newGrant() != next {
+		t.Fatalf("release did not permit exactly one fresh grant: previous %s, next %s", attempt, next)
+	}
+	wantStatus(t, "late confirmation cannot restart the stopped launch",
+		rig.call(t, http.MethodPut, launch, taker.daemon, prepared), http.StatusConflict)
+	snapshot = readDependencyWorkflow(t, rig)
+	if got := taskSlotIn(t, *snapshot.TaskWorkflow, "work").Attempt; got != next {
+		t.Fatalf("late confirmation changed the holder to %s, want %s", got, next)
+	}
+}
+
 func TestRegisteredTaskLaunchCannotBePreparedAgainWithoutItsSession(t *testing.T) {
 	rig, taker, team, take := manualOutsideTask(t)
 	attempt := take()

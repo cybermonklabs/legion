@@ -1160,30 +1160,51 @@ func (w *workflowRuntime) settleOutsideTaskPredecessors(ctx context.Context, sna
 	if err != nil {
 		return err
 	}
+	local := make(map[claim.TaskLaunch]store.SavedTaskLaunch, len(launches))
 	for _, launch := range launches {
-		prior, isPredecessor := predecessors[launch.Attempt]
-		if !isPredecessor || launch.ExecutionEndedAt != nil || outsideTaskNeverStarted(launch) {
-			continue
+		if _, held := predecessors[launch.Attempt]; held {
+			local[launch.TaskLaunch] = launch
 		}
-		issue, bound := launch.Claim.Issue()
-		if !bound || issue != prior.TeamIssue || launch.TeamRun != prior.TeamRun ||
-			!slices.ContainsFunc(prior.Launches, func(l dispatch.WorkflowLaunch) bool {
-				return l.Number == launch.Launch && l.Retired && l.Session == launch.Session
-			}) {
-			return fmt.Errorf("outside replacement of %s task %s lacks retired launch %s/%d", snapshot.Issue, current.TaskKey, launch.Attempt, launch.Launch)
+	}
+	for _, prior := range predecessors {
+		for _, remote := range prior.Launches {
+			key := claim.TaskLaunch{Issue: snapshot.Issue, Task: current.TaskKey, Attempt: prior.ID, Launch: remote.Number}
+			launch, found := local[key]
+			if found && remote.BindingID != "" && launch.BindingID != remote.BindingID {
+				return fmt.Errorf("outside replacement of %s task %s has a different binding for launch %s/%d", key.Issue, key.Task, key.Attempt, key.Launch)
+			}
+			if remote.EndedAt != nil || remote.EndResult != "" || found && launch.ExecutionEndedAt != nil {
+				delete(local, key)
+				continue
+			}
+			teamIssue, scoped := launch.Claim.Issue()
+			if !found || !remote.Retired || !scoped || teamIssue != prior.TeamIssue || launch.TeamRun != prior.TeamRun ||
+				launch.Session != remote.Session && (launch.Session != "" || remote.BindingID == "") {
+				return fmt.Errorf("outside replacement of %s task %s lacks exact retired launch %s/%d", key.Issue, key.Task, key.Attempt, key.Launch)
+			}
+			if outsideTaskNeverStarted(launch) && remote.Session == "" {
+				err = w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
+			} else if launch.ProcessLocator == nil || launch.ProcessGeneration == 0 {
+				return fmt.Errorf("outside replacement of %s task %s has no exact process for %s/%d", key.Issue, key.Task, key.Attempt, key.Launch)
+			} else {
+				err = w.endObservedTaskLaunch(ctx, launch, w.clockNow())
+			}
+			if err != nil {
+				return err
+			}
+			ended, err := w.bootStore.ReadTaskLaunch(ctx, key, launch.TeamRun)
+			if err != nil {
+				return err
+			}
+			if ended.BindingID != launch.BindingID || ended.ExecutionEndedAt == nil {
+				return fmt.Errorf("outside replacement of %s task %s lacks an exact scope end for %s/%d", key.Issue, key.Task, key.Attempt, key.Launch)
+			}
+			delete(local, key)
 		}
-		if launch.ProcessLocator == nil || launch.ProcessGeneration == 0 {
-			return fmt.Errorf("outside replacement of %s task %s has no exact process for %s/%d", snapshot.Issue, current.TaskKey, launch.Attempt, launch.Launch)
-		}
-		if err := w.endObservedTaskLaunch(ctx, launch, w.clockNow()); err != nil {
-			return err
-		}
-		ended, err := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
-		if err != nil {
-			return err
-		}
-		if ended.BindingID != launch.BindingID || ended.ExecutionEndedAt == nil {
-			return fmt.Errorf("outside replacement of %s task %s lacks an exact scope end for %s/%d", snapshot.Issue, current.TaskKey, launch.Attempt, launch.Launch)
+	}
+	for _, launch := range local {
+		if launch.ExecutionEndedAt == nil && !outsideTaskNeverStarted(launch) {
+			return fmt.Errorf("outside replacement of %s task %s lacks a retirement record for %s/%d", snapshot.Issue, current.TaskKey, launch.Attempt, launch.Launch)
 		}
 	}
 	return nil

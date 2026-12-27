@@ -8,6 +8,9 @@
     "current": {
       "type": "boolean"
     },
+    "custody_previous": {
+      "type": "string"
+    },
     "decision": {
       "type": "string"
     },

@@ -39,7 +39,7 @@ func TestOutsideTaskTransferKeepsLaunchAndRelease(t *testing.T) {
 }
 
 func TestOutsideRepairWaitsForPredecessorOnAnotherClaim(t *testing.T) {
-	for _, kind := range []string{"repair", "released", "old producer"} {
+	for _, kind := range []string{"repair", "released", "old producer", "missing local launch", "session save interrupted"} {
 		t.Run(kind, func(t *testing.T) { checkOutsideReplacementPredecessor(t, kind) })
 	}
 }
@@ -107,12 +107,27 @@ func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 		t.Fatalf("the predecessor must have a bookkeeping end without scope proof: %+v, %v", initial, err)
 	}
 	first.Current, first.Launches = false, []dispatch.WorkflowLaunch{{Number: 1, Retired: true}}
+	switch kind {
+	case "missing local launch":
+		if _, err := st.Pool().Exec(ctx, `delete from task_agent_launches where issue=$1 and attempt=$2`,
+			source.Issue, first.ID); err != nil {
+			t.Fatal(err)
+		}
+	case "session save interrupted":
+		raw, err := json.Marshal(map[string]string{"session": "session-confirmed-before-crash", "binding_id": initial.BindingID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &first.Launches[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
 	next := first
 	next.ID, next.Previous, next.Current, next.Launches = repair, first.ID, true, nil
 	// Decode a workflow snapshot from the producer at this boundary. An empty
 	// value means that a verified Open ended custody; omission is not proof.
 	switch kind {
-	case "repair":
+	case "repair", "missing local launch", "session save interrupted":
 		raw, err := json.Marshal(map[string]string{"custody_previous": first.ID})
 		if err != nil {
 			t.Fatal(err)
@@ -129,6 +144,26 @@ func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 	source.Attempts = []dispatch.WorkflowAttempt{first, next}
 	slot.Attempt = repair
 	source.Tasks[0] = slot
+	if kind == "missing local launch" {
+		for range 2 {
+			if err := work.runSelectedTask(ctx, client, source, slot, next); err == nil {
+				t.Fatal("the Dispatch launch without a local row did not hold the replacement")
+			}
+			if spawned := rig.rt.CallsOf("Spawn"); len(spawned) != 1 || stopCalls != 0 {
+				t.Fatalf("a missing locator authorized stop or spawn: %d starts, %d stops", len(spawned), stopCalls)
+			}
+		}
+		now := time.Now().UTC()
+		first.Launches[0].EndedAt = &now
+		source.Attempts[0] = first
+		if err := work.runSelectedTask(ctx, client, source, slot, next); err != nil {
+			t.Fatal(err)
+		}
+		if spawned := rig.rt.CallsOf("Spawn"); len(spawned) != 2 || stopCalls != 0 {
+			t.Fatalf("exact Dispatch end did not permit one replacement: %d starts, %d stops", len(spawned), stopCalls)
+		}
+		return
+	}
 	if kind != "released" {
 		err := work.runSelectedTask(ctx, client, source, slot, next)
 		if spawned := rig.rt.CallsOf("Spawn"); len(spawned) != 1 {
