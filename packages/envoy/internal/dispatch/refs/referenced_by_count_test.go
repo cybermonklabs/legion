@@ -77,7 +77,8 @@ func TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHo
 		referencedByCountSeed{"every arm", armsFixture.database, armsFixture.issue, nil},
 		referencedByCountSeed{"rows a node read decides", countFixture.database, countFixture.issue, nil})
 	t.Run("the count seed's sources that resolve to no node", func(t *testing.T) {
-		who := recordedReader(t, countFixture.database.Pool, privateReader)
+		who := privateReader
+		who.Viewer = model.ServerViewer
 		rows, err := readEdgeRows(ctx, countFixture.database.Pool, who, Query{Direction: "in", Kind: "issue", ID: countFixture.issue})
 		if err != nil {
 			t.Fatalf("read the statement's rows: %v", err)

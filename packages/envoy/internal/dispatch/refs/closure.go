@@ -328,10 +328,10 @@ func ownBlock(kindExpr, idExpr string) string {
 		tables, _ := item.tables()
 		arms = append(arms, `when '`+item.BlockKind()+`' then exists (
 				select 1 from `+tables.blocks+` b
-				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.`+tables.item+` offset 0) x
-				where b.node_id = `+idExpr+` and `+itemBlockCurrent+` and x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
+				cross join lateral (select x.issue_key from `+tables.items+` x where x.id = b.`+tables.item+` offset 0) x
+				where b.node_id = `+idExpr+` and `+itemBlockCurrent+` and x.issue_key = $1
 				offset 0
-			) and `+unhiddenKind(item.BlockKind(), idExpr, closureSeen))
+			) and `+itemBlockVisibleByID(item, idExpr, closureSeen))
 	}
 	return `case ` + kindExpr + `
 			` + strings.Join(arms, `

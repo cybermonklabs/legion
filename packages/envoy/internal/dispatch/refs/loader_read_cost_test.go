@@ -165,7 +165,8 @@ func TestEachLoaderReadsTheStoresUnusualRowsAndEachDocumentOncePerList(t *testin
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedLoaderReads(t, ctx, database.Pool)
-	bob, alice := model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "alice"}
+	bob := recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: "bob"})
+	alice := recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: "alice"})
 	for _, list := range readCostLists(t, ctx, database.Pool) {
 		recorder := &statementRecorder{Queryer: database.Pool}
 		nodes := map[[2]string]resolvedNode{}

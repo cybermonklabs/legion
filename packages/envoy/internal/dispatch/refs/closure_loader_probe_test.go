@@ -60,7 +60,7 @@ func TestEachLoaderOfTheReadReadsTheStoresRowOfANodeOnce(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedReferencesShape(t, database.Pool, "SHAPE-1", 1, linkedShape)
-	who := model.Actor{Kind: "user", ID: "bob"}
+	who := recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: "bob"})
 	args := closureArgs("SHAPE-1", who)
 	ids := map[string][]string{}
 	seen := map[[2]string]bool{}
