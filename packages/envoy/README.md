@@ -91,14 +91,13 @@ go test -timeout 20m ./...
 go test -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
-go run ./cmd/dispatch-modules lint
+golangci-lint run --config checks/subject-order/depguard.yml ./internal/dispatch/...
 bash scripts/code-rules-vet.sh
 ```
 
 Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
-`go run ./cmd/dispatch-modules lint` checks the separate module-order rules.
-It fills a temporary configuration from the module notes and `cmd/dispatch-modules/baseline.txt`, then runs the pinned golangci-lint release.
-Pass `--exact` after changing inputs that can affect the output of `write`.
+`checks/subject-order/depguard.yml` holds the order of Dispatch's subjects, which golangci-lint's depguard checks.
+CI runs it as `//packages/envoy/checks/subject-order:subject_order_test`, with golangci-lint at the version `.github/ci-tools.yaml` pins.
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the

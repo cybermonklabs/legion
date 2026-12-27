@@ -166,7 +166,7 @@ go -C packages/envoy test ./...                              # Envoy, Dispatch's
 go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
-go -C packages/envoy run ./cmd/dispatch-modules lint        # check the Dispatch module boundaries
+bazel test //packages/envoy/checks/subject-order:subject_order_test  # check the order of Dispatch's subjects (depguard)
 (cd packages/daemon && go build ./cmd/legion && go build ./cmd/legiond)  # then ./legion <command> --help
 bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
