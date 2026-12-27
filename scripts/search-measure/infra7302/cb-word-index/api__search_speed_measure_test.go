@@ -467,15 +467,15 @@ func speedUntimed(t *testing.T, texts []string) []string {
 	return texts[:count]
 }
 
-// speedGraphs is the graph of embeddings that main's statement can walk for each of its three kinds,
+// speedWalkedGraphs is the graph of embeddings that main's statement can walk for each of its three kinds,
 // with the kind of the windows it holds.
-var speedGraphs = map[string]struct{ index, window string }{
+var speedWalkedGraphs = map[string]struct{ index, window string }{
 	"issue":   {"embeddings_cosine_issue", "issue"},
 	"ask":     {"embeddings_cosine_ask_part", "ask_part"},
 	"message": {"embeddings_cosine_message_block", "message_block"},
 }
 
-// speedWalks is how often each kind's graph (speedGraphs) was scanned.
+// speedWalks is how often each kind's graph (speedWalkedGraphs) was scanned.
 type speedWalks map[string]int64
 
 // speedScans reads the scans of one arm's requests, which are sent one at a time. conn reads the
@@ -512,7 +512,7 @@ func (s speedScans) walked(t *testing.T, send func()) speedWalks {
 	send()
 	s.settle(t)
 	after, walks := speedIndexScans(t, s.conn), speedWalks{}
-	for kind, graph := range speedGraphs {
+	for kind, graph := range speedWalkedGraphs {
 		walks[kind] = after[graph.index] - before[graph.index]
 	}
 	return walks
@@ -523,7 +523,7 @@ func (s speedScans) walked(t *testing.T, send func()) speedWalks {
 func (s speedScans) sees(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	for kind, graph := range speedGraphs {
+	for kind, graph := range speedWalkedGraphs {
 		walks := s.walked(t, func() {
 			if err := pgx.BeginFunc(ctx, s.rerun, func(tx pgx.Tx) error {
 				var vector, id string
