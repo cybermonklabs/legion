@@ -192,9 +192,9 @@ describe("listProjectDocuments against a server that does not declare reference=
   test.each([
     [400, "INVALID_QUERY", "reference"],
     [400, "QUERY_KEY_UNKNOWN", "issue"],
-    [400, "QUERY_KEY_UNKNOWN", undefined],
-    [404, "PROJECT_NOT_FOUND", undefined],
-    [500, "INTERNAL", undefined],
+    [400, "QUERY_KEY_UNKNOWN", null],
+    [404, "PROJECT_NOT_FOUND", null],
+    [500, "INTERNAL", null],
   ])("passes on a %i %s that names key %s", async (status, code, key) => {
     held = documents(3);
     answerList = () => Response.json({ code, error: "refused", key }, { status });
@@ -263,6 +263,20 @@ describe("listProjectDocuments of a list that changes while it is read", () => {
     };
     expect(idsOf(await client().listProjectDocuments("DSP"))).toEqual(
       idsOf(documents(202).slice(1))
+    );
+  });
+
+  test("reads the matches again on a server that declares reference=", async () => {
+    refusesReference = () => false;
+    const shared = documents(203).map((file) => ({ ...file, name: "shared.bin" }));
+    held = shared.slice(0, 202);
+    beforeList = (list) => {
+      if (list !== 2) return;
+      remove("id-1", "id-2");
+      held.push(...shared.slice(202));
+    };
+    expect(await client().listProjectDocuments("DSP", { reference: "shared.bin" })).toEqual(
+      shared.slice(2)
     );
   });
 

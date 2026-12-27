@@ -54,7 +54,8 @@ let held: StoredArtifact[] = [];
 const uploads: Array<{ readonly name: string; readonly precondition: unknown }> = [];
 let stateDir = "";
 let projectOwner = false;
-let olderListPage: ((offset: number) => void) | undefined;
+let declaresReference = true;
+let beforeListPage: (offset: number) => void;
 const requests: string[] = [];
 
 const versionOf = (artifact: StoredArtifact, version: StoredVersion) => ({
@@ -206,20 +207,18 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
   if (request.method === "GET" && pathname === "/api/v2/projects/DSP/artifacts") {
     const reference = url.searchParams.get("reference");
     const offset = Number(url.searchParams.get("offset"));
-    if (olderListPage !== undefined) {
-      if (reference !== null) {
-        return Response.json(
-          {
-            code: "QUERY_KEY_UNKNOWN",
-            error: 'this route does not declare the query key "reference"; it declares issue',
-            key: "reference",
-            declared: ["issue"],
-          },
-          { status: 400 }
-        );
-      }
-      olderListPage(offset);
+    if (reference !== null && !declaresReference) {
+      return Response.json(
+        {
+          code: "QUERY_KEY_UNKNOWN",
+          error: 'this route does not declare the query key "reference"; it declares issue',
+          key: "reference",
+          declared: ["issue"],
+        },
+        { status: 400 }
+      );
     }
+    beforeListPage(offset);
     const matches = held.filter(
       (artifact) =>
         reference === null ||
@@ -321,7 +320,8 @@ const stubDispatch = keyedLayer(answerDispatch, {
 beforeEach(() => {
   statesTokens = true;
   projectOwner = false;
-  olderListPage = undefined;
+  declaresReference = true;
+  beforeListPage = () => {};
   requests.length = 0;
   held = [
     {
@@ -479,7 +479,7 @@ describe("dispatch artifact under a name the owner holds", () => {
     ]);
   });
 
-  describe("a project upload against a server that does not declare reference=", () => {
+  describe("a project upload whose name check reads a list that changes", () => {
     const firstAfterPageOne = "held-201.md";
     const upload = () =>
       run(["artifact", "--project", "DSP", "--name", firstAfterPageOne, "--content", "# Mine\n"]);
@@ -498,29 +498,41 @@ describe("dispatch artifact under a name the owner holds", () => {
     test.each([
       ["later documents move up past the name's holder", 210, 3],
       ["the next page is empty", 201, 2],
-    ])("refuses a held name when %s", async (_change, documents, leaving) => {
-      held.length = documents;
-      let left = false;
-      olderListPage = (offset) => {
-        if (offset === 0 || left) return;
-        left = true;
-        held.splice(0, leaving);
-      };
-      const refused = await upload();
-      expect(refused.code, refused.stdout).toBe(2);
-      expect(refused.stdout).toContain(`project DSP already holds ${firstAfterPageOne}`);
-      expect(uploads).toEqual([]);
-    });
+    ])(
+      "refuses a held name on a server without reference= when %s",
+      async (_change, documents, leaving) => {
+        declaresReference = false;
+        held.length = documents;
+        let left = false;
+        beforeListPage = (offset) => {
+          if (offset === 0 || left) return;
+          left = true;
+          held.splice(0, leaving);
+        };
+        const refused = await upload();
+        expect(refused.code, refused.stdout).toBe(2);
+        expect(refused.stdout).toContain(`project DSP already holds ${firstAfterPageOne}`);
+        expect(uploads).toEqual([]);
+      }
+    );
 
-    test("sends no upload when the list never stands still", async () => {
-      olderListPage = (offset) => {
-        if (offset > 0) held.shift();
-      };
-      const failed = await upload();
-      expect(failed.code).not.toBe(0);
-      expect(failed.stdout).toContain("documents changed during each of 3 readings");
-      expect(uploads).toEqual([]);
-    });
+    test.each([
+      ["declares", true],
+      ["does not declare", false],
+    ])(
+      "sends no upload when the list of a server that %s reference= never stands still",
+      async (_server, declares) => {
+        declaresReference = declares;
+        held = held.map((artifact) => ({ ...artifact, name: firstAfterPageOne }));
+        beforeListPage = (offset) => {
+          if (offset > 0) held.shift();
+        };
+        const failed = await upload();
+        expect(failed.code).not.toBe(0);
+        expect(failed.stdout).toContain("documents changed during each of 3 readings");
+        expect(uploads).toEqual([]);
+      }
+    );
   });
 
   test.each([false, true])("a new project name uploads with force=%s", async (force) => {
