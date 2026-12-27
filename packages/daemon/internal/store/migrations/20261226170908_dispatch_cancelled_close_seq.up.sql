@@ -1,1 +1,14 @@
+-- 20261226170908_dispatch_cancelled_close_seq.up.sql — the Dispatch close that cancelled an issue.
+--
+-- dispatch_issues.cancelled_close_seq holds the Dispatch sequence of the close that cancelled the
+-- issue, so admission and the blocker reads tell a cancelled close from a delivered one. The column
+-- defaults to 0, which reads as no cancelled close, so no row is rewritten, and every row a daemon
+-- of the release before writes, naming its columns of dispatch_issues in each write, reads 0 too.
+--
+-- The way back, the paragraph below, run with the daemon stopped, drops the column and deletes this
+-- migration's version row, so a roll forward runs this file again. Each statement runs again with
+-- no error. The release before reads every close as an ordinary one.
+--
+-- alter table if exists dispatch_issues drop column if exists cancelled_close_seq;
+-- delete from schema_version where version = 20261226170908;
 alter table dispatch_issues add column cancelled_close_seq bigint not null default 0;
