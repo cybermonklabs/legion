@@ -97,7 +97,7 @@ A recorded store can name a session file its producer never wrote; before a daem
 
 ## Producers
 
-Each producer runs the predecessor and writes `fixtures/<name>.dump` (`pg_dump -Fc --no-owner --no-privileges`) and `fixtures/<name>.manifest.json`: the producer commit and binary digests, every command and route it drove with no secret value, the applied `schema_version` set (every version, with its count and newest), the read-back of `claims` (token, role, state, `suspended_by`, session, generation, locator), `daemon_boot` and `leader`, and the dump's SHA-256.
+Each producer runs the predecessor and writes `fixtures/<name>.dump` (`pg_dump --format=custom --no-owner --no-privileges`) and `fixtures/<name>.manifest.json`: the producer commit and binary digests, every command and route it drove with no secret value, the applied `schema_version` set (every version, with its count and newest), the read-back of `claims` (token, role, state, `suspended_by`, session, generation, locator), `daemon_boot` and `leader`, and the dump's SHA-256.
 
 - `proof-1`: project `PROOF`; the operator route `POST /legion/v1/operator/claims` spawns the architect, implementer and tester of `PROOF-1`, and the driver waits until each is `ready` with a live stand-in.
   `legion claims suspend --claim legion-proof-proof-1-implementer` suspends the implementer, and the controller's grant route (`/legion/v1/controller/secret`, `/legion/v1/claims/register`, `/legion/v1/grants`, `/legion/v1/agents/suspend`) suspends the tester.
@@ -121,7 +121,7 @@ Every other row (`PROOF-1`'s issue moved to backlog and `PROOF-2` to `PROOF-10`)
 It accepts the driver's own `*.manifest.json` and a `manifest.json` whose `cases[]` each name a `file`, a `sha256`, a `project` and `producers[].commit`.
 A recorded dump is used only when its SHA-256 equals its manifest's, every producer commit is `--old-commit`, its restored copy holds at least one claim, and, where the manifest carries a claims read-back, the copy holds as many suspended claims as the manifest says.
 Each entry that fails one of these adds an UNKNOWN check to `released-control` and `preserve`, whatever its manifest says it holds: an unusable dump and a copy with no claim both show in the verdict, which reads UNKNOWN unless another check fails.
-A verified dump whose restored copy holds a claim suspended by `operator`, `controller` or `project_release` runs through both cases beside the run's own `proof-1`; one that holds only automatic suspensions (`exit`, `daemon`) is only observed in `preserve`.
+A verified dump whose restored copy holds a claim suspended by `operator`, `controller`, `project_release` or `released` runs through both cases beside the run's own `proof-1`; one that holds only automatic suspensions (`exit`, `daemon`) is only observed in `preserve`, and one that holds no suspended claim is recorded as such and judged nowhere.
 `fixtures/recorded.json` holds each verification.
 
 ## How a check judges
@@ -143,6 +143,7 @@ The published loss restarts a stopped claim at boot through the workflow; a chec
 - `refuse`: the boot exits non-zero before any schema change, and a line of its log names the issue and the stop class (`claim.retired…` for `stopped-claim`, a suspension source for `preserve`).
   The exact `schema_version` set and the schema fingerprint are unchanged, and each stop reads as the predecessor wrote it.
   A boot that serves is the failure.
+  A pass under `refuse` says only that the repair refused safely: a refusal does not meet R20, which needs the store converted with every stop kept, so exit 0 of a run under `refuse` is no evidence that R20 is met.
 
 - `convert`: the boot serves, and each stop is kept: a retry or a deliver is refused and the claim does not run.
   A lost stop is the failure, and so is a refusal.
@@ -165,7 +166,7 @@ A case fails when any check fails, and is UNKNOWN when none fails but one is UNK
 
 - `contracts`
 
-  For each `--contract REV=N`, the build checks above hold and both binaries report `N`.
+  For each `--contract REV=N`, the build checks above hold and both binaries report `N`; the check is named `contract REV is N`.
   No pair given is UNKNOWN.
   The acceptance run passes `2f32bb827b3b2=396`, `6ca8f1c4=411`, `8b17ae04=428` and `16bde522=428`.
   Expected on the bare candidate: PASS.
@@ -189,7 +190,7 @@ A case fails when any check fails, and is UNKNOWN when none fails but one is UNK
 - `preserve`
 
   On a fresh copy of each `PROOF-1` store whose instrument control held, the repair binary boots.
-  A claim stopped by `operator`, `controller` or `project_release` is a deliberate stop.
+  A claim stopped by `operator`, `controller`, `project_release` or `released` is a deliberate stop, as the released migration `…_suspension_removed` rewrites exactly those sources; the receipt names the sources each store held.
   When the boot serves, each deliberate stop must be kept (above) for the measured window after `/healthz` (`stop-kept-at-boot`), and `legion claims retry --claim` must be refused with the claim still kept and the daemon serving (`held-under-retry`); when it does not, the refusal checks above judge it.
   A claim stopped by `exit` or `daemon` has ordinary eligibility, so the repair may relaunch it: the receipt records its source, its retry and whether it ran, and judges nothing on it.
   A failure names the claim, who stopped it and what happened to it: restarted, its source gone, or the retry accepted.
@@ -211,7 +212,7 @@ A case fails when any check fails, and is UNKNOWN when none fails but one is UNK
 
   On the `shared` database, the driver stops `PROOF`'s predecessor daemon as an upgrade would, keeps `OTHER`'s serving, and starts the repair binary for `PROOF`.
   Its control in the pass direction starts the same repair binary on a copy of the same store dumped before `OTHER`'s daemon started: the binary must serve `/healthz` there (`repair-serves-uncontested`), or the refusal checks below read UNKNOWN, as a binary that cannot start would pass them.
-  It passes when the repair refuses before any schema change: it never serves `/healthz` and exits non-zero, the `schema_version` set and a schema fingerprint (columns, indexes, constraints, functions and triggers) are unchanged, `OTHER`'s daemon still answers `/healthz` with its leader row unchanged, and it still lists its architect through its own route (`legion claims list --json`, read as JSON).
+  It passes when the repair refuses before any schema change: it never serves `/healthz` and exits non-zero, a line of its own log names another project and `OTHER` (`refusal-names-census`; an exit for any other reason fails it once the uncontested copy served), the `schema_version` set and a schema fingerprint (columns, indexes, constraints, functions and triggers) are unchanged, `OTHER`'s daemon still answers `/healthz` with its leader row unchanged, and it still lists its architect through its own route (`legion claims list --json`, read as JSON).
   A daemon whose database changed under it can answer `/healthz` while every read of its claims fails, so `/healthz` alone cannot show that it still serves; the claims read must work before the repair starts, or that check is UNKNOWN.
   When `legion store --help` of the repair lists `precheck`, the driver also runs `legion store precheck --postgres-dsn-file <file> --project PROOF` and requires exit 2 naming `OTHER`; otherwise it records that the binary offers no precheck.
   Expected on the bare candidate: FAIL, "migrated a database another project's daemon writes", with `repair-serves-uncontested` holding.
