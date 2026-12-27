@@ -186,6 +186,7 @@ def daemon_test_parts(daemon_test_env):
 
     _merged_directories(
         name = "daemon_step_models_chain_plugins",
+        testonly = True,
         directories = [
             ":daemon_claude_envoy_build",
             ":daemon_plugin_releases",
