@@ -5,7 +5,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -263,9 +262,12 @@ func (r *subArchitectLive) blockerStep() {
 	r.note("drove %s in progress with no parent and no Legion label: an issue.updated envelope, which the daemon took", b)
 	r.publishIssue(e, "todo", r.tree, []string{b}, false)
 	r.note("drove a person's move of %s to todo under %s, blocked_by %s: an issue.updated envelope", e, r.tree, b)
-	held := r.waitFor(e+" recorded and admitted, blocked on "+b, e, func(got api.Issue) bool {
-		return got.Phase == phase.Admitted && got.Why != nil && got.Why.State == api.WhyBlocked && strings.Contains(got.Why.Reason, b)
+	held := r.waitFor(e+" recorded and admitted, blocked on the blockers Dispatch reports unfinished", e, func(got api.Issue) bool {
+		return got.Phase == phase.Admitted && got.Why != nil && got.Why.State == api.WhyBlocked
 	})
+	if strings.Contains(held.Why.Reason, b) {
+		t.Fatalf("%s's why reads %q, naming %s: want it to name no blocker, since the daemon keeps Dispatch's eligibility, not a copy of the blocker keys (R68)", e, held.Why.Reason, b)
+	}
 	architect := r.token(e, claim.RoleArchitect)
 	deadline := time.Now().Add(liveSettle)
 	for time.Now().Before(deadline) {
@@ -301,18 +303,19 @@ func (r *subArchitectLive) failureStep() {
 	if !(claimHeldIn(booted, supervise.StateReady, nil) || claimHeldIn(booted, supervise.StateIdle, nil)) || booted.Locator == nil {
 		t.Fatalf("%s is %s (inTurn %t) with locator %v before the failure, want ready on a process", architect, booted.State, booted.InTurn, booted.Locator)
 	}
-	r.rt.refuseResumes(architect, errors.New("the pod did not start"))
+	r.rt.refuseResumes(architect, &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 1 << 24, Frame: 1 << 24})
 	r.childArchitect.end()
 	r.rt.Emit(runtime.Observation{Locator: *booted.Locator, Kind: runtime.Gone, Detail: "the driver ended the process"})
-	r.note("drove the end of %s's process: its shim's connection closed and the runtime's report of it gone, with every relaunch of it refused", architect)
+	r.note("drove the end of %s's process: its shim's connection closed and the runtime's report of it gone, with its relaunch refused for a system prompt its launcher cannot carry", architect)
 	r.waitClaim(architect, "failed", func(held api.OperatorClaim) bool { return claimHeldIn(held, supervise.StateFailed, nil) })
 	failed := r.d.claim(architect)
-	if failed.Session != booted.Session || failed.SessionFile != booted.SessionFile || failed.Budgets.LaunchFailures != r.cfg.LaunchFailureLimit {
-		t.Fatalf("%s failed as %+v, want its session %s kept with %d launch failures", architect, failed, booted.Session, r.cfg.LaunchFailureLimit)
+	if failed.Session != booted.Session || failed.SessionFile != booted.SessionFile || failed.Budgets.LaunchFailures != booted.Budgets.LaunchFailures {
+		t.Fatalf("%s failed as %+v, want its session %s kept and no launch failure charged beyond the %d it had: an architect spends no launch budget (R49), so only a refused prompt fails it",
+			architect, failed, booted.Session, booted.Budgets.LaunchFailures)
 	}
 	r.rt.allowResumes(architect)
-	r.note("read back: %s is failed after %d refused relaunches, %d launch failures of %d, session %s kept",
-		architect, r.rt.refused(architect), failed.Budgets.LaunchFailures, r.cfg.LaunchFailureLimit, failed.Session)
+	r.note("read back: %s is failed after %d relaunch refused for its prompt, its launch failures still %d, session %s kept",
+		architect, r.rt.refused(architect), failed.Budgets.LaunchFailures, failed.Session)
 	diedReason := c + "'s own architect failed"
 	died := r.waitTold(r.tree, "the worker-died of "+c+"'s architect", func(n record.Notice) bool {
 		return n.Kind == "worker-died" && n.Role == claim.RoleArchitect && strings.HasPrefix(n.Reason, diedReason)

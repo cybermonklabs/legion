@@ -282,8 +282,8 @@ func (r *parentWaitsCloseLive) assertClosedTodoReading(seq int64) {
 
 func (r *parentWaitsCloseLive) assertTodoHolds(what string, recorded, observed int64) {
 	r.t.Helper()
-	if work := r.parentWork(); work.phase != phase.AwaitingChildren || work.slot != -1 {
-		r.t.Fatalf("%s: %+v", what, work)
+	if work := r.parentWork(); work.phase != phase.AwaitingChildren || work.slot < 0 {
+		r.t.Fatalf("%s, keeping the parent's slot (R58): %+v", what, work)
 	}
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.LastDispatchSeq != recorded ||

@@ -1420,9 +1420,17 @@ func (r *retroLive) heldChild(parent string) string {
 	blocker, key := r.newKey(), r.newKey()
 	r.waitProcessedAny(r.publishIssue(userActor, blocker, "in_progress", "", nil, false))
 	r.waitProcessedAny(r.publishIssue(userActor, key, "todo", parent, []string{blocker}, false))
-	r.waitIssue(key+" at admitted, blocked on "+blocker, key, func(i api.Issue) bool {
-		return i.Phase == phase.Admitted && i.Why != nil && i.Why.State == api.WhyBlocked && strings.Contains(i.Why.Reason, blocker)
+	var reason string
+	r.waitIssue(key+" at admitted, blocked on the blockers Dispatch reports unfinished", key, func(i api.Issue) bool {
+		if i.Phase != phase.Admitted || i.Why == nil || i.Why.State != api.WhyBlocked {
+			return false
+		}
+		reason = i.Why.Reason
+		return true
 	})
+	if strings.Contains(reason, blocker) {
+		r.fail("%s's why reads %q, naming %s: want it to name no blocker, since the daemon keeps Dispatch's eligibility, not a copy of the blocker keys (R68)", key, reason, blocker)
+	}
 	return key
 }
 
