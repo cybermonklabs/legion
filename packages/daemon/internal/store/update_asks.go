@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,7 +15,7 @@ func (s *Store) QueuedUpdateAsks(ctx context.Context, issue, round string) (Queu
 	queued := QueuedAsks{}
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select coalesce(payload->>'claim',
-				'legion-' || lower(split_part(issue, '-', 1)) || '-' || lower(issue) || '-' || (payload->>'role'))
+				'legion-' || lower(split_part(issue, '-', 1)) || '-' || lower(issue) || '-' || (payload->>'role')), created_at
 			from outbox where issue = $1 and kind = 'update_ask' and payload->>'round' = $2`, issue, round)
 		if err != nil {
 			return err
@@ -22,10 +23,13 @@ func (s *Store) QueuedUpdateAsks(ctx context.Context, issue, round string) (Queu
 		defer rows.Close()
 		for rows.Next() {
 			var token claim.Token
-			if err := rows.Scan(&token); err != nil {
+			var written time.Time
+			if err := rows.Scan(&token, &written); err != nil {
 				return err
 			}
-			queued[token] = true
+			if written.After(queued[token]) {
+				queued[token] = written
+			}
 		}
 		return rows.Err()
 	})
@@ -35,6 +39,9 @@ func (s *Store) QueuedUpdateAsks(ctx context.Context, issue, round string) (Queu
 	return queued, nil
 }
 
-type QueuedAsks map[claim.Token]bool
+type QueuedAsks map[claim.Token]time.Time
 
-func (q QueuedAsks) Of(c supervise.Claim) bool { return q[c.Token] }
+func (q QueuedAsks) Of(c supervise.Claim) bool {
+	written, queued := q[c.Token]
+	return queued && !c.RoundOpenedAfter(written)
+}

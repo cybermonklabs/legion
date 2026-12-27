@@ -136,7 +136,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.log.Info("supervise: the claims of this issue run in two pods; their update round waits for the replacement in flight",
 			"issue", issue)
 		if open := openPodRound(group); open != "" {
-			s.askOpenRound(ctx, issue, s.noticeGroup(group), open, clock)
+			s.askOpenRound(ctx, issue, group, s.noticeGroup(group), open, clock)
 		}
 		return nil
 	case walkOwnsPodlessRound:
@@ -168,7 +168,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			if drift.reading == podUnread && ctx.Err() == nil && lateRoundUntold(group, open, clock) {
 				s.tellUnreadPod(ctx, issue, told, open, pod, s.roundTerms(group, open), clock)
 			}
-			s.askOpenRound(ctx, issue, told, open, clock)
+			s.askOpenRound(ctx, issue, group, told, open, clock)
 		}
 		return nil
 	}
@@ -210,13 +210,13 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	if open != "" {
 		terms, repository := s.roundTerms(group, open), roundRepository(group, open)
 		if replace, decided := s.completePodUpdate(ctx, issue, group, live, open, pod, terms, clock); decided {
-			s.askOpenRound(ctx, issue, told, open, clock)
+			s.askOpenRound(ctx, issue, group, told, open, clock)
 			return replace
 		}
-		s.openPodUpdate(ctx, issue, told, pod, terms, repository, clock)
+		s.openPodUpdate(ctx, issue, group, told, pod, terms, repository, clock)
 		return nil
 	}
-	switch step := s.openPodUpdateUnderLimits(ctx, sweep, issue, told, pod, terms, drift.repository, clock); {
+	switch step := s.openPodUpdateUnderLimits(ctx, sweep, issue, group, told, pod, terms, drift.repository, clock); {
 	case step.pauseHeld:
 		s.log.Info("supervise: the project is paused; no update round opens over this drifted issue's pod until the resume",
 			"issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
@@ -1696,7 +1696,11 @@ func (s *supervision) roundGroup(group []supervise.Claim) (read []supervise.Clai
 	for _, c := range group {
 		viewed, busy := c, false
 		if m, ok := s.supervisor.Machine(c.Token); ok {
-			viewed = m.View().Claim
+			view := m.View()
+			viewed = view.Claim
+			if view.AskUnmarked {
+				viewed.UpdateTaskedAt = viewed.UpdateOpenedAt
+			}
 			if viewed.Generation == c.Generation {
 				viewed.ActivityAt, viewed.ActivityBackground = c.ActivityAt, c.ActivityBackground
 				viewed.ActivityBackgroundSince, viewed.ActivityKinds = c.ActivityBackgroundSince, c.ActivityKinds
@@ -1707,6 +1711,9 @@ func (s *supervision) roundGroup(group []supervise.Claim) (read []supervise.Clai
 				viewed.ActivityNextReminderAt = time.Time{}
 			}
 			busy = m.Deciding() != nil
+		} else if answered(c, c.UpdateRound) && !c.AskReached() {
+			// askRound asks only a claim this daemon supervises, so this answer counts with no ask.
+			viewed.UpdateTaskedAt = c.UpdateSignalledAt
 		}
 		if busy {
 			deciding = append(deciding, len(read))
@@ -1931,13 +1938,13 @@ type podOpeningStep struct {
 }
 
 func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUpdateSweep, issue string,
-	told []supervise.Claim, pod, reasons string, repository ghrepo.Repository, clock roundClock) podOpeningStep {
+	stored, told []supervise.Claim, pod, reasons string, repository ghrepo.Repository, clock roundClock) podOpeningStep {
 	if clock.held() {
 		return podOpeningStep{pauseHeld: true}
 	}
 	round := supervise.PodRound(pod)
 	if inFlight, again := sweep.reposts(issue, round); again {
-		s.openPodUpdate(ctx, issue, told, pod, inFlight.reasons, repository, clock)
+		s.openPodUpdate(ctx, issue, stored, told, pod, inFlight.reasons, repository, clock)
 		return podOpeningStep{reasons: inFlight.reasons}
 	}
 	if limit, set, held := sweep.holds(issue); held {
@@ -1949,7 +1956,8 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 		}
 		delete(s.podOpeningHolds, issue)
 	}
-	opened := s.openPodUpdate(ctx, issue, told, pod, reasons, repository, clock)
+	s.forgetEndedRound(issue, round)
+	opened := s.openPodUpdate(ctx, issue, stored, told, pod, reasons, repository, clock)
 	if opened {
 		delete(s.podOpeningHolds, issue)
 		s.recordPodUpdateOpening(sweep, issue, round, reasons, clock.now)
@@ -1980,12 +1988,12 @@ func (s *supervision) podUpdateCacheWait(ctx context.Context, issue string, repo
 	return cacheHold{wait: caches.IssueRepositoryCacheWait(issue, repo)}
 }
 
-func (s *supervision) openPodUpdate(ctx context.Context, issue string, group []supervise.Claim, pod, reasons string,
+func (s *supervision) openPodUpdate(ctx context.Context, issue string, stored, group []supervise.Claim, pod, reasons string,
 	repository ghrepo.Repository, clock roundClock) bool {
 	round := supervise.PodRound(pod)
 	posted := postedClaims(group, round)
 	reached := len(noticeClaims(group, round)) > 0
-	s.askRound(ctx, issue, group, round, pod, clock)
+	s.askRound(ctx, issue, stored, group, round, pod, clock)
 	for _, c := range posted {
 		s.supervisor.post(c.Token, supervise.PodUpdateOpen{Claim: c.Token, Round: round, Reasons: reasons, Repository: repository})
 	}
@@ -2115,10 +2123,10 @@ func (s *supervision) markUpdateTold(ctx context.Context, group []supervise.Clai
 	}
 }
 
-func (s *supervision) askRound(ctx context.Context, issue string, group []supervise.Claim, round, pod string, clock roundClock) {
+func (s *supervision) askRound(ctx context.Context, issue string, stored, group []supervise.Claim, round, pod string, clock roundClock) {
 	var asking []supervise.Claim
 	for _, c := range unaskedClaims(group, round, clock) {
-		if !supervise.SaidReady(c.State) {
+		if !supervise.SaidReady(c.State) || !storesOpening(stored, c) {
 			continue
 		}
 		if _, ok := s.supervisor.Machine(c.Token); !ok {
@@ -2190,7 +2198,7 @@ func (s *supervision) askRound(ctx context.Context, issue string, group []superv
 func unaskedClaims(group []supervise.Claim, round string, clock roundClock) []supervise.Claim {
 	var asking []supervise.Claim
 	for _, c := range group {
-		if roundAsks(c, round, clock) && c.UpdateRound == round && c.UpdateTaskedAt == nil && !answered(c, round) {
+		if roundAsks(c, round, clock) && c.UpdateRound == round && !c.AskReached() && !c.AnsweredOpening() {
 			asking = append(asking, c)
 		}
 	}
@@ -2239,6 +2247,14 @@ func (s *supervision) endedRounds(byIssue map[string][]supervise.Claim, prune bo
 		}
 	}
 	return ended
+}
+
+func (s *supervision) forgetEndedRound(issue, round string) {
+	s.podUpdateEndedMu.Lock()
+	defer s.podUpdateEndedMu.Unlock()
+	if s.podUpdateEnded[issue] == round {
+		delete(s.podUpdateEnded, issue)
+	}
 }
 
 func (s *supervision) roundOver(issue string, group []supervise.Claim, round string) bool {
@@ -2725,10 +2741,14 @@ func answered(c supervise.Claim, round string) bool {
 	return c.UpdateRound == round && c.UpdateSignalledAt != nil
 }
 
+func settledAnswer(c supervise.Claim, round string) bool {
+	return answered(c, round) && (c.AnsweredOpening() || !supervise.SaidReady(c.State))
+}
+
 func answeredClaims(group []supervise.Claim, round string, clock roundClock) []supervise.Claim {
 	var of []supervise.Claim
 	for _, c := range group {
-		if roundAsks(c, round, clock) && answered(c, round) {
+		if roundAsks(c, round, clock) && settledAnswer(c, round) {
 			of = append(of, c)
 		}
 	}
@@ -2770,7 +2790,7 @@ func waitingClaims(group []supervise.Claim, round string, clock roundClock) []su
 }
 
 func awaitsAnswer(c supervise.Claim, round string, clock roundClock) bool {
-	return roundAsks(c, round, clock) && !answered(c, round) && !awaitsRoundPod(c, round)
+	return roundAsks(c, round, clock) && !settledAnswer(c, round) && !awaitsRoundPod(c, round)
 }
 
 func roundAsks(c supervise.Claim, round string, clock roundClock) bool {
@@ -2804,6 +2824,10 @@ func notWaitedForClaim(c supervise.Claim, round string, clock roundClock, earlie
 
 func memberOf(c supervise.Claim, round string) bool {
 	return c.UpdateRound == round
+}
+
+func storesOpening(stored []supervise.Claim, live supervise.Claim) bool {
+	return slices.ContainsFunc(stored, func(c supervise.Claim) bool { return c.Token == live.Token && c.SameRoundOpening(live) })
 }
 
 func withoutRound(group []supervise.Claim, round string) []supervise.Claim {

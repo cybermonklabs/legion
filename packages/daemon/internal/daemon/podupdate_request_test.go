@@ -907,6 +907,60 @@ func TestPodUpdateTheControllerAsksForOverAKeptPodOpensARoundThatKeepsItAgain(t 
 	}
 }
 
+func TestPodUpdateTheControllerAsksForOverAKeptPodBeforeTheNextWalkAsksEachRoleAgain(t *testing.T) {
+	t.Parallel()
+	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
+	rig.answerControllersRound(roles...)
+	for range roundSweeps {
+		if rig.s.sweepEnded(podUpdateIssue, podUpdateRound) {
+			break
+		}
+		rig.tick()
+	}
+	rig.settleAll()
+	for _, role := range roles {
+		if c := rig.claimOf(role); c.UpdateRound != "" {
+			t.Fatalf("the %s records the round %q, want none: the pod was kept and its round ended", role, c.UpdateRound)
+		}
+	}
+	first, reads := len(rig.asks()), rig.workspaceReads()
+
+	rig.clock.advance(time.Second)
+	newPodUpdateRoute(t, rig.s, rig.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
+	for range roundSweeps {
+		rig.tick()
+		rig.runLane()
+		rig.settleAll()
+	}
+	for _, role := range roles {
+		if c := rig.claimOf(role); c.UpdateRound != podUpdateRound || c.UpdateTaskedAt == nil {
+			t.Errorf("after %d walks the %s records the round %q asked at %v, want %s with its ask delivered", roundSweeps, role, c.UpdateRound, c.UpdateTaskedAt, podUpdateRound)
+		}
+	}
+	if asks := len(rig.asks()) - first; asks != len(roles) {
+		t.Errorf("the new opening queued %d asks, want one for each of the %d roles", asks, len(roles))
+	}
+	if after := rig.workspaceReads(); after != reads {
+		t.Errorf("the workspace was read %d times before the new opening's bound, want no read: neither role answered", after-reads)
+	}
+
+	rig.clock.advance(podUpdateGrace + time.Minute)
+	for range roundSweeps {
+		rig.tick()
+		rig.settleAll()
+	}
+	if after := rig.workspaceReads(); after != reads+1 {
+		t.Errorf("the workspace was read %d times once the new opening's bound passed, want one read for its decision", after-reads)
+	}
+	for _, role := range roles {
+		if c := rig.claimOf(role); c.UpdateRound != "" {
+			t.Errorf("the %s still records the round %q past the new opening's bound, want it decided and ended", role, c.UpdateRound)
+		}
+	}
+}
+
 type expiredCensusCommit struct {
 	pgx.QueryTracer
 	read      context.Context

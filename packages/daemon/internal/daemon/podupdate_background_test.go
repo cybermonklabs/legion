@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -27,12 +28,28 @@ func (r *podUpdateRig) answersWithoutReport(role claim.Role, head string) {
 		r.t.Fatalf("%s is not supervised", role)
 	}
 	testwait.Returns(r.t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
-	c := r.claimOf(role)
-	if err := m.Handle(r.ctx, supervise.PodUpdateSignalled{
-		Claim: c.Token, Generation: c.Generation, Session: c.Session, Round: c.UpdateRound, Head: head,
-	}); err != nil {
-		r.t.Fatalf("%s answered the update round: %v", role, err)
+	deliverAsk(r.t, r.ctx, m, r.clock.Now())
+	r.answersUnasked(role, head)
+}
+
+func deliverAsk(t *testing.T, ctx context.Context, m *supervise.Machine, now time.Time) {
+	t.Helper()
+	c := m.Claim()
+	if c.UpdateRound == "" || c.AskReached() || !supervise.SaidReady(c.State) {
+		return
 	}
+	if outcome, err := m.PublishUpdateAsk(ctx, c.UpdateRound, now, func(context.Context) (bool, error) { return true, nil }); err != nil ||
+		(outcome != supervise.UpdateAskDelivered && outcome != supervise.UpdateAskAlreadyDelivered) {
+		t.Fatalf("deliver the ask of %s to %s before it answers: %v, %v", c.UpdateRound, c.Token, outcome, err)
+	}
+}
+
+func (r *podUpdateRig) answersUnasked(role claim.Role, head string) {
+	r.t.Helper()
+	c := r.claimOf(role)
+	r.handle(role, supervise.PodUpdateSignalled{
+		Claim: c.Token, Generation: c.Generation, Session: c.Session, Round: c.UpdateRound, Head: head,
+	})
 }
 
 func (r *podUpdateRig) openRoundAnsweredBy(roles ...claim.Role) {

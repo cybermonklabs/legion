@@ -50,6 +50,14 @@ body: |-
   in an open round's pod is sent the round's open by the next pass, a walk that holds the round
   included, and asked by the pass after it; a round's end reaches every claim of the issue under
   the lock that guards those opens.
+  An ask is written only for a claim whose stored state records the round. A join that the store has
+  not taken is sent again each pass until it is stored, and an ask already queued waits while a
+  write of its claim is owed, so a restart over a failed join no longer asks the role a second time.
+  A second round over a pod that the first one kept has the first one's id: its asks, its decision
+  and its answers are now its own. The first round's end no longer closes it, a mark or a queued ask
+  of the first round no longer stands in for its ask, and an answer that comes before its ask no
+  longer cancels that ask or ends the round early. An answer whose call arrived before the round
+  opened again is refused with 409 (daemon API entry 20261227051248, ready-for-update-opening).
   Pause-proof observations record claim-read completion separately from runtime-probe completion.
   A slow probe cannot hide a contradictory pre-decision claim read, and a valid matching claim
   read remains valid when its later probe completes after the decision.

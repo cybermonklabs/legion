@@ -204,7 +204,7 @@ The independent pod-update scheduler ticks every half minute and alternates two 
 Every second tick runs the full walk, once a minute, which opens one round per issue, since every role of an issue shares its one pod (`walkPodUpdates`, `packages/daemon/internal/daemon/podupdate.go`).
 The first walk comes one minute after supervision starts, preserving the existing opening pace and limits.
 Orphan reconciliation, stale-plugin refreshes and another issue's replacement cannot hold this scheduling loop.
-The tick between two walks runs a pass that only settles asks for fresh, round-bearing live claims: it opens no round, writes an ask only for a claim whose stored state records the round, and sends a round's open (`PodUpdateOpen`) only to a claim that started or resumed in the round's pod and does not record the round yet.
+The tick between two walks runs a pass that only settles asks for fresh, round-bearing live claims: it opens no round, writes an ask only for a claim whose stored state records the round, and sends a round's open (`PodUpdateOpen`) only to a claim that started or resumed in the round's pod and whose stored state does not record the round yet, which includes a claim whose machine joined and whose claim write the store has not taken.
 A walk that holds an open round, over unread drift, two pods, a running turn, a cache hold or a replacement it starts, settles the same joins and asks before it moves on, from the claims and project-pause state it read.
 That open and the round's end take one lock: the end sets the round's ended mark and sends its end to every supervised claim of the issue while it holds the lock, so no open is sent for an ended round, and a machine that takes an open first takes the end after it.
 This gives an asynchronous round post time to settle without making a late-ready claim wait for two full minute ticks.
@@ -220,14 +220,18 @@ A claim that is queued, launching, or registered but not ready has no live sessi
 Before the effective bound, a ready claim in the round's pod is enqueued within two minutes of the later of the round's opening and its `LastReady`, including a role started or resumed after the earlier asks.
 Such a role is sent the round's open at the first pass after it appears and is asked at the first pass after its machine records the round and its agent is ready, about one minute later at worst; a role that becomes ready within about one pass of the bound can be left unasked by the bound, as before.
 A replacement active on the issue does not remove an eligible claim from these ask-only passes.
-Queued rows and the delivery mark still prevent duplicate asks, and publication rechecks the claim's round and answer under its machine lock.
+Queued rows and the delivery mark still prevent duplicate asks, and publication rechecks the claim's round and its mark under its machine lock and waits while a write of that claim is still owed to the store.
+An ask that was sent and whose mark was lost with the daemon keeps its row, and so its key, also while no session holds the role's topic (`OutboxRow.FirstPublish`).
+A pod that a round kept can have another round with the same id, so a claim's opening time tells one opening from the next: an ask, its row and its mark belong to the opening they were written in, and a row written before the claim's opening is not counted as queued and finishes without a publish.
+The daemon writes that row's time with the clock that writes the opening; a row that an earlier release queued has the database's time, so a database clock behind the daemon's can end such a row unsent, and the next pass then writes a new one.
 Each committed enqueue logs `supervise: pod update ask enqueued`, with the round, full claim token, role, session, opening, last ready and enqueue time.
 A ready session claims its role's topic inside its first turn or at the first-turn bound, so a message published inside that window finishes undelivered, and the next sweep asks that role again.
 The message can reach a role in the middle of a turn, and it tells the role to act at once.
 The round wakes and resumes no role to read the message.
 A claim whose session the daemon ended, a project pause's stop and a project release's stop ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)) among them, runs no process and no turn in the pod, so the round passes it over: it neither asks that claim nor waits for it, whatever the workspace holds (dispatch://INFRA-4109 R1).
 An ask would reach no session, and a wake or a resume would override the reason the daemon stopped the claim.
-An ask whose role has answered the round by the time the outbox publishes it finishes without a publish (`UpdateAskAnswered`): the sweep read the role before it answered, and an answered role is not asked what it has done.
+An answer that comes before this opening's ask has reached the role is taken and kept, and the ask is still sent, because the answer can be to the ask of an earlier opening (`Claim.AnsweredOpening`).
+An answer whose call arrived before the round opened again is refused, however long the call then waited on the claim's machine (`ErrUpdateRoundReopened`).
 A `failed` claim is left out the same way: it runs no turn on the pod, so the round neither asks it nor waits for it, and a retry brings it back into the round as any other claim.
 A claim whose launch waits on the round's pod is left out of the wait too: it runs no process there, so the round waits on no answer of it and never asks it ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker), under the transition file).
 While the project is paused no round opens over a pod and none replaces one: a round already open waits for the resume, which starts again the roles the pause stopped (`roundClock.held`, [Pausing a project](pausing-a-project.md#pausing-a-project)).
@@ -245,7 +249,7 @@ After resume, an overdue round can decide replacement before the stopped roles r
 A breaking-drift replacement can discard unpublished work on a pod-owned disk; a kept volume and the ordinary-drift workspace rules keep their existing behaviour.
 Without an applicable hold, the scheduler decides replacement within two minutes of that effective bound, whatever its roles answered.
 The decision precedes the workspace read and runtime call; it is not a promise that the pod has already ended.
-An answer only brings that decision forward: once every claim the round asks has answered (`waitingClaims`), no claim of the issue is in a turn and no claim holds the round by its activity report, the next full walk schedules its replacement before the bound (`roundEnd.holding` in `packages/daemon/internal/daemon/podupdate.go`).
+An answer only brings that decision forward: once every claim the round asks has been reached by this opening's ask and has answered (`waitingClaims`), no claim of the issue is in a turn and no claim holds the round by its activity report, the next full walk schedules its replacement before the bound (`roundEnd.holding` in `packages/daemon/internal/daemon/podupdate.go`).
 A claim that records a process in the round's pod holds the round if it is not `failed` or `queued` and its current activity report names running background work.
 This applies even to claims the round has not asked, such as a role launched after the round opened.
 That report is the one the close of a left pod reads ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)): what the role's plugin last sent to `POST /legion/v1/claims/activity` about its session's own subagents and background jobs.
@@ -287,7 +291,8 @@ The replacement asks once more, under the pod's own lock and immediately before 
 the daemon reads the issue's claims from the store again — which is how a claim created since the sweep read its list, such as the next phase's role launched into the kept pod, is counted — and it takes the same readings, the project's pause among them, at the clock as it stands then.
 Before the bound, a claim that has not answered, a turn that started, or a claim whose report holds the round aborts it, as the store reads them after the replacement waited for the pod's launch turn:
 nothing is suspended, the round stays open, and the next sweep decides again.
-A claim that has not answered is a claim the round asks that has not answered it (`waitingClaims`).
+A claim that has not answered is a claim the round asks that has not answered it, or whose answer came before this opening's ask reached it (`waitingClaims`).
+An answer of a claim that the daemon cannot ask now, because its agent is not ready, counts without the ask.
 
 A role's own push is what keeps its work: the replacement pushes and saves nothing of the disk, and work not pushed when the pod goes, a failed claim's and a passed-over claim's included, is lost with the disk, so the agent does it again in the new pod, by the decision recorded at dispatch://INFRA-2848/ask/dc797d9e-49a6-49f6-b279-d27702c9ebd9.
 On a kept volume that the issue's next pod mounts, that work stays on the volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).

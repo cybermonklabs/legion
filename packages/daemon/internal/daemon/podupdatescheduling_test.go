@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func TestPodUpdateActiveReplacementKeepsItsRecordAndAsksLateClaim(t *testing.T) {
@@ -250,9 +253,10 @@ func TestPodUpdateAJoinNeverReopensAnEndedRound(t *testing.T) {
 	t.Run("an end between the ask pass's read and its join", func(t *testing.T) {
 		t.Parallel()
 		rig := started(t)
-		read := rig.s.noticeGroup(rig.snapshot())
+		stored := rig.snapshot()
+		read := rig.s.noticeGroup(stored)
 		rig.s.endPodUpdates(podUpdateIssue, podUpdateRound)
-		rig.s.postRoundOpen(podUpdateIssue, joiningClaims(read, podUpdateRound), supervise.PodUpdateOpen{Round: podUpdateRound, Reasons: podUpdateDrift})
+		rig.s.postRoundOpen(podUpdateIssue, joiningClaims(stored, read, podUpdateRound), supervise.PodUpdateOpen{Round: podUpdateRound, Reasons: podUpdateDrift})
 		rig.awaitClaim(implementer, "the end to land", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 		rig.settleAll()
 		if c := rig.claimOf(tester); c.UpdateRound != "" {
@@ -297,6 +301,331 @@ func TestPodUpdateAJoinNeverReopensAnEndedRound(t *testing.T) {
 		rig.s.endPodUpdates(podUpdateIssue, podUpdateRound)
 		rig.awaitClaim(tester, "the end to reach the claim whose open landed after the walk", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	})
+}
+
+func lockedClaimRow() error {
+	return &pgconn.PgError{Code: "55P03", Message: "could not obtain lock on row in relation \"claims\""}
+}
+
+func unsavedLateJoin(t *testing.T) (*podUpdateRig, *seamStore) {
+	t.Helper()
+	implementer, tester := claim.RoleImplementer, claim.RoleTester
+	wrapped := &seamStore{}
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{claimStore: func(st supervise.Store) supervise.Store {
+		wrapped.Store = st
+		return wrapped
+	}}, readyWorker(implementer), podUpdateRole{role: tester, state: supervise.StateQueued})
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitAsked(implementer, podUpdateRound)
+	rig.startInPod(tester, podUpdatePod)
+	rig.settleAll()
+	wrapped.set(func(s *seamStore) { s.token, s.putErr = rig.tokens[tester], lockedClaimRow() })
+	rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+	rig.awaitRound(tester, podUpdateRound)
+	rig.settleAll()
+	if round := rig.storedRound(tester); round != "" {
+		t.Fatalf("the store took the join to round %q, want its write refused", round)
+	}
+	return rig, wrapped
+}
+
+func TestPodUpdateAskWaitsForTheStoredJoin(t *testing.T) {
+	t.Parallel()
+	const tester = claim.RoleTester
+	for name, resume := range map[string]func(*podUpdateRig, *seamStore) *podUpdateRig{
+		"the store takes the join at last": func(rig *podUpdateRig, store *seamStore) *podUpdateRig {
+			store.set(func(s *seamStore) { s.putErr = nil })
+			return rig
+		},
+		"the daemon restarts over the unsaved join": func(rig *podUpdateRig, _ *seamStore) *podUpdateRig {
+			return rig.restart()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig, wrapped := unsavedLateJoin(t)
+			rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+			rig.tick()
+			rig.settleAll()
+			if n := rig.askedOf(tester); n != 0 {
+				t.Errorf("%d asks are queued for a tester whose stored claim is in no round, want none", n)
+			}
+
+			next := resume(rig, wrapped)
+			next.s.settlePodUpdateAsks(next.ctx, next.snapshot())
+			testwait.Eventually(t, "the store to hold the tester's join", func() bool { return next.storedRound(tester) == podUpdateRound })
+			next.s.settlePodUpdateAsks(next.ctx, next.snapshot())
+			next.runLane()
+			next.signal(tester, "a1b2c3d")
+			if c := next.claimOf(tester); c.UpdateTaskedAt == nil || c.UpdateSignalledAt == nil {
+				t.Fatalf("the tester's ask and answer are marked at %v and %v, want both", c.UpdateTaskedAt, c.UpdateSignalledAt)
+			}
+			next.s.settlePodUpdateAsks(next.ctx, next.snapshot())
+			next.tick()
+			next.runLane()
+			if asked, delivered := next.askedOf(tester), next.deliveredTo(tester); asked != 1 || delivered != 1 {
+				t.Errorf("the tester was asked %d times and reached %d times, want one ask in all", asked, delivered)
+			}
+		})
+	}
+}
+
+func TestAQueuedUpdateAskWaitsForTheStoredJoin(t *testing.T) {
+	t.Parallel()
+	const tester = claim.RoleTester
+	rig, wrapped := unsavedLateJoin(t)
+	if _, err := rig.s.plan.enqueue(rig.ctx, podUpdateIssue, record.UpdateAsk{Role: tester, Round: podUpdateRound, Pod: podUpdatePod, Text: "push your work"}); err != nil {
+		t.Fatalf("queue the tester's ask: %v", err)
+	}
+	row := rig.awaitAskQueued(tester, podUpdateRound)
+	if err := rig.lane.execute(rig.ctx, row); !errors.Is(err, wait.ErrWaiting) || rig.deliveredTo(tester) != 0 {
+		t.Fatalf("the ask over an unsaved join ran as %v and reached the tester %d times, want a wait and no publish", err, rig.deliveredTo(tester))
+	}
+	wrapped.set(func(s *seamStore) { s.putErr = nil })
+	if err := rig.lane.execute(rig.ctx, row); err != nil || rig.deliveredTo(tester) != 1 || rig.storedRound(tester) != podUpdateRound {
+		t.Fatalf("the ask once the store answers ran as %v, reached the tester %d times and left its stored round %q; want one publish after the join is stored",
+			err, rig.deliveredTo(tester), rig.storedRound(tester))
+	}
+}
+
+func TestPodUpdateRepostAsksNoFirstMemberBeforeItsStoredJoin(t *testing.T) {
+	t.Parallel()
+	const worker = claim.RoleImplementer
+	wrapped := &seamStore{}
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{claimStore: func(st supervise.Store) supervise.Store {
+		wrapped.Store = st
+		return wrapped
+	}}, readyWorker(worker))
+	rig.settleAll()
+	wrapped.set(func(s *seamStore) { s.token, s.putErr = rig.tokens[worker], lockedClaimRow() })
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitRound(worker, podUpdateRound)
+	rig.settleAll()
+	rig.tick()
+	rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+	rig.settleAll()
+	if round := rig.storedRound(worker); round != "" {
+		t.Fatalf("the store took the join to round %q, want its write refused", round)
+	}
+	if n := rig.askedOf(worker); n != 0 {
+		t.Fatalf("%d asks are queued while no stored claim is in the round, want none", n)
+	}
+
+	wrapped.set(func(s *seamStore) { s.putErr = nil })
+	rig.tick()
+	testwait.Eventually(t, "the store to hold the first member's join", func() bool { return rig.storedRound(worker) == podUpdateRound })
+	rig.tick()
+	rig.runLane()
+	rig.signal(worker, "a1b2c3d")
+	if asked, delivered := rig.askedOf(worker), rig.deliveredTo(worker); asked != 1 || delivered != 1 {
+		t.Errorf("the worker was asked %d times and reached %d times, want one ask in all", asked, delivered)
+	}
+}
+
+func TestAnUpdateAskWhoseMarkAndRoundsEndAreUnsavedKeepsItsRow(t *testing.T) {
+	t.Parallel()
+	const tester = claim.RoleTester
+	for name, resume := range map[string]func(*podUpdateRig, *seamStore) *podUpdateRig{
+		"the store takes the end at last": func(rig *podUpdateRig, store *seamStore) *podUpdateRig {
+			store.set(func(s *seamStore) { s.putErr = nil })
+			return rig
+		},
+		"the daemon restarts over the unsaved end": func(rig *podUpdateRig, _ *seamStore) *podUpdateRig {
+			return rig.restart()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			wrapped := &seamStore{}
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{claimStore: func(st supervise.Store) supervise.Store {
+				wrapped.Store = st
+				return wrapped
+			}}, readyWorker(claim.RoleImplementer), readyWorker(tester))
+			rig.drifts(podUpdateDrift)
+			rig.tick()
+			row := rig.awaitAskQueued(tester, podUpdateRound)
+			rig.settleAll()
+			wrapped.set(func(s *seamStore) { s.token, s.putErr = rig.tokens[tester], lockedClaimRow() })
+			if err := rig.lane.execute(rig.ctx, row); err == nil || rig.deliveredTo(tester) != 1 {
+				t.Fatalf("the ask whose mark the store does not take ran as %v and reached the tester %d times, want one publish and its row kept", err, rig.deliveredTo(tester))
+			}
+			rig.drifts()
+			rig.s.endPodUpdates(podUpdateIssue, podUpdateRound)
+			rig.awaitClaim(tester, "the end the store does not take", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+			rig.settleAll()
+			if err := rig.lane.execute(rig.ctx, row); !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("the ask ran as %v while the store still holds the tester's round, want a wait that keeps its row", err)
+			}
+
+			next := resume(rig, wrapped)
+			next.runLane()
+			for range 2 {
+				next.s.settlePodUpdateAsks(next.ctx, next.snapshot())
+				next.tick()
+				next.settleAll()
+				next.runLane()
+			}
+			keys := map[string]bool{}
+			_, delivered := next.listener.snapshot()
+			for _, publish := range delivered {
+				if publish.topic == next.roleTopic(tester) {
+					keys[publish.key] = true
+				}
+			}
+			if asked := next.askedOf(tester); asked != 1 || len(keys) != 1 {
+				t.Errorf("the tester has %d asks, delivered under the keys %v; want the one row and its one key", asked, slices.Collect(maps.Keys(keys)))
+			}
+		})
+	}
+}
+
+func TestPodUpdateAnEarlyAnswerCancelsNoAskAndEndsNoRound(t *testing.T) {
+	t.Parallel()
+	const implementer, tester = claim.RoleImplementer, claim.RoleTester
+	rig := newPodUpdateRig(t, readyWorker(implementer), readyWorker(tester))
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitRound(implementer, podUpdateRound)
+	rig.awaitRound(tester, podUpdateRound)
+	rig.signal(implementer, "a1b2c3d")
+	rig.answersUnasked(tester, "a1b2c3d")
+	rig.reportsNothingRunning(tester)
+	for range 2 {
+		rig.tick()
+		rig.settleAll()
+	}
+	if replaced, asked := len(rig.replacements()), rig.askedOf(tester); replaced != 0 || asked != 1 {
+		t.Fatalf("over an answer before the ask the pod was replaced %d times and the tester has %d asks, want its one ask still owed and the pod standing", replaced, asked)
+	}
+	rig.runLane()
+	rig.awaitReplacement(1, "once the ask reached the tester that had answered")
+	if asked, delivered := rig.askedOf(tester), rig.deliveredTo(tester); asked != 1 || delivered != 1 {
+		t.Errorf("the tester has %d asks, delivered %d times, want one ask in all", asked, delivered)
+	}
+}
+
+func TestPodUpdateAnAskPublishedBeforeItsMarkKeepsItsRowAndItsAnswerAcrossARestart(t *testing.T) {
+	t.Parallel()
+	const implementer, tester = claim.RoleImplementer, claim.RoleTester
+	wrapped := &seamStore{}
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{claimStore: func(st supervise.Store) supervise.Store {
+		wrapped.Store = st
+		return wrapped
+	}}, readyWorker(implementer), readyWorker(tester))
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	row := rig.awaitAskQueued(tester, podUpdateRound)
+	rig.signal(implementer, "a1b2c3d")
+	rig.settleAll()
+	wrapped.set(func(s *seamStore) { s.token, s.putErr = rig.tokens[tester], lockedClaimRow() })
+	if err := rig.lane.execute(rig.ctx, row); err == nil || rig.deliveredTo(tester) != 1 {
+		t.Fatalf("the ask whose mark the store does not take ran as %v and reached the tester %d times, want one publish and its row kept", err, rig.deliveredTo(tester))
+	}
+
+	next := rig.restart()
+	next.answersUnasked(tester, "a1b2c3d")
+	next.reportsNothingRunning(tester)
+	next.tick()
+	next.settleAll()
+	if n := len(next.replacements()); n != 0 {
+		t.Fatalf("the pod was replaced %d times before the tester's ask was marked, want none", n)
+	}
+	next.listener.setAbsent(next.roleTopic(tester))
+	if err := next.lane.execute(next.ctx, next.awaitAskQueued(tester, podUpdateRound)); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the published ask ran as %v while no session holds the role, want a wait that keeps its row", err)
+	}
+	next.listener.setAbsent()
+	next.runLane()
+	next.awaitReplacement(1, "once the ask was marked for the tester that had answered it")
+	keys := map[string]bool{}
+	_, delivered := next.listener.snapshot()
+	for _, publish := range delivered {
+		if publish.topic == next.roleTopic(tester) {
+			keys[publish.key] = true
+		}
+	}
+	if asked := next.askedOf(tester); asked != 1 || len(keys) != 1 {
+		t.Errorf("the tester has %d asks under the keys %v, want the one row and its one key", asked, slices.Collect(maps.Keys(keys)))
+	}
+}
+
+func TestPodUpdateAnEarlierOpeningsRowNeitherHoldsBackNorReplacesTheNewAsk(t *testing.T) {
+	t.Parallel()
+	const implementer, tester = claim.RoleImplementer, claim.RoleTester
+	rig := newPodUpdateRig(t, readyWorker(implementer), readyWorker(tester))
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitAskQueued(tester, podUpdateRound)
+	rig.settleAll()
+	rig.s.endPodUpdates(podUpdateIssue, podUpdateRound)
+	for _, role := range []claim.Role{implementer, tester} {
+		rig.awaitClaim(role, "the first opening to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	}
+	rig.settleAll()
+
+	rig.clock.advance(time.Minute)
+	rig.tick()
+	opened := rig.awaitRound(tester, podUpdateRound).UpdateOpenedAt
+	rig.settleAll()
+	rig.tick()
+	if asked := rig.askedOf(tester); asked != 2 {
+		t.Fatalf("the tester has %d asks, want the earlier opening's queued row and one of the new opening", asked)
+	}
+	rig.runLane()
+	var got []string
+	_, delivered := rig.listener.snapshot()
+	for _, publish := range delivered {
+		if publish.topic == rig.roleTopic(tester) {
+			got = append(got, publish.message)
+		}
+	}
+	if ends := opened.Add(podUpdateGrace).UTC().Format(time.RFC3339); len(got) != 1 || !strings.Contains(got[0], ends) {
+		t.Fatalf("the tester got the asks %q, want one that names the new opening's end %s", got, ends)
+	}
+}
+
+func TestPodUpdateADeliveredAskWithARefusedMarkCountsForItsAnswer(t *testing.T) {
+	t.Parallel()
+	const implementer, tester = claim.RoleImplementer, claim.RoleTester
+	for _, answersFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("answered before the mark %t", answersFirst), func(t *testing.T) {
+			t.Parallel()
+			wrapped := &seamStore{}
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{claimStore: func(st supervise.Store) supervise.Store {
+				wrapped.Store = st
+				return wrapped
+			}}, readyWorker(implementer), readyWorker(tester))
+			rig.drifts(podUpdateDrift)
+			rig.tick()
+			row := rig.awaitAskQueued(tester, podUpdateRound)
+			rig.signal(implementer, "a1b2c3d")
+			rig.settleAll()
+			if answersFirst {
+				rig.answersUnasked(tester, "a1b2c3d")
+			}
+			wrapped.set(func(s *seamStore) {
+				s.token, s.putOnce = rig.tokens[tester], true
+				s.putErr = &pgconn.PgError{Code: "23514", Message: "the mark violates the claim constraint", ConstraintName: "claims_state_check"}
+			})
+			rig.runAsk(row)
+			rig.settleAll()
+			if c := rig.claimOf(tester); c.UpdateTaskedAt != nil || rig.deliveredTo(tester) != 1 {
+				t.Fatalf("the ask reached the tester %d times and is marked %v, want one publish whose mark the store refused", rig.deliveredTo(tester), c.UpdateTaskedAt)
+			}
+			rig.clock.advance(time.Second)
+			if !answersFirst {
+				rig.answersUnasked(tester, "a1b2c3d")
+			}
+			rig.reportsNothingRunning(tester)
+			rig.awaitReplacement(1, "once the tester was asked and answered")
+			rig.runLane()
+			if asked, delivered := rig.askedOf(tester), rig.deliveredTo(tester); asked != 1 || delivered != 1 {
+				t.Errorf("the tester has %d asks, delivered %d times, want one ask in all", asked, delivered)
+			}
+		})
+	}
 }
 
 func TestPodUpdateDecisionLogFollowsFreshHoldsAndPrecedesWorkspaceRead(t *testing.T) {

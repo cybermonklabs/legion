@@ -39,6 +39,9 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 		if err != nil {
 			return false, fmt.Errorf("enqueue a %s row of %s: %w", payload.OutboxKind(), issue, err)
 		}
+		if row.Kind == record.OutboxKindUpdateAsk {
+			row.CreatedAt = w.clockNow()
+		}
 		rows = append(rows, row)
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {

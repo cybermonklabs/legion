@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The daemon API's fixtures hold the entry 20261227051248, ready-for-update-opening: `claims/ready-for-update`
+  refuses with its 409 an answer whose call arrived before its update round opened again. No key, code,
+  status or value is added.
+time: 2026-12-27T05:12:48Z
+custom:
+    Issue: pr8914

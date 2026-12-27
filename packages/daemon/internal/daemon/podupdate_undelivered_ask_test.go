@@ -415,37 +415,26 @@ func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
 	}
 }
 
-func TestPodUpdateAskReachesNoRoleThatAnsweredBeforeItsPublish(t *testing.T) {
+func TestPodUpdateAskReachesTheRoleOnceBeforeOrAfterItsAnswer(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name        string
-		answerFirst bool
-		want        int
-	}{
-		{name: "the answer, then the ask", answerFirst: true, want: 0},
-		{name: "the ask, then the answer", answerFirst: false, want: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for name, answerFirst := range map[string]bool{"the answer, then the ask": true, "the ask, then the answer": false} {
+		t.Run(name, func(t *testing.T) {
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 			rig.drifts(podUpdateDrift)
 			rig.tick()
 			row := rig.awaitAskQueued(claim.RoleImplementer, podUpdateRound)
-			if tc.answerFirst {
-				rig.signal(claim.RoleImplementer, "a1b2c3d")
+			if answerFirst {
+				rig.answersUnasked(claim.RoleImplementer, "a1b2c3d")
 			}
 			rig.runAsk(row)
-			if !tc.answerFirst {
-				rig.signal(claim.RoleImplementer, "a1b2c3d")
+			if !answerFirst {
+				rig.answersUnasked(claim.RoleImplementer, "a1b2c3d")
 			}
-			if n := rig.deliveredTo(claim.RoleImplementer); n != tc.want {
-				t.Fatalf("the implementer's topic was delivered %d asks of the round, want %d", n, tc.want)
+			if n := rig.deliveredTo(claim.RoleImplementer); n != 1 {
+				t.Fatalf("the implementer's topic was delivered %d asks of the round, want one", n)
 			}
-			lines := loggedLines(t, rig.logs.String(), `"msg":"`+askAnsweredLine+`"`)
-			if tc.want == 1 && len(lines) != 0 {
-				t.Fatalf("lines %q = %v, want none: the ask reached the role before it answered", askAnsweredLine, lines)
-			}
-			if tc.want == 0 && (len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["row"] != float64(row.ID) || lines[0]["round"] != podUpdateRound) {
-				t.Fatalf("lines %q = %v, want one Info line naming row %d and round %s", askAnsweredLine, lines, row.ID, podUpdateRound)
+			if lines := loggedLines(t, rig.logs.String(), `"msg":"`+askAnsweredLine+`"`); len(lines) != 0 {
+				t.Fatalf("lines %q = %v, want none: an answer ends no ask of its opening", askAnsweredLine, lines)
 			}
 		})
 	}

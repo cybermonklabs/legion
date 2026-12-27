@@ -8,6 +8,7 @@ import (
 )
 
 func (s *server) readyForUpdate(w http.ResponseWriter, r *http.Request) {
+	arrived := s.claimClock()
 	var req claim.ReadyForUpdateRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID},
@@ -32,7 +33,7 @@ func (s *server) readyForUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	err := m.Handle(ctx, supervise.PodUpdateSignalled{
 		Claim: req.ClaimToken, Generation: req.Generation, Session: req.SessionID,
-		Round: req.Round, Head: req.Head,
+		Round: req.Round, Head: req.Head, Arrived: arrived,
 	})
 	if err != nil {
 		s.claimFailure(w, r, "ready_for_update", req.ClaimToken, err)

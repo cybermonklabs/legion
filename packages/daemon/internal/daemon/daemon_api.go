@@ -110,6 +110,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		CallerPod:               callerPodOf(s.runtime),
 		Ready:                   ready.serving,
 		Supervisor:              s.supervisor,
+		ClaimClock:              p.clock.Now,
 		AwaitStream:             s.awaitStream,
 		StreamPoint:             streamPoint,
 		PodUpdateRounds:         s.podUpdateRoundsView,

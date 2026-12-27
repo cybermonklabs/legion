@@ -140,7 +140,7 @@ func (s *supervision) decideRequestedPodUpdate(ctx, waits context.Context, issue
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("the reads before the opening of %s's round: %w", issue, err)
 	}
 	clock := s.roundClockAt(now)
-	step := s.openPodUpdateUnderLimits(context.WithoutCancel(ctx), &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
+	step := s.openPodUpdateUnderLimits(context.WithoutCancel(ctx), &sweep, issue, group, told, pod, requestedPodUpdateReasons, built, clock)
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,
 			"the project was paused after the request read it as running, and no update round opens while the project is paused. Nothing was opened. Ask again after the project's resume")

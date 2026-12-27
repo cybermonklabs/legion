@@ -170,22 +170,24 @@ func (s *supervision) askLivePodRound(ctx context.Context, issue string) {
 	if round == "" || s.roundOver(issue, group, round) {
 		return
 	}
-	s.askOpenRound(ctx, issue, group, round, s.roundClockNow())
+	s.askOpenRound(ctx, issue, claims, group, round, s.roundClockNow())
 }
 
-func (s *supervision) askOpenRound(ctx context.Context, issue string, group []supervise.Claim, round string, clock roundClock) {
+func (s *supervision) askOpenRound(ctx context.Context, issue string, stored, group []supervise.Claim, round string, clock roundClock) {
 	if s.roundOver(issue, group, round) || clock.pastBound(group, round) {
 		return
 	}
-	s.postRoundOpen(issue, joiningClaims(group, round),
+	s.postRoundOpen(issue, joiningClaims(stored, group, round),
 		supervise.PodUpdateOpen{Round: round, Reasons: s.roundTerms(group, round), Repository: roundRepository(group, round)})
-	s.askRound(ctx, issue, group, round, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock)
+	s.askRound(ctx, issue, stored, group, round, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock)
 }
 
-func joiningClaims(group []supervise.Claim, round string) []supervise.Claim {
+func joiningClaims(stored, group []supervise.Claim, round string) []supervise.Claim {
 	var joining []supervise.Claim
 	for _, c := range group {
-		if c.State != supervise.StateFailed && !memberOf(c, round) && (inRoundPod(c, round) || awaitsRoundPod(c, round)) {
+		started := !memberOf(c, round) && (inRoundPod(c, round) || awaitsRoundPod(c, round))
+		unsaved := memberOf(c, round) && !storesOpening(stored, c)
+		if c.State != supervise.StateFailed && (started || unsaved) {
 			joining = append(joining, c)
 		}
 	}
@@ -311,7 +313,7 @@ func (s *supervision) logPodReplacementDecision(replace podReplacement, group []
 	unanswered := make([]unansweredClaim, 0)
 	for _, c := range waitingClaims(group, replace.round, clock) {
 		delivery := "unasked"
-		if c.UpdateRound == replace.round && c.UpdateTaskedAt != nil {
+		if c.UpdateRound == replace.round && c.AskReached() {
 			delivery = "delivered"
 		} else if err != nil {
 			delivery = "unknown"

@@ -288,6 +288,7 @@ func (r *fleetRig) awaitRound(issue string, role claim.Role) supervise.Claim {
 func (r *fleetRig) signal(issue string, role claim.Role, head string) {
 	r.t.Helper()
 	m := r.machineOf(issue, role)
+	deliverAsk(r.t, r.ctx, m, r.clock.Now())
 	c := m.Claim()
 	if err := m.Handle(r.ctx, supervise.PodUpdateSignalled{
 		Claim: c.Token, Generation: c.Generation, Session: c.Session, Round: c.UpdateRound, Head: head,

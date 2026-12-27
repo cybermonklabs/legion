@@ -1357,7 +1357,7 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 	}
 	wantBusy := func(t *testing.T, h *harness, publisher *askPublisher, published int, at time.Time) {
 		t.Helper()
-		outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, publisher.publish)
+		outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), publisher.publish)
 		due, until := wait.UntilAt(err)
 		if outcome != 0 || !errors.Is(err, ErrMachineBusy) || !errors.Is(err, wait.ErrWaiting) || !until || !due.Equal(at) {
 			t.Fatalf("the ask = %v, %v; want no outcome and the machine's busy answer, a wait until %s", outcome, err, at)
@@ -1378,7 +1378,7 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		reached := &askPublisher{delivered: true}
 		s.refuseCalls("PutClaim")
 		refusedAt := h.clock.Now()
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskDelivered {
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskDelivered {
 			t.Fatalf("the delivered ask whose mark the store refused = %v, %v; want it delivered with no error, so its row ends", outcome, err)
 		}
 		h.wantMemoryIsTheRow()
@@ -1389,13 +1389,37 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 
 		s.refuseWhere(nil)
 		h.advance(testProbe)
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskAlreadyDelivered {
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskAlreadyDelivered {
 			t.Fatalf("a later ask of the round = %v, %v; want it already delivered", outcome, err)
 		}
 		if reached.calls != 1 {
 			t.Fatalf("the ask was published %d times, want once", reached.calls)
 		}
 		wantStoredMark(t, h, false)
+	})
+
+	t.Run("a new opening of the round over the same pod is asked, though the ask of the opening before it kept no mark", func(t *testing.T) {
+		h, s := inRound(t)
+		reached := &askPublisher{delivered: true}
+		s.refuseCalls("PutClaim")
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskDelivered {
+			t.Fatalf("the delivered ask whose mark the store refused = %v, %v; want it delivered", outcome, err)
+		}
+		s.refuseWhere(nil)
+		h.advance(testProbe)
+		h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
+		if c := h.claim(); c.UpdateRound != "" {
+			t.Fatalf("the claim records the round %q after its end, want none", c.UpdateRound)
+		}
+
+		h.openUpdate(testRound, testReasons)
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskDelivered {
+			t.Errorf("the ask of the new opening = %v, %v; want it delivered: the ask before it was of an opening that ended", outcome, err)
+		}
+		if reached.calls != 2 {
+			t.Errorf("the two openings were asked %d times, want once each", reached.calls)
+		}
+		wantStoredMark(t, h, true)
 	})
 
 	t.Run("a repair the store refuses at the head of the ask publishes nothing", func(t *testing.T) {
@@ -1424,7 +1448,7 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		wantBusy(t, h, reached, 0, refusedAt.Add(testProbe))
 
 		h.advance(testProbe)
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskDelivered {
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskDelivered {
 			t.Fatalf("the ask after the window = %v, %v; want it delivered", outcome, err)
 		}
 		wantStoredMark(t, h, true)

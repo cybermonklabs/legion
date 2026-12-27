@@ -247,6 +247,7 @@ type PodUpdateSignalled struct {
 	Session    string
 	Round      string
 	Head       string
+	Arrived    time.Time
 }
 
 type RequestSpawn struct {
@@ -2362,8 +2363,16 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 			"round", m.claim.UpdateRound, "answeredWhenItLeft", m.claim.UpdateSignalledAt != nil, "head", signal.Head)
 		return leftPodRoundRefusal(m.claim)
 	}
+	if !signal.Arrived.IsZero() && m.claim.RoundOpenedAfter(signal.Arrived) {
+		m.log.Warn("supervise: this answer reached the daemon before its update round opened again; the answer is refused",
+			"round", m.claim.UpdateRound, "arrived", signal.Arrived.UTC(), "opened", m.claim.UpdateOpenedAt.UTC(), "head", signal.Head)
+		return reopenedRoundRefusal(m.claim)
+	}
 	at := m.deps.Clock.Now()
 	m.claim.UpdateSignalledAt = &at
+	if m.askUnmarked() {
+		m.claim.UpdateTaskedAt = &at
+	}
 	m.claim.UpdateHead = signal.Head
 	m.log.Info("supervise: the worker answered the update round; its work is pushed and its process may be replaced",
 		"round", m.claim.UpdateRound, "head", signal.Head)
@@ -2385,6 +2394,13 @@ func foreignRoundRefusal(c Claim, answered string) error {
 	}
 	return &RefusedError{State: c.State, Request: "ready_for_update", Err: fmt.Errorf(
 		"%w. It answers %q, and this claim is in %s. %s", ErrForeignUpdateRound, answered, in, next)}
+}
+
+func reopenedRoundRefusal(c Claim) error {
+	return &RefusedError{State: c.State, Request: "ready_for_update", Err: fmt.Errorf(
+		"%w. It answers %q. The daemon asks for that round again with a new message on the role's own topic. "+
+			"Do the steps of the newest such message, then answer it. If you have no new message yet, end your turn",
+		ErrUpdateRoundReopened, c.UpdateRound)}
 }
 
 func leftPodRoundRefusal(c Claim) error {

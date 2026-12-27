@@ -255,7 +255,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 func podUpdateWorkflow(pool *store.Pool, records record.Store, clock *heldClock, log *slog.Logger) *workflowRuntime {
 	engine := workflow.New(records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: clock.Now}, log, workflowtest.Core)
-	return &workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", log: log, engine: engine, handlers: []intake.Handler{engine}}
+	return &workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", log: log, engine: engine, handlers: []intake.Handler{engine}, now: clock.Now}
 }
 
 func podUpdateLocator(token claim.Token, issue, pod string) *runtime.Locator {
@@ -572,7 +572,7 @@ func (r *podUpdateRig) registerInto(role claim.Role, pod string) {
 
 func (r *podUpdateRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	r.t.Helper()
-	query, err := r.pool.Query(r.ctx, "select id, kind, issue, payload from outbox where kind = $1 order by id", string(kind))
+	query, err := r.pool.Query(r.ctx, "select id, kind, issue, payload, created_at, first_publish from outbox where kind = $1 order by id", string(kind))
 	if err != nil {
 		r.t.Fatalf("read the %s rows: %v", kind, err)
 	}
@@ -580,7 +580,7 @@ func (r *podUpdateRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	var rows []record.OutboxRow
 	for query.Next() {
 		var row record.OutboxRow
-		if err := query.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
+		if err := query.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload, &row.CreatedAt, &row.FirstPublish); err != nil {
 			r.t.Fatalf("read a %s row: %v", kind, err)
 		}
 		rows = append(rows, row)

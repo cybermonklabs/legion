@@ -273,6 +273,9 @@ func TestPodUpdateADecisionComesWithinTwoMinutesOfTheCacheClearing(t *testing.T)
 		t.Cleanup(free)
 		walked := rig.walkAway()
 		testwait.Eventually(t, "the probe's read to begin", func() bool { return rig.workspaceReads() == 1 })
+		if err := rig.sup.awaitUpdateTold(rig.ctx); err != nil {
+			t.Fatalf("wait for the told marks the replacement would find being written: %v", err)
+		}
 		rig.awaitTimer(podUpdateCacheTimer)
 		rig.rt.HoldWorkspaceWork(nil)
 		gate.setReady(roundTestRepository, true)
@@ -390,6 +393,9 @@ func TestPodUpdateAProbeThatSeesTheCacheReadyDropsItsReadAndTheNextWalkDecidesAt
 	t.Cleanup(free)
 	walked := rig.walkAway()
 	testwait.Eventually(t, "the probe's read to begin", func() bool { return rig.workspaceReads() == 1 })
+	if err := rig.sup.awaitUpdateTold(rig.ctx); err != nil {
+		t.Fatalf("wait for the told marks the replacement would find being written: %v", err)
+	}
 	if delay := rig.awaitTimer(podUpdateCacheTimer); delay != orphanSweepInterval/4 {
 		t.Fatalf("the probe's cache watch is armed for %s, want a quarter of the sweep interval, %s", delay, orphanSweepInterval/4)
 	}

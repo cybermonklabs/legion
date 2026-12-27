@@ -305,7 +305,7 @@ func (p *askPublisher) publish(context.Context) (bool, error) {
 func (h *harness) markAsked(round string) {
 	h.t.Helper()
 	reached := &askPublisher{delivered: true}
-	if outcome, err := h.m.PublishUpdateAsk(h.ctx, round, reached.publish); err != nil || outcome != UpdateAskDelivered {
+	if outcome, err := h.m.PublishUpdateAsk(h.ctx, round, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskDelivered {
 		h.t.Fatalf("the ask of %s reaching the claim's session = %v, %v; want it delivered and marked", round, outcome, err)
 	}
 }
@@ -318,7 +318,7 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 		h.openUpdate(testRound, testReasons)
 		h.advance(time.Minute)
 		reached := &askPublisher{delivered: true}
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskDelivered {
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskDelivered {
 			t.Fatalf("the ask = %v, %v; want it delivered", outcome, err)
 		}
 		at := h.clock.Now()
@@ -330,7 +330,7 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 		}
 
 		h.advance(time.Minute)
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskAlreadyDelivered {
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskAlreadyDelivered {
 			t.Fatalf("a second ask of the round = %v, %v; want it refused as already delivered", outcome, err)
 		}
 		if reached.calls != 1 {
@@ -347,7 +347,7 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 		h.reach(StateReady)
 		h.openUpdate(testRound, testReasons)
 		unheld := &askPublisher{}
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, unheld.publish); err != nil || outcome != UpdateAskUndelivered {
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), unheld.publish); err != nil || outcome != UpdateAskUndelivered {
 			t.Fatalf("the ask no session took = %v, %v; want it undelivered", outcome, err)
 		}
 		if c, stored := h.claim(), h.store.load(h.token); c.UpdateTaskedAt != nil || stored.UpdateTaskedAt != nil {
@@ -361,7 +361,7 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 		h.reach(StateReady)
 		h.openUpdate(testRound, testReasons)
 		reached := &askPublisher{delivered: true}
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, PodRound(testOtherPod), reached.publish); err != nil || outcome != UpdateAskOutOfRound {
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, PodRound(testOtherPod), h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskOutOfRound {
 			t.Fatalf("the ask of another round = %v, %v; want it refused as out of the claim's round", outcome, err)
 		}
 		if reached.calls != 0 || h.claim().UpdateTaskedAt != nil {
@@ -369,17 +369,37 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 		}
 	})
 
-	t.Run("a claim that has answered its round is published nothing and marked nothing", func(t *testing.T) {
+	t.Run("a claim that answered before its ask is still asked once, and keeps its answer", func(t *testing.T) {
 		h := updateHarness(t, PodUpdateContract)
 		h.reach(StateReady)
 		h.openUpdate(testRound, testReasons)
 		h.signalUpdate("c0ffee")
-		reached := &askPublisher{delivered: true}
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskAnswered {
-			t.Fatalf("the ask to a claim that answered = %v, %v; want UpdateAskAnswered", outcome, err)
+		if h.claim().AnsweredOpening() {
+			t.Fatal("an answer before the opening's ask counts as the answer to it")
 		}
-		if c, stored := h.claim(), h.store.load(h.token); reached.calls != 0 || c.UpdateTaskedAt != nil || stored.UpdateTaskedAt != nil {
-			t.Fatalf("the ask to a claim that answered published %d times and marked %v, stored %v; want neither", reached.calls, c.UpdateTaskedAt, stored.UpdateTaskedAt)
+		reached := &askPublisher{delivered: true}
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskDelivered {
+			t.Fatalf("the ask to a claim that answered early = %v, %v; want it delivered", outcome, err)
+		}
+		if c := h.claim(); !c.AnsweredOpening() || c.UpdateHead != "c0ffee" {
+			t.Fatalf("the claim after its ask = %+v, want its answer kept and counted", c)
+		}
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskAlreadyDelivered || reached.calls != 1 {
+			t.Fatalf("a later ask to the answered claim = %v, %v after %d publishes; want it already delivered and one publish", outcome, err, reached.calls)
+		}
+	})
+
+	t.Run("an ask written before the round's opening is published nothing", func(t *testing.T) {
+		h := updateHarness(t, PodUpdateContract)
+		h.reach(StateReady)
+		h.openUpdate(testRound, testReasons)
+		opened := *h.claim().UpdateOpenedAt
+		reached := &askPublisher{delivered: true}
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, opened.Add(-time.Microsecond), reached.publish); err != nil || outcome != UpdateAskOfEarlierOpening || reached.calls != 0 {
+			t.Fatalf("the earlier opening's ask = %v, %v after %d publishes; want it ended unpublished", outcome, err, reached.calls)
+		}
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, opened.Truncate(time.Microsecond), reached.publish); err != nil || outcome != UpdateAskDelivered {
+			t.Fatalf("the ask written in the microsecond of the opening = %v, %v; want it delivered", outcome, err)
 		}
 	})
 
@@ -388,7 +408,7 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 		h.reach(StateReady)
 		h.openUpdate(testRound, testReasons)
 		failing := &askPublisher{err: errBoom}
-		if _, err := h.m.PublishUpdateAsk(h.ctx, testRound, failing.publish); !errors.Is(err, errBoom) {
+		if _, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), failing.publish); !errors.Is(err, errBoom) {
 			t.Fatalf("the failed publish = %v, want the publisher's error", err)
 		}
 		if c := h.claim(); c.UpdateTaskedAt != nil {
@@ -402,18 +422,18 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 		h.openUpdate(testRound, testReasons)
 		reached := &askPublisher{delivered: true}
 		h.store.fail("PutClaim", errBoom)
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); !errors.Is(err, errBoom) || outcome != UpdateAskDelivered {
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); !errors.Is(err, errBoom) || outcome != UpdateAskDelivered {
 			t.Fatalf("the delivered ask over a failing write = %v, %v; want it delivered, with the store's error", outcome, err)
 		}
 		if c, stored := h.claim(), h.store.load(h.token); c.UpdateTaskedAt == nil || stored.UpdateTaskedAt != nil {
 			t.Fatalf("UpdateTaskedAt = %v, stored %v; want the mark in memory and the write owed", c.UpdateTaskedAt, stored.UpdateTaskedAt)
 		}
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err == nil || outcome != UpdateAskAlreadyDelivered {
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err == nil || outcome != UpdateAskAlreadyDelivered {
 			t.Fatalf("the next ask while the write stays owed = %v, %v; want it refused as already delivered, with an error that keeps the row", outcome, err)
 		}
 
 		h.store.fail("PutClaim", nil)
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskAlreadyDelivered {
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskAlreadyDelivered {
 			t.Fatalf("the next ask once the store answers = %v, %v; want it refused as already delivered", outcome, err)
 		}
 		if stored := h.store.load(h.token); stored.UpdateTaskedAt == nil {
@@ -423,6 +443,75 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 			t.Fatalf("the ask was published %d times, want once: the owed mark is no reason to publish again", reached.calls)
 		}
 	})
+
+	t.Run("an ask of a round whose join the store has not taken reaches the role once, across a restart", func(t *testing.T) {
+		h := updateHarness(t, PodUpdateContract)
+		h.reach(StateReady)
+		h.store.fail("PutClaim", errBoom)
+		if err := h.handle(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: testReasons}); !errors.Is(err, errBoom) {
+			t.Fatalf("the join over a failing write = %v, want the store's error", err)
+		}
+		if c, stored := h.claim(), h.store.load(h.token); c.UpdateRound != testRound || stored.UpdateRound != "" {
+			t.Fatalf("the round = %q, stored %q; want the join in memory and its write owed", c.UpdateRound, stored.UpdateRound)
+		}
+		reached := &askPublisher{delivered: true}
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); !errors.Is(err, ErrMachineBusy) {
+			t.Errorf("the ask while the join is owed = %v, %v; want ErrMachineBusy, which keeps the row", outcome, err)
+		}
+		if reached.calls != 0 {
+			t.Errorf("the ask was published %d times while the stored claim is in no round, want none: a restart now leaves the role with an ask its claim does not record", reached.calls)
+		}
+
+		h.store.fail("PutClaim", nil)
+		h.restart()
+		if c := h.claim(); c.UpdateRound != "" {
+			t.Fatalf("the restarted claim is in the round %q, want none: its join never landed", c.UpdateRound)
+		}
+		h.openUpdate(testRound, testReasons)
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil {
+			t.Fatalf("the ask after the claim joined again = %v, %v; want it made", outcome, err)
+		}
+		if reached.calls != 1 {
+			t.Errorf("the round's ask reached the role %d times, want once", reached.calls)
+		}
+	})
+}
+
+func TestAnOlderDaemonsTaskCountsAsTheAskOfItsOwnOpeningAlone(t *testing.T) {
+	t.Parallel()
+	opened := epoch.Add(time.Hour)
+	for _, tc := range []struct {
+		name    string
+		round   string
+		queued  time.Time
+		read    bool
+		reached bool
+	}{
+		{name: "queued in this opening and read", round: testRound, queued: opened.Add(time.Second), read: true, reached: true},
+		{name: "queued in this opening and not read", round: testRound, queued: opened.Add(time.Second)},
+		{name: "queued before this opening and read in it", round: testRound, queued: opened.Add(-time.Second), read: true},
+		{name: "with no queue time", round: testRound, read: true},
+		{name: "of another round", round: PodRound(testOtherPod), queued: opened.Add(time.Second), read: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answered := opened.Add(time.Minute)
+			c := Claim{UpdateRound: testRound, UpdateOpenedAt: &opened, UpdateSignalledAt: &answered,
+				Pending: &Delivery{ID: updateTaskID(tc.round), QueuedAt: tc.queued}}
+			if tc.read {
+				c.Pending.DeliveredAt, c.Pending.ConfirmedAt = answered, answered
+			}
+			if c.AskReached() != tc.reached || c.AnsweredOpening() != tc.reached {
+				t.Fatalf("the ask reached the session: %t, and the answer counts: %t; want both %t", c.AskReached(), c.AnsweredOpening(), tc.reached)
+			}
+		})
+	}
+	answered := opened.Add(-time.Second)
+	if c := (Claim{UpdateRound: testRound, UpdateSignalledAt: &answered}); !c.AnsweredOpening() {
+		t.Fatal("the answer of a claim that records no opening time counts for nothing, and nothing can ask that claim")
+	}
+	if c := (Claim{UpdateRound: testRound, UpdateOpenedAt: &opened, UpdateSignalledAt: &answered}); !c.AnsweredOpening() || c.AskReached() {
+		t.Fatal("the answer that a migration left older than its opening counts for nothing, and its claim would be asked again")
+	}
 }
 
 func TestPodUpdatePublishUpdateAskWaitsForNoLock(t *testing.T) {
@@ -439,7 +528,7 @@ func TestPodUpdatePublishUpdateAskWaitsForNoLock(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish)
+		_, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish)
 		done <- err
 	}()
 	select {
@@ -486,7 +575,7 @@ func TestPublishUpdateAskPublishesNothingToAnEndedClaim(t *testing.T) {
 			h.wantRound(testRound)
 
 			reached := &askPublisher{delivered: true}
-			if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskSessionEnded {
+			if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskSessionEnded {
 				t.Fatalf("the ask to an ended claim = %v, %v; want UpdateAskSessionEnded", outcome, err)
 			}
 			if reached.calls != 0 {
