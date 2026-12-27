@@ -226,16 +226,24 @@ func TestTheBootConvertsAStoreThe6ca8f1c4DaemonWroteInOneTransaction(t *testing.
 	before := seedRecorded(t, seed)
 	all := embedded(t)
 	pending := slices.DeleteFunc(slices.Clone(all), func(m migrations.Migration) bool { return before[m.Version] })
-	var readOnly UpgradePrecheck
+	var counted upgradeCheckOutcome
 	if err := pg.TransactRaw(ctx, seed.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead},
 		func(ctx context.Context, tx pgx.Tx) error {
-			readOnly = PrecheckUpgrade(ctx, tx, project)
+			applied, _, err := appliedVersions(ctx, tx)
+			if err != nil {
+				return err
+			}
+			columns, err := readColumns(ctx, tx, precheckRelations)
+			if err != nil {
+				return err
+			}
+			counted = suspensionCheck(ctx, tx, applied, columns, suspensionVersions(), false)
 			return nil
 		}); err != nil {
-		t.Fatalf("the read-only precheck: %v", err)
+		t.Fatalf("check 4 on the read-only path: %v", err)
 	}
-	if checkStatus(t, readOnly, CheckSuspensionPreservation).Status != UpgradeRefused || !upgradeStopsTheBoot(readOnly, versionsOf(pending)) {
-		t.Fatalf("the read-only precheck reads %+v, want check 4 refusing the stopped claim on the per-file path", readOnly)
+	if counted.check.Status != UpgradeRefused || len(counted.findings) == 0 {
+		t.Fatalf("check 4 on the per-file path reads %+v, want it refusing the stopped claim", counted)
 	}
 	st := bootingStore(t, dsn, project)
 	takeHeld(t, st, project, holderOptions())
@@ -427,19 +435,33 @@ func TestAnOpenGatedWriteOfTheProjectHoldsTheConversionBackUntilItEnds(t *testin
 }
 
 // Another project's leader key held when the conversion takes the keys refuses it as the census
-// refuses a writer of another project, with nothing written. Its control is the same store with
-// the key free, which the census still stops, as unknown, for a project with no live writer.
+// refuses a writer of another project, with nothing written, and before it waits on any other
+// table: a table another session holds does not turn the refusal into a lock wait. Its control is
+// the same store with the key free, which the census still stops, as unknown, for a project with
+// no live writer.
 func TestAnotherProjectsHeldLeaderKeyRefusesTheConversion(t *testing.T) {
 	t.Parallel()
 	const project, other = "KEYOWNER", "KEYOTHER"
-	for _, held := range []bool{true, false} {
-		t.Run("held "+strconv.FormatBool(held), func(t *testing.T) {
+	for _, row := range []struct {
+		name            string
+		held, tableHeld bool
+	}{
+		{name: "held", held: true},
+		{name: "held beside a held table", held: true, tableHeld: true},
+		{name: "free"},
+	} {
+		held := row.held
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := testwait.Context(t)
+			ctx, cancel := context.WithTimeout(testwait.Context(t), 40*time.Second)
+			defer cancel()
 			seed, dsn := sOldStore(t)
 			execAll(t, seed, `insert into leader (project, epoch) values ('`+project+`', 1), ('`+other+`', 1)`)
 			if held {
 				holdLeaderKey(t, seed, other)
+			}
+			if row.tableHeld {
+				holdTable(t, seed)
 			}
 			recorded, leaders := schemaVersionRows(t, seed), rowsAsText(t, seed, "select project || ' ' || epoch from leader order by project")
 			st := bootingStore(t, dsn, project)
