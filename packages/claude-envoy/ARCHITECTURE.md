@@ -32,6 +32,14 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A keeper receipt also names the launch generation and opening, so a replaced process cannot confirm a new process's writes.
   A missing initialized file is unavailable until an explicit whole-history recovery succeeds; a failed read is never evidence of absence.
 
+- A person's message enters a running turn of a terminal session as a note that the mod appends, and Claude Code runs none of the mod's own hooks for such a row.
+  So the host saves the attempt before the write, and the row's UUID after it, before the message counts as handed over.
+  An idle prompt and a composer prompt do pass the mod's `session.append` hook, so their UUID is saved before the row.
+  Where a crash or a failed append leaves a note without its saved UUID, the host looks for its row before it hands the message over again.
+  The row must be the plugin's own note with the saved digest of the words and no card mark, no older than its own save and no newer than the save of the next note, and no other message may hold it.
+  The mod saves, writes and saves again for one note before it starts the next, so of equal words the first open row belongs to the first open attempt.
+  A Stop takes back a note that is not written yet, and the mod then never writes it.
+
 - A Codex conversation receipt identifies a complete row of one of the thread's rollouts.
   The return of `codex queue` means only that Codex stored the input, and the hook's output only that the hook wrote it.
   Going back starts another rollout under the same thread ID, and a fork's rollout names its source in `history_base`.

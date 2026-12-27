@@ -218,7 +218,7 @@ import {
   legionToolDefinition,
 } from "./legion-tool"
 import { type ModLink, startModLink } from "./mod-link"
-import { type ModSession, modSession } from "./mod-session"
+import { type ModSession, modSession, SHOW_TIMEOUT_MS } from "./mod-session"
 import {
   type ReplayStateFile,
   type ReplayStateWriter,
@@ -745,11 +745,12 @@ export function createChannelDelivery(input: {
   ): Promise<"withdrawn" | "refused"> => {
     if (stopsInFlight.size > 0) await Promise.all(stopsInFlight)
     if (namedByStops.delete(delivery.id)) return "withdrawn"
+    const by = input.unreadPersonMessages === undefined ? "the Legion bridge" : "a Stop"
     return await refuse(
       delivery,
       recipient,
-      "bridge's withdrawal",
-      `Claude Code did not run this message: the Legion bridge withdrew it (${reason}). Send it again to run it.`,
+      "message's withdrawal",
+      `Claude Code did not run this message: ${by} withdrew it (${reason}). Send it again to run it.`,
     )
   }
 
@@ -1212,13 +1213,20 @@ async function flushThroughRedials(
   }
 }
 
+const HELD_ROW_OPERATIONS = ["mod-before-next", "mod-before-write", "mod-row-written"] as const
+type HeldRowOperation = (typeof HELD_ROW_OPERATIONS)[number]
+
 const RowHoldSchema = z.object({
-  operation: z.literal("mod-before-next"),
+  operation: z.enum(HELD_ROW_OPERATIONS),
   action: z.literal("hold"),
   dispatchMessageId: z.string().optional(),
 })
 
-async function proofHoldsRow(directory: string, messageId: string): Promise<boolean> {
+async function proofHoldsRow(
+  directory: string,
+  operation: HeldRowOperation,
+  messageId: string,
+): Promise<boolean> {
   let control: unknown
   try {
     control = JSON.parse(await readFile(join(directory, "control.json"), "utf8"))
@@ -1229,22 +1237,52 @@ async function proofHoldsRow(directory: string, messageId: string): Promise<bool
     throw error
   }
   const hold = RowHoldSchema.safeParse(control)
-  return hold.success && (hold.data.dispatchMessageId ?? messageId) === messageId
+  return (
+    hold.success &&
+    hold.data.operation === operation &&
+    (hold.data.dispatchMessageId ?? messageId) === messageId
+  )
 }
 
 /**
- * Saves which message a row carries before Claude Code writes the row. Only where the packaged proof
- * names its directory does it log the row there, and hold the answer while `control.json` asks.
+ * Saves which message a row carries: before Claude Code writes the row where the mod's hook sees it, and on both sides
+ * of the write for a note. Only where the packaged proof names its directory does it log each step there, and hold a
+ * step while `control.json` asks: before the write, and between a note's row and the save of its UUID.
  */
 export async function attributeModRow(
   row: ModRowAttribution,
   host: {
     readonly sessionId: string
     readonly attribute: (row: ModRowAttribution) => Promise<string | undefined>
+    readonly messageOf: (token: string) => string | undefined
     readonly warn: (text: string) => void
     readonly stopping: () => boolean
   },
 ): Promise<ModRowAttributionAnswer> {
+  const proof = configuredValue(process.env["LEGION_HOST_RECORDS_PROOF_DIR"])
+  const step = async (
+    operation: "mod-row-written" | `mod-${ModRowAttribution["phase"]}`,
+    dispatchMessageId: string,
+  ): Promise<void> => {
+    if (proof === undefined) return
+    const { token: _, phase: __, ...named } = row
+    const event = {
+      at: Date.now(),
+      operation,
+      pid: process.pid,
+      binding: { sessionId: host.sessionId, journalId: host.sessionId },
+      ...named,
+      dispatchMessageId,
+    }
+    await appendFile(join(proof, "events.jsonl"), `${JSON.stringify(event)}\n`, { mode: 0o600 })
+    const held = HELD_ROW_OPERATIONS.find((each) => each === operation)
+    if (held === undefined) return
+    while (!host.stopping() && (await proofHoldsRow(proof, held, dispatchMessageId))) {
+      await Bun.sleep(10)
+    }
+  }
+  const named = host.messageOf(row.token)
+  if (row.phase === "after-write" && named !== undefined) await step("mod-row-written", named)
   let dispatchMessageId: string | undefined
   try {
     dispatchMessageId = await host.attribute(row)
@@ -1252,23 +1290,8 @@ export async function attributeModRow(
     host.warn(`could not save which message a person's row carries — ${messageFor(error)}`)
   }
   if (dispatchMessageId === undefined) return { saved: false }
-  const proof = configuredValue(process.env["LEGION_HOST_RECORDS_PROOF_DIR"])
   if (proof === undefined) return { saved: true }
-  const event = {
-    at: Date.now(),
-    operation: row.phase === "before-next" ? "mod-before-next" : "mod-after-next",
-    pid: process.pid,
-    binding: { sessionId: host.sessionId, journalId: host.sessionId },
-    uuid: row.uuid,
-    door: row.door,
-    submitted: row.submitted,
-    dispatchMessageId,
-    ...(row.wrote === undefined ? {} : { wrote: row.wrote }),
-  }
-  await appendFile(join(proof, "events.jsonl"), `${JSON.stringify(event)}\n`, { mode: 0o600 })
-  if (row.phase === "before-next") {
-    while (!host.stopping() && (await proofHoldsRow(proof, dispatchMessageId))) await Bun.sleep(10)
-  }
+  await step(`mod-${row.phase}`, dispatchMessageId)
   return { saved: true, trace: true }
 }
 
@@ -1356,6 +1379,11 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   const sessionStderr = gatedStderr(() => shuttingDown)
   const terminalMod =
     options.claudeStop?.inboxSocket === undefined ? options.claudeStop?.tmux?.mod : undefined
+  // A resumed session gets its mail before its mod connects, and three failed deliveries give a message up.
+  const unreadPersonMessages =
+    terminalMod === undefined
+      ? undefined
+      : async () => (await terminalMod.stopState(SHOW_TIMEOUT_MS)).unread
   const landing = pendingWrites()
   const routers = new Set<UserTurnRouting["router"]>()
   const taken = (take: TakenMessage): Promise<void> =>
@@ -1400,9 +1428,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     deliveryWritten: options.deliveryWritten,
     dispatch: options.dispatch,
     bridgeQueue: options.claudeStop !== undefined && bridgeSupportsStop(options.claudeStop),
-    ...(terminalMod === undefined
-      ? {}
-      : { unreadPersonMessages: async () => (await terminalMod.stopState()).unread }),
+    ...(unreadPersonMessages === undefined ? {} : { unreadPersonMessages }),
     stderr: sessionStderr,
     stopping: () => shuttingDown,
   })
@@ -1574,9 +1600,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       ...(options.deliveryWritten === undefined
         ? {}
         : { deliveryWritten: options.deliveryWritten }),
-      ...(terminalMod === undefined
-        ? {}
-        : { unreadPersonMessages: async () => (await terminalMod.stopState()).unread }),
+      ...(unreadPersonMessages === undefined ? {} : { unreadPersonMessages }),
       stderr: sessionStderr,
       stopping: () => shuttingDown,
     })
@@ -3273,6 +3297,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       attributeModRow(row, {
         sessionId: identity.id,
         attribute: (arrived) => claude.attributeRow(arrived),
+        messageOf: (token) => claude.attributedMessage(token),
         warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
         stopping: () => stopping,
       }),

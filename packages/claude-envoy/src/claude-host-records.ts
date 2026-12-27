@@ -49,6 +49,10 @@ export interface ClaudeLegacyRow {
 }
 export interface ClaudeHostRecords extends HostFileRecords {
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
+  /** Saves that a note of a person's words is about to be written, while its row has no UUID yet. */
+  recordPersonAttempt(identity: HandledIdentity, words: string): Promise<HostWrite>
+  /** Saves that Claude Code refused that note, so that it takes no row. */
+  refusePersonAttempt(identity: HandledIdentity): Promise<HostWrite>
   recordPersonAttribution(
     identity: HandledIdentity,
     uuid: string,
@@ -69,6 +73,54 @@ function personContentDigest(words: string): string {
 /** An attribution from an earlier build names no words, so its UUID alone decides. */
 function holdsWords(row: ClaudeRecordRow, { contentDigest }: PersonRowAttribution): boolean {
   return contentDigest === undefined || contentDigest === personContentDigest(row.text)
+}
+
+/** A note that was saved before its write holds its own run id in the place of the UUID that its row will have. */
+export function awaitsRow({ uuid, runId, queueOutcome }: PersonRowAttribution): boolean {
+  return uuid === runId && queueOutcome !== "refused"
+}
+
+/**
+ * The row of a saved note whose UUID no record holds, because the process ended or the append failed in between.
+ * Only this plugin's own notes count, so words typed by hand never do. The mod writes one note after another, so a
+ * note's row is no newer than the save of the next note, and a row that another message holds is out.
+ */
+function unnamedNoteRow(
+  view: RecordView,
+  rows: readonly ClaudeRecordRow[],
+  key: string,
+): ClaudeRecordRow | undefined {
+  const notes = new Map<string, { readonly person: PersonRowAttribution; readonly at: number }>()
+  const held = new Set<string>()
+  for (const { record } of view.records) {
+    if (record?.kind !== "person-row") continue
+    const { payload } = record
+    const person = "attribution" in payload ? payload.attribution : payload.row.person
+    const attempt = attemptKey(payload.identity)
+    if (person === undefined || attempt === undefined) continue
+    held.add(person.uuid)
+    const { queueAt: at } = person
+    if (typeof at === "number") notes.set(attempt, { person, at })
+  }
+  const saved = [...notes]
+  for (const [index, [attempt, { person, at }]] of saved.entries()) {
+    const ended = view.handledByIdentity.get(attempt)?.outcome.kind
+    // A Stop whose outcome is not known leaves open whether the note was written.
+    if (!awaitsRow(person) || (ended !== undefined && ended !== "stop-not-known")) continue
+    const nextAt = saved[index + 1]?.[1].at ?? Number.POSITIVE_INFINITY
+    const row = rows.find(
+      (each) =>
+        each.noteAt !== undefined &&
+        each.noteAt >= at &&
+        each.noteAt <= nextAt &&
+        each.mark === undefined &&
+        !held.has(each.uuid) &&
+        holdsWords(each, person),
+    )
+    if (attempt === key) return row
+    if (row !== undefined) held.add(row.uuid)
+  }
+  return undefined
 }
 
 export function claudeHostRecordsFile(configDir: string, sessionId: string): string {
@@ -185,7 +237,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     }
   }
 
-  /** The rows with the UUID saved for a person's message: the one that holds its words, or a changed one. */
+  /** The row that carries a person's message: the one that holds its words, or one that was changed. */
   function attributedRow(
     view: RecordView,
     rows: readonly ClaudeRecordRow[],
@@ -196,10 +248,28 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
       key === undefined
         ? undefined
         : (view.personAttributions.get(key) ?? view.personRows.get(key)?.person)
-    if (person === undefined) return {}
+    if (key === undefined || person === undefined) return {}
+    if (awaitsRow(person)) return { person, exact: unnamedNoteRow(view, rows, key) }
     const carrying = rows.filter((row) => row.inputUuid === person.uuid)
     const exact = carrying.find((row) => holdsWords(row, person))
     return { person, exact, changed: exact === undefined ? carrying[0] : undefined }
+  }
+
+  function savePerson(
+    identity: HandledIdentity,
+    attribution: PersonRowAttribution,
+  ): Promise<HostWrite> {
+    return records.append(binding, [
+      {
+        format: 1,
+        required: true,
+        ...binding,
+        id: randomUUID(),
+        recordedAt: now(),
+        kind: "person-row",
+        payload: { identity, attribution },
+      },
+    ])
   }
 
   const records: HostFileRecords = createHostFileRecords({
@@ -215,8 +285,15 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
       if (identity.person !== undefined) {
         if (view.kind !== "found") return { kind: "absent" }
         const { person, exact } = attributedRow(view.value, snapshot.value.rows, identity)
-        if (person !== undefined && exact !== undefined)
-          return { kind: "found", value: { ...exact.reference, person } }
+        if (person !== undefined && exact !== undefined) {
+          const named = { ...person, uuid: exact.inputUuid }
+          if (awaitsRow(person)) {
+            // Without this save, the row could still go to another message with the same words.
+            const saved = await savePerson(identity, { ...named, queueOutcome: "queued" })
+            if (saved.kind !== "committed") return saved
+          }
+          return { kind: "found", value: { ...exact.reference, person: named } }
+        }
       }
       let secret: string | undefined
       const metadata = view.kind === "found" ? view.value.records[0] : undefined
@@ -334,38 +411,60 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
         return unavailable(error)
       }
     },
+    async recordPersonAttempt(identity, words) {
+      if (identity.sessionId !== binding.sessionId || identity.person === undefined)
+        return unavailable(new Error("Person attempt requires this recipient's Dispatch identity"))
+      const runId = randomUUID()
+      return await savePerson(identity, {
+        ...identity.person,
+        recipient: binding.sessionId,
+        uuid: runId,
+        runId,
+        contentDigest: personContentDigest(words),
+        queueAt: now(),
+        queueOutcome: "not-known",
+      })
+    },
+    async refusePersonAttempt(identity) {
+      const view = await records.read(binding)
+      if (view.kind === "unavailable") return view
+      const key = attemptKey(identity)
+      const attempt =
+        view.kind === "found" && key !== undefined
+          ? view.value.personAttributions.get(key)
+          : undefined
+      return attempt === undefined
+        ? unavailable(new Error("Person attempt was never saved"))
+        : await savePerson(identity, { ...attempt, queueOutcome: "refused" })
+    },
     async recordPersonAttribution(identity, uuid, words) {
       if (identity.sessionId !== binding.sessionId || identity.person === undefined)
         return unavailable(
           new Error("Person attribution requires this recipient's Dispatch identity"),
         )
-      const attribution = PersonRowAttributionSchema.safeParse({
-        ...identity.person,
-        recipient: binding.sessionId,
-        uuid,
-        ...(words === undefined ? {} : { contentDigest: personContentDigest(words) }),
-      })
-      if (!attribution.success)
-        return unavailable(new Error("Person attribution requires an exact input UUID"))
       const view = await records.read(binding)
       if (view.kind === "unavailable") return view
       const key = attemptKey(identity)
-      if (view.kind === "found" && key !== undefined) {
-        const previous = view.value.personAttributions.get(key)
-        if (previous !== undefined && previous.uuid !== uuid)
-          return unavailable(new Error("Person input tuple already has a different UUID"))
-      }
-      return records.append(binding, [
-        {
-          format: 1,
-          required: true,
-          ...binding,
-          id: randomUUID(),
-          recordedAt: now(),
-          kind: "person-row",
-          payload: { identity, attribution: attribution.data },
-        },
-      ])
+      const previous =
+        view.kind === "found" && key !== undefined
+          ? view.value.personAttributions.get(key)
+          : undefined
+      const attempt = previous !== undefined && awaitsRow(previous) ? previous : undefined
+      if (previous !== undefined && attempt === undefined && previous.uuid !== uuid)
+        return unavailable(new Error("Person input tuple already has a different UUID"))
+      const attribution = PersonRowAttributionSchema.safeParse(
+        attempt === undefined
+          ? {
+              ...identity.person,
+              recipient: binding.sessionId,
+              uuid,
+              ...(words === undefined ? {} : { contentDigest: personContentDigest(words) }),
+            }
+          : { ...attempt, uuid, queueOutcome: "queued" },
+      )
+      if (!attribution.success)
+        return unavailable(new Error("Person attribution requires an exact input UUID"))
+      return await savePerson(identity, attribution.data)
     },
     async findChangedRow(identity) {
       const view = await records.read(binding)

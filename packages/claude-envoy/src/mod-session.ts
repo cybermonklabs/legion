@@ -27,6 +27,12 @@ export class ComposerSendRefused extends Error {}
 
 export class PromptDropped extends Error {}
 
+/** Claude Code answered that it did not write the note, so no row of it can come. */
+export class NoteRefused extends Error {}
+
+/** A Stop took the message back before Claude Code got it. */
+export class MessageWithdrawn extends Error {}
+
 export type ModStopEvent =
   | { readonly kind: "state"; readonly state: ModSessionState | undefined }
   | Extract<ModEvent, { kind: "hello" | "turn-start" | "turn-complete" }>
@@ -39,7 +45,8 @@ export interface ModStopSession {
   watchStopEvents(report: (event: ModStopEvent) => void): () => void
 }
 
-const SHOW_TIMEOUT_MS = 30_000
+/** How long a message waits for the mod, which connects only some time after its session starts. */
+export const SHOW_TIMEOUT_MS = 30_000
 
 const COMMAND_TIMEOUT_MS = 24 * 60 * 60 * 1_000
 
@@ -61,7 +68,10 @@ export interface ModSession extends ModStopSession {
   runsCommandRow(row: string): boolean
   runsUnreadPrompt(row: string): boolean
   appendedRow(row: string): boolean
+  /** Saves what the mod asks for, and answers with the message, or with nothing where the token names none. */
   attributeRow(row: ModRowAttribution): Promise<string | undefined>
+  /** The message that a token of the mod's row names. */
+  attributedMessage(token: string): string | undefined
   recordedRow(eventId: string): Promise<string | undefined>
   show(card: {
     readonly text: string
@@ -76,6 +86,8 @@ export interface ModSession extends ModStopSession {
     readonly eventId?: string
     readonly failed?: (error: unknown) => void
     readonly recordRecovered?: (uuid: string) => Promise<void>
+    /** Saves the message as a note that is about to be written, before a row has a UUID. */
+    readonly attempt?: () => Promise<void>
     readonly attribute?: (uuid: string) => Promise<void>
   }): Promise<string | undefined>
   runCommand(command: string, args: string, dispatchLine?: string): Promise<string>
@@ -279,8 +291,10 @@ export function modSession(options: ModSessionOptions): ModSession {
 
   interface RowAttribution {
     readonly messageId: string
+    readonly attempt: (() => Promise<void>) | undefined
     readonly save: (uuid: string) => Promise<void>
     uuid?: string
+    attempting?: Promise<void>
     saving?: Promise<void>
   }
   const attributions = new Map<string, RowAttribution>()
@@ -361,9 +375,23 @@ export function modSession(options: ModSessionOptions): ModSession {
       )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
     },
-    async attributeRow({ token, uuid }) {
-      const row = attributions.get(token)
-      if (row === undefined || (row.uuid !== undefined && row.uuid !== uuid)) return undefined
+    async attributeRow(arrived) {
+      const row = attributions.get(arrived.token)
+      if (row === undefined) return undefined
+      if (arrived.phase === "before-write") {
+        if (row.attempt === undefined) return undefined
+        // The mod asks again where an answer got lost, and one note is one attempt.
+        row.attempting ??= row.attempt()
+        try {
+          await row.attempting
+        } catch (error) {
+          delete row.attempting
+          throw error
+        }
+        return row.messageId
+      }
+      const { uuid } = arrived
+      if (row.uuid !== undefined && row.uuid !== uuid) return undefined
       row.uuid = uuid
       row.saving ??= row.save(uuid)
       try {
@@ -374,16 +402,18 @@ export function modSession(options: ModSessionOptions): ModSession {
       }
       return row.messageId
     },
+    attributedMessage: (token) => attributions.get(token)?.messageId,
     async recordedRow(eventId) {
       return (await link.request("session.recorded", { eventId })).uuid
     },
-    async deliver({ text, messageId, content, eventId, attribute, failed, recordRecovered }) {
+    async deliver(input) {
+      const { text, messageId, content, eventId, attribute, failed, recordRecovered } = input
       const token = attribute === undefined ? undefined : randomUUID()
       if (token !== undefined && attribute !== undefined) {
         rememberBoundedEntry(
           attributions,
           token,
-          { messageId, save: attribute },
+          { messageId, attempt: input.attempt, save: attribute },
           ATTRIBUTED_ROWS_MAX,
         )
       }
@@ -395,6 +425,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         throw error
       }
       if (answer.deny !== undefined) {
+        if (answer.withdrawn === true) throw new MessageWithdrawn(answer.deny)
         let reason = answer.deny
         if (
           answer.as === "prompt" &&
@@ -421,11 +452,12 @@ export function modSession(options: ModSessionOptions): ModSession {
           }
           throw new ComposerSendRefused(reason)
         }
-        const refusal = new PromptDropped(`the session dropped the prompt: ${reason}`)
-        if (answer.as !== "prompt") throw new Error(refusal.message)
-        if (failed === undefined) throw refusal
-        warn(`a message from Dispatch did not enter this session — ${messageFor(refusal)}`)
-        failed(refusal)
+        const refusal = `the session dropped the prompt: ${reason}`
+        if (answer.as !== "prompt") throw new NoteRefused(refusal)
+        const dropped = new PromptDropped(refusal)
+        if (failed === undefined) throw dropped
+        warn(`a message from Dispatch did not enter this session — ${messageFor(dropped)}`)
+        failed(dropped)
         return undefined
       }
       return answer.as === "row" ? answer.uuid : undefined

@@ -4,6 +4,7 @@ import { dirname, join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import type { ClaudeKeeper } from "../src/claude-keeper"
 import { type ChannelSessionOptions, startChannelSession } from "../src/envoy-channel-server"
+import { ModRequestNotSentError } from "../src/mod-link"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import {
@@ -15,6 +16,7 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
+import { personSendFrame } from "./dispatch-frames"
 import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
@@ -230,6 +232,72 @@ test("a frame is answered done only after its completion is saved off the pod", 
     )
   } finally {
     release.resolve()
+    await session.shutdown()
+  }
+})
+
+test("a person's message that comes before the terminal's mod connects waits for it, as its own write does", async () => {
+  const CONNECTS_AFTER_MS = 20_000
+  const configDir = scratch()
+  const transcriptFile = join(configDir, "projects", "workspace", `${FIRST}.jsonl`)
+  await mkdir(dirname(transcriptFile), { recursive: true })
+  await writeFile(transcriptFile, "")
+  const shown: string[] = []
+  const nats = new FakeNats()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
+      connection: nats,
+      notifier: {
+        async notification({ content }) {
+          shown.push(content)
+          await appendFile(
+            transcriptFile,
+            `${JSON.stringify({ type: "user", sessionId: FIRST, uuid: "row-1", message: { role: "user", content } })}\n`,
+          )
+        },
+      },
+      hostRecords: { configDir, requiresKeeper: false },
+      claudeStop: {
+        inboxSocket: undefined,
+        stopSocket: undefined,
+        tmux: {
+          pane: { verify: never, key: never },
+          mod: {
+            connected: () => false,
+            async stopState(timeoutMs = 1_000) {
+              if (timeoutMs < CONNECTS_AFTER_MS) {
+                throw new ModRequestNotSentError(`not sent before its ${timeoutMs} ms timeout`)
+              }
+              return { interactive: true, idle: true, unread: [] }
+            },
+            armStop: never,
+            cancelStop: never,
+            watchStopEvents: () => () => undefined,
+          },
+        },
+      },
+    }),
+  )
+  try {
+    nats.emitRelay(FIRST, {
+      subject: legacyAgentSubject(FIRST),
+      seq: 1,
+      raw: personSendFrame({
+        session: FIRST,
+        eventId: "evt-early",
+        messageId: SECOND,
+        body: "sent while the session starts",
+      }),
+      reply: "_INBOX.early",
+    })
+    await waitFor(
+      async () =>
+        nats.repliesOn("_INBOX.early").some((reply) => reply === "done" || reply === "nak"),
+      "the relay's answer",
+    )
+    expect(nats.repliesOn("_INBOX.early")).toContain("done")
+    expect(shown).toEqual([expect.stringContaining("sent while the session starts")])
+  } finally {
     await session.shutdown()
   }
 })

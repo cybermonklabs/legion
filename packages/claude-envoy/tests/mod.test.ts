@@ -170,6 +170,7 @@ function createHeldHostClock() {
       }
       now = until
     },
+    waits: (ms: number): boolean => held.some((sleep) => sleep.ms === ms),
     release: (): void => {
       released = true
       for (const sleep of held.splice(0)) sleep.wake()
@@ -316,24 +317,14 @@ function engineOn(directory: string): EngineInterface {
       id: async () => SESSION_ID,
       version: async () => ({ version: MOD_MIN_CLAUDE_VERSION }),
       model: async () => MODEL_WITH_EFFORT,
+      // Claude Code runs none of a plugin's own hooks for a row that the plugin's own code appends.
       append: async (args) => {
         const heldAppend = holdNextAppend
         holdNextAppend = undefined
         if (heldAppend !== undefined) await heldAppend.promise
-        const { appended, engine } = started()
-        return await appended(
-          engine,
-          {
-            door: "note",
-            message: { ...args.message, isMeta: true, role: "user" },
-            origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
-            uuid: appendedRow(appends.length + 1),
-          },
-          async (e) => {
-            appends.push({ text: rowText(e.message.content), uuid: e.uuid })
-            return { message: e.message, uuid: e.uuid }
-          },
-        )
+        const uuid = appendedRow(appends.length + 1)
+        appends.push({ text: rowText(args.message.content), uuid })
+        return { message: { ...args.message, isMeta: true, role: "user" }, uuid }
       },
     },
     prompt: {
@@ -1240,7 +1231,8 @@ test("an idle person's prompt row waits until its UUID is saved", async () => {
   const { asked, answer } = heldAttribution()
   const sending = message("words for an idle session", undefined, "person", "idle-token")
   const row = await asked
-  expect(row).toMatchObject({ token: "idle-token", door: "prompt", phase: "before-next" })
+  if (row.phase !== "before-next") throw new Error(`the mod asked in the phase ${row.phase}`)
+  expect(row).toMatchObject({ token: "idle-token", door: "prompt" })
   expect(storedPrompts).not.toContain(row.uuid)
   answer({ saved: true })
   expect(await sending).toEqual({ as: "prompt" })
@@ -1262,7 +1254,7 @@ test("an event whose prompt row was refused is written when it comes again", asy
   await turn("turn-after-repeated-prompt", 1)
 })
 
-test("a person's row in a running turn waits until its UUID is saved, and an unsaved one never enters", async () => {
+test("a person's note in a running turn waits for its save, is answered once its UUID is saved, and an unsaved one never enters", async () => {
   const sent = submits.length
   const stored = appends.length
   await turn("turn-attributed-note", 1, async () => {
@@ -1273,22 +1265,94 @@ test("a person's row in a running turn waits until its UUID is saved, and an uns
     })
     expect(appends.length).toBe(stored)
 
-    const { asked, answer } = heldAttribution()
+    const before = heldAttribution()
     const sending = message("words for a running turn", undefined, "person", "note-token")
     const uuid = appendedRow(stored + 1)
-    expect(await asked).toMatchObject({
+    expect(await before.asked).toEqual({
       token: "note-token",
-      uuid,
       door: "note",
-      phase: "before-next",
+      phase: "before-write",
     })
     expect(appends.length).toBe(stored)
-    answer({ saved: true })
-    expect(await sending).toEqual({ as: "row", uuid })
+    const after = heldAttribution()
+    before.answer({ saved: true })
+    expect(await after.asked).toEqual({
+      token: "note-token",
+      door: "note",
+      phase: "after-write",
+      uuid,
+    })
     expect(appends.at(-1)).toEqual({ text: "words for a running turn", uuid })
+    let answered = false
+    void sending.then(() => {
+      answered = true
+    })
+    await loopTurn()
+    expect(answered).toBe(false)
+    after.answer({ saved: true })
+    expect(await sending).toEqual({ as: "row", uuid })
+    expect(appends.length).toBe(stored + 1)
   })
   await until("the prompt at the unread row", () => submits.length === sent + 1)
   await turn("turn-after-attributed-note", 1)
+})
+
+test("a save that the link fails to answer is asked for again, and the note is written once", async () => {
+  const sent = submits.length
+  const stored = appends.length
+  await turn("turn-unanswered-save", 1, async () => {
+    const asked: ModRowAttribution[] = []
+    attributeRow = async (row) => {
+      asked.push(row)
+      if (asked.filter(({ phase }) => phase === row.phase).length === 1) {
+        throw new Error("the link failed")
+      }
+      return { saved: true }
+    }
+    const sending = message("words saved late", undefined, "person", "late-token")
+    for (const phase of ["before-write", "after-write"]) {
+      await until(`the first ask ${phase}`, () => asked.at(-1)?.phase === phase)
+      await until("the mod's wait before it asks again", () => hostClock.waits(250))
+      await hostClock.step(250)
+    }
+    expect(await sending).toEqual({ as: "row", uuid: appendedRow(stored + 1) })
+    expect(asked.map(({ phase }) => phase)).toEqual([
+      "before-write",
+      "before-write",
+      "after-write",
+      "after-write",
+    ])
+    expect(appends.length).toBe(stored + 1)
+  })
+  await until("the prompt at the unread row", () => submits.length === sent + 1)
+  await turn("turn-after-unanswered-save", 1)
+})
+
+test("a Stop takes back a note that still waits for its save, and does not wait for the store", async () => {
+  const { engine, turnStart, turnComplete } = started()
+  const stored = appends.length
+  const turnId = "withdraw-unwritten"
+  await turnStart(engine, { text: "go", turnId }, async (e) => ({ turnId: e.turnId }))
+  const { asked, answer } = heldAttribution()
+  const sending = message("words that wait", undefined, "person", "waiting-token")
+  await asked
+  expect(await armWithdrawal(turnId)).toEqual({ armed: true })
+  await turnComplete(
+    engine,
+    { answer: "", durationMs: 1, isAborted: true, reason: "aborted", turnId },
+    async (e) => ({ text: e.answer }),
+  )
+  expect(await sending).toEqual({ as: "row", deny: expect.any(String), withdrawn: true })
+  expect(
+    (await eventsThrough((e) => e.kind === "turn-complete" && e.turnId === turnId)).at(-1),
+  ).toMatchObject({ stop: { token: turnId, withdrawn: [MESSAGE] } })
+  answer({ saved: true })
+  await turn("turn-after-unwritten", 0, async () => {
+    attributeRow = async () => ({ saved: true })
+    expect((await message("the next words", undefined, "person", "next-token")).as).toBe("row")
+  })
+  expect(appends.slice(stored).map(({ text }) => text)).toEqual(["the next words"])
+  await turn("turn-reads-next-words", 1)
 })
 
 test("a guarded composer row waits until its UUID is saved", async () => {

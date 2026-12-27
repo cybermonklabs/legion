@@ -1720,6 +1720,20 @@ test("only the exact stopped prompt refusal reaches the pane guard, and a failed
   }
 })
 
+test("a message that a Stop took back before its write is withdrawn, with no reply of its own", async () => {
+  const mod = fakeMod({
+    "session.message": () => ({ as: "row", deny: "not written yet", withdrawn: true }),
+  })
+  const session = await harness({ link: mod.link, accept: () => accepted("stop before this") })
+  try {
+    expect(await session.router.route(frame(personSends("stop before this")))).toBe("withdrawn")
+    expect(session.replies).toEqual([])
+    expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
 test("a stopped slash message keeps the command route, submits the exact line once, and replies with composer output", async () => {
   const command = "/context"
   const mod = fakeMod({

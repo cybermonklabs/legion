@@ -293,6 +293,176 @@ test("word-bound person attribution rejects changed words in find, confirm and l
   expect(legacyMatched.value).toHaveLength(1)
 })
 
+const SAVED_AT = 1_760_000_000_000
+const personMessage = (id: string): HandledIdentity => ({
+  sessionId: binding.sessionId,
+  source: "dispatch",
+  eventId: `event-${id}`,
+  person: {
+    resource: "message",
+    id,
+    target: `session:${binding.sessionId}`,
+    mode: "steer",
+    attempt: 1,
+  },
+})
+const note = (uuid: string, content: string, at: number, extra: object = {}) =>
+  user(uuid, content, {
+    isMeta: true,
+    origin: { kind: "plugin", name: "claude-envoy" },
+    timestamp: new Date(at).toISOString(),
+    ...extra,
+  })
+
+async function savedNotes(messages: Readonly<Record<string, { words: string; at: number }>>) {
+  const paths = await setup()
+  let clock = 0
+  const records = createClaudeHostRecords({ binding, ...paths, now: () => clock })
+  for (const [id, { words, at }] of Object.entries(messages)) {
+    clock = at
+    expect((await records.recordPersonAttempt(personMessage(id), words)).kind).toBe("committed")
+  }
+  const uuidOf = async (id: string): Promise<string | undefined> => {
+    const row = await records.findRow(binding, personMessage(id))
+    if (row.kind === "unavailable") throw new Error(row.reason)
+    return row.kind === "found" ? row.value.person?.uuid : undefined
+  }
+  return { ...paths, records, uuidOf }
+}
+
+test("a note whose row has no saved UUID is found by its words, and is saved under its row before it is answered", async () => {
+  const f = await savedNotes({ a: { words: "ship it  \r\n\n  today ", at: SAVED_AT } })
+  expect(await f.uuidOf("a")).toBeUndefined()
+  await writeFile(f.transcriptPath, note("row-a", "ship it  \r\n\n  today ", SAVED_AT))
+  const row = await f.records.findRow(binding, personMessage("a"))
+  if (row.kind !== "found") throw new Error(JSON.stringify(row))
+  expect(row.value.person?.uuid).toBe("row-a")
+  expect((await f.records.confirmRow(binding, row.value)).kind).toBe("found")
+  const view = await f.records.read(binding)
+  if (view.kind !== "found") throw new Error(JSON.stringify(view))
+  expect(new Set([...view.value.personAttributions.values()].map(({ uuid }) => uuid))).toEqual(
+    new Set(["row-a"]),
+  )
+})
+
+const later = { timestamp: new Date(SAVED_AT + 1).toISOString() }
+test.each([
+  ["typed at the terminal", user("row", "ship it", later)],
+  [
+    "submitted as a prompt of this plugin",
+    user("row", "ship it", { ...later, origin: { kind: "plugin", name: "claude-envoy" } }),
+  ],
+  [
+    "of another plugin",
+    note("row", "ship it", SAVED_AT + 1, { origin: { kind: "plugin", name: "other" } }),
+  ],
+  ["older than the save", note("row", "ship it", SAVED_AT - 1)],
+  ["with no time", note("row", "ship it", SAVED_AT, { timestamp: undefined })],
+  ["with other words", note("row", "ship it now", SAVED_AT + 1)],
+])("a row %s is not the row of a saved note", async (_, row) => {
+  const f = await savedNotes({ a: { words: "ship it", at: SAVED_AT } })
+  await writeFile(f.transcriptPath, row)
+  expect(await f.uuidOf("a")).toBeUndefined()
+})
+
+test("a card is not the row of a saved note, also where the person's words quote it", async () => {
+  const paths = await setup()
+  const records = createClaudeHostRecords({ binding, ...paths, now: () => SAVED_AT })
+  const prepared = await records.prepareCard(identity, card)
+  if (prepared.kind !== "found") throw new Error(JSON.stringify(prepared))
+  await records.recordPersonAttempt(personMessage("a"), prepared.value)
+  await writeFile(paths.transcriptPath, note("row", prepared.value, SAVED_AT + 1))
+  expect(await records.findRow(binding, personMessage("a"))).toEqual({ kind: "absent" })
+})
+
+test("equal notes take their rows in order, each row once", async () => {
+  const same = "ship it"
+  const f = await savedNotes({
+    a: { words: same, at: SAVED_AT },
+    b: { words: same, at: SAVED_AT + 10 },
+    c: { words: same, at: SAVED_AT + 20 },
+  })
+  await writeFile(
+    f.transcriptPath,
+    note("row-a", same, SAVED_AT + 5) + note("row-c", same, SAVED_AT + 25),
+  )
+  expect(await f.uuidOf("c")).toBe("row-c")
+  expect(await f.uuidOf("b")).toBeUndefined()
+  expect(await f.uuidOf("a")).toBe("row-a")
+})
+
+test("of two equal notes saved in one millisecond, only one takes the one row", async () => {
+  const both = { words: "ship it", at: SAVED_AT }
+  const f = await savedNotes({ a: both, b: both })
+  await writeFile(f.transcriptPath, note("row", "ship it", SAVED_AT))
+  expect(await f.uuidOf("a")).toBe("row")
+  expect(await f.uuidOf("b")).toBeUndefined()
+})
+
+test("a note that a Stop withdrew takes no row, and one whose Stop left it not known still does", async () => {
+  const f = await savedNotes({
+    a: { words: "ship it", at: SAVED_AT },
+    b: { words: "tell me", at: SAVED_AT + 10 },
+  })
+  const answer = {
+    kind: "dispatch-answer",
+    resource: "message",
+    id: "b",
+    attempt: 1,
+    confirmedAt: SAVED_AT,
+  } as const
+  for (const [id, outcome] of [
+    ["a", { kind: "withdrawn", shown: false, reason: "a Stop" }],
+    ["b", { kind: "stop-not-known", shown: false, answer }],
+  ] as const) {
+    const saved = await f.records.append(binding, [
+      {
+        format: 1,
+        required: true,
+        ...binding,
+        id: `completion-${id}`,
+        recordedAt: SAVED_AT,
+        kind: "completion",
+        payload: { identity: personMessage(id), confirmation: "confirmed", outcome },
+      },
+    ])
+    expect(saved.kind).toBe("committed")
+  }
+  await writeFile(
+    f.transcriptPath,
+    note("row-a", "ship it", SAVED_AT + 1) + note("row-b", "tell me", SAVED_AT + 11),
+  )
+  expect(await f.uuidOf("a")).toBeUndefined()
+  expect(await f.uuidOf("b")).toBe("row-b")
+})
+
+test("a note that Claude Code refused takes no row", async () => {
+  const f = await savedNotes({ a: { words: "ship it", at: SAVED_AT } })
+  await f.records.refusePersonAttempt(personMessage("a"))
+  await writeFile(f.transcriptPath, note("row", "ship it", SAVED_AT + 1))
+  expect(await f.uuidOf("a")).toBeUndefined()
+})
+
+test("a note whose UUID cannot be saved is unavailable, never absent", async () => {
+  const paths = await setup()
+  const pod = podKeeper(paths.configDir, paths.transcriptPath)
+  const records = createClaudeHostRecords({ binding, ...paths, keeper: pod.keeper, now: () => 1 })
+  await records.recordPersonAttempt(personMessage("a"), "ship it")
+  await writeFile(paths.transcriptPath, note("row", "ship it", 2))
+  let looks = 0
+  const failing: ClaudeKeeper = {
+    ...pod.keeper,
+    save: async (request) =>
+      request.recordsThrough === undefined || looks === 0
+        ? await pod.keeper.save(request)
+        : { kind: "unavailable", reason: "offline" },
+  }
+  const restarted = createClaudeHostRecords({ binding, ...paths, keeper: failing, now: () => 1 })
+  expect((await restarted.read(binding)).kind).toBe("found")
+  looks += 1
+  expect((await restarted.findRow(binding, personMessage("a"))).kind).toBe("unavailable")
+})
+
 test("pod outage and replacement never fall back to local confirmation", async () => {
   const paths = await setup()
   const pod = podKeeper(paths.configDir, paths.transcriptPath)

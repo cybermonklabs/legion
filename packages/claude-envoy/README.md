@@ -1042,12 +1042,16 @@ A tmux Stop whose three seconds pass before that event cancels the armed withdra
 A Stop names a message as withdrawn only once the records hold that, and it waits 1.5 s for them.
 A message whose withdrawal is not saved by then is left out of the answer, and Dispatch says at once that its outcome is not known.
 The session does not run it by itself, records it as `stop-not-known`, and a Retry runs it.
+A person's message that the mod has not written yet, because its save still waits for the records, does not hold up a Stop: the Stop takes it back, and the mod never writes it.
 
 A person's own message from Dispatch's Agents page becomes the session's own user turn
 (`src/user-turn-router.ts`): the frame is only a candidate, and what makes a turn is Dispatch
 recording that this session accepted that attempt, whose stored body is what is injected. During
-a turn it is a row of the conversation the model reads at the turn's next request; while the
-session is idle it is the prompt of a new turn, in the person's own words. A `/` message runs as
+a turn it is a row of the conversation the model reads at the turn's next request, and the records
+hold the attempt before the mod writes that row and the row's UUID after it (`ARCHITECTURE.md`,
+"Invariants"). A message with a picture that comes during a turn arrives as a card, because
+Claude Code takes only text in a row that a plugin adds. While the session is idle the message is
+the prompt of a new turn, in the person's own words. A `/` message runs as
 the command it is and its output is the reply on Dispatch; `/model` and `/effort` set what they
 name; a BTW is answered off to the side and adds nothing to the conversation. Every other frame
 arrives as the rendered card that names its sender. A person's Send that arrives as a card, its

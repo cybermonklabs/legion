@@ -36,6 +36,7 @@ test("a restarted mod never answers a delivery from its private repeat store", a
     send: () => undefined,
     sleep: async () => new Promise(() => undefined),
     sessionId: () => "session",
+    attribute: async () => ({ saved: true }),
   })
   writer.turnStarted("busy")
   const result = await writer.writeOnce(f.engine, "event", {
@@ -53,6 +54,7 @@ test("equal typed words cannot claim a plugin's awaited person UUID", async () =
     send: () => undefined,
     sleep: async () => new Promise(() => undefined),
     sessionId: () => "session",
+    attribute: async () => ({ saved: true }),
   })
   await writer.writeMessage(f.engine, {
     content: [{ type: "text", text: "same words" }],
@@ -60,13 +62,12 @@ test("equal typed words cannot claim a plugin's awaited person UUID", async () =
     message: { kind: "person", messageId: "person", text: "same words" },
   })
   expect(
-    writer.claimRow([{ type: "text", text: "same words" }], { kind: "composer" }, "prompt"),
+    writer.claimRow([{ type: "text", text: "same words" }], { kind: "composer" }),
   ).toBeUndefined()
-  const stamp = writer.claimRow(
-    [{ type: "text", text: "same words" }],
-    { kind: "plugin", name: "claude-envoy" },
-    "prompt",
-  )
+  const stamp = writer.claimRow([{ type: "text", text: "same words" }], {
+    kind: "plugin",
+    name: "claude-envoy",
+  })
   expect(stamp?.attributionToken).toBe("owned")
 })
 
@@ -77,6 +78,7 @@ test("an event whose row was refused after its prompt was taken is written again
     send: () => undefined,
     sleep: async () => new Promise(() => undefined),
     sessionId: () => "session",
+    attribute: async () => ({ saved: true }),
   })
   const content = [{ type: "text", text: "words" }]
   const args = {
@@ -86,7 +88,7 @@ test("an event whose row was refused after its prompt was taken is written again
     message: { kind: "person", messageId: "person", text: "words" },
   } as const
   expect(await writer.writeOnce(f.engine, "event", args)).toEqual({ as: "prompt" })
-  const claim = writer.claimRow(content, { kind: "plugin", name: "claude-envoy" }, "prompt")
+  const claim = writer.claimRow(content, { kind: "plugin", name: "claude-envoy" })
   if (claim === undefined) throw new Error("the prompt's row was not claimed")
   writer.rowRefused(claim)
   writer.turnStarted("busy")
@@ -110,6 +112,7 @@ function attributing(
   return {
     sessionId: "session",
     attribute,
+    messageOf: () => "message-1",
     warn: (text: string) => {
       options.warned?.push(text)
     },
@@ -187,4 +190,37 @@ test("the packaged proof holds the row it names, after logging it and until its 
     door: "prompt",
     dispatchMessageId: "message-1",
   })
+})
+
+test("the packaged proof holds a note before its write, and again between its row and the save of its UUID", async () => {
+  const proof = temporary()
+  process.env["LEGION_HOST_RECORDS_PROOF_DIR"] = proof
+  const control = join(proof, "control.json")
+  const operations = async (): Promise<readonly string[]> =>
+    (await readFile(join(proof, "events.jsonl"), "utf8").catch(() => ""))
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => (JSON.parse(line) as { readonly operation: string }).operation)
+  let saves = 0
+  const host = attributing(async () => {
+    saves += 1
+    return "message-1"
+  })
+  const note = { token: "owned", door: "note" } as const
+
+  await writeFile(control, JSON.stringify({ operation: "mod-before-write", action: "hold" }))
+  const writing = attributeModRow({ ...note, phase: "before-write" }, host)
+  await until("the saved attempt's event", async () => (await operations()).length === 1)
+  expect(saves).toBe(1)
+  await writeFile(control, JSON.stringify({ operation: "mod-row-written", action: "hold" }))
+  expect(await writing).toEqual({ saved: true, trace: true })
+
+  const naming = attributeModRow({ ...note, phase: "after-write", uuid: "row-1" }, host)
+  await until("the written row's event", async () => (await operations()).length === 2)
+  await settled()
+  expect(saves).toBe(1)
+  await rm(control)
+  expect(await naming).toEqual({ saved: true, trace: true })
+  expect(saves).toBe(2)
+  expect(await operations()).toEqual(["mod-before-write", "mod-row-written", "mod-after-write"])
 })

@@ -61,6 +61,7 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn"
 import { type ModEvent, WITHDRAWABLE_MESSAGE_LIMIT } from "../hooks/mod-protocol"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
+import { awaitsRow } from "./claude-host-records"
 import type {
   ChannelDeliveryPath,
   ChannelInboxEntry,
@@ -97,7 +98,9 @@ export type RecordedOutcome = ConfirmedOutcome | ImportedOutcome
 export interface DeliveryRecords extends ConfirmedHostRecords {
   /** The card with the mark that finds its row again. */
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
-  /** Only a host that gives a person's row its UUID before the row exists has this. */
+  /** Only a host whose rows of a person's words have a UUID that it can learn has these three. */
+  recordPersonAttempt?(identity: HandledIdentity, words: string): Promise<HostWrite>
+  refusePersonAttempt?(identity: HandledIdentity): Promise<HostWrite>
   recordPersonAttribution?(
     identity: HandledIdentity,
     uuid: string,
@@ -129,6 +132,10 @@ export interface ClaudeRecordRuntime {
   ): HostRecord<Kind>
   complete(identity: HandledIdentity, outcome: ConfirmedOutcome): Promise<void>
   card(identity: HandledIdentity, content: string): Promise<string>
+  /** Saves that a note of the person's words is about to be written, before its row has a UUID. */
+  attempt(identity: HandledIdentity, words: string): Promise<void>
+  /** Saves that Claude Code refused that note. */
+  attemptRefused(identity: HandledIdentity): Promise<void>
   /** Saves which row carries the message, and the words that this row has to hold. */
   attribute(identity: HandledIdentity, uuid: string, words?: string): Promise<void>
   find(identity: HandledIdentity): Promise<DurableEffect | undefined>
@@ -261,6 +268,23 @@ export function createClaudeRecordRuntime(
       payload,
     }) as HostRecord<Kind>
 
+  const savePerson = async (save: () => Promise<HostWrite> | undefined): Promise<void> => {
+    for (;;) {
+      signal.throwIfAborted()
+      const saving = save()
+      if (saving === undefined) {
+        throw new Error("this host does not name a person's row by its UUID")
+      }
+      const written = await untilAborted(during(calls, saving), signal)
+      if (written.kind === "committed") return
+      await outageWait(written.reason)
+    }
+  }
+
+  const tag = (uuid: string, person: HandledIdentity["person"]): void => {
+    if (person?.resource === "message") rememberBoundedEntry(tags, uuid, person.id, ROW_TAGS_MAX)
+  }
+
   const find = async (identity: HandledIdentity): Promise<DurableEffect | undefined> => {
     for (;;) {
       signal.throwIfAborted()
@@ -268,7 +292,11 @@ export function createClaudeRecordRuntime(
       if (row.kind === "absent") return undefined
       if (row.kind === "found") {
         const effect = await untilAborted(records.confirmRow(binding, row.value), signal)
-        if (effect.kind === "found") return effect.value
+        if (effect.kind === "found") {
+          const { person } = effect.value.row
+          if (person !== undefined) tag(person.uuid, person)
+          return effect.value
+        }
         await outageWait(
           effect.kind === "unavailable" ? effect.reason : "the found row left the transcript",
         )
@@ -319,26 +347,17 @@ export function createClaudeRecordRuntime(
         )
       }
     },
+    attempt: (identity, words) => savePerson(() => store.recordPersonAttempt?.(identity, words)),
+    attemptRefused: (identity) => savePerson(() => store.refusePersonAttempt?.(identity)),
     async attribute(identity, uuid, words) {
       const key = attemptKey(identity)
       const recorded = key === undefined ? undefined : (await read()).personAttributions.get(key)
-      if (recorded !== undefined && recorded.uuid !== uuid) {
+      if (recorded === undefined || awaitsRow(recorded)) {
+        await savePerson(() => store.recordPersonAttribution?.(identity, uuid, words))
+      } else if (recorded.uuid !== uuid) {
         throw new Error("this Dispatch attempt already names another conversation row")
       }
-      while (recorded === undefined) {
-        signal.throwIfAborted()
-        const saving = store.recordPersonAttribution?.(identity, uuid, words)
-        if (saving === undefined) {
-          throw new Error("this host does not name a person's row by its UUID")
-        }
-        const written = await untilAborted(during(calls, saving), signal)
-        if (written.kind === "committed") break
-        await outageWait(written.reason)
-      }
-      const person = identity.person
-      if (person?.resource === "message") {
-        rememberBoundedEntry(tags, uuid, person.id, ROW_TAGS_MAX)
-      }
+      tag(uuid, identity.person)
     },
     async row(identity, check, rowSignal) {
       const longest = options.rowPollMs ?? ROW_POLL_MS
@@ -431,9 +450,7 @@ export function createClaudeRecordRuntime(
     displaysConfirmed() {
       confirming ??= (async () => {
         const view = await read()
-        for (const { id, resource, uuid } of view.personAttributions.values()) {
-          if (resource === "message") rememberBoundedEntry(tags, uuid, id, ROW_TAGS_MAX)
-        }
+        for (const person of view.personAttributions.values()) tag(person.uuid, person)
         noteUndisplayed(view)
         await confirmDisplays()
       })().finally(() => {
@@ -820,9 +837,10 @@ export function createClaudeRecordDelivery(
         if (entry.state === "withdrawn") return outcome
         await Promise.all(stops)
         if (namedByStops.delete(entry.id)) return outcome
+        const by = input.unreadPersonMessages === undefined ? "the Legion bridge" : "a Stop"
         return await refuse(
           candidate,
-          `Claude Code did not run this message: the Legion bridge withdrew it (${outcome.reason}). Send it again to run it.`,
+          `Claude Code did not run this message: ${by} withdrew it (${outcome.reason}). Send it again to run it.`,
         )
       }
 

@@ -204,7 +204,6 @@ function createLink(): SessionLink {
   let composer: ArmedComposer | undefined
   let admittedCommand: ArmedComposer | undefined
   let submitting: string | undefined
-  const personWrites = new Set<Promise<unknown>>()
   let currentSessionId: string | undefined
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
@@ -302,6 +301,15 @@ function createLink(): SessionLink {
     }
   }
 
+  const attribute = async (row: ModRowAttribution): Promise<ModRowAttributionAnswer> => {
+    while (!finished) {
+      const text = await fetch(MOD_ROUTE_ROW_ATTRIBUTION, JSON.stringify(row))
+      if (text !== undefined) return readAttributionAnswer(text)
+      await sleep(POLL_FLOOR_MS)
+    }
+    return { saved: false }
+  }
+
   const send = (event: ModEvent): void => {
     if (finished) return
     queued.push(event)
@@ -314,6 +322,7 @@ function createLink(): SessionLink {
     send,
     sleep,
     sessionId: () => currentSessionId,
+    attribute,
   })
 
   const finishComposer = (
@@ -498,18 +507,9 @@ function createLink(): SessionLink {
       }
       case "session.message": {
         const { eventId } = request.args
-        const writing =
-          eventId === undefined
-            ? writer.writeMessage(engine, request.args)
-            : writer.writeOnce(engine, eventId, request.args)
-        if (request.args.message.kind !== "person" || writer.turn() === undefined)
-          return await writing
-        personWrites.add(writing)
-        try {
-          return await writing
-        } finally {
-          personWrites.delete(writing)
-        }
+        return await (eventId === undefined
+          ? writer.writeMessage(engine, request.args)
+          : writer.writeOnce(engine, eventId, request.args))
       }
       case "session.state": {
         const turnId = writer.turn()
@@ -521,7 +521,7 @@ function createLink(): SessionLink {
         }
       }
       case "session.withdraw":
-        if (personWrites.size > 0) await Promise.allSettled(personWrites)
+        await writer.personAppend()
         return { armed: isInteractive && writer.withdraw(request.args) }
       case "session.withdraw-cancel":
         return await writer.cancelWithdrawal(request.args.token)
@@ -701,21 +701,10 @@ function createLink(): SessionLink {
     writer.pointAtTurnEnd(turnId)
   }
 
-  const attribute = async (row: ModRowAttribution): Promise<ModRowAttributionAnswer> => {
-    while (!finished) {
-      const text = await fetch(MOD_ROUTE_ROW_ATTRIBUTION, JSON.stringify(row))
-      if (text !== undefined) return readAttributionAnswer(text)
-      await sleep(POLL_FLOOR_MS)
-    }
-    return { saved: false }
-  }
-
   const claimAppended = (arrived: AppendedRow): AppendClaim | undefined => {
-    const { content } = arrived.message
-    if (arrived.door === "note") return writer.claimRow(content, arrived.origin, arrived.door)
     if (arrived.door !== "prompt") return undefined
     if (arrived.origin.kind !== "composer") {
-      return writer.claimRow(content, arrived.origin, arrived.door)
+      return writer.claimRow(arrived.message.content, arrived.origin)
     }
     const armed = composer
     const recovery = armed?.recovery
@@ -783,7 +772,6 @@ function createLink(): SessionLink {
     const token = claim?.attributionToken
     const fromComposer = door === "prompt" && e.origin.kind === "composer"
     if (claim === undefined || token === undefined) {
-      if (claim !== undefined && door === "note") return await next(e)
       if (!fromComposer) {
         row(arrived, claim)
         return await next(e)
@@ -807,7 +795,7 @@ function createLink(): SessionLink {
       writer.rowRefused(claim)
       return stored
     }
-    if (door !== "note") row({ ...arrived, uuid: stored.uuid, message: stored.message }, kept)
+    row({ ...arrived, uuid: stored.uuid, message: stored.message }, kept)
     if (answer.trace === true) {
       void attribute({ ...attribution, phase: "after-next", wrote: claim.stamp.wrote })
     }

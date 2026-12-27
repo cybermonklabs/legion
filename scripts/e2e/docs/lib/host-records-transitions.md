@@ -3,7 +3,11 @@
 State-transition schedules called by `Scenarios` for the [relay proof](../host-records-relay.md) and, where selected, the [pod proof](../host-records-pod-kind.md).
 Inputs are the shared scenario context and a real started host; these functions do not select placement or own the service stack.
 
-`stopRetry` checks early withdrawal, a held message whose withdrawal cannot be saved, late side questions and terminal stop-not-known recovery against real records, rows and scratch Dispatch answers.
+`stopRetry` checks early withdrawal, a held message whose withdrawal cannot be saved, late side questions and Stops of a busy terminal against real records, rows and scratch Dispatch answers.
+Its terminal half stops the turn at three points of a person's message: between the note's save and its write, between its row and the save of the row's UUID, and while the records cannot be saved.
+The first is withdrawn and never written, also once the held write is released; the second is handled by its one row; the third is `stop-not-known`.
+After a restart none of them changes the conversation again, and a Retry of the first and of the third runs once.
+A terminal under gVisor refuses a Stop, so this half needs an ordinary Linux kernel.
 `legacyTakeover` starts from the packed base plugin's files, adds interrupted-state fixtures while the host is stopped, and checks that the candidate neither reruns commands nor keeps writing the old state files.
 `quotedNative` deletes records and requires real marked cards, but not quoted card text or native-looking text, to suppress repeats.
 

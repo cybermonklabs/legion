@@ -7,12 +7,13 @@ import type {
 import {
   HOST_STOPPED,
   MOD_PLUGIN_NAME,
-  type ModAppendDoor,
   type ModAppendOrigin,
   type ModCallArguments,
   type ModCallResults,
   type ModContentBlock,
   type ModEvent,
+  type ModRowAttribution,
+  type ModRowAttributionAnswer,
   type ModTurnReason,
   type ModUnreadMessage,
   type ModWithdrawal,
@@ -53,9 +54,23 @@ export interface RowClaim {
 }
 
 interface AwaitedRow {
-  readonly door: "prompt" | "note"
   readonly text: string
   readonly claim: RowClaim
+}
+
+type MessageResult = ModCallResults["session.message"]
+
+/** A person's message that Claude Code does not have yet, so a Stop can still take it back. */
+interface UnwrittenMessage {
+  readonly messageId: string
+  readonly withdrawn: PromiseWithResolvers<MessageResult>
+  isWithdrawn: boolean
+}
+
+const WITHDRAWN: MessageResult = {
+  as: "row",
+  deny: "the message was not written yet",
+  withdrawn: true,
 }
 
 function rowText(content: readonly ModContentBlock[]): string {
@@ -67,6 +82,7 @@ export interface MessageWriterOptions {
   readonly send: (event: ModEvent) => void
   readonly sleep: (ms: number) => Promise<void>
   readonly sessionId: () => string | undefined
+  readonly attribute: (row: ModRowAttribution) => Promise<ModRowAttributionAnswer>
 }
 
 export interface MessageWriter {
@@ -86,11 +102,12 @@ export interface MessageWriter {
   readonly claimRow: (
     content: readonly ModContentBlock[],
     origin: ModAppendOrigin,
-    door: ModAppendDoor,
   ) => RowClaim | undefined
   readonly turn: () => string | undefined
   readonly idle: () => boolean
   readonly unread: () => string[]
+  /** The append of a person's note that Claude Code has not answered yet. */
+  readonly personAppend: () => Promise<void> | undefined
   readonly withdraw: (args: ModCallArguments["session.withdraw"]) => boolean
   readonly cancelWithdrawal: (token: string) => Promise<ModCallResults["session.withdraw-cancel"]>
   readonly notePending: () => Promise<void> | undefined
@@ -117,6 +134,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   // A prompt's row can be refused before its submit answers, when nothing is remembered yet.
   const refused = new Set<string>()
   let appending: Promise<void> = Promise.resolve()
+  let attributing: Promise<void> = Promise.resolve()
+  let personAppending: Promise<void> | undefined
+  const unwritten = new Set<UnwrittenMessage>()
 
   const rememberWritten = (key: string, result: ModCallResults["session.message"]): void => {
     written.set(key, result)
@@ -127,12 +147,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   const recordKey = (eventId: string): string =>
     `${CARD_KEY_PREFIX}${options.sessionId() ?? ""}:${eventId}`
 
-  const awaitRow = (
-    door: AwaitedRow["door"],
-    text: string,
-    claim: RowClaim,
-  ): { readonly drop: () => void } => {
-    const waiting: AwaitedRow = { door, text, claim }
+  const awaitRow = (text: string, claim: RowClaim): { readonly drop: () => void } => {
+    const waiting: AwaitedRow = { text, claim }
     awaitedRows.push(waiting)
     const drop = (): void => {
       const at = awaitedRows.indexOf(waiting)
@@ -141,12 +157,10 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return { drop }
   }
 
-  const claimRow: MessageWriter["claimRow"] = (content, origin, door) => {
+  const claimRow: MessageWriter["claimRow"] = (content, origin) => {
     if (origin.kind !== "plugin" || origin.name !== MOD_PLUGIN_NAME) return undefined
     const text = rowText(content)
-    const at = awaitedRows.findIndex(
-      (waiting) => waiting.door === door && text.includes(waiting.text),
-    )
+    const at = awaitedRows.findIndex((waiting) => text.includes(waiting.text))
     const waiting = awaitedRows[at]
     if (waiting === undefined) return undefined
     awaitedRows.splice(at, 1)
@@ -193,7 +207,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     claim: RowClaim,
   ): Promise<{ readonly drop?: string }> => {
     prompting = true
-    const row = awaitRow("prompt", text, claim)
+    const row = awaitRow(text, claim)
     let answer: PromptSubmitResult
     try {
       answer = await engine.submit({ text, ...(asUser ? { asUser: true as const } : {}) })
@@ -234,19 +248,15 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     })
   }
 
+  /** `stillWanted` is asked in the moment of the append, since a Stop can come while an earlier one runs. */
   const appendNote = (
     engine: WriterHost,
     content: ModCallArguments["session.message"]["content"],
-    claim?: RowClaim,
-  ): Promise<SessionAppendResult> => {
-    const run = appending.then(async () => {
-      const row = claim === undefined ? undefined : awaitRow("note", rowText(content), claim)
-      try {
-        return await engine.append({ message: { type: "user", content } })
-      } finally {
-        row?.drop()
-      }
-    })
+    stillWanted: () => boolean = () => true,
+  ): Promise<SessionAppendResult | undefined> => {
+    const run = appending.then(async () =>
+      stillWanted() ? await engine.append({ message: { type: "user", content } }) : undefined,
+    )
     appending = run.then(
       () => undefined,
       () => undefined,
@@ -254,63 +264,117 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return run
   }
 
-  const writeMessage = async (
+  /**
+   * Claude Code runs none of a plugin's own hooks for a row that the plugin's own code appends outside a hook, so the
+   * `session.append` hook can never save which message such a row carries. The save is asked for on both sides of the
+   * write instead. One note is saved, written and saved again before the next one starts, because the host tells
+   * equal notes apart by that order.
+   */
+  const writeAttributed = (
+    token: string,
+    person: UnwrittenMessage,
+    write: (named: (uuid: string) => Promise<unknown>) => Promise<MessageResult>,
+  ): Promise<MessageResult> => {
+    const note = { token, door: "note" } as const
+    const run = attributing.then(async (): Promise<MessageResult> => {
+      if (person.isWithdrawn) return WITHDRAWN
+      const { saved } = await options.attribute({ ...note, phase: "before-write" })
+      if (!saved) {
+        return { as: "row", deny: "the record of this Dispatch message could not be saved" }
+      }
+      return await write((uuid) => options.attribute({ ...note, phase: "after-write", uuid }))
+    })
+    attributing = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
+  }
+
+  const deliver = async (
     engine: WriterHost,
     args: ModCallArguments["session.message"],
-  ): Promise<ModCallResults["session.message"]> => {
+    person: UnwrittenMessage | undefined,
+  ): Promise<MessageResult> => {
     const note = noting
     if (note !== undefined) await note.promise
-    if (args.message.kind === "person" && pointing !== undefined) await pointing
-    if (args.message.kind === "person" && unread().length >= WITHDRAWABLE_MESSAGE_LIMIT) {
+    if (person !== undefined && pointing !== undefined) await pointing
+    if (person?.isWithdrawn === true) return WITHDRAWN
+    if (person !== undefined && unread().length >= WITHDRAWABLE_MESSAGE_LIMIT) {
       return {
         as: "prompt",
         deny: `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
       }
     }
     let stoppedCard = false
-    const { message } = args
+    const { message, attributionToken: token } = args
     const stamp: RowStamp =
       message.kind === "card" && message.dispatchMessageId !== undefined
         ? { wrote: "message", dispatchMessageId: message.dispatchMessageId }
         : { wrote: "message" }
-    const claim: RowClaim = {
-      stamp,
-      ...(args.attributionToken === undefined ? {} : { attributionToken: args.attributionToken }),
-      ...(args.eventId === undefined ? {} : { eventId: args.eventId }),
-    }
     if (turn === undefined && !prompting) {
-      const sent = await submitPrompt(
-        engine,
-        args.message.text,
-        args.message.kind === "person",
-        claim,
-      )
+      if (person !== undefined) unwritten.delete(person)
+      const sent = await submitPrompt(engine, message.text, message.kind === "person", {
+        stamp,
+        ...(token === undefined ? {} : { attributionToken: token }),
+        ...(args.eventId === undefined ? {} : { eventId: args.eventId }),
+      })
       if (sent.drop === undefined) return { as: "prompt" }
-      if (sent.drop !== HOST_STOPPED || args.message.kind === "person") {
+      if (sent.drop !== HOST_STOPPED || message.kind === "person") {
         return { deny: sent.drop, as: "prompt" }
       }
       stoppedCard = true
     }
-    const answer = await appendNote(engine, args.content, claim)
-    if (answer.deny !== undefined) return { deny: answer.deny, as: "row" }
-    send({
-      kind: "append",
-      at: Date.now(),
-      uuid: answer.uuid,
-      door: "note",
-      origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
-      message: answer.message,
-      ...stamp,
-    })
-    watched.set(answer.uuid, {
-      message: args.message,
-      at: Date.now(),
-      ...(turn === undefined ? {} : { turnId: turn }),
-    })
-    if (turn === undefined && !prompting && !stoppedCard) {
-      pointAtUnread((uuid) => uuid === answer.uuid)
+    const write = async (named?: (uuid: string) => Promise<unknown>): Promise<MessageResult> => {
+      const answered = Promise.withResolvers<void>()
+      const answer = await appendNote(engine, args.content, () => {
+        if (person === undefined) return true
+        if (person.isWithdrawn) return false
+        unwritten.delete(person)
+        personAppending = answered.promise
+        return true
+      }).finally(() => {
+        answered.resolve()
+        if (personAppending === answered.promise) personAppending = undefined
+      })
+      if (answer === undefined) return WITHDRAWN
+      if (answer.deny !== undefined) return { deny: answer.deny, as: "row" }
+      const { uuid } = answer
+      const at = Date.now()
+      // A Stop has to find the row here while its UUID is still being saved.
+      watched.set(uuid, { message, at, ...(turn === undefined ? {} : { turnId: turn }) })
+      if (turn === undefined && !prompting && !stoppedCard) pointAtUnread((each) => each === uuid)
+      await named?.(uuid)
+      send({
+        kind: "append",
+        at,
+        uuid,
+        door: "note",
+        origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
+        message: answer.message,
+        ...stamp,
+      })
+      return { uuid, as: "row" }
     }
-    return { uuid: answer.uuid, as: "row" }
+    return person === undefined || token === undefined
+      ? await write()
+      : await writeAttributed(token, person, write)
+  }
+
+  const writeMessage: MessageWriter["writeMessage"] = async (engine, args) => {
+    if (args.message.kind !== "person") return await deliver(engine, args, undefined)
+    const person: UnwrittenMessage = {
+      messageId: args.message.messageId,
+      withdrawn: Promise.withResolvers(),
+      isWithdrawn: false,
+    }
+    unwritten.add(person)
+    try {
+      // A Stop answers for the message at once, also while the store keeps its save waiting.
+      return await Promise.race([deliver(engine, args, person), person.withdrawn.promise])
+    } finally {
+      unwritten.delete(person)
+    }
   }
 
   const writeOnce = (
@@ -351,6 +415,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       withdrawn.add(row.message.messageId)
     }
     for (const id of armed.waiting) withdrawn.add(id)
+    for (const person of unwritten) {
+      person.isWithdrawn = true
+      person.withdrawn.resolve(WITHDRAWN)
+      withdrawn.add(person.messageId)
+    }
+    unwritten.clear()
     if (rows.length === 0) return { token: armed.token, withdrawn: [...withdrawn] }
 
     const note = Promise.withResolvers<void>()
@@ -364,7 +434,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     try {
       const text = `The person withdrew ${rows.length} ${rows.length === 1 ? "message" : "messages"} before you acted on ${them}: ${quoted.join("; ")}. Do not act on ${them} unless the person sends ${them} again.`
       const answer = await appendNote(engine, [{ type: "text", text }])
-      if (answer.deny !== undefined)
+      if (answer?.deny !== undefined)
         return { token: armed.token, withdrawn: [], error: answer.deny }
       for (const [uuid] of rows) watched.delete(uuid)
       return { token: armed.token, withdrawn: [...withdrawn] }
@@ -421,6 +491,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     turn: () => turn,
     idle: () => turn === undefined && !prompting && noting === undefined,
     unread,
+    personAppend: () => personAppending,
     withdraw(args) {
       if (turn !== args.turnId || Date.now() >= args.deadline) return false
       if (withdrawal !== undefined && Date.now() < withdrawal.deadline) return false
