@@ -8,6 +8,7 @@ import {
   type BrokerNatsCredential,
   brokerNatsCredential,
 } from "@legion/envoy-client/nats-credential"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -278,6 +279,7 @@ async function heldBrokerAddress(): Promise<{ url: string; answer(broker: URL): 
 }
 
 test("a channel server's start waits through a broker that drops every connection, and comes up when it answers", async () => {
+  useRowGuard(60_000)
   const SESSION = "ses_channel_broker_down"
   const address = await heldBrokerAddress()
   const minted: string[] = []
@@ -340,7 +342,7 @@ test("a channel server's start waits through a broker that drops every connectio
   } finally {
     warn.mockRestore()
   }
-})
+}, 60_000)
 
 test("a first dial whose broker token the hub refuses twice drops it, presents the next one traded, and says so", async () => {
   const minted: string[] = []

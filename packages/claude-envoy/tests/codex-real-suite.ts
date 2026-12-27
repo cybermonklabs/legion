@@ -335,14 +335,13 @@ function codexTests(group: "exec" | "terminal"): void {
         { codexHome, env: environment(), executable: binary() },
         record.session_id,
         "BTW what is this?",
-        WAIT_MS,
+        WAIT_MS / 2,
       )
       expect(answerText).toMatch(/^ECHO \d+$/)
       expect(readFileSync(record.transcript_path ?? "", "utf8")).toBe(transcript)
       expect([...new Bun.Glob("**/*.jsonl").scanSync(join(codexHome, "sessions"))]).toEqual(files)
       expect([...new Bun.Glob("codex-sessions/*.json").scanSync(pluginData)]).toEqual(recordFiles)
     },
-    WAIT_MS * 2,
   )
 
   execTest?.(
@@ -445,7 +444,6 @@ function codexTests(group: "exec" | "terminal"): void {
         await dispatch.stop(true)
       }
     },
-    WAIT_MS * 2,
   )
 
   async function processRecord(pid: number): Promise<CodexSessionRecord | undefined> {

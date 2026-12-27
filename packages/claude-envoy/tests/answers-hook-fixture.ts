@@ -59,25 +59,21 @@ export const cleanup = {
 }
 
 export function test(name: string, body: () => Promise<void>): void {
-  bunTest(
-    name,
-    () => {
-      const current: Row = {
-        ended: false,
-        settled: Promise.resolve(),
-        hooks: [],
-        timings: [],
-        steps: [],
-      }
-      lastRow = current
-      const run = rowContext.run(current, body).catch((error: unknown) => {
-        if (!current.ended) throw error
-      })
-      current.settled = run.catch(() => {})
-      return run
-    },
-    60_000,
-  )
+  bunTest(name, () => {
+    const current: Row = {
+      ended: false,
+      settled: Promise.resolve(),
+      hooks: [],
+      timings: [],
+      steps: [],
+    }
+    lastRow = current
+    const run = rowContext.run(current, body).catch((error: unknown) => {
+      if (!current.ended) throw error
+    })
+    current.settled = run.catch(() => {})
+    return run
+  })
 }
 
 export function rowGoesOn(): void {

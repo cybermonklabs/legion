@@ -40,18 +40,6 @@ export async function releaseTogether(releases: Release[]): Promise<void> {
   throwReleaseFailures(ended.flatMap((end) => (end.status === "rejected" ? [end.reason] : [])))
 }
 
-export async function releaseInTurn(releases: Release[]): Promise<void> {
-  const failures: unknown[] = []
-  for (const release of releases.splice(0).reverse()) {
-    try {
-      await release()
-    } catch (error) {
-      failures.push(error)
-    }
-  }
-  throwReleaseFailures(failures)
-}
-
 function throwReleaseFailures(failures: readonly unknown[]): void {
   if (failures.length === 1) throw failures[0]
   if (failures.length > 1) {

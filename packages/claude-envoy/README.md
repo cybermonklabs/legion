@@ -558,9 +558,9 @@ rollout and inbox fixtures, then compares every frame's kind, order and sender l
 Run that file alone from this package:
 
 ```sh
-bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-conversation-kinds.test.ts
+bun test --timeout=60000 --preload @legion/test-fixtures/row-deadline tests/codex-conversation-kinds.test.ts
 CODEX_KIND_BASELINE_ROOT=/absolute/path/to/merge-base-checkout \
-  bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-conversation-kinds.test.ts
+  bun test --timeout=60000 --preload @legion/test-fixtures/row-deadline tests/codex-conversation-kinds.test.ts
 ```
 
 The optional selector loads that checkout's reader, publisher and dependencies, without mocking
@@ -575,7 +575,7 @@ The selector refuses a simultaneous `UPDATE_CODEX_FRAMES=1`, which would overwri
 ```sh
 CODEX_KIND_BASELINE_ROOT=/absolute/path/to/merge-base-checkout \
   CODEX_KIND_FRAME_EVIDENCE="$TMPDIR/merge-base-codex-frames.json" \
-  bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-conversation-kinds.test.ts
+  bun test --timeout=60000 --preload @legion/test-fixtures/row-deadline tests/codex-conversation-kinds.test.ts
 ```
 
 The path must name a new file in an existing directory outside this checkout and the selected one: the run refuses any other before its hosts start, writes the file once with mode `0600`, and overwrites nothing.
@@ -607,7 +607,7 @@ Run both files with the guard and preload of the package's `test:alone` command;
 
 ```bash
 cd packages/claude-envoy
-LEGION_TEST_CODEX=/path/to/codex bun test --parallel=2 --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-real.test.ts tests/codex-real-terminal.test.ts
+LEGION_TEST_CODEX=/path/to/codex bun test --parallel=2 --timeout=60000 --preload @legion/test-fixtures/row-deadline tests/codex-real.test.ts tests/codex-real-terminal.test.ts
 ```
 
 `scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
@@ -1273,7 +1273,7 @@ bash packages/claude-envoy/scripts/smoke-session-title.sh
 bun run --cwd packages/claude-envoy lint
 bun run --cwd packages/claude-envoy typecheck
 bun run --cwd packages/claude-envoy test
-(cd packages/claude-envoy && bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/mod.test.ts)   # one file
+(cd packages/claude-envoy && bun test --timeout=60000 --preload @legion/test-fixtures/row-deadline tests/mod.test.ts)   # one file
 bun packages/claude-envoy/scripts/build.ts --out "$(mktemp -d)"
 ```
 
@@ -1311,5 +1311,5 @@ To run `tests/answers-claude.test.ts` locally:
 
 ```bash
 mkdir -p "$TMPDIR/claude-code" && bun add --cwd "$TMPDIR/claude-code" --exact --no-save "@anthropic-ai/claude-code@$(<.claude-code-pin)"
-cd packages/claude-envoy && LEGION_TEST_CLAUDE="$TMPDIR/claude-code/node_modules/.bin/claude" bun test tests/answers-claude.test.ts
+cd packages/claude-envoy && LEGION_TEST_CLAUDE="$TMPDIR/claude-code/node_modules/.bin/claude" bun test --timeout=60000 --preload @legion/test-fixtures/row-deadline tests/answers-claude.test.ts
 ```

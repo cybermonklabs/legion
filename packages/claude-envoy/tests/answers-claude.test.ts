@@ -18,6 +18,7 @@ import { resolveModSocketPath } from "../hooks/mod-protocol"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { COMMAND_WAITING_VARIABLE } from "../src/user-turn-router"
 import { printToExit } from "./claude-print"
+import { runStops } from "./cleanup-sequence"
 import { modSocketScratch } from "./mod-socket-scratch"
 import { buildPlugin } from "./plugin-build"
 import {
@@ -40,7 +41,7 @@ import {
 } from "./real-answers-harness"
 import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
-import { releaseInTurn, reportReleaseFailures, rowReleases } from "./row-release"
+import { reportReleaseFailures, rowReleases } from "./row-release"
 
 const claude = process.env["LEGION_TEST_CLAUDE"]
 function legionBridge(): string | undefined {
@@ -62,7 +63,7 @@ const binary = (): string => {
 
 const releasedPlugin = process.env["LEGION_TEST_CLAUDE_PLUGIN_DIR"]
 const plugin = temporaryDirectory("claude-reference-plugin")
-const cleanup = rowReleases(releaseInTurn)
+const cleanup = rowReleases(runStops)
 const ROOT_PREFIX = "claude-reference"
 const makeRoot = temporaryDirectories(ROOT_PREFIX, {
   root: socketRoot(
