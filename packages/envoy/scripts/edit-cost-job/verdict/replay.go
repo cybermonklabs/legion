@@ -17,8 +17,10 @@ import (
 )
 
 // replayRow is one line of the file TestAgentEditsStoreTheBasesVersions writes to
-// AGENT_EDIT_REPLAY_OUT: one edit, what it stored and what it answered. The two trees write the
-// same columns, and the compare reads them all (internal/dispatch/docs/edit_replay_test.go).
+// AGENT_EDIT_REPLAY_OUT, or TestGeneratedAgentEditsStoreTheBasesVersions to
+// AGENT_EDIT_GENERATED_REPLAY_OUT: one edit, what it stored and what it answered. The two trees
+// write the same columns, and the compare reads them all (internal/dispatch/docs/edit_replay_test.go,
+// internal/dispatch/docs/edit_replay_generated_test.go).
 //
 //   - shape, edit, room: the corpus shape, the edit kind and warm or cold;
 //   - error: the refusal the edit answered, or the empty string where it answered none;
@@ -31,7 +33,16 @@ import (
 //   - read_back: the edit's read-back, whatever JSON it is;
 //   - tasks_done, tasks_total, tasks_version: the issue's task progress after the edit, which the
 //     version a primary document's edit writes stores (RecordTaskProgress), null for a document
-//     that is no issue's primary one.
+//     that is no issue's primary one;
+//   - lost_ops, blocks, tuples: the operations the edit's write reported lost, the document's
+//     document_blocks rows and the graph_tuples rows its edits wrote, whatever JSON each is, null
+//     where the replay reads none;
+//   - broken: the rules of the generated replay's sequence the row's tree broke ("lost", a write
+//     that reported an operation lost though no other writer touched its blocks; "refused", a
+//     write refused as lost; "typed", a phrase a browser typed between the write's operations
+//     that the committed document does not keep in the block it was typed into, or the words of a
+//     typed paragraph outside a paragraph of their own), null where it broke none or the replay
+//     judges no rule.
 type replayRow struct {
 	Shape            string          `json:"shape"`
 	Edit             string          `json:"edit"`
@@ -48,6 +59,10 @@ type replayRow struct {
 	TasksDone        *int            `json:"tasks_done"`
 	TasksTotal       *int            `json:"tasks_total"`
 	TasksVersion     *int            `json:"tasks_version"`
+	LostOps          json.RawMessage `json:"lost_ops"`
+	Blocks           json.RawMessage `json:"blocks"`
+	Tuples           json.RawMessage `json:"tuples"`
+	Broken           []string        `json:"broken"`
 }
 
 // countColumn is a task count column as the compare reads it: the count, or "null" where the
@@ -127,12 +142,16 @@ func checkDigests(path string, rows []replayRow) error {
 	return nil
 }
 
-// mintedNames names each minted id in order of first appearance within its shape.
+// mintedNames names each minted id in order of first appearance within its shape, leaving out the
+// rows the compare does not compare (compared), whose ids the trees need not mint alike.
 // The generator resets its counter for each shape, so equal numeric ids in two shapes
-// have no relationship. Within one shape the rename remains a bijection across all rows.
-func mintedNames(rows []replayRow, raw []string) map[string]map[string]string {
+// have no relationship. Within one shape the rename remains a bijection across the rows it names.
+func mintedNames(rows []replayRow, raw []string, compared []bool) map[string]map[string]string {
 	shapes := map[string]map[string]string{}
 	for at, line := range raw {
+		if !compared[at] {
+			continue
+		}
 		names := shapes[rows[at].Shape]
 		if names == nil {
 			names = map[string]string{}
@@ -145,6 +164,19 @@ func mintedNames(rows []replayRow, raw []string) map[string]map[string]string {
 		}
 	}
 	return shapes
+}
+
+func sequencesOf(rows []replayRow) ([]string, map[string][]int) {
+	var order []string
+	members := map[string][]int{}
+	for at, row := range rows {
+		key := row.Shape + "\x00" + row.Room
+		if _, seen := members[key]; !seen {
+			order = append(order, key)
+		}
+		members[key] = append(members[key], at)
+	}
+	return order, members
 }
 
 // rename writes each minted id of text as its name. A text holding no minted id comes back as it
@@ -171,9 +203,12 @@ func columnsOf(row replayRow, names map[string]string) []column {
 		}
 		return digestOf(renamed(bytes))
 	}
-	readBack := renamed(string(row.ReadBack))
-	if compacted := new(bytes.Buffer); json.Compact(compacted, []byte(readBack)) == nil {
-		readBack = compacted.String()
+	renamedJSON := func(raw json.RawMessage) string {
+		text := renamed(string(raw))
+		if compacted := new(bytes.Buffer); json.Compact(compacted, []byte(text)) == nil {
+			return compacted.String()
+		}
+		return text
 	}
 	return []column{
 		{"shape", row.Shape},
@@ -187,10 +222,13 @@ func columnsOf(row replayRow, names map[string]string) []column {
 		{"outcome_changed", strconv.FormatBool(row.OutcomeChanged)},
 		{"outcome_token", digest(row.OutcomeToken, row.OutcomeTokenJSON)},
 		{"outcome_token_json", renamed(row.OutcomeTokenJSON)},
-		{"read_back", readBack},
+		{"read_back", renamedJSON(row.ReadBack)},
 		{"tasks_done", countColumn(row.TasksDone)},
 		{"tasks_total", countColumn(row.TasksTotal)},
 		{"tasks_version", countColumn(row.TasksVersion)},
+		{"lost_ops", renamedJSON(row.LostOps)},
+		{"blocks", renamedJSON(row.Blocks)},
+		{"tuples", renamedJSON(row.Tuples)},
 	}
 }
 
@@ -208,7 +246,13 @@ func differenceIn(base, head string) string {
 }
 
 // replayCompare checks each tree's digests, renames each tree's minted ids and compares the two
-// files row by row and column by column.
+// files sequence by sequence (a shape and a room), row by row and column by column. A head row
+// that broke a rule of the generated replay fails it. A sequence the base ended at a write that
+// broke a rule is compared only as far as that write, where the head's longer sequence is left to
+// the rules; at a write the base reported as lost or refused as lost, the base's lost_ops is its
+// defect, and where it refused the write and so made no version, so are its missing version, its
+// index rows, its task progress and its refusal of the version: the compare skips them and holds
+// the head to have made a version of the change.
 func replayCompare(w io.Writer, basePath, headPath string) error {
 	base, baseRaw, err := readReplay(basePath)
 	if err != nil {
@@ -227,23 +271,69 @@ func replayCompare(w io.Writer, basePath, headPath string) error {
 	if len(base) == 0 || len(head) == 0 {
 		return fmt.Errorf("the replay wrote %d rows at the base and %d at the head, and an empty file is no evidence", len(base), len(head))
 	}
-	baseNames, headNames := mintedNames(base, baseRaw), mintedNames(head, headRaw)
-	for at := range min(len(base), len(head)) {
-		baseRow := columnsOf(base[at], baseNames[base[at].Shape])
-		headRow := columnsOf(head[at], headNames[head[at].Shape])
-		for column := range baseRow {
-			if baseRow[column].Value == headRow[column].Value {
-				continue
-			}
-			return fmt.Errorf("row %d of %d, the base's %s %s %s and the head's %s %s %s, differ in %s:\n  %s",
-				at+1, len(base),
-				base[at].Shape, base[at].Edit, base[at].Room,
-				head[at].Shape, head[at].Edit, head[at].Room,
-				baseRow[column].Name, differenceIn(baseRow[column].Value, headRow[column].Value))
+	baseOrder, baseSequences := sequencesOf(base)
+	headOrder, headSequences := sequencesOf(head)
+	if !slices.Equal(baseOrder, headOrder) {
+		return fmt.Errorf("the replay wrote %d rows at the base and %d at the head, in sequences that differ", len(base), len(head))
+	}
+	for at, row := range head {
+		if len(row.Broken) > 0 {
+			return fmt.Errorf("row %d of %d, the head's %s %s %s broke the rule %s",
+				at+1, len(head), row.Shape, row.Edit, row.Room, strings.Join(row.Broken, " and the rule "))
 		}
 	}
-	if len(base) != len(head) {
-		return fmt.Errorf("the replay wrote %d rows at the base and %d at the head, equal as far as the shorter runs", len(base), len(head))
+	baseCompared, headCompared := make([]bool, len(base)), make([]bool, len(head))
+	endedLost, endedTyped := 0, 0
+	for _, key := range baseOrder {
+		rows, heads := baseSequences[key], headSequences[key]
+		last := base[rows[len(rows)-1]]
+		if len(heads) < len(rows) || (len(heads) > len(rows) && len(last.Broken) == 0) {
+			return fmt.Errorf("the replay wrote %d rows at the base and %d at the head, and the sequence %s %s holds %d at the base and %d at the head",
+				len(base), len(head), last.Shape, last.Room, len(rows), len(heads))
+		}
+		switch {
+		case slices.Contains(last.Broken, "lost") || slices.Contains(last.Broken, "refused"):
+			endedLost++
+		case len(last.Broken) > 0:
+			endedTyped++
+		}
+		for index, at := range rows {
+			baseCompared[at], headCompared[heads[index]] = true, true
+		}
+	}
+	baseNames, headNames := mintedNames(base, baseRaw, baseCompared), mintedNames(head, headRaw, headCompared)
+	refusedColumns := []string{"version_made", "version_markdown", "version_token_json", "document_token", "tasks_done", "tasks_total", "tasks_version", "blocks", "tuples"}
+	for _, key := range baseOrder {
+		for index, at := range baseSequences[key] {
+			headAt := headSequences[key][index]
+			refused := slices.Contains(base[at].Broken, "refused") && !base[at].VersionMade
+			if refused && head[headAt].OutcomeChanged && !head[headAt].VersionMade {
+				return fmt.Errorf("row %d of %d, the head's %s %s %s made no version of a change the base refused as lost",
+					headAt+1, len(head), head[headAt].Shape, head[headAt].Edit, head[headAt].Room)
+			}
+			baseRow := columnsOf(base[at], baseNames[base[at].Shape])
+			headRow := columnsOf(head[headAt], headNames[head[headAt].Shape])
+			for column := range baseRow {
+				name, baseValue, headValue := baseRow[column].Name, baseRow[column].Value, headRow[column].Value
+				if refused && slices.Contains(refusedColumns, name) {
+					continue
+				}
+				if name == "lost_ops" && (slices.Contains(base[at].Broken, "lost") || slices.Contains(base[at].Broken, "refused")) {
+					continue
+				}
+				if refused && name == "error" {
+					baseValue, headValue = operationRefusals(baseValue), operationRefusals(headValue)
+				}
+				if baseValue == headValue {
+					continue
+				}
+				return fmt.Errorf("row %d of %d, the base's %s %s %s and the head's %s %s %s, differ in %s:\n  %s",
+					at+1, len(base),
+					base[at].Shape, base[at].Edit, base[at].Room,
+					head[headAt].Shape, head[headAt].Edit, head[headAt].Room,
+					name, differenceIn(baseValue, headValue))
+			}
+		}
 	}
 	countNames := func(shapes map[string]map[string]string) int {
 		count := 0
@@ -252,9 +342,19 @@ func replayCompare(w io.Writer, basePath, headPath string) error {
 		}
 		return count
 	}
-	_, err = fmt.Fprintf(w, "replay-compare: %d rows, equal column by column after the rename of %d shape-scoped minted ids at the base and %d at the head; %d seeded ids kept their bytes\n",
-		len(base), countNames(baseNames), countNames(headNames), len(seededNames(baseRaw)))
+	_, err = fmt.Fprintf(w, "replay-compare: %d rows at the base and %d at the head, equal column by column after the rename of %d shape-scoped minted ids at the base and %d at the head; %d seeded ids kept their bytes; the base ended %d sequences at a write it reported or refused as lost and %d at a write that did not keep a browser's typed words in their block, compared as far as that write\n",
+		len(base), len(head), countNames(baseNames), countNames(headNames), len(seededNames(baseRaw)), endedLost, endedTyped)
 	return err
+}
+
+func operationRefusals(refusals string) string {
+	var kept []string
+	for _, line := range strings.Split(refusals, "\n") {
+		if strings.HasPrefix(line, "operation ") {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
 }
 
 // seededNames lists the seeded ids a tree's file holds, which the rename leaves as they are; the

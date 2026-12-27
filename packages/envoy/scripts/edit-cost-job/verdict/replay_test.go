@@ -5,6 +5,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -224,6 +226,141 @@ func TestTheReplayRenameScopesMintedIdsToTheirShape(t *testing.T) {
 	head[3].ReadBack = json.RawMessage(`{"blocks":[{"id":"edmint-00000007"},{"id":"edmint-00000007"}]}`)
 	if err := replayCompare(io.Discard, replayFile(t, "base.jsonl", base...), replayFile(t, "head.jsonl", head...)); err == nil {
 		t.Fatal("a broken relationship within the second shape was found equal")
+	}
+}
+
+// The generated replay's lost operations, document_blocks rows and graph_tuples rows are columns
+// the compare holds the trees to, after the same rename of minted ids as every other column and
+// whatever white space their JSON holds: a block the head names by another minted id than the one
+// its own markdown names is no rename, and each changed column is named.
+func TestTheReplayComparesTheIndexColumns(t *testing.T) {
+	t.Parallel()
+	indexed := func(first, second string, change func(*replayRow)) []replayRow {
+		rows := replayRows(first, second, seededCallout)
+		rows[0].LostOps = json.RawMessage(`[]`)
+		rows[0].Blocks = json.RawMessage(`[{"id": "` + first + `", "position": 0, "parent": null}]`)
+		rows[0].Tuples = json.RawMessage(`[{"from_kind":"block","from_id":"REPLAY-1/gen#` + first + `","kind":"authored_by","to_kind":"person","to_id":"alice","asserted":true}]`)
+		if change != nil {
+			change(&rows[0])
+		}
+		return rows
+	}
+	base := replayFile(t, "base.jsonl", indexed("edmint-00000001", "edmint-00000002", nil)...)
+	if err := replayCompare(io.Discard, base, replayFile(t, "head.jsonl", indexed("edmint-00000007", "edmint-00000008", nil)...)); err != nil {
+		t.Fatalf("the compare refused two files whose index columns differ only in their minted ids' numbers: %v", err)
+	}
+	for _, row := range []struct {
+		name, column string
+		change       func(*replayRow)
+	}{
+		{"a lost operation", "lost_ops", func(r *replayRow) { r.LostOps = json.RawMessage(`[0]`) }},
+		{"a moved position", "blocks", func(r *replayRow) {
+			r.Blocks = json.RawMessage(`[{"id":"edmint-00000007","position":1,"parent":null}]`)
+		}},
+		{"a block named by another minted id", "blocks", func(r *replayRow) {
+			r.Blocks = json.RawMessage(`[{"id":"edmint-00000009","position":0,"parent":null}]`)
+		}},
+		{"a tuple withdrawn", "tuples", func(r *replayRow) {
+			r.Tuples = json.RawMessage(`[{"from_kind":"block","from_id":"REPLAY-1/gen#edmint-00000007","kind":"authored_by","to_kind":"person","to_id":"alice","asserted":false}]`)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			err := replayCompare(io.Discard, base, replayFile(t, "head.jsonl", indexed("edmint-00000007", "edmint-00000008", row.change)...))
+			if err == nil || !strings.Contains(err.Error(), "differ in "+row.column) {
+				t.Fatalf("the compare answered %v, want the column %s named", err, row.column)
+			}
+		})
+	}
+}
+
+// The generated replay writes in each row the rules of its sequence that the row's tree broke, and
+// each tree ends a sequence at a write that broke one. The compare holds every head row to the
+// rules, compares a sequence the base ended only as far as that write, names minted ids without
+// the head's rows past it, and at a write the base refused as lost skips the base's missing version
+// and holds the head to have made one; every other sequence is compared as before.
+func TestTheReplayEndsASequenceWhereTheBaseBreaksARule(t *testing.T) {
+	t.Parallel()
+	sequence := func(room string, minted ...string) []replayRow {
+		var rows []replayRow
+		for at, id := range minted {
+			rows = append(rows, replayRow{
+				Shape:            "generated/case-000",
+				Edit:             "write " + strconv.Itoa(at),
+				Room:             room,
+				VersionMade:      true,
+				VersionMarkdown:  "Lima paragraph holds pine. <!-- " + id + " -->\n",
+				VersionTokenJSON: tokenJSON(id, seededCallout),
+				OutcomeChanged:   true,
+				OutcomeTokenJSON: tokenJSON(id, seededCallout),
+				LostOps:          json.RawMessage(`[]`),
+			})
+		}
+		return rows
+	}
+	head := func(change func([]replayRow)) string {
+		rows := append(sequence("warm", "edmint-00000001", "edmint-00000002", "edmint-00000003"),
+			sequence("cold", "edmint-00000004", "edmint-00000005")...)
+		if change != nil {
+			change(rows)
+		}
+		return replayFile(t, "head.jsonl", rows...)
+	}
+	misplaced := func(broken ...string) []replayRow {
+		rows := append(sequence("warm", "edmint-00000001"), sequence("cold", "edmint-00000002", "edmint-00000003")...)
+		rows[0].Broken = broken
+		return rows
+	}
+	lost := func(rules ...string) []replayRow {
+		rows := append(sequence("warm", "edmint-00000001", "edmint-00000002"), sequence("cold", "edmint-00000003", "edmint-00000004")...)
+		rows[1].Broken, rows[1].LostOps = rules, json.RawMessage(`[0]`)
+		if slices.Contains(rules, "refused") {
+			rows[1].VersionMade, rows[1].VersionMarkdown, rows[1].VersionTokenJSON = false, "", ""
+			rows[1].Error = "version: the text operation 0 wrote was removed by a concurrent change to the document before this write could be versioned, so nothing was written"
+		}
+		return rows
+	}
+	for _, row := range []struct {
+		name    string
+		base    []replayRow
+		change  func([]replayRow)
+		refusal string // the empty string where the compare must find the files equal
+	}{
+		{name: "a sequence the base ended where it did not keep a browser's typed words", base: misplaced("typed")},
+		{name: "a sequence the base ended at a write it refused as lost", base: lost("lost", "refused")},
+		{name: "a sequence the base ended at a write it reported as lost", base: lost("lost")},
+		{name: "a row of the head that broke a rule", base: misplaced("typed"), refusal: "broke the rule typed", change: func(rows []replayRow) {
+			rows[1].Broken = []string{"typed"}
+		}},
+		{name: "a head that broke a rule where the base broke none", base: lost("lost", "refused"), refusal: "broke the rule lost", change: func(rows []replayRow) {
+			rows[3].Broken = []string{"lost"}
+		}},
+		{name: "a head that made no version where the base refused the write as lost", base: lost("lost", "refused"), refusal: "made no version", change: func(rows []replayRow) {
+			rows[1].VersionMade, rows[1].VersionMarkdown, rows[1].VersionTokenJSON = false, "", ""
+		}},
+		{name: "an operation's refusal in the write the base refused as lost", base: lost("lost", "refused"), refusal: "differ in error", change: func(rows []replayRow) {
+			rows[1].Error = "operation 0: quote not found"
+		}},
+		{name: "the version of a write the base reported as lost and versioned", base: lost("lost"), refusal: "differ in version_markdown", change: func(rows []replayRow) {
+			rows[1].VersionMarkdown = "Lima paragraph holds cedar. <!-- edmint-00000002 -->\n"
+		}},
+		{name: "a sequence the base ended without a broken rule", base: misplaced(), refusal: "holds 1 at the base and 3 at the head"},
+		{name: "another sequence of the shape", base: misplaced("typed"), refusal: "differ in version_markdown", change: func(rows []replayRow) {
+			rows[3].VersionMarkdown = "Lima paragraph holds cedar. <!-- edmint-00000004 -->\n"
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			err := replayCompare(io.Discard, replayFile(t, "base.jsonl", row.base...), head(row.change))
+			switch {
+			case row.refusal == "" && err != nil:
+				t.Fatalf("the compare refused a head that keeps every rule where the base broke one: %v", err)
+			case row.refusal != "" && err == nil:
+				t.Fatal("the compare found the files equal")
+			case row.refusal != "" && !strings.Contains(err.Error(), row.refusal):
+				t.Fatalf("the refusal reads %v, and it does not say %s", err, row.refusal)
+			}
+		})
 	}
 }
 
