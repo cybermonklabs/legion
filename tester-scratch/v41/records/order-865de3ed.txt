@@ -1,0 +1,121 @@
+OK  pos-outbox-order rc=0 secs=129 pass=43 fail=[] missing=[] skipped=[] timeout=False build_failed=False database_skips=0
+OK  pos-bus-window rc=0 secs=69 pass=91 fail=[] missing=[] skipped=[] timeout=False build_failed=False database_skips=0
+OK  pos-bus-stream rc=0 secs=5 pass=10 fail=[] missing=[] skipped=[] timeout=False build_failed=False database_skips=0
+OK  pos-cmd-dispatch rc=0 secs=149 pass=17 fail=[] missing=[] skipped=[] timeout=False build_failed=False database_skips=0
+OK  pos-natsgrant rc=0 secs=6 pass=3 fail=[] missing=[] skipped=[] timeout=False build_failed=False database_skips=0
+BAD pos-duty rc=0 secs=20 pass=85 fail=[] missing=['TestMain'] skipped=[] timeout=False build_failed=False database_skips=0
+      repair_waits_test.go:66: architecture_import: stated wait 5m0s; passes 21; waits longer than stated 0 of 20; longest wait 5m0s
+      repair_waits_test.go:66: architecture_import: stated wait 5m0s; passes 21; waits longer than stated 0 of 20; longest wait 4m59.790025224s
+      repair_waits_test.go:66: architecture_import: stated wait 5m0s; passes 22; waits longer than stated 0 of 21; longest wait 4m30.000000001s
+      repair_waits_test.go:66: delivery_reconcile: stated wait 5m0s; passes 21; waits longer than stated 0 of 20; longest wait 5m0s
+      repair_waits_test.go:66: delivery_reconcile: stated wait 5m0s; passes 21; waits longer than stated 0 of 20; longest wait 4m56.656596564s
+      repair_waits_test.go:66: delivery_reconcile: stated wait 5m0s; passes 22; waits longer than stated 0 of 21; longest wait 4m30.000000001s
+OK  pos-containment rc=0 secs=5 pass=2 fail=[] missing=[] skipped=[] timeout=False build_failed=False database_skips=0 (no database in this module)
+OK  pos-aws rc=0 secs=109 pass=3 fail=[] missing=[] skipped=[] timeout=False build_failed=False database_skips=0 (no database in this module)
+OK  c01 rc=1 secs=31 pass=0 fail=['TestALaneWindowKeepsItsOrderThroughAFailedSend', 'TestALaneWindowKeepsItsOrderThroughAFailedSend/lost_answer', 'TestALaneWindowKeepsItsOrderThroughAFailedSend/refused', 'TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches', 'TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches/the_lane_in_one_run', 'TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches/the_lane_in_two_runs'] missing=[] skipped=[] timeout=False build_failed=False 
+      lane_window_test.go:197: notifications.dispatch.issue.T-1.message.created holds events [1 2 3 4 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20], want each once in order [1 2 3 4]
+      lane_window_test.go:98: the batch whose commit answer was lost = {Sent:40 Stored:39 Err:bus: the fast batch stopped: bus: NATS did not acknowledge the publish: nats: timeout waiting for ack Gate:0}, want 40 sent and not acknowledged
+      lane_window_test.go:268: notifications.dispatch.issue.T-1.message.created holds events [1 2 3 4 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20], want each once in order [1 2 3 4]
+      lane_window_test.go:268: notifications.dispatch.issue.T-1.message.created holds events [1 2 3 4 6 7 8 9 10], want each once in order [1 2 3 4]
+OK  c02 rc=1 secs=23 pass=0 fail=['TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches', 'TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches/the_lane_in_one_run', 'TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches/the_lane_in_two_runs'] missing=[] skipped=[] timeout=False build_failed=False 
+      lane_window_test.go:268: notifications.dispatch.issue.T-1.message.created holds events [1 2 3 4 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20], want each once in order [1 2 3 4]
+      lane_window_test.go:268: notifications.dispatch.issue.T-1.message.created holds events [1 2 3 4 6 7 8 9 10], want each once in order [1 2 3 4]
+OK  c03 rc=1 secs=10 pass=0 fail=['TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches', 'TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches/the_lane_in_one_run', 'TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches/the_lane_in_two_runs'] missing=[] skipped=[] timeout=False build_failed=False 
+      lane_window_test.go:275: notifications.dispatch.issue.T-1.message.created holds events [1 2 3 4], want each once in order [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20]
+      lane_window_test.go:275: notifications.dispatch.issue.T-1.message.created holds events [1 2 3 4], want each once in order [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20]
+OK  c04 rc=1 secs=23 pass=0 fail=['TestALaneWindowKeepsItsOrderThroughAFailedSend', 'TestALaneWindowKeepsItsOrderThroughAFailedSend/first_stored', 'TestALaneWindowKeepsItsOrderThroughAFailedSend/lost_answer', 'TestALaneWindowKeepsItsOrderThroughAFailedSend/refused'] missing=[] skipped=[] timeout=False build_failed=False 
+      lane_window_test.go:141: notifications.dispatch.issue.T-1.message.created holds events [1 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20], want each once in order [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20]
+      lane_window_test.go:197: notifications.dispatch.issue.T-1.message.created holds events [1 2 3 4 1 2 3 4], want each once in order [1 2 3 4]
+      lane_window_test.go:108: notifications.dispatch.issue.T-1.message.created holds events [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25], want each once in order [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25]
+BAD c05 rc=1 secs=1 pass=0 fail=[] missing=['TestALaneWindowKeepsItsOrderThroughAFailedSend'] skipped=[] timeout=False build_failed=True 
+OK  c06 rc=1 secs=9 pass=0 fail=['TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesThem'] missing=[] skipped=[] timeout=False build_failed=False 
+      lane_window_test.go:334: once the stream takes batches: batches [{items:[{IgnoredFormat:{} Format:0 EventID:dispatch-1 Source:dispatch SourceEventID:1 SourceSession:lane-writer SourceDedupeKey: Topic:notifications.dispatch.issue.T-1.message.created DedupeKey:dispatch-1 IssuedAt:1798398254499 Expires
+BAD c07 rc=0 secs=8 pass=1 fail=[] missing=[] skipped=[] timeout=False build_failed=False 
+OK  c08 rc=1 secs=22 pass=0 fail=['TestAnOldServerGetsNoFastBatch'] missing=[] skipped=[] timeout=False build_failed=False 
+      lane_window_test.go:359: a batch to the old server = {Sent:40 Stored:8 Err:bus: the fast batch stopped: nats: fast batch gap detected: expected last sequence 9; current sequence 10 Gate:2}, want a stop with nothing sent
+OK  c09 rc=1 secs=23 pass=0 fail=['TestAnOldServerGetsNoFastBatch', 'TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch'] missing=[] skipped=[] timeout=False build_failed=False 
+      lane_window_test.go:359: a batch to the old server = {Sent:40 Stored:8 Err:bus: the fast batch stopped: nats: fast batch gap detected: expected last sequence 9; current sequence 10 Gate:2}, want a stop with nothing sent
+      lane_window_test.go:379: a batch to the old server = {Sent:1 Stored:0 Err:bus: the fast batch stopped: bus: the stream does not allow fast batches Gate:3}, want a stop with nothing sent
+OK  c10 rc=1 secs=29 pass=0 fail=['TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished', "TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished/a_host's_grant", "TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished/a_native_session's_grant"] missing=[] skipped=[] timeout=False build_failed=False 
+      outbox_connection_live_test.go:391: events [21] counted published that the stream does not hold (it holds map[notifications.agent.forged-answer-holder:[11] notifications.dispatch.issue.T-1.message.created:[2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20] notifications.dispatch.issue.T-2.message.cre
+      outbox_connection_live_test.go:391: events [21] counted published that the stream does not hold (it holds map[notifications.agent.forged-answer-holder:[11] notifications.dispatch.issue.T-1.message.created:[2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20] notifications.dispatch.issue.T-2.message.cre
+OK  c11 rc=1 secs=48 pass=0 fail=['TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady', 'TestTheOutboxSendsNothingWhileItsInboxIsRefused', "TestTheOutboxSendsNothingWhileItsInboxIsRefused/a_reconnect_holding_nats.go's_connection_lock", 'TestTheOutboxSendsNothingWhileItsInboxIsRefused/another_machine_id'] missing=[] skipped=[] timeout=False build_failed=False 
+      outbox_connection_test.go:338: /readyz with the outbox's inbox refused = 200 {Ready:true Missing:[]}, want 503 missing outbox_inbox
+      outbox_connection_test.go:466: /readyz with the outbox's inbox refused = 200 {Ready:true Missing:[]}, want 503 missing outbox_inbox
+      outbox_connection_test.go:301: /readyz with the outbox's inbox refused = 200 {Ready:true Missing:[]}, want 503 missing outbox_inbox
+      outbox_connection_test.go:318: /readyz with the outbox's inbox refused = 200 {Ready:true Missing:[]}, want 503 missing outbox_inbox
+OK  c12 rc=1 secs=28 pass=0 fail=['TestALostOutboxConnectionLeavesDispatchReady'] missing=[] skipped=[] timeout=False build_failed=False 
+      outbox_connection_test.go:395: /healthz after a cut of the reply path's connection = 503 map[commit:<nil> db:true files:<nil> fleet_commit:<nil> github:<nil> idempotency_keys:true missing_streams:<nil> nats:<nil> ok:false outbox_inbox:not_subscribed outbox_inbox_refused:<nil> outbox_nats:false outbo
+OK  c13 rc=1 secs=30 pass=0 fail=['TestADispatchStartedWhileNATSIsDownServesAndItsOutboxSendsOnceConfirmed'] missing=[] skipped=[] timeout=False build_failed=False 
+      outbox_connection_test.go:501: /healthz while NATS is down = 503 map[commit:<nil> db:true files:<nil> fleet_commit:<nil> github:<nil> idempotency_keys:true missing_streams:<nil> nats:<nil> ok:false outbox_inbox:not_subscribed outbox_inbox_refused:mutant 13: starts refused outbox_nats:false outbox_pu
+OK  c14 rc=1 secs=31 pass=0 fail=['TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain'] missing=[] skipped=[] timeout=False build_failed=False 
+      outbox_connection_live_test.go:548: 2 sends of the lanes reached the proxy after the reply path read the withdrawal, want none
+OK  c15 rc=1 secs=10 pass=0 fail=['TestTheReplyPathStateTable', "TestTheReplyPathStateTable/an_earlier_life's_confirmation_after_a_newer_state", "TestTheReplyPathStateTable/an_earlier_life's_refused_probe_after_a_newer_state", "TestTheReplyPathStateTable/an_earlier_life's_resend_after_a_newer_state", 'TestTheReplyPathStateTable/within_one_life,_a_confirmation_whose_send_came_before_a_later_refusal', 'TestTheReplyPathStateTable/within_one_life,_a_confirmation_whose_send_came_before_a_later_resend'] missing=[] skipped=[] timeout=False build_failed=False 
+      reply_path_state_test.go:173: after the first life's refused probe: the reply path reads {Up:true State:3 Settled:{Reason:nats: permissions violation: Permissions Violation for Subscription to "_INBOX_envoy.dispatch.host-1.outbox.>"}}, fence false, ready false, 0 reconnects; want {Up:true State:0 Se
+      reply_path_state_test.go:196: after the confirmation sent before the refusal: the reply path reads {Up:true State:2 Settled:{}}, fence true, ready true, 0 reconnects; want {Up:true State:3 Settled:{Reason:nats: permissions violation: Permissions Violation for Subscription to "_INBOX_envoy.dispatch.h
+      reply_path_state_test.go:212: after a confirmation sent before the resend: the reply path reads {Up:true State:2 Settled:{}}, fence true, ready true, 1 reconnects; want {Up:true State:3 Settled:{Reason:nats: permissions violation: Permissions Violation for Subscription to "_INBOX_envoy.dispatch.host
+      reply_path_state_test.go:163: after the first life's confirmation: the reply path reads {Up:true State:2 Settled:{}}, fence false, ready true, 0 reconnects; want {Up:true State:0 Settled:<nil>}, fence false, ready true, 0 reconnects
+      reply_path_state_test.go:186: after the first life's resend the grant admits: the reply path reads {Up:true State:2 Settled:{}}, fence true, ready true, 0 reconnects; want {Up:true State:3 Settled:{Reason:nats: permissions violation: Permissions Violation for Subscription to "_INBOX_envoy.dispatch.h
+OK  c16 rc=1 secs=29 pass=0 fail=['TestALostOutboxConnectionLeavesDispatchReady'] missing=[] skipped=[] timeout=False build_failed=False 
+      outbox_connection_test.go:411: /healthz while the new life's probe is unanswered = 503 map[commit:<nil> db:true files:<nil> fleet_commit:<nil> github:<nil> idempotency_keys:true missing_streams:<nil> nats:<nil> ok:false outbox_inbox:pending outbox_inbox_refused:<nil> outbox_nats:true outbox_publishe
+OK  c17 rc=1 secs=20 pass=0 fail=['TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff'] missing=[] skipped=[] timeout=False build_failed=False 
+      lane_window_test.go:418: event 3, whose single publish timed out after the stop, has {destinations:[] refused:map[] attempts:1 nextAttempt:0xfe96894b5a8 publishedAt:<nil> failure:0xfe968294b80}, want it released: unpublished, no attempt, no back-off
+OK  c18 rc=1 secs=1196 pass=0 fail=['TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain'] missing=[] skipped=[] timeout=False build_failed=False 
+      outbox_connection_live_test.go:555: the reply path's fence opened on connection 28, the one whose subscription the server refused; want a new connection first
+      outbox_connection_live_test.go:557: testwait: TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain: gave up waiting for every event sent 30s before the test binary's deadline; last read: 6
+      outbox_connection_live_test.go:228: testwait: TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain: gave up waiting for the outbox stopped 30s before the test binary's deadline
+OK  c19 rc=1 secs=20 pass=0 fail=['TestARefusalQueuedBeforeAReconnectCountsInItsOwnLife'] missing=[] skipped=[] timeout=False build_failed=False 
+      reply_path_state_test.go:283: after life 1's refusal, handled while the connection reports life 2: the reply path reads {Up:true State:2 Settled:{}}, fence false, ready true, 0 reconnects; want {Up:true State:3 Settled:{Reason:nats: permissions violation: Permissions Violation for Subscription to "_
+OK  c20 rc=1 secs=10 pass=0 fail=['TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore', 'TestEveryEventCommittedBeforeATakeGoesAlone', 'TestEveryEventCommittedBeforeATakeGoesAlone/a_holder_that_died_with_its_batch_unmarked', 'TestEveryEventCommittedBeforeATakeGoesAlone/a_holder_that_released_its_hold', 'TestEveryEventCommittedBeforeATakeGoesAlone/the_same_process,_whose_row_still_names_it'] missing=[] skipped=[] timeout=False build_failed=False 
+      prior_sends_test.go:174: event 1, which may have been sent before, went in a fast batch on notifications.dispatch.issue.T-1.message.created
+      prior_sends_test.go:210: event 1, which may have been sent before, went in a fast batch on notifications.dispatch.issue.T-1.message.created
+      prior_sends_test.go:174: event 1, which may have been sent before, went in a fast batch on notifications.dispatch.issue.T-1.message.created
+      prior_sends_test.go:174: event 1, which may have been sent before, went in a fast batch on notifications.dispatch.issue.T-1.message.created
+OK  c20b rc=1 secs=9 pass=0 fail=['TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore'] missing=[] skipped=[] timeout=False build_failed=False 
+      prior_sends_test.go:210: event 6, which may have been sent before, went in a fast batch on notifications.dispatch.issue.T-1.message.created
+OK  c21 rc=1 secs=45 pass=0 fail=['TestATakeThatWaitedCountsWhatItsHolderSentMeanwhile'] missing=[] skipped=[] timeout=False build_failed=False 
+      prior_sends_test.go:263: event 1, which may have been sent before, went in a fast batch on notifications.dispatch.issue.T-1.message.created
+OK  c22 rc=1 secs=9 pass=0 fail=['TestAnEventWhoseRecordFailedGoesAloneAtTheNextScan'] missing=[] skipped=[] timeout=False build_failed=False 
+      prior_sends_test.go:313: event 1, which may have been sent before, went in a fast batch on notifications.dispatch.issue.T-1.message.created
+OK  c23 rc=1 secs=10 pass=0 fail=['TestAnEventWhoseSinglePublishWentUnansweredGoesAlone'] missing=[] skipped=[] timeout=False build_failed=False 
+      prior_sends_test.go:340: event 1, which may have been sent before, went in a fast batch on notifications.dispatch.issue.T-1.message.created
+OK  c24 rc=1 secs=10 pass=0 fail=['TestAPausedHolderReadsNothingOnceItsHoldIsAnothers'] missing=[] skipped=[] timeout=False build_failed=False 
+      prior_sends_test.go:289: the paused holder sent 1 batches and 0 single publishes beside its successor
+OK  c25 rc=1 secs=13 pass=0 fail=['TestABatchAnsweredAfterATakeOverMarksNothing'] missing=[] skipped=[] timeout=False build_failed=False 
+      prior_sends_test.go:424: event 1 has published_at 2026-12-27 19:30:52.733796 +0000 UTC, attempt_count 0 and next_attempt_at <nil>, want it unmarked with nothing scheduled
+OK  c26 rc=1 secs=283 pass=0 fail=['TestATakeThatCannotReadThePriorSendsSendsNothing'] missing=[] skipped=[] timeout=False build_failed=False 
+      prior_sends_test.go:558: testwait: TestATakeThatCannotReadThePriorSendsSendsNothing: gave up waiting for the wait before the next take armed for 0001-01-01T00:00:01Z 30s before the test binary's deadline; last read: no timer armed, the fake at 0001-01-01 00:00:00 +0000 UTC
+      publisher_test.go:2055: testwait: TestATakeThatCannotReadThePriorSendsSendsNothing: gave up waiting for the outbox's Run to return once its context ended 30s before the test binary's deadline
+      lane_window_fixture_test.go:222: testwait: TestATakeThatCannotReadThePriorSendsSendsNothing: gave up waiting for the NATS client to close and its stream keeper to end 30s before the test binary's deadline
+OK  c28 rc=1 secs=13 pass=0 fail=['TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing', 'TestAnEarlierTakeThatLandsLateEndsTheTurn'] missing=[] skipped=[] timeout=False build_failed=False 
+      prior_sends_test.go:509: the turn whose take was written over ended "stopping", want "lost"
+      prior_sends_test.go:452: the first take's scan ended {fenced:false natsLost:false failed:false}, want it fenced by its record
+OK  x01 rc=1 secs=11 pass=0 fail=['TestAnEventWhoseSinglePublishWentUnansweredGoesAlone'] missing=[] skipped=[] timeout=False build_failed=False 
+      prior_sends_test.go:340: event 1, which may have been sent before, went in a fast batch on notifications.dispatch.issue.T-1.message.created
+OK  x02 rc=1 secs=11 pass=0 fail=['TestABatchAnsweredAfterATakeOverMarksNothing', 'TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing'] missing=[] skipped=[] timeout=False build_failed=False 
+      prior_sends_test.go:455: event 1 records [notifications.dispatch.issue.T-1.message.created notifications.dispatch.issue.TT.T-1.message.created] reached, want nothing
+      prior_sends_test.go:424: event 1 records [notifications.dispatch.issue.T-1.message.created notifications.dispatch.issue.TT.T-1.message.created] reached, want nothing
+OK  x03 rc=1 secs=282 pass=0 fail=['TestAPausedHolderReadsNothingOnceItsHoldIsAnothers', 'TestAnEarlierTakeThatLandsLateEndsTheTurn'] missing=[] skipped=[] timeout=False build_failed=False 
+      prior_sends_test.go:286: the paused holder's scan ended {fenced:false natsLost:false failed:false}, want it fenced by its read
+      prior_sends_test.go:503: testwait: TestAnEarlierTakeThatLandsLateEndsTheTurn: gave up waiting for the turn ending, or a send of it 30s before the test binary's deadline; last read: 0
+      lane_window_fixture_test.go:222: testwait: TestAnEarlierTakeThatLandsLateEndsTheTurn: gave up waiting for the NATS client to close and its stream keeper to end 30s before the test binary's deadline
+BAD x04 rc=0 secs=22 pass=2 fail=[] missing=[] skipped=[] timeout=False build_failed=False 
+BAD w1 rc=0 secs=27 pass=1 fail=[] missing=[] skipped=[] timeout=False build_failed=False 
+      lane_window_test.go:58: T(1)=71.2429ms lane_window=200 rtt=10ms
+      lane_window_test.go:58: T(50)=370.569228ms lane_window=200 rtt=10ms
+      lane_window_test.go:63: batch: items=100 Sent=100 Stored=100 Err=<nil>
+      lane_window_test.go:58: T(200)=147.425089ms lane_window=200 rtt=10ms
+      lane_window_test.go:63: batch: items=200 Sent=200 Stored=200 Err=<nil>
+      lane_window_test.go:63: batch: items=200 Sent=200 Stored=200 Err=<nil>
+      lane_window_test.go:76: T(1)=71.2429ms T(50)=370.569228ms T(200)=147.425089ms T(200)-T(50)=-223.144139ms
+OK  s1 rc=1 secs=25 pass=0 fail=['TestAStreamOfTheGenerationBeforeKeepsAllowBatched', 'TestAStreamOfTheGenerationBeforeKeepsAllowBatched/interest', 'TestAStreamOfTheGenerationBeforeKeepsAllowBatched/limits', 'TestAnUpdateOfTheStreamKeepsAllowBatched', 'TestTheKeeperKeepsAllowBatched', 'TestTheSwitchOfRetentionKeepsAllowBatched'] missing=[] skipped=[] timeout=False build_failed=False 
+      stream_batched_test.go:226: after the start the stream serves allow_batched false, want true
+      stream_batched_test.go:119: after a start that raised the byte limit the stream serves allow_batched false, want true
+      stream_batched_test.go:254: after the switch of retention the stream serves allow_batched false, want true
+      stream_batched_test.go:138: after the keeper's pass the stream serves allow_batched false, want true
+      stream_batched_test.go:226: after the start the stream serves allow_batched false, want true
+OK  s2 rc=1 secs=24 pass=0 fail=['TestTheListenerSetsNoAllowBatchedOfItsOwn'] missing=[] skipped=[] timeout=False build_failed=False 
+      stream_batched_test.go:288: after a start that updated the stream the stream serves allow_batched true, want false
+OK  s3 rc=1 secs=21 pass=0 fail=['TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt'] missing=[] skipped=[] timeout=False build_failed=False 
+      stream_batched_test.go:314: start owning the stream: bus: the server 2.10.29 knows no fast batch
+ORDER JOB DONE rows 44 not ok ['pos-duty', 'c05', 'c07', 'x04', 'w1']

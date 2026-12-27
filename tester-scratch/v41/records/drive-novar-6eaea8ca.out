@@ -1,0 +1,47 @@
+== 19:52:41 build at 6eaea8cab5fc66645d77dfc28c9dc3384621350d
+== 19:57:54 at 6eaea8cab5fc66645d77dfc28c9dc3384621350d
+updated
+allow_batched=true allow_atomic=false retention=limits generation=10 messages=1
+== 19:57:54 1. without the variable, the window at its default
+project 201
+TRULE-1 message 201
+bare: healthz 200 readyz 200 {"ok":true,"db":true,"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_shared":true,"outbox_inbox_refused":null,"outbox_publisher":true}
+warn lines:
+      1 level=WARN msg="dispatch: ENVOY_MACHINE_ID is unset, so the outbox takes NATS's answers under _INBOX. and sends one publish at a time, with no fast batch"
+committed 30 events in one transaction (bare)
+bare before: windows[ ] acknowledged_sends=5
+bare after : windows[ ] acknowledged_sends=65
+stream: 64 messages, 0 (subject, event) pairs twice, event ids ascending: yes; unpublished: 0
+== 19:58:35 2. without the variable, DISPATCH_OUTBOX_LANE_WINDOW=200
+committed 30 events in one transaction (wide)
+wide: windows[ ] acknowledged_sends=60
+wide: healthz 200 readyz 200 {"ok":true,"db":true,"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_shared":true,"outbox_inbox_refused":null,"outbox_publisher":true}
+stream: 124 messages, 0 (subject, event) pairs twice, event ids ascending: yes; unpublished: 0
+== 19:58:47 3. with the variable
+committed 30 events in one transaction (set)
+set: windows[ batch=1 ] acknowledged_sends=2
+set: healthz 200 readyz 200 {"ok":true,"db":true,"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_shared":false,"outbox_inbox_refused":null,"outbox_publisher":true}
+warn lines:
+stream: 184 messages, 0 (subject, event) pairs twice, event ids ascending: yes; unpublished: 0
+== 19:58:59 4. the rollback step: the variable, and the window at 1, beside the one before
+committed 30 events in one transaction (serial)
+serial: windows[ ] acknowledged_sends=60
+stream: 244 messages, 0 (subject, event) pairs twice, event ids ascending: yes; unpublished: 0
+== 19:59:11 5. the variable empty
+committed 30 events in one transaction (empty)
+empty: windows[ ] acknowledged_sends=60
+empty: healthz 200 readyz 200 {"ok":true,"db":true,"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_shared":true,"outbox_inbox_refused":null,"outbox_publisher":true}
+stream: 304 messages, 0 (subject, event) pairs twice, event ids ascending: yes; unpublished: 0
+== 19:59:22 6. a malformed value
+bad exited
+time=2026-12-27T19:59:23.016Z level=ERROR msg="dispatch: resolve boot config" error="ENVOY_MACHINE_ID holds a wildcard, a space, a percent sign, a double quote, a character that does not print or a byte that is not UTF-8, or makes a durable name over NATS's 255-byte limit, so it names no machine a NATS grant is built for, or spells an outbox inbox that collides with another machine or whose refusa
+== 19:59:23 7. config check and migrate
+config check, variable none: exit 0 
+migrate, variable none: exit 0 
+config check, variable empty: exit 0 
+migrate, variable empty: exit 0 
+config check, variable bad.*id: exit 1 ENVOY_MACHINE_ID: invalid
+migrate, variable bad.*id: exit 1 ENVOY_MACHINE_ID: invalid
+attempts counted: 0
+dropped tester_rule_27702
+== 19:59:29 done

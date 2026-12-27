@@ -53,3 +53,25 @@ So the pair counts for a head with this send path if its logs show: no lost outb
 - Add a control of mine: note every planned send before the pass's first one, as at `865de3ed`. The case of events held back behind a failed single send must fail (`zz_tester_held_back_test.go`: 42 single publishes and no batch at `865de3ed`; 2 and one batch of 20 with the fix).
 - The read that stalls past the old expiry while the hold is renewed (item 2) is not reproduced. Look for a case of it in the new commit's tests.
 - Dry run at `865de3ed`, no result for a head: every named case passes, and controls 1 to 19 and 27 fail as v41 words them, 5, 7 and 19 after I corrected my edits.
+
+# Verification v43, spec v36, plan v103 replace v41, v34 and v101
+
+- `c-order` has 29 controls. New: 29, without `ENVOY_MACHINE_ID` the outbox keeps its window. Control 24 must now fail both cases of the paused holder, with the variable and without it.
+- The reads of production before the merge are gone: #12926 waits for no deploy and not for #13272 on main.
+- `c-burst`: a feedback run whose Dispatch has no `ENVOY_MACHINE_ID` does not count. Read the variable of both runs, not only the stream's setting.
+
+## New cases of c-order to run
+
+Three senders on one lane: without the variable, with it, and with it at a window of 1. Two events wait at each change of holder, one sent and not marked and one never sent. Each 20 events are committed in one transaction after the take. The first and last 20 go by single publishes, the middle 20 as one fast batch on the outbox's own inbox. The first process runs under a grant without the row of that inbox.
+
+## On the real programs
+
+- Dispatch without the variable, on a stream that allows batches: `/healthz` and `/readyz`, the sentence in health's body, one Warn line, and 30 events in one transaction with no batch counted. The same with `DISPATCH_OUTBOX_LANE_WINDOW` at 200.
+- `ENVOY_MACHINE_ID` empty is unset. A malformed value refuses the start, and so does `config check`; without the variable `config check` and `migrate` pass.
+- `dispatch.compose.yml` with the listener's `ENVOY_MACHINE_ID` set on the host and `DISPATCH_MACHINE_ID` missing, then empty: Dispatch's container gets no id.
+- The rollback step: a running Dispatch restarted with `DISPATCH_OUTBOX_LANE_WINDOW=1`, then no batch.
+- `gcp:Dispatch` and `aws:Dispatch` with the new input off render as on main; on, they set the variable.
+
+## What the fault list of 865de3ed leaves
+
+- `event <= p.through`: no test at `865de3ed` notices `<`. See whether the held-back case catches it.
