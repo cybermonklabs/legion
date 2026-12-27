@@ -202,6 +202,20 @@ func (g *goroutine) stackKey() string {
 	return strings.Join(key, "\n")
 }
 
+func (g *goroutine) differingFrames(shared []string) string {
+	lines := strings.Split(g.trace, "\n")
+	var out strings.Builder
+	out.WriteString(lines[0])
+	out.WriteByte('\n')
+	for i, line := range lines[1:] {
+		if frameArgs.MatchString(line) && (i+1 >= len(shared) || line != shared[i+1]) {
+			out.WriteString(line)
+			out.WriteByte('\n')
+		}
+	}
+	return out.String()
+}
+
 func ownTraces(traces []string) []*goroutine {
 	goroutines := make([]*goroutine, 0, len(traces))
 	byID := make(map[int]*goroutine, len(traces))
@@ -262,7 +276,11 @@ type groupKey struct {
 const groupIDs = 20
 
 func dumpStacks(name, when string) string {
-	goroutines := ownTraces(traces())
+	return dumpTraces(name, when, traces())
+}
+
+func dumpTraces(name, when string, trace []string) string {
+	goroutines := ownTraces(trace)
 	counts := map[owner]int{}
 	var groups []*stackGroup
 	index := map[groupKey]*stackGroup{}
@@ -301,6 +319,13 @@ func dumpStacks(name, when string) string {
 				more = fmt.Sprintf(" and %d more", n-groupIDs)
 			}
 			header = fmt.Sprintf("testwait: the stack below is that of %d goroutines: %s%s\n", n, strings.Join(ids, " "), more)
+			var identities strings.Builder
+			identities.WriteString("testwait: additional goroutine headers and differing frame arguments, as reported by the runtime:\n")
+			shared := strings.Split(group.goroutines[0].trace, "\n")
+			for _, g := range group.goroutines[1:] {
+				identities.WriteString(g.differingFrames(shared))
+			}
+			header += identities.String()
 		}
 		stack := group.goroutines[0].trace
 		length := len(header) + len(stack) + len("\n\n")
