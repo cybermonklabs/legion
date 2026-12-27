@@ -263,6 +263,17 @@ func TestAPostOfNoIssueGetsNoWindow(t *testing.T) {
 	process.requireWindows(t, "the base's own window", "message", posts["an old direct message"], "Hidden.", "b1")
 }
 
+func deleteMovedComment(ctx context.Context, tx pgx.Tx, id string) error {
+	if _, err := tx.Exec(ctx, `
+		update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, id); err != nil {
+		return err
+	}
+	if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, "", testOrigins, time.Now(), nil, nil); err != nil {
+		return err
+	}
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error { return refs.TombstoneItem(b, refs.ItemComment, id) })
+}
+
 // If this test fails because it is brittle, delete it.
 //
 // TestADeleteOnEitherSideLeavesNoWindowOfThePost holds that no window of a deleted post's text
@@ -302,14 +313,7 @@ func TestADeleteOnEitherSideLeavesNoWindowOfThePost(t *testing.T) {
 
 	deleteOnTheBase(byBase)
 	inMovedTransaction(t, database, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `
-			update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, byThisRelease); err != nil {
-			return err
-		}
-		if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, byThisRelease, "", testOrigins, time.Now(), nil, nil); err != nil {
-			return err
-		}
-		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error { return refs.TombstoneItem(b, refs.ItemComment, byThisRelease) })
+		return deleteMovedComment(ctx, tx, byThisRelease)
 	})
 	for _, post := range []struct{ what, id, carriedTo string }{
 		{"before the copy", before, "comment"},
@@ -371,8 +375,9 @@ func TestTheMarkOfOldPostsWaitsForTheirOwners(t *testing.T) {
 	} else if holdingXid != 0 {
 		t.Errorf("%d backends wait on the owner lock holding a transaction id, want none", holdingXid)
 	}
-	movedExec(t, holder, `
-		update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, deleted)
+	if err := deleteMovedComment(ctx, holder, deleted); err != nil {
+		t.Fatalf("delete a post under its owner lock: %v", err)
+	}
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit the delete: %v", err)
 	}

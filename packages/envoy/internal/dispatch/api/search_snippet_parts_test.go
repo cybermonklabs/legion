@@ -45,12 +45,12 @@ func TestASnippetKeepsASourceTheSplitWouldReadAsATag(t *testing.T) {
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"search": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "SNAG", "Snippet angles", "")
-	message := searchIssueMessage(t, handler, issue.Key, "alice", "Clone <org/repo> and read search.go now.")
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+message, angledVector(0.9, 2))
+	ask := createSearchAsk(t, handler, issue.Key, "Clone <org/repo> and read search.go now.", "Yes", "No")
+	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
 	body := searchResponse(t, handler, url.Values{"q": {"search"}}.Encode())
-	if got, want := snippetOf(t, body, "comment", message), "Clone &lt;org/repo&gt; and read search.go now."; got != want {
-		t.Errorf("the message's snippet is %q; want %q", got, want)
+	if got, want := snippetOf(t, body, "ask", ask), "Clone &lt;org/repo&gt; and read search.go now."; !strings.HasPrefix(got, want) {
+		t.Errorf("the ask's snippet is %q; want it to start with %q", got, want)
 	}
 }
 
@@ -66,12 +66,12 @@ func TestASnippetMarksAWordInsideAJoinedName(t *testing.T) {
 			embedder := &fakeEmbedder{vectors: map[string][]float32{row.word: queryVector()}}
 			handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 			issue := createInteractionIssue(t, handler, "SNIP", "Snippet parts", "")
-			message := searchIssueMessage(t, handler, issue.Key, "alice", row.body)
-			embedWindowsAs(t, database, embedder, "comment_block", "comment/"+message, angledVector(0.9, 2))
+			ask := createSearchAsk(t, handler, issue.Key, row.body, "Yes", "No")
+			embedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, angledVector(0.9, 2))
 			processAllPending(t, database, embedder)
 			body := searchResponse(t, handler, url.Values{"q": {row.word}}.Encode())
-			if snippet := snippetOf(t, body, "comment", message); !strings.Contains(snippet, row.want) {
-				t.Errorf("q=%s: the message's snippet is %q; want it to hold %q", row.word, snippet, row.want)
+			if snippet := snippetOf(t, body, "ask", ask); !strings.Contains(snippet, row.want) {
+				t.Errorf("q=%s: the ask's snippet is %q; want it to hold %q", row.word, snippet, row.want)
 			}
 		})
 	}

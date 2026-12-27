@@ -395,7 +395,8 @@ Past the cap `total_capped` is true, and the total is the cap and those hits, so
 Meaning search can walk a vector index for each kind.
 For issues and asks, a walk that stops before its candidate limit checks whether more rows qualify.
 If the walk already covers the qualifying rows, its scored rows are reused; otherwise an exact sort replaces it.
-The scope check reads at most one more qualifying row than the walk returned, without scoring the vectors.
+The scope check counts the qualifying rows that the walk did not return, without scoring the vectors.
+It drops each row the walk returned on the windows' own scan, so a returned row's owner reads and access tests run once, in the walk.
 The exact sort computes each row's vector distance once.
 The candidate limit is 100 issues or 1,000 ask windows, before each window arm keeps an item's nearest window.
 A short walk does not reduce those arms' candidate count below the exact sort's count.
