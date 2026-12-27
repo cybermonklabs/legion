@@ -706,6 +706,11 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 		}
 		wake = input.Wake
 	}
+	if ev.Kind == event.KindInput && wake && len(h.ancestors) > 0 {
+		if err := h.holdForAncestors(ctx, tx); err != nil {
+			return 0, false, err
+		}
+	}
 	if ev.Kind == event.KindInput && wake && opts.admitWake != nil && len(h.ancestors) > 0 {
 		if h.changed {
 			if err := h.save(ctx, tx); err != nil {
