@@ -1189,7 +1189,8 @@ func (st *stepping) finishAttested() {
 			}
 			st.queueAttestationRead(round, t)
 			if !inputsDone(round.Tasks, t) || !joinedCurrent(round.Tasks, t) || !taskAttested(round, t.ID) ||
-				!attesterCovered(round, t, t.ID) || !containsAttestationHeads(round, t) || !passedHeadCurrent(round, t) {
+				!attesterCovered(round, t, t.ID) || !containsAttestationHeads(round, t) || !passedHeadCurrent(round, t) ||
+				!independentlyAttested(round, t) {
 				continue
 			}
 			done := st.s.Tasks[i]
