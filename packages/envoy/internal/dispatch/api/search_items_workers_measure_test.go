@@ -19,39 +19,40 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// searchWorkersMeasureEnv names the variable that runs TestTwoSearchWorkersLockWaitsUnderLoad, a
-// measurement of a minute of wall clock that CI leaves unset.
 const searchWorkersMeasureEnv = "DISPATCH_SEARCH_WORKERS_MEASURE"
 
-// searchWorkersMeasureFor is how long the measurement's load runs.
 const searchWorkersMeasureFor = time.Minute
 
 // A measurement, not a check: what two processes' search items workers cost each other. The two
-// start together, as two processes whose tickers fell in step, while a writer commits a write
-// every 5 ms for a minute (a comment of about 2 KB, a document of about 20 KB, a change of an
-// issue's title, in turn).
+// start together, each on a wake of a listener hub of its own process (hubtest.Wakes), as two
+// processes run them, while a writer commits a write every 5 ms for a minute (a comment of about
+// 2 KB, a document of about 20 KB, a change of an issue's title, in turn).
 //
 // It reads the waits two ways. A sampler reads pg_locks every 2 ms (lockwaittest.WaitingOn) for a
 // backend of either worker that waits on an advisory lock, and counts the samples that found one
 // and each wait that began (a sample that found a worker waiting after one that did not); the
 // samples that found one, times the mean time between samples, estimate the time those workers
-// spent waiting. And each worker's tracer times each take of the search items lock from its send to
-// its answer, which holds the round trip and the statement's own time beside any wait.
+// spent waiting. And each worker's tracer times the batch of statements that takes the search items
+// lock from its send to its answer, which holds the round trip and the statements' own time beside
+// any wait. The tracer also keeps the longest gap between two statements of one transaction, which
+// store.SearchItemsWorkerIdleTimeout has to stay far above.
 //
 // Its freshness is a probe comment committed every 100 ms, on a fixed schedule, each timed from
-// its commit to the first read, every 10 ms, that shows its row. It logs the probes' p50, p95 and
-// worst.
+// its commit to the first read, at testwait's pace, that shows its row. It logs the probes' p50, p95
+// and worst.
 //
 // It uses only RunSearchItemsWorker and this file's own helpers beside the item writers of
-// search_items_test.go, so the file runs unchanged on a build before the worker key, for the
+// search_items_test.go, so the file runs unchanged on a build whose workers take no lease, for the
 // comparison.
+//
+//nolint:paralleltest // it measures time, which the load of the tests beside it would be in.
 func TestTwoSearchWorkersLockWaitsUnderLoad(t *testing.T) {
-	// Not parallel: a measurement of time, which a parallel test's load would be in.
 	if os.Getenv(searchWorkersMeasureEnv) != "1" {
 		t.Skipf("set %s=1 to run the two-worker lock wait measurement, a minute of wall clock", searchWorkersMeasureEnv)
 	}
@@ -144,9 +145,6 @@ func TestTwoSearchWorkersLockWaitsUnderLoad(t *testing.T) {
 		}
 	})
 
-	// A probe comment goes out every 100 ms while the load runs, and each reading takes in the probes
-	// search_items now holds, at testwait's own pace, until the load has stopped and no probe is
-	// pending. Until gives up where testwait.GiveUpAt says, and prints how many probes are pending.
 	var latencies []time.Duration
 	pending := map[string]time.Time{}
 	next := time.Now()
@@ -195,7 +193,7 @@ func TestTwoSearchWorkersLockWaitsUnderLoad(t *testing.T) {
 		}
 		begun += waitsBegun[i]
 		waiting += waitingSamples[i]
-		t.Logf("%s: %d tries for the worker key, %d takes of the search items lock (send to answer: %v in all, max %v); "+
+		t.Logf("%s: %d tries for the worker's lease, %d takes of the search items lock (send to answer: %v in all, max %v); "+
 			"%d of %d samples found it waiting on an advisory lock, in %d waits; longest gap between two statements of a batch %v",
 			worker.application, worker.tries.Load(), len(durations), total.Round(time.Microsecond), worst.Round(time.Microsecond),
 			waitingSamples[i], samples, waitsBegun[i], worker.longestGap().Round(time.Microsecond))
@@ -205,11 +203,6 @@ func TestTwoSearchWorkersLockWaitsUnderLoad(t *testing.T) {
 		waiting, interval.Round(time.Microsecond))
 }
 
-// measuredSearchWorker is one server process's search items worker for the measurement: a pool of
-// its own whose backends pg_stat_activity names by application, and a tracer that counts its tries
-// for the worker key, times each take of the search items lock, each known by its text, and keeps
-// the longest gap between the end of one statement of a transaction and the start of its next:
-// the time the session sits idle in its transaction while the client works.
 type measuredSearchWorker struct {
 	application string
 	database    *store.Store
@@ -222,12 +215,8 @@ type measuredSearchWorker struct {
 	gap   time.Duration
 }
 
-// measuredSearchTake marks the context of a take of the search items lock with the moment it was
-// sent.
 type measuredSearchTake struct{}
 
-// measuredSearchStatement marks the context of every statement with its text, so its end knows
-// whether it ended a transaction.
 type measuredSearchStatement struct{}
 
 func newMeasuredSearchWorker(t *testing.T, database *store.Store, application string) *measuredSearchWorker {
@@ -240,13 +229,14 @@ func newMeasuredSearchWorker(t *testing.T, database *store.Store, application st
 	return worker
 }
 
-// start runs RunSearchItemsWorker on the worker's pool until stop is called or the test ends.
 func (w *measuredSearchWorker) start(t *testing.T) {
+	t.Helper()
+	wake := hubtest.Wakes(t, w.database, EventsChannel)[0]
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		RunSearchItemsWorker(ctx, w.database)
+		RunSearchItemsWorker(ctx, w.database, wake)
 	}()
 	w.stop = sync.OnceFunc(func() {
 		cancel()
@@ -256,47 +246,69 @@ func (w *measuredSearchWorker) start(t *testing.T) {
 }
 
 func (w *measuredSearchWorker) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	now := time.Now()
-	w.mu.Lock()
-	if ended, ok := w.ended[conn]; ok && data.SQL != "begin" {
-		w.gap = max(w.gap, now.Sub(ended))
-	}
-	w.mu.Unlock()
-	ctx = context.WithValue(ctx, measuredSearchStatement{}, data.SQL)
-	switch {
-	case strings.Contains(data.SQL, "pg_try_advisory_xact_lock"):
+	w.sending(conn)
+	if strings.Contains(data.SQL, "pg_try_advisory_xact_lock") {
 		w.tries.Add(1)
-	case strings.Contains(data.SQL, "hashtext('dispatch-search-items')"):
-		return context.WithValue(ctx, measuredSearchTake{}, now)
+	}
+	return context.WithValue(ctx, measuredSearchStatement{}, data.SQL)
+}
+
+func (w *measuredSearchWorker) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
+	w.answered(conn, ctx.Value(measuredSearchStatement{}))
+}
+
+func (w *measuredSearchWorker) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	sent := w.sending(conn)
+	for _, query := range data.Batch.QueuedQueries {
+		if strings.Contains(query.SQL, "hashtext('dispatch-search-items')") {
+			return context.WithValue(ctx, measuredSearchTake{}, sent)
+		}
 	}
 	return ctx
 }
 
-func (w *measuredSearchWorker) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
-	now := time.Now()
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	switch ctx.Value(measuredSearchStatement{}) {
-	case "commit", "rollback":
-		delete(w.ended, conn)
-	default:
-		w.ended[conn] = now
-	}
+func (w *measuredSearchWorker) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
+}
+
+func (w *measuredSearchWorker) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	now := w.answered(conn, nil)
 	if sent, ok := ctx.Value(measuredSearchTake{}).(time.Time); ok && data.Err == nil {
+		w.mu.Lock()
+		defer w.mu.Unlock()
 		w.takes = append(w.takes, now.Sub(sent))
 	}
 }
 
-// longestGap is the longest time so far between the end of one statement of a transaction of
-// the worker's and the start of its next.
+func (w *measuredSearchWorker) sending(conn *pgx.Conn) time.Time {
+	now := time.Now()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if ended, inTransaction := w.ended[conn]; inTransaction {
+		w.gap = max(w.gap, now.Sub(ended))
+	}
+	return now
+}
+
+func (w *measuredSearchWorker) answered(conn *pgx.Conn, statement any) time.Time {
+	now := time.Now()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, inTransaction := w.ended[conn]
+	switch {
+	case statement == "commit" || statement == "rollback":
+		delete(w.ended, conn)
+	case statement == "begin" || inTransaction:
+		w.ended[conn] = now
+	}
+	return now
+}
+
 func (w *measuredSearchWorker) longestGap() time.Duration {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.gap
 }
 
-// takeDurations is how long each take of the search items lock so far took from its send to its
-// answer.
 func (w *measuredSearchWorker) takeDurations() []time.Duration {
 	w.mu.Lock()
 	defer w.mu.Unlock()

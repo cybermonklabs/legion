@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipherclient/googleprinted_test.go
-//
-// What a mint through Google's token services prints: the call, the service's status and its
-// registered error code, and nothing of its answer's body, which a server can fill with anything,
-// an echo of the subject token it was sent included.
-
 package cipherclient
 
 import (
@@ -15,11 +9,6 @@ import (
 	"testing"
 )
 
-// TestAGoogleRefusalPrintsItsStatusAndCodeAlone: the security token service's OAuth refusal and
-// IAM Credentials' API refusal each print their status and registered code, never their
-// description or message, even where those repeat the subject token, the federated token or the
-// configured URL's credential. A configured service URL prints only as internal/redact's
-// allow-list does, whole for a plain one (the control: the check sees a URL where one prints).
 func TestAGoogleRefusalPrintsItsStatusAndCodeAlone(t *testing.T) {
 	t.Parallel()
 	const external = "external-hunter2pwSUBJECT"
@@ -83,11 +72,6 @@ func TestAGoogleRefusalPrintsItsStatusAndCodeAlone(t *testing.T) {
 	holds(t, "the refusal beside a URL that carries a credential", err.Error(), "security token service", "HTTP 400")
 }
 
-// TestACredentialsFilePrintsItsSettingAndNeverItsPathOrContent: the file
-// GOOGLE_APPLICATION_CREDENTIALS names holds a credential, so no refusal names its path or
-// quotes it: not a file that is not there, not a type of its own, not the security token
-// service's refusal of the exchange it describes, whose body x/oauth2 quotes. Each names the
-// variable.
 func TestACredentialsFilePrintsItsSettingAndNeverItsPathOrContent(t *testing.T) {
 	// Not parallel: t.Setenv of credentialsFileVar
 	const secret = "hunter2pwCREDFILE"

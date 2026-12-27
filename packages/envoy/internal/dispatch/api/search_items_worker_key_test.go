@@ -13,19 +13,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A worker batch that holds the worker key still waits for the search items lock before it reads,
+// A worker batch that holds the worker's lease still waits for the search items lock before it reads,
 // so a fill batch's write and the worker's are still one after the other, and the newer read is
 // the one written. The test's transaction takes the search items lock as a fill batch takes it
 // (store's fillSearchItemsBatch) and a comment changes. One process's worker, started then, tries
-// for the worker key and queues behind the test's transaction, and the comment's row stays as it
-// was while the test holds the lock. Once the test commits, the batch writes the changed row.
+// for the lease and queues behind the test's transaction, and the comment's row stays as it was
+// while the test holds the lock. Once the test commits, the batch writes the changed row.
 //
-// Negative control: a worker batch that takes the worker key and not the search items lock writes
-// the row while the test holds the lock.
+// Negative control: a worker batch that takes the lease and not the search items lock writes the row
+// while the test holds the lock.
 func TestASearchWorkerBatchWaitsForTheSearchItemsLockAFillBatchHolds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -53,7 +54,7 @@ func TestASearchWorkerBatchWaitsForTheSearchItemsLockAFillBatchHolds(t *testing.
 	})
 
 	worker := newSearchWorkerProcess(t, database, "search-worker-first")
-	worker.start(t, RunSearchItemsWorker)
+	worker.start(t, runUnwokenSearchItemsWorker)
 	type reading struct {
 		queued  int32
 		written bool
@@ -67,7 +68,7 @@ func TestASearchWorkerBatchWaitsForTheSearchItemsLockAFillBatchHolds(t *testing.
 		t.Fatal("the worker wrote the comment's row while a fill batch held the search items lock")
 	}
 	if tries := worker.statements.tries.Load(); tries == 0 {
-		t.Fatal("the worker's batch queued on the search items lock without trying for the worker key first")
+		t.Fatal("the worker's batch queued on the search items lock without trying for the worker's lease first")
 	}
 
 	if err := fill.Commit(ctx); err != nil {
@@ -78,13 +79,13 @@ func TestASearchWorkerBatchWaitsForTheSearchItemsLockAFillBatchHolds(t *testing.
 	}
 }
 
-// The drain a search makes where no worker runs, and a seeded database's, takes no worker key: it
-// must see the queue empty whoever else drains it. While the test's transaction holds the worker
-// key, as another process's worker batch does, a worker batch is refused and takes none of the
-// queued comment's rows, and the drain (store.DrainSearchItemsQueue) takes the row and writes it.
+// The drain a search makes where no worker runs tries for no worker's lease: it must see the queue
+// empty whoever else drains it. While the test's transaction holds that lease, as another process's
+// worker batch does, a worker batch is refused and takes none of the queued comment's rows, and the
+// drain (store.DrainSearchItemsQueue) takes the row and writes it.
 //
-// Negative control: a drain that tried for the worker key too is refused, takes no queue row and
-// leaves the comment without its row.
+// Negative control: a drain that tried for the lease too is refused, takes no queue row and leaves
+// the comment without its row.
 func TestTheDrainBeforeASearchTakesNoWorkerKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -94,22 +95,22 @@ func TestTheDrainBeforeASearchTakesNoWorkerKey(t *testing.T) {
 
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the transaction that holds the worker key: %v", err)
+		t.Fatalf("begin the transaction that holds the worker's lease: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 	if took, err := duty.TryTransactionLease(ctx, holder, "search-items-worker"); err != nil || !took {
-		t.Fatalf("take the worker key: took %v, %v", took, err)
+		t.Fatalf("take the worker's lease: took %v, %v", took, err)
 	}
 	key := searchItemKey{"comment", uuid.NewString()}
-	searchItemsCommit(t, database, "store a comment while the worker key is held", []searchItemsStatement{insertSearchComment(key.id, "A comment the drain writes.")})
-	if taken, err := database.TryDrainSearchItemsQueue(ctx); err != nil || taken != 0 {
-		t.Fatalf("a worker batch took %d queue rows, %v, while the test held the worker key; want it refused, "+
-			"or the test holds some other key", taken, err)
+	searchItemsCommit(t, database, "store a comment while the worker's lease is held", []searchItemsStatement{insertSearchComment(key.id, "A comment the drain writes.")})
+	if taken, held, err := database.TryDrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || held || taken != 0 {
+		t.Fatalf("a worker batch took %d queue rows, held=%v, %v, while the test held the worker's lease; want it refused, "+
+			"or the test holds some other lease", taken, held, err)
 	}
 
-	taken, err := database.DrainSearchItemsQueue(ctx)
+	taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 	if err != nil || taken == 0 {
-		t.Fatalf("the drain took %d queue rows, %v, while another transaction held the worker key; want the comment's", taken, err)
+		t.Fatalf("the drain took %d queue rows, %v, while another transaction held the worker's lease; want the comment's", taken, err)
 	}
 	want := expectedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]
 	if got, held := storedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]; !held || got != want {
@@ -117,8 +118,6 @@ func TestTheDrainBeforeASearchTakesNoWorkerKey(t *testing.T) {
 	}
 }
 
-// holdTheSearchItemsLock begins a transaction on database that holds the search items lock as a
-// fill batch holds it (store's fillSearchItemsBatch), for the test to commit.
 func holdTheSearchItemsLock(t *testing.T, database *store.Store) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -133,9 +132,9 @@ func holdTheSearchItemsLock(t *testing.T, database *store.Store) pgx.Tx {
 	return holder
 }
 
-// The drain a search makes where no worker runs, and a seeded database's, waits for the search
+// The drain a search makes where no worker runs (store.DrainSearchItemsQueue) waits for the search
 // items lock whoever holds it, and writes what the live tables hold once it has the lock: it must
-// see the queue empty, whoever else drains it (store.DrainSearchItemsQueue). The test's
+// see the queue empty, whoever else drains it. The test's
 // transaction holds the lock with a comment's change queued. The drain, on a connection of its
 // own, queues behind that transaction rather than answer. The comment changes again while it
 // waits; once the test commits, the drain takes the queue and writes the comment's newest text.
@@ -162,7 +161,7 @@ func TestTheQueueDrainWaitsForTheSearchItemsLockAndWritesTheNewerRead(t *testing
 	}
 	answered := make(chan drained, 1)
 	go func() {
-		taken, err := drain.DrainSearchItemsQueue(ctx)
+		taken, err := drain.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		answered <- drained{taken, err}
 	}()
 	if got, early := storetest.WaitForQueuedBehind(t, holder, drainPID, answered); early {

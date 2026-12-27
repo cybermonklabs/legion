@@ -10,28 +10,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// stateEventsVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const stateEventsVersion = 20261126163320
 
-// A state event is an outbox row of one of three kinds (record.StateChange, StateAdmission,
-// StateBoot). The outbox refuses a kind its constraint does not name, so before this migration
-// the row could not be queued, and the write that queues it would fail with it: the negative
-// control is that refusal, read before the migration, on a database that already carries the
-// kind list of the merge holds' message (20261126110259), which this version stands above. After
-// it the row is queued, and so is every kind the constraint already named, since the migration
-// rewrites the list whole and a kind left out would stop its own effect: a step record, a plan
-// record, a conflict confirm, a merge forward, a design changes reconcile, a pending-basis seed, a
-// re-parent seed and a merge holds' message queued before the migration, which the constraint's
-// validation of the rows it finds would refuse were its kind left out, are kept through it, and a
-// row of each is queued after it. A kind that is none is still refused.
-//
-// The rest of the migration is the sequence the rows take at their commit: the three state columns,
-// null on a row of any other kind and on every row the migration found, written on a state row
-// when its transaction commits from the project's counter row (state_publication), with the
-// unique index that holds a project to one row per sequence, and the table of the admission block
-// last written. How the sequence follows commit order is record's
-// TestStateEventsTakeTheirSequenceInCommitOrder.
 func TestTheOutboxTakesTheStateKindsAndTheirSequenceWith20261126163320(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -45,8 +25,6 @@ func TestTheOutboxTakesTheStateKindsAndTheirSequenceWith20261126163320(t *testin
 	if err := queue("notice", "LEGION-208"); err != nil {
 		t.Fatalf("queue a notice before the migration: %v", err)
 	}
-	// Each kind of 20261126110259's list that a row the migration finds can carry: the eight that
-	// the lists after the role-holders publication's 20261116165926 added.
 	kept := []string{"step_record", "plan_record", "conflict_confirm", "merge_forward", "design_changes", "pending_basis_seed", "reparent_seed",
 		"merge_holds_changed"}
 	for _, kind := range kept {
@@ -60,8 +38,6 @@ func TestTheOutboxTakesTheStateKindsAndTheirSequenceWith20261126163320(t *testin
 	}
 	t.Logf("before the migration the state change is refused: %v", err)
 	migrateThrough(t, store, stateEventsVersion)
-	// Each kind queued before the migration is kept through it: the constraint's validation of the
-	// rows it finds would have failed the migration on one whose kind it left out.
 	for _, kind := range kept {
 		var pending int
 		if err := store.Pool().QueryRow(ctx, `select count(*) from outbox where kind = $1`, kind).Scan(&pending); err != nil {
@@ -84,7 +60,6 @@ func TestTheOutboxTakesTheStateKindsAndTheirSequenceWith20261126163320(t *testin
 	if len(kinds) != 36 {
 		t.Fatalf("the list names %d kinds, want the 36 the constraint names", len(kinds))
 	}
-	// A state row carries the bare project key as its issue; every other kind an issue key.
 	for _, kind := range kinds {
 		issue := "LEGION-208"
 		if strings.HasPrefix(kind, "state_") {
@@ -102,8 +77,6 @@ func TestTheOutboxTakesTheStateKindsAndTheirSequenceWith20261126163320(t *testin
 		t.Fatalf("queueing a ready_merge row = %v, want the constraint to refuse it: the merge lane's kinds went with the merge the daemon no longer submits", err)
 	}
 
-	// Each insert above was a transaction of its own, so each state row took the next sequence at
-	// its own commit, in the order they were queued, and the counter stands at the last.
 	rows, err := store.Pool().Query(ctx, `select kind, state_seq from outbox
 		where state_seq is not null and state_at is not null and state_tx is not null order by state_seq`)
 	if err != nil {
@@ -139,8 +112,6 @@ func TestTheOutboxTakesTheStateKindsAndTheirSequenceWith20261126163320(t *testin
 	if lastSeq != 3 {
 		t.Fatalf("LEGION's counter stands at %d, want 3, the last state row's sequence", lastSeq)
 	}
-	// The counter row's store id (daemon.stateId) is made by the trigger's first insert of the row,
-	// and every step after it keeps it: one more state row moves the sequence and not the id.
 	storeID := func() string {
 		t.Helper()
 		var id string

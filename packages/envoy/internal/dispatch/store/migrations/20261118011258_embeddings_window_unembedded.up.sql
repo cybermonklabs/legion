@@ -4,8 +4,9 @@
 -- 20261118011258_embeddings_window_unembedded.up.sql — the second of the two indexes the search
 -- coverage statement reads the window kinds through, built concurrently.
 --
--- Why it exists. The search coverage statement (internal/dispatch/embedqueue/coverage.go,
--- coverageQuery) counts every row of a window kind whose text has something to embed, and reads
+-- Why it exists. The search coverage statement (embedqueue's coverageQuery, since replaced by the
+-- counts 20261124011834 keeps; 20261124011838 drops this index) counted every row of a window
+-- kind whose text has something to embed, and read
 -- those rows in two halves that are each other's negation over them, content_hash being NOT
 -- NULL: embedded at its current text (20261118011208_embeddings_window_embedded, which says why
 -- the statement before them took 10 to 30 s in production) and not, this index. A row of this
@@ -54,6 +55,7 @@
 -- which no ordinary read or write of the table waits on; what it costs instead is two passes
 -- over the table and a wait for every older snapshot between them.
 -- replaces: 20261118011258_embeddings_window_unembedded.up.sql sha256:41cab27ebd83d1ed573f7575fdd1100d79158f4f1d4f242802401dc32caf7d2f
+-- replaces: 20261118011258_embeddings_window_unembedded.up.sql sha256:cf9c63db44fb9d5a14944c35301b4df898c425bfc9ce59d6dc162640a605a482
 --
 -- What a failed build leaves, which a transactional one cannot leave at all. CREATE INDEX
 -- CONCURRENTLY commits its catalog rows before it scans, so a build that fails, is cancelled or

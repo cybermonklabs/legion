@@ -2,7 +2,6 @@ import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { drawnTree } from "./task-comments";
 import type { PaintMarkdown } from "./useRenderedMarkdown";
 
-/** Plain runs can share one text node without losing any inline marks. */
 function unmarkedText(node: ProseMirrorNode): string | undefined {
   let text = "";
   for (let child = 0; child < node.content.childCount; child += 1) {
@@ -13,15 +12,10 @@ function unmarkedText(node: ProseMirrorNode): string | undefined {
   return text;
 }
 
-/** Both compact readers keep every block's marks. Code remains literal, never linkifiable.
- * Coalesce plain runs so a long list does not create thousands of nodes for a short preview.
- * The tree `drawnTree` answers hides only the comments its scope names before any fragment is
- * serialized apart from its item. The line is built detached, so `beforeAttach` sees it before it
- * reaches the page. */
 export const paintInlineMarkdown: PaintMarkdown = (
   element,
   parsed,
-  serializer,
+  { serializer },
   taskComments,
   beforeAttach
 ) => {

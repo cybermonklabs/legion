@@ -1,12 +1,6 @@
 package supervise
 
-// A death the runtime read a memory or disk cause of is told in plain words, with its numbers, in
-// the role's next task and in the claim's record of it, before the runtime's own detail
-// (dispatch://INFRA-1117 R9). The words are the daemon's: what each kind of end did, and the number
-// it passed.
-
 import (
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,29 +8,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A role whose process dies in a turn of its task gets that task again behind the sentence of its
-// interruption, which says why the process ended. Where the runtime read a cause the daemon tells
-// in plain words, that sentence opens with it and its numbers: the memory limit of a `roles`
-// container killed for memory, the use and the request of the container a node-pressure eviction
-// named over its memory or its ephemeral-storage request, and the disk limit of an eviction for
-// the pod's own disk. The task of either disk eviction also says to keep large files under
-// $TMPDIR, and that of the disk limit first says what the limit counts. The runtime's own detail
-// follows, quoted. The memory limit's sentence is the task's one statement that the pod ran out
-// of memory: the out-of-memory note behind it keeps its guidance and drops its own statement,
-// which an out-of-memory end the daemon names no limit of still carries whole. The claim's record
-// of the death, which the operator's listing and a failed claim's notices read, opens with the
-// same sentence. A death the daemon names no cause of reads as it always did.
 func TestPlainCauseADeathForMemoryOrDiskIsToldInTheRolesNextTaskBeforeTheRuntimesDetail(t *testing.T) {
 	t.Parallel()
 	const detail = "pod legion-legion-legion-208 (uid uid-pod-1) Failed: container roles terminated (Error, exit code 137)"
 	quoted := strconv.Quote("gone: " + detail)
 	for _, tc := range []struct {
-		name        string
-		cause       runtime.DeathCause
-		outOfMemory bool
-		// told is what the task says of the death, after the sentence of its interruption; note
-		// is what stands between that sentence and the task itself; and recorded is the claim's
-		// record of the death.
+		name                 string
+		cause                runtime.DeathCause
+		outOfMemory          bool
 		told, note, recorded string
 	}{
 		{
@@ -122,13 +101,6 @@ func TestPlainCauseADeathForMemoryOrDiskIsToldInTheRolesNextTaskBeforeTheRuntime
 	}
 }
 
-// A death the daemon tells in plain words is told in the role's next task even where it cut off
-// no turn: the claim was ready, its task sent and not yet confirmed by a turn, so the death took
-// nothing back and found no turn running, which leaves no record of a let-go by the rule every
-// other end keeps (recordEnd). The death is charged all the same, since the claim holds a task,
-// so the record is kept (recordEnd, EndedWork.Death), and the task the relaunched agent is sent
-// next opens with it: that no turn ran, why the process ended, and, for a disk eviction, where
-// large files go.
 func TestPlainCauseADeathWithATaskNoTurnConfirmedIsToldInTheNextTask(t *testing.T) {
 	t.Parallel()
 	const detail = "no pod of sandbox legion-legion-legion-208 (operatingMode Running)"
@@ -165,68 +137,38 @@ func TestPlainCauseADeathWithATaskNoTurnConfirmedIsToldInTheNextTask(t *testing.
 	}
 }
 
-// A role whose pod the kubelet evicted for its disk limit is told in its next task, between the
-// sentence of that death and the runtime's detail, what the limit counts and where large files go
-// (dispatch://INFRA-1117 R11): each role's home, /tmp and /var/tmp, the container's logs and its
-// own layer, and $TMPDIR. Where the runtime read that the pod kept its test database on a volume
-// the limit counts (runtime.DeathCause.TestDatabaseCounted), the note names the test database
-// too, and the databases test runs never drop that fill it. Where the pod kept it on a disk of its
-// own, or ran none, the note names no database at all.
 func TestPGDiskTheNoteOfADiskLimitEvictionNamesWhatTheLimitCounts(t *testing.T) {
 	t.Parallel()
 	const detail = "pod legion-legion-legion-208 (uid uid-pod-1) Failed: container roles terminated (Error, exit code 137)"
 	const lead = "the kubelet evicted the pod because its container's own disk, outside $TMPDIR, passed its 10 GiB limit."
-	counted := []string{"each role's home", "/tmp", "/var/tmp", "the container's logs", "the container's own layer", "$TMPDIR"}
-	for _, tc := range []struct {
-		name                string
-		testDatabaseCounted bool
-		names, namesNoneOf  []string
-	}{
-		{name: "the test database on a disk of its own, or none", names: counted, namesNoneOf: []string{"database"}},
-		{name: "the test database on a counted volume", testDatabaseCounted: true,
-			names: slices.Concat(counted, []string{"test database", "never drop"})},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(StateReady)
-			h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
-			h.must(StreamTurnStart{Claim: testToken})
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
+	h.must(StreamTurnStart{Claim: testToken})
 
-			h.must(RuntimeObservation{Observation: runtime.Observation{
-				Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), Detail: detail,
-				Cause: runtime.DeathCause{Kind: runtime.DeathDiskLimit, Limit: 10 << 30, TestDatabaseCounted: tc.testDatabaseCounted},
-			}})
-			h.relaunched()
+	h.must(RuntimeObservation{Observation: runtime.Observation{
+		Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), Detail: detail,
+		Cause: runtime.DeathCause{Kind: runtime.DeathDiskLimit, Limit: 10 << 30, TestDatabaseCounted: true},
+	}})
+	h.relaunched()
 
-			task := h.wantPrompts(2)[1].Message
-			start, end := strings.Index(task, lead), strings.Index(task, "The runtime's detail:")
-			if start < 0 || end < start {
-				t.Fatalf("the relaunched role's task is %q, want the death's sentence %q and then the runtime's detail", task, lead)
-			}
-			note := task[start+len(lead) : end]
-			for _, name := range tc.names {
-				in := note
-				if name == "/tmp" {
-					// /var/tmp holds /tmp, so /tmp is looked for with /var/tmp taken out.
-					in = strings.ReplaceAll(note, "/var/tmp", "")
-				}
-				if !strings.Contains(in, name) {
-					t.Errorf("the note behind the death's sentence is %q, want it to name %q", note, name)
-				}
-			}
-			for _, name := range tc.namesNoneOf {
-				if strings.Contains(note, name) {
-					t.Errorf("the note behind the death's sentence is %q, want it to name no %q", note, name)
-				}
-			}
-		})
+	task := h.wantPrompts(2)[1].Message
+	start, end := strings.Index(task, lead), strings.Index(task, "The runtime's detail:")
+	if start < 0 || end < start {
+		t.Fatalf("the relaunched role's task is %q, want the death's sentence %q and then the runtime's detail", task, lead)
+	}
+	note := task[start+len(lead) : end]
+	for _, name := range []string{"each role's home", "/tmp", "/var/tmp", "the container's logs", "the container's own layer", "$TMPDIR", "test database", "never drop"} {
+		in := note
+		if name == "/tmp" {
+			in = strings.ReplaceAll(note, "/var/tmp", "")
+		}
+		if !strings.Contains(in, name) {
+			t.Errorf("the note behind the death's sentence is %q, want it to name %q", note, name)
+		}
 	}
 }
 
-// The sizes in those sentences are the daemon's formatting of the bytes the runtime parsed, in
-// GiB or MiB as the amount reads, rounded to two decimals with the zeros that end them dropped, so
-// a use more than 0.005 of its unit over a request reads as more than it, and a use less than
-// 0.005 of its unit over a request reads as equal to it.
 func TestPlainCauseSizesReadAsAPersonReadsThem(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

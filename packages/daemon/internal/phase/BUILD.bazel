@@ -10,19 +10,8 @@ go_library(
 
 go_test(
     name = "phase_test",
+    size = "small",
     srcs = ["phase_test.go"],
-    deadline = 900,  # keep
     embed = [":phase"],
     tags = ["x86_64"],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "phase.go",
-    ],
-    visibility = [
-        "//packages/daemon/internal/workflow:__pkg__",
-    ],
 )

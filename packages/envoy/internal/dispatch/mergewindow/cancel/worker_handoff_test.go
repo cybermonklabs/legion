@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
-// Both processes remain alive while a destroyed event waits between its snapshots.
-// The other process passes first at the second pass's due time and must take nothing
-// from the healthy owner. Count every outgoing request, including JWT installation
-// lookups and token mints, across both processes.
 func TestDestroyedEventAcrossWorkersHasSingleWorkerRequestBudget(t *testing.T) {
 	t.Parallel()
 	prepare := func(r *rig) int64 {
@@ -36,8 +32,6 @@ func TestDestroyedEventAcrossWorkersHasSingleWorkerRequestBudget(t *testing.T) {
 		t.Fatalf("first snapshot returned %v, want a later due time", next)
 	}
 	r.requirePosts()
-	// At the deferred due time the cold second worker passes first, and must claim and send
-	// nothing; the owner then works its own event at that same time.
 	r.clock.Set(next)
 	waiting := due(t, r.db.Pool, next)
 	two.Pass(t.Context())

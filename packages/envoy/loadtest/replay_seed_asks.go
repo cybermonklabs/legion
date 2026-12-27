@@ -1,8 +1,5 @@
 package main
 
-// loadgen replay-seed, step 4 and step 5: an issue's asks, then its fields and claim. The seeder
-// (replay_seed.go) drives these; they are here only to keep that file readable.
-
 import (
 	"context"
 	"encoding/json"
@@ -41,8 +38,6 @@ func (s *replaySeeder) ensureAsk(ctx context.Context, key string, docs map[strin
 	adopt := func(query string, args ...any) (string, error) { return s.adoptUnmapped(ctx, idAsk, query, args...) }
 	switch {
 	case a.BlockID != nil:
-		// A typed ask block lives in its document's text, which the history wrote; settlement
-		// indexed it.
 		local, err := adopt(`select id::text from public.asks where issue_key = $1 and block_id = $2 order by created_at, id`, key, *a.BlockID)
 		if err != nil {
 			return "", err
@@ -103,7 +98,6 @@ func (s *replaySeeder) ensureAsk(ctx context.Context, key string, docs map[strin
 	return s.anchored(ctx, "ask", key, d, a.ID, a.Anchor, w, path, body)
 }
 
-// approvalBody is the approval request body of approval ask a, as whom.
 func approvalBody(a *replayAsk) (who, map[string]any, error) {
 	w, actor, err := actorOf(&a.Author)
 	if err != nil {
@@ -116,7 +110,6 @@ func approvalBody(a *replayAsk) (who, map[string]any, error) {
 	return w, withActor(body, actor), nil
 }
 
-// questionBody is the body that opens question ask a, as whom (anchored adds an anchor).
 func questionBody(a *replayAsk) (who, map[string]any, error) {
 	w, actor, err := actorOf(&a.Author)
 	if err != nil {
@@ -133,7 +126,6 @@ func questionBody(a *replayAsk) (who, map[string]any, error) {
 	return w, body, nil
 }
 
-// answerBody is the body that answers question ask a, whose edited_at is editedAt.
 func answerBody(a *replayAsk, editedAt json.RawMessage) map[string]any {
 	body := map[string]any{"selected": nonNil(a.Answer.Selected), "expected_edited_at": editedAt}
 	if a.Answer.Text != nil {
@@ -142,7 +134,6 @@ func answerBody(a *replayAsk, editedAt json.RawMessage) map[string]any {
 	return body
 }
 
-// askResolveBody is the body that resolves ask a as its logged resolution says, as whom.
 func askResolveBody(a *replayAsk) (who, map[string]any, error) {
 	w, actor, err := actorOf(&a.Resolution.By)
 	if err != nil {
@@ -151,9 +142,6 @@ func askResolveBody(a *replayAsk) (who, map[string]any, error) {
 	return w, withActor(map[string]any{"kind": a.Resolution.Kind, "reason": a.Resolution.Reason}, actor), nil
 }
 
-// answer re-sends an answered ask's answer as the answering user: an approval through a review, a
-// question (a typed ask block's too) through POST /asks/{id}/answer. A typed ask block's answer
-// rewrites its block, which Dispatch versions once settled; history waits for that version.
 func (s *replaySeeder) answer(ctx context.Context, key string, docs map[string]*issueDoc, a *replayAsk, local string) error {
 	if _, ok := s.ids.get(idAnswer, a.ID); ok {
 		return nil
@@ -203,9 +191,6 @@ func (s *replaySeeder) answer(ctx context.Context, key string, docs map[string]*
 	return s.ids.put(ctx, idAnswer, a.ID, local)
 }
 
-// resolveAsk resolves a resolved typed ask block as its resolving actor through POST
-// /asks/{id}/resolve with the logged resolution's kind and reason. Dispatch writes state="resolved"
-// into the block, which it versions once settled; history waits for that version.
 func (s *replaySeeder) resolveAsk(ctx context.Context, key string, docs map[string]*issueDoc, a *replayAsk, local string) error {
 	if _, ok := s.ids.get(idAskResolve, a.ID); ok {
 		return nil
@@ -234,8 +219,6 @@ func (s *replaySeeder) resolveAsk(ctx context.Context, key string, docs map[stri
 	return s.ids.put(ctx, idAskResolve, a.ID, local)
 }
 
-// waitVersion waits (up to two minutes) until the document owes no settlement and stands at
-// version want; standing past it is an error at once.
 func (s *replaySeeder) waitVersion(ctx context.Context, d *issueDoc, want int) error {
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
@@ -261,8 +244,6 @@ func (s *replaySeeder) waitVersion(ctx context.Context, d *issueDoc, want int) e
 	}
 }
 
-// askEditedAt is the ask's edited_at as Dispatch serves it (GET /api/v1/asks/{id}), which an
-// answer must send back as expected_edited_at: a string, or null for an ask never edited.
 func (s *replaySeeder) askEditedAt(ctx context.Context, logged, local string) (json.RawMessage, error) {
 	res := s.api.call(ctx, "GET", "/api/v1/asks/"+local, who{}, nil)
 	if !res.ok() {
@@ -285,8 +266,6 @@ func (s *replaySeeder) askEditedAt(ctx context.Context, logged, local string) (j
 	}
 	return json.RawMessage("null"), nil
 }
-
-// --- step 5: fields and claim --------------------------------------------------------------------
 
 func (s *replaySeeder) finishIssue(ctx context.Context, p seedIssuePlan) error {
 	res := s.api.call(ctx, "GET", "/api/v1/issues/"+p.Key, who{}, nil)

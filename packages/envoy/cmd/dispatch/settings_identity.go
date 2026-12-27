@@ -16,7 +16,7 @@ var _ = declareSettingGroup(settingGroup{
 				"Personal tokens minted in Settings are the usual agent credential." +
 				" To rotate the token, put the new value first and keep the old value second. Move each consumer to " +
 				"the new value. Then remove the old value. The API compares the bearer with every configured value " +
-				"using constant-time comparison. The document WebSocket does not accept bearer tokens. Dispatch " +
+				"using constant-time comparison. The document WebSocket refuses the shared token, which acts for no person. Dispatch " +
 				"ignores whitespace at the ends of the value. At startup it rejects adjacent separators, including " +
 				"CRLF, and repeated values. It gives the entry position, not the value. A match on an older value " +
 				"logs `dispatch: request authenticated with a previous shared agent token` at WARN. The line gives " +
@@ -45,6 +45,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "The pool group (`cognito:groups`) a person must be in to sign in through a Cognito sign-in pool; refused with Google's issuer. Dispatch confirms the membership at least hourly, and a person no longer in it loses every browser session."},
 		{Name: "DISPATCH_SIGNIN_DOMAIN", Required: "when `DISPATCH_IDENTITY` is `iap`, or another `DISPATCH_SIGNIN_*` setting is set and `DISPATCH_SIGNIN_GROUP` is unset; with none of them set the server boots and runs no browser sign-in",
 			Description: "The Google Workspace domain whose people may sign in with Google, a lowercase domain name such as `example.com`; with cookie identity it needs `DISPATCH_SIGNIN_ISSUER` `https://accounts.google.com`, and a Google web client whose OAuth consent screen is Internal. Name the organization's primary domain, which Google puts in `hd` for every account of the organization: a secondary domain admits nobody, and a member whose address is on a secondary domain signs in under that address. A person signs in when their Google ID token's `hd` is this domain and Google has verified their `email`; Dispatch confirms that at least hourly, and a person no longer in it loses every browser session. Under `iap` identity it is the only sign-in setting, and admits each request whose verified assertion's `hd` is this domain and whose `sub` names a Google account, named by the assertion's `email`; it is decided again on every request."},
+		{Name: "DISPATCH_SIGNIN_WORKSPACE_DOMAINS", Required: "no",
+			Description: "The other domains the Google Workspace owns beside `DISPATCH_SIGNIN_DOMAIN`, comma-separated, such as `example.net,example.org`; envoy-infra's `gcp:Dispatch` renders it from its `signInWorkspaceDomains` input. This release accepts the setting and reads none of it, so no other row's `DISPATCH_SIGNIN_*` rule covers it, `DISPATCH_DEV_SIGNIN`'s included: set alone it needs no other sign-in setting, and every identity, dev sign-in among them, takes it."},
 		{Name: "DISPATCH_IDENTITY_HEADER_TRUSTED", Required: "when `DISPATCH_IDENTITY` is a header",
 			Description: "Set to `1` to acknowledge header identity, which is for tests and local harnesses only; without it a header-identity server refuses to start."},
 	},

@@ -9,7 +9,7 @@ var tool_dispatch_limits = dispatchToolEntry{
 	next: &tool_dispatch_api,
 	tool: DispatchTool{
 		Name:        "dispatch_limits",
-		Description: "The bounds this Dispatch server holds a write to, read from the server itself: how long one block of a body may be and how many blocks a body may hold, how many options an ask may have and how long an ask's question and options are together, how long a body an event carries whole may be, and how many bytes a request, a document and a handoff body may hold. Dispatch refuses a text over a bound and names the block or the field it passed; no tool and no command cuts or refuses your text before the server reads it, so these numbers are what decides whether a write is taken.",
+		Description: "Read the server's limits for write bodies, ask questions and options, event bodies, requests, documents and handoffs. The server refuses writes that exceed the write limits. The event-body limit cuts only the event copy. Read the original comment or message for the full body. For the separate command-line question limit, run dispatch ask --help.",
 		Arguments:   []ToolField{},
 		Example:     json.RawMessage("{}"),
 	},

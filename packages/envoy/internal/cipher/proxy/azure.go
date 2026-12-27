@@ -202,10 +202,10 @@ func azureBound(name, authority string, app secrets.AzureLoginValue, host string
 	return nil
 }
 
-// accessKey is one access token this pod holds: whose grant, which name of it, and which
-// exchange (the slot). The grant is in the key because two grants of one secret hold two
-// federated tokens and so two access tokens.
-type accessKey struct{ grant, name, slot string }
+// accessSlot is one access token a grant's entry of the value cache holds (grantValues.access):
+// which name of the grant, and which exchange (the slot). Two grants of one secret hold two
+// federated tokens and so two access tokens, each in its own grant's entry.
+type accessSlot struct{ name, slot string }
 
 // accessHeld is one such token and the exchange that fills it: two requests of one grant
 // arriving together take the exchange in turn, and the second reads what the first was given
@@ -213,9 +213,24 @@ type accessKey struct{ grant, name, slot string }
 type accessHeld struct {
 	exchange sync.Mutex
 
+	// cache and owner are the value cache and the grant's entry the token is held in, whose place
+	// in the cache's expiry index the token's expiry moves (keep), and key is the token's place in
+	// the entry (grantValues.access). Both are nil for a token of one request alone, whose grant's
+	// entry had left the cache when it asked (valueCache.accessFor).
+	cache *valueCache
+	owner *grantValues
+	key   accessSlot
+	// uses is how many requests use the token now (valueCache.accessFor, valueCache.releaseAccess),
+	// read and written under valueCache.mu.
+	uses int
+
 	mu      sync.Mutex
 	value   string
 	expires time.Time // zero when the endpoint named no lifetime, which no clock then ends
+	// gone is whether the token has left its entry: at its expiry, at a reread of its name, or
+	// with the whole entry. keep holds nothing in it after that, so an exchange that ran across the
+	// leaving answers its own request with its token and holds it for no later one.
+	gone bool
 }
 
 // held is the token when it may still be used: within mintAgainBefore of its expiry it may not,
@@ -227,42 +242,47 @@ func (h *accessHeld) held(now time.Time) (string, bool) {
 	if h.value == "" {
 		return "", false
 	}
-	if !h.expires.IsZero() && h.expires.Sub(now) < mintAgainBefore {
+	if nearExpiry(h.expires, now) {
 		return "", false
 	}
 	return h.value, true
 }
 
+// keep holds the token one exchange got, unless the token has left its entry, and moves the
+// grant's entry in the cache's expiry index to the token's expiry where that comes first, so the
+// token leaves at it.
 func (h *accessHeld) keep(value string, expires time.Time) {
 	h.mu.Lock()
+	gone := h.gone
+	if !gone {
+		h.value, h.expires = value, expires
+	}
+	h.mu.Unlock()
+	if !gone && h.owner != nil {
+		h.cache.reindex(h.owner)
+	}
+}
+
+// expiry is when the token stops working, zero for no lifetime.
+func (h *accessHeld) expiry() time.Time {
+	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.value, h.expires = value, expires
+	return h.expires
 }
 
-// accessFor is the entry this pod holds one grant's access token of a slot in, made on the
-// first request that asks for it.
-func (s *Server) accessFor(key accessKey) *accessHeld {
-	s.accessMu.Lock()
-	defer s.accessMu.Unlock()
-	held, ok := s.access[key]
-	if !ok {
-		held = &accessHeld{}
-		s.access[key] = held
-	}
-	return held
+// empty reports whether the token holds no value: no exchange has kept one in it, or it has left
+// its entry.
+func (h *accessHeld) empty() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.value == ""
 }
 
-// dropAccess forgets every access token exchanged for name, on every grant. The federated token
-// behind them has a new version, so the tokens it bought are no longer the ones a request of
-// that name must carry.
-func (s *Server) dropAccess(name string) {
-	s.accessMu.Lock()
-	defer s.accessMu.Unlock()
-	for key := range s.access {
-		if key.name == name {
-			delete(s.access, key)
-		}
-	}
+// clear empties a token that has left its entry.
+func (h *accessHeld) clear() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.value, h.expires, h.gone = "", time.Time{}, true
 }
 
 // exchangeToken answers one token request of an azure name: the broker makes the exchange
@@ -308,6 +328,13 @@ func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Req
 		// The v1 endpoint reads the resource a token is for, where v2.0 reads a scope.
 		x.Resource = form.Get("resource")
 	}
+	// The entry the token is kept in, taken before the exchange: a reread of the name, or the
+	// grant's entry leaving, while the exchange runs takes it out, and keep then holds nothing of
+	// a token the federated token's old version bought. An exchange that keeps no token leaves it
+	// empty, and the end of this request's use takes it out again (releaseAccess).
+	slot := azureAccessSlot(x)
+	held := s.values.accessFor(info.grant.GrantID, chosen.name, slot)
+	defer s.values.releaseAccess(held)
 	status, answer, err := s.exchangeAt(r.Context(), x.Endpoint, x.form(secret.Slots[requests.SlotAzureFederated]))
 	if err != nil {
 		s.refuse(w, r, info.callFor(chosen), http.StatusBadGateway, codeExchangeFailed, "the exchange of this grant's federated token could not be made at "+x.Endpoint+": "+err.Error())
@@ -325,7 +352,6 @@ func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Req
 		return
 	}
 	token, expires := accessTokenOf(fields, s.clock.Now())
-	slot := azureAccessSlot(x)
 	s.logExchanged(info, chosen.name, slot, secret.Type, token)
 	// A read of this grant like any other, so it answers by the one rule (grantRefusal): a
 	// grant that ended while the exchange ran is the read's own answer, and a read that did
@@ -342,7 +368,7 @@ func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Req
 		s.refuse(w, r, info.callFor(chosen), status, code, why)
 		return
 	}
-	s.accessFor(accessKey{grant: info.grant.GrantID, name: chosen.name, slot: slot}).keep(token, expires)
+	held.keep(token, expires)
 	document, err := answerWithPlaceholder(fields, minted)
 	if err != nil {
 		s.refuse(w, r, info.callFor(chosen), http.StatusBadGateway, codeExchangeFailed, "answering this exchange: "+err.Error())
@@ -361,7 +387,8 @@ func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Req
 // them, and a pod that could not exchange would have to refuse a placeholder the command was
 // rightly given.
 func (s *Server) azureAccess(ctx context.Context, info connInfo, chosen pair, secret requests.AirlockSecret) (string, error) {
-	held := s.accessFor(accessKey{grant: info.grant.GrantID, name: chosen.name, slot: chosen.slot})
+	held := s.values.accessFor(info.grant.GrantID, chosen.name, chosen.slot)
+	defer s.values.releaseAccess(held)
 	held.exchange.Lock()
 	defer held.exchange.Unlock()
 	if token, ok := held.held(s.clock.Now()); ok {

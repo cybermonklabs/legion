@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { QueuedIteratorImpl } from "nats/lib/nats-base-client/queued_iterator";
 import { readArrivals } from "../delivery";
 
-// Lets every queued promise callback and I/O turn run.
 async function settle(): Promise<void> {
   for (let turn = 0; turn < 10; turn += 1) {
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -11,7 +10,6 @@ async function settle(): Promise<void> {
   }
 }
 
-/** Everything `iterator` still yields, until it ends. */
 async function rest<Value>(iterator: AsyncIterator<Value>): Promise<Value[]> {
   const values: Value[] = [];
   for (let read = await iterator.next(); read.done !== true; read = await iterator.next()) {
@@ -20,8 +18,6 @@ async function rest<Value>(iterator: AsyncIterator<Value>): Promise<Value[]> {
   return values;
 }
 
-// Each subscription below is nats.js's own iterator, the one its subscriptions extend: messages
-// pushed into it as they arrive, and `stop` ending it, with an error or without.
 describe("a subscription's messages read as they arrive", () => {
   test("are stamped when they arrived, not when the caller took them, and taken in order", async () => {
     const source = new QueuedIteratorImpl<string>();
@@ -30,7 +26,6 @@ describe("a subscription's messages read as they arrive", () => {
 
     source.push("a");
     const first = await arrivals.next();
-    // The caller is busy with `a` while `b` and `c` arrive, a second apart.
     clock = 2_000;
     source.push("b");
     await settle();
@@ -45,8 +40,6 @@ describe("a subscription's messages read as they arrive", () => {
   });
 
   test("are all yielded, in order, when the subscription stops while the caller is busy", async () => {
-    // nats.js's iterator, read directly: the caller takes `a`, and the subscription stops while
-    // the caller is still busy with it.
     const direct = new QueuedIteratorImpl<string>();
     for (const message of ["a", "b", "c"]) direct.push(message);
     const iterator = direct[Symbol.asyncIterator]();
@@ -91,7 +84,6 @@ describe("a subscription's messages read as they arrive", () => {
       taken.push(message);
       break;
     }
-    // nats.js takes the return once the read in flight settles: at the next message.
     source.push("b");
     await settle();
 

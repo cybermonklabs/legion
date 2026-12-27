@@ -5,9 +5,6 @@ import { Tabs } from "../../components/Tabs";
 import { buildIssuePath, type IssueTab } from "../refs/page-routes";
 import { issueTabs } from "./issue-tab-list";
 
-/** The IssuePage tablist keeps its active view in the canonical issue route. `artifactCount` is
- *  how many rows the Artifacts tab lists - every artifact the issue has, its primary document
- *  included - so the badge and the list a reader checks it against say the same number. */
 export function IssueTabs({
   activeTab,
   artifactCount,

@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A next change's carry names no task: a reported defect that a return of generation 2 carried for
-// task a, a generation that never merged, is carried by the next change after the merge of
-// generation 3, and the first start of that change's task a names it once, in the change's list of
-// its reasons, and not a second time as a defect a return of a carries.
 func TestANextChangeNamesADefectAnEarlierReturnCarriedOnce(t *testing.T) {
 	t.Parallel()
 	const text, checkID = "carried-defect-marker: the widget's retry never stops", "c-after"

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch search puts issues named by key first, even when the query includes other words. It keeps the order of the keys in the query and still applies access checks, filters, and search operators to every named issue.
+time: 2026-12-18T01:52:28Z
+custom:
+  Issue: INFRA-8556

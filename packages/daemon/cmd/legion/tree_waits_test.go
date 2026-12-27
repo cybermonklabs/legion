@@ -10,13 +10,15 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTreeWaits(t *testing.T) {
 	t.Parallel()
 	binary := buildLegion(t)
 	const note = "dispatch://EX-2/comment/ace2045a-ae93-4318-ae9a-e76a567631a1"
-	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const sha1Head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	for _, row := range []struct {
 		name, deps, mergeable, apps, status, want, evidence, pr string
 	}{
@@ -31,9 +33,15 @@ func TestTreeWaits(t *testing.T) {
 		{"no-selection", `[]`, "true", "41", "queued", "unknown", "", ""},
 		{"unrelated-pr", `[]`, "false", "41", "queued", "unknown", "https://github.com/example/project/pull/9", "https://github.com/example/project/pull/9"},
 		{"explicit-issue-link", `[]`, "false", "41", "queued", "confirmed_merge_conflict", "https://github.com/example/project/pull/10", "https://github.com/example/project/pull/10"},
+		{"sha256-conflict", `[]`, "false", "41", "queued", "confirmed_merge_conflict", "https://github.com/example/project/pull/7", "https://github.com/example/project/pull/7"},
+		{"sha256-required", `[]`, "true", "41", "queued", "required_check_pending", "https://github.com/example/project/actions/runs/5/job/6", "https://github.com/example/project/pull/7"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := t.TempDir()
+			head := sha1Head
+			if strings.HasPrefix(row.name, "sha256-") {
+				head = strings.Repeat("a", 64) // a pull request of a SHA-256 repository
+			}
 			extra := ""
 			total := "1"
 			if row.name == "ambiguous" {
@@ -74,7 +82,7 @@ esac
 			if row.pr != "" {
 				args = append(args, "--pr", row.pr)
 			}
-			cmd := exec.Command(binary, args...)
+			cmd := exec.CommandContext(testwait.Context(t), binary, args...)
 			cmd.Dir = dir
 			cmd.Env = []string{"PATH=" + dir, "HOME=" + dir}
 			out, err := cmd.Output()
@@ -131,7 +139,7 @@ esac
 			if err := testexec.WriteFile(filepath.Join(dir, "dispatch"), []byte(client), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command(binary, "tree-waits", "EX-1", "EX-2", row.reference, "--compare", "EX-3")
+			cmd := exec.CommandContext(testwait.Context(t), binary, "tree-waits", "EX-1", "EX-2", row.reference, "--compare", "EX-3")
 			cmd.Dir = dir
 			cmd.Env = []string{"PATH=" + dir, "HOME=" + dir}
 			out, err := cmd.Output()

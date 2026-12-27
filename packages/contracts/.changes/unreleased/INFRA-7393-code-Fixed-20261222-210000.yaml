@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The OpenAPI descriptions of `GET` and `POST /api/v1/projects/{key}/related` and
+  `POST /api/v2/projects/{key}/related-searches` no longer say the check writes nothing: it writes
+  no issue, ask, suggestion or related_checks record, and a check whose text holds a word to weigh,
+  of a project with no term statistics yet, starts the refresh that writes them. The envelope's `source_dedupe_key`
+  description says a reader of a project's report subject can map each report to the message it
+  reports on by that key, and names no daemon reader.
+time: 2026-12-22T21:00:00Z
+custom:
+    Issue: INFRA-7393

@@ -12,8 +12,6 @@ def _quote(value):
     return "'" + value.replace("'", "'\\''") + "'"
 
 def _runfile(ctx, file):
-    # A test's check runs from its runfiles, where a file of this repository is under the
-    # workspace's directory of TEST_SRCDIR.
     return "\"${TEST_SRCDIR:?Bazel sets TEST_SRCDIR for a test}\"/" + _quote(ctx.workspace_name + "/" + file.short_path)
 
 def _is_variable(name):
@@ -62,5 +60,8 @@ required_cases_check = rule(
             allow_single_file = True,
         ),
     },
-    doc = "A Go test's check that its declared cases passed, in a run no test-name filter narrowed.",
+    doc = "A Go test's check that its declared cases passed, in a run narrowed by no " +
+          "test-name filter. A sharded run may also pass one -test.skip that lists other whole " +
+          "tests of the binary; an unsharded run may not, because the skip is judged against " +
+          "the inventory of the binary's tests that only a shard's run lists.",
 )

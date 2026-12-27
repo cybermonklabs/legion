@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/registry_test.go
 //go:build linux
 
 package helper
@@ -11,10 +10,6 @@ import (
 	"testing"
 )
 
-// TestEndDrainEndsOnlyTheDrainItWasStartedFor: each drain that marks the registry draining
-// starts its own bound (Server.drain), and a bound that passes ends its own drain and no later
-// one: an install that drained, undrained and drained again keeps its second drain for the whole
-// of its own bound, whatever the first bound's timer does when it fires.
 func TestEndDrainEndsOnlyTheDrainItWasStartedFor(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry(filepath.Join(t.TempDir(), "sessions.json"))
@@ -78,8 +73,6 @@ func TestRootFindsSelfAndDescendantOnly(t *testing.T) {
 	}
 }
 
-// fakeTree is a parent lookup over the tree it is given (child -> parent), for a registry walk
-// that reads no /proc; a pid it does not hold has no parent it can read.
 func fakeTree(parents map[int]int) func(int) (int, error) {
 	return func(pid int) (int, error) {
 		parent, ok := parents[pid]
@@ -90,14 +83,9 @@ func fakeTree(parents map[int]int) func(int) (int, error) {
 	}
 }
 
-// TestRootIsTheNearestEnclosingSession: with one session's root inside another's tree (records a
-// restart re-pins can hold such a pair), a process belongs to the nearest root above it, never
-// to the one with the lowest pid, which an ancestor usually has: otherwise a root registered high
-// in the tree takes every lower session's sign calls and requests.
 func TestRootIsTheNearestEnclosingSession(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry(filepath.Join(t.TempDir(), "sessions.json"))
-	// 100 (outer root) -> 200 (inner root) -> 300; 150 -> 100 only.
 	reg.parent = fakeTree(map[int]int{300: 200, 200: 100, 150: 100, 100: 1})
 	outer, _ := newSession(100, 1, "h:100:1", "", nil, nil)
 	inner, _ := newSession(200, 1, "h:200:1", "", nil, nil)
@@ -121,14 +109,9 @@ func TestRootIsTheNearestEnclosingSession(t *testing.T) {
 	}
 }
 
-// TestAdmitRootRefusesARootAboveALiveSession: a pid that a live session's root descends from is
-// refused as a root of its own, under the registry's lock and with nothing built or changed,
-// since its session would hold that session's processes too. A sibling of the live roots is
-// admitted.
 func TestAdmitRootRefusesARootAboveALiveSession(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry(filepath.Join(t.TempDir(), "sessions.json"))
-	// 50 -> 100 (a tmux server, say) -> 201, 202 (live roots) and 300 (in no session).
 	reg.parent = fakeTree(map[int]int{201: 100, 202: 100, 300: 100, 100: 50, 50: 1})
 	first, _ := newSession(201, 1, "h:201:1", "", nil, nil)
 	second, _ := newSession(202, 1, "h:202:1", "", nil, nil)
@@ -178,8 +161,6 @@ func TestSaveAndLoadRecordsCarryNoKey(t *testing.T) {
 		t.Fatalf("the record must not carry key material: %s", data)
 	}
 	recs, err := LoadRecords(path)
-	// The boot id is on every saved record: it is what makes the pid and the start ticks name
-	// one process incarnation across a reboot (Registry.SameBoot).
 	want := Record{PID: 4242, StartTicks: 99, BootID: reg.bootID, RuntimeID: "h:4242:99", EnrollmentID: "enr-1"}
 	if err != nil || len(recs) != 1 || !reflect.DeepEqual(recs[0], want) {
 		t.Fatalf("records: %+v %v, want %+v", recs, err, want)
@@ -189,9 +170,6 @@ func TestSaveAndLoadRecordsCarryNoKey(t *testing.T) {
 	}
 }
 
-// TestASaveAfterCloseWritesNothing: once Close returns, no Save writes into the records'
-// directory, so the caller that closed the registry can remove that directory while the
-// helper's goroutines are still finishing a retire or an enrollment.
 func TestASaveAfterCloseWritesNothing(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -253,9 +231,6 @@ func TestStateFollowsEnrollment(t *testing.T) {
 		t.Fatal("a lapse must reopen ready, so a register --wait waits for the re-enrollment")
 	default:
 	}
-	// The record keeps the lapsed id in its own field until the revoke lands, separately
-	// from the live one, so a restart can tell an enrollment the key holds from one it only
-	// has to end.
 	if got := sess.identity().LapsedID; got != "enr-2" {
 		t.Fatalf("the record keeps the lapsed id until its revoke: %q", got)
 	}

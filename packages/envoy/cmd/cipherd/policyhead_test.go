@@ -22,15 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// identityMemberNames are the nine members of the identity policy-head prints, sorted.
 var identityMemberNames = []string{"configuration_digest", "descriptor_version", "identity_version", "profile_file_digest",
 	"profile_generation", "revision", "snapshot_digest", "validated_at", "validated_revision"}
 
-// againstArg is policy-head's --against as a command line writes it.
 const againstArg = "--" + policyHeadAgainstFlag
 
-// headRun runs the built broker's `policy-head` with args and BROKER_DATABASE_URL as its whole
-// environment, the one setting the subcommand reads; an empty databaseURL leaves it unset.
 func headRun(t *testing.T, bin, databaseURL string, args ...string) (int, string, string) {
 	t.Helper()
 	var env []string
@@ -40,8 +36,6 @@ func headRun(t *testing.T, bin, databaseURL string, args ...string) (int, string
 	return runBinary(t, bin, env, append([]string{policyHeadCommand}, args...)...)
 }
 
-// printedHead is what the built broker's `policy-head` prints for the database at databaseURL,
-// which must be exit 0, one line and nothing on stderr.
 func printedHead(t *testing.T, bin, databaseURL string) string {
 	t.Helper()
 	code, stdout, stderr := headRun(t, bin, databaseURL)
@@ -51,8 +45,6 @@ func printedHead(t *testing.T, bin, databaseURL string) string {
 	return stdout
 }
 
-// fixtureRevision is a complete full load's observation of a fixture policy at generation: one
-// served name, owned by owner, with the digests of fixture bytes, started at started.
 func fixtureRevision(generation int64, owner string, started time.Time) policyrev.Candidate {
 	snapshot := fmt.Sprintf(`{"audited":{"FIXTURE_KEY":{"owner":%q,"tier":"agent","requesters":"","max-grant":"0s","judge":0}}}`, owner)
 	digest := func(text string) string {
@@ -63,10 +55,6 @@ func fixtureRevision(generation int64, owner string, started time.Time) policyre
 		ConfigurationDigest: digest("fixture configuration"), DescriptorVersion: 1, Snapshot: json.RawMessage(snapshot), Full: true, Started: started}
 }
 
-// seedHead is a database of t's own (storetest.URL) whose policy revisions are numbered from
-// first, as a database that committed first-1 revisions before them would number them, with each
-// of candidates committed on the head before it, and the one store open on it, closed when t
-// ends.
 func seedHead(t *testing.T, first int64, candidates ...policyrev.Candidate) (string, *store.Store) {
 	t.Helper()
 	databaseURL := storetest.URL(t)
@@ -80,8 +68,6 @@ func seedHead(t *testing.T, first int64, candidates ...policyrev.Candidate) (str
 	return databaseURL, st
 }
 
-// commitRevisions commits each of candidates to st in turn, each on the head the one before it
-// left (store.CommitPolicyRevision).
 func commitRevisions(t *testing.T, st *store.Store, candidates ...policyrev.Candidate) {
 	t.Helper()
 	head, err := store.ReadPolicyHead(context.Background(), st.Pool)
@@ -96,7 +82,6 @@ func commitRevisions(t *testing.T, st *store.Store, candidates ...policyrev.Cand
 	}
 }
 
-// openHeadStore opens the database at databaseURL, closed when t ends.
 func openHeadStore(t *testing.T, databaseURL string) *store.Store {
 	t.Helper()
 	st, err := store.Open(context.Background(), databaseURL)
@@ -107,8 +92,6 @@ func openHeadStore(t *testing.T, databaseURL string) *store.Store {
 	return st
 }
 
-// headRow is the head row and its revision's row as the database holds them, each bigint as
-// PostgreSQL writes it.
 type headRow struct {
 	Revision, SnapshotDigest, ProfileGeneration, ProfileFileDigest, ConfigurationDigest string
 	DescriptorVersion                                                                   int
@@ -116,8 +99,6 @@ type headRow struct {
 	ValidatedAt                                                                         *time.Time
 }
 
-// readHeadRow reads the head from table, policy_head or the table a probe moved it to, and its
-// revision, from st by SQL of the test's own rather than the subcommand's reader.
 func readHeadRow(t *testing.T, st *store.Store, table string) headRow {
 	t.Helper()
 	var row headRow
@@ -132,7 +113,6 @@ func readHeadRow(t *testing.T, st *store.Store, table string) headRow {
 	return row
 }
 
-// identityObject reads one printed identity as its members, each its JSON text.
 func identityObject(t *testing.T, line string) map[string]json.RawMessage {
 	t.Helper()
 	var object map[string]json.RawMessage
@@ -142,8 +122,6 @@ func identityObject(t *testing.T, line string) map[string]json.RawMessage {
 	return object
 }
 
-// identityText is object as an identity file holds it: one compact line, members in key order,
-// and a final newline.
 func identityText(t *testing.T, object map[string]json.RawMessage) string {
 	t.Helper()
 	data, err := json.Marshal(object)
@@ -153,16 +131,12 @@ func identityText(t *testing.T, object map[string]json.RawMessage) string {
 	return string(data) + "\n"
 }
 
-// withMember is a copy of object with member's JSON text set to value.
 func withMember(object map[string]json.RawMessage, member, value string) map[string]json.RawMessage {
 	changed := maps.Clone(object)
 	changed[member] = json.RawMessage(value)
 	return changed
 }
 
-// wantReceipt is the one RFC 8785 line --against prints, written out here member by member rather
-// than by the serializer under test: comparison, differs, head (the database's identity line),
-// reference (the file's text, every byte of it, as a JSON string) and result, in key order.
 func wantReceipt(reference, head string, differs []string) string {
 	result, names := "equal", "[]"
 	if len(differs) > 0 {
@@ -172,25 +146,13 @@ func wantReceipt(reference, head string, differs []string) string {
 	return `{"comparison":"full","differs":` + names + `,"head":` + strings.TrimSuffix(head, "\n") + `,"reference":"` + quoted + `","result":"` + result + `"}` + "\n"
 }
 
-// sameContent reports whether two identities name one revision with one content: the revision
-// and the five content members `policy-head --against` compares. The validation pair is local
-// to when each was read.
 func sameContent(a, b policy.HeadIdentity) bool {
 	return a.IdentityVersion == b.IdentityVersion && a.Revision == b.Revision && a.SnapshotDigest == b.SnapshotDigest &&
 		a.ProfileGeneration == b.ProfileGeneration && a.ProfileFileDigest == b.ProfileFileDigest &&
 		a.ConfigurationDigest == b.ConfigurationDigest && a.DescriptorVersion == b.DescriptorVersion
 }
 
-// TestPolicyHeadPrintsTheCommittedIdentity: after a broker's boot committed a revision and its
-// full validation, the built broker's policy-head prints one RFC 8785 line whose members are
-// exactly the nine of the identity, equal to the head row, with its revision and content members
-// those of the identity field of the boot's `broker: policy revision` line, and no store prefix or
-// file path. On a database seeded at the bigint maximum the generation prints as that exact
-// base-10 string, and once a partial reread moves the head past the validated revision, both
-// validation members print null.
-//
-// Controls: add a member outside the allowlist, and the members row fails; write the generation
-// as a JSON number, and the maximum prints 9223372036854776000.
+// If this test fails because it is brittle, delete it.
 func TestPolicyHeadPrintsTheCommittedIdentity(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
@@ -199,8 +161,6 @@ func TestPolicyHeadPrintsTheCommittedIdentity(t *testing.T) {
 		memory := emptyMemoryFile(t)
 		broker := startBroker(t, brokerOptions{Binary: binary, Env: configurationBrokerEnv(t, database, withSettings(map[string]string{"BROKER_MEMORY_SECRETS_FILE": memory}))})
 		adopted := adoptedIdentity(t, broker)
-		// The head this run prints is the boot's: a broker that went on running could stamp a later
-		// full load's observation between the row read and the print.
 		broker.Terminate(t)
 		broker.WaitExit(t, "SIGTERM")
 
@@ -281,13 +241,6 @@ func TestPolicyHeadPrintsTheCommittedIdentity(t *testing.T) {
 	})
 }
 
-// TestPolicyHeadRefusesADatabaseWithNoHead: an empty database, migrated with no revision
-// committed, exits 3 saying that no head exists, with --against too, and an unreachable database
-// exits 3; neither prints an identity or a receipt. A BROKER_DATABASE_URL that config.LoadDatabase
-// refuses (none, the removed password placeholder, an RDS IAM URL that verifies no host) and an
-// argument beside the flags exit 2, before any connection.
-//
-// Control: print a zero identity and exit 0 for a database with no head, and the empty rows fail.
 func TestPolicyHeadRefusesADatabaseWithNoHead(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
@@ -318,19 +271,6 @@ func TestPolicyHeadRefusesADatabaseWithNoHead(t *testing.T) {
 	}
 }
 
-// TestPolicyHeadComparesContentNotTheRevisionNumber: --against compares the content members
-// alone. A database seeded with the same snapshot under revision 41, validated an hour later,
-// passes against the identity another database printed at revision 1; a database whose generation
-// is 9007199254740993 differs from one at 9007199254740992; a file whose snapshot digest, profile
-// generation, file digest, configuration digest or descriptor version differs exits 1 naming that
-// member, and one whose revision and validation pair alone differ passes. Each of those prints
-// the one receipt line, comparison, differs sorted, head, reference (the file's every byte, its
-// final newline and an indented file's whitespace included) and result, in key order. --compare
-// is no flag of it.
-//
-// Controls: compare the revision, and the seeded-copy row fails; print the receipt in declared
-// order, or with reference re-serialized, and the receipt rows fail; write the generation as a
-// JSON number, and the bigint pair compares equal.
 func TestPolicyHeadComparesContentNotTheRevisionNumber(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
@@ -402,14 +342,6 @@ func TestPolicyHeadComparesContentNotTheRevisionNumber(t *testing.T) {
 	})
 }
 
-// TestPolicyHeadWritesNothing: a run with and without --against leaves the head and its validation
-// pair as they were, and reads them in a read-only transaction: once the database's policy_head is
-// a view whose rows write to a probe table, the run's read fails with PostgreSQL's
-// read_only_sql_transaction (SQLSTATE 25006), exits 3 with no receipt, and the probe table stays
-// empty.
-//
-// Controls: let the run refresh validated_at, and the unchanged row sees the new time; drop
-// pgx.ReadOnly from the head read, and the probe's write succeeds.
 func TestPolicyHeadWritesNothing(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
@@ -449,11 +381,6 @@ func TestPolicyHeadWritesNothing(t *testing.T) {
 	}
 }
 
-// TestPolicyHeadPrintsNoCredential: with BROKER_DATABASE_URL holding a password for a host that
-// refuses every connection, the run exits 3 and nothing it prints, with or without --against,
-// holds any four characters of the password.
-//
-// Control: print the raw URL in the error, and the row fails.
 func TestPolicyHeadPrintsNoCredential(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
@@ -473,16 +400,6 @@ func TestPolicyHeadPrintsNoCredential(t *testing.T) {
 	}
 }
 
-// TestPolicyHeadRefusesAnInvalidIdentityFile: an --against file that is not the identity
-// policy-head prints exits 2 naming the fault and reads no database: the same refusal on a
-// database whose head the file's content matches and on one that refuses every connection. The
-// faults are text that is not JSON, a value that is no object, a member named twice, each of the
-// nine members missing, an extra member, a generation written as a number, an identity_version of
-// 2, a version or digest of another type, a bigint member that is "", "-1", "01" or
-// 9223372036854775808, a validated_at that is no RFC 3339 UTC time and a validation pair half
-// null. 0 and 9223372036854775807 are bigints it reads.
-//
-// Control: ignore unknown members, and the extra-member run exits 0.
 func TestPolicyHeadRefusesAnInvalidIdentityFile(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)

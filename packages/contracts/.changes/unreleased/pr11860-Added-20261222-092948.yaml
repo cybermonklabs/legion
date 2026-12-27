@@ -1,0 +1,6 @@
+kind: Added
+body: >-
+  Dispatch check results can carry a separate CI job URL.
+time: 2026-12-22T09:29:48Z
+custom:
+    Issue: pr11860

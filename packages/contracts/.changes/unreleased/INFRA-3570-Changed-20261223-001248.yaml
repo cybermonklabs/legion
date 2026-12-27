@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Daemons at API entry `20261222213812_agent-prepares-branch` no longer return `branchRefused`
+  in state or individual issue records. The client can still read the field from older builds.
+  The same entry removes `HANDOFF_PULL_REQUEST_BASE`, the refusal for a task's pull-request base.
+time: 2026-12-23T00:12:48Z
+custom:
+  Issue: INFRA-3570

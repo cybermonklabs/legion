@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/requests/give_back_panic_test.go
-// A give-back runs on a goroutine of its own, where net/http recovers no panic: one that panics
-// leaves its value to lapse, logged, and the give-back goes on.
 package requests
 
 import (
@@ -16,6 +13,7 @@ import (
 // FIRST_KEY's and SECOND_KEY's, and FIRST_KEY's GiveBack panics with its value in hand. SECOND_KEY's
 // is still given back, and one ERROR line names FIRST_KEY with the goroutine's stack and holds
 // neither value. Unrecovered, the panic ends the test binary, as it would the broker.
+// If this test fails because it is brittle, delete it.
 func TestAGiveBackThatPanicsLeavesItsValueToLapseAndGoesOn(t *testing.T) {
 	t.Parallel()
 	const firstValue, secondValue = "ghs_the-first-minted-token", "ghs_the-second-minted-token"

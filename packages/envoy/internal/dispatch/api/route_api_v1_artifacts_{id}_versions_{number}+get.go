@@ -10,6 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/artifacts/{id}/versions/{number}",
 	Auth:    authAny,
+	Sight:   sightPath,
 	Description: "One version of a document, a file or an image. A named or settled document version answers as JSON; a file or an image version answers its bytes under its own content type, with Content-Disposition: attachment naming the artifact's name, -v<number> before the extension for an older version (report-v2.pdf), and Cache-Control: " + versionCacheControl + ". With ?download=true every kind answers Content-Disposition: attachment with that name and Cache-Control: private, no-cache, and a document answers its Markdown as text/markdown, its name ending in .md when the stored name has no Markdown extension. {number} is a version from 1 to 2147483647 (the largest the store holds), and any other is 400 INVALID_VERSION. A version's author carries proven: true only when the credential of every write that author made to the version proved it. With ?blocks=true a document version's JSON carries that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it." +
 		"\n\n" +
 		"For a version stored in the bucket, a failed bucket read gives 502 FILE_STORE_UNAVAILABLE. With no " +
@@ -40,7 +41,10 @@ var _ = declareRoute(routeDecl{
 		"The response member blocks holds the list. " +
 		"Dispatch renders the version with this build, then returns its matching sha256 and size. An element " +
 		"this build cannot read gives 409 DOC_NEWER_CONTENT. Untyped blocks are not listed. Version blocks " +
-		"have zero references and no embedding because those values belong to the live document.",
+		"have zero references and no embedding because those values belong to the live document. Add " +
+		"task-identities=true to include block_id on plan_task blocks only: the graph address " +
+		"(artifact ref_key, #, and the block's id), followed by @ and the first version in which that " +
+		"block was present as a plan_task without interruption up to the requested version.",
 	Handler:   (*server).getArtifactVersion,
 	Successor: successorIs(http.MethodGet, "/artifacts/{id}/versions/{number}"),
 	ID:        &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},

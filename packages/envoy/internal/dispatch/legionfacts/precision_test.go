@@ -10,20 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 )
 
-// precisionTolerance is how far apart a stored row read at a moment and the computation at that
-// moment may stand: a ten-thousandth of an hour, what R2 holds a read to, and 1e-9 beside it, so
-// floating-point noise in the sum of a value and its rate times the hours fails no run.
 const precisionTolerance = 1e-4 + 1e-9
 
-// TestAStoredRowGrownToAMomentIsTheComputationAtThatMomentToATenThousandthOfAnHour: a pass writes
-// the rows of the rig's open issues, and the board's read of the open rows (ReadOpen) of each at a
-// later moment, with no input in between, gives every hours fact the board shows - the work time,
-// the slot hours and the hours of each column - within a ten-thousandth of an hour of the
-// computation at that moment: ProjectFactsClosed over the same inputs, grown to the moment
-// (ClosedFacts.FactsAt, which metrics' own precision test holds to the computation run at the
-// moment). A read that grew a row from another moment than the one its facts are closed at (its
-// updated_at in place of its as_of) runs ahead of or behind the computation by the time between
-// the two, which this test fails. It logs the largest difference it found.
 func TestAStoredRowGrownToAMomentIsTheComputationAtThatMomentToATenThousandthOfAnHour(t *testing.T) {
 	t.Parallel()
 	run := newConsumer(t, 0)

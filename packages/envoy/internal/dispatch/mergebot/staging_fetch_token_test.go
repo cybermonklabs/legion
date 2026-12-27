@@ -30,8 +30,6 @@ func TestMergeBotStagingInitialBuildAuthenticatesItsFetch(t *testing.T) {
 	fetchLog := filepath.Join(bin, "fetches")
 	const token = "test-token"
 	header := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-	// The file origin has no authentication option. Reject unauthenticated fetches at the
-	// transport boundary, then delegate authenticated fetches and every other command to git.
 	script := fmt.Sprintf(`#!/bin/sh
 for arg do
  if [ "$arg" = fetch ]; then
@@ -72,7 +70,7 @@ exec %s "$@"
 	r.group.Members = []mergebot.Member{{Number: 1, Head: req.Members[0].Head}}
 	r.recordGroup(t)
 	r.b.Modes = mergebot.Modes{req.Repo: mergebot.ModeStage}
-	r.b.Builder = worker() // A cold clone must fetch; neither control warms this worker.
+	r.b.Builder = worker()
 	r.g.noRuns = true
 	mergebot.StagingStepForTest(t.Context(), r.b, req.Repo)
 	staging, _, found, err := r.s.InFlightStaging(t.Context(), req.Repo)
@@ -91,7 +89,7 @@ func TestMergeBotStagingARefusedInitialBuildTokenFetchesNothing(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	pending := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA, Members: r.group.Members}
-	if started, err := r.s.StartStaging(t.Context(), pending); err != nil || !started {
+	if started, err := r.s.StartStaging(t.Context(), pending, nil); err != nil || !started {
 		t.Fatalf("start pending build = %t, %v", started, err)
 	}
 	r.tokens.err = errors.New("the broker refused GITHUB_MERGE_BOT_STAGE")

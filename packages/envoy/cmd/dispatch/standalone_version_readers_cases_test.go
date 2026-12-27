@@ -10,8 +10,6 @@ import (
 	"testing"
 )
 
-// The four readers hold 6 + 5 + 8 + 4 = 23 cases. version-2 is one case, and holds all four
-// projects to their own exact bytes.
 func (arm *standaloneReaderArm) checkReader(t *testing.T, reader string) {
 	t.Helper()
 	switch reader {
@@ -47,7 +45,7 @@ func (arm *standaloneReaderArm) checkDisplayReadCensus(t *testing.T) {
 		args = append(args, "--project", spec.project)
 	}
 	args = append(args, "--corpus", corpus, "--work", work)
-	command := arm.run(t, "census", "bun", args...)
+	command := arm.run(t, "census", arm.proof.bun, args...)
 	if command.Code != 0 {
 		t.Fatalf("census --fetch-only did not finish: exit %d: %s", command.Code, command.Stderr)
 	}
@@ -98,7 +96,7 @@ func (arm *standaloneReaderArm) checkDisplayReadCensus(t *testing.T) {
 	arm.check(t, "census", "guard", func(t *testing.T) standaloneReaderObservation {
 		file := filepath.Join(dir, "file-text.md")
 		standaloneWriteFile(t, file, []byte(standaloneFileText+"\n"))
-		guard := arm.run(t, "census/guard", "bun", program, "--check-no-stored-text", file, "--corpus", corpus, "--work", work)
+		guard := arm.run(t, "census/guard", arm.proof.bun, program, "--check-no-stored-text", file, "--corpus", corpus, "--work", work)
 		return standaloneReaderObservation{
 			positive: guard.Code == 0 && strings.HasSuffix(strings.TrimSuffix(guard.Stdout, "\n"), ": no stored text"),
 			fault:    guard.Code == 1 && strings.Contains(guard.Stdout, "hits") && strings.Contains(guard.Stderr, "holds a paragraph of the stored text version/"+arm.fixture.specs[0].id+"/1"),
@@ -185,8 +183,6 @@ func (arm *standaloneReaderArm) checkReplay(t *testing.T) {
 	})
 }
 
-// One invocation of the production export library's markdown function, as its own shell test
-// calls it. This is not an acceptance driver: Go owns the fixture, the stale file and assertions.
 const standaloneExportRead = `set -euo pipefail
 . "$1"
 dispatch_export_open standalone-version-readers
@@ -323,7 +319,7 @@ func (arm *standaloneReaderArm) checkCount(t *testing.T) {
 			standaloneWriteFile(t, filepath.Join(dir, "window.json"), []byte(encodeJSON(t, map[string]string{
 				"from": arm.fixture.from, "to": arm.fixture.to, "project": spec.project,
 			})))
-			command := arm.run(t, relative, "python3", program)
+			command := arm.run(t, relative, arm.proof.python, program)
 			if command.Code != 0 {
 				return standaloneReaderObservation{
 					fault:  spec.name == "bytes" && command.Code == 1 && strings.Contains(command.Stderr, "UnicodeDecodeError") && strings.Contains(command.Stderr, "return json.load(r)"),

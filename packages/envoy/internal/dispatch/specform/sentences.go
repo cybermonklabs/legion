@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specform/ste"
 )
 
-// ruleStopNoSpace is the rule of a stop that an upper-case letter follows with no space, as in
-// "Web.Config". The text shows no end of a sentence there, so the rules that count sentences and
-// words cannot read where the sentence ends.
 const ruleStopNoSpace Rule = "stop-no-space"
 
 const closingMarks = "\"'\u201d\u2019)]"
@@ -28,19 +25,6 @@ type sentence struct {
 	start, end int
 }
 
-// sentencesOf is each sentence of line, as its words, that a rule of the form counts. It is the
-// one place that says where a sentence ends: after a word that ends in ".", "!" or "?" and then
-// any closing marks (endsSentence), since white space or the end of the line follows each word.
-// An initialism of single letters such as "U.S." is one word, and none of its stops ends a
-// sentence, also the last one before a space: "in the U.S. Dispatch keeps it" is one sentence.
-// The end of the line still ends one. A stop that a letter follows with no space ends none
-// (stopsWithNoSpace). The words are ste-lint's (ste.Words), so nothing in code font counts. A
-// piece with no word that holds a letter, such as "42", "...", "—" or "12:30.", is no sentence,
-// so a text of such pieces alone has no sentence. The rule reads English text, and a text in
-// another language is the reviewer's to name. Each sentence takes the bytes of the line from the
-// end of the sentence before it, or the start of the line, to the end of its last word, and the
-// last one to the end of the line: so the sentences take each byte of the line once, code font
-// and white space among them, and isInstruction reads a sentence in the bytes that it takes.
 func sentencesOf(line string) []sentence {
 	var sentences []sentence
 	from := 0
@@ -74,13 +58,6 @@ func sentencesOf(line string) []sentence {
 	return sentences
 }
 
-// stopsWithNoSpace is each word of the sentence that holds a ".", "!" or "?" after a letter or a
-// digit, which an upper-case letter follows with no space, after any closing marks, such as
-// "Web.Config" or "comment.Dispatch". Such a stop ends no sentence: the writer puts a space after
-// it, or puts the name in code font. An initialism holds none, and nor does ".NET". An address that
-// the words show holds none either: it is one word, as the address of a link is no text of a
-// sentence, and only its last stop can end the sentence (endsSentence). Such a word holds an
-// upper-case letter, so it stands in a sentence that the rules count, and each stands in one.
 func (s sentence) stopsWithNoSpace() []string {
 	var found []string
 	for _, word := range s.words {

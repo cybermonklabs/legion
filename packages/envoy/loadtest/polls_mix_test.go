@@ -1,20 +1,24 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
-	"math/rand/v2"
+	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
-// pollsRouteMixName is the committed route mix of the two polls at ten times production's mean
-// rates: GET /api/v1/references/questions at 641.7/s and GET /api/v1/agents/{session_id}/answers
-// at 374.1/s.
-const pollsRouteMixName = "routes-polls.txt"
+type pollFixtureTransport func(*http.Request) (*http.Response, error)
 
-func pollsTestSeedFixture(t *testing.T) *pollsSeed {
+func (f pollFixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func readPollFixture(t *testing.T) *pollsSeed {
 	t.Helper()
 	fixture := pollsSeed{
 		QmapDocBlocks:       []string{"11111111-1111-4111-8111-111111111111", "11111111-1111-4111-8111-111111111112"},
@@ -26,107 +30,109 @@ func pollsTestSeedFixture(t *testing.T) *pollsSeed {
 		AnswersSessionEmpty: []string{"ses-lg-0001"},
 		AnswersSessionFull:  []string{"ses-lg-0000"},
 	}
+	raw, err := json.Marshal(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(t.TempDir(), "polls-seed.json")
-	writeFixtureJSON(t, path, fixture)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	ps, err := readPollsSeed(path)
 	if err != nil {
-		t.Fatalf("readPollsSeed: %v", err)
+		t.Fatal(err)
 	}
 	return ps
 }
 
-// TestThePollsMixDrivesBothPollsAtTenTimesTheirRates is the inventory of the polls load: every line
-// of routes-polls.txt parses; each poll route's weights sum to ten times its baseline rate within
-// 0.1/s; every question-map source kind and answers window class has a line; every placeholder
-// renders from a polls-seed.json fixture; and an unknown placeholder is refused.
 func TestThePollsMixDrivesBothPollsAtTenTimesTheirRates(t *testing.T) {
-	mix, err := loadRouteMix(pollsRouteMixName)
+	mix, err := loadRouteMix("routes-polls.txt")
 	if err != nil {
-		t.Fatalf("load %s: %v", pollsRouteMixName, err)
+		t.Fatal(err)
 	}
-
-	const (
-		wantQuestionMapRate = 641.7
-		wantAnswersRate     = 374.1
-		tolerance           = 0.1
-	)
-
-	var qmapRate, answersRate float64
-	seenClasses := map[string]bool{}
-	for _, rt := range mix.Routes {
-		switch {
-		case strings.HasPrefix(rt.Template, "/api/v1/references/questions?"):
-			qmapRate += rt.Weight
-			if !rt.Person {
-				t.Errorf("%s uses agent identity, want person", rt.Name)
-			}
-		case strings.HasPrefix(rt.Template, "/api/v1/agents/") && strings.Contains(rt.Template, "/answers"):
-			answersRate += rt.Weight
-			if rt.Person {
-				t.Errorf("%s uses person identity, want agent", rt.Name)
-			}
-			if !strings.Contains(rt.Template, "max_chars=8000") {
-				t.Errorf("%s does not send max_chars=8000", rt.Name)
-			}
-			if strings.Contains(rt.Template, "since=") {
-				t.Errorf("%s sets since=, want the server default", rt.Name)
-			}
-		default:
-			t.Errorf("unexpected route in %s: %s", pollsRouteMixName, rt.Name)
-		}
-		for _, hole := range rt.holes {
-			seenClasses[hole] = true
-		}
-	}
-
-	if math.Abs(qmapRate-wantQuestionMapRate) > tolerance {
-		t.Errorf("question map weight sum = %.3f/s, want %.1f/s (±%.1f)", qmapRate, wantQuestionMapRate, tolerance)
-	}
-	if math.Abs(answersRate-wantAnswersRate) > tolerance {
-		t.Errorf("answers poll weight sum = %.3f/s, want %.1f/s (±%.1f)", answersRate, wantAnswersRate, tolerance)
-	}
-
-	wantClasses := []string{
-		"qmap_doc_blocks",
-		"qmap_doc_copies",
-		"qmap_doc_plain",
-		"qmap_ask",
-		"qmap_comment",
-		"qmap_message",
-		"answers_session_empty",
-		"answers_session_full",
-	}
-	for _, class := range wantClasses {
-		if !seenClasses[class] {
-			t.Errorf("%s has no line using {%s}", pollsRouteMixName, class)
-		}
-	}
-
-	ps := pollsTestSeedFixture(t)
+	ps := readPollFixture(t)
 	if err := checkRouteMixPolls(mix, ps); err != nil {
-		t.Fatalf("checkRouteMixPolls with complete fixture: %v", err)
+		t.Fatal(err)
 	}
-	rng := rand.New(rand.NewPCG(7292, 1))
-	is := seedIssue{Key: "LGA-1", ArtifactID: "00000000-0000-4000-8000-000000000001"}
-	for _, rt := range mix.Routes {
-		path := rt.renderPolls(is, "LGA", ps, rng)
-		if strings.ContainsAny(path, "{}") {
-			t.Errorf("%s left a placeholder in %q", rt.Name, path)
-		}
-		if strings.HasSuffix(path, "id=") || strings.Contains(path, "/agents//answers") {
-			t.Errorf("%s rendered an empty id in %q", rt.Name, path)
-		}
-	}
-
-	// Missing polls-seed.json is refused.
 	if err := checkRouteMixPolls(mix, nil); err == nil || !strings.Contains(err.Error(), "polls-seed.json") {
-		t.Fatalf("checkRouteMixPolls(mix, nil) = %v, want refusal naming polls-seed.json", err)
+		t.Fatalf("missing seed: %v, want refusal naming polls-seed.json", err)
 	}
-
-	// An unknown placeholder is refused with its line number.
-	_, err = parseRouteMix("test", "1 browser person GET /api/v1/references/questions?kind=artifact&id={qmap_unknown}")
+	_, err = parseRouteMix("fixture", "1 browser person GET /api/v1/references/questions?kind=artifact&id={qmap_unknown}")
 	var lineErr *routeMixError
 	if !errors.As(err, &lineErr) || lineErr.Line != 1 || !strings.Contains(lineErr.Reason, "unknown placeholder") {
-		t.Fatalf("unknown placeholder refusal = %v, want routeMixError on line 1 naming unknown placeholder", err)
+		t.Fatalf("unknown placeholder: %v, want refusal on line 1", err)
+	}
+
+	classByID := map[string]string{
+		"11111111-1111-4111-8111-111111111111": "artifact with blocks",
+		"11111111-1111-4111-8111-111111111112": "artifact with blocks",
+		"22222222-2222-4222-8222-222222222221": "artifact copy",
+		"33333333-3333-4333-8333-333333333331": "artifact plain",
+		"44444444-4444-4444-8444-444444444441": "ask",
+		"55555555-5555-4555-8555-555555555551": "comment",
+		"66666666-6666-4666-8666-666666666661": "message",
+	}
+	seen := make(map[string]bool)
+	var questionRate, answerRate float64
+	for _, rt := range mix.Routes {
+		synctest.Test(t, func(t *testing.T) {
+			var mu sync.Mutex
+			var class string
+			var count int
+			client := &api{base: "http://dispatch.example", token: "fixture", client: &http.Client{Transport: pollFixtureTransport(func(req *http.Request) (*http.Response, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				count++
+				var got string
+				person, bearer := req.Header.Get("X-Dispatch-User"), req.Header.Get("Authorization")
+				query := req.URL.Query()
+				switch req.URL.Path {
+				case "/api/v1/references/questions":
+					got = classByID[query.Get("id")]
+					kind, _, _ := strings.Cut(got, " ")
+					if got == "" || query.Get("kind") != kind || !strings.HasPrefix(person, "person-") || bearer != "" {
+						t.Errorf("question-map poll %s has class %q, person %q, bearer present %t", req.URL, got, person, bearer != "")
+					}
+				case "/api/v1/agents/ses-lg-0000/answers", "/api/v1/agents/ses-lg-0001/answers":
+					got = "empty answers"
+					if req.URL.Path == "/api/v1/agents/ses-lg-0000/answers" {
+						got = "full answers"
+					}
+					if query.Get("max_chars") != "8000" || query.Has("since") || person != "" || bearer != "Bearer fixture" {
+						t.Errorf("answers poll %s did not send the configured page limit, default window, and agent identity", req.URL)
+					}
+				default:
+					t.Errorf("unexpected poll route %s", req.URL)
+				}
+				if req.Method != "GET" || req.Header.Get("If-None-Match") != "" || (count > 1 && class != got) {
+					t.Errorf("poll %s %s switched class from %q to %q or sent a conditional request", req.Method, req.URL, class, got)
+				}
+				class = got
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+			})}}
+			start := time.Now()
+			st := step{start: start, winStart: start, winEnd: start.Add(time.Second)}
+			pop := population{routes: routeMix{Routes: []route{rt}, total: rt.Weight}, polls: ps, requests: 50, active: 1,
+				sf: seedFile{Projects: []string{"LGA"}, Issues: []seedIssue{{Key: "LGA-1"}}}}
+			_, done := st.runRequests(t.Context(), client, &pop)
+			<-done
+			if count == 0 || class == "" {
+				t.Fatalf("route %s sent no recognized request", rt.Name)
+			}
+			seen[class] = true
+			if class == "empty answers" || class == "full answers" {
+				answerRate += rt.Weight
+			} else {
+				questionRate += rt.Weight
+			}
+		})
+	}
+	for _, want := range []string{"artifact with blocks", "artifact copy", "artifact plain", "ask", "comment", "message", "empty answers", "full answers"} {
+		if !seen[want] {
+			t.Errorf("polls never sent the %q class", want)
+		}
+	}
+	if math.Abs(questionRate-641.7) > 0.1 || math.Abs(answerRate-374.1) > 0.1 {
+		t.Errorf("question-map and answers configured rates = %.3f/s and %.3f/s, want 641.7/s and 374.1/s", questionRate, answerRate)
 	}
 }

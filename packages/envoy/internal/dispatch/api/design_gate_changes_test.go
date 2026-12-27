@@ -15,19 +15,25 @@ import (
 
 func init() {
 	readRowDrives["GET /api/v2/design-gate-changes"] = rowDrive{
-		target:    "/api/v2/design-gate-changes?day=2026-12-07",
+		target:    "/api/v2/design-gate-changes?day=" + sightDesignGateDay,
 		statement: statementOf(`\bfrom\s+design_gate_changes\s+c\b`),
 	}
+	sightWalkSeeds = append(sightWalkSeeds, seedHiddenDesignGateChange)
 }
 
-// designGateChangeCount is how many changes design_gate_changes holds for issue.
+const sightDesignGateDay = "2026-12-07"
+
+func seedHiddenDesignGateChange(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	seedExec(t, tour.database, "record a design-gate change of HIDDEN's issue", `insert into design_gate_changes (issue, changed_at) values ($1, $2)`,
+		f.hidden.issue, time.Date(2026, time.December, 7, 12, 0, 0, 0, time.UTC))
+}
+
 func designGateChangeCount(t *testing.T, database *store.Store, issue string) int64 {
 	t.Helper()
 	return countRows(t, database, `select count(*) from design_gate_changes where issue = $1`, issue)
 }
 
-// designGateEntry is one entry of a design-gate publication's body; holds is left out where it
-// is nil, as a daemon older than the field publishes it.
 func designGateEntry(step, document string, holds *bool) map[string]any {
 	entry := map[string]any{"step": step, "artifact_id": document}
 	if holds != nil {
@@ -36,15 +42,6 @@ func designGateEntry(step, document string, holds *bool) map[string]any {
 	return entry
 }
 
-// An issue's design-gate record is what its readers read: its gates without the retired
-// `decisions` step, and its publication's open and open_present, an issue with no publication
-// reading as open null and open_present false. writeDesignGates records a change of that record
-// in design_gate_changes, one row in the write's own transaction where the record it leaves
-// differs from the one it found, and none for a republish of the same record, a write it refuses
-// or a publication whose time alone moved. No write appends to the event log. A write that
-// records no change, one that records a change for an equal record, or one that compares the
-// set by order, by step alone, without holds, without open or open_present, or with the
-// decisions row, fails its row here.
 func TestDesignGateWriteRecordsOneChange(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -136,20 +133,12 @@ func TestDesignGateWriteRecordsOneChange(t *testing.T) {
 	}
 }
 
-// designGateChangeRead is one change of GET /api/v2/design-gate-changes.
 type designGateChangeRead struct {
 	ID        int64     `json:"id"`
 	Issue     string    `json:"issue"`
 	ChangedAt time.Time `json:"changed_at"`
 }
 
-// GET /api/v2/design-gate-changes?day= answers the design-gate changes of one UTC day, oldest
-// first by changed_at and then id, as {"changes":[{"id","issue","changed_at"}]}: not the last
-// microsecond of the day before nor the first of the day after, and to a caller who does not see
-// an issue's project, none of that issue's changes. A day with no change answers an empty list, a
-// caller with no identity is refused 401 NO_IDENTITY before its query is read, and a missing day
-// or one that is no YYYY-MM-DD date 400 INVALID_QUERY. A read in id order, with an inclusive end
-// or an exclusive start, or that answers an issue of a project its caller does not see, fails here.
 func TestDesignGateChangesAnswersADaysChangesOldestFirstToEachCallerAsItMaySee(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -172,7 +161,6 @@ func TestDesignGateChangesAnswersADaysChangesOldestFirstToEachCallerAsItMaySee(t
 		}
 		return designGateChangeRead{ID: id, Issue: issue, ChangedAt: stamp}
 	}
-	// Stored out of time order, so an answer in id order differs from one in time order.
 	afternoon := change("PUB-2", "2026-12-07T15:00:00Z")
 	change("PUB-1", "2026-12-06T23:59:59.999999Z")
 	hidden := change("PRIV-1", "2026-12-07T09:00:00Z")

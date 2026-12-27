@@ -1,23 +1,4 @@
 #!/usr/bin/env bun
-/**
- * session-pod-process.ts — one session of a session pod in an OS process of its own, for the row
- * of `extensions/envoy.test.ts` that starts processes from a pod's session
- * (`ENVOY_SESSION_ROLE_SESSION`).
- *
- * Run it as `bun --preload <dir>/host-stub.ts session-pod-process.ts <session id> [spawn]`: the
- * preload (`scripts/role-takeover/host-stub.ts`) supplies the host package the extension imports.
- * It loads the real `extensions/envoy.ts` with the environment the process started with, hands it
- * the suite's stand-in host (`createStandInHost`), a NATS connection that takes every subscription
- * and delivers nothing, and a listener in `globalThis.fetch` that accepts every registration and
- * every role claim, then opens the session `<session id>` and lets its first pass settle. What it
- * prints is its `Report` (`test/session-pod-report.ts`): that session's role claims and the
- * extension's `envoy: ENVOY_SESSION_ROLE …` lines.
- *
- * With `spawn`, it then starts this script twice more, as an agent starts an `omp` inside the pod,
- * each for a session of its own: once with a `Bun.spawn` that names no `env`, which hands the child
- * the environment this process started with, and once with `env: process.env`, the live
- * environment Oh My Pi's shell is built from. Their reports are part of its own.
- */
 import { roleTopic } from "@legion/contracts";
 import { exitProcess } from "@legion/envoy-client/process-exit";
 import type { PiApi } from "@legion/pi-shared/pi-types";
@@ -40,14 +21,8 @@ logger.registerLogSink((entry) => {
   if (entry.message.startsWith("envoy: ENVOY_SESSION_ROLE ")) lines.push(entry.message);
 });
 
-/**
- * A NATS connection that takes every subscription and delivers nothing: what the pass needs to
- * open the session's relay subject, which a registration asks for, and nothing more. Each
- * iterator ends when its subscription or the connection does, as nats.js's own do.
- */
 function quietConnection() {
   let closed = false;
-  // Settles at the close, as nats.js's `closed()` does.
   const shut = Promise.withResolvers<void>();
   const waiting: (() => void)[] = [];
   const wake = () => {
@@ -112,18 +87,11 @@ globalThis.fetch = standInListenerFetch((pathname, body) => {
 const { entries, handlers, pi } = createStandInHost();
 const context = processSessionContext({ sessionID, cwd: "/tmp/session-pod-process", entries });
 
-// The stand-in host is a subset of the real `PiApi`: the extension reads only what the suite's
-// host supplies, and the cast is that same narrowing.
 await envoyExtension(pi as unknown as PiApi);
 const start: EventHandler | undefined = handlers.get("session_start");
 if (start === undefined) throw new Error("the extension registered no session_start handler");
 await start({}, context);
 
-/**
- * This script for `session`, started the way `spawn` names, and what it reported. The wait for a
- * child ends at the deadline this process was handed (`runSessionPod`), which kills a child that
- * hangs, so none is left running, and this process then reports that wait's failure.
- */
 async function child(
   spawn: "no env" | "process.env",
   session: string
@@ -135,7 +103,6 @@ async function child(
   return { spawn, ...report };
 }
 
-// The two children share nothing, so they start together; the report keeps their order.
 const children =
   mode === "spawn"
     ? await Promise.all([
@@ -150,6 +117,4 @@ const report: Report = {
   ...(children === undefined ? {} : { children }),
 };
 console.log(`${REPORT_MARKER}${JSON.stringify(report)}`);
-// The extension's own timers would keep the process up; its report is all it is for, so it ends
-// once the report has reached the pipe (`exitProcess`).
 await exitProcess(0);

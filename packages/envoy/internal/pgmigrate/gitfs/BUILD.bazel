@@ -5,10 +5,12 @@ go_library(
     srcs = ["gitfs.go"],
     importpath = "github.com/sjawhar/envoy/internal/pgmigrate/gitfs",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/gitblob"],
 )
 
 go_test(
     name = "gitfs_test",
+    size = "small",  # keep
     srcs = ["gitfs_test.go"],
     embed = [":gitfs"],
     deps = ["//packages/envoy/internal/fixtureenv"],

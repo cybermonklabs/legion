@@ -13,13 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// basePushPhases is the phase each issue seedBasePushTree records is in, which a push to a base
-// leaves exactly as it is.
 var basePushPhases = map[string]phase.Phase{
 	"LEGION-208": phase.Reviewing, "LEGION-209": phase.Testing, "LEGION-210": phase.Testing, "LEGION-211": phase.Testing,
 }
 
-// basesMoved is the commit each recorded pull request's base was last pushed to, by issue.
 func basesMoved(t *testing.T, pool *pgxpool.Pool) map[string]string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select issue, base_moved from pull_requests order by issue")
@@ -41,8 +38,6 @@ func basesMoved(t *testing.T, pool *pgxpool.Pool) map[string]string {
 	return moved
 }
 
-// assertBasesMoved fails unless each recorded pull request's base was last pushed to the commit
-// want names it, by issue.
 func assertBasesMoved(t *testing.T, pool *pgxpool.Pool, want map[string]string) {
 	t.Helper()
 	got := basesMoved(t, pool)
@@ -56,8 +51,6 @@ func assertBasesMoved(t *testing.T, pool *pgxpool.Pool, want map[string]string) 
 	}
 }
 
-// assertPhasesLeftAsThey fails unless every issue of the tree is still in the phase it was seeded
-// in: a base that moved decides nothing of a phase.
 func assertPhasesLeftAsThey(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	for issue, want := range basePushPhases {
@@ -72,9 +65,6 @@ func assertPhasesLeftAsThey(t *testing.T, pool *pgxpool.Pool) {
 	assertOutboxKinds(t, pool, []string{})
 }
 
-// seedBasePushTree records a root and three children, each with a pull request: two open on main,
-// one open on a release branch and one closed on main, so a push to main has exactly two open pull
-// requests to reach and two rows it must leave alone.
 func seedBasePushTree(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	root := "LEGION-208"
@@ -95,11 +85,6 @@ func seedBasePushTree(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// One push to a base reaches every open pull request recorded on that base, and no other: both open
-// on main record the commit the push left main at, while the one on another base and the one closed
-// on main are left as they were. The push decides nothing else - every issue stays in the phase it
-// was in, and nothing is queued - since what a moved base says is only that the next read of those
-// pull requests is needed.
 func TestABasePushMarksEveryOpenPullRequestOnThatBase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -112,9 +97,6 @@ func TestABasePushMarksEveryOpenPullRequestOnThatBase(t *testing.T) {
 	assertPhasesLeftAsThey(t, pool)
 }
 
-// A push to a branch no pull request is recorded on - every push of the other automation a heard
-// repository carries, and every push to a repository Legion has no open pull request in - changes
-// nothing: the handler's one lookup finds no row and the transaction ends there.
 func TestAPushToABaseNothingIsRecordedOnChangesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -128,10 +110,6 @@ func TestAPushToABaseNothingIsRecordedOnChangesNothing(t *testing.T) {
 	assertPhasesLeftAsThey(t, pool)
 }
 
-// Each push basePush applies is told, once its fact commits, to Config.BasePushed: the repository
-// GitHub sent it in, its branch and the commits it moved the branch from and to, for a branch pull
-// requests sit on and a branch no pull request is recorded on alike, since the daemon learns from
-// it the commit a repository's default branch stands at, which no pull request decides.
 func TestEachBasePushIsToldWithTheCommitsItMovedItsBranchBetween(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -151,16 +129,6 @@ func TestEachBasePushIsToldWithTheCommitsItMovedItsBranchBetween(t *testing.T) {
 	}
 }
 
-// A pull request an issue links can have its head on a branch other pull requests sit on:
-// LEGION-208 links sjawhar/legion#7000, from main onto release/1.0, and its own #42 is open onto
-// main. A push to main is then the head push of #7000 and a move of #42's base at once: it records
-// the push on #7000, records the commit it left main at on #42 and asks for #42's merge state in
-// main's batch (basePush), and leaves #7000's own base, release/1.0, as it was. Its base push tells
-// Config.BasePushed the two commits the push moved main between.
-//
-// The fault it catches is the push of a linked head applied as that head's push alone (workflow's
-// push with no base push), which left #42's base unmoved and its recorded merge state standing
-// after main moved under it.
 func TestAPushOfALinkedHeadMovesTheBaseOfEachPullRequestOnIt(t *testing.T) {
 	t.Parallel()
 	pool, engine := migratedPool(t), stepEngine(nil)
@@ -206,17 +174,6 @@ func TestAPushOfALinkedHeadMovesTheBaseOfEachPullRequestOnIt(t *testing.T) {
 	}
 }
 
-// A link can name a pull request under a repository's name GitHub renamed with no configured
-// rename: LEGION-208 links sjawhar/legion-legacy#7000, from main onto release/1.0, which GitHub
-// answers in sjawhar/legion, where LEGION-208's own #42 is open onto main. GitHub sends the push to
-// main under sjawhar/legion, and the decoder names it by the link's name with sjawhar/legion as its
-// BaseRepo (intake's decodePush). It records the push on sjawhar/legion-legacy#7000, records the
-// commit it left main at on #42, which the record holds under the name GitHub pushed to, and asks
-// for #42's merge state in the batch of main of sjawhar/legion.
-//
-// The fault it catches is the base push run under the link's name, under which no pull request on
-// main of sjawhar/legion is found, so #42's base stays unmoved and its recorded merge state stands
-// after main moved under it.
 func TestAPushOfARenamedLinksHeadMovesTheBaseUnderTheRepositoryGitHubPushedTo(t *testing.T) {
 	t.Parallel()
 	pool, engine := migratedPool(t), stepEngine(nil)

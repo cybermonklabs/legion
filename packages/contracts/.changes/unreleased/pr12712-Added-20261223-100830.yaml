@@ -1,0 +1,5 @@
+kind: Added
+body: Expose the named task-attestation route in both Dispatch API versions. Task attestation records report the repository and pull request number, or null when the writer named none.
+time: 2026-12-23T10:08:30.347636955Z
+custom:
+    Issue: pr12712

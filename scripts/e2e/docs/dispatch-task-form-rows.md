@@ -14,7 +14,7 @@ The deployment supplies the Job's image, resources and result storage; this scri
 - For `task-form`, every Chromium row of `e2e/task-form.e2e.ts`: version, block, current and historical count reads, task-box edits, body reads, published writes, live `setMarkdown`, plain-text paste and read-only drawing.
   It also runs the reset row `a reset ends the backend of a reset its row gave up on, then empties the database`, keeping its inventory assertion.
 
-- For `task-form`, the ten named `TestTaskProgress` fixtures in `internal/dispatch/docs`, including recount, late counts, cancellation, changed versions and bounded transactions.
+- For `task-form`, nine named task-progress tests in `internal/dispatch/docs` cover recounts, late counts, cancellation, changed versions, bounded transactions and retries after a lock clears.
   It also runs `TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays` in `internal/dispatch/api` and `TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable` in `cmd/dispatch-seed`.
   `dispatch_task_form_go_rows NAME PACKAGE TEST...` builds one anchored `-run "^(A|B)$"` pattern from the test names and runs `go test` from `packages/envoy` with `-count=1 -v`.
   It records `NAME`, requires each named top-level test's own pass line through `lib/go-tests-passed.sh` as `NAME-passed`, and refuses any skip line as `NAME-no-skips`.
@@ -34,7 +34,8 @@ The deployment supplies the Job's image, resources and result storage; this scri
 The selected iPhone row does not decide the whole file's slow markers.
 `bun e2e/tools/excerpt-log-lines.ts` reads the drawing-one and drawing-two runs' output, where the server's log lines go, and writes `<report>-server-log.json`: for each event a drawing row's evidence owes under `owed_log`, the server's own lines of that event for the row's nodes, and for each event it names `absent` (a miss where none is owed, both events where a read owes none), the server's lines of that event for each of those nodes that no read of the report owes it for.
 For body-mode graph excerpts, it records each observed request's identity and start/end times and checks exactly one excerpt event inside that request's interval for its node, including `node_kind`, `comments` and `hidden`; for such a read it also reads each absent event inside that interval, where another read's owed event does not excuse it.
-It consumes each physical server-log record once and fails where a record's request is ambiguous, where a body read has no agreeing event, more than one, or one whose attributes disagree, where another owed event has no agreeing line, where an absent event has a line, and, on a run no `--grep` narrows, where no row owes an event.
+It consumes each physical server-log record once and fails where a record's request is ambiguous, where a body read has no agreeing event, more than one, or one whose attributes disagree, where another owed event has no agreeing line, where an absent event has a line, and, for drawing-one on a run no `--grep` narrows, where no row owes an event.
+The drawing-two run is the multiprocess one, in which both processes serve the head tree (#10993); it owes no excerpt events, so its server log gets the same checks without requiring an owed event.
 Each browser command uses one worker, `--max-failures=0` and the list and JSON reporters.
 The reset and iPhone calls pass their fixed narrowing pattern as a fourth argument to `dispatch_task_form_playwright`.
 With a user-supplied `--grep`, that function intersects both patterns; without a fixed pattern, it passes the user's pattern unchanged.

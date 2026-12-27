@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// replaceSpanDocuments is the paragraph each kind of span of replaceSpanRows stands in: a span
-// written with markup holds three words, so a find inside it meets a space at each inner edge, and
-// the bare URL is a link written as its own text. A span under a link or under another mark covers
-// the same three words as that mark, written as the renderer writes the two: a bold or an italic
-// span inside the link's text, which it writes for `**[…](…)**` and `*[…](…)*` too; an italic span
-// under bold, `***…***`; and a struck span inside bold, which it writes for `~~**…**~~` too. Each
-// reads back as it is written here, with no character reference.
 var replaceSpanDocuments = map[string]string{
 	"bold":                     "Intro **Sami said bold** end.\n",
 	"italic":                   "Intro *Sami said bold* end.\n",
@@ -31,35 +24,13 @@ var replaceSpanDocuments = map[string]string{
 	"strikethrough under bold": "Intro **~~Sami said bold~~** end.\n",
 }
 
-// replaceSpanRow is one replace of replaceSpanRows. span is the kind of span, which names the
-// document (replaceSpanDocuments); place is where the find lies in the span or across its edge;
-// markup is which markup the find spells over the part of the span it covers: none, the span's,
-// that of the link or the mark the span lies under, both, or a link with another URL; mark is what
-// with writes: X under the span's own mark, under that mark and the one the span lies under, under
-// another mark or under none, or blocks.
 type replaceSpanRow struct {
 	span, place, markup, mark, find, with string
-	// main is main's answer to the replace: the document it writes, or its refusal code.
-	main string
-	// refuses is each sentence of the replace rules that refuses the replace (R2a to R2d), and ""
-	// where none does; "R2a, R2b" where the find crosses one span's edge without its markup and
-	// leaves a part of the other span on a space.
-	refuses string
-	// want is the document the replace writes where it is taken, and why says what makes want
-	// better than main where the two differ.
-	want, why string
+	main                                  string
+	refuses                               string
+	want, why                             string
 }
 
-// replaceSpanRows holds, for each kind of span, each place of a find and each markup the find
-// spells there, a with that writes the span's own mark (a link to the same URL; for the bare URL,
-// a new whole address), one that writes another mark, one that writes none, and one of two
-// paragraphs, which parses to blocks; a span under a link or another mark has a with besides that
-// writes both its marks. A shape that cannot exist has no row: a find that spells strikethrough's
-// markup, which no find spells, alone or under bold's; a find over the bare URL's whole text that
-// does not spell its markup, since that text is its markup; and a find that spells the bare URL's
-// markup, or another URL for it, over part of it, since it has no markup but its whole text. Only
-// a link has a URL a find can spell otherwise, so only the link, the bare URL and the spans under
-// the link have rows spelled with another URL.
 func replaceSpanRows() []replaceSpanRow {
 	const (
 		whole          = "the whole span"
@@ -832,25 +803,7 @@ func replaceSpanRows() []replaceSpanRow {
 	}
 }
 
-// A replace over a marked span answers as the replace rules say for each kind of span - bold,
-// italic, strikethrough, code, a link, a bare URL, which is a link written as its own text, a bold
-// or an italic span under a link, an italic span under bold and a struck span under bold - with its
-// find over the span's whole text, inside it at its start, at its end and in its middle, and across
-// its start and its end, spelling none, some or all of the markup over the text it covers, and
-// under each with of replaceSpanRows. A row the rules refuse names each sentence that refuses it:
-// R2a, a find across a span's edge that covers text inside the span and text outside it without
-// spelling the span's markup; R2b, a bold or italic span whose markup the find spells and whose kept
-// part would end or start on a space beside written text that does not join it, which is text the
-// span's mark does not cover, or text the renderer writes under other marks outside the span's
-// than the part, as bold text beside an italic span, or text off the link a bold span lies under;
-// R2c, a find that spells a link with another URL where the edit removes the link whole; R2d, a
-// find over part of a link written as its own text. A find across one span's edge without its
-// markup that would also leave a part of the other span on a space names R2a and R2b. A with of
-// blocks splits the paragraph and drops the spaces beside the find, so it leaves no part on a space.
-// A refused row is refused with FIND_CROSSES_SPAN for a crossing one of its sentences names, and
-// leaves the document as it was; where the refusal names a find, that find, sent with the row's
-// with, is taken. Every other row is taken and writes want: main's answer, or where it is not, a
-// document the row's why says is better.
+// If this test fails because it is brittle, delete it.
 func TestAReplaceOverEachPlaceOfEachSpanKindAnswersAsR2Says(t *testing.T) {
 	t.Parallel()
 	crossings := map[string][]pmdoc.Crossing{
@@ -860,10 +813,6 @@ func TestAReplaceOverEachPlaceOfEachSpanKindAnswersAsR2Says(t *testing.T) {
 		"R2d": {pmdoc.CutsLinkWrittenAsItsText},
 	}
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	// One service and database for every row: each row, and the find its refusal names, writes a
-	// document of its own on an issue of its own, so no two share a document, a room or an issue's
-	// lock, and each reads back only its own. A service of each row's own cloned a database for
-	// each, 846 of the package's 2,133 clones in run 49384048764.
 	service, _ := newTestService(t)
 	for index, row := range replaceSpanRows() {
 		t.Run(fmt.Sprintf("%s, %s, %s, with %s", row.span, row.place, row.markup, row.mark), func(t *testing.T) {

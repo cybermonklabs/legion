@@ -150,18 +150,19 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 // session, so a job pod registers as a person's pod does, and none where it fixes one.
 //
 // It answers LegionStatus for a Legion daemon's own entry alone (isLegionDaemon), and IssueCreate
-// for an account entry marked by BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS (entry.IssueCreate), which
-// never fixes a session and keeps its pod uid as Instance.
+// for a token bound to the one pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for the account
+// (entry.IssueCreatePod, read against the token's signed pod name), whose entry never fixes a
+// session and keeps its pod uid as Instance.
 //
 // An account no entry lists is a person's pod's where the broker's decision says so (personPod):
 // ctx is the request's and raw the token as the request carried it, which that decision has the
 // pod's cluster review.
 func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, session string, projects []string) (exchange.Claims, error) {
-	account, err := exchange.ClaimString(token, "sub")
+	read, err := ReadPodToken(token)
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	uid := podUID(token)
+	account, uid := read.Subject, read.PodUID
 	listing, err := p.podEntry(account, uid)
 	if errors.Is(err, exchange.ErrNoEntry) {
 		return p.personPod(ctx, raw, token, account, uid, session, projects, err)
@@ -190,7 +191,10 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 		return exchange.Claims{}, err
 	}
 	claims.LegionStatus = isLegionDaemon(entry)
-	claims.IssueCreate = entry.IssueCreate
+	if entry.IssueCreatePod != "" {
+		// The API server binds the signed pod name to its UID and account.
+		claims.IssueCreate = read.PodName == entry.IssueCreatePod
+	}
 	if entry.Session == "" {
 		claims.Instance = uid
 	}
@@ -232,14 +236,21 @@ func (p *Provider) personPod(ctx context.Context, raw string, token map[string]a
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	person, err := p.config.PersonPods.PersonOfPod(ctx, raw, identity.PodClaims{Subject: account, PodUID: uid, Issuer: issuer})
+	person, sandbox, err := p.config.PersonPods.PersonOfPodForExchange(ctx, raw, identity.PodClaims{Subject: account, PodUID: uid, Issuer: issuer})
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	return exchange.Claims{
+	claims := exchange.Claims{
 		Session: name, Person: person, Scope: exchange.ProjectScopePerson, Projects: slices.Clone(projects),
 		Principal: exchange.PersonPrincipal(person), PersonPod: true,
-	}, nil
+	}
+	// The watch's record, never the trade's own words: a pod that names a session the watch did
+	// not record for its Sandbox, a subagent's among them, trades as it did before, with no Sandbox
+	// evidence on its token.
+	if sandbox.Attested(name) {
+		claims.SandboxUID = sandbox.UID
+	}
+	return claims, nil
 }
 
 // tradeIssuer is the name of the exchange's issuer that signed token, a subject token the exchange
@@ -382,11 +393,70 @@ func (p *Provider) Registration(account, podUID, session string) error {
 	return nil
 }
 
-// podUID is the uid of the pod a projected service-account token is bound to (kubernetes.io → pod
-// → uid), and "" for a token bound to no pod, such as one kubectl create token mints.
-func podUID(token map[string]any) string {
+// PodToken is a verified projected service-account token's claims, read once: the subject and the
+// pod it is bound to, which the pod decision reads (pod), and the registered issuer, audience and
+// times, which the library's handler already judged and the typed-claims fixture holds to the
+// capture (boot's TestEveryIdentityProviderHasATypedClaimsFixture). Numbers are as the verified
+// claim map holds them (a JSON number). The pod is kubernetes.io → pod → uid, a non-empty string on
+// a pod-bound mounted projection and "" for a token bound to no pod, such as one kubectl create
+// token mints. ReadPodToken reads it out of the claim map of a token the exchange's verifier has
+// already checked (rfc8693.CustomJWTTypeHandler, the library's handler of a JWT subject token, with
+// the key the token type's oauth.keyFunc looks up on the issuer's key set); it parses no token. A
+// subject that is absent or no non-empty string is refused; any other claim that is absent or of
+// another JSON type reads as empty, which the decision's own rule refuses.
+type PodToken struct {
+	// Issuer is the `iss` claim.
+	Issuer string
+	// Subject is the `sub` claim, system:serviceaccount:<namespace>:<name>.
+	Subject string
+	// Audience is the `aud` claim, a string or a list of them.
+	Audience []string
+	// Expiry, IssuedAt and NotBefore are `exp`, `iat` and `nbf` in Unix seconds, 0 for none.
+	Expiry, IssuedAt, NotBefore int64
+	// PodUID is the bound pod's uid.
+	PodUID string
+	// PodName is the bound pod's name, kubernetes.io → pod → name, which the API server signs
+	// with its uid.
+	PodName string
+}
+
+// ReadPodToken is token, a verified claim map, as a PodToken. A token whose `sub` is absent, null,
+// or no non-empty string is refused exchange.ErrClaimMissing (exchange.ClaimString), naming the
+// claim.
+func ReadPodToken(token map[string]any) (PodToken, error) {
+	subject, err := exchange.ClaimString(token, "sub")
+	if err != nil {
+		return PodToken{}, err
+	}
+	read := PodToken{Subject: subject, Expiry: unixClaim(token["exp"]), IssuedAt: unixClaim(token["iat"]), NotBefore: unixClaim(token["nbf"])}
+	read.Issuer, _ = token["iss"].(string)
+	switch audience := token["aud"].(type) {
+	case string:
+		read.Audience = []string{audience}
+	case []string:
+		read.Audience = audience
+	case []any:
+		for _, entry := range audience {
+			if text, ok := entry.(string); ok {
+				read.Audience = append(read.Audience, text)
+			}
+		}
+	}
 	kubernetes, _ := token["kubernetes.io"].(map[string]any)
 	pod, _ := kubernetes["pod"].(map[string]any)
-	uid, _ := pod["uid"].(string)
-	return uid
+	read.PodUID, _ = pod["uid"].(string)
+	read.PodName, _ = pod["name"].(string)
+	return read, nil
+}
+
+// unixClaim is a registered time claim as a verified claim map holds it: a float64 from JSON, an
+// int64 the library wrote, or 0 for anything else.
+func unixClaim(claim any) int64 {
+	switch value := claim.(type) {
+	case float64:
+		return int64(value)
+	case int64:
+		return value
+	}
+	return 0
 }

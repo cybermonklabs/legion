@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `natsgrant.Grants(sessionID, machineIDs, projects)` returns every grant the package builds,
+  keyed by the call that builds it (`Daemon()`, `Listener(<machine id>)`, `Operator(held)`). The
+  package's own tests and the auth service's check that no grant opens a direction both walk it,
+  so a new grant is listed in one place, and a test fails while an exported function that returns
+  `Permissions` has no row in it.
+time: 2026-12-22T06:03:30Z
+custom:
+    Issue: INFRA-979

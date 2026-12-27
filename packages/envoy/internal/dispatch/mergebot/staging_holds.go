@@ -2,7 +2,6 @@ package mergebot
 
 import "context"
 
-// StagingHoldReader distinguishes whole-group failures from one-unit failures.
 type StagingHoldReader interface {
 	StagingHold(context.Context, string, []Member) (StagingHold, error)
 	StagingUnitHold(context.Context, string, []Member) (StagingHold, error)
@@ -21,7 +20,6 @@ func (h StagingMemberHold) blocks(base string, cooldowns bool) bool {
 	return h.History.Holds(base) || (cooldowns && h.Cooldown.Active)
 }
 
-// StagingUnits keeps each stacked chain together, in admission order.
 func StagingUnits(members []Member) [][]Member {
 	var units [][]Member
 	unitOf := make(map[int]int, len(members))
@@ -37,8 +35,6 @@ func StagingUnits(members []Member) [][]Member {
 	return units
 }
 
-// ReadStagingHolds performs one whole-group lookup and one per stacked prefix.
-// Each lookup reads at most three rows through its exact-head partial index.
 func ReadStagingHolds(ctx context.Context, source StagingHoldReader, repo string, members []Member) ([]StagingMemberHold, error) {
 	if len(members) == 0 {
 		return nil, nil
@@ -74,44 +70,51 @@ func ReadStagingHolds(ctx context.Context, source StagingHoldReader, repo string
 	return holds, nil
 }
 
-// EligibleAfterStagingHolds never mutates its input. A held prefix removes its
-// upper layers, but a strict part of a held chain remains different work.
 func EligibleAfterStagingHolds(members []Member, base string, holds []StagingMemberHold) []Member {
 	return eligibleAfterStagingHolds(members, base, holds, true)
 }
 
 func eligibleAfterStagingHolds(members []Member, base string, holds []StagingMemberHold, cooldowns bool) []Member {
+	eligible, _ := splitByStagingHolds(members, base, holds, cooldowns)
+	return eligible
+}
+
+func splitByStagingHolds(members []Member, base string, holds []StagingMemberHold, cooldowns bool) ([]Member, map[int]StagingMemberHold) {
 	if len(holds) == 0 {
-		return members
+		return members, nil
 	}
 	for _, h := range holds {
 		if h.Whole && h.blocks(base, cooldowns) && sameStagingMembers(h.Members, members) {
-			return nil
+			blocked := make(map[int]StagingMemberHold, len(members))
+			for _, m := range members {
+				blocked[m.Number] = h
+			}
+			return nil, blocked
 		}
 	}
-	var blocked map[int]bool
+	var blocked map[int]StagingMemberHold
 	for _, unit := range StagingUnits(members) {
 		for _, h := range holds {
 			if h.Whole || !h.blocks(base, cooldowns) || len(h.Members) > len(unit) || !sameStagingMembers(h.Members, unit[:len(h.Members)]) {
 				continue
 			}
 			if blocked == nil {
-				blocked = map[int]bool{}
+				blocked = map[int]StagingMemberHold{}
 			}
 			for _, m := range unit {
-				blocked[m.Number] = true
+				blocked[m.Number] = h
 			}
 			break
 		}
 	}
 	if len(blocked) == 0 {
-		return members
+		return members, nil
 	}
 	out := make([]Member, 0, len(members))
 	for _, m := range members {
-		if !blocked[m.Number] {
+		if _, held := blocked[m.Number]; !held {
 			out = append(out, m)
 		}
 	}
-	return out
+	return out, blocked
 }

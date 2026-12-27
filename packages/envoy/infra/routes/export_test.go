@@ -1,11 +1,9 @@
 package routes
 
-import "testing"
+func OpenKubectlWithEnv(target Target, env []string, caFile string) (Source, error) {
+	return openKubectl(target, env, caFile)
+}
 
-// SetServiceAccountCA points the in-cluster Source at path for the pod's ServiceAccount CA
-// certificate until the test ends.
-func SetServiceAccountCA(t testing.TB, path string) {
-	old := serviceAccountCA
-	serviceAccountCA = path
-	t.Cleanup(func() { serviceAccountCA = old })
+func OpenKubectlJSONWithEnv(target Target, env []string, caFile string) (JSONReader, error) {
+	return openKubectl(target, env, caFile)
 }

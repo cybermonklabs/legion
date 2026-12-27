@@ -24,53 +24,19 @@ import (
 )
 
 const (
-	// defaultNakDelayCap is the longest wait before a failed message's next delivery (nakDelay):
-	// a message whose cause clears is applied within 5 minutes of the fix, and an hour of failure
-	// costs about 20 deliveries rather than the 3,600 a flat second costs. The longest run measured
-	// in production, 850 deliveries of one message in 15.4 minutes, becomes about 11.
-	defaultNakDelayCap = 5 * time.Minute
-	// defaultGiveUpDeliveries is the delivery count a failing message is given up at once its first
-	// failure is defaultGiveUpAfter old (giveUpDue): a message that only waits out GitHub's rate
-	// limit is then given up after 20 such waits, and not at its second delivery after one long
-	// wait.
+	defaultNakDelayCap      = 5 * time.Minute
 	defaultGiveUpDeliveries = 21
-	// defaultGiveUpAfter is how old a failing message's first failure is before it is given up:
-	// longer than a PostgreSQL failover or a daemon restart, which take minutes, and equal to
-	// GitHub's primary rate-limit window, the cap githubrest's retryAfter puts on a wait it reads
-	// from the reset time. With defaultNakDelayCap and a NakDelay of 1 s the count and the hour
-	// meet at the 21st delivery, about 64 minutes after the first.
-	defaultGiveUpAfter = time.Hour
-	// defaultRetentionMargin is how long before the stream would delete a message its next
-	// delivery has to come for the daemon not to give the message up at once (retentionEnds). The
-	// give-up's commit and termination take milliseconds; the minute covers the server's clock,
-	// which stamps the stored time and deletes by it, standing apart from the daemon's.
-	defaultRetentionMargin = time.Minute
-	// failureSweepEvery is how often the sweep (failureSweep) reads each consumer's ack floor.
-	// It gives up an open failure at its second pass below the floor, so a message the consumer
-	// moved past is given up within two of these and one floor read (consumerLagBound), under the
-	// 5 minutes R1 of dispatch://INFRA-1575 allows; a pass costs one CONSUMER.INFO and one indexed
-	// read per consumer.
-	failureSweepEvery = time.Minute
-	// stopGiveUpBound bounds the write a daemon stop still makes (consumerRun.failed): the give-up
-	// of a message the stream would delete before the daemon is back, or the failure of a recorder
-	// whose kept review's read failed, with its hold (recordFailure). Each is one transaction of a
-	// few statements, which takes milliseconds, so a stop waits no longer than this for a PostgreSQL
-	// that does not answer.
-	stopGiveUpBound = 2 * time.Second
+	defaultGiveUpAfter      = time.Hour
+	defaultRetentionMargin  = time.Minute
+	failureSweepEvery       = time.Minute
+	stopGiveUpBound         = 2 * time.Second
 )
 
 const (
-	// giveUpLine is the one line at error level each give-up writes.
-	giveUpLine = "intake: a message was given up"
-	// giveUpErrorInFull is the message of the lines storetext.LogWhole writes of a give-up's
-	// error, which the record and giveUpLine cut at storetext.FarSideErrorRunes.
+	giveUpLine        = "intake: a message was given up"
 	giveUpErrorInFull = "intake: a given-up message's error in full; the record and the give-up line keep its start"
 )
 
-// nakDelay is how long JetStream waits before it delivers again a message whose delivery
-// delivered failed: spec.NakDelay doubled for each delivery before this one while that is below
-// spec.NakDelayCap, and the cap once it reaches it, so no delivery count overflows the doubling. A
-// count of 0, a delivery whose metadata did not parse, waits the cap.
 func nakDelay(delivered uint64, spec ConsumerSpec) time.Duration {
 	if delivered == 0 {
 		return spec.NakDelayCap
@@ -85,11 +51,6 @@ func nakDelay(delivered uint64, spec ConsumerSpec) time.Duration {
 	return min(delay, spec.NakDelayCap)
 }
 
-// retryDelay is the nak delay of delivery delivered, which failed with err: nakDelay, or the wait
-// a RetryLater in err names when that is longer, whole, with no cap. A RetryLater that is Waiting
-// is no failure, so its delay does not grow with delivered: it is its own wait, or spec.NakDelay
-// when that is longer, at every delivery. waiting is whether err is a RetryLater that is Waiting,
-// which is no failure.
 func retryDelay(delivered uint64, spec ConsumerSpec, err error) (delay time.Duration, waiting bool) {
 	var later *RetryLater
 	if errors.As(err, &later) && later.Waiting {
@@ -102,24 +63,14 @@ func retryDelay(delivered uint64, spec ConsumerSpec, err error) (delay time.Dura
 	return delay, false
 }
 
-// giveUpDue says whether a decoded message JetStream has delivered delivered times, whose first
-// failure was at firstFailed, is given up at now: both the count and the hour are reached.
 func giveUpDue(delivered uint64, firstFailed, now time.Time, spec ConsumerSpec) bool {
 	return delivered >= uint64(spec.GiveUpDeliveries) && now.Sub(firstFailed) >= spec.GiveUpAfter
 }
 
-// retentionEnds says whether the stream, which keeps a message for maxAge from stored, would delete
-// it, less margin, before its next delivery at next. A stream that keeps messages for ever (a
-// MaxAge of 0) deletes none.
 func retentionEnds(stored, next time.Time, maxAge, margin time.Duration) bool {
 	return maxAge > 0 && stored.Add(maxAge-margin).Before(next)
 }
 
-// didNotEndError is the last error of a message given up because delivery did not end in a
-// recorded failure: the daemon's own sentence, then the last error a delivery that ended recorded,
-// where there is one. The sentence names both ways it arises: the daemon stopped or crashed while
-// the delivery ran, or the delivery's failure was handled and its record not written (recordFailure
-// could not begin its transaction or note the failure, or noteRedelivery's give-up rolled back).
 func didNotEndError(delivery uint64, recorded string) string {
 	sentence := fmt.Sprintf("delivery %d did not end in a recorded failure: the daemon stopped or crashed while it ran, or the record of its failure was not written", delivery)
 	if recorded == "" {
@@ -128,12 +79,6 @@ func didNotEndError(delivery uint64, recorded string) string {
 	return sentence + "; the last recorded error: " + recorded
 }
 
-// remadeFailures is, for each durable consumer createConsumer made again at a stored position in
-// this boot, the stream sequences of the open failures it had then. Such a consumer delivers
-// those messages again with a delivery count of 1, and this is what says one may have an open
-// failure for its success to delete (consumerRun.mayHaveFailed). It is read once, as the consumer
-// is made again, so the ordinary delivery costs no statement. SetRepositories can make the GitHub
-// consumer again while Run reads, so it is kept under mu.
 type remadeFailures struct {
 	mu   sync.Mutex
 	seqs map[remadeFailure]struct{}
@@ -165,15 +110,12 @@ func (r *remadeFailures) has(consumer string, seq uint64) bool {
 	return ok
 }
 
-// forget drops consumer's seq once its message succeeded and its open failure is gone.
 func (r *remadeFailures) forget(consumer string, seq uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.seqs, remadeFailure{consumer, seq})
 }
 
-// readRemadeFailures adds to remade every open failure consumer has, which createConsumer is
-// making again at a stored position.
 func readRemadeFailures(ctx context.Context, pool store.TxPool, project, consumer string, remade *remadeFailures) error {
 	var failures []record.OpenFailure
 	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -187,13 +129,6 @@ func readRemadeFailures(ctx context.Context, pool store.TxPool, project, consume
 	return nil
 }
 
-// consumerRun is what consumeMessage reads beside the message: the consumers' spec, the
-// repositories GitHub intake hears now, the decoder's index of the pull requests the issues link
-// (linkIndex), the pool, how long the stream keeps a message (its MaxAge, 0 for ever), when the
-// stream was created (a kept fact's stream position, kept.go), the issue names the consumer read
-// (issueNames), the open failures of the consumers made again in this boot (remadeFailures), the
-// event ids of the checks settlements the decoder refused whose drop the consumer logged, the last
-// DroppedSettlementsKept of them, and the facts it applied (appliedEvents).
 type consumerRun struct {
 	spec         ConsumerSpec
 	repositories []ghrepo.Repository
@@ -207,44 +142,28 @@ type consumerRun struct {
 	applied      *appliedEvents
 }
 
-// streamMessage is what the keep and the recording read of a delivery (kept.go): its stream
-// position on the stream the consumer opened, the consumer's clock as it handles it, and the
-// message as a give-up record holds it, built only where a fact is kept. Metadata that did not
-// parse carries none.
 func (r consumerRun) streamMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata) context.Context {
 	if metadata == nil {
 		return ctx
 	}
 	return withStreamMessage(ctx, streamMessage{project: r.spec.Project, point: StreamPoint{Created: r.created, Seq: metadata.Sequence.Stream},
-		renames: r.spec.Renames, at: r.spec.Now(), message: func() record.IntakeMessage { return r.intakeMessage(message, metadata, "", "") }})
+		renames: r.spec.Renames, at: r.spec.Clock.Now(), message: func() record.IntakeMessage { return r.intakeMessage(message, metadata, "", "") }})
 }
 
-// logicalConsumer is the logical name of the durable that delivered a message, its physical name
-// cut at its last '~' (consumernames.LogicalOf): the name its position, its open failures, its
-// give-ups and the memory of the durables made again (remadeFailures) are kept under. On fresh
-// names each creation of a durable is a name of its own, and a message one creation failed is the
-// next creation's to clear; a fixed name is its own logical name, so the rows written on fixed
-// names are the same.
 func logicalConsumer(metadata *jetstream.MsgMetadata) string {
 	return consumernames.LogicalOf(metadata.Consumer)
 }
 
-// intakeMessage is the message of a delivery whose metadata parsed as the record keeps it, with
-// the fact's source and event id where it decoded, on the stream the consumer opened.
 func (r consumerRun) intakeMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata, source, eventID string) record.IntakeMessage {
 	return record.IntakeMessage{Project: r.spec.Project, Consumer: logicalConsumer(metadata), Subject: message.Subject(),
 		StreamSeq: metadata.Sequence.Stream, StreamCreated: r.created, StoredAt: metadata.Timestamp, Headers: record.IntakeHeaders(message.Headers()),
 		Payload: message.Data(), EventSource: source, EventID: eventID}
 }
 
-// mayHaveFailed says whether a delivery's message may have an open failure: JetStream has
-// delivered it before, or a consumer made again in this boot delivers a message that had one.
 func (r consumerRun) mayHaveFailed(metadata *jetstream.MsgMetadata) bool {
 	return metadata != nil && (metadata.NumDelivered >= 2 || r.remade.has(logicalConsumer(metadata), metadata.Sequence.Stream))
 }
 
-// position is the stream position of a delivery, which ApplyFact and a give-up record, carrying
-// whether its message may have an open failure; nil for metadata that did not parse.
 func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed bool) *streamPosition {
 	if metadata == nil {
 		return nil
@@ -253,9 +172,6 @@ func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed boo
 		time: metadata.Timestamp, openFailure: mayHaveFailed}
 }
 
-// cleared is a delivery that succeeded with no transaction, acknowledged: its open failure is
-// deleted in a statement of its own. A delete that fails leaves the row to the sweep, which may
-// give it up later, and a replay of it answers no fact, which closes it.
 func (r consumerRun) cleared(ctx context.Context, metadata *jetstream.MsgMetadata) {
 	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	consumer := logicalConsumer(metadata)
@@ -270,11 +186,6 @@ func (r consumerRun) cleared(ctx context.Context, metadata *jetstream.MsgMetadat
 	r.remade.forget(consumer, metadata.Sequence.Stream)
 }
 
-// undecodable records message, which did not decode with decodeErr, as given up at its delivery
-// (RecordUndecodable) and then terminates it, answering whether the termination was sent. A
-// record of the same message given up already is a termination that was lost: it is terminated
-// with no second record, no second notice count and no second line. A failed write naks it at
-// the delay, and a later delivery records and terminates it.
 func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decodeErr error) bool {
 	spec := r.spec
 	var attributes []any
@@ -296,12 +207,8 @@ func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, met
 	return false
 }
 
-// recordUndecodable is undecodable's transaction: it records message as given up and commits, and
-// answers whether the message is to be terminated, recorded now or given up already. The
-// termination follows the transaction's end. A record given up already writes nothing, so its
-// message is terminated however its transaction ends.
 func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decodeErr error, attributes []any) (bool, error) {
-	now := r.spec.Now()
+	now := r.spec.Clock.Now()
 	givenUp := false
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		given, recorded, err := record.NewStore().RecordUndecodable(ctx, tx, r.intakeMessage(message, metadata, "", ""), int(metadata.NumDelivered), decodeErr.Error(), now)
@@ -320,21 +227,11 @@ func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Ms
 	return err == nil, err
 }
 
-// noteRedelivery notes a redelivery before its handling (NoteRedelivery) and decides from the
-// record whether the handler runs. A given-up record terminates its message. Once the bound is
-// due, a delivery before this one that did not end gives the message up as did-not-end, so a
-// message whose handling ends the daemon does not end it again. One exception: a recorder whose
-// kept review's read failed (its hold, record.IntakeHeldReviewWithinBound) runs again after one
-// delivery in a row that did not end, while that review is within the kept facts' bound
-// (keptFactsBound). The hold stands until the fact's transaction that applies commits, deleting the
-// open failure with it (record.ClearIntakeFailure), so a delivery a crash or a stop ended, in a read
-// or in the apply, finds it. One such delivery is forgiven, and a second in a row, a crash loop, is
-// given up. A failed note leaves the decision to the handler.
 func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage) (decided, handled bool) {
 	spec := r.spec
 	delivered := metadata.NumDelivered
 	ctx = pg.Worker(ctx, pg.ClassSupervise)
-	now := spec.Now()
+	now := spec.Clock.Now()
 	var givenUp, givingUp bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		failure, err := record.NewStore().NoteRedelivery(ctx, tx, r.intakeMessage(message, metadata, decoded.Source, decoded.EventID), int(delivered), now)
@@ -373,13 +270,6 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 	return false, false
 }
 
-// failed decides what becomes of a decoded message whose handling asked for a nak. A delivery
-// ended by a daemon stop is naked with no write, except a recorder whose kept review's read failed
-// (KeptReviewHold.readFailed) or a message the stream would delete before its next delivery: those
-// are recorded on a detached context bounded by stopGiveUpBound. Every other failure is recorded,
-// a delivery that ended as a wait among them (waitsForRecording), and the message given up where
-// the bound or the retention says so (recordFailure); a failed write leaves the message to its
-// nak. It answers whether the message left its consumer: terminated, with the termination sent.
 func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, outcome messageOutcome) bool {
 	spec := r.spec
 	delivered := deliveredCount(metadata)
@@ -387,7 +277,7 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 		nakResolve(spec, message, delivered, decoded.EventID, outcome)
 		return false
 	}
-	now := spec.Now()
+	now := spec.Clock.Now()
 	wait, _ := retryDelay(delivered, spec, outcome.err)
 	retention := retentionEnds(metadata.Timestamp, now.Add(wait), r.maxAge, spec.RetentionMargin)
 	stopping := ctx.Err() != nil
@@ -414,24 +304,6 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 	return false
 }
 
-// recordFailure is failed's transaction: it records the failure and gives the message up where
-// the bound or the retention says so, and answers whether the message is to be terminated, given
-// up now or given up already. The termination follows the transaction's end. A give-up that does
-// not commit takes the failure's write back with it, so the failure is recorded again alone
-// (noteFailureAlone), so the next delivery reads this one as ended. A stop leaves no failure
-// except when failed passes it a held review or a message near retention. A record given up
-// already writes nothing.
-//
-// held is the hold the failure is, nil for none. A recorder whose kept review's read failed
-// (held.readFailed) records that review's id with the failure, its hold, so noteRedelivery can tell
-// an interrupted retry. The hold goes with the open failure when a delivery's fact commits
-// (record.ClearIntakeFailure, in the fact's transaction), and when the kept review is deleted (the
-// foreign key). The transaction takes the review's row before the failure's
-// (record.LockHeldReview), the order a delete of the review takes them in. A recorder any hold
-// holds back, and a delivery that ended as a wait (waitsForRecording: a review that waits for its
-// pull request's recording, a recorder whose kept reviews kept changing), is never given up at the
-// bound, only at the retention: its record says only that the delivery ended, so the next delivery
-// does not read it as one that did not end.
 func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage,
 	outcome messageOutcome, held *KeptReviewHold, now time.Time, retention, stopping bool) (bool, error) {
 	spec := r.spec
@@ -482,8 +354,6 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 	return false, err
 }
 
-// noteFailureAlone records, in a transaction of its own, that delivery delivered of failing, the
-// message as recordFailure built it, failed with lastError at now (NoteFailure).
 func (r consumerRun) noteFailureAlone(ctx context.Context, failing record.IntakeMessage, delivered int, lastError string, now time.Time) error {
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := record.NewStore().NoteFailure(ctx, tx, failing, delivered, lastError, now)
@@ -491,10 +361,6 @@ func (r consumerRun) noteFailureAlone(ctx context.Context, failing record.Intake
 	})
 }
 
-// giveUpOpen gives up the open failure id in tx for reason, with lastError, at now
-// (GiveUpIntakeMessage), and records the give-up with it (recordGiveUp), which commits with tx. A
-// record that is no open failure any more is an error, which rolls tx back, and the caller naks
-// the message.
 func (r consumerRun) giveUpOpen(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, id int64, reason record.IntakeGiveUpReason, lastError string, now time.Time) error {
 	given, gaveUp, err := record.NewStore().GiveUpIntakeMessage(ctx, tx, r.spec.Project, id, reason, lastError, now)
 	if err != nil {
@@ -506,17 +372,11 @@ func (r consumerRun) giveUpOpen(ctx context.Context, tx pgx.Tx, metadata *jetstr
 	return r.recordGiveUp(ctx, tx, metadata, given, lastError)
 }
 
-// noteFailed logs that step, a write of the give-up record of a delivery, failed, which leaves the
-// message to the nak its handling asks for, or to the handling itself.
 func (r consumerRun) noteFailed(message jetstream.Msg, decoded decodedMessage, step string, err error) {
 	logMessage(r.spec.Logger, slog.LevelWarn, "intake: the give-up record of a delivery was not written; the delivery goes on without it", message,
 		"step", step, "event_id", decoded.EventID, "error", err)
 }
 
-// recordGiveUp records in tx, in which given was given up, the stream position of its delivery,
-// and registers the hooks its commit runs: the wakes the give-up asks (wakeOnGiveUps), then the
-// line that logs the give-up with JetStream's delivery count (logGiveUp). whole is the error
-// before the record cut it.
 func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, given record.IntakeFailure, whole string, attributes ...any) error {
 	if err := r.position(metadata, false).record(ctx, tx); err != nil {
 		return err
@@ -527,12 +387,6 @@ func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jets
 	return nil
 }
 
-// wakeOnGiveUps registers, on the transaction of ctx in which given were given up, the commit
-// hooks that wake the outbox lane of the project's controller notices once, where any of them was
-// counted in one (ConsumerSpec.WakeOutbox), and that tell the daemon's issue reconcile the key of
-// each issue a message of the Dispatch consumer among them was about, once each
-// (ConsumerSpec.DispatchGivenUp): the event given up may have moved that issue's status, label or
-// parent, which no other event then carries.
 func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.IntakeFailure) {
 	if spec.WakeOutbox != nil && slices.ContainsFunc(given, func(failure record.IntakeFailure) bool { return failure.NoticeID != 0 }) {
 		pg.OnCommit(ctx, func() { spec.WakeOutbox(spec.Project, record.OutboxKindControllerNotice) })
@@ -543,10 +397,6 @@ func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.Intake
 	dispatch := dispatchConsumerName(spec.Project)
 	var issues []string
 	for _, failure := range given {
-		// The issue an event's subject names, read in both forms by the one reader the decoder reads
-		// a delivery's subject by (subjectforms.IssueEventKey, decodeMessage): the key alone, and the
-		// key under its project. A subject that names no issue, a project's event among them, is no
-		// issue's loss.
 		issue, _, ok := subjectforms.IssueEventKey(failure.Subject)
 		if ok && failure.Consumer == dispatch && !slices.Contains(issues, issue) {
 			issues = append(issues, issue)
@@ -561,9 +411,6 @@ func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.Intake
 	}
 }
 
-// logGiveUp writes giveUpLine for given, at error, with the record as it keeps it, its subject as
-// the state shows it (storetext.Text), and delivered, JetStream's count, then the whole of whole
-// through storetext.LogWhole, where the record cut it.
 func logGiveUp(logger *slog.Logger, given record.IntakeFailure, delivered uint64, whole string, attributes ...any) {
 	logger.Error(giveUpLine, append([]any{
 		"project", given.Project, "consumer", given.Consumer, "subject", storetext.Text(given.Subject), "stream_seq", given.StreamSeq,
@@ -574,9 +421,6 @@ func logGiveUp(logger *slog.Logger, given record.IntakeFailure, delivered uint64
 	storetext.LogWhole(logger, giveUpErrorInFull, whole, "record", given.ID, "consumer", given.Consumer, "stream_seq", given.StreamSeq)
 }
 
-// termMessage terminates message, which a committed record holds as given up, and reports
-// whether the client sent the termination. One that fails is logged: the message comes back, and
-// its delivery finds the record given up and terminates it with no second record.
 func termMessage(logger *slog.Logger, message jetstream.Msg) bool {
 	if err := message.Term(); err != nil {
 		logMessage(logger, slog.LevelError, "intake: a given-up message was not terminated; it comes back and is terminated then", message, "error", err)
@@ -585,7 +429,6 @@ func termMessage(logger *slog.Logger, message jetstream.Msg) bool {
 	return true
 }
 
-// deliveredCount is JetStream's delivery count of a delivery, 0 for metadata that did not parse.
 func deliveredCount(metadata *jetstream.MsgMetadata) uint64 {
 	if metadata == nil {
 		return 0
@@ -593,16 +436,6 @@ func deliveredCount(metadata *jetstream.MsgMetadata) uint64 {
 	return metadata.NumDelivered
 }
 
-// failureSweep gives up the open failures a consumer moved past without delivering them again:
-// a durable made again past one (createConsumer), or the stream's deletion of its message, both of
-// which move the consumer's ack floor to or past it. Each pass reads each consumer's ack floor and
-// lists that consumer's open failures at or below it; an open failure the previous pass listed
-// too, which no statement wrote since that pass, is given up (SweepPassedFailures). The second
-// pass is what spares a message just acknowledged: the floor moves at its acknowledgement, and its
-// row's delete follows in the same handling, so by the next pass the row is gone. The lists are
-// kept in memory: a restart starts the count again. info reads the current physical consumer for
-// each logical name, so a new selection is followed at every pass. The intake and the answer
-// loop's hand-off consumer each run a sweep of their own.
 type failureSweep struct {
 	spec     ConsumerSpec
 	pool     store.TxPool
@@ -611,25 +444,21 @@ type failureSweep struct {
 	previous map[string]sweptPass
 }
 
-// sweptPass is one consumer's last pass: when it began, and the open failures it listed.
 type sweptPass struct {
 	at     time.Time
 	listed map[int64]bool
 }
 
-// failureSweep is the sweep of the three durable consumers.
 func (c *Consumers) failureSweep() *failureSweep {
 	project := c.spec.Project
 	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo,
 		names: []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}}
 }
 
-// sweepFailures runs the sweep of the three durable consumers every sweepEvery until ctx ends.
 func (c *Consumers) sweepFailures(ctx context.Context) error {
 	return c.failureSweep().run(ctx, c.sweepEvery)
 }
 
-// run makes a pass each period of every until ctx ends.
 func (s *failureSweep) run(ctx context.Context, every time.Duration) error {
 	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	ticker := time.NewTicker(every)
@@ -644,7 +473,6 @@ func (s *failureSweep) run(ctx context.Context, every time.Duration) error {
 	}
 }
 
-// pass is one pass of the sweep over its consumers.
 func (s *failureSweep) pass(ctx context.Context) {
 	if s.previous == nil {
 		s.previous = map[string]sweptPass{}
@@ -656,14 +484,9 @@ func (s *failureSweep) pass(ctx context.Context) {
 	}
 }
 
-// sweepConsumer sweeps one consumer, named by its logical name, answering the pass it made, and
-// false where it could not read the floor, list the open failures or give up those it found: the
-// pass before it then stands, and the next pass compares against it. The floor is read through the
-// naming (Consumers.consumerInfo), as every reader of a durable reads it: the fixed name itself on
-// fixed names, and the consumer the selection record selects on fresh ones.
 func (s *failureSweep) sweepConsumer(ctx context.Context, name string) (sweptPass, bool) {
 	spec := s.spec
-	at := spec.Now()
+	at := spec.Clock.Now()
 	read, cancel := context.WithTimeout(ctx, consumerLagBound)
 	info, err := s.info(read, name)
 	cancel()
@@ -711,12 +534,9 @@ func (s *failureSweep) sweepConsumer(ctx context.Context, name string) (sweptPas
 	return pass, true
 }
 
-// giveUpPassed gives up passed, the open failures of one consumer that both this pass and the
-// previous one, which began at listedAt, listed at or below its ack floor (SweepPassedFailures),
-// in one transaction, and logs each give-up with floor, this pass's ack floor, once it commits.
 func (s *failureSweep) giveUpPassed(ctx context.Context, passed []int64, listedAt time.Time, floor uint64) error {
 	spec := s.spec
-	now := spec.Now()
+	now := spec.Clock.Now()
 	return store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		given, err := record.NewStore().SweepPassedFailures(ctx, tx, spec.Project, passed, listedAt, now)
 		if err != nil {

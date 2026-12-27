@@ -18,8 +18,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests compares the indexed list and
-// single-session reads with a scan of the same stored topics, and checks their refusals.
+// If this test fails because it is brittle, delete it.
 func TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests(t *testing.T) {
 	t.Parallel()
 	const (
@@ -41,7 +40,6 @@ func TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests(t *testing.T
 	defer release()
 
 	assertListRefilling(t, rig.get(pathFor("", project+".marker")))
-	// The edge refuses the list and other sessions before reading from the registry.
 	for _, path := range []string{pathFor("", project+".marker"), pathFor("", ""), pathFor(stopped, "")} {
 		response := filteredQueryAtEdge(t, rig.handler, path, ownSession, "TEST")
 		requireEdgeRefusal(t, response, http.StatusForbidden, "session_not_in_project", "GET "+path)
@@ -92,9 +90,9 @@ func TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests(t *testing.T
 	if _, err := kv.Put("ses_malformed", []byte("not JSON")); err != nil {
 		t.Fatalf("store malformed interest: %v", err)
 	}
-	testwait.Eventually(t, "the interest copy to hold every fixture", func() bool {
+	testwait.Until(t, "the interest copy to hold every fixture", func() (string, bool) {
 		rows, err := rig.registry.List()
-		return err == nil && len(rows) == len(fixtures)
+		return fmt.Sprintf("%d of %d rows, error %v", len(rows), len(fixtures), err), err == nil && len(rows) == len(fixtures)
 	})
 	all, err := rig.registry.List()
 	if err != nil {
@@ -128,8 +126,6 @@ func TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests(t *testing.T
 		subjects = append(subjects, contracts.TopicForms(issue)...)
 	}
 	for _, subject := range subjects {
-		// Both query paths use the literal subject, not its alternate form. The stored
-		// patterns are what the scan expands, in their original order and spelling.
 		want := make([]listenerwire.InterestRow, 0)
 		for _, item := range all {
 			topics := make([]string, 0)

@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// swapText is a pgx query rewriter that replaces the statement's text with its own.
 type swapText string
 
 var _ pgx.QueryRewriter = swapText("")
@@ -18,16 +17,12 @@ func (s swapText) RewriteQuery(context.Context, *pgx.Conn, string, []any) (strin
 	return string(s), nil, nil
 }
 
-// A constructor checks its arguments and keeps them: a change the caller makes to the slice it
-// passed, after the call, reaches no statement. Each case reads the server's answer, since the
-// tracer records a statement's text before pgx runs a rewriter.
 func TestAStatementKeepsTheArgumentsItsConstructorChecked(t *testing.T) {
 	t.Parallel()
 	ctx := Track(context.Background(), ClassAPI)
 	pool, _ := tracedPool(t, "legion_pg_statement_args")
 	heldLocks := Observe("select count(*) from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()")
 
-	// Control: each constructor refuses the rewriter when it is given as an argument.
 	if err := Lock(KeyIntakeGiveUpNotice, swapText("x")).err; !errors.Is(err, ErrLockArgument) {
 		t.Fatalf("Lock with the rewriter as its argument = %v, want ErrLockArgument", err)
 	}
@@ -126,8 +121,6 @@ func TestAStatementKeepsTheArgumentsItsConstructorChecked(t *testing.T) {
 	})
 }
 
-// Every constructor keeps its own copy of the arguments it checked: a change the caller makes to
-// the slice it passed, after the call, is not in the statement.
 func TestEveryConstructorKeepsACopyOfItsArguments(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -149,5 +142,11 @@ func TestEveryConstructorKeepsACopyOfItsArguments(t *testing.T) {
 		if len(s.args) == 0 || s.args[0] != "before" {
 			t.Errorf("%s sends %v after the caller changed its slice, want its first argument \"before\"", c.name, s.args)
 		}
+	}
+	keys := []string{"before"}
+	engineKeys := LockEngineKeys(keys)
+	keys[0] = "after"
+	if sent, _ := engineKeys.args[0].([]string); engineKeys.err != nil || len(sent) != 1 || sent[0] != "before" {
+		t.Errorf("LockEngineKeys sends %v (%v) after the caller changed its keys, want [before]", engineKeys.args, engineKeys.err)
 	}
 }

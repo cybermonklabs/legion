@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // TestRunSeedsATinyScaleUnderEachProfile holds the command to exiting 0 at minScale under each
@@ -52,9 +53,11 @@ func TestRunSeedsATinyScaleUnderEachProfile(t *testing.T) {
 // readings that group, issues per project the first, have no line with a value.
 func TestReportDistributionsReadsEveryFigureOfAnEmptyDatabase(t *testing.T) {
 	t.Parallel()
-	// The readings only select, so every profile reads the one database; its cleanup is the
-	// parent's, which runs once the parallel subtests end.
 	database := storetest.Open(t)
+	form, err := versions.ReadForm(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatalf("read the version form of the database: %v", err)
+	}
 	for _, profile := range []struct {
 		name  string
 		sizes sizes
@@ -65,7 +68,7 @@ func TestReportDistributionsReadsEveryFigureOfAnEmptyDatabase(t *testing.T) {
 		t.Run(profile.name, func(t *testing.T) {
 			t.Parallel()
 			var out bytes.Buffer
-			r := seedRun{database: database, sizes: profile.sizes, out: &out}
+			r := seedRun{database: database, sizes: profile.sizes, out: &out, form: form}
 			if err := r.reportDistributions(t.Context()); err != nil {
 				t.Fatalf("reportDistributions on an empty database: %v", err)
 			}

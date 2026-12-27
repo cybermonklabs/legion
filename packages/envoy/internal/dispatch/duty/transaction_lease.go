@@ -7,17 +7,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// takeTransactionLease tries for a lease for the rest of the transaction it runs in, without
-// queueing behind its holder: takeLease's transaction-scoped form, under the same two keys, so a
-// lease taken here and a lease of the same name taken for a pass (Exclusive) exclude each other,
-// and LeaseHeld reads either.
 const takeTransactionLease = `select pg_try_advisory_xact_lock($1, hashtext($2))`
 
 // TryTransactionLease takes the lease named name for the rest of tx's transaction, and reports
 // whether it took it. False is another session holding it, for a transaction of its own or for a
 // pass, and it comes at once rather than once the holder lets go. The lease goes with the
 // transaction's commit or rollback, or with its session if that ends first, so it takes no
-// connection of the lease pool and nothing has to give it back.
+// connection of the lease pool and nothing has to give it back. It is the lease of its name that a
+// pass takes for the session (Exclusive), so the two exclude each other and LeaseHeld reads either.
 //
 // It takes a pgx.Tx, not the LeaseReader LeaseHeld takes, because the lease lasts only as long as
 // the transaction it is taken in: on a pool or a bare connection the statement is a transaction of

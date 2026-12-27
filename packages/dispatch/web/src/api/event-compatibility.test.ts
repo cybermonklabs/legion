@@ -34,17 +34,13 @@ import { refreshQueries } from "./query-refresh";
 
 const DOCUMENT = "11111111-1111-4111-8111-111111111111";
 const OTHER_DOCUMENT = "22222222-2222-4222-8222-222222222222";
-/** CORE-1's spec: a document the cache lists for the issue. */
 const SPEC = "33333333-3333-4333-8333-333333333333";
 
-/** A cached read: its key and the answer Dispatch gives it. */
 interface Cached {
   readonly key: QueryKey;
   readonly data: unknown;
 }
 
-/** Caches `entries`, refreshes for an unknown event of `raw`, and answers the keys it reached, in
- *  the order `entries` lists them. */
 function refreshedBy(raw: unknown, entries: readonly Cached[]): QueryKey[] {
   const client = new QueryClient();
   try {
@@ -56,11 +52,6 @@ function refreshedBy(raw: unknown, entries: readonly Cached[]): QueryKey[] {
   }
 }
 
-// Reads whose owner is in their answer, as Dispatch answers them. An issue's ask or comment names
-// its issue and no owning document (`asks_one_owner` and `comments_one_owner` in the server's
-// store/migrations/0009_project_artifacts.up.sql): its anchor, its block's document or the
-// documents it asks approval of tie it to one. A question map answers the document its source's
-// text belongs to (`referenceQuestions` in the server's api/references.go).
 const ON_CORE_1 = { issue_key: "CORE-1", artifact_id: null, anchor: null };
 const CONTENT: readonly Cached[] = [
   { key: ["issue-summary", "CORE-1"], data: { key: "CORE-1", documents: [{ id: SPEC }] } },
@@ -99,7 +90,6 @@ const CONTENT: readonly Cached[] = [
       },
     },
   },
-  // A project document's own ask: the one row whose `artifact_id` is set.
   {
     key: ["ask", "on-document"],
     data: { ask: { issue_key: null, artifact_id: DOCUMENT, anchor: null } },
@@ -171,7 +161,6 @@ const DOCUMENT_READS: QueryKey[] = [
   ["references", "questions", "artifact", DOCUMENT],
   ["references", "questions", "comment", "c-2"],
 ];
-// The issue's own keyed reads, and the content in the document, as for the document alone.
 const ISSUE_AND_DOCUMENT_READS: QueryKey[] = [
   ["issue-summary", "CORE-1"],
   ["issue-messages", "CORE-1"],
@@ -217,9 +206,6 @@ for (const [name, raw, expected] of [
   });
 }
 
-// An issue's documents are not in a question map's key or answer: the map answers its document's
-// id, which an issue-only event matches against the documents the cache lists for the issue. A map
-// of a document no cached read lists stays as it is until Reload.
 const NOTES = "44444444-4444-4444-8444-444444444444";
 const questionMap = (id: string) => ({
   key: ["references", "questions", "artifact", id],
@@ -228,8 +214,6 @@ const questionMap = (id: string) => ({
 const SPEC_MAP = questionMap(SPEC);
 const OTHER_MAP = questionMap(OTHER_DOCUMENT);
 const NOTES_MAP = questionMap(NOTES);
-// The issue's spec and a document of no role: its details name the spec as their primary
-// document too, which a list of the role ids alone would read.
 const ISSUE_DOCUMENTS = [{ id: SPEC }, { id: NOTES }];
 for (const [lister, listing] of [
   ["its summary", { key: ["issue-summary", "CORE-1"], data: { documents: ISSUE_DOCUMENTS } }],
@@ -250,9 +234,6 @@ test("unknown issue event leaves the question map of a document no cached read l
   expect(refreshedBy({ issue_key: "CORE-1" }, [SPEC_MAP, OTHER_MAP])).toEqual([]);
 });
 
-// Every reader the web app keys by an issue, a document or a project: from its query builder
-// where one exists, else as its component keys it. A live reader (`meta.live`) is its socket's and
-// is left out: a refresh passes it by.
 const issueReaders = (key: string): QueryKey[] => [
   issueQuery(key).queryKey,
   issueCoverageQuery(key).queryKey,
@@ -275,7 +256,6 @@ const issueReaders = (key: string): QueryKey[] => [
   ["decisions", key],
   myRepliesOwnerQuery({ issue: key }).queryKey,
   [...myRepliesKey, "dashboard", key],
-  // The names of the references a page holds, one of them under the issue.
   referenceTargetsQuery([`dispatch://${key}/comment/c-1`, "dispatch://OPS-1"]).queryKey,
 ];
 const documentReaders = (id: string): QueryKey[] => [
@@ -288,7 +268,6 @@ const documentReaders = (id: string): QueryKey[] => [
   ["artifact-reviews", id],
   ["references", "questions", "artifact", id],
   myRepliesOwnerQuery({ artifact: id }).queryKey,
-  // A decisions document's comments, read through its issue's route (`useWaitingItems.ts`).
   ["comments", "CORE-9", { artifact: id }],
 ];
 const projectReaders = (project: string): QueryKey[] => [
@@ -299,8 +278,6 @@ const projectReaders = (project: string): QueryKey[] => [
   projectArchitectureSourcesQuery(project).queryKey,
   legionDaemonQuery(project).queryKey,
 ];
-// Keyed by their project, but each reads issues or documents in it, which a project id alone does
-// not name: a document summary, the related-items search, a board's missing parents, a board.
 const projectWideReaders = (project: string): QueryKey[] => [
   documentSummaryQuery(project, "a").queryKey,
   ["related", project, "A title"],
@@ -341,9 +318,6 @@ for (const [owner, raw, own, others] of [
   });
 }
 
-// Keys and ids Dispatch never writes - a project of one letter or of eleven, an issue numbered 0, a
-// document id in upper case - name no scope: contracts' grammar and the stored id's spelling
-// decide, not a looser copy of them.
 for (const raw of [
   { issue_key: "CORE-0" },
   { issue_key: "C-1" },

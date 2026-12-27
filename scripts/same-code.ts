@@ -1,15 +1,4 @@
 #!/usr/bin/env bun
-// Usage: bun scripts/same-code.ts <from-revision> <to-revision>
-//
-// Prints `same` when every file that differs between the two revisions keeps its mode and holds
-// the same code once comments are taken out, and otherwise the first difference: the file, and on
-// each side the line number and text of the first token that differs. Exit 0 for same, 1 for a
-// difference. A comment a tool reads is code: Go's //go:, //line, //export, //extern, // +build and
-// //nolint, cgo's preamble, TypeScript's @ts- and triple-slash directives and lint suppressions,
-// Gazelle's # keep and # gazelle:, # shellcheck, Python's # noqa, # flake8: noqa, # ruff: noqa,
-// # type: ignore, # pyright: comments and coding declaration, and a shebang. So is
-// text that only looks like a comment inside a heredoc or a string. A port's comments commit is
-// checked with it: that commit may delete comments and nothing else.
 
 import ts from "typescript";
 
@@ -54,8 +43,6 @@ const goOperators = [
   "&^",
 ];
 
-// A newline ends a Go statement after an identifier, a literal, one of these operators, or the
-// keywords break, continue, fallthrough and return; after the other keywords it does not.
 const goEndsStatement = /^(?:[\p{L}_][\p{L}\p{N}_]*|\.?[0-9].*|["'`].*|\+\+|--|\)|\]|\})$/u;
 const goKeywordsThatDoNot: Record<string, true> = {
   case: true,
@@ -81,20 +68,12 @@ const goKeywordsThatDoNot: Record<string, true> = {
   var: true,
 };
 
-// A // comment the Go toolchain or its linters read: a //go: or //line directive, cgo's //export
-// and //extern, an old // +build constraint, and golangci-lint's //nolint.
 const goDirective = /^\/\/(?:go:|line |export |extern |nolint\b|\s*\+build\s)/;
 
-// Go's tokens, comments left out, with the semicolons Go inserts at a newline (and at a comment
-// that holds one) written as tokens, so that a comment that ended a statement still ends it. A
-// directive comment is a token, and so is the cgo preamble: the comments right above
-// `import "C"`, which cgo compiles as C.
 function goTokens(text: string): Token[] {
   const tokens: Token[] = [];
   let line = 1;
   let i = 0;
-  // group is the comments since the last token or blank line; preamble is the group that stood
-  // right above the last `import`.
   let group: Token[] = [];
   let preamble: Token[] = [];
   let blank = true;
@@ -177,14 +156,9 @@ function scriptKind(path: string): ts.ScriptKind | undefined {
   return undefined;
 }
 
-// A comment a script's tools read: TypeScript's @ts- pragmas and triple-slash directives, a JSX
-// pragma, and the linters' and formatter's suppressions.
 const scriptDirective =
   /^(?:\/\/\/?|\/\*+)\s*(?:@ts-|@jsx|<reference\s|<amd-|eslint|biome-ignore|prettier-ignore)/;
 
-// The leaf tokens of the parsed file, so a comment marker inside a string, a template or a
-// regular expression stays code. A JSX comment, `{/* ... */}`, is an empty JSX expression and is
-// left out with the comment it held. The shebang and each directive comment are tokens.
 function scriptTokens(path: string, text: string, kind: ts.ScriptKind): Token[] {
   const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, kind);
   const tokens: Token[] = [];
@@ -225,36 +199,23 @@ function scriptTokens(path: string, text: string, kind: ts.ScriptKind): Token[] 
 
 const hashCommented =
   /(?:\.(?:sh|bash|bazel|bzl|ya?ml|pyi?|toml)|(?:^|\/)(?:BUILD|Dockerfile|WORKSPACE|MODULE)[^/]*)$/;
-// The languages whose """ and ''' strings run over lines, and those that write heredocs.
 const tripleQuoted = /(?:\.(?:bazel|bzl|pyi?|toml)|(?:^|\/)(?:BUILD|WORKSPACE|MODULE)[^/]*)$/;
 const withHeredocs = /(?:\.(?:sh|bash)|(?:^|\/)Dockerfile[^/]*)$/;
 const yaml = /\.ya?ml$/;
 
-// A heredoc's opening, `<<WORD`, `<<-WORD` or a quoted word; not a here-string, `<<<`.
 const heredocStart = /(?<!<)<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/;
-// A YAML key or list item whose value is a block scalar, `|` or `>` with its indicators.
 const blockScalar = /(?:^|:|-)\s*[|>][0-9+-]*$/;
 
-// The state a file's lines carry into the next: a heredoc's closing word, the quote a """ or '''
-// string closes with, and the indent a YAML block scalar's lines are deeper than.
 interface LineState {
   heredoc?: { word: string; tabs: boolean };
   triple?: string;
   block?: number;
 }
 
-// The # comments a tool reads, by the files it reads them in: Gazelle's `# keep` (alone, or
-// `# keep: <reason>`) and `# gazelle:` directives in a BUILD or .bazel file, ShellCheck's
-// `# shellcheck` directive in a shell script, and in a Python file or stub the linters' `# noqa`,
-// `# flake8: noqa` and `# ruff: noqa`, the type checkers' `# type: ignore`, and Pyright's
-// `# pyright:` comments, `ignore` and a setting such as `strict` alike, each matched in any case.
-// A Python directive is read after another comment on its line too, `# why  # noqa: F401`, as
-// flake8 and Pyright read it. A comment that merely starts with the word keep is prose.
 const gazelleDirective = /^#\s*(?:keep\s*$|keep:\s|gazelle:)/;
 const shellcheckDirective = /^#\s*shellcheck\s/;
 const pythonDirective =
   /#\s*(?:noqa\b|(?:flake8[:=]|ruff:)\s*noqa\b|type:\s*ignore\b|pyright:\s*\w)/i;
-// A Python file and a Python stub, which the same tools read.
 const python = /\.pyi?$/;
 
 function hashDirectiveOf(path: string): RegExp | null {
@@ -264,13 +225,8 @@ function hashDirectiveOf(path: string): RegExp | null {
   return null;
 }
 
-// Python's encoding declaration, which it reads on a file's first or second line (PEP 263).
 const codingCookie = /^[ \t\f]*#.*?coding[:=][ \t]*[-\w.]+/;
 
-// A line's code with a # comment taken off: a # that starts a word, outside quotes, unless the
-// comment is a directive a tool reads in this file (directive, hashDirectiveOf). A """ or '''
-// string that opens and does not close on the line leaves the rest of the line, and the state,
-// in it.
 function withoutHashComment(
   line: string,
   state: LineState,
@@ -299,12 +255,6 @@ function withoutHashComment(
   return line;
 }
 
-// The file's lines as tokens. A file of a language that writes # comments has each comment taken
-// off, trailing blanks cut, and blank lines left out; what only looks like a comment stays: a
-// shebang, a directive a tool reads (hashDirective), Python's coding declaration on a file's first
-// two lines, and every line of a heredoc, of a """ or ''' string and of a YAML block scalar, which
-// are kept whole, blank ones included. A file of a language this script reads no comments of
-// keeps every line whole, so a trailing space a Markdown hard break holds is code too.
 function lineTokens(path: string, text: string): Token[] {
   const strip = hashCommented.test(path);
   const triple = tripleQuoted.test(path);
@@ -364,8 +314,6 @@ function tokensOf(path: string, text: string): Token[] {
   return kind === undefined ? lineTokens(path, text) : scriptTokens(path, text, kind);
 }
 
-/** The first difference of the code of `from` and `to`, two versions of the file `path`, or null
- *  where only their comments differ. */
 export function firstDifference(path: string, from: string, to: string): Difference | null {
   const a = tokensOf(path, from);
   const b = tokensOf(path, to);
@@ -408,8 +356,6 @@ function main(argv: string[]): number {
     return 2;
   }
   const [from, to] = argv;
-  // --raw names each changed file with its mode on each side, so a change of mode alone, which
-  // makes a script runnable or not, is a difference too.
   const changed = git("diff", "--raw", "--no-renames", "-z", from, to);
   if (!changed.ok) {
     console.error(`same-code: git diff ${from} ${to} failed`);
@@ -429,8 +375,6 @@ function main(argv: string[]): number {
       console.log(`${path} changes mode from ${fromMode} to ${toMode} between ${from} and ${to}`);
       return 1;
     }
-    // A file that is not UTF-8 text is compared byte for byte: decoding it would turn each
-    // invalid byte into the same replacement character.
     if (
       (!isUTF8(before.bytes) || !isUTF8(after.bytes)) &&
       !Buffer.from(before.bytes).equals(after.bytes)

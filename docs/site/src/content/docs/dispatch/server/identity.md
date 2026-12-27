@@ -68,16 +68,17 @@ title: Identity
   the person's request answers `401 NO_IDENTITY`, and their next sign-in replaces the value.
 
 - A refresh token stored in plain text (by the release before sealing, or by a task of it still serving during a roll or after a rollback) can be redeemed by anyone holding a copy of the row and the app client's secret until it expires, and forgetting it does not end it, so Dispatch retires it:
-  at every boot, after migrations, it revokes each plain-text token at the pool's revocation endpoint (the `revocation_endpoint` the issuer's discovery document names) as the app client, then clears it and its confirmation while the row still holds that value.
+  once the registry admits the process (step-on: once its readiness gate opens), the leased one-shot job `retire-plain-refresh-tokens` (`cmd/dispatch/boot_repairs.go`) revokes each plain-text token at the pool's revocation endpoint (the `revocation_endpoint` the issuer's discovery document names) as the app client, then clears it and its confirmation while the row still holds that value.
   A sign-in that replaces a plain-text token retires it the same way first.
   A sealed value is never sent to the pool, and a redirect from the revocation endpoint is a failure, never followed.
-  A token the boot cannot revoke, the issuer's discovery document not yet read included, stays in its row for the next boot and logs `msg="dispatch: the sign-in pool did not revoke a refresh token stored in plain text"` at ERROR with the email and the error (the pool's HTTP status, when it answered), never the token.
+  A token the job cannot revoke, the issuer's discovery document not yet read included, stays in its row for a later attempt and logs `msg="dispatch: the sign-in pool did not revoke a refresh token stored in plain text"` at ERROR with the email and the error (the pool's HTTP status, when it answered), never the token.
   A sign-in that cannot revoke the token it replaces goes on, since the person just signed in at the pool, and logs `msg="dispatch: a sign-in replaced a refresh token the pool did not revoke; sign this person out at the pool"` at ERROR with the email and the error:
-  no later boot will see that token, so signing the person out at the pool is the only way to end it.
-  The boot's retirement stops after 30 seconds, failing each token it has not revoked, and the start goes on;
-  it logs `msg="dispatch: retired the refresh tokens stored in plain text" retired=<n> failed=<n>`.
+  no later retirement will see that token, so signing the person out at the pool is the only way to end it.
+  Each attempt stops after 30 s, failing each token it has not revoked; startup never waits for it.
+  The job retries with backoff until an attempt has no database error and no failed token, or, with `DISPATCH_SIGNIN_ISSUER` unset, no database error.
+  An attempt logs `msg="dispatch: retired the refresh tokens stored in plain text" retired=<n> failed=<n>`, or the error at ERROR.
 
-  A database backup therefore holds no refresh token the pool would accept only once a boot of this release has retired every plain-text token, and then only for the tokens still in `people` when it ran:
+  A database backup therefore holds no refresh token the pool would accept only once this release's retirement has revoked every plain-text token, and then only for the tokens still in `people` when it ran:
   those stop working when the pool revokes them.
   A plain-text token that the release of [migration `0068`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/0068_people.up.sql) removed without revoking (a sign-in that replaced it, or a logout that cleared it) stays valid at the pool until it expires, in any backup that holds it.
 
@@ -118,6 +119,7 @@ title: Identity
   Only an assertion IAP signed counts as expired: one past its `exp` whose ES256 signature IAP's key set verifies, for this audience, with an `exp` and an `iat` that hold, and whose person the rule admits (`oidc.IAPExpiredError`, `identity.ErrCredentialExpired`).
   An expired assertion that is wrong in any other way (a signature IAP's keys do not verify, another key id, RS256, an account the rule refuses, no `iat`) is refused for that, with its WARN line, as a fresh one is: the verifier checks the algorithm, signature, issuer and audience first, with go-oidc's own expiry check off, and reads `exp`, `iat` and `nbf` itself only from a payload that passed them.
   A key set that cannot be read reaches no verdict, and the request is `503 SIGNIN_UNAVAILABLE`.
+  A key-set read that fails because the request ended, by its client's close or its own deadline, is the exception: the verifier reports it as `oidc.ErrCancelled`, not as an issuer it cannot reach, so the request is `401 NO_IDENTITY`, with the `IAP assertion refused` WARN line, not `503`.
   An unsafe request that carries an assertion is held to the origin of the address its `Host` names as one with a session cookie is (`enforceCookieOrigin`, `403 ORIGIN_REFUSED`), since a browser sends IAP's cookie with another site's request and IAP adds an assertion to it.
   Dispatch runs no sign-in of its own, so `/auth/start` answers `503 SIGNIN_UNCONFIGURED`, and `POST /auth/logout` signs nobody out of IAP: the next request carries IAP's next assertion.
 

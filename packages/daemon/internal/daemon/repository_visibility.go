@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -74,7 +76,6 @@ func (v *projectVisibility) read(ctx context.Context, repo ghrepo.Repository) (s
 		v.mu.Unlock()
 
 		at := v.now()
-		// A pod can stop waiting before GitHub answers; the result still serves other pods.
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), programbound.Of(&visibilityFetchBound))
 		visibility, err := v.fetch(fetchCtx, repo)
 		cancel()
@@ -95,7 +96,8 @@ func (v *projectVisibility) fetch(ctx context.Context, repo ghrepo.Repository) (
 	if v.tokens == nil {
 		return "", fmt.Errorf("GitHub credentials are unavailable")
 	}
-	lease, err := v.tokens.ReadToken(ctx, appauth.Implement, repo.Owner(), []string{repo.Name()})
+	ctx = githubrate.WithCaller(ctx, callerProjectVisibility)
+	lease, err := v.tokens.ReadToken(ctx, appauth.Implement, repo.Owner())
 	if err != nil {
 		return "", err
 	}

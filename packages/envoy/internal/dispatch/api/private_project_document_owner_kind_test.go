@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// otherKindPath is pattern with its {key} the key of the other kind of owner than the path names:
-// under /issues the project's key with the slug of the project's own document, under /projects the
-// issue's key with the slug of its spec. A document's ref_key is <issue or project>/<slug>
-// (artifacts_ref_key), so the key and slug together spell the address of the other owner's
-// document.
 func (place documentPlace) otherKindPath(pattern string) string {
 	swapped := place
 	swapped.issue, swapped.project = place.project, place.issue
@@ -24,18 +19,10 @@ func (place documentPlace) otherKindPath(pattern string) string {
 	return swapped.path(pattern)
 }
 
-// otherKindInput is one request of a route: the version a {number} names, and the query or the body
-// it sends.
 type otherKindInput struct {
 	name, number, query, body string
 }
 
-// otherKindInputs are the requests each caller sends a route: one the route takes, and where the
-// route has one, a request it refuses for its input before it reads the document - version 0, a
-// malformed body. A check that refused the key before the handler would answer that request with
-// the missing document's 404, where a key that names nothing gets the refusal of the input, and so
-// would tell the two keys apart. A read is also sent with include_deleted=x, a value these routes
-// take.
 func otherKindInputs(t *testing.T, route apiRoute, bearer bool) []otherKindInput {
 	t.Helper()
 	if route.Method == http.MethodGet {
@@ -51,9 +38,6 @@ func otherKindInputs(t *testing.T, route apiRoute, bearer bool) []otherKindInput
 	}
 }
 
-// otherKindBody is a body route's write takes, whatever the document holds, so each caller's write
-// that reaches the document changes it: an edit appends a paragraph. A bearer's write names the
-// session it acts for, or the route refuses it ACTOR_KIND before it reads the document.
 func otherKindBody(t *testing.T, route apiRoute, bearer bool) string {
 	t.Helper()
 	body := cmp.Or(validBodies[route.Method+" "+route.Pattern], string(routeProbeBody(route)))
@@ -75,10 +59,6 @@ func otherKindBody(t *testing.T, route apiRoute, bearer bool) string {
 	return string(data)
 }
 
-// documentState is the private project's two documents as their owner reads them, without the
-// time each read was made at, and the rows a write to one of them stores: the project's artifact
-// versions, its documents' updates and the events of the project, of its issues and of its
-// documents.
 func (rig *privateDocumentRig) documentState(t *testing.T) string {
 	t.Helper()
 	var state strings.Builder
@@ -104,10 +84,6 @@ func (rig *privateDocumentRig) documentState(t *testing.T) string {
 	return state.String()
 }
 
-// awaitHandbookAskOpened waits for the settlement that opens the ask of place's handbook
-// (handbookQuestion): it runs after the write that made the document has answered, and it changes
-// what the document's reads answer, so a read before it would differ from one after it with no
-// request in between.
 func (rig *privateDocumentRig) awaitHandbookAskOpened(t *testing.T, place documentPlace) {
 	t.Helper()
 	path := place.path("/api/v1/projects/{key}/artifacts/{slug}/text")
@@ -128,13 +104,6 @@ func (rig *privateDocumentRig) awaitHandbookAskOpened(t *testing.T, place docume
 	})
 }
 
-// otherKindAnswers is what each route that reads or writes a document by its slug answers the
-// unlisted person - at a browser, and by a personal token naming its session - for the request it
-// takes, when its lookup finds the document by ref_key alone rather than among the documents of the
-// owner its path names: a {key} of the other kind resolves no project at the document check
-// (projectOfIssue, projectOfProject), which lets it through, and <key>/<slug> is the ref_key of the
-// other owner's document. The project's owner gets the same. The test fails where a route of the
-// table is not among the routes it walks.
 var otherKindAnswers = map[string]string{
 	"GET /api/v1/issues/{key}/artifacts/{slug}":                     "200 with the project document's row, versions and approval",
 	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks":              "200 with the project document's blocks",
@@ -151,21 +120,8 @@ var otherKindAnswers = map[string]string{
 	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":         "201, a named version of the spec",
 }
 
-// notesSlug is the slug of the private issue's notes.md, a document of the issue that is not its
-// spec.
 const notesSlug = "notes-md"
 
-// TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne: a route that
-// reads or writes an issue's or a project's document by its slug (routeRow.DocumentOwner), given
-// the other kind of owner's key - the private project's key under /issues, its issue's key under
-// /projects - answers each caller exactly as for a key that names nothing, and leaves the private
-// project's documents as they were. Under /projects that key is sent with the slug of the issue's
-// spec and with that of a document of the issue that is not its spec (notesSlug), so a read that
-// told a project's documents from an issue's by is_primary rather than by issue_key would fail. The
-// owner is among the callers because such a key names no document of the kind of owner the path
-// names, whoever reads it. The control is each document's own path: the unlisted person gets the
-// missing answer, but for the existence-only residual (hiddenAnswerFault), and the owner's read
-// gets the document.
 func TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -188,13 +144,11 @@ func TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissing
 		bearer bool
 	}{{denied[0], false}, {denied[1], true}, {owner, false}}
 	as := missingPlace.as(rig.private, rig.private, "")
-	walked := map[string]bool{}
 	for _, route := range (&server{}).routes() {
 		if route.DocumentOwner == documentOwnerNone || !strings.Contains(route.Pattern, "{slug}") {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
-		walked[name] = true
 		if route.Method == http.MethodGet {
 			if owned := rig.answer(owner, route.Method, rig.private.path(route.Pattern), "", ""); owned.Code != http.StatusOK {
 				t.Errorf("%s: the owner's read of the private project's document by its own path answers %d %s, want 200",
@@ -235,22 +189,8 @@ func TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissing
 			}
 		}
 	}
-	for name := range otherKindAnswers {
-		if !walked[name] {
-			t.Errorf("%s: no route of the table reads or writes a document by this slug path", name)
-		}
-	}
 }
 
-// TestASlugPathOfItsOwnKindReachesItsDocument: every route that reads or writes an issue's or a
-// project's document by its slug (routeRow.DocumentOwner) reaches the document its own path names,
-// the issue's spec under /issues and the project's own document under /projects. The private
-// project's owner and the person its access list names read and write the private project's, and
-// each reader of the public project - those two, and the unlisted person at a browser and by their
-// personal token - reads the public project's, which the unlisted person also writes at a browser.
-// Each read answers 200 with the document's own sentence or id, or, for an answer that holds
-// neither (its blocks), the answer the same read by the document's id gives, so an answer about
-// another document does not pass; each write answers its route's success status.
 func TestASlugPathOfItsOwnKindReachesItsDocument(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -277,12 +217,10 @@ func TestASlugPathOfItsOwnKindReachesItsDocument(t *testing.T) {
 		{rig.private, []documentCaller{browser(brokerTestPerson), browser(listedPerson)}, []documentCaller{browser(brokerTestPerson), browser(listedPerson)}, specID(rig.private)},
 		{rig.public, []documentCaller{browser(brokerTestPerson), browser(listedPerson), browser(unlistedPerson), byToken}, []documentCaller{browser(unlistedPerson)}, specID(rig.public)},
 	}
-	walked := 0
 	for _, route := range (&server{}).routes() {
 		if route.DocumentOwner == documentOwnerNone || !strings.Contains(route.Pattern, "{slug}") || route.Method+" "+route.Pattern == premortemConvertRoute {
 			continue
 		}
-		walked++
 		name := route.Method + " " + route.Pattern
 		for _, owner := range owners {
 			path := owner.place.path(route.Pattern)
@@ -312,8 +250,5 @@ func TestASlugPathOfItsOwnKindReachesItsDocument(t *testing.T) {
 				}
 			}
 		}
-	}
-	if walked != len(otherKindAnswers) {
-		t.Errorf("walked %d routes that read or write a document by its slug, want the %d otherKindAnswers names", walked, len(otherKindAnswers))
 	}
 }

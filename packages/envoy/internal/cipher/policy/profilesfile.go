@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
@@ -72,10 +73,11 @@ func generationOf(raw json.RawMessage) (int64, error) {
 //     be a rule its author believes is in force, and an object that ends at a stray bracket is one
 //     its author meant to go on;
 //   - a file with no profiles list, or a null one: a file of no profiles says so, {"profiles": []};
-//   - a profile's proxy key that is neither a kind's name nor an object (proxyField), and a github
-//     block's repositories that are neither a list nor the string RepositoriesProject
-//     (repositoriesField), naming the form it is and the forms it takes;
+//   - a profile's proxy key that is neither a kind's name nor an object (proxyField);
 //   - a generation that is not an integer literal from 0 through 9223372036854775807 (generationOf).
+//
+// It also records, for each profile, the name of each member the file writes for it, whatever its
+// value (writtenMembers), since a login alias is refused for a policy field it writes as null.
 func decodeProfiles(data []byte) (*profilesFile, error) {
 	dec := jsontext.NewDecoder(bytes.NewReader(data), json.DefaultOptionsV1())
 	var file *profilesFile
@@ -104,18 +106,40 @@ func decodeProfiles(data []byte) (*profilesFile, error) {
 	if file == nil {
 		return nil, errors.New("the file is null: it holds no JSON object")
 	}
-	// The decoder stops at the end of the object, before the white space after it, so whatever
-	// follows that white space is a second value, a stray bracket or a word alike.
 	if rest := bytes.TrimLeft(data[dec.InputOffset():], " \t\r\n"); len(rest) > 0 {
 		return nil, fmt.Errorf("the file goes on after its one JSON object, at %s", position(data, int64(len(data)-len(rest))))
 	}
 	if file.Profiles == nil {
 		return nil, errors.New(`"profiles" is missing or null: the file is one JSON object {"profiles": [...]}, and a file of no profiles is {"profiles": []}`)
 	}
+	if err := writtenMembers(data, *file.Profiles); err != nil {
+		return nil, err
+	}
 	if file.generation, err = generationOf(file.Generation); err != nil {
 		return nil, err
 	}
 	return file, nil
+}
+
+// writtenMembers sets each profile's written (profileEntry.written) to the names of the members
+// data writes for it, as written. It reads data a second time, under the options of the first
+// read (decodeProfiles), into one map of raw values for each profile: the first read leaves a
+// member written null as no value of its field, and the map still holds its name. The first read
+// has already refused every fault of data, so this read meets none.
+func writtenMembers(data []byte, profiles []profileEntry) error {
+	var file struct {
+		Profiles []map[string]jsontext.Value `json:"profiles"`
+	}
+	if err := jsonv2.Unmarshal(data, &file, json.DefaultOptionsV1()); err != nil {
+		return fmt.Errorf("not one JSON object: %w", err)
+	}
+	if len(file.Profiles) != len(profiles) {
+		return fmt.Errorf("the profiles list read as %d profiles, and then as %d", len(profiles), len(file.Profiles))
+	}
+	for i, members := range file.Profiles {
+		profiles[i].written = slices.Sorted(maps.Keys(members))
+	}
+	return nil
 }
 
 // proxyField is a profile's proxy key as the file writes it, which takes one of two forms: a
@@ -132,8 +156,8 @@ type proxyField struct {
 	block *proxyEntry
 }
 
-// formError is why a key's value is none of the forms the key takes (proxyField,
-// repositoriesField). decodeProfiles names the key and the byte it starts at beside it.
+// formError is why a key's value is none of the forms the key takes (proxyField).
+// decodeProfiles names the key and the byte it starts at beside it.
 type formError struct{ why string }
 
 func (e *formError) Error() string { return e.why }
@@ -168,52 +192,6 @@ func (f *proxyField) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 		}
 		return &formError{why: "is a JSON " + kindWords(kind) + takes}
 	}
-}
-
-// repositoriesField is a github block's repositories as the file writes them, which take one of
-// two forms: a list of account/name repositories, or the string RepositoriesProject, which names
-// none and takes the repositories each request names (GitHubBlock.ProjectRepositories). Any other
-// string is refused by both readers of the file, naming the two forms: read as no list, it would
-// be a block of every repository the installation reaches.
-type repositoriesField struct {
-	list    []string
-	project bool
-}
-
-// UnmarshalJSONFrom reads one of repositoriesField's forms from dec. A value that is no string is
-// read as the list, as the field was read before it took a string, so a null is no list and
-// anything else but a list is refused as no []string.
-func (f *repositoriesField) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	if dec.PeekKind() != '"' {
-		return jsonv2.UnmarshalDecode(dec, &f.list)
-	}
-	var word string
-	if err := jsonv2.UnmarshalDecode(dec, &word); err != nil {
-		return err
-	}
-	if word != RepositoriesProject {
-		return &formError{why: fmt.Sprintf("is the string %q: it takes a list of account/name repositories, or the string %q", word, RepositoriesProject)}
-	}
-	f.project = true
-	return nil
-}
-
-// UnmarshalJSONFrom reads a github block as the file writes it, under the options of the file's
-// own strict read (decodeProfiles), so a member the block does not name is refused as any other
-// field is: every field as the block's own tags read it, and repositories in either of its forms
-// (repositoriesField).
-func (b *GitHubBlock) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	type plain GitHubBlock
-	var file struct {
-		*plain
-		Repositories repositoriesField `json:"repositories"`
-	}
-	file.plain = (*plain)(b)
-	if err := jsonv2.UnmarshalDecode(dec, &file); err != nil {
-		return err
-	}
-	b.Repositories, b.project = file.Repositories.list, file.Repositories.project
-	return nil
 }
 
 // position reads offset, the index from zero of the byte at fault that encoding/json/v2 reports,

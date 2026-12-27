@@ -14,14 +14,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// waitRevokes returns once no revoke goRevoke fired off is in flight: at once when none is, and
-// otherwise when the count next falls to zero, read through testwait.Receive so a revoke that never
-// returns fails t naming the wait, at testwait's margin before the test binary's deadline. Only
-// tests wait for the revokes a path fires off.
 func (s *Server) waitRevokes(t *testing.T) {
 	t.Helper()
 	s.revokesMu.Lock()
@@ -33,11 +29,6 @@ func (s *Server) waitRevokes(t *testing.T) {
 	}
 }
 
-// armedTransport passes every request to base until it is armed; from then on it holds each
-// DELETE, the revoke's request, until release is closed, and it does not watch the request's
-// context. It stands for a transport that does not end with the context the caller gave it, so a
-// test can hold a revoke in flight past the helper's stop. The real client ends such a request
-// with its context (TestAStopEndsARevokeAnUnresponsiveBrokerHolds).
 type armedTransport struct {
 	base    http.RoundTripper
 	armed   atomic.Bool
@@ -55,15 +46,6 @@ func (a *armedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return a.base.RoundTrip(r)
 }
 
-// TestServeWaitsForTheRevokesItFiredOff: a revoke goes on after the answer it belongs to
-// (TestUnregisterAnswersBeforeItsRevokeEnds), and Serve waits for it to return. A helper process
-// exits when Serve returns, so a revoke still running then is cut off mid-request; in a test
-// binary, where nothing exits, it runs on into the tests that follow and reads what they set.
-// Here the transport holds the revoke's DELETE and does not watch its context, so the revoke is
-// still in flight when the helper is stopped: Serve must not return. Once stopped, Serve's
-// goroutine is parked in awaitRevokes on the channel the revoke's return closes (its state, read
-// from the goroutine dump), so it cannot return before the transport lets the request go; a Serve
-// that returns first fails the row by name. It returns once the transport lets the request go.
 func TestServeWaitsForTheRevokesItFiredOff(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -101,12 +83,6 @@ func TestServeWaitsForTheRevokesItFiredOff(t *testing.T) {
 	testwait.Receive(t, "Serve to return once the revoke's request was let go", r.served)
 }
 
-// TestAStopEndsARevokeAnUnresponsiveBrokerHolds: the wait above cannot hang a stop. Every revoke
-// runs under Serve's context and sends its DELETE with it, so a broker that takes the request and
-// never answers holds the revoke only until that context ends: Serve returns once its own stop has
-// ended the revoke's request, with the broker still holding it. The row waits for that return
-// through the shared wait, so what fails it is a Serve that has not returned when the wait gives
-// up.
 func TestAStopEndsARevokeAnUnresponsiveBrokerHolds(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")

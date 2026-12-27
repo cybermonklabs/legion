@@ -16,12 +16,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// newIssuer is an account key standing for the one whose public key BROKER_NATS_CLICKHOUSE_ISSUER
-// names, and its public key.
 func newIssuer(t *testing.T) (nkeys.KeyPair, string) {
 	t.Helper()
 	issuer, err := nkeys.CreateAccount()
@@ -31,11 +30,6 @@ func newIssuer(t *testing.T) (nkeys.KeyPair, string) {
 	return issuer, public
 }
 
-// clickHouseJWT is a user JWT for a new user key, signed by issuer, issued at issued (no issue time
-// when zero) and expiring at expires (none when zero), with each of edits applied to its claims
-// first, and that user key's public key. jwt's Encode stamps the time of the encoding as the issue
-// time, so the payload is written again with issued's and signed again, as a holder of the
-// issuer's seed could.
 func clickHouseJWT(t *testing.T, issuer nkeys.KeyPair, issued, expires time.Time, edits ...func(*jwt.UserClaims)) (string, string) {
 	t.Helper()
 	user, err := nkeys.CreateUser()
@@ -71,11 +65,6 @@ func clickHouseJWT(t *testing.T, issuer nkeys.KeyPair, issued, expires time.Time
 	return signed + "." + base64.RawURLEncoding.EncodeToString(sig), public
 }
 
-// ClickHouse's reader presents the CONNECT user clickhouse and its user JWT as the password, and the
-// hub admits it in the account every other client sits in, $G, with exactly natsgrant.ClickHouse
-// until the JWT's expiry: the answer's user claims hold the grant's lists and no deny, and on the hub
-// the connection may ask for its durable's info, which its grant holds, and is refused a stream's
-// info, which it does not.
 func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 	t.Parallel()
 	issuer, issuerPublic := newIssuer(t)
@@ -91,14 +80,14 @@ func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 		require.Equal(t, natsgrant.ClickHouse(), decision.Grant)
 		require.Equal(t, "clickhouse/"+userPublic, decision.Name)
 		require.Equal(t, expires.Unix(), decision.Expires.Unix())
-		user, refused := admit(config.GlobalNATSAccount, req, decision, nil)
+		user, refused := admit(config.GlobalNATSAccount, req, now, decision, nil)
 		require.Nil(t, refused)
 		require.Equal(t, config.GlobalNATSAccount, user.Audience)
 		require.ElementsMatch(t, natsgrant.ClickHouse().Publish, []string(user.Pub.Allow))
 		require.ElementsMatch(t, natsgrant.ClickHouse().Subscribe, []string(user.Sub.Allow))
 		require.Empty(t, user.Pub.Deny)
 		require.Empty(t, user.Sub.Deny)
-		require.Equal(t, expires.Unix(), user.Expires)
+		require.Equal(t, now.Add(userLife).Unix(), user.Expires)
 	})
 
 	t.Run("the hub", func(t *testing.T) {
@@ -106,7 +95,7 @@ func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 		url := testnats.StartWithCallout(t, calloutKeys)
 		startService(t, url, calloutKeys, Deps{ClickHouseIssuer: issuerPublic}, Decide)
 		errs := make(chan error, 4)
-		nc, err := nats.Connect(url, nats.UserInfo(natscred.ClickHouseUser, encoded), nats.Timeout(10*time.Second), nats.NoReconnect(),
+		nc, err := nats.Connect(url, nats.UserInfo(natscred.ClickHouseUser, encoded), nats.Timeout(testwait.UntilGiveUp(t)), nats.NoReconnect(),
 			nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 				select {
 				case errs <- err:
@@ -116,24 +105,15 @@ func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 		require.NoError(t, err, "the hub refused ClickHouse's credential")
 		t.Cleanup(nc.Close)
 		require.Equal(t, config.GlobalNATSAccount, testnats.ConnAccount(t, nc), "the hub placed ClickHouse in another account")
-		// The durable's info is in the grant: the request reaches the server's JetStream.
-		_, err = nc.Request("$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications", nil, 5*time.Second)
+		_, err = nc.RequestWithContext(testnats.Context(t), "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications", nil)
 		require.NoError(t, err, "the grant refused the durable's info")
-		// A stream's info is not.
 		require.NoError(t, nc.Publish("$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", nil))
-		require.NoError(t, nc.Flush())
-		select {
-		case err := <-errs:
-			require.ErrorContains(t, err, "Permissions Violation for Publish")
-		case <-time.After(5 * time.Second):
-			t.Fatal("the hub let ClickHouse publish a stream's info, which its grant does not hold")
-		}
+		require.NoError(t, nc.FlushWithContext(testnats.Context(t)))
+		require.ErrorContains(t, testwait.Receive(t, "the hub's permissions violation for ClickHouse's publish of a stream's info, which its grant does not hold", errs),
+			"Permissions Violation for Publish")
 	})
 }
 
-// The service refuses to start when BROKER_NATS_CLICKHOUSE_ISSUER names the public key of its own
-// issuer seed, which signs every answer, naming the setting; with another key it starts, the
-// control that the refusal is the key's.
 func TestTheServiceRefusesItsOwnIssuerAsClickHouses(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -149,12 +129,6 @@ func TestTheServiceRefusesItsOwnIssuerAsClickHouses(t *testing.T) {
 	service.Close()
 }
 
-// A ClickHouse credential is refused, under its own label and with a reason that names no part of
-// it, when the JWT was signed by another issuer or for another account (issuer_account), has
-// expired or is not live yet, names no expiry or no issue time, or lives longer than 30 days, or is
-// no JWT, and every JWT is refused while no issuer is configured. A refusal of a JWT that does not
-// decode keeps the decoder's error as its cause. The first row is the control: the same request,
-// valid, is admitted, so each refusal is the row's own fault.
 func TestClickHouseCredentialRefusals(t *testing.T) {
 	t.Parallel()
 	issuer, issuerPublic := newIssuer(t)

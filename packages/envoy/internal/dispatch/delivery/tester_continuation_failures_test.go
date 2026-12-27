@@ -65,7 +65,6 @@ func TestTesterReviewFailureClassesKeepSubjectsUnread(t *testing.T) {
 			err := r.Pass(passCtx)
 			wantContinuations, wantErr := 1, true
 			if mode == "invalid cursor" {
-				// Every read of #7 meets a cursor that does not advance again, so it fails no pass.
 				wantContinuations, wantErr = 0, false
 			}
 			if (err != nil) != wantErr || continued != wantContinuations {

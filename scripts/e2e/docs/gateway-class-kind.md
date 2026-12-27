@@ -7,12 +7,12 @@
 
 ```sh
 bash scripts/e2e/gateway-class-kind.sh     # → "gateway class kind e2e: PASS in <n>s", exit 0
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=gateway-class-kind     # the same, on a GitHub-hosted runner, at the branch's head
 ```
 
 Check `c-kind-mark`: the daemon labels the pod template of its controller's pod, and of each issue pod whose issue its record resolves to P0, `legion.dev/gateway-class: high`, keeps the label in step with the record, and puts it nowhere else.
 Runs on an amd64 (x86_64) Linux host only, with `docker`, `go`, `bun`, `openssl`, `kubectl`, `curl`, `jq`, `zstd`, `diff`, `sha256sum`, `sha512sum` and a tar that supports `--zstd`;
-it installs kind and takes its node image as [`shared-clone-kind.sh`](./shared-clone-kind.md#shared-clone-kindsh) does, and its pods run the worker image of the checkout's own commit, by digest, as `shared-clone-kind.sh`'s do, so `.github/e2e-scripts.json` lists it as a hosted proof, `dispatch_only`, for that script's reason, with `head_worker_image`: before the proof starts, e2e.yaml's `head-worker-image` job waits on a `worker-image.yaml` run dispatched on the branch at that head (dispatching one when none is queued, running or succeeded), which publishes the head's image.
+It installs kind as [`shared-clone-kind.sh`](./shared-clone-kind.md#shared-clone-kindsh) does.
+Before running the proof, make the checkout's worker image available by digest.
 Its cluster is [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s, `legion-gateway-class-<pid>`, deleted on any exit with the Postgres (the CI's pinned pgvector, `max_connections=300`, a database for each driver) and the NATS servers ([`lib/nats-image.sh`](./lib/nats-image.md#libnats-imagesh)'s image, one for each driver) it starts beside it on the kind network.
 
 The driver, `TestTheGatewayClassMarkLive` (`internal/daemon/gateway_class_live_test.go`, `-tags e2e`), boots the whole daemon as `legion start` does (`run`, through the package's `startDaemonLoggingFor`), from the `controller: daemon` `legion.yaml` the daemon's own loader reads (`config.Load`; `internal/daemon/gateway_class_kind_test.go` writes it), with `runtime: kubernetes` on the cluster.
@@ -20,8 +20,7 @@ So the daemon's own Sandbox runtime makes every pod, under gVisor, and Dispatch'
 The daemon is on `dispatch_token_broker`: its own Dispatch token it trades at the driver's in-process scratch broker, whose tokens the Dispatch stand-in's whoami answers, and its `runtime.kubernetes.agent_secrets` is [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, where every pod it launches, in the `legion` namespace and in each control's, trades its exchange identity; the broker serves a `legion-worker` account in each of those namespaces (`kind_broker_pod_namespaces`).
 It watches every pod and Sandbox of its namespace from before the boot, so a pod's first watch event (`ADDED`) is the pod as Agent Sandbox made it.
 Before the boot it records one P1 root of `octocat/Hello-World`, `<project>-41`, in the store, admitted at implementing as an earlier start of the daemon leaves a root, and the Dispatch stand-in holds it in progress at P1 (`seedBootRoot`).
-A project's controller pod holds a gh directory for each owner of the repositories the project's live records name (`appauth.ControllerCredential`), and the daemon replaces that pod the first time it serves an owner the pod lacks, since no update round covers the controller's pod (`movedInPod`, `DriftGhOwner`).
-With no live record at boot the controller's first pod would hold no directory and be replaced at case 2's first issue, which the end's uid comparison would read as a changed pod.
+A project's controller pod holds a gh directory for each owner the review App is installed on (`appauth.ControllerCredential`), and the daemon replaces that pod the first time it serves an owner the pod lacks, since no update round covers the controller's pod (`movedInPod`, `DriftGhOwner`).
 The boot's listing cannot record that root: it records no issue of a repository the daemon has not read yet, and leaves that repository to the recovery after the boot (`prepareRead`).
 It measures each change's 30 seconds from the insert of its `gateway_class` row, which the record's commit makes in its own transaction, to the pod's watch event that carries the change.
 

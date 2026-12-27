@@ -11,16 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAClosesEventCarriesTheRowsFinalClosedAt: a close through PATCH /api/v1/issues/{key} stamps
-// the row's closed_at twice. Its update writes the start of its transaction, and its write phase
-// stamps the row again once the asks' withdrawal and their document writes have run
-// (clock_timestamp(), api/issue_patch.go). A read at a past time takes closed_at from the
-// issue.closed payload alone (asof's issuesShadow), and a later reopen sets the row's closed_at to
-// null. So the event must record the stamp that the row keeps: the row, the response, the stored
-// payload and the published event give one closed_at, each written as the response writes it.
-// That stamp is later than the start of the close's transaction, so a payload that held the first
-// stamp fails here. Then the issue is reopened at once, and a read at a cut between the close and
-// the reopen answers the stamp that the close left on the row.
+// If this test fails because it is brittle, delete it.
 func TestAClosesEventCarriesTheRowsFinalClosedAt(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})

@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A listener outage is every status httpoutage.Is names but FaultStatus, the listener's own
-// lasting 500, and nothing else: no success, no refusal of the request, and not the 500.
 func TestAListenerOutageIsEveryOutageButFaultStatus(t *testing.T) {
 	for _, status := range []int{
 		http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusNotImplemented,

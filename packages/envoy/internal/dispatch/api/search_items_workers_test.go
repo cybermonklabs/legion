@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,36 +16,50 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// searchWorkerStatements counts the worker-key tries and shared-lock takes sent by one
-// process's pool, so a skipped tick cannot conceal a statement queued behind another worker.
-type searchWorkerStatements struct {
-	tries, takes atomic.Int64
+type searchWorkerSent func(sql string)
+
+func (sent searchWorkerSent) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	sent(data.SQL)
+	return ctx
 }
 
-func (s *searchWorkerStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	switch {
-	case strings.Contains(data.SQL, "pg_try_advisory_xact_lock"):
-		s.tries.Add(1)
-	case strings.Contains(data.SQL, "hashtext('dispatch-search-items')"):
-		s.takes.Add(1)
+func (searchWorkerSent) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (sent searchWorkerSent) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		sent(query.SQL)
 	}
 	return ctx
 }
 
-func (s *searchWorkerStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (searchWorkerSent) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-// searchWorkerProcess is one server process's search items worker on a test's database: a pool
-// of its own, as a second server process has one (storetest.SecondProcess), whose backends
-// pg_stat_activity names by application, and whose statements statements counts.
+func (searchWorkerSent) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+type searchWorkerStatements struct {
+	tries, takes atomic.Int64
+}
+
+func (s *searchWorkerStatements) count(sql string) {
+	switch {
+	case strings.Contains(sql, "pg_try_advisory_xact_lock"):
+		s.tries.Add(1)
+	case strings.Contains(sql, "hashtext('dispatch-search-items')"):
+		s.takes.Add(1)
+	}
+}
+
 type searchWorkerProcess struct {
 	application string
 	database    *store.Store
@@ -58,21 +71,25 @@ func newSearchWorkerProcess(t *testing.T, database *store.Store, application str
 	t.Helper()
 	statements := &searchWorkerStatements{}
 	process := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, statements)
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(statements.count))
 		config.ConnConfig.RuntimeParams["application_name"] = application
 	})
 	return &searchWorkerProcess{application: application, database: process, statements: statements}
 }
 
-// start runs run, the worker loop or one drain of its, until stop is called or the test ends
-// (startSearchItemsWorker). A held batch runs as one drain, so that once its backend is ended the
-// same process's next tick does not take its place.
 func (p *searchWorkerProcess) start(t *testing.T, run func(context.Context, *store.Store)) {
-	p.stop = startSearchItemsWorker(t, p.database, run)
+	t.Helper()
+	p.stop = runUntilStopped(t, p.database, run)
 }
 
-// blockedSearchWorkerBackend is the backend of application's pool that queues behind holder's,
-// or 0 while none does. pg_blocking_pids reads the lock queue pg_locks reads (lockwaittest).
+func runUnwokenSearchItemsWorker(ctx context.Context, database *store.Store) {
+	RunSearchItemsWorker(ctx, database, nil)
+}
+
+func runOneSearchItemsDrain(ctx context.Context, database *store.Store) {
+	drainSearchItemsQueue(ctx, database)
+}
+
 func blockedSearchWorkerBackend(t *testing.T, database *store.Store, application string, holder int32) int32 {
 	t.Helper()
 	var pid int32
@@ -85,8 +102,6 @@ func blockedSearchWorkerBackend(t *testing.T, database *store.Store, application
 	return pid
 }
 
-// waitingSearchWorkerBackends is how many backends of application's pool meet waiting, a
-// condition of lockwaittest (Waiting, or WaitingOn one kind of lock).
 func waitingSearchWorkerBackends(t *testing.T, database *store.Store, application, waiting string) int {
 	t.Helper()
 	var count int
@@ -98,10 +113,6 @@ func waitingSearchWorkerBackends(t *testing.T, database *store.Store, applicatio
 	return count
 }
 
-// searchWorkerWaits is how many backends of application's pool wait on a lock, and how many of
-// them on an advisory lock, both counted in one statement from one read of pg_locks: two
-// statements would read the lock queue at two moments, and a backend that began to wait between
-// them would count as waiting on some lock and on no advisory lock.
 func searchWorkerWaits(t *testing.T, database *store.Store, application string) (advisory, all int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -114,9 +125,30 @@ func searchWorkerWaits(t *testing.T, database *store.Store, application string) 
 	return advisory, all
 }
 
-// heldSearchItemsBatch is one process's worker batch held inside its write: it holds what a
-// batch holds to its commit, the worker key and the search items lock, and its backend queues
-// behind the test's transaction, which holds the row of the comment the batch writes.
+type queuedSearchItem struct {
+	key    searchItemKey
+	insert []searchItemsStatement
+}
+
+func twoSearchItemsOfEachKind() []queuedSearchItem {
+	var items []queuedSearchItem
+	for i := range 2 {
+		issue := searchItemKey{"issue", fmt.Sprintf("SRCH-%d", 100+i)}
+		document := searchItemKey{"document", uuid.NewString()}
+		slug := fmt.Sprintf("queued-%d", i)
+		comment := searchItemKey{"comment", uuid.NewString()}
+		ask := searchItemKey{"ask", uuid.NewString()}
+		message := searchItemKey{"message", uuid.NewString()}
+		items = append(items,
+			queuedSearchItem{issue, []searchItemsStatement{insertSearchIssue(issue.id, 100+i, "A queued issue")}},
+			queuedSearchItem{document, insertSearchDocument(document.id, "", slug, slug+".md", "Queued notes.")},
+			queuedSearchItem{comment, []searchItemsStatement{insertSearchComment(comment.id, "A queued comment.")}},
+			queuedSearchItem{ask, []searchItemsStatement{insertSearchAsk(ask.id, "A queued ask?")}},
+			queuedSearchItem{message, []searchItemsStatement{insertSearchMessage(message.id, "A queued message.")}})
+	}
+	return items
+}
+
 type heldSearchItemsBatch struct {
 	key       searchItemKey
 	holder    pgx.Tx
@@ -125,10 +157,6 @@ type heldSearchItemsBatch struct {
 	firstPID  int32
 }
 
-// holdASearchItemsBatch stores a comment and its row, holds that row for update in a transaction
-// of the test's, changes the comment, and starts one process's worker. Its first batch takes the
-// change's queue row, reads the comment and queues behind the test's transaction to write the
-// row. It answers once that batch's backend queues there.
 func holdASearchItemsBatch(t *testing.T, database *store.Store) *heldSearchItemsBatch {
 	t.Helper()
 	ctx := context.Background()
@@ -153,7 +181,7 @@ func holdASearchItemsBatch(t *testing.T, database *store.Store) *heldSearchItems
 		searchItemsSQL(`update comments set body = $2, edited_at = now() where id = $1`, key.id, "A comment whose row the test holds, changed."),
 	})
 	first := newSearchWorkerProcess(t, database, "search-worker-first")
-	first.start(t, drainSearchItemsQueue)
+	first.start(t, runOneSearchItemsDrain)
 	firstPID := testwait.Until(t, "the first process's worker batch to queue behind the test's hold of the comment's row", func() (int32, bool) {
 		pid := blockedSearchWorkerBackend(t, database, first.application, holderPID)
 		return pid, pid != 0
@@ -161,7 +189,6 @@ func holdASearchItemsBatch(t *testing.T, database *store.Store) *heldSearchItems
 	return &heldSearchItemsBatch{key: key, holder: holder, holderPID: holderPID, first: first, firstPID: firstPID}
 }
 
-// release commits the test's transaction, so the comment's row is free.
 func (h *heldSearchItemsBatch) release(t *testing.T) {
 	t.Helper()
 	if err := h.holder.Commit(context.Background()); err != nil {
@@ -170,35 +197,34 @@ func (h *heldSearchItemsBatch) release(t *testing.T) {
 }
 
 // Two processes' search items workers on one database never queue on each other. One process's
-// batch holds the worker key and the search items lock and stands inside its write
-// (holdASearchItemsBatch). The other process's worker, started then, tries for the worker key at
-// each tick, finds it taken and ends the tick: it sends three tries, so two of its ticks have
-// ended, it never sends the take of the search items lock, and none of its backends waits on a
-// lock, all while the first batch still stands behind the test's hold. Once the hold goes, that
-// batch writes the comment's row.
+// batch holds the worker's lease and the search items lock and stands inside its write
+// (holdASearchItemsBatch). The other process's worker, started then on no wake, tries for the lease
+// at its boot pass, finds it taken and ends the pass, and passes again searchItemsWorkerRetry later:
+// it sends three tries, so two of its passes have ended, it never sends the take of the search items
+// lock, and none of its backends waits on a lock, all while the first batch still stands behind the
+// test's hold. Once the hold goes, that batch writes the comment's row.
 //
-// Negative control: the worker as it was, each batch taking the search items lock alone and
-// blocking (store.DrainSearchItemsQueue in drainSearchItemsQueue), fails here: the second
-// process's first batch sends the take and queues on the lock behind the first's.
+// Negative controls: a worker whose batches take the search items lock alone and blocking
+// (store.DrainSearchItemsQueue in drainSearchItemsQueue) sends the take in its first batch and queues
+// on the lock behind the first process's; and a refused worker that waits for a wake sends one try.
 func TestASecondProcesssSearchWorkerSkipsItsTickWhileAnotherProcesssBatchRuns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
 	held := holdASearchItemsBatch(t, database)
-	// Unblock the held pass before its worker and pool cleanups wait for it after a failure.
 	defer held.holder.Rollback(context.Background())
 
 	second := newSearchWorkerProcess(t, database, "search-worker-second")
-	second.start(t, RunSearchItemsWorker)
-	type ticks struct{ tries, takes int64 }
-	seen := testwait.Until(t, "the second process's worker to try for the worker key three times, or to take the search items lock",
-		func() (ticks, bool) {
-			seen := ticks{second.statements.tries.Load(), second.statements.takes.Load()}
+	second.start(t, runUnwokenSearchItemsWorker)
+	type sent struct{ tries, takes int64 }
+	seen := testwait.Until(t, "the second process's worker to try for the worker's lease three times, or to take the search items lock",
+		func() (sent, bool) {
+			seen := sent{second.statements.tries.Load(), second.statements.takes.Load()}
 			return seen, seen.tries >= 3 || seen.takes > 0
 		})
 	if seen.takes > 0 {
 		t.Fatalf("the second process's worker sent %d takes of the search items lock while the first process's batch held it, "+
-			"and %d of its backends wait on a lock; want each of its ticks to end at the worker key",
+			"and %d of its backends wait on a lock; want each of its passes to end at the lease",
 			seen.takes, waitingSearchWorkerBackends(t, database, second.application, lockwaittest.Waiting))
 	}
 	if waiting := waitingSearchWorkerBackends(t, database, second.application, lockwaittest.Waiting); waiting != 0 {
@@ -215,35 +241,83 @@ func TestASecondProcesssSearchWorkerSkipsItsTickWhileAnotherProcesssBatchRuns(t 
 	}
 }
 
-// A batch whose process stops in the middle of it costs the queue no more than the next tick of
-// another process. One process's batch stands inside its write (holdASearchItemsBatch) while the
-// other process's worker skips its ticks and ten more writes, two of each kind, queue their rows.
-// Then the test terminates the first process's batch's backend while the batch is still held, so
-// the transaction rolls back, gives the worker key and the search items lock back, and puts back
-// the queue row it took. The test lets its hold go, and from that moment the
-// other process's worker brings all eleven items to the rows the live tables give them within
-// 2 s.
+// A worker that another process's batch refuses passes again searchItemsWorkerRetry later with no
+// wake, since no notification says that the other batch ended or that its process stopped, and
+// rests once it has drained the queue. The loop runs as RunSearchItemsWorker runs it, on a wake
+// that never comes and on a fake clock. The test's transaction holds the worker's lease, as another
+// process's batch does, with a comment queued. The worker's boot pass and the next two each end with
+// a timer armed searchItemsWorkerRetry after them, a wait that does not grow as a failure's does.
+// Once the test's transaction ends, the pass after it writes the comment's row and ends in a rest,
+// a wait that holds no timer.
 //
-// Negative control: a worker loop that ends for good at the first tick that finds the worker key
-// taken leaves the eleven rows as they were.
+// Negative control: a refused worker that waits for a wake rests after its boot pass.
+func TestARefusedSearchWorkerPassesAgainWithNoWake(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	drainSearchItems(t, ctx, database)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the worker's lease: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if took, err := duty.TryTransactionLease(ctx, holder, "search-items-worker"); err != nil || !took {
+		t.Fatalf("take the worker's lease: took %v, %v", took, err)
+	}
+	key := searchItemKey{"comment", uuid.NewString()}
+	searchItemsCommit(t, database, "queue a comment while the lease is held", []searchItemsStatement{insertSearchComment(key.id, "A comment a refused worker leaves.")})
+
+	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
+	run := runWokenLoop(t, func(context.Context) duty.WokenLoop { return searchItemsWorker(database, make(chan struct{}), fake) })
+	run.Next(t, "the worker's wait before its boot pass")
+	for pass := int64(1); pass <= 3; pass++ {
+		wait := run.Next(t, "the worker's wait after a refused pass")
+		if want := fake.Now().Add(searchItemsWorkerRetry); !wait.OK || !wait.At.Equal(want) || wait.Passes != pass {
+			t.Fatalf("after refused pass %d the worker waits %+v, want a timer at %v", pass, wait, want)
+		}
+		if pass == 3 {
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("let the worker's lease go: %v", err)
+			}
+		}
+		fake.Advance(searchItemsWorkerRetry)
+	}
+	if rest := run.Next(t, "the worker's wait after the lease went"); rest.OK || rest.Passes != 4 {
+		t.Fatalf("after the lease went the worker waits %+v, want a rest after its fourth pass", rest)
+	}
+	if _, held := storedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]; !held {
+		t.Error("the pass after the lease went wrote no row for the queued comment")
+	}
+}
+
+// A batch whose process stops in the middle of it costs the queue no more than another process's
+// next pass, which no notification has to wake. One process's batch stands inside its write
+// (holdASearchItemsBatch) while the other process's worker, which has no wake, is refused, and ten
+// more writes, two of each kind, queue their rows. Then the test terminates the first process's
+// batch's backend while the batch is still held, so the transaction rolls back, gives the worker's
+// lease and the search items lock back, and puts back the queue row it took. The test lets its hold
+// go, and from that moment the other process's worker brings all eleven items to the rows the live
+// tables give them within 2 s.
+//
+// Negative control: a refused worker that waits for a wake leaves the eleven rows as they were.
+//
+//nolint:paralleltest // it holds the recovery to 2 s of wall clock, which the load of the tests beside it could push past.
 func TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops(t *testing.T) {
-	// Not parallel: the recovery latency is held to 2 s by the wall clock, and a parallel test's
-	// load would be in it.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
 	held := holdASearchItemsBatch(t, database)
-	// Unblock the held pass before its worker and pool cleanups wait for it after a failure.
 	defer held.holder.Rollback(ctx)
 
 	second := newSearchWorkerProcess(t, database, "search-worker-second")
-	second.start(t, RunSearchItemsWorker)
-	testwait.Until(t, "the second process's worker to try for the worker key", func() (int64, bool) {
+	second.start(t, runUnwokenSearchItemsWorker)
+	testwait.Until(t, "the second process's worker to try for the worker's lease", func() (int64, bool) {
 		tries := second.statements.tries.Load()
 		return tries, tries > 0
 	})
 	keys := []searchItemKey{held.key}
-	for _, item := range searchItemsLatencyItems(10) {
+	for _, item := range twoSearchItemsOfEachKind() {
 		searchItemsCommit(t, database, fmt.Sprintf("the insert of %s %s while the first process's batch is held", item.key.kind, item.key.id), item.insert)
 		keys = append(keys, item.key)
 	}
@@ -285,14 +359,14 @@ func TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops(t
 	took := time.Since(released)
 	t.Logf("all %d items reached search_items %v after the first process's batch stopped and the hold went", len(keys), took.Round(time.Millisecond))
 	if took > 2*time.Second {
-		t.Errorf("the items queued while a stopped process's batch held the worker key reached search_items %v after it stopped, past the bound of 2 s", took)
+		t.Errorf("the items queued while a stopped process's batch held the worker's lease reached search_items %v after it stopped, past the bound of 2 s", took)
 	}
 	if second.statements.takes.Load() == 0 {
 		t.Error("the second process's worker took the search items lock in no batch, so something else drained the queue")
 	}
 }
 
-// A pass must keep draining full batches without waiting for another tick. Two full batches and
+// A pass must keep draining full batches without waiting for another pass. Two full batches and
 // one comment more: a pass that stopped after its first full batch, or after the one batch more
 // that follows a batch that took rows, leaves the end of this queue and its comments unwritten.
 func TestASearchWorkerPassDrainsPastAFullBatch(t *testing.T) {
@@ -324,9 +398,6 @@ func TestASearchWorkerPassDrainsPastAFullBatch(t *testing.T) {
 	}
 }
 
-// commitDuringEachBatch commits a comment on another pool at the start of each write of
-// search_items a worker batch on the pool it traces sends, for the first five batches, and counts
-// those writes, so a pass always finds rows that came in during the batch before it.
 type commitDuringEachBatch struct {
 	t        *testing.T
 	database *store.Store
@@ -349,14 +420,13 @@ func (c *commitDuringEachBatch) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 
 func (c *commitDuringEachBatch) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// A write that commits while a worker batch runs is drained by the same pass, without waiting for
-// the next tick, and a pass that keeps finding such writes still ends: after its first batch that
-// took rows and was not full it makes one batch more, and then stops. When two processes' ticks
-// meet, the other process's try is refused while this batch runs, so without the one batch more
-// such a write would wait a whole tick; without the stop, a steady stream of writes would keep the
-// pass sending batches. Here a comment commits at the start of every batch's write: the pass makes
-// two batches, writes the comment queued before it and the one that came in during its first
-// batch, and leaves the one that came in during its second.
+// A write that commits while a worker batch runs is drained by the same pass, and a pass that keeps
+// finding such writes still ends: after its first batch that took rows and was not full it makes one
+// batch more, and then stops. The pass such a write wakes in another process is refused while this
+// batch runs, so without the one batch more the write would wait for a pass after the gap; without
+// the stop, a steady stream of writes would keep the pass sending batches. Here a comment commits at
+// the start of every batch's write: the pass makes two batches, writes the comment queued before it
+// and the one that came in during its first batch, and leaves the one that came in during its second.
 //
 // Negative controls: a pass that drains again only after a full batch leaves the second comment
 // without its row; a pass that drains on while any batch took a row makes six batches.
@@ -384,7 +454,7 @@ func TestASearchWorkerPassDrainsWhatCameInDuringItsBatch(t *testing.T) {
 		}
 	}
 	if _, held := stored[searchItemKey{"comment", during.ids[1]}]; held {
-		t.Error("the pass wrote the comment that came in during its second batch; want it left for the next tick")
+		t.Error("the pass wrote the comment that came in during its second batch; want it left for the next pass")
 	}
 	if queued := countRows(t, database, `select count(*) from search_items_queue`); queued != 1 {
 		t.Errorf("the pass left %d queue rows; want the one comment that came in during its second batch", queued)
@@ -428,7 +498,7 @@ func TestASearchWorkerBatchErrorRollsBackWithoutClosingItsSession(t *testing.T) 
 					return failure
 				})
 			}
-			taken, err := worker.TryDrainSearchItemsQueue(failCtx)
+			taken, _, err := worker.TryDrainSearchItemsQueue(failCtx, versions.HeadForm)
 			if phase == "try" {
 				var poison, refused *pgconn.PgError
 				if !errors.As(injected, &poison) || poison.Code != "22012" ||
@@ -460,8 +530,8 @@ func TestASearchWorkerBatchErrorRollsBackWithoutClosingItsSession(t *testing.T) 
 			if stored := storedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id); len(stored) != 0 {
 				t.Errorf("the failed batch made its comment visible: %v", stored)
 			}
-			if taken, err := worker.TryDrainSearchItemsQueue(ctx); err != nil || taken != 1 {
-				t.Fatalf("the next batch answered taken=%d, %v; want its one queue row", taken, err)
+			if taken, held, err := worker.TryDrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || !held || taken != 1 {
+				t.Fatalf("the next batch answered taken=%d, held=%v, %v; want its one queue row under the lease", taken, held, err)
 			}
 			if _, held := storedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]; !held {
 				t.Error("the next batch did not write the comment")
@@ -470,13 +540,12 @@ func TestASearchWorkerBatchErrorRollsBackWithoutClosingItsSession(t *testing.T) 
 	}
 }
 
-// The fill owns only the shared writer lock. A worker waiting behind it must own the worker
-// lease, so another worker skips instead of joining the lock queue. The fill reads before the
-// person's last edit and the worker after it; the table must finish with the newer text.
+// The fill holds the search items lock and not the worker's lease. A worker waiting behind it holds
+// the lease, so another worker is refused instead of joining the lock queue. The fill reads before
+// the person's last edit and the worker after it; the table must finish with the newer text.
 //
-// Negative control: a worker batch that takes the worker key and not the search items lock waits
-// on the row the fill writes rather than on the lock, and fails the check that its wait is on an
-// advisory lock.
+// Negative control: a worker batch that takes the lease and not the search items lock waits on the row
+// the fill writes rather than on the lock, and fails the check that its wait is on an advisory lock.
 func TestASearchWorkerWaitsForTheFillAndWritesTheNewerRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -518,10 +587,7 @@ func TestASearchWorkerWaitsForTheFillAndWritesTheNewerRead(t *testing.T) {
 		searchItemsSQL(`update comments set body = 'The worker reads the newer text.' where id = $1`, key.id),
 	})
 	worker := newSearchWorkerProcess(t, database, "search-worker-after-fill")
-	worker.start(t, drainSearchItemsQueue)
-	// The worker must wait on the search items lock itself, an advisory lock, and not only on the
-	// row the fill writes: a worker that skipped the lock would also queue behind the fill there,
-	// on the row, and its write would still land after the fill's.
+	worker.start(t, runOneSearchItemsDrain)
 	type wait struct{ advisory, all int }
 	waited := testwait.Until(t, "the worker to wait on a lock behind the fill", func() (wait, bool) {
 		var w wait
@@ -540,14 +606,15 @@ func TestASearchWorkerWaitsForTheFillAndWritesTheNewerRead(t *testing.T) {
 	standby := newSearchWorkerProcess(t, database, "search-worker-standby")
 	type batch struct {
 		taken int
+		held  bool
 		err   error
 	}
 	skipped := make(chan batch, 1)
 	standby.start(t, func(ctx context.Context, database *store.Store) {
-		taken, err := database.TryDrainSearchItemsQueue(ctx)
-		skipped <- batch{taken, err}
+		taken, held, err := database.TryDrainSearchItemsQueue(ctx, versions.HeadForm)
+		skipped <- batch{taken, held, err}
 	})
-	if got := testwait.Receive(t, "the standby worker's refused batch to return without waiting for the fill", skipped); got.err != nil || got.taken != 0 {
+	if got := testwait.Receive(t, "the standby worker's refused batch to return without waiting for the fill", skipped); got.err != nil || got.held || got.taken != 0 {
 		t.Fatalf("the standby worker answered %+v; want no batch and no error", got)
 	}
 	if takes := standby.statements.takes.Load(); takes != 0 {
@@ -565,53 +632,48 @@ func TestASearchWorkerWaitsForTheFillAndWritesTheNewerRead(t *testing.T) {
 }
 
 // A batch whose process freezes between two of its statements, sending nothing, costs the queue no
-// more than the batch's idle timeout and a tick of another process, wherever it freezes once it
-// holds the worker key: at the first statement after the try that took the key, or later, holding
-// the search items lock and a queue row too, before its write of search_items. The first
-// process's batch stops there (a statement gate that waits for the test's end), so its session
-// sits idle in its transaction, under the idle timeout its store gives it, 1 s here
-// (store.SearchItemsWorkerIdle; production's is store.SearchItemsWorkerIdleTimeout). Postgres ends
-// that session once it has sat idle that long, which gives back what the batch held and puts back
-// any queue row it took. The other process's worker, refused until then, writes the rows of all
-// eleven items within the timeout, a tick and a second for its batch, counted from the moment the
+// more than the batch's idle timeout and a refused worker's wait for its next pass, wherever it
+// freezes once it holds the worker's lease: at the first statement after the try that took the lease,
+// or later, holding the search items lock and a queue row too, before its write of search_items. The
+// first process's batch stops there until the test's end, so its session sits idle in its
+// transaction, under the idle timeout its store gives it, 1 s here (store.SearchItemsWorkerIdle;
+// production's is store.SearchItemsWorkerIdleTimeout). Postgres ends that session once it has sat
+// idle that long, which gives back what the batch held and puts back any queue row it took. The other
+// process's worker, which has no wake and is refused until then, writes the rows of all eleven items
+// within the timeout, searchItemsWorkerRetry and a second for its batch, counted from the moment the
 // batch froze.
 //
 // Negative controls: a worker batch that sets no idle timeout keeps its session and its locks while
 // it is frozen, and the rows do not come; nor do they where the batch sets the timeout only after
-// the statement that follows the try, which leaves the key held with no timeout between the two.
+// the try, which leaves the lease held with no timeout between the two.
+//
+//nolint:paralleltest // it holds the drain after the frozen batch to 3 s of wall clock, which the load of the tests beside it could push past.
 func TestASearchWorkerBatchFrozenIdleInItsTransactionLosesItsSessionAtItsTimeout(t *testing.T) {
-	// Not parallel: the drain after the frozen batch is held to its bound by the wall clock, and a
-	// parallel test's load would be in it.
 	for _, point := range []struct {
 		name  string
-		match func() func(pgx.TraceQueryStartData) bool
+		match func() func(sql string) bool
 	}{
-		{"at the first statement after the worker key", func() func(pgx.TraceQueryStartData) bool {
+		{"at the first statement after the worker's lease", func() func(string) bool {
 			tried := false
-			return func(data pgx.TraceQueryStartData) bool {
+			return func(sql string) bool {
 				if tried {
 					return true
 				}
-				tried = strings.Contains(data.SQL, "pg_try_advisory_xact_lock")
+				tried = strings.Contains(sql, "pg_try_advisory_xact_lock")
 				return false
 			}
 		}},
-		{"before its write of search_items", func() func(pgx.TraceQueryStartData) bool {
-			return func(data pgx.TraceQueryStartData) bool {
-				return strings.Contains(data.SQL, "insert into search_items ")
-			}
+		{"before its write of search_items", func() func(string) bool {
+			return func(sql string) bool { return strings.Contains(sql, "insert into search_items ") }
 		}},
 	} {
 		t.Run(point.name, func(t *testing.T) {
-			// Not parallel, as the test it is part of.
 			frozenSearchWorkerBatchLosesItsSession(t, point.match())
 		})
 	}
 }
 
-// frozenSearchWorkerBatchLosesItsSession is TestASearchWorkerBatchFrozenIdleInItsTransactionLosesItsSessionAtItsTimeout
-// with the first process's batch frozen at the first statement freezeAt accepts.
-func frozenSearchWorkerBatchLosesItsSession(t *testing.T, freezeAt func(pgx.TraceQueryStartData) bool) {
+func frozenSearchWorkerBatchLosesItsSession(t *testing.T, freezeAt func(sql string) bool) {
 	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -621,25 +683,28 @@ func frozenSearchWorkerBatchLosesItsSession(t *testing.T, freezeAt func(pgx.Trac
 	searchItemsCommit(t, database, "queue a comment before the batch freezes", []searchItemsStatement{insertSearchComment(key.id, "A comment queued before a batch froze.")})
 
 	const idle = time.Second
-	gate := storetest.NewStatementGate()
-	frozen := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, gate)
-	})
-	frozen.SearchItemsWorkerIdle = idle
 	froze, thaw := make(chan time.Time, 1), make(chan struct{})
-	gate.Arm(freezeAt, func(context.Context, *pgx.Conn) {
+	frozenAlready := false
+	freeze := searchWorkerSent(func(sql string) {
+		if frozenAlready || !freezeAt(sql) {
+			return
+		}
+		frozenAlready = true
 		froze <- time.Now()
 		<-thaw
 	})
-	startSearchItemsWorker(t, frozen, drainSearchItemsQueue)
-	// Registered after the worker's stop, so it runs before it: the stop waits for the frozen pass.
-	testcleanup.Add(t, sync.OnceFunc(func() { close(thaw) }))
+	frozen := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, freeze)
+	})
+	frozen.SearchItemsWorkerIdle = idle
+	runUntilStopped(t, frozen, runOneSearchItemsDrain)
+	testcleanup.Add(t, func() { close(thaw) })
 	frozeAt := testwait.Receive(t, "the first process's batch to freeze", froze)
 
 	second := newSearchWorkerProcess(t, database, "search-worker-second")
-	second.start(t, RunSearchItemsWorker)
+	second.start(t, runUnwokenSearchItemsWorker)
 	keys := []searchItemKey{key}
-	for _, item := range searchItemsLatencyItems(10) {
+	for _, item := range twoSearchItemsOfEachKind() {
 		searchItemsCommit(t, database, fmt.Sprintf("the insert of %s %s while the first process's batch is frozen", item.key.kind, item.key.id), item.insert)
 		keys = append(keys, item.key)
 	}
@@ -648,9 +713,7 @@ func frozenSearchWorkerBatchLosesItsSession(t *testing.T, freezeAt func(pgx.Trac
 		ids = append(ids, key.id)
 	}
 
-	bound := idle + searchItemsWorkerInterval + time.Second
-	// The wait holds once every item's row is in search_items, or once the bound has passed, so a
-	// worker that never takes over fails at the bound, not at the test binary's deadline.
+	bound := idle + searchItemsWorkerRetry + time.Second
 	type reading struct {
 		complete bool
 		missing  []string
@@ -669,7 +732,7 @@ func frozenSearchWorkerBatchLosesItsSession(t *testing.T, freezeAt func(pgx.Trac
 	})
 	if !last.complete {
 		slices.Sort(last.missing)
-		t.Fatalf("%v after the first process's batch froze idle in its transaction, past the bound of %v (idle timeout %v, a tick, a second), "+
+		t.Fatalf("%v after the first process's batch froze idle in its transaction, past the bound of %v (idle timeout %v, a retry, a second), "+
 			"search_items still lacks the rows of %v", time.Since(frozeAt).Round(time.Millisecond), bound, idle, last.missing)
 	}
 	t.Logf("all %d items reached search_items %v after the first process's batch froze idle in its transaction (idle timeout %v)",

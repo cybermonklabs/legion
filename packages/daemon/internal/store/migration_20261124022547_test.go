@@ -10,21 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// planTasksParentRefVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const planTasksParentRefVersion = 20261124022547
 
-// 20261124022547 adds plan_tasks.parent_ref, the parent each task's block names, and back-fills
-// nothing: a task the release before wrote reads the empty parent, a block that names none, and
-// that release's own insert, which names its columns and none of this one, still lands empty. The
-// negative control is the read of the column before the migration, which the database refuses as a
-// column it does not know.
-//
-// The way back of the owner's plan (20261117034837) drops plan_tasks, this column with it, so its
-// block deletes this migration's version row too: the roll forward then creates the table and adds
-// the column again. The control of that is the block without the delete of this version's row: the
-// roll forward then creates the table without the column, and this test fails. Each migrate stops
-// at this version, where the column stands: 20261207052831_step_runs drops it later.
 func TestThePlanTasksParentStartsEmptyAndComesBackAfterTheOwnersPlanWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -36,7 +23,6 @@ func TestThePlanTasksParentStartsEmptyAndComesBackAfterTheOwnersPlanWayBack(t *t
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	// A plan as the release before writes it: each statement names its columns.
 	const releaseBeforesPlan = `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 		values ('LEGION-208', 1, 1, 'owner', 'artifact-208', 'legion-legion-legion-208-architect', now())`
 	const releaseBeforesTask = `insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position)
@@ -58,7 +44,6 @@ func TestThePlanTasksParentStartsEmptyAndComesBackAfterTheOwnersPlanWayBack(t *t
 	}
 
 	undoTaskAttestations(t, store)
-	// plan_roles holds a foreign key on issue_plans, so its way back runs before issue_plans drops.
 	runPlanRolesWayBack(t, store)
 	exec(strings.ReplaceAll(wayBackOf(t, ownerStepsVersion, ownerStepsRelease), "<PROJECT>", "LEGION"))
 	const recorded = `select version::text from schema_version where version in (20261117034837, 20261124022547) order by version`

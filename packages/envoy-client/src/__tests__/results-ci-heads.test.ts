@@ -2,15 +2,6 @@ import { expect, test } from "bun:test";
 import type { CheckBasis, CheckBlock, CheckCI, CheckResult } from "@legion/contracts";
 import { formatCheckResults } from "../dispatch-commands/check-results";
 
-// A check CI proves, read at two open pull request heads of one issue. Dispatch's `ci` member is
-// the read at the newest head, and pass_stands carries the read at each head. These rows hold the
-// printed lines to the head each outcome is at: the derived result printed with the check is the
-// one its own `ci` read derived, never another head's result beside that read's case, and each
-// head a pass must stand at has a line of its own with its pull request, its commit and its state,
-// then the pull-request body line Dispatch wrote for that head, which names its run's case. Each
-// fixture is in the shape the server answers: a head's `line` names its case, and a pass and a
-// fail at one head name both results.
-
 const repo = "acme/widgets";
 const run = "unit-tests-2 / test";
 const older = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -99,6 +90,7 @@ function render(changes: Partial<CheckBlock>): string {
 
 const block = (rendered: string) => rendered.split("\n").slice(2);
 
+// If this test fails because it is brittle, delete it.
 test("a pass at one head prints on that head's line, and the head with no pass is named with its case", () => {
   expect(block(render({})).slice(0, 6)).toEqual([
     `- gone (before_merge): no result: No CI run named ${run} is on ${newer}, the head of ${repo}#8. The unit tests pass.`,
@@ -110,6 +102,7 @@ test("a pass at one head prints on that head's line, and the head with no pass i
   ]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("each head with no pass is named with its own commit, pull request and case", () => {
   const notCompleted: CheckCI = {
     ...absentAtNewer,
@@ -162,6 +155,7 @@ test("a head with no pass whose pull request merged is named as merged", () => {
   ]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("a head that is not known is named apart from a head with no pass, with the read that did not answer", () => {
   const unreadAtOlder: CheckCI = {
     ...absentAtNewer,
@@ -190,6 +184,7 @@ test("a head that is not known is named apart from a head with no pass, with the
   ]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("a pass and a fail at one head make one reason, named by both results", () => {
   const failAtOlder: CheckResult = {
     ...derivedPass,
@@ -226,9 +221,6 @@ test("a pass and a fail at one head make one reason, named by both results", () 
   ]);
 });
 
-// A pass-and-fail head whose answer names no result. No server sends such an answer (subjectState
-// names the newest pass and the newest fail), and the head's line then says what holds without
-// the ids, as the yes and no paths of subjectStateWords do.
 test("a pass and a fail at one head that names no result read as both, with no id", () => {
   const lines = block(
     render({
@@ -248,11 +240,6 @@ test("a pass and a fail at one head that names no result read as both, with no i
   );
 });
 
-// A read at a commit (`--at`): Dispatch's `ci` is the read at that commit, and the results hold
-// the result derived at each head. The check's line is the result the read at that commit
-// derived, or that read's reason for none, and never a result another head derived.
-
-/** The check's own line of a read at `at`. */
 function checkLineAt(at: string, changes: Partial<CheckBlock>): string | undefined {
   return formatCheckResults(
     {

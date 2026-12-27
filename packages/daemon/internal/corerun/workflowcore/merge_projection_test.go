@@ -7,11 +7,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A merge is not an implementation step, even on a plan that includes both.
-// Marking PlaceMerge as implementing would make the core apply the wrong rule.
 func TestLoadedMergingStepsNeverImplement(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	state := r.load(workflow.Event{})
 	merges, implementations := 0, 0
 	for _, task := range state.Tasks {

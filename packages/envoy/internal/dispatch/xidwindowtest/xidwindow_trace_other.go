@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// xidTrace and xidTraceReading are the execution trace a build that judges gaps takes of the
-// operation; this build judges none and takes none (XidJudgesGaps).
 type xidTrace struct{}
 
 type xidTraceReading struct{}
