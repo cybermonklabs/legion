@@ -11,12 +11,6 @@ import (
 	"github.com/docker/go-connections/nat"
 )
 
-// Each member of an image catch-up cluster publishes every port it exposes, the client's, the
-// route's and the monitoring endpoint's, on one address alone: a loopback address of the test's
-// host where the Docker daemon is local, as StartImage publishes its client port, and the address
-// the test reaches a remote daemon at, never every interface, so no other host reaches the test
-// accounts through the members' no_auth_user; and the member's client and monitoring URLs name the
-// address and port each is published on.
 func TestAnImageCatchupClusterPublishesItsPortsOnOneAddressAlone(t *testing.T) {
 	local, err := localDaemon(context.Background())
 	if err != nil {
@@ -56,9 +50,6 @@ func TestAnImageCatchupClusterPublishesItsPortsOnOneAddressAlone(t *testing.T) {
 	}
 }
 
-// A member publishes on loopback ports of the test's host where the Docker daemon is local, by
-// localhost or a loopback address, and on the daemon's own address, each port of Docker's choosing,
-// where it is remote; a daemon host that names every interface is refused.
 func TestAnImageMemberPublishesOnLoopbackOrOnARemoteDaemonsAddress(t *testing.T) {
 	for _, host := range []string{"localhost", "127.0.0.1", "::1"} {
 		publishOn, err := publishingFor(host)
@@ -74,8 +65,17 @@ func TestAnImageMemberPublishesOnLoopbackOrOnARemoteDaemonsAddress(t *testing.T)
 	if err != nil {
 		t.Fatalf("the publishing of a remote daemon: %v", err)
 	}
-	if address, ports, err := publishOn(len(catchupImagePorts)); err != nil || address != "10.1.2.3" || len(ports) != len(catchupImagePorts) {
-		t.Errorf("a daemon on 10.1.2.3 publishes on %q %v (%v), want 10.1.2.3 with a port of Docker's choosing for each", address, ports, err)
+	address, ports, err := publishOn(len(catchupImagePorts))
+	if err != nil || address != "10.1.2.3" || len(ports) != len(catchupImagePorts) {
+		t.Errorf("a daemon on 10.1.2.3 publishes on %q %v (%v), want 10.1.2.3 with a port for each", address, ports, err)
+	}
+	chosen := map[int]bool{}
+	for _, port := range ports {
+		if port < 1 || port > 65535 || chosen[port] {
+			t.Errorf("a daemon on 10.1.2.3 publishes on ports %v, want a different host port from 1 to 65535 for each, none left for Docker to choose", ports)
+			break
+		}
+		chosen[port] = true
 	}
 	for _, host := range []string{"0.0.0.0", "::"} {
 		if _, err := publishingFor(host); err == nil {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -406,13 +407,7 @@ func sharedScopeVectors(t *testing.T) []scopeVector {
 	return vectors.Copies
 }
 
-// The shared ScopePermits vectors run through catch-up's own call: the one scope decision the
-// merged view, the stored read and the oldest-owed age each make (catchup.ScopePermits). It agrees
-// with every vector: named, person and consented scopes with listed projects and with none, a
-// public scope with a public, a private and an unknown visibility, and the none, results,
-// approve-only and read-only cases, each of which permits nothing, project-less mail included.
 func TestCatchupScopeDecisionsAgreeWithTheSharedVectors(t *testing.T) {
-	// Each case the check names that permits nothing has a vector of project-less mail.
 	nothing := map[string]bool{"none": false, "results": false, "approve_only": false, "read_only": false}
 	for _, vector := range sharedScopeVectors(t) {
 		if got := catchup.ScopePermits(vector.Scope, vector.ReadOnly, vector.ApproveOnly, vector.Projects, vector.OriginProject, vector.OriginSubject, vector.visibility); got != vector.Permitted {
@@ -437,17 +432,6 @@ func TestCatchupScopeDecisionsAgreeWithTheSharedVectors(t *testing.T) {
 	}
 }
 
-// The shared ScopePermits vectors run through a merged read. Each token a vector names is a context
-// of the rig's session, of that scope, read_only and projects, and each vector's copy, of its
-// origin project and subject and stamped for that context, waits in a sibling mailbox whose context
-// holds no record, so no floor, cut or follow decides it: the context's merged view holds the copy
-// exactly when the vector permits it. A project's visibility is the one the newest pass record
-// names, so the vectors run in three rounds: with no pass record, every project's visibility
-// unknown; then with a pass naming the projects of the public vectors public; then with one naming
-// those of the private vectors private. A copy of no project has no visibility the view reads, and
-// runs in the first round. A vector of an approve-only token reaches no merged read: no context
-// holds the flag, which its id does not hash and catch-up reads as false for every context. Nor does
-// one of an empty scope, which a registration refuses.
 func TestTheMergedViewAgreesWithEverySharedScopeVector(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -457,10 +441,6 @@ func TestTheMergedViewAgreesWithEverySharedScopeVector(t *testing.T) {
 		t.Fatalf("open the writer's JetStream: %v", err)
 	}
 	sibling := newContext()
-	// copyOf stores in the sibling's mailbox a copy of vector's origin subject stamped for ctx, with
-	// the header fan-out writes less its mailbox fence, as catchuptest.Writer.SessionCopy stores one,
-	// but with the vector's origin project, which SessionCopy reads from the subject alone and a
-	// GitHub copy takes from its repository's authority.
 	copyOf := func(vector scopeVector, ctx string) uint64 {
 		t.Helper()
 		mailbox, err := native.SessionMailboxSubject(rigSession, sibling)
@@ -498,6 +478,8 @@ func TestTheMergedViewAgreesWithEverySharedScopeVector(t *testing.T) {
 	rounds := map[native.ProjectVisibility][]vectorCopy{}
 	for _, vector := range sharedScopeVectors(t) {
 		switch {
+		case strings.HasPrefix(vector.OriginSubject, contracts.GithubTopicPrefix):
+			continue
 		case vector.ApproveOnly:
 			continue
 		case vector.Scope == "":
@@ -985,6 +967,76 @@ func TestATopicCopyBeforeTheCutIsExcluded(t *testing.T) {
 	}
 }
 
+func TestAnUnacceptedProjectTopicDoesNotWaitForALowerVisibilityRevision(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigConfig{})
+	replica := r.start("a", 0, replicaConfig{})
+	identity := r.writer.MailboxIdentity()
+	const topic = "notifications.dispatch.issue.PROJC.PROJC-7.updated"
+	sibling := r.contextClient(1, rigSession, native.ProjectScopePublic, visibilityListed, visibilityFresh)
+	sibling.registered(topic)
+	body := []byte(`{"copy":"unaccepted project topic"}`)
+	source := r.writer.Notification(topic, body)
+	excluded := r.writer.SessionCopy(catchuptest.SessionCopy{
+		SessionID: rigSession, ContextID: sibling.ctx, OriginSubject: topic,
+		SourceSeq: source, SessionContexts: []string{sibling.ctx}, Data: body,
+	})
+	n := r.contextClient(1, rigSession, native.ProjectScopePublic, visibilityListed)
+	registration := n.registered(alphaTopic)
+	if source >= registration.Commit.RegistrationSeq {
+		t.Fatalf("the unaccepted topic's source %d is not before N's cut %d", source, registration.Commit.RegistrationSeq)
+	}
+	direct := contracts.AgentSubject(visibilityListed, rigSession)
+	laterBody := []byte(`{"copy":"later eligible direct mail"}`)
+	laterSource := r.writer.Notification(direct, laterBody)
+	eligible := r.writer.SessionCopy(catchuptest.SessionCopy{
+		SessionID: rigSession, ContextID: sibling.ctx, OriginSubject: direct,
+		SourceSeq: laterSource, SessionContexts: []string{sibling.ctx}, Data: laterBody,
+	})
+	control := r.writer.ControlIdentity()
+	higher := r.writer.PassCopy(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+		line(visibilityFresh, native.ProjectVisibilityPublic, 11),
+	}})
+	requireApplied(t, replica, control, higher)
+	if visibility, verdict := catchup.AppliedForTest(replica.service).Visibility(visibilityFresh); visibility != native.ProjectVisibilityPublic || verdict != catchup.PassDecided {
+		t.Fatalf("the applied revision 11 decides %s %q (%s), want public and decided", visibilityFresh, visibility, verdict)
+	}
+	lower := r.writer.PassCopy(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+		line(visibilityFresh, native.ProjectVisibilityPublic, 10),
+	}})
+	requireApplied(t, replica, control, lower)
+	applied := catchup.AppliedForTest(replica.service)
+	if visibility, verdict := applied.Visibility(visibilityFresh); visibility != native.ProjectVisibilityUnknown || verdict != catchup.PassStale {
+		t.Fatalf("the newest applied revision 10 decides %s %q (%s), want unknown and stale below applied revision 11", visibilityFresh, visibility, verdict)
+	}
+	newest := r.streamInfo(bus.Stream).State
+	if applied.Record.ControlStreamID != control || applied.Record.NotificationsStreamID != r.writer.NotificationsIdentity() ||
+		applied.Record.CoveredSeq != newest.LastSeq || !applied.Record.CoveredAt.Equal(newest.LastTime) {
+		t.Fatalf("the lower-revision copy must name both current identities and cover the newest notification at %d (%s): %+v", newest.LastSeq, newest.LastTime, applied.Record)
+	}
+	reader := r.clientOf(1, rigSession, n.ctx)
+	tail := r.writer.MailboxTail()
+	r.idle(n.ctx)
+	id := newRequestID()
+	reader.send(merged(id, identity, 0))
+	answer, at := reader.answerOf(id)
+	result := resultOf(t, "the merged read past an unaccepted project topic with a lower visibility revision", id, answer)
+	frames := reader.framesOf(id, at)
+	if len(frames) != 1 {
+		t.Fatalf("the merged read sent %d frames, want only later eligible copy %d, not unaccepted topic copy %d", len(frames), eligible, excluded)
+	}
+	frame := frames[0].frame
+	mailbox := must(native.SessionMailboxSubject(rigSession, sibling.ctx))
+	if frame.Sequence != eligible || frame.Subject != mailbox || frame.LastSequence != 0 ||
+		frame.Item.Type != native.ItemTypeCopy || frame.Item.Copy == nil || frame.Item.Copy.OriginSubject != direct ||
+		frame.Item.Copy.OriginProject != visibilityListed || string(frames[0].msg.Data) != string(laterBody) {
+		t.Errorf("the merged read sent frame %+v with body %q, want later eligible copy %d from %s with body %q", frame, frames[0].msg.Data, eligible, mailbox, laterBody)
+	}
+	if result.TailSeq != tail || result.LastFrameSeq != eligible || result.BoundEnded || result.Gap != nil || result.MailboxStreamID != identity {
+		t.Errorf("the merged read did not reach captured tail %d with eligible copy %d last and no gap under %s: %+v", tail, eligible, identity, result)
+	}
+}
+
 // A copy of another mailbox is in N's view by its Envoy-Session-Contexts stamp, from before and from
 // after N's newest cut, whatever its topic; and, of three sibling copies of topics whose floor and
 // scope N passes, one from after the cut with no stamp for N and a topic N follows now but did not
@@ -1312,9 +1364,6 @@ func TestAnOwnMailboxReadAfterActivationReturnsNoCopyOfAnotherMailbox(t *testing
 	}
 }
 
-// A copy of the daemon's agent-input family in another mailbox of the session is in N's view as
-// direct mail of its own session; a family copy addressed to another session is in no view, stamped
-// for N or not, and so is a family copy in another session's mailbox.
 func TestAnAgentInputCopyIsDirectMailOfItsOwnSessionOnly(t *testing.T) {
 	v := newViewCase(t, replicaConfig{})
 	const otherSession = "ses_catchup_other"
@@ -1333,9 +1382,11 @@ func TestAnAgentInputCopyIsDirectMailOfItsOwnSessionOnly(t *testing.T) {
 	addressed := v.copyIn(v.x, catchuptest.SessionCopy{OriginSubject: ownInput, SourceSeq: v.cut + 1})
 	other := v.copyIn(v.x, catchuptest.SessionCopy{OriginSubject: otherInput, SourceSeq: v.cut - 1, SessionContexts: []string{v.x, v.n}})
 	elsewhere := v.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: otherSession, ContextID: newContext(), OriginSubject: otherInput, SourceSeq: v.cut + 1})
+	outsideInput := must(native.AgentInputSubject(must(listenerwire.LegionProjectToken(unseenProject)), rigSession, native.AgentInputInstruction))
+	outside := v.copyIn(v.x, catchuptest.SessionCopy{OriginSubject: outsideInput, SourceSeq: v.cut - 1, SessionContexts: []string{v.x, v.n}})
 	if got := v.catchUp(0); !slices.Equal(got.handled, []uint64{addressed}) {
-		t.Errorf("N's merged view handled %v, want the family copy addressed to its session %d alone, not the copy addressed to another session %d nor the copy in another session's mailbox %d",
-			got.handled, addressed, other, elsewhere)
+		t.Errorf("N's merged view handled %v, want the family copy addressed to its session %d alone, not other-session copies %d and %d or the unlisted-project copy %d",
+			got.handled, addressed, other, elsewhere, outside)
 	}
 }
 
@@ -1481,6 +1532,200 @@ func TestTheMergedViewCutIsTheResolvedPairAfterARestore(t *testing.T) {
 	}
 }
 
+func TestGitHubCopiesAndGapMarkersAfterScopeChange(t *testing.T) {
+	t.Parallel()
+	const secondSession = "ses_catchup_scope_second"
+	r := newRig(t, rigConfig{sessions: []string{secondSession}})
+	replica := r.start("a", 0, replicaConfig{})
+	for _, row := range []struct {
+		name, sid string
+		acceptW   bool
+	}{
+		{"ineligible_unknown", rigSession, false},
+		{"eligible_unknown", secondSession, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := r.on(t)
+			identity := r.writer.MailboxIdentity()
+			a := contracts.GithubSubject("acme", "a_b", "push.branch.main")
+			b := contracts.GithubSubject("acme", "b", "push.branch.main")
+			c := contracts.GithubSubject("acme", "c", "push.branch.main")
+			w := contracts.GithubSubject("acme", "w", "push.branch.main")
+			for _, repository := range []struct{ repo, project string }{
+				{"a_b", closingListed}, {"b", closingP}, {"c", closingQ}, {"w", waitW},
+			} {
+				r.writer.AuthorityRecord("acme", repository.repo, listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{
+					{Owner: "acme", Repo: repository.repo, Projects: []string{repository.project}},
+				}})
+			}
+			o := r.contextClient(1, row.sid, native.ProjectScopePublic, closingListed, closingP)
+			older := o.registered(a, b, c, w)
+			mailbox := must(native.SessionMailboxSubject(row.sid, o.ctx))
+			third := must(native.ContextID(row.sid, native.NewContextAuthority(native.ProjectScopePublic, false, []string{closingListed, closingP, closingQ}, "", 0)))
+			loss := newContext()
+			var seq, source [18]uint64
+			bodies := map[uint64]string{}
+			marker := func(kind string) uint64 {
+				t.Helper()
+				item := native.FanoutMarker{Kind: kind, MailboxSubject: mailbox, MailboxStreamID: identity}
+				switch kind {
+				case native.GapKindContextUnknown:
+					item.GapContext, item.GapLoss = third, loss
+				case native.MarkerRebuildComplete:
+					item.RecoveryID = newRequestID()
+				default:
+					item.GapStreamID, item.GapFirstSeq = identity, r.writer.MailboxTail()+1
+				}
+				headers := must(native.BuildFanoutMarkerHeader(item))
+				header := natsgo.Header(headers.Map())
+				header.Del(native.HeaderNatsExpectedLastSubjectSequence)
+				header.Del(native.HeaderNatsExpectedLastSubjectSequenceSubject)
+				ack, err := r.js.PublishMsg(testnats.Context(t), &natsgo.Msg{Subject: mailbox, Header: header})
+				if err != nil {
+					t.Fatalf("store the %s marker in O's mailbox: %v", kind, err)
+				}
+				return ack.Sequence
+			}
+			put := func(number int, subject, repository string, stamped ...string) {
+				t.Helper()
+				body := repositoryEvent(t, subject, repository)
+				source[number] = r.writer.Notification(subject, body)
+				seq[number] = r.writer.SessionCopy(catchuptest.SessionCopy{
+					SessionID: row.sid, ContextID: o.ctx, OriginSubject: subject,
+					SourceSeq: source[number], Data: body, SessionContexts: stamped,
+				})
+				bodies[seq[number]] = string(body)
+			}
+			seq[17] = marker(native.GapKindRetention)
+			put(5, a, "acme/a_b")
+			r.writer.Position(row.sid, o.ctx, native.NativePosition{MailboxStreamID: identity, MailboxSeq: seq[5]})
+			put(1, a, "acme/a_b")
+			put(2, c, "acme/c")
+			put(3, b, "acme/b")
+			put(4, a, "acme/a.b")
+			put(6, contracts.GithubSubject("acme", "a_b", "push.branch.other"), "acme/a_b")
+			put(9, w, "acme/w")
+			seq[10] = marker(native.GapKindRetention)
+			seq[11] = marker(native.GapKindRepositoryWithheld)
+			seq[12] = marker(native.GapKindStreamReplaced)
+			seq[13] = marker(native.GapKindContextUnknown)
+			n := r.contextClient(2, row.sid, native.ProjectScopePublic, closingListed)
+			accepted := []string{a, b, c}
+			if row.acceptW {
+				accepted = append(accepted, w)
+			}
+			registration := n.registered(accepted...)
+			before := r.writer.Head(row.sid, n.ctx)
+			if before.Value == nil {
+				t.Fatal("N's registered head is missing")
+			}
+			r.writer.Position(row.sid, n.ctx, native.NativePosition{MailboxStreamID: identity, RegistrationSeq: registration.Commit.RegistrationSeq, RegistrationStream: r.writer.RegistrationStream()})
+			position := r.positionOf(row.sid, n.ctx)
+			for _, number := range []int{1, 2, 3, 4, 5, 6, 9} {
+				if source[number] >= registration.Commit.RegistrationSeq {
+					t.Fatalf("copy (%d)'s source %d is not before N's cut %d", number, source[number], registration.Commit.RegistrationSeq)
+				}
+			}
+			put(7, a, "acme/a_b")
+			put(8, a, "acme/a_b", o.ctx, n.ctx)
+			for _, number := range []int{7, 8} {
+				if source[number] <= registration.Commit.RegistrationSeq {
+					t.Fatalf("copy (%d)'s source %d is not after N's cut %d", number, source[number], registration.Commit.RegistrationSeq)
+				}
+			}
+			seq[14] = r.writer.RegistrationMarker(row.sid, o.ctx, older.Commit.RegistrationSeq)
+			seq[15] = marker(native.MarkerRebuildComplete)
+			seq[16] = r.writer.TermMarker(row.sid, o.ctx, *r.named(seq[15]))
+			gaps := map[uint64]native.FrameGap{
+				seq[10]: {Kind: native.GapKindRetention},
+				seq[11]: {Kind: native.GapKindRepositoryWithheld},
+				seq[12]: {Kind: native.GapKindStreamReplaced},
+				seq[13]: {Kind: native.GapKindContextUnknown, Context: third, Loss: loss},
+			}
+			pass := func(knownW bool) {
+				t.Helper()
+				lines := []listenerwire.CatchupPassProject{
+					line(closingListed, native.ProjectVisibilityPublic, 1),
+					line(closingP, native.ProjectVisibilityPrivate, 1),
+					line(closingQ, native.ProjectVisibilityPublic, 1),
+					{Project: waitW, Outcome: listenerwire.CatchupPassFailed},
+				}
+				if knownW {
+					lines[3] = line(waitW, native.ProjectVisibilityPublic, 1)
+				}
+				r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: lines})
+				requireApplied(t, replica, r.writer.ControlIdentity(), r.writer.LastCopy())
+			}
+			pass(false)
+			reader := r.clientOf(1, row.sid, n.ctx)
+			read := func(cursor uint64) (listenerwire.CatchupCatchupAnswer, []delivery) {
+				t.Helper()
+				r.idleOf(row.sid, n.ctx)
+				id := newRequestID()
+				reader.send(merged(id, identity, cursor))
+				answer, at := reader.answerOf(id)
+				after := r.writer.Head(row.sid, n.ctx)
+				if after.Value == nil || after.Value.Status != listenerwire.CatchupStatusRegistered || !reflect.DeepEqual(after.Value.Registration, before.Value.Registration) {
+					t.Errorf("the merged read changed N's registration: before %+v, after %+v", before.Value, after.Value)
+				}
+				if after := r.positionOf(row.sid, n.ctx); after != position {
+					t.Errorf("the merged read moved N's position: before %+v, after %+v", position, after)
+				}
+				return answer, reader.framesOf(id, at)
+			}
+			requireFrames := func(when string, frames []delivery, cursor uint64, numbers ...int) {
+				t.Helper()
+				var got, want []uint64
+				for _, number := range numbers {
+					want = append(want, seq[number])
+				}
+				last := cursor
+				for _, d := range frames {
+					frame := d.frame
+					got = append(got, frame.Sequence)
+					if frame.Subject != mailbox || frame.LastSequence != last {
+						t.Errorf("%s sent frame %d from %s after %d, want O's mailbox %s after %d", when, frame.Sequence, frame.Subject, frame.LastSequence, mailbox, last)
+					}
+					last = frame.Sequence
+					if gap, held := gaps[frame.Sequence]; held {
+						if frame.Item.Type != native.ItemTypeGap || frame.Item.Gap == nil || *frame.Item.Gap != gap || len(d.msg.Data) != 0 {
+							t.Errorf("%s changed the %s marker at %d: item %+v, body %q", when, gap.Kind, frame.Sequence, frame.Item, d.msg.Data)
+						}
+					} else {
+						body, held := bodies[frame.Sequence]
+						if !held || frame.Item.Type != native.ItemTypeCopy || frame.Item.Copy == nil || string(d.msg.Data) != body {
+							t.Errorf("%s did not send the stored copy at %d: item %+v, body %q", when, frame.Sequence, frame.Item, d.msg.Data)
+						}
+					}
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("%s sent mailbox sequences %v, want items %v at %v in mailbox order", when, got, numbers, want)
+				}
+			}
+			answer, frames := read(0)
+			if row.acceptW {
+				refusedUnavailable(t, "eligible GitHub copy (9) of unknown visibility", answer.RequestID, answer)
+				requireFrames("before W is public", frames, 0, 1, 2)
+				pass(true)
+				answer, frames = read(seq[2])
+				requireFrames("after W is public", frames, seq[2], 9, 10, 11, 12, 13, 8)
+			} else {
+				requireFrames("ineligible W must not hold later mail", frames, 0, 1, 2, 10, 11, 12, 13, 8)
+			}
+			result := resultOf(t, "merged scope-change read", answer.RequestID, answer)
+			if result.BoundEnded || result.TailSeq != seq[16] || result.LastFrameSeq != seq[8] {
+				t.Errorf("merged scope-change read did not reach its captured tail %d with copy (8) last: %+v", seq[16], result)
+			}
+			if result.Gap != nil || result.MailboxStreamID != identity {
+				t.Errorf("stored gap markers changed the answer's gap or mailbox identity: %+v, want no gap and identity %s", result, identity)
+			}
+			if letters := r.messagesOn(must(native.DeadLetterSubject(row.sid, n.ctx))); len(letters) != 0 {
+				t.Errorf("merged scope-change read stored %d dead letters", len(letters))
+			}
+		})
+	}
+}
+
 func TestEachLaneIsDirectMailInTheMergedView(t *testing.T) {
 	for _, sid := range []string{rigSession, "ci", "stream", "pr"} {
 		t.Run(sid, func(t *testing.T) {
@@ -1497,12 +1742,8 @@ func TestEachLaneIsDirectMailInTheMergedView(t *testing.T) {
 				{Owner: "acme", Repo: "a.b.c", Projects: []string{closingListed}},
 				{Owner: "acme", Repo: "a.b_c", Projects: []string{closingP}},
 			}})
-			r.writer.AuthorityRecord("acme", "wonly", listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{
-				{Owner: "acme", Repo: "wonly", Projects: []string{"PROJW"}},
-			}})
 			r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
 				line(closingListed, native.ProjectVisibilityPublic, 1), line(closingP, native.ProjectVisibilityPrivate, 1),
-				{Project: "PROJW", Outcome: listenerwire.CatchupPassFailed},
 			}})
 			put := func(subject, repo string, floor bool, stamped ...string) uint64 {
 				contexts := append([]string{x}, stamped...)
@@ -1531,24 +1772,20 @@ func TestEachLaneIsDirectMailInTheMergedView(t *testing.T) {
 			put(merge, "acme/a.b_c", false)
 			put(merge, "acme/a_b_c", false)
 			put("notifications.team.PROJA."+sid, "", false)
-			t.Run("ordinary_github", func(t *testing.T) {
-				put(contracts.GithubSubject("acme", "a.b.c", "push.branch.main"), "acme/a.b.c", false, n)
-				put(contracts.GithubSubject("acme", "wonly", "push.branch.main"), "acme/wonly", false, n)
-				id := newRequestID()
-				c.send(merged(id, r.writer.MailboxIdentity(), 0))
-				answer, at := c.answerOf(id)
-				resultOf(t, "lane merged read", id, answer)
-				var got []uint64
-				for _, d := range c.framesOf(id, at) {
-					got = append(got, d.frame.Sequence)
-				}
-				if !slices.Equal(got, want) {
-					t.Fatalf("merged lanes sent %v, want %v", got, want)
-				}
-				if letters := r.messagesOn(must(native.DeadLetterSubject(sid, n))); len(letters) != 0 {
-					t.Fatalf("lane read stored %d dead letters", len(letters))
-				}
-			})
+			id := newRequestID()
+			c.send(merged(id, r.writer.MailboxIdentity(), 0))
+			answer, at := c.answerOf(id)
+			resultOf(t, "lane merged read", id, answer)
+			var got []uint64
+			for _, d := range c.framesOf(id, at) {
+				got = append(got, d.frame.Sequence)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("merged lanes sent %v, want %v", got, want)
+			}
+			if letters := r.messagesOn(must(native.DeadLetterSubject(sid, n))); len(letters) != 0 {
+				t.Fatalf("lane read stored %d dead letters", len(letters))
+			}
 		})
 	}
 }

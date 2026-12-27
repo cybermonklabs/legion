@@ -183,21 +183,12 @@ type owedReading struct {
 }
 
 // oldestOwed is the age of the oldest data item the context of h, whose registration in force
-// resolved to pair, owes at a tail check: the check's time, taken.at, less the stored time of the
-// first outstanding data item, and 0 when there is none. A context is activated exactly where its
-// position says so (native.NativePosition.Activated) under pair and the captured identity: its own
-// mailbox cannot tell, since the registration marker that activates a context leaves by its TTL, and
-// one still to come leaves the same absence. Of a context that is not, that item is the first data
-// item of its merged view after read_seq, by the view's own rule (viewOf, admits: each other
-// mailbox's floor under the captured identity, the context's scope with each origin project's
-// visibility read once for the check, and direct mail, a topic of the registration in force before
-// its cut, or the stamp); of an activated one, the first data copy of the context's own mailbox after
-// mailbox_seq. A registration, rebuild or gap marker, of the context's own mailbox or another's, is
-// never that item. A position under another identity than the captured one names no cursor of this
-// stream, so the stream counts from its first item; a position under another pair than the resolved
-// one names no cursor of this registration, so its read_seq counts as 0. Each item is found by
-// leader-routed reads of ENVOY_MAILBOXES on conn (firstOwed), one for each item passed over and each
-// a predecessor's re-read makes (chainStep), never by a reader, so a tail check still makes none.
+// resolved to pair, owes at a tail check. A context is activated exactly where its position says so
+// under pair and the captured identity: its own mailbox cannot tell, since the registration marker
+// that activates a context leaves by its TTL, and one still to come leaves the same absence. A
+// position under another identity than the captured one names no cursor of this stream, and one under
+// another pair than the resolved one names no cursor of this registration. Each item is found by
+// leader-routed reads of ENVOY_MAILBOXES, never by a reader, so a tail check makes none.
 func (s *Service) oldestOwed(ctx context.Context, conn *bus.Client, requestID string, h head, pair native.ContextRetirementPair, taken capture) (time.Duration, error) {
 	position, held, err := s.position(ctx, conn, h.sid, h.cid)
 	if err != nil {
@@ -234,11 +225,6 @@ func (s *Service) oldestOwed(ctx context.Context, conn *bus.Client, requestID st
 	return max(taken.at.Sub(first.Time), 0), nil
 }
 
-// firstOwed is the first data copy on filter after sequence after and at or below the reading's
-// tail that view admits (admits), every data copy where view is nil, read forward on conn at the
-// leader of ENVOY_MAILBOXES one item at a time through the newest (mailboxEnd), each item's
-// predecessor checked (chainStep), and nil when there is none. An item the frame builder refuses is
-// no data copy any frame carries, and is passed over with every marker and gap.
 func (s *Service) firstOwed(ctx context.Context, conn *bus.Client, r owedReading, filter string, after uint64, view *mergedView) (*bus.SubjectMessage, error) {
 	if after >= r.tail {
 		return nil, nil
@@ -270,7 +256,7 @@ func (s *Service) firstOwed(ctx context.Context, conn *bus.Client, r owedReading
 				continue
 			}
 			if frame.Subject == r.mailbox {
-				verdict, err := s.ownCopyVerdict(ctx, conn, s.applied(), r.scope, frame, record.msg.Data)
+				verdict, _, err := s.judgeOwnCopy(ctx, conn, s.applied(), r.scope, frame, record.msg.Data)
 				if err != nil && !errors.Is(err, errVisibilityWait) {
 					return nil, err
 				}
@@ -279,10 +265,10 @@ func (s *Service) firstOwed(ctx context.Context, conn *bus.Client, r owedReading
 				}
 			} else if view != nil {
 				in, err := s.admits(ctx, view, frame, record.msg.Data)
-				if err != nil {
+				if err != nil && !errors.Is(err, errVisibilityWait) {
 					return nil, err
 				}
-				if !in {
+				if err == nil && !in {
 					continue
 				}
 			}
