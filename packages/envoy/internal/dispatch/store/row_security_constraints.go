@@ -32,7 +32,6 @@ func (c keyConstraint) validateSQL() string {
 // keyConstraints lists what holds the stored keys: on each keyed table a check that a row has all of its keys, and
 // beside each foreign key to a parent whose own keys never change (FixedKeys) a second one that holds the copied key to
 // the parent's. A parent that can move passes its new key on after its own write, so no foreign key can hold a copy of it.
-//
 func (l RowSecurityList) keyConstraints() ([]keyConstraint, error) {
 	var constraints []keyConstraint
 	for _, name := range slices.Sorted(maps.Keys(l)) {
@@ -227,7 +226,10 @@ func checkRowSecurityKeys(ctx context.Context, q Queryer, classes RowSecurityLis
 		{"has no row security, or lacks the policy", `
 			select coalesce(part.relid::regclass::text, wanted.name), wanted.policy
 			from unnest($1::text[], $2::text[]) wanted(name, policy)
-			left join lateral pg_catalog.pg_partition_tree(to_regclass(format('public.%I', wanted.name))) part on true
+			left join lateral (
+				select to_regclass(format('public.%I', wanted.name)) as relid
+				union select partition.relid from pg_catalog.pg_partition_tree(to_regclass(format('public.%I', wanted.name))) partition
+			) part on true
 			left join pg_catalog.pg_class c on c.oid = part.relid
 			where c.relrowsecurity is not true
 			   or not exists (select from pg_catalog.pg_policy rule where rule.polrelid = c.oid and rule.polname = wanted.policy)
