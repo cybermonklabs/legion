@@ -15,11 +15,19 @@ import (
 	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
 )
 
-// registered is one registration of a constant name, with the names its closure registers.
+// registered is one registration of a constant name, with the names its closure registers. NoKey
+// says that the source does not say what its closure runs, as where that is the value of a
+// variable: it has no key, and testing counts it all the same. Many says that a loop makes it, so a
+// run makes it any number of times.
 type registered struct {
 	Name  string
 	Inner []string
+	NoKey bool `json:",omitempty"`
+	Many  bool `json:",omitempty"`
 }
+
+// keyless reports whether the registration has no closure of its own in the graph.
+func (r registered) keyless() bool { return r.NoKey || r.Many }
 
 // ordersIn names the environment variable that makes this binary name the orders of a directory.
 const ordersIn = "TESTKEYS_ORDERS"
@@ -60,13 +68,26 @@ func nameOrders(t *testing.T, dir string) {
 }
 
 // graphOf is the graph of one test, TestX, that makes these registrations. The closure of the
-// i-th has the ID run<i>, and the j-th that it registers run<i>.<j>.
+// i-th has the ID run<i>, and the j-th that it registers run<i>.<j>. A registration without a key
+// has no closure of its own, as the summary gives none to one whose body it does not read or that a
+// loop makes: its code is in the code around it.
 func graphOf(t *testing.T, regs []registered) *Graph {
 	t.Helper()
 	root := summary.Decl{ID: "p.TestX", Kind: "func", Local: "root"}
 	decls := []summary.Decl{{ID: "p.TestX#self", Kind: "self", Local: "self"}}
 	for i, r := range regs {
 		id := "run" + strconv.Itoa(i)
+		if r.keyless() {
+			item := summary.Item{Name: r.Name, Refused: "its body is the value of body", Many: r.Many}
+			if r.Many {
+				item.Refused = "a loop registers it, so the source does not say how often"
+			}
+			for _, name := range r.Inner {
+				item.Items = append(item.Items, summary.Item{Name: name})
+			}
+			root.Items = append(root.Items, item)
+			continue
+		}
 		item := summary.Item{Sub: id, Name: r.Name}
 		decls = append(decls, summary.Decl{ID: id, Kind: "sub", Local: id})
 		for j, name := range r.Inner {
@@ -84,6 +105,26 @@ func graphOf(t *testing.T, regs []registered) *Graph {
 		t.Fatal(err)
 	}
 	return g
+}
+
+// repeats are the numbers of times a run can make each registration of set: once, and for one that
+// a loop makes also not at all or twice.
+func repeats(set []registered) [][]int {
+	out := [][]int{nil}
+	for _, r := range set {
+		counts := []int{1}
+		if r.Many {
+			counts = []int{0, 1, 2}
+		}
+		var next [][]int
+		for _, prefix := range out {
+			for _, n := range counts {
+				next = append(next, append(slices.Clone(prefix), n))
+			}
+		}
+		out = next
+	}
+	return out
 }
 
 // choices are the selections of n of these, each as often as it likes, in the order of the list.
@@ -117,6 +158,7 @@ func permutations(n int) [][]int {
 // that can run under it. A name written in the source has a key where testing makes the same of it
 // whichever way the code orders the registrations, and none where that order decides it. testing
 // itself is the judge: a test runs every order of these registrations and says which name each got.
+// Registrations without a key are among them, and those that a loop makes run up to twice.
 func TestTheNamesWithAKeyAreThoseThatTestingGives(t *testing.T) {
 	if dir := os.Getenv(ordersIn); dir != "" {
 		nameOrders(t, dir)
@@ -131,7 +173,10 @@ func TestTheNamesWithAKeyAreThoseThatTestingGives(t *testing.T) {
 		return out
 	}
 	wide := append(names("a", "a#01", "a#02", "a#1", "a#001", "a#00", "a#4557", "", "#00", "#01", "a/", "a/#00", "a/#01", "a/b", "a#01/b"),
-		registered{"a", []string{"b"}}, registered{"a", []string{""}}, registered{"a#01", []string{"b"}}, registered{"a", []string{"b", "b#01"}})
+		registered{Name: "a", Inner: []string{"b"}}, registered{Name: "a", Inner: []string{""}}, registered{Name: "a#01", Inner: []string{"b"}},
+		registered{Name: "a", Inner: []string{"b", "b#01"}},
+		registered{Name: "a", NoKey: true}, registered{Name: "a", Inner: []string{"b"}, NoKey: true}, registered{Name: "a#01", NoKey: true},
+		registered{Name: "a", Many: true}, registered{Name: "a", Inner: []string{"b"}, Many: true})
 	for n := 1; n <= 3; n++ {
 		sets = append(sets, choices(wide, n)...)
 	}
@@ -139,18 +184,27 @@ func TestTheNamesWithAKeyAreThoseThatTestingGives(t *testing.T) {
 	sets = append(sets, choices(names("", "#00", "#01", "#02", "#00#01"), 4)...)
 	sets = append(sets, choices(names("a", "a#01", "a#02", "a#03"), 5)...)
 
+	// asked holds each order of each set, with each registration as often as a run makes it, and
+	// from the place in its set of each registration of the order.
 	var asked [][]registered
-	first := make([]int, len(sets))
+	var from [][]int
+	first := make([]int, len(sets)+1)
 	for i, set := range sets {
 		first[i] = len(asked)
-		for _, p := range permutations(len(set)) {
-			var order []registered
-			for _, at := range p {
-				order = append(order, set[at])
+		for _, times := range repeats(set) {
+			for _, p := range permutations(len(set)) {
+				var order []registered
+				var at []int
+				for _, j := range p {
+					for range times[j] {
+						order, at = append(order, set[j]), append(at, j)
+					}
+				}
+				asked, from = append(asked, order), append(from, at)
 			}
-			asked = append(asked, order)
 		}
 	}
+	first[len(sets)] = len(asked)
 	raw, err := json.Marshal(asked)
 	if err != nil {
 		t.Fatal(err)
@@ -174,10 +228,10 @@ func TestTheNamesWithAKeyAreThoseThatTestingGives(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	keyed, refused := 0, 0
+	keyed, refused, counted := 0, 0, 0
 	for i, set := range sets {
 		g := graphOf(t, set)
-		what := fmt.Sprintf("%q", set)
+		what := fmt.Sprintf("%+v", set)
 		// Where two closures register subtests under one name, the walk counts those of both for each
 		// of its names. So it can number one further than testing does, under a name no run reports,
 		// and see a number as used that is free.
@@ -185,23 +239,27 @@ func TestTheNamesWithAKeyAreThoseThatTestingGives(t *testing.T) {
 		for j, r := range set {
 			doubled = doubled || len(r.Inner) > 0 && slices.ContainsFunc(slices.Delete(slices.Clone(set), j, j+1), func(o registered) bool { return o.Name == r.Name })
 		}
-		// ran holds, for each name, the closures that ran under it in some order. written holds, for
-		// each full name the source writes, the names that its registrations got in each order.
-		ran, written := map[string]map[string]bool{}, map[string]map[string]bool{}
-		perms := permutations(len(set))
-		for k, p := range perms {
+		// A loop makes a name as often as it likes, so the order never settles what testing names it.
+		looped := slices.ContainsFunc(set, func(r registered) bool { return r.Many })
+		// ran holds, for each name, the closures with a key that ran under it in some order. written
+		// holds, for each full name the source writes, the names that its registrations got in each
+		// order, and byKey says that a registration with a key writes it.
+		ran, written, byKey := map[string]map[string]bool{}, map[string]map[string]bool{}, map[string]bool{}
+		for k := first[i]; k < first[i+1]; k++ {
 			got := map[string][]string{}
-			for at, names := range given[first[i]+k] {
-				r := set[p[at]]
+			for at, names := range given[k] {
+				r := set[from[k][at]]
 				for j, name := range names {
-					id, full := "run"+strconv.Itoa(p[at]), r.Name
+					id, full := "run"+strconv.Itoa(from[k][at]), r.Name
 					if j > 0 {
 						id, full = id+"."+strconv.Itoa(j-1), r.Name+"/"+r.Inner[j-1]
 					}
-					if ran[name] == nil {
-						ran[name] = map[string]bool{}
+					if !r.keyless() {
+						if ran[name] == nil {
+							ran[name] = map[string]bool{}
+						}
+						ran[name][id], byKey[full] = true, true
 					}
-					ran[name][id] = true
 					got[full] = append(got[full], name)
 				}
 			}
@@ -213,10 +271,12 @@ func TestTheNamesWithAKeyAreThoseThatTestingGives(t *testing.T) {
 				written[full][strings.Join(names, " ")] = true
 			}
 		}
-		without := map[string]bool{}
+		without, placed := map[string]bool{}, map[string]bool{}
 		for _, k := range g.Keys() {
 			name, sub := strings.CutPrefix(k.Name, "TestX/")
 			if !sub {
+				// A place stands for a registration without a key beside others of its name.
+				placed[k.Name[strings.LastIndex(k.Name, "/")+1:]] = true
 				continue
 			}
 			if k.Key == "" {
@@ -229,6 +289,7 @@ func TestTheNamesWithAKeyAreThoseThatTestingGives(t *testing.T) {
 				t.Errorf("%s: %q has a key, and testing gives that name in no order", what, name)
 			}
 			for id := range ran[name] {
+				counted++
 				if _, held := g.Parts(k.Name).Decls[id]; !held {
 					t.Errorf("%s: %s can run under %q, and its key does not hold it", what, id, name)
 				}
@@ -241,14 +302,14 @@ func TestTheNamesWithAKeyAreThoseThatTestingGives(t *testing.T) {
 				name += "#00"
 			}
 			_, has := g.test("TestX/" + name)
-			if !has && !without[name] {
+			if !has && !without[name] && !placed[name[strings.LastIndex(name, "/")+1:]] {
 				t.Errorf("%s: %q stands in the source and has neither a key nor a reason why not", what, full)
 			}
-			if doubled {
+			if doubled || looped {
 				continue
 			}
 			settled := len(written[full]) == 1
-			if without[name] && settled {
+			if without[name] && settled && byKey[full] {
 				t.Errorf("%s: %q has no key, and testing names it %v in every order", what, full, slices.Sorted(maps.Keys(written[full])))
 			}
 			if has && !settled {
@@ -260,9 +321,10 @@ func TestTheNamesWithAKeyAreThoseThatTestingGives(t *testing.T) {
 		}
 	}
 	// The rule is empty where one side of it never occurs.
-	if keyed < 1000 || refused < 100 {
-		t.Errorf("the sets gave %d names with a key and %d without, too few to judge either", keyed, refused)
+	if keyed < 1000 || refused < 100 || counted < 1000 {
+		t.Errorf("the sets gave %d names with a key, %d without and %d closures that ran under a key, too few to judge", keyed, refused, counted)
 	}
+	t.Logf("%d sets, %d orders, %d names with a key, %d without, %d closures that ran under a key", len(sets), len(asked), keyed, refused, counted)
 }
 
 // counted is the fixture of the review of #14627 at a61a432cd67: the first "same" has no key, and

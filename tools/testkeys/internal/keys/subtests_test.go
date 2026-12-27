@@ -564,7 +564,9 @@ func TestTaken(t *testing.T) {
 			[]string{"TestNumbers", "TestNumbers/same#01"}},
 	})
 	const why = "testing numbers it by the order in which it and another name are registered"
-	if got, want := withoutKey(last), map[string]string{"TestTaken/same": why, "TestTaken/same#01": why,
+	// Both places make TestTaken/same, so each has a line of its own.
+	const place, also = "?example.com/fixture/subs/subs_test.go:", ", and TestTaken/same is the name of others as well"
+	if got, want := withoutKey(last), map[string]string{place + "16/same": why + also, place + "17/same": why + also, "TestTaken/same#01": why,
 		"TestTaken/same#01/below": "the subtest around it has no key: " + why}; !maps.Equal(got, want) {
 		t.Errorf("the names without a key are %v, want %v", got, want)
 	}
@@ -715,10 +717,11 @@ func TestBoth(t *testing.T) {
 	})
 	c.pkg = "./subs"
 	// A run gives TestCollide/a/b to whichever of the two closures registers it first and
-	// TestCollide/a/b#01 to the other, and TestBoth/first stands beside the loop's names.
-	c.steps([]string{"TestBoth", "TestBoth/first", "TestCollide", "TestCollide/a", "TestCollide/a/b"}, []step{
+	// TestCollide/a/b#01 to the other, so both names hold both closures, and TestBoth/first stands
+	// beside the loop's names.
+	c.steps([]string{"TestBoth", "TestBoth/first", "TestCollide", "TestCollide/a", "TestCollide/a/b", "TestCollide/a/b#01"}, []step{
 		{"the closure a loop registers under the name a sibling also makes", func() { c.edit("subs/subs_test.go", `t.Fatal("inner")`, `t.Fatal("deep")`) },
-			[]string{"TestCollide", "TestCollide/a", "TestCollide/a/b"}},
+			[]string{"TestCollide", "TestCollide/a", "TestCollide/a/b", "TestCollide/a/b#01"}},
 		{"the closure a loop of the other test package's namesake registers", func() { c.edit("subs/subs_test.go", `t.Fatal("looped")`, `t.Fatal("again")`) },
 			[]string{"TestBoth", "TestBoth/first"}},
 	})
