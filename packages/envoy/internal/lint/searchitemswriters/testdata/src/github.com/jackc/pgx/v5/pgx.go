@@ -10,6 +10,7 @@ type Identifier []string
 // Tx is a transaction.
 type Tx interface {
 	Exec(ctx context.Context, sql string, args ...any) error
+	CopyFrom(ctx context.Context, table Identifier, columns []string, rows [][]any) (int64, error)
 }
 
 // Pool is a pool of connections.

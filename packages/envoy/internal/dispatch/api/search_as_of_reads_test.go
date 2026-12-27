@@ -194,14 +194,14 @@ type cutReadsCorpus struct {
 
 func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
 	t.Helper()
-	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, ties)))
+	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, ties, true)))
 }
 
-func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) storetest.Filled {
+func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties, indexed bool) storetest.Filled {
 	return storetest.Filled{
-		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t (buildCutReadsCorpus)", counts, ties),
+		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t, indexed %t (buildCutReadsCorpus)", counts, ties, indexed),
 		Fill: func(_ context.Context, database *store.Store) error {
-			buildCutReadsCorpus(t, database, counts, ties)
+			buildCutReadsCorpus(t, database, counts, ties, indexed)
 			return nil
 		},
 	}
@@ -220,7 +220,7 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 	return cutReadsCorpus{database: database, cut: asof.CutAt(newest.Add(time.Hour)), project: project, issues: issues}
 }
 
-func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
+func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties, indexed bool) {
 	t.Helper()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = asOfReachMargin
@@ -253,7 +253,9 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		t.Fatalf("make the corpus's meaning_vectors partitions: %v", err)
 	}
 	fillOfflineTextVersionsPast(t, database, cut)
-	asOfSyntheticFinish(t, database, "128MB", 0)
+	if indexed {
+		asOfSyntheticFinish(t, database, "128MB", 0)
+	}
 	var retiredGraphPresent bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
 		where indexrelid = to_regclass('public.embeddings_cosine') and indrelid = 'public.embeddings'::regclass)`).Scan(&retiredGraphPresent); err != nil {
@@ -276,7 +278,11 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		end $$`); err != nil {
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
+	maintenance := "vacuum analyze"
+	if !indexed {
+		maintenance += " public.embeddings, public.search_text_versions"
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, maintenance); err != nil {
 		t.Fatalf("vacuum the corpus database: %v", err)
 	}
 }

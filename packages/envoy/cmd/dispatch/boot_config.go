@@ -179,6 +179,7 @@ type bootConfig struct {
 	TextTreeFillOff           bool
 	SearchHedgeAfter          time.Duration
 	MeaningVectorArms         bool
+	IssueStreamBound          time.Duration
 	SearchAddedIssues         bool
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
 	MeaningVectorPrewarm      api.MeaningVectorPrewarm

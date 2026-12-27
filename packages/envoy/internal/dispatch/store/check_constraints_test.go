@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -222,9 +223,6 @@ var checkKinds = map[string]checkClass{
 		principalRows),
 	"github_connections.github_connections_refresh_token_check": testedBy("githubTokenSeal.open refuses a stored token outside the sealed form (sealedGitHubTokenBody)", sealedTokenRows("refresh_token")),
 
-	"project_privacy_acks.project_privacy_acks_held_check":                              onlySQL("the acknowledgement handler checks the two hold values inline; no standalone Go validator governs the stored column"),
-	"project_privacy_preparations.project_privacy_preparations_revision_check":          numericInvariant,
-	"project_privacy_preparations.project_privacy_preparations_state_check":             onlySQL("stored preparation states include cancelled and committed; the API exposes a different set of states"),
 	"session_moves.session_moves_check":                                                 onlySQL("the move statements write generation and consumed_at together; no Go predicate checks stored timestamp pairing"),
 	"session_moves.session_moves_generation_submicro_check":                             onlySQL("assignSessionMove produces the nanosecond remainder modulo 1000; no Go predicate validates stored remainders"),
 	"embedder_active.embedder_active_one_check":                                         singleton,
@@ -323,7 +321,6 @@ var checkKinds = map[string]checkClass{
 	"handoffs.handoffs_check_states_serial_check":                                       numericInvariant,
 	"handoffs.handoffs_step_session_check":                                              canonicalText,
 	"handoffs.handoffs_version_check":                                                   numericInvariant,
-	"index_upkeep_state.index_upkeep_state_singleton_check":                             singleton,
 	"issue_components.issue_components_check":                                           rowInvariant,
 	"issue_components.issue_components_mode_check":                                      onlySQL("the component write paths use SQL mode literals rather than a Go enum"),
 	"issue_links.issue_links_check":                                                     rowInvariant,
@@ -342,10 +339,6 @@ var checkKinds = map[string]checkClass{
 	"meaning_vectors_fill.meaning_vectors_fill_backup_ref_check":                        canonicalText,
 	"meaning_vectors_fill.meaning_vectors_fill_check":                                   rowInvariant,
 	"meaning_vectors_fill.meaning_vectors_fill_singleton_check":                         singleton,
-	"meaning_vectors_hidden_copies.meaning_vectors_hidden_copies_copies_check":          numericInvariant,
-	"meaning_vectors_residency_epochs.meaning_vectors_residency_epochs_singleton_check": singleton,
-	"meaning_vectors_stale_sweep.meaning_vectors_stale_sweep_check":                     rowInvariant,
-	"meaning_vectors_stale_sweep.meaning_vectors_stale_sweep_singleton_check":           singleton,
 	"merge_bot_runner_event_failures.merge_bot_runner_event_failures_count":             numericInvariant,
 	"merge_bot_runner_event_positions.merge_bot_runner_event_positions_sequence":        numericInvariant,
 	"merge_bot_runner_events_parked.merge_bot_runner_events_parked_deliveries":          numericInvariant,
@@ -399,6 +392,9 @@ var checkKinds = map[string]checkClass{
 	"project_access.project_access_principal_check":                                     canonicalText,
 	"project_controllers.project_controllers_publication_revision_check":                numericInvariant,
 	"project_controllers.project_controllers_session_check":                             canonicalText,
+	"project_privacy_acks.project_privacy_acks_held_check":                              onlySQL("the acknowledgement handler checks the two hold values inline; no standalone Go validator governs the stored column"),
+	"project_privacy_preparations.project_privacy_preparations_revision_check":          numericInvariant,
+	"project_privacy_preparations.project_privacy_preparations_state_check":             onlySQL("stored preparation states include cancelled and committed; the API exposes a different set of states"),
 	"projects.projects_default_assignee_check":                                          canonicalText,
 	"projects.projects_default_repo_check":                                              canonicalText,
 	"projects.projects_owner_check":                                                     canonicalText,
@@ -422,7 +418,6 @@ var checkKinds = map[string]checkClass{
 	"related_checks.related_checks_check1":                                              rowInvariant,
 	"related_checks.related_checks_check2":                                              rowInvariant,
 	"related_checks.related_checks_check3":                                              rowInvariant,
-	"related_checks.related_checks_cross_project_dropped_check":                         rowInvariant,
 	"related_checks.related_checks_source_kind_check":                                   onlySQL("relatedSourceKinds filters reads; the check writers supply source kinds as literals"),
 	"repo_projects.repo_projects_check":                                                 rowInvariant,
 	"request_keys.request_keys_attempt_check":                                           numericInvariant,
@@ -430,6 +425,7 @@ var checkKinds = map[string]checkClass{
 	"request_keys.request_keys_check1":                                                  rowInvariant,
 	"route_roster.route_roster_id_check":                                                singleton,
 	"route_roster_session_projects.route_roster_session_projects_id_check":              singleton,
+	"search_builtin_ranking.search_builtin_ranking_singleton_check":                     singleton,
 	"search_coverage_filled.search_coverage_filled_id_check":                            singleton,
 	"search_items_bm25_terms.search_items_bm25_terms_elements":                          rowInvariant,
 	"search_items_bm25_terms_fill.search_items_bm25_terms_fill_singleton_check":         singleton,
@@ -464,12 +460,26 @@ var checkKinds = map[string]checkClass{
 	"word_questions.word_questions_verdict":                                             rowInvariant,
 	"word_questions.word_questions_verdict_check":                                       onlySQL("RecordDefineUse writes asks_word_meaning as a SQL literal; the other verdicts are reserved for event classification, and no Go constants or predicate govern the verdict set"),
 	"word_records_cursor.word_records_cursor_singleton_check":                           singleton,
+	"workflow_run_launches.workflow_run_launches_launch_check":                          numericInvariant,
+	"workflow_run_launches.workflow_run_launches_place_check":                           numericInvariant,
+	"workflow_run_launches.workflow_run_launches_session_check":                         canonicalText,
+	"workflow_run_launches.workflow_run_launches_start_no_check":                        numericInvariant,
+	"workflow_run_launch_seals.workflow_run_launch_seals_launch_check":                  numericInvariant,
+	"workflow_run_reports.workflow_run_reports_check":                                   rowInvariant,
+	"workflow_run_reports.workflow_run_reports_rating_pair":                             rowInvariant,
+	"workflow_run_reports.workflow_run_reports_state_check":                             words("report.Receipt.Status's enum", enumWords[report.Receipt]("Status"), false),
 	"write_suggestions.write_suggestions_check":                                         rowInvariant,
 	"write_suggestions.write_suggestions_check1":                                        rowInvariant,
 	"write_suggestions.write_suggestions_check2":                                        rowInvariant,
 	"write_suggestions.write_suggestions_outcome_check":                                 onlySQL("the outcome sweeper's SQL derives and writes the outcomes, not a Go enum"),
 	"write_suggestions.write_suggestions_role_check":                                    onlySQL("the check admits related, decision and other_project; persistSuggestions writes related and other_project as literals. decision remains for rows from releases before 20261111212235_write_suggestions_other_project"),
 	"write_suggestions.write_suggestions_source_kind_check":                             onlySQL("persistSuggestions writes rows only for the issue and ask callers; no Go enum decides the stored kinds"),
+	"index_upkeep_state.index_upkeep_state_singleton_check":                             singleton,
+	"meaning_vectors_hidden_copies.meaning_vectors_hidden_copies_copies_check":          numericInvariant,
+	"meaning_vectors_residency_epochs.meaning_vectors_residency_epochs_singleton_check": singleton,
+	"meaning_vectors_stale_sweep.meaning_vectors_stale_sweep_check":                     rowInvariant,
+	"meaning_vectors_stale_sweep.meaning_vectors_stale_sweep_singleton_check":           singleton,
+	"related_checks.related_checks_cross_project_dropped_check":                         rowInvariant,
 
 	"merge_window_file_bootstrap_budget.merge_window_file_bootstrap_budget_singleton_check": singleton,
 }

@@ -275,6 +275,14 @@ const searchBM25HOTRootDefect = "pg_textsearch: Multi-term scores leave out a te
 
 const searchBM25RepackProcedure = "packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build"
 
+func logBM25Repack(version, index string) {
+	var major, minor int
+	if _, err := fmt.Sscanf(version, "%d.%d", &major, &minor); err == nil && (major > 1 || major == 1 && minor >= 7) {
+		return
+	}
+	slog.Error(searchIndexBM25RepackLine, "index", index, "defect", searchBM25HOTRootDefect, "procedure", searchBM25RepackProcedure)
+}
+
 type SearchIndexBuildOutcome string
 
 const (
@@ -412,10 +420,14 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			err = fmt.Errorf("build the search index %s: %w", failedIndex, err)
 		}
 	}()
+	ranking, err := s.searchRanking(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
 	locking := s.IndexBuildLocking()
 	configured := searchBM25Configured{q: conn}
 	var heldRows, readRows bool
-	for _, index := range indexes {
+	for _, index := range ranking.needs(indexes) {
 		catalog, err := searchIndexCatalogOn(ctx, conn, index)
 		if err != nil {
 			return built, err
@@ -472,7 +484,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			if buildErr != nil {
 				if outlived {
 					if bm25 && heldRows {
-						slog.Error(searchIndexBM25RepackLine, "index", target, "defect", searchBM25HOTRootDefect, "procedure", searchBM25RepackProcedure)
+						logBM25Repack(ranking.version, target)
 					}
 					return built, fmt.Errorf("build the search index %s: %w", target, buildErr)
 				}
@@ -481,7 +493,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			}
 			slog.Info("dispatch: built a search index", "index", target, "took", time.Since(started).String())
 			if bm25 && heldRows {
-				slog.Error(searchIndexBM25RepackLine, "index", target, "defect", searchBM25HOTRootDefect, "procedure", searchBM25RepackProcedure)
+				logBM25Repack(ranking.version, target)
 			}
 			if err := s.afterSearchIndexStatement(ctx, statement); err != nil {
 				failedIndex = target
@@ -836,15 +848,19 @@ func (set SearchIndexSet) Has(name string) bool {
 // leaves out the filtered count pass's indexes, which no search of the present reads, so a missing
 // one marks no search indexes_building (FilteredPassIndexesCurrentSQL).
 func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
-	return ReadMissingSearchIndexes(ctx, s.Pool)
+	ranking, err := s.searchRanking(ctx, s.Pool)
+	if err != nil {
+		return 0, err
+	}
+	return missingSearchIndexes(ctx, s.Pool, ranking)
 }
 
-// ReadMissingSearchIndexes is MissingSearchIndexes read on q, such as a search's reads under its
-// deadline.
-func ReadMissingSearchIndexes(ctx context.Context, q Queryer) (SearchIndexSet, error) {
-	names := make([]string, len(searchIndexesOfThePresent))
-	for i, index := range searchIndexesOfThePresent {
-		names[i] = index.Name
+func missingSearchIndexes(ctx context.Context, q Queryer, ranking SearchRanking) (SearchIndexSet, error) {
+	var names []string
+	var missing SearchIndexSet
+	for _, index := range ranking.needs(searchIndexesOfThePresent) {
+		names = append(names, index.Name)
+		missing |= searchIndexBit(index.Name)
 	}
 	var valid []string
 	if err := q.QueryRow(ctx, `select coalesce(array_agg(c.relname::text), '{}')
@@ -853,7 +869,6 @@ func ReadMissingSearchIndexes(ctx context.Context, q Queryer) (SearchIndexSet, e
 		names).Scan(&valid); err != nil {
 		return 0, fmt.Errorf("read which search indexes are built: %w", err)
 	}
-	missing := SearchIndexSet(1)<<len(searchIndexesOfThePresent) - 1
 	for _, name := range valid {
 		missing &^= searchIndexBit(name)
 	}
@@ -866,7 +881,11 @@ func ReadMissingSearchIndexes(ctx context.Context, q Queryer) (SearchIndexSet, e
 // where it holds, and the background build's task ends on it; a search of the present reads an
 // index of another definition under the name all the same (MissingSearchIndexes).
 func (s *Store) SearchIndexesReady(ctx context.Context) (bool, error) {
-	for _, index := range searchIndexes {
+	ranking, err := s.searchRanking(ctx, s.Pool)
+	if err != nil {
+		return false, err
+	}
+	for _, index := range ranking.needs(searchIndexes) {
 		catalog, err := searchIndexCatalogOn(ctx, s.Pool, index)
 		if err != nil || !catalog.settled() {
 			return false, err

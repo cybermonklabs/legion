@@ -113,12 +113,10 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 		return SearchPlan{}, fmt.Errorf("explain a search: %w", err)
 	}
 	parameters.engine = &engine
-	keys, err := searchOwnIssueKeysOn(ctx, tx, parameters.text, parameters.numberScope())
-	if err != nil {
+	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
 		return SearchPlan{}, fmt.Errorf("explain a search: read the issues its words name: %w", err)
 	}
-	parameters.ownKeys = keys
-	if len(keys) == 0 && engine.nodes == 0 {
+	if keys, _ := searchKeyForms(parameters.text); len(keys) == 0 && engine.nodes == 0 {
 		return SearchPlan{}, errSearchPlanNoStatement
 	}
 	// A server with no test's seams runs the queue, on this transaction alone.

@@ -136,6 +136,7 @@ import {
   expect,
   type Locator,
   type Page,
+  type Request,
   test,
   type WebSocket,
 } from "./test";
@@ -3117,8 +3118,12 @@ function answered(answers: readonly { status: number; code?: string }[]): string
   return answers.map(({ code, status }) => `${status} ${code ?? "(no code)"}`);
 }
 
+const EARLIER_LIST_STALE_AGE_MS = 31_000;
+
 async function ageEarlierPageReads(page: Page): Promise<void> {
-  await page.clock.setSystemTime((await page.evaluate(() => Date.now())) + 31_000);
+  await page.clock.setSystemTime(
+    (await page.evaluate(() => Date.now())) + EARLIER_LIST_STALE_AGE_MS
+  );
 }
 
 // SLOW(>=2s): a page of B loads, types and queues an edit while offline, B stops, the document is
@@ -3554,7 +3559,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
   );
   if (document === undefined) throw new Error("one document");
   const issueKey = document.path.split("/")[2] ?? "";
-  const listRead = new RegExp(`^/api/v[12]/issues/${issueKey}(/artifacts)?(\\?|$)`, "u");
+  const issueListPaths = [`/api/v1/issues/${issueKey}`, `/api/v2/issues/${issueKey}`];
   const context = await splitContext(browser, "b", "a");
   const named = watchCapability(context);
   const page = await context.newPage();
@@ -3580,18 +3585,27 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
         }
       });
     }
+    let latestListRead: Request | undefined;
+    const pendingListReads = new Set<Request>();
+    const listReadsAt: number[] = [];
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (request.method() === "GET" && issueListPaths.includes(pathname)) {
+        listReadsAt.push(Date.now());
+        latestListRead = request;
+        pendingListReads.add(request);
+      }
+    });
+    const endListRead = (request: Request) => {
+      pendingListReads.delete(request);
+    };
+    page.on("requestfinished", endListRead);
+    page.on("requestfailed", endListRead);
     await page.goto(document.path);
     await expect(documentEditor(page)).toContainText(document.shows);
     await expect(connectedDot(page)).toHaveText("connected");
     await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
     await expectEarlierPage(page, named);
-    const listReadsAt: number[] = [];
-    page.on("request", (request) => {
-      const url = new URL(request.url());
-      if (request.method() === "GET" && listRead.test(`${url.pathname}${url.search}`)) {
-        listReadsAt.push(Date.now());
-      }
-    });
     const documentSockets = async () =>
       (await socketsProxied()).filter((socket) =>
         socket.path.startsWith(`/ws/doc/${document.id}?`)
@@ -3606,8 +3620,31 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
         message: "Dispatch has stored typing before the delete",
       })
       .toMatch(/\nabc/u);
+    const readsBefore: { action: string; generation: number; ageMs: number }[] = [];
     const readsAfter: string[][] = [];
     const meet = async (change: () => Promise<void>, what: string): Promise<number> => {
+      await expect
+        .poll(() => pendingListReads.size, {
+          message: `the earlier page has no issue list read in flight before ${what}`,
+        })
+        .toBe(0);
+      const generation = listReadsAt.length;
+      const response = await latestListRead?.response();
+      if (!response?.ok()) {
+        throw new Error(`the earlier page has no successful issue list read before ${what}`);
+      }
+      expect(
+        await response.finished(),
+        `the issue list response finished before ${what}`
+      ).toBeNull();
+      const observedAt = await page.evaluate(() => Date.now());
+      await ageEarlierPageReads(page);
+      const ageMs = (await page.evaluate(() => Date.now())) - observedAt;
+      expect(listReadsAt.length, `no newer issue list read before ${what}`).toBe(generation);
+      expect(ageMs, `the earlier page's issue list is stale before ${what}`).toBeGreaterThanOrEqual(
+        EARLIER_LIST_STALE_AGE_MS
+      );
+      readsBefore.push({ action: what, generation, ageMs });
       await change();
       const changedAt = Date.now();
       await page.waitForTimeout(2_000);
@@ -3621,7 +3658,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
       await onlineAndFocused(page);
       await expect
         .poll(() => listReadsAt.at(-1) ?? 0, {
-          message: `UNKNOWN: ${builds.b}'s page read no document list after the events that followed the ${what}`,
+          message: `UNKNOWN: ${builds.b}'s page read no issue list after the events that followed the ${what}`,
           timeout: 14_000,
         })
         .toBeGreaterThanOrEqual(eventsAt);
@@ -3710,6 +3747,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
       keptRun,
       pressed: typed.pressed.length,
       readsAfter,
+      readsBefore,
       staleReconnect,
       rows: rows.length,
       shown: typed.shown,

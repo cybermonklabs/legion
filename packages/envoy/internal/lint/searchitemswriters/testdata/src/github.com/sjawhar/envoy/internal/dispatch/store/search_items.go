@@ -81,7 +81,7 @@ func (s *Store) Rewrite(ctx context.Context) error {
 // CopyItems copies under the lock, into the table an Identifier names.
 func (s *Store) CopyItems(ctx context.Context) error {
 	s.Tx.Exec(ctx, lockSearchItemsQuery)
-	_, err := s.Pool.CopyFrom(ctx, pgx.Identifier{"public", "search_items"}, nil, nil)
+	_, err := s.Tx.CopyFrom(ctx, pgx.Identifier{"public", "search_items"}, nil, nil)
 	return err
 }
 

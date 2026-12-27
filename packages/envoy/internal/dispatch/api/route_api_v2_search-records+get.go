@@ -43,9 +43,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
 			"back), each step that ran in the order it began {name, us, outcome}, the bm25_read step with path besides (wide, " +
 			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
-			strconv.Itoa(searchBM25RescoreDepth) + " of each kind in its order again from their text, or narrow, " +
+			strconv.Itoa(searchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
-			"kind is missing; absent where the read failed before it " +
+			"kind is missing, or builtin, matched in the text index over every kind and ordered by how many of the " +
+			"query's words each holds, then Postgres's own rank, then the newest, where the database does not hold " +
+			"pg_textsearch or a recorded move from built-in ranking is waiting for every search index to be built; " +
+			"an always-BM25 database keeps its BM25 path during a build; absent where the read failed before it " +
 			"chose one, and in a record an older build stored); the embed step holds calls besides (each HTTP " +
 			"call its query embedding sent to the model service, in the order they began, as deployment, us, " +
 			"outcome, taken, idle_us, and headers and other_headers where an answer came; absent for an " +
