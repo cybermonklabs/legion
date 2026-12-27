@@ -717,19 +717,23 @@ func TestGoVAccessChangeCase3ALateRoleReceiptOnRealNATS(t *testing.T) {
 			t.Parallel()
 			tap := newWireTap()
 			r := accessRole(t, tap, nil)
-			accessStoreRole(r, roleCopy(11, 10))
+			items := []stored{roleCopy(11, 10), roleCopy(12, 11)}
+			accessStoreRole(r, items...)
 			late := accessReceipt(r.liveRig, r.svc, roleName, 11)
+			accessSawRole(r.liveRig, r.host, 11, 12)
+			r.awaitRole("the receipt of 12 behind the one of 11", func(v nativeclient.RoleView) bool {
+				return v.Pending == 11 && slices.Equal(v.Queued, []uint64{12})
+			})
 			n := r.moveTo(r.s, "DOCS", "INFRA")
 			r.registered(r.s, n)
 			r.clock.Advance(2 * sessionPeriods.Heartbeat)
-			items := []stored{roleCopy(11, 10), roleCopy(12, 11)}
 			if before {
 				r.svc.commit(late)
 				svcN := unopenedRoleServiceFor(r.liveRig, liveSession, n, 1, 7, 11, items)
 				r.hold(n, liveHeldRole(1, 7, 11))
 				svcN.commit(accessReceipt(r.liveRig, svcN, roleName, 12))
 				svcN.wantWrites(12)
-				r.wantRepeats()
+				r.wantRepeats("copy 12")
 			} else {
 				svcN := unopenedRoleServiceFor(r.liveRig, liveSession, n, 1, 7, 10, items)
 				r.hold(n, liveHeldRole(1, 7, 10))
@@ -740,7 +744,7 @@ func TestGoVAccessChangeCase3ALateRoleReceiptOnRealNATS(t *testing.T) {
 				svcN.commit(accessReceipt(r.liveRig, svcN, roleName, 12))
 				svcN.wantNoops(11)
 				svcN.wantWrites(12)
-				r.wantRepeats("copy 11")
+				r.wantRepeats("copy 11", "copy 12")
 			}
 			accessSawRole(r.liveRig, r.host, 11, 12)
 			r.svc.wantWrites(11)
@@ -959,6 +963,58 @@ func TestGoVAccessChangeCase6ACrashAfterTheHostRecordedAMessageOnRealNATS(t *tes
 	})
 	r.copyIn(n, mailOf("DOCS", 3), "")
 	accessSawMail(r, host, 1, 2, 3)
+}
+
+func TestGoVAccessChangeCase6ACrashWithARecordedMessageAndAnUnsavedMarkerOnRealNATS(t *testing.T) {
+	t.Parallel()
+	tap := newWireTap()
+	crash := newCrash("event-11", crashAfterRecord)
+	var before *amendedMarkerHost
+	r := accessRole(t, tap, func(h *standIn) nativeclient.Host {
+		h.crash = crash
+		before = newAmendedMarkerHost(h)
+		before.waitOnce["all"] = true
+		return before
+	})
+	marker := storeFanoutMarker(t, r.liveRig, native.FanoutMarker{
+		Kind: native.GapKindRetention, MailboxSubject: r.mailbox, MailboxStreamID: r.writer.MailboxIdentity(),
+		GapStreamID: r.writer.NotificationsIdentity(), GapFirstSeq: 1, Nonce: id.New(),
+	}, "")
+	r.copyIn(r.ctx, newPublication(2), "")
+	r.until("the marker's unsaved report", func() bool { return len(before.gaps.all()) > 0 })
+	accessStoreRole(r, roleCopy(11, 10))
+	testwait.Receive(t, "the role message recorded and not answered", crash.reached)
+	n := r.moveTo(r.s, "DOCS", "INFRA")
+	r.registered(r.s, n)
+	r.flushed(r.s)
+	if err := r.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	accessUnpassed(t, tap, r.ctx, marker)
+	if got := r.svc.receiptsOf(11); got != 0 {
+		t.Fatalf("the old context sent %d receipts of role copy 11 before the host answered", got)
+	}
+	unopenedRoleServiceFor(r.liveRig, liveSession, n, 1, 7, 10, []stored{roleCopy(11, 10)})
+	after := newAmendedMarkerHost(r.host.run(nil))
+	r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name()+"-after", func(cfg *nativeclient.SessionConfig) {
+		tap.on(cfg)
+		cfg.Token = tokenOf("DOCS", "INFRA")
+		cfg.Host = after
+		cfg.Roles = []nativeclient.HeldRole{liveHeldRole(1, 7, 10)}
+	})
+	r.copyIn(n, mailOf("DOCS", 3), "")
+	accessSawMail(r.liveRig, r.host, 2, 3)
+	r.wantRepeats("copy 11")
+	accessSawRole(r.liveRig, r.host, 11)
+	told := 0
+	for _, g := range after.gaps.all() {
+		if g.MailboxSubject == r.mailbox && g.MailboxSeq == marker {
+			told++
+		}
+	}
+	if told != 1 {
+		t.Fatalf("after the restart the host was told of the marker at %d %d times, want once: %+v", marker, told, after.gaps.all())
+	}
 }
 
 func TestGoVAccessChangeCase6ACrashWithAnUnsavedStoredMarkerOnRealNATS(t *testing.T) {

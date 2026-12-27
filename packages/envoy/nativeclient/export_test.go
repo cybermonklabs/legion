@@ -94,6 +94,8 @@ type RoleView struct {
 	// it, in stored order.
 	Pending uint64
 	Queued  []uint64
+	// Buffered are the frames taken and not given to the host yet, by sequence, in arrival order.
+	Buffered []uint64
 }
 
 // RoleView is a copy of the state of context ctx's role mailbox of project and role, and false
@@ -126,6 +128,11 @@ func (m *Machine) RoleView(ctx, project, role string) (RoleView, bool) {
 	}
 	if mb.receipt != nil {
 		v.Pending = mb.receipt.seq
+	}
+	for _, e := range mb.buf {
+		if e.framed() {
+			v.Buffered = append(v.Buffered, e.frame.Sequence)
+		}
 	}
 	return v, true
 }

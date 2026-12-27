@@ -85,7 +85,16 @@ func TestGoVAmendedMarkersCase5SelfContextUnknownBarrier(t *testing.T) {
 			}
 
 			svc.push(roleCopy(11, 10))
-			r.flushed(s)
+			testwait.Until(t, "role copy 11 queued behind the tail check", func() (nativeclient.RoleView, bool) {
+				v, held, err := nativeclient.SessionRoleView(testwait.Context(t), s, r.ctx, roleProject, roleName)
+				if err != nil || !held {
+					t.Fatalf("the session's view of its role mailbox: held %t, %v", held, err)
+				}
+				if got := host.copies.all(); len(got) != 0 {
+					t.Fatalf("Handle started before the tail check was answered: %+v", got)
+				}
+				return v, slices.Contains(v.Buffered, 11)
+			})
 			r.awaitView(s, "owner loop drained with barrier active", func(v nativeclient.ContextView) bool {
 				if got := host.copies.all(); len(got) != 0 {
 					t.Fatalf("Handle started before the tail check was answered: %+v", got)
