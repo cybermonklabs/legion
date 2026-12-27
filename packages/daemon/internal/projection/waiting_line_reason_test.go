@@ -20,44 +20,48 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 		entry.Since = at
 		return entry
 	}
+	const noneAhead = ", and no issue that has not started stands ahead of it."
 	for _, tc := range []struct {
-		name           string
-		entry          record.LineEntry
-		partLength     int
-		returnedLength int
-		want           string
+		name       string
+		entry      record.LineEntry
+		partLength int
+		otherAhead int
+		want       string
 	}{
 		{
-			name:           "an owed start in the returned part",
-			entry:          since(lineEntry(record.PartReturned, record.LineReturning, 2, false, "LEGION-10"), cameBack),
-			partLength:     7,
-			returnedLength: 7,
+			name:       "an owed start in the returned part",
+			entry:      since(lineEntry(record.PartReturned, record.LineReturning, 2, false, "LEGION-10"), cameBack),
+			partLength: 7,
+			want:       "Its work came back at 2026-11-10T15:11:32Z. It is 2nd of 7 issues whose work came back" + noneAhead,
+		},
+		{
+			name:       "an owed start behind two new starts Dispatch's order puts first",
+			entry:      since(lineEntry(record.PartReturned, record.LineReturning, 2, false, "LEGION-10"), cameBack),
+			partLength: 7,
+			otherAhead: 2,
 			want: "Its work came back at 2026-11-10T15:11:32Z. It is 2nd of 7 issues whose work came back, " +
-				"and they take the free slots before the issues that have not started.",
+				"and 2 issues that have not started stand ahead of it in Dispatch's delivery rank.",
 		},
 		{
-			name:           "an answered root in the returned part",
-			entry:          since(lineEntry(record.PartReturned, record.LineAnswered, 3, false, "LEGION-10"), answeredAt),
-			partLength:     7,
-			returnedLength: 7,
+			name:       "an answered root in the returned part",
+			entry:      since(lineEntry(record.PartReturned, record.LineAnswered, 3, false, "LEGION-10"), answeredAt),
+			partLength: 7,
 			want: "A person answered it, and its work came back at 2026-11-10T17:08:00Z. " +
-				"It is 3rd of 7 issues whose work came back, and they take the free slots before the issues that have not started.",
+				"It is 3rd of 7 issues whose work came back" + noneAhead,
 		},
 		{
-			name:           "a tree root's own first phase in the returned part",
-			entry:          since(lineEntry(record.PartReturned, record.LineFirstPhase, 1, false, "LEGION-10"), cameBack),
-			partLength:     7,
-			returnedLength: 7,
-			want: "Its design gate opened at 2026-11-10T15:11:32Z. It is 1st of 7 issues whose work came back, " +
-				"and they take the free slots before the issues that have not started.",
+			name:       "a tree root's own first phase in the returned part",
+			entry:      since(lineEntry(record.PartReturned, record.LineFirstPhase, 1, false, "LEGION-10"), cameBack),
+			partLength: 7,
+			want:       "Its design gate opened at 2026-11-10T15:11:32Z. It is 1st of 7 issues whose work came back" + noneAhead,
 		},
 		{
-			name:           "a queued root in the starting part",
-			entry:          lineEntry(record.PartStarting, record.LineQueuedRoot, 4, false, "LEGION-20"),
-			partLength:     18,
-			returnedLength: 7,
+			name:       "a queued root in the starting part",
+			entry:      lineEntry(record.PartStarting, record.LineQueuedRoot, 4, false, "LEGION-20"),
+			partLength: 18,
+			otherAhead: 7,
 			want: "It has not started. It is 4th of 18 issues that have not started, in Dispatch's delivery rank, " +
-				"and 7 issues whose work came back stand ahead of all of them.",
+				"and 7 issues whose work came back stand ahead of it.",
 		},
 		{
 			name: "a started issue waiting on another issue in the returned part",
@@ -66,103 +70,93 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 				entry.Waits = []string{"LEGION-7", "LEGION-8"}
 				return entry
 			}(),
-			partLength:     3,
-			returnedLength: 3,
+			partLength: 3,
 			want: "It gave its admission slot back to wait on LEGION-7, LEGION-8 at 2026-11-10T15:11:32Z. " +
 				"It is 2nd of 3 issues whose work came back. The promotion passes over it while that wait lasts, " +
 				"and after the wait it takes a free slot again by itself.",
 		},
 		{
-			name:           "a started issue whose wait on another issue has ended",
-			entry:          since(lineEntry(record.PartReturned, record.LineWaitingOnIssue, 1, false, "LEGION-10"), cameBack),
-			partLength:     1,
-			returnedLength: 1,
+			name:       "a started issue whose wait on another issue has ended",
+			entry:      since(lineEntry(record.PartReturned, record.LineWaitingOnIssue, 1, false, "LEGION-10"), cameBack),
+			partLength: 1,
 			want: "It gave its admission slot back to wait on another issue at 2026-11-10T15:11:32Z, and that wait has ended. " +
-				"It is 1st of 1 issue whose work came back, and it takes the free slots before the issues that have not started.",
+				"It is 1st of 1 issue whose work came back" + noneAhead,
 		},
 		{
-			name:           "an answered holder of the returned part",
-			entry:          since(lineEntry(record.PartReturned, record.LineAnswered, 1, true, "LEGION-10"), answeredAt),
-			partLength:     7,
-			returnedLength: 7,
+			name:       "an answered holder of the returned part",
+			entry:      since(lineEntry(record.PartReturned, record.LineAnswered, 1, true, "LEGION-10"), answeredAt),
+			partLength: 7,
 			want: "A person answered it, and its work came back at 2026-11-10T17:08:00Z. " +
 				"It is 1st of 7 issues whose work came back. It already holds its admission slot, " +
 				"so it resumes at the next pass whatever the cap says.",
 		},
 		{
-			name:           "a queued root holding a slot",
-			entry:          lineEntry(record.PartStarting, record.LineQueuedRoot, 4, true, "LEGION-20"),
-			partLength:     18,
-			returnedLength: 7,
+			name:       "a queued root holding a slot",
+			entry:      lineEntry(record.PartStarting, record.LineQueuedRoot, 4, true, "LEGION-20"),
+			partLength: 18,
+			otherAhead: 7,
 			want: "It has not started. It is 4th of 18 issues that have not started, in Dispatch's delivery rank. " +
 				"It already holds its admission slot, so it resumes at the next pass whatever the cap says.",
 		},
 		{
-			name:           "the eleventh of its part",
-			entry:          since(lineEntry(record.PartReturned, record.LineReturning, 11, false, "LEGION-10"), cameBack),
-			partLength:     13,
-			returnedLength: 13,
-			want: "Its work came back at 2026-11-10T15:11:32Z. It is 11th of 13 issues whose work came back, " +
-				"and they take the free slots before the issues that have not started.",
+			name:       "the eleventh of its part",
+			entry:      since(lineEntry(record.PartReturned, record.LineReturning, 11, false, "LEGION-10"), cameBack),
+			partLength: 13,
+			want:       "Its work came back at 2026-11-10T15:11:32Z. It is 11th of 13 issues whose work came back" + noneAhead,
 		},
 		{
-			name:           "the twelfth of its part",
-			entry:          lineEntry(record.PartStarting, record.LineQueuedRoot, 12, false, "LEGION-20"),
-			partLength:     21,
-			returnedLength: 2,
+			name:       "the twelfth of its part",
+			entry:      lineEntry(record.PartStarting, record.LineQueuedRoot, 12, false, "LEGION-20"),
+			partLength: 21,
+			otherAhead: 2,
 			want: "It has not started. It is 12th of 21 issues that have not started, in Dispatch's delivery rank, " +
-				"and 2 issues whose work came back stand ahead of all of them.",
+				"and 2 issues whose work came back stand ahead of it.",
 		},
 		{
-			name:           "the one issue of the returned part",
-			entry:          since(lineEntry(record.PartReturned, record.LineReturning, 1, false, "LEGION-10"), cameBack),
-			partLength:     1,
-			returnedLength: 1,
+			name:       "the one issue of the returned part, behind one new start",
+			entry:      since(lineEntry(record.PartReturned, record.LineReturning, 1, false, "LEGION-10"), cameBack),
+			partLength: 1,
+			otherAhead: 1,
 			want: "Its work came back at 2026-11-10T15:11:32Z. It is 1st of 1 issue whose work came back, " +
-				"and it takes the free slots before the issues that have not started.",
+				"and 1 issue that has not started stands ahead of it in Dispatch's delivery rank.",
 		},
 		{
-			name:           "the one issue of the starting part, behind one issue whose work came back",
-			entry:          lineEntry(record.PartStarting, record.LineQueuedRoot, 1, false, "LEGION-20"),
-			partLength:     1,
-			returnedLength: 1,
+			name:       "the one issue of the starting part, behind one issue whose work came back",
+			entry:      lineEntry(record.PartStarting, record.LineQueuedRoot, 1, false, "LEGION-20"),
+			partLength: 1,
+			otherAhead: 1,
 			want: "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, " +
-				"and 1 issue whose work came back stands ahead of all of them.",
+				"and 1 issue whose work came back stands ahead of it.",
 		},
 		{
-			name:           "a starting member with the returned part empty",
-			entry:          lineEntry(record.PartStarting, record.LineQueuedRoot, 4, false, "LEGION-20"),
-			partLength:     18,
-			returnedLength: 0,
-			want:           "It has not started. It is 4th of 18 issues that have not started, in Dispatch's delivery rank.",
+			name:       "a starting member with no returned member ahead of it",
+			entry:      lineEntry(record.PartStarting, record.LineQueuedRoot, 4, false, "LEGION-20"),
+			partLength: 18,
+			want:       "It has not started. It is 4th of 18 issues that have not started, in Dispatch's delivery rank.",
 		},
 		{
-			name:           "an owed start with no moment",
-			entry:          lineEntry(record.PartReturned, record.LineReturning, 2, false, "LEGION-10"),
-			partLength:     7,
-			returnedLength: 7,
-			want:           "Its work came back. It is 2nd of 7 issues whose work came back, and they take the free slots before the issues that have not started.",
+			name:       "an owed start with no moment",
+			entry:      lineEntry(record.PartReturned, record.LineReturning, 2, false, "LEGION-10"),
+			partLength: 7,
+			want:       "Its work came back. It is 2nd of 7 issues whose work came back" + noneAhead,
 		},
 		{
-			name:           "an answered root with no moment",
-			entry:          lineEntry(record.PartReturned, record.LineAnswered, 3, false, "LEGION-10"),
-			partLength:     7,
-			returnedLength: 7,
-			want: "A person answered it, and its work came back. It is 3rd of 7 issues whose work came back, " +
-				"and they take the free slots before the issues that have not started.",
+			name:       "an answered root with no moment",
+			entry:      lineEntry(record.PartReturned, record.LineAnswered, 3, false, "LEGION-10"),
+			partLength: 7,
+			want:       "A person answered it, and its work came back. It is 3rd of 7 issues whose work came back" + noneAhead,
 		},
 		{
-			name:           "a design gate with no moment",
-			entry:          lineEntry(record.PartReturned, record.LineFirstPhase, 1, false, "LEGION-10"),
-			partLength:     7,
-			returnedLength: 7,
-			want: "Its design gate opened. It is 1st of 7 issues whose work came back, " +
-				"and they take the free slots before the issues that have not started.",
+			name:       "a design gate with no moment",
+			entry:      lineEntry(record.PartReturned, record.LineFirstPhase, 1, false, "LEGION-10"),
+			partLength: 7,
+			want:       "Its design gate opened. It is 1st of 7 issues whose work came back" + noneAhead,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := waitingLineReason(tc.entry, tc.partLength, tc.returnedLength); got != tc.want {
-				t.Fatalf("waitingLineReason = %q, want %q", got, tc.want)
+			if got := waitingLineReason(tc.entry, tc.partLength, tc.otherAhead); got != tc.want {
+				t.Fatalf("waitingLineReason = %q, want %q: the line stands in Dispatch's committed order whole (R58), so a member "+
+					"names how many of the other part stand ahead of it", got, tc.want)
 			}
 		})
 	}
@@ -174,24 +168,25 @@ func TestWaitingLineReasonCountsNothingBeyondItsOwnEntry(t *testing.T) {
 		Kind: record.LineReturning, Part: record.PartReturned, PartPlace: 2, Since: cameBack}
 	starting := record.LineEntry{Issue: record.Issue{Key: "LEGION-11", Tree: "LEGION-10", Rank: "N", Priority: record.P1},
 		Kind: record.LineFirstPhase, Part: record.PartStarting, PartPlace: 1}
-	if got, want := waitingLineReason(returned, 3, 2), "Its work came back at 2026-11-10T15:11:32Z. "+
-		"It is 2nd of 3 issues whose work came back, and they take the free slots before the issues that have not started."; got != want {
+	if got, want := waitingLineReason(returned, 3, 0), "Its work came back at 2026-11-10T15:11:32Z. "+
+		"It is 2nd of 3 issues whose work came back, and no issue that has not started stands ahead of it."; got != want {
 		t.Fatalf("the returned member's reason = %q, want %q", got, want)
 	}
 	if got, want := waitingLineReason(starting, 2, 3), "It has not started. It is 1st of 2 issues that have not started, "+
-		"in Dispatch's delivery rank, and 3 issues whose work came back stand ahead of all of them."; got != want {
+		"in Dispatch's delivery rank, and 3 issues whose work came back stand ahead of it."; got != want {
 		t.Fatalf("the starting member's reason = %q, want %q", got, want)
 	}
 	moved := returned
 	moved.PartPlace = 3
-	if got := waitingLineReason(moved, 4, 2); !strings.Contains(got, "It is 3rd of 4 issues whose work came back") {
-		t.Fatalf("the moved member's reason = %q, want its own place of its own part", got)
+	if got := waitingLineReason(moved, 4, 2); !strings.Contains(got, "It is 3rd of 4 issues whose work came back") ||
+		!strings.Contains(got, "and 2 issues that have not started stand ahead of it") {
+		t.Fatalf("the moved member's reason = %q, want its own place of its own part and the two new starts ahead of it", got)
 	}
 	behind := starting
 	behind.PartPlace = 2
 	if got := waitingLineReason(behind, 5, 1); !strings.Contains(got, "It is 2nd of 5 issues that have not started") ||
-		!strings.Contains(got, "and 1 issue whose work came back stands ahead of all of them.") {
-		t.Fatalf("the moved member's reason = %q, want its own place and the one issue ahead of its part", got)
+		!strings.Contains(got, "and 1 issue whose work came back stands ahead of it.") {
+		t.Fatalf("the moved member's reason = %q, want its own place and the one issue ahead of it", got)
 	}
 	for place, want := range map[int]string{
 		21: "21st", 22: "22nd", 23: "23rd", 101: "101st", 111: "111th", 112: "112th", 113: "113th",

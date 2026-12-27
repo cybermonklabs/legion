@@ -83,7 +83,7 @@ type ConsumerSpec struct {
 
 	// DispatchGap is told when the daemon may have lost a Dispatch fact that no read of one issue
 	// brings back: the Dispatch consumer was created past a gap in the stream, or it gave up a
-	// project.updated, which carries the committed order.
+	// project.updated, which carries the committed order, or Dispatch no longer stores one.
 	DispatchGap func()
 	GitHubGap   func(context.Context) error
 
@@ -1079,7 +1079,11 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 		if projectUpdate {
 			answer = fmt.Sprintf("global log first event has an id higher than %d", id)
 		}
-		return decoded, dropNotStored(work, log, position, pool, decoded, "dispatch_answer", answer), true
+		outcome := dropNotStored(work, log, position, pool, decoded, "dispatch_answer", answer)
+		if projectUpdate && outcome.kind == outcomeNotStored && spec.DispatchGap != nil {
+			spec.DispatchGap()
+		}
+		return decoded, outcome, true
 	}
 	var stored dispatchDecoded
 	if projectUpdate {
