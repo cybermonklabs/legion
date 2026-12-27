@@ -37,8 +37,7 @@ EXPECTED_SKIPS='["github.com/sjawhar/envoy/cmd/cipherd", "TestThePreviousRelease
 ["github.com/sjawhar/envoy/cmd/dispatch", "TestTheRankFirstReleaseServingWithALapsedRowFinishesItsMoveAndTheEqualMoveThenFinishes", "needs DISPATCH_RANK_FIRST_BUILD, which //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test sets"]
 ["github.com/sjawhar/envoy/cmd/dispatch", "TestTheRankFirstReleaseStartedDuringAnEqualMoveFinishesItsMoveAndTheRetryIsRefused", "needs DISPATCH_RANK_FIRST_BUILD, which //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test sets"]
 ["github.com/sjawhar/envoy/cmd/dispatch", "TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish", "needs DISPATCH_RANK_FIRST_BUILD, which //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test sets"]
-["packages/pi-envoy", "[\"packages/pi-envoy/extensions/envoy.test.ts\",\"against a real natsd and Envoy listener\",\"a session whose NATS path freezes subscribes its relay subject again on the new connection within 60 s, registers a new epoch, and shows each message once\"]", "needs LEGION_E2E_ENVOY_STACK=1, which //packages/pi-envoy:bun_test_stall sets"]
-["packages/dispatch", "[chromium] a document holding newer content shows that state and no replace drop zone", "needs this tree\u0027s build as Dispatch B, which //packages/dispatch:e2e_multiprocess_dashboard_16 runs"]'
+["packages/pi-envoy", "[\"packages/pi-envoy/extensions/envoy.test.ts\",\"against a real natsd and Envoy listener\",\"a session whose NATS path freezes subscribes its relay subject again on the new connection within 60 s, registers a new epoch, and shows each message once\"]", "needs LEGION_E2E_ENVOY_STACK=1, which //packages/pi-envoy:bun_test_stall sets"]'
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
