@@ -167,11 +167,9 @@ type requestKeyClaim struct {
 
 type requestKeyClaimKey struct{}
 
-type keepKeyedFailureKey struct{}
-
 func keepKeyedFailure(ctx context.Context) {
-	if keep, ok := ctx.Value(keepKeyedFailureKey{}).(*atomic.Bool); ok {
-		keep.Store(true)
+	if attempts, ok := ctx.Value(keyedAttemptsKey{}).(*keyedAttempts); ok {
+		attempts.keepsFailure.Store(true)
 	}
 }
 
@@ -307,9 +305,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 				s.releaseRequestKey(detached, claim)
 			}
 		}()
-		var keepsFailure atomic.Bool
 		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
-		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
 		attempts := &keyedAttempts{body: body, client: r.Context(),
 			refuse: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -322,7 +318,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		}
 		stopRenewing()
 		running.Store(false)
-		s.settleRequestKey(detached, r, claim, answer, keepsAnswer, keepsFailure.Load())
+		s.settleRequestKey(detached, r, claim, answer, keepsAnswer, attempts.keepsFailure.Load())
 		settled = true
 		answer.deliver()
 	}

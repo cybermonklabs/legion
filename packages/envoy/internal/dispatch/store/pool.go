@@ -727,7 +727,11 @@ const HealthRetirementConnections = healthRetirementAllowance
 // dials a connection of its own beside the migration's, to read what the migration's backend
 // waits for, and closes it when the migration's statement returns. So the infra component's
 // connection budget counts the lock watch as a process kind of its own, of one connection, beside
-// the server's processes.
+// the server's processes. The shared pool's size is set here and not left to pgx, whose default is
+// the greater of four and the CPU count: a writer that waits for a row's lock holds its
+// connection, so at that size a few such writers would stop every read. Before a size is raised,
+// the sum over every pod of a roll, the replaced ones included, is compared with the instance's
+// max_connections.
 const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + 2*githubGraphQLLanePoolSize + sessionLocksPoolSize
 
 // PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared

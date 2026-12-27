@@ -235,8 +235,8 @@ func (s *Sender) claim(ctx context.Context, d delivery, person *waitingForPerson
 		if person.membership != nil {
 			return scheduleRetry(ctx, tx, d, attempts, now)
 		}
-		prepared, ok := s.prepare(d, pair, person, origin, registered.keys, found)
-		if !ok {
+		prepared := s.prepare(d, pair, person, origin, registered.keys, found)
+		if prepared == nil {
 			return s.failed(ctx, tx, d, attempts, false)
 		}
 		stillWaiting, err := s.cfg.AskWaitsOn(ctx, tx, d.ask, d.login, s.cfg.Clock.Now())
@@ -261,10 +261,10 @@ func (s *Sender) claim(ctx context.Context, d delivery, person *waitingForPerson
 	return c, err
 }
 
-func (s *Sender) prepare(d delivery, pair WaitingPair, person *waitingForPerson, origin string, keys deviceKeys, found time.Time) (*claimed, bool) {
-	refused := func() (*claimed, bool) {
+func (s *Sender) prepare(d delivery, pair WaitingPair, person *waitingForPerson, origin string, keys deviceKeys, found time.Time) *claimed {
+	refused := func() *claimed {
 		s.logDelivery(d, http.StatusBadRequest)
-		return nil, false
+		return nil
 	}
 	if err := pushstore.AllowedEndpoint(d.endpoint, s.cfg.EndpointOrigins); err != nil {
 		return refused()
@@ -284,7 +284,7 @@ func (s *Sender) prepare(d delivery, pair WaitingPair, person *waitingForPerson,
 	if err != nil {
 		return refused()
 	}
-	return &claimed{body: body, authorization: authorization, topic: base64.RawURLEncoding.EncodeToString(id[:])}, true
+	return &claimed{body: body, authorization: authorization, topic: base64.RawURLEncoding.EncodeToString(id[:])}
 }
 
 func (s *Sender) record(ctx context.Context, d delivery, c *claimed, status int) error {

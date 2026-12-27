@@ -71,6 +71,7 @@ type keyedAttempts struct {
 	client       context.Context
 	refuse       func(http.ResponseWriter, *http.Request, error)
 	clientClosed bool
+	keepsFailure atomic.Bool
 }
 
 type answeredWriteErrorKey struct{}
@@ -170,7 +171,6 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		keyed, _ := ctx.Value(keyedAttemptsKey{}).(*keyedAttempts)
-		keepsFailure, _ := ctx.Value(keepKeyedFailureKey{}).(*atomic.Bool)
 		var started time.Time
 		client := ctx
 		var body *keyedBody
@@ -193,8 +193,8 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 		}
 		for number := 1; ; number++ {
 			attemptCtx, attempt := store.WithAttempt(ctx)
-			if keepsFailure != nil {
-				keepsFailure.Store(false)
+			if keyed != nil {
+				keyed.keepsFailure.Store(false)
 			}
 			answered := &answeredWriteError{number: number}
 			attemptCtx = context.WithValue(attemptCtx, answeredWriteErrorKey{}, answered)

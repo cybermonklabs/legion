@@ -3,11 +3,13 @@ package storetest
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -31,6 +33,19 @@ func execOnBuild(ctx context.Context, databaseURL string, statements ...string) 
 		}
 	}
 	return nil
+}
+
+func TestAServerURLThatDoesNotParseIsNotQuoted(t *testing.T) {
+	t.Parallel()
+	const marker = "fixture-marker"
+	server := url.URL{Scheme: "postgres", User: url.UserPassword("dispatch", marker), Host: "127.0.0.1:port", Path: "/postgres"}
+	if _, err := url.Parse(server.String()); err == nil || !strings.Contains(err.Error(), marker) {
+		t.Fatalf("the URL parses, or its error quotes no password (%v), so this proves nothing", err)
+	}
+	err := openAdmin(server.String(), time.Time{}, false)
+	if err == nil || strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), DatabaseURLEnv) {
+		t.Fatalf("a server URL that does not parse answers %v, want an error that names %s and quotes no password", err, DatabaseURLEnv)
+	}
 }
 
 func TestEditedDatabaseSessionCheck(t *testing.T) {

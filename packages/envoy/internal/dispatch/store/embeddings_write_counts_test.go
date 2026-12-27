@@ -205,17 +205,7 @@ func TestTheWriteCountsRemovalScriptDropsEverythingAndTheServerRestoresIt(t *tes
 	t.Parallel()
 	ctx := context.Background()
 	database := openWriteCountsStore(t)
-	script, err := migrationFiles.ReadFile("migrations/20261224022140_embeddings_write_counts.down.sql")
-	if err != nil {
-		t.Fatalf("read the removal script: %v", err)
-	}
-	conn, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = conn.Exec(ctx, string(script))
-	conn.Release()
-	if err != nil {
+	if err := runDownScript(t, database, "20261224022140_embeddings_write_counts", psqlStops); err != nil {
 		t.Fatalf("run the removal script: %v", err)
 	}
 	var triggers, recorded int

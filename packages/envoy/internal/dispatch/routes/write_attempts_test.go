@@ -100,8 +100,10 @@ func TestEveryWriteMountRunsAsAttempts(t *testing.T) {
 				return "8b332353-4d8b-4e13-8477-3fb8433ccc88"
 			}
 		})
-		state := "open"
+		state, body := "open", ""
 		switch pattern {
+		case "/api/v2/issues/{key}/parent-approvals":
+			body = `{"spec_version":1}`
 		case "/api/v2/asks/{id}/state":
 			state = "resolved"
 		case "/api/v2/credential-requests/{id}/state":
@@ -115,9 +117,8 @@ func TestEveryWriteMountRunsAsAttempts(t *testing.T) {
 		case "/api/v2/results/{id}/state":
 			state = "retracted"
 		}
-		body := fmt.Sprintf(`{"state":%q}`, state)
-		if pattern == "/api/v2/issues/{key}/parent-approvals" {
-			body = `{"spec_version":1}`
+		if body == "" {
+			body = fmt.Sprintf(`{"state":%q}`, state)
 		}
 		numbers = nil
 		w := send(method, path, body, true)

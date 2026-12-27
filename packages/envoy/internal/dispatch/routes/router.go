@@ -478,21 +478,23 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	r.pageLogin = background.PageLogin
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
-	authLogoutPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(),
-		r.resolveWriteMountLogin(background.WrapWriteMount(http.MethodPost, authLogoutPath.Pattern(), r.authLogout)), shares)))
-	githubLinkStartRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(),
-		r.resolveWriteMountPrincipal(background.WrapWriteMount(http.MethodPost, githubLinkStartRoute.Pattern(), r.authGitHubStart)), shares)))
+	write := func(method, pattern string, handler http.HandlerFunc, around ...func(http.HandlerFunc) http.HandlerFunc) http.HandlerFunc {
+		handler = background.WrapWriteMount(method, pattern, handler)
+		for _, wrap := range around {
+			handler = wrap(handler)
+		}
+		return accesslog.HandlerFunc(pattern, handler, shares)
+	}
+	authLogoutPath.HandleFunc(mux, background.TimeAuth(write(http.MethodPost, authLogoutPath.Pattern(), r.authLogout, r.resolveWriteMountLogin)))
+	githubLinkStartRoute.HandleFunc(mux, background.TimeAuth(write(http.MethodPost, githubLinkStartRoute.Pattern(), r.authGitHubStart, r.resolveWriteMountPrincipal)))
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
-	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(),
-		r.resolveWriteMountPrincipal(r.clearingGitHubLinkFlow(background.WrapWriteMount(http.MethodPost, githubLinkCompleteRoute.Pattern(), r.authGitHubComplete))), shares)))
+	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(write(http.MethodPost, githubLinkCompleteRoute.Pattern(), r.authGitHubComplete,
+		r.clearingGitHubLinkFlow, r.resolveWriteMountPrincipal)))
 	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares)))
-	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(),
-		background.WrapWriteMount(http.MethodPost, cspReportsPath.Pattern(), r.takeCSPReports), shares))
-	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(),
-		background.WrapWriteMount(http.MethodPost, rumForwardRoute.Pattern(), r.forwardRUM), shares)))
-	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(),
-		r.resolveWriteMountLogin(background.WrapWriteMount("", githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest))), shares)))
+	cspReportsPath.HandleFunc(mux, write(http.MethodPost, cspReportsPath.Pattern(), r.takeCSPReports))
+	rumForwardRoute.HandleFunc(mux, background.TimeAuth(write(http.MethodPost, rumForwardRoute.Pattern(), r.forwardRUM)))
+	githubRESTPath.HandleFunc(mux, background.TimeAuth(write("", githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest), r.resolveWriteMountLogin)))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))

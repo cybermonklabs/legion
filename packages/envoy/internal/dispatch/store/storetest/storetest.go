@@ -81,6 +81,11 @@
 // creating databases and opening pools, and the wall time with at least one database being made.
 // The summary excludes template creation (including filled templates) and teardown.
 //
+// Drops run at once on the admin pool, whose four connections are fixed: pgx's default is the CPU
+// count, and on a large machine the test binaries of one server would together pass its limit.
+// The connection of a drop has no connect deadline: pgxpool gives BeforeConnect the values of the
+// context that asked for the connection.
+//
 // A URL parse error can quote the connection password, so a failed url.Parse of the server's URL
 // names only the variable, and CopyOf only which connection string does not parse.
 package storetest

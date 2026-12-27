@@ -137,7 +137,10 @@ func TestAnEventModeWindowSettlementReadsNoLegacyRecords(t *testing.T) {
 			if err := json.Unmarshal(raw, &fields); err != nil {
 				t.Fatal(err)
 			}
-			source := windowPayloadSource(window.Repos, flatPayload(fields), fields)
+			source, err := windowSourceOf(window.Repos, settlement, flatPayload(fields), fields)
+			if err != nil {
+				t.Fatal(err)
+			}
 			runs, err := windowLegacyCheckRuns(ctx, pool, unreadCIRecords{t}, unread.windowLog(), source.p)
 			if err != nil {
 				t.Fatalf("read the legacy runs in event mode: %v", err)
