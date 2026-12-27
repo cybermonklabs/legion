@@ -41,6 +41,13 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
+		sends := state.met.NewHistogram("envoy_dispatch_outbox_send_seconds",
+			"Seconds from each acknowledged send's hand-off to NATS to its answer, a fast batch's first message and its commit each one send", outboxSendBuckets)
+		outboxDialed := make(chan outboxDial, 1)
+		go func() {
+			path, err := dialOutbox(envoyConfig.Envoy.NatsURLs, env.lookup, boot.MachineID, func(d time.Duration) { sends.Observe(d.Seconds()) })
+			outboxDialed <- outboxDial{path, err}
+		}()
 		var err error
 		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
 		if boot.StreamKeepPeriod > 0 {
@@ -59,14 +66,13 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		}
 		presence = newStreamPresence(streamState)
 		go presence.follow(state.ctx, natsClient, clk, logger)
-		sends := state.met.NewHistogram("envoy_dispatch_outbox_send_seconds",
-			"Seconds from each acknowledged send's hand-off to NATS to its answer, a fast batch's first message and its commit each one send", outboxSendBuckets)
-		replyPath, err = dialOutbox(envoyConfig.Envoy.NatsURLs, env.lookup, boot.MachineID, func(d time.Duration) { sends.Observe(d.Seconds()) })
-		if err != nil {
-			slog.Error("dispatch: connect the outbox's reply path", "error", err)
+		outbox := <-outboxDialed
+		if outbox.err != nil {
+			slog.Error("dispatch: connect the outbox's reply path", "error", outbox.err)
 			natsClient.Close()
 			state.exitBoot()
 		}
+		replyPath = outbox.path
 		closeNATS = func() {
 			outboxClosed := make(chan struct{})
 			go func() {
@@ -118,6 +124,11 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	state.agentPublisher = agentPublisher
 	returned = true
 	return closeStream, closeNATS
+}
+
+type outboxDial struct {
+	path *bus.ReplyPath
+	err  error
 }
 
 func dialOutbox(urls []string, lookup func(string) (string, bool), machineID string, observe func(time.Duration), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
