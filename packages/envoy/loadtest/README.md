@@ -4898,8 +4898,8 @@ its cores and working set from `cgroup.json`. It also holds:
 If that production tag is missing, it tries `envoy:test-<full sha>`.
 If neither tag is available, `up` refuses before creating resources and names the newest first-parent ancestor on `main` with an image.
 
-To publish images for a test, run `gh workflow run release.yaml --ref <branch-or-tag>` on the non-main ref with the loadtest code you want to run.
-Wait for the `Publish test images · <full sha>` run and use its `ghcr.io/cybermonklabs/legion/loadtest@sha256:…` digest for `cluster.sh run-job --image` on a ref that provides that command.
+To publish images for a test, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` with the commit that contains the loadtest code.
+Wait for the `Publish test images · build <run-id>` run for the build. On a ref that provides `cluster.sh run-job`, pass its `ghcr.io/cybermonklabs/legion/loadtest@sha256:…` digest to `--image`.
 
 ### Clean up after a killed run
 
