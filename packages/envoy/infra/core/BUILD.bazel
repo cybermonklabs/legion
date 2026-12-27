@@ -260,6 +260,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/testnats",

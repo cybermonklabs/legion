@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -376,13 +377,6 @@ func (c *rigCallout) clickHouseClient(t *testing.T, url string, opts ...natsgo.O
 	return rigConnect(t, url, natscred.ClickHouseUser, append([]natsgo.Option{natsgo.UserInfo(natscred.ClickHouseUser, encoded)}, opts...)...)
 }
 
-const (
-	sessionClientID     = "dispatch-token-exchange"
-	sessionProjectScope = "person"
-	sessionProofMethod  = "CONNECT"
-	sessionProofTarget  = "nats:connect"
-)
-
 type rigSessionsRoute struct {
 	url      string
 	mu       sync.Mutex
@@ -406,17 +400,17 @@ func startSessionsRoute(t *testing.T) *rigSessionsRoute {
 		r.mu.Lock()
 		s, ok := r.sessions[req.PostForm.Get("token")]
 		r.mu.Unlock()
-		answer := map[string]any{"active": false}
+		var answer oauthwire.Introspection
 		if ok {
 			sum, err := (&jose.JSONWebKey{Key: s.key.Public()}).Thumbprint(crypto.SHA256)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			answer = map[string]any{
-				"active": true, "session": s.id, "person": "person@example.com",
-				"client_id": sessionClientID, "project_scope": sessionProjectScope,
-				"jkt": base64.RawURLEncoding.EncodeToString(sum), "exp": time.Now().Add(time.Hour).Unix(), "valid_for": 8,
+			answer = oauthwire.Introspection{
+				Active: true, Session: s.id, Person: "person@example.com",
+				ClientID: oauthwire.ExchangeClientID, ProjectScope: oauthwire.ProjectScopePerson,
+				Thumbprint: base64.RawURLEncoding.EncodeToString(sum), ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(oauthwire.MaxValidFor / time.Second)),
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -436,7 +430,7 @@ func (c *rigCallout) sessionClient(t *testing.T, url, id string) (*rigClient, er
 	c.sessions.sessions[s.token] = s
 	c.sessions.mu.Unlock()
 	sign := func(nonce []byte) ([]byte, error) {
-		signed, err := dpopproof.SignAt(s.key, sessionProofMethod, sessionProofTarget, string(nonce), dpopproof.TokenHash(s.token), time.Now())
+		signed, err := dpopproof.SignAt(s.key, oauthwire.ConnectionProofMethod, oauthwire.ConnectionProofTarget, string(nonce), dpopproof.TokenHash(s.token), time.Now())
 		return []byte(signed), err
 	}
 	return rigConnect(t, url, "session/"+id, natsgo.UserJWT(func() (string, error) { return "-", nil }, sign), natsgo.Token(s.token))

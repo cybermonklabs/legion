@@ -69,10 +69,10 @@ func TestNoAimedEphemeralReachesAnotherAccount(t *testing.T) {
 		if sides[side.name] == nil {
 			sides[side.name] = rigJetStream(t, static(t, r.s.url, side.name, side.seed).Conn)
 		}
-		consumer, err := sides[side.name].PushConsumer(rigContext(t), e.stream, e.name)
-		require.NoError(t, err, "the restarts dropped the ephemeral %s on %s", e.name, e.stream)
-		require.Equal(t, e.deliver, consumer.CachedInfo().Config.DeliverSubject)
-		require.Empty(t, consumer.CachedInfo().Config.Durable, "the restarts made the ephemeral %s durable", e.name)
+		consumer, err := sides[side.name].PushConsumer(rigContext(t), e.stream, e.consumer)
+		require.NoError(t, err, "the restarts dropped the ephemeral %s on %s", e.consumer, e.stream)
+		require.Equal(t, e.deliverSubject, consumer.CachedInfo().Config.DeliverSubject)
+		require.Empty(t, consumer.CachedInfo().Config.Durable, "the restarts made the ephemeral %s durable", e.consumer)
 	}
 }
 
@@ -400,7 +400,7 @@ func (r *pushRig) aim(t *testing.T, a *pushAttacker, c *rigClient, stream, name,
 	cfg.DeliverSubject = target
 	_, err = js.UpdatePushConsumer(rigContext(t), stream, cfg)
 	require.NoError(t, err, "%s's aim of its consumer on %s at %s", a.user.name, stream, target)
-	r.aimed = append(r.aimed, aimedEphemeral{stream: stream, name: name, deliver: target})
+	r.aimed = append(r.aimed, aimedEphemeral{stream: stream, consumer: name, deliverSubject: target})
 }
 
 func (r *pushRig) attack(t *testing.T) {
@@ -429,27 +429,27 @@ func (r *pushRig) target(t *testing.T, name string) pushTarget {
 	return r.targets[i]
 }
 
-type aimedEphemeral struct{ stream, name, deliver string }
+type aimedEphemeral struct{ stream, consumer, deliverSubject string }
 
 func (r *pushRig) aimEphemerals(t *testing.T) []aimedEphemeral {
 	t.Helper()
 	var aimed []aimedEphemeral
 	create := func(c *rigClient, e aimedEphemeral) {
 		_, err := rigJetStream(t, c.Conn).CreatePushConsumer(rigContext(t), e.stream, jetstream.ConsumerConfig{
-			Name: e.name, DeliverSubject: e.deliver, AckPolicy: jetstream.AckExplicitPolicy, IdleHeartbeat: pushHeartbeat, InactiveThreshold: time.Hour,
+			Name: e.consumer, DeliverSubject: e.deliverSubject, AckPolicy: jetstream.AckExplicitPolicy, IdleHeartbeat: pushHeartbeat, InactiveThreshold: time.Hour,
 		})
-		require.NoError(t, err, "the ephemeral %s on %s aimed at %s", e.name, e.stream, e.deliver)
+		require.NoError(t, err, "the ephemeral %s on %s aimed at %s", e.consumer, e.stream, e.deliverSubject)
 		aimed = append(aimed, e)
 	}
 	for _, a := range r.listeners {
 		c := connectStatic(t, r.s.url, a.user)
 		for i, stream := range containmentSources {
 			for j, target := range r.targetsFrom(t, stream) {
-				create(c, aimedEphemeral{stream: stream, name: a.user.name + "-" + strconv.Itoa(i) + "-" + strconv.Itoa(j), deliver: target.subject})
+				create(c, aimedEphemeral{stream: stream, consumer: a.user.name + "-" + strconv.Itoa(i) + "-" + strconv.Itoa(j), deliverSubject: target.subject})
 			}
 		}
 	}
-	create(connectStatic(t, r.s.url, r.collector.user), aimedEphemeral{stream: r.collects, name: r.markers, deliver: r.lease().subject})
+	create(connectStatic(t, r.s.url, r.collector.user), aimedEphemeral{stream: r.collects, consumer: r.markers, deliverSubject: r.lease().subject})
 	r.aimed = append(r.aimed, aimed...)
 	return aimed
 }
@@ -504,9 +504,9 @@ func (r *pushRig) requireNoInterest(t *testing.T) {
 		if sides[side.name] == nil {
 			sides[side.name] = rigJetStream(t, static(t, r.s.url, side.name, side.seed).Conn)
 		}
-		consumer, err := sides[side.name].PushConsumer(rigContext(t), e.stream, e.name)
-		require.NoError(t, err, "the consumer %s on %s", e.name, e.stream)
-		require.False(t, consumer.CachedInfo().PushBound, "the server holds %s on %s with interest in its deliver subject %s", e.name, e.stream, e.deliver)
+		consumer, err := sides[side.name].PushConsumer(rigContext(t), e.stream, e.consumer)
+		require.NoError(t, err, "the consumer %s on %s", e.consumer, e.stream)
+		require.False(t, consumer.CachedInfo().PushBound, "the server holds %s on %s with interest in its deliver subject %s", e.consumer, e.stream, e.deliverSubject)
 	}
 }
 
@@ -514,9 +514,9 @@ func (r *pushRig) requireNoSubscriber(t *testing.T) {
 	t.Helper()
 	for _, e := range r.aimed {
 		account := holderOf(t, r.l, e.stream)
-		subsz, err := r.s.srv.Subsz(&natsserver.SubszOptions{Account: account, Subscriptions: true, Test: e.deliver})
+		subsz, err := r.s.srv.Subsz(&natsserver.SubszOptions{Account: account, Subscriptions: true, Test: e.deliverSubject})
 		require.NoError(t, err)
-		require.Empty(t, subsz.Subs, "%s holds a subscription that takes %s's deliveries on %s", account, e.name, e.deliver)
+		require.Empty(t, subsz.Subs, "%s holds a subscription that takes %s's deliveries on %s", account, e.consumer, e.deliverSubject)
 	}
 }
 

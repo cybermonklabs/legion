@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
@@ -348,7 +349,7 @@ func TestDeclaredRefusesAnEdgeMachineTheEdgeRefuses(t *testing.T) {
 		index int
 		id    string
 	}
-	overLong := strings.Repeat("a", 247)
+	overLong := strings.Repeat("a", natsserver.JSMaxNameLen+1-len(bus.ListenerDurable("")))
 	var rows []row
 	for _, id := range []string{"", "a b", "*", ">", "m.*", "a\tb", "host%2Eexample", overLong} {
 		rows = append(rows, row{[]string{"m1", id}, 1, id})
