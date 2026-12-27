@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -537,15 +538,7 @@ func (r *sessionsRun) quiet(member *sessionsMember, role claim.Role, since *time
 }
 
 func (r *sessionsRun) until(until time.Time, ready func() bool) bool {
-	for {
-		if ready() {
-			return true
-		}
-		if time.Now().After(until) {
-			return false
-		}
-		time.Sleep(2 * time.Second)
-	}
+	return testwait.Holds(time.Until(until), 2*time.Second, ready)
 }
 
 func (r *sessionsRun) transcript(member *sessionsMember, role claim.Role) sessionsTranscript {

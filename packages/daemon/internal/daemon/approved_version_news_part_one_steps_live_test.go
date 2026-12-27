@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func (r *versionNewsLive) awaitPhase(key string, want phase.Phase) {
@@ -28,12 +29,12 @@ func (r *versionNewsLive) awaitPhase(key string, want phase.Phase) {
 
 func (r *versionNewsLive) holdPhase(key string, want phase.Phase) {
 	r.t.Helper()
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		if got := r.stateIssue(key).Phase; got != want {
-			r.fail("%s moved to %s, want it to stay in %s", key, got, want)
-		}
-		time.Sleep(100 * time.Millisecond)
+	var got phase.Phase
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		got = r.stateIssue(key).Phase
+		return got != want
+	}) {
+		r.fail("%s moved to %s, want it to stay in %s", key, got, want)
 	}
 }
 
@@ -58,11 +59,17 @@ func (r *versionNewsLive) awaitQueued(c *versionNewsClaimant, mark time.Time) ap
 
 func (r *versionNewsLive) quiet(claimants []*versionNewsClaimant, mark, until time.Time) {
 	r.t.Helper()
-	time.Sleep(time.Until(until))
-	for _, c := range claimants {
-		if prompts := c.since(mark); len(prompts) > 0 {
-			r.fail("%s was sent %d prompts in the window, the first %q", c.name(), len(prompts), versionNewsFirstLine(prompts[0].message))
+	var told *versionNewsClaimant
+	var prompts []versionNewsPrompt
+	if testwait.Holds(time.Until(until), 100*time.Millisecond, func() bool {
+		for _, told = range claimants {
+			if prompts = told.since(mark); len(prompts) > 0 {
+				return true
+			}
 		}
+		return false
+	}) {
+		r.fail("%s was sent %d prompts in the window, the first %q", told.name(), len(prompts), versionNewsFirstLine(prompts[0].message))
 	}
 }
 
@@ -110,8 +117,11 @@ func (r *versionNewsLive) a2() {
 
 	queued := r.awaitQueued(reviewer, mark)
 	r.held("a task for %s is queued behind its open turn (delivery %s)", reviewer.name(), queued.ID)
-	time.Sleep(liveSettle)
-	if prompts := reviewer.since(mark); len(prompts) > 0 {
+	var prompts []versionNewsPrompt
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		prompts = reviewer.since(mark)
+		return len(prompts) > 0
+	}) {
 		r.fail("%s was sent %q while its turn ran", reviewer.name(), versionNewsFirstLine(prompts[0].message))
 	}
 	r.held("%s's connection was sent nothing while its turn ran (%s)", reviewer.name(), liveSettle)
@@ -393,8 +403,9 @@ func (r *versionNewsLive) a7() {
 		return count > r.launches(released, before), fmt.Sprintf("%d launches", count)
 	})
 	r.held("the merger of %s, whose gate is open, was launched", open.root().key)
-	time.Sleep(time.Until(launchedAt.Add(liveSettle)))
-	if count := r.launches(held, r.rt.Calls()); count != r.launches(held, before) {
+	if testwait.Holds(time.Until(launchedAt.Add(liveSettle)), 100*time.Millisecond, func() bool {
+		return r.launches(held, r.rt.Calls()) != r.launches(held, before)
+	}) {
 		r.fail("the merger of %s was launched while its gate was closed", closed.root().key)
 	}
 	r.held("in the window %s's merger was launched in, the merger of %s, its gate closed, was not", open.root().key, closed.root().key)

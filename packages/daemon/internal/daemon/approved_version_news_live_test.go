@@ -378,16 +378,13 @@ func (r *versionNewsLive) fail(format string, args ...any) {
 
 func (r *versionNewsLive) await(what string, within time.Duration, ready func() (bool, string)) {
 	r.t.Helper()
-	deadline := time.Now().Add(within)
-	for {
-		ok, seen := ready()
-		if ok {
-			return
-		}
-		if time.Now().After(deadline) {
-			r.fail("waited %s for %s; last seen: %s", within, what, seen)
-		}
-		time.Sleep(100 * time.Millisecond)
+	var seen string
+	if !testwait.Holds(within, 100*time.Millisecond, func() bool {
+		var ok bool
+		ok, seen = ready()
+		return ok
+	}) {
+		r.fail("waited %s for %s; last seen: %s", within, what, seen)
 	}
 }
 
