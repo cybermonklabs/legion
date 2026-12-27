@@ -8,8 +8,6 @@ import {
   subagentSessionCheck,
 } from "./subagent-session";
 
-// No package of this workspace provides Oh My Pi's agent registry module, and no suite of this
-// package stands one in, so the module's import of it fails here as it does on a host without it.
 const transcripts = temporaryDirectory("subagent-session");
 
 /** A session whose transcript is `sessionFile`, and each publish of it the check asked for. */
