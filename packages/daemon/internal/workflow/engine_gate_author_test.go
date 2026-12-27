@@ -30,9 +30,10 @@ func TestTheEngineGateReadsWhoAttested(t *testing.T) {
 				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{tc.checker},
 					needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
+			run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleTester)
 			passed := completedBy(t, f.issue.Key, claim.RoleTester, tc.checker, "c", "pass")
-			passed.Commit = "head-c"
-			passed.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleTester).Entry.Entry
+			passed.Commit, passed.Entry, passed.Claim = "head-c", run.Entry.Entry, run.Claim
+			t.Logf("%s: c's tester runs as %q, planned agent %q", tc.name, run.Claim, tc.checker)
 			mustTake(t, "c's pass of a", completeRaw(t, f.pool, f.engine, "passed-c-"+string(tc.checker), passed))
 
 			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
@@ -51,6 +52,18 @@ func TestTheEngineGateReadsWhoAttested(t *testing.T) {
 			}
 			if len(evidence) == 0 {
 				t.Fatalf("%s: the completion recorded no attestation, so this case reads nothing about the gate", tc.name)
+			}
+			// The numbers themselves prove nothing, and both zero and nonzero attempts are valid:
+			// what must hold is that the stored entry and attempt are the check run's and its
+			// task's, which is what the pinned review reader matches.
+			for _, a := range evidence {
+				if a.Entry != run.Entry.Entry || a.Attempt != int(c.JoinAttempt) {
+					t.Errorf("%s: the stored pass reads entry %d attempt %d; want the check run's entry %d and c's join attempt %d",
+						tc.name, a.Entry, a.Attempt, run.Entry.Entry, c.JoinAttempt)
+				}
+				if a.Step == "" {
+					t.Errorf("%s: the stored pass names no step, so nothing can authenticate the run that made it", tc.name)
+				}
 			}
 		})
 	}
