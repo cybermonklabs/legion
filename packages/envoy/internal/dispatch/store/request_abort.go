@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
@@ -15,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // AbortedStatementBound is how long the server waits, once a request's client has ended the request
@@ -40,24 +40,25 @@ import (
 // session's cancel (pg_cancel_backend), behind which the server's own can still land; and pgx's
 // CancelRequestContextWatcherHandler hands a connection back 100 ms after its cancel whether the
 // cancel landed or not. A late cancel can end the connection's next statement
-// (https://github.com/authzed/spicedb/issues/2434). A connection not kept has its socket closed
-// as its statement's watch ends (HandleUnwatchAfterCancel), within the bound, also where the
-// statement ended with its result before its cancel was refused or taken, so its backend ends
-// then, not when the pool next hands it out. pgx's own state still reads idle there, so the acquire
-// that would hand it out drops it (PrepareConn) rather than its release (AfterRelease, which
-// pgxpool runs on a goroutine of its own for every release).
+// (https://github.com/authzed/spicedb/issues/2434). A connection not kept is closed as its
+// statement's watch ends (HandleUnwatchAfterCancel), within the bound, also where the statement
+// ended with its result before its cancel was refused or taken, so its backend ends then: first
+// its transport, which under TLS is the socket below it, so no close_notify write waits on
+// crypto/tls's own five-second deadline, then pgx's own state (pgconn.PgConn.Close with
+// context.Background(), which takes no watcher, and whose Terminate fails at once on the closed
+// transport). pgx then reads the connection as closed, so no later use of it writes, whatever its
+// context and however its transaction was opened: a statement on it fails at once with
+// pgconn.ErrConnClosed, a release destroys it rather than park it for a ping at a later acquire,
+// and no failed write makes pgconn send a second CancelRequest (asyncClose). A closed connection's
+// error on a request its client closed reads as that close (accesslog.ClosedByClient).
 const AbortedStatementBound = 3 * time.Second
 
-const (
-	requestAbortKey = "dispatch.request_abort"
-	abortedKey      = "dispatch.aborted"
-)
+const requestAbortKey = "dispatch.request_abort"
 
 func cancelOnRequestAbort(config *pgxpool.Config) {
 	config.ConnConfig.BuildContextWatcherHandler = requestAbortHandler
 	config.ConnConfig.OnPgError = noteCancelAcknowledged(config.ConnConfig.OnPgError)
 	config.ConnConfig.DialFunc = confirmCancelDelivery(config.ConnConfig.DialFunc)
-	config.PrepareConn = keepUnaborted
 }
 
 func closeWhenContextEnds(config *pgxpool.Config) {
@@ -128,8 +129,12 @@ func (a *requestAbort) HandleUnwatchAfterCancel() {
 	a.cancel = nil
 	a.mu.Unlock()
 	if !cancel.sent || !cancel.delivered || !acknowledged {
-		a.pgConn.CustomData()[abortedKey] = true
-		_ = a.pgConn.Conn().Close()
+		transport := a.pgConn.Conn()
+		if secured, ok := transport.(*tls.Conn); ok {
+			transport = secured.NetConn()
+		}
+		_ = transport.Close()
+		_ = a.pgConn.Close(context.Background())
 	}
 }
 
@@ -204,27 +209,6 @@ func noteCancelAcknowledged(next pgconn.PgErrorHandler) pgconn.PgErrorHandler {
 		}
 		return next == nil || next(pgConn, err)
 	}
-}
-
-func keepUnaborted(_ context.Context, conn *pgx.Conn) (bool, error) {
-	_, aborted := conn.PgConn().CustomData()[abortedKey]
-	return !aborted, nil
-}
-
-// FreeSessionLock closes an abort-marked session instead of running an unlock that its cancel
-// may still reach, and otherwise frees the lock through duty.FreeSessionLock.
-func FreeSessionLock(conn *pgxpool.Conn, unlock string, args ...any) error {
-	if _, aborted := conn.Conn().PgConn().CustomData()[abortedKey]; !aborted {
-		return duty.FreeSessionLock(conn, unlock, args...)
-	}
-	ctx, cancel := duty.LeaseCall()
-	defer cancel()
-	err := conn.Conn().Close(ctx)
-	conn.Release()
-	if err != nil {
-		return errors.Join(duty.ErrSessionClosed, err)
-	}
-	return duty.ErrSessionClosed
 }
 
 // Rollback rolls tx back on ctx, and once ctx has ended canceled, on a context of its own with

@@ -1359,10 +1359,12 @@ const closedByClientMessage = "dispatch: request closed by its client"
 
 // ClosedByClient reports whether err failed the request w answers because the request's own
 // client closed it before the answer (a page that navigated away, a closed tab, a search the bar
-// replaced): err is context.Canceled or a 57014 (query_canceled), and the client ended the request
-// (MarkClosedByClient). Whether a 57014 came from the server's cancel of the statement (store's
-// request-abort handler) or from the statement's own bound, which can end it while that cancel is
-// on its way, the request's own context decides, as store.ClientLeft's does.
+// replaced): err is context.Canceled, a 57014 (query_canceled) or pgconn.ErrConnClosed, and the
+// client ended the request (MarkClosedByClient). Whether a 57014 came from the server's cancel of
+// the statement (store's request-abort handler) or from the statement's own bound, which can end
+// it while that cancel is on its way, the request's own context decides, as store.ClientLeft's
+// does. pgconn.ErrConnClosed is what a statement answers on a connection that handler closed
+// because it did not keep it, whatever context the request ran the statement on.
 // When it did, the request's line says StatusClientClosed and one debug line stands in for the
 // warning or error line a failure writes, written to the logger the request's line goes to
 // (HandlerOn); for a Part, the line and the logger are its request's, and that request's handler
@@ -1378,7 +1380,7 @@ const closedByClientMessage = "dispatch: request closed by its client"
 // identity among it, and the request line already names the route and the caller (CodeQL
 // go/clear-text-logging).
 func ClosedByClient(w http.ResponseWriter, err error) bool {
-	if !errors.Is(err, context.Canceled) && !queryCanceled(err) {
+	if !errors.Is(err, context.Canceled) && !queryCanceled(err) && !errors.Is(err, pgconn.ErrConnClosed) {
 		return false
 	}
 	rec := markClosedByClient(w)

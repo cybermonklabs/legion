@@ -90,7 +90,7 @@ type chargedCaller struct {
 
 type heldMinute struct {
 	start    time.Time
-	callers  map[chargedCaller]time.Duration
+	callers  map[chargedCaller]*time.Duration
 	total    time.Duration
 	reported bool
 }
@@ -137,7 +137,14 @@ func (s *Shares) charge(kind chargeKind, key string, spent time.Duration) {
 	if held.reported {
 		return
 	}
-	held.callers[chargedCaller{kind, key}] += spent
+	caller := chargedCaller{kind, key}
+	charged, ok := held.callers[caller]
+	if !ok {
+		caller.key = strings.Clone(key)
+		charged = new(time.Duration)
+		held.callers[caller] = charged
+	}
+	*charged += spent
 	held.total += spent
 }
 
@@ -147,7 +154,7 @@ func (s *Shares) minuteLocked(start time.Time) *heldMinute {
 			return held
 		}
 	}
-	held := &heldMinute{start: start, callers: map[chargedCaller]time.Duration{}}
+	held := &heldMinute{start: start, callers: map[chargedCaller]*time.Duration{}}
 	s.minutes = append(s.minutes, held)
 	slices.SortFunc(s.minutes, func(a, b *heldMinute) int { return a.start.Compare(b.start) })
 	if len(s.minutes) > 2 {
@@ -211,8 +218,8 @@ func (s *Shares) report() (next time.Time) {
 	var lines []callerShare
 	for _, held := range ended {
 		first := len(lines)
-		for caller, spent := range held.callers {
-			if spent*10 > held.total {
+		for caller, charged := range held.callers {
+			if spent := *charged; spent*10 > held.total {
 				lines = append(lines, callerShare{minute: held.start, caller: caller, spent: spent, total: held.total})
 			}
 		}

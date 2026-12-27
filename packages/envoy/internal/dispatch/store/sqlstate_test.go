@@ -174,6 +174,9 @@ func TestClientLeftReadsACancelsAnswerOnAnEndedContext(t *testing.T) {
 		{"context canceled on a live context", live, context.Canceled, true},
 		{"context deadline", ended, context.DeadlineExceeded, false},
 		{"another SQLSTATE once the context ended", ended, &pgconn.PgError{Code: pgerrcode.UniqueViolation}, false},
+		{"a statement on a closed connection once the context ended", ended, fmt.Errorf("statement: %w", pgconn.ErrConnClosed), true},
+		{"a closed connection on a live context", live, fmt.Errorf("statement: %w", pgconn.ErrConnClosed), false},
+		{"a closed connection once the context's deadline passed", spent, fmt.Errorf("statement: %w", pgconn.ErrConnClosed), false},
 		{"no error", ended, nil, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

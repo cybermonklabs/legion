@@ -308,7 +308,9 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 // A 57014 reads as the client's close on a request its client ended, as context.Canceled does,
 // whether it is the answer to the server's cancel of the statement (store's request-abort
 // handler), the statement's own statement_timeout ending it while that cancel is on its way, or
-// a server's wording in another language; on a live request no 57014 does.
+// a server's wording in another language; on a live request no 57014 does. So does a statement
+// on a connection that handler closed (pgconn.ErrConnClosed), and only on a request its client
+// ended.
 func TestClosedByClientReadsA57014AsTheClientsCloseOnlyOnARequestItsClientEnded(t *testing.T) {
 	if MarkedClosedByClient(context.Background()) {
 		t.Error("MarkedClosedByClient of a context no request made = true, want false")
@@ -316,6 +318,7 @@ func TestClosedByClientReadsA57014AsTheClientsCloseOnlyOnARequestItsClientEnded(
 	cancelAnswered := fmt.Errorf("read the store: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"})
 	timedOut := fmt.Errorf("read the store: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"})
 	worded := fmt.Errorf("read the store: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "Anweisung wird storniert auf Anfrage des Benutzers"})
+	retired := fmt.Errorf("roll the transaction back: %w", pgconn.ErrConnClosed)
 	for _, test := range []struct {
 		name   string
 		live   bool
@@ -330,6 +333,8 @@ func TestClosedByClientReadsA57014AsTheClientsCloseOnlyOnARequestItsClientEnded(
 		{"a statement's own timeout on a request its client ended", false, timedOut, true},
 		{"a cancel's answer worded in another language on a request its client ended", false, worded, true},
 		{"a cancel's answer worded in another language on a live request", true, worded, false},
+		{"a statement on the connection the abort closed, on a request its client ended", false, retired, true},
+		{"a closed connection on a live request", true, retired, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			logged := &lockedBuffer{}
@@ -1346,7 +1351,8 @@ func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
 				return abortingStream(fake, func(w http.ResponseWriter, r *http.Request, stream Stream) {
 					stream.Deadline(time.Now().Add(-time.Second))
 					cancel()
-					if MarkClosedByClient(w) || ClosedByClient(w, fmt.Errorf("fetch the next block: %w", context.Canceled)) || MarkedClosedByClient(r.Context()) {
+					if MarkClosedByClient(w) || ClosedByClient(w, fmt.Errorf("fetch the next block: %w", context.Canceled)) ||
+						ClosedByClient(w, fmt.Errorf("fetch the next block: %w", pgconn.ErrConnClosed)) || MarkedClosedByClient(r.Context()) {
 						t.Error("a cancel after the stream's deadline was taken for its client's close")
 					}
 					stream.End(StreamEndDatabase)

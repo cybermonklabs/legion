@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -356,6 +357,28 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		}
 	})
 
+	t.Run("a write whose next statement meets the connection the abort closed", func(t *testing.T) {
+		t.Parallel()
+		rig := newHeldCancelRig(t, testServerOptions{})
+		const route = "/api/v1/me/agents/{session_id}/state"
+		pin := func(ctx context.Context) *http.Request {
+			return newDispatchRequest(t, http.MethodPut, "/api/v1/me/agents/closed-session/state", map[string]any{"pinned": true}, "alice").WithContext(ctx)
+		}
+		answer := rig.requireClosedPastAHeldCancel(t, fmt.Sprintf("select pg_advisory_xact_lock(%d, hashtext('alice'))", personMarksLockNamespace),
+			http.MethodPut, route, pin, true)
+		if answer.Code != http.StatusInternalServerError {
+			t.Errorf("the write whose pin statement met the closed connection answered %d %s, want 500: its connection takes no statement after the abort", answer.Code, answer.Body.String())
+		}
+		var pinned bool
+		if err := rig.database.Pool.QueryRow(context.Background(),
+			`select exists (select from user_agent_pin where login = 'alice' and session_id = 'closed-session')`).Scan(&pinned); err != nil {
+			t.Fatalf("read the pin: %v", err)
+		}
+		if pinned {
+			t.Error("the write whose connection the abort closed stored its pin, want nothing written after the abort")
+		}
+	})
+
 	t.Run("a file-picker upload committed after its client closed during the key read", func(t *testing.T) {
 		t.Parallel()
 		rig := newHeldCancelRig(t, testServerOptions{})
@@ -657,7 +680,9 @@ func (rig *clientCloseRig) requireClosedPastAHeldCancel(t *testing.T, lock, meth
 	t.Helper()
 	holder := rig.hold(t, lock)
 	from := rig.logged.Len()
+	var closed uint32
 	answer, held := rig.closeOnceQueued(t, holder, method, route, request, func(backend uint32, answered <-chan *httptest.ResponseRecorder) {
+		closed = backend
 		testwait.UntilBeforeAnswer(t, "the server's cancel of the closed statement reached its hold", method+" "+route, answered, func() (int64, bool) {
 			held := rig.cancels.held.Load()
 			return held, held > 0
@@ -683,10 +708,23 @@ func (rig *clientCloseRig) requireClosedPastAHeldCancel(t *testing.T, lock, meth
 	if held := rig.cancels.held.Load(); held != 1 {
 		t.Errorf("%s %s, closed by its client mid-statement, held %d of the server's cancels, want 1", method, route, held)
 	}
+	testwait.Span(t, time.Second, "pgconn sends the cancel of a connection whose write fails (asyncClose) on a goroutine of its own")
+	if held := rig.cancels.held.Load(); held != 1 {
+		t.Errorf("%s %s, closed by its client mid-statement, sent %d cancels a second after its answer, want only the server's one: a later write on the connection it did not keep sent another", method, route, held)
+	}
+	testwait.Until(t, fmt.Sprintf("backend %d, whose connection the abort did not keep, to leave pg_stat_activity", closed), func() (bool, bool) {
+		var present bool
+		if err := rig.database.Pool.QueryRow(context.Background(), `select exists (select from pg_stat_activity where pid = $1)`, closed).Scan(&present); err != nil {
+			t.Fatalf("read backend %d: %v", closed, err)
+		}
+		return present, !present
+	})
 	requireClosedLine(t, rig.logged.String()[from:], method, route)
 	if lockGoes {
-		if ended := held.endedWith(); len(ended) != 0 {
-			t.Errorf("the statement that finished during its cancel's flight ended with %v, want no error", ended)
+		for _, err := range held.endedWith() {
+			if !errors.Is(err, pgconn.ErrConnClosed) {
+				t.Errorf("a statement of the request whose statement finished during its cancel's flight ended with %v, want none to fail but a later one the closed connection refused (pgconn.ErrConnClosed)", err)
+			}
 		}
 		wantBytes := fmt.Sprintf(" bytes=%d ", answer.Body.Len())
 		for _, line := range accesslogtest.Lines(rig.logged.String()[from:]) {

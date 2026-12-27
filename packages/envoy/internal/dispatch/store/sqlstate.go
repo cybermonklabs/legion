@@ -85,10 +85,13 @@ func ReadCancellation(ctx context.Context, err error) Cancellation {
 
 // ClientLeft reports whether err ended a statement because the request it ran for was ended by its
 // caller: err is context.Canceled, or a 57014 that came back once ctx had ended canceled, which is
-// how the server's cancel of a request its client ended answers. A 57014 on a live ctx, or on one
-// that ended at its own deadline, is the statement's own bound.
+// how the server's cancel of a request its client ended answers, or pgconn.ErrConnClosed once ctx
+// had ended canceled, which is how a statement answers on the connection that cancel's handler
+// closed for not keeping it. A 57014 on a live ctx, or on one that ended at its own deadline, is
+// the statement's own bound, and a closed connection on such a ctx is a fault.
 func ClientLeft(ctx context.Context, err error) bool {
-	return errors.Is(err, context.Canceled) || ReadCancellation(ctx, err) == CallerLeft
+	return errors.Is(err, context.Canceled) || ReadCancellation(ctx, err) == CallerLeft ||
+		errors.Is(err, pgconn.ErrConnClosed) && ctx.Err() == context.Canceled
 }
 
 // cancelRequested reports whether err's chain holds Postgres's 57014 "canceling statement due to

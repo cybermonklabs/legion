@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -600,5 +601,28 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 				t.Fatalf("charges = %+v, want %+v", charges, want)
 			}
 		})
+	}
+}
+
+// TestTheLedgerHoldsItsOwnCopyOfACallersKey: a caller's key that is part of a much longer string,
+// as the 256 bytes Clip keeps of a request's session parameter are, is held by the ledger as a
+// copy of its own, so the ledger's two minutes do not keep the whole request string alive.
+func TestTheLedgerHoldsItsOwnCopyOfACallersKey(t *testing.T) {
+	t.Parallel()
+	shares := NewShares(metrics.New(), clocktest.New(testMinute))
+	request := strings.Repeat("s", 1<<20)
+	key := Clip(request)
+	shares.charge(chargeSession, key, 7*time.Millisecond)
+	shares.charge(chargeSession, key, 7*time.Millisecond)
+	if len(shares.minutes) != 1 || len(shares.minutes[0].callers) != 1 {
+		t.Fatalf("the ledger holds %d minutes, want one with one caller", len(shares.minutes))
+	}
+	for caller, charged := range shares.minutes[0].callers {
+		if caller.key != key || *charged != 14*time.Millisecond {
+			t.Fatalf("the ledger holds %s %d bytes for %v, want the key's %d bytes for 14ms", caller.kind, len(caller.key), *charged, len(key))
+		}
+		if start, end := uintptr(unsafe.Pointer(unsafe.StringData(request))), uintptr(unsafe.Pointer(unsafe.StringData(caller.key))); end >= start && end < start+uintptr(len(request)) {
+			t.Errorf("the ledger's key points into the %d-byte request string, which it then keeps alive for the minutes it holds", len(request))
+		}
 	}
 }
