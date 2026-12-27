@@ -76,12 +76,12 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
 	}
 	trace := &speedTrace{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	if !served.priorityMembersFilled(ctx) || !served.issueResolvedFilled(ctx) {
+	if !served.priorityMembersFilled(asRequest(served)) || !served.issueResolvedFilled(asRequest(served)) {
 		t.Fatalf("the server reads the fills of priority_members and issue_resolved done = %t and %t, want both done",
-			served.priorityMembersFilled(ctx), served.issueResolvedFilled(ctx))
+			served.priorityMembersFilled(asRequest(served)), served.issueResolvedFilled(asRequest(served)))
 	}
-	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 4)}}
-	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 4)}}
+	mergeBase := directServer(Deps{Store: planCacheStore(t, database, "force_custom_plan", 4)})
+	generic := directServer(Deps{Store: planCacheStore(t, database, "force_generic_plan", 4)})
 	for _, query := range []string{
 		"advances=access-01",
 		"advances=access-02",
@@ -148,8 +148,8 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 			t.Fatalf("%s sent a statement that is not the text of source %d it must send where a request that names an `advances` key sends source %d's", check.target, check.source, source)
 		}
 	}
-	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 1)}}
-	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 1)}}
+	mergeBase := directServer(Deps{Store: planCacheStore(t, database, "force_custom_plan", 1)})
+	generic := directServer(Deps{Store: planCacheStore(t, database, "force_generic_plan", 1)})
 	compare := func(t *testing.T, target string) listAnswer {
 		t.Helper()
 		want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
@@ -420,8 +420,8 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 
 	trace := &speedTrace{}
 	tracedHandler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 2)}}
-	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 2)}}
+	mergeBase := directServer(Deps{Store: planCacheStore(t, database, "force_custom_plan", 2)})
+	generic := directServer(Deps{Store: planCacheStore(t, database, "force_generic_plan", 2)})
 
 	wantOrder := []string{ab11, ab2, ab3, ab1, ab12, ab13}
 	for _, query := range []string{"", "advances=any", "advances=" + cicd + "&advances=" + ciFixes} {

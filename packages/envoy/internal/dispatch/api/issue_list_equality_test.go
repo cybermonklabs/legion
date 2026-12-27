@@ -297,8 +297,8 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	attachListCorpusComponents(t, corpus)
 	trace := &speedTrace{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
-	custom := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
-	genericPlan := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
+	custom := directServer(Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)})
+	genericPlan := directServer(Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)})
 	largest := corpus.priorities[0]
 	for _, shape := range []struct {
 		name, target string

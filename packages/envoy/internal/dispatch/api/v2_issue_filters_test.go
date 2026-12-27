@@ -3296,7 +3296,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 				next.keys(), next.ChangedThrough, next.ChangedComplete, fixture.retro, horizon)
 		}
 
-		statement := changedStatement(t, rep, builtV2IssueListTexts(served), "changed_after_paged")
+		statement := changedStatement(t, rep, builtV2IssueListTexts(served), v2TextsForAReaderWhoHidesRows()["changed_after_paged"])
 		bound := fmt.Sprintf("w.examined < %d", changedAfterBound)
 		unbounded := strings.Replace(statement.sql, bound, "w.examined < 1000000000", 1)
 		if unbounded == statement.sql {
@@ -3518,8 +3518,8 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		}
 		requireExaminedAtMost(t, "ref= behind 1,500", rep, 1)
 		for _, kind := range []string{"custom", "generic"} {
-			if start, read := rep.maxStatementRows(kind, issueScanStart), totalIssueRows(rep, kind); start > 1 || read > 5 {
-				t.Errorf("ref= behind 1,500 (%s): a statement read %.0f rows of its set, %.0f issue rows in all, want the referenced issue's rows alone\n%s",
+			if start, read := rep.maxStatementRows(kind, issueScanStart), totalIssueRows(rep, kind); start > 1 || read > 6 {
+				t.Errorf("ref= behind 1,500 (%s): a statement read %.0f rows of its set, %.0f issue rows in all, want the referenced issue's rows alone, with the read of whether its reader sees it\n%s",
 					kind, start, read, rep.summary())
 			}
 		}
@@ -3741,7 +3741,9 @@ var v2ChildWalks = []string{"priority_descent", "advances_spread", "advances_tai
 // follows the walk rather than the table. It plans every statement of priority=, advances= and
 // advances=&own=true on GET /api/v2/issues over AccessTree, as the member, who sees both projects,
 // and as the outsider, who sees every project but PB, with the fills of priority_members and
-// issue_resolved recorded not done (the walking texts) and done (the stored texts), under
+// issue_resolved recorded not done (the walking texts) and done (the stored texts), and once every
+// project is public with the fills not done (the walk of priority=, which a reader who may not see
+// every issue is not sent), under
 // enable_nestloop = off. Postgres then prices every other join first, so a child lookup it can
 // flatten into a join with the walk's work table reads issues whole, as it chose to on its own at
 // ten times production's issues, where it hashed all 164,710 of them on each level of the walk;
@@ -3761,8 +3763,12 @@ func TestEveryV2WalkReadsEachChildByItsParent(t *testing.T) {
 		t.Fatalf("vacuum and analyze AccessTree: %v", err)
 	}
 	planned := map[string]bool{}
-	for _, done := range []bool{false, true} {
+	for _, phase := range []struct{ done, public bool }{{false, false}, {true, false}, {false, true}} {
+		done := phase.done
 		recordV2ChainFills(t, database, done)
+		if phase.public {
+			seedExec(t, database, "make every project public", `update projects set visibility = 'public'`)
+		}
 		rig := newV2IssueScanRig(t, database, testServerOptions{}, false)
 		for _, reader := range []string{corpus.Member, corpus.Outsider} {
 			for _, query := range []string{"priority=2", "advances=" + corpus.Priorities[0].ID, "advances=" + corpus.Priorities[0].ID + "&own=true"} {
@@ -3781,7 +3787,7 @@ func TestEveryV2WalkReadsEachChildByItsParent(t *testing.T) {
 					}
 					plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement.sql, []string{"set local enable_nestloop = off"}, statement.arguments...)
 					for _, walk := range unkeyedChildReads(t, plan, planned) {
-						t.Errorf("%s as %s (fills done %t): %s\n%s", target, reader, done, walk, explaintest.Outline(t, plan))
+						t.Errorf("%s as %s (fills done %t, every project public %t): %s\n%s", target, reader, done, phase.public, walk, explaintest.Outline(t, plan))
 					}
 				}
 			}
