@@ -141,7 +141,7 @@ interface Case {
 function casesFor(user: NativeSessionUser, role: string): readonly Case[] {
   const own = agentSubject(PROJECT, user.sid);
   const peer = agentSubject(PROJECT, PEER.sid);
-  const dispatchAgent = `notifications.dispatch.agent.${PROJECT}.${user.sid}`;
+  const dispatchAgent = native.dispatchAgentSubject(PROJECT, user.sid);
   const roleTopic = roleSubject(PROJECT, role);
   return [
     { name: "1", mailbox: "session", source: "dispatch", origin: peer, topic: dispatchAgent },
@@ -193,7 +193,7 @@ function predecessorCases(predecessor: NativeSessionUser): readonly Case[] {
       name: "12",
       mailbox: "session",
       source: "dispatch",
-      origin: `notifications.dispatch.agent.${PROJECT}.${predecessor.sid}`,
+      origin: native.dispatchAgentSubject(PROJECT, predecessor.sid),
       topic: direct,
     },
   ];
@@ -707,9 +707,7 @@ interface InheritedOutcome {
       expect(outcome).toEqual({ handed: ["11"], deadLettered: ["10"], forgedSource: 1 });
     });
 
-    // The catch-up service this branch runs sends a predecessor's direct mail alone through its
-    // inherited read, never a copy on Dispatch's session form, so (12) never reaches the library.
-    test.todo("(12) waits for a #9133 head whose inherited read sends a predecessor's copies on Dispatch's session form: read through the inherited read beside (10) and (11), (12) reaches the host once", async () => {
+    test("(12), a copy on Dispatch's session form that names the predecessor, whose topic the table refuses for dispatch: read through the inherited read beside (10) and (11), it reaches the host once", async () => {
       const outcome = await inheritedRun(DISPATCH_FORM_INHERITED, DISPATCH_FORM_PREDECESSOR, [
         "10",
         "11",
