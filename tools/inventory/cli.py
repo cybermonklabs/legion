@@ -57,9 +57,41 @@ def _unreadable(path):
         return None, [f"the gatherer's own unknown items could not be read: {error}"]
 
 
+def _head(root):
+    """The commit of the tree at `root`."""
+    return subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def _graph(saved, root):
+    """The rule graph, the commit it is of, and what is unknown of that. A saved answer is of the
+    commit that `<saved>.commit` names, which this command writes beside the answer of its own
+    query: a target added since is in no plan of an older graph, and nothing else would say so."""
+    try:
+        head = _head(root)
+    except (OSError, subprocess.SubprocessError) as error:
+        return RuleGraph.load(saved=saved), None, [f"git names no commit of {root}: {error}"]
+    stamp = pathlib.Path(f"{saved}.commit") if saved else None
+    if not saved or not pathlib.Path(saved).is_file():
+        graph = RuleGraph.load(saved=saved)
+        if stamp:
+            stamp.write_text(head + "\n")
+        return graph, head, []
+    graph = RuleGraph.load(saved=saved)
+    if not stamp.is_file():
+        return graph, None, [f"nothing says which commit the saved rule graph {saved} is of: "
+                             f"{stamp} does not exist"]
+    commit = stamp.read_text().strip()
+    if commit != head:
+        return graph, commit, [f"the saved rule graph {saved} is of {commit} and this tree of "
+                               f"{head}, so a target added between them would be in no plan"]
+    return graph, commit, []
+
+
 def run_plan(args):
-    graph = RuleGraph.load(saved=args.rules)
-    files, unread = _tracked()
+    graph, commit, unread = _graph(args.rules, args.root)
+    files, unlisted = _tracked()
+    unread.extend(unlisted)
     executables = None
     if args.executables:
         try:
@@ -68,7 +100,7 @@ def run_plan(args):
             unread.append(f"the executables of the configured graph could not be read: {error}")
     document = plan.plan(graph, files, targets=tuple(args.target or ()),
                          architecture=args.arch, root=pathlib.Path(args.root),
-                         executables=executables, unread=unread)
+                         executables=executables, unread=unread, commit=commit)
     write_json(args.out, document)
     if plan.complete(document):
         return 0
@@ -111,6 +143,9 @@ def run_build(args):
 def run_observe(args):
     plan_doc = json.loads(pathlib.Path(args.plan).read_text())
     unreadable, unread = _unreadable(args.unreadable)
+    if plan_doc.get("commit") != args.commit:
+        unread.append(f"the plan's rule graph is of {plan_doc.get('commit')} and this run of "
+                      f"{args.commit}")
     document = evidence.observe(pathlib.Path(args.bep), _directory(args.testlogs), args.run_id,
                                 bun_directories=plan.bun_directories(plan_doc),
                                 commit=args.commit, configuration=args.configuration,

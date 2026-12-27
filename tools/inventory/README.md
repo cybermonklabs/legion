@@ -22,7 +22,7 @@ Everything else leaves the test not ended, and the verdict names it:
 | --- | --- |
 | nothing of the test | it did not run, or nothing says that it did |
 | a skip | the test did not run |
-| `<error>` in the report | the binary ended inside the test: a panic in another goroutine, a timeout, or `os.Exit`, where `os.Exit(0)` makes Bazel report the target as passed |
+| `<error>` in the report | the binary ended inside the test: a panic in another goroutine, a timeout, or `os.Exit`. Bazel reports the target as passed where the code is 0 and the binary is not given `-test.paniconexit0`, which the wrapper gives 1,500 of the 1,508 public Go targets |
 | a failure with a panic after its `--- FAIL:` line | the test panicked, so what it had still to run never ran |
 | a report Bazel wrote | the test wrote none, so nothing says which tests ran; the pass of a target of one case is the exception, since the rule graph names that case |
 
@@ -33,8 +33,19 @@ Where Bazel splits one test over shards, each shard reports that test, and each 
 **A skip is no finding in one case only:** the line of `EXPECTED_SKIPS` that declares it names, in its reason, the label of another target, and that target ended the same test in the same run.
 The verdict then lists the skip with that target under `skips`.
 A declaration that names no target says where the test would run and does not make the run complete.
+A target whose result a cache served is no answer for a skip.
+
+**A run is evidence for the names it computes only where it finished computing them.**
+The run the inventory is made from and each reference are held to it, so each of their test actions must have passed, and the target is UNKNOWN, by name and reason, where one did not.
+A Go test names its subtests as it runs, and one that failed or was stopped can have named only some.
+A Bun file names its cases while it loads. Bun 1.4.4 writes nothing of a file that throws at its top or cannot import, and the cases a file named before a `describe` threw, and exits 1, which another test's failure explains as well.
+So a Bun file whose scan says that it computes a name, or names no case at all, and of which the report holds nothing, is UNKNOWN too, whatever else the run says.
+A scan of the sources cannot stand in for the run here: a test can name its subtests in a helper of another package.
+Two references that failed at one place name the same short list, so neither proves it.
+The run under test is held to the list instead, and a failed test of it ran.
 
 `losses_test.py` makes every single loss of a complete run, one at a time, in each of the three runs of a comparison, and fails if one of them passes or is not named.
+A failed test is such a loss of the run of the inventory and of a reference, and none of the run under test.
 
 ## The commands
 
@@ -49,13 +60,16 @@ The rule graph gives one plan entry for each public test target: its runner, its
 python3 tools/inventory/cli.py plan --rules out/rules.jsonl --out out/plan.json --target //packages/envoy/internal/dispatch/api:api_test
 ```
 
-It needs the rule graph, which it loads from the file `--rules` names, or asks Bazel for once and saves there (`bazel query //... --output=streamed_jsonproto`).
+It needs the rule graph, which it loads from the file `--rules` names, or asks Bazel for once and saves there (`bazel query //... --output=streamed_jsonproto`), with the commit of the tree at `--root` in `<file>.commit`.
+The plan records that commit, and refuses a saved graph of another commit, or of none: a target added since is in no rule of it, and the plan would name nothing left out.
+`build` refuses a plan of another commit than its `--commit`, and `observe` one of another commit than the run.
 
 `--executables` names the answer of the configured graph that `collect.sh` gathers: one `<label><tab><path of the file Bazel runs, in the runfiles tree>` a line.
 A rule declares its executable in its implementation, so no `bazel query` holds it, and it is the name of the one case of a report Bazel writes itself.
 A plan that is given no such answer, or one that names no file for a target, says so for each target whose runner enumerates no case of its own, and those targets are UNKNOWN: the alternative is to take the name from the run the inventory judges.
 
-A Bun target's files are picked from the tracked files, so a tree whose files git does not list is UNKNOWN, and so is a Bun target whose command runs none of them.
+A Bun target's files are the tracked test files that its command picks and its rule gives the test, as Bun finds no file outside the runfiles: two targets can split a directory by their `srcs` under one command. A file whose name is no test file's runs only where the command names it in full.
+A tree whose files git does not list is UNKNOWN, and so is a Bun target whose command runs none of them.
 
 Without `--target` the plan holds every public test target.
 Each `--target` narrows it to the named targets, and the plan records in `restricted` every public test target that the selection left out: a plan of one target and a plan of the whole repository are otherwise the same document, and an inventory made from either would hold a run to whatever its caller asked for.
@@ -73,6 +87,7 @@ A configured skip is one line of `EXPECTED_SKIPS`, a JSON array of an import pat
 
 Some of the expected tests exist only because a run reported them, so the inventory records in `evidence_run` the run whose events `--bep` names, with the options that run was given: an inventory made from the run under test expects of that run what it did, and `compare` refuses it for that.
 That run is held to the rule a run under test is held to: a target is UNKNOWN, by name, for each expected test the run did not end, since a test that did not run to its end can name subtests of its own that no list then holds.
+It is held as well to the rule of a run that names what a target computes, in "What ends a test".
 It carries over the `restricted` and `excluded` lists of the plan, and `--unreadable` brings in what the gatherer itself could not read, so a judgement over the saved files reads a gathering that reported UNKNOWN as one, not as a gathering that found everything.
 The inventory records those items in `unreadable`, an empty list where the gatherer had none, and records `null` there where no `--unreadable` file was given or that file could not be read: a gathering that reported UNKNOWN and a gatherer nobody asked are otherwise one document. The observations of a run record the same, and `compare` refuses either document without the list.
 A target whose runner enumerates no case of its own is read by the writer of its report.
@@ -111,6 +126,7 @@ Each result names the action that produced it, the one whose `test.xml` the repo
 Bazel's own count of a target's runs, shards, attempts and results is held to the results the events hold, so a shard whose result was lost is named although no report is missing.
 An action that was stopped, and one that failed with no failed test in its report, make the run UNKNOWN: the binary ended outside the tests its report names.
 A report is matched to its action by the path the run wrote it to, which ties bytes to a path and not to a producer, so `collect.sh` leaves the run's own invocation in `testlogs/INVOCATION`: a tree that names another run, or none, is UNKNOWN rather than read as this run's.
+A report another run left at the same path, in a tree that names this run, is read as this run's where the action passed: Bazel's events carry no digest of a report to hold it to.
 The observations also hold the invocation the run's events carry and what its own command line says about the tests it ran, read from the parsed command line and from the canonical one, since a Starlark setting such as `--@rules_go//go/config:tags`, which decides which test files compile at all, is in the canonical one alone.
 Every word of that line is judged by one rule: it is an option this reader knows to leave the tests of a target alone, or an option a later reader needs, or it is UNKNOWN and named. A reader that keeps the options it knows and drops the rest is blind to every option nobody thought of, which is how `--action_env=TESTBRIDGE_TEST_ONLY=…`, a filter that reaches a test action, left no trace at all.
 The value of a `--test_env` is dropped, since the name is what selects and a value is where a credential would sit, and no UNKNOWN ever shows a value.
@@ -132,11 +148,12 @@ So a document that records no invocation, no options or no count of the words th
 Each expected test that a run number did not end is a finding, with the reason of "What ends a test".
 A skipped test that nothing declares is a fail, and a declared one that no target it names ended is incomplete.
 A test reported twice by one test action is a fail, whether or not the two results agree. So is a test that two shards of one run report, unless the report shows subtests of it.
+Such a test is ended only where each shard ended it, and a shard that reports a subtest of it and nothing of the test did not. One loss stays unseen: a shard that reports such a test and no subtest of it, after a binary that exits between two tests. No target has that shape; the one that shares a test between its 12 shards gives each shard a subtest of its own.
 An observation of another commit than the inventory, or one that names no commit, no configuration or no role, is incomplete.
 
 `--reference` names the unchanged uncached runs the inventory was derived from, and takes more than one.
 Every name a reference ended in a pass or a failure must be in the inventory, so a name taken out of it by hand is caught by the run that executed the test.
-A reference is judged before it is believed: one that enumerated nothing, that came from a cache, that names an unread item, that is of another commit, that left tests out by name, that does not call itself a reference, that carries no id, or that is the very run under test holds the inventory to nothing, and the comparison says which.
+A reference is judged before it is believed: one that enumerated nothing, that came from a cache, that names an unread item, that is of another commit, that left tests out by name, that does not call itself a reference, that carries no id, that did not pass, or that is the very run under test holds the inventory to nothing, and the comparison says which.
 What left tests out by name is read from the options the run's own events record as well as from the configuration it was given, and covers every spelling this repository can produce: `-test.run` and `-test.skip` in either dash form, `--test_filter`, a `--test_env` or an `--action_env` that sets `TESTBRIDGE_TEST_ONLY`, and Bun's `-t` and `--test-name-pattern`.
 A filter is read on every run and not on the reference alone: a subtest whose name the code computes is expected only because a run reported it, so a filter on the run under test takes names out of the run that nothing else would name.
 A run read a second time under another name is the same run, which the invocation its events carry says where its id does not.
@@ -201,3 +218,8 @@ Each flag takes a one word form as well as two words, and after `--script` it ne
 A row is three tab-separated columns: the target, the case and the reason, which names the configuration or the code that computes the name.
 A row with an empty reason is malformed.
 A computed name is an expected test only where this list names it; every other computed name is reported with its site, so a reader sees what the enumeration could not name.
+
+## The suites
+
+Each test module runs outside Bazel too, as `PYTHONPATH=bazel:tools python3 -m unittest inventory.<module>_test`, and skips nothing.
+`build_test` needs the pinned TypeScript compiler: Bazel gives it, and outside Bazel `bun install` or `BUN_TIMEOUT_TYPESCRIPT` does. Without one it fails, naming the path it looked at: a skip there once hid a failure until `ci` ran it.

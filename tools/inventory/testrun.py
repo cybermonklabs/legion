@@ -112,12 +112,16 @@ class Run:
         write_run(root, self.events(), self.reports, self.invocation)
 
 
-def write_run(root, events, reports, invocation):
-    testlogs = root / "testlogs"
-    testlogs.mkdir(parents=True, exist_ok=True)
-    (root / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
+def run_files(events, reports, invocation):
+    """What a run leaves under one directory, as {path: text}."""
+    files = {"bep.json": "".join(json.dumps(event) + "\n" for event in events)}
     if invocation is not None:
-        (testlogs / "INVOCATION").write_text(invocation + "\n")
-    for path, text in reports.items():
-        (testlogs / path).parent.mkdir(parents=True, exist_ok=True)
-        (testlogs / path).write_text(text)
+        files["testlogs/INVOCATION"] = invocation + "\n"
+    files.update((f"testlogs/{path}", text) for path, text in reports.items())
+    return files
+
+
+def write_run(root, events, reports, invocation):
+    for path, text in run_files(events, reports, invocation).items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)

@@ -92,6 +92,38 @@ def standing(target):
     return found
 
 
+def unpassed(target):
+    """Why this run of a target is no evidence for the names the target computes: a line for each
+    test action that stands and did not pass.
+
+    A run names all that a target computes only where it finished computing them. A Go test that
+    failed can have stopped before it named a subtest, and a Bun file that threw while it loaded
+    leaves out each case it had still to name, while the report holds the others. No scan of the
+    sources says which tests that can be true of, since a test can name its subtests in a helper
+    of another package. An action that passed is the only word that every test finished."""
+    results = {}
+    for row in target.get("tests") or ():
+        results.setdefault(key(row.get("attempt")), []).append(row)
+    lines = []
+    for _, shards in sorted(standing(target).items()):
+        for _, action in sorted(shards.items()):
+            bad = sorted({row["name"] for row in results.get(key(action), ())
+                          if row.get("result") not in ("pass", SKIPPED)})
+            if bad or action.get("status") != "PASSED":
+                named = f" ({', '.join(bad[:3])}{' and others' if len(bad) > 3 else ''})"
+                lines.append(f"{name_key(key(action))} ended {action.get('status')}"
+                             f"{named if bad else ''}, so it can have stopped before it named "
+                             "each test that it computes")
+    return lines
+
+
+def fresh(targets, view):
+    """The outcomes of the targets whose result no cache served: a cached result is no answer for
+    a skip of this run."""
+    cached = {target["label"] for target in targets if target.get("cached") is not False}
+    return {label: found for label, found in view.items() if label not in cached}
+
+
 def _prefixes(name):
     parts = name.split("/")
     return ("/".join(parts[:count]) for count in range(1, len(parts)))
