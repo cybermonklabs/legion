@@ -181,7 +181,7 @@ func (r *placementReader) riskBlock(kindExpr, idExpr string) string {
 }
 
 func (r *placementReader) parentHeld(kindExpr, idExpr string) string {
-	return `(case when ` + documentBlockAddress(kindExpr, idExpr) + ` then ` +
+	return `(case when ` + r.riskBlock(kindExpr, idExpr) + ` then ` +
 		unhiddenKind(BlockNodeKind, idExpr, r.seen) + ` and ` + placedBlockReadable(idExpr, r.seen, r.viewer) + `
 		else ` + tiedParentHeld(kindExpr, idExpr, r.seen, r.viewer) + ` end)`
 }
@@ -522,7 +522,7 @@ func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Ac
 			rows.Close()
 			return err
 		}
-		one := placedNode{node: resolvedNode{GraphNode: node, text: body, keyTies: standingTies(tieKinds, tieIDs), placement: true}}
+		one := placedNode{node: resolvedNode{GraphNode: node, text: body, keyTies: standingTies(tieKinds, tieIDs), placement: kind == graphstore.KindRisk}}
 		if parentKind != nil && parentID != nil {
 			one.parentKind, one.parentID = standingAddressKind(*parentKind, *parentID), *parentID
 			one.pinned, one.version = pinned.parent(*parentID)
