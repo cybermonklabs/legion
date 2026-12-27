@@ -261,6 +261,7 @@ func TestMaintenancePassMovesPackRemnantsAside(t *testing.T) {
 
 //nolint:paralleltest // it sets the package variables maintainEvery, storeBudget, storeCheckEvery and the pack limits.
 func TestDiskAndPacksStayBounded(t *testing.T) {
+	keepTempDirsInMemory(t)
 	for _, tc := range []struct {
 		name  string
 		moves bool
@@ -361,6 +362,19 @@ func TestDiskAndPacksStayBounded(t *testing.T) {
 			}
 		})
 	}
+}
+
+func keepTempDirsInMemory(t *testing.T) {
+	t.Helper()
+	const memoryRoot = "/dev/shm"
+	probe, err := os.MkdirTemp(memoryRoot, "conflicts-")
+	if err != nil {
+		return
+	}
+	if err := os.Remove(probe); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOTMPDIR", memoryRoot)
 }
 
 func diskUse(t *testing.T, dir string) int64 {
