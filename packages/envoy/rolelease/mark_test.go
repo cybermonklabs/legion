@@ -446,8 +446,19 @@ func mkWithheldThenDecided(impl mkSend) error {
 
 func mkOutlivesItsRecord(impl mkSend) error {
 	var errs []error
-	for _, marked := range []bool{false, true} {
-		err := rcRun(impl.recover, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
+	imported := s2Lease(true)
+	imported.Active.Pair.Count = 0
+	for _, r := range []struct {
+		name   string
+		lease  rolelease.Lease
+		marked bool
+	}{
+		{"to a live holder", s2Lease(true), false},
+		{"to a live holder that a first commit imported", imported, false},
+		{"to a marked holder", s2Lease(true), true},
+	} {
+		marked := r.marked
+		err := rcRun(impl.recover, r.lease, func(ctx context.Context, w *rcWorld) error {
 			state := rolelease.HolderLive
 			if marked {
 				state = rolelease.HolderUnresponsive
@@ -498,7 +509,7 @@ func mkOutlivesItsRecord(impl mkSend) error {
 				s2Expect(impl.marked(first) == marked && impl.marked(rebuilt) == marked, "the record is classified as marked storage %t, then %t once rebuilt, want %t", impl.marked(first), impl.marked(rebuilt), marked))
 		})
 		if err != nil {
-			errs = append(errs, fmt.Errorf("a daemon's send, marked %t: %w", marked, err))
+			errs = append(errs, fmt.Errorf("a daemon's send %s: %w", r.name, err))
 		}
 	}
 	return errors.Join(errs...)

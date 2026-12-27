@@ -61,6 +61,12 @@ func importedWrapper() rolelease.StoredRoleWrapper {
 	}
 }
 
+func importedHolderWrapper() rolelease.StoredRoleWrapper {
+	w := sessionWrapper()
+	w.Answer = rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: recImportedHolder()}
+	return w
+}
+
 func largestWrapper(publicationIDBytes, identityBytes int) rolelease.StoredRoleWrapper {
 	project := "ABCDEFGHIJ"
 	return rolelease.StoredRoleWrapper{
@@ -122,7 +128,7 @@ func TestStoredRoleRecoveryWrapperCodecIsStrict(t *testing.T) {
 
 	rows := []recRow[wrapperCodec]{
 		{"round-trip", func(codec wrapperCodec) error {
-			for _, w := range []rolelease.StoredRoleWrapper{sessionWrapper(), daemonWrapper()} {
+			for _, w := range []rolelease.StoredRoleWrapper{sessionWrapper(), daemonWrapper(), importedHolderWrapper()} {
 				if err := wrapperRoundTrip(codec, w); err != nil {
 					return err
 				}
@@ -308,7 +314,7 @@ func TestStoredRoleRecoveryWrapperCodecIsStrict(t *testing.T) {
 		for _, named := range []struct {
 			name    string
 			wrapper rolelease.StoredRoleWrapper
-		}{{"session", sessionWrapper()}, {"daemon", daemonWrapper()}, {"imported", importedWrapper()}, {"largest", largestWrapper(64, 64)}} {
+		}{{"session", sessionWrapper()}, {"daemon", daemonWrapper()}, {"imported", importedWrapper()}, {"delivered-to-an-imported-holder", importedHolderWrapper()}, {"largest", largestWrapper(64, 64)}} {
 			data, err := rolelease.EncodeStoredRoleCopy([]byte(wrapperEnvelope), named.wrapper)
 			vectors.valid(named.name, "", data, err)
 		}

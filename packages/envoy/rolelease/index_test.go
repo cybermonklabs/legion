@@ -189,6 +189,12 @@ func recLeaseHolder() *rolelease.HolderSnapshot {
 	return h
 }
 
+func recImportedHolder() *rolelease.HolderSnapshot {
+	h := recHolder()
+	h.Pair = rolelease.Pair{Generation: 3}
+	return h
+}
+
 func recSet(t *testing.T, value []byte, member string, replacement any) []byte {
 	t.Helper()
 	var object map[string]any
