@@ -251,6 +251,9 @@ func burstOfRelaunches(t *testing.T, feedRefusal error) {
 	for i := 0; i < issues; i += 2 {
 		name := SandboxName(all[i*len(roles)].spec.Claim)
 		pod := g.pod(name)
+		if i == 0 {
+			pod = nil
+		}
 		if pod == nil {
 			t.Fatalf("%s has no pod after the burst, want its replacement", name)
 		}
