@@ -16,6 +16,7 @@ const (
 	continuationLimitedList    = "limited"
 	continuationRootList       = "root-project"
 	continuationSmallLimit     = 50
+	continuationPinnedLimit    = 5
 	continuationNamedKeys      = 250
 	continuationTitleWord      = "Cursor"
 	continuationKeysLZ4        = "lz4"
@@ -105,6 +106,7 @@ func (r *continuationCost) planFilteredGroups(ctx context.Context) error {
 	label := continuationFilter{Name: "label", Query: "label=" + url.QueryEscape(values.Label), Value: values.Label}
 	priorityNone := continuationFilter{Name: "priority-none", Query: "priority=none"}
 	noHolder := continuationFilter{Name: "route-no-holder", Query: "route_status=no_holder"}
+	pinned := continuationFilter{Name: "pinned", Query: "pinned=true"}
 	ancestor := continuationFilter{Name: "ancestor", Query: "ancestor=" + url.QueryEscape(values.Subtree.Root), Value: values.Subtree.Root, counted: true}
 	named := continuationFilter{Name: "key", Query: url.Values{"key": values.Keys}.Encode(), Value: strconv.Itoa(len(values.Keys)) + " keys", counted: true}
 
@@ -170,15 +172,16 @@ func (r *continuationCost) planFilteredGroups(ctx context.Context) error {
 		}
 	}
 	plan(continuationIssues, "status", named, continuationSmallLimit, 0)
-	for _, walking := range []struct {
+	for _, paired := range []struct {
 		filter continuationFilter
 		limit  int
 	}{
 		{noHolder.with(priority), continuationSmallLimit}, {noHolder.with(advances), continuationSmallLimit},
+		{pinned.with(priority), continuationPinnedLimit}, {pinned.with(advances), continuationPinnedLimit},
 		{ancestor.with(priority), continuationLimit}, {ancestor.with(advances), continuationLimit},
 	} {
-		walking.filter.compared = true
-		plan(continuationIssues, "status", walking.filter, walking.limit, 0)
+		paired.filter.compared = true
+		plan(continuationIssues, "status", paired.filter, paired.limit, 0)
 	}
 	if r.limited == nil {
 		return nil

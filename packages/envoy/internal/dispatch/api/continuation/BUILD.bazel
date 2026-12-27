@@ -17,6 +17,7 @@ go_library(
 
 go_test(
     name = "continuation_test",
+    size = "small",
     srcs = ["token_test.go"],
     embed = [":continuation"],
     deps = ["@com_github_google_uuid//:uuid"],
