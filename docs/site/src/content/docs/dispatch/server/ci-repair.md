@@ -15,8 +15,12 @@ For a lost prefix, the intake stores a durable cursor before it advances its che
 Recovery waits for the receipt intake to catch up to the retained boundary.
 An unrelated-only prefix makes no GitHub call.
 
-An unapplied receipt in the current stream can also prove loss inside the retained range:
-the stream leader must report the receipt's exact raw sequence missing.
+For an unapplied receipt inside the retained range, an exact raw-message GET that reports not found is ambiguous.
+It can mean deletion or unreadable storage.
+Recovery collects the candidate GETs before one final detailed stream-info response from the leader.
+That response must match the recorded stream epoch and include the receipt within its tail.
+It proves absence only for a target below the retained first sequence or in a complete, consistent deletion list.
+An explicitly lost target or invalid or incomplete metadata leaves the target unresolved.
 A retained copy, an unanswered lookup, or a gap in numbering alone does not authorize a read.
 A stream identity change or insufficient receipt coverage leaves the record unknown; older receipts cannot authorize recovery in a replacement stream.
 
