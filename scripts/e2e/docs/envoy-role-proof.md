@@ -345,6 +345,7 @@ A call resolves through these rules, and through nothing else:
   A method expression is SSA's thunk of the method, and a method value of a repository type or of an interface is SSA's bound method; each is entered as any body is, the thunk with its first argument as the receiver and the bound method with the value it was taken from, so `io.Writer.Write` reaches the `Write` of each value its first argument holds.
   A wrapper, thunk or bound method has the package that declares its receiver's named type, or the package whose code names it where that type is an interface or has no name, and is named `<type>.<method>, promoted through an embedded field`, `<type>.<method> as a method expression` or `<type>.<method> as a method value`.
   Each package whose code converts to one type with no name has a wrapper of its own, and a binary enters the wrapper of a package it links.
+  SSA keeps one body for identical types, so the packages a body takes are read from what makes types identical: an interface counts by its methods, whatever interfaces it embeds.
   It has no syntax, so a call in it is placed at the declaration of that named type, which both ends of a range hold while they hold the type, and named by that name.
   A method of the standard library or the NATS client reached this way is classified as a call outside the repository.
 

@@ -358,11 +358,8 @@ func (p *program) typePkgs(ts ...types.Type) []*typedPkg {
 				walk(t.Field(i).Type())
 			}
 		case *types.Interface:
-			for i := range t.NumEmbeddeds() {
-				walk(t.EmbeddedType(i))
-			}
-			for i := range t.NumExplicitMethods() {
-				walk(t.ExplicitMethod(i).Type())
+			for i := range t.NumMethods() {
+				walk(t.Method(i).Type())
 			}
 		}
 	}
