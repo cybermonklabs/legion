@@ -35,9 +35,9 @@ import (
 // from the lost owner's last liveness renewal.
 const ReplicaLossBound = 15 * time.Second
 
-// RetryBound is the time within which a partition resumes copying, from its lost owner's last
-// liveness renewal, when the takeover's first attempt reports NATS unavailable and a later attempt
-// takes the partition over.
+// RetryBound is the time from a crash or a restore of envoy_fanout within which a deposed-owner
+// test's replica owns the slots and copies a direct message: the first owner crashed around its
+// owner key's creation, or the restore took the owner keys and checkpoints away.
 const RetryBound = 120 * time.Second
 
 // SurvivorStart is how long after a lost owner's last liveness renewal a replica-loss test starts
@@ -67,16 +67,16 @@ const SlowDeleteAnswer = 750 * time.Millisecond
 const TakeoverRoundTrip = 45 * time.Millisecond
 
 // ReplicaLossStoreRoom is the room under /dev/shm that each cluster of a row bounded by
-// ReplicaLossBound or RetryBound checks for before its members keep their stores there
+// ReplicaLossBound or FenceStreamLossBound checks for before its members keep their stores there
 // (RigConfig.StoreRoom): the row times the servers' answers, and on a disk that other pods share a
 // store write can wait most of a second on their write-back. One arm's 15-second rows and its
 // 120-second row, run together, hold under 2 MiB there; 8 MiB is each cluster's room with margin.
 const ReplicaLossStoreRoom = 8 << 20
 
 // RequireStoresInMemory fails t unless every member of rig keeps its store under /dev/shm on a
-// memory filesystem (testnats.StoreInMemory). A row bounded by ReplicaLossBound or RetryBound
-// calls it once its rig has started, so a world built without ReplicaLossStoreRoom, or a rig that
-// ignores it, fails at once rather than timing a disk.
+// memory filesystem (testnats.StoreInMemory). A row bounded by ReplicaLossBound or
+// FenceStreamLossBound calls it once its rig has started, so a world built without
+// ReplicaLossStoreRoom, or a rig that ignores it, fails at once rather than timing a disk.
 func RequireStoresInMemory(t testing.TB, rig *Rig) {
 	t.Helper()
 	for i, server := range rig.Cluster.Servers {

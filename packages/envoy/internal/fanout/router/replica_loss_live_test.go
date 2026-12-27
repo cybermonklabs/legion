@@ -52,13 +52,15 @@ import (
 // reporting NATS unavailable (store.ErrUnavailable), before any store of its own, any copy and any
 // further delete. So it does where the stream answers that delete twice at 0.75 s, past the timeout
 // (fanouttest.SlowDeleteAnswer): both slow answers count as lost. The deletes are then answered at
-// once, and a later round takes the partition over within 120 s of the renewals
-// (fanouttest.RetryBound) and copies the message and one stored after the report, each once. With
-// reads once each seven seconds, the copy lands past the 15 s. In each row the survivor's trace shows
-// when it found each key gone and when each takeover started, the delete of the replaced version is
-// sent only once the first copy is answered, and once where its answer is lost, the mailbox fence
-// holds at most two versions at every read and the new owner's alone once the cleanup has ended,
-// and the copy fence keeps the crashed owner's version below the new owner's.
+// once, and the arm's next attempt, which starts at the first round once the stopped attempt has
+// returned and a second has passed since it started (scan.AcquisitionRetries), takes the partition
+// over within 15 s of the renewals and copies the message and one stored after the report, each
+// once. With reads once each seven seconds, the copy lands past the 15 s. In each row the
+// survivor's trace shows when it found each key gone and when each takeover started, the delete of
+// the replaced version is sent only once the first copy is answered, and once where its answer is
+// lost, the mailbox fence holds at most two versions at every read and the new owner's alone once
+// the cleanup has ended, and the copy fence keeps the crashed owner's version below the new
+// owner's.
 func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 	t.Parallel()
 	t.Run("four partitions, two answers lost per takeover", testFourPartitionsResumeTogether)
@@ -208,8 +210,8 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 			switch {
 			case row.want == resumes && took > fanouttest.ReplicaLossBound:
 				t.Fatalf("the partition resumed %v after the later of the lost owners' renewals, past %v", took, fanouttest.ReplicaLossBound)
-			case row.want == unavailable && took > fanouttest.RetryBound:
-				t.Fatalf("the partition resumed %v after the later of the lost owners' renewals, past %v", took, fanouttest.RetryBound)
+			case row.want == unavailable && took > fanouttest.ReplicaLossBound:
+				t.Fatalf("the partition resumed %v after the later of the lost owners' renewals, past %v: an attempt that stopped at NATS unavailable is retried within the takeover's bound", took, fanouttest.ReplicaLossBound)
 			case row.want == late && took <= fanouttest.ReplicaLossBound:
 				t.Fatalf("the partition resumed %v after the later of the lost owners' renewals, within %v: a contender that reads once each %v cannot see the loss in time", took, fanouttest.ReplicaLossBound, row.contendEvery)
 			}
