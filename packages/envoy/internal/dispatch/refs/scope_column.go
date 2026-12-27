@@ -124,11 +124,12 @@ func (scope loaderScopeAccess) accessTested(test string) string {
 }
 
 func (scope loaderScopeAccess) askHidden() string {
-	reserved := `k.id is not null and k.block_artifact_id is null and not ` + scope.visible("ask", `k.id::text`) + `
-		and ` + scope.document(store.CastableUUID(`k.anchor->>'artifact_id'`)) + ` is not null`
-	return `(` + scope.accessTested(`(k.id is not null and not (`+scope.itemReadable("k")+`)
-		and `+scope.visible("ask", `k.id::text`)+` and `+scope.visible("artifact", documentAddressOf(askScope))+`)`) + `
-		or ` + reserved + `)`
+	return `(k.id is not null and not (` + scope.visible("ask", `k.id::text`) + ` and ` + scope.itemReadable("k") + `)
+		and ` + scope.visible("artifact", documentAddressOf(askScope)) + `)`
+}
+
+func askAddsNothing(hidden, askIssue, onlySpec string) string {
+	return `(` + hidden + ` and not (` + askIssue + ` = c.issue_key and ` + onlySpec + `))`
 }
 
 func (scope loaderScopeAccess) replyHidden() string {
@@ -148,20 +149,14 @@ func documentAddressOf(id string) string {
 
 func (scope loaderScopeAccess) commentStepJoins() string {
 	return commentOwnScopeJoin + `
-		cross join lateral (select ` + scope.askHidden() + ` as ask_hidden offset 0) scope_ask
-		cross join lateral (select ` + commentOwnScopeOf(`case when scope_ask.ask_hidden then null::uuid else `+askScope+` end`) + ` as own_doc,
-			case when ` + scope.replyHidden() + ` then null::uuid else c.reply_to end as reply_to offset 0) scope_step`
+		cross join lateral (select ` + scope.askHidden() + ` as hidden offset 0) scope_ask
+		` + scope.commentStep(`scope_ask.hidden`, `k.issue_key`, askSelectsOnlyItsSpec("k"), askScope)
 }
 
-func (scope loaderScopeAccess) commentBlocked() string {
-	direct := commentOwnScopeOf(`null::uuid`)
-	readable := scope.visible("ask", `k.id::text`) + ` and ` + scope.itemReadable("k")
-	return `(case when ` + direct + ` is null and k.id is not null and not scope_ask.ask_hidden
-		then ` + askBlocks(readable, `k.issue_key`, `c.issue_key`, askSelectsOnlyItsSpec("k", "ks")) + ` else false end)`
-}
-
-func askBlocks(readable, askIssue, issue, onlySpec string) string {
-	return `not ((` + readable + `) or ` + askIssue + ` = ` + issue + ` and ` + onlySpec + `)`
+func (scope loaderScopeAccess) commentStep(hidden, askIssue, onlySpec, askDocument string) string {
+	addsNothing := askAddsNothing(hidden, askIssue, onlySpec)
+	return `cross join lateral (select ` + commentOwnScopeOf(`case when `+addsNothing+` then null::uuid else `+askDocument+` end`) + ` as own_doc,
+			case when ` + hidden + ` and not ` + addsNothing + ` or ` + scope.replyHidden() + ` then null::uuid else c.reply_to end as reply_to offset 0) scope_step`
 }
 
 func (scope loaderScopeAccess) commentWalk(start string) string {
@@ -169,9 +164,9 @@ func (scope loaderScopeAccess) commentWalk(start string) string {
 		left join artifacts own on own.id = scope_step.own_doc`
 	step := `scope_step.own_doc, ` + scope.documentAvailable("own") + `,
 			scope_step.reply_to, cs.id, case when scope_step.reply_to is null and scope_step.own_doc is null then ` + scope.documentAvailable("cs") + ` end,
-			` + scope.commentBlocked() + `, c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id`
+			c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id`
 	readable := ` and ` + scope.visible("comment", `c.id::text`) + ` and ` + scope.itemReadable("c")
-	return `walk (depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible, blocked,
+	return `walk (depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible,
 			issue_key, artifact_id, ask_present, ask_issue_key, ask_artifact_id, path) as (
 			select 1, c.id, ` + step + `, array[c.id]
 			from comments c ` + joins + `
@@ -180,13 +175,12 @@ func (scope loaderScopeAccess) commentWalk(start string) string {
 			select w.depth + 1, c.id, ` + step + `, w.path || c.id
 			from walk w
 			join comments c on c.id = w.reply_to ` + joins + `
-			where w.own_doc is null and not w.blocked and w.reply_to is not null
+			where w.own_doc is null and w.reply_to is not null
 			  and not (w.reply_to = any(w.path))` + readable + `
 		),
 		ending as (select * from walk order by depth desc limit 1),
 		resolved as (
 			select case
-			         when e.blocked then null::uuid
 			         when e.own_doc is not null then case when e.own_visible then e.own_doc end
 			         when e.reply_to is not null then null::uuid
 			         when e.spec_doc is not null then case when e.spec_visible then e.spec_doc end
@@ -245,15 +239,16 @@ func scopeReaderSQL(param string) (string, loaderScopeAccess) {
 // choice (including the ask's issue spec), then its reply chain and root spec. Selection happens
 // before target existence, author visibility and reader access are tested. An unavailable target
 // or required intermediary returns SQL null without substitution. An ask the reader may not read,
-// on the comment's own issue and holding no block, valid anchor or owner, still selects that
-// issue's spec in its place, and the walk never passes it. A replied-to comment or an ask that
-// the reader may not read only through project or conversation access, while it and the document
-// it selects pass author reservation, adds nothing: the comment resolves from its own remaining
-// inputs, never from that intermediary's selection or past it. An author-reserved ask that holds
-// no block, anchored to a document the reader may read, also adds nothing for a reader it is
-// reserved from. A stored deleted or retired document remains a target. Artifact sources identify
-// themselves; other unsupported kinds name no document. Source-row admission and omission of
-// unrequested scope stay with the caller.
+// through author reservation or through project or conversation access, adds nothing: the comment
+// resolves from its own remaining inputs, its reply chain and then its own issue's spec. Two such
+// asks are not passed: one on the comment's own issue holding no block, valid anchor or owner
+// still selects that issue's spec in its place, and one that selects a document reserved from the
+// reader leaves the comment with none. A replied-to comment that the reader may not read only
+// through project or conversation access, while it and the document it selects pass author
+// reservation, adds nothing: the comment resolves from its own issue's spec, never from that
+// comment's selection or past it. A stored deleted or retired document remains a target. Artifact
+// sources identify themselves; other unsupported kinds name no document. Source-row admission and
+// omission of unrequested scope stay with the caller.
 func ScopeColumn(kind, id, param string) string {
 	if kind == "artifact" {
 		return `(select ` + id + `::text as text_scope)`

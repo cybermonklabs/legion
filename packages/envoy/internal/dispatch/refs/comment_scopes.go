@@ -35,8 +35,6 @@ func commentScopes(rows, askIDs, param string, bound bool) string {
 	reader, scope := scopeReaderSQL(param)
 	scope.reserved = `(select held from scope_reserved)`
 	direct := commentOwnScopeOf(`null::uuid`)
-	blocked := `(case when ` + direct + ` is null and listed_ask.id is not null and not listed_ask.hidden
-		then ` + askBlocks(`listed_ask.readable`, `listed_ask.issue_key`, `c.issue_key`, `listed_ask.only_spec`) + ` else false end)`
 	commentReadable := scope.visible("comment", `c.id::text`) + ` and ` + scope.itemReadable("c")
 	quotedKind, quotedID := replyBlockHolder(`c.replies_to_block`)
 	quotedScope := sourceByKind(`l.quoted_kind`, `l.quoted_id`, ``, func(kind string) string {
@@ -52,9 +50,9 @@ func commentScopes(rows, askIDs, param string, bound bool) string {
 	if bound {
 		askDependent = dependency.item("k", "ask") + ` or coalesce(` + dependency.documentOf(askScope) + `, false)`
 		commentDependent = dependency.item("c", "comment") + ` or coalesce(` + direct + ` is null and listed_ask.dependent, false)
-			or ` + dependency.droppedReply(`listed_step.reply_to`)
+			or ` + dependency.droppedReply()
 		fetchedDependent = dependency.item("c", "comment") + ` or (` + direct + ` is null and k.id is not null and (` + askDependent + `))
-			or ` + dependency.droppedReply(`scope_step.reply_to`)
+			or ` + dependency.droppedReply()
 		documentDependent, specDependent = dependency.document("document"), dependency.document("spec")
 		quotedBound := sourceByKind(`l.quoted_kind`, `l.quoted_id`, ``, func(kind string) string {
 			switch kind {
@@ -73,13 +71,13 @@ func commentScopes(rows, askIDs, param string, bound bool) string {
 		bounds (id, bound) as (
 			select s.id, s.dependent
 			from scoped s
-			where s.own_doc is not null or s.reply_to is null or s.blocked or not s.visible
+			where s.own_doc is not null or s.reply_to is null or not s.visible
 			   or not exists (select 1 from scoped parent where parent.id = s.reply_to)
 			union all
 			select s.id, s.dependent or b.bound
 			from bounds b
 			join scoped s on s.reply_to = b.id
-			where s.own_doc is null and not s.blocked and s.visible
+			where s.own_doc is null and s.visible
 		)`
 		boundColumns = `, coalesce(coalesce(body_bound.bound, body_node.dependent), false) or coalesce(` + quotedBound + `, false) as reader_bound`
 		boundJoins = `
@@ -93,44 +91,42 @@ func commentScopes(rows, askIDs, param string, bound bool) string {
 		scope_reserved (held) as (select ` + anyScopeNodeReserved() + `),
 		listed_asks as materialized (
 			select k.id, k.issue_key, ` + askScope + ` as doc,
-			       ` + scope.visible("ask", `k.id::text`) + ` and ` + scope.itemReadable("k") + ` as readable, ` + scope.askHidden() + ` as hidden,
-			       ` + askSelectsOnlyItsSpec("k", "ks") + ` as only_spec,
+			       ` + scope.askHidden() + ` as hidden, ` + askSelectsOnlyItsSpec("k") + ` as only_spec,
 			       ` + askDependent + ` as dependent
 			from asks k ` + askScopeJoin + `
 			where k.id = any(` + askIDs + `)
 		),
 		listed as materialized (
-			select c.id, c.issue_key, listed_step.reply_to, c.replies_to_block,
-			       ` + commentOwnScopeOf(`case when listed_ask.hidden then null::uuid else listed_ask.doc end`) + ` as own_doc,
+			select c.id, c.issue_key, scope_step.reply_to, c.replies_to_block, scope_step.own_doc,
 			       ` + quotedKind + ` as quoted_kind, ` + quotedID + ` as quoted_id,
-			       ` + blocked + ` as blocked, ` + commentReadable + ` as readable, ` + commentDependent + ` as dependent
+			       ` + commentReadable + ` as readable, ` + commentDependent + ` as dependent
 			from (` + rows + `) c
 			left join listed_asks listed_ask on listed_ask.id = c.ask_id
-			cross join lateral (select case when ` + scope.replyHidden() + ` then null::uuid else c.reply_to end as reply_to offset 0) listed_step
+			` + scope.commentStep(`listed_ask.hidden`, `listed_ask.issue_key`, `listed_ask.only_spec`, `listed_ask.doc`) + `
 		),
-		fetched (id, issue_key, reply_to, own_doc, blocked, readable, dependent, path) as (
-			select c.id, c.issue_key, scope_step.reply_to, scope_step.own_doc, ` + scope.commentBlocked() + `,
+		fetched (id, issue_key, reply_to, own_doc, readable, dependent, path) as (
+			select c.id, c.issue_key, scope_step.reply_to, scope_step.own_doc,
 			       ` + commentReadable + `, ` + fetchedDependent + `, array[c.id]
 			from comments c ` + scope.commentStepJoins() + `
 			where c.id = any(array(
 				select wanted.id
-				from (select l.reply_to as id from listed l where l.own_doc is null and not l.blocked and l.readable
+				from (select l.reply_to as id from listed l where l.own_doc is null and l.readable
 				      union
 				      select l.quoted_id from listed l where l.quoted_kind = 'comment') wanted
 				where not exists (select 1 from listed l where l.id = wanted.id)))
 			union all
-			select c.id, c.issue_key, scope_step.reply_to, scope_step.own_doc, ` + scope.commentBlocked() + `,
+			select c.id, c.issue_key, scope_step.reply_to, scope_step.own_doc,
 			       ` + commentReadable + `, ` + fetchedDependent + `, f.path || c.id
 			from fetched f
 			join comments c on c.id = f.reply_to ` + scope.commentStepJoins() + `
-			where f.own_doc is null and not f.blocked and f.readable
+			where f.own_doc is null and f.readable
 			  and not (f.reply_to = any(f.path))
 			  and not exists (select 1 from listed l where l.id = f.reply_to)
 		),
 		nodes as materialized (
-			select id, issue_key, reply_to, own_doc, blocked, readable, dependent from listed
+			select id, issue_key, reply_to, own_doc, readable, dependent from listed
 			union
-			select id, issue_key, reply_to, own_doc, blocked, readable, dependent from fetched
+			select id, issue_key, reply_to, own_doc, readable, dependent from fetched
 		),
 		documents as materialized (
 			select document.id, ` + scope.documentAvailable("document") + ` as visible, ` + documentDependent + ` as dependent
@@ -139,11 +135,11 @@ func commentScopes(rows, askIDs, param string, bound bool) string {
 		),
 		specs as materialized (
 			select issue.issue_key, spec.id, ` + scope.documentAvailable("spec") + ` as visible, ` + specDependent + ` as dependent
-			from (select distinct issue_key from nodes where own_doc is null and reply_to is null and not blocked and readable) issue
+			from (select distinct issue_key from nodes where own_doc is null and reply_to is null and readable) issue
 			` + issueSpecJoin("join", "spec", "issue") + `
 		),
 		scoped as materialized (
-			select n.id, n.reply_to, n.own_doc, n.blocked, n.readable as visible,
+			select n.id, n.reply_to, n.own_doc, n.readable as visible,
 			       document.visible as own_visible, spec.id as spec_doc, spec.visible as spec_visible,
 			       n.dependent or coalesce(document.dependent, false) or coalesce(spec.dependent, false) as dependent
 			from nodes n
@@ -156,12 +152,12 @@ func commentScopes(rows, askIDs, param string, bound bool) string {
 			               when s.reply_to is null and s.spec_visible then s.spec_doc
 			             end
 			from scoped s
-			where s.visible and not s.blocked and (s.own_doc is not null or s.reply_to is null)
+			where s.visible and (s.own_doc is not null or s.reply_to is null)
 			union all
 			select s.id, r.doc
 			from resolved r
 			join scoped s on s.reply_to = r.id
-			where r.doc is not null and s.own_doc is null and s.visible and not s.blocked
+			where r.doc is not null and s.own_doc is null and s.visible
 		)` + boundCTEs + `
 		select l.id, l.replies_to_block, body.doc::text as body_scope, ` + quotedScope + ` as block_scope` + boundColumns + `
 		from listed l
@@ -195,8 +191,8 @@ func (d scopeDependency) documentOf(id string) string {
 	return `(select ` + d.document("scope_document") + ` from artifacts scope_document where scope_document.id = ` + id + `)`
 }
 
-func (d scopeDependency) droppedReply(reply string) string {
-	return `(case when c.reply_to is not null and ` + reply + ` is null then coalesce((select ` + d.item("scope_reply", "comment") + `
+func (d scopeDependency) droppedReply() string {
+	return `(case when c.reply_to is not null and scope_step.reply_to is null then coalesce((select ` + d.item("scope_reply", "comment") + `
 		or coalesce(` + d.documentOf(replySelection(`scope_reply.id`)) + `, false)
 		from comments scope_reply where scope_reply.id = c.reply_to), false) else false end)`
 }

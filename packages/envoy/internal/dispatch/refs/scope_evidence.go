@@ -1,7 +1,5 @@
 package refs
 
-import "github.com/sjawhar/envoy/internal/dispatch/store"
-
 func scopeOwnerEvidence(issue, artifact string) string {
 	return `row((select row(scope_issue.key, scope_issue.project_key)::text from issues scope_issue where scope_issue.key = ` + issue + `),
 		(select row(scope_owner.id, scope_owner.project_key, scope_owner.session_id)::text from artifacts scope_owner where scope_owner.id = ` + artifact + `))::text`
@@ -27,17 +25,14 @@ func scopeAccessOwner(issue, artifact string) string {
 
 func commentEvidenceWalk(start string) string {
 	owner := scopeAccessOwner(`c.issue_key`, `c.artifact_id`)
-	askCrosses := commentOwnScopeOf(`null::uuid`) + ` is null and k.id is not null
-		and ` + scopeAccessOwner(`k.issue_key`, `k.artifact_id`) + ` is distinct from ` + owner + `
-		and not ` + reservedNode("ask", `k.id::text`) + ` and not ` + reservedNode("artifact", documentAddressOf(askScope))
-	askReserved := commentOwnScopeOf(`null::uuid`) + ` is null and k.block_artifact_id is null
-		and ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + ` is not null and ` + reservedNode("ask", `k.id::text`)
+	askRefused := `(` + scopeAccessOwner(`k.issue_key`, `k.artifact_id`) + ` is distinct from ` + owner + ` or ` + reservedNode("ask", `k.id::text`) + `)`
 	replyCrosses := `exists (select 1 from comments scope_parent where scope_parent.id = c.reply_to
 		and ` + scopeAccessOwner(`scope_parent.issue_key`, `scope_parent.artifact_id`) + ` is distinct from ` + owner + `
 		and not ` + reservedNode("comment", `scope_parent.id::text`) + `
 		and not ` + reservedNode("artifact", documentAddressOf(replySelection(`scope_parent.id`))) + `)`
 	joins := commentOwnScopeJoin + ` ` + commentSpecJoin + `
-		cross join lateral (select ` + commentOwnScope + ` is null or (` + askCrosses + `) or (` + askReserved + `) as passes offset 0) scope_passes`
+		cross join lateral (select ` + commentOwnScope + ` is null or ` + commentOwnScopeOf(`null::uuid`) + ` is null
+			and ` + askAddsNothing(askRefused, `k.issue_key`, askSelectsOnlyItsSpec("k")) + ` as passes offset 0) scope_passes`
 	step := commentOwnScope + `, c.reply_to, cs.id, c.issue_key, c.artifact_id, scope_passes.passes,
 		scope_passes.passes and (c.reply_to is null or ` + replyCrosses + `)`
 	return `walk (depth, id, own_doc, reply_to, spec_doc, issue_key, artifact_id, passes, spec_read, path) as (
@@ -76,14 +71,15 @@ func sourceEvidence(kind string) string {
 }
 
 // ScopeEvidence records the stored selection, target existence, source and intermediary owners,
-// and author reservations that ScopeColumn reads. A comment's evidence also holds its own issue's
-// spec, and the chain past its ask, where its replied-to comment or ask has another project or
-// session than the comment and no author reservation: project or conversation access can then
-// hide that intermediary from a reader who still reads the comment. It holds them too where its
-// ask is reserved for its author, holds no block and is anchored to a document: that ask then
-// adds nothing for a reader it is reserved from. It is reader-independent; a cache must carry the
-// scope reader beside it and invalidate on project and session-access changes, including
-// time-dependent listener grants. Artifact sources keep their request-supplied identity.
+// and author reservations that ScopeColumn reads. A comment's evidence also holds the chain past
+// its ask where a reader of the comment may be refused that ask, which is then reserved for its
+// author or has another project or session than the comment. An ask on the comment's own issue
+// holding no block, valid anchor or owner is never passed. Where that chain ends, and past a
+// replied-to comment of another project or session where neither it nor the document it selects is
+// reserved for its author, the evidence holds the comment's own issue's spec. It is
+// reader-independent; a cache must carry the scope reader beside it and invalidate on project and
+// session-access changes, including time-dependent listener grants. Artifact sources keep their
+// request-supplied identity.
 func ScopeEvidence(kind, id string, viewer ...string) string {
 	if kind != "artifact" && kind != "ask" && kind != "comment" && kind != "message" {
 		return `(select null::text from (select ` + id + ` as id) scope_source)`

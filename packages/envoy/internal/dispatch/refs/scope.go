@@ -48,8 +48,8 @@ func askDocuments(ask string) string {
 	return ask + `.block_artifact_id, ` + store.CastableUUID(ask+`.anchor->>'artifact_id'`) + `, ` + ask + `.artifact_id`
 }
 
-func askSelectsOnlyItsSpec(ask, spec string) string {
-	return `(` + spec + `.id is not null and coalesce(` + askDocuments(ask) + `) is null)`
+func askSelectsOnlyItsSpec(ask string) string {
+	return `coalesce(` + askDocuments(ask) + `) is null`
 }
 
 func AskScopeColumn(ask, spec string) string {
