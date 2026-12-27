@@ -489,3 +489,36 @@ func TestAStoppedProcessIsReleasedByItsHandle(t *testing.T) {
 		})
 	}
 }
+
+func TestARenewerHandleRefusesAProcessItsIdentityCheckRefuses(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("sleep", "30")
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	pid := cmd.Process.Pid
+	var asked []int
+	fd, err := renewalPIDFD(pid, func(checked int) bool {
+		asked = append(asked, checked)
+		return false
+	})
+	if err == nil {
+		_ = unix.Close(fd)
+	}
+	if !errors.Is(err, unix.ESRCH) || fd != -1 {
+		t.Fatalf("renewalPIDFD(%d) when the identity check refuses the process = fd %d, %v; want -1 and ESRCH", pid, fd, err)
+	}
+	if len(asked) != 1 || asked[0] != pid {
+		t.Fatalf("renewalPIDFD(%d) asked the identity check about %v; want only %d", pid, asked, pid)
+	}
+	fd, err = renewalPIDFD(pid, func(int) bool { return true })
+	if err != nil {
+		t.Fatalf("renewalPIDFD(%d) when the identity check accepts the process: %v", pid, err)
+	}
+	_ = unix.Close(fd)
+}
