@@ -397,6 +397,79 @@ func TestDeadLetterIntakeTellsTheSender(t *testing.T) {
 	}
 }
 
+// A message that the agent never opened ends as native.UnopenedReason, whose result is not known:
+// its sender reads the words of the delivery design, "What the sender reads", with the time its dead
+// letter was stored, and never that the message was refused. The same end sent again finds that
+// record and adds no second notice, and the end counts as a stored dead letter and never as a
+// refusal. A message a library refuses for good still counts as one, and its sender still reads so.
+func TestAnUnopenedMessageTellsItsSenderThatTheResultIsNotKnown(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	seq, digest := r.letterCopy(c.ctx, "", "a message nobody opened")
+	end := c.refusal(seq)
+	end.Reason, end.Detail = native.UnopenedReason, ""
+	recordSeq := c.deadLettered(end)
+	end.RequestID = newRequestID()
+	if again := c.deadLettered(end); again != recordSeq {
+		t.Errorf("the end sent again was answered the record at %d, want the first at %d", again, recordSeq)
+	}
+
+	letters := lettersOf(c.deadLetters(), digest)
+	if len(letters) != 1 || letters[0].seq != recordSeq || letters[0].record.Reason != native.UnopenedReason {
+		t.Fatalf("the dead letters of the message are %+v, want one at %d of reason %s", letters, recordSeq, native.UnopenedReason)
+	}
+	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := stream.GetMsg(testnats.Context(t), recordSeq)
+	if err != nil {
+		t.Fatalf("read the dead letter at %d: %v", recordSeq, err)
+	}
+	got := c.oneNotice("the notice of the unopened message", letterNotice, letters[0])
+	want := "The agent had your message and did not confirm it. It is not known whether the agent acted on it. By " +
+		record.Time.UTC().Format("2006-01-02T15:04:05Z") +
+		" the agent had not opened it again, and it is not sent again by itself. The agent may still open it. Check what was done before you send it again."
+	if got.envelope.PayloadSummary != want {
+		t.Errorf("the sender reads %q, want %q", got.envelope.PayloadSummary, want)
+	}
+	if got.payload.Reason != native.UnopenedReason {
+		t.Errorf("the notice names the reason %q, want %q", got.payload.Reason, native.UnopenedReason)
+	}
+	if refused, stored := counter(t, a.service, catchup.RefusedSeries), counter(t, a.service, catchup.DeadLetteredSeries); refused != 0 || stored != 1 {
+		t.Errorf("after the end was sent twice, %s reads %d and %s %d, want 0 and 1", catchup.RefusedSeries, refused, catchup.DeadLetteredSeries, stored)
+	}
+
+	seq, digest = r.letterCopy(c.ctx, "", "a refused message")
+	refusal := c.refusal(seq)
+	c.deadLettered(refusal)
+	refusedLetter := lettersOf(c.deadLetters(), digest)
+	if len(refusedLetter) != 1 {
+		t.Fatalf("the refused message has %d dead letters, want one", len(refusedLetter))
+	}
+	told := c.oneNotice("the notice of the refused message", letterNotice, refusedLetter[0])
+	if want := "Session " + rigSession + " refused your message for good: " + refusal.Reason + "."; told.envelope.PayloadSummary != want {
+		t.Errorf("the refused message's sender reads %q, want %q", told.envelope.PayloadSummary, want)
+	}
+	if refused, stored := counter(t, a.service, catchup.RefusedSeries), counter(t, a.service, catchup.DeadLetteredSeries); refused != 1 || stored != 2 {
+		t.Errorf("after the refusal, %s reads %d and %s %d, want 1 and 2", catchup.RefusedSeries, refused, catchup.DeadLetteredSeries, stored)
+	}
+
+	// The notice of an end stays within the envelope's maximum: its words are shorter than a
+	// refusal's of the longest session id and reason.
+	longest, _ := longestNotice(t)
+	longest.Reason = native.UnopenedReason
+	longest.NoticeSubject = strings.Repeat("<", native.SubjectMaxBytes)
+	envelope, err := catchup.NoticeEnvelope(longest, strings.Repeat("\x01", listenerwire.CatchupDeadLetterSourceEventIDMaxBytes), time.UnixMilli(native.JSONSequenceMax))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := json.Marshal(envelope); err != nil || len(raw) > listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes {
+		t.Errorf("the largest notice of an unopened message encodes to %d bytes, %v; want at most %d", len(raw), err, listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes)
+	}
+}
+
 // A dead letter whose mailbox sequence holds no data copy of the session is refused copy_not_found
 // and stores nothing: a copy the stream no longer holds, its first sequence above it, a sequence
 // that holds a marker of the context's mailbox, and one that holds a copy of another session's

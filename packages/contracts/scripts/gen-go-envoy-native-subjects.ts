@@ -9,6 +9,7 @@ import {
   AGENT_INPUT_OUTSIDE,
   AGENT_INPUT_REFUSAL_CASES,
   AGENT_INPUT_REFUSED,
+  UNOPENED_REASON,
   AGENT_INPUT_SEGMENT,
   AGENT_INPUT_VERSION,
   ENVOY_AUTHORITY_INDEX_SUBJECT,
@@ -211,6 +212,12 @@ ${goNamedValues("AgentInputMalformed", AGENT_INPUT_MALFORMED_REASONS)}
 const AgentInputRefused = ${JSON.stringify(AGENT_INPUT_REFUSED)}
 
 ${goWordList("AgentInputRefusal", "agentInputRefusalCases", "case", "AGENT_INPUT_REFUSAL_CASES", AGENT_INPUT_REFUSAL_CASES)}
+
+// UnopenedReason is the reason of the dead letter, or of the role's refusal receipt, of a message
+// that the agent never opened after a crash in which it may already have run. The result is not
+// known, so no reader counts the message as refused or as handled, or tells its sender either
+// (UnopenedNotice). Generated from UNOPENED_REASON.
+const UnopenedReason = ${JSON.stringify(UNOPENED_REASON)}
 
 // ContextDomain is the first member of the array a context id hashes. Generated from
 // ENVOY_CONTEXT_DOMAIN.
