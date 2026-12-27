@@ -11,6 +11,7 @@ import { FileText, utf8Text } from "./FileText";
 import { TABLE_COLUMNS, TABLE_ROWS, TEXT_FILE_BYTES } from "./file-bounds";
 import { loading, notUtf8, tableTooLarge, tooManyColumns, tooManyRows, unreadableDelimited } from "./file-words";
 import { loggedTable } from "./logged-table";
+import { compareTableNumbers, isTableNumber } from "./table-number";
 import { readFailedLine, useFileBytes } from "./useFileBytes";
 
 type Format = "csv" | "tsv" | "json";
@@ -50,11 +51,11 @@ export function FileTable({ artifact, version, format }: { artifact: Artifact; v
   const parsed = useMemo(() => {
     if (typeof text.data !== "string") return undefined;
     if (format === "json") {
-      try { return { table: loggedTable(JSON.parse(text.data) as unknown, false) }; }
+      try { return { table: loggedTable(text.data, false) }; }
       catch { return { table: undefined }; }
     }
     const result = parseDelimited(text.data, format === "csv" ? "," : "\t");
-    if (!result.ok) return { error: result.row };
+    if (!result.ok) return { error: result };
     let width = result.header.length;
     for (const row of result.rows) width = Math.max(width, row.length);
     if (result.rows.length > TABLE_ROWS) return { rows: result.rows.length };
@@ -82,18 +83,23 @@ function FileTableGrid({ artifact, table }: { artifact: Artifact; table: Parsed 
     const numeric = table.header.map(() => true);
     for (const row of table.rows) for (let index = 0; index < row.length; index += 1) {
       const cell = row[index];
-      if (cell !== undefined && cell.trim() !== "" && !Number.isFinite(Number(cell))) numeric[index] = false;
+      if (numeric[index] && cell !== undefined && !isTableNumber(cell)) numeric[index] = false;
     }
     return table.header.map((name, index) => ({
       id: `column-${index}`, header: name,
       accessorFn: (row: Row) => row[index] ?? "",
+      cell: ({ getValue }) => (
+        <div className="max-h-32 overflow-auto whitespace-pre-wrap break-words">
+          {getValue<string>()}
+        </div>
+      ),
       enableColumnFilter: false,
       sortDescFirst: false,
       meta: { numeric: numeric[index] === true },
       sortingFn: (a, b) => {
         const left = a.original[index] ?? "";
         const right = b.original[index] ?? "";
-        return numeric[index] ? Number(left) - Number(right) : left.localeCompare(right);
+        return numeric[index] ? compareTableNumbers(left, right) : left.localeCompare(right);
       },
     }));
   }, [ids, table]);

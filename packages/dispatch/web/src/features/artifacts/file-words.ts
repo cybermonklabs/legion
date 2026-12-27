@@ -1,3 +1,5 @@
+import type { DelimitedResult } from "./delimited";
+
 export function formatArtifactBytes(bytes: number | undefined): string {
   if (bytes === undefined) {
     return "Size unavailable";
@@ -41,8 +43,13 @@ export const tooManyRows = (rows: number) =>
 export const tooManyColumns = (columns: number) =>
   `This table has ${count(columns)} columns. Dispatch draws tables of up to 1,000 columns.`;
 export const notUtf8 = "This file is not UTF-8 text.";
-export const unreadableDelimited = (format: string, row: number) =>
-  `Dispatch cannot read this file as ${format}: row ${count(row)} has a quote that does not close.`;
+export function unreadableDelimited(
+  format: string,
+  error: Extract<DelimitedResult, { ok: false }>
+): string {
+  const cause = error.reason === "unclosed-quote" ? "a quote that does not close" : "invalid quoting";
+  return `Dispatch cannot read this file as ${format}: row ${count(error.row)} has ${cause}.`;
+}
 export const unreadablePicture = "Dispatch could not draw this picture.";
 export const unreadablePdf = "Dispatch could not read this PDF.";
 export const unplayable = "Dispatch could not play this file.";

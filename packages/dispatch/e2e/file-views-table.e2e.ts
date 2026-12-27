@@ -1,7 +1,7 @@
 /** @stack real: synthetic delimited and logged tables on file pages. */
 import type { ArtifactUploadResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
-import { createIssue, createProject, dashboardOrigin, uploadAgentFile } from "./api";
+import { createIssue, createProject, dashboardOrigin, uploadAgentFile, uploadIssueFile } from "./api";
 import { filePage, fixtureText, generatedCsv, uploadFixture } from "./file-kinds";
 import { sessionIds } from "./session-ids";
 import { expect, type Page, test } from "./test";
@@ -12,6 +12,15 @@ async function openFile(page: Page, issue: string, slug: string, name: string) {
   return page.getByRole("region", { name: `${name} version 1` });
 }
 
+async function uploadTableText(issue: string, name: string, contentType: string, text: string) {
+  const { artifact } = await uploadIssueFile(issue, {
+    bytes: new TextEncoder().encode(text),
+    contentType,
+    name,
+  });
+  return artifact.slug;
+}
+
 // SLOW(>=2s): opens uploaded CSV and TSV files and sorts numeric cells.
 test("a delimited table retains quoted cells and sorts numbers", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -20,17 +29,98 @@ test("a delimited table retains quoted cells and sorts numbers", async ({ browse
   const tsv = await uploadFixture(issue.key, "metrics.tsv");
   await withAlice(browser, async (page) => {
     const view = await openFile(page, issue.key, csv.slug, "metrics.csv");
-    await expect(view.getByRole("columnheader", { name: /score/ })).toBeVisible();
-    await expect(view.getByRole("cell", { name: "plain, comma" })).toBeVisible();
-    await expect(view.getByRole("cell", { name: "two lines" })).toBeVisible();
-    await expect(view.getByRole("cell", { name: 'say "hello" only-in-v1' })).toBeVisible();
+    await expect(view.getByRole("columnheader")).toHaveText(["run", "score", "note"]);
+    await expect(view.getByRole("row").nth(1).getByRole("cell")).toHaveText([
+      "alpha",
+      "10",
+      "plain, comma",
+    ]);
+    await expect(view.getByRole("row").nth(2).getByRole("cell")).toHaveText(["beta", "9", "two lines"]);
+    await expect(view.getByRole("row").nth(3).getByRole("cell")).toHaveText([
+      "gamma",
+      "100",
+      'say "hello" only-in-v1',
+    ]);
     const score = view.getByRole("columnheader", { name: /score/ }).getByRole("button");
     await score.click();
-    await expect(view.getByRole("row").nth(1)).toContainText("beta");
+    await expect(view.getByRole("row").nth(1).getByRole("cell").first()).toHaveText("beta");
     await score.click();
-    await expect(view.getByRole("row").nth(1)).toContainText("gamma");
+    await expect(view.getByRole("row").nth(1).getByRole("cell").first()).toHaveText("gamma");
     const tabbed = await openFile(page, issue.key, tsv.slug, "metrics.tsv");
-    await expect(tabbed.getByRole("cell", { name: "first" })).toBeVisible();
+    await expect(tabbed.getByRole("columnheader")).toHaveText(["run", "score", "note"]);
+    await expect(tabbed.getByRole("row").nth(1).getByRole("cell")).toHaveText([
+      "alpha",
+      "10",
+      "first",
+    ]);
+    await expect(tabbed.getByRole("row").nth(2).getByRole("cell")).toHaveText(["beta", "9", "second"]);
+  });
+});
+
+// SLOW(>=2s): uploads a multiline cell and measures the rendered text and cell size.
+test("a file table cell displays a line break and keeps long text within the cell", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Multiline table cells" });
+  const longWord = "w".repeat(600);
+  const slug = await uploadTableText(
+    issue.key,
+    "multiline.csv",
+    "text/csv",
+    `name,note\nalpha,"two\nlines"\nbeta,${longWord}\n`
+  );
+  await withAlice(browser, async (page) => {
+    const view = await openFile(page, issue.key, slug, "multiline.csv");
+    const cell = view.getByRole("row").nth(1).getByRole("cell").nth(1);
+    await expect(cell).toBeVisible();
+    expect(await cell.textContent()).toBe("two\nlines");
+    expect(await cell.innerText()).toBe("two\nlines");
+    const longCell = view.getByRole("row").nth(2).getByRole("cell").nth(1);
+    await expect(longCell).toHaveText(longWord);
+    const layout = await longCell.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const textLines = new Set(Array.from(range.getClientRects(), (rect) => rect.top));
+      return {
+        width: range.getBoundingClientRect().width,
+        cellWidth: element.clientWidth,
+        cellHeight: element.clientHeight,
+        lines: textLines.size,
+      };
+    });
+    expect(layout.lines).toBeGreaterThan(1);
+    expect(layout.width).toBeLessThanOrEqual(layout.cellWidth);
+    expect(layout.cellHeight).toBeLessThan(200);
+  });
+});
+
+// SLOW(>=2s): loads an uploaded CSV and sorts it in both directions.
+test("a CSV table sorts adjacent 64-bit integers exactly", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Exact CSV sorting" });
+  const slug = await uploadTableText(
+    issue.key,
+    "integer-scores.csv",
+    "text/csv",
+    [
+      "name,score",
+      "larger,9223372036854775807",
+      "smaller,9223372036854775806",
+      "ten,10",
+      "nine,9",
+      "negative-higher,-9.223372036854775807e18",
+      "negative-lower,-9223372036854775808",
+      "",
+    ].join("\n")
+  );
+  await withAlice(browser, async (page) => {
+    const view = await openFile(page, issue.key, slug, "integer-scores.csv");
+    const score = view.getByRole("columnheader", { name: /score/ }).getByRole("button");
+    const names = view.locator("tbody td:first-child");
+    await expect(names).toHaveText(["larger", "smaller", "ten", "nine", "negative-higher", "negative-lower"]);
+    await score.click();
+    await expect(names).toHaveText(["negative-lower", "negative-higher", "nine", "ten", "smaller", "larger"]);
+    await score.click();
+    await expect(names).toHaveText(["larger", "smaller", "ten", "nine", "negative-higher", "negative-lower"]);
   });
 });
 
@@ -43,17 +133,39 @@ test("only log_table JSON is drawn as a table", async ({ browser }) => {
   const objects = await uploadFixture(issue.key, "rows-are-objects.json");
   await withAlice(browser, async (page) => {
     const view = await openFile(page, issue.key, logged.slug, "table.json");
-    for (const name of ["prompt", "score", "details"])
-      await expect(view.getByRole("columnheader", { name: new RegExp(name) })).toBeVisible();
-    await expect(view.getByRole("cell", { name: "0.5" })).toBeVisible();
-    await expect(view.getByRole("cell", { name: '{"k":1}' })).toBeVisible();
-    await expect(view.getByRole("row").nth(2).getByRole("cell").nth(1)).toBeEmpty();
+    await expect(view.getByRole("columnheader")).toHaveText(["prompt", "score", "details"]);
+    await expect(view.getByRole("row").nth(1).getByRole("cell")).toHaveText(["a", "0.5", '{"k":1}']);
+    await expect(view.getByRole("row").nth(2).getByRole("cell")).toHaveText(["b", "", "[1,2]"]);
     const plainView = await openFile(page, issue.key, plain.slug, "not-a-table.json");
     await expect(plainView.locator("pre")).toContainText('"values"');
     await expect(plainView.getByRole("table")).toHaveCount(0);
     const objectsView = await openFile(page, issue.key, objects.slug, "rows-are-objects.json");
     await expect(objectsView.locator("pre")).toContainText('"data"');
     await expect(objectsView.getByRole("table")).toHaveCount(0);
+  });
+});
+
+// SLOW(>=2s): opens logged JSON with adjacent integers and nested numeric cells.
+test("a logged table displays exact JSON number tokens", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Exact logged table numbers" });
+  const slug = await uploadTableText(
+    issue.key,
+    "integer-scores.json",
+    "application/json",
+    '{"columns":["score",9007199254740993],"data":[[9007199254740993,{"values":[-0,1.20e+30,9007199254740992]}],[9007199254740992,"9007199254740993"]]}'
+  );
+  await withAlice(browser, async (page) => {
+    const view = await openFile(page, issue.key, slug, "integer-scores.json");
+    await expect(view.getByRole("columnheader")).toHaveText(["score", "9007199254740993"]);
+    await expect(view.getByRole("row").nth(1).getByRole("cell")).toHaveText([
+      "9007199254740993",
+      '{"values":[-0,1.20e+30,9007199254740992]}',
+    ]);
+    await expect(view.getByRole("row").nth(2).getByRole("cell")).toHaveText([
+      "9007199254740992",
+      "9007199254740993",
+    ]);
   });
 });
 
@@ -66,6 +178,11 @@ test("table size and dimensions keep their stated limits", async ({ browser }, t
     rows: 1,
     columns: 2,
     bytes: 5_242_879,
+  });
+  const exactBytes = await generatedCsv(testInfo, issue.key, "exact-bytes.csv", {
+    rows: 1,
+    columns: 2,
+    bytes: 5_242_880,
   });
   const overBytes = await generatedCsv(testInfo, issue.key, "over-bytes.csv", {
     rows: 1,
@@ -89,10 +206,21 @@ test("table size and dimensions keep their stated limits", async ({ browser }, t
     columns: 1_001,
   });
   await withAlice(browser, async (page) => {
-    for (const file of [atBytes, atRows, atColumns]) {
+    for (const file of [atBytes, exactBytes]) {
       const view = await openFile(page, issue.key, file.slug, file.name);
-      await expect(view.getByRole("table")).toBeVisible();
+      await expect(view.getByRole("cell", { name: "1", exact: true })).toBeVisible();
     }
+    const acceptedRows = await openFile(page, issue.key, atRows.slug, atRows.name);
+    await expect(acceptedRows.getByRole("cell", { name: "1", exact: true })).toBeVisible();
+    await acceptedRows.getByTestId("file-table").evaluate((box) => {
+      box.scrollTop = box.scrollHeight;
+    });
+    await expect(acceptedRows.getByRole("cell", { name: "100000", exact: true })).toBeInViewport();
+    const acceptedColumns = await openFile(page, issue.key, atColumns.slug, atColumns.name);
+    const lastCell = acceptedColumns.getByRole("cell", { name: "1000", exact: true });
+    await lastCell.scrollIntoViewIfNeeded();
+    await expect(acceptedColumns.getByRole("columnheader", { name: "c1000", exact: true })).toBeInViewport();
+    await expect(lastCell).toBeInViewport();
     const large = await openFile(page, issue.key, overBytes.slug, overBytes.name);
     await expect(
       large.getByText(
@@ -132,7 +260,24 @@ test("an unclosed CSV quote gives its row and then the text", async ({ browser }
         { exact: true }
       )
     ).toBeVisible();
-    await expect(view.locator("pre")).toContainText('beta,"unclosed');
+    expect(await view.locator("pre").textContent()).toBe(fixtureText("broken.csv"));
+    await expect(view.getByRole("table")).toHaveCount(0);
+  });
+});
+
+// SLOW(>=2s): opens malformed CSV and checks that its original contents are shown.
+test("invalid CSV quoting gives the offending row and preserves the raw file", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Invalid CSV quoting" });
+  const text = 'name,note\r\nalpha,"x"y\r\n';
+  const slug = await uploadTableText(issue.key, "invalid.csv", "text/csv", text);
+  await withAlice(browser, async (page) => {
+    const view = await openFile(page, issue.key, slug, "invalid.csv");
+    await expect(
+      view.getByText("Dispatch cannot read this file as CSV: row 2 has invalid quoting.", { exact: true })
+    ).toBeVisible();
+    expect(await view.locator("pre").textContent()).toBe(text);
+    await expect(view.getByRole("table")).toHaveCount(0);
   });
 });
 
@@ -151,12 +296,18 @@ test("table views follow each surface and selected version", async ({ browser })
   });
   await withAlice(browser, async (page) => {
     await page.goto(filePage(issue.key, first.slug));
-    const selected = page.getByRole("region", { name: /metrics\.csv version/ });
-    await expect(selected.getByRole("cell", { name: "second version" })).toBeVisible();
-    await expect(selected.getByText("only-in-v1")).toHaveCount(0);
+    const versionTwo = page.getByRole("region", { name: "metrics.csv version 2" });
+    await expect(versionTwo.getByRole("row").nth(1).getByRole("cell")).toHaveText([
+      "delta",
+      "5",
+      "second version",
+    ]);
+    await expect(versionTwo.getByText("only-in-v1")).toHaveCount(0);
     await page.getByLabel("Version", { exact: true }).click();
     await page.getByRole("option", { name: /^Version 1(?: — |$)/ }).click();
-    await expect(selected.getByRole("cell", { name: 'say "hello" only-in-v1' })).toBeVisible();
+    const versionOne = page.getByRole("region", { name: "metrics.csv version 1" });
+    await expect(versionOne.getByRole("cell", { name: 'say "hello" only-in-v1', exact: true })).toBeVisible();
+    await expect(versionOne.getByText("second version", { exact: true })).toHaveCount(0);
     const project = await page.request.post("/api/v1/projects/CORE/artifacts", {
       headers: { Origin: dashboardOrigin },
       multipart: {
@@ -174,13 +325,13 @@ test("table views follow each surface and selected version", async ({ browser })
     await expect(
       page
         .getByRole("region", { name: "metrics.csv version 1" })
-        .getByRole("columnheader", { name: /score/ })
+        .getByRole("cell", { name: 'say "hello" only-in-v1', exact: true })
     ).toBeVisible();
     await page.goto(`/agents/${session}/artifacts/${agent.artifact.slug}`);
     await expect(
       page
         .getByRole("region", { name: "metrics.csv version 1" })
-        .getByRole("columnheader", { name: /score/ })
+        .getByRole("cell", { name: 'say "hello" only-in-v1', exact: true })
     ).toBeVisible();
   });
 });

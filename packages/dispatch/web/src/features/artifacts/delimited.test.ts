@@ -59,10 +59,36 @@ test("a sparse table keeps short rows short while naming every column", () => {
 test("an unclosed quote names its physical opening row", () => {
   expect(parseDelimited('name,note\nfirst,ok\nsecond,"unterminated\ncontinued', ",")).toEqual({
     ok: false,
+    reason: "unclosed-quote",
     row: 3,
   });
   expect(parseDelimited('name,note\nfirst,"one\ntwo"\nsecond,"unterminated', ",")).toEqual({
     ok: false,
+    reason: "unclosed-quote",
     row: 4,
+  });
+});
+
+test("rejects text after a closing CSV quote on the physical line where it occurs", () => {
+  expect(parseDelimited('name,note\r\nalpha,"one\r\ntwo"x\r\n', ",")).toEqual({
+    ok: false,
+    reason: "invalid-quoting",
+    row: 3,
+  });
+});
+
+test("rejects a quote inside an unquoted TSV field", () => {
+  expect(parseDelimited('name\tnote\nalpha\tx"y\n', "\t")).toEqual({
+    ok: false,
+    reason: "invalid-quoting",
+    row: 2,
+  });
+});
+
+test("accepts an empty quoted field at end of input", () => {
+  expect(parseDelimited('name,note\nalpha,""', ",")).toEqual({
+    ok: true,
+    header: ["name", "note"],
+    rows: [["alpha", ""]],
   });
 });

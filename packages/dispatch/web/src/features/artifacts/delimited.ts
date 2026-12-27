@@ -1,6 +1,6 @@
 export type DelimitedResult =
   | { ok: true; header: string[]; rows: string[][] }
-  | { ok: false; row: number };
+  | { ok: false; row: number; reason: "unclosed-quote" | "invalid-quoting" };
 
 export function parseDelimited(text: string, separator: "," | "\t"): DelimitedResult {
   const lines: string[][] = [];
@@ -9,12 +9,14 @@ export function parseDelimited(text: string, separator: "," | "\t"): DelimitedRe
   let start = 0;
   let line = 1;
   let quoted = false;
+  let closedQuote = false;
   let quoteLine = 0;
 
   function finishField(end: number): void {
     pieces.push(text.slice(start, end));
     row.push(pieces.join(""));
     pieces = [];
+    closedQuote = false;
   }
 
   for (let index = 0; index < text.length; index += 1) {
@@ -27,17 +29,12 @@ export function parseDelimited(text: string, separator: "," | "\t"): DelimitedRe
           index += 1;
         } else {
           quoted = false;
+          closedQuote = true;
         }
         start = index + 1;
       } else if (character === "\n" || (character === "\r" && text[index + 1] !== "\n")) {
         line += 1;
       }
-      continue;
-    }
-    if (character === '"' && index === start && pieces.length === 0) {
-      quoted = true;
-      quoteLine = line;
-      start = index + 1;
       continue;
     }
     if (character === separator) {
@@ -52,9 +49,18 @@ export function parseDelimited(text: string, separator: "," | "\t"): DelimitedRe
       if (character === "\r") index += 1;
       start = index + 1;
       line += 1;
+      continue;
+    }
+    if (closedQuote || (character === '"' && index !== start)) {
+      return { ok: false, row: line, reason: "invalid-quoting" };
+    }
+    if (character === '"') {
+      quoted = true;
+      quoteLine = line;
+      start = index + 1;
     }
   }
-  if (quoted) return { ok: false, row: quoteLine };
+  if (quoted) return { ok: false, row: quoteLine, reason: "unclosed-quote" };
   if (start < text.length || row.length > 0 || pieces.length > 0) {
     finishField(text.length);
     lines.push(row);
