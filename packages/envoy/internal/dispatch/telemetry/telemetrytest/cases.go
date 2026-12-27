@@ -290,6 +290,7 @@ func (c Case) Check(t testing.TB, s *Store) {
 
 func (c Case) check(t testing.TB, s *Store, when string) {
 	t.Helper()
+	defer telemetry.ScratchPhase("PHASE check")()
 	if when != "" {
 		when = " " + when
 	}
@@ -378,6 +379,7 @@ func (c Case) DeliverTwice(t testing.TB, s *Store, send Sender) CaseCounts {
 
 func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish Publish, send Sender) []Message {
 	t.Helper()
+	defer telemetry.ScratchPhase("PHASE first way")()
 	name := c.publishName(publish)
 	subjects := c.heldSubjects(t, s, publish)
 	for _, table := range slices.Sorted(maps.Keys(TypedTables)) {
@@ -393,7 +395,9 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 	baseline := s.deliveryBaseline(t, subjects)
 	release := func() {}
 	if len(subjects) > 0 {
+		made := telemetry.ScratchPhase("PHASE make the hold")
 		release = s.HoldAcks(t, subjects, ackWait, ackHold)
+		made()
 	}
 	defer release()
 	sent := send(t, s, publish)
@@ -404,6 +408,7 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 	for _, message := range held {
 		requireUniqueHeld(t, s.caseMessages, message)
 	}
+	secondCopies := telemetry.ScratchPhase("PHASE until the second copies")
 	deadline := time.Now().Add(redeliveryDeadline)
 	for _, message := range held {
 		testwait.Until(t, fmt.Sprintf("%s: first way: a second copy in events.bus of the message on %s", name, message.Subject), func() (int, bool) {
@@ -414,7 +419,10 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 			return copies, copies >= 2
 		})
 	}
+	secondCopies()
+	ended := telemetry.ScratchPhase("PHASE end the hold")
 	release()
+	ended()
 	received := s.awaitEveryDelivery(t, name, subjects, baseline)
 	s.Settle(t)
 
@@ -459,6 +467,7 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 
 func (s *Store) insertTimes(t testing.TB, views map[string]string, name, began string, held []Message) {
 	t.Helper()
+	defer telemetry.ScratchPhase("PHASE insertTimes")()
 	if len(held) == 0 {
 		return
 	}
@@ -499,6 +508,7 @@ func (s *Store) insertTimes(t testing.TB, views map[string]string, name, began s
 
 func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, publish Publish, send Sender, first []Message, afterFirst CaseCounts) []Message {
 	t.Helper()
+	defer telemetry.ScratchPhase("PHASE second way")()
 	name := c.publishName(publish)
 	subjects := c.heldSubjects(t, s, publish)
 	storedBefore := s.storedOn(t, subjects)
@@ -536,6 +546,7 @@ func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, publ
 
 func (s *Store) caseCounts(t testing.TB, views map[string]string, messages []Message) CaseCounts {
 	t.Helper()
+	defer telemetry.ScratchPhase("PHASE caseCounts")()
 	counts := CaseCounts{}
 	if len(messages) == 0 {
 		return counts
@@ -734,6 +745,7 @@ func (s *Store) streamCopies(t testing.TB, d durable) uint64 {
 
 func (s *Store) deliveryBaseline(t testing.TB, subjects []string) map[durable]deliveryCount {
 	t.Helper()
+	defer telemetry.ScratchPhase("PHASE deliveryBaseline")()
 	return testwait.Until(t, "the reader and bus to have a settled baseline between deliveries", func() (map[durable]deliveryCount, bool) {
 		received := s.receivedBy(t, subjects)
 		s.Settle(t)
@@ -747,6 +759,7 @@ func (s *Store) deliveryBaseline(t testing.TB, subjects []string) map[durable]de
 
 func (s *Store) awaitEveryDelivery(t testing.TB, name string, subjects []string, before map[durable]deliveryCount) map[durable]uint64 {
 	t.Helper()
+	defer telemetry.ScratchPhase("PHASE awaitEveryDelivery")()
 	deadline := time.Now().Add(redeliveryDeadline)
 	var delivered map[durable]uint64
 	testwait.Until(t, name+": first way: a copy in events.bus of each delivery, and no insert the reader still runs", func() (string, bool) {
