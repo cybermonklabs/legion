@@ -342,6 +342,91 @@ func TestACoveredRangeAtTheAgeAlarmsGuessedSequenceLeavesItsLaneGap(t *testing.T
 	}
 }
 
+// The age alarm knows that the copy at the durable's first unacknowledged sequence waited past
+// MaxAge, not how far the loss reaches, so its row stays unmeasured and records that sequence as its
+// anchor. A measured prefix that holds the anchor proves the loss the alarm saw, and the alarm's row
+// resolves into it: once a covered loss range holds the prefix, the lane gap clears. A prefix that
+// does not hold the anchor, as after a copy handed back below the applied position, leaves the
+// alarm's row as it was.
+// Mutants: the alarm's row left unmeasured under a prefix that holds its anchor (the lane gap keeps
+// the alarm's end; fails); an alarm row resolved by any prefix of its stream (the row anchored at a
+// copy below the applied position clears too; fails).
+func TestAMeasuredPrefixHoldingTheAgeAlarmsAnchorResolvesItsRow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		applied  uint64
+		resolves bool
+	}{
+		{"a prefix from the anchor", 5, true},
+		{"a prefix past a copy handed back below the applied position", 7, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := storetest.Open(t).Pool
+			ctx := t.Context()
+			cieventstest.ActivateLongAgo(t, pool)
+			base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			reading := ciStreamReading{epoch: 1, firstSeq: 1, lastSeq: 9, ackFloor: 5, consumerCreated: 7, maxAge: time.Hour, metadataOnly: true}
+			check := func(at time.Time, quiet bool) {
+				t.Helper()
+				reading.now, reading.quiet = at, quiet
+				if _, _, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+					return reading, nil
+				}, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			laneGapTo := func() *time.Time {
+				t.Helper()
+				var end *time.Time
+				if err := pool.QueryRow(ctx, `select ci_lane_gap_to()`).Scan(&end); err != nil {
+					t.Fatal(err)
+				}
+				return end
+			}
+			check(base, true)
+			if _, err := pool.Exec(ctx, `update ci_event_positions set last_applied_seq = $2 where durable = $1 and worker = 0`,
+				bus.DispatchCICopiesPosition, int64(tc.applied)); err != nil {
+				t.Fatal(err)
+			}
+			stall := base.Add(2 * time.Hour)
+			check(stall, false)
+			alarmEnd := stall.Add(-time.Hour)
+			if end := laneGapTo(); end == nil || !end.Equal(alarmEnd) {
+				t.Fatalf("control: after the age alarm the lane gap ends at %v, want the alarm's end %s", end, alarmEnd)
+			}
+			reading.firstSeq = 9
+			prefixAt := stall.Add(time.Minute)
+			check(prefixAt, false)
+			if _, err := pool.Exec(ctx, `insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase,
+				receipt_covered_at, receipt_covered_epoch) values (1, $1, 8, 8, $2, $3, 'ready', $3, 2)
+				on conflict (stream_epoch, first_seq, last_seq) do update set phase = 'ready', earliest_at = $2, observed_at = $3,
+					receipt_covered_at = $3, receipt_covered_epoch = 2`,
+				int64(tc.applied)+1, base, prefixAt); err != nil {
+				t.Fatal(err)
+			}
+			var measured int
+			if err := pool.QueryRow(ctx, `select count(*) from ci_event_gaps where not unmeasured and first_seq = $1 and last_seq = 8`,
+				int64(tc.applied)+1).Scan(&measured); err != nil {
+				t.Fatal(err)
+			}
+			if measured != 1 {
+				t.Fatalf("control: the prefix from copy %d to copy 8 recorded %d measured rows, want one", tc.applied+1, measured)
+			}
+			end := laneGapTo()
+			switch {
+			case tc.resolves && end != nil:
+				t.Errorf("under a covered range holding the measured prefix %d..8, which holds the age alarm's anchor 6, the lane gap ends at %s; want none",
+					tc.applied+1, end)
+			case !tc.resolves && (end == nil || !end.Equal(alarmEnd)):
+				t.Errorf("under a covered range holding the measured prefix %d..8, which does not hold the age alarm's anchor 6, the lane gap ends at %v; want the alarm's end %s",
+					tc.applied+1, end, alarmEnd)
+			}
+		})
+	}
+}
+
 // Two measured losses with a copy the intake applied between them stay two rows: a loss range of
 // each covers only its own, so a merged row no covered range holds whole would keep every status
 // before its end marked. A loss adjacent to or inside an open row still extends it, also past the

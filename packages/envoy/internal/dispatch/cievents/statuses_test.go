@@ -924,6 +924,57 @@ func TestAStatusReceiptSettlesOnTheContextsCurrentStatusOnlyWithItsID(t *testing
 	}
 }
 
+// GitHub's GraphQL read of one context names no status id, and GitHub documents no order among a
+// context's statuses within one second, so an id-less answer of the held status's second replaces
+// nothing, whatever boundary its read began at: the late answer of a read begun before the held
+// position, with another state, keeps the held status. Only an id-less answer begun at or after the
+// held position that repeats the held status's state, target and description confirms it.
+// Mutants: the no-replacement rule kept only for a read begun at or after the held position (the
+// earlier read's success replaces the held failure; fails); an id-less repeat confirming the held
+// status whatever its boundary (known_at moves to the earlier read's time; fails).
+func TestAnIDLessReadOfTheHeldSecondReplacesNothingWhateverItsBoundary(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("d", 40)
+	idless := func(s testStatus, boundary uint64, readAt time.Time) Message {
+		t.Helper()
+		listed := s.rest()
+		delete(listed, "id")
+		return repairOf(t, contracts.RepairInput{
+			Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: s.context, Need: receiptNeed, HeadSHA: sha,
+			Reason: contracts.RepairOverdue, Boundary: boundary, BoundaryEpoch: testEpoch, ReadAt: readAt, Status: 200,
+			Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{listed}),
+		}, seq.take())
+	}
+	knownAt := func() time.Time {
+		t.Helper()
+		var known time.Time
+		if err := pool.QueryRow(ctx, `select known_at from ci_commit_statuses where head_sha = $1 and context = 'ci/t'`, sha).Scan(&known); err != nil {
+			t.Fatal(err)
+		}
+		return known
+	}
+	held := testStatus{sha, "ci/t", "failure", 0, stamp(50), nil}
+	applyEach(t, pool, idless(held, 20, stamp(60)))
+	if got := statusesOf(readHead(t, pool, testRepo, sha), "ci/t"); !reflect.DeepEqual(got, []cievidence.Status{held.served()}) {
+		t.Fatalf("control: the first id-less answer left ci/t at %+v, want %+v", got, held.served())
+	}
+	applyEach(t, pool, idless(testStatus{sha, "ci/t", "success", 0, stamp(50), nil}, 19, stamp(61)))
+	if got := statusesOf(readHead(t, pool, testRepo, sha), "ci/t"); !reflect.DeepEqual(got, []cievidence.Status{held.served()}) {
+		t.Errorf("an id-less success of the held failure's second, from a read begun at boundary 19 before the held position 20, left ci/t at %+v; want the held failure %+v",
+			got, held.served())
+	}
+	applyEach(t, pool, idless(held, 19, stamp(70)))
+	if got := knownAt(); !got.Equal(stamp(60)) {
+		t.Errorf("an id-less repeat of the held failure from boundary 19, before the held position 20, moved known_at to %s; want %s", got, stamp(60))
+	}
+	applyEach(t, pool, idless(held, 20, stamp(80)))
+	if got := knownAt(); !got.Equal(stamp(80)) {
+		t.Errorf("control: an id-less repeat of the held failure begun at the held position left known_at at %s; want %s", got, stamp(80))
+	}
+}
+
 // A delivery's receipt row keeps the status version (its GitHub creation time and id) as soon as
 // any receipt of that delivery names one, whatever sequence that receipt names: a listener of this
 // release that takes a delivery again after a listener of the release before it names the version
