@@ -149,7 +149,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		in.DiskReadOps, in.DiskWriteOps = &readOps, &writeOps
 	}
 	measures := runJudgeMeasures(in)
-	rep := reportOf(in, run2, measures)
+	rep := judgeReport(in, run2, measures)
 	b, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {
 		return err
@@ -179,7 +179,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	}
 }
 
-func reportOf(in judgeInput, run reportRun, measures []measure) report {
+func judgeReport(in judgeInput, run reportRun, measures []measure) report {
 	run.FamiliesVersion, run.NamedChanges = familiesVersion, in.NamedChanges
 	return report{Schema: reportSchema, Run: run, Measures: measures, Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile),
 		Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes, StandIns: in.StandIns,

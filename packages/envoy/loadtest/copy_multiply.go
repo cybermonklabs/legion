@@ -758,6 +758,11 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 					return fmt.Errorf("uuid set of workflow_nodes: %w", err)
 				}
 			}
+			if table == "workflow_run_launches" {
+				if _, err := tx.Exec(ctx, `insert into loadtest_copy.uuid_set select binding_id from workflow_run_launches on conflict do nothing`); err != nil {
+					return fmt.Errorf("uuid set of workflow_run_launches: %w", err)
+				}
+			}
 			if table == "events" {
 				continue
 			}

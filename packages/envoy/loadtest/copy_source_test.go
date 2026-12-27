@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	dispatchidentity "github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
@@ -37,7 +37,7 @@ func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	broker := events.NewBroker()
-	ident := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("copy-test-signing-key"), nil)}
+	ident := dispatchidentity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("copy-test-signing-key"), nil)}
 	docSvc := docs.New(docs.Deps{
 		Store:    database,
 		Events:   broker,

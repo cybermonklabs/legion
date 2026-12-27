@@ -103,7 +103,7 @@ func TestJudgeInputNamesTheCommitOfTheImageTheDispatchPodsRan(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			report := reportOf(input, run, nil)
+			report := judgeReport(input, run, nil)
 			if report.Run.HarnessCommit != "harnesscommit" || report.Run.ServerCommit != c.commit {
 				t.Errorf("report run %+v, want independent harness and measured server revisions", report.Run)
 			}

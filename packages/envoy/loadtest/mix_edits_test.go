@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	dispatchidentity "github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -36,7 +36,7 @@ func newEditTestServer(t *testing.T, database *store.Store, deferBlocks int) htt
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	broker := events.NewBroker()
-	ident := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("edit-test-signing-key"), nil)}
+	ident := dispatchidentity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("edit-test-signing-key"), nil)}
 	tokens, err := auth.ParseSharedAgentTokens(mixAgentToken)
 	if err != nil {
 		cancel()

@@ -307,19 +307,32 @@ var copyPlantTies = map[string]map[string]copyPlantTie{
 	}}},
 }
 
+var copyPlantPartners = map[string]map[string]copyPlantTie{
+	"workflow_run_reports": {
+		"state": {reads: []string{"reason"}, form: func(value func(string) string) string {
+			return "case when " + value("reason") + " = '' then 'accepted' else 'returned' end"
+		}},
+		"rating": {reads: []string{"rating_reason"}, form: func(value func(string) string) string {
+			return "case when " + value("rating_reason") + " is null then null else 3 end"
+		}},
+	},
+}
+
 func tiedSets(table, col, value string) string {
 	var sets string
-	for _, name := range slices.Sorted(maps.Keys(copyPlantTies[table])) {
-		tie := copyPlantTies[table][name]
-		if !slices.Contains(tie.reads, col) {
-			continue
-		}
-		sets += ", " + quoteIdent(name) + " = " + tie.form(func(read string) string {
-			if read == col {
-				return value
+	for _, ties := range []map[string]copyPlantTie{copyPlantTies[table], copyPlantPartners[table]} {
+		for _, name := range slices.Sorted(maps.Keys(ties)) {
+			tie := ties[name]
+			if !slices.Contains(tie.reads, col) {
+				continue
 			}
-			return "t." + quoteIdent(read)
-		})
+			sets += ", " + quoteIdent(name) + " = " + tie.form(func(read string) string {
+				if read == col {
+					return value
+				}
+				return "t." + quoteIdent(read)
+			})
+		}
 	}
 	return sets
 }
@@ -757,9 +770,17 @@ func insertPrivateRow(ctx context.Context, database *store.Store, s *ownedSchema
 			return err
 		}
 		added := false
-		for _, c := range s.cols[table] {
-			if c.Nullable && !empty[c.Name] && regexp.MustCompile(`\b`+regexp.QuoteMeta(c.Name)+`\b`).MatchString(def) {
-				empty[c.Name], added = true, true
+		for _, leaves := range []func(ownedColumn) bool{
+			func(c ownedColumn) bool { return c.Nullable },
+			func(c ownedColumn) bool { return c.HasDefault },
+		} {
+			for _, c := range s.cols[table] {
+				if leaves(c) && !empty[c.Name] && regexp.MustCompile(`\b`+regexp.QuoteMeta(c.Name)+`\b`).MatchString(def) {
+					empty[c.Name], added = true, true
+				}
+			}
+			if added {
+				break
 			}
 		}
 		if !added {

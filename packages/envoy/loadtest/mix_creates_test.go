@@ -690,7 +690,7 @@ func TestMixCreateProjectReportsProvenance(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			report := reportOf(in, run, runJudgeMeasures(in))
+			report := judgeReport(in, run, runJudgeMeasures(in))
 			if got := readProvenance(report.Run); !reflect.DeepEqual(got, actual) {
 				t.Fatalf("report projects = %v, want %v", got, actual)
 			}

@@ -49,8 +49,7 @@ var bootWorks = map[string]string{
 	"releasePasses[sessionTitlesReleasePass].Run: env.Database.FillSessionTitles":   "session_titles_backfill",
 	"releasePasses[issueSessionsReleasePass].Run: env.Database.FillIssueSessions":   "issue_sessions_fill",
 	"buildSearchIndexesWhereSmall: database.BuildSearchIndexes":                     "search_indexes",
-	"startSearchIndexBuild: api.RunSearchIndexBuild":                                "search_indexes",
-	"startSearchIndexBuildOnceReady: api.RunSearchIndexBuild":                       "search_indexes",
+	"buildSearchIndexesInBackground: api.RunSearchIndexBuild":                       "search_indexes",
 	"startStoreLoops: api.RunIndexRetirement":                                       "index_retirement",
 	"startMeaningVectorIndexBuild: api.RunMeaningVectorIndexBuild":                  "meaning_vectors",
 	"prepareServer: textversions.Run":                                               "search_text_versions_fill",
@@ -69,16 +68,26 @@ var bootOut = map[string]string{
 		"it records (internal/dispatch/texttreefill/texttreefill.go, cmd/dispatch/startup_database.go)",
 	"ensureTextTreePartitionAtBoot: store.EnsureTextTreePartition": "makes the display tree partition of this build's version before a step-off process serves; where it fails, " +
 		"the first store at that version makes the partition and the display tree fill repairs a pending one (cmd/dispatch/startup_database.go, internal/dispatch/store/text_tree_partitions.go)",
-	"releasePasses[versionCountsReleasePass].Run: store.FillVersionCounts":           releasePass("the release pass that fills artifact_version_counts"),
-	"releasePasses[versionCountsReleasePass].Run: readiness.RecordPassReceipt":       releasePass("the receipt the version counts release pass records once it is done"),
-	"releasePasses[decisionsReleasePass].Run: env.DecisionStep.Boot":                 releasePass("the decisions step's first phase, which states on its node every ask an earlier release wrote"),
-	"releasePasses[decisionsReleasePass].Run: readiness.RecordPassReceipt":           releasePass("the receipt of the decisions step's first phase"),
-	"releasePasses[parentStatusReleasePass].Run: api.RunParentStatusRepairAtBoot":    releasePass("the parent status repair, which reads and writes nothing while DISPATCH_PARENT_STATUS_RULE_PROJECTS lists no project"),
-	"releasePasses[parentStatusReleasePass].Run: readiness.RecordPassReceipt":        releasePass("the receipt of the parent status repair"),
-	"releasePasses[projectOwnersReleasePass].Run: projectowners.EnsureProjectOwners": releasePass("the release pass that gives every project an owner and fails while one has none"),
-	"runReleaseDashboard: dashboard.Publish":                                         releasePass("the release pass that stores this build's dashboard assets, which owe no later work"),
-	"runReleaseDashboard: dashboard.Prune":                                           releasePass("the dashboard builds the dashboard release pass prunes once it stored this build's"),
-	"bootRepairJobs[fill-review-content-hashes].run: docs.FillReviewContentHashes":   bootRepair("the content hash of each review stored before its hash"),
+	"openDatabase: database.DecideSearchRanking": "decides how keyword search ranks for a step-on process and creates the extension pg_textsearch where the server loads its library, " +
+		"which owes nothing after; the indexes BM25 reads are the search_indexes Work's (internal/dispatch/store/search_ranking.go, cmd/dispatch/startup_database.go)",
+	"settleSearchRanking: database.SettleSearchRanking": "records in search_builtin_ranking that a boot ranked with the built-in text search, or removes that record once every search " +
+		"index is built; what it leaves owed is the search indexes, which the search_indexes Work reads (internal/dispatch/store/search_ranking.go, cmd/dispatch/startup_search_ranking.go)",
+	"endSearchMove: database.EndSearchMove": "removes the record of the built-in ranking once every search index is built, which owes nothing; a failed removal leaves the next boot to " +
+		"remove it (internal/dispatch/store/search_ranking.go, cmd/dispatch/startup_search_ranking.go)",
+	"releasePasses[issueLastEventReleasePass].Run: env.Database.FillIssueLastEventIDs": releasePass("the release pass that fills issue_last_event for the events stored before this release"),
+	"releasePasses[issueLastEventReleasePass].Run: readiness.RecordPassReceipt":        releasePass("the receipt the issue_last_event release pass records once it is done"),
+	"releasePasses[taskRunStartsReleasePass].Run: store.FillReadableTaskRunStarts":     releasePass("the release pass that fills the task run starts of the stored document versions"),
+	"releasePasses[taskRunStartsReleasePass].Run: readiness.RecordPassReceipt":         releasePass("the receipt the task run starts release pass records once it is done"),
+	"releasePasses[versionCountsReleasePass].Run: store.FillVersionCounts":             releasePass("the release pass that fills artifact_version_counts"),
+	"releasePasses[versionCountsReleasePass].Run: readiness.RecordPassReceipt":         releasePass("the receipt the version counts release pass records once it is done"),
+	"releasePasses[decisionsReleasePass].Run: env.DecisionStep.Boot":                   releasePass("the decisions step's first phase, which states on its node every ask an earlier release wrote"),
+	"releasePasses[decisionsReleasePass].Run: readiness.RecordPassReceipt":             releasePass("the receipt of the decisions step's first phase"),
+	"releasePasses[parentStatusReleasePass].Run: api.RunParentStatusRepairAtBoot":      releasePass("the parent status repair, which reads and writes nothing while DISPATCH_PARENT_STATUS_RULE_PROJECTS lists no project"),
+	"releasePasses[parentStatusReleasePass].Run: readiness.RecordPassReceipt":          releasePass("the receipt of the parent status repair"),
+	"releasePasses[projectOwnersReleasePass].Run: projectowners.EnsureProjectOwners":   releasePass("the release pass that gives every project an owner and fails while one has none"),
+	"runReleaseDashboard: dashboard.Publish":                                           releasePass("the release pass that stores this build's dashboard assets, which owe no later work"),
+	"runReleaseDashboard: dashboard.Prune":                                             releasePass("the dashboard builds the dashboard release pass prunes once it stored this build's"),
+	"bootRepairJobs[fill-review-content-hashes].run: docs.FillReviewContentHashes":     bootRepair("the content hash of each review stored before its hash"),
 	"bootRepairJobs[parent-status-repair-once-ready].run: api.RunParentStatusRepairAtBoot": bootRepair("in a step-on process with a project in DISPATCH_PARENT_STATUS_RULE_PROJECTS, " +
 		"a parent a process of the earlier list closed over an open issue"),
 	"bootRepairJobs[restore-decided-wordings].run: deps.documents.RestoreDecidedWordings": bootRepair("a decided ask's wording an earlier release's task reworded"),
@@ -182,8 +191,13 @@ func releasePass(what string) string {
 }
 
 var tablesOut = map[string]string{
-	"artifact_version_counts":       "a projection its triggers keep inside each write, which store.FillVersionCounts completes as a release pass before any process of the release serves (cmd/dispatch/release_passes.go)",
-	"document_search":               "a projection its trigger keeps inside each write; its boot fill is document_search_backfill's (internal/dispatch/store/document_search_fill.go)",
+	"artifact_version_counts": "a projection its triggers keep inside each write, which store.FillVersionCounts completes as a release pass before any process of the release serves (cmd/dispatch/release_passes.go)",
+	"document_search":         "a projection its trigger keeps inside each write; its boot fill is document_search_backfill's (internal/dispatch/store/document_search_fill.go)",
+	"issue_last_event":        "a projection the triggers on events keep inside each append, which store.FillIssueLastEventIDs completes as a release pass before any process of the release serves (cmd/dispatch/release_passes.go)",
+	"issue_folds":             schemaState("a projection its triggers on issues keep inside each write, which the migration filled for the issues stored before it", "20261224090108_issue_folds.up.sql"),
+	"issues_never_appended":   schemaState("a projection its triggers on issues keep inside each write, which the migration filled for the issues stored before it", "20261224163837_issues_never_appended.up.sql"),
+	"search_builtin_ranking": "the record that a boot ranked keyword search with the built-in text search, which the boot's settle of the ranking writes and the end of a move to BM25 " +
+		"removes; what a move owes is the search indexes, which the search_indexes Work reads (internal/dispatch/store/search_ranking.go)",
 	"issue_sessions":                "a projection its triggers keep inside each write; its boot fill is issue_sessions_fill's (internal/dispatch/store/issue_sessions_fill.go)",
 	"session_titles":                "a projection its trigger keeps inside each write; its boot fill is session_titles_backfill's (internal/dispatch/store/session_titles_fill.go)",
 	"search_items_bm25_terms":       "a projection its triggers keep inside each write; its boot fill is search_items_bm25_terms_fill's (internal/dispatch/store/search_items.go)",
@@ -363,15 +377,19 @@ var tablesOut = map[string]string{
 	"github_snippet_files":          schemaState("repository-file cache filled by requested GitHub reads", "20261208235619_github_snippet_authority.up.sql"),
 	"github_snippet_refs":           schemaState("repository-reference cache filled by requested GitHub reads", "20261208235619_github_snippet_authority.up.sql"),
 	"going_events":                  schemaState("saved answer-stream events, retained with their going request", "20261105152945_going_requests.up.sql"),
+	"going_plan_landings": schemaState("the landing or refusal of each command-bar plan row, which the route that changes Dispatch commits in its own transaction, kept with its run "+
+		"(internal/dispatch/goingplan/execution_store.go)", "20261222210429_going_plan_execution.up.sql"),
 	"going_plan_rows": schemaState("saved proposal rows committed with their command-bar plan, not changes a worker applies; they are retained until the run's retention sweep deletes "+
 		"them by cascade (internal/dispatch/goingplan/store.go, internal/dispatch/goingrun/interaction.go)", "20261222194500_going_plans.up.sql"),
 	"going_plans": schemaState("saved command-bar proposals, which KeepPlan writes in a request and reads back on a repeat, not a boot queue; their run's retention sweep deletes them "+
 		"by cascade (internal/dispatch/goingplan/store.go, internal/dispatch/goingrun/interaction.go)", "20261222194500_going_plans.up.sql"),
 	"going_request_posts": schemaState("posts already produced by a going request", "20261110224508_post_corrections.up.sql"),
-	"going_requests":      schemaState("user model requests with expiry times, not boot work", "20261105152945_going_requests.up.sql"),
-	"going_run_events":    schemaState("a command-bar run's saved events, kept with their run", "20261222141900_going_run_tables.up.sql"),
-	"going_run_grants":    schemaState("the credential that authorized each command-bar run, kept with its run", "20261222141900_going_run_tables.up.sql"),
-	"going_run_steps":     schemaState("a command-bar run's saved steps, kept with their run", "20261222141900_going_run_tables.up.sql"),
+	"going_request_sources": schemaState("the search hits a short answer's run gives its model, written before its first call and read by each replay of its stream "+
+		"(internal/dispatch/api/going_card_sources.go)", "20261224032541_going_request_sources.up.sql"),
+	"going_requests":   schemaState("user model requests with expiry times, not boot work", "20261105152945_going_requests.up.sql"),
+	"going_run_events": schemaState("a command-bar run's saved events, kept with their run", "20261222141900_going_run_tables.up.sql"),
+	"going_run_grants": schemaState("the credential that authorized each command-bar run, kept with its run", "20261222141900_going_run_tables.up.sql"),
+	"going_run_steps":  schemaState("a command-bar run's saved steps, kept with their run", "20261222141900_going_run_tables.up.sql"),
 	"going_runs": "the command-bar runs people asked for, which no loop of this build claims; the maintenance sweep stops an abandoned one and deletes those past retention " +
 		"(internal/dispatch/api/maintenance.go)",
 	"graph_backfill_horizon": "the event-log horizon an operator's backfill-graph-store command began at, from which the block index's cursor starts; no server loop writes it " +
@@ -561,6 +579,12 @@ var tablesOut = map[string]string{
 	"word_records_cursor":         schemaState("a cursor kept for an event-classification pass, which no code of the server moves", "20261119050003_word_questions.up.sql"),
 	"workflow_nodes": "the record of each run and plan of an issue's workflow, which only workflowstore's writes of the Legion daemon's runs and plans and of an assignee's acceptance " +
 		"change; nothing drains it (internal/dispatch/workflowstore/workflowstore.go)",
+	"workflow_run_launch_seals": schemaState("the launch numbers of an issue's workflow runs that a downgrade retired before they were bound, which refuse a later binding of "+
+		"that number; only the run report routes write them (internal/dispatch/api/workflow_reports.go)", "20261224210442_workflow_run_reports.up.sql"),
+	"workflow_run_launches": schemaState("the launch bindings of an issue's workflow runs, which workflowstore writes as a run launches; nothing drains it "+
+		"(internal/dispatch/workflowstore/reports.go)", "20261224210442_workflow_run_reports.up.sql"),
+	"workflow_run_reports": schemaState("the reports of an issue's workflow runs and their state, which workflowstore writes as a report arrives and is applied or returned "+
+		"(internal/dispatch/workflowstore/reports.go)", "20261224210442_workflow_run_reports.up.sql"),
 	"workflow_tuples":      "the facts of each run and plan of an issue's workflow, which only workflowstore appends and never updates or deletes (internal/dispatch/workflowstore/workflowstore.go)",
 	"write_suggestions":    schemaState("recorded suggestions whose outcome depends on a person's later action", "0070_write_suggestions.up.sql"),
 	"writing_check_events": schemaState("audit outcomes of writing checks, retained as observations", "20261119050001_writing_check_events.up.sql"),

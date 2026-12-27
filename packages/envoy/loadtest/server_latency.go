@@ -31,6 +31,7 @@ type latencyLine struct {
 	status    int
 	elapsedMs int64
 	dbMs      int64
+	aborted   bool
 }
 
 func isRequestLine(line string) bool {
@@ -85,13 +86,19 @@ func clipField(s string) string {
 	return s
 }
 
-var latencyLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms"}
+type latencyLineField struct {
+	key      string
+	optional bool
+}
+
+var latencyLineFields = [...]latencyLineField{{key: "time"}, {key: "method"}, {key: "route"}, {key: "status"},
+	{key: "elapsed_ms"}, {key: "db_ms"}, {key: "aborted", optional: true}}
 
 func parseLatencyLine(line string) (latencyLine, error) {
 	var r latencyLine
 	var have uint8
 	err := eachField(line, func(key, value string, quoted bool) error {
-		field := slices.Index(latencyLineFields[:], key)
+		field := slices.IndexFunc(latencyLineFields[:], func(f latencyLineField) bool { return f.key == key })
 		if field < 0 {
 			return nil
 		}
@@ -116,6 +123,8 @@ func parseLatencyLine(line string) (latencyLine, error) {
 			r.elapsedMs, err = strconv.ParseInt(value, 10, 64)
 		case "db_ms":
 			r.dbMs, err = strconv.ParseInt(value, 10, 64)
+		case "aborted":
+			r.aborted, err = parseAborted(value)
 		}
 		if err != nil {
 			if key == "time" {
@@ -130,9 +139,9 @@ func parseLatencyLine(line string) (latencyLine, error) {
 		return r, err
 	}
 	var missing []string
-	for field, key := range latencyLineFields {
-		if have&(1<<field) == 0 {
-			missing = append(missing, key)
+	for field, f := range latencyLineFields {
+		if !f.optional && have&(1<<field) == 0 {
+			missing = append(missing, f.key)
 		}
 	}
 	if len(missing) > 0 {
@@ -160,7 +169,7 @@ func (rl *routeLatency) add(r latencyLine) {
 		rl.status = map[int]int{}
 	}
 	rl.status[r.status]++
-	if r.status/100 == 5 {
+	if r.status/100 == 5 || r.aborted {
 		rl.fiveXX++
 	}
 	if r.status == 503 {

@@ -533,7 +533,7 @@ func TestTheReportsFailedLinesAreTheOnesTheExitNames(t *testing.T) {
 	}
 	var failed, reportedFails, unmeasured []string
 	inTable := false
-	for line := range strings.Lines(renderReportMarkdown(reportOf(in, reportRun{}, ms))) {
+	for line := range strings.Lines(renderReportMarkdown(judgeReport(in, reportRun{}, ms))) {
 		if strings.HasPrefix(line, "| measure | state |") {
 			inTable = true
 			continue

@@ -60,6 +60,16 @@ _DURABLE_PROBE_CASES = [
     "TestTheDurableProbeReadsTheRowsCommitFromPostgres",
 ]
 
+_V2_FORMS_JUDGE_CASES = [
+    "TestTheV2FormsJudgeJudgesEachGroupsFormsOverTheirGroupsSpan",
+    "TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone",
+]
+
+_TENTH_CORPUS_CASES = [
+    "TestTheIssueListSeedReadsBackItsCorpus",
+    "TestTheV2TenfoldCountsCountWhatTheFormsKeepOnTenth",
+]
+
 _PART_CASES = (
     _COPY_PROTOCOL_CASES +
     _MIX_TARGET_IDENTITY_CASES +
@@ -68,7 +78,9 @@ _PART_CASES = (
     _SEED_ROUTE_CASES +
     _SEED_WRITE_CASES +
     _SEED_DOCUMENT_CASES +
-    _DURABLE_PROBE_CASES
+    _DURABLE_PROBE_CASES +
+    _V2_FORMS_JUDGE_CASES +
+    _TENTH_CORPUS_CASES
 )
 
 # gazelle:build_tags bazel
@@ -540,13 +552,23 @@ go_test(
         "cluster/prewindow.sh",  # keep
         "cluster/standins.sh",  # keep
         "common.sh",  # keep
+        "job/issue-list-job.yaml",  # keep
+        "job/issue-list-run.sh",  # keep
         "open-docs-2026-11-30.json",  # keep
+        "routes-2026-10-26-1719Z.txt",  # keep
+        "routes-INFRA-7293.txt",  # keep
+        "routes-INFRA-7548.txt",  # keep
+        "routes-INFRA-7548-v2-priority-gate.txt",  # keep
+        "routes-INFRA-7548-v2-tenfold.counts.sql",  # keep
+        "routes-INFRA-7548-v2-tenfold.txt",  # keep
         "routes-conditional.txt",  # keep
         "routes-polls.txt",  # keep
         "routes-spec-loop-2026-11-03.txt",  # keep
+        "routes-spec-loop-sensitivity-2026-11-07.txt",  # keep
         ":loadtest_exports",  # keep
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
+        "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
         "//packages/envoy/infra/core:go_files",  # keep
@@ -571,9 +593,17 @@ go_test(
                     },
                 ],
             },
+            {
+                "command": "envoy-dispatch",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+                }],
+            },
         ]),
         "WIRECHECK_EXPORTS": "$(rlocationpath :loadtest_exports)",
     },  # keep
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
@@ -928,7 +958,7 @@ go_test(
 # gazelle:exclude copy_probe_test.go
 # gazelle:exclude probe_integration_test.go
 # gazelle:exclude probe_leaks_test.go
-# gazelle:exclude probe_test.go
+# gazelle:exclude probe_reads_test.go
 # keep
 go_test(
     name = "loadtest_copy_probe_test",
@@ -940,7 +970,7 @@ go_test(
         "copy_test_target_test.go",
         "probe_integration_test.go",
         "probe_leaks_test.go",
-        "probe_test.go",
+        "probe_reads_test.go",
         "testmain_test.go",
     ],
     embed = [":loadtest_lib"],
@@ -1458,6 +1488,7 @@ go_test(
 # keep
 go_test_part(
     name = "loadtest_postgres_test",
+    size = "small",
     of = "loadtest_test",
     args = [
         "-test.run",
@@ -1465,6 +1496,50 @@ go_test_part(
     ],
     env = {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_v2_forms_judge_groups_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored([_V2_FORMS_JUDGE_CASES[0]]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_v2_forms_judge_last_minutes_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored([_V2_FORMS_JUDGE_CASES[1]]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_tenth_seed_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored([_TENTH_CORPUS_CASES[0]]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_tenth_counts_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored([_TENTH_CORPUS_CASES[1]]),
+    ],
 )
 
 # keep
@@ -1797,6 +1872,7 @@ go_test(
         "cgroup_report_cases_test.go",
         "cgroup_test.go",
         "curves_test.go",
+        "fixture_json_test.go",
     ],
     embed = [":loadtest_lib"],
 )

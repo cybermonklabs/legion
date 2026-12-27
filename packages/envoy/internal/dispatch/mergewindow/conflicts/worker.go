@@ -201,7 +201,7 @@ type handler struct {
 	clock          deadlineClock
 	observePut     func(k int, kept bool)
 	stall          time.Duration
-	pause          func(req Request, pending int)
+	pause          func(req Request)
 }
 
 type deadlineClock interface {
@@ -456,7 +456,7 @@ func (h *handler) answerAll(ctx context.Context, req Request, put func(k int, a 
 		return
 	}
 	if pause := h.pause; pause != nil {
-		pause(req, len(prepared))
+		pause(req)
 	}
 	repo.enterBase(ctx, req.Base)
 	h.landAll(ctx, repo, req, prepared)

@@ -95,7 +95,7 @@ func TestJudgeInputReadsTheCompactionSweepsPassesInTheWindow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return renderReportMarkdown(reportOf(in, run, runJudgeMeasures(in)))
+		return renderReportMarkdown(judgeReport(in, run, runJudgeMeasures(in)))
 	}
 
 	dir := withSweeps(t, map[string][]string{

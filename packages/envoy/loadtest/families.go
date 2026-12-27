@@ -55,13 +55,13 @@ type routeClass struct {
 	Kind   routeKind   `json:"kind"`
 }
 
-type routeForm struct {
+type answerForm struct {
 	Name       string
 	Query      string
 	BelowBytes int64
 }
 
-var routeForms = map[string][]routeForm{
+var routeForms = map[string][]answerForm{
 	"GET /api/v1/priorities": {
 		{Name: "summary", Query: "summary=true", BelowBytes: 1 << 10},
 		{Name: "full"},
@@ -395,6 +395,13 @@ var familyTable = []struct {
 		"PUT /api/v2/issues/{key}/role-holder-set",
 		"GET /api/v1/issues/{key}/role-holders",
 		"PUT /api/v1/issues/{key}/role-holders",
+		"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}",
+		"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}",
+		"GET /api/v2/issues/{key}/runs/{run}/report",
+		"PUT /api/v2/issues/{key}/runs/{run}/report",
+		"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}",
+		"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}",
+		"GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}",
 		"POST /api/v1/issues/{key}/status-change",
 		"GET /api/v2/issues/{key}/step-tasks",
 		"GET /api/v1/issues/{key}/steps",

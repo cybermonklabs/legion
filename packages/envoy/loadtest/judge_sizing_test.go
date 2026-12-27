@@ -49,7 +49,7 @@ func TestEachFamilyMeasureReachesTheSizing(t *testing.T) {
 	in := sizingRunInput()
 	in.Families = []routeClass{{familyComments, kindRead}}
 	httpObs(in.Window.Delta, "GET", "/api/v1/issues/{key}/comments", "2xx", slices.Repeat([]float64{2.5}, 100)...)
-	s := reportOf(in, reportRun{}, runJudgeMeasures(in)).Sizing
+	s := judgeReport(in, reportRun{}, runJudgeMeasures(in)).Sizing
 	i := slices.IndexFunc(s.Families, func(f sizingFamily) bool { return f.ID == "family.comments.read.p95" })
 	if i < 0 || s.Families[i].State != measureFail || s.FamiliesPass {
 		t.Fatalf("the sizing's families %+v (pass %t), want family.comments.read.p95 failed and not every family passed", s.Families, s.FamiliesPass)

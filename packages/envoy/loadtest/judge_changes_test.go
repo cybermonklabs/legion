@@ -355,7 +355,7 @@ func TestTheSizingSaysWhichNamedChangesItsFamiliesLack(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.NamedChanges = held
-	s := reportOf(in, reportRun{ServerCommit: lacks}, runJudgeMeasures(in)).Sizing
+	s := judgeReport(in, reportRun{ServerCommit: lacks}, runJudgeMeasures(in)).Sizing
 	for _, f := range s.Families {
 		if lacked := strings.Contains(f.Reason, issueCreateLacked); lacked != strings.HasPrefix(f.ID, "family.comments.write.") {
 			t.Errorf("the sizing's %s says %q", f.ID, f.Reason)

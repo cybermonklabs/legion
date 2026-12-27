@@ -310,7 +310,7 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 	if in.MixDay == nil || !in.MixDay.From.Equal(mixFrom) || !in.MixDay.To.Equal(mixFrom.Add(24*time.Hour)) {
 		t.Errorf("the judge's input holds the mix's day %+v, want %s to the next day's 04:00Z", in.MixDay, from)
 	}
-	md := renderReportMarkdown(reportOf(in, run, runJudgeMeasures(in)))
+	md := renderReportMarkdown(judgeReport(in, run, runJudgeMeasures(in)))
 	section := func(md, heading string) string {
 		t.Helper()
 		i := strings.Index(md, "## "+heading+"\n")
@@ -360,7 +360,7 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	md = renderReportMarkdown(reportOf(in, run, runJudgeMeasures(in)))
+	md = renderReportMarkdown(judgeReport(in, run, runJudgeMeasures(in)))
 	for heading, file := range map[string]string{
 		"Layout": layoutFileName, "Background work": backgroundStartFile, "5xx and resets by minute": "summary.json", "Rollout": rolloutFileName, "Sizing": layoutFileName, "Stand-ins": standInsFileName,
 	} {
@@ -446,7 +446,7 @@ func disturbedPodsSection(t *testing.T, dir string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	md := renderReportMarkdown(reportOf(in, run, runJudgeMeasures(in)))
+	md := renderReportMarkdown(judgeReport(in, run, runJudgeMeasures(in)))
 	i := strings.Index(md, "\n## Disturbed pods\n")
 	if i < 0 {
 		t.Fatalf("REPORT.md has no Disturbed pods section:\n%s", md)

@@ -9,6 +9,7 @@ preview_tailscale_clients() {
 }
 
 tailnet_join() (
+  local tag=${PREVIEW_TAILSCALE_TAG:?set PREVIEW_TAILSCALE_TAG to the tag allowed by the Tailscale workload identity}
   local token=${PREVIEW_TAILNET_TOKEN:?} payload issuer clients client bound=${PREVIEW_TAILSCALE_UP_TIMEOUT:-120} started
   if [ ! -s "$token" ]; then
     echo "PREVIEW-TAILSCALE-JOIN step=token: no ServiceAccount token at $token"
@@ -33,7 +34,7 @@ tailnet_join() (
   started=$SECONDS
   if ! tailscale --socket="${TAILSCALE_SOCKET:?}" up --timeout="${bound}s" \
     --client-id="$client?ephemeral=true&preauthorized=true" --id-token="file:$token" \
-    --advertise-tags=tag:dispatch-preview --hostname="${PREVIEW_HOSTNAME:?}" --accept-dns=false \
+    --advertise-tags="$tag" --hostname="${PREVIEW_HOSTNAME:?}" --accept-dns=false \
     --accept-routes=false > "${LOGS:?}/tailscale-up.log" 2>&1; then
     if ((SECONDS - started >= bound)); then
       echo "PREVIEW-TAILSCALE-JOIN step=tailscale-up-timeout: tailscale up did not bring the node up within ${bound} s; its log:"

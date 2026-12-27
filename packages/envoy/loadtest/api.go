@@ -23,6 +23,7 @@ type api struct {
 	base        string
 	token       string
 	client      *http.Client
+	forms       *http.Client
 	conditional conditionalReads
 }
 
@@ -38,11 +39,15 @@ func newAPI(base, token string, maxIdle int) *api {
 		MaxIdleConnsPerHost: maxIdle,
 		IdleConnTimeout:     90 * time.Second,
 	}
-	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: apiRequestTimeout}}
+	forms := tr.Clone()
+	forms.DisableCompression = true
+	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: apiRequestTimeout},
+		forms: &http.Client{Transport: forms, Timeout: issueListTimeout}}
 }
 
 type who struct {
 	person string
+	token  string
 }
 
 type callResult struct {
@@ -60,6 +65,8 @@ type callResult struct {
 	conn              connInfo
 	err               error
 	connFailure       string
+	cut               bool
+	bytes             int64
 }
 
 type connInfo struct {
@@ -225,7 +232,9 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 	return a.send(ctx, method, path, w, contentType, payload, key, sendOptions{})
 }
 
-const displayTreesHeader = "Dispatch-Trees"
+func (a *api) callForm(ctx context.Context, path string, w who, form *routeForm) callResult {
+	return a.send(ctx, http.MethodGet, path, w, "", nil, "", sendOptions{form: form})
+}
 
 type sendOptions struct {
 	ifNoneMatch string
@@ -234,6 +243,7 @@ type sendOptions struct {
 	trees       bool
 	asks        bool
 	credential  *callerCredential
+	form        *routeForm
 }
 
 func (a *api) callMix(ctx context.Context, method, path string, w who, body any, opts sendOptions) callResult {
@@ -278,11 +288,8 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 	if opts.ifNoneMatch != "" {
 		req.Header.Set("If-None-Match", opts.ifNoneMatch)
 	}
-	if opts.userAgent != "" {
-		req.Header.Set("User-Agent", opts.userAgent)
-	}
 	if opts.trees {
-		req.Header.Set(displayTreesHeader, "1")
+		req.Header.Set(dispatchTreesHeader, "1")
 	}
 	if opts.asks {
 		req.Header.Set(contracts.DispatchAsksHeader, "1")
@@ -297,6 +304,8 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 			res.end, res.err = time.Now().UnixNano(), err
 			return res
 		}
+	case w.token != "":
+		req.Header.Set("Authorization", "Bearer "+w.token)
 	case opts.credential != nil:
 		if err := opts.credential.present(req.Header, method, a.base+path); err != nil {
 			res.end, res.err = time.Now().UnixNano(), err
@@ -308,8 +317,16 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 	if key != "" {
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}
+	client := a.client
+	if opts.form != nil {
+		client = a.forms
+		opts.form.setHeaders(req.Header)
+	}
+	if opts.userAgent != "" {
+		req.Header.Set("User-Agent", opts.userAgent)
+	}
 	res.start = time.Now().UnixNano()
-	resp, err := a.client.Do(req)
+	resp, err := client.Do(req)
 	if err == nil {
 		res.status = resp.StatusCode
 		if processes := resp.Header.Values("X-Dispatch-Process"); len(processes) == 1 &&
@@ -320,7 +337,12 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 		res.etag = resp.Header.Get("ETag")
 		res.replayed = resp.Header.Get(contracts.IdempotencyReplayedHeader) == "?1"
 		res.attachment = isAttachment(resp.Header.Get("Content-Disposition"))
-		res.body, err = io.ReadAll(resp.Body)
+		if opts.form != nil {
+			res.body, res.bytes, err = opts.form.read(resp)
+			res.cut = err != nil
+		} else {
+			res.body, err = io.ReadAll(resp.Body)
+		}
 		_ = resp.Body.Close()
 	}
 	res.end = time.Now().UnixNano()

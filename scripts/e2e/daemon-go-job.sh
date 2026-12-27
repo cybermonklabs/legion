@@ -82,16 +82,16 @@ fi
 scratch=$((${disk%Gi} - 2))Gi
 mapfile -t template_names < <(sed -nE 's/^ *- (\{name: |name: )"?([A-Z_][A-Z0-9_]*).*/\2/p' "$here/daemon-go-job.yaml")
 declare -A owned=() built=()
-for name in LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_E2E_CASE_RECEIPTS LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL \
+for owned_name in LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_E2E_CASE_RECEIPTS LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL \
   LEGION_TEST_NATS_IMAGE_HELPER LEGION_TEST_IMAGE_HELPER_ABSENT LEGION_PREPUSH_STRACE DISPATCH_TEST_DATABASE_URL \
   DISPATCH_TEST_DATABASE_URL_FROM DISPATCH_PG_STAT_DATABASE_URL BROKER_TEST_DATABASE_URL JOB_NATS_SERVER RUNFILES_DIR \
   CGO_ENABLED GOTOOLCHAIN PATH DATABASE_URL BUILD_IO_BUCKET "${template_names[@]}"; do
-  owned[$name]=1
+  owned[$owned_name]=1
 done
 build_json='[]'
 for pair in "${builds[@]}"; do
   [[ $pair =~ ^([A-Z_][A-Z0-9_]*)=([0-9a-f]{40})$ ]] || refuse "invalid --build-dispatch: $pair; it takes NAME=<a whole 40-hex commit>"
-  name=${BASH_REMATCH[1]} commit=${BASH_REMATCH[2]}
+  name=${pair%%=*} commit=${pair#*=}
   [[ -z ${owned[$name]:-} && $name != TESTNATS_SERVER_* ]] || refuse "runner-owned name: $name"
   [ -z "${built[$name]:-}" ] || refuse "--build-dispatch names $name twice"
   built[$name]=$commit
@@ -120,9 +120,33 @@ if [ -z "$patch" ] && [ "$ref" = "$(git -C "$root" rev-parse HEAD)" ] &&
   copy_checkout=false
 fi
 work_root=$(realpath -m -- "${TMPDIR:-$(dirname -- "$out")}")
+daemon_go_remove() {
+  chmod -R u+w -- "$1" 2>/dev/null || true
+  find -P "$1" -mindepth 1 -maxdepth 1 ! -name client.lock -exec rm -rf -- {} + && rm -rf -- "$1"
+}
+daemon_go_sweep() {
+  local dir=$1 dir_lock changed why
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] && [ -f "$dir/client.lock" ] && [ ! -L "$dir/client.lock" ] || return 0
+  { exec {dir_lock}<"$dir/client.lock"; } 2>/dev/null || return 0
+  if flock -n "$dir_lock" 2>/dev/null; then
+    if ! changed=$(find -P "$dir" -mmin -60 -print -quit 2>/dev/null); then
+      [ ! -d "$dir" ] || echo "daemon-go-job: warning: kept $dir, which a client that no longer runs left: cannot read all of it" >&2
+    elif [ -n "$changed" ]; then
+      :
+    elif why=$(daemon_go_remove "$dir" 2>&1); then
+      echo "daemon-go-job: removed $dir, which a client that no longer runs left" >&2
+    else
+      echo "daemon-go-job: warning: cannot remove $dir, which a client that no longer runs left: ${why%%$'\n'*}" >&2
+    fi
+  fi
+  exec {dir_lock}<&-
+}
+for left in "$work_root"/daemon-go-job.*; do daemon_go_sweep "$left"; done
 { mkdir -p "$work_root" && work=$(mktemp -d "$work_root/daemon-go-job.XXXXXXXX"); } ||
   refuse "cannot make a work directory in $work_root; set TMPDIR to a directory the client can write"
-trap 'rm -rf -- "$work"' EXIT
+trap 'daemon_go_remove "$work"' EXIT
+{ { exec {work_lock}>"$work/client.lock.new"; } 2>/dev/null && flock -n "$work_lock" && mv -- "$work/client.lock.new" "$work/client.lock"; } ||
+  echo "daemon-go-job: warning: cannot lock $work, so no later client removes it if this one is killed" >&2
 GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
 if [ -n "$patch" ]; then
   [ -f "$patch" ] || refuse 'patch is not a file'
@@ -296,8 +320,7 @@ cleanup() {
       cancel_job
     fi
   fi
-  chmod -R u+w "$work" 2>/dev/null || true
-  rm -rf "$work"
+  daemon_go_remove "$work"
   exit "$status"
 }
 trap cleanup EXIT
@@ -822,7 +845,7 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
     NOT_RUN)
       IFS=, read -r -a result_packages <<<"$packages"
       for package in "${result_packages[@]}"; do
-        if [[ ! ${ci_only_packages[$subtest_key:$package]:-} ]]; then
+        if [[ ! ${ci_only_packages["$subtest_key:$package"]:-} ]]; then
           printf 'Not run here: %s in %s requires an image helper.\n' "$name" "$package"
           ((not_run_count+=1))
         fi

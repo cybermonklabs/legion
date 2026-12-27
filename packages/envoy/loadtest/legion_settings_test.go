@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	dispatchidentity "github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
 // TestLegionSettingsNamesTheStandInInEachProjectAsAPerson: legion-settings sets each project's
@@ -29,7 +29,7 @@ func TestLegionSettingsNamesTheStandInInEachProjectAsAPerson(t *testing.T) {
 		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		defer mu.Unlock()
-		calls = append(calls, call{r.Method, r.URL.Path, r.Header.Get(identity.UserHeader), string(body)})
+		calls = append(calls, call{r.Method, r.URL.Path, r.Header.Get(dispatchidentity.UserHeader), string(body)})
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects":
 			var project struct{ Key string }

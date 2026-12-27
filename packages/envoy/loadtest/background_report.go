@@ -666,7 +666,7 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 				ratio = fmt.Sprintf("%.2f", float64(s)/float64(b0))
 			}
 		}
-		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", l, classOf(bg, p, l), countOf(p.Before, l), countOf(p.Held, l), start, countOf(bg.End, l), countOf(base, l), ratio)
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", l, loopClassOf(bg, p, l), countOf(p.Before, l), countOf(p.Held, l), start, countOf(bg.End, l), countOf(base, l), ratio)
 	}
 	for _, l := range bg.loopsInOrder(p) {
 		for _, f := range []*backgroundFile{p.Before, p.Held, bg.Start, bg.End, base} {
@@ -886,7 +886,7 @@ func (bg reportBackground) loopsInOrder(p *reportPrewindow) []string {
 	return names
 }
 
-func classOf(bg reportBackground, p *reportPrewindow, loop string) string {
+func loopClassOf(bg reportBackground, p *reportPrewindow, loop string) string {
 	class := "—"
 	for _, f := range []*backgroundFile{bg.Start, p.Before, p.Held, bg.End} {
 		switch l := loopOf(f, loop); {

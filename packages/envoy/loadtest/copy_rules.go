@@ -240,6 +240,44 @@ var copyRules = map[string]copyTableRule{
 		ReplicaWhere:  copyWorkflowReplicaWhere("t.from_kind", "t.from_id"),
 		Why:           "the complete tuple history of each replicated workflow node, with its issue and identifiers remapped consistently; tuples of global nodes stay once",
 	},
+	"workflow_run_launches": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		UUIDCols:     []string{"run_id", "binding_id"},
+		MetaTextCols: []string{"task", "kind", "session", "execution_model"},
+		PKCols:       []string{"issue_key", "run_id", "launch"},
+		NoEventIDCols: map[string]string{
+			"launch":   "the run's launch number, counted within the run",
+			"place":    "the launched task's place in its plan",
+			"start_no": "the step's start number, counted within its task",
+		},
+		Why: "each issue's workflow run launches belong to that issue's replica, with the run's and the binding's ids remapped as the workflow nodes' are",
+	},
+	"workflow_run_launch_seals": {
+		Table:         copyRuleReplicate,
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key"},
+		UUIDCols:      []string{"run_id"},
+		PKCols:        []string{"issue_key", "run_id", "launch"},
+		NoEventIDCols: map[string]string{"launch": "the sealed launch's number, counted within the run"},
+		Why:           "each issue's sealed run launches belong to that issue's replica, beside its launches",
+	},
+	"workflow_run_reports": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		UUIDCols:     []string{"id", "run_id", "after_receipt", "handoff_id"},
+		IDCols:       []string{"commit_id"},
+		TextCols:     []string{"summary", "rating_reason", "reason"},
+		MetaTextCols: []string{"verdict", "failed_tasks", "state"},
+		PKCols:       []string{"id"},
+		NoEventIDCols: map[string]string{
+			"return_to": "the plan place a returned report sends its run back to",
+			"rating":    "the report's rating, from 1 to 5",
+		},
+		Why: "each issue's run reports belong to that issue's replica, each naming its replica's launch, earlier receipt and handoff",
+	},
 
 	"text_trees": {
 		Table: copyRuleCache,
@@ -299,6 +337,12 @@ var copyRules = map[string]copyTableRule{
 			"search_items, and search_items_bm25_terms_insert writes each long item's counts again as the " +
 			"server's search-items fill writes the item's row, so a fill the clone recorded done is still " +
 			"done on the copy, and one the clone left part way resumes at its cursor (store.FillBM25CountsWhen)",
+	},
+	"search_builtin_ranking": {
+		Table: copyRuleGlobal,
+		Why: "the record that a boot ranked keyword search with the built-in text search (migration 20261225134546); kept " +
+			"as the clone holds it, since the copy's server reads it at boot to decide whether a missing BM25 index " +
+			"makes a move to BM25 (store.SettleSearchRanking)",
 	},
 	"priority_members_fill": {
 		Table:   copyRuleGlobal,
@@ -1240,6 +1284,31 @@ var copyRules = map[string]copyTableRule{
 		RepoCols:    []string{"repo"},
 		PKCols:      []string{"issue_key"},
 		KeptBy:      "issues_issue_resolved_insert, issue_components_issue_resolved",
+	},
+	"issue_last_event": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "key",
+		KeyCols:       []string{"key", "project_key"},
+		EventIDCols:   []string{"last_event_id"},
+		PKCols:        []string{"key"},
+		KeptBy:        "events_issue_last_event_insert",
+	},
+	"issue_folds": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "key",
+		KeyCols:       []string{"key", "project_key"},
+		MetaTextCols:  []string{"key_folded", "title_folded"},
+		PKCols:        []string{"key"},
+		KeptBy:        "issue_folds_insert",
+	},
+	"issues_never_appended": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "key",
+		KeyCols:     []string{"key"},
+		PKCols:      []string{"key"},
+		KeptBy:      "issues_never_appended_insert",
 	},
 	"question_document_revisions": {
 		Table:    copyRuleReplicate,

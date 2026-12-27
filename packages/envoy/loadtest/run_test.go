@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -167,24 +166,6 @@ func TestMetaRecordsTheLoopListenersWithoutCredentials(t *testing.T) {
 }
 
 const specLoopRouteMixName = "routes-spec-loop-2026-11-03.txt"
-
-func planFixtureSeed(n int) seedFile {
-	sf := seedFile{Projects: []string{"LGA"}}
-	for i := range n {
-		sf.Issues = append(sf.Issues, seedIssue{
-			Key:                fmt.Sprintf("LGA-%03d", i+1),
-			Project:            "LGA",
-			ArtifactID:         fmt.Sprintf("20000000-0000-4000-8000-%012d", i+1),
-			SpecName:           specName,
-			SpecBytes:          4000,
-			Quotes:             []string{fmt.Sprintf("Requirement LGA-%03d-R1 holds", i+1)},
-			AnchoredCommentIDs: []string{fmt.Sprintf("30000000-0000-4000-8000-%012d", i+1)},
-			PlainCommentIDs:    []string{fmt.Sprintf("40000000-0000-4000-8000-%012d", i+1)},
-			Route:              "session:" + sessionID(i),
-		})
-	}
-	return sf
-}
 
 func loopTestSeedProposals() []loopSeedProposal {
 	return []loopSeedProposal{

@@ -12,6 +12,7 @@ This harness drives Dispatch and Envoy APIs, notifications, dashboard streams an
 | [VM deployment](#vm-deployment) | Drive the spec-loop on dedicated VMs and their database. |
 | [Ten-times run](#ten-times-run) | Replay a saved mix at ten times on multiplied data. |
 | [Results check](#the-github-fake-and-the-results-check) | Judge results reads and GitHub calls locally or at ten times. |
+| [Lists and issue list](LISTS.md) | Judge the lists' and the issue list's read limits. |
 
 [Command help](#command-help) gives each command's flags, defaults, environment variables and output fields.
 
@@ -73,14 +74,14 @@ Interleave at least five runs per build on one quiet machine and compare medians
 
 Start with the step's *TABLES.md* in `LOADTEST_ROOT`'s runs directory; use summaries, logs and profiles to explain changes.
 A step without a measurement window has an adjacent *.not-run.json*. A *set aside* step kept or recorded no valid schedule and proves neither pass nor fail.
-Unmeasured is not zero. See `stack.sh loadgen tables -h`, `step-check -h` and `server-latency -h`.
+Unmeasured is not zero.
 
 `loadgen server-latency` judges each route's server time in *dispatch.log*: p95 ≤ 300 ms, p99 ≤ 1,000 ms, 5xx share ≤ 1/1,000. With *summary.json*, it judges listed routes' 200s against their schedule.
 
 ### Conditional reads and server cost
 
 Use `--route-mix routes-conditional.txt` on both comparison builds: baseline GETs plus GET-IF events/comments.
-Route lines accept `<weight> <caller> <person|agent> <GET|GET-IF> <path>`.
+Route lines accept `<weight> <caller> <identity> <GET|GET-IF> <path>` and [LISTS.md](LISTS.md)'s forms.
 GET-IF retains each reader/URL's ETag, primes twice before load (*conditional-prime.json*) and tolerates validated 304s; plain GET sends no validator.
 `stack.sh loadgen route-cost --step "$step_dir"` then writes *route-cost.json*: seven reads' server p95 and status counts over `[window_start, window_end)`.
 Missing warm rows fail; no latency gate is added. `loadgen route-cost -h` gives selection and refusals; [fixtures](testdata/route-cost/README.md) record expectations.
@@ -163,7 +164,7 @@ A runner pod drives load; separate pods run Postgres, listener and the three-nod
 Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to production's CPU and `--dispatch-memory`.
 `--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
 With `up --database cloudsql`, the run's database is outside the pod, named by `--db-host`, `--db-port`, `--db-instance` and login Secret `--db-login-secret`; the target guard refuses production's address and any instance outside `--instance-prefix`.
-The runner uses credentials made for this copy.
+The runner uses credentials made for this copy; pods carry a billing label under `LOADTEST_BILLING_LABEL_KEY` (`cluster.sh --help`).
 
 **The migrate step.** When `up` finds `envoy-dispatch migrate` in Dispatch's image, every Dispatch start (`up`, step reset, `copy`, `start --reuse-copy`, `redeploy`, `replay-prepare`, `--fleet`, `--rollback-after-ddl`) and roll (`rollout`, `replay-mix --rollout-at`) first runs `migrate-<deployment>` (`manifests/dispatch-migrate.yaml`), then starts servers with `DISPATCH_MIGRATE_STEP=on` and waits for `/readyz`.
 A failed Job stops the command, logging to `logs/migrate-<deployment>.log`.
@@ -221,7 +222,6 @@ Before loading, `loadgen restore` refuses manifest/part mismatches, snapshots ov
 Private Markdown keeps typed joins, sparse history and delta bases; checkpoints are atomic.
 *copy.json* records renamed keys, dump/restore/ready times and the multiple's rule. Keep families in `loadtest_copy_progress` across phases; no sibling is invented.
 External (Cloud SQL) copies use `--recovery-point`/`--build-start`, or `--reuse-copy` in their place to reuse a finished copy (`start`, `tenfold`); a copy in the pod is new each run.
-Help: `cluster.sh restore --help`, `copy --help`; `stack.sh loadgen restore -h`, `copy -h`.
 
 **Where each run goes.** Runs are Jobs in `dispatch-scratch` under `dispatch-scratch-runner` (`cluster.sh --help`, including EndpointSlices) with no Google identity; only the restore Job reads the dump bucket.
 The deployment's controller, never a developer's or issue's pod, submits `cluster.sh run-job` manifests.
@@ -296,7 +296,6 @@ These four runs use a seed: `tenfold --seed` writes the harness's seed into the 
 On a seed, `replay-mix` stages 120 pull requests at the window's start (`loadgen run -attribution-stage 120`); delivery reconcile moves them in one transaction of 120 events on one issue. This needs `--github-fake` and `--merges-per-day`; `loadgen attribution-passes` writes *attribution-passes.json*.
 The bash array `up_flags` holds step 2's `<up's flags>` without the dump's and `--dispatch-image`, with `--pg-cpu 8 --pg-memory 32Gi --pg-compute-class none`, the file store's flag, `--legion-sample`, `--github-fake sample|0`, its image, and `--webhook-rates` or `--webhook-no-record`.
 The seed's Postgres is smaller: Autopilot refuses over 30 CPU or 110Gi without a ComputeClass.
-Give each image by digest.
 
 Each run is this command with its own image, window and flags (`run_flags`), judged as in step 3:
 

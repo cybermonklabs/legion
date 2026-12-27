@@ -697,7 +697,7 @@ func TestMixScheduleReachesTheReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := reportOf(in, run, runJudgeMeasures(in))
+	r := judgeReport(in, run, runJudgeMeasures(in))
 	b, err = json.Marshal(r)
 	if err != nil {
 		t.Fatal(err)
@@ -728,7 +728,7 @@ func TestMixScheduleReachesTheReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := reportOf(in, run, runJudgeMeasures(in)); r.Run.Schedule != nil || strings.Contains(renderReportMarkdown(r), "## Schedule") {
+	if r := judgeReport(in, run, runJudgeMeasures(in)); r.Run.Schedule != nil || strings.Contains(renderReportMarkdown(r), "## Schedule") {
 		t.Error("a run without a schedule has a Schedule section")
 	}
 }

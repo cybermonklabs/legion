@@ -41,7 +41,7 @@ type treesWire struct {
 func (w *treesWire) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, w.path) {
 		w.mu.Lock()
-		w.reads = append(w.reads, treesRead{path: r.URL.Path, query: r.URL.RawQuery, trees: r.Header.Get(displayTreesHeader),
+		w.reads = append(w.reads, treesRead{path: r.URL.Path, query: r.URL.RawQuery, trees: r.Header.Get(dispatchTreesHeader),
 			asks: r.Header.Get(contracts.DispatchAsksHeader), ifNoneMatch: r.Header.Get("If-None-Match")})
 		w.mu.Unlock()
 	}

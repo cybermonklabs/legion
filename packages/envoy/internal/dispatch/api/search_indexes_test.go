@@ -297,7 +297,7 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 		fake.Advance(retry)
 	}
 	testwait.Receive(t, "the background build to end once the key is free", done)
-	if ready, err := store.SearchIndexesReady(ctx, database.Pool); err != nil || !ready {
+	if ready, err := database.SearchIndexesReady(ctx); err != nil || !ready {
 		t.Fatalf("after the background build ended, SearchIndexesReady answered %t, %v; want true", ready, err)
 	}
 	if body := searchResponse(t, handler, query); len(body.Results) != 1 || body.Degraded != "" {

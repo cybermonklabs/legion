@@ -19,7 +19,7 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	dispatchidentity "github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/loadtest/signin"
@@ -126,7 +126,7 @@ func mustQuery(t *testing.T, raw string) url.Values {
 func TestTheServersSignInSignsAPersonInAtTheStandIn(t *testing.T) {
 	key := mustStandInKey(t, jose.RS256)
 	flow := oidc.NewCodeFlow(serveStandIn(t, key, key), testSignInClient, testSignInSecret, testSignInDomain)
-	rule := identity.DomainRule{Domain: testSignInDomain}
+	rule := dispatchidentity.DomainRule{Domain: testSignInDomain}
 	const email = "person-3@example.com"
 
 	session, err := signInThrough(t, flow, email)
@@ -263,10 +263,10 @@ func TestTheServersIAPCheckVerifiesAnAssertionOfTheStandInsKey(t *testing.T) {
 	keys := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { stubIdentityJSON(w, http.StatusOK, key.set()) }))
 	t.Cleanup(keys.Close)
 	people := &recordedPeople{}
-	iap := identity.IAPIdentity{Verifier: oidc.NewIAPVerifier(audience, oidc.NewKeysAt(keys.URL)), Rule: identity.DomainRule{Domain: testSignInDomain}, People: people}
+	iap := dispatchidentity.IAPIdentity{Verifier: oidc.NewIAPVerifier(audience, oidc.NewKeysAt(keys.URL)), Rule: dispatchidentity.DomainRule{Domain: testSignInDomain}, People: people}
 	login := func(assertion string) (string, error) {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/whoami", nil)
-		request.Header.Set(identity.IAPAssertionHeader, assertion)
+		request.Header.Set(dispatchidentity.IAPAssertionHeader, assertion)
 		return iap.Login(request)
 	}
 	const email = "person-3@example.com"
@@ -276,7 +276,7 @@ func TestTheServersIAPCheckVerifiesAnAssertionOfTheStandInsKey(t *testing.T) {
 	if len(people.recorded) != 1 || people.recorded[0] != email {
 		t.Errorf("the server's IAP check recorded %v, want %s", people.recorded, email)
 	}
-	if person, err := login(iapAssertion(t, other, audience, email)); !errors.Is(err, identity.ErrNoIdentity) {
+	if person, err := login(iapAssertion(t, other, audience, email)); !errors.Is(err, dispatchidentity.ErrNoIdentity) {
 		t.Errorf("the server's IAP check took an assertion of a key the set does not hold: %q, %v", person, err)
 	}
 }

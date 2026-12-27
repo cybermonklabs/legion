@@ -69,7 +69,7 @@ func TestFixturePreparationReportsTheRecordedChangedEventCount(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rep := reportOf(in, run, runJudgeMeasures(in))
+		rep := judgeReport(in, run, runJudgeMeasures(in))
 		if rep.FixturePreparation == nil || rep.FixturePreparation.EventsChanged == nil || *rep.FixturePreparation.EventsChanged != count {
 			t.Fatalf("the report lost the recorded changed-event count %d: %+v", count, rep.FixturePreparation)
 		}
@@ -143,7 +143,7 @@ func TestGraphQLPricingWindowIsReported(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rep := reportOf(in, run, runJudgeMeasures(in))
+			rep := judgeReport(in, run, runJudgeMeasures(in))
 			b, err := json.Marshal(rep)
 			if err != nil {
 				t.Fatal(err)
@@ -184,7 +184,7 @@ func TestGraphQLPricingWithoutTableReportsUnpricedWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep := reportOf(in, run, runJudgeMeasures(in))
+	rep := judgeReport(in, run, runJudgeMeasures(in))
 	b, err := json.Marshal(rep)
 	if err != nil {
 		t.Fatal(err)

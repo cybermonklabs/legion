@@ -17,8 +17,9 @@ import (
 )
 
 const (
-	priorityMembersTableVersion = 20261203101732
-	priorityMembersFillVersion  = 20261203101734
+	priorityMembersTableVersion     = 20261203101732
+	priorityMembersFillVersion      = 20261203101734
+	priorityMembersRecomputeVersion = 20261214010117
 )
 
 type migrationLockSpec struct {
@@ -33,9 +34,14 @@ var priorityMembersMigrationFiles = []migrationLockSpec{
 	{"20261203101734_priority_members_fill.up.sql", map[string][]string{}, []string{"priority_members_fill"}},
 }
 
+var priorityMembersRecomputeMigrationFiles = []migrationLockSpec{
+	{"20261214010117_priority_members_recompute_ancestors.up.sql", map[string][]string{}, nil},
+}
+
 func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testing.T) {
 	t.Parallel()
 	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersTableVersion, priorityMembersMigrationFiles, nil)
+	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersRecomputeVersion, priorityMembersRecomputeMigrationFiles, nil)
 }
 
 func requireMigrationsTakeNoAccessExclusiveLock(t *testing.T, first int, specs []migrationLockSpec, readerHolds []string) {

@@ -157,7 +157,7 @@ func (m *mixTallies) add(line requestLine, weight float64) {
 	}
 }
 
-func formOf(forms []routeForm, bytes int64) string {
+func formOf(forms []answerForm, bytes int64) string {
 	other := ""
 	for _, form := range forms {
 		switch {

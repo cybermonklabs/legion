@@ -35,6 +35,7 @@ var copyStoreAttributes = map[string]map[string]copyAttribute{
 		"generation":        {Why: "a whole number, the run of the issue it counts"},
 		"task":              {Why: "a task id of the plan (contracts.StepTaskPattern)"},
 		"step":              {Why: "a whole number, the step's place in the plan"},
+		"start_ordinal":     {Why: "a whole number of at least 1, the step's start, which a run launch's start_no names"},
 		"kind":              {Why: "one of contracts' step kinds, which the reads of an issue's runs match"},
 		"role":              {Why: "a role, a lower-case word of at most 32 letters, digits and hyphens"},
 		"type":              {Why: "a type of work, a lower-case word of at most 32 letters, digits and hyphens"},
