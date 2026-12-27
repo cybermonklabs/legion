@@ -268,7 +268,23 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 	mustWrite(t, drv, sid, epoch,
 		mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1, InputSeqs: []int64{1}}),
 		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "c1", Name: "bash", Placement: event.PlacementExecutor}))
-	start := event.ToolStarted{CallID: "c1", ExecutorID: "exec-1", WorkspaceDir: workdir, ExecutorIncarnation: first.String()}
+	// The executor opens generation 1 with its own credential, as production does before a call:
+	// it reserves the reaper, takes that right and hands it to the reaper it starts.
+	reporter := ExecutorCredential{ExecutorID: "exec-1", Incarnation: incarnation, Token: "secret"}
+	reaper := fixtureReaperRequest(sid, "exec-1")
+	if _, err := exe.ReserveToolAttempt(ctx, sid, reporter, epoch, reaper); err != nil {
+		t.Fatalf("the executor reserved its reaper: %v", err)
+	}
+	if granted, err := exe.ConsumeLaunchTicket(ctx, sid, reporter, reaper.AttemptID, reaper.LauncherID,
+		executorForker()); err != nil || !granted {
+		t.Fatalf("the executor took the right to create its reaper: %v, %v", granted, err)
+	}
+	if err := exe.HandoffLaunchTicket(ctx, sid, reporter, reaper.AttemptID, reaper.LauncherID,
+		"reaper", reaperForker()); err != nil {
+		t.Fatalf("the executor handed that right to its reaper: %v", err)
+	}
+	start := event.ToolStarted{CallID: "c1", ExecutorID: "exec-1", WorkspaceDir: workdir, Generation: 1, CgroupID: 1,
+		ExecutorIncarnation: first.String()}
 	if _, err := exe.Write(ctx, sid, epoch, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start)); !errors.Is(err, ErrWriter) ||
 		!strings.Contains(err.Error(), "registration") {
 		t.Fatalf("the superseded executor could start a tool: %v", err)
@@ -286,7 +302,8 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 		mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeDone, InputSeqs: []int64{1}}))
 
 	snap, err := rd.Load(ctx, sid)
-	if err != nil || snap.Head.HeadSeq != 7 || len(snap.Tail) != 7 || len(snap.Head.PendingInputs) != 0 {
+	// The log holds the turn's six events and the reservation the executor opened before them.
+	if err != nil || snap.Head.HeadSeq != 8 || len(snap.Tail) != 8 || len(snap.Head.PendingInputs) != 0 {
 		t.Fatalf("the reader loaded seq %d with %d events, pending %v, %v", snap.Head.HeadSeq, len(snap.Tail), snap.Head.PendingInputs, err)
 	}
 	if out, err := rd.Chunks(ctx, sid, "c1", 0, 1); err != nil || string(out) != "out\x00" {
@@ -639,6 +656,12 @@ func TestTheGatewaysInputsKeepTheirRules(t *testing.T) {
 		t.Fatalf("a cancel with no delivery id: %v, want ErrWriter", err)
 	}
 
+	// The children below are created under a parent with no pending stop.
+	if snap, err = l.Load(ctx, parent); err != nil || len(snap.Head.StopPending) != 1 {
+		t.Fatalf("the parent holds %v, %v; want its one pending stop", snap.Head.StopPending, err)
+	}
+	answerStop(t, l, parent, snap.Head.StopPending[0])
+
 	var children []uuid.UUID
 	for i := range 3 {
 		child, err := createUnder(t, l, testOwner, SessionSpec{Parent: &parent, Key: fmt.Sprint("call-", i), Agent: "a", AgentDigest: "d", Depth: 1})
@@ -971,7 +994,9 @@ func TestExecutorStopSurvivesTerminalResultAndRegistration(t *testing.T) {
 	registered.ExecutorIncarnation = current.String()
 	stop := ExecutorStop{Session: sid, Call: "cancelled", Epoch: epoch}
 	checkStops(first)
-	if err := l.FinishExecutorStop(ctx, ExecutorCredential{ExecutorID: endpoint.ID, Incarnation: first, Token: endpoint.Token}, stop); !errors.Is(err, ErrNoExecutor) {
+	// Every executor door answers a credential that is not current the same way (ErrFenced), and
+	// TestNamespaceAcknowledgementNeedsCredentialAndNotifiesOnce holds the other three doors to it.
+	if err := l.FinishExecutorStop(ctx, ExecutorCredential{ExecutorID: endpoint.ID, Incarnation: first, Token: endpoint.Token}, stop); !errors.Is(err, ErrFenced) {
 		t.Fatalf("stale executor acknowledged a stop: %v", err)
 	}
 	checkStops(current, stop)

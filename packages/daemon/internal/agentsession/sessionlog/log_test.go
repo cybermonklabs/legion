@@ -180,6 +180,9 @@ func TestEachToolStepAppendUsesOneStatementInsideItsTransaction(t *testing.T) {
 		mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start),
 		mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "c", Status: event.StatusOK}),
 	}
+	// The fixture's own bootstrap - the executor's registration and its reaper reservation -
+	// stands before the steps this test counts.
+	base := actorHead(t, l, sid).HeadSeq
 	for i, ev := range events {
 		trace.queries = trace.queries[:0]
 		var seqs []int64
@@ -188,16 +191,16 @@ func TestEachToolStepAppendUsesOneStatementInsideItsTransaction(t *testing.T) {
 		} else {
 			seqs, err = writer.Write(ctx, sid, epoch, ev)
 		}
-		if err != nil || !slices.Equal(seqs, []int64{int64(i + 1)}) {
-			t.Fatalf("%s: got %v, %v; want [%d], nil", ev.Kind, seqs, err, i+1)
+		if err != nil || !slices.Equal(seqs, []int64{base + int64(i) + 1}) {
+			t.Fatalf("%s: got %v, %v; want [%d], nil", ev.Kind, seqs, err, base+int64(i)+1)
 		}
 		q := trace.queries
 		if len(q) != 3 || q[0] != "batch: begin isolation level read committed ; select pg_current_xact_id()::text" ||
-			!strings.Contains(q[1], "public.agentsession_append_event(") || q[2] != "commit" {
+			!strings.Contains(q[1], "public.agentsession_append_event_v2(") || q[2] != "commit" {
 			t.Errorf("%s sent %d round trips, want the opening batch, one append, and COMMIT: %q", ev.Kind, len(q), q)
 		}
 	}
-	if got := actorHead(t, l, sid); got.HeadSeq != 4 || len(got.OpenCalls) != 0 {
+	if got := actorHead(t, l, sid); got.HeadSeq != base+4 || len(got.OpenCalls) != 0 {
 		t.Fatalf("head after the tool step: seq %d, open calls %v", got.HeadSeq, got.OpenCalls)
 	}
 }
@@ -242,7 +245,8 @@ func TestToolStartLogCallExchanges(t *testing.T) {
 	wire := &PG{pool: pg.Wrap(raw)}
 	t.Cleanup(wire.Close)
 
-	head := int64(1)
+	// The fixture's registration and reaper reservation stand before the turn this test measures.
+	head := actorHead(t, l, sid).HeadSeq
 	for i, call := range []string{"warm", "test"} {
 		reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: i + 1, RequestSeq: head, Model: "m"})
 		plan := mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: call, Turn: 1, Placement: event.PlacementExecutor})
@@ -297,8 +301,10 @@ func TestReplyAndPlanAreOneStatementAndRollBackTogether(t *testing.T) {
 	if err != nil || !slices.Equal(seqs, []int64{2, 3}) {
 		t.Fatalf("reply and plan got %v, %v; want [2 3], nil", seqs, err)
 	}
+	// One statement writes both events: agentsession_append_reply_plan_v2 inserts the reply and
+	// calls agentsession_append_event_v2 for the plan inside its own body.
 	if q := trace.queries; len(q) != 3 || q[0] != "batch: begin isolation level read committed ; select pg_current_xact_id()::text" ||
-		strings.Count(q[1], "public.agentsession_append_event(") != 2 || q[2] != "commit" {
+		strings.Count(q[1], "public.agentsession_append_reply_plan_v2(") != 1 || q[2] != "commit" {
 		t.Errorf("reply and plan sent %d round trips, want the opening batch, one statement containing both appends, and COMMIT: %q", len(q), q)
 	}
 	if seqs, err := writer.Write(ctx, sid, epoch, reply(3, 2), plan); !errors.Is(err, ErrWriter) || len(seqs) != 0 {
