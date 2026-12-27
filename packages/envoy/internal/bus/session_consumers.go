@@ -330,6 +330,7 @@ type SessionConsumerStart struct {
 	StreamID       string
 	AckFloor       uint64
 	Redeliver      bool
+	Requeued       bool
 	LastSeq        uint64
 	PriorDelivered uint64
 	PriorCreated   time.Time
@@ -430,16 +431,48 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 	return err
 }
 
+// RestartAtFloor readies the session's consumer for a relay's next pull, which is delivered every
+// message that awaits an acknowledgement again, in stream order, before any new one. It keeps the
+// consumer and has the server put those messages back by a short AckWait, since a create at an old
+// sequence, and a CONSUMER.RESET, make nats-server count the messages pending from there: the count
+// can read each later block of the stream while writes to the stream wait for its lock. It deletes
+// the consumer and creates it at the sequence after its ack floor where the consumer has delivered
+// past the stream's end, and where a message awaits an acknowledgement while a pull request waits,
+// which would take what is put back, or while the filter changes.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.restartAtFloor(ctx, sessionID, subjects, false)
 }
 
+// RestartAtFloorDroppingRequests is RestartAtFloor for a relay whose own pull ended: it also creates
+// the consumer again where only a pull request waits on it.
 func (s *SessionConsumers) RestartAtFloorDroppingRequests(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.restartAtFloor(ctx, sessionID, subjects, true)
 }
 
-func mayKeepAtFloor(info *jetstream.ConsumerInfo, dropRequests bool) bool {
-	return info.NumAckPending == 0 && (!dropRequests || info.NumWaiting == 0)
+func (s *SessionConsumers) mayKeepAtFloor(info *jetstream.ConsumerInfo, filters []string, dropRequests bool) bool {
+	if info.NumAckPending == 0 {
+		return !dropRequests || info.NumWaiting == 0
+	}
+	next, _ := s.updated(info.Config, filters)
+	return info.NumWaiting == 0 && next.FilterSubject == info.Config.FilterSubject && slices.Equal(next.FilterSubjects, info.Config.FilterSubjects)
+}
+
+const (
+	requeueAckWait = 100 * time.Millisecond
+	requeueWait    = 250 * time.Millisecond
+)
+
+func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, config jetstream.ConsumerConfig) error {
+	short := config
+	short.AckWait = requeueAckWait
+	if _, err := s.upsert(ctx, name, short, "update"); err != nil {
+		return err
+	}
+	if err := clock.Real().Sleep(ctx, requeueWait); err != nil {
+		return namedOn(ctx, s.client.Connection(), err)
+	}
+	_, err := s.upsert(ctx, name, config, "update")
+	return err
 }
 
 func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
@@ -453,7 +486,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	stream := s.joinStreamRead()
 	info, err := s.info(ctx, name)
 	var judged *judgedEnd
-	if err == nil && mayKeepAtFloor(info, dropRequests) {
+	if err == nil && s.mayKeepAtFloor(info, filters, dropRequests) {
 		start, kept, past, keepErr := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
 		if keepErr != nil || kept {
 			return start, keepErr
@@ -508,18 +541,27 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		return SessionConsumerStart{}, false, nil, err
 	}
 	startSeq := ackFloor(info) + 1
-	state, past, err := s.pastStreamEnd(ctx, sessionID, state, startSeq)
+	state, past, err := s.pastStreamEnd(ctx, sessionID, state, max(startSeq, info.Delivered.Stream+1))
 	if err != nil {
 		return SessionConsumerStart{}, false, nil, err
 	}
 	if past {
+		if startSeq <= state.lastSeq+1 {
+			return SessionConsumerStart{}, false, nil, nil
+		}
 		return SessionConsumerStart{}, false, &judgedEnd{seq: startSeq, read: state}, nil
 	}
 	if _, err := s.update(ctx, sessionID, name, info, filters); err != nil {
 		return SessionConsumerStart{}, false, nil, err
 	}
+	if info.NumAckPending > 0 {
+		config, _ := s.updated(info.Config, filters)
+		if err := s.requeueUnacked(ctx, name, config); err != nil {
+			return SessionConsumerStart{}, false, nil, err
+		}
+	}
 	s.setPendingStart(name, 0)
-	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq}.withPrior(info), true, nil, nil
+	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq, Requeued: info.NumAckPending > 0}.withPrior(info), true, nil, nil
 }
 
 type judgedEnd struct {

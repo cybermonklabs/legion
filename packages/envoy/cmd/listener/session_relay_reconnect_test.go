@@ -285,3 +285,64 @@ func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing
 		})
 	}
 }
+
+func TestRelayRestartsKeepTheConsumerOfASessionWithAnUnconfirmedMessage(t *testing.T) {
+	t.Parallel()
+	srv, url := testnats.Start(t)
+	client := relayRigClient(t, url)
+	var consumersClient *bus.Client
+	dial := []bus.ConnectOption{bus.WithStartCheck(func(c *bus.Client) error {
+		consumersClient = c
+		return nil
+	})}
+	rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, client, url, url, nil, dial), url, relayPauseFirst, relayPauseMax, nil)
+	rig.relays.setOwned(true)
+	sessionID := "ses_relay_unconfirmed_" + id.New()
+	standIn := startSessionStandIn(t, url, sessionID, answerReceived)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-0"))
+	held, heldSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	last := standIn.receive(t, 1)
+	requireFrames(t, last, held)
+	readConsumer := func() *jetstream.ConsumerInfo {
+		t.Helper()
+		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", sessionID, err)
+		}
+		return info
+	}
+	created := readConsumer().Created
+	for round := range 3 {
+		for _, restart := range []struct {
+			cause string
+			begin func()
+		}{
+			{"the session registered a new epoch", func() {
+				rig.subscribe(t, consumerRegistration(sessionID, fmt.Sprintf("epoch-%d", round+1)))
+			}},
+			{"the server closed the listener's connection", func() {
+				cid, err := consumersClient.Connection().GetClientID()
+				if err != nil {
+					t.Fatalf("read the client id of the session-consumer connection: %v", err)
+				}
+				srv.CloseConnection(t, cid)
+			}},
+		} {
+			testwait.Until(t, "a pull request of the relay to wait at the server", func() (string, bool) {
+				info := readConsumer()
+				return fmt.Sprintf("NumWaiting %d, NumAckPending %d", info.NumWaiting, info.NumAckPending), info.NumWaiting > 0 && info.NumAckPending == 1
+			})
+			restart.begin()
+			last = standIn.receive(t, 1)
+			requireFrames(t, last, held)
+			if delivered := last[0].msg.Header.Get(bus.RelayHeaderDelivered); delivered != "1" {
+				t.Fatalf("round %d, after %s: the unconfirmed message came with %s %q, want 1", round, restart.cause, bus.RelayHeaderDelivered, delivered)
+			}
+			if now := readConsumer().Created; !now.Equal(created) {
+				t.Fatalf("round %d, after %s: the consumer created at %s was created again at %s", round, restart.cause, created, now)
+			}
+		}
+	}
+	standIn.reply(last[0], bus.RelayReplyDone)
+	awaitAcked(t, rig.consumers, sessionID, heldSeq)
+}
