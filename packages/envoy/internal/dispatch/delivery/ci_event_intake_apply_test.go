@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -19,14 +21,18 @@ import (
 )
 
 func writingRegistry(calls *recordingCI, answer func(context.Context, pgx.Tx, cievents.Message) error) *cievents.Registry {
-	return cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_write", calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+	return cievents.NewRegistry(writingHandler(calls, answer))
+}
+
+func writingHandler(calls *recordingCI, answer func(context.Context, pgx.Tx, cievents.Message) error) cievents.Handler {
+	return ciHandler(ciTestKind, "ci_rig_write", calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 		if answer != nil {
 			if err := answer(ctx, tx, msg); err != nil {
 				return err
 			}
 		}
 		return writeRow(ctx, tx, msg)
-	}))
+	})
 }
 
 func TestTheIntakeAcknowledgesOnlyAfterTheCommit(t *testing.T) {
@@ -210,41 +216,162 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyErrorButALockConf
 
 // A message whose apply Postgres ends with a lock conflict (a deadlock 40P01, a serialization
 // failure 40001, a lock not available 55P03, or a statement timeout 57014) on each of its first six
-// deliveries, in a batch and then alone from its fifth (ciRepeatedDeliveries), is handed back each
-// time, never parked or acknowledged, and is applied once on a delivery after. Mutant: ApplyAlone
-// parks a lock conflict (the message is parked poison on its fifth delivery; fails).
+// deliveries, in a batch on its first four and alone on its fifth and sixth (ciRepeatedDeliveries),
+// is handed back each time: while its first successful apply waits before its commit, the broker
+// still holds it unacknowledged and no parked row names it. It is then applied once, and every other
+// message once. Mutants: a message applied alone is parked for every error of its apply (parked
+// poison on its fifth delivery; fails); a message applied alone parks a lock conflict no_handler for
+// the replayer to apply (the broker no longer holds it at that apply; fails); every delivery is
+// applied in a batch (deliveries five and six fail in a batch; fails); a failed batch acknowledges
+// its first message (that message stores no row; fails).
 func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies(t *testing.T) {
 	t.Parallel()
 	const conflicts = ciRepeatedDeliveries + 1
 	for _, code := range []string{"40P01", "40001", "55P03", "57014"} {
 		t.Run(code, func(t *testing.T) {
 			t.Parallel()
-			var tries atomic.Int32
+			var mu sync.Mutex
+			var batchTx int64
+			var paths []string
+			applying, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			releaseApply := func() { releaseOnce.Do(func() { close(release) }) }
+			t.Cleanup(releaseApply)
 			calls := &recordingCI{}
-			r := newCIRig(t, writingRegistry(calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
-				if msg.ID != "delivery-7" || tries.Add(1) > conflicts {
+			handler := writingHandler(calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+				if msg.ID != "delivery-7" {
+					return nil
+				}
+				var txid int64
+				if err := tx.QueryRow(ctx, `select txid_current()`).Scan(&txid); err != nil {
+					return err
+				}
+				mu.Lock()
+				path := "alone"
+				if txid == batchTx {
+					path = "batch"
+				}
+				paths = append(paths, path)
+				try := len(paths)
+				mu.Unlock()
+				if try == conflicts+1 {
+					close(applying)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				if try > conflicts {
 					return nil
 				}
 				_, err := tx.Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'the injected %s' using errcode = '%s'; end $$`, code, code))
 				return err
-			}), ciRigOptions{})
+			})
+			handler.Lock = func(ctx context.Context, tx pgx.Tx, msgs []cievents.Message) error {
+				for _, msg := range msgs {
+					if msg.ID != "delivery-7" {
+						continue
+					}
+					var txid int64
+					if err := tx.QueryRow(ctx, `select txid_current()`).Scan(&txid); err != nil {
+						return err
+					}
+					mu.Lock()
+					batchTx = txid
+					mu.Unlock()
+				}
+				return nil
+			}
+			r := newCIRig(t, cievents.NewRegistry(handler), ciRigOptions{})
 			r.rowsTable()
+			naks := make(chan *natsgo.Msg, 1024)
+			sub, err := r.admin.ChanSubscribe("$JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED."+bus.Stream+"."+ciRigDurable, naks)
+			if err != nil {
+				t.Fatalf("subscribe to the durable's hand-back advisories: %v", err)
+			}
+			t.Cleanup(func() { _ = sub.Unsubscribe() })
+			if err := r.admin.Flush(); err != nil {
+				t.Fatalf("flush the advisory subscription: %v", err)
+			}
 			last := r.publishDeliveries(ciTestKind, 10)
 			r.start()
+			select {
+			case <-applying:
+			case <-testwait.Context(t).Done():
+				t.Fatalf("the message SQLSTATE %s ended %d times never reached an apply after them", code, conflicts)
+			}
+			if _, err := r.js.GetMsg(bus.Stream, 7); err != nil {
+				t.Errorf("while its first successful apply waits before its commit, the broker holds no message 7 (%v), want it unacknowledged", err)
+			}
+			if info := r.consumer(); info.AckFloor.Stream >= 7 {
+				t.Errorf("while its first successful apply waits before its commit, the durable's ack floor is %d, want below 7", info.AckFloor.Stream)
+			}
+			if parked, ok := r.parked(r.streamEpoch(), 7); ok {
+				t.Errorf("while its first successful apply waits before its commit, message 7 is parked as %+v, want no parked row", parked)
+			}
+			var deliveries []uint64
+			testwait.Until(t, "the durable's hand-backs of message 7", func() ([]uint64, bool) {
+				for {
+					select {
+					case msg := <-naks:
+						var nak struct {
+							StreamSeq  uint64 `json:"stream_seq"`
+							Deliveries uint64 `json:"deliveries"`
+						}
+						if err := json.Unmarshal(msg.Data, &nak); err != nil {
+							t.Fatalf("decode a hand-back advisory: %v", err)
+						}
+						if nak.StreamSeq == 7 {
+							deliveries = append(deliveries, nak.Deliveries)
+						}
+					default:
+						return deliveries, len(deliveries) >= conflicts
+					}
+				}
+			})
+			mu.Lock()
+			failed := append([]string(nil), paths[:conflicts]...)
+			mu.Unlock()
+			for i, path := range failed {
+				delivery := uint64(i + 1)
+				if i >= len(deliveries) || deliveries[i] != delivery {
+					t.Errorf("the broker handed back message 7 at deliveries %v, want 1 through %d, one per failed apply", deliveries, conflicts)
+					break
+				}
+				want := "batch"
+				if delivery >= ciRepeatedDeliveries {
+					want = "alone"
+				}
+				if path != want {
+					t.Errorf("delivery %d of message 7 failed applied %s, want %s: %v", delivery, path, want, failed)
+				}
+			}
+			if len(deliveries) != conflicts {
+				t.Errorf("the broker handed back message 7 at deliveries %v, want %d hand-backs", deliveries, conflicts)
+			}
+			releaseApply()
 			r.awaitAckFloor(last)
 			if parked, ok := r.parked(r.streamEpoch(), 7); ok {
 				t.Errorf("the message SQLSTATE %s ended %d times is parked as %+v, want it handed back until it applied", code, conflicts, parked)
 			}
-			stored := 0
-			for _, row := range r.rows() {
-				if row.delivery == "delivery-7" {
-					stored++
+			rows := r.rows()
+			stored := map[string]int{}
+			for _, row := range rows {
+				stored[row.delivery]++
+			}
+			for i := range int(last) {
+				if id := fmt.Sprintf("delivery-%d", i+1); stored[id] != 1 {
+					t.Errorf("%s stored %d rows, want 1: %v", id, stored[id], stored)
 				}
 			}
-			if stored != 1 {
-				t.Errorf("the message SQLSTATE %s ended %d times stored %d rows, want 1", code, conflicts, stored)
+			if len(rows) != int(last) {
+				t.Errorf("%d rows stored, want one per published message, %d", len(rows), last)
 			}
-			if got := tries.Load(); got <= conflicts {
+			mu.Lock()
+			got := len(paths)
+			mu.Unlock()
+			if got <= conflicts {
 				t.Errorf("the handler saw the message %d times, want more than its %d failed applies", got, conflicts)
 			}
 		})
