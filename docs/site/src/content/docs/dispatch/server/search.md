@@ -5,7 +5,7 @@ title: Search
 
 Remove ask blocks before `search_text` breaks underscore runs: removing them afterward can join runs that PostgreSQL rescans from each letter.
 Outside quoted phrases, PostgreSQL reads `or` between two terms as an operator in any letter case; Dispatch reserves that reading for uppercase `OR` so that a prose question does not become an operator query.
-A bare word with a colon inside it, unless it directly follows a closing quote, is quoted before `websearch_to_tsquery` reads it so that the colon does not split it, and a word that starts with `--` so that its dashes do not become an operator.
+A bare word with a colon inside it is quoted before `websearch_to_tsquery` reads it so that the colon does not split it, and a word that starts with `--` so that its dashes do not become an operator, unless the word directly follows a closing quote.
 PostgreSQL's query parser holds at most 32 pending operators, so a query with more than about 30 dashes outside a phrase before one word, standing apart from it, is refused.
 A condition that no text meets can leave an operator query with no match, although pasted bullets and flags often write one by accident, so a search of the present that finds nothing visible retries its ranking words, where it has any, without the conditions.
 Do not rely on broadening to search a single-dash flag: the retry ranks by the excluded word only where the query also writes its stem without the dash.
@@ -30,7 +30,7 @@ A row that the reader may not read never counts toward a kind's cut-off (`Search
 It does count toward `searchBM25ConditionCandidateLimit`, which bounds the cost of the read.
 On production, with that limit nine searches of 5,217 to 77,737 candidates read 0.15 to 7.26 s faster than by the ordered scans, and two whose words about 200,000 rows held 0.23 and 0.24 s slower.
 In a search that names a project, each kind's scan tests a row's own project label before it looks up the row's owner, so a row of another project usually costs one comparison.
-The capped count does so too: eight counts took 5.18 to 7.50 s without that and 1.56 to 2.36 s with it.
+The capped count does so too: eight counts at 4 MB took 5.18 to 7.50 s without that and 1.56 to 2.36 s with it.
 
 PostgreSQL holds at most 1,048,575 bytes of lexemes and positions in one vector.
 Text with distinct words can reach that bound before it reaches the document-size limit.
@@ -72,7 +72,7 @@ PostgreSQL 18 estimates 64 bytes per heap page for an exact bitmap, so 16 MB cov
 The materialized candidate CTE can spill under `work_mem`, and each kind reads those candidates again.
 Keep the kind's ctid lookup written as `(s.kind = 'X') is true` so a btree on kind does not turn it into another kind-wide scan.
 `search_condition_words` needs its own settings because the surrounding BM25 read disables bitmap scans, the access path PostgreSQL uses for GIN.
-PostgreSQL does not inline a function with a `SET` clause.
+PostgreSQL does not inline a function with a `SET` clause, and restores the settings when the function returns.
 The BM25 expression indexes on `text || ''` and `name || ''` keep ordered scans of bare `text` and `name` from choosing the all-kind indexes.
 The Boolean name scan avoids walking many partial name matches to find the few names that contain every ranking word.
 Its operand bound is `searchBM25BooleanOperands`, which reflects pg_textsearch 1.5.1's Boolean-scan limit.
@@ -82,6 +82,7 @@ The literal query and scan settings also avoid pg_textsearch plans that return n
 Boolean scans require `default_text_search_config = english`, because the left side of `@@` is parsed with that setting.
 Every server that loads pg_textsearch below 1.6.0 must set `pg_textsearch.compress_segments` off, as the `gcp:Dispatch` component does on the instance that it creates.
 Version 1.5.1 can read beyond the end of a compressed posting segment and fail searches and vacuum with `XX000 Invalid logical page` ([the upstream defect](https://github.com/timescale/pg_textsearch/issues/584)).
+Turning the setting off does not mend an index that already holds compressed segments: `REINDEX` it with the setting off, or move to 1.6.0, which reads them.
 Cloud SQL's extension list gives no version of pg_textsearch, so read the one that a database holds with `SELECT extversion FROM pg_extension WHERE extname = 'pg_textsearch'`; before the boot creates the extension, read `default_version` from `pg_available_extensions`.
 Dispatch's tests of BM25 run against 1.5.1.
 Do not stem operator-query lexemes twice: the English stemmer can turn `univers` into `univ`.
@@ -130,7 +131,7 @@ With different ceilings, the shared bucket refills no faster than the larger cei
 The keyword-history fill runs under a renewable duty hold, so that one process fills at a time.
 After a batch that read events and succeeded, it rests as long as the batch ran, to keep to at most half of one backend's time.
 The fill rereads a held event horizon because a transaction that rolls back sends no notification.
-A missed hold-release notification costs the standby the wait until its next try; a dead holder is replaced only when its hold expires.
+A missed hold-release notification costs a process that waits for the fill's hold the time until its next try; a holder that died is replaced only when its hold expires.
 The keyword-history fill's lease-pool reservations keep a batch from waiting behind requests and its hold renewal from waiting behind a batch.
 
 Coverage fold and recount take one transaction-scoped lock so a fold cannot add deltas to a base the recount is replacing.
@@ -152,7 +153,7 @@ Without a status, author or `updated_since` filter, and with words to rank by, i
 The scoped count and the condition-word function set `work_mem` to 16 MB because a lossy bitmap must recheck query words on heap rows: 0.72 s at 4 MB against 86 ms at 16 MB to count 50,001 rows, and 1.56 to 2.36 s against 0.17 to 0.31 s for eight scoped counts.
 The measured scoped counts do not improve at 32 or 64 MB over 16 MB; 8 MB is unmeasured.
 Measurements of the meaning statements of 16 searches that name a project, at 4 and 16 MB, return the same pages, in the same order and time, so they do not justify raising the meaning statements' budget.
-Measure an all-project count that is filtered, or whose reader sees few projects, before extending that higher budget to it.
+Measure an all-project count that is filtered, or whose reader sees few projects, before extending the 16 MB to it.
 An unfiltered count for a reader of most projects reaches its cap early when its words are common and no condition narrows it, so it needs no higher budget.
 The count runs after the BM25 read ends, so that one read transaction holds one of the two large bitmaps at a time.
 A bitmap can take more memory than PostgreSQL's estimate, because its page table doubles as it grows: at most about 36 MiB where the estimate meets 16 MB.
@@ -232,7 +233,7 @@ Forced creates and unforced creates share one near-copy read so the recorded ove
 Keep a nudge out of `title_matches`: released clients describe that member as a near copy the filer forced past.
 A forced create whose check does not answer records `forced` with an empty `past` on its `issue.created` event, which is how the weekly audit tells it from an override.
 A create that goes in because its refusal could not be recorded writes its row under the refusal's id, because that refusal's row can have committed unseen.
-Changes to the words that `pickRelatedTerms` picks for the near-copy check, or to the scoring statement, require recalibrating `duplicateRefuseScore` and `duplicateNudgeScore`: both came from a replay of the history that `packages/envoy/scripts/near-copy-replay.sh` exports, and no test repeats it.
+Changes to the words that `pickRelatedTerms` picks for the near-copy check, to their weights, or to the scoring statement, require recalibrating `duplicateRefuseScore` and `duplicateNudgeScore`: both came from a replay of the history that `packages/envoy/scripts/near-copy-replay.sh` exports, and no test repeats it.
 The lexemes of the project's own issue keys are left out of the scored terms so a spec is not refused for citing an issue it ruled out.
 
 ### The related-item check

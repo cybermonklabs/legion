@@ -754,7 +754,7 @@ mentioned session, or, for a mention Dispatch publishes for a role no live sessi
 role: such a copy waits behind an earlier event the outbox still owes the issue's topics, any
 session, or the role itself, and, where the listener keeps the copy, the first session that holds
 the role live takes the role's kept copies in the order they were kept. When NATS is configured, `envoy_dispatch_outbox_fallback_copies_held` counts the copies
-the outbox holds for a mention whose send did not settle, and
+the outbox holds for a mention whose send did not settle and is not being sent again (0 a minute after NATS is lost, though copies still wait), and
 `envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` is how long the oldest has waited.
 These gauges carry no label: an issue key is private,
 and anyone who reaches the port reads this endpoint. A copy that one process sees wait a minute logs one WARN
@@ -765,9 +765,7 @@ Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
 replaced a document without naming the version they replace, which Dispatch takes unchecked until
 every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
-files and pictures. The document counter starts at zero with the process, so a window that includes
-a restart counts its first replacement; the file counter has no series before its first count.
-`envoy_dispatch_result_roles_named_total` counts the result writes whose body
+files and pictures. `envoy_dispatch_result_roles_named_total` counts the result writes whose body
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
 stored; the loss changes no search's answer. The first two log the artifact and the document or
@@ -986,7 +984,7 @@ Each server connected to NATS publishes its GitHub API use on Envoy's notificati
 whole minute: one `github_rate` message for each scope of its set, also in a minute with no call.
 The set is each live installation the rate reading last listed (none until its first list; a list
 GitHub refuses keeps the installations listed before it), any that a repository-scoped mint or a
-broker write grant used within 7 days, the App (its numeric id, `DISPATCH_APP_ID`;
+broker write grant of this process used within 7 days, the App (its numeric id, `DISPATCH_APP_ID`;
 a server without it publishes no App message), the merge-group cancel's App
 where the cancel runs, and the server's none scope, which holds the calls under no installation and
 no App. The last message of an installation that leaves the set carries `leaving` true. The
@@ -1164,16 +1162,14 @@ A PostgreSQL instance permits as many Dispatch processes at this ceiling as `Con
 What a reader sees while two servers are serving:
 
 - Every document edit that either server accepts is appended
-  under that document's lock, and edits made at the same time merge rather than overwrite.
+  under that document's lock, and edits made at the same time merge rather than overwrite, but an upload that
+  names no version replaces the text.
 - Notifications are published by one server at a time, so a second server does not reorder an
   issue's notifications. When the publishing server stops, is killed or loses its connection to
   NATS, the other takes over within ten seconds; the health check's `outbox_publisher` says which
-  server publishes. A publishing server whose NATS goes silent without the connection dropping,
-  while it has nothing to send, is found out by its next send, which waits five seconds for NATS
-  to answer and then two for a probe of the connection, or by its next read of the expiry notices
-  the listeners send over NATS, which it makes every 30 seconds while nothing else wakes it,
-  probing the connection once a read has waited two seconds. The other server then takes over
-  within ten seconds of whichever comes first, not of the moment NATS went silent.
+  server publishes. A publishing server whose NATS goes silent without the connection dropping
+  drops the connection itself, once its pings go unanswered for a few seconds. The other server
+  takes over within ten seconds of that, not of the moment NATS went silent.
 - Two people on one document see each other's typing, cursors and presence, whichever server each
   one is on. Each server tells the others through Postgres, so this works while the message bus
   is down. A read never returns text older than what is stored. An agent's edit sees what a
@@ -1199,8 +1195,7 @@ What a reader sees while two servers are serving:
   again, so one wait can last 45 seconds. Until it reconnects, the editors open on that server do
   not receive the other servers' edits and cursors. They catch up when the connection is back. In
   that time a read through the API still returns the stored text. Nothing anyone writes is lost
-  unless the check of each edit against the stored document and its issue, under the document's lock,
-  refuses it, as for a document whose issue closed more than 2 seconds before (above) or whose
+  unless Dispatch refuses it, as for a document whose issue closed more than 2 seconds before (above) or whose
   project the writer can no longer reach.
 
 - A page of either version keeps loading.
@@ -1407,7 +1402,7 @@ files and configuration that its servers will use:
 
 1. Run `envoy-dispatch config check` to check the configuration without contacting the database
    or other services. It names each unknown or removed `DISPATCH_` setting, an unknown `_FILE`
-   form among them, and the configuration errors it can find, by the setting's name and never its value. It passes a retired setting, which the server's start warns of, and a merge bot in stage, land or drain mode that has no broker settings, with which the server exits at its start. As
+   form among them, and the configuration errors it can find, by the setting's name and never its value (`XDG_CONFIG_HOME` for an `envoy.json`, and `DISPATCH_APP_CLIENT_ID` for an `app.json`, that it cannot use). It passes a retired setting, which the server's start warns of, and a merge bot in stage, land or drain mode that has no broker settings, with which the server exits at its start. As
    the server does at startup, it reads a removed setting set to an empty value as unset.
 2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration
    again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
@@ -1446,7 +1441,7 @@ Concurrent migration runners take turns so a migration applies once.
 A transactional migration's lock wait has a bound, the [default migration lock timeout](/legion/dispatch/reference/limits/) or its own `lock_timeout`.
 A shorter bound applies to the lock that Dispatch takes first, before the migration's statements, on a table that an autovacuum could hold; a migration's own `SET LOCAL lock_timeout` does not change it.
 That first lock, SHARE UPDATE EXCLUSIVE, keeps routine autovacuum off the table while the migration waits for its stronger lock, and holds up no plain read or write.
-Where the first lock's bound (`pgmigrate.FirstLockTimeout`) exceeds `deadlock_timeout`, PostgreSQL cancels a routine autovacuum that holds the table, but not one that prevents wraparound, so the first lock can time out behind that one.
+The first lock can time out behind an autovacuum that PostgreSQL does not cancel for it, such as one that prevents wraparound.
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish, or end it, and try again.
 A holder that is a prepared transaction goes unnamed, because `pg_stat_activity` lists none.
 The runner cancels a statement whose wait holds up readers past its bounds.
@@ -1518,7 +1513,7 @@ is. Dispatch judges every recorded migration again before each one it applies, s
 finds such a row only then, because another server recorded it meanwhile, stops before that
 migration and keeps the ones it applied. A refused database that ran another branch's or an earlier
 commit's migration, or an edit of one, such as a test or preview database, is reset: drop it,
-create it empty, and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
+create it empty, install the `vector` extension where the server's login may not, and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
 or a start with the step off. This includes a
 fresh preview or development database that a newer build created, where that build recorded as
 applied a text that the older build's file neither is nor names: the older build refuses it, and you
@@ -1605,6 +1600,8 @@ written that way is split across releases that can. At one replica, the default 
 `gcp:Dispatch`, the Deployment stops the old pod before the new one starts
 (`strategy: Recreate`). The stop-the-world migrations `0113`, `0117` and `20261111210103` break
 the rule, and each is crossed only with every server of the earlier version stopped.
+On `gcp:Dispatch` with `migrateStep` on, one replica is not enough for that: the migrate Job runs
+while the old pod serves, so scale the Deployment to zero first.
 
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
@@ -1612,7 +1609,7 @@ allows, and otherwise fix the new version forward. Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to
 32 links below its root in its API alone, and an issue an older server puts deeper fails to load
-until you clear the parent of an ancestor that still loads. That release was deployed with the
+until you clear the parent of an ancestor that still loads and is at most 32 links above it. That release was deployed with the
 running server stopped first, and no server older than it has run against the database since.
 
 The release that moves live updates onto one WebSocket per tab and adds keyed writes (INFRA-258)

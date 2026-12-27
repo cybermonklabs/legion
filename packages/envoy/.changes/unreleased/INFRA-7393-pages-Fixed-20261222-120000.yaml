@@ -12,6 +12,11 @@ body: |-
   `-- replaces:` line, and no migration statement changes.
   The running-dispatch, merge-bot, envoy, deployment and load-test guides are corrected where they
   were false.
+  The store's README gives the order in which a column is added, renamed or narrowed over releases,
+  so that a build still serving can read and write it.
+  A migration's refusal no longer says that a `-- replaces:` line accepts the database as it is: a
+  start can still refuse one.
+  The HTTP API reference says that `GET /api/v2/me/inbox` answers `as_of`.
   The usage of `natstail` says that `NATS_URLS` overrides `envoy.natsUrls`, which service token or
   Google identity token it connects with, and which of those variables conflict.
   Dispatch's `ENVOY_NATS_REPLICAS` setting is described as the webhook redelivery bucket's replica

@@ -81,7 +81,11 @@ jsonPayload.msg="github_rate_reading" AND jsonPayload.program="dispatch" AND jso
 ```
 
 Take the largest `jsonPayload.core_used` among the lines whose `jsonPayload.core_reset` falls between the window's start and 60 minutes after its end, on any of those days; without `--hours`, the largest of all of them.
-Count the `core_used` of `github_rate_conflict` lines too.
+Count the `core_used` of the lines of this second query too, by the same rule:
+
+```
+jsonPayload.msg="github_rate_conflict" AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.counter="core"
+```
 
 At its start the command reads each installation's limit, the `X-RateLimit-Limit` of `GET /rate_limit`, and computes the installation's allowance: 40 % of the limit less the reading.
 It refuses an installation whose allowance is zero or less, naming the reading and the limit, and reads the others.

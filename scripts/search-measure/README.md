@@ -635,6 +635,7 @@ python3 scripts/search-measure/copy_run.py keyword-agreement \
 ```
 
 The command compares the two top-10 item sets for each query, without regard to rank.
+It needs a copy whose `search_items` is filled, which an export's restore leaves empty.
 It excludes hits for rows the restore deleted or items Dispatch says were created or changed after the cutoff.
 The cutoff is the earlier of the export night at 02:00 UTC and the production run's start.
 It reports removed hits, queries without two successful answers, and items for which it could not read a time.

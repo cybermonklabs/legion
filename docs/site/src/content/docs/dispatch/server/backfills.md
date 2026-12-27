@@ -15,6 +15,7 @@ A block's parent comes from the document's rendered nesting, which its stored ma
 The backfill therefore leaves placement to block-index reconciliation.
 A block can differ in `census --store` until reconciliation drains its document's mark; this alone does not mean the backfill failed.
 A kind reads `complete=true` once every row that it counts names its node, so a row whose party the store refuses keeps it `false`; the block and block-reference rows of a document retired before the run reads them stay unnamed, outside `remaining=` and `skipped=`.
+The run also marks a document that is not retired and whose `store_version` is below its `version`, because an earlier build deletes the rows of dropped blocks, states nothing and leaves no row to read.
 Store debt uses `store_owed_at` rather than a null `version`, so a build that knows only `version` cannot consume that debt without writing the store.
 
 Use the backfill to repair a disagreement between a marked projection row and the store only where the census prints it as the cure: it leaves other marked rows alone, so the census must expose that drift.
@@ -46,7 +47,7 @@ The answered-ask restore excludes the answerer's credit from the version that st
 Run `envoy-dispatch restore-answered-asks --project <KEY> [--dry-run]` for the decisions step's first two phases, which cover every project (a dry run is refused while the first owes rows, and skips the second), and the restore alone, or `envoy-dispatch convert-decisions --project <KEY> [--dry-run]` for restoration and conversion.
 Run either from the image that the servers run, once no process of another build is live, and a dry run only once every migration is applied: beside another build the command exits 1 after its first two phases and restores nothing.
 Give either the server's `DISPATCH_SERVER_URL`, `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS`, or the versions that it writes lose each reference written as a dashboard URL.
-On each issue's line, `declined` counts only the asks that this run declined because a person removed them, so 0 does not show that none was left out, and `removed` the sections deleted because they cite such an ask.
+On each issue's line, `declined` counts only the asks that this run declined because a person removed them, so 0 does not show that none was left out, and `removed` the sections deleted because they cite an ask that a person removed.
 Exit 1 can mean an issue is waiting for its block index, not that its committed work was lost.
 A dry run must disable the document service's compaction queue, since compaction commits in a separate transaction that the dry run cannot roll back.
 The restore joins a rowless ask copy to the spec's existing block rather than inserting it again, because settlement would otherwise open a second ask.

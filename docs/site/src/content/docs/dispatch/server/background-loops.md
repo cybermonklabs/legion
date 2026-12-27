@@ -43,10 +43,10 @@ At its start, a process moves the rows that wait in the outbox of the delivery c
 ## Embeddings and search
 
 With an embedder configured, Dispatch repairs the coverage of issues itself after a process registers.
-A window row lost from a document, comment, message or ask comes back only once its owner is marked owed, as `rebuild-refs` marks comments, messages and asks.
+A window row lost from a document, comment, message or ask comes back only once its owner is marked owed, as `rebuild-refs` marks comments, messages and asks at once, and documents as they are indexed again.
 A row with text to embed that died under the configured embedder needs a new text, or `dead = false` and `confirmed_failures = 0` set by hand.
 During a roll to another embedder, the vectors of the earlier one remain until no live process carries it.
-Nothing wakes the coverage loop when that process stops, so the loop looks for such vectors again about every `identityRecheckInterval`.
+Nothing wakes the coverage loop when the last such process stops, so the loop looks for such vectors again about every `identityRecheckInterval`.
 The coverage counts are recounted on a timer as well as folded, because a write that the triggers missed leaves no delta row to fold.
 
 With `DISPATCH_SEARCH_FILL=off`, the boot reads whether the keyword table and its cursor table each hold a row.
@@ -62,7 +62,7 @@ The ERROR line `a keyword version names a spec vector that changed` names the fi
 
 ## Documents
 
-The backoff of the excerpt reconciliation is per document, so that documents that keep failing neither keep the loop busy nor hold back the documents that sort after them.
+In the excerpt reconciliation, a document whose read fails waits until a backoff of its own ends or it gets a new version, so that documents that keep failing neither keep the loop busy nor hold back the documents that sort after them.
 A document that cannot be loaded, or that is outside the schema, does not wait: it counts as holding no blocks, so its version is recorded with no excerpt.
 While two builds serve, a newer build can store an element that an older build cannot read, so the older build leaves that document's mentions owed for a build that reads it.
 For a read with stored document state, the reconciliation compares the text that it read with the stored text of the version that it lists, because an older read, such as one of an empty document, would otherwise clear that version's excerpts.
@@ -119,13 +119,13 @@ The handlers of a workflow run and of a merged pull request can store what GitHu
 The same GitHub delivery can reach the intake more than once, so an effect that must happen once stores the delivery's id in its own transaction.
 The intake drops an event whose payload names another repository than its subject, because the listener publishes the events of a repository that its rename setting (`ENVOY_GITHUB_REPOSITORY_RENAMES`) names a second time under the former name.
 For a check's results, Dispatch takes from the event of a CI-results run only which run to read, and it reads every fact of them from GitHub, so a forged event cannot make it record a result that GitHub does not hold.
-The listener's CI record of a head expires, so the intake keeps the runs of a merged pull request's final head in Postgres, unless that record overflowed or is gone, or the write failed at each delivery that `headWriteMaxDeliveries` allows, which an ERROR line then says.
+The listener's CI record of a head expires, so the intake keeps the runs of a merged pull request's final head in Postgres, unless that record overflowed or is gone, or a settlement's write failed at each delivery that `headWriteMaxDeliveries` allows, which an ERROR line then says.
 
 The intake hands an event back to NATS when its write failed and no other loop is sure to make that write, because acknowledging the event could lose it.
 It hands a pull request's event back, or saves it for the reconcile, for a database failure anywhere before the write of the head row, the attribution's own reads included, because an outage reaches those reads first and the row would be lost all the same.
 Some writes are exceptions, whose failure the intake only logs, such as a push's check for heads that a lost `closed` event left open, the record of a workflow run for the merge-group cancel, or `last_event_at`.
 The worker decides on GitHub's own answers, so a missing record of an older run costs at most the cancel of that run; a missing record of the new group's own run delays the cancel of every older run, and loses it where GitHub does not list that run within `askingBound`.
-`headWriteMaxDeliveries` limits most hand-backs, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
+After `headWriteMaxDeliveries` hand-backs the intake acknowledges most such events, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
 An event whose envelope it must keep for the reconcile, and cannot save, goes back for up to twice that many deliveries, unless PostgreSQL refuses its values (SQLSTATE class 22 or 23) or the repository is in the merge window and that window's write failed too.
 It hands back, without a limit on the deliveries, a GitHub authority event whose change it could not store, because acknowledging it would leave an outdated visibility decision in force.
 Each take-over first marks the check states of every issue with an open pull request, because an earlier holder can have acknowledged a settlement that it could not mark.

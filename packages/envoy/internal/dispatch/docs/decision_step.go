@@ -79,7 +79,7 @@ import (
 // write that can (decisionStepOwedMoved). The events of every other write, which a fleet appends
 // all the time, a version of any document but an issue's spec among them, leave the count
 // standing, since no write outside the step changes a stored document's slug or issue, or undoes
-// its retirement.
+// its retirement; a write past a retired document's marks is probed apart (retiredDecisionsOwed).
 //
 // The runner takes a session advisory lock of its own (decisionStepLock) for phases 1 and 2, so
 // two processes do not run them both at once. A booting process waits for it only while phase 1

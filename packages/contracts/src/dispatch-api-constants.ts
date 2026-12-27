@@ -174,7 +174,8 @@ export const MAX_ISSUE_ADVANCES = 20;
 export const MAX_ISSUE_LABELS = 20;
 
 /**
- * The longest label other than an imported `repo:` label, in UTF-16 units,
+ * The longest label, in UTF-16 units, other than an issue's own imported `repo:` label in `labels`
+ * (the `label` filter takes any `repo:` label up to a longer bound),
  * counted after the trim the issue routes apply; a blank or longer one is `400 LABELS_INPUT`.
  * Generated into Go as `contracts.IssueLabelMax`, which those routes enforce, and which the label
  * the dashboard gives an issue it files from a person's typed words (`DISPATCH_NEW_ISSUE_LABEL`) is
@@ -292,8 +293,8 @@ export const PRIORITY_ID_MAX = 200;
 export const PROJECT_NAME_MAX = 80;
 
 /**
- * The most bytes of a request's JSON body Dispatch reads, on every route but the test hooks
- * and those whose body has a limit of its own, such as an artifact upload. The server reads a
+ * The most bytes of a request's JSON body Dispatch reads, on every route but
+ * those whose body has a limit of its own, such as an artifact upload. The server reads a
  * body through a `MaxBytesReader` of this many bytes before it decodes it, and answers one past it
  * `413 REQUEST_TOO_LARGE`, whatever it holds; `GET /api/v1/limits` answers it as `request_bytes`.
  * Generated into Go as `contracts.JSONRequestMaxBytes`, which is the server's
@@ -405,7 +406,7 @@ export const SHELL_INPUT_CAPABILITY = "shell-input";
  * session may take either as its own turn. They differ in one thing: a sent message is with a
  * session that is running now, and a queued one waits in the consumer of a session the listener
  * knows and that is not running, which gets it when it runs again, within the
- * `DELIVERY_DUPLICATE_WINDOW_MS` the stream keeps it, or, sent to a role no live session holds, stays with
+ * `DELIVERY_DUPLICATE_WINDOW_MS` the stream keeps it, or, sent to a role nobody holds, stays with
  * the listener for the role's next holder, for a shorter time. `failed` is everything else. A queued
  * attempt is already stored, so a message's repeat in another mode would store a second copy.
  */
@@ -478,7 +479,8 @@ export const REFERENCE_TARGETS_MAX = 256;
  * broadcast with the first answer's `excluded`), so a recipient whose attempt a live sender holds
  * can still read `pending`, and a repeat after a lost answer is that replay, never
  * `409 IDEMPOTENCY_KEY_COMMITTED`. An upload's route (`POST` to `/artifacts` of a session, an issue
- * or a project) does the same where the first answer was lost, from the file it stored.
+ * or a project) does the same from the file it stored, where the first answer was lost, was too
+ * large to keep or was ended by a delete.
  * `POST /api/v1/issues/{key}/status-change` keeps a recovery
  * point too: a repeat of a finished call answers its `200` from what its steps stored, each issue
  * as its step's write answered it, and a repeat that takes the key of a call that stopped runs
@@ -813,7 +815,8 @@ export const AUTH_NO_IDENTITY = "NO_IDENTITY";
  * class and its caller-introspection routes. Every token that holds `read` is read-only: one
  * the secrets broker minted from a read entry or narrowed when its trade asked for `read`,
  * and a personal token minted with `read`.
- * Dispatch refuses the token on such a route, on `GET /ws/live` and on
+ * Dispatch refuses the token on such a route, on
+ * `GET /api/v2/agents/{session_id}/stream/history`, on `GET /ws/live` and on
  * `GET /ws/doc/{room}`, before the handler runs and before the idempotency key is read. The
  * refused request claims no key and writes only the record of the token's use: a broker token's
  * spent DPoP proof and, where the Dispatch process holds no memory of the tie, its session's tie

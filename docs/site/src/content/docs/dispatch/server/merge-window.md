@@ -3,7 +3,7 @@ title: Merge window
 ---
 ## Merge window
 
-Set `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` before any repository's rules require the approval check they name, but not before `DISPATCH_MERGE_WINDOW_REPOS` names a repository: Dispatch then refuses to start.
+Set `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` before any repository's rules require the approval check they name, but not before `DISPATCH_MERGE_WINDOW_REPOS` names a repository: Dispatch refuses to start with them set and no repository named.
 
 Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:
 
@@ -26,7 +26,7 @@ In the pass line's `requests` field, an empty `installation` means that the clie
 The Envoy App's manifest (`scripts/github-apps/envoy.json`) subscribes to no `repository_ruleset` event, so each repair pass must read the default branch's rules, or the window judges a newly required check by the old ones.
 
 GitHub's push time has whole seconds, so a force push, or a push that creates or deletes the branch, still invalidates the branch's saved file lists when it has the same time as the last recorded push: it can be a return to an earlier tip.
-A complete changed-file list can be read again from the age `windowFileMaxAge` on, even at an unchanged head and base branch name, because an ordinary base merge can change GitHub's list.
+A complete changed-file list can be read again once it is `windowFileMaxAge` old, even at an unchanged head and base branch name, because an ordinary base merge can change GitHub's list.
 Keep `windowFileReadTimeout` below `windowFileReadsLeast`, so the first listing ends at its own bound and leaves time for the next pull request.
 Keep `windowPushCommitsWhole` at or below GitHub's [push-payload commit limit](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push): a payload at that limit can omit the commit that changed CODEOWNERS.
 
@@ -47,7 +47,8 @@ No push was recorded meanwhile, so where the rules require a code owner's review
 select count(*)
 from pull_request_window_files f
 join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
-where lower(f.repo) = lower('<owner/name>') and f.read_at < '<time>';
+  and h.head_sha = f.head_sha and h.base_ref = f.base_ref
+where lower(f.repo) = lower('<owner/name>') and f.unread = '' and f.read_at < '<time>';
 ```
 
 When crossing from a Dispatch build that cannot record or check invalidations, deploy the listener first, then stop that build's intake and file reads before the new build migrates, while keeping the listener and delivery queue running.
@@ -105,7 +106,7 @@ It priced that selection alone at 4 points with two suites and two runs in each,
 
 ### GitHub readiness observations
 
-GitHub's review aggregate, effective rules and check rollup can lag a delivered change.
+GitHub's review aggregate, effective rules and check rollup can lag a delivered change, so after one the readiness reader can keep the affected facts unread although its reads succeed.
 To roll back the reader, redeploy the previous image and keep its tables and migration record.
 For a database rollback, stop every process of this build that serves the merge window before running the [readiness down migration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261223121654_window_github_readiness.down.sql).
 The file removes its migration record in the same transaction as the storage, so a later release can recreate it.
@@ -129,7 +130,7 @@ A queue cap alone does not make a pull request wait whose queue move waits for a
 GitHub answers the queue in pages, so a queue that moves between two of them can be read torn: an order that disagrees with GitHub's positions counts as unread.
 
 GitHub blocks a pull request that conflicts with the default branch until the conflict is resolved, whatever the window has not read about other pull requests.
-So a pull request that nothing holds, with a confirmed base conflict, every conflict question of its run answered and every fact of its own landing read, is published as that conflict, which does not fail the check, rather than as `Not judged`, unless the merge bot's facts are unread or a passing pull request shares its head.
+So a pull request that nothing holds, with a confirmed base conflict, every conflict question of its run answered and every fact of its own landing read, is published as that conflict, which does not fail the check, rather than as `Not judged`, unless the merge bot's facts are unread or the ready pull request of the highest rank at its head passes.
 Only the published verdict changes: the queue cap and the replay of unread facts still count the pull request as not judged.
 On a public repository, issue-link advice must not say that a pull request belongs to a private project's issue, because the check is public.
 
@@ -156,7 +157,7 @@ A failure that revokes a recorded pass is ordered before its repository's first 
 A failed post of that failure can leave the old success standing until a later pass.
 Among one installation's successes, merge-group acknowledgements post before ordinary pull-request heads: their entries are already in the queue, their check holds the queue, and it has no delivery rank.
 Queue-position ordering selects the first eligible slot among groups; it does not guarantee a post before destruction or timeout when the create and patch limits stay exhausted.
-The mint at the give-way bound is recorded before it is tried, so a refused mint counts.
+The mint at the give-way bound is recorded before it is tried, so a refused mint counts, and no replica tries another for the same gap before its retry time.
 A replica also remembers a failed check-token mint, so a pass that cannot write the stored retry time rarely asks GitHub sooner.
 
 GitHub holds a merge-group commit to its required checks for the ruleset's `check_response_timeout_minutes`, so a group still waiting for `merge-window` fails if Dispatch cannot post it before that timeout.
@@ -174,7 +175,7 @@ Run `envoy-dispatch merge-window-tail <owner/name>` once then, with the server's
 Dequeue the listed entries tail first with a Legion App that may dequeue; they wait outside the queue by rank.
 The plan counts every state but `QUEUED` as being built, `UNMERGEABLE` and a state it does not know included, the safe side.
 GitHub starts building entries while the removal runs, so before each dequeue read that entry again.
-Dequeue it only while it is still `QUEUED` and behind every entry that is not; otherwise stop, and run the command again once it prints a newer time.
+Dequeue it only while it is still `QUEUED` and behind every entry that is not; otherwise stop, and run the command again once a newer read of the queue is recorded.
 Exit status 1 with `lists nothing` gives the reason there is no plan: run it again once that reason is gone.
 It says `has no queue cap` also where the recorded rules do not require `merge-window`, or no complete read is recorded.
 

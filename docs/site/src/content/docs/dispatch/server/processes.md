@@ -13,7 +13,7 @@ Each refresh token that this release stores is sealed under a key derived from t
 Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across processes, because the sign-in exchange must use the callback URL with which sign-in began.
 
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
-Cross a stop-first migration only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
+Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
 Do not roll Dispatch back past `91be99d7ce57`; fix forward instead.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
@@ -36,7 +36,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   An owner's topic send must precede its later session sends, because a session following both subjects receives them in stream order.
   A stalled topic send therefore delays that owner's session copies too, and an owner with an unanswered send is left out of every other batch.
   Concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
-  Once every Dispatch process has been without NATS for 3 seconds, a message's create and a Retry answer `pending`; nothing is lost, and the intents go out once a process reconnects, within `model.IntentMaxRetryAge`, which must stay shorter than the stream's duplicate window.
+  Once every Dispatch process has been without NATS for 3 seconds, a Retry answers `pending`, as a message's create does from the start of the loss; nothing is lost, and the intents go out once a process reconnects, within `model.IntentMaxRetryAge`, which must stay shorter than the stream's duplicate window.
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
 
@@ -59,8 +59,8 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   If the open descendant of an issue that the repair could not reopen should be closed, or no longer belongs below that issue, close it or change its parent before retrying the repair.
 
 - Use `server_build_announcements` rather than a retained bus message to establish an announced build's event support, because the bus message can expire.
-  No step or plan record names the build that wrote it; a build's `announced_at`, and its last start in `text_tree_builds`, place its window.
-  That time does not identify every writer: a process with an expired heartbeat can still serve, and a build can write during a roll before the registry agrees on its announcement.
+  No step or plan record names the build that wrote it; a build's `announced_at`, and its latest start in `text_tree_builds`, which each restart moves, place its window.
+  Neither time identifies every writer: a process with an expired heartbeat can still serve, and a build can write during a roll before the registry agrees on its announcement.
   An announcement does not show that the roll finished, and a build that is never announced can have written too: look for it in `text_tree_builds`.
   With `DISPATCH_MIGRATE_STEP=on`, start the announcer only after readiness opens, because its agreeing pass can change `project_rank_orders`.
 
@@ -89,7 +89,7 @@ Relay a client's removal at the last clock recorded for that client, because a p
 
 Settlement resumption can share one lease because each settlement reads the current document under its lock, whichever process runs it.
 Persist each settlement try so the next lease holder keeps the same order instead of starting again with the first documents.
-A leased fill with an end takes its lease with no period, because its progress row says when the job is complete.
+A leased fill with an end takes its lease with no period, because its progress row says when the job is complete, except the display-tree fill, which runs hourly.
 A standby of a fill with an end retries so a dead holder does not leave the job unfinished until another boot.
 Keep display-tree fill concurrency within the work its pool can serve: the next batch waits for the preceding store, and at most two text readings run together.
 That fill picks its batches by primary key, because no time index covers the rows that it reads.
@@ -255,7 +255,7 @@ Bazel's fixed test stamp preserves build caching; reading the checkout's real co
 The stamp is a commit that no release has, so every row still tells this tree from each release.
 [Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) gives the commands.
 
-A generation or a hold starts working only after builds that lack it have left, so avoid changing the guarded shape during the release that introduces the protection.
+A protection in the server's code, such as a generation, a hold or a lock, works fully only after builds that lack it have left, so avoid changing the guarded shape during the release that introduces it.
 
 ## Native GitHub cost receipts
 

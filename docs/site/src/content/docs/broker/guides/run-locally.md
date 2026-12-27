@@ -567,7 +567,7 @@ refused. A request that adds `scope=read` gets the same token under the project 
 `read-none`. The entry fixes its session, so the script registers no pod for it, and the
 registration route refuses one with `409 SESSION_FIXED`.
 
-Any other trade may ask for `read` too: add `scope=read` to the account entry's request above,
+An account entry's trade may ask for `read` too: add `scope=read` to the account entry's request above,
 and its token keeps the person, the session and the project `EXAMPLE`, carries the project scope
 `read-named` and holds `read`. It may add a cut, `as_of=<an RFC 3339 time>`, no later than the
 trade. Such a token writes nothing.

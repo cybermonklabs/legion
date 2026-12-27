@@ -186,7 +186,7 @@ When the copies are to carry every delivery again:
 4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not `--statuses-only`, more than 10 minutes after the activation.
    Heads with older facts stay held (`head_before_activation`) until a full run covers them.
    Run it again until it exits 0 and its last line shows `0 heads still not whole`, `0 open heads still held`, `0 status contexts the list did not reach` and `0 heads whose status list stopped`, with a nonempty scope.
-   A head whose status list passes 10 pages is cut on every run, so the lane cannot serve while a run covers it: until its pull request closes, or, for the last head of a merged one, 30 days after the merge.
+   A head with facts from before the activation whose status list passes 10 pages is cut on every run, so the lane cannot serve while a run lists it: until its pull request closes, or, for the last head of a merged one, 30 days after the merge.
 
 5. Verify every Dispatch replica runs the release that supports `ci-lane serve`.
    Verify every webhook receiver runs the listener's suite-completeness guard, `listener-ci-repairs` is bound and has folded applicable backfill answers, and every serving listener has `ENVOY_CI_VERIFY` off.
@@ -213,7 +213,7 @@ So before the first serve in a deployment, and before any release that deletes t
 2. An outage longer than 12 hours is repaired with one GitHub read for each object it missed.
    While CI deliveries arrive, keep Dispatch's CI reader from reading for more than 12 hours and well under the 72 hours that `ENVOY_CI_RECEIPTS` keeps each delivery's receipt, so the hub expires copies that Dispatch never read while their receipts remain, then let it read again.
    Dispatch finds a missed object from its receipt; past the receipts' 72 hours it reads nothing and reports the window incomplete.
-   Take the missed objects from GitHub's deliveries during the outage, not from a list the test supplies, and check that each one's copy expired while its receipt survived.
+   Take the missed objects from GitHub's deliveries during the outage, but not its `merge_group` deliveries or a pull request's `enqueued` and `dequeued`, which the repair never reads, and not from a list the test supplies, and check that each one's copy expired while its receipt survived.
    Count Dispatch's GitHub requests by object, for the caller `ci_repair` alone, so the legacy loops' reads stay out of the count.
    It passes when the CI intake records the gap, each missed object's state in the record matches GitHub's, each missed object is read exactly once, an object whose every copy Dispatch had read before the outage is read not at all, and the count holds after a restart of Dispatch and its next repair pass.
    The gap also leaves each commit status whose last message was published before the gap's end reading `status_before_lane_gap`, where its head is an open pull request's or has a `merge_group` run first stored in the last 30 days.

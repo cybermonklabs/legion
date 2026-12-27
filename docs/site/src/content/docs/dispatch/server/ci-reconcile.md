@@ -58,6 +58,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 
 - The `ci-verify` lease can move between processes, so a process can compare a suite's runs with an older set of run ids than another process holds.
   That is safe because the run listing keeps every attempt (`filter=all`): an older set of a suite's runs can only make the process hold its answer more often.
+  A process with no set, as after a restart, skips that comparison; the suite's times still hold the answer for the quiet time.
 
 - GitHub can leave a GitHub Actions suite in progress after its last run completed, so an open suite alone must not hold the verify answer for good.
   `actionsSuiteQuiet` covers the moment between a job's end and GitHub's creation of the jobs that depend on it.
@@ -113,7 +114,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   The migration's version remains recorded, so if you ran the down SQL, run the up SQL before you upgrade again.
   An existing verify stop outlives a rollback: it ends at its retry time, where it has one, or sooner when a new observation changes the snapshot, a guarded clear succeeds or the record expires.
 
-- With `ENVOY_CI_VERIFY=on`, deploy Dispatch before the listener and roll the listener back first: beside a Dispatch that drops claim IDs, no head gets its first settlement.
+- With `ENVOY_CI_VERIFY=on`, deploy Dispatch before the listener and roll the listener back first: beside a Dispatch that drops claim IDs, the listener settles no head that needs a verify read.
 
 - The `ci_results_*` counts on the `ci reconcile pass` line are always 0 in a deployment, which does not mean that no CI-results run was read.
   Its `records` count includes writes that are not repairs.

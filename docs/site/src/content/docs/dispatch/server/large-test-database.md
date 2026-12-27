@@ -18,7 +18,7 @@ go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scal
 One full run of the default profile at `--scale 1` took about 80 minutes and left a database of about 14 GB, so size the disk before you start.
 No full run of the larger `expert-press` profile was measured, so allow more time and disk for it.
 The seed attaches the meaning-vector partitions after it creates the projects and before it writes vectors, so that the seeded rows need no attach-time repairs; an attach that fails is only logged.
-The seed disables `statement_timeout` on its connections because it loads a database it alone writes and its statements grow with `--scale`.
+The seed disables `statement_timeout` on its connections because it loads a database it alone writes and its statements grow with `--scale`; the term statistics and the keyword fill still set bounds of their own.
 
 After the seed, run `envoy-dispatch migrate`, or start a server with the migrate step off, before timing requests through a server, because seeding does not run the release passes.
 The seed settles only part of the indexing that its writes leave owed, and a server that rewrites the other rows during a run would make the two sides of a comparison read different data.
