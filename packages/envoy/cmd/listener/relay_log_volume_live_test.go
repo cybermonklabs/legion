@@ -170,6 +170,10 @@ func runVolumeLifecycle(t *testing.T, binary string, observe, lease bool) volume
 	const machineA, machineB = "volume-a", "volume-b"
 	a := startVolumeListener(t, binary, uri, machineA, observe)
 	b := startVolumeListener(t, binary, uri, machineB, observe)
+	if lease {
+		a.WaitForOutput(t, `"msg":"durable receiving"`)
+		b.WaitForOutput(t, `"msg":"durable receiving"`)
+	}
 	window := openVolumeWindow(a, b)
 	sessions := []*splitSession{{id: "ses_volume_one"}, {id: "ses_volume_two"}}
 	for _, s := range sessions {
