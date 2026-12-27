@@ -776,9 +776,9 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 // key statement of its form, under route_status the statement that keeps the kept keys, and the
 // read by key, and no other, so no statement is the page statement of the list without
 // continuation=true, and under route_status it reads the roster once, before its BEGIN. The key
-// statement's plan reads each filter its form needs from the source the list without
-// continuation=true reads, and nothing of a filter its form leaves out
-// (requireKeyStatementReads); a stored row's key statement that reads priority= hashes the side
+// statement's plan reads each filter its form needs, priority= and advances= of the plain list from
+// the stored membership and of the other sets from each issue's parent chain, and nothing of a
+// filter its form leaves out (requireKeyStatementReads); a stored row's key statement that reads priority= hashes the side
 // of the stored rows its row's side names (requireStoredPrioritySide). No statement reads a
 // summary of a key past the page: no statement but the read by key names a summary term, and the
 // read by key's own rows read through issues_pkey (issueScanReport's page_item scans) are at most

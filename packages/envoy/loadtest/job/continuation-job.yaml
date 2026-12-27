@@ -115,9 +115,10 @@ spec:
         runAsNonRoot: true
         fsGroup: 1000
       activeDeadlineSeconds: ${CONTINUATION_DEADLINE}   # equal to the Job's
-      # A TERM first waits for the running loadgen's own cleanup, which puts the
-      # autovacuum of issues back, then the run's end drops a disposable index on the copy under a
-      # bound of its own and copies the logs; a SIGKILL before then can leave the copy with either.
+      # A TERM first waits for the running loadgen's own cleanup, which puts back the autovacuum of
+      # issues and of the two continuation tables and issues' log_autovacuum_min_duration, then the
+      # run's end drops a disposable index on the copy under a bound of its own and copies the logs;
+      # a SIGKILL before then can leave the copy with any of them.
       terminationGracePeriodSeconds: 120
       nodeSelector:
         # The mode's (the render's table): build-timing-c4d-highcpu-32, on demand, without gVisor and
