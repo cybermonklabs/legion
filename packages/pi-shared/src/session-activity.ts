@@ -76,9 +76,10 @@ export const ACTIVITY_REPORT_BOUND_MS = 3_000;
 
 export function reportActivityWithin(
   send: (request: LegionActivityRequestBody, signal: AbortSignal) => Promise<void>,
-  request: LegionActivityRequestBody
+  request: LegionActivityRequestBody,
+  boundMs = ACTIVITY_REPORT_BOUND_MS
 ): Promise<void> {
-  return withBound((signal) => send(request, signal), ACTIVITY_REPORT_BOUND_MS);
+  return withBound((signal) => send(request, signal), boundMs);
 }
 
 export const ACTIVITY_BETWEEN_TURNS_BOUND_MS = 60_000;

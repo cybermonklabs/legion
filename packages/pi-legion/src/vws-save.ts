@@ -14,9 +14,14 @@ const WORKSPACES_ROOT = "/vws/workspaces/";
 /** How long a tool call waits for its save (R4.1) before vwsd reports what is still pending. */
 export const SAVE_WAIT_MS = 2000;
 export const FINAL_SAVE_WAIT_MS = 120_000;
-// The shim gives the process 5s to exit. Leave time for the readiness read (500ms),
-// the activity receipt (up to 3s), and cleanup without shortening vwsd's save request.
+// omp stops waiting for a session_shutdown handler after 2 s (SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS
+// in its extension runner). The status read (up to 500 ms), the final save's reply and the daemon
+// report share FINAL_SAVE_BUDGET_MS, which leaves the handler's cleanup inside that limit. vwsd
+// still receives FINAL_SAVE_WAIT_MS and can finish the save after the plugin stops waiting.
+export const FINAL_SAVE_BUDGET_MS = 1_800;
 const FINAL_SAVE_REPLY_MS = 1_000;
+/** The least of the budget left for the daemon report after the final save's reply. */
+const FINAL_REPORT_RESERVE_MS = 600;
 const MAX_REPLY_BYTES = 256 << 20; // vwsd's record socket answer limit
 
 /** The tools that only read: a read causes no save (R4.1). Every other tool can write. */
@@ -334,9 +339,13 @@ export class WorkspaceSaves {
     return saveLine(answer);
   }
 
-  /** Shutdown's save, or undefined where no working save service could take it. */
-  async finalSave(sessionId: string): Promise<SaveAnswer | undefined> {
+  /**
+   * Shutdown's save, or undefined where no working save service could take it. It waits for the
+   * reply only until FINAL_REPORT_RESERVE_MS before deadline (epoch ms), so the daemon report fits.
+   */
+  async finalSave(sessionId: string, deadline: number): Promise<SaveAnswer | undefined> {
     if ((await this.check(sessionId)) !== true) return undefined;
+    const replyMs = Math.min(FINAL_SAVE_REPLY_MS, deadline - FINAL_REPORT_RESERVE_MS - Date.now());
     return requestSave(
       this.socket,
       {
@@ -347,7 +356,7 @@ export class WorkspaceSaves {
         shutdown: true,
         reportProgress: true,
       },
-      FINAL_SAVE_REPLY_MS
+      Math.max(1, replyMs)
     );
   }
 }

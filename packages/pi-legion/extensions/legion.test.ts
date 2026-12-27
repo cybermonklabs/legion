@@ -1160,6 +1160,45 @@ describe.skipIf(skip)("a final workspace save", () => {
     ]);
   }, 7_000);
 
+  test("shutdown ends within omp's 2 s handler limit when vwsd and the daemon are slow", async () => {
+    // omp stops waiting for a session_shutdown handler after 2 s (SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS).
+    const ompShutdownLimitMs = 2_000;
+    // A status answer just inside its 500 ms bound, on the real clock: the plugin's socket deadlines
+    // and omp's limit are wall time, so fake timers cannot show the handler's real length.
+    const status = Promise.withResolvers<string>();
+    const { socket, requests, stop } = await recordSocket([status.promise, null], () => {
+      if (requests.length === 1) setTimeout(() => status.resolve(enabled), 450);
+    });
+    const daemon = answersNever();
+    const pane = await bootPane({
+      role: "implementer",
+      workspace,
+      recordSocket: socket,
+      extraRoutes: (url, _body, init) =>
+        url.pathname === "/legion/v1/claims/activity" ? daemon.route(init) : undefined,
+    });
+    // This bound measures elapsed wall time over a real Unix socket.
+    const started = performance.now();
+    const { warnings } = await loggedWarnings(async () =>
+      hook(pane.handlers, "session_shutdown")({}, pane.context)
+    );
+    const elapsed = performance.now() - started;
+    stop();
+    expect(elapsed).toBeLessThan(ompShutdownLimitMs);
+    expect(requests).toHaveLength(2);
+    expect(requests[1].includes(Buffer.from("20c0a907", "hex"))).toBe(true);
+    expect(daemon.signals).toHaveLength(1);
+    expect(daemon.signals[0]?.aborted).toBe(true);
+    expect(warnings).toContainEqual(
+      expect.objectContaining({
+        context: expect.objectContaining({
+          state: "local",
+          error: expect.stringMatching(/no answer within \d+ms/),
+        }),
+      })
+    );
+  }, 7_000);
+
   test("reports a recorded shutdown with an omitted workspace path as incomplete", async () => {
     const { socket } = await recordSocket([enabled, recordedWithOmissions]);
     const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });

@@ -114,6 +114,7 @@ import {
 } from "../src/vendor-base-trial";
 import {
   canWrite,
+  FINAL_SAVE_BUDGET_MS,
   hasWorkspaceOmissions,
   RECORD_SOCKET,
   saveLine,
@@ -292,7 +293,12 @@ export default function legionExtension(pi: PiApi, recordSocket = RECORD_SOCKET)
   let betweenTurnsOpen = false;
   const reportActivity = async (
     context: SessionContext,
-    options: { readonly turnEnd: boolean; readonly finalSave?: ActivityInput["finalSave"] }
+    options: {
+      readonly turnEnd: boolean;
+      readonly finalSave?: ActivityInput["finalSave"];
+      /** A turn-end report's bound, when it must end sooner than ACTIVITY_REPORT_BOUND_MS. */
+      readonly boundMs?: number;
+    }
   ): Promise<void> => {
     if (!options.turnEnd && betweenTurnsOpen) return;
     const sessionID = context.sessionManager.getSessionId();
@@ -328,7 +334,10 @@ export default function legionExtension(pi: PiApi, recordSocket = RECORD_SOCKET)
       ...(options.finalSave === undefined ? {} : { finalSave: options.finalSave }),
     };
     lastActivity = report;
-    const bounded = options.turnEnd ? reportActivityWithin : reportActivityBetweenTurns;
+    const bounded = options.turnEnd
+      ? (send: Parameters<typeof reportActivityWithin>[0], body: typeof request) =>
+          reportActivityWithin(send, body, options.boundMs)
+      : reportActivityBetweenTurns;
     if (!options.turnEnd) betweenTurnsOpen = true;
     try {
       await bounded((body, signal) => roleDaemon().activity(body, { signal }), request);
@@ -795,33 +804,47 @@ export default function legionExtension(pi: PiApi, recordSocket = RECORD_SOCKET)
   let finalSaveSession: string | undefined;
   pi.on("session_shutdown", async (_event, context) => {
     const sessionId = context.sessionManager.getSessionId();
-    if (!subagentEvent(context) && finalSaveSession !== sessionId) {
-      finalSaveSession = sessionId;
-      const result = await currentWorkspaceSaves()?.finalSave(saveSessionId(context));
-      if (result !== undefined) {
-        const state =
-          result.state === "recorded" && hasWorkspaceOmissions(result) ? "local" : result.state;
-        if (state !== "recorded") {
-          await reportActivity(context, {
-            turnEnd: true,
-            finalSave: { state, detail: saveLine(result).slice(0, 2048) },
-          });
-        } else if (result.scratchNotSaved) {
-          logger.warn("legion: the final workspace save omitted scratch", {
-            session: sessionId,
-            scratchNotSaved: true,
-          });
-        }
+    try {
+      if (!subagentEvent(context) && finalSaveSession !== sessionId) {
+        finalSaveSession = sessionId;
+        await finalWorkspaceSave(context, sessionId, Date.now() + FINAL_SAVE_BUDGET_MS);
       }
+    } finally {
+      trialHost?.lineage.forget(trialHost.sessionID);
+      trialHost = undefined;
+      claimSession.stop();
+      controllerSession.stop();
+      clearStartupTurn(sessionId);
+      stallWatch?.sessionChanged();
+    }
+  });
+  /** Shutdown's save and its daemon report, all done by deadline (epoch ms). */
+  async function finalWorkspaceSave(
+    context: SessionContext,
+    sessionId: string,
+    deadline: number
+  ): Promise<void> {
+    try {
+      const result = await currentWorkspaceSaves()?.finalSave(saveSessionId(context), deadline);
+      if (result === undefined) return;
+      const state =
+        result.state === "recorded" && hasWorkspaceOmissions(result) ? "local" : result.state;
+      if (state !== "recorded") {
+        await reportActivity(context, {
+          turnEnd: true,
+          finalSave: { state, detail: saveLine(result).slice(0, 2048) },
+          boundMs: Math.max(1, deadline - Date.now()),
+        });
+      } else if (result.scratchNotSaved) {
+        logger.warn("legion: the final workspace save omitted scratch", {
+          session: sessionId,
+          scratchNotSaved: true,
+        });
+      }
+    } finally {
       workspaceSaves.clear();
     }
-    trialHost?.lineage.forget(trialHost.sessionID);
-    trialHost = undefined;
-    claimSession.stop();
-    controllerSession.stop();
-    clearStartupTurn(context.sessionManager.getSessionId());
-    stallWatch?.sessionChanged();
-  });
+  }
   pi.on("context", async (event) => {
     if (resentNoticeId === undefined) return;
     const messages = withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
