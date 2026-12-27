@@ -12,6 +12,7 @@ The broker's proxy signs the public origin also where it sends the request to `B
 A socket's repeated credential check cannot replay the upgrade's single-use proof.
 That check spends none of the source address's introspection bucket, so a stranger who empties a shared proxy's bucket cannot close open sockets.
 A session named only in a request body is not proof of its author, so take the session of a broker-token write from the credential; for a run report that the project's daemon sends, Dispatch requires the session of the run's launch instead.
+Compare the session that a path names with the one that the credential proves, whatever actor the body names: else a body that names the path's session could authorize another session, or replay its kept answer.
 A session that is itself the actor carries `proven: true` only where its credential proves it.
 
 Do not copy a sign-in's file unless you intend to give its holder that sign-in's authority.
@@ -21,6 +22,7 @@ On a broker that serves the approve capability with the credential-request route
 A machine token that names no person and is of no job, deploy or personless-account grant cannot write, because nobody stands behind the write.
 
 A decision's Keep (`POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` with `kept`) needs `approve` because it records that the person agreed with the decision and takes it out of what waits on their review, so a personal token holding `person` alone is refused it too.
+The token of a person's pod is refused each decision of the person, because the pod's agent acts for the person but is not the person deciding.
 
 GitHub adds `metadata: read` to a narrowed installation token, so Dispatch accepts that one permission beyond its request.
 
@@ -92,5 +94,6 @@ The check also comes before a `PATCH` settles the documents of an issue that it 
 Do not treat that as a general existence guarantee: an admitted target can still reach later checks that answer differently from a missing target.
 Use PostgreSQL-compatible UUID handling in project resolvers: PostgreSQL also accepts hyphens after groups of four digits, so a stricter Go parser can miss a row the handler addresses.
 For an ask that the caller cannot see, or a comment's create on an issue that they cannot see, the request goes on with the row marked missing rather than answering `404` at the gate: a refusal that the route makes before it reads the row, and the answer that its `Idempotency-Key` keeps, must be the missing row's, or the difference would show that the row exists.
+A follower write for another session is refused whether or not the ask exists or its caller sees it, so that the refusal says nothing of which asks exist.
 The gate admits every full member to a `sightUntilPrivate` route, so the route's own checks, or those of the layer that holds its documents or asks, must hold its rows: `GET /api/v2/handoffs/{id}`, as under `/api/v1`, gives any full member a private project's handoff, and `GET /api/v2/me/marks` still names a person's own marks on items that they no longer see.
 
