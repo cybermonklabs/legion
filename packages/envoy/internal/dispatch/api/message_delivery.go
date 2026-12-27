@@ -453,6 +453,10 @@ func (s *server) recordPendingMessageDelivery(
 			return err
 		}
 	}
+	active, err := store.EnterPostAttemptWrite(ctx, tx, []string{message.ID})
+	if err != nil {
+		return err
+	}
 	var target string
 	var deleted bool
 	if message.IssueKey != nil {
@@ -466,6 +470,11 @@ func (s *server) recordPendingMessageDelivery(
 	}
 	if deleted {
 		return deletedPostError(refs.ItemMessage)
+	}
+	if active {
+		if err := carryUncopiedMessage(ctx, tx, message.ID); err != nil {
+			return err
+		}
 	}
 	resolved := ResolvedMention{Target: target, Delivery: delivery}
 	var pending pendingMessageDelivery
@@ -507,7 +516,7 @@ func (s *server) recordPendingMessageDelivery(
 				return err
 			}
 			superseded = &receipt
-			if err := s.insertMessageDeliveryAttempt(ctx, tx, message, actor, resolved, &pending); err != nil {
+			if err := s.insertMessageDeliveryAttempt(ctx, tx, message, target, active, actor, resolved, &pending); err != nil {
 				return err
 			}
 			break
@@ -524,7 +533,7 @@ func (s *server) recordPendingMessageDelivery(
 		}
 	default:
 		pending.resolved = resolved
-		if err := s.insertMessageDeliveryAttempt(ctx, tx, message, actor, resolved, &pending); err != nil {
+		if err := s.insertMessageDeliveryAttempt(ctx, tx, message, target, active, actor, resolved, &pending); err != nil {
 			return err
 		}
 	}
@@ -540,6 +549,20 @@ func (s *server) recordPendingMessageDelivery(
 	}
 	if superseded != nil {
 		s.publish(ctx, *superseded)
+	}
+	return nil
+}
+
+func carryUncopiedMessage(ctx context.Context, tx pgx.Tx, messageID string) error {
+	var mirroring string
+	if err := tx.QueryRow(ctx, `select public.mirror_enter()`).Scan(&mirroring); err != nil {
+		return fmt.Errorf("enter the mirror to carry message %s: %w", messageID, err)
+	}
+	if _, err := tx.Exec(ctx, `select public.mirror_carry_message($1)`, messageID); err != nil {
+		return fmt.Errorf("carry message %s to its comment: %w", messageID, err)
+	}
+	if _, err := tx.Exec(ctx, `select public.mirror_leave($1)`, mirroring); err != nil {
+		return fmt.Errorf("leave the mirror after carrying message %s: %w", messageID, err)
 	}
 	return nil
 }
@@ -577,12 +600,23 @@ func finishPendingMessageDelivery(
 const supersededByModeChangeText = "superseded by a retry in another mode; it may already have been delivered"
 
 func (s *server) insertMessageDeliveryAttempt(
-	ctx context.Context, tx pgx.Tx, message model.Message, requestedBy model.Actor, resolved ResolvedMention,
-	pending *pendingMessageDelivery,
+	ctx context.Context, tx pgx.Tx, message model.Message, target string, active bool, requestedBy model.Actor,
+	resolved ResolvedMention, pending *pendingMessageDelivery,
 ) error {
 	requester, err := json.Marshal(requestedBy)
 	if err != nil {
 		return err
+	}
+	if active {
+		return tx.QueryRow(ctx, `
+			insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id,
+			                                state, claimed_at, requested_by, connected_only)
+			select $1, p.post_attempt, $2, p.comment_attempt, $3, $4, 'pending', now(), $5,
+			       (select connected_only from message_deliveries where message_id = $1 order by attempt limit 1)
+			from public.reserve_post_attempt($1, $2) p
+			returning attempt, claimed_at, `+model.ConnectedOnlySQL+`
+		`, message.ID, target, resolved.Delivery, resolved.attemptSessionID, requester,
+		).Scan(&pending.attempt, &pending.claimedAt, &pending.connectedOnly)
 	}
 	return tx.QueryRow(ctx, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at,
