@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:tags.bzl", "CIPHER_STORES", "cipher_without")  # keep
 
 # gazelle:build_tags cipher_test_backoff
 # gazelle:build_tags cipher_test_time_unit
@@ -766,13 +767,6 @@ _MODULE_PLATFORMS = [
     "windows_amd64",
 ]
 
-_MODULE_STORES = [
-    "aws",
-    "gcp",
-    "memory",
-    "onepassword",
-]
-
 [
     go_binary(
         name = "cipher_modules_" + platform,
@@ -792,10 +786,10 @@ _MODULE_STORES = [
         embed = [":cipher_lib"],
         goarch = "amd64",
         goos = "linux",
-        gotags = ["cipher_no_" + store],
+        gotags = [cipher_without(store)],
         pure = "on",
     )
-    for store in _MODULE_STORES
+    for store in CIPHER_STORES
 ]
 
 # keep
@@ -804,7 +798,7 @@ go_test(
     size = "small",
     srcs = ["modules_test.go"],
     data = [":cipher_modules_" + platform for platform in _MODULE_PLATFORMS] +
-           [":cipher_modules_without_" + store for store in _MODULE_STORES],
+           [":cipher_modules_without_" + store for store in CIPHER_STORES],
     env = {"ENVOY_TEST_BINARIES": json.encode([
         {
             "binaries": [{
@@ -814,11 +808,11 @@ go_test(
                 {
                     "flags": [
                         "-tags",
-                        "cipher_no_" + store,
+                        cipher_without(store),
                     ],
                     "path": "$(rlocationpath :cipher_modules_without_%s)" % store,
                 }
-                for store in _MODULE_STORES
+                for store in CIPHER_STORES
             ] if platform == "linux_amd64" else []),
             "command": "agent-secrets-" + platform.replace("_", "-"),
         }
