@@ -236,8 +236,8 @@ func auditC(root string, start []string, base string) (audit, error) {
 				target, inside := "", false
 				if base != "" && assembly[file] {
 					target = filepath.Join(base, filepath.FromSlash(name))
-					_, err := os.Stat(target)
-					inside = err == nil && within(target, root)
+					info, err := os.Stat(target)
+					inside = err == nil && info.Mode().IsRegular() && within(target, root)
 				}
 				if !inside {
 					found.Why = fmt.Sprintf("%s includes %s, a climbing path", filepath.ToSlash(rel), name)

@@ -1848,27 +1848,37 @@ func TestTheRepositoryIsListedFromThePackageUnderTestAndGitSaysWhyItCannotBe(t *
 }
 
 // Each case of this test gives auditedC a list of its own, as the two tests above it do, so it
-// runs alone as well.
+// runs alone as well. The module has the shape of circl, whose assembly climbs out of its own
+// package: the package the binary compiles is below the module root, and the header it includes
+// is in another directory of the module.
 func TestTheAuditReadsWhatTheBinaryCompilesAndWhereTheAssemblerLooks(t *testing.T) {
+	const importer = "package third\n\nimport _ \"example.com/third/dh/x25519\"\n\nfunc N() int { return 1 }\n"
+	const curve = "package x25519\n\nfunc C() int64\n"
+	asm := func(include string) string {
+		return "#include \"textflag.h\"\n#include \"" + include + "\"\nTEXT \u00b7C(SB),NOSPLIT,$0-8\n\tMOVQ $VALUE, ret+0(FP)\n\tRET\n"
+	}
+	files := func(include string, more map[string]string) map[string]string {
+		all := map[string]string{"third.go": importer, "dh/x25519/curve.go": curve,
+			"dh/x25519/curve_amd64.s": asm(include), "math/fp/fp_amd64.h": "#define VALUE 1\n"}
+		maps.Copy(all, more)
+		return all
+	}
 	for name, c := range map[string]struct {
 		files map[string]string
 		want  string
 	}{
-		"a file that the binary does not compile makes an include out of a macro": {files: map[string]string{
-			"third.go":   "package third\n\nfunc N() int64\n",
-			"third.s":    "#include \"textflag.h\"\n#include \"h/value.h\"\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ $VALUE, ret+0(FP)\n\tRET\n",
-			"h/value.h":  "#define VALUE 1\n",
-			"cgo/sha1.c": "#ifdef CUSTOM\n#include CUSTOM\n#endif\n",
-		}},
-		"the assembler finds an include that climbs inside its own module": {files: map[string]string{
-			"third.go":  "package third\n\nfunc N() int64\n",
-			"third.s":   "#include \"textflag.h\"\n#include \"h/../h/value.h\"\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ $VALUE, ret+0(FP)\n\tRET\n",
-			"h/value.h": "#define VALUE 1\n",
-		}},
-		"an include that climbs out of its module": {files: map[string]string{
-			"third.go": "package third\n\nfunc N() int64\n",
-			"third.s":  "#include \"textflag.h\"\n#include \"../value.h\"\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ $1, ret+0(FP)\n\tRET\n",
-		}, want: "third.s includes ../value.h, a climbing path"},
+		"a file that the binary does not compile makes an include out of a macro": {
+			files: files("../../math/fp/fp_amd64.h", map[string]string{"cgo/sha1.c": "#ifdef CUSTOM\n#include CUSTOM\n#endif\n"})},
+		"the assembler finds an include that climbs to another directory of its module": {
+			files: files("../../math/fp/fp_amd64.h", nil)},
+		"an include that climbs out of its module": {files: files("../../../value.h", nil),
+			want: "dh/x25519/curve_amd64.s includes ../../../value.h, a climbing path"},
+		"an include that climbs to a directory of its module": {files: files("../../math", nil),
+			want: "dh/x25519/curve_amd64.s includes ../../math, a climbing path"},
+		"a second package of the module is audited on its own": {files: files("../../math/fp/fp_amd64.h", map[string]string{
+			"third.go": "package third\n\nimport _ \"example.com/third/dh/x25519\"\n\nfunc N() int64\n",
+			"third.s":  "#include \"/nowhere/value.h\"\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ $1, ret+0(FP)\n\tRET\n",
+		}), want: "third.s includes /nowhere/value.h, an absolute path"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			proxy := t.TempDir()
