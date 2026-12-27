@@ -696,12 +696,12 @@ func visitLinksTheNextComparableCheck(t *testing.T, store *telemetrytest.Store, 
 	readControl := func(view, name, from, to string, login telemetry.Login) string {
 		t.Helper()
 		const header = "\nDEFINER = CURRENT_USER SQL SECURITY DEFINER AS\n"
+		audience := ""
 		if view == "stage_visits" {
-			view += "_of"
+			view, audience = "stage_visits_of", "audience = 'authorized' AND "
 		}
 		original := timelineStatement(t, "CREATE OR REPLACE VIEW events."+view+"\n")
 		_, body, ok := strings.Cut(original, header)
-		body = strings.ReplaceAll(body, "{audience:String}", "'authorized'")
 		if !ok || !strings.Contains(body, from) {
 			t.Fatalf("control: events.%s has no schema definer or no %q to replace", view, from)
 		}
@@ -710,7 +710,7 @@ func visitLinksTheNextComparableCheck(t *testing.T, store *telemetrytest.Store, 
 			strings.ReplaceAll(body, from, to))
 		defer exec("REVOKE SELECT ON " + controlView + " FROM " + login.User)
 		exec("GRANT SELECT ON " + controlView + " TO " + login.User)
-		return store.Query(t, login, strings.Replace(query, "%s", controlView, 1))
+		return store.Query(t, login, strings.NewReplacer("%s", controlView, "WHERE ", "WHERE "+audience).Replace(query))
 	}
 	for _, control := range []struct {
 		name, what, from, to, want string

@@ -21,7 +21,8 @@ but the session consumers' and the merge-state purge is the base `HostPermission
 `DispatchPermissions` are built from.
 It publishes to:
 
-- every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
+- every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream
+  but the private record family, `private.*.notifications.dispatch.record.>`,
   the role lanes, every exception lane, and every other `notifications.` topic a caller may
   publish straight onto NATS (one the stream does not capture), but the three lanes and the two
   stream barriers its publish deny names (below);
@@ -722,10 +723,10 @@ publish to a session's agent-stream frames, or a read of a session's relay subje
 Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's lane,
 `notifications.github.>`, and the CI lane, `notifications.ci.>`, from the base entries' deny.
 Dispatch publishes events on its own lane and CI repair and replay messages on GitHub's lane.
-It also publishes `private.*.notifications.dispatch.record.>`, the private form of a project's
-Legion records, and no other private family.
+The set also allows `private.*.notifications.dispatch.record.>`, the private form of a project's
+Legion records, and no other private family. No Dispatch path publishes there yet.
 NATS cannot require a private wrapper's project token to equal the record subject's project token,
-so the publisher enforces that equality.
+so the publisher must enforce that equality.
 It also denies the listener's resume lane, `notifications.envoy.resume.>`, which holds each session's
 resume record: the floor its consumer starts again at. Only a listener that holds the session consumers' calls writes a record
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A

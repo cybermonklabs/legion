@@ -1015,12 +1015,37 @@ function privateRecordMatches(
   );
 }
 
+function tooLargeRecordNoticeMatches(subject: string, envelope: InboundEnvelope): boolean {
+  if (
+    dispatchRecordSubjectParts(subject) === undefined ||
+    envelope.source !== "envoy" ||
+    envelope.payload === undefined ||
+    envelope.dedupe_key?.startsWith("envoy.too_large.") !== true
+  ) {
+    return false;
+  }
+  const names = (topic: unknown) => topic === subject || topic === publicForm(subject);
+  const payload = parseFrameJSON(envelope.payload);
+  return (
+    names(envelope.topic) &&
+    isObject(payload) &&
+    payload.reason === "too_large" &&
+    names(payload.original_topic)
+  );
+}
+
+/**
+ * The canonical topic that a frame's subject matches interests by. A frame under a private subject
+ * has one only where it carries that subject's record, or the listener's notice that the record was
+ * too large to relay.
+ */
 export function inboundInterestSubject(raw: string, subject: string): string | undefined {
   if (!subject.startsWith(PRIVATE_PREFIX)) return subject;
   try {
     const envelope = InboundEnvelopeSchema.safeParse(parseFrameJSON(raw));
     if (!envelope.success || envelope.data.payload === undefined) return undefined;
-    return privateRecordMatches(subject, envelope.data, parseDispatchFrame(envelope.data.payload))
+    return tooLargeRecordNoticeMatches(subject, envelope.data) ||
+      privateRecordMatches(subject, envelope.data, parseDispatchFrame(envelope.data.payload))
       ? publicForm(subject)
       : undefined;
   } catch {

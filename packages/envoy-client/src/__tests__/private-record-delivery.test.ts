@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import type { Envelope } from "@legion/contracts";
 import { type ConsumerFrame, createConsumerDelivery } from "../consumer-delivery";
 import { inboundInterestSubject, renderInbound } from "../delivery";
@@ -30,6 +31,19 @@ function record(topic = TOPIC, project = "PRIV", issue = "PRIV-1"): Envelope {
       payload: { body: "the private plan", extra: ["kept"] },
     }),
   };
+}
+
+const notices = JSON.parse(
+  readFileSync(
+    new URL("../../../contracts/fixtures/relay-too-large-notice.json", import.meta.url),
+    "utf8"
+  )
+) as { readonly cases: readonly { name: string; subject: string; notice: string }[] };
+
+function tooLargeNotice(name: string, topic = TOPIC): string {
+  const found = notices.cases.find((notice) => notice.name === name);
+  if (found === undefined) throw new Error(`the notice fixture holds no ${name} notice`);
+  return found.notice.replaceAll(found.subject, topic);
 }
 
 test("private records keep the shared quiet rendering rule and controller payload", () => {
@@ -76,7 +90,7 @@ test("a canonical stored record interest accepts its private physical relay exac
     every: () => () => {},
   });
   delivery.setFollowed(["notifications.dispatch.record.>"]);
-  const receive = (seq: number, topic: string, item: Envelope) => {
+  const receive = (seq: number, topic: string, raw: string) => {
     const headers: Record<string, string> = {
       "Envoy-Subject": topic,
       "Envoy-Stream-Seq": String(seq),
@@ -85,15 +99,17 @@ test("a canonical stored record interest accepts its private physical relay exac
       "Envoy-Stored-At": new Date(AT + 1000).toISOString(),
     };
     delivery.receive({
-      data: new TextEncoder().encode(JSON.stringify(item)),
+      data: new TextEncoder().encode(raw),
       headers: { get: (key) => headers[key] ?? "" },
       reply: `_INBOX.${seq}`,
     });
   };
-  receive(1, TOPIC, record());
-  receive(2, TOPIC, record());
+  receive(1, TOPIC, JSON.stringify(record()));
+  receive(2, TOPIC, JSON.stringify(record()));
   expect(handed.map((frame) => frame.subject)).toEqual([TOPIC]);
   expect(replies.filter((reply) => reply === "done")).toHaveLength(2);
+  receive(3, TOPIC, tooLargeNotice("full"));
+  expect(handed.map((frame) => frame.subject)).toEqual([TOPIC, TOPIC]);
   delivery.close();
 });
 
@@ -128,4 +144,42 @@ test("a stored project need not equal the issue key's prefix", () => {
   expect(inboundInterestSubject(JSON.stringify(item), topic)).toBe(
     "notifications.dispatch.record.PRIV.OTHER-7.plan.recorded"
   );
+});
+
+test("the listener's notice of a private record too large to relay follows the record's interest", () => {
+  const canonical = "notifications.dispatch.record.PRIV.PRIV-1.plan.recorded";
+  for (const name of ["full", "bare"]) {
+    for (const topic of [TOPIC, canonical]) {
+      const raw = tooLargeNotice(name, topic);
+      expect(inboundInterestSubject(raw, TOPIC), `${name} on ${topic}`).toBe(canonical);
+      const rendered = renderInbound(raw, SESSION, TOPIC);
+      expect(rendered.skip).toBe(false);
+      expect(rendered.content).toContain("a message too large to deliver:");
+    }
+  }
+});
+
+test("no other envoy payload gains a private record's interest", () => {
+  const notice = JSON.parse(tooLargeNotice("full"));
+  const payload = JSON.parse(notice.payload);
+  const other = "private.PRIV.notifications.dispatch.record.PRIV.PRIV-2.plan.recorded";
+  for (const [what, envelope] of Object.entries({
+    "another reason": { ...notice, payload: JSON.stringify({ ...payload, reason: "gap" }) },
+    "another message's topic": {
+      ...notice,
+      payload: JSON.stringify({ ...payload, original_topic: other }),
+    },
+    "another envelope topic": { ...notice, topic: other },
+    "no notice key": { ...notice, dedupe_key: "envoy.gap.1" },
+    "another source": { ...notice, source: "slack" },
+    "a text payload": { ...notice, payload: "too_large" },
+  })) {
+    expect(inboundInterestSubject(JSON.stringify(envelope), TOPIC), what).toBeUndefined();
+  }
+  expect(
+    inboundInterestSubject(
+      tooLargeNotice("full", "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-1.closed"),
+      "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-1.closed"
+    )
+  ).toBeUndefined();
 });

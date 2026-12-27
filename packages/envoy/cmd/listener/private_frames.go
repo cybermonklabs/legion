@@ -18,7 +18,7 @@ const withheldFrameUnread = "frame_unread"
 
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
-		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name")
+		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; project_not_held, a frame under a private subject that is no record of its project; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name")
 }
 
 func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
@@ -119,7 +119,11 @@ func privateRecordFrame(subject string, data []byte) (string, frameVerdict, bool
 	if err != nil {
 		return "", frameKeyWithheld(err), true
 	}
-	if !named || (topic != subject && topic != contracts.PublicForm(subject)) || source != "dispatch" {
+	role, _, err := exactFrameField(data, "role")
+	if err != nil {
+		return "", frameKeyWithheld(err), true
+	}
+	if !named || (topic != subject && topic != contracts.PublicForm(subject)) || source != "dispatch" || role != "" {
 		return "", frameDrops(withheldDispatchProjectUnread), true
 	}
 	event, delivery, err := dispatchFrameEvent(data)

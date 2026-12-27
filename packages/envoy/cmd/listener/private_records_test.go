@@ -96,6 +96,37 @@ func TestPrivateRecordFollowsCanonicalSessionInterest(t *testing.T) {
 	rig.noneThroughMarker(t, other, privIntruder)
 }
 
+func TestABroadRecordInterestIsKeptWhileAnotherProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	const broad = "notifications.dispatch.record.>"
+	rig := newPrivateRig(t)
+	rig.makePrivate(t, "INFRA")
+	rig.makePrivate(t, "PRIV")
+	standIn := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	token := rig.namedToken(privIntruder, "INFRA")
+	keepsBroad := func(when string) {
+		t.Helper()
+		if stored, err := rig.deps.registry.Get(t.Context(), privIntruder); err != nil || !slices.Contains(stored.Topics, broad) {
+			t.Fatalf("%s: the session's stored interests are %+v (%v), want %s among them", when, stored, err, broad)
+		}
+	}
+	requireStatus(t, rig.subscribe(t, token, privIntruder, broad), http.StatusOK, "A's broad record interest while B is private")
+	keepsBroad("the first registration")
+	requireStatus(t, rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", consumerRegistration(privIntruder, "epoch-2", broad)),
+		http.StatusOK, "A's next registration of the same interest")
+	keepsBroad("the next registration")
+
+	storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "PRIV", "PRIV-1", "plan.recorded", "withheld-plan")
+	own := storePrivateRecord(t, rig, "private.INFRA.notifications.dispatch.record.INFRA.INFRA-1.plan.recorded", "INFRA", "INFRA-1", "plan.recorded", "own-plan")
+	public := storePrivateRecord(t, rig, "notifications.dispatch.record.OSS.OSS-1.step.recorded", "OSS", "OSS-1", "step.recorded", "public-step")
+	requireFrames(t, standIn.receive(t, 2), own, public)
+	rig.noneThroughMarker(t, standIn, privIntruder)
+
+	if answer := rig.subscribe(t, token, privIntruder, "notifications.dispatch.record.PRIV.>"); answer.Code != http.StatusForbidden {
+		t.Fatalf("A's literal interest in B's records: status %d (%s), want 403", answer.Code, answer.Body.String())
+	}
+}
+
 func storePrivateRecord(t *testing.T, rig *privateRig, subject, project, issue, typ, identity string) contracts.Envelope {
 	t.Helper()
 	item := listenerTestEnvelope(subject, identity)
@@ -259,6 +290,17 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 				}
 			}
 		})
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(data, &item); err != nil {
+		t.Fatal(err)
+	}
+	item.Role = "legion-infra-controller"
+	marked := []byte(payloadJSON(t, item))
+	for _, id := range []string{"ses_record_owner", "ses_record_other", "ses_record_missing"} {
+		if got := (&sessionRelays{sessions: rig.deps.sessions}).privateWithholds(id, bus.SessionMessage{Subject: subject, Data: marked}); got.action != frameDrop {
+			t.Errorf("%s: a record that carries a role mark: action %d (%q), want a drop", id, got.action, got.reason)
+		}
 	}
 	if got := (&sessionRelays{}).privateWithholds("ses_record_missing", bus.SessionMessage{Subject: subject, Data: data}); got.action != frameGiveBack {
 		t.Fatalf("no session registry: action %d (%q), want an unacknowledged frame", got.action, got.reason)

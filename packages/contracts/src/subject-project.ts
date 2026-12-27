@@ -161,10 +161,6 @@ function familyRest(family: string, subject: string): string | undefined {
     : undefined;
 }
 
-export function privateSubject(project: string, subject: string): string {
-  return `${PRIVATE_PREFIX}${project}.${subject}`;
-}
-
 export function splitPrivate(name: string): { project: string; subject: string } | undefined {
   if (!name.startsWith(PRIVATE_PREFIX)) return undefined;
   const rest = name.slice(PRIVATE_PREFIX.length);
@@ -208,31 +204,6 @@ export function dispatchRecordSubjectParts(subject: string):
     return undefined;
   }
   return { project, issueKey, eventType: `${kind}.${verb}` };
-}
-
-export function privateRecordFilter(topic: string): string | undefined {
-  const tokens = topic.split(".");
-  if (
-    tokens.some(
-      (token, index) =>
-        token === "" ||
-        /[ \t\r\n]/.test(token) ||
-        (token.includes("*") && token !== "*") ||
-        (token.includes(">") && (token !== ">" || index !== tokens.length - 1))
-    )
-  ) {
-    return undefined;
-  }
-  const family = ["notifications", "dispatch", "record"];
-  for (let index = 0; index < family.length; index += 1) {
-    if (tokens[index] === ">") return `${PRIVATE_PREFIX}*.${DISPATCH_RECORD_TOPIC_PREFIX}>`;
-    if (tokens[index] !== "*" && tokens[index] !== family[index]) return undefined;
-  }
-  const project = tokens[3];
-  if (project === undefined) return undefined;
-  if (project !== "*" && project !== ">" && !PROJECT_KEY_PATTERN.test(project)) return undefined;
-  const wrapper = project === ">" ? "*" : project;
-  return `${PRIVATE_PREFIX}${wrapper}.${DISPATCH_RECORD_TOPIC_PREFIX}${tokens.slice(3).join(".")}`;
 }
 
 export function subjectProject(subject: string): SubjectProject {

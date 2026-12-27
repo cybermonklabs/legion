@@ -10,8 +10,6 @@ import {
   issueProject,
   legacyTwin,
   parseRoleClaimKey,
-  privateRecordFilter,
-  privateSubject,
   publicForm,
   roleClaimKey,
   roleProject,
@@ -25,7 +23,6 @@ const fixture = JSON.parse(
 ) as {
   privateSubjects: { subject: string; project: string; public: string }[];
   recordSubjects: { subject: string; project: string; issue: string; type: string }[];
-  privateRecordFilters: { topic: string; filter: string }[];
   issueProject: { key: string; project: string; ok: boolean }[];
   roleProject: { role: string; project: string }[];
   subjectProject: { subject: string; project: string; repo: string; ok: boolean }[];
@@ -130,9 +127,6 @@ test("private wrappers preserve routing identity without becoming topic twins", 
     );
     expect(publicForm(row.subject)).toBe(row.public || row.subject);
     expect(topicForms(row.subject)).toEqual([row.subject]);
-    if (row.project !== "") {
-      expect(privateSubject(row.project, row.public)).toBe(row.subject);
-    }
   }
 });
 
@@ -143,11 +137,5 @@ test("record subjects validate the wrapper and stored project without guessing f
         ? undefined
         : { project: row.project, issueKey: row.issue, eventType: row.type }
     );
-  }
-});
-
-test("canonical record interests cover private routing before a visibility change", () => {
-  for (const row of fixture.privateRecordFilters) {
-    expect(privateRecordFilter(row.topic), row.topic).toBe(row.filter || undefined);
   }
 });

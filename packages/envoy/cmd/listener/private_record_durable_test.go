@@ -69,6 +69,11 @@ func TestListenerPrivateRecordFilterUpgradePreservesItsDurableAndUnreadMessages(
 	if !slices.Contains(after.Config.FilterSubjects, "private.*.notifications.dispatch.record.>") {
 		t.Fatalf("upgrade did not add the narrow private record family: %v", after.Config.FilterSubjects)
 	}
+	for _, filter := range oldSubjects {
+		if !slices.ContainsFunc(after.Config.FilterSubjects, func(subject string) bool { return bus.SubjectContains(subject, filter) }) {
+			t.Errorf("the update lost old filter %s: %v", filter, after.Config.FilterSubjects)
+		}
+	}
 	publish("private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded", "unread-private-plan")
 	publish("private.BB.notifications.dispatch.record.BB.BB-1.step.recorded", "unread-private-step")
 	if err := unacked.AckSync(); err != nil {
@@ -79,23 +84,8 @@ func TestListenerPrivateRecordFilterUpgradePreservesItsDurableAndUnreadMessages(
 			t.Fatal(err)
 		}
 	}
-	if err := correctListenerDurable(t.Context(), rig.client, after, oldSubjects); err != nil {
-		t.Fatal(err)
-	}
-	again, err := js.ConsumerInfo(bus.Stream, rig.durable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !again.Created.Equal(before.Created) || !slices.Contains(again.Config.FilterSubjects, "private.*.notifications.dispatch.record.>") {
-		t.Fatalf("a compatible owner using an older declaration removed private coverage: %+v", again)
-	}
-	for _, filter := range oldSubjects {
-		if !slices.ContainsFunc(again.Config.FilterSubjects, func(subject string) bool { return bus.SubjectContains(subject, filter) }) {
-			t.Errorf("the update lost old filter %s: %v", filter, again.Config.FilterSubjects)
-		}
-	}
 	testwait.Eventually(t, "the upgraded durable to acknowledge all owed messages", func() bool {
 		info, err := js.ConsumerInfo(bus.Stream, rig.durable)
-		return err == nil && info.NumPending == 0 && info.NumAckPending == 0 && info.AckFloor.Stream >= again.AckFloor.Stream
+		return err == nil && info.NumPending == 0 && info.NumAckPending == 0 && info.AckFloor.Stream >= after.AckFloor.Stream
 	})
 }

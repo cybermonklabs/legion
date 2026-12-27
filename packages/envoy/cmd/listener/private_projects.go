@@ -597,7 +597,6 @@ func reachesProject(topic, project string) bool {
 	subjects := []string{
 		contracts.DispatchIssueTopicPrefix + project + ".>",
 		"notifications.dispatch.document." + project + ".>",
-		contracts.DispatchRecordTopicPrefix + project + ".>",
 		"notifications.dispatch.project." + project + ".>",
 		contracts.RoleTopicPrefix + project + ".>",
 		contracts.RoleTopicPrefix + "*",

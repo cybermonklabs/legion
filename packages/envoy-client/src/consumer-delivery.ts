@@ -14,7 +14,7 @@ import {
 } from "./delivery";
 import { type DeliveryLedger, envoyNoticeText } from "./delivery-ledger";
 import { decodeRelayFrame, type RelayFrame, RelayHeader, type RelayMessage } from "./relay-frame";
-import { interestMatchForms, subjectsOverlap } from "./stream-topics";
+import { subjectsOverlap } from "./stream-topics";
 import {
   type DeliveryAnswer,
   type DeliveryRequest,
@@ -294,7 +294,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
 
   const followedAt = (subject: string): number | undefined => {
     if (ownsSubject(subject)) return Number.NEGATIVE_INFINITY;
-    const forms = interestMatchForms(subject);
+    const forms = topicForms(subject);
     const namedOnly = forms.map(githubNamedOnlyKind).find((kind) => kind !== undefined);
     let earliest: number | undefined;
     for (const [topic, at] of follows) {

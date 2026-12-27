@@ -62,7 +62,7 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 		return err
 	}
 	if differs := clickHouseDurableDifferences(info.Config, want); len(differs) > 0 {
-		logger.Warn("ClickHouse's durable differs from this build's declaration and is left as it is", "stream", Stream, "durable", ClickHouseDurable, "differs", differs)
+		logger.Warn("ClickHouse's durable differs from this build's declaration; only its private record filter is added", "stream", Stream, "durable", ClickHouseDurable, "differs", differs)
 	}
 	return nil
 }

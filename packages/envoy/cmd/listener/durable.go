@@ -170,18 +170,6 @@ func correctListenerDurable(ctx context.Context, client *bus.Client, info *nats.
 		return err
 	}
 	corrected := info.Config
-	privateRecords := contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">")
-	coversPrivate := func(filters []string) bool {
-		for _, filter := range filters {
-			if bus.SubjectContains(filter, privateRecords) {
-				return true
-			}
-		}
-		return false
-	}
-	if (bus.SubjectContains(info.Config.FilterSubject, privateRecords) || coversPrivate(info.Config.FilterSubjects)) && !coversPrivate(subjects) {
-		subjects = append(append([]string(nil), subjects...), privateRecords)
-	}
 	applyListenerConsumerPolicy(&corrected, subjects)
 	if reflect.DeepEqual(corrected, info.Config) {
 		return nil
