@@ -74,8 +74,9 @@ export class PiScenarios extends Scenarios {
   async records(host: PiHost, kind: string): Promise<Json[]> {
     return jsonl(await host.stored("records")).filter((row) => row.kind === kind);
   }
+  /** The newest record of an attempt: what a person was told of a Stop can follow a withdrawal that was saved late. */
   async outcome(host: PiHost, messageId: string, attempt = 1): Promise<Json | undefined> {
-    return (await this.records(host, "completion")).find((row) => row.payload.identity.person?.id === messageId && row.payload.identity.person.attempt === attempt);
+    return (await this.records(host, "completion")).findLast((row) => row.payload.identity.person?.id === messageId && row.payload.identity.person.attempt === attempt);
   }
   async rows(host: PiHost, words: string): Promise<Json[]> { return matching(await host.stored("transcript"), host.id, words); }
   /** Each recorded gap names the one card that told it, and that card is in the journal. */
@@ -134,19 +135,17 @@ export class PiScenarios extends Scenarios {
     return { attempts, replies: (thread.replies ?? []).filter((reply: Json) => reply.in_reply_to === messageId).map((reply: Json) => reply.body) };
   }
   /** Hands the host the frame of a later attempt, which Dispatch's own rules or the stream's duplicate window could keep back. */
-  async laterAttempt(host: PiHost, delivery: Json, messageId: string, attempt: number): Promise<Json> {
-    const envelope = JSON.parse(delivery.data) as Json;
-    const encoded = typeof envelope.payload === "string";
-    const payload = encoded ? JSON.parse(envelope.payload) as Json : envelope.payload as Json;
-    assert(payload?.delivery, "The person's frame carries no delivery to number");
-    payload.delivery.attempt = attempt;
-    return this.relay.deliverDirectly(host.id, JSON.stringify({ ...envelope, event_id: crypto.randomUUID(), dedupe_key: `agent.${host.id}.${messageId}:steer:${attempt}`, payload: encoded ? JSON.stringify(payload) : payload }));
+  async laterAttempt(host: PiHost, delivery: Json, _messageId: string, attempt: number): Promise<Json> {
+    return this.relay.deliverDirectly(host.id, this.relay.laterAttempt(delivery.data, attempt));
   }
-  /** A command whose end a kill hid: Dispatch says so, and never that it ran, was refused or was not sent. */
+  /**
+   * A message or command whose end nobody knows: Dispatch says so, and never that it ran, was refused or was not sent.
+   * An answer to a message that the session had not accepted is the error of its attempt, and any other is a reply.
+   */
   async toldNotKnown(host: PiHost, messageId: string): Promise<void> {
     const told = await until(`Dispatch to say that the result of ${messageId} is not known`, async () => {
       const read = await this.told(host, messageId);
-      return read.replies.some((reply) => /not known|unknown/i.test(reply)) ? read : undefined;
+      return [...read.replies, ...read.attempts.map((attempt) => attempt.error)].some((text) => /not known|unknown/i.test(text ?? "")) ? read : undefined;
     }, 120_000);
     for (const attempt of told.attempts) assert(!["ran", "refused", "not_sent"].includes(attempt.command_outcome), `Dispatch claims "${attempt.command_outcome}" for a result nobody knows`);
   }

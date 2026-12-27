@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type Socket } from "node:net";
 import type { Json } from "./host-records-runtime";
 
@@ -49,8 +49,8 @@ const env: NodeJS.ProcessEnv = { ...home, LANG: "C.UTF-8", OMP_PROFILE: "host-re
   ANTHROPIC_BASE_URL: launch.model, ANTHROPIC_API_KEY: "host-records-scripted-model-no-credential",
   ENVOY_HEARTBEAT_MS: "1000", LEGION_HOST_RECORDS_PROOF_DIR: `${root}/proof`, HOST_RECORDS_RUN: run, ...launch.environment };
 const raw = `${root}/host-output.log`;
-const output = Bun.file(raw).writer();
-const child = Bun.spawn(argv, { cwd: `${root}/cwd`, env, stdin: "pipe", stdout: "pipe", stderr: Bun.file(`${root}/host-stderr.log`) });
+// Bun opens a `Bun.file` target without truncating it, so a restart would overwrite the start of the earlier process's log.
+const child = Bun.spawn(argv, { cwd: `${root}/cwd`, env, stdin: "pipe", stdout: "pipe", stderr: openSync(`${root}/host-stderr.log`, "a", 0o600) });
 
 const pending = new Map<string, ReturnType<typeof Promise.withResolvers<Json>>>();
 const ready = Promise.withResolvers<void>();
@@ -73,14 +73,13 @@ const reading = (async () => {
   const decoder = new TextDecoder();
   let rest = "";
   for await (const bytes of child.stdout) {
-    output.write(bytes); output.flush();
+    appendFileSync(raw, bytes, { mode: 0o600 });
     rest += decoder.decode(bytes, { stream: true });
     for (let end = rest.indexOf("\n"); end >= 0; end = rest.indexOf("\n")) {
       const line = rest.slice(0, end); rest = rest.slice(end + 1);
       if (line.startsWith("{")) receive(JSON.parse(line));
     }
   }
-  await output.end();
 })();
 async function rpc(command: Json): Promise<Json> {
   const id = crypto.randomUUID();

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 
@@ -22,7 +22,8 @@ delete env.HOST_RECORDS_LAUNCH_JSON;
 delete env.ENVOY_SESSION_ID;
 delete env.CLAUDE_CODE_SESSION_ID;
 const raw = `${root}/host-output.log`;
-const stderr = Bun.file(`${root}/host-stderr.log`);
+// Bun opens a `Bun.file` target without truncating it, so a restart would overwrite the start of the earlier process's log.
+const stderr = openSync(`${root}/host-stderr.log`, "a", 0o600);
 let output = "";
 const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
 const tmux = `${root}/tmux`;
@@ -32,7 +33,7 @@ if (terminal) {
 }
 const child = terminal
   ? Bun.spawn(["tmux", "-u", "-S", tmux, "wait-for", "host-records-terminal-end"], { env, stdin: "ignore", stdout: "ignore", stderr })
-  : Bun.spawn([legion, "claude-bridge", "--", ...argv], { cwd: `${root}/cwd`, env, stdin: "pipe", stdout: Bun.file(raw), stderr });
+  : Bun.spawn([legion, "claude-bridge", "--", ...argv], { cwd: `${root}/cwd`, env, stdin: "pipe", stdout: openSync(raw, "a", 0o600), stderr });
 function inbox(): string | undefined {
   const base = `${root}/tmp`;
   return readdirSync(base).filter((name) => name.startsWith("legion-claude-")).map((name) => join(base, name, "inbox.sock")).find(existsSync);
@@ -60,9 +61,11 @@ const server = Bun.serve({ hostname: launch.bind ?? "127.0.0.1", port: launch.co
         const sent = Bun.spawnSync(["tmux", "-u", "-S", tmux, "send-keys", "-t", "claude", ...keys], { env });
         if (sent.exitCode !== 0) throw new Error("The actual terminal refused its composer input");
       }
+      return Response.json({ submitted: true });
     }
-    else (child.stdin as Bun.FileSink).write(`${JSON.stringify({ type: "prompt", id: crypto.randomUUID(), message: content })}\n`);
-    return Response.json({ submitted: true });
+    const id = crypto.randomUUID();
+    (child.stdin as Bun.FileSink).write(`${JSON.stringify({ type: "prompt", id, message: content })}\n`);
+    return Response.json({ submitted: true, bridgePrompt: id });
   }
   if (request.method === "POST" && url.pathname === "/socket") {
     const { kind, body } = await request.json();

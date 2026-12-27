@@ -20,7 +20,7 @@ function readTurnState(file: string): { handled: string[]; commands: [string, "q
 
 function threadHasText(thread: Json, needle: RegExp): boolean {
   const texts: string[] = [];
-  for (const list of [thread.replies, thread.messages, thread.deliveries]) {
+  for (const list of [thread.replies, thread.message?.deliveries]) {
     if (!Array.isArray(list)) continue;
     for (const item of list) {
       if (typeof item?.body === "string") texts.push(item.body);
@@ -35,12 +35,8 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
   try {
     // 1. Early Stop behind a busy reply while holding a readable session message and a person's issue comment mentioning the session.
     const issueKey = await scenarios.relay.ensureIssue("STOP", "Stop isolation proof");
-    const issueTopic = `notifications.dispatch.issue.${issueKey}.>`;
-    await host.prompt(`HOST-RECORDS-FOLLOW:${issueTopic}`);
-    await until("the Stop issue subscription", async () => {
-      const interests = await scenarios.relay.get(scenarios.rig.listener, `/v1/interests/${host.id}`);
-      return interests.topics?.includes(issueTopic) ? true : undefined;
-    });
+    const issueTopic = `notifications.dispatch.issue.STOP.${issueKey}.>`;
+    await follow(scenarios, host, issueTopic);
 
     const busy1 = tag("stop-busy-1");
     scenarios.model.hold(busy1);
@@ -84,13 +80,11 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     const directEarly = await scenarios.relay.deliverDirectly(host.id, earlyDelivery.data);
     await scenarios.relay.done(directEarly);
     assert.equal(matching(await host.stored("transcript"), host.id, earlyWords).length, 0, "Withdrawn person message ran after restart replay");
-    const retryEarlyFloor = scenarios.relay.deliveries.length;
-    await scenarios.relay.retryPerson(earlySent.id, "steer");
-    const retryEarlyDelivery = await scenarios.relay.delivery(host.id, earlyWords, retryEarlyFloor);
+    const { delivery: retryEarlyDelivery } = await scenarios.relay.retryDirectly(host.id, earlySent.id, earlyDelivery, "steer");
     await scenarios.shown(host, earlyWords);
     await scenarios.relay.done(retryEarlyDelivery);
 
-    // 2. Stop while a person's message still waits only in Envoy (never reached the host).
+    // 2. Stop while the host holds a person's message and cannot read its records.
     const busy2 = tag("stop-busy-2");
     scenarios.model.hold(busy2);
     const turnFloor2 = scenarios.relay.turns.length;
@@ -98,6 +92,7 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     const turn2 = await until("the second running turn id", () =>
       scenarios.relay.turns.slice(turnFloor2).find((row) => row.session === host.id && row.frame.kind === "turn" && row.frame.running === true && row.frame.stoppable === true)
     );
+    await until("the second busy turn model request", () => scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(busy2)) ? true : undefined);
     await host.control("read", "unavailable");
     const envoyOnlyWords = tag("stop-envoy-only");
     const envoyOnlyFloor = scenarios.relay.deliveries.length;
@@ -106,10 +101,18 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     const stopped2 = await scenarios.relay.interrupt(host.id, turn2.frame.turnId);
     scenarios.model.release(busy2);
     assert.equal(stopped2.outcome, "stopped");
-    assert(!stopped2.withdrawn?.includes(envoyOnlySent.id), "Stop withdrew a message still waiting in Envoy");
+    assert(!stopped2.withdrawn?.includes(envoyOnlySent.id), "Stop named a withdrawal that it could not save");
+    await until("Dispatch to say that the held message's outcome is not known while the records are down", async () =>
+      threadHasText(await scenarios.relay.messageThread(envoyOnlySent.id), /not known/i) ? true : undefined
+    , 60_000);
     await host.clearControl();
-    await scenarios.shown(host, envoyOnlyWords);
     await scenarios.relay.done(envoyOnlyDelivery);
+    const envoyOnlyOutcome = jsonl(await host.stored("records")).findLast((row) => row.kind === "completion" && row.payload?.identity?.person?.id === envoyOnlySent.id)?.payload.outcome.kind;
+    assert.equal(envoyOnlyOutcome, "stop-not-known", "The records do not say what the person was told");
+    assert.equal(matching(await host.stored("transcript"), host.id, envoyOnlyWords).length, 0, "A stopped message ran by itself");
+    const { delivery: envoyOnlyRetry } = await scenarios.relay.retryDirectly(host.id, envoyOnlySent.id, envoyOnlyDelivery);
+    await scenarios.shown(host, envoyOnlyWords);
+    await scenarios.relay.done(envoyOnlyRetry);
 
     // 3. Bridge natural sent/no-echo capture (no bridge source edit; record actual timing behavior).
     const bridgeWords = tag("stop-bridge-natural");
@@ -159,6 +162,7 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     const termTurn = await until("the terminal running turn id", () =>
       scenarios.relay.turns.slice(termTurnFloor).find((row) => row.session === term.id && row.frame.kind === "turn" && row.frame.running === true && row.frame.stoppable === true)
     );
+    await until("the terminal busy turn model request", () => scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(termBusy)) ? true : undefined);
     const fromEvents = jsonl(await term.file("events")).length;
     await term.control("mod-before-next", "hold");
     const lateWords = tag("stop-late-not-known");
@@ -203,9 +207,12 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     const termTurn2 = await until("the second terminal running turn id", () =>
       scenarios.relay.turns.slice(termTurnFloor2).find((row) => row.session === term.id && row.frame.kind === "turn" && row.frame.running === true && row.frame.stoppable === true)
     );
+    await until("the second terminal busy turn model request", () => scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(retryBusy)) ? true : undefined);
     const fromEvents2 = jsonl(await term.file("events")).length;
     await term.control("mod-before-next", "hold");
+    const retrySrcFloor = scenarios.relay.deliveries.length;
     const retrySent = await scenarios.relay.person(term.id, retryWords, "steer");
+    const retryDeliverySource = await scenarios.relay.delivery(term.id, retryWords, retrySrcFloor);
     await until("the second mod-before-next boundary", async () =>
       jsonl(await term.file("events")).slice(fromEvents2).find((event) => event.operation === "mod-before-next" && event.dispatchMessageId === retrySent.id)
     , 60_000);
@@ -217,9 +224,7 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     await term.kill();
     rmSync(join(term.root, "proof", "control.json"), { force: true });
     await term.start(true);
-    const retryFloor = scenarios.relay.deliveries.length;
-    await scenarios.relay.retryPerson(retrySent.id, "steer");
-    const retryDelivery = await scenarios.relay.delivery(term.id, retryWords, retryFloor);
+    const { delivery: retryDelivery } = await scenarios.relay.retryDirectly(term.id, retrySent.id, retryDeliverySource, "steer");
     await scenarios.shown(term, retryWords, 1);
     await scenarios.relay.done(retryDelivery);
     await term.capture("stop-terminal-final");
@@ -317,15 +322,7 @@ export async function legacyTakeover(scenarios: Scenarios, host: Host): Promise<
   await scenarios.relay.done(directPerson);
   assert.equal(matching(await host.stored("transcript"), host.id, oldPersonWords).length, 1);
 
-  const retryEnvelope = JSON.parse(oldPersonDelivery.data);
-  retryEnvelope.event_id = randomUUID();
-  retryEnvelope.dedupe_key = `agent.${host.id}.${oldPersonSent.id}:steer:2`;
-  if (typeof retryEnvelope.payload === "string") {
-    const payload = JSON.parse(retryEnvelope.payload);
-    if (payload?.delivery) payload.delivery.attempt = 2;
-    retryEnvelope.payload = JSON.stringify(payload);
-  }
-  const directRetry72h = await scenarios.relay.deliverDirectly(host.id, JSON.stringify(retryEnvelope));
+  const directRetry72h = await scenarios.relay.deliverDirectly(host.id, scenarios.relay.laterAttempt(oldPersonDelivery.data, 2));
   await scenarios.relay.done(directRetry72h);
   assert.equal(matching(await host.stored("transcript"), host.id, oldPersonWords).length, 1, "Retry within 72h handed directly to host was not suppressed");
 

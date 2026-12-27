@@ -97,12 +97,13 @@ export async function originCollision(scenarios: Scenarios, host: Host): Promise
   // deliver a session-origin publication with that event_id/dedupe_key first, then emit the true
   // Dispatch event and assert both distinct sources show.
   const issueKey = await scenarios.relay.ensureIssue("ORIG", "Origin authority proof");
-  const topic = `notifications.dispatch.issue.${issueKey}.>`;
-  await host.prompt(`HOST-RECORDS-FOLLOW:${topic}`);
+  const topic = `notifications.dispatch.issue.ORIG.${issueKey}.>`;
+  const done = await host.promptStarted(`HOST-RECORDS-FOLLOW:${topic}`);
   await until("the origin issue subscription", async () => {
     const interests = await scenarios.relay.get(scenarios.rig.listener, `/v1/interests/${host.id}`);
     return interests.topics?.includes(topic) ? true : undefined;
   });
+  await done();
   const seqRows = await host.dispatchSql("select row_to_json(t) from (select last_value, is_called from public.events_id_seq) t");
   assert.equal(seqRows.length, 1);
   const nextId = Number(seqRows[0]!.last_value) + (seqRows[0]!.is_called ? 1 : 0);

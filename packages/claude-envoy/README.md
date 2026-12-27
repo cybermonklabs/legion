@@ -1039,6 +1039,9 @@ A command a person sent that is still running after 10 s gets a reply saying so 
 A failed event batch is dropped rather than replayed.
 An aborted turn is confirmed by its named `turn-complete` event, after the writer finishes any withdrawal note.
 A tmux Stop whose three seconds pass before that event cancels the armed withdrawal and waits for the mod's answer until four seconds after the press: where the mod already committed the withdrawal, it answers once the note is appended, and the Stop is answered as stopped.
+A Stop names a message as withdrawn only once the records hold that, and it waits 1.5 s for them.
+A message whose withdrawal is not saved by then is left out of the answer, and Dispatch says at once that its outcome is not known.
+The session does not run it by itself, records it as `stop-not-known`, and a Retry runs it.
 
 A person's own message from Dispatch's Agents page becomes the session's own user turn
 (`src/user-turn-router.ts`): the frame is only a candidate, and what makes a turn is Dispatch

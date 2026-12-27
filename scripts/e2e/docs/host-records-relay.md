@@ -101,6 +101,9 @@ Unknown or inapplicable host, case or schedule combinations exit 2 without start
 
 ### Oh My Pi schedules
 
+- `startup`: `waiting-mail` (local only).
+  The [start check](lib/host-records-pi-startup.md) times a resume with mail waiting against one without.
+
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`.
 
 - `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `shell-command`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `nats-restore`.

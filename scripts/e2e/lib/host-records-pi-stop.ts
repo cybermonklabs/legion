@@ -16,7 +16,7 @@ export async function stopTellsTheTruth(scenarios: PiScenarios, dir: string): Pr
     await scenarios.follow(host, `notifications.dispatch.issue.${issue}.>`);
     await early(scenarios, host, issue, false);
     await early(scenarios, host, issue, true);
-    await stillInEnvoy(scenarios, host);
+    await recordsUnreadable(scenarios, host);
   } finally { stopWatch(); }
   await late(scenarios, dir);
 }
@@ -57,27 +57,35 @@ async function early(scenarios: PiScenarios, host: PiHost, issue: string, handed
   await relay.done(await relay.deliverDirectly(host.id, delivery.data));
   assert.equal((await scenarios.rows(host, words)).length, 0, "A withdrawn message ran after a restart");
   for (const item of kept) assert.equal((await scenarios.rows(host, item.words)).length, 1);
-  await relay.retryPerson(id);
+  const { delivery: retried } = await relay.retryDirectly(host.id, id, delivery);
   await scenarios.shown(host, words);
+  await relay.done(retried);
 }
 
-/** The host cannot admit the message yet, so nothing may say that it did not run. */
-async function stillInEnvoy(scenarios: PiScenarios, host: PiHost): Promise<void> {
+/** The host holds the message and cannot read its records, so a Stop's answer cannot name it and Dispatch says that its outcome is not known. */
+async function recordsUnreadable(scenarios: PiScenarios, host: PiHost): Promise<void> {
   const { model, relay } = scenarios;
   const { busy, turnId } = await scenarios.busyTurn(host);
   const from = await scenarios.eventCount(host);
   await host.control("read", "unavailable");
-  const words = piTag("envoy-only-person");
+  const words = piTag("unreadable-person");
   const { id, delivery } = await scenarios.personMail(host, words);
   await scenarios.boundary(host, "read", from);
   const stopped = await relay.interrupt(host.id, turnId);
   model.release(busy);
   assert.equal(stopped.outcome, "stopped", JSON.stringify(stopped));
-  assert(!stopped.withdrawn?.includes(id), "The Stop withdrew a message the host had not admitted");
+  assert(!stopped.withdrawn?.includes(id), "The Stop named a withdrawal that it could not save");
+  await scenarios.toldNotKnown(host, id);
   relay.assertHeld(delivery);
+  await host.clearControl();
+  await relay.done(delivery);
+  assert.equal((await scenarios.outcome(host, id))?.payload.outcome.kind, "stop-not-known", "The records do not say what the person was told");
   await scenarios.restart(host);
+  await relay.done(await relay.deliverDirectly(host.id, delivery.data));
+  assert.equal((await scenarios.rows(host, words)).length, 0, "A message whose outcome was told as not known ran by itself");
+  const { delivery: retried } = await relay.retryDirectly(host.id, id, delivery);
   await scenarios.shown(host, words);
-  await scenarios.committed(host, delivery);
+  await relay.done(retried);
 }
 
 /**
@@ -119,6 +127,6 @@ async function late(scenarios: PiScenarios, dir: string): Promise<void> {
     await scenarios.restart(host);
     await relay.done(await relay.deliverDirectly(host.id, delivery.data));
     assert.equal((await scenarios.rows(host, words)).length, rows, "The same attempt showed again after a late Stop");
-    if (rows === 0) { await relay.retryPerson(id); await scenarios.shown(host, words); }
+    if (rows === 0) { const { delivery: retried } = await relay.retryDirectly(host.id, id, delivery); await scenarios.shown(host, words); await relay.done(retried); }
   } finally { stopWatch(); }
 }

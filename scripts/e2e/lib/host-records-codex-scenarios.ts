@@ -36,7 +36,7 @@ export function laterAttempt(sent: Sent, attempt: number): string {
   const envelope = JSON.parse(sent.delivery.data);
   const payload = JSON.parse(envelope.payload);
   payload.delivery.attempt = attempt;
-  return JSON.stringify({ ...envelope, event_id: randomUUID(), payload: JSON.stringify(payload) });
+  return JSON.stringify({ ...envelope, payload: JSON.stringify(payload) });
 }
 
 export async function openCodexScenarios(context: CodexContext): Promise<CodexScenarios> {

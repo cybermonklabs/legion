@@ -7,8 +7,8 @@ It exports `Selection`, `Schedule`, host and placement types, `Refusal`, the Cla
 It refuses unknown or repeated options, missing values and selections with no applicable schedules.
 Local hosts are `pi`, `claude` and `codex`; pod hosts are `pi` and `claude`.
 An omitted host selects every applicable host, and an omitted case selects `all`.
-`startup/keeper-message` applies only to local Claude and is also included in local `all` selections.
-The dedicated `host-records-startup.sh` entrypoint fixes that selection.
+`startup/keeper-message` applies only to local Claude and `startup/waiting-mail` only to local Oh My Pi; both are also in local `all` selections.
+The dedicated `host-records-startup.sh` entrypoint fixes the case and placement.
 `--evidence-dir` is required and resolved to an absolute path; the driver enforces directory isolation before execution.
 
 `selectedSchedules(selection)` dynamically loads the Pi and Codex tables alongside the Claude table, filters by placement, host, case and schedule, and orders receipt measurements last.

@@ -3,7 +3,7 @@
 State-transition schedules called by `Scenarios` for the [relay proof](../host-records-relay.md) and, where selected, the [pod proof](../host-records-pod-kind.md).
 Inputs are the shared scenario context and a real started host; these functions do not select placement or own the service stack.
 
-`stopRetry` checks early withdrawal, mail still held by Envoy, late side questions and terminal stop-not-known recovery against real records, rows and scratch Dispatch answers.
+`stopRetry` checks early withdrawal, a held message whose withdrawal cannot be saved, late side questions and terminal stop-not-known recovery against real records, rows and scratch Dispatch answers.
 `legacyTakeover` starts from the packed base plugin's files, adds interrupted-state fixtures while the host is stopped, and checks that the candidate neither reruns commands nor keeps writing the old state files.
 `quotedNative` deletes records and requires real marked cards, but not quoted card text or native-looking text, to suppress repeats.
 

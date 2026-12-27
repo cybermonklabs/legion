@@ -547,6 +547,8 @@ interface PersonEntry {
   readonly withdraw: () => Promise<boolean>
   state: "waiting" | "handed" | "withdrawn"
   inEffect: boolean
+  /** Tells the person that the outcome is not known, since the Stop's answer goes without this message. */
+  readonly leftOut: () => void
   saved?: Promise<boolean>
 }
 
@@ -576,12 +578,18 @@ export interface ClaudeRecordDeliveryOptions {
 }
 
 export interface ClaudeRecordDelivery extends ChannelDeliveryPath {
-  /** The ids of `withdrawn` whose withdrawal the records hold, so that no restart runs them. */
+  /**
+   * The ids of `withdrawn` whose withdrawal the records hold, so that no restart runs them. A message whose withdrawal
+   * is not saved in the time that a Stop has is left out, and its person is told that its outcome is not known.
+   */
   savedWithdrawals(withdrawn: readonly string[]): Promise<readonly string[]>
 }
 
 const COMMAND_RESULT_NOT_KNOWN =
   "its result is not known. The session stopped before it recorded one, or the command was sent before this session kept that record, so it does not run again. Send it as a new message to run it."
+
+const STOP_NOT_SAVED =
+  "This session could not save in time what the Stop did to this message. Its outcome is not known, and the session does not run it by itself. Send a new attempt to run it."
 
 export function createClaudeRecordDelivery(
   input: ClaudeRecordDeliveryOptions,
@@ -636,6 +644,10 @@ export function createClaudeRecordDelivery(
         shown: false,
         reason: "a Stop withdrew the message before Claude Code got it",
       }
+      const placed = async (): Promise<boolean> =>
+        decideDelivery(await runtime.read(), identity, undefined, runtime.now()).kind ===
+          "handled" || (await runtime.find(identity)) !== undefined
+      let notKnown: Promise<DispatchAnswer | { readonly refused: string }> | undefined
       const entry: PersonEntry | undefined =
         candidate === undefined
           ? undefined
@@ -646,14 +658,14 @@ export function createClaudeRecordDelivery(
               holds: new Set(),
               stopped: Promise.withResolvers(),
               withdraw: async () => {
-                const view = await runtime.read()
-                if (decideDelivery(view, identity, undefined, runtime.now()).kind === "handled") {
-                  return false
-                }
-                if ((await runtime.find(identity)) !== undefined) return false
+                if ((await placed()) || notKnown !== undefined) return false
                 lifetime.started()
                 await runtime.complete(identity, withdrawnByStop)
                 return true
+              },
+              leftOut: () => {
+                notKnown = tell(candidate, { error: STOP_NOT_SAVED })
+                notKnown.catch(() => undefined)
               },
               state: "waiting",
               inEffect: false,
@@ -682,6 +694,19 @@ export function createClaudeRecordDelivery(
         result: DeliveryReplyArgs,
       ): Promise<DispatchAnswer | { readonly refused: string }> =>
         runtime.answer(delivery, () => input.reply(delivery, result, recipient))
+
+      /** Saves what the person was told, over a withdrawal that was saved too late for the Stop's answer. */
+      const saveNotKnown = async (): Promise<ConfirmedOutcome> => {
+        const answer = await notKnown
+        if (answer === undefined) throw new Error("the Stop's answer named this message")
+        lifetime.started()
+        const outcome: ConfirmedOutcome =
+          "refused" in answer
+            ? { kind: "failed", shown: false, reason: answer.refused }
+            : { kind: "stop-not-known", shown: false, answer }
+        await runtime.complete(identity, outcome)
+        return outcome
+      }
 
       const refuse = async (
         delivery: DispatchDelivery,
@@ -918,7 +943,11 @@ export function createClaudeRecordDelivery(
         for (;;) {
           await clearOfStops()
           if (entry?.state === "withdrawn") {
-            if ((await entry.saved) === true) return withdrawnByStop
+            const saved = await entry.saved
+            if (notKnown !== undefined && (saved === true || !(await placed()))) {
+              return await saveNotKnown()
+            }
+            if (saved === true) return withdrawnByStop
             entry.state = "handed"
           }
           check()
@@ -959,6 +988,7 @@ export function createClaudeRecordDelivery(
           admitted.resolve()
           const outcome = await work.effect
           if (outcome.kind === "conversation") list(rendered)
+          if (outcome.kind === "withdrawn" && notKnown !== undefined) return await saveNotKnown()
           return outcome
         }
       })
@@ -1025,15 +1055,19 @@ export function createClaudeRecordDelivery(
 
     async savedWithdrawals(withdrawn) {
       const named = new Set(withdrawn)
-      const unsaved = new Set<string>()
+      const saving = new Set<string>()
+      const saved = new Set<string>()
+      const pending = new Set<PersonEntry>()
       const saves = [...people].flatMap((entry) => {
         if (!named.has(entry.id) || entry.saved === undefined) return []
-        unsaved.add(entry.id)
+        saving.add(entry.id)
+        pending.add(entry)
         return entry.saved.then(
-          (saved) => {
-            if (saved) unsaved.delete(entry.id)
+          (held) => {
+            pending.delete(entry)
+            if (held) saved.add(entry.id)
           },
-          () => undefined,
+          () => pending.delete(entry),
         )
       })
       const bound = new AbortController()
@@ -1042,7 +1076,8 @@ export function createClaudeRecordDelivery(
         delay(WITHDRAWAL_SAVE_MS, undefined, { signal: bound.signal }).catch(() => undefined),
       ])
       bound.abort()
-      return withdrawn.filter((id) => !unsaved.has(id))
+      for (const entry of pending) entry.leftOut()
+      return withdrawn.filter((id) => saved.has(id) || !saving.has(id))
     },
 
     async notice(content, addressed) {

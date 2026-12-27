@@ -14,11 +14,12 @@ const tag = (name: string): string => `HOST-RECORDS-${name}-${randomUUID()}`;
 const header = (delivery: Json, name: string): string => [delivery.headers[name]].flat()[0];
 
 export async function follow(scenarios: Scenarios, host: Host, topic: string): Promise<void> {
-  await host.prompt(`HOST-RECORDS-FOLLOW:${topic}`);
+  const done = await host.promptStarted(`HOST-RECORDS-FOLLOW:${topic}`);
   await until(`the subscription to ${topic}`, async () => {
     const interests = await scenarios.relay.get(scenarios.rig.listener, `/v1/interests/${host.id}`);
     return interests.topics?.includes(topic) ? true : undefined;
   });
+  await done();
 }
 
 async function rows(host: Host, words: string): Promise<number> {
@@ -251,10 +252,7 @@ export async function laterAttempts(scenarios: Scenarios, host: Host): Promise<v
   });
   for (const { hours, expected, id, words, delivery } of sent) {
     const { attempt } = await relay.retryPerson(id);
-    const envelope = JSON.parse(delivery.data);
-    const payload = JSON.parse(envelope.payload);
-    payload.delivery.attempt = attempt;
-    await handed(scenarios, host, JSON.stringify({ ...envelope, event_id: randomUUID(), dedupe_key: `agent.${host.id}.${id}:steer:${attempt}`, payload: JSON.stringify(payload) }), words, expected);
+    await handed(scenarios, host, relay.laterAttempt(delivery.data, attempt), words, expected);
     const uuids: string[] = (await scenarios.shown(host, words, expected)).map((row) => row.type === "attachment" ? row.attachment.source_uuid : row.uuid);
     const attributed: string[] = jsonl(await host.stored("records")).filter((row) => row.kind === "person-row" && row.payload.identity.person.id === id).map((row) => row.payload.attribution?.uuid ?? row.payload.row?.person?.uuid);
     assert.equal(new Set(uuids).size, expected, "Two attempts share one input UUID");

@@ -7,7 +7,9 @@ Early cases stop a busy turn before the person's message is handed over and whil
 The answer must withdraw exactly that person's message, with a durable withdrawn record and no later execution of the same attempt.
 Session mail, issue-comment mail and mail sent after Stop must still show once.
 A fresh Retry of an unseen withdrawn message must show.
-The Envoy-only case keeps admission unavailable and requires Stop not to withdraw mail the host has not admitted.
+A further case keeps the records unreadable while the host holds a person's message.
+The Stop's answer must not name it, and Dispatch must say that its outcome is not known while the records are still down.
+Once they can be read, the record is `stop-not-known`, the same attempt never runs, and a Retry shows.
 
 The late case uses a SQL journal and locks its row while omp takes a queued message.
 After releasing the lock it compares the actual Stop answer, completion, Dispatch answer and conversation.

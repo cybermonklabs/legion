@@ -746,8 +746,12 @@ export function createRecordProjection(binding: Binding): RecordProjection {
     const keys = exact === undefined ? identityKeys(completion.identity) : [exact];
     for (const key of keys) {
       const previous = handledByIdentity.get(key);
+      // A Stop that could not save a withdrawal in time says "not known", and a late save of the withdrawal can stand first.
+      const corrects =
+        previous?.outcome.kind === "withdrawn" && completion.outcome.kind === "stop-not-known";
       if (
         previous === undefined ||
+        corrects ||
         textVersion(completion.identity) > textVersion(previous.identity)
       ) {
         handledByIdentity.set(key, completion);

@@ -73,6 +73,20 @@ export class Relay {
   retryPerson(messageId: string, mode = "steer"): Promise<Json> {
     return this.post(this.rig.dispatch, `/api/v1/messages/${messageId}/deliveries`, { delivery: mode }, true);
   }
+  /** Builds a later attempt's frame with the first attempt's ids unchanged, matching Dispatch's resend shape. */
+  laterAttempt(rawEnvelope: string, attempt: number): string {
+    const envelope = JSON.parse(rawEnvelope) as Json;
+    const encoded = typeof envelope.payload === "string";
+    const payload = encoded ? JSON.parse(envelope.payload) as Json : envelope.payload as Json;
+    assert(payload?.delivery, "The person's frame carries no delivery to number");
+    payload.delivery.attempt = attempt;
+    return JSON.stringify({ ...envelope, payload: encoded ? JSON.stringify(payload) : payload });
+  }
+  /** Creates a Retry attempt on Dispatch and hands its frame directly to the host when JetStream's duplicate window drops it. */
+  async retryDirectly(session: string, messageId: string, delivery: Json, mode = "steer"): Promise<{ attempt: number; delivery: Json }> {
+    const { attempt } = await this.retryPerson(messageId, mode);
+    return { attempt, delivery: await this.deliverDirectly(session, this.laterAttempt(delivery.data, attempt)) };
+  }
   messageThread(messageId: string): Promise<Json> {
     return this.get(this.rig.dispatch, `/api/v1/messages/${messageId}`, true);
   }

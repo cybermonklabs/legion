@@ -3,7 +3,7 @@ import { appendFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
-import { commandKey } from "@legion/envoy-client/host/identity"
+import { attemptKey, commandKey } from "@legion/envoy-client/host/identity"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -342,6 +342,118 @@ test("Stop during the command reservation save prevents launch and retains start
   if (key === undefined) throw new Error("expected command key")
   expect(view.commands.get(key)?.state).toBe("started")
   expect(view.completions[0]?.outcome.kind).toBe("withdrawn")
+})
+
+/** Holds one person's plain message behind records that `gate` controls, and shows it as a card. */
+async function heldMessage(
+  gate: (records: Awaited<ReturnType<typeof fixture>>["records"]) => {
+    readonly read?: Awaited<ReturnType<typeof fixture>>["records"]["read"]
+    readonly append?: Awaited<ReturnType<typeof fixture>>["records"]["append"]
+  },
+) {
+  const f = await fixture("held words")
+  const records = { ...f.records, ...gate(f.records) }
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records,
+    now: () => 100,
+    storeRetryMs: 1,
+    rowPollMs: 1,
+  })
+  runtimes.add(runtime)
+  const shown: string[] = []
+  const told: DeliveryReplyArgs[] = []
+  const delivery = createClaudeRecordDelivery({
+    identity: new SessionIdentity(sessionId, "/tmp"),
+    runtime: () => runtime,
+    notifier: {
+      async notification({ content }) {
+        shown.push(content)
+        await appendFile(
+          f.transcriptPath,
+          `${JSON.stringify({ type: "user", sessionId, uuid: crypto.randomUUID(), message: { role: "user", content } })}\n`,
+        )
+      },
+    },
+    router: () => undefined,
+    reply: async (_target, result) => {
+      told.push(result)
+    },
+    stderr: () => undefined,
+  })
+  return {
+    f,
+    delivery,
+    shown,
+    told,
+    pending: delivery.enqueue({ subject, raw: f.raw }, openDelivery),
+  }
+}
+
+/** What the records say became of the held message's first attempt. */
+async function firstAttempt(f: Awaited<ReturnType<typeof fixture>>): Promise<string | undefined> {
+  const key = attemptKey(f.identity)
+  if (key === undefined) throw new Error("expected a person's attempt")
+  return (await f.runtime.read()).handledByIdentity.get(key)?.outcome.kind
+}
+
+const RETRIED = '\\"attempt\\":2'
+
+test("a Stop names a held message as withdrawn once that is saved", async () => {
+  const { f, delivery, shown, told, pending } = await heldMessage(() => ({}))
+  const withdrawn = delivery.markWaitingPersonMessages().finish([])
+  expect(await delivery.savedWithdrawals(withdrawn)).toEqual([messageId])
+  await pending
+  expect(shown).toEqual([])
+  expect(told).toEqual([])
+  expect(await firstAttempt(f)).toBe("withdrawn")
+})
+
+test("a Stop while the records cannot be read says that a held message's outcome is not known", async () => {
+  let readable = false
+  const { f, delivery, shown, told, pending } = await heldMessage((records) => ({
+    read: async (address) =>
+      readable ? await records.read(address) : { kind: "unavailable", reason: "the store is down" },
+  }))
+  const withdrawn = delivery.markWaitingPersonMessages().finish([])
+  expect(withdrawn).toEqual([messageId])
+  expect(await delivery.savedWithdrawals(withdrawn)).toEqual([])
+  await until("the person to be told while the store is down", () => told.length > 0)
+  expect(told).toEqual([{ error: expect.stringContaining("not known") }])
+  readable = true
+  await pending
+  expect(shown).toEqual([])
+  expect(told).toHaveLength(1)
+  expect(await firstAttempt(f)).toBe("stop-not-known")
+
+  const retry = f.raw.replace('\\"attempt\\":1', RETRIED)
+  expect(retry).toContain(RETRIED)
+  await delivery.enqueue({ subject, raw: retry }, openDelivery)
+  expect(shown).toHaveLength(1)
+})
+
+test("a withdrawal that is saved after the Stop's answer gives way to what the person was told", async () => {
+  const writing = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const { f, delivery, shown, told, pending } = await heldMessage((records) => ({
+    async append(address, batch) {
+      if (
+        batch.some((row) => row.kind === "completion" && row.payload.outcome.kind === "withdrawn")
+      ) {
+        writing.resolve()
+        await release.promise
+      }
+      return await records.append(address, batch)
+    },
+  }))
+  const withdrawn = delivery.markWaitingPersonMessages().finish([])
+  await writing.promise
+  expect(await delivery.savedWithdrawals(withdrawn)).toEqual([])
+  release.resolve()
+  await pending
+  expect(shown).toEqual([])
+  expect(told).toEqual([{ error: expect.stringContaining("not known") }])
+  expect(await firstAttempt(f)).toBe("stop-not-known")
 })
 
 test("a final command answer and its completion wait for a known-landed Dispatch reply", async () => {

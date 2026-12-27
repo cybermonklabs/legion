@@ -110,8 +110,19 @@ export class Host {
     if (!waitForRegistration) return;
     await this.awaitRegistered();
   }
+  /** Sends a prompt, and returns the wait for the end of the turn that it starts. */
+  async promptStarted(content: string): Promise<() => Promise<void>> {
+    const id = await this.prompt(content);
+    return async () => {
+      if (id === undefined) return;
+      await until(`the prompt turn of ${this.where()} to finish`, async () => {
+        const rows = jsonl(await this.file("output"));
+        return rows.some((row) => row.type === "prompt_result" && row.id === id) ? true : undefined;
+      }, 120_000);
+    };
+  }
   async awaitRegistered(): Promise<void> {
-    await this.prompt(`HOST-RECORDS-START-${this.generation}`);
+    const done = await this.promptStarted(`HOST-RECORDS-START-${this.generation}`);
     let last: unknown = "no answer yet";
     await until(`the packed plugin registration of ${this.where()}`, async () => {
       const answer = await fetch(`${this.rig.listener}/v1/registry/${this.id}`, { signal: AbortSignal.timeout(3000) });
@@ -124,6 +135,7 @@ export class Host {
       last = { transcriptRows: rows.length, lastType: rows.at(-1)?.type };
       return rows.some((row) => row.type === "user" && JSON.stringify(row.message).includes(`HOST-RECORDS-START-${this.generation}`)) ? true : undefined;
     }, 120_000, () => last);
+    await done();
     this.transcriptPath = (await this.state()).transcript;
   }
   private async openLauncher(): Promise<{ port: number; connected: Promise<void> }> {
@@ -251,7 +263,29 @@ export class Host {
     return fetch(`${this.url}${path}`, { method: body === undefined ? "GET" : "POST", headers: { "x-host-records-run": this.run, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(90_000) });
   }
   async state(): Promise<Json> { const response = await this.request("/state"); assert(response.ok); return response.json(); }
-  async prompt(content: string): Promise<void> { assert((await this.request("/prompt", { content })).ok); }
+  /**
+   * Gives the harness a prompt. The Claude bridge refuses one while a turn runs, and mail can start a turn at any
+   * time, so a refused prompt goes again once that turn has ended. Returns the bridge's id of the prompt it took.
+   */
+  async prompt(content: string): Promise<string | undefined> {
+    for (;;) {
+      const answer = await this.request("/prompt", { content });
+      assert(answer.ok, await answer.clone().text());
+      const { bridgePrompt: id } = await answer.json() as { bridgePrompt?: string };
+      if (id === undefined) return undefined;
+      const started = await until(`the bridge of ${this.where()} to start or refuse a prompt`, async () => {
+        const rows = jsonl(await this.file("output"));
+        const taken = rows.findIndex((row) => row.type === "response" && row.id === id);
+        const next = taken < 0 ? undefined : rows[taken + 1];
+        if (next === undefined) return undefined;
+        const refused = next.type === "response" && next.id === id;
+        assert(!refused || next.code === "session_busy", `The bridge refused a prompt: ${JSON.stringify(next)}`);
+        if (!refused) return { started: true };
+        return rows.slice(taken + 2).some((row) => row.type === "agent_end") ? { started: false } : undefined;
+      }, 120_000);
+      if (started.started) return id;
+    }
+  }
   async control(operation: string, action = "hold", eventId?: string): Promise<void> { assert((await this.request("/control", { operation, action, ...(eventId ? { eventId } : {}) })).ok); }
   async clearControl(): Promise<void> { assert((await this.request("/clear-control", {})).ok); }
   async signal(signal: "SIGSTOP" | "SIGCONT"): Promise<void> { const answer = await this.request("/signal", { signal }); assert(answer.ok, await answer.clone().text()); }

@@ -4,6 +4,7 @@ import { accessChanged, accessChangedRoleMoved, listenerOnlyTopic, roleClaimRefu
 import { burstNextStep, laterAttempts, manyRecords, messageKinds, modelWaitsForLine, sideQuestion, streamRestored, twoRoutes } from "./host-records-pi-handled";
 import { receiptTime10x, receiptTime1x, reconnectLosses } from "./host-records-pi-receipt";
 import type { PiScenarios } from "./host-records-pi-scenarios";
+import { waitingMail } from "./host-records-pi-startup";
 import { stopTellsTheTruth } from "./host-records-pi-stop";
 import { legacyTakeover, newOldNew } from "./host-records-pi-upgrade";
 
@@ -12,6 +13,7 @@ type Run = (scenarios: PiScenarios, dir: string) => Promise<void>;
 
 /** A row with no `run` is the shared schedule of that name, driven on the Oh My Pi host. */
 const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
+  { case: "startup", name: "waiting-mail", placement: ["local"], run: waitingMail },
   { case: "conformance", name: "store-unavailable", placement: ["local", "pod"] },
   { case: "conformance", name: "read-failure", placement: ["local", "pod"] },
   { case: "conformance", name: "effect-before-record", placement: ["local", "pod"] },

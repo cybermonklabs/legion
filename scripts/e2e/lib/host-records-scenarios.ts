@@ -360,9 +360,7 @@ export class Scenarios {
             const floor = this.relay.deliveries.length; await this.relay.replay(sent); await this.relay.done(await this.relay.delivery(host.id, text, floor));
             assert.equal(matching(await host.stored("transcript"), host.id, text).length, 1, "A message showed again after its answer and a restart");
           }
-          const retry72 = JSON.parse(pDelivery.data); retry72.event_id = randomUUID(); retry72.dedupe_key = `agent.${host.id}.${pSent.id}:steer:2`;
-          if (typeof retry72.payload === "string") { const body = JSON.parse(retry72.payload); if (body?.delivery) body.delivery.attempt = 2; retry72.payload = JSON.stringify(body); }
-          await this.relay.done(await this.relay.deliverDirectly(host.id, JSON.stringify(retry72)));
+          await this.relay.done(await this.relay.deliverDirectly(host.id, this.relay.laterAttempt(pDelivery.data, 2)));
           assert.equal(matching(await host.stored("transcript"), host.id, pWords).length, 1, "Retry within 72h handed directly to host was not suppressed");
           break;
         }
