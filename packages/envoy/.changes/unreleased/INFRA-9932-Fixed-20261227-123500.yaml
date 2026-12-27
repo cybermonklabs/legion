@@ -1,0 +1,5 @@
+kind: Fixed
+body: Use the migrated timeline ClickHouse service for telemetry_containers_timeline_refresh_test instead of applying the schema from an empty database inside the test budget.
+time: 2026-12-27T12:35:00Z
+custom:
+  Issue: INFRA-9932
