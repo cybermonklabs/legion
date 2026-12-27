@@ -439,6 +439,7 @@ with_tools_test(
             "-",
         ] + packages,
         data = _FORCED_ORDER_DISPATCH_SOURCES + [
+            "go-test-report.sh",
             ":forced_order_dispatch_binaries",
             "//bazel/go:test2json",
         ],
