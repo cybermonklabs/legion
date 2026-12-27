@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { watchFocusLeaving } from "./roving";
+import { focusPageMain, isPageMainFocus, ownPageMainFocus, watchFocusLeaving } from "./roving";
 
 function page(): {
   readonly beside: HTMLButtonElement;
@@ -98,6 +98,81 @@ test("a press in the place followed by a focus beside it ends the watch", () => 
     expect(watched.moves(), "a focus beside the place during a press ended no watch").toBe(1);
   } finally {
     watched.end();
+    main.remove();
+  }
+});
+
+test("a main handoff yields only to an owner of its exact arrival", () => {
+  const { button, main } = page();
+  const arrival = {};
+  const release = ownPageMainFocus(main, arrival, () => true);
+  try {
+    button.focus();
+    focusPageMain(main, arrival);
+    expect(document.activeElement).toBe(button);
+
+    focusPageMain(main, {});
+    expect(document.activeElement).toBe(main);
+    button.focus();
+    focusPageMain(main);
+    expect(document.activeElement).toBe(main);
+    button.focus();
+    main.focus();
+    expect(document.activeElement).toBe(main);
+  } finally {
+    release();
+    main.remove();
+  }
+});
+
+test("releasing an earlier main owner keeps the later arrival's handoff", () => {
+  const { button, main } = page();
+  const earlier = ownPageMainFocus(main, {}, () => true);
+  const arrival = {};
+  const later = ownPageMainFocus(main, arrival, () => true);
+  try {
+    earlier();
+    button.focus();
+    focusPageMain(main, arrival);
+    expect(document.activeElement).toBe(button);
+
+    later();
+    focusPageMain(main, arrival);
+    expect(document.activeElement).toBe(main);
+  } finally {
+    earlier();
+    later();
+    main.remove();
+  }
+});
+
+test("a main focus identifies its arrival only during the framework handoff", () => {
+  const { button, main } = page();
+  const arrival = {};
+  const other = {};
+  const observed: boolean[][] = [];
+  const release = ownPageMainFocus(main, arrival, () => false);
+  main.addEventListener("focus", () => {
+    observed.push([
+      isPageMainFocus(main),
+      isPageMainFocus(main, arrival),
+      isPageMainFocus(main, other),
+    ]);
+  });
+  try {
+    focusPageMain(main, arrival);
+    expect(observed).toEqual([[true, true, false]]);
+    expect(isPageMainFocus(main)).toBe(false);
+    expect(isPageMainFocus(main, arrival)).toBe(false);
+
+    button.focus();
+    main.focus();
+    expect(observed).toEqual([
+      [true, true, false],
+      [false, false, false],
+    ]);
+  } finally {
+    release();
     main.remove();
   }
 });

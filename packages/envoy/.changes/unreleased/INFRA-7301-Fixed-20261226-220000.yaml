@@ -3,6 +3,7 @@ body: |-
   Dispatch's web app no longer loads the API response schemas or the agent command specifications to read a Stop refusal's cause or the Going cards' plain values.
   The Inbox keeps its list mounted when its last row is dismissed, so the focus stays on the same element.
   A short Inbox row's checkbox takes a press across its full 44 pixel square beside the reading pane.
+  Going Back to an issue before the page left it puts the focus on the issue page's opening row again, unless the reader has moved the focus.
   The new issue page's Dashboard tab reuses the issue and coverage reads the page already made, so opening it no longer reads either a second time.
   Browser tests follow the issue page's ten tabs, its document-scoped and batched reads and a sent message's first pending state, and the two-build test opens an answer card, so it loads that card's script.
   The draft stream tests hold the model's reply until a draft was sent, so a slow database read cannot hide it.
