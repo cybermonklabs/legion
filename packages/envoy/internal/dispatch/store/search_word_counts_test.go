@@ -241,6 +241,93 @@ func TestTheWordCountTriggersKeepAProjectOffTheListEqualToItsRows(t *testing.T) 
 	requireWordCount(t, store, "WORDB", "", 0)
 }
 
+// A statement reads the count of each word it changes by the primary key of search_word_counts, once
+// for the check of a count below zero and once for the merge, and reads no other count: under the
+// plan made for the statement's values and under the one a session keeps, with the statistics of the
+// table's rows and with those of a table that held two words.
+//
+// Negative control: without migration 20261227223138, the plan made for the values reads the whole
+// table under both statistics, and so does the kept plan under those of two words, which then
+// compares each changed word with every row.
+func TestAStatementReadsTheCountOfEachWordItChangesByItsKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	seedWordCountProjects(t, store, "WORDA")
+	seedSearchItemsExec(t, store, "the statistics of the word counts kept to this test's analyze",
+		`alter table search_word_counts set (autovacuum_enabled = false)`)
+	const words = 3000
+	wordsOf := func(prefix string) string {
+		all := make([]string, words)
+		for n := range all {
+			all[n] = fmt.Sprintf("%s%05d", prefix, n)
+		}
+		return strings.Join(all, " ")
+	}
+	small := wordCountRow{"issue", "WORDA-1", "WORDA", "alpha beta"}
+	large := wordCountRow{"document", "d1", "WORDA", wordsOf("old")}
+	analyze := func() {
+		t.Helper()
+		seedSearchItemsExec(t, store, "the statistics of the word counts", `analyze search_word_counts`)
+	}
+	scans := func(tx pgx.Tx) (whole, probes int64) {
+		t.Helper()
+		if err := tx.QueryRow(ctx, `
+			select coalesce(seq_scan, 0), coalesce(idx_scan, 0)
+			  from pg_stat_xact_user_tables
+			 where schemaname = 'public' and relname = 'search_word_counts'`).Scan(&whole, &probes); err != nil {
+			t.Fatalf("read the scans of search_word_counts: %v", err)
+		}
+		return whole, probes
+	}
+	requireProbes := func(statistics string) {
+		t.Helper()
+		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+			for _, row := range []struct {
+				name, statement string
+				args            []any
+				changed         int64
+			}{
+				{"a delete", `delete from search_items where kind = 'document'`, nil, words},
+				{"an update of every word", `update search_items set search = array_to_tsvector(string_to_array($1, ' ')) where kind = 'document'`,
+					[]any{wordsOf("new")}, 2 * words},
+			} {
+				tx, err := store.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin %s: %v", row.name, err)
+				}
+				if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', $1, true)`, mode); err != nil {
+					t.Fatalf("set %s: %v", mode, err)
+				}
+				wholeBefore, probesBefore := scans(tx)
+				if _, err := tx.Exec(ctx, row.statement, row.args...); err != nil {
+					t.Fatalf("%s under %s: %v", row.name, mode, err)
+				}
+				whole, probes := scans(tx)
+				if whole -= wholeBefore; whole != 0 {
+					t.Errorf("%s under %s with %s read the whole table %d times, want 0", row.name, mode, statistics, whole)
+				}
+				if probes -= probesBefore; probes != 2*row.changed {
+					t.Errorf("%s under %s with %s made %d scans of the index, want %d: one for each of the %d changed words in the check and in the merge",
+						row.name, mode, statistics, probes, 2*row.changed, row.changed)
+				}
+				if err := tx.Rollback(ctx); err != nil {
+					t.Fatalf("roll back %s: %v", row.name, err)
+				}
+			}
+		}
+	}
+
+	writeWordCountRows(t, store, small, large)
+	analyze()
+	requireProbes("the statistics of its rows")
+
+	seedSearchItemsExec(t, store, "the large row's delete", `delete from search_items where kind = 'document'`)
+	analyze()
+	writeWordCountRows(t, store, large)
+	requireProbes("the statistics of two words")
+}
+
 // A listed project's counts hold its rows at or before its cursor alone, through inserts, updates
 // and deletes on both sides of it, while a project off the list beside it is kept whole: the rows
 // past the cursor are the walk's to count.

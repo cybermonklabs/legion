@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A write of a search item reads the word counts of the words it changes and no others. Before, a
+  change of tens of thousands of words, as a new version of a 1 MiB log makes, could read the whole
+  `search_word_counts` table twice, or compare each changed word with each of its rows, while it held
+  the lock that every write of the search table waits for. Migration `20261227223138` keeps
+  `search_word_counts_add` on the table's primary key.
+time: 2026-12-27T22:32:46Z
+custom:
+    Issue: INFRA-9261
