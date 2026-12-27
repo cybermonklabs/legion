@@ -1,0 +1,101 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "model_calls": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "parts": {
+      "$ref": "#/components/schemas/ExperimentPartsRead"
+    },
+    "parts_may_include": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentPartMayIncludeRead"
+      },
+      "type": "array"
+    },
+    "parts_unknown": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentUnknownPartRead"
+      },
+      "type": "array"
+    },
+    "role": {
+      "type": "string"
+    },
+    "sessions": {
+      "type": "integer"
+    },
+    "states": {
+      "additionalProperties": {
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "object"
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentToolRead"
+      },
+      "type": "array"
+    },
+    "tools_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "tools_work_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "top": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentSessionRead"
+      },
+      "type": "array"
+    },
+    "unmeasured": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "unpriced": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "usd": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "usd_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "role",
+    "sessions",
+    "parts",
+    "parts_unknown",
+    "parts_may_include",
+    "states",
+    "tools",
+    "tools_unknown",
+    "tools_work_unknown",
+    "model_calls",
+    "usd",
+    "usd_unknown",
+    "unpriced",
+    "unmeasured",
+    "top"
+  ],
+  "type": "object"
+}

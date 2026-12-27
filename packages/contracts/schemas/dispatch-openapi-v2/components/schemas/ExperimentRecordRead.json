@@ -1,0 +1,50 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "metrics": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "readings": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentRecordReadingRead"
+      },
+      "type": "array"
+    },
+    "reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "repository": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "run_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "run_name": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "metrics",
+    "run_id",
+    "run_name",
+    "repository",
+    "readings",
+    "reason"
+  ],
+  "type": "object"
+}

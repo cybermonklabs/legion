@@ -1,0 +1,193 @@
+// Package experimenttest gives a test event store stand-ins for the store's two experiment views,
+// which another team's store defines and this repository does not hold: two tables a test fills
+// with tie and hour rows, and two parameterized views over them that take the views' parameters,
+// declare their columns and apply the rules REFERENCE.md lists, so Dispatch's reader can be tested
+// against them.
+package experimenttest
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+)
+
+// TiesView and HoursView are the names of the store's two experiment views, which Create makes as
+// stand-ins: the sessions tied to the issues of a read, and the built hours of those sessions.
+// TiesTable and HoursTable are the tables under them, which WriteTies, WriteHours and
+// WriteSessions fill.
+const (
+	TiesView   = "events.experiment_session_ties_public"
+	HoursView  = "events.experiment_session_hours_public"
+	TiesTable  = "events.experiment_session_ties_fixture"
+	HoursTable = "events.experiment_session_hours_fixture"
+)
+
+const (
+	issuesParameter  = "{issues:Array(String)}"
+	sinceParameter   = "{since:DateTime64(3, 'UTC')}"
+	untilParameter   = "{until:DateTime64(3, 'UTC')}"
+	firstIDParameter = "{first_id:String}"
+	endIDParameter   = "{end_id:String}"
+)
+
+const tiesTable = "CREATE TABLE IF NOT EXISTS " + TiesTable + ` (
+    session_id String,
+    host String,
+    issue_key String,
+    version UInt64,
+    worker_role String,
+    found_by String,
+    started_at DateTime64(3, 'UTC'),
+    ended_at Nullable(DateTime64(3, 'UTC')),
+    periods Array(Tuple(Int64, Int64))
+) ENGINE = ReplicatedMergeTree
+ORDER BY (session_id, host)
+SETTINGS replicated_deduplication_window = 0`
+
+const hoursTable = "CREATE TABLE IF NOT EXISTS " + HoursTable + ` (
+    host String,
+    session_id String,
+    hour_utc DateTime('UTC'),
+    open_ms UInt64,
+    states Array(Tuple(String, UInt64)),
+    tools Array(Tuple(String, UInt64, UInt64)),
+    priced_usd Nullable(Float64),
+    model_calls UInt64,
+    unpriced UInt64,
+    session_batch Int32,
+    set_version UInt64,
+    tool_version UInt64,
+    usage_batch Int32,
+    published_at DateTime64(6, 'UTC')
+) ENGINE = ReplicatedMergeTree
+ORDER BY (hour_utc, session_id, host)
+SETTINGS replicated_deduplication_window = 0, index_granularity = 256`
+
+type viewColumn struct{ name, kind, value string }
+
+var tieColumns = []viewColumn{
+	{"issue_key", "String", "issue_key"},
+	{"host", "String", "host"},
+	{"session_id", "String", "session_id"},
+	{"worker_role", "String", "worker_role"},
+	{"found_by", "String", "found_by"},
+	{"started_at", "DateTime64(3, 'UTC')", "started_at"},
+	{"ended_at", "Nullable(DateTime64(3, 'UTC'))", "ended_at"},
+	{"version", "UInt64", "version"},
+	{"periods", "Array(Tuple(from_ms Int64, to_ms Int64))", "arraySort(periods)"},
+}
+
+var hourColumns = []viewColumn{
+	{"host", "String", "hours.host"},
+	{"session_id", "String", "hours.session_id"},
+	{"hour_utc", "DateTime('UTC')", "hours.hour_utc"},
+	{"issue_key", "String", "ties.issue_key"},
+	{"tie_version", "UInt64", "ties.version"},
+	{"open_ms", "UInt64", "hours.open_ms"},
+	{"states", "Array(Tuple(state String, ms UInt64))", "hours.states"},
+	{"tools", "Array(Tuple(class String, ms UInt64, starts UInt64))", "hours.tools"},
+	{"priced_usd", "Nullable(Float64)", "hours.priced_usd"},
+	{"model_calls", "UInt64", "hours.model_calls"},
+	{"unpriced", "UInt64", "hours.unpriced"},
+	{"session_batch", "Int32", "hours.session_batch"},
+	{"set_version", "UInt64", "hours.set_version"},
+	{"tool_version", "UInt64", "hours.tool_version"},
+	{"usage_batch", "Int32", "hours.usage_batch"},
+	{"published_at", "DateTime64(6, 'UTC')", "hours.published_at"},
+}
+
+var keptTies = TiesView + "(issues = " + issuesParameter + ", since = " + sinceParameter + ", until = " + untilParameter +
+	", first_id = " + firstIDParameter + ", end_id = " + endIDParameter + ")"
+
+var tiesSource = "FROM " + TiesTable + `
+WHERE has(` + issuesParameter + `, issue_key)
+    AND splitByChar('-', issue_key)[1] IN (SELECT project_key FROM events.public_projects)
+    AND ` + onPage("session_id") + `
+    AND started_at < ` + untilParameter + `
+    AND (ended_at IS NULL OR ended_at >= ` + sinceParameter + `)
+    AND (host, session_id) NOT IN (
+        SELECT host, session_id
+        FROM ` + TiesTable + `
+        WHERE ` + onPage("session_id") + `
+        GROUP BY host, session_id
+        HAVING count() > 1
+    )`
+
+var hoursSource = "FROM " + HoursTable + ` AS hours
+INNER JOIN (SELECT host, session_id, issue_key, version FROM ` + keptTies + `) AS ties
+    ON hours.host = ties.host AND hours.session_id = ties.session_id
+WHERE hours.hour_utc < ` + untilParameter + `
+    AND hours.hour_utc > ` + sinceParameter + ` - INTERVAL 1 HOUR
+    AND ` + onPage("hours.session_id") + `
+    AND (hours.session_id, hours.host) IN (SELECT session_id, host FROM ` + keptTies + `)`
+
+func onPage(sessionID string) string {
+	return sessionID + " >= " + firstIDParameter + " AND (" + endIDParameter + " = '' OR " + sessionID + " < " + endIDParameter + ")"
+}
+
+func viewStatement(name string, columns []viewColumn, named bool, source string) string {
+	declared := make([]string, len(columns))
+	selected := make([]string, len(columns))
+	for i, column := range columns {
+		declared[i] = column.name + " " + column.kind
+		value := column.value
+		if named && strings.Contains(column.kind, "Tuple(") {
+			value = "CAST(" + value + " AS " + column.kind + ")"
+		}
+		selected[i] = value + " AS " + column.name
+	}
+	return "CREATE OR REPLACE VIEW " + name + " (\n    " + strings.Join(declared, ",\n    ") + "\n)\n" +
+		"DEFINER = CURRENT_USER SQL SECURITY DEFINER AS\nSELECT " + strings.Join(selected, ",\n    ") + "\n" + source
+}
+
+func create(t testing.TB, store *telemetrytest.Store, named bool) {
+	t.Helper()
+	for _, statement := range []string{
+		tiesTable,
+		hoursTable,
+		viewStatement(TiesView, tieColumns, named, tiesSource),
+		viewStatement(HoursView, hourColumns, named, hoursSource),
+		"GRANT ON CLUSTER events SELECT ON " + TiesView + ", SELECT ON " + HoursView + " TO " + telemetry.RoleDispatchReader,
+	} {
+		exec(t, store, statement)
+	}
+}
+
+// Create makes on store, as the login the migrations run as, the two tables a test fills and the
+// two stand-in views over them, and grants Dispatch's read role SELECT on the two views and on
+// nothing else. The views answer each tuple column with unnamed elements, as the store's own views
+// do, so a JSON format writes each tuple as an array. A table that already exists keeps its rows,
+// so Create after CreateNamedTuples changes the views' tuple form alone. The views take exact
+// bounds, as the store's views do, but their tables hold no timed call or interval: the hours view
+// answers each hour row that overlaps [since, until) whole, and the ties view does not cut a tie's
+// periods, where the store's views cut an edge hour and each period at the bounds (REFERENCE.md). A
+// test of a window that cuts an hour therefore checks the bounds Dispatch sends, not the cut.
+func Create(t testing.TB, store *telemetrytest.Store) {
+	t.Helper()
+	create(t, store, false)
+}
+
+// CreateNamedTuples does what Create does, but its views answer each tuple column with the element
+// names the view declares, so a JSON format writes each tuple as an object.
+func CreateNamedTuples(t testing.TB, store *telemetrytest.Store) {
+	t.Helper()
+	create(t, store, true)
+}
+
+// Public marks each of projects public in the store's projects-visibility snapshot, which the
+// stand-in views read: it stores a snapshot row of each (telemetry.StoreSnapshot) at the event id
+// 0, as Dispatch's boot does for a project whose visibility no event states, so the row of any
+// visibility event the store holds of the project outranks it. No project is no insert.
+func Public(t testing.TB, store *telemetrytest.Store, projects ...string) {
+	t.Helper()
+	visibilities := make([]telemetry.Visibility, len(projects))
+	for i, project := range projects {
+		visibilities[i] = telemetry.Visibility{Project: project, Visibility: model.ProjectPublic}
+	}
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), visibilities); err != nil {
+		t.Fatalf("mark the projects %v public: %v", projects, err)
+	}
+}

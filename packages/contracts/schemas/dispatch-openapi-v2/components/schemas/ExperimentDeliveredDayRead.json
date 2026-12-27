@@ -1,0 +1,31 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "day": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "merges": {
+      "type": "integer"
+    },
+    "proof_changes": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "proofs": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "day",
+    "merges",
+    "proofs",
+    "proof_changes"
+  ],
+  "type": "object"
+}

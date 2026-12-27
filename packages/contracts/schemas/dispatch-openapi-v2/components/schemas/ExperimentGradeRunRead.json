@@ -1,0 +1,143 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "branch": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "build_functions": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "build_links": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "build_proofs": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "commit": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "decision_url": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "graded_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "loaded_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "points": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "pushed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "release_commit": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "release_slug": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "repo": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "repository_id": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "run_attempt": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "run_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "totals": {
+      "$ref": "#/components/schemas/ExperimentGradeTotalsRead"
+    }
+  },
+  "required": [
+    "repository_id",
+    "repo",
+    "branch",
+    "commit",
+    "release_slug",
+    "release_commit",
+    "run_id",
+    "run_attempt",
+    "pushed_at",
+    "graded_at",
+    "loaded_at",
+    "state",
+    "reason",
+    "decision_url",
+    "build_functions",
+    "build_proofs",
+    "build_links",
+    "points",
+    "totals"
+  ],
+  "type": "object"
+}

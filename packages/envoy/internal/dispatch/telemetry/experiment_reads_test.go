@@ -1,0 +1,750 @@
+package telemetry_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/experimenttest"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+)
+
+const (
+	experimentsProject = "XA"
+	experimentsHidden  = "XB"
+)
+
+var (
+	experimentsSince     = time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	experimentsUntil     = time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	experimentsPublished = time.Date(2026, 12, 21, 6, 7, 8, 901234000, time.UTC)
+)
+
+var experimentsScope = telemetry.Scope{Project: experimentsProject, Visible: []string{experimentsProject}}
+
+func experimentTime(day, hour, minute int) time.Time {
+	return time.Date(2026, 12, day, hour, minute, 0, 0, time.UTC)
+}
+
+func experimentFixture(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
+	t.Helper()
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	store.MigrateSchema(t)
+	store.GrantReaders(t)
+	experimenttest.Public(t, store, experimentsProject, experimentsHidden)
+	experimenttest.Create(t, store)
+	experimenttest.WriteTies(t, store,
+		experimenttest.Tie{IssueKey: "XA-1", Host: "h1", SessionID: "s-aaa", WorkerRole: "architect", FoundBy: "claim",
+			StartedAt: experimentTime(14, 1, 0), Version: 7,
+			Periods: []experimenttest.Period{{FromMS: 1797210000000, ToMS: 1797213600000}, {FromMS: 1797217200000, ToMS: 1797220800000}}},
+		experimenttest.Tie{IssueKey: "XA-1", Host: "h2", SessionID: "s-bbb", WorkerRole: "prover", FoundBy: "assign",
+			StartedAt: experimentTime(15, 2, 0), EndedAt: new(experimentTime(15, 5, 30)), Version: 9,
+			Periods: []experimenttest.Period{{FromMS: 1797300000000, ToMS: 1797312600000}}},
+		experimenttest.Tie{IssueKey: "XA-2", Host: "h1", SessionID: "s-ccc", WorkerRole: "reviewer", FoundBy: "claim",
+			StartedAt: experimentTime(16, 3, 0), EndedAt: new(experimentTime(16, 4, 0)), Version: 2,
+			Periods: []experimenttest.Period{{FromMS: 1797390000000, ToMS: 1797393600000}}},
+		experimenttest.Tie{IssueKey: "XB-1", Host: "h3", SessionID: "s-ddd", WorkerRole: "architect", FoundBy: "claim",
+			StartedAt: experimentTime(14, 1, 0), Version: 1,
+			Periods: []experimenttest.Period{{FromMS: 1797210000000, ToMS: 1797213600000}}})
+	experimenttest.WriteHours(t, store,
+		experimenttest.Hour{Host: "h1", SessionID: "s-aaa", HourUTC: experimentTime(14, 1, 0), OpenMS: 3600000,
+			States:    []experimenttest.StateTime{{State: "model", MS: 1200000}, {State: "tool_work", MS: 600000}},
+			Tools:     []experimenttest.ToolTime{{Class: "bash", MS: 30000, Starts: 3}, {Class: "read", MS: 5000, Starts: 2}},
+			PricedUSD: new(0.25), ModelCalls: 4, Unpriced: 1, SessionBatch: 11, SetVersion: 5,
+			ToolVersion: 6, UsageBatch: 12, PublishedAt: experimentsPublished},
+		experimenttest.Hour{Host: "h1", SessionID: "s-aaa", HourUTC: experimentTime(14, 2, 0), OpenMS: 1800000,
+			ModelCalls: 2, Unpriced: 2, SessionBatch: 11, SetVersion: 5, ToolVersion: 6, UsageBatch: 12,
+			PublishedAt: experimentsPublished},
+		experimenttest.Hour{Host: "h2", SessionID: "s-bbb", HourUTC: experimentTime(15, 2, 0), OpenMS: 3600000,
+			States:    []experimenttest.StateTime{{State: "message_wait", MS: 3600000}},
+			PricedUSD: new(1.5), ModelCalls: 1, SessionBatch: 13, SetVersion: 4, ToolVersion: 3,
+			UsageBatch: 14, PublishedAt: experimentsPublished},
+		experimenttest.Hour{Host: "h3", SessionID: "s-ddd", HourUTC: experimentTime(14, 1, 0), OpenMS: 3600000,
+			States: []experimenttest.StateTime{{State: "model", MS: 3600000}}, PricedUSD: new(9.0),
+			ModelCalls: 1, SessionBatch: 1, SetVersion: 1, ToolVersion: 1, UsageBatch: 1, PublishedAt: experimentsPublished})
+	return store, telemetry.NewReader(telemetry.Config{URL: store.URL, Read: telemetrytest.DispatchReader})
+}
+
+func experimentTieLines(ties []telemetry.ExperimentSessionTie) string {
+	lines := make([]string, len(ties))
+	for i, tie := range ties {
+		ended := "open"
+		if tie.EndedAt != nil {
+			ended = tie.EndedAt.UTC().Format(time.RFC3339Nano)
+		}
+		periods := make([]string, len(tie.Periods))
+		for p, period := range tie.Periods {
+			periods[p] = fmt.Sprintf("%d-%d", period.FromMS, period.ToMS)
+		}
+		lines[i] = fmt.Sprintf("%s %s %s %s %s %s %s v%d [%s]", tie.SessionID, tie.Host, tie.IssueKey, tie.WorkerRole,
+			tie.FoundBy, tie.StartedAt.UTC().Format(time.RFC3339Nano), ended, tie.Version, strings.Join(periods, " "))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func experimentSumLines(sums []telemetry.ExperimentSessionSum) string {
+	lines := make([]string, len(sums))
+	for i, sum := range sums {
+		states := make([]string, len(sum.States))
+		for s, state := range sum.States {
+			states[s] = fmt.Sprintf("%s=%d", state.State, state.MS)
+		}
+		tools := make([]string, len(sum.Tools))
+		for c, tool := range sum.Tools {
+			tools[c] = fmt.Sprintf("%s=%d/%d", tool.Class, tool.MS, tool.Starts)
+		}
+		lines[i] = fmt.Sprintf("%s %s %s tie%d hours%d unmeasured%d open%d states[%s] tools[%s] usd%s calls%d unpriced%d published%s",
+			sum.SessionID, sum.Host, sum.IssueKey, sum.TieVersion, sum.Hours, sum.Unmeasured, sum.OpenMS,
+			strings.Join(states, " "), strings.Join(tools, " "), strconv.FormatFloat(sum.PricedUSD, 'f', -1, 64),
+			sum.ModelCalls, sum.Unpriced, sum.PublishedAt.UTC().Format(time.RFC3339Nano))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func experimentIDs(ties []telemetry.ExperimentSessionTie) []string {
+	ids := make([]string, len(ties))
+	for i, tie := range ties {
+		ids[i] = tie.SessionID
+	}
+	return ids
+}
+
+type experimentWireSent struct {
+	statement string
+	params    url.Values
+}
+
+func experimentWire(t *testing.T, store *telemetrytest.Store) (*telemetry.Reader, func() []experimentWireSent, func() []time.Duration) {
+	t.Helper()
+	target, err := url.Parse(store.URL)
+	if err != nil {
+		t.Fatalf("the store's URL %q does not parse: %v", store.URL, err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	var mu sync.Mutex
+	var statements []experimentWireSent
+	var durations []time.Duration
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		started := time.Now()
+		proxy.ServeHTTP(w, r)
+		mu.Lock()
+		statements = append(statements, experimentWireSent{statement: string(body), params: r.URL.Query()})
+		durations = append(durations, time.Since(started))
+		mu.Unlock()
+	}))
+	t.Cleanup(server.Close)
+	sent := func() []experimentWireSent {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(statements)
+	}
+	took := func() []time.Duration {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(durations)
+	}
+	return telemetry.NewReader(telemetry.Config{URL: server.URL, Read: telemetrytest.DispatchReader}), sent, took
+}
+
+func experimentWholeSums(t *testing.T, store *telemetrytest.Store, login telemetry.Login, issue string, since, until time.Time) ([]telemetry.ExperimentSessionSum, error) {
+	t.Helper()
+	const layout = "2006-01-02 15:04:05.000"
+	answer, err := store.Client(login).Query(t.Context(),
+		"SELECT host, session_id, any(issue_key) AS issue_key, max(tie_version) AS tie_version, count() AS hours,\n"+
+			"countIf(empty(states)) AS unmeasured, sum(open_ms) AS open_ms, groupArrayArray(states) AS all_states,\n"+
+			"groupArrayArray(tools) AS all_tools, sum(ifNull(priced_usd, 0)) AS priced_usd, sum(model_calls) AS model_calls,\n"+
+			"sum(unpriced) AS unpriced, toString(max(published_at)) AS published_at\nFROM "+experimenttest.HoursView+
+			"(issues = ['"+issue+"'], since = '"+since.UTC().Format(layout)+"', until = '"+until.UTC().Format(layout)+
+			"', first_id = '', end_id = '')\nGROUP BY host, session_id\nORDER BY session_id, host\nFORMAT JSONEachRow")
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		Host        string            `json:"host"`
+		SessionID   string            `json:"session_id"`
+		IssueKey    string            `json:"issue_key"`
+		TieVersion  uint64            `json:"tie_version"`
+		Hours       uint64            `json:"hours"`
+		Unmeasured  uint64            `json:"unmeasured"`
+		OpenMS      uint64            `json:"open_ms"`
+		States      []json.RawMessage `json:"all_states"`
+		Tools       []json.RawMessage `json:"all_tools"`
+		PricedUSD   float64           `json:"priced_usd"`
+		ModelCalls  uint64            `json:"model_calls"`
+		Unpriced    uint64            `json:"unpriced"`
+		PublishedAt string            `json:"published_at"`
+	}
+	var sums []telemetry.ExperimentSessionSum
+	decoder := json.NewDecoder(strings.NewReader(answer))
+	for decoder.More() {
+		var decoded row
+		if err := decoder.Decode(&decoded); err != nil {
+			t.Fatalf("decode a sum of the hours view: %v", err)
+		}
+		published, err := time.ParseInLocation("2006-01-02 15:04:05.999999999", decoded.PublishedAt, time.UTC)
+		if err != nil {
+			t.Fatalf("a publication time of the hours view, %q, does not parse: %v", decoded.PublishedAt, err)
+		}
+		sum := telemetry.ExperimentSessionSum{Host: decoded.Host, SessionID: decoded.SessionID, IssueKey: decoded.IssueKey,
+			TieVersion: decoded.TieVersion, Hours: decoded.Hours, Unmeasured: decoded.Unmeasured, OpenMS: decoded.OpenMS,
+			PricedUSD: decoded.PricedUSD, ModelCalls: decoded.ModelCalls, Unpriced: decoded.Unpriced, PublishedAt: published}
+		states, tools := map[string]uint64{}, map[string][2]uint64{}
+		for _, raw := range decoded.States {
+			var state struct {
+				Name string
+				MS   uint64
+			}
+			var pair []json.RawMessage
+			if err := json.Unmarshal(raw, &pair); err != nil || len(pair) != 2 || json.Unmarshal(pair[0], &state.Name) != nil || json.Unmarshal(pair[1], &state.MS) != nil {
+				t.Fatalf("a state of the hours view, %s, is no pair", raw)
+			}
+			states[state.Name] += state.MS
+		}
+		for _, raw := range decoded.Tools {
+			var triple []json.RawMessage
+			var class string
+			var ms, starts uint64
+			if err := json.Unmarshal(raw, &triple); err != nil || len(triple) != 3 || json.Unmarshal(triple[0], &class) != nil ||
+				json.Unmarshal(triple[1], &ms) != nil || json.Unmarshal(triple[2], &starts) != nil {
+				t.Fatalf("a tool class of the hours view, %s, is no triple", raw)
+			}
+			held := tools[class]
+			tools[class] = [2]uint64{held[0] + ms, held[1] + starts}
+		}
+		for _, name := range slices.Sorted(func(yield func(string) bool) {
+			for name := range states {
+				if !yield(name) {
+					return
+				}
+			}
+		}) {
+			sum.States = append(sum.States, telemetry.ExperimentStateTime{State: name, MS: states[name]})
+		}
+		for _, class := range slices.Sorted(func(yield func(string) bool) {
+			for class := range tools {
+				if !yield(class) {
+					return
+				}
+			}
+		}) {
+			sum.Tools = append(sum.Tools, telemetry.ExperimentToolTime{Class: class, MS: tools[class][0], Starts: tools[class][1]})
+		}
+		sums = append(sums, sum)
+	}
+	return sums, nil
+}
+
+func experimentPage(first, end string) telemetry.ExperimentPage {
+	return telemetry.ExperimentPage{FirstID: first, EndID: end}
+}
+
+// The experiment reads, over a fixture of two projects marked public, XA, which the viewer sees,
+// and XB, which it does not, in the window 2026-12-14 to 2026-12-21. XA-1 holds two sessions, s-aaa
+// on h1, still open, with two periods and two hours, and s-bbb on h2, ended, with one period and one
+// hour; XA-2 holds s-ccc, which has no hour row; XB-1 holds s-ddd, whose hour XA's viewer must not
+// read. s-aaa's second hour has an empty state list and an unpriced cost, and s-aaa itself has no
+// end, so each unknown has a known row beside it. The test checks each column of the ties view and
+// of the sessions' hours as the reader sums them in the store, the pages the key-discovery read
+// splits the session ids into, the viewer's filter, the refusal of an issue key of another project,
+// that each read sends a constant statement with its values as bound parameters, the counts the
+// layer above needs to call a number unknown, the sums against one sum of the view's rows, and a
+// page past the reader role's read limit, which the store refuses and whose halves at its midpoint
+// each read whole. Each check has a control beside it that must hold for the check to be able to
+// fail.
+func TestExperimentReads(t *testing.T) {
+	store, reader := experimentFixture(t)
+	ctx := t.Context()
+	issues := []string{"XA-1", "XA-2"}
+
+	t.Run("the reads answer the fixture's rows, every column decoded", func(t *testing.T) {
+		ties, err := reader.ExperimentSessionTies(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := strings.Join([]string{
+			"s-aaa h1 XA-1 architect claim 2026-12-14T01:00:00Z open v7 [1797210000000-1797213600000 1797217200000-1797220800000]",
+			"s-bbb h2 XA-1 prover assign 2026-12-15T02:00:00Z 2026-12-15T05:30:00Z v9 [1797300000000-1797312600000]",
+			"s-ccc h1 XA-2 reviewer claim 2026-12-16T03:00:00Z 2026-12-16T04:00:00Z v2 [1797390000000-1797393600000]",
+		}, "\n")
+		if got := experimentTieLines(ties); got != want {
+			t.Errorf("the ties read answers\n%s\nwant\n%s", got, want)
+		}
+		sums, err := reader.ExperimentSessionSums(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantSums := strings.Join([]string{
+			"s-aaa h1 XA-1 tie7 hours2 unmeasured1 open5400000 states[model=1200000 tool_work=600000] tools[bash=30000/3 read=5000/2] usd0.25 calls6 unpriced3 published2026-12-21T06:07:08.901234Z",
+			"s-bbb h2 XA-1 tie9 hours1 unmeasured0 open3600000 states[message_wait=3600000] tools[] usd1.5 calls1 unpriced0 published2026-12-21T06:07:08.901234Z",
+		}, "\n")
+		if got := experimentSumLines(sums); got != wantSums {
+			t.Errorf("the summed hours read answers\n%s\nwant\n%s", got, wantSums)
+		}
+		pages, err := reader.ExperimentPageBounds(ctx, experimentsScope, issues, experimentsSince, experimentsUntil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pages) != 1 || pages[0] != (telemetry.ExperimentPage{}) {
+			t.Errorf("the key-discovery read of 3 session ids answers pages %v, want one page of two empty ids", pages)
+		}
+		before := experimentsSince.AddDate(0, 0, -14)
+		empty, err := reader.ExperimentSessionTies(ctx, experimentsScope, issues, before, experimentsSince, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(empty) != 0 {
+			t.Errorf("control: a window before the fixture reads %d ties, so the reads above answer rows no window selects", len(empty))
+		}
+	})
+
+	t.Run("a key of another project is refused", func(t *testing.T) {
+		for _, read := range []string{"ties", "sums", "pages"} {
+			var err error
+			switch read {
+			case "ties":
+				_, err = reader.ExperimentSessionTies(ctx, experimentsScope, []string{"XB-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+			case "sums":
+				_, err = reader.ExperimentSessionSums(ctx, experimentsScope, []string{"XB-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+			case "pages":
+				_, err = reader.ExperimentPageBounds(ctx, experimentsScope, []string{"XB-1"}, experimentsSince, experimentsUntil)
+			}
+			if err == nil || !strings.Contains(err.Error(), "is not an issue key of project XA") {
+				t.Errorf("the %s read of XB-1 as a viewer of XA answers %v, want a refusal of the key", read, err)
+			}
+		}
+		if _, err := reader.ExperimentSessionTies(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}); err != nil {
+			t.Errorf("control: the same read of XA-1 is refused too (%v), so the refusal above is not about the project of the key", err)
+		}
+		bad := telemetry.Scope{Project: "xa", Visible: []string{experimentsProject}}
+		if _, err := reader.ExperimentSessionTies(ctx, bad, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}); err == nil ||
+			!strings.Contains(err.Error(), "is not a project key") {
+			t.Errorf("a scope whose project is no project key answers %v, want a refusal", err)
+		}
+		hidden := telemetry.Scope{Project: experimentsProject, Visible: []string{"xb"}}
+		if _, err := reader.ExperimentSessionTies(ctx, hidden, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}); err == nil ||
+			!strings.Contains(err.Error(), "is not a project key") {
+			t.Errorf("a scope whose visible project is no project key answers %v, want a refusal", err)
+		}
+	})
+
+	t.Run("no issue reads nothing", func(t *testing.T) {
+		wire, sent, _ := experimentWire(t, store)
+		ties, err := wire.ExperimentSessionTies(ctx, experimentsScope, nil, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil || len(ties) != 0 {
+			t.Errorf("the ties read of no issue answers %d rows and %v, want no row and no error", len(ties), err)
+		}
+		sums, err := wire.ExperimentSessionSums(ctx, experimentsScope, []string{}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil || len(sums) != 0 {
+			t.Errorf("the summed hours read of no issue answers %d rows and %v, want no row and no error", len(sums), err)
+		}
+		pages, err := wire.ExperimentPageBounds(ctx, experimentsScope, nil, experimentsSince, experimentsUntil)
+		if err != nil || len(pages) != 0 {
+			t.Errorf("the key-discovery read of no issue answers %v and %v, want no page and no error", pages, err)
+		}
+		middle, ids, err := wire.ExperimentPageMidpoint(ctx, experimentsScope, nil, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil || ids != 0 || middle != "" {
+			t.Errorf("the midpoint read of no issue answers %q of %d ids and %v, want no id and no error", middle, ids, err)
+		}
+		if statements := sent(); len(statements) != 0 {
+			t.Errorf("the reads of no issue send %d statements, want none: %v", len(statements), statements)
+		}
+		some, err := wire.ExperimentSessionTies(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if statements := sent(); len(some) == 0 || len(statements) != 1 {
+			t.Errorf("control: the same read of XA-1 and XA-2 answers %d rows in %d statements, want rows in one, so the proxy cannot see a read",
+				len(some), len(statements))
+		}
+	})
+
+	t.Run("a viewer who does not see the project reads no session", func(t *testing.T) {
+		unseen := telemetry.Scope{Project: experimentsHidden, Visible: []string{experimentsProject}}
+		ties, err := reader.ExperimentSessionTies(ctx, unseen, []string{"XB-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sums, err := reader.ExperimentSessionSums(ctx, unseen, []string{"XB-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ties) != 0 || len(sums) != 0 {
+			t.Errorf("a viewer who sees XA alone reads %d ties and %d sums of XB, want none", len(ties), len(sums))
+		}
+		seen := telemetry.Scope{Project: experimentsHidden, Visible: []string{experimentsHidden}}
+		theirs, err := reader.ExperimentSessionSums(ctx, seen, []string{"XB-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(theirs) != 1 {
+			t.Errorf("control: a viewer who sees XB reads %d sums of XB, want 1, so XB has hours to hide", len(theirs))
+		}
+	})
+
+	t.Run("each read is a constant statement whose values travel as parameters", func(t *testing.T) {
+		wire, sent, _ := experimentWire(t, store)
+		ties, err := wire.ExperimentSessionTies(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := wire.ExperimentSessionSums(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := wire.ExperimentPageBounds(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := wire.ExperimentPageMidpoint(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, experimentPage("s-a", "s-c")); err != nil {
+			t.Fatal(err)
+		}
+		first := sent()
+		if len(first) != 4 {
+			t.Fatalf("the four reads of XA-1 send %d statements, want one each, so the check below reads an unknown set", len(first))
+		}
+		want := map[string]string{
+			"param_issues": "['XA-1']", "param_project": "XA", "param_visible": "['XA']",
+			"param_since": "2026-12-14 00:00:00.000", "param_until": "2026-12-21 00:00:00.000",
+		}
+		values := []string{"XA", "2026-12-14", "2026-12-21", "s-a", "s-c"}
+		for i, one := range first {
+			if one.statement != telemetry.ExperimentStatements[[]int{2, 3, 0, 1}[i]] {
+				t.Errorf("read %d sends a statement that is none of the reader's constants: %s", i, one.statement)
+			}
+			for name, value := range want {
+				if got := one.params.Get(name); got != value {
+					t.Errorf("read %d binds %s = %q, want %q", i, name, got, value)
+				}
+			}
+			for _, value := range values {
+				if strings.Contains(one.statement, value) {
+					t.Errorf("read %d holds the value %q in its text: %s", i, value, one.statement)
+				}
+			}
+		}
+		if got := first[3].params; got.Get("param_first_id") != "s-a" || got.Get("param_end_id") != "s-c" {
+			t.Errorf("the midpoint's read binds the page [%q, %q), want [s-a, s-c)", got.Get("param_first_id"), got.Get("param_end_id"))
+		}
+		if len(ties) == 0 {
+			t.Fatal("the read of XA-1 alone answers no row, so it names no key at all")
+		}
+		for _, tie := range ties {
+			if tie.IssueKey != "XA-1" {
+				t.Errorf("the read of XA-1 alone names %s of session %s", tie.IssueKey, tie.SessionID)
+			}
+		}
+		both, err := wire.ExperimentSessionTies(ctx, experimentsScope, issues, experimentsSince.Add(time.Hour), experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(both, func(tie telemetry.ExperimentSessionTie) bool { return tie.IssueKey == "XA-2" }) {
+			t.Error("control: the read of XA-1 and XA-2 names no XA-2 row either, so the check above cannot fail")
+		}
+		last := sent()[4]
+		if last.statement != first[0].statement || last.params.Get("param_issues") != "['XA-1','XA-2']" || last.params.Get("param_since") != "2026-12-14 01:00:00.000" {
+			t.Errorf("control: the ties read of XA-1 and XA-2 an hour later sends %s with %v, want the same text with both keys and the later start bound",
+				last.statement, last.params)
+		}
+	})
+
+	t.Run("a missing hour and an empty state list are counted for the layer above", func(t *testing.T) {
+		sums, err := reader.ExperimentSessionSums(ctx, experimentsScope, []string{"XA-2"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(sums) != 0 {
+			t.Errorf("s-ccc, a session with no hour row, reads %d sums, want none", len(sums))
+		}
+		ties, err := reader.ExperimentSessionTies(ctx, experimentsScope, []string{"XA-2"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ties) != 1 {
+			t.Errorf("control: s-ccc reads %d ties, want 1, so its reading no sum is a missing hour and not a missing session", len(ties))
+		}
+		ofOne, err := reader.ExperimentSessionSums(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ofOne) != 2 {
+			t.Fatalf("XA-1 reads %d sums, want 2", len(ofOne))
+		}
+		if open := ofOne[0]; open.Hours != 2 || open.Unmeasured != 1 || open.Unpriced != 3 {
+			t.Errorf("s-aaa sums %d hours, %d of them unmeasured, and %d unpriced calls; want 2, 1 and 3: the layer above reads unknown from them",
+				open.Hours, open.Unmeasured, open.Unpriced)
+		}
+		if ended := ofOne[1]; ended.Unmeasured != 0 || ended.Unpriced != 0 || ended.Hours != 1 {
+			t.Errorf("control: s-bbb sums %d hours, %d unmeasured and %d unpriced calls, want 1, 0 and 0, so the counts above are not what every sum gives",
+				ended.Hours, ended.Unmeasured, ended.Unpriced)
+		}
+		if ties[0].EndedAt == nil {
+			t.Error("control: s-ccc, an ended session, reads no end either, so a nil end is not the fixture's open session")
+		}
+		open, err := reader.ExperimentSessionTies(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(open) == 0 || open[0].EndedAt != nil {
+			t.Errorf("s-aaa, a session the store has seen no end of, reads the end %v, want none", open[0].EndedAt)
+		}
+	})
+
+	t.Run("the pages of more session ids than one page holds", func(t *testing.T) {
+		fill := experimenttest.Fill{Count: telemetry.ExperimentPageRank + 1, Digits: 5, Prefix: "p-",
+			Tie: experimenttest.Tie{IssueKey: "XA-3", Host: "h9", WorkerRole: "worker", FoundBy: "claim",
+				StartedAt: experimentTime(17, 0, 0), EndedAt: new(experimentTime(17, 1, 0)), Version: 1,
+				Periods: []experimenttest.Period{{FromMS: 1797465600000, ToMS: 1797469200000}}},
+			Hour: experimenttest.Hour{Host: "h9", HourUTC: experimentTime(17, 0, 0), OpenMS: 3600000,
+				States:    []experimenttest.StateTime{{State: "model", MS: 3600000}},
+				PricedUSD: new(0.5), ModelCalls: 1, SessionBatch: 1, SetVersion: 1, ToolVersion: 1,
+				UsageBatch: 1, PublishedAt: experimentsPublished}}
+		experimenttest.WriteSessions(t, store, fill)
+		paged := []string{"XA-3"}
+		pages, err := reader.ExperimentPageBounds(ctx, experimentsScope, paged, experimentsSince, experimentsUntil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pages) < 2 {
+			t.Fatalf("%d session ids answer %v, want more than one page", fill.Count, pages)
+		}
+		if pages[0].FirstID != "" || pages[len(pages)-1].EndID != "" {
+			t.Errorf("the pages %v do not start and end at an empty id", pages)
+		}
+		for i := 1; i < len(pages); i++ {
+			if pages[i].FirstID != pages[i-1].EndID {
+				t.Errorf("page %d starts at %q where page %d ends at %q, want one half-open range after the other",
+					i, pages[i].FirstID, i-1, pages[i-1].EndID)
+			}
+		}
+		whole, err := reader.ExperimentSessionTies(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(whole) != fill.Count {
+			t.Fatalf("the read with empty bounds answers %d ties, want the fixture's %d", len(whole), fill.Count)
+		}
+		var union []string
+		for i, page := range pages {
+			started := time.Now()
+			rows, err := reader.ExperimentSessionTies(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, page)
+			if err != nil {
+				t.Fatal(err)
+			}
+			took := time.Since(started)
+			startedSums := time.Now()
+			sums, err := reader.ExperimentSessionSums(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, page)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(sums) != len(rows) {
+				t.Errorf("page %d answers %d ties and %d sums, want one sum a session", i, len(rows), len(sums))
+			}
+			t.Logf("page %d [%q, %q): %d ties in %s, %d sums in %s", i, page.FirstID, page.EndID, len(rows), took, len(sums), time.Since(startedSums))
+			if last := i == len(pages)-1; !last && len(rows) != telemetry.ExperimentPageRank || last && len(rows) > telemetry.ExperimentPageRank {
+				t.Errorf("page %d of %d answers %d session ids, want %d on each page but the last and at most that on the last",
+					i, len(pages), len(rows), telemetry.ExperimentPageRank)
+			}
+			union = append(union, experimentIDs(rows)...)
+		}
+		if got, want := strings.Join(union, "\n"), strings.Join(experimentIDs(whole), "\n"); got != want {
+			t.Errorf("the pages read %d session ids, the read with empty bounds %d, and they differ", len(union), len(whole))
+		}
+		seen := map[string]int{}
+		for _, id := range union {
+			seen[id]++
+		}
+		if len(seen) != fill.Count {
+			t.Errorf("the pages read %d distinct session ids, want the fixture's %d", len(seen), fill.Count)
+		}
+		for id, times := range seen {
+			if times != 1 {
+				t.Errorf("the pages read session %s %d times, want once", id, times)
+			}
+		}
+		short := pages[1:]
+		var dropped []string
+		for _, page := range short {
+			rows, err := reader.ExperimentSessionTies(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, page)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dropped = append(dropped, experimentIDs(rows)...)
+		}
+		if len(dropped) == len(whole) {
+			t.Errorf("control: %d pages of %d read the same %d ids as all of them, so the cover check cannot fail", len(short), len(pages), len(dropped))
+		}
+		small, err := reader.ExperimentPageBounds(ctx, experimentsScope, issues, experimentsSince, experimentsUntil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(small) != 1 {
+			t.Errorf("control: the 3 session ids of XA-1 and XA-2 answer %v, want one page, so more than one page is not what every fixture gives", small)
+		}
+	})
+
+	t.Run("the tuple columns decode as objects too", func(t *testing.T) {
+		periods := "SELECT periods\nFROM " + experimenttest.TiesView + "(issues = ['XA-1'], since = '2026-12-14 00:00:00.000'," +
+			" until = '2026-12-21 00:00:00.000', first_id = '', end_id = '')\nORDER BY session_id, host\nLIMIT 1"
+		asArrays, err := store.Client(telemetrytest.DispatchReader).Query(ctx, periods+"\nFORMAT JSONEachRow")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(asArrays, "from_ms") {
+			t.Errorf("control: the views the store's own bodies build write %s, which already names the tuple's elements", asArrays)
+		}
+		experimenttest.CreateNamedTuples(t, store)
+		asObjects, err := store.Client(telemetrytest.DispatchReader).Query(ctx, periods+"\nFORMAT JSONEachRow")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(asObjects, "from_ms") {
+			t.Fatalf("control: the views with each tuple cast to its declared element names write %s, which names no element, so the two forms are the same", asObjects)
+		}
+		t.Logf("the tuple columns on the wire: %s as arrays, %s as objects", strings.TrimSpace(asArrays), strings.TrimSpace(asObjects))
+		ties, err := reader.ExperimentSessionTies(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := strings.Join([]string{
+			"s-aaa h1 XA-1 architect claim 2026-12-14T01:00:00Z open v7 [1797210000000-1797213600000 1797217200000-1797220800000]",
+			"s-bbb h2 XA-1 prover assign 2026-12-15T02:00:00Z 2026-12-15T05:30:00Z v9 [1797300000000-1797312600000]",
+			"s-ccc h1 XA-2 reviewer claim 2026-12-16T03:00:00Z 2026-12-16T04:00:00Z v2 [1797390000000-1797393600000]",
+		}, "\n")
+		if got := experimentTieLines(ties); got != want {
+			t.Errorf("the ties read of the named tuples answers\n%s\nwant\n%s", got, want)
+		}
+		sums, err := reader.ExperimentSessionSums(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(sums) != 2 || len(sums[0].States) != 2 || len(sums[0].Tools) != 2 ||
+			sums[0].States[1] != (telemetry.ExperimentStateTime{State: "tool_work", MS: 600000}) ||
+			sums[0].Tools[0] != (telemetry.ExperimentToolTime{Class: "bash", MS: 30000, Starts: 3}) {
+			t.Errorf("the summed hours read of the named tuples answers %s", experimentSumLines(sums))
+		}
+		experimenttest.Create(t, store)
+	})
+
+	t.Run("the reader's row limit is its role's, and a page's sums are within it", func(t *testing.T) {
+		const setting = "SELECT getSetting('max_result_rows')"
+		if got, want := store.Query(t, telemetrytest.DispatchReader, setting), strconv.Itoa(telemetry.DispatchReaderRowLimit); got != want {
+			t.Errorf("legion_dispatch_reader's max_result_rows is %s, want telemetry.DispatchReaderRowLimit, %s", got, want)
+		}
+		if got := store.Query(t, telemetrytest.Admin, setting); got == strconv.Itoa(telemetry.DispatchReaderRowLimit) {
+			t.Errorf("control: the admin's max_result_rows is %s too, so the check above reads no role's setting", got)
+		}
+		if telemetry.ExperimentPageRank > telemetry.DispatchReaderRowLimit {
+			t.Errorf("a page of %d sessions sums to more rows than one read's %d", telemetry.ExperimentPageRank, telemetry.DispatchReaderRowLimit)
+		}
+	})
+
+	t.Run("the sums of a window with partial hours equal one sum of the view's rows", func(t *testing.T) {
+		fill := experimenttest.Fill{Count: 40, Digits: 3, Hours: 31, Prefix: "w-",
+			Tie: experimenttest.Tie{IssueKey: "XA-5", Host: "h5", WorkerRole: "worker", FoundBy: "claim",
+				StartedAt: experimentTime(18, 0, 0), EndedAt: new(experimentTime(19, 7, 0)), Version: 3},
+			Hour: experimenttest.Hour{Host: "h5", HourUTC: experimentTime(18, 0, 0), OpenMS: 1800000,
+				States:    []experimenttest.StateTime{{State: "model", MS: 600000}, {State: "parked", MS: 1200000}},
+				Tools:     []experimenttest.ToolTime{{Class: "bash", MS: 60000, Starts: 1}},
+				PricedUSD: new(0.75), ModelCalls: 3, Unpriced: 1, SessionBatch: 2, SetVersion: 2, ToolVersion: 2,
+				UsageBatch: 2, PublishedAt: experimentsPublished}}
+		experimenttest.WriteSessions(t, store, fill)
+		since, until := experimentTime(18, 3, 30), experimentTime(19, 6, 15)
+		whole, err := experimentWholeSums(t, store, telemetrytest.DispatchReader, "XA-5", since, until)
+		if err != nil {
+			t.Fatal(err)
+		}
+		touched := int(until.Add(time.Hour-1).Truncate(time.Hour).Sub(since.Truncate(time.Hour)) / time.Hour)
+		if len(whole) != fill.Count || whole[0].Hours != uint64(touched) {
+			t.Fatalf("one sum of the window answers %d sessions, the first of %d hours, want the fixture's %d sessions of the %d hours the window touches, so the sums below compare an unknown set",
+				len(whole), whole[0].Hours, fill.Count, touched)
+		}
+		sums, err := reader.ExperimentSessionSums(ctx, experimentsScope, []string{"XA-5"}, since, until, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := experimentSumLines(sums), experimentSumLines(whole); got != want {
+			t.Errorf("the reader's sums of the window differ from one sum of its rows:\n%s\nwant\n%s", got, want)
+		}
+	})
+
+	t.Run("a page past the read limit is refused, and its halves at its midpoint each read whole", func(t *testing.T) {
+		const hours = 8
+		since, until := experimentTime(20, 0, 0), experimentTime(20, hours, 0)
+		fill := experimenttest.Fill{Count: 1024, Digits: 4, Prefix: "o-", Hours: hours,
+			Tie: experimenttest.Tie{IssueKey: "XA-6", Host: "h6", WorkerRole: "worker", FoundBy: "claim",
+				StartedAt: since, EndedAt: new(until), Version: 1},
+			Hour: experimenttest.Hour{Host: "h6", HourUTC: since, OpenMS: 3600000,
+				States:    []experimenttest.StateTime{{State: "model", MS: 1200000}, {State: "tool_work", MS: 900000}, {State: "message_wait", MS: 600000}},
+				Tools:     []experimenttest.ToolTime{{Class: "bash", MS: 700000, Starts: 12}, {Class: "edit", MS: 200000, Starts: 4}},
+				PricedUSD: new(0.75), ModelCalls: 40, SessionBatch: 1, SetVersion: 1, ToolVersion: 1, UsageBatch: 1,
+				PublishedAt: experimentsPublished}}
+		experimenttest.WriteSessions(t, store, fill)
+		paged := []string{"XA-6"}
+		whole, err := reader.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, telemetry.ExperimentPage{})
+		if err != nil || len(whole) != fill.Count {
+			t.Fatalf("UNKNOWN: the reader's sums of the page answer %d sessions (%v), want the fixture's %d", len(whole), err, fill.Count)
+		}
+		bytes := experimenttest.LastReadBytes(t, store, telemetrytest.DispatchReader, experimenttest.HoursView)
+		middle, ids, err := reader.ExperimentPageMidpoint(ctx, experimentsScope, paged, since, until, telemetry.ExperimentPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ids != uint64(fill.Count) || middle != fill.ID(fill.Count/2) {
+			t.Fatalf("the page's midpoint is %q of %d ids, want %q of %d", middle, ids, fill.ID(fill.Count/2), fill.Count)
+		}
+		halves := []telemetry.ExperimentPage{experimentPage("", middle), experimentPage(middle, "")}
+		var most uint64
+		for _, half := range halves {
+			if _, err := reader.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, half); err != nil {
+				t.Fatal(err)
+			}
+			most = max(most, experimenttest.LastReadBytes(t, store, telemetrytest.DispatchReader, experimenttest.HoursView))
+		}
+		if most >= bytes {
+			t.Fatalf("UNKNOWN: a half of the page reads %d bytes and the page %d, so no read limit refuses the page and passes both halves", most, bytes)
+		}
+		limit := most + (bytes-most)/2
+		within := experimenttest.LimitedReader(t, store, limit)
+		limited := telemetry.NewReader(telemetry.Config{URL: store.URL, Read: within})
+		if _, err := limited.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, telemetry.ExperimentPage{}); !telemetry.IsCode(err, 307) {
+			t.Fatalf("control: the page, which reads %d bytes, answers %v to a reader within %d, want ClickHouse's refusal past the read limit (code 307), so its halves prove nothing",
+				bytes, err, limit)
+		}
+		if again, _, err := limited.ExperimentPageMidpoint(ctx, experimentsScope, paged, since, until, telemetry.ExperimentPage{}); err != nil || again != middle {
+			t.Fatalf("the page's midpoint under the limit is %q (%v), want %q", again, err, middle)
+		}
+		var sums []telemetry.ExperimentSessionSum
+		for _, half := range halves {
+			got, err := limited.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, half)
+			if err != nil {
+				t.Fatalf("the half [%q, %q) of the refused page, under the same limit: %v", half.FirstID, half.EndID, err)
+			}
+			t.Logf("the half [%q, %q) sums %d sessions in %d bytes, under the limit %d that refuses the page's %d", half.FirstID, half.EndID, len(got),
+				experimenttest.LastReadBytes(t, store, within, experimenttest.HoursView), limit, bytes)
+			sums = append(sums, got...)
+		}
+		if got, want := experimentSumLines(sums), experimentSumLines(whole); got != want {
+			t.Errorf("the two halves sum\n%s\nwant one read of the page by the reader's own login\n%s", got, want)
+		}
+		lone, ids, err := reader.ExperimentPageMidpoint(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, experimentPage(fill.ID(7), fill.ID(8)))
+		if err != nil || ids != 1 || lone != fill.ID(7) {
+			t.Errorf("the midpoint of a page of one id is %q of %d ids (%v), want %q of 1, which splits nothing", lone, ids, err, fill.ID(7))
+		}
+	})
+}

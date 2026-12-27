@@ -1,0 +1,46 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "covered_from": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "covered_until": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "listed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "covered_from",
+    "covered_until",
+    "listed_at",
+    "state",
+    "reason"
+  ],
+  "type": "object"
+}

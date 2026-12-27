@@ -1,0 +1,1379 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/experimenttest"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+)
+
+const experimentLimited = "rae@example.com"
+
+var experimentDay = time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+
+type experimentRig struct {
+	handler  http.Handler
+	database *store.Store
+	deps     Deps
+	events   *telemetrytest.Store
+	proxy    *experimentStoreProxy
+}
+
+func newExperimentRig(t *testing.T, projects ...string) *experimentRig {
+	t.Helper()
+	events := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	events.MigrateSchema(t)
+	events.GrantReaders(t)
+	experimenttest.Create(t, events)
+	experimenttest.CreateMergeFacts(t, events)
+	experimenttest.CreateGradeFacts(t, events)
+	experimenttest.Public(t, events, projects...)
+	proxy := newExperimentStoreProxy(t, events.URL)
+	handler, database, deps := newTestServer(t, testServerOptions{
+		telemetry: telemetry.NewReader(telemetry.Config{URL: proxy.server.URL, Read: telemetrytest.DispatchReader}),
+	})
+	seedLegionProjects(t, handler, projects...)
+	return &experimentRig{handler: handler, database: database, deps: deps, events: events, proxy: proxy}
+}
+
+func experimentIssue(t *testing.T, handler http.Handler, project string, labels ...string) string {
+	t.Helper()
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": project, "title": fmt.Sprintf("Experiment issue %d of %s", time.Now().UnixNano(), project),
+		"labels": append([]string{}, labels...), "force": true,
+	}, "alice")
+	wantStatus(t, "create an issue of "+project, created, http.StatusCreated)
+	return decodeBody[struct {
+		Key string `json:"key"`
+	}](t, created).Key
+}
+
+var experimentMergesPublished = experimentDay.Add(22 * time.Hour)
+
+// experimentSegment is the segment of the measure over the repository repo, of the launch
+// <id>-r1 that the experiment id is bound to: its run key is not the experiment ID.
+func experimentSegment(id, measure string, repositoryID uint64, repo string) experimenttest.MergeSegment {
+	return experimenttest.MergeSegment{RunKey: id + "-r1", Measure: measure, RegistrationVersion: "3", RepositoryID: repositoryID, Repo: repo}
+}
+
+func experimentCovered(segment experimenttest.MergeSegment, version string) experimenttest.MergeCoverage {
+	return experimenttest.MergeCoverage{
+		MergeSegment: segment, Version: version, Committed: true,
+		CoveredFrom: new(experimentDay.Add(-24 * time.Hour)), CoveredUntil: new(experimentDay.Add(48 * time.Hour)),
+		RunAt: experimentMergesPublished, State: "complete",
+	}
+}
+
+func experimentProofMerge(segment experimenttest.MergeSegment, version, sha string, pr uint64, merged time.Time, before, after uint32) experimenttest.MergeRow {
+	proof := "Linux/A/Proof.lean"
+	return experimenttest.MergeRow{
+		MergeSegment: segment, Kind: "merge", Version: version, SHA: sha, FirstParent: sha + "^", PR: new(pr),
+		MergedAt: new(merged), Evidence: "complete",
+		Files: []experimenttest.MergeFile{{OldPath: proof, NewPath: proof, Status: "modified", Before: new(before), After: new(after), Complete: true}},
+	}
+}
+
+func experimentTie(issue, host, session, role string) experimenttest.Tie {
+	ended := experimentDay.Add(20 * time.Hour)
+	return experimenttest.Tie{
+		IssueKey: issue, Host: host, SessionID: session, WorkerRole: role, FoundBy: "cwd",
+		StartedAt: experimentDay.Add(time.Hour), EndedAt: &ended, Version: 1,
+		Periods: []experimenttest.Period{{FromMS: experimentDay.Add(time.Hour).UnixMilli(), ToMS: ended.UnixMilli()}},
+	}
+}
+
+type experimentHourShape struct {
+	states   []experimenttest.StateTime
+	tools    []experimenttest.ToolTime
+	usd      *float64
+	calls    uint64
+	unpriced uint64
+}
+
+func experimentHour(host, session string, hour int, shape experimentHourShape) experimenttest.Hour {
+	at := experimentDay.Add(time.Duration(hour) * time.Hour)
+	return experimenttest.Hour{
+		Host: host, SessionID: session, HourUTC: at, OpenMS: uint64(time.Hour / time.Millisecond),
+		States: shape.states, Tools: shape.tools, PricedUSD: shape.usd, ModelCalls: shape.calls, Unpriced: shape.unpriced,
+		SessionBatch: 1, SetVersion: 1, ToolVersion: 1, UsageBatch: 1, PublishedAt: experimentPublished,
+	}
+}
+
+var experimentPublished = experimentDay.Add(21 * time.Hour)
+
+func experimentWindow(from, to time.Time) url.Values {
+	return url.Values{"from": {from.Format(time.RFC3339)}, "to": {to.Format(time.RFC3339)}}
+}
+
+func experimentDayWindow() url.Values {
+	return experimentWindow(experimentDay, experimentDay.Add(24*time.Hour))
+}
+
+func experimentTarget(project, label string, query url.Values) string {
+	target := "/api/v2/projects/" + project + "/activity/experiments"
+	if label != "" {
+		target += "/" + url.PathEscape(label)
+	}
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	return target
+}
+
+func experimentRead(t *testing.T, handler http.Handler, login, project, label string, query url.Values) (experimentActivityRead, []byte) {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, experimentTarget(project, label, query), nil, login)
+	wantStatus(t, login+"'s read of "+project+"'s "+label, response, http.StatusOK)
+	return decodeBody[experimentActivityRead](t, response), response.Body.Bytes()
+}
+
+func experimentList(t *testing.T, handler http.Handler, login, project string, query url.Values) experimentLabelsRead {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, experimentTarget(project, "", query), nil, login)
+	wantStatus(t, login+"'s list of "+project+"'s experiments", response, http.StatusOK)
+	return decodeBody[experimentLabelsRead](t, response)
+}
+
+// experimentN is the number value points at, or -1 when value is null, so a null never reads as 0.
+func experimentN[T int | uint64](value *T) int64 {
+	if value == nil {
+		return -1
+	}
+	return int64(*value)
+}
+
+func requireConfigured(t *testing.T, what string, status telemetryStatus) {
+	t.Helper()
+	if status.State != telemetryConfigured {
+		t.Fatalf("%s: telemetry %s, want configured", what, experimentJSON(t, status))
+	}
+}
+
+func partsOf(parts experimentPartsRead) map[string]*uint64 {
+	fields := reflect.ValueOf(parts)
+	values := make(map[string]*uint64, fields.NumField())
+	for index := range fields.NumField() {
+		values[fields.Type().Field(index).Name] = fields.Field(index).Interface().(*uint64)
+	}
+	return values
+}
+
+func partFields() []string {
+	t := reflect.TypeFor[experimentPartsRead]()
+	names := make([]string, 0, t.NumField())
+	for index := range t.NumField() {
+		names = append(names, t.Field(index).Name)
+	}
+	return names
+}
+
+func partsText(parts experimentPartsRead) string {
+	var text []string
+	for _, field := range partFields() {
+		name, value := experimentMember(parts, field), partsOf(parts)[field]
+		if value == nil {
+			text = append(text, name+"=null")
+			continue
+		}
+		text = append(text, fmt.Sprintf("%s=%d", name, *value))
+	}
+	return strings.Join(text, " ")
+}
+
+func requireParts(t *testing.T, what string, got experimentPartsRead, want map[string]uint64) {
+	t.Helper()
+	for field := range want {
+		if !experimentMeasuredParts[field] {
+			t.Fatalf("%s: want names %s, which is no measured part", what, field)
+		}
+	}
+	for _, field := range partFields() {
+		value := partsOf(got)[field]
+		if experimentMeasuredParts[field] && (value == nil || *value != want[field]) || !experimentMeasuredParts[field] && value != nil {
+			t.Errorf("%s: parts %s, want %s=%d and every part with no fact null", what, partsText(got),
+				experimentMember(got, field), want[field])
+			return
+		}
+	}
+}
+
+func requireUnknownParts(t *testing.T, what string, got experimentPartsRead) {
+	t.Helper()
+	for _, value := range partsOf(got) {
+		if value != nil {
+			t.Errorf("%s: parts %s, want every part null", what, partsText(got))
+			return
+		}
+	}
+}
+
+func unknownPartNames(parts []experimentUnknownPartRead) []string {
+	names := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part.Reason == "" {
+			continue
+		}
+		names = append(names, part.Part)
+	}
+	return names
+}
+
+func roleOf(t *testing.T, answer experimentActivityRead, role string) experimentRoleRead {
+	t.Helper()
+	for _, read := range answer.Roles {
+		if read.Role == role {
+			return read
+		}
+	}
+	t.Fatalf("the answer names no role %s: %+v", role, answer.Roles)
+	return experimentRoleRead{}
+}
+
+func usdText(usd *float64) string {
+	if usd == nil {
+		return "null"
+	}
+	return fmt.Sprint(*usd)
+}
+
+func storeSplitFixture(t *testing.T, rig *experimentRig) (label string, keys []string) {
+	t.Helper()
+	label = "experiment:exp-xb"
+	keys = []string{
+		experimentIssue(t, rig.handler, "SBX", label),
+		experimentIssue(t, rig.handler, "SBX", label),
+		experimentIssue(t, rig.handler, "SBX", label),
+	}
+	other := experimentIssue(t, rig.handler, "SBX", "area")
+	experimenttest.WriteTies(t, rig.events,
+		experimentTie(keys[0], "h1", "a1", "architect"),
+		experimentTie(keys[1], "h1", "i1", "implementer"),
+		experimentTie(keys[2], "h2", "i2", "implementer"),
+		experimentTie(other, "h1", "o1", "implementer"),
+		experimentTie(other, "h3", "o2", "implementer"),
+	)
+	architect := experimentHourShape{
+		states: []experimenttest.StateTime{{State: "model", MS: 1000}, {State: "tool_work", MS: 500}, {State: "message_wait", MS: 300}},
+		tools:  []experimenttest.ToolTime{{Class: "bash", MS: 400, Starts: 2}}, usd: new(0.5), calls: 3,
+	}
+	experimenttest.WriteHours(t, rig.events,
+		experimentHour("h1", "a1", 1, architect),
+		experimentHour("h1", "a1", 2, architect),
+		experimentHour("h1", "i1", 3, experimentHourShape{
+			states: []experimenttest.StateTime{{State: "model", MS: 2000}, {State: "stalled", MS: 100}, {State: "residual_gap", MS: 50}},
+			tools:  []experimenttest.ToolTime{{Class: "edit", MS: 700, Starts: 3}}, usd: new(1.25), calls: 5,
+		}),
+		experimentHour("h2", "i2", 4, experimentHourShape{
+			states: []experimenttest.StateTime{{State: "interrupted", MS: 40}, {State: "outside_classifier", MS: 60},
+				{State: "parked", MS: 10}, {State: "poll_loop", MS: 20}},
+			tools: []experimenttest.ToolTime{{Class: "bash", MS: 100, Starts: 1}}, usd: new(0.25), calls: 1,
+		}),
+		experimentHour("h1", "o1", 5, experimentHourShape{
+			states: []experimenttest.StateTime{{State: "model", MS: 70}},
+			tools:  []experimenttest.ToolTime{{Class: "bash", MS: 50, Starts: 1}}, usd: new(0.1), calls: 1,
+		}),
+		experimentHour("h3", "o2", 5, experimentHourShape{
+			tools: []experimenttest.ToolTime{{Class: "bash", MS: 999, Starts: 9}}, usd: new(9.0), calls: 9,
+		}),
+	)
+	repo := "example/exp-xb"
+	segment := experimentSegment("exp-xb", "c-throughput", 4001, repo)
+	experimenttest.WriteLaunch(t, rig.events, "SBX", "exp-xb", segment.RunKey)
+	experimenttest.WriteMergeCoverage(t, rig.events, experimentCovered(segment, "v-merges-1"))
+	direct := experimentProofMerge(segment, "v-merges-1", "d1", 0, experimentDay, 1, 1)
+	direct.Kind, direct.PR, direct.MergedAt, direct.PRState = "commit", nil, nil, "direct"
+	direct.CommittedAt = new(experimentDay.Add(15 * time.Hour))
+	experimenttest.WriteMergeRows(t, rig.events,
+		experimentProofMerge(segment, "v-merges-1", "m901", 901, experimentDay.Add(10*time.Hour), 1, 0),
+		experimentProofMerge(segment, "v-merges-1", "m900", 900, experimentDay.Add(-14*time.Hour), 1, 0),
+		experimentProofMerge(segment, "v-merges-1", "m902", 902, experimentDay.Add(12*time.Hour), 1, 1),
+		direct,
+	)
+	return label, keys
+}
+
+// The item route answers the window's work, tool time and model cost of an experiment's three
+// sessions from the hours the store gives, by role and in total, and the roles add up to the total.
+// Every expected number is written out by hand from the fixture, so a grouping that moves a state
+// to another part, a sum that drops an hour, or a role that loses a session each fails a line here;
+// the others line holds the same hosts' work on the project's fourth issue and leaves out the host
+// the experiment never used. The merges are those the store's scoped merge facts give for the
+// experiment's repository in the window, each of its kind by the proof rule, and the per-proof
+// figures divide the total's work and cost by the one merge that adds a proof.
+//
+//nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
+func TestTheExperimentRouteSplitsTheWindowByRoleAndInTotal(t *testing.T) {
+	rig := newExperimentRig(t, "SBX")
+	label, keys := storeSplitFixture(t, rig)
+	answer, body := experimentRead(t, rig.handler, "alice", "SBX", label, experimentDayWindow())
+	requireConfigured(t, "the experiment's read", answer.Telemetry)
+	if experimentN(answer.Total.Sessions) == 0 || len(answer.Roles) == 0 {
+		t.Fatalf("UNKNOWN: the read answered %d sessions and %d roles, so it enumerated nothing to check", experimentN(answer.Total.Sessions), len(answer.Roles))
+	}
+	if !slices.Equal(answer.Issues.Keys, keys) || answer.Issues.Count != 3 {
+		t.Errorf("issues = %+v, want the three labelled keys %v", answer.Issues, keys)
+	}
+	if experimentN(answer.Total.Sessions) != 3 || experimentN(answer.Total.Hours) != 4 || answer.Total.OpenMS == nil || *answer.Total.OpenMS != 4*3_600_000 {
+		t.Errorf("total = %d sessions, %d hours, open_ms %v; want 3, 4 and 14400000", experimentN(answer.Total.Sessions), experimentN(answer.Total.Hours), answer.Total.OpenMS)
+	}
+	requireParts(t, "the total", answer.Total.Parts, map[string]uint64{
+		"Work": 5000, "Waiting": 630, "Stalled": 100, "Interrupted": 40, "OutsideClassifier": 60, "ResidualGap": 50,
+	})
+	architect, implementer := roleOf(t, answer, "architect"), roleOf(t, answer, "implementer")
+	requireParts(t, "the architect", architect.Parts, map[string]uint64{"Work": 3000, "Waiting": 600})
+	requireParts(t, "the implementers", implementer.Parts, map[string]uint64{
+		"Work": 2000, "Waiting": 30, "Stalled": 100, "Interrupted": 40, "OutsideClassifier": 60, "ResidualGap": 50,
+	})
+	if want := []experimentToolRead{{Class: "bash", MS: 900, Starts: 5}, {Class: "edit", MS: 700, Starts: 3}}; !slices.Equal(answer.Total.Tools, want) ||
+		answer.Total.ToolsUnknown != nil {
+		t.Errorf("the total's tools = %+v (%v), want %+v and no reason", answer.Total.Tools, answer.Total.ToolsUnknown, want)
+	}
+	if top := experimentTopIDs(architect.Top); !slices.Equal(top, []string{"a1"}) {
+		t.Errorf("the architect's top = %v, want [a1]", top)
+	}
+	if top := experimentTopIDs(implementer.Top); !slices.Equal(top, []string{"i1", "i2"}) {
+		t.Errorf("the implementers' top = %v, want [i1 i2]: i1's 2000 ms of work before i2's none", top)
+	}
+	if answer.Experiment == nil || *answer.Experiment != "exp-xb" {
+		t.Errorf("experiment = %v, want exp-xb", answer.Experiment)
+	}
+	if architect.Sessions != 1 || implementer.Sessions != 2 {
+		t.Errorf("sessions by role = architect %d, implementer %d; want 1 and 2", architect.Sessions, implementer.Sessions)
+	}
+	if want := []experimentToolRead{{Class: "bash", MS: 800, Starts: 4}}; !slices.Equal(architect.Tools, want) {
+		t.Errorf("the architect's tools = %+v, want %+v", architect.Tools, want)
+	}
+	if want := []experimentToolRead{{Class: "bash", MS: 100, Starts: 1}, {Class: "edit", MS: 700, Starts: 3}}; !slices.Equal(implementer.Tools, want) {
+		t.Errorf("the implementers' tools = %+v, want %+v", implementer.Tools, want)
+	}
+	if usdText(architect.USD) != "1" || usdText(implementer.USD) != "1.5" || architect.ModelCalls != 6 || implementer.ModelCalls != 6 {
+		t.Errorf("cost by role = architect %s over %d calls, implementer %s over %d; want 1 over 6 and 1.5 over 6",
+			usdText(architect.USD), architect.ModelCalls, usdText(implementer.USD), implementer.ModelCalls)
+	}
+	if usdText(answer.Cost.USD) != "2.5" || experimentN(answer.Cost.ModelCalls) != 12 || experimentN(answer.Cost.Uncosted) != 0 || answer.Cost.USDUnknown != nil {
+		t.Errorf("cost = %s (%v) over %d calls, %d uncosted; want 2.5 over 12, none uncosted", usdText(answer.Cost.USD), answer.Cost.USDUnknown,
+			experimentN(answer.Cost.ModelCalls), experimentN(answer.Cost.Uncosted))
+	}
+
+	sessions, usd, calls := 0, 0.0, uint64(0)
+	sums := map[string]uint64{}
+	for _, role := range answer.Roles {
+		sessions += role.Sessions
+		usd += *role.USD
+		calls += role.ModelCalls
+		for name, value := range partsOf(role.Parts) {
+			if value != nil {
+				sums[name] += *value
+			}
+		}
+	}
+	if int64(sessions) != experimentN(answer.Total.Sessions) || usd != *answer.Cost.USD || int64(calls) != experimentN(answer.Cost.ModelCalls) {
+		t.Errorf("the roles add up to %d sessions, %v USD and %d calls; the total is %d, %v and %d",
+			sessions, usd, calls, experimentN(answer.Total.Sessions), *answer.Cost.USD, experimentN(answer.Cost.ModelCalls))
+	}
+	for field, value := range partsOf(answer.Total.Parts) {
+		if value != nil && sums[field] != *value {
+			t.Errorf("the roles' %s adds up to %d, the total's is %d", experimentMember(answer.Total.Parts, field), sums[field], *value)
+		}
+	}
+
+	if want := []string{"h1", "h2"}; !slices.Equal(answer.Others.Hosts, want) || experimentN(answer.Others.Sessions) != 1 || usdText(answer.Others.USD) != "0.1" {
+		t.Errorf("others = %+v (usd %s), want hosts %v with one session at 0.1", answer.Others, usdText(answer.Others.USD), want)
+	}
+	delivered := answer.Delivered
+	if want := `{"repositories":["example/exp-xb"],"merges":2,"proofs":1,"proof_changes":1,"unknown":0,"reason":null,` +
+		`"days":[{"day":"2026-12-26T00:00:00Z","merges":2,"proofs":1,"proof_changes":1}],` +
+		`"pulls":[{"repo":"example/exp-xb","number":901,"sha":"m901","merged_at":"2026-12-26T10:00:00Z","kind":"proof",` +
+		`"changed_paths":["Linux/A/Proof.lean"]},{"repo":"example/exp-xb","number":902,"sha":"m902",` +
+		`"merged_at":"2026-12-26T12:00:00Z","kind":"proof_change","changed_paths":["Linux/A/Proof.lean"]}],` +
+		`"commits":[{"repo":"example/exp-xb","sha":"d1","committed_at":"2026-12-26T15:00:00Z","kind":"proof_change",` +
+		`"changed_paths":["Linux/A/Proof.lean"]}]}`; experimentJSON(t, delivered) != want {
+		t.Errorf("delivered = %s,\nwant %s: the merge facts' two merges of the window, one adding a proof and one changing one, "+
+			"and the direct push listed beside them and counted nowhere", experimentJSON(t, delivered), want)
+	}
+	if want := `{"work_ms":5000,"work_ms_reason":null,"usd":2.5,"usd_reason":null,"proofs":1}`; experimentJSON(t, answer.PerProof) != want {
+		t.Errorf("per proof = %s, want %s: the total's work and cost over the window's one delivered proof",
+			experimentJSON(t, answer.PerProof), want)
+	}
+	if merges := answer.Sources.Merges; merges.ObservedAt == nil || deref(merges.Version) != "v-merges-1" || merges.Reason != nil {
+		t.Errorf("the merges' source = %s, want a read time, the version v-merges-1 and no reason", experimentJSON(t, merges))
+	}
+	if answer.Total.Unmeasured == nil || *answer.Total.Unmeasured != 0 {
+		t.Errorf("total.unmeasured = %v, want 0: every session of the fixture has measured hours", answer.Total.Unmeasured)
+	}
+	if grades := experimentJSON(t, answer.Grades); grades != `{"measures":[],"reason":`+experimentJSON(t, experimentGradesNoMeasure)+`}` {
+		t.Errorf("grades = %s, want no measure beside the reason that the grade read lists none", grades)
+	}
+	if answer.Record != nil {
+		t.Errorf("record = %s, want null while Dispatch's MLflow access is not configured", experimentJSON(t, answer.Record))
+	}
+	requireSources(t, answer, experimentPublished, false)
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatal(err)
+	}
+	total, _ := raw["total"].(map[string]any)
+	tools, _ := total["tools"].([]any)
+	if len(tools) == 0 || total["tools_work_unknown"] != "session hours give no tool work by class" {
+		t.Errorf("total.tools = %v beside tools_work_unknown %v; want the tools beside \"session hours give no tool work by class\"",
+			total["tools"], total["tools_work_unknown"])
+	}
+	for index, item := range tools {
+		if work, present := item.(map[string]any)["work_ms"]; !present || work != nil {
+			t.Errorf("total.tools.%d.work_ms = %v (present %t), want null", index, work, present)
+		}
+	}
+	if may, present := total["parts_may_include"].([]any); !present || may == nil || len(may) != 0 {
+		t.Errorf("total.parts_may_include = %v, want []", total["parts_may_include"])
+	}
+}
+
+func requireUnknownMerges(t *testing.T, what string, answer experimentActivityRead, repositories []string, reason string) {
+	t.Helper()
+	delivered, perProof := answer.Delivered, answer.PerProof
+	if !slices.Equal(delivered.Repositories, repositories) || delivered.Merges != nil || delivered.Proofs != nil ||
+		delivered.ProofChanges != nil || delivered.Unknown != nil || len(delivered.Days)+len(delivered.Pulls)+len(delivered.Commits) != 0 ||
+		delivered.Reason == nil || !strings.Contains(*delivered.Reason, reason) {
+		t.Errorf("%s: delivered = %s, want repositories %v with every count null and no merge beside a reason holding %q",
+			what, experimentJSON(t, delivered), repositories, reason)
+		return
+	}
+	if perProof.Proofs != nil || perProof.WorkMS != nil || perProof.USD != nil || deref(perProof.WorkMSReason) != *delivered.Reason ||
+		deref(perProof.USDReason) != *delivered.Reason || deref(answer.Sources.Merges.Reason) != *delivered.Reason {
+		t.Errorf("%s: per proof %s and the merges' source %s, want every number null beside the merges' reason",
+			what, experimentJSON(t, perProof), experimentJSON(t, answer.Sources.Merges))
+	}
+}
+
+// TestAnExperimentsMergesAreUnknownUntilTheMergeFactsCoverTheWindow holds the item route to read an
+// experiment's merges from the store's scoped merge facts alone, by the project and the label's
+// experiment ID unchanged, and to count them only when every segment the read answers is covered.
+// An ID bound to a launch of another project only, and one whose segment has no committed
+// publication, each answer no row, which reads unknown with no repository, never 0; a segment that
+// is not complete gives its own reason beside its version; a complete segment whose coverage starts
+// after the window's start, and one whose coverage ends before the window's end, each read unknown
+// beside their version; one of two segments not complete leaves the merges unknown; an ID bound to
+// two launches reads unknown. Every launch's run key differs from
+// its experiment ID. Three covered segments of one launch, two of them over one repository and
+// linking one pull request, count that pull request once beside the third segment's merge, name
+// both repositories, and give each publication's version. A covered window with no merge is 0, with
+// both per-proof figures null beside the reason that no proof was delivered. A read the store
+// refuses Dispatch (code 497), and a read it does not hold (code 46, since the read is called with
+// its parameters), each leave the merges unknown beside that reason while the rest is served.
+//
+//nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
+func TestAnExperimentsMergesAreUnknownUntilTheMergeFactsCoverTheWindow(t *testing.T) {
+	rig := newExperimentRig(t, "SBX")
+	repo := func(name string) string { return "example/" + name }
+	ids := []string{"exp-hidden", "exp-draft", "exp-walking", "exp-late", "exp-early", "exp-gap", "exp-twice", "exp-three", "exp-empty"}
+	for _, id := range ids {
+		experimentIssue(t, rig.handler, "SBX", "experiment:"+id)
+		project := "SBX"
+		if id == "exp-hidden" {
+			project = "OTHER"
+		}
+		experimenttest.WriteLaunch(t, rig.events, project, id, id+"-r1")
+	}
+	experimenttest.WriteLaunch(t, rig.events, "SBX", "exp-twice", "exp-twice-r2")
+	hidden := experimentSegment("exp-hidden", "c-throughput", 4002, repo("hidden"))
+	draft := experimentSegment("exp-draft", "c-throughput", 4003, repo("draft"))
+	walking := experimentSegment("exp-walking", "c-throughput", 4004, repo("walking"))
+	gapDone := experimentSegment("exp-gap", "c-throughput", 4005, repo("gap-a"))
+	gapWalking := experimentSegment("exp-gap", "c-time", 4006, repo("gap-b"))
+	twice := experimentSegment("exp-twice", "c-throughput", 4007, repo("twice"))
+	twiceOther := experimentSegment("exp-twice", "c-time", 4008, repo("twice-b"))
+	twiceOther.RunKey = "exp-twice-r2"
+	threeA := experimentSegment("exp-three", "c-throughput", 4009, repo("three-a"))
+	threeShared := experimentSegment("exp-three", "c-time", 4009, repo("three-a"))
+	threeB := experimentSegment("exp-three", "c-compare", 4010, repo("three-b"))
+	empty := experimentSegment("exp-empty", "c-throughput", 4011, repo("empty"))
+	late := experimentSegment("exp-late", "c-throughput", 4012, repo("late"))
+	early := experimentSegment("exp-early", "c-throughput", 4013, repo("early"))
+	lateCoverage := experimentCovered(late, "v-l")
+	lateCoverage.CoveredFrom = new(experimentDay.Add(6 * time.Hour))
+	earlyCoverage := experimentCovered(early, "v-y")
+	earlyCoverage.CoveredUntil = new(experimentDay.Add(12 * time.Hour))
+	draftCoverage := experimentCovered(draft, "v-d")
+	draftCoverage.Committed = false
+	extending := func(segment experimenttest.MergeSegment, version string) experimenttest.MergeCoverage {
+		coverage := experimentCovered(segment, version)
+		coverage.State, coverage.Reason = "extending", "the walk has reached 26 Dec, 12:00 UTC"
+		coverage.CoveredUntil = new(experimentDay.Add(12 * time.Hour))
+		return coverage
+	}
+	experimenttest.WriteMergeCoverage(t, rig.events, experimentCovered(hidden, "v-h"), draftCoverage, extending(walking, "v-w"),
+		experimentCovered(gapDone, "v-ga"), extending(gapWalking, "v-gb"), experimentCovered(twice, "v-t"),
+		experimentCovered(twiceOther, "v-t2"), experimentCovered(threeA, "v-a"), experimentCovered(threeShared, "v-a"),
+		experimentCovered(threeB, "v-b"), experimentCovered(empty, "v-e"), lateCoverage, earlyCoverage)
+	at := experimentDay.Add(time.Hour)
+	experimenttest.WriteMergeRows(t, rig.events,
+		experimentProofMerge(hidden, "v-h", "h1", 1, at, 1, 0),
+		experimentProofMerge(draft, "v-d", "r1", 1, at, 1, 0),
+		experimentProofMerge(walking, "v-w", "w1", 1, at, 1, 0),
+		experimentProofMerge(gapDone, "v-ga", "g1", 1, at, 1, 0),
+		experimentProofMerge(twice, "v-t", "t1", 1, at, 1, 0),
+		experimentProofMerge(threeA, "v-a", "s1", 21, at, 1, 0),
+		experimentProofMerge(threeShared, "v-a", "s1", 21, at, 1, 0),
+		experimentProofMerge(threeB, "v-b", "s2", 22, at.Add(time.Hour), 1, 1),
+		experimentProofMerge(late, "v-l", "l1", 1, experimentDay.Add(7*time.Hour), 1, 0),
+		experimentProofMerge(early, "v-y", "y1", 1, at, 1, 0),
+	)
+	walkingReason := "the walk has reached 26 Dec, 12:00 UTC"
+	for _, tc := range []struct {
+		id, reason, version string
+		repositories        []string
+	}{
+		{"exp-hidden", experimentCoverageNotVerified, "", []string{}},
+		{"exp-draft", experimentCoverageNotVerified, "", []string{}},
+		{"exp-walking", walkingReason, "v-w", []string{repo("walking")}},
+		{"exp-late", experimentCoverageNotVerified, "v-l", []string{repo("late")}},
+		{"exp-early", experimentCoverageNotVerified, "v-y", []string{repo("early")}},
+		{"exp-gap", walkingReason, "v-ga, v-gb", []string{repo("gap-a"), repo("gap-b")}},
+		{"exp-twice", "more than one launch", "v-t, v-t2", []string{repo("twice"), repo("twice-b")}},
+	} {
+		label := "experiment:" + tc.id
+		answer, _ := experimentRead(t, rig.handler, "alice", "SBX", label, experimentDayWindow())
+		requireConfigured(t, label, answer.Telemetry)
+		requireUnknownMerges(t, label, answer, tc.repositories, tc.reason)
+		if deref(answer.Sources.Merges.Version) != tc.version {
+			t.Errorf("%s: the merges' source = %s, want version %q", label, experimentJSON(t, answer.Sources.Merges), tc.version)
+		}
+	}
+
+	three, _ := experimentRead(t, rig.handler, "alice", "SBX", "experiment:exp-three", experimentDayWindow())
+	delivered := three.Delivered
+	if delivered.Merges == nil || *delivered.Merges != 2 || delivered.Proofs == nil || *delivered.Proofs != 1 ||
+		delivered.ProofChanges == nil || *delivered.ProofChanges != 1 || delivered.Reason != nil ||
+		!slices.Equal(delivered.Repositories, []string{repo("three-a"), repo("three-b")}) ||
+		deref(three.Sources.Merges.Version) != "v-a, v-b" {
+		t.Errorf("three covered segments: delivered = %s, source %s; want #21 once and #22, both repositories and version \"v-a, v-b\"",
+			experimentJSON(t, delivered), experimentJSON(t, three.Sources.Merges))
+	}
+
+	answer, _ := experimentRead(t, rig.handler, "alice", "SBX", "experiment:exp-empty", experimentDayWindow())
+	if want := `{"repositories":["` + repo("empty") + `"],"merges":0,"proofs":0,"proof_changes":0,"unknown":0,"reason":null,` +
+		`"days":[],"pulls":[],"commits":[]}`; experimentJSON(t, answer.Delivered) != want {
+		t.Errorf("a covered window with no merge: delivered = %s, want %s", experimentJSON(t, answer.Delivered), want)
+	}
+	if want := `{"work_ms":null,"work_ms_reason":"no delivered proof in the window","usd":null,` +
+		`"usd_reason":"no delivered proof in the window","proofs":0}`; experimentJSON(t, answer.PerProof) != want {
+		t.Errorf("a covered window with no merge: per proof = %s, want %s", experimentJSON(t, answer.PerProof), want)
+	}
+	if deref(answer.Sources.Merges.Version) != "v-e" || answer.Sources.Merges.Reason != nil || answer.Sources.Merges.ObservedAt == nil {
+		t.Errorf("a covered window with no merge: the merges' source = %s, want a read time, version v-e and no reason",
+			experimentJSON(t, answer.Sources.Merges))
+	}
+
+	admin := rig.events.Client(telemetrytest.Schema)
+	for _, refusal := range []struct {
+		statement, code string
+	}{
+		{"REVOKE ON CLUSTER events SELECT ON " + experimenttest.MergeFactsView + " FROM " + telemetry.RoleDispatchReader, "code 497"},
+		{"DROP VIEW " + experimenttest.MergeFactsView + " SYNC", "code 46"},
+	} {
+		if err := admin.Exec(t.Context(), refusal.statement); err != nil {
+			t.Fatalf("%s: %v", refusal.statement, err)
+		}
+		refused, _ := experimentRead(t, rig.handler, "alice", "SBX", "experiment:exp-empty", experimentDayWindow())
+		requireConfigured(t, "after "+refusal.statement, refused.Telemetry)
+		requireUnknownMerges(t, "after "+refusal.statement, refused, []string{}, refusal.code)
+		if refused.Issues.Count != 1 || experimentN(refused.Total.Sessions) != 0 || refused.Sources.Merges.Version != nil {
+			t.Errorf("after %s: issues %d, sessions %d and the merges' version %v; want the issue and its sessions served, no version",
+				refusal.statement, refused.Issues.Count, experimentN(refused.Total.Sessions), refused.Sources.Merges.Version)
+		}
+	}
+}
+
+// TestTwoExperimentsOverOneRepositoryEachReadTheirOwnWork holds the item route to read each
+// experiment by its ID alone where the launches of two experiments share one repository, as the
+// attempts of a study over one manual repository do: the merge facts and the grades hold both
+// launches' rows over the same repository and repository ID, and each label's answer gives only its own
+// launch's merges, its own launch's grades and the sessions of its own issues.
+//
+//nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
+func TestTwoExperimentsOverOneRepositoryEachReadTheirOwnWork(t *testing.T) {
+	rig := newExperimentRig(t, "SBX")
+	repo := "example/manual"
+	first := experimentIssue(t, rig.handler, "SBX", "experiment:lm-first")
+	second := experimentIssue(t, rig.handler, "SBX", "experiment:lm-second")
+	experimenttest.WriteTies(t, rig.events, experimentTie(first, "h1", "f1", "implementer"),
+		experimentTie(second, "h1", "s1", "implementer"), experimentTie(second, "h2", "s2", "implementer"))
+	hour := experimentHourShape{states: []experimenttest.StateTime{{State: "model", MS: 1000}}, usd: new(0.5), calls: 1}
+	experimenttest.WriteHours(t, rig.events, experimentHour("h1", "f1", 1, hour), experimentHour("h1", "s1", 2, hour),
+		experimentHour("h2", "s2", 3, hour))
+	segments := map[string]experimenttest.MergeSegment{}
+	for _, id := range []string{"lm-first", "lm-second"} {
+		segments[id] = experimentSegment(id, "c-throughput", 5001, repo)
+		experimenttest.WriteLaunch(t, rig.events, "SBX", id, segments[id].RunKey)
+	}
+	experimenttest.WriteMergeCoverage(t, rig.events, experimentCovered(segments["lm-first"], "v-f"),
+		experimentCovered(segments["lm-second"], "v-s"))
+	for _, id := range []string{"lm-first", "lm-second"} {
+		experimenttest.WriteGradeCoverage(t, rig.events, experimentStoredListing(id+"-r1", "c-throughput", experimentDay, experimentDay.Add(24*time.Hour)))
+		experimenttest.WriteGradeRows(t, rig.events, experimentGradeStored(id+"-r1", "c-throughput", "g-"+id, "main", experimentDay.Add(6*time.Hour), 12, 6))
+	}
+	experimenttest.WriteMergeRows(t, rig.events,
+		experimentProofMerge(segments["lm-first"], "v-f", "mf1", 31, experimentDay.Add(2*time.Hour), 1, 0),
+		experimentProofMerge(segments["lm-second"], "v-s", "ms1", 32, experimentDay.Add(3*time.Hour), 1, 0),
+		experimentProofMerge(segments["lm-second"], "v-s", "ms2", 33, experimentDay.Add(4*time.Hour), 1, 1),
+	)
+	for _, tc := range []struct {
+		id, version      string
+		pulls            []int
+		proofs, sessions int
+	}{
+		{"lm-first", "v-f", []int{31}, 1, 1},
+		{"lm-second", "v-s", []int{32, 33}, 1, 2},
+	} {
+		answer, _ := experimentRead(t, rig.handler, "alice", "SBX", "experiment:"+tc.id, experimentDayWindow())
+		requireConfigured(t, tc.id, answer.Telemetry)
+		pulls := []int{}
+		for _, pull := range answer.Delivered.Pulls {
+			if pull.Number != nil {
+				pulls = append(pulls, *pull.Number)
+			}
+		}
+		delivered := answer.Delivered
+		if !slices.Equal(pulls, tc.pulls) || delivered.Merges == nil || *delivered.Merges != len(tc.pulls) ||
+			delivered.Proofs == nil || *delivered.Proofs != tc.proofs || delivered.Reason != nil ||
+			!slices.Equal(delivered.Repositories, []string{repo}) || deref(answer.Sources.Merges.Version) != tc.version {
+			t.Errorf("%s: delivered = %s, source %s; want only its own pull requests %v, %d proof, %s and version %s",
+				tc.id, experimentJSON(t, delivered), experimentJSON(t, answer.Sources.Merges), tc.pulls, tc.proofs, repo, tc.version)
+		}
+		if grades := answer.Grades; len(grades.Measures) != 1 || len(grades.Measures[0].Runs) != 1 ||
+			deref(grades.Measures[0].Runs[0].RunID) != "g-"+tc.id || grades.Measures[0].Runs[0].RepositoryID == nil ||
+			*grades.Measures[0].Runs[0].RepositoryID != 5001 {
+			t.Errorf("%s: grades = %s; want only its own run g-%s, of the shared repository", tc.id, experimentJSON(t, grades), tc.id)
+		}
+		if answer.Issues.Count != 1 || experimentN(answer.Total.Sessions) != int64(tc.sessions) {
+			t.Errorf("%s: issues %d and sessions %d, want its own issue and its %d sessions",
+				tc.id, answer.Issues.Count, experimentN(answer.Total.Sessions), tc.sessions)
+		}
+	}
+}
+
+func experimentStoredListing(runKey, measure string, from, until time.Time) experimenttest.GradeCoverage {
+	return experimenttest.GradeCoverage{
+		RunKey: runKey, Measure: measure, CoveredFrom: from, CoveredUntil: until, ListedAt: until.Add(time.Hour),
+		State: experimentListingComplete,
+	}
+}
+
+func experimentGradeStored(runKey, measure, runID, branch string, pushed time.Time, functions, points float64) experimenttest.GradeRow {
+	return experimenttest.GradeRow{
+		RunKey: runKey, Measure: measure, State: experimentGraded, RepositoryID: 5001, Repo: "example/manual",
+		Branch: branch, Commit: "c-" + runID, RunID: runID, RunAttempt: 1, PushedAt: pushed, GradeFailed: new(false),
+		Checked:  map[string]float64{"built.functions": functions, "built.proofs": functions - 1, "built.links": 3, "points": points},
+		Totals:   map[string]float64{"points": 100, "functions": 200, "proofs": 190, "links": 50},
+		Evidence: map[string]string{"build": experimentGradeEvidenceOK, "collector": experimentGradeEvidenceOK},
+	}
+}
+
+// TestAnExperimentsGradesComeFromTheScopedGradeRead holds the item route to read an experiment's
+// grades from the store's scoped grade read alone, by the project and the label's experiment ID
+// unchanged, once for the window and once for the seven days before it: each measure is its own
+// item; a run pushed after the window is not read; a run off main is kept; and the added change
+// runs from the newest graded run before the window to the window's newest. When the store marks a
+// grade conflicted, the next answer drops its counts and its part in the change, while the other
+// measure's grade stays as it was. A read the store refuses Dispatch (code 497), and a read it does
+// not hold (code 46), each leave the grades unknown with no measure beside that reason while the
+// rest is served.
+//
+//nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
+func TestAnExperimentsGradesComeFromTheScopedGradeRead(t *testing.T) {
+	rig := newExperimentRig(t, "SBX")
+	label := "experiment:exp-xb"
+	experimentIssue(t, rig.handler, "SBX", label)
+	runKey := "exp-xb-r1"
+	experimenttest.WriteLaunch(t, rig.events, "SBX", "exp-xb", runKey)
+	from, to := experimentDay, experimentDay.Add(24*time.Hour)
+	week := from.Add(-7 * 24 * time.Hour)
+	experimenttest.WriteGradeCoverage(t, rig.events,
+		experimentStoredListing(runKey, "c-throughput", week, from), experimentStoredListing(runKey, "c-throughput", from, to),
+		experimentStoredListing(runKey, "c-time", week, from), experimentStoredListing(runKey, "c-time", from, to))
+	experimenttest.WriteGradeRows(t, rig.events,
+		experimentGradeStored(runKey, "c-throughput", "b1", "main", from.Add(-2*time.Hour), 10, 5),
+		experimentGradeStored(runKey, "c-throughput", "w1", "main", from.Add(time.Hour), 12, 6),
+		experimentGradeStored(runKey, "c-throughput", "w2", runKey+"/attempt-2", from.Add(5*time.Hour), 15, 8),
+		experimentGradeStored(runKey, "c-time", "t1", "main", from.Add(2*time.Hour), 20, 4),
+		experimentGradeStored(runKey, "c-time", "t2", "main", to.Add(time.Hour), 25, 5),
+	)
+	answer, _ := experimentRead(t, rig.handler, "alice", "SBX", label, experimentDayWindow())
+	grades := answer.Grades
+	runIDs := func(measure experimentGradeMeasureRead) []string {
+		ids := []string{}
+		for _, run := range measure.Runs {
+			ids = append(ids, deref(run.RunID))
+		}
+		return ids
+	}
+	if len(grades.Measures) != 2 || grades.Reason != nil || grades.Measures[0].Measure != "c-throughput" ||
+		!slices.Equal(runIDs(grades.Measures[0]), []string{"w1", "w2"}) || !slices.Equal(runIDs(grades.Measures[1]), []string{"t1"}) ||
+		grades.Measures[0].Before == nil || deref(grades.Measures[0].Before.RunID) != "b1" ||
+		deref(grades.Measures[0].Runs[1].Branch) != runKey+"/attempt-2" {
+		t.Fatalf("grades = %s; want c-throughput with b1 before and w1, w2 (off main) in the window, and c-time with t1 alone",
+			experimentJSON(t, grades))
+	}
+	if want := `{"build_functions":5,"points":3,"from":"2026-12-25T22:00:00Z","through":"2026-12-26T05:00:00Z","covers_window":true}`; experimentJSON(t, grades.Measures[0].Added) != want {
+		t.Errorf("c-throughput's added = %s, want %s", experimentJSON(t, grades.Measures[0].Added), want)
+	}
+	if source := answer.Sources.Grades; source.ObservedAt == nil || source.Reason != nil || deref(source.Version) != "2026-12-27T01:00:00Z" {
+		t.Errorf("the grades' source = %s, want a read time, no reason, and the newest listing time as its version", experimentJSON(t, source))
+	}
+	untouched := experimentJSON(t, grades.Measures[1])
+
+	experimenttest.MarkGradeState(t, rig.events, "w2", "conflicted", "two grades of one commit conflict")
+	conflicted, _ := experimentRead(t, rig.handler, "alice", "SBX", label, experimentDayWindow())
+	if measure := conflicted.Grades.Measures[0]; deref(measure.Runs[1].State) != "conflicted" || measure.Runs[1].BuildFunctions != nil ||
+		measure.Added == nil || measure.Added.BuildFunctions == nil || *measure.Added.BuildFunctions != 2 {
+		t.Errorf("after w2's conflict, c-throughput = %s; want w2 with no count and the change from b1 to w1, 2 build functions",
+			experimentJSON(t, measure))
+	}
+	if again := experimentJSON(t, conflicted.Grades.Measures[1]); again != untouched {
+		t.Errorf("after w2's conflict, c-time = %s, want it as it was: %s", again, untouched)
+	}
+
+	admin := rig.events.Client(telemetrytest.Schema)
+	for _, refusal := range []struct {
+		statement, code string
+	}{
+		{"REVOKE ON CLUSTER events SELECT ON " + experimenttest.GradeFactsView + " FROM " + telemetry.RoleDispatchReader, "code 497"},
+		{"DROP VIEW " + experimenttest.GradeFactsView + " SYNC", "code 46"},
+	} {
+		if err := admin.Exec(t.Context(), refusal.statement); err != nil {
+			t.Fatalf("%s: %v", refusal.statement, err)
+		}
+		refused, _ := experimentRead(t, rig.handler, "alice", "SBX", label, experimentDayWindow())
+		requireConfigured(t, "after "+refusal.statement, refused.Telemetry)
+		if refused.Grades.Measures == nil || len(refused.Grades.Measures) != 0 || !strings.Contains(deref(refused.Grades.Reason), refusal.code) ||
+			deref(refused.Sources.Grades.Reason) != deref(refused.Grades.Reason) || refused.Issues.Count != 1 {
+			t.Errorf("after %s: grades %s, source %s; want no measure beside a reason holding %s, the same on the source, and the issue served",
+				refusal.statement, experimentJSON(t, refused.Grades), experimentJSON(t, refused.Sources.Grades), refusal.code)
+		}
+	}
+}
+
+func experimentTopIDs(top []experimentSessionRead) []string {
+	ids := make([]string, 0, len(top))
+	for _, session := range top {
+		ids = append(ids, session.SessionID)
+	}
+	return ids
+}
+
+func requireSources(t *testing.T, answer experimentActivityRead, published time.Time, behind bool) {
+	t.Helper()
+	sources := answer.Sources
+	if sources.Sessions.ObservedAt == nil || sources.Sessions.Reason != nil {
+		t.Errorf("the sessions' source = %s, want a read time and no reason", experimentJSON(t, sources.Sessions))
+	}
+	version := func(source experimentSourceRead) bool {
+		if published.IsZero() {
+			return source.Version == nil
+		}
+		at, err := time.Parse(time.RFC3339Nano, deref(source.Version))
+		return err == nil && at.Equal(published)
+	}
+	if !version(sources.Sessions) || !version(sources.Calls) || sources.Calls.ObservedAt == nil || (sources.Calls.Reason != nil) != behind {
+		t.Errorf("the sessions' and calls' sources = %s and %s, want each read at a time, version %s, and the calls behind %t",
+			experimentJSON(t, sources.Sessions), experimentJSON(t, sources.Calls), published.Format(time.RFC3339Nano), behind)
+	}
+	if grades := sources.Grades; grades.ObservedAt == nil || grades.Version != nil || deref(grades.Reason) != experimentGradesNoMeasure {
+		t.Errorf("the grades' source = %s, want a read time and no version beside the reason that the grade read lists no measure",
+			experimentJSON(t, grades))
+	}
+	if record := sources.Record; record.ObservedAt != nil || record.Version != nil || deref(record.Reason) != experimentRecordNotConfigured {
+		t.Errorf("the record's source = %s, want no read time beside the reason that Dispatch's MLflow access is not configured", experimentJSON(t, record))
+	}
+}
+
+func storeUnknownsFixture(t *testing.T, rig *experimentRig) {
+	t.Helper()
+	priced := experimentIssue(t, rig.handler, "SBX", "experiment:unknowns", "experiment:priced")
+	toolsOnly := experimentIssue(t, rig.handler, "SBX", "experiment:unknowns")
+	reviewed := experimentIssue(t, rig.handler, "SBX", "experiment:unknowns")
+	unbuilt := experimentIssue(t, rig.handler, "SBX", "experiment:unbuilt")
+	before := experimentIssue(t, rig.handler, "SBX", "experiment:before")
+	unpriced := experimentIssue(t, rig.handler, "SBX", "experiment:unpriced")
+	early := experimentTie(before, "h4", "b1", "tester")
+	early.StartedAt = experimentDay.Add(-time.Hour)
+	early.Periods = []experimenttest.Period{{FromMS: early.StartedAt.UnixMilli(), ToMS: early.EndedAt.UnixMilli()}}
+	experimenttest.WriteTies(t, rig.events,
+		experimentTie(priced, "h1", "p1", "implementer"),
+		experimentTie(toolsOnly, "h1", "t1", "tester"),
+		experimentTie(reviewed, "h2", "e1", "reviewer"),
+		experimentTie(reviewed, "h2", "u1", "architect"),
+		experimentTie(unbuilt, "h3", "n1", "architect"),
+		early,
+		experimentTie(unpriced, "h5", "q1", "implementer"),
+		experimentTie(unpriced, "h5", "q2", "implementer"),
+	)
+	experimenttest.WriteHours(t, rig.events,
+		experimentHour("h1", "p1", 1, experimentHourShape{
+			states: []experimenttest.StateTime{{State: "model", MS: 1000}},
+			tools:  []experimenttest.ToolTime{{Class: "bash", MS: 100, Starts: 1}}, usd: new(0.4), calls: 2,
+		}),
+		experimentHour("h1", "t1", 2, experimentHourShape{
+			states: []experimenttest.StateTime{{State: "tool_work", MS: 300}},
+			tools:  []experimenttest.ToolTime{{Class: "bash", MS: 300, Starts: 2}},
+		}),
+		experimentHour("h2", "e1", 3, experimentHourShape{usd: new(0.2), calls: 1}),
+		experimentHour("h2", "u1", 4, experimentHourShape{
+			states: []experimenttest.StateTime{{State: "model", MS: 500}, {State: "teleporting", MS: 250}}, usd: new(0.3), calls: 2,
+		}),
+		experimentHour("h4", "b1", -1, experimentHourShape{
+			states: []experimenttest.StateTime{{State: "model", MS: 900}}, usd: new(0.5), calls: 1,
+		}),
+		experimentHour("h4", "b1", 0, experimentHourShape{
+			states: []experimenttest.StateTime{{State: "tool_work", MS: 600}},
+			tools:  []experimenttest.ToolTime{{Class: "bash", MS: 600, Starts: 3}},
+		}),
+		experimentHour("h5", "q1", 5, experimentHourShape{
+			states: []experimenttest.StateTime{{State: "model", MS: 800}}, usd: new(0.4), calls: 2,
+		}),
+		experimentHour("h5", "q2", 6, experimentHourShape{
+			states: []experimenttest.StateTime{{State: "model", MS: 700}}, calls: 3, unpriced: 3,
+		}),
+	)
+}
+
+// An unknown is null beside a reason and never zero. The control is the label whose one session
+// is priced and measured: its cost and its split are numbers, so the nulls of the next read are
+// the other sessions' doing. A session with tool calls and no model call makes the experiment's
+// cost and its role's cost unknown, not lower, while one whose model call came in the hour before
+// the window keeps its cost known. A role whose hours carry no state list reads every part of its
+// split null, and so does the total it is part of, for an hour with an empty state list is no
+// measured split. A state name the grouping does not know lands in unknown and in no other part, so
+// the architect's work is its 500 ms of model time and not 750. A session with a tie and no hour
+// reads its open time, its split and its cost unknown, with a note. An hour whose every model call
+// is unpriced, with priced_usd null, makes its session's cost and every total over it unknown, never
+// a known 0 and never the priced sessions' cost alone. The parts no fact of the store measures are
+// named, never numbered.
+//
+//nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
+func TestAnExperimentNumberTheStoreCannotGiveIsNullAndNeverZero(t *testing.T) {
+	rig := newExperimentRig(t, "SBX")
+	storeUnknownsFixture(t, rig)
+
+	control, _ := experimentRead(t, rig.handler, "alice", "SBX", "experiment:priced", experimentDayWindow())
+	requireConfigured(t, "the priced label's read", control.Telemetry)
+	if experimentN(control.Total.Sessions) != 1 || usdText(control.Cost.USD) != "0.4" || control.Cost.USDUnknown != nil || experimentN(control.Cost.Uncosted) != 0 {
+		t.Fatalf("control: the priced label's cost = %s (%v), %d sessions, %d uncosted; want 0.4 of one priced session",
+			usdText(control.Cost.USD), control.Cost.USDUnknown, experimentN(control.Total.Sessions), experimentN(control.Cost.Uncosted))
+	}
+	requireParts(t, "control: the priced label's total", control.Total.Parts, map[string]uint64{"Work": 1000})
+
+	answer, raw := experimentRead(t, rig.handler, "alice", "SBX", "experiment:unknowns", experimentDayWindow())
+	requireConfigured(t, "the experiment's read", answer.Telemetry)
+	if experimentN(answer.Total.Sessions) != 4 {
+		t.Fatalf("UNKNOWN: the read answered %d sessions, want the fixture's 4: it cannot say what is unknown", experimentN(answer.Total.Sessions))
+	}
+	if answer.Cost.USD != nil || answer.Cost.USDUnknown == nil || experimentN(answer.Cost.Uncosted) != 1 || experimentN(answer.Cost.ModelCalls) != 5 {
+		t.Errorf("cost = %s (%v), %d uncosted, %d calls; want null beside its reason, one uncosted, 5 calls",
+			usdText(answer.Cost.USD), answer.Cost.USDUnknown, experimentN(answer.Cost.Uncosted), experimentN(answer.Cost.ModelCalls))
+	}
+	if tester := roleOf(t, answer, "tester"); tester.USD != nil || tester.USDUnknown == nil {
+		t.Errorf("the tester's cost = %s (%v), want null beside its reason", usdText(tester.USD), tester.USDUnknown)
+	}
+	reviewer := roleOf(t, answer, "reviewer")
+	requireUnknownParts(t, "the reviewer, whose hour has no state list", reviewer.Parts)
+	for _, name := range experimentPartNames {
+		if !slices.Contains(unknownPartNames(reviewer.PartsUnknown), name) {
+			t.Errorf("the reviewer's unknown parts %v do not name %s beside a reason", reviewer.PartsUnknown, name)
+		}
+	}
+	if usdText(reviewer.USD) != "0.2" {
+		t.Errorf("the reviewer's cost = %s, want 0.2: an hour with no state list still has its priced calls", usdText(reviewer.USD))
+	}
+	architect := roleOf(t, answer, "architect")
+	requireParts(t, "the architect", architect.Parts, map[string]uint64{"Work": 500, experimentUnknownPart: 250})
+	if want := map[string]uint64{"model": 500, "teleporting": 250}; !maps.Equal(architect.States, want) {
+		t.Errorf("the architect's states = %v, want %v", architect.States, want)
+	}
+	requireUnknownParts(t, "the total, one of whose hours has an empty state list", answer.Total.Parts)
+	reasons := map[string]string{}
+	for _, part := range answer.Total.PartsUnknown {
+		reasons[part.Part] = part.Reason
+	}
+	for _, name := range experimentPartNames {
+		if !strings.Contains(reasons[name], "empty state list") {
+			t.Errorf("the total's %s reads unknown for %q, want the hour with an empty state list named", name, reasons[name])
+		}
+	}
+	for field, waits := range experimentPartsWithNoFact {
+		name := experimentMember(experimentPartsRead{}, field)
+		if !slices.Contains(unknownPartNames(answer.Total.PartsUnknown), name) {
+			t.Errorf("the total's unknown parts %v do not name %s beside a reason", answer.Total.PartsUnknown, name)
+		}
+		if !strings.Contains(reasons[name], waits) {
+			t.Errorf("the total's %s reads unknown for %q, want the fact it waits on, %s", name, reasons[name], waits)
+		}
+	}
+	var wire map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	var total map[string]json.RawMessage
+	if err := json.Unmarshal(wire[experimentMember(answer, "Total")], &total); err != nil {
+		t.Fatal(err)
+	}
+	var parts map[string]json.RawMessage
+	if err := json.Unmarshal(total[experimentMember(answer.Total, "Parts")], &parts); err != nil {
+		t.Fatal(err)
+	}
+	if len(parts) != 20 {
+		t.Errorf("%s carries %d members, want the 20 parts", experimentMember(answer, "Total", "Parts"), len(parts))
+	}
+	for name, value := range parts {
+		if string(value) != "null" {
+			t.Errorf("%s.%s = %s, want null: every part of a split with an empty state list, or with no fact, is unknown",
+				experimentMember(answer, "Total", "Parts"), name, value)
+		}
+	}
+
+	unbuilt, _ := experimentRead(t, rig.handler, "alice", "SBX", "experiment:unbuilt", experimentDayWindow())
+	requireConfigured(t, "the unbuilt label's read", unbuilt.Telemetry)
+	if experimentN(unbuilt.Total.Sessions) != 1 || experimentN(unbuilt.Total.Hours) != 0 || unbuilt.Total.OpenMS != nil || unbuilt.Total.OpenMSUnknown == nil ||
+		unbuilt.Cost.USD != nil || experimentN(unbuilt.Cost.Uncosted) != 1 {
+		t.Errorf("the unbuilt session's total = %s, cost %s, %d uncosted; want one session with its open time and cost null beside reasons",
+			experimentJSON(t, unbuilt.Total), usdText(unbuilt.Cost.USD), experimentN(unbuilt.Cost.Uncosted))
+	}
+	requireUnknownParts(t, "the unbuilt session", unbuilt.Total.Parts)
+	if !slices.ContainsFunc(unbuilt.Notes, func(note string) bool { return strings.Contains(note, "no hour in the window") }) {
+		t.Errorf("notes = %q, want one naming the session with no hour", unbuilt.Notes)
+	}
+	requireSources(t, unbuilt, time.Time{}, true)
+
+	early, _ := experimentRead(t, rig.handler, "alice", "SBX", "experiment:before", experimentDayWindow())
+	requireConfigured(t, "the label of the session called before the window", early.Telemetry)
+	if experimentN(early.Total.Sessions) != 1 || early.Cost.USD == nil || early.Cost.USDUnknown != nil || experimentN(early.Cost.Uncosted) != 0 || experimentN(early.Cost.ModelCalls) != 0 {
+		t.Errorf("a session with tool calls in the window and its model call in the hour before reads cost %s (%v), %d uncosted, %d calls; "+
+			"want a known cost of the window's no calls", usdText(early.Cost.USD), early.Cost.USDUnknown, experimentN(early.Cost.Uncosted), experimentN(early.Cost.ModelCalls))
+	}
+	if answer.Cost.USDUnknown == nil || !strings.Contains(*answer.Cost.USDUnknown, "the hour before") {
+		t.Errorf("control: the tool-only session's reason %v names no hour before the window, so the known cost above may not be its doing", answer.Cost.USDUnknown)
+	}
+
+	partly, _ := experimentRead(t, rig.handler, "alice", "SBX", "experiment:unpriced", experimentDayWindow())
+	requireConfigured(t, "the label with an hour whose every call is unpriced", partly.Telemetry)
+	if experimentN(partly.Total.Sessions) != 2 || experimentN(partly.Cost.ModelCalls) != 5 || experimentN(partly.Cost.Unpriced) != 3 {
+		t.Fatalf("UNKNOWN: the unpriced label reads %d sessions, %d calls and %d unpriced, want the fixture's 2, 5 and 3", experimentN(partly.Total.Sessions),
+			experimentN(partly.Cost.ModelCalls), experimentN(partly.Cost.Unpriced))
+	}
+	if partly.Cost.USD != nil || experimentN(partly.Cost.Uncosted) != 1 || partly.Cost.USDUnknown == nil || !strings.Contains(*partly.Cost.USDUnknown, "no price") {
+		t.Errorf("a priced session beside one whose hour has every call unpriced (priced_usd null) reads cost %s (%v), %d uncosted; "+
+			"want null beside a reason naming the unpriced call, one uncosted, and never the priced session's 0.4 or a known 0",
+			usdText(partly.Cost.USD), partly.Cost.USDUnknown, experimentN(partly.Cost.Uncosted))
+	}
+	if implementer := roleOf(t, partly, "implementer"); implementer.USD != nil || implementer.USDUnknown == nil {
+		t.Errorf("the implementers' cost = %s (%v), want null beside its reason", usdText(implementer.USD), implementer.USDUnknown)
+	}
+}
+
+// include=sessions adds one row per tied session, each with its own split and cost, and its
+// absence leaves the member out of the answer altogether: the control is the same read without it.
+//
+//nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
+func TestIncludeSessionsAddsTheExperimentsSessions(t *testing.T) {
+	rig := newExperimentRig(t, "SBX")
+	storeUnknownsFixture(t, rig)
+	sessions := experimentMember(experimentActivityRead{}, "Sessions")
+	_, plain := experimentRead(t, rig.handler, "alice", "SBX", "experiment:unknowns", experimentDayWindow())
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(plain, &members); err != nil {
+		t.Fatal(err)
+	}
+	if _, carried := members[sessions]; carried {
+		t.Errorf("the read without include carries %s: %s", sessions, members[sessions])
+	}
+	query := experimentDayWindow()
+	query.Set("include", experimentIncludeSessions)
+	answer, _ := experimentRead(t, rig.handler, "alice", "SBX", "experiment:unknowns", query)
+	if answer.Sessions == nil {
+		t.Fatalf("the read with include=%s carries no %s", experimentIncludeSessions, sessions)
+	}
+	ids := map[string]experimentSessionRead{}
+	for _, session := range *answer.Sessions {
+		ids[session.SessionID] = session
+	}
+	if got := slices.Sorted(maps.Keys(ids)); !slices.Equal(got, []string{"e1", "p1", "t1", "u1"}) {
+		t.Fatalf("sessions = %v, want the four tied sessions", got)
+	}
+	if p1 := ids["p1"]; p1.Role != "implementer" || p1.Host != "h1" || usdText(p1.USD) != "0.4" || p1.Hours != 1 ||
+		p1.Parts.Work == nil || *p1.Parts.Work != 1000 {
+		t.Errorf("p1 = %s, want the implementer's one priced hour of 1000 ms work", experimentJSON(t, p1))
+	}
+	if t1 := ids["t1"]; t1.USD != nil || t1.USDUnknown == nil || len(t1.Tools) != 1 || t1.Tools[0] != (experimentToolRead{Class: "bash", MS: 300, Starts: 2}) {
+		t.Errorf("t1 = %s, want its bash calls and its cost null beside the reason", experimentJSON(t, t1))
+	}
+	requireUnknownParts(t, "e1", ids["e1"].Parts)
+}
+
+// The collection lists the project's labels that begin experiment:, each with the issues the
+// caller may read that carry it and the sessions of those issues in the window, as a page. The
+// project's other label and the session of its issue count nowhere, and the page's limit and
+// offset cut the list while total keeps counting every label.
+//
+//nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
+func TestTheExperimentsCollectionListsTheProjectsLabels(t *testing.T) {
+	rig := newExperimentRig(t, "SBX")
+	one := experimentIssue(t, rig.handler, "SBX", "experiment:a")
+	two := experimentIssue(t, rig.handler, "SBX", "experiment:a", "area")
+	three := experimentIssue(t, rig.handler, "SBX", "experiment:b")
+	other := experimentIssue(t, rig.handler, "SBX", "area")
+	experimenttest.WriteTies(t, rig.events,
+		experimentTie(one, "h1", "s1", "architect"),
+		experimentTie(one, "h1", "s2", "implementer"),
+		experimentTie(two, "h1", "s3", "implementer"),
+		experimentTie(three, "h2", "s4", "implementer"),
+		experimentTie(other, "h2", "s5", "implementer"),
+	)
+	listed := experimentList(t, rig.handler, "alice", "SBX", experimentDayWindow())
+	requireConfigured(t, "the list", listed.Telemetry)
+	if listed.Total == 0 {
+		t.Fatal("UNKNOWN: the list holds no label, so it enumerated nothing")
+	}
+	want := []experimentLabelRead{{Label: "experiment:a", Issues: 2, Sessions: new(3)}, {Label: "experiment:b", Issues: 1, Sessions: new(1)}}
+	same := func(left, right experimentLabelRead) bool {
+		return left.Label == right.Label && left.Issues == right.Issues && left.Sessions != nil && right.Sessions != nil &&
+			*left.Sessions == *right.Sessions && left.SessionsUnknown == nil
+	}
+	if !slices.EqualFunc(listed.Items, want, same) || listed.Total != 2 || listed.Limit != 50 || listed.Offset != 0 {
+		t.Errorf("list = %s, want items %+v, total 2, limit 50, offset 0", experimentJSON(t, listed), want)
+	}
+	query := experimentDayWindow()
+	query.Set("limit", "1")
+	query.Set("offset", "1")
+	paged := experimentList(t, rig.handler, "alice", "SBX", query)
+	if !slices.EqualFunc(paged.Items, want[1:], same) || paged.Total != 2 || paged.Limit != 1 || paged.Offset != 1 {
+		t.Errorf("second page = %s, want items %+v, total 2, limit 1, offset 1", experimentJSON(t, paged), want[1:])
+	}
+}
+
+func experimentJSON(t *testing.T, value any) string {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+// A limited member reads no issue and no session of an issue they may not read. Dispatch's access
+// is project-level, so that issue is one of a project they do not see: experimentLimited is named
+// on SBX alone, and PRIV is private. The store would answer PRIV's sessions, since its snapshot
+// marks both projects public, so the protection is Dispatch's own. The member's read of SBX names
+// SBX's issue alone and reads only its session, and the member is refused PRIV's experiment and
+// PRIV's list as a project that does not exist. The control is alice, who sees PRIV and reads its
+// session under the same label.
+//
+//nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
+func TestALimitedMemberReadsNoExperimentSessionOfAProjectTheyDoNotSee(t *testing.T) {
+	rig := newExperimentRig(t, "SBX", "PRIV")
+	by := model.Actor{Kind: "user", ID: "alice"}
+	accessWrite(t, rig.database, "make PRIV private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "PRIV", by.ID, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "PRIV", model.ProjectPrivate, by)
+		return err
+	})
+	seedMember(t, rig.database, rig.deps, experimentLimited, "restricted", "SBX")
+	label := "experiment:exp-xg"
+	seen := experimentIssue(t, rig.handler, "SBX", label)
+	hidden := experimentIssue(t, rig.handler, "PRIV", label)
+	experimenttest.WriteTies(t, rig.events, experimentTie(seen, "h1", "v1", "implementer"), experimentTie(hidden, "h1", "p1", "implementer"))
+	sessionsOf := func(answer experimentActivityRead) []string {
+		var ids []string
+		for _, session := range *answer.Sessions {
+			ids = append(ids, session.IssueKey+"/"+session.SessionID)
+		}
+		return ids
+	}
+	query := experimentDayWindow()
+	query.Set("include", "sessions")
+
+	answer, _ := experimentRead(t, rig.handler, experimentLimited, "SBX", label, query)
+	if !slices.Equal(answer.Issues.Keys, []string{seen}) {
+		t.Errorf("the member's read of SBX names the issues %v, want %s alone", answer.Issues.Keys, seen)
+	}
+	control, _ := experimentRead(t, rig.handler, "alice", "PRIV", label, query)
+	requireConfigured(t, "alice's read of PRIV", control.Telemetry)
+	if got := sessionsOf(control); !slices.Equal(got, []string{hidden + "/p1"}) {
+		t.Fatalf("control: alice reads PRIV's sessions %v, want %s/p1: the store must hold a session to hide", got, hidden)
+	}
+	requireConfigured(t, "the member's read of SBX", answer.Telemetry)
+	if got := sessionsOf(answer); !slices.Equal(got, []string{seen + "/v1"}) {
+		t.Errorf("the member reads SBX's sessions %v, want %s/v1 alone", got, seen)
+	}
+	for _, target := range []string{experimentTarget("PRIV", label, query), experimentTarget("PRIV", "", experimentDayWindow())} {
+		response := dispatchRequest(t, rig.handler, http.MethodGet, target, nil, experimentLimited)
+		if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code != "PROJECT_NOT_FOUND" {
+			t.Errorf("the member's GET %s answered %d %s, want 404 PROJECT_NOT_FOUND", target, response.Code, response.Body.String())
+		}
+	}
+}
+
+// The refusals of both routes, each beside the request that the same route accepts: a key that is
+// no project key, a project that does not exist, a window that is reversed, missing a bound or
+// longer than seven days (a window of exactly seven days is served); a query key the route does not
+// declare; a label whose ID breaks the rule ^[a-z][a-z0-9-]{1,29}$, or with no experiment: prefix,
+// with 400 INVALID_QUERY naming the rule, even where an issue carries it; and a label that no issue
+// of the project the caller may read carries (the label of an issue of another project included).
+// The collection refuses a limit out of its range with 400 INVALID_LIMIT and an offset below 0 or
+// no integer with 400 INVALID_OFFSET. The bounds are exact: a bound at half past an hour, a second
+// or a millisecond past it, inside a millisecond, or on a zone's hour that is no UTC hour is
+// served, and the answer's window is the two bounds as sent, in UTC.
+func TestTheExperimentRoutesRefuse(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	seedLegionProjects(t, handler, "SBX", "OTHER")
+	experimentIssue(t, handler, "SBX", "experiment:vx")
+	experimentIssue(t, handler, "OTHER", "experiment:vy")
+	for _, label := range []string{"experiment:9lives", "experiment:exp_x", "experiment:a", "exp-xb"} {
+		experimentIssue(t, handler, "SBX", label)
+	}
+	week := experimentWindow(experimentDay, experimentDay.Add(7*24*time.Hour))
+	longer := experimentWindow(experimentDay, experimentDay.Add(7*24*time.Hour+time.Hour))
+	reversed := experimentWindow(experimentDay.Add(time.Hour), experimentDay)
+	onlyFrom := url.Values{"from": {experimentDay.Format(time.RFC3339)}}
+	onlyTo := url.Values{"to": {experimentDay.Format(time.RFC3339)}}
+	undeclared := experimentDayWindow()
+	undeclared.Set("zz_undeclared", "1")
+	offset := url.Values{"from": {"2026-12-26T05:00:00+05:00"}, "to": {"2026-12-27T05:00:00+05:00"}}
+	halfFrom := experimentWindow(experimentDay.Add(30*time.Minute), experimentDay.Add(24*time.Hour))
+	halfTo := experimentWindow(experimentDay, experimentDay.Add(24*time.Hour+30*time.Minute))
+	secondFrom := experimentWindow(experimentDay.Add(time.Second), experimentDay.Add(24*time.Hour))
+	milliTo := url.Values{"from": {experimentDay.Format(time.RFC3339)}, "to": {"2026-12-27T00:00:00.001Z"}}
+	insideMilli := url.Values{"from": {"2026-12-26T19:09:00.0005Z"}, "to": {"2027-01-02T19:09:00.0005Z"}}
+	halfOffset := url.Values{"from": {"2026-12-26T05:00:00+05:30"}, "to": {"2026-12-27T00:00:00Z"}}
+	for _, label := range []string{"experiment:vx", ""} {
+		route := "the item route"
+		if label == "" {
+			route = "the collection"
+		}
+		for _, served := range []url.Values{experimentDayWindow(), week, offset, halfFrom, halfTo, secondFrom, milliTo, insideMilli, halfOffset} {
+			response := dispatchRequest(t, handler, http.MethodGet, experimentTarget("SBX", label, served), nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Errorf("%s over %v answered %d %s, want 200: the bounds are exact", route, served, response.Code, response.Body.String())
+				continue
+			}
+			var answer struct {
+				Window experimentWindowRead `json:"window"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+				t.Fatalf("%s over %v: decode %s: %v", route, served, response.Body.String(), err)
+			}
+			from, fromErr := time.Parse(time.RFC3339Nano, served.Get("from"))
+			to, toErr := time.Parse(time.RFC3339Nano, served.Get("to"))
+			if fromErr != nil || toErr != nil {
+				t.Fatalf("the test's window %v does not parse: %v, %v", served, fromErr, toErr)
+			}
+			want := `{"from":"` + from.UTC().Format(time.RFC3339Nano) + `","to":"` + to.UTC().Format(time.RFC3339Nano) + `"}`
+			if got := experimentJSON(t, answer.Window); got != want {
+				t.Errorf("%s over %v answers the window %s, want the bounds as sent, in UTC: %s", route, served, got, want)
+			}
+		}
+		for _, refused := range []struct {
+			what    string
+			project string
+			query   url.Values
+			status  int
+			code    string
+		}{
+			{"a key that is no project key", "sbx", experimentDayWindow(), http.StatusBadRequest, "INVALID_PROJECT"},
+			{"a project that does not exist", "NOPE", experimentDayWindow(), http.StatusNotFound, "PROJECT_NOT_FOUND"},
+			{"a reversed window", "SBX", reversed, http.StatusBadRequest, "INVALID_QUERY"},
+			{"a window with no to", "SBX", onlyFrom, http.StatusBadRequest, "INVALID_QUERY"},
+			{"a window with no from", "SBX", onlyTo, http.StatusBadRequest, "INVALID_QUERY"},
+			{"a window past seven days", "SBX", longer, http.StatusBadRequest, "INVALID_QUERY"},
+			{"an undeclared query key", "SBX", undeclared, http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
+		} {
+			response := dispatchRequest(t, handler, http.MethodGet, experimentTarget(refused.project, label, refused.query), nil, "alice")
+			if code, _ := refusalOf(t, response); response.Code != refused.status || code != refused.code {
+				t.Errorf("%s, %s: answered %d %s, want %d %s", route, refused.what, response.Code, response.Body.String(), refused.status, refused.code)
+			}
+		}
+	}
+	for _, refused := range []struct {
+		key, value, code string
+	}{
+		{"limit", "0", "INVALID_LIMIT"}, {"limit", "x", "INVALID_LIMIT"}, {"limit", "1000000", "INVALID_LIMIT"},
+		{"offset", "-1", "INVALID_OFFSET"}, {"offset", "x", "INVALID_OFFSET"},
+	} {
+		paged := experimentDayWindow()
+		paged.Set(refused.key, refused.value)
+		response := dispatchRequest(t, handler, http.MethodGet, experimentTarget("SBX", "", paged), nil, "alice")
+		if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != refused.code {
+			t.Errorf("the collection with %s=%s answered %d %s, want 400 %s", refused.key, refused.value, response.Code,
+				response.Body.String(), refused.code)
+		}
+	}
+	for _, label := range []string{"experiment:9lives", "experiment:exp_x", "experiment:a", "exp-xb", "experiment:EXP-xb"} {
+		response := dispatchRequest(t, handler, http.MethodGet, experimentTarget("SBX", label, experimentDayWindow()), nil, "alice")
+		if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_QUERY" ||
+			!strings.Contains(text, "^[a-z][a-z0-9-]{1,29}$") {
+			t.Errorf("the label %s, whose ID breaks the rule, answered %d %s, want 400 INVALID_QUERY naming the rule",
+				label, response.Code, response.Body.String())
+		}
+	}
+	for _, label := range []string{"experiment:none", "experiment:vy"} {
+		response := dispatchRequest(t, handler, http.MethodGet, experimentTarget("SBX", label, experimentDayWindow()), nil, "alice")
+		if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code != "NOT_FOUND" {
+			t.Errorf("the label %s on no issue of SBX answered %d %s, want 404 NOT_FOUND", label, response.Code, response.Body.String())
+		}
+	}
+}
+
+// TestTheHoursThatCoverAWindowComeInPiecesOfAtMost168Hours holds the pieces a whole-hour store read
+// is asked for: the whole hours from the start of the hour that holds from to the first whole hour
+// at or after to, in adjacent pieces of at most 168 hours. A whole-hour day is one piece of its own
+// hours; 19:09Z to 01:09Z is 19:00Z to 02:00Z; a whole-hour week is one piece of 168 hours; a week
+// that starts at 19:09Z is covered by a piece of 168 hours and one of 1 hour, and so is the week
+// before it, the grades' read before the window; and a bound inside a millisecond covers its hour.
+func TestTheHoursThatCoverAWindowComeInPiecesOfAtMost168Hours(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		what, from, to string
+		want           []string
+	}{
+		{"a whole-hour day", "2026-12-26T00:00:00Z", "2026-12-27T00:00:00Z", []string{"2026-12-26T00:00:00Z 2026-12-27T00:00:00Z"}},
+		{"19:09Z to 01:09Z", "2026-12-26T19:09:00Z", "2026-12-27T01:09:00Z", []string{"2026-12-26T19:00:00Z 2026-12-27T02:00:00Z"}},
+		{"a whole-hour week", "2026-12-26T19:00:00Z", "2027-01-02T19:00:00Z", []string{"2026-12-26T19:00:00Z 2027-01-02T19:00:00Z"}},
+		{"a week from 19:09Z", "2026-12-26T19:09:00Z", "2027-01-02T19:09:00Z",
+			[]string{"2026-12-26T19:00:00Z 2027-01-02T19:00:00Z", "2027-01-02T19:00:00Z 2027-01-02T20:00:00Z"}},
+		{"the seven days before a week from 19:09Z", "2026-12-19T19:09:00Z", "2026-12-26T19:09:00Z",
+			[]string{"2026-12-19T19:00:00Z 2026-12-26T19:00:00Z", "2026-12-26T19:00:00Z 2026-12-26T20:00:00Z"}},
+		{"bounds inside a millisecond", "2026-12-26T18:59:59.9995Z", "2026-12-26T19:00:00.0000005Z",
+			[]string{"2026-12-26T18:00:00Z 2026-12-26T20:00:00Z"}},
+	} {
+		from, fromErr := time.Parse(time.RFC3339Nano, tc.from)
+		to, toErr := time.Parse(time.RFC3339Nano, tc.to)
+		if fromErr != nil || toErr != nil {
+			t.Fatalf("%s: the bounds do not parse: %v, %v", tc.what, fromErr, toErr)
+		}
+		var got []string
+		for _, piece := range experimentCoveringPieces(from, to) {
+			if span := piece.until.Sub(piece.since); span > experimentPieceMax || span <= 0 || span != span.Truncate(time.Hour) {
+				t.Errorf("%s: a piece of %s, want whole hours, at most %s", tc.what, span, experimentPieceMax)
+			}
+			got = append(got, piece.since.Format(time.RFC3339Nano)+" "+piece.until.Format(time.RFC3339Nano))
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: the covering pieces = %q, want %q", tc.what, got, tc.want)
+		}
+	}
+}
+
+// TestASessionViewIsReadFromTheFirstMillisecondInTheWindow holds the bound Dispatch sends the
+// session views, whose since and until are DateTime64(3): a bound on a whole millisecond is sent as
+// it is, and a bound inside a millisecond as the next one, so the views read a row at millisecond t
+// when from <= t < to.
+func TestASessionViewIsReadFromTheFirstMillisecondInTheWindow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ at, want string }{
+		{"2026-12-26T19:09:00Z", "2026-12-26T19:09:00Z"},
+		{"2026-12-26T19:09:00.001Z", "2026-12-26T19:09:00.001Z"},
+		{"2026-12-26T19:09:00.0005Z", "2026-12-26T19:09:00.001Z"},
+		{"2026-12-26T19:09:00.000000001Z", "2026-12-26T19:09:00.001Z"},
+		{"2026-12-26T19:09:00.999999999Z", "2026-12-26T19:09:01Z"},
+	} {
+		at, err := time.Parse(time.RFC3339Nano, tc.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := experimentMilliBound(at).Format(time.RFC3339Nano); got != tc.want {
+			t.Errorf("the session views' bound for %s = %s, want %s", tc.at, got, tc.want)
+		}
+	}
+}
+
+// A store that is not configured and a store whose read fails each give telemetry.state and its
+// note, with the issues, the experiment and the labels still served and every number the store
+// feeds, the merges' included, null beside a reason, never a 500 and never zero. The failing store answers ClickHouse's own
+// error, and it counts the reads that reached it, so the failure is the read's and not a read
+// skipped.
+func TestAnExperimentReadServesTheRestWhenTheStoreIsMissingOrFails(t *testing.T) {
+	t.Parallel()
+	failing := newFailingEventStore(t)
+	for _, store := range []struct {
+		name   string
+		reader *telemetry.Reader
+		state  string
+	}{
+		{"not configured", nil, telemetryNotConfigured},
+		{"failing", telemetry.NewReader(telemetry.Config{URL: failing.server.URL, Read: telemetrytest.DispatchReader}), telemetryFailed},
+	} {
+		t.Run(store.name, func(t *testing.T) {
+			t.Parallel()
+			handler, _, _ := newTestServer(t, testServerOptions{telemetry: store.reader})
+			seedLegionProjects(t, handler, "SBX")
+			key := experimentIssue(t, handler, "SBX", "experiment:exp-xi")
+			answer, _ := experimentRead(t, handler, "alice", "SBX", "experiment:exp-xi", experimentDayWindow())
+			if answer.Telemetry.State != store.state || answer.Telemetry.Note == nil {
+				t.Fatalf("telemetry = %+v, want %s beside a note", answer.Telemetry, store.state)
+			}
+			delivered := answer.Delivered
+			if !slices.Equal(answer.Issues.Keys, []string{key}) || deref(answer.Experiment) != "exp-xi" ||
+				delivered.Repositories == nil || len(delivered.Repositories) != 0 || delivered.Merges != nil ||
+				delivered.Proofs != nil || delivered.Unknown != nil || delivered.Reason == nil ||
+				deref(answer.Sources.Merges.Reason) != *delivered.Reason || answer.Sources.Merges.Version != nil {
+				t.Errorf("issues %v, experiment %v, delivered %s and the merges' source %s; want %s, exp-xi, no repository, "+
+					"every count null beside a reason, and the same reason on the source with no version", answer.Issues.Keys,
+					answer.Experiment, experimentJSON(t, delivered), experimentJSON(t, answer.Sources.Merges), key)
+			}
+			requireUnknownParts(t, "the total", answer.Total.Parts)
+			if answer.Total.OpenMS != nil || answer.Cost.USD != nil || answer.Cost.USDUnknown == nil || *answer.Cost.USDUnknown != *answer.Telemetry.Note {
+				t.Errorf("open_ms %v, cost %s (%v); want null beside the note %q", answer.Total.OpenMS, usdText(answer.Cost.USD),
+					answer.Cost.USDUnknown, *answer.Telemetry.Note)
+			}
+			if !slices.Contains(answer.Notes, *answer.Telemetry.Note) {
+				t.Errorf("notes %q do not carry the store's note", answer.Notes)
+			}
+			listed := experimentList(t, handler, "alice", "SBX", experimentDayWindow())
+			if listed.Telemetry.State != store.state || len(listed.Items) != 1 || listed.Items[0].Issues != 1 ||
+				listed.Items[0].Sessions != nil || listed.Items[0].SessionsUnknown == nil {
+				t.Errorf("list = %s, want experiment:exp-xi with one issue and its sessions null beside the note", experimentJSON(t, listed))
+			}
+		})
+	}
+	t.Cleanup(func() {
+		if failing.reads.Load() == 0 {
+			t.Error("UNKNOWN: no read reached the failing store, so its case proves nothing")
+		}
+	})
+}
+
+type failingEventStore struct {
+	server *httptest.Server
+	reads  atomic.Int64
+}
+
+func newFailingEventStore(t *testing.T) *failingEventStore {
+	t.Helper()
+	failing := &failingEventStore{}
+	failing.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		failing.reads.Add(1)
+		w.Header().Set("X-ClickHouse-Exception-Code", "241")
+		http.Error(w, "Code: 241. DB::Exception: Memory limit (for query) exceeded. (MEMORY_LIMIT_EXCEEDED)", http.StatusInternalServerError)
+	}))
+	t.Cleanup(failing.server.Close)
+	return failing
+}

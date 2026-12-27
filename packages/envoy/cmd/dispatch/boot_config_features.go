@@ -317,6 +317,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	}
 	boot.ClickHouse = clickHouseConfig(env, boot.Roles, problems)
 	boot.PodView = podViewConfig(env, problems)
+	boot.Experiments = experimentSettings(env, problems)
 	return boot
 }
 

@@ -1,0 +1,316 @@
+package telemetry
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+const (
+	experimentTiesView  = "events.experiment_session_ties_public"
+	experimentHoursView = "events.experiment_session_hours_public"
+)
+
+// ExperimentPageRank is the rank the key-discovery read splits the distinct session ids at: the ids
+// at ranks ExperimentPageRank + 1, 2 * ExperimentPageRank + 1 and so on bound the pages, so a page
+// holds the sessions of at most ExperimentPageRank ids.
+const ExperimentPageRank = 12000
+
+// DispatchReaderRowLimit is the most rows one read as the role legion_dispatch_reader may answer:
+// the role's max_result_rows, with result_overflow_mode 'throw', so a read past it fails whole. A
+// page's sums answer at most ExperimentPageRank rows, one a session.
+const DispatchReaderRowLimit = 100000
+
+const experimentArguments = "(issues = {issues:Array(String)}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}, " +
+	"first_id = {first_id:String}, end_id = {end_id:String})"
+
+const experimentScoped = ")\nWHERE project = {project:String} AND has({visible:Array(String)}, project)"
+
+const experimentScopedTies = "(SELECT *, splitByChar('-', issue_key)[1] AS project\nFROM " + experimentTiesView + experimentArguments + experimentScoped
+
+const experimentScopedHours = "(SELECT *, splitByChar('-', issue_key)[1] AS project\nFROM " + experimentHoursView + experimentArguments + experimentScoped
+
+const experimentDistinctIDs = "(SELECT DISTINCT session_id\nFROM " + experimentScopedTies + ")"
+
+const experimentBoundsStatement = "SELECT session_id\nFROM (SELECT session_id, row_number() OVER (ORDER BY session_id) AS rank\nFROM " +
+	experimentDistinctIDs + ")\nWHERE rank > 1 AND (rank - 1) % {rank:UInt64} = 0\nORDER BY session_id"
+
+const experimentMidpointStatement = "SELECT ids, session_id\nFROM (SELECT session_id, row_number() OVER (ORDER BY session_id) AS rank, count() OVER () AS ids\nFROM " +
+	experimentDistinctIDs + ")\nWHERE rank = intDiv(ids, 2) + 1"
+
+const experimentTiesStatement = "SELECT session_id, host, issue_key, version, worker_role, found_by, started_at, ended_at, periods\nFROM " +
+	experimentScopedTies + "\nORDER BY session_id, host"
+
+const experimentSumsStatement = "SELECT host, session_id, issue_key, tie_version, hours, unmeasured, open_ms,\n" +
+	"tupleElement(state_sums, 1) AS state_names, tupleElement(state_sums, 2) AS state_ms,\n" +
+	"tupleElement(tool_sums, 1) AS tool_names, tupleElement(tool_sums, 2) AS tool_ms, tupleElement(tool_sums, 3) AS tool_starts,\n" +
+	"priced_usd, model_calls, unpriced, published_at\n" +
+	"FROM (SELECT host, session_id, any(issue_key) AS issue_key, max(tie_version) AS tie_version, count() AS hours,\n" +
+	"countIf(empty(states)) AS unmeasured, sum(open_ms) AS open_ms,\n" +
+	"sumMap(arrayMap(s -> tupleElement(s, 1), states), arrayMap(s -> tupleElement(s, 2), states)) AS state_sums,\n" +
+	"sumMap(arrayMap(c -> tupleElement(c, 1), tools), arrayMap(c -> tupleElement(c, 2), tools), arrayMap(c -> tupleElement(c, 3), tools)) AS tool_sums,\n" +
+	"sum(ifNull(priced_usd, 0)) AS priced_usd, sum(model_calls) AS model_calls, sum(unpriced) AS unpriced, max(published_at) AS published_at\n" +
+	"FROM " + experimentScopedHours + "\nGROUP BY host, session_id)\nORDER BY session_id, host"
+
+// ExperimentPeriod is one period of a session's tie: a half-open window in UTC milliseconds, within
+// which the session's work counts towards the issue.
+type ExperimentPeriod struct {
+	FromMS int64 `json:"from_ms"`
+	ToMS   int64 `json:"to_ms"`
+}
+
+// UnmarshalJSON reads the period as a tuple of two elements, which ClickHouse writes as an array
+// where the view's body names neither element and as an object where it names both.
+func (p *ExperimentPeriod) UnmarshalJSON(data []byte) error {
+	if isJSONArray(data) {
+		return unmarshalTuple(data, &p.FromMS, &p.ToMS)
+	}
+	type named ExperimentPeriod
+	return json.Unmarshal(data, (*named)(p))
+}
+
+// ExperimentStateTime is one R6 state of a session and the milliseconds the session spent in it in
+// a window. The state is the store's raw name; the layer above groups it.
+type ExperimentStateTime struct {
+	State string
+	MS    uint64
+}
+
+// ExperimentToolTime is one class of tool call of a session in a window: the milliseconds its calls
+// held, and Starts, the calls of that class that began in the window.
+type ExperimentToolTime struct {
+	Class  string
+	MS     uint64
+	Starts uint64
+}
+
+// ExperimentSessionTie is a row of events.experiment_session_ties_public: one session tied to one
+// issue of the request, the role it worked as, how the tie was found, and the periods of the
+// window the tie covers. A nil EndedAt is a session the store has seen no end of. The store leaves
+// out a session with a second live tie, so a session the answer does not name is not a session
+// without work.
+type ExperimentSessionTie struct {
+	IssueKey   string             `json:"issue_key"`
+	Host       string             `json:"host"`
+	SessionID  string             `json:"session_id"`
+	WorkerRole string             `json:"worker_role"`
+	FoundBy    string             `json:"found_by"`
+	StartedAt  time.Time          `json:"started_at"`
+	EndedAt    *time.Time         `json:"ended_at"`
+	Version    uint64             `json:"version"`
+	Periods    []ExperimentPeriod `json:"periods"`
+}
+
+// ExperimentSessionSum is one session's hours of events.experiment_session_hours_public in a
+// window, summed in the store: Hours, the hour rows the store has built, Unmeasured, those of them
+// whose state list is empty and so carry no measured split, the open time, the milliseconds by raw
+// R6 state and by tool class, the cost of the hours with a price, the model calls and those of them
+// with no price, and PublishedAt, the newest publication of those rows. A session with no hour row
+// in the window has no sum, which is unknown and not idle.
+type ExperimentSessionSum struct {
+	Host, SessionID, IssueKey string
+	TieVersion                uint64
+	Hours, Unmeasured         uint64
+	OpenMS                    uint64
+	States                    []ExperimentStateTime
+	Tools                     []ExperimentToolTime
+	PricedUSD                 float64
+	ModelCalls, Unpriced      uint64
+	PublishedAt               time.Time
+}
+
+// ExperimentPage is a half-open session-id range [FirstID, EndID) of one read: an empty FirstID is
+// the first page and an empty EndID is the last, so one page of two empty ids is every session id.
+type ExperimentPage struct{ FirstID, EndID string }
+
+// ExperimentPageBounds reads the distinct session ids the scope's viewer may read of issues in the
+// window, and answers the pages the ties and the hours are then read by, in order and covering
+// every id once. A read that finds ExperimentPageRank ids or fewer, and a read that finds no
+// session id at all, each answer one page of two empty ids: an empty answer of the reads under it
+// is no session, not an error. No issue is no read and no page.
+func (r *Reader) ExperimentPageBounds(ctx context.Context, scope Scope, issues []string, since, until time.Time) ([]ExperimentPage, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	params, err := experimentParams(scope, issues, since, until, ExperimentPage{})
+	if err != nil {
+		return nil, err
+	}
+	params["rank"] = strconv.Itoa(ExperimentPageRank)
+	type row struct {
+		SessionID string `json:"session_id"`
+	}
+	bounds, err := queryWith[row](ctx, r, experimentTiesView, experimentBoundsStatement, params)
+	if err != nil {
+		return nil, err
+	}
+	pages := make([]ExperimentPage, len(bounds)+1)
+	for i, bound := range bounds {
+		pages[i].EndID = bound.SessionID
+		pages[i+1].FirstID = bound.SessionID
+	}
+	return pages, nil
+}
+
+// ExperimentPageMidpoint reads the distinct session ids the scope's viewer may read of issues in the
+// window and the page, and answers how many it found and the id at half their rank: the first id of
+// the page's upper half, so that [page.FirstID, the id) and [the id, page.EndID) each hold about half
+// of them. A page of one id answers that id, and a page of none answers no id and 0. No issue is no
+// read.
+func (r *Reader) ExperimentPageMidpoint(ctx context.Context, scope Scope, issues []string, since, until time.Time, page ExperimentPage) (string, uint64, error) {
+	if len(issues) == 0 {
+		return "", 0, nil
+	}
+	params, err := experimentParams(scope, issues, since, until, page)
+	if err != nil {
+		return "", 0, err
+	}
+	type row struct {
+		IDs       uint64 `json:"ids"`
+		SessionID string `json:"session_id"`
+	}
+	rows, err := queryWith[row](ctx, r, experimentTiesView, experimentMidpointStatement, params)
+	if err != nil || len(rows) == 0 {
+		return "", 0, err
+	}
+	return rows[0].SessionID, rows[0].IDs, nil
+}
+
+// ExperimentSessionTies reads events.experiment_session_ties_public for issues, each an issue key
+// of the scope's project, over the window [since, until) and the page, by the stored rows' key
+// (session_id, host). No issue is no read.
+func (r *Reader) ExperimentSessionTies(ctx context.Context, scope Scope, issues []string, since, until time.Time, page ExperimentPage) ([]ExperimentSessionTie, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	params, err := experimentParams(scope, issues, since, until, page)
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		ExperimentSessionTie
+		StartedAt storedTime `json:"started_at"`
+		EndedAt   storedTime `json:"ended_at"`
+	}
+	rows, err := queryWith[row](ctx, r, experimentTiesView, experimentTiesStatement, params)
+	if err != nil {
+		return nil, err
+	}
+	ties := make([]ExperimentSessionTie, len(rows))
+	for i, row := range rows {
+		ties[i] = row.ExperimentSessionTie
+		ties[i].StartedAt = row.StartedAt.value()
+		ties[i].EndedAt = row.EndedAt.at
+	}
+	return ties, nil
+}
+
+// ExperimentSessionSums reads events.experiment_session_hours_public for issues, each an issue key
+// of the scope's project, over the window [since, until) and the page, and answers each session's
+// hours summed in the store, one row a session, by the sessions' key (session_id, host). No issue,
+// and an empty window, is no read.
+func (r *Reader) ExperimentSessionSums(ctx context.Context, scope Scope, issues []string, since, until time.Time, page ExperimentPage) ([]ExperimentSessionSum, error) {
+	if len(issues) == 0 || !since.Before(until) {
+		return nil, nil
+	}
+	params, err := experimentParams(scope, issues, since, until, page)
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		Host        string     `json:"host"`
+		SessionID   string     `json:"session_id"`
+		IssueKey    string     `json:"issue_key"`
+		TieVersion  uint64     `json:"tie_version"`
+		Hours       uint64     `json:"hours"`
+		Unmeasured  uint64     `json:"unmeasured"`
+		OpenMS      uint64     `json:"open_ms"`
+		StateNames  []string   `json:"state_names"`
+		StateMS     []uint64   `json:"state_ms"`
+		ToolNames   []string   `json:"tool_names"`
+		ToolMS      []uint64   `json:"tool_ms"`
+		ToolStarts  []uint64   `json:"tool_starts"`
+		PricedUSD   float64    `json:"priced_usd"`
+		ModelCalls  uint64     `json:"model_calls"`
+		Unpriced    uint64     `json:"unpriced"`
+		PublishedAt storedTime `json:"published_at"`
+	}
+	rows, err := queryWith[row](ctx, r, experimentHoursView, experimentSumsStatement, params)
+	if err != nil {
+		return nil, err
+	}
+	sums := make([]ExperimentSessionSum, len(rows))
+	for i, row := range rows {
+		if len(row.StateMS) != len(row.StateNames) || len(row.ToolMS) != len(row.ToolNames) || len(row.ToolStarts) != len(row.ToolNames) {
+			return nil, fmt.Errorf("read %s: the sums of session %s on %s answer lists of unequal lengths", experimentHoursView, row.SessionID, row.Host)
+		}
+		sum := ExperimentSessionSum{
+			Host: row.Host, SessionID: row.SessionID, IssueKey: row.IssueKey, TieVersion: row.TieVersion,
+			Hours: row.Hours, Unmeasured: row.Unmeasured, OpenMS: row.OpenMS,
+			States: make([]ExperimentStateTime, len(row.StateNames)), Tools: make([]ExperimentToolTime, len(row.ToolNames)),
+			PricedUSD: row.PricedUSD, ModelCalls: row.ModelCalls, Unpriced: row.Unpriced, PublishedAt: row.PublishedAt.value(),
+		}
+		for at, state := range row.StateNames {
+			sum.States[at] = ExperimentStateTime{State: state, MS: row.StateMS[at]}
+		}
+		for at, class := range row.ToolNames {
+			sum.Tools[at] = ExperimentToolTime{Class: class, MS: row.ToolMS[at], Starts: row.ToolStarts[at]}
+		}
+		sums[i] = sum
+	}
+	return sums, nil
+}
+
+func experimentParams(scope Scope, issues []string, since, until time.Time, page ExperimentPage) (map[string]string, error) {
+	if err := checkScope(scope); err != nil {
+		return nil, err
+	}
+	for _, issue := range issues {
+		if project, ok := contracts.IssueProject(issue); !ok || project != scope.Project {
+			return nil, fmt.Errorf("read the event store: %q is not an issue key of project %s", issue, scope.Project)
+		}
+	}
+	return map[string]string{
+		"project": paramString(scope.Project), "visible": paramStrings(scope.Visible), "issues": paramStrings(issues),
+		"since": storeTime(since), "until": storeTime(until), "first_id": paramString(page.FirstID), "end_id": paramString(page.EndID),
+	}, nil
+}
+
+var paramEscapes = strings.NewReplacer(`\`, `\\`, "\t", `\t`, "\n", `\n`)
+
+func paramString(text string) string { return paramEscapes.Replace(text) }
+
+func paramStrings(texts []string) string {
+	quoted := make([]string, len(texts))
+	for i, text := range texts {
+		quoted[i] = quote(text)
+	}
+	return "[" + strings.Join(quoted, ",") + "]"
+}
+
+func isJSONArray(data []byte) bool {
+	trimmed := bytes.TrimLeft(data, " \t\r\n")
+	return len(trimmed) > 0 && trimmed[0] == '['
+}
+
+func unmarshalTuple(data []byte, into ...any) error {
+	var elements []json.RawMessage
+	if err := json.Unmarshal(data, &elements); err != nil {
+		return err
+	}
+	if len(elements) != len(into) {
+		return fmt.Errorf("a tuple of %d elements, want %d", len(elements), len(into))
+	}
+	for i, element := range elements {
+		if err := json.Unmarshal(element, into[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}

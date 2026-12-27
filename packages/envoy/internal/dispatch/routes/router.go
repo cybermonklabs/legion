@@ -188,6 +188,7 @@ type AppContextOptions struct {
 	APIV1End                     time.Time
 	ParentStatusRule             api.ParentStatusRule
 	Telemetry                    *telemetry.Reader
+	Experiments                  api.ExperimentSettings
 	TrustedProxyRanges           []netip.Prefix
 	ConversationFrameOrigins     []string
 	// GitHubFacts is what the GitHub proxy answers from instead of GitHub: the pull requests and
@@ -326,6 +327,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DashboardAssets:              dashboardAssets,
 		ParentStatusRule:             opts.ParentStatusRule,
 		Telemetry:                    opts.Telemetry,
+		Experiments:                  opts.Experiments,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)

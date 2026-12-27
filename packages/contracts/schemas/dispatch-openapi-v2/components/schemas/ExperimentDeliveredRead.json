@@ -1,0 +1,71 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "commits": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentCommitRead"
+      },
+      "type": "array"
+    },
+    "days": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentDeliveredDayRead"
+      },
+      "type": "array"
+    },
+    "merges": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "proof_changes": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "proofs": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "pulls": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentMergeRead"
+      },
+      "type": "array"
+    },
+    "reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "repositories": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "unknown": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "repositories",
+    "merges",
+    "proofs",
+    "proof_changes",
+    "unknown",
+    "reason",
+    "days",
+    "pulls",
+    "commits"
+  ],
+  "type": "object"
+}

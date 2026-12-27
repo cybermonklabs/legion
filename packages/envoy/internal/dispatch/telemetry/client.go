@@ -62,7 +62,21 @@ func (c *Client) Exec(ctx context.Context, statement string) error {
 }
 
 func (c *Client) Query(ctx context.Context, statement string) (string, error) {
+	return c.send(ctx, statement, nil)
+}
+
+// QueryWith runs statement, whose every value is a ClickHouse placeholder ({name:Type}), with the
+// value of each placeholder sent as the HTTP query parameter param_<name>, in the text form of the
+// placeholder's type: no value enters the statement's text.
+func (c *Client) QueryWith(ctx context.Context, statement string, params map[string]string) (string, error) {
+	return c.send(ctx, statement, params)
+}
+
+func (c *Client) send(ctx context.Context, statement string, values map[string]string) (string, error) {
 	params := url.Values{"wait_end_of_query": {"1"}, "output_format_json_quote_64bit_integers": {"0"}}
+	for name, value := range values {
+		params.Set("param_"+name, value)
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+"?"+params.Encode(), strings.NewReader(statement))
 	if err != nil {
 		return "", err

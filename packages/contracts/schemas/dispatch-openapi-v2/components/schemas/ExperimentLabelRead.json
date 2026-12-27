@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "experiment": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "issues": {
+      "type": "integer"
+    },
+    "label": {
+      "type": "string"
+    },
+    "sessions": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "sessions_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "label",
+    "experiment",
+    "issues",
+    "sessions",
+    "sessions_unknown"
+  ],
+  "type": "object"
+}

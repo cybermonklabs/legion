@@ -208,6 +208,7 @@ type testServerOptions struct {
 	store                    *store.Store
 	ciStamps                 CIStamps
 	telemetry                *telemetry.Reader
+	experiments              ExperimentSettings
 	mergeWindowRepos         []string
 	mergeWindowQueueCaps     mergewindow.QueueCaps
 	noMergeBot               bool
@@ -511,6 +512,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentTokens:              sharedAgentTokens(t, "agent-token"),
 		CIStamps:                 options.ciStamps,
 		Telemetry:                options.telemetry,
+		Experiments:              options.experiments,
 		NewIssueLabel:            options.newIssueLabel,
 		NewIssueSession:          options.newIssueSession,
 		SpecForm:                 specFormOn(t, options.specRoots, origins, documentService),

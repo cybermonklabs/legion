@@ -1,0 +1,137 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ended_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "found_by": {
+      "type": "string"
+    },
+    "host": {
+      "type": "string"
+    },
+    "hours": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "model_calls": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "open_ms": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "open_ms_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "parts": {
+      "$ref": "#/components/schemas/ExperimentPartsRead"
+    },
+    "parts_may_include": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentPartMayIncludeRead"
+      },
+      "type": "array"
+    },
+    "parts_unknown": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentUnknownPartRead"
+      },
+      "type": "array"
+    },
+    "role": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "states": {
+      "additionalProperties": {
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "object"
+    },
+    "tie_version": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentToolRead"
+      },
+      "type": "array"
+    },
+    "tools_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "tools_work_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "unpriced": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "usd": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "usd_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "host",
+    "session_id",
+    "issue_key",
+    "role",
+    "found_by",
+    "started_at",
+    "ended_at",
+    "tie_version",
+    "hours",
+    "open_ms",
+    "open_ms_unknown",
+    "parts",
+    "parts_unknown",
+    "parts_may_include",
+    "states",
+    "tools",
+    "tools_unknown",
+    "tools_work_unknown",
+    "usd",
+    "usd_unknown",
+    "model_calls",
+    "unpriced"
+  ],
+  "type": "object"
+}

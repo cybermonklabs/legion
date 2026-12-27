@@ -311,6 +311,26 @@ func projectsTourSteps() []tourStep {
 				}, As: alice}
 			},
 		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/activity/experiments", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project, _ := tour.experiment(t)
+				return tourRequest{Path: map[string]string{"key": project}, Query: url.Values{
+					"from": {"2026-12-20T00:00:00Z"}, "to": {"2026-12-27T00:00:00Z"}, "limit": {"5"},
+				}, As: alice}
+			},
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/activity/experiments/{label}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project, label := tour.experiment(t)
+				return tourRequest{Path: map[string]string{"key": project, "label": label}, Query: url.Values{
+					"from": {"2026-12-26T00:00:00Z"}, "to": {"2026-12-27T00:00:00Z"}, "include": {"sessions"},
+				}, As: alice}
+			},
+			Missing: projectMissing,
+		},
 	}
 }
 
@@ -360,6 +380,18 @@ func (tour *routeTour) priority(t *testing.T) string {
 		t.Fatalf("write priority %s: %d %s", id, created.Code, created.Body.String())
 	}
 	return id
+}
+
+func (tour *routeTour) experiment(t *testing.T) (project, label string) {
+	t.Helper()
+	project, label = tour.project(t), "experiment:tour"
+	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": project, "title": "An issue of the toured experiment", "labels": []string{label},
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create an issue labelled %s: %d %s", label, created.Code, created.Body.String())
+	}
+	return project, label
 }
 
 func (tour *routeTour) nearCopyCheck(t *testing.T) (project, id string) {

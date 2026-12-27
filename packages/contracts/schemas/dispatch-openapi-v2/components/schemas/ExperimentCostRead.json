@@ -1,0 +1,52 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "calls_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "model_calls": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "uncosted": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "unpriced": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "usd": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "usd_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "usd",
+    "usd_unknown",
+    "model_calls",
+    "unpriced",
+    "uncosted",
+    "calls_unknown"
+  ],
+  "type": "object"
+}

@@ -97,7 +97,7 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 		if err != nil {
 			return nil, fmt.Errorf("cipherclient: read this host's name, which names the session's runtime: %w", err)
 		}
-		access = oauth2.ReuseTokenSource(nil, googleidentity.AccessTokenSource())
+		access = metadataAccess()
 	}
 	httpClient := cfg.HTTP
 	if httpClient == nil {
@@ -217,6 +217,18 @@ type accountIdentity struct {
 	account, audience, iamURL string
 	http                      *http.Client
 	access                    oauth2.TokenSource
+}
+
+// NewAccountIdentity is the source of account's Google identity token for audience, as an account
+// session mints it to trade at the broker: IAM Credentials' generateIdToken at iamURL (Google's
+// when empty) through client, with includeEmail, paid for with this machine's own access token
+// from the metadata server (GCE_METADATA_HOST names another).
+func NewAccountIdentity(account, audience, iamURL string, client *http.Client) Source {
+	return accountIdentity{account: account, audience: audience, iamURL: iamURL, http: client, access: metadataAccess()}
+}
+
+func metadataAccess() oauth2.TokenSource {
+	return oauth2.ReuseTokenSource(nil, googleidentity.AccessTokenSource())
 }
 
 func (a accountIdentity) Token(ctx context.Context) (string, string, error) {

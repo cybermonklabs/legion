@@ -11,6 +11,15 @@ var SchemaFiles = schemaFiles
 // (later_migrations_test.go).
 var EmbeddedSchema = embeddedSchema
 
+// ExperimentStatements are the experiment reads' constant statements, each as a Reader sends it:
+// every value of a read is a bound parameter, so these texts are all a read may send.
+var ExperimentStatements = []string{
+	experimentBoundsStatement + "\nFORMAT JSONEachRow",
+	experimentMidpointStatement + "\nFORMAT JSONEachRow",
+	experimentTiesStatement + "\nFORMAT JSONEachRow",
+	experimentSumsStatement + "\nFORMAT JSONEachRow",
+}
+
 // DropViewerFilter makes every statement of a Reader keep the rows of every viewer until t ends:
 // the control of the board's read as a limited member, which must then find a hidden project's
 // numbers (dispatch_reads_test.go).

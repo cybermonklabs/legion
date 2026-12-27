@@ -4252,7 +4252,9 @@ Legion defines neither view below: the transcript store does.
 The store's contract with Dispatch is the two view names, with the parameters, rules and columns this page records.
 Migration `20261227130620_experiment_views_grant` grants `SELECT` on the two views to `legion_dispatch_reader`, and nothing more: no other object, and nothing to `legion_reader`, which reads neither.
 A `GRANT` names an object and does not require it to exist, so the grant can apply before the store makes the views, and takes effect once they exist.
-No check of this repository holds the parameters, rules and columns below to the views, since Legion's migrations make neither: they are the store's contract.
+No check of this repository holds the parameters, rules and columns below to the views, since Legion's migrations make neither: they are the store's contract, element names of each tuple included.
+`TestTheExperimentStandInsAnswerTheColumnsTheReferencePageLists` holds this section to the stand-ins of the two views that Dispatch's reader is tested against (package `experimenttest`), which take the same parameters and declare the same columns.
+A read of either view answers each tuple column without its element names (as `Array(Tuple(Int64, Int64))`, for example), because the store's view bodies build unnamed tuples, so a JSON format writes each tuple as an array.
 
 Each view takes five parameters, and a read gives each of them:
 
@@ -4293,6 +4295,9 @@ A reader of the views does these itself:
 
 - It passes in `issues` only the keys its viewer may read at the time of the read.
   The views check no viewer, and their public-project rule can drop a key but never makes one readable.
+
+- It passes as `since` and `until` the window's exact bounds, as Dispatch's experiment routes take them from the reader, each as the first whole millisecond at or after it, since the parameters are `DateTime64(3)`: a row at millisecond t is then read when `since <= t < until`.
+  The views cut each edge hour and each tie's period at those bounds, so the reader reads no timed call or interval itself.
 
 - It reads a session with no row, an hour with no row and an empty `states` list as unknown, never as zero: none of them is a measured time or split.
   An issue of a project not marked public has no row in either view.
@@ -4341,6 +4346,138 @@ tool_version  UInt64                                                 the newest 
 usage_batch   Int32                                                  the newest transcript batch of the model usage read
 published_at  DateTime64(6, 'UTC')                                   when the store built the session's hours
 ```
+
+## The store's merge facts read
+
+Legion does not define `events.experiment_merge_facts_scoped`.
+The transcript store reserves it for the merges of an experiment, and the parameters and columns below are its contract.
+No migration of Legion grants it to `legion_dispatch_reader`, so until the store deploys it and grants it, Dispatch's read of it fails with code 497, or with code 46 or 60 where the store does not hold it.
+The stand-in that Dispatch's reader is tested against is `experimenttest.CreateMergeFacts`.
+
+The read takes four parameters, the period being whole UTC hours, at most 168 hours apart:
+
+```
+project       String   the Dispatch project key the caller may read
+experiment_id String   the experiment ID, the text after experiment: in the label, unchanged
+since         Int64    the period's start, Unix milliseconds, included
+until         Int64    the period's end, Unix milliseconds, not included
+```
+
+The store binds the project's experiment ID to one launch and its run key, which can differ from the ID, and resolves the launch's segments: each registered source of a measure, its registration's version and the repository it reads.
+For each segment it answers the newest whole publication that it committed: one `coverage` row, and that publication's `merge` and `commit` rows in the period.
+An experiment ID bound to no launch of the project, and a segment with no committed publication, has no row.
+A missing or ambiguous binding reads unknown.
+
+```
+kind                 String                          coverage, merge or commit
+project              String                          the project key
+measure              String                          the segment's measure
+experiment_id        String                          the experiment ID
+run_key              String                          the launch's run key, which the read resolves
+registration_version String                          the version of the segment's registration
+repository_id        UInt64                          the segment's repository's ID, for display and audit
+repo                 String                          its full name, <owner>/<name>, for display and audit
+version              String                          the segment's publication, an opaque nonempty ID
+run_at               DateTime64(3, 'UTC')            when the publication was made
+covered_from         Nullable(Int64)                 coverage: the start of the covered period of merge times, Unix milliseconds
+covered_until        Nullable(Int64)                 coverage: its end, not included
+extended_at          Nullable(Int64)                 coverage: when the covered period last grew
+state                Nullable(String)                coverage: complete, or the state of a walk not yet complete
+reason               Nullable(String)                coverage: why the period is not covered
+sha                  Nullable(String)                the merge commit, or the commit pushed outside a pull request
+first_parent         Nullable(String)                its first parent
+pr                   Nullable(UInt64)                merge: the pull request
+pr_state             Nullable(String)                commit: direct for a confirmed direct push, else the state that leaves it unresolved
+merged_at            Nullable(DateTime64(3, 'UTC'))  merge: the merge time
+committed_at         Nullable(DateTime64(3, 'UTC'))  commit: the commit time
+evidence             Nullable(String)                complete, incomplete, or no_proof_path for a complete diff of no proof file
+files                Array(Tuple(old_path String, new_path String, status String, before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8))   each changed proof file: its paths ('' for a side that does not exist), its status, its placeholder counts before and after, and whether the read counted it with certainty
+```
+
+Dispatch's reader does these itself:
+
+- It passes as `project` only the project key of the route, after it checks that the caller may read the project, and as `experiment_id` only the ID of the label, which matches `^[a-z][a-z0-9-]{1,29}$`.
+  It builds no repository and no run key from the ID.
+
+- It asks for the whole hours that cover the window, from the start of the hour that holds the window's start to the first whole hour at or after its end, in one request, and keeps each merge by its exact `merged_at` and each commit by its exact `committed_at` inside the window.
+  A window of seven days that starts inside an hour is covered by more than 168 hours, which the read refuses, so its merges read as unknown beside the refusal.
+
+- It reads the merges of a window as known only when every segment has one coverage row with `state` complete, `covered_from` at or before the window's start and `covered_until` at or after the window's end, every row names the project, the experiment ID and one run key, and every merge and commit belongs to a covered segment's publication.
+  No row, a coverage row that is not complete or does not hold the whole window, rows of another project, experiment or launch, two coverage rows of one segment, or a merge of no covered publication reads as unknown, never as no merge.
+
+- It counts a pull request once, at its merge time, however many segments link it.
+
+- It reads a merge with no single pull request and merge time, a proof file with no count, or files that are not complete or do not fit their status as a merge of unknown kind, never as a merge with no proof.
+
+- It counts no commit as a merge.
+  A commit whose pull request is not resolved and that touches a proof file, or may, makes the proof counts unknown.
+
+## The store's grade read
+
+Legion does not define `events.experiment_grade_facts_scoped`.
+The transcript store reserves it for the CI grades of an experiment, and the parameters and columns below are its contract.
+No migration of Legion grants it to `legion_dispatch_reader`, so until the store deploys it and grants it, Dispatch's read of it fails with code 497, or with code 46 or 60 where the store does not hold it.
+The stand-in that Dispatch's reader is tested against is `experimenttest.CreateGradeFacts`.
+
+The read takes the same four parameters as the merge facts read: `project`, `experiment_id`, `since` and `until`, the period being whole UTC hours, at most 168 hours apart.
+
+The store binds the project's experiment ID to one saved attempt and its run key, as the merge facts read does, and resolves the attempt's measures and registered sources.
+For each measure it answers its listings, one `coverage` row each, and one `grade` row for each graded run whose exact push time is in the period, in every state, with a safe reason.
+Only the standing result of a run supplies counts; every other state keeps its reason and has null counts.
+An experiment ID bound to no saved attempt of the project has no row.
+A missing or ambiguous binding reads unknown.
+
+The columns Dispatch selects:
+
+```
+kind            String                 coverage or grade
+project         String                 the project key
+measure         String                 the measure
+experiment_id   String                 the experiment ID
+run_key         String                 the saved attempt's run key, which the read resolves
+state           Nullable(String)       coverage: complete, or the state of a listing not yet complete; grade: graded, or the run's other state
+reason          Nullable(String)       why, safe to show
+covered_from    Nullable(Int64)        coverage: the start of the listed period of push times, Unix milliseconds
+covered_until   Nullable(Int64)        coverage: its end, not included
+listed_at       Nullable(Int64)        coverage: when the listing was made
+repository_id   Nullable(UInt64)       grade: the repository's ID, for display and audit
+repo            Nullable(String)       grade: its full name, <owner>/<name>, for display and audit
+branch          Nullable(String)       grade: the branch pushed
+commit          Nullable(String)       grade: the commit graded
+release_slug    Nullable(String)       grade: the release graded against
+release_commit  Nullable(String)       grade: its commit
+run_id          Nullable(String)       grade: the workflow run, not the experiment ID
+run_attempt     Nullable(UInt32)       grade: the workflow run's attempt
+pushed_at       Nullable(Int64)        grade: the exact push time, which places the run in the period
+graded_at       Nullable(Int64)        grade: when the grade was made
+loaded_at       Nullable(Int64)        grade: when the store loaded it
+decision_url    Nullable(String)       grade: the grade's decision
+grade_failed    Nullable(UInt8)        grade: 1 when the grade failed
+checked         Map(String, Float64)   grade: the checked counts by key: points, early, late, pass, built.functions, built.proofs, built.links, built.verified_bytes
+totals          Map(String, Float64)   grade: the denominators by key: points, early, late, functions, proofs, links
+evidence        Map(String, String)    grade: the status of the build and collector evidence
+```
+
+The read also answers `ci_run`, `result_count` and `by_point`, which Dispatch does not select.
+
+Dispatch's reader does these itself:
+
+- It passes as `project` and `experiment_id` what it passes to the merge facts read, after the same check.
+  It reads the window, and the seven days before the window for each measure's newest graded run before it.
+  It asks for each of the two the whole hours that cover it, from the start of the hour that holds its start to the first whole hour at or after its end, in adjacent pieces of at most 168 hours, so a window that starts inside an hour, and the seven days before it, are each two pieces.
+  It keeps each run whose exact `pushed_at` is inside that interval, and a run with no `pushed_at` only from a piece inside the interval.
+  A piece the store refuses makes that read unknown beside the refusal.
+
+- It keeps each measure apart and sums no number across measures.
+
+- It reads a run's build counts from `checked['built.*']` only when the build evidence is `ok`, and its points from `checked.points` only when the collector evidence is `ok`, and only for a run in the state `graded` whose grade did not fail.
+  `totals` are denominators, never progress.
+
+- It reads a measure's runs as known, and as none when no run is listed, only when each piece has a listing of the measure and every listing is complete and covers the part of the interval its piece holds.
+  No row, rows of another project or experiment, rows of more than one saved attempt or of none, a piece with no listing of the measure, or a listing that is not complete or does not cover its part reads as unknown, never as no run.
+  A listing that two pieces both answer is listed once.
+
+- It reads no gate view and filters no branch.
 
 ## Queries
 

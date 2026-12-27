@@ -511,6 +511,9 @@ type Deps struct {
 	// deployment with no ClickHouse or no read user, shows current state alone and says "telemetry
 	// not configured" where the numbers would be (telemetryStatusOf).
 	Telemetry *telemetry.Reader
+	// Experiments is how an experiment label's route reads the experiment's MLflow run
+	// (experimentRecord; cmd/dispatch: the DISPATCH_MLFLOW_* settings). The zero value reads no run.
+	Experiments ExperimentSettings
 	// Logger is where the server writes the lines it writes through log: each request's access-log
 	// line and the one debug line of a request its client closed (accesslog.HandlerOn), and every
 	// line of each route, loop and helper that calls
@@ -781,6 +784,9 @@ type DepsInput struct {
 	ParentStatusRule ParentStatusRule
 	// Telemetry reads the event store's views; nil reads none. See Deps.Telemetry.
 	Telemetry *telemetry.Reader
+	// Experiments is how an experiment label's route reads beyond the issues; see
+	// Deps.Experiments.
+	Experiments ExperimentSettings
 	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
 	// it is at each line.
 	Logger *slog.Logger
@@ -961,6 +967,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Clock:                        input.Clock,
 		ParentStatusRule:             input.ParentStatusRule,
 		Telemetry:                    input.Telemetry,
+		Experiments:                  input.Experiments,
 		Logger:                       input.Logger,
 	}
 	if input.Store != nil {

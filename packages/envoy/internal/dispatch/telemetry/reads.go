@@ -390,7 +390,11 @@ func (s storedTime) value() time.Time {
 
 // query runs statement as the reader's login in JSONEachRow and decodes each row as T.
 func query[T any](ctx context.Context, r *Reader, view, statement string) ([]T, error) {
-	answer, err := r.client.Query(ctx, statement+"\nFORMAT JSONEachRow")
+	return queryWith[T](ctx, r, view, statement, nil)
+}
+
+func queryWith[T any](ctx context.Context, r *Reader, view, statement string, params map[string]string) ([]T, error) {
+	answer, err := r.client.QueryWith(ctx, statement+"\nFORMAT JSONEachRow", params)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", view, err)
 	}

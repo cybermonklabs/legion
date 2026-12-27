@@ -1,0 +1,38 @@
+package api
+
+import (
+	"net/http"
+)
+
+var _ = declareRow(func(s *server) routeRow {
+	member := func(fields ...string) string { return experimentMember(experimentLabelsRead{}, fields...) }
+	item := func(field string) string { return experimentMember(experimentLabelRead{}, field) }
+	return routeRow{
+		Method: http.MethodGet, Pattern: "/projects/{key}/activity/experiments", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Sight: sightPath,
+		Read:  readNoHistory,
+		Description: "List the experiments of one project: each label of the project's issues that begins " +
+			experimentLabelPrefix + ", in label order, with " + item("Experiment") + ", the label's experiment id (null for a " +
+			"label whose id is not a lowercase letter and then 1 to 29 lowercase letters, digits or hyphens), " + item("Issues") +
+			", the number of the project's issues the caller may read that carry it, and " + item("Sessions") +
+			", the number of sessions the store's " + experimentTiesSource +
+			" ties to those issues within the window. from and to bound the window, each an exact RFC3339 time, from " +
+			"included and to excluded; both are required and the window is at most " + experimentWindowDaysText +
+			" (400 INVALID_QUERY for a missing bound, for from not before to, and for " +
+			"a longer window). limit 1 to 200 (default 50) and offset page the labels (400 INVALID_LIMIT and 400 " +
+			"INVALID_OFFSET out of range). " +
+			item("Sessions") + " is null beside the reason in " + item("SessionsUnknown") + " where the store answered nothing: " +
+			"Dispatch never counts an unknown as zero. " + member("Telemetry", "State") + " is " + telemetryConfigured +
+			" when the store answered, " + telemetryNotConfigured + " when the deployment sets no telemetry reader, and " +
+			telemetryFailed + " when a read failed, with the error in " + member("Telemetry", "Note") + "; the labels and " +
+			"their issue counts are served either way. " + member("Pages") + " reports the pages of session ids the store was " +
+			"read by and the first id of each. It writes nothing, and a read-only token may call it. 400 INVALID_PROJECT for a " +
+			"key that is not a project key, 404 PROJECT_NOT_FOUND for a project that does not exist or that the caller does " +
+			"not see.",
+		Handler:  s.listProjectExperiments,
+		Resource: "experiments", Kind: kindCollection,
+		Query:    experimentsV2Query{},
+		Shape:    routeShape{Status: http.StatusOK, Response: experimentLabelsRead{}},
+		Refusals: listRefusals(projectMissingRefusal),
+	}
+})

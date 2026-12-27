@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "class": {
+      "type": "string"
+    },
+    "ms": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "starts": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "work_ms": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "class",
+    "ms",
+    "work_ms",
+    "starts"
+  ],
+  "type": "object"
+}

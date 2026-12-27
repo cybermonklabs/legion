@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "functions": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "links": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "points": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "proofs": {
+      "type": [
+        "null",
+        "number"
+      ]
+    }
+  },
+  "required": [
+    "points",
+    "functions",
+    "proofs",
+    "links"
+  ],
+  "type": "object"
+}

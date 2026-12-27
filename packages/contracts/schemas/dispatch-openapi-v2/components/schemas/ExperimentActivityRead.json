@@ -1,0 +1,94 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cost": {
+      "$ref": "#/components/schemas/ExperimentCostRead"
+    },
+    "delivered": {
+      "$ref": "#/components/schemas/ExperimentDeliveredRead"
+    },
+    "experiment": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "grades": {
+      "$ref": "#/components/schemas/ExperimentGradesRead"
+    },
+    "issues": {
+      "$ref": "#/components/schemas/ExperimentIssuesRead"
+    },
+    "label": {
+      "type": "string"
+    },
+    "notes": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "others": {
+      "$ref": "#/components/schemas/ExperimentOthersRead"
+    },
+    "pages": {
+      "$ref": "#/components/schemas/ExperimentPagesRead"
+    },
+    "per_proof": {
+      "$ref": "#/components/schemas/ExperimentPerProofRead"
+    },
+    "record": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ExperimentRecordRead"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "roles": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentRoleRead"
+      },
+      "type": "array"
+    },
+    "sessions": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentSessionRead"
+      },
+      "type": "array"
+    },
+    "sources": {
+      "$ref": "#/components/schemas/ExperimentSourcesRead"
+    },
+    "telemetry": {
+      "$ref": "#/components/schemas/TelemetryStatus"
+    },
+    "total": {
+      "$ref": "#/components/schemas/ExperimentTotalRead"
+    },
+    "window": {
+      "$ref": "#/components/schemas/ExperimentWindowRead"
+    }
+  },
+  "required": [
+    "experiment",
+    "label",
+    "window",
+    "issues",
+    "telemetry",
+    "pages",
+    "delivered",
+    "grades",
+    "record",
+    "total",
+    "roles",
+    "cost",
+    "per_proof",
+    "others",
+    "sources",
+    "notes"
+  ],
+  "type": "object"
+}

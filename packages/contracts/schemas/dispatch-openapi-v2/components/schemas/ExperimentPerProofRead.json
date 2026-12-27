@@ -1,0 +1,44 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "proofs": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "usd": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "usd_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "work_ms": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "work_ms_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "work_ms",
+    "work_ms_reason",
+    "usd",
+    "usd_reason",
+    "proofs"
+  ],
+  "type": "object"
+}

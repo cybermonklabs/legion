@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "build_functions": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "covers_window": {
+      "type": "boolean"
+    },
+    "from": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "points": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "through": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "build_functions",
+    "points",
+    "from",
+    "through",
+    "covers_window"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "step": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "values": {
+      "$ref": "#/components/schemas/ExperimentRecordValuesRead"
+    }
+  },
+  "required": [
+    "at",
+    "step",
+    "values"
+  ],
+  "type": "object"
+}

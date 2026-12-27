@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "experimenttest",
+    srcs = [
+        "grades.go",
+        "merges.go",
+        "rows.go",
+        "views.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/experimenttest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+    ],
+)

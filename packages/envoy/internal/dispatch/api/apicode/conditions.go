@@ -69,6 +69,9 @@ var (
 	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
 	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
 	SourceMapMissing = Condition{"source map missing"}
+	// ExperimentLabelMissing is the {label} of GET /api/v2/projects/{key}/activity/experiments/{label}
+	// that the project carries on no issue the caller may read.
+	ExperimentLabelMissing = Condition{"experiment label missing"}
 )
 
 var (

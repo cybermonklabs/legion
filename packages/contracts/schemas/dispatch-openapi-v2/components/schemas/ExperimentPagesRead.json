@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "read": {
+      "type": "integer"
+    },
+    "session_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "read",
+    "session_ids"
+  ],
+  "type": "object"
+}

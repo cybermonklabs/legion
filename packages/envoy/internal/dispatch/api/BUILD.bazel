@@ -50,6 +50,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
@@ -142,6 +143,8 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redirects",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/poolguard",
@@ -186,6 +189,8 @@ _TEST_MEMBERSHIP = {
         "board_telemetry",
         "contracts",
         "cut_bounds",
+        "experiment_telemetry",
+        "experiment_telemetry_norace",
         "dispatch_cli",
         "either_ranker",
         "issue_list_filters",
@@ -263,6 +268,8 @@ go_test(
             _TEST_MEMBERSHIP["board_telemetry"] +
             _TEST_MEMBERSHIP["contracts"] +
             _TEST_MEMBERSHIP["cut_bounds"] +
+            _TEST_MEMBERSHIP["experiment_telemetry"] +
+            _TEST_MEMBERSHIP["experiment_telemetry_norace"] +
             _TEST_MEMBERSHIP["builtin_ranker"] +
             _TEST_MEMBERSHIP["builtin_hidden_rows"] +
             _TEST_MEMBERSHIP["issue_list_gathering"] +
@@ -485,6 +492,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/telemetry/experimenttest",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/units16cases",
@@ -823,6 +831,40 @@ go_test_part(
 ]
 
 # keep
+[
+    go_test_part(
+        name = "api_experiment%s_test" % "".join([
+            "_" + letter.lower() if letter.isupper() else letter
+            for letter in test.removeprefix("Test").elems()
+        ]),
+        size = "small",
+        timeout = "short",
+        of = of,
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        check = "//packages/envoy/scripts:database_skips_check",
+        deadline = 60,
+        env = _API_ENV,
+        services = [
+            "clickhouse_migrated",
+            "nats_event_store",
+            "postgres",
+        ],
+        shared = True,
+        tags = [
+            "resources:memory:5500",
+        ],
+    )
+    for group, of in [
+        ("experiment_telemetry", "api_test"),
+        ("experiment_telemetry_norace", "api_issue_list_filters_test"),
+    ]
+    for test in _TEST_MEMBERSHIP[group]
+]
+
+# keep
 go_test_part(
     name = "api_norace_test",
     size = "medium",
@@ -1068,6 +1110,7 @@ go_test_part(
         "DISPATCH_APPEND_COST",
         "DISPATCH_BENCH_DATABASE_URL",
         "DISPATCH_BENCH_TIMING",
+        "DISPATCH_EXPERIMENT_TIMES",
         "DISPATCH_READS_ANALYZED",
         "DISPATCH_READS_QUERY_SALT",
         "DISPATCH_RECORD_BASE",

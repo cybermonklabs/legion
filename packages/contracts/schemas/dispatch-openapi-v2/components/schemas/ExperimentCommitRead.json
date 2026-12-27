@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "changed_paths": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "committed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "proof",
+        "proof_change",
+        "other",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "sha": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "sha",
+    "committed_at",
+    "kind",
+    "changed_paths"
+  ],
+  "type": "object"
+}

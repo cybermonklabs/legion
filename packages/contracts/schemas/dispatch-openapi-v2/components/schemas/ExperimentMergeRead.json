@@ -1,0 +1,48 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "changed_paths": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "proof",
+        "proof_change",
+        "other",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "merged_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "number": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "repo": {
+      "type": "string"
+    },
+    "sha": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "number",
+    "sha",
+    "merged_at",
+    "kind",
+    "changed_paths"
+  ],
+  "type": "object"
+}

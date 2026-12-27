@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "calls": {
+      "$ref": "#/components/schemas/ExperimentSourceRead"
+    },
+    "grades": {
+      "$ref": "#/components/schemas/ExperimentSourceRead"
+    },
+    "merges": {
+      "$ref": "#/components/schemas/ExperimentSourceRead"
+    },
+    "record": {
+      "$ref": "#/components/schemas/ExperimentSourceRead"
+    },
+    "sessions": {
+      "$ref": "#/components/schemas/ExperimentSourceRead"
+    }
+  },
+  "required": [
+    "sessions",
+    "calls",
+    "merges",
+    "grades",
+    "record"
+  ],
+  "type": "object"
+}

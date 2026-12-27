@@ -1,0 +1,98 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "hours": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "hours_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "open_ms": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "open_ms_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "parts": {
+      "$ref": "#/components/schemas/ExperimentPartsRead"
+    },
+    "parts_may_include": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentPartMayIncludeRead"
+      },
+      "type": "array"
+    },
+    "parts_unknown": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentUnknownPartRead"
+      },
+      "type": "array"
+    },
+    "sessions": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "sessions_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentToolRead"
+      },
+      "type": "array"
+    },
+    "tools_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "tools_work_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "unmeasured": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "sessions",
+    "sessions_unknown",
+    "hours",
+    "hours_unknown",
+    "open_ms",
+    "open_ms_unknown",
+    "parts",
+    "parts_unknown",
+    "parts_may_include",
+    "unmeasured",
+    "tools",
+    "tools_unknown",
+    "tools_work_unknown"
+  ],
+  "type": "object"
+}

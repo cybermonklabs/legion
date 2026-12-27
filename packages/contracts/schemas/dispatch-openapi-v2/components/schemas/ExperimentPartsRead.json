@@ -1,0 +1,168 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent_wait": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "build_wait": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "cause_unknown": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "ci_wait": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "command_wait": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "failed_model_request": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "failed_request_in_model": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "idle": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "interrupted": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "interrupted_other": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "merge_queue_wait": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "model_work": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "outside_classifier": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "person_wait": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "refused_model_call": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "residual_gap": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "stalled": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "unknown": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "waiting": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "work": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "work",
+    "model_work",
+    "failed_request_in_model",
+    "waiting",
+    "stalled",
+    "interrupted",
+    "outside_classifier",
+    "residual_gap",
+    "unknown",
+    "build_wait",
+    "ci_wait",
+    "merge_queue_wait",
+    "person_wait",
+    "refused_model_call",
+    "failed_model_request",
+    "agent_wait",
+    "command_wait",
+    "idle",
+    "interrupted_other",
+    "cause_unknown"
+  ],
+  "type": "object"
+}

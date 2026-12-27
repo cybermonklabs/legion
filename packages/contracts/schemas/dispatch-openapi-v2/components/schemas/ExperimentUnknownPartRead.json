@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "part": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "part",
+    "reason"
+  ],
+  "type": "object"
+}

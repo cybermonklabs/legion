@@ -182,6 +182,7 @@ type bootConfig struct {
 	Writing                   writingSettings
 	ClickHouse                telemetry.Config
 	PodView                   podview.Config
+	Experiments               api.ExperimentSettings
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {

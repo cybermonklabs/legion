@@ -1,0 +1,64 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "hosts": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "sessions": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "sessions_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentToolRead"
+      },
+      "type": "array"
+    },
+    "tools_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "tools_work_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "usd": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "usd_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "hosts",
+    "sessions",
+    "sessions_unknown",
+    "usd",
+    "usd_unknown",
+    "tools",
+    "tools_unknown",
+    "tools_work_unknown"
+  ],
+  "type": "object"
+}

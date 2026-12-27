@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "measures": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentGradeMeasureRead"
+      },
+      "type": "array"
+    },
+    "reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "measures",
+    "reason"
+  ],
+  "type": "object"
+}

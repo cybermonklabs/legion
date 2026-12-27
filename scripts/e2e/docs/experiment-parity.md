@@ -1,0 +1,187 @@
+# experiment-parity.ts
+
+- `experiment-parity.ts`
+
+  one experiment read, served by Dispatch and by the prototype with the same path, window and `include`, read from both at once and compared with one verdict per source:
+  every compared member of the two answers, by its JSON pointer, must be equal.
+
+```sh
+bun scripts/e2e/experiment-parity.ts \
+  --dispatch http://127.0.0.1:18080 --prototype http://127.0.0.1:8787 \
+  --project SBX --label experiment:exp-xb \
+  --from 2026-12-26T19:00:00Z --to 2026-12-27T01:00:00Z --include sessions \
+  --expect grades=unavailable --expect record=known
+# → "PASS experiment-parity: 7 verdicts EQUAL over <n> compared members", exit 0
+```
+
+Runs on any host with `bun` that reaches both bases over HTTP.
+It starts nothing: both servers are already running, and the script only reads them.
+
+The read is `GET /api/v2/projects/{project}/activity/experiments/{label}`, with `from` and `to` as a half-open UTC window and `include` as given.
+The script sends no other query key, so it sends no `session`.
+It sends the label unchanged.
+Neither answer carries a run key, so a launch whose run key differs from its experiment ID compares like any other.
+Each base gets its own credential through `--dispatch-header` and `--prototype-header`, which may be repeated.
+
+Each item below names an input and its default, then what it means.
+
+- `--dispatch` — required
+
+  the base URL of the Dispatch server that serves the route
+
+- `--prototype` — unset
+
+  the base URL of the prototype serving the same route shape.
+  Unset, the script reads Dispatch alone, prints every member of its answer by pointer, and exits 2 with `UNKNOWN`: one answer is no comparison
+
+- `--project`, `--label` — required
+
+  the project key and the experiment label, each as the path takes them
+
+- `--from`, `--to` — required
+
+  the window, exact RFC 3339 times, half-open, `from` inclusive.
+  `from` must be before `to`; a bound that is no RFC 3339 time, or a `from` at or after `to`, is a usage error
+
+- `--expect grades=<state>`, `--expect record=<state>` — required, both
+
+  the state the run expects of the grades and of the record, `known` or `unavailable`.
+  A run that does not name a state for each of the two is a usage error
+
+- `--include` — unset
+
+  the `include` members, comma separated, such as `sessions`
+
+- `--dispatch-header`, `--prototype-header` — unset
+
+  one `<name>: <value>` header for that base, repeatable
+
+## What the script compares
+
+Numbers, booleans and identifiers compare exactly.
+A timestamp compares as an instant, to the nanosecond, so `2026-12-27T00:59:38Z` equals `2026-12-27T00:59:38.000Z`;
+a `version` that is a time compares the same way.
+Any other `version` compares as text, such as the merge facts' `merge-facts:41, merge-facts:7`, which joins the publication of each segment.
+A member present in one answer and absent from the other differs,
+except the members that the script checks on each side alone, below.
+
+Prose compares only by whether it is null:
+each `reason` and `note`, each member whose name ends in `_reason` or `_unknown`, and so each `parts_unknown[].reason`.
+`notes` compares by its count.
+
+The script skips the members that only Dispatch sends, and says so once:
+`issues`, `pages`, `telemetry`, and `found_by` and `tie_version` of each session row in `sessions` and in `roles[].top`.
+
+Each `sources.*.observed_at` is the time of that server's own read, so the two may differ.
+The script never compares it across the servers;
+it checks on each side that the window ends before it.
+
+## Members checked on each side alone
+
+Until the session hours give model time net of failed requests and each tool class's share of tool work,
+Dispatch sends these members as null beside a fixed reason, while the prototype sends a number:
+
+- `model_work` and `failed_request_in_model`, in every `parts`
+
+  each named once in that object's `parts_unknown` beside `session hours give no model time net of failed requests`
+
+- each tool class's `work_ms`, in every `tools` list of `total`, `roles`, `roles[].top`, `sessions` and `others`
+
+  beside that object's `tools_work_unknown`, `session hours give no tool work by class`
+
+The script does not compare these members across the servers, nor their `parts_unknown` entries, nor `tools_work_unknown`.
+It checks them on each side alone, in every session, older sessions too:
+
+- On Dispatch's side, any other value fails `sessions` as `DIFFERENT`:
+  a number, an absent member, or a null beside another reason or no reason.
+
+- On the prototype's side, a number passes, and is not compared with Dispatch's null.
+  A null beside the prototype's own reason makes `sessions` `UNKNOWN` with that reason, not a pass.
+  A null beside no reason fails `sessions` as `DIFFERENT`.
+
+Each tool class's `ms` and `starts` still compare exactly.
+
+`parts_may_include` is not compared across the servers either, since Dispatch runs no rule that fills it.
+In each object that holds `parts`, on each side, it must be a list,
+and each listed part must be known, a number in that object's `parts`;
+listed once;
+and given a reason that is not empty.
+Any other list fails `sessions` as `DIFFERENT`.
+
+A fault of these members on either side fails `sessions` whatever the cutoff.
+
+## The verdicts
+
+Each verdict line is `verdict <name> <EQUAL|DIFFERENT|UNKNOWN>: <detail>`, in this order.
+Under a `DIFFERENT` line, up to 20 differing members print as `<pointer>: Dispatch <value>, prototype <value>`.
+
+- `item` — the members of no source:
+  `experiment`, `label`, `window`, the count of `notes`, and any member that no other verdict owns
+
+- `sessions` — `total`, `roles`, `sessions` and `others`, without their cost members,
+  with the members checked on each side alone
+
+- `calls` — `cost`, and each `usd`, `usd_unknown`, `model_calls`, `unpriced` and `uncosted` in `total`, `roles`, `sessions` and `others`
+
+- `merges` — `delivered`
+
+- `per_proof` — `per_proof`, compared only when `sessions`, `calls` and `merges` are not `UNKNOWN`
+
+- `grades` — `grades`, with `sources.grades.version` and `sources.grades.reason`
+
+- `record` — `record`, with `sources.record.version` and `sources.record.reason`:
+  `run_id`, `run_name`, `repository`, `metrics`, and each reading's `at`, `step` and `values`
+
+`sessions`, `calls` and `merges` compare only when, in both answers, the window ends before that source's `observed_at`, its `reason` is null, and its `version` is not null and is the same.
+Otherwise the verdict is `UNKNOWN`, with each cause, and the script still compares the other sources.
+So it does not compare two reads on the two sides of a correction.
+`per_proof` stays `UNKNOWN` while `sessions`, `calls` or `merges` is `UNKNOWN` or its cutoff does not hold.
+
+`grades` and `record` always compare, against the state that `--expect` names, and the two servers must agree.
+Each of these fails the verdict as `DIFFERENT`, with its cause:
+
+- `known` is expected, and a side sends no value
+
+- a side's `observed_at` is not after the window's end, or is null while `known` is expected
+
+- `unavailable` is expected, and a side sends a value
+
+- a side sends no value and a null reason
+
+- one side sends a number, such as 0, where the other sends null
+
+A value of `record` is a reading or a `sources.record.version`.
+A null `record` takes its reason from `sources.record.reason`, so a null `record` with that reason is `unavailable`, not a null value with a null reason.
+A `record` object takes its reason from `record.reason`, and one that gives readings and a reason fails.
+
+`grades` is `{measures, reason}`, with one item of `measures` for each measure.
+A value of `grades` is a count of `before` or of an item of `runs` that is not null, or an `added` that is not null.
+A run's counts are `build_functions`, `build_proofs`, `build_links` and `points`.
+`grades` with no value takes its reason from `grades.reason`, and a null `grades` from `sources.grades.reason`.
+On each side, whatever `--expect` names, each null of the grades needs its own reason:
+
+- a null count of `before` or of an item of `runs` needs that run's `reason`
+
+- a null `added` needs the measure's `reason`
+
+- a null field of `added` needs the measure's `reason`, and that reason must name the field,
+  so an `added.build_functions` that is null under a reason that names only `points` fails
+
+A run's other fields, such as `decision_url`, `release_slug`, `loaded_at` and `totals`, compare as each server returns them, null included, and need no reason.
+
+## What a run means
+
+- `PASS`, exit 0 — every verdict is `EQUAL`.
+
+- `FAIL`, exit 1 — at least one verdict is `DIFFERENT`.
+  The last line names each `DIFFERENT` and each `UNKNOWN` verdict.
+
+- `UNKNOWN`, exit 2 — no verdict is `DIFFERENT`, and at least one is `UNKNOWN`;
+  or the script compared nothing: no `--prototype` base, an answer that holds no number, such as `{}`, an answer that is no JSON, or a read that failed or was refused.
+  An answer with no number is not a pass.
+
+- A usage error, such as a bound that is no RFC 3339 time or a missing `--expect`, exits 2 and prints the usage.
+
+When a server refuses the read, the script prints each server's status and `code`.
+When both refuse, `verdict refusal` compares the two statuses and codes:
+`EQUAL` ends the run `UNKNOWN`, exit 2, and `DIFFERENT` ends it `FAIL`, exit 1.

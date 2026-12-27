@@ -1,0 +1,58 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "added": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ExperimentGradeAddedRead"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "before": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ExperimentGradeRunRead"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "coverage": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentGradeCoverageRead"
+      },
+      "type": "array"
+    },
+    "measure": {
+      "type": "string"
+    },
+    "reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "runs": {
+      "items": {
+        "$ref": "#/components/schemas/ExperimentGradeRunRead"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "measure",
+    "coverage",
+    "before",
+    "runs",
+    "added",
+    "reason"
+  ],
+  "type": "object"
+}
