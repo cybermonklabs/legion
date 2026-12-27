@@ -1,4 +1,5 @@
 import { includeAnswersTiming } from "./lib/answers-cursor-timing";
+import { dispatchLogLine } from "./lib/dispatch-log-line";
 import {
   devSignIn,
   dispatchCall,
@@ -289,30 +290,16 @@ async function retractSecondAnswer(ask: string): Promise<string> {
   return appended;
 }
 
-function logFields(line: string): Map<string, string> {
-  const fields = new Map<string, string>();
-  for (const match of line.matchAll(/([A-Za-z_][\w.]*)=("(?:[^"\\]|\\.)*"|\S*)/g)) {
-    const [, key, raw] = match as unknown as [string, string, string];
-    let value = raw;
-    if (raw.startsWith('"')) {
-      try {
-        value = JSON.parse(raw) as string;
-      } catch {
-        value = raw.slice(1, -1);
-      }
-    }
-    fields.set(key, value);
-  }
-  return fields;
-}
-
 async function accessLines(agents: readonly string[]): Promise<Map<string, Map<string, string>>> {
   const started = Date.now();
   for (;;) {
     const lines = new Map<string, Map<string, string>>();
-    for (const line of (await Bun.file(serverLog as string).text()).split("\n")) {
-      if (!line.includes('msg="dispatch: request"') || !line.includes(agentPrefix)) continue;
-      const fields = logFields(line);
+    for (const text of (await Bun.file(serverLog as string).text()).split("\n")) {
+      const line = dispatchLogLine(text);
+      if (line?.message !== "dispatch: request") continue;
+      const fields = new Map(
+        Object.entries(line.fields).map(([key, value]) => [key, String(value)])
+      );
       const agent = fields.get("user_agent") ?? "";
       if (fields.get("route")?.endsWith(answersRoute) && agent.startsWith(agentPrefix)) {
         lines.set(agent, fields);

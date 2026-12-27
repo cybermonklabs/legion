@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"cmp"
 	"compress/gzip"
 	"context"
@@ -21,14 +20,10 @@ import (
 )
 
 const (
-	openDocsLoggingDefaultAPI  = "https://logging.googleapis.com"
-	openDocsCloudScope         = "https://www.googleapis.com/auth/cloud-platform"
-	openDocsLoggingPageSize    = 1000
-	openDocsLoggingDefaultPace = 2 * time.Second
-	openDocsLoggingMaxRetries  = 8
-	openDocsRetryDefaultBase   = time.Second
-	openDocsDocRoute           = "/ws/doc/{room}"
-	openDocsDocPathPrefix      = "/ws/doc/"
+	openDocsCloudScope       = "https://www.googleapis.com/auth/cloud-platform"
+	openDocsRetryDefaultBase = time.Second
+	openDocsDocRoute         = "/ws/doc/{room}"
+	openDocsDocPathPrefix    = "/ws/doc/"
 )
 
 type openDocsSocket struct {
@@ -75,105 +70,16 @@ func (r *openDocsLineReadResult) add(sock openDocsSocket, line openDocsExtractLi
 	r.Sockets = append(r.Sockets, sock)
 }
 
-type openDocsLogFilter struct {
-	Namespace string
-	Container string
-	RunID     string
-	From      time.Time
-	To        time.Time
-}
-
-func (f openDocsLogFilter) String() string {
-	parts := []string{
-		`resource.type="k8s_container"`,
-		fmt.Sprintf(`resource.labels.namespace_name=%q`, f.Namespace),
-		fmt.Sprintf(`resource.labels.container_name=%q`, f.Container),
-	}
-	if f.RunID != "" {
-		parts = append(parts, fmt.Sprintf(`labels."k8s-pod/dispatch-loadtest/run"=%q`, f.RunID))
-	}
-	parts = append(parts,
-		`textPayload:"route=/ws/doc/{room}"`,
-		fmt.Sprintf(`timestamp>=%q`, f.From.UTC().Format(time.RFC3339Nano)),
-		fmt.Sprintf(`timestamp<%q`, f.To.UTC().Format(time.RFC3339Nano)),
-	)
-	return strings.Join(parts, " AND ")
-}
-
-func openDocsValidateView(view string) error {
-	parts := strings.Split(view, "/")
-	if len(parts) != 8 ||
-		parts[0] != "projects" || parts[1] == "" ||
-		parts[2] != "locations" || parts[3] != "global" ||
-		parts[4] != "buckets" || parts[5] == "" ||
-		parts[6] != "views" || parts[7] == "" {
-		return fmt.Errorf("invalid -view %q: expected projects/<project>/locations/global/buckets/<bucket>/views/<view>", view)
-	}
-	for _, p := range parts {
-		if strings.ContainsAny(p, " \t\r\n") {
-			return fmt.Errorf("invalid -view %q: whitespace in view name", view)
-		}
-	}
-	return nil
-}
-
-func openDocsParseLogfmt(line string) map[string]string {
-	fields := make(map[string]string, 16)
-	i := 0
-	n := len(line)
-	for i < n {
-		for i < n && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r' || line[i] == '\n') {
-			i++
-		}
-		if i >= n {
-			break
-		}
-		keyStart := i
-		for i < n && line[i] != '=' && line[i] != ' ' && line[i] != '\t' {
-			i++
-		}
-		key := line[keyStart:i]
-		if i >= n || line[i] != '=' {
-			continue
-		}
-		i++
-		if i < n && line[i] == '"' {
-			valStart := i
-			i++
-			for i < n {
-				if line[i] == '\\' && i+1 < n {
-					i += 2
-					continue
-				}
-				if line[i] == '"' {
-					i++
-					break
-				}
-				i++
-			}
-			raw := line[valStart:i]
-			if unq, err := strconv.Unquote(raw); err == nil {
-				fields[key] = unq
-			} else {
-				fields[key] = strings.Trim(raw, `"`)
-			}
-		} else {
-			valStart := i
-			for i < n && line[i] != ' ' && line[i] != '\t' && line[i] != '\r' && line[i] != '\n' {
-				i++
-			}
-			fields[key] = line[valStart:i]
-		}
-	}
-	return fields
-}
-
 func openDocsParseAccessLine(entryTimestamp, pod, line string) (openDocsSocket, bool, error) {
-	fields := openDocsParseLogfmt(line)
-	if fields["route"] != openDocsDocRoute {
+	read, readErr := readServerLine(line)
+	route, _ := read.Field("route")
+	if route != openDocsDocRoute {
 		return openDocsSocket{}, false, nil
 	}
-	path := fields["path"]
+	if readErr != nil {
+		return openDocsSocket{}, false, fmt.Errorf("read access line: %w", readErr)
+	}
+	path, _ := read.Field("path")
 	if !strings.HasPrefix(path, openDocsDocPathPrefix) {
 		return openDocsSocket{}, false, nil
 	}
@@ -185,7 +91,7 @@ func openDocsParseAccessLine(entryTimestamp, pod, line string) (openDocsSocket, 
 		return openDocsSocket{}, false, nil
 	}
 
-	lineTimeStr := fields["time"]
+	lineTimeStr, _ := read.Field("time")
 	lineTime, err := time.Parse(time.RFC3339Nano, lineTimeStr)
 	if err != nil {
 		return openDocsSocket{}, false, fmt.Errorf("parse access line time %q: %w", lineTimeStr, err)
@@ -201,15 +107,17 @@ func openDocsParseAccessLine(entryTimestamp, pod, line string) (openDocsSocket, 
 		ts = ts.UTC()
 	}
 
-	status, err := strconv.Atoi(fields["status"])
+	statusText, _ := read.Field("status")
+	status, err := strconv.Atoi(statusText)
 	if err != nil {
-		return openDocsSocket{}, false, fmt.Errorf("parse status %q: %w", fields["status"], err)
+		return openDocsSocket{}, false, fmt.Errorf("parse status %q: %w", statusText, err)
 	}
-	elapsedMS, err := strconv.ParseInt(fields["elapsed_ms"], 10, 64)
+	elapsedText, _ := read.Field("elapsed_ms")
+	elapsedMS, err := strconv.ParseInt(elapsedText, 10, 64)
 	if err != nil {
-		return openDocsSocket{}, false, fmt.Errorf("parse elapsed_ms %q: %w", fields["elapsed_ms"], err)
+		return openDocsSocket{}, false, fmt.Errorf("parse elapsed_ms %q: %w", elapsedText, err)
 	}
-	caller, hasCaller := fields["caller"]
+	caller, hasCaller := read.Field("caller")
 
 	return openDocsSocket{
 		Timestamp: ts,
@@ -320,142 +228,6 @@ func openDocsRetryDelay(resp *http.Response, attempt int) time.Duration {
 		}
 	}
 	return min(openDocsRetryDefaultBase<<attempt, 60*time.Second)
-}
-
-type openDocsLogReadParams struct {
-	Project string
-	View    string
-	openDocsLogFilter
-}
-
-type openDocsLoggingClient struct {
-	API       string
-	Pace      time.Duration
-	KeepLines bool
-}
-
-type openDocsLogListRequest struct {
-	ResourceNames []string `json:"resourceNames"`
-	Filter        string   `json:"filter"`
-	OrderBy       string   `json:"orderBy"`
-	PageSize      int      `json:"pageSize"`
-	PageToken     string   `json:"pageToken,omitempty"`
-}
-
-type openDocsLogListResponse struct {
-	Entries       []openDocsLogEntry `json:"entries"`
-	NextPageToken string             `json:"nextPageToken"`
-}
-
-type openDocsLogEntry struct {
-	TextPayload string `json:"textPayload"`
-	Timestamp   string `json:"timestamp"`
-	Resource    struct {
-		Labels map[string]string `json:"labels"`
-	} `json:"resource"`
-}
-
-type openDocsLogDedupKey struct {
-	timestamp string
-	pod       string
-	text      string
-}
-
-func (c *openDocsLoggingClient) read(ctx context.Context, p openDocsLogReadParams) (openDocsLineReadResult, error) {
-	var resourceNames []string
-	if p.View != "" {
-		if err := openDocsValidateView(p.View); err != nil {
-			return openDocsLineReadResult{}, err
-		}
-		resourceNames = []string{p.View}
-	} else {
-		if p.Project == "" {
-			return openDocsLineReadResult{}, fmt.Errorf("-project is required when reading Cloud Logging without -view")
-		}
-		resourceNames = []string{"projects/" + p.Project}
-	}
-
-	base, ts, err := openDocsGoogleBaseAndToken(ctx, c.API, openDocsLoggingDefaultAPI)
-	if err != nil {
-		return openDocsLineReadResult{}, err
-	}
-
-	httpClient := &http.Client{Timeout: 2 * time.Minute}
-	filter := p.openDocsLogFilter.String()
-	endpoint := base + "/v2/entries:list"
-	seen := make(map[openDocsLogDedupKey]struct{})
-	var res openDocsLineReadResult
-	var pageToken string
-	var lastReq time.Time
-
-	for {
-		if !lastReq.IsZero() && c.Pace > 0 {
-			if wait := c.Pace - time.Since(lastReq); wait > 0 {
-				if !sleepUntil(ctx, time.Now().Add(wait)) {
-					return openDocsLineReadResult{}, ctx.Err()
-				}
-			}
-		}
-
-		reqBody, err := json.Marshal(openDocsLogListRequest{
-			ResourceNames: resourceNames,
-			Filter:        filter,
-			OrderBy:       "timestamp asc",
-			PageSize:      openDocsLoggingPageSize,
-			PageToken:     pageToken,
-		})
-		if err != nil {
-			return openDocsLineReadResult{}, fmt.Errorf("marshal entries:list request: %w", err)
-		}
-
-		var page openDocsLogListResponse
-		err = openDocsGoogleCall(ctx, httpClient, ts, openDocsLoggingMaxRetries, "cloud logging entries:list", "cloud logging", func() (*http.Request, error) {
-			lastReq = time.Now()
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
-			if err != nil {
-				return nil, err
-			}
-			req.Header.Set("Content-Type", "application/json")
-			return req, nil
-		}, &page)
-		if err != nil {
-			return openDocsLineReadResult{}, err
-		}
-
-		for _, entry := range page.Entries {
-			pod := entry.Resource.Labels["pod_name"]
-			sock, ok, err := openDocsParseAccessLine(entry.Timestamp, pod, entry.TextPayload)
-			if err != nil {
-				return openDocsLineReadResult{}, err
-			}
-			if !ok {
-				continue
-			}
-			var el openDocsExtractLine
-			if c.KeepLines {
-				el = openDocsSocketToExtract(sock, entry.Timestamp)
-			}
-			key := openDocsLogDedupKey{
-				timestamp: entry.Timestamp,
-				pod:       pod,
-				text:      entry.TextPayload,
-			}
-			_, dup := seen[key]
-			if !dup {
-				seen[key] = struct{}{}
-			}
-			res.add(sock, el, c.KeepLines, dup)
-		}
-		if page.NextPageToken == "" {
-			break
-		}
-		if page.NextPageToken == pageToken {
-			return openDocsLineReadResult{}, fmt.Errorf("cloud logging entries:list repeated page token")
-		}
-		pageToken = page.NextPageToken
-	}
-
-	return res, nil
 }
 
 func openDocsOpenMaybeGzip(path string) (io.Reader, func() error, error) {
@@ -607,7 +379,7 @@ func openDocsReadAccessLogs(specs []string, keepLines bool) (openDocsLineReadRes
 		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		for scanner.Scan() {
 			raw := strings.TrimRight(scanner.Text(), "\r\n")
-			if !strings.Contains(raw, "route="+openDocsDocRoute) {
+			if !strings.Contains(raw, openDocsDocRoute) {
 				continue
 			}
 			sock, ok, err := openDocsParseAccessLine("", proc, raw)

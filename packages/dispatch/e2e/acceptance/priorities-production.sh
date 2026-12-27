@@ -92,29 +92,23 @@ start="$(stamp "$start_s")"
 end="$(stamp "$end_s")"
 readonly start end
 
-access_log "textPayload:\"route=$route \"" "timestamp>=\"$start\"" "timestamp<\"$end\""
+access_log "(textPayload:\"route=$route \" OR jsonPayload.route=\"$route\")" \
+  "timestamp>=\"$start\"" "timestamp<\"$end\""
 
-readonly head_fields=' msg="dispatch: request" method=([^ ]*) route=([^ ]*) path='
-readonly tail_fields='^.* user_agent=("([^"\\]|\\.)*"|[^ "=]*) status=([0-9]+) elapsed_ms=([0-9]+) bytes=([0-9]+) '
 route_lines=0 kept=0 probes=0 summaries=0 reads=0 smallest='' largest=''
 : >"$work/elapsed-full"
-while IFS= read -r line || [[ -n "$line" ]]; do
-  line=" $line "
-  [[ "$line" =~ $head_fields && "${BASH_REMATCH[2]}" == "$route" ]] || continue
-  method="${BASH_REMATCH[1]}"
+# shellcheck disable=SC2034 # the read names each value of a record, read or not
+while IFS=$'\x1f' read -r at method line_route path agent status elapsed bytes; do
+  [[ "$line_route" == "$route" ]] || continue
   route_lines=$((route_lines + 1))
-  if [[ ! "$line" =~ $tail_fields ]]; then
-    at=unknown
-    [[ ! "$line" =~ ^\ time=([^ ]+)\  ]] || at="${BASH_REMATCH[1]}"
-    cannot_measure "the line of $route at $at holds no user_agent, status, elapsed_ms and bytes"
-  fi
-  agent="${BASH_REMATCH[1]}"
-  status=$((10#${BASH_REMATCH[3]}))
-  elapsed=$((10#${BASH_REMATCH[4]}))
-  bytes=$((10#${BASH_REMATCH[5]}))
+  [[ "$status" =~ ^[0-9]+$ && "$elapsed" =~ ^[0-9]+$ && "$bytes" =~ ^[0-9]+$ ]] ||
+    cannot_measure "the line of $route at ${at:-unknown} holds no status, elapsed_ms and bytes"
+  status=$((10#$status))
+  elapsed=$((10#$elapsed))
+  bytes=$((10#$bytes))
   if [[ "$method" != GET ]] || ((status != 200)); then continue; fi
   kept=$((kept + 1))
-  if [[ "$agent" == "$agent_prefix/"* || "$agent" == "\"$agent_prefix/"* ]]; then
+  if [[ "$agent" == "$agent_prefix/"* ]]; then
     probes=$((probes + 1))
     continue
   fi
@@ -126,7 +120,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   reads=$((reads + 1))
   [[ -n "$smallest" ]] && ((smallest <= bytes)) || smallest=$bytes
   [[ -n "$largest" ]] && ((largest >= bytes)) || largest=$bytes
-done <"$work/log"
+done <"$work/requests"
 printf 'the log from %s to %s holds %d lines of route %s, %d of them GET answered 200, %d of those sent by a probe\n' \
   "$start" "$end" "$route_lines" "$route" "$kept" "$probes"
 printf 'the three hours hold %d summaries that people sent, below %d bytes: no verdict reads them\n' \

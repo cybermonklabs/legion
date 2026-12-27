@@ -61,7 +61,7 @@ func deepWorkerSystemLine(t *testing.T, root string) string {
 		t.Fatalf("%s has no frontmatter", file)
 	}
 	for _, line := range strings.Split(body, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
 			return line
 		}
 	}

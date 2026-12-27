@@ -111,20 +111,21 @@ if [[ "$stopped" == none ]]; then reads_sent=$reads_per_form; else reads_sent=$(
 readonly reads_sent
 
 printf -v log_until 'timestamp<="%s"' "$(stamp $((probe_at_s + log_window_s)))"
-readonly log_terms=("textPayload:\"user_agent=$agent_prefix/$probe_id\"" "timestamp>=\"$probe_at\"" "$log_until")
+readonly log_terms=(
+  "(textPayload:\"user_agent=$agent_prefix/$probe_id\" OR jsonPayload.user_agent=\"$agent_prefix/$probe_id\")"
+  "timestamp>=\"$probe_at\"" "$log_until")
 read_log() {
-  local line status elapsed
-  local -a lines
+  local entry_at entry_method entry_route entry_path entry_agent entry_status entry_elapsed entry_bytes
+  local status elapsed
   access_log "${log_terms[@]}"
   reads_held=0 reads_over=0 reads_failed_status=0 reads_statuses=''
   : >"$work/elapsed"
-  mapfile -t lines <"$work/log"
-  for line in "${lines[@]}"; do
-    line=" $line "
-    [[ "$line" == *' msg="dispatch: request" '* && "$line" == *' method=GET '* &&
-      "$line" == *' route=/api/v1/issues '* && "$line" == *" user_agent=$agent_prefix/$probe_id "* ]] ||
+  # shellcheck disable=SC2034 # the read names each value of a record, read or not
+  while IFS=$'\x1f' read -r entry_at entry_method entry_route entry_path entry_agent entry_status \
+    entry_elapsed entry_bytes; do
+    [[ "$entry_method" == GET && "$entry_route" == /api/v1/issues && "$entry_agent" == "$agent_prefix/$probe_id" ]] ||
       continue
-    request_fields "$line" "a line of probe $probe_id"
+    request_numbers "$entry_status" "$entry_elapsed" "the line of probe $probe_id at $entry_at"
     printf '%d\n' "$elapsed" >>"$work/elapsed"
     reads_held=$((reads_held + 1))
     ((elapsed <= bound_ms)) || reads_over=$((reads_over + 1))
@@ -132,7 +133,7 @@ read_log() {
       reads_failed_status=$((reads_failed_status + 1))
       reads_statuses="${reads_statuses:+$reads_statuses }$status"
     fi
-  done
+  done <"$work/requests"
 }
 complete() { ((reads_held >= reads_sent)); }
 probe_log_wait complete read_log

@@ -145,6 +145,14 @@ baseline_read_extra_env() {
   done <<<"$BASELINE_EXTRA_ENV"
 }
 
+listening_addr() {
+  local addr
+  addr="$(jq -Rrn "$entry_fields"'first(inputs | line_fields
+    | select(.message == "dispatch: listening") | .addr | strings)' "$1" 2>/dev/null)" || return 1
+  [[ -n "$addr" ]] || return 1
+  printf '%s\n' "$addr"
+}
+
 baseline_boot() {
   local name="$1" binary="$2" database_url="$3"
   local held="$baseline_workspace/scripts/e2e/lib/held-port.py" held_python
@@ -190,20 +198,17 @@ baseline_boot() {
   ) >>"$baseline_log" 2>&1 &
   baseline_boot_pid=$!
   baseline_boot_url=""
-  local waited=0 line=""
+  local waited=0 addr=""
   while [[ "$waited" -lt "$baseline_listen_limit" ]]; do
-    line="$(grep -m 1 'dispatch: listening' "$baseline_log" 2>/dev/null)" || line=""
-    [[ -z "$line" ]] || break
+    addr="$(listening_addr "$baseline_log")" && break
     kill -0 "$baseline_boot_pid" 2>/dev/null ||
       baseline_fail "the $name server exited before it listened"
     sleep 1
     waited=$((waited + 1))
   done
-  [[ -n "$line" ]] ||
+  [[ -n "$addr" ]] ||
     baseline_fail "the $name server did not report that it was listening within ${baseline_listen_limit}s"
-  [[ "$line" =~ addr=([^[:space:]]+) ]] ||
-    baseline_fail "the $name server's listening line names no address: $line"
-  baseline_boot_url="http://${BASH_REMATCH[1]}"
+  baseline_boot_url="http://$addr"
 }
 
 baseline_stop_pid() {
@@ -261,9 +266,9 @@ baseline_start() {
   baseline_require_sha_or_binary
   [[ -n "$given_database_url" ]] || require_env LEGION_TEST_PG_DSN
   if [[ -n "$given_binary" ]]; then
-    require_commands env openssl psql python3 sleep
+    require_commands env jq openssl psql python3 sleep
   else
-    require_commands env git go openssl psql python3 sleep tar
+    require_commands env git go jq openssl psql python3 sleep tar
   fi
   baseline_read_extra_env
   baseline_workspace="${LEGION_WORKSPACE:-}"

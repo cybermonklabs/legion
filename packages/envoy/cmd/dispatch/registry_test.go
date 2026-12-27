@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -26,10 +25,11 @@ import (
 
 const bootProbeDialDelay = 3 * time.Second
 
-const bootProbeDeadline = `msg="dispatch: register this server process" ` +
-	`error="probe the database: context deadline exceeded"`
+var bootProbeDeadline = logLine("dispatch: register this server process", "error", "probe the database: context deadline exceeded")
 
-const registryRefusalLine = "a live server process refuses this one's signing keys; waiting for its heartbeat to lapse"
+var registryRefusalLine = logLineStarting("dispatch: a live server process refuses this one's signing keys; waiting for its heartbeat to lapse")
+
+var registrationRetryLine = logLine("dispatch: database connection failed during registration; retrying")
 
 func TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm(t *testing.T) {
 	t.Parallel()
@@ -61,7 +61,7 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 
 	process := startDispatchProcessWith(t, dsn.String(), dispatchOptions{})
 	defer func() {
-		if t.Failed() && strings.Contains(process.Output.String(), bootProbeDeadline) {
+		if t.Failed() && process.logged(bootProbeDeadline) {
 			t.Logf("the boot probe ran out of its bound at a dial of %s", bootProbeDialDelay)
 		}
 	}()
@@ -76,9 +76,9 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 			"%s dial inside store.HealthProbeTimeout's two seconds:\n%s",
 			status, health.DB, bootProbeDialDelay, process.Output.String())
 	}
-	if failed := process.logLines("dispatch: health probe failed"); len(failed) > 0 {
+	if failed := process.logLines(logLine("dispatch: health probe failed")); len(failed) > 0 {
 		t.Fatalf("a probe of the health pool failed, so the 200 above came after a cold read rather than from a "+
-			"warm pool:\n%s", strings.Join(failed, "\n"))
+			"warm pool:\n%s", rawLines(failed))
 	}
 	if delayEveryDial {
 		if delayedAtBoot == 0 || undelayedAtBoot != 0 {
@@ -89,7 +89,7 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 	} else if delayedAtBoot == 0 {
 		t.Fatal("the slow Postgres proxy delayed no dials before Dispatch started listening; want at least one dial named dispatch-health")
 	}
-	process.WaitForOutput(t, "dispatch: registered this server process")
+	process.awaitLog(t, logLine("dispatch: registered this server process"))
 }
 
 func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *testing.T) {
@@ -111,8 +111,7 @@ func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *
 	env["DATABASE_URL"] = dsn.String()
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
-	p.awaitLog(t, `msg="dispatch: database connection failed during registration; retrying"`,
-		`error="probe the database: context deadline exceeded"`)
+	p.awaitLog(t, registrationRetryLine.with("error", "probe the database: context deadline exceeded"))
 	select {
 	case <-holding:
 	default:
@@ -123,7 +122,7 @@ func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *
 		t.Fatalf("Dispatch exited after its boot probe timed out:\n%s", p.Output.String())
 	default:
 	}
-	if p.logged("dispatch: registered this server process") {
+	if p.logged(registeredLine) {
 		t.Fatalf("Dispatch registered before the held probe answered:\n%s", p.Output.String())
 	}
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
@@ -143,7 +142,7 @@ func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *
 	if code := p.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Fatalf("Dispatch exited %d after SIGTERM, want 0:\n%s", code, p.Output.String())
 	}
-	if lines := p.logLines("dispatch: registered this server process"); len(lines) != 1 {
+	if lines := p.logLines(registeredLine); len(lines) != 1 {
 		t.Fatalf("Dispatch logged %d successful registrations, want 1:\n%s", len(lines), p.Output.String())
 	}
 }
@@ -185,7 +184,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly(t *testing.T) {
 	peer.waitHealthy(t)
 
 	waiting := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{SigningKey: "a-key-the-peer-does-not-share"})
-	waiting.WaitForOutput(t, registryRefusalLine)
+	waiting.awaitLog(t, registryRefusalLine)
 	waiting.Terminate(t)
 	waiting.WaitExit(t, "SIGTERM")
 
@@ -193,7 +192,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly(t *testing.T) {
 	if code := waiting.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Fatalf("a process stopped while waiting for admission exited %d, want 0:\n%s", code, output)
 	}
-	if !strings.Contains(output, `level=INFO msg="dispatch: stopped while waiting for admission to the registry of live server processes"`) {
+	if !waiting.logged(logLine("dispatch: stopped while waiting for admission to the registry of live server processes").at("INFO")) {
 		t.Fatalf("a process stopped while waiting for admission did not log the stop at INFO:\n%s", output)
 	}
 }

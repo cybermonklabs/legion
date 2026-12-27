@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/url"
 	"os"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -30,7 +31,19 @@ type setting struct {
 	File        bool
 	Required    string
 	Description string
+	Integer     *integerRule
 }
+
+type integerRule struct {
+	Min, Max int64
+	Expected string
+}
+
+var positiveInteger = &integerRule{Min: 1, Max: math.MaxInt, Expected: "a positive integer"}
+
+var tokensPerMinute = &integerRule{Min: 1, Max: math.MaxInt, Expected: "a positive integer, the deployment's tokens-per-minute quota"}
+
+var verdictAppNumber = &integerRule{Min: 1, Max: math.MaxInt64, Expected: "the verdict App's numeric ID"}
 
 type settingGroup struct {
 	Order    int
@@ -119,6 +132,34 @@ func warnRetiredSettings(env settingValues) {
 	}
 }
 
+func refuseBlankFileSettings(env settingValues) error {
+	if blank := blankFileSettings(env); len(blank) > 0 {
+		return blankFileSetting(blank[0])
+	}
+	return nil
+}
+
+func blankFileSettings(env settingValues) []string {
+	var blank []string
+	for _, row := range settings() {
+		names := []string{row.Name}
+		switch {
+		case row.File:
+			names = []string{row.fileVariable(), row.Name}
+		case !strings.HasSuffix(row.Name, "_FILE"):
+			continue
+		}
+		for _, name := range names {
+			if value, set := env.lookup(name); set && strings.TrimSpace(value) == "" {
+				blank = append(blank, name)
+			}
+		}
+	}
+	return blank
+}
+
+func blankFileSetting(name string) error { return fmt.Errorf("%s is set but empty", name) }
+
 func (s setting) fileVariable() string {
 	return s.Name + "_FILE"
 }
@@ -169,21 +210,49 @@ func (values settingValues) get(name string) string {
 	return value
 }
 
-func fileSetting(env settingValues, name string) (string, *settingFileError) {
+func fileSetting(env settingValues, name string) (value, variable string, err error) {
 	fileVariable := name + "_FILE"
 	if path := strings.TrimSpace(env.get(fileVariable)); path != "" {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			class := fileerr.Class(err)
-			return "", &settingFileError{fileVariable, class, fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, class, name)}
+			return "", "", &settingFileError{fileVariable, class, fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, class, name)}
 		}
-		value := strings.TrimSpace(string(data))
-		if value == "" {
-			return "", &settingFileError{fileVariable, "empty", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)}
+		if value = strings.TrimSpace(string(data)); value == "" {
+			return "", "", &settingFileError{fileVariable, "empty", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)}
 		}
-		return value, nil
+		return value, fileVariable, nil
 	}
-	return strings.TrimSpace(env.get(name)), nil
+	if value = strings.TrimSpace(env.get(name)); value == "" {
+		return "", "", nil
+	}
+	return value, name, nil
+}
+
+func integerSetting(env settingValues, name string) (int64, bool, error) {
+	rule := integerRuleOf(name)
+	raw, _ := env.lookup(name)
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return 0, false, nil
+	}
+	if n, ok := text.Digits(value); ok && n >= rule.Min && n <= rule.Max {
+		return n, true, nil
+	}
+	return 0, false, fmt.Errorf("%s=%q (expected %s)", name, value, rule.Expected)
+}
+
+func integerRuleOf(name string) *integerRule {
+	for _, row := range settings() {
+		if row.Name != name {
+			continue
+		}
+		if row.Integer != nil {
+			return row.Integer
+		}
+		break
+	}
+	panic(fmt.Sprintf("envoy-dispatch reads %s as an integer, which its settings table (cmd/dispatch/settings_*.go) does not list as an integer row", name))
 }
 
 type settingEntry struct {
@@ -314,7 +383,11 @@ func mergeBotStacksWithoutRepos(env settingValues) error {
 }
 
 func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.ApprovalCheck, error) {
-	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"), repos)
+	appID, _, err := integerSetting(env, "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
+	if err != nil {
+		return mergewindow.ApprovalCheck{}, err
+	}
+	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), appID, repos)
 	if err != nil {
 		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
 	}
@@ -322,7 +395,11 @@ func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.Ap
 }
 
 func mergeWindowApprovalCheckWithoutRepos(env settingValues) error {
-	if err := mergewindow.CheckApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")); err != nil {
+	appID, _, err := integerSetting(env, "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
+	if err != nil {
+		return err
+	}
+	if err := mergewindow.CheckApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), appID); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
 	}
 	return nil
@@ -395,14 +472,8 @@ func cancelApp(env settingValues, cancels []mergecancel.Entry, problems *setting
 			problems.invalid(name, err)
 		}
 	}
-	var id int64
-	var idErr error
-	if raw := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID")); raw != "" {
-		if id, idErr = strconv.ParseInt(raw, 10, 64); idErr != nil || id <= 0 {
-			idErr = fmt.Errorf("DISPATCH_CANCEL_APP_ID=%q (expected the cancel App's numeric ID, a positive decimal number)", raw)
-		}
-		problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
-	}
+	id, _, idErr := integerSetting(env, "DISPATCH_CANCEL_APP_ID")
+	problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
 	var pem string
 	var pemErr error
 	if raw := env.get("DISPATCH_CANCEL_APP_PEM_B64"); strings.TrimSpace(raw) != "" {

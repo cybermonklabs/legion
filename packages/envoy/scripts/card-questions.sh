@@ -190,7 +190,7 @@ case "$command" in
         esac
       done < <(compgen -e)
       server_log="${out}/server.log"
-      start_server "$server_log" "DISPATCH_TEST_GOING_FROZEN_SEARCH=$(cd "$(dirname "$frozen")" && pwd)/$(basename "$frozen")" "${models[@]}"
+      start_server "$server_log" "DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE=$(cd "$(dirname "$frozen")" && pwd)/$(basename "$frozen")" "${models[@]}"
     fi
     bar_read=1
     python3 "$measure" ask --base "$server" --server-log "$server_log" --out "$out" ${build:+--build "$build"} "${passed[@]}"

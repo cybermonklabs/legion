@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
@@ -12,12 +13,15 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_LISTEN_HOST", Default: "every interface", Required: "no",
 			Description: "Host the server binds; an IPv6 host may be written with or without brackets. With `DISPATCH_LISTEN_FD` set the server binds nothing, and a set host must be the IP address of the socket that names; an empty one is unset."},
 		{Name: "DISPATCH_PORT", Default: "`" + defaultListenPort + "`", Required: "no",
+			Integer:     &integerRule{Min: 1, Max: 65535, Expected: "a port number 1-65535"},
 			Description: "Port the server binds. With `DISPATCH_LISTEN_FD` set the server binds nothing, and a set port must be the port of the socket that names; an empty one is unset."},
 		{Name: "DISPATCH_LISTEN_FD", Required: "no",
-			Description: "An inherited listening TCP socket (descriptor number) the server serves on instead of binding; for test harnesses that hold the port. `DISPATCH_PORT` and `DISPATCH_LISTEN_HOST`, when set and not empty, must name the socket's address; `DISPATCH_SERVER_URL` is not derived from it. A descriptor that is not a listening TCP socket refuses startup, and the server binds nothing in its place."},
+			Integer:     &integerRule{Min: 3, Max: math.MaxInt32, Expected: "the number of an inherited descriptor, 3 or more"},
+			Description: "An inherited listening TCP socket (descriptor number) the server serves on instead of binding; for test harnesses that hold the port. `DISPATCH_PORT` and `DISPATCH_LISTEN_HOST`, when set and not empty, must name the socket's address; `DISPATCH_SERVER_URL` is not derived from it. A descriptor that is not a listening TCP socket refuses startup, and the server binds nothing in its place; an empty one is unset."},
 		{Name: "DISPATCH_PPROF_PORT", Required: "no",
+			Integer:     &integerRule{Min: 0, Max: 65535, Expected: "a port number 1-65535, or 0 for a port the kernel chooses"},
 			Description: "Port on `127.0.0.1` the Go profiler (`net/http/pprof`, under `/debug/pprof/`) and the process's `expvar` variables (`/debug/vars`, the document rooms' figures as `dispatch_rooms`) listen on, reachable only from inside the pod or through `kubectl port-forward`; unset or empty, nothing listens. `0` listens on a port the kernel chooses, which the `dispatch: pprof listening` line names; for test harnesses. Any other value that is not a port 1-65535 refuses startup."},
-		{Name: "DISPATCH_MAX_LIVE_ROOMS", Default: "`1000`", Required: "no",
+		{Name: "DISPATCH_MAX_LIVE_ROOMS", Default: "`1000`", Required: "no", Integer: positiveInteger,
 			Description: "Most document rooms the server holds in memory at once; a document socket that would open one more is refused (503) until a room goes. A positive integer." +
 				" The limit is per process. Admission reserves a room before loading it. It counts loaded rooms and " +
 				"rooms reserved by pending sockets, each room once. Admission uses counters rather than scanning " +
@@ -25,7 +29,7 @@ var _ = declareSettingGroup(settingGroup{
 				"and `read_budget_bytes`. No Dispatch setting sets the cold-read cache budget directly. " +
 				fmt.Sprintf("The budget is 1/%d of the Go memory limit, with a minimum of %g MiB and a maximum of %g GiB. Without a Go memory limit, the budget is %g MiB.",
 					docs.ColdReadBudgetDivisor, docs.ColdReadBudgetMin/float64(1<<20), docs.ColdReadBudgetMax/float64(1<<30), docs.ColdReadBudgetDefault/float64(1<<20))},
-		{Name: "DISPATCH_MAX_DOC_CONNECTIONS", Default: "`1000`", Required: "no",
+		{Name: "DISPATCH_MAX_DOC_CONNECTIONS", Default: "`1000`", Required: "no", Integer: positiveInteger,
 			Description: "Most socket connections to document rooms the server holds at once; one more document socket is refused (503) until one leaves. A positive integer." +
 				" The limit is per process. Admission reserves a connection before loading the room. It counts open " +
 				"connections and connections reserved by pending sockets. A connection or room limit returns 503 " +
