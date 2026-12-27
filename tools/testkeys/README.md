@@ -111,8 +111,9 @@ A file that is none of the three is a fault of `testkeys`, and leaves no key as 
 The graph shows what a BUILD file gives a rule, and leaves out what the rule takes by itself, such as the default of an attribute that starts with `_`.
 So `kinds.go` lists each kind of rule that can make a file for a test, with the files that it takes by itself, which are in every key by their content.
 For a rule of this repository it also holds a digest of the statement that defines it, `x = rule(...)`, and of each aspect or subrule that this names.
-Where the statement is another, or takes a part of itself from a name outside it, the test has no key and the reason names the rule.
+Where the statement is another, or takes a part of itself from a name outside it, the test has no key and the reason names the rule. So does a name of Bazel's own, such as `attr`, that the file loads or gives itself, and an aspect that the file loads from another place than the one that was read.
 Then read which files the rule takes by itself, correct its `takes`, and write the digest that the reason gives. `kinds_test.go` fails in the change that edits the rule, so that this happens there.
+The program that two of these rules run, `bazel/go/internal/actionrunner`, is in every key with the rest of `bazel/go`. `kinds_test.go` also fails when its `BUILD.bazel` names a part of another package.
 
 An edit to a file of the second kind changes every key of the target, a comment in a program included, since the analysis of a test ends where the test opens a file or starts another program.
 

@@ -50,6 +50,7 @@ go_test(
         "//bazel/clickhouse:all_files",
         "//bazel/deb:all_files",
         "//bazel/go:all_files",
+        "//bazel/go/internal/actionrunner:all_files",
         "//bazel/images:all_files",
         "//bazel/seaweedfs:all_files",
         "//bazel/sh:all_files",

@@ -54,6 +54,47 @@ func TestEveryKindIsTheOneThatWasRead(t *testing.T) {
 	}
 }
 
+// The runner of two kinds, which their definitions name, is built from its own package alone. Every key holds
+// that package, with all of bazel/go. A dependency elsewhere would be in no key: add it to takes.
+func TestTheRunnerOfTheKindsIsBuiltFromItsPackageAlone(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(checkoutRoot, "bazel", "go", "internal", "actionrunner", "BUILD.bazel"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if part := builtElsewhere(string(raw)); part != "" {
+		t.Errorf("the runner's BUILD.bazel holds %s, so another package can be a part of it", part)
+	}
+	const library = `srcs = ["main.go"],`
+	for more, want := range map[string]string{
+		`deps = ["//x:y"],`: "deps", `data = [":z"],`: "data", `embed = ["//x:y"],`: `"//x:y"`, `embed = ["@x//:y"],`: `"@x//:y"`, `**COMMON,`: "COMMON",
+	} {
+		if got := builtElsewhere(strings.Replace(string(raw), library, library+"\n    "+more, 1)); got != want {
+			t.Errorf("of the runner's BUILD.bazel with %s, %q can bring in another package, want %q", more, got, want)
+		}
+	}
+}
+
+// builtElsewhere gives the first part of a BUILD file that can bring in something of another package: an
+// argument or a name that the runner's file does not use, or a label of another package that is no load and
+// no visibility.
+func builtElsewhere(text string) string {
+	known := []string{"go_library", "go_binary", "name", "srcs", "importpath", "embed"}
+	parts := starlarkOf(text)
+	for i := 0; i < len(parts); i++ {
+		switch part := parts[i]; {
+		case part == "load" || part == "visibility":
+			for i < len(parts) && parts[i] != ")" && parts[i] != "]" {
+				i++
+			}
+		case strings.HasPrefix(part, `"//`), strings.HasPrefix(part, `"@`):
+			return part
+		case regexp.MustCompile(`^\w+$`).MatchString(part) && !slices.Contains(known, part):
+			return part
+		}
+	}
+	return ""
+}
+
 // placeRules copies the files that rules of these kinds take by themselves into a checkout.
 func placeRules(t *testing.T, dir string, names []string) {
 	t.Helper()
@@ -130,7 +171,8 @@ func TestAFileThatARuleTakesByItselfIsInItsKeysAlone(t *testing.T) {
 // that takes a part of itself from another place, where an edit would leave the definition as it is.
 func TestARuleThatIsNotTheOneThatWasReadLeavesNoKey(t *testing.T) {
 	const tar = `"_tar": attr.label(default = "@tar//:tar", executable = True, cfg = "exec"),`
-	const srcs, proxy, archive = "bazel/go/srcs.bzl", "bazel/go/module_proxy.bzl", "bazel/go/inner_archive.bzl"
+	const srcs, proxy, archive, state = "bazel/go/srcs.bzl", "bazel/go/module_proxy.bzl", "bazel/go/inner_archive.bzl", "bazel/clickhouse/state.bzl"
+	const loadsAspect, begins = `load(":inner_archive.bzl", "go_archive", "inner_archive")`, "def _clickhouse_state_impl("
 	outside := func(name string) string {
 		return "takes a part of itself from " + name + ", which is given outside that statement"
 	}
@@ -149,6 +191,16 @@ func TestARuleThatIsNotTheOneThatWasReadLeavesNoKey(t *testing.T) {
 		"no definition":                        {"_clickhouse_state", "bazel/clickhouse/state.bzl", "_clickhouse_state = rule(", "_another = rule(", "is given 0 times, and not once"},
 		"a load by the repository's own name":  {"_clickhouse_state", "bazel/clickhouse/state.bzl", "def _clickhouse_state_impl(", "load(\"@@//x:y.bzl\", \"z\")\n\ndef _clickhouse_state_impl(", "a file that its definition loads cannot be read"},
 		"a load of a file that is not there":   {"_clickhouse_state", "bazel/clickhouse/state.bzl", "def _clickhouse_state_impl(", "load(\"//x:y.bzl\", \"z\")\n\ndef _clickhouse_state_impl(", "a file that its definition loads cannot be read"},
+		"an aspect that another file gives":    {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive")` + "\n" + `load(":module_command.bzl", "inner_archive")`, outside("inner_archive")},
+		"an aspect under another's name":       {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive", inner_archive = "go_archive")`, outside("inner_archive")},
+		"an aspect that no load gives":         {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive")`, outside("inner_archive")},
+		"an aspect that the file gives itself": {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive")` + "\n\ninner_archive = aspect(implementation = print)", outside("inner_archive")},
+		"a load of Bazel's attr":               {"_clickhouse_state", state, begins, `load("//bazel/go:srcs.bzl", "attr")` + "\n\n" + begins, outside("attr")},
+		"a load of Bazel's rule by an alias":   {"_clickhouse_state", state, begins, `load("//bazel/go:srcs.bzl", rule = "go_srcs")` + "\n\n" + begins, outside("rule")},
+		"another attr in the file":             {"_clickhouse_state", state, begins, "x, attr = 1, struct()\n\n" + begins, outside("attr")},
+		"another rule in the file":             {"_clickhouse_state", state, begins, "def rule(**kwargs):\n    pass\n\n" + begins, outside("rule")},
+		"a load by this module's name":         {"_clickhouse_state", state, begins, `load("@legion//x:y.bzl", "z")` + "\n\n" + begins, "a file that its definition loads cannot be read"},
+		"a load in single quotes":              {"_clickhouse_state", state, begins, `load('//x:y.bzl', 'z')` + "\n\n" + begins, "a file that its definition loads cannot be read"},
 		"a load by a file that the rule takes": {"extract_go_module_proxy", "bazel/deb/repositories.bzl", "def _host_runtime(", "load(\"//x:y.bzl\", \"z\")\n\ndef _host_runtime(", "a file that its definition loads cannot be read"},
 		"an edit to what implements the rule":  {"extract_go_module_proxy", proxy, `mnemonic = "ExtractGoModuleProxy"`, `mnemonic = "Another"`, ""},
 	} {
@@ -194,7 +246,7 @@ func TestTheStatementOfADefinition(t *testing.T) {
 	if got, why := statementOf("x = 1\n\n"+whole+"\n\nb = rule()\n", "a"); got != whole || why != "" {
 		t.Errorf("the statement is %q (%s), want %q", got, why, whole)
 	}
-	if why := (kind{}).outside(whole); why != "" {
+	if why := (kind{}).outside("x.bzl", whole, whole); why != "" {
 		t.Errorf("the statement %s", why)
 	}
 	for text, want := range map[string]string{

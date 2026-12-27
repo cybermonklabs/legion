@@ -41,7 +41,9 @@ var kinds = map[string]kind{
 	"go_module_command": {defined: []definition{{"bazel/go/module_command.bzl", "go_module_command", "7f60a40b30657b93"}}},
 	"go_sdk_tool":       {defined: []definition{{"bazel/tools/defs.bzl", "go_sdk_tool", "635efd722ac3aad1"}}},
 	"go_sdk_command":    {defined: []definition{{"bazel/go/sdk_command.bzl", "go_sdk_command", "aa763bfeb60de30a"}}},
-	// Its tree of modules is @go_module_proxy, whose sources MODULE.bazel names.
+	// Its tree of modules is @go_module_proxy, which MODULE.bazel makes from the modules of go.work and from
+	// those of a nats-server release. The go command takes only what the modules of go.work name, each checked
+	// by their go.sum, so the go.mod and go.sum of that release are not in the key.
 	"go_coverage_test_binary": {
 		defined: []definition{{"bazel/go/coverage_binary.bzl", "go_coverage_test_binary", "cd00af99b2351172"}},
 		takes:   []string{"bazel/tools/go-module-pinned.sh"},
@@ -70,7 +72,7 @@ func (k kind) inputs(root, name string) (files []string, why string) {
 		}
 		statement, why := statementOf(string(raw), d.name)
 		if why == "" {
-			why = k.outside(statement)
+			why = k.outside(d.file, string(raw), statement)
 		}
 		if digest := shortDigest(statement); why == "" && digest != d.digest {
 			why = fmt.Sprintf("is not the one that was read for testkeys: its digest is %s, and that one's %s", digest, d.digest)
@@ -88,8 +90,7 @@ func (k kind) inputs(root, name string) (files []string, why string) {
 	err := eachLoaded(defining, func(string) bool { return true }, func(f string) (string, error) {
 		files = append(files, f)
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f)))
-		// A load by the canonical name of this repository is one of its files too.
-		return ownName.Replace(string(raw)), err
+		return readableLoads(string(raw)), err
 	})
 	if err != nil {
 		return nil, fmt.Sprintf("the test runs what a rule of the kind %s makes, and a file that its definition loads cannot be read: %v", name, err)
@@ -102,7 +103,16 @@ func shortDigest(text string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-var ownName = strings.NewReplacer(`"@@//`, `"//`, `"@//`, `"//`)
+// ownName are the ways to name this repository in a label, legion by the name of its module.
+var ownName = strings.NewReplacer(`"@@//`, `"//`, `"@//`, `"//`, `"@legion//`, `"//`)
+
+var singleQuoted = regexp.MustCompile(`(load\(\s*)'([^'"\n]*)'`)
+
+// readableLoads writes each load of the text as loadPattern reads it: in double quotes, and a file of this
+// repository without the repository's name.
+func readableLoads(text string) string {
+	return ownName.Replace(singleQuoted.ReplaceAllString(text, `$1"$2"`))
+}
 
 // starlark finds the parts of a Starlark statement: a string, a comment, a name or number, or a sign.
 var starlark = regexp.MustCompile(`(?s)[rb]{0,2}""".*?"""|[rb]{0,2}'''.*?'''|[rb]{0,2}"(?:[^"\\\n]|\\.)*"|[rb]{0,2}'(?:[^'\\\n]|\\.)*'|#[^\n]*|\w+|\S`)
@@ -140,32 +150,78 @@ func statementOf(text, name string) (statement, why string) {
 // builtin are the names that a definition can use and that are Bazel's own.
 var builtin = []string{"rule", "aspect", "subrule", "attr", "Label", "True", "False", "None"}
 
-// outside says that the statement takes a part of itself from a name that is given elsewhere, as with
-// attrs = COMMON, whose value can change while the statement stays. The name of an argument is none, nor
-// is that of the function that implements the rule, whose file is in the key, nor that of an aspect or a
-// subrule that is itself in defined.
-func (k kind) outside(statement string) string {
-	parts := slices.DeleteFunc(starlark.FindAllString(statement, -1), func(p string) bool { return strings.HasPrefix(p, "#") })
-	at := func(i int) string {
-		if i < 0 || i >= len(parts) {
-			return ""
-		}
-		return parts[i]
-	}
+// outside says that a statement of the file takes a part of itself from a name that is given elsewhere, as
+// with attrs = COMMON, whose value can change while the statement stays. The name of an argument is none, nor
+// is that of the function that implements the rule, whose file is in the key. A name of Bazel's own is none
+// where the file gives it no other meaning, nor is that of an aspect or a subrule that comes from its place
+// in defined.
+func (k kind) outside(file, text, statement string) string {
+	given := givenBy(file, text)
+	parts := starlarkOf(statement)
 	for i := 2; i < len(parts); i++ { // after name =
 		part := parts[i]
 		first := part[0]
 		named := first == '_' || first >= 'A' && first <= 'Z' || first >= 'a' && first <= 'z'
+		from, isGiven := given[part]
 		switch {
 		case !named || strings.ContainsAny(part, `"'`):
-		case at(i-1) == ".":
-		case at(i+1) == "=" && at(i+2) != "=" && (at(i-1) == "(" || at(i-1) == ","):
-		case at(i-1) == "=" && at(i-2) == "implementation":
-		case slices.Contains(builtin, part):
-		case slices.ContainsFunc(k.defined, func(d definition) bool { return d.name == part }):
+		case partAt(parts, i-1) == ".":
+		case partAt(parts, i+1) == "=" && partAt(parts, i+2) != "=" && (partAt(parts, i-1) == "(" || partAt(parts, i-1) == ","):
+		case partAt(parts, i-1) == "=" && partAt(parts, i-2) == "implementation":
+		case !isGiven && slices.Contains(builtin, part):
+		case slices.ContainsFunc(k.defined, func(d definition) bool { return d.name == part && from == d.file+" "+d.name }):
 		default:
 			return fmt.Sprintf("takes a part of itself from %s, which is given outside that statement", part)
 		}
 	}
 	return ""
+}
+
+// assignment finds each line that gives a name of the file itself: a function, or name = and a, b =.
+var assignment = regexp.MustCompile(`(?m)^(?:def[ \t]+\w+|[\w(\[][\w \t,()\[\]]*=[^=])`)
+
+var word = regexp.MustCompile(`\w+`)
+
+// givenBy gives the names that the file gives at its top level, each with the file and the name there that it
+// comes from.
+func givenBy(file, text string) map[string]string {
+	given := map[string]string{}
+	for _, line := range assignment.FindAllString(text, -1) {
+		for _, name := range word.FindAllString(line, -1) {
+			given[name] = file + " " + name
+		}
+	}
+	parts := starlarkOf(readableLoads(text))
+	for i := 0; i < len(parts); i++ {
+		if parts[i] != "load" || partAt(parts, i+1) != "(" || partAt(parts, i-1) == "." {
+			continue
+		}
+		from := strings.Trim(partAt(parts, i+2), `"`)
+		if strings.HasPrefix(from, "//") || strings.HasPrefix(from, ":") {
+			from = fileOf(from, file)
+		}
+		for i += 3; i < len(parts) && parts[i] != ")"; i++ {
+			if there := strings.Trim(parts[i], `"'`); there != parts[i] {
+				here := there
+				if parts[i-1] == "=" {
+					here = parts[i-2]
+				}
+				given[here] = from + " " + there
+			}
+		}
+	}
+	return given
+}
+
+// starlarkOf gives the parts of the text without its comments.
+func starlarkOf(text string) []string {
+	return slices.DeleteFunc(starlark.FindAllString(text, -1), func(p string) bool { return strings.HasPrefix(p, "#") })
+}
+
+// partAt gives a part, or "" where there is none.
+func partAt(parts []string, i int) string {
+	if i < 0 || i >= len(parts) {
+		return ""
+	}
+	return parts[i]
 }

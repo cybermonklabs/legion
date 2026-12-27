@@ -99,16 +99,21 @@ func eachLoaded(files []string, follow func(file string) bool, read func(file st
 			return err
 		}
 		for _, m := range loadPattern.FindAllStringSubmatch(body, -1) {
-			pkg, name, _ := strings.Cut(strings.TrimPrefix(m[1], "//"), ":")
-			if strings.HasPrefix(m[1], ":") {
-				pkg = path.Dir(queue[0])
-			}
-			if file := path.Join(pkg, name); follow(file) {
+			if file := fileOf(m[1], queue[0]); follow(file) {
 				queue = append(queue, file)
 			}
 		}
 	}
 	return nil
+}
+
+// fileOf gives the file of the checkout that a label names, //x:y or :y, in the file at from.
+func fileOf(label, from string) string {
+	pkg, name, _ := strings.Cut(strings.TrimPrefix(label, "//"), ":")
+	if strings.HasPrefix(label, ":") {
+		pkg = path.Dir(from)
+	}
+	return path.Join(pkg, name)
 }
 
 // What testkeys does with each attribute that Bazel writes of a rule, from the public test down to its
