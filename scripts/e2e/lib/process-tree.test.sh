@@ -6,12 +6,7 @@ here=$(dirname -- "${BASH_SOURCE[0]}")
 source "$here/process-tree.sh"
 
 parent=$$
-function [ {
-  if [[ $1 == '!' && $2 == -e && $3 == "/proc/$parent/task/$parent/children" ]]; then
-    return 0
-  fi
-  builtin [ "$@"
-}
+proc_children() { proc_children_by_pgrep "$1"; }
 
 pgrep() {
   [[ $# == 2 && $1 == -P && $2 == "$parent" ]] || return 2

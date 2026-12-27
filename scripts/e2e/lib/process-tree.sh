@@ -43,20 +43,25 @@ proc_unreadable() {
   return 1
 }
 
+proc_children_by_pgrep() {
+  local status=0 children
+  children=$(pgrep -P "$1") || status=$?
+  if [ -n "$children" ]; then
+    printf '%s' "$children" | awk '!seen[$0]++' || return 2
+  fi
+  [ "$status" -le 1 ] || {
+    echo "proc_children: pgrep -P $1 exited $status, so the children of $1 were not read" >&2
+    return 2
+  }
+}
+
 proc_children() {
-  local list status=0 child children
+  local list child
   local -a more
   ! proc_unreadable proc_children "the children of $1 were not read" || return 2
   if [ ! -d /proc/self ] || { [ -d "/proc/$1" ] && [ ! -e "/proc/$1/task/$1/children" ]; }; then
-    children=$(pgrep -P "$1") || status=$?
-    if [ -n "$children" ]; then
-      printf '%s' "$children" | awk '!seen[$0]++' || return 2
-    fi
-    [ "$status" -le 1 ] || {
-      echo "proc_children: pgrep -P $1 exited $status, so the children of $1 were not read" >&2
-      return 2
-    }
-    return 0
+    proc_children_by_pgrep "$1"
+    return
   fi
   for list in /proc/"$1"/task/*/children; do
     more=()
@@ -505,7 +510,7 @@ exit 2'
     return 2
   }
   for p in "${listed[@]}"; do
-    [ "$p" != "$last" ] || continue
+    [[ $p != "$last" ]] || continue
     last=$p
     if [ ! -O "${p%/environ}" ]; then
       if [ "${procs_naming_report_other_users:-}" = 1 ] && [ -d "${p%/environ}" ]; then
