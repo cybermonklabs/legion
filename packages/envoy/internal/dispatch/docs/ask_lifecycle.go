@@ -129,7 +129,7 @@ func (s *Service) writeDocumentAskStates(
 		if err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
-		return writtenDocument(left)
+		return writtenDocumentSchema(current.SchemaContext(), left)
 	})
 	switch {
 	case err == nil, errors.Is(err, websocket.ErrNoChanges):

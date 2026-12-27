@@ -19,24 +19,33 @@ func (n *Node) TokenJSON() ([]byte, error) {
 }
 
 func EncodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, error) {
-	if err := n.Validate(); err != nil {
+	c := CurrentSchemaContext()
+	return c.EncodeTokenJSON(n, blocks)
+}
+
+func (c SchemaContext) EncodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, error) {
+	if err := c.manifest.validateNode(n, 0); err != nil {
 		return nil, err
 	}
-	return encodeTokenJSON(n, blocks)
+	return c.manifest.encodeTokenJSON(n, blocks)
 }
 
 func (d ValidDocument) TokenJSON(blocks *[]TokenSpan) ([]byte, error) {
 	if d.doc == nil {
 		return EncodeTokenJSON(nil, blocks)
 	}
-	return encodeTokenJSON(d.doc, blocks)
+	return d.SchemaContext().manifest.encodeTokenJSON(d.doc, blocks)
 }
 
 func encodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, error) {
+	return active.Load().encodeTokenJSON(n, blocks)
+}
+
+func (m *compiledManifest) encodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, error) {
 	if err := wholeDocumentStandIn(n, "a document token"); err != nil {
 		return nil, err
 	}
-	encoder := tokenEncoder{blocks: blocks}
+	encoder := tokenEncoder{manifest: m, blocks: blocks}
 	encoded, err := encoder.node(nil, n)
 	if err != nil {
 		return nil, err
@@ -45,6 +54,7 @@ func encodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, error) {
 }
 
 type tokenEncoder struct {
+	manifest   *compiledManifest
 	blocks     *[]TokenSpan
 	entries    []attrEntry
 	marks      []byte
@@ -143,7 +153,7 @@ func (e *tokenEncoder) mark(dst []byte, mark Mark) ([]byte, error) {
 
 func (e *tokenEncoder) pushNodeEntries(nodeType string, attrs Attrs) (start int) {
 	start = len(e.entries)
-	server := typedAttributesOf(nodeType)
+	server := e.manifest.typedAttributesOf(nodeType)
 	e.entries = attrs.appendCoreEntries(e.entries, nodeType, tokenAttrsOnly, false)
 	e.filterEntries(start, func(entry attrEntry) bool {
 		return tokenAttrKept(server, entry.name, entry.kind != tokenBoxed || entry.value != nil)
@@ -343,7 +353,11 @@ func appendTokenFloat(dst []byte, f float64) []byte {
 }
 
 func typedAttributesOf(nodeType string) BlockAttributes {
-	typ, _ := typedBlock(nodeType)
+	return active.Load().typedAttributesOf(nodeType)
+}
+
+func (m *compiledManifest) typedAttributesOf(nodeType string) BlockAttributes {
+	typ, _ := m.typedBlock(nodeType)
 	return typ.Attributes
 }
 
@@ -357,7 +371,11 @@ type tokenMark struct {
 }
 
 func tokenAttrs(nodeType string, attrs Attrs) map[string]any {
-	server := typedAttributesOf(nodeType)
+	return active.Load().tokenAttrs(nodeType, attrs)
+}
+
+func (m *compiledManifest) tokenAttrs(nodeType string, attrs Attrs) map[string]any {
+	server := m.typedAttributesOf(nodeType)
 	out := make(map[string]any)
 	attrs.BlockID = Attr[string]{}
 	for _, attr := range attrs.appendEntries(nil, nodeType, false) {

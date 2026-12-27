@@ -34,9 +34,14 @@ type splicer struct {
 	// (sharedBlockRecords), where the old layout's records are not measured and it holds one
 	// (renderer.blocks): a kept block keeps its unit (carry), and each rendered block takes the
 	// one read off the writing the splice makes (measure). censused says the splice keeps one.
-	census   sharedBlockRecords[blockCarryUnit]
-	censused bool
-	markers  listMarkers
+	census        sharedBlockRecords[blockCarryUnit]
+	taskIDs       sharedBlockRecords[blockTaskIDs]
+	taskContext   SchemaContext
+	changedBytes  bool
+	schemaChanged map[int]*Node
+	schemaWitness *layoutSchemaWitness
+	censused      bool
+	markers       listMarkers
 	// touched is the blocks the change changed or inserted, in document order, and at is how
 	// many of them the splice has taken.
 	touched []touchedBlock
@@ -349,6 +354,7 @@ func (s *splicer) rerender(old int) bool {
 	s.stored.unshare(old)
 	s.carryUnits.unshare(old)
 	s.census.unshare(old)
+	s.taskIDs.unshare(old)
 	index := len(s.next.ends)
 	node, err := s.read(index)
 	if err != nil || node == nil {
@@ -363,7 +369,7 @@ func (s *splicer) rerender(old int) bool {
 		// its record as the old layout held it is taken away first, measured from its old bytes:
 		// the totals' kept share counted it as kept. Its old readings are kept for the stored
 		// verdict, which the old layout holds no record of them for.
-		oldBlock := measureOneBlock(old, written, s.markdown[s.l.start(old):s.l.ends[old]], s.footnotes.keys)
+		oldBlock := s.r.manifest.measureOneBlock(old, written, s.markdown[s.l.start(old):s.l.ends[old]], s.footnotes.keys)
 		s.partial.totals.add(oldBlock, s.l.writtenAt(old), -1)
 		if oldBlock.stored.nonEmpty() {
 			oldBlock.stored.block = int32(old)
@@ -383,7 +389,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	s.separate()
 	node, written := block.node, block.written
 	r := s.r
-	if !isBlockNodeType(node.Type) || validateNode(node, 1) != nil {
+	if !r.manifest.isBlockNodeType(node.Type) || r.manifest.validateNode(node, 1) != nil {
 		return s.decline(causeBlockRefused)
 	}
 	if index == 0 && node.Type == "hr" {
@@ -447,6 +453,10 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	}
 	s.next.appendRendered(flags, r.b.Len(), cells)
 	own := s.measure(written, node, start)
+	if !s.changedBytes && old >= 0 && own != s.markdown[s.l.start(old):s.l.ends[old]] {
+		s.changedBytes = true
+	}
+	s.recordTaskIDs(index, own)
 	// The block's own parse defines the labels the block it stands for defined, and none where it
 	// stands for none (G4).
 	sources := sourceLabelsAt(own, index == 0)
@@ -473,9 +483,15 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 func (s *splicer) measure(written, source *Node, start int) string {
 	own := string(s.r.b.Bytes()[start:])
 	index := len(s.next.ends) - 1
+	if s.schemaWitness != nil {
+		if s.schemaChanged == nil {
+			s.schemaChanged = make(map[int]*Node)
+		}
+		s.schemaChanged[index] = source
+	}
 	if s.records == nil {
 		if s.partial != nil {
-			block := measureOneBlock(index, written, own, s.footnotes.keys)
+			block := s.r.manifest.measureOneBlock(index, written, own, s.footnotes.keys)
 			s.partial.totals.add(block, s.next.flags[index]&blockEmptyParagraph == 0, 1)
 			s.partial.blocks[index] = block
 		}
@@ -488,7 +504,7 @@ func (s *splicer) measure(written, source *Node, start int) string {
 		return own
 	}
 	var stored blockStored
-	stored, s.scan = s.records.appendMeasured(index, written, own, s.footnotes.keys, s.scan)
+	stored, s.scan = s.r.manifest.appendMeasured(s.records, index, written, own, s.footnotes.keys, s.scan)
 	if stored.nonEmpty() {
 		s.stored.unshare(index)
 		s.records.appendStored(index, stored)
@@ -512,6 +528,7 @@ func (s *splicer) measure(written, source *Node, start int) string {
 func (s *splicer) carry(old int, markdown string) {
 	index := int32(len(s.next.ends) - 1)
 	s.follow(old, markdown == "")
+	s.carryTaskIDs(old, index, markdown)
 	if s.records != nil {
 		s.carryRecords(old, index, markdown)
 	} else if s.partial != nil && (old == 0) != (index == 0) {
@@ -552,8 +569,8 @@ func (s *splicer) carryFirstTotals(old, index int, markdown string) {
 		return
 	}
 	written := s.moved[s.atMoved].written
-	s.partial.totals.add(measureOneBlock(old, written, markdown, s.footnotes.keys), s.l.writtenAt(old), -1)
-	s.partial.totals.add(measureOneBlock(index, written, markdown, s.footnotes.keys), s.next.flags[index]&blockEmptyParagraph == 0, 1)
+	s.partial.totals.add(s.r.manifest.measureOneBlock(old, written, markdown, s.footnotes.keys), s.l.writtenAt(old), -1)
+	s.partial.totals.add(s.r.manifest.measureOneBlock(index, written, markdown, s.footnotes.keys), s.next.flags[index]&blockEmptyParagraph == 0, 1)
 }
 
 // carryRecords takes old block old's record, stored readings, uncreatable elements, question
@@ -569,7 +586,7 @@ func (s *splicer) carryRecords(old int, index int32, markdown string) {
 		record := s.old.blocks[old]
 		if (old == 0) != (index == 0) {
 			if s.atMoved < len(s.moved) && s.moved[s.atMoved].index == int(index) {
-				record, stored = measured(record, s.moved[s.atMoved].written, markdown, index == 0, s.footnotes.keys)
+				record, stored = s.r.manifest.measured(record, s.moved[s.atMoved].written, markdown, index == 0, s.footnotes.keys)
 			}
 		}
 		s.records.blocks = append(s.records.blocks, record)

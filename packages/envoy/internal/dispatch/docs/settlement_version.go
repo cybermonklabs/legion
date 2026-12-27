@@ -18,14 +18,24 @@ import (
 )
 
 func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutcome) {
+	production := pmdoc.BeginSchemaProduction()
+	defer production.Close()
 	s, room, state, tx, ledger := st.service, st.room, st.state, st.tx, st.ledger
 	markdown, offsets, err := st.markdown, st.offsets, st.renderErr
+	tasks := st.tasks
+	schema := st.schema
 	reused := st.versioned == st.read && !st.reconciliation.changedTree()
 	if s.beforeSettleVersionRender != nil {
 		s.beforeSettleVersionRender(room, st.read, reused)
 	}
 	if !reused {
-		markdown, offsets, err = renderTreeWithOffsets(st.versioned)
+		markdown, offsets, err = renderTreeForSchema(production.Context(), st.versioned)
+		if err == nil {
+			tasks = production.Context().StoredTaskIDsFromText(markdown)
+			schema = pmdoc.NewSchemaRendering(markdown, nil, tasks)
+			defer schema.Discard()
+			err = production.PrepareRendering(ctx, schema, nil)
+		}
 	}
 	if err != nil {
 		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
@@ -86,7 +96,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 				return settleDone, st.abandon(err)
 			}
 		}
-		result, writeErr := s.writeVersionTx(ctx, tx, room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets, state: st.versionedState}, st.credit.versionActor(), &versionWrite{
+		result, writeErr := s.writeVersionTx(ctx, tx, room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets, tasks: tasks, schema: schema, state: st.versionedState}, st.credit.versionActor(), &versionWrite{
 			authors:          st.credit.authors,
 			capture:          &st.credit.capture,
 			docUpdateVersion: &st.snapshotCursor,

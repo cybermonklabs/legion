@@ -10,12 +10,16 @@ import (
 )
 
 func refuseBlocks(root ast.Node, source []byte, firstLine int) error {
+	return active.Load().refuseBlocks(root, source, firstLine)
+}
+
+func (m *compiledManifest) refuseBlocks(root ast.Node, source []byte, firstLine int) error {
 	htmlFlow := htmlFlowLines(root)
 	return ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
 		}
-		if err := blockRefusal(node, source, firstLine, htmlFlow); err != nil {
+		if err := m.blockRefusal(node, source, firstLine, htmlFlow); err != nil {
 			return ast.WalkStop, err
 		}
 		switch node.(type) {
@@ -27,6 +31,10 @@ func refuseBlocks(root ast.Node, source []byte, firstLine int) error {
 }
 
 func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]ast.HTMLBlockType) error {
+	return active.Load().blockRefusal(node, source, firstLine, htmlFlow)
+}
+
+func (m *compiledManifest) blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]ast.HTMLBlockType) error {
 	refuse := func(reason string) error { return fmt.Errorf("%w: %s", ErrSchema, reason) }
 	switch current := node.(type) {
 	case *ast.Paragraph, *ast.TextBlock:
@@ -70,7 +78,7 @@ func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]
 			return err
 		}
 	case *typedDirective:
-		return typedDirectiveRefusal(current)
+		return m.typedDirectiveRefusal(current)
 	case *unsupportedDirective:
 		return refuse(current.Reason)
 	case *extensionast.Table:
@@ -136,21 +144,21 @@ func typedDefinitionRefusal(definition *extensionast.Footnote) error {
 	return nil
 }
 
-func typedDirectiveRefusal(directive *typedDirective) error {
+func (m *compiledManifest) typedDirectiveRefusal(directive *typedDirective) error {
 	if !directive.Closed && directive.Parent().Kind() == ast.KindDocument {
 		return fmt.Errorf("%w: typed block %q is unclosed at document level", ErrSchema, directive.Name)
 	}
 	if _, lazy := directive.Attribute(lazyTypedParagraphAttr); lazy {
 		return fmt.Errorf("%w: typed block %q holds a line continuing a paragraph in a typed block from outside the block's container, which the browser editor's parser reads as ending the typed block", ErrSchema, directive.Name)
 	}
-	typ, ok := typedBlock(directive.Name)
+	typ, ok := m.typedBlock(directive.Name)
 	if !ok {
-		return unknownElement(fmt.Errorf("%w: unknown typed block %q (known types: %s)", ErrSchema, directive.Name, strings.Join(typedBlockNames(), ", ")), directive.Name)
+		return unknownElement(fmt.Errorf("%w: unknown typed block %q (known types: %s)", ErrSchema, directive.Name, strings.Join(m.typedBlockNames(), ", ")), directive.Name)
 	}
 	if err := undeclaredAttributes(directive.Name, directive.Attrs, typ.Attributes); err != nil {
 		return err
 	}
-	values := Attrs{Block: defaultAttributes(typ)}
+	values := Attrs{Block: m.defaultAttributes(typ)}
 	for name, raw := range directive.Attrs {
 		if name == BlockIDAttr {
 			values.BlockID = Some(raw.(string))
@@ -163,7 +171,7 @@ func typedDirectiveRefusal(directive *typedDirective) error {
 		read := parseStoredTypedAttributeValue
 		switch {
 		case !directive.written || definition.Kind != BlockAttributeMinutes:
-		case bridgesMinutes(Element{Kind: AttributeElement, Block: directive.Name, Name: name}):
+		case m.bridgesMinutes(Element{Kind: AttributeElement, Block: directive.Name, Name: name}):
 			read = parseUncreatedMinutesAttribute
 		default:
 			read = parseTypedAttributeValue

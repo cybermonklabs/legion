@@ -39,6 +39,16 @@ func ReadBlockInTransaction(txn *crdt.Transaction, element *crdt.YXmlElement) (*
 	return block, refused, nil
 }
 
+// ReadBlockInTransaction preserves the captured source defaults through one block read.
+func (c SchemaContext) ReadBlockInTransaction(txn *crdt.Transaction, element *crdt.YXmlElement) (*Node, bool, error) {
+	if c.manifest == nil || txn == nil || element == nil {
+		return nil, false, fmt.Errorf("%w: block reader requires its context, transaction and element", ErrSchema)
+	}
+	refused := TransactionReaderRefuses(element)
+	block, err := c.manifest.readElementInTransaction(txn, element, 1)
+	return block, refused, err
+}
+
 // ReadUnsharedInTransaction is ReadUnshared of frag inside the transaction holding its document:
 // the same tree, read by the same rules, with the same refusals, and validated once, read with
 // the transaction's attribute walk (readElementInTransaction) and each fragment's children walked
@@ -60,6 +70,10 @@ func ReadUnsharedInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment) (
 // apart, so an element holding nothing else, as most of a document's do, builds no map at all. Its
 // values are the caller's own (ownedValue), as Read's and ReadUnshared's are.
 func readElementInTransaction(txn *crdt.Transaction, e *crdt.YXmlElement, depth int) (*Node, error) {
+	return active.Load().readElementInTransaction(txn, e, depth)
+}
+
+func (m *compiledManifest) readElementInTransaction(txn *crdt.Transaction, e *crdt.YXmlElement, depth int) (*Node, error) {
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
 	}
@@ -78,13 +92,13 @@ func readElementInTransaction(txn *crdt.Transaction, e *crdt.YXmlElement, depth 
 		attrs[key] = ownedValue(value)
 		return true
 	})
-	n.Attrs = decodeNodeAttrsBesideID(e.NodeName, attrs, id, hasID, true, false)
+	n.Attrs = m.decodeNodeAttrsBesideID(e.NodeName, attrs, id, hasID, true, false)
 	// A typed block an earlier build wrote may lack an attribute added since; it reads with the
 	// attribute's default, as the browser editor reads it.
-	if typ, typed := typedBlock(e.NodeName); typed {
-		n.Attrs.Block = withWrittenDefaults(typ, n.Attrs.Block)
+	if typ, typed := m.typedBlock(e.NodeName); typed {
+		n.Attrs.Block = m.withWrittenDefaults(typ, n.Attrs.Block)
 	}
-	children, err := readChildrenInTransaction(txn, &e.YXmlFragment, depth+1)
+	children, err := m.readChildrenInTransaction(txn, &e.YXmlFragment, depth+1)
 	if err != nil {
 		return nil, err
 	}
@@ -93,13 +107,17 @@ func readElementInTransaction(txn *crdt.Transaction, e *crdt.YXmlElement, depth 
 }
 
 func readChildrenInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment, depth int) ([]*Node, error) {
+	return active.Load().readChildrenInTransaction(txn, frag, depth)
+}
+
+func (m *compiledManifest) readChildrenInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment, depth int) ([]*Node, error) {
 	var out []*Node
 	var err error
 	frag.EachChild(func(_ int, child crdt.XMLNode) bool {
 		switch c := child.(type) {
 		case *crdt.YXmlElement:
 			var read *Node
-			if read, err = readElementInTransaction(txn, c, depth); err != nil {
+			if read, err = m.readElementInTransaction(txn, c, depth); err != nil {
 				return false
 			}
 			out = append(out, read)

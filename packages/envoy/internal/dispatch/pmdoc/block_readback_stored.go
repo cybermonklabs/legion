@@ -23,7 +23,7 @@ type storedSpread struct {
 	value uint8
 }
 
-func storedSpreads(node *Node, written bool, dst []storedSpread) []storedSpread {
+func (m *compiledManifest) storedSpreads(node *Node, written bool, dst []storedSpread) []storedSpread {
 	if derivedAttribute(node.Type) == "spread" {
 		value := uint8(0)
 		if spread, held := listSpread(node).Get(); held {
@@ -39,33 +39,39 @@ func storedSpreads(node *Node, written bool, dst []storedSpread) []storedSpread 
 	}
 	children := node.Children
 	if written {
-		children = writtenChildren(node)
+		children = m.writtenChildren(node)
 	}
 	for _, child := range children {
-		dst = storedSpreads(child, written, dst)
+		dst = m.storedSpreads(child, written, dst)
 	}
 	return dst
 }
 
 func recordStored(block *Node, nodes []*Node, record *blockRecord) blockStored {
+	return active.Load().recordStored(block, nodes, record)
+}
+
+func (m *compiledManifest) recordStored(block *Node, nodes []*Node, record *blockRecord) blockStored {
 	record.id, record.typ = block.ID(), block.Type
-	record.hw = fingerprint(block, true)
+	record.hw = m.fingerprint(block, true)
 	record.c = int32(len(nodes))
-	stored := blockStored{writtenSpreads: storedSpreads(block, true, nil)}
+	stored := blockStored{writtenSpreads: m.storedSpreads(block, true, nil)}
 	var firstRead storedFingerprint
 	if len(nodes) == 1 {
 		record.flags |= blockReadsOneNode
-		firstRead = fingerprint(nodes[0], false)
+		firstRead = m.fingerprint(nodes[0], false)
 		if record.hw.equal(firstRead, false) {
 			record.flags |= blockReadsAsWritten
 		} else {
-			collectMisreads(block, nodes[0], skip{}, &stored.found)
+			m.collectMisreads(block, nodes[0], skip{}, &stored.found)
 			for index := range stored.found {
 				stored.found[index].reason = ""
 			}
 		}
-		blockSpreadDifferences(block, nodes[0], func(node, _ *Node) {
-			stored.spreads = append(stored.spreads, node.ID())
+		m.blockDerivedDifferences(block, nodes[0], func(node, _ *Node, name string) {
+			if name == "spread" {
+				stored.spreads = append(stored.spreads, node.ID())
+			}
 		})
 	}
 	if record.flags&blockReadsAsWritten == 0 {
@@ -75,9 +81,9 @@ func recordStored(block *Node, nodes []*Node, record *blockRecord) blockStored {
 			if index == 0 && len(nodes) == 1 {
 				stored.read[0] = firstRead
 			} else {
-				stored.read[index] = fingerprint(node, false)
+				stored.read[index] = m.fingerprint(node, false)
 			}
-			stored.readSpreads[index] = storedSpreads(node, false, nil)
+			stored.readSpreads[index] = m.storedSpreads(node, false, nil)
 		}
 	}
 	return stored
@@ -112,12 +118,12 @@ func (l *Layout) WithStampedStoredIDs(markdown string, before *Node, indexes []i
 			return nil, fmt.Errorf("%w: stamped block %d was not read", ErrStandIn, index)
 		}
 		own := markdown[l.start(index):l.ends[index]]
-		nodes, measure := readRenderingBlock(own, index == 0, blockStandIns(own, l.footnoteKeys()))
+		nodes, measure := l.schemaContext().manifest.readRenderingBlock(own, index == 0, blockStandIns(own, l.footnoteKeys()))
 		if measure.read != nil {
 			continue
 		}
 		var record blockRecord
-		stored := recordStored(asWritten(block), nodes, &record)
+		stored := l.schemaContext().manifest.recordStored(asWritten(block), nodes, &record)
 		stored.block = int32(index)
 		next.stampedStored[index] = stored
 	}

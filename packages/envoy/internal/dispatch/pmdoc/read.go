@@ -32,6 +32,14 @@ func ReadBlockForRenderingInView(view *crdt.ApplyView, element *crdt.YXmlElement
 	return readElement(element, viewTextReader(view), 1, false)
 }
 
+// ReadBlockForRenderingInView reads original block attributes under this context.
+func (c SchemaContext) ReadBlockForRenderingInView(view *crdt.ApplyView, element *crdt.YXmlElement) (*Node, error) {
+	if c.manifest == nil || element == nil {
+		return nil, fmt.Errorf("%w: original block reader requires its context and element", ErrSchema)
+	}
+	return c.manifest.readElement(element, viewTextReader(view), 1, false)
+}
+
 func ReadInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
 	return readDocument(frag, viewTextReader(view), false)
 }
@@ -93,21 +101,19 @@ func readDocumentTree(frag *crdt.YXmlFragment, readText textReader, copyAttrs bo
 }
 
 func ValidateReadDocument(doc *Node) (ValidDocument, error) {
-	if doc == nil || doc.Type != "doc" {
-		return ValidDocument{}, wantsDocument("ValidateReadDocument")
-	}
-	if err := doc.Validate(); err != nil {
-		return ValidDocument{}, unknownBeside(doc, err)
-	}
-	return ValidDocument{doc: doc}, nil
+	return CurrentSchemaContext().ValidateReadDocument(doc)
 }
 
 func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs bool) ([]*Node, error) {
+	return active.Load().readChildren(frag, readText, depth, copyAttrs)
+}
+
+func (m *compiledManifest) readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs bool) ([]*Node, error) {
 	var out []*Node
 	for _, child := range frag.Children() {
 		switch c := child.(type) {
 		case *crdt.YXmlElement:
-			n, err := readElement(c, readText, depth, copyAttrs)
+			n, err := m.readElement(c, readText, depth, copyAttrs)
 			if err != nil {
 				return nil, err
 			}
@@ -126,14 +132,21 @@ func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyA
 }
 
 func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs bool) (*Node, error) {
+	return active.Load().readElement(e, readText, depth, copyAttrs)
+}
+
+func (m *compiledManifest) readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs bool) (*Node, error) {
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
 	}
-	n := &Node{Type: e.NodeName, Attrs: decodeNodeAttrs(e.NodeName, e.GetAttributeValues(), true, copyAttrs)}
-	if typ, typed := typedBlock(e.NodeName); typed {
-		n.Attrs.Block = withWrittenDefaults(typ, n.Attrs.Block)
+	raw := e.GetAttributeValues()
+	id, present := raw[BlockIDAttr]
+	delete(raw, BlockIDAttr)
+	n := &Node{Type: e.NodeName, Attrs: m.decodeNodeAttrsBesideID(e.NodeName, raw, id, present, true, copyAttrs)}
+	if typ, typed := m.typedBlock(e.NodeName); typed {
+		n.Attrs.Block = m.withWrittenDefaults(typ, n.Attrs.Block)
 	}
-	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs)
+	children, err := m.readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs)
 	if err != nil {
 		return nil, err
 	}

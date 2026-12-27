@@ -22,11 +22,10 @@ type RebuildReport struct {
 	ValidationError    string `json:"validation_error"`
 }
 
-// precondition carries the count of deletes the caller made supplied markdown at
-// (model.EditPrecondition.DeleteCount), and supplied markdown made at another count than the
-// document's is refused (refuseStaleContent). Its content tokens are not read: the rebuild
-// replaces a history no reader can load, which no token describes.
 func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor, precondition *model.EditPrecondition) (RebuildReport, VersionResult, error) {
+	production := pmdoc.BeginSchemaProduction()
+	defer production.Close()
+	ctx = context.WithValue(ctx, schemaContextKey{}, production.Context())
 	if markdown != nil {
 		ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	}
@@ -82,17 +81,22 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	}
 	var tree, stored *pmdoc.Node
 	if markdown == nil {
-		parsed, parseErr := latest.stored().Tree()
+		parsed, parseErr := storedTreeForSchema(production.Context(), latest.stored())
 		if newer := documentSchemaError(parseErr); errors.Is(newer, ErrDocNewerContent) {
 			return RebuildReport{}, VersionResult{}, newer
 		}
-		tree, err = uploadedInput(parsed, parseErr)
+		if parseErr != nil {
+			tree, err = uploadedInput(nil, parseErr)
+		} else {
+			tree = pmdoc.StripAnchorMarks(parsed)
+			production.Context().StripServerOwnedAttrs(tree)
+		}
 		stored = parsed
 	} else {
 		if !open {
 			return RebuildReport{}, VersionResult{}, ErrIssueClosed
 		}
-		tree, err = parseInput(*markdown)
+		tree, _, err = parseWrittenReplacingSchema(production.Context(), nil, *markdown)
 	}
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
@@ -123,15 +127,21 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			closedStates = nil
 		}
 	}
-	canonical, offsets, err := renderTreeWithOffsets(tree)
+	canonical, offsets, err := renderTreeForSchema(production.Context(), tree)
 	if err != nil {
+		return RebuildReport{}, VersionResult{}, err
+	}
+	tasks := production.Context().StoredTaskIDsFromText(canonical)
+	schema := pmdoc.NewSchemaRendering(canonical, nil, tasks)
+	defer schema.Discard()
+	if err := production.PrepareRendering(ctx, schema, nil); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	if markdown != nil {
 		if err := weighRendering("", canonical); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
-		latestTree, err := latest.stored().Tree()
+		latestTree, err := storedTreeForSchema(production.Context(), latest.stored())
 		if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
 			return RebuildReport{}, VersionResult{}, newer
 		}
@@ -186,7 +196,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	written, err := s.writeVersionTx(ctx, tx, artifactID, renderedTree{tree: tree, markdown: canonical, offsets: offsets, state: seedState}, actor, &versionWrite{
+	written, err := s.writeVersionTx(ctx, tx, artifactID, renderedTree{tree: tree, markdown: canonical, offsets: offsets, tasks: tasks, schema: schema, state: seedState}, actor, &versionWrite{
 		authors: actorSlice(capture.authors),
 		capture: &capture,
 	})

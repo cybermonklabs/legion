@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 
@@ -88,14 +89,40 @@ func TaskRunStartsForWrite(ctx context.Context, q Querier, artifactID string, nu
 	if err != nil {
 		return nil, err
 	}
-	if pending != nil || number == 1 || len(ids) == 0 {
-		return continueTaskRuns(number, ids, pending), nil
+	return TaskRunStartsForIDs(ctx, q, artifactID, number, slices.Values(ids), pending)
+}
+
+// TaskRunStartsForIDs continues runs for IDs already admitted from the final stored rendering.
+// The caller must resolve missing identities and stored-reader refusals before calling it.
+// It consumes ids once without retaining it; pending is the preceding queued version's starts,
+// where a nonnil empty map records that the preceding version has no tasks.
+func TaskRunStartsForIDs(ctx context.Context, q Querier, artifactID string, number int, ids iter.Seq[string], pending map[string]int) (map[string]int, error) {
+	var starts map[string]int
+	for id := range ids {
+		if starts == nil {
+			starts = make(map[string]int, len(pending))
+		}
+		start := pending[id]
+		if start == 0 {
+			start = number
+		}
+		starts[id] = start
+	}
+	if starts == nil {
+		return map[string]int{}, nil
+	}
+	if pending != nil || number == 1 {
+		return starts, nil
 	}
 	prior, legacy, err := ReadTaskRunStarts(ctx, q, artifactID, number-1)
 	if err != nil {
 		return nil, err
 	}
-	starts := continueTaskRuns(number, ids, prior)
+	for id := range starts {
+		if start := prior[id]; start != 0 {
+			starts[id] = start
+		}
+	}
 	if legacy {
 		if err := extendTaskRuns(ctx, q, artifactID, number, starts); err != nil {
 			return nil, err

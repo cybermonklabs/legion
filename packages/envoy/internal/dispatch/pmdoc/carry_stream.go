@@ -27,6 +27,7 @@ type CarryStream struct {
 	typed   map[string]struct{}
 	offsets []BlockOffset
 	removed map[string]struct{}
+	context SchemaContext
 }
 
 // TypedIDs is the exact set of the stream's surviving typed ids: the caller's ids, or the
@@ -46,7 +47,7 @@ func (s CarryStream) TypedIDs() map[string]struct{} {
 	}
 	ids := make(map[string]struct{})
 	for _, offset := range s.offsets {
-		if !IsTypedBlock(offset.Type) {
+		if !s.context.IsTypedBlock(offset.Type) {
 			continue
 		}
 		if _, gone := s.removed[offset.ID]; !gone {
@@ -191,9 +192,6 @@ func (s *CarryStream) variant(text string) {
 	s.pieces = append(s.pieces, carryPiece{text: text})
 }
 
-// kept appends a recorded variant of a block that keeps the first cut.prefix and the last
-// cut.suffix bytes of the block's own writing, text[from:to], around middle: those bytes are
-// borrowed from the rendering as a base range is (base).
 func (s *CarryStream) kept(text string, from, to int, cut carryCut, middle string) {
 	s.base(text, from, from+int(cut.prefix))
 	if middle != "" {
@@ -266,10 +264,6 @@ const (
 	actionDrop       uint8 = 16
 )
 
-// carrySlot is which of the four variants of a typed node an action selects, for a simple unit's
-// static variants (carryUnit.vary) and a record's attributes (carryRecord.attrs): an ask's
-// readings and attributes bits, a decision's readings bit, or a check's gained marks. No node
-// takes a mark bit beside one of the other two, so the two never share a slot.
 func carrySlot(action uint8) int {
 	return int(action&(actionReadings|actionAttributes) | action>>actionMarkShift&uint8(CheckSubjectMark|CheckProgramMark))
 }
@@ -330,7 +324,7 @@ func (unit *carryUnit) vector(opts CarryOptions, removed map[string]struct{}) (s
 // (recoverPanic).
 func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptions) (answer CarryStream, err error) {
 	defer recoverPanic(&answer, &err, "composing an approval carry")
-	stream := CarryStream{typed: opts.Typed, offsets: offsets}
+	stream := CarryStream{typed: opts.Typed, offsets: offsets, context: l.schemaContext()}
 	if l == nil || len(l.ends) == 0 {
 		return stream, fmt.Errorf("carry has no layout")
 	}
@@ -429,12 +423,12 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 		}
 		switch {
 		case unit.extra().record != nil:
-			selected := selectCarryRecord(unit.extra().record, key)
+			selected := stream.context.manifest.selectCarryRecord(unit.extra().record, key)
 			if len(stream.pieces) > 0 {
 				stream.pieces = append(stream.pieces, carryPiece{text: "\n\n"})
 			}
 			composer := carryComposer{
-				context: renderer{bareEmptyCode: l.bareEmptyCode},
+				context: renderer{manifest: stream.context.manifest, bareEmptyCode: l.bareEmptyCode},
 				stream:  &stream,
 				labels:  escaped,
 			}
@@ -460,7 +454,6 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 			case cut.how == carryOwn:
 				stream.patched(text[l.start(index):l.ends[index]], nil, unit.extra().escapes, escaped)
 			case cut.how == carryKept:
-				// A kept variant escapes nothing, so the labels the carry leaves change none of it.
 				stream.kept(text, l.start(index), int(l.ends[index]), cut, variant.text)
 			case !dirty:
 				stream.variant(variant.text)

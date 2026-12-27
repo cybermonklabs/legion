@@ -2631,7 +2631,7 @@ func TestTheLayoutsAddedBytesOnTheProseFixture(t *testing.T) {
 		"carry inputs", "ask wording digests", "block records", "stored readings",
 		"uncreatable elements", "carried state", "declared question blocks", "stored ask attributes",
 		"marked check", "footnote labels", "marked blocks", "span charges", "transaction reader",
-		"partial records", "re-read cache",
+		"partial records", "stored task identities", "re-read cache",
 	} {
 		if _, named := added.Parts[part]; !named {
 			t.Errorf("the layout's added bytes name no part %q, which this issue's values hold", part)

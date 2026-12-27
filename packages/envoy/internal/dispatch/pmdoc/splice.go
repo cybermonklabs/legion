@@ -41,30 +41,31 @@ func (d ValidDocument) SpliceCut(r Range, with *Node) (*Node, CutRows, error) {
 		return nil, cut, err
 	}
 	doc := d.doc
+	m := d.SchemaContext().manifest
 	if err := standInWithin(doc, r); err != nil {
 		return nil, cut, err
 	}
-	if err := with.Validate(); err != nil {
+	if err := m.validateNode(with, 0); err != nil {
 		return nil, cut, err
 	}
-	if err := refuseUncreatableInLayout(with.Children, func() *Node { return doc }, d.layout); err != nil {
+	if err := m.refuseUncreatableIn(with.Children, func() *Node { return doc }, nil, d.layout); err != nil {
 		return nil, cut, err
 	}
 	if r.From == r.To {
-		out, err := insertAt(doc, r.From, with, &cut)
+		out, err := m.insertAt(doc, r.From, with, &cut)
 		return out, cut, err
 	}
 	selection, err := selectRange(doc, r)
 	if err != nil {
 		return nil, cut, err
 	}
-	if out, ok, err := spliceInlineSelection(doc, selection, r, with); err != nil || ok {
+	if out, ok, err := m.spliceInlineSelection(doc, selection, r, with); err != nil || ok {
 		return out, cut, err
 	}
-	if out, ok, err := joinAcrossBoundary(doc, selection, r, with, &cut); err != nil || ok {
+	if out, ok, err := m.joinAcrossBoundary(doc, selection, r, with, &cut); err != nil || ok {
 		return out, cut, err
 	}
-	out, err := ascend(doc, selection, r, with, &cut)
+	out, err := m.ascend(doc, selection, r, with, &cut)
 	return out, cut, err
 }
 
@@ -114,10 +115,10 @@ func (d ValidDocument) InsertAt(boundary Boundary, with *Node) (*Node, error) {
 	for index := from; index < to; index++ {
 		changed = append(changed, index)
 	}
-	if err := validateChanged(out, changed...); err != nil {
+	if err := d.SchemaContext().manifest.validateChanged(out, changed...); err != nil {
 		return nil, err
 	}
-	if err := refuseUncreatableIn(out.Children[from:to], func() *Node { return d.doc }, func() []*Node { return out.Children }, d.layout); err != nil {
+	if err := d.SchemaContext().manifest.refuseUncreatableIn(out.Children[from:to], func() *Node { return d.doc }, func() []*Node { return out.Children }, d.layout); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -153,7 +154,7 @@ func (d ValidDocument) boundary(method string, target Range, after, list bool) (
 			}
 			break
 		}
-		if holdsInsert(node, list) {
+		if d.SchemaContext().manifest.holdsInsert(node, list) {
 			boundary, holder = besideChild(node, index, start, end, after), path
 		}
 		node, from, to = node.Children[index], start, end
@@ -166,7 +167,7 @@ func (d ValidDocument) boundary(method string, target Range, after, list bool) (
 	return boundary, nil
 }
 
-func holdsInsert(node *Node, list bool) bool {
+func (m *compiledManifest) holdsInsert(node *Node, list bool) bool {
 	switch {
 	case node.Type == "blockquote":
 		return true
@@ -175,7 +176,7 @@ func holdsInsert(node *Node, list bool) bool {
 	case isList(node):
 		return list
 	}
-	_, typed := typedBlock(node.Type)
+	_, typed := m.typedBlock(node.Type)
 	return typed
 }
 
@@ -296,7 +297,7 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 	table := nodeAtPath(doc, tablePath)
 	width := len(table.Children[0].Children)
 	trial := *budget
-	rows, supported, err := parseTableRows(markdown, width, &trial)
+	rows, supported, err := d.SchemaContext().manifest.parseTableRows(markdown, width, &trial)
 	if err != nil || !supported {
 		return nil, supported, err
 	}
@@ -313,10 +314,10 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 	children = append(children, rows...)
 	children = append(children, outTable.Children[index:]...)
 	outTable.Children = children
-	if err := validateChanged(out, tablePath[0]); err != nil {
+	if err := d.SchemaContext().manifest.validateChanged(out, tablePath[0]); err != nil {
 		return nil, true, err
 	}
-	if err := refuseUncreatableFragment(rows, func() *Node { return doc }); err != nil {
+	if err := d.SchemaContext().manifest.refuseUncreatableIn(rows, func() *Node { return doc }, nil, nil); err != nil {
 		return nil, true, err
 	}
 	return out, true, nil
@@ -337,7 +338,7 @@ type insertionBoundary struct {
 	index int
 }
 
-func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
+func (m *compiledManifest) insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 	var inline *nodeLocation
 	var boundaries []insertionBoundary
 	walk(doc, func(node *Node, path []int, start, end int) bool {
@@ -362,7 +363,7 @@ func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 			if err := spliceInline(block, Range{From: pos, To: pos}, inline.pos, with.Children[0].Children); err != nil {
 				return nil, err
 			}
-			if err := validateChanged(out, inline.path[0]); err != nil {
+			if err := m.validateChanged(out, inline.path[0]); err != nil {
 				return nil, err
 			}
 			return out, nil
@@ -372,13 +373,13 @@ func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 			last:       *inline,
 			parentPath: append([]int(nil), inline.path[:len(inline.path)-1]...),
 		}
-		return ascend(doc, selection, Range{From: pos, To: pos}, with, rows)
+		return m.ascend(doc, selection, Range{From: pos, To: pos}, with, rows)
 	}
 
 	for index := len(boundaries) - 1; index >= 0; index-- {
 		boundary := boundaries[index]
 		parent := nodeAtPath(doc, boundary.path)
-		replacement, fits := fitReplacement(parent, with, enclosingListItem(doc, boundary.path), parent.Children[:boundary.index])
+		replacement, fits := m.fitReplacement(parent, with, enclosingListItem(doc, boundary.path), parent.Children[:boundary.index])
 		if !fits {
 			continue
 		}
@@ -387,10 +388,10 @@ func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 		children = append(children, replacement...)
 		children = append(children, parent.Children[boundary.index:]...)
 		candidate := copyHolding(parent, children)
-		if err := validateInserted(candidate, boundary.path, boundary.index, len(replacement)); err != nil {
+		if err := m.validateInserted(candidate, boundary.path, boundary.index, len(replacement)); err != nil {
 			continue
 		}
-		return replaceFittedContent(doc, boundary.path, candidate)
+		return m.replaceFittedContent(doc, boundary.path, candidate)
 	}
 	return nil, fmt.Errorf("%w: %w", ErrSchema, ErrReplacementDoesNotFit)
 }
@@ -400,15 +401,15 @@ func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 // the document itself (an empty path) is held to the children the insertion gave it and to the
 // document's own rule (validateChanged); any other is one top-level block's own node, and is
 // validated whole.
-func validateInserted(candidate *Node, path []int, index, count int) error {
+func (m *compiledManifest) validateInserted(candidate *Node, path []int, index, count int) error {
 	if len(path) > 0 {
-		return candidate.Validate()
+		return m.validateNode(candidate, 0)
 	}
 	inserted := make([]int, 0, count)
 	for at := index; at < index+count; at++ {
 		inserted = append(inserted, at)
 	}
-	return validateChanged(candidate, inserted...)
+	return m.validateChanged(candidate, inserted...)
 }
 
 // childBoundary is the index of node's child the position pos is the boundary before, and whether
@@ -460,7 +461,7 @@ func selectRange(doc *Node, r Range) (spliceSelection, error) {
 	return spliceSelection{first: first, last: last, inline: inline, parentPath: parentPath}, nil
 }
 
-func spliceInlineSelection(doc *Node, selection spliceSelection, r Range, with *Node) (*Node, bool, error) {
+func (m *compiledManifest) spliceInlineSelection(doc *Node, selection spliceSelection, r Range, with *Node) (*Node, bool, error) {
 	if selection.inline == nil || !inlineDocument(with) {
 		return nil, false, nil
 	}
@@ -468,21 +469,21 @@ func spliceInlineSelection(doc *Node, selection spliceSelection, r Range, with *
 	if err := spliceInline(block, r, selection.inline.pos, with.Children[0].Children); err != nil {
 		return nil, false, err
 	}
-	if err := validateChanged(out, selection.inline.path[0]); err != nil {
+	if err := m.validateChanged(out, selection.inline.path[0]); err != nil {
 		return nil, false, err
 	}
 	return out, true, nil
 }
 
-func ascend(doc *Node, selection spliceSelection, r Range, with *Node, rows *CutRows) (*Node, error) {
+func (m *compiledManifest) ascend(doc *Node, selection spliceSelection, r Range, with *Node, rows *CutRows) (*Node, error) {
 	openingItem := enclosingListItem(doc, selection.first.path)
 	for path := selection.parentPath; ; path = path[:len(path)-1] {
-		candidate, cut, ok, err := fitContent(nodeAtPath(doc, path), selection, path, r, with, openingItem)
+		candidate, cut, ok, err := m.fitContent(nodeAtPath(doc, path), selection, path, r, with, openingItem)
 		if err != nil {
 			return nil, err
 		}
 		if ok {
-			out, err := replaceFittedContent(doc, path, candidate)
+			out, err := m.replaceFittedContent(doc, path, candidate)
 			if err == nil {
 				*rows = cut
 			}
@@ -506,7 +507,7 @@ func sliceBoundaries(parent *Node, selection spliceSelection, path []int, r Rang
 	return before, after, nil
 }
 
-func fitContent(parent *Node, selection spliceSelection, path []int, r Range, with, openingItem *Node) (*Node, CutRows, bool, error) {
+func (m *compiledManifest) fitContent(parent *Node, selection spliceSelection, path []int, r Range, with, openingItem *Node) (*Node, CutRows, bool, error) {
 	var cut CutRows
 	before, after, err := sliceBoundaries(parent, selection, path, r, &cut)
 	if err != nil {
@@ -516,7 +517,7 @@ func fitContent(parent *Node, selection spliceSelection, path []int, r Range, wi
 	if before != nil {
 		kept = before.Children
 	}
-	replacement, fits := fitReplacement(parent, with, openingItem, kept)
+	replacement, fits := m.fitReplacement(parent, with, openingItem, kept)
 	if !fits {
 		return nil, CutRows{}, false, nil
 	}
@@ -525,21 +526,21 @@ func fitContent(parent *Node, selection spliceSelection, path []int, r Range, wi
 	if candidate.Type == "doc" && len(candidate.Children) == 0 {
 		candidate.Children = []*Node{{Type: "paragraph"}}
 	}
-	if err := validateFitted(candidate, path, open, len(replacement)); err != nil {
+	if err := m.validateFitted(candidate, path, open, len(replacement)); err != nil {
 		return nil, CutRows{}, false, nil
 	}
 	return candidate, cut, true, nil
 }
 
-func validateFitted(candidate *Node, path []int, open, replaced int) error {
+func (m *compiledManifest) validateFitted(candidate *Node, path []int, open, replaced int) error {
 	if len(path) > 0 {
-		return candidate.Validate()
+		return m.validateNode(candidate, 0)
 	}
 	var changed []int
 	for index := max(0, open-1); index <= min(len(candidate.Children)-1, open+replaced); index++ {
 		changed = append(changed, index)
 	}
-	return validateChanged(candidate, changed...)
+	return m.validateChanged(candidate, changed...)
 }
 
 func combineFragments(before *Node, replacement []*Node, after *Node) ([]*Node, int) {
@@ -555,13 +556,13 @@ func combineFragments(before *Node, replacement []*Node, after *Node) ([]*Node, 
 	return children, open
 }
 
-func replaceFittedContent(doc *Node, path []int, candidate *Node) (*Node, error) {
+func (m *compiledManifest) replaceFittedContent(doc *Node, path []int, candidate *Node) (*Node, error) {
 	if len(path) == 0 {
 		return candidate, nil
 	}
 	out, parent := pathCopy(doc, path[:len(path)-1])
 	parent.Children[path[len(path)-1]] = candidate
-	if err := validateChanged(out, path[0]); err != nil {
+	if err := m.validateChanged(out, path[0]); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -628,7 +629,7 @@ func replaceNodeAtPath(root *Node, path []int, replacement *Node) {
 	parent.Children[path[len(path)-1]] = replacement
 }
 
-func joinAcrossBoundary(doc *Node, selection spliceSelection, r Range, with *Node, rows *CutRows) (*Node, bool, error) {
+func (m *compiledManifest) joinAcrossBoundary(doc *Node, selection spliceSelection, r Range, with *Node, rows *CutRows) (*Node, bool, error) {
 	if !inlineDocument(with) || samePath(selection.first.path, selection.last.path) {
 		return nil, false, nil
 	}
@@ -641,7 +642,7 @@ func joinAcrossBoundary(doc *Node, selection spliceSelection, r Range, with *Nod
 	if err != nil || !ok {
 		return nil, ok, err
 	}
-	return joinSiblingsAtBoundary(doc, selection.parentPath, leftPath, rightPath, mergedTextblock, rows)
+	return m.joinSiblingsAtBoundary(doc, selection.parentPath, leftPath, rightPath, mergedTextblock, rows)
 }
 
 func buildMergedTextblock(doc *Node, selection spliceSelection, r Range, with *Node) (*Node, bool, error) {
@@ -666,7 +667,7 @@ func buildMergedTextblock(doc *Node, selection spliceSelection, r Range, with *N
 	return merged, true, nil
 }
 
-func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, mergedTextblock *Node, rows *CutRows) (*Node, bool, error) {
+func (m *compiledManifest) joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, mergedTextblock *Node, rows *CutRows) (*Node, bool, error) {
 	var cut CutRows
 	parent := nodeAtPath(doc, parentPath)
 	leftIndex, rightIndex := leftPath[0], rightPath[0]
@@ -675,7 +676,7 @@ func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, me
 		return nil, false, nil
 	}
 	closeRemainder := closeSideRemainder(parent.Children[rightIndex], rightPath[1:], &cut)
-	if holdsEmptyTypedBlock(closeRemainder) {
+	if m.holdsEmptyTypedBlock(closeRemainder) {
 		return nil, false, fmt.Errorf("%w: %w", ErrSchema, ErrJoinEmptiesTypedBlock)
 	}
 	out, outParent := pathCopy(doc, parentPath)
@@ -688,7 +689,7 @@ func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, me
 	outParent.Children = children
 	keepRow(&cut.start, parent, outParent)
 	keepRow(&cut.end, parent, outParent)
-	if err := validateJoined(out, parentPath, leftIndex, closeRemainder != nil); err != nil {
+	if err := m.validateJoined(out, parentPath, leftIndex, closeRemainder != nil); err != nil {
 		return nil, false, err
 	}
 	*rows = cut
@@ -699,20 +700,20 @@ func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, me
 // parent it joined in is the document itself, the nodes it wrote there - the merged node and
 // the close side's remainder - and anywhere else the top-level block that parent stands in.
 // Every other block is one the document already held, shared by pointer.
-func validateJoined(out *Node, parentPath []int, leftIndex int, remainder bool) error {
+func (m *compiledManifest) validateJoined(out *Node, parentPath []int, leftIndex int, remainder bool) error {
 	if len(parentPath) > 0 {
-		return validateChanged(out, parentPath[0])
+		return m.validateChanged(out, parentPath[0])
 	}
 	if remainder {
-		return validateChanged(out, leftIndex, leftIndex+1)
+		return m.validateChanged(out, leftIndex, leftIndex+1)
 	}
-	return validateChanged(out, leftIndex)
+	return m.validateChanged(out, leftIndex)
 }
 
-func holdsEmptyTypedBlock(node *Node) bool {
+func (m *compiledManifest) holdsEmptyTypedBlock(node *Node) bool {
 	found := false
 	Walk(node, func(child *Node) bool {
-		_, typed := typedBlock(child.Type)
+		_, typed := m.typedBlock(child.Type)
 		found = typed && len(child.Children) == 0
 		return !found
 	})
@@ -819,7 +820,7 @@ func EmptyDocument(doc *Node) bool {
 	return len(doc.Children) == 1 && doc.Children[0].Type == "paragraph" && len(doc.Children[0].Children) == 0
 }
 
-func fitReplacement(parent, with, openingListItem *Node, kept []*Node) ([]*Node, bool) {
+func (m *compiledManifest) fitReplacement(parent, with, openingListItem *Node, kept []*Node) ([]*Node, bool) {
 	var source []*Node
 	if !EmptyDocument(with) {
 		source = make([]*Node, 0, len(with.Children))
@@ -855,7 +856,7 @@ func fitReplacement(parent, with, openingListItem *Node, kept []*Node) ([]*Node,
 		}
 		return append([]*Node{{Type: "paragraph"}}, source...), true
 	default:
-		if _, typed := typedBlock(parent.Type); typed {
+		if _, typed := m.typedBlock(parent.Type); typed {
 			if RewritesBlock(source, parent) {
 				return nil, false
 			}

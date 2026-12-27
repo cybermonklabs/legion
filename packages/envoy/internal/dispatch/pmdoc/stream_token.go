@@ -32,7 +32,11 @@ import (
 // hold tokens across releases as edit preconditions, so a single byte of difference refuses every
 // edit.
 func StreamDocumentToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (string, error) {
-	stream := newTokenStream()
+	return CurrentSchemaContext().StreamDocumentToken(txn, fragment, touched, blocks)
+}
+
+func (c SchemaContext) StreamDocumentToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (string, error) {
+	stream := c.manifest.newTokenStream()
 	if err := streamDocument(txn, fragment, touched, blocks, stream, nil, nil); err != nil {
 		return "", err
 	}
@@ -67,7 +71,11 @@ type MarkVisitor func(markType string, attrs MarkAttrs)
 // every other block's are read from the live text's formatting, as a read of that text would
 // build them.
 func StreamDocumentTokenAndMarks(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, visit MarkVisitor) (string, error) {
-	stream := newTokenStream()
+	return CurrentSchemaContext().StreamDocumentTokenAndMarks(txn, fragment, touched, blocks, visit)
+}
+
+func (c SchemaContext) StreamDocumentTokenAndMarks(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, visit MarkVisitor) (string, error) {
+	stream := c.manifest.newTokenStream()
 	if err := streamDocument(txn, fragment, touched, blocks, stream, nil, visit); err != nil {
 		return "", err
 	}
@@ -79,6 +87,10 @@ func StreamDocumentTokenAndMarks(txn *crdt.Transaction, fragment *crdt.YXmlFragm
 // the span a read of the whole document hashes for that block (EncodeTokenJSON's blocks). It
 // answers false where no node carries the id.
 func StreamBlockToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, id string) (string, bool, error) {
+	return CurrentSchemaContext().StreamBlockToken(txn, fragment, id)
+}
+
+func (c SchemaContext) StreamBlockToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, id string) (string, bool, error) {
 	if id == "" {
 		// A node with no block id carries no span, so no span is the empty id's.
 		return "", false, nil
@@ -99,7 +111,7 @@ func StreamBlockToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, id str
 	if holder == nil {
 		return "", false, nil
 	}
-	stream := newTokenStream()
+	stream := c.manifest.newTokenStream()
 	span := &liveWalk{intoLeaves: true}
 	span.enterElement = func(e *crdt.YXmlElement, _ int) error { return stream.element(txn, e) }
 	span.leaveElement = func(*crdt.YXmlElement, int, int) error { stream.closeElement(); return nil }
@@ -317,9 +329,14 @@ type tokenStream struct {
 }
 
 func newTokenStream() *tokenStream {
+	return active.Load().newTokenStream()
+}
+
+func (m *compiledManifest) newTokenStream() *tokenStream {
 	stream := &tokenStream{
 		digest: sha256.New(),
 		buf:    make([]byte, 0, tokenStreamBuffer+6*tokenEscapeChunk),
+		enc:    tokenEncoder{manifest: m},
 	}
 	stream.collect = func(key string, value any) bool {
 		stream.entries = append(stream.entries, attrEntry{name: key, value: value})
@@ -523,7 +540,7 @@ func (s *tokenStream) attributes(txn *crdt.Transaction, e *crdt.YXmlElement) err
 			}
 		}
 	}
-	if typ, typed := typedBlock(e.NodeName); typed {
+	if typ, typed := s.enc.manifest.typedBlock(e.NodeName); typed {
 		for _, attr := range typ.Attributes {
 			present := false
 			for index := range s.entries {
@@ -532,12 +549,12 @@ func (s *tokenStream) attributes(txn *crdt.Transaction, e *crdt.YXmlElement) err
 			if present {
 				continue
 			}
-			if value, ok := writtenDefault(typ, attr); ok {
+			if value, ok := s.enc.manifest.writtenDefault(typ, attr); ok {
 				s.entries = append(s.entries, attrEntry{name: attr.Name, value: value})
 			}
 		}
 	}
-	server := typedAttributesOf(e.NodeName)
+	server := s.enc.manifest.typedAttributesOf(e.NodeName)
 	kept := s.entries[:0]
 	for _, entry := range s.entries {
 		if tokenAttrKept(server, entry.name, entry.value != nil) {

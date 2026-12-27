@@ -338,7 +338,7 @@ func (s *totalsSince) removed(ordinal int) string {
 		// The render writes an empty paragraph as nothing, and nothing else so.
 		written = &Node{Type: "paragraph"}
 	} else {
-		read, measure := readRenderingBlock(own, first, blockStandIns(own, s.keys))
+		read, measure := s.l.schemaContext().manifest.readRenderingBlock(own, first, blockStandIns(own, s.keys))
 		if measure.read != nil || len(read) != 1 {
 			return causeBlockRefused
 		}
@@ -348,7 +348,7 @@ func (s *totalsSince) removed(ordinal int) string {
 	s.before.next(markerClass(written))
 	s.labels[0] = append(s.labels[0], FootnoteDefinitionLabels(written)...)
 	s.sources[0] = append(s.sources[0], sourceLabelsAt(own, first)...)
-	block := measureOneBlock(ordinal, written, own, s.keys)
+	block := s.l.schemaContext().manifest.measureOneBlock(ordinal, written, own, s.keys)
 	if s.version.unheldSpread(ordinal) && len(block.stored.spreads) == 0 {
 		s.totals.Spreading--
 	}
@@ -378,7 +378,7 @@ func (s *totalsSince) added(index int) string {
 	}
 	s.labels[1] = append(s.labels[1], FootnoteDefinitionLabels(written)...)
 	s.sources[1] = append(s.sources[1], sourceLabelsAt(own, index == 0)...)
-	s.totals.add(measureOneBlock(index, written, own, s.keys), s.l.writtenAt(index), 1)
+	s.totals.add(s.l.schemaContext().manifest.measureOneBlock(index, written, own, s.keys), s.l.writtenAt(index), 1)
 	return ""
 }
 
@@ -423,8 +423,8 @@ func (s *totalsSince) kept(ordinal, index int) string {
 		s.sources[1] = append(s.sources[1], sourceLabelsAt(own, index == 0)...)
 	}
 	empty := class == blockEmptyParagraph
-	s.totals.add(measureOneBlock(ordinal, written, before, s.keys), s.version.Blocks() == 1 || !empty, -1)
-	s.totals.add(measureOneBlock(index, written, own, s.keys), s.l.writtenAt(index), 1)
+	s.totals.add(s.l.schemaContext().manifest.measureOneBlock(ordinal, written, before, s.keys), s.version.Blocks() == 1 || !empty, -1)
+	s.totals.add(s.l.schemaContext().manifest.measureOneBlock(index, written, own, s.keys), s.l.writtenAt(index), 1)
 	return ""
 }
 
@@ -466,6 +466,7 @@ func (s *totalsSince) charge(index int) int {
 // was the other one, since a kept block writes as it did but for that flag (Layout.writesItsBytes).
 func (s *totalsSince) writtenWith(ordinal, index int, written, source *Node, other bool) (string, bool) {
 	r := &renderer{
+		manifest:        s.l.schemaContext().manifest,
 		footnoteLabels:  s.l.footnotes.set,
 		breakLineHTML:   htmlOnBreakLines(source, written),
 		otherListMarker: other,

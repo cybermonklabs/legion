@@ -155,6 +155,10 @@ var carryEmptySelection = carrySelection{record: &carryEmptyRecord}
 // selectCarryRecord applies the recorded action vector in NeutralCarry order:
 // CutCarryBlocks (filling emptied containers) followed by WithoutCarryReadings.
 func selectCarryRecord(record *carryRecord, actions string) *carrySelection {
+	return active.Load().selectCarryRecord(record, actions)
+}
+
+func (m *compiledManifest) selectCarryRecord(record *carryRecord, actions string) *carrySelection {
 	selected := &carrySelection{record: record}
 	if record.fact >= 0 {
 		selected.action = actions[record.fact]
@@ -165,7 +169,7 @@ func selectCarryRecord(record *carryRecord, actions string) *carrySelection {
 	if record.children != nil {
 		selected.children = make([]*carrySelection, 0, len(record.children))
 		for _, child := range record.children {
-			if next := selectCarryRecord(child, actions); next != nil {
+			if next := m.selectCarryRecord(child, actions); next != nil {
 				selected.children = append(selected.children, next)
 			}
 		}
@@ -174,7 +178,7 @@ func selectCarryRecord(record *carryRecord, actions string) *carrySelection {
 		}
 		if selected.action&actionReadings != 0 {
 			end := len(selected.children)
-			for end > 0 && AdmitsAfterContent(record.typ, selected.children[end-1].record.typ) {
+			for end > 0 && m.admitted[record.typ][selected.children[end-1].record.typ] {
 				end--
 			}
 			selected.children = selected.children[:end]
@@ -221,6 +225,7 @@ func (n *carrySelection) closingColons(column, at int) int {
 
 func recordCarryLeaf(node *Node, context *renderer, prefix string, head carryHead, three, bare bool) carryWriting {
 	r := &renderer{
+		manifest:       context.manifest,
 		footnoteLabels: context.footnoteLabels,
 		spanBudget:     maxSpanCells,
 		bareEmptyCode:  bare,
@@ -253,13 +258,17 @@ func recordCarryLeaf(node *Node, context *renderer, prefix string, head carryHea
 // neutralTypedAttrs renders node's typed attributes as a carry case leaves them: an ask's without
 // its server-owned attributes, or a check's without marks, the ones it gained.
 func neutralTypedAttrs(node *Node, typ BlockTypeSchema, marks CheckMarks) (string, error) {
+	return active.Load().neutralTypedAttrs(node, typ, marks)
+}
+
+func (m *compiledManifest) neutralTypedAttrs(node *Node, typ BlockTypeSchema, marks CheckMarks) (string, error) {
 	switch {
-	case TypeWaitsOnPerson(node.Type):
-		node, _ = withoutServerAttributes(node)
+	case m.waitingTypes[node.Type]:
+		node, _ = m.withoutServerAttributes(node)
 	case node.Type == "check" && marks != 0:
 		node = WithoutGainedCheckMarks(node, marks)
 	}
-	out, _, err := renderTypedAttributes(node, typ)
+	out, _, err := m.renderTypedAttributes(node, typ)
 	return out, err
 }
 
@@ -294,24 +303,24 @@ func leafNeedsBareSlot(node *Node, context *renderer) bool {
 
 func buildCarryRecord(node *Node, context *renderer, prefix string, heads []carryHead, canFlip, otherMarker bool, fact *int, refs *[]string) *carryRecord {
 	r := &carryRecord{typ: node.Type, count: len(node.Children), fact: -1, column: len(prefix)}
-	if TypeWaitsOnPerson(node.Type) || node.Type == "decision" || node.Type == "check" {
+	if context.manifest.carryFact(node.Type) {
 		r.fact = *fact
 		*fact++
 	}
 	r.spread, r.order = listSpread(node).Value(), IntOr(attrsOf[OrderedListAttrs](node.Attrs.Core).Order, 1)
 	r.level, r.hardBreak = HeadingLevel(node), holdsHardBreak(node.Children)
-	typ, isTyped := typedBlock(node.Type)
+	typ, isTyped := context.manifest.typedBlock(node.Type)
 	r.typed = isTyped
-	r.paragraphFirst = opensWithAParagraph(node.Type)
+	r.paragraphFirst = context.manifest.opensWithAParagraph(node.Type)
 	if isTyped {
-		r.attrs[0], _, r.attrErr[0] = renderTypedAttributes(node, typ)
+		r.attrs[0], _, r.attrErr[0] = context.manifest.renderTypedAttributes(node, typ)
 		for slot := 1; slot < len(r.attrs); slot++ {
 			r.attrs[slot], r.attrErr[slot] = r.attrs[0], r.attrErr[0]
 		}
 		switch {
-		case TypeWaitsOnPerson(node.Type):
+		case context.manifest.waitingTypes[node.Type]:
 			attributes, both := carrySlot(actionAttributes), carrySlot(actionReadings|actionAttributes)
-			r.attrs[attributes], r.attrErr[attributes] = neutralTypedAttrs(node, typ, 0)
+			r.attrs[attributes], r.attrErr[attributes] = context.manifest.neutralTypedAttrs(node, typ, 0)
 			r.attrs[both], r.attrErr[both] = r.attrs[attributes], r.attrErr[attributes]
 		case node.Type == "check":
 			// Only marks the check holds can be gained, so a slot naming another is never selected.
@@ -319,7 +328,7 @@ func buildCarryRecord(node *Node, context *renderer, prefix string, heads []carr
 			for gained := CheckSubjectMark; gained <= CheckSubjectMark|CheckProgramMark; gained++ {
 				if gained&^held == 0 {
 					slot := carrySlot(uint8(gained) << actionMarkShift)
-					r.attrs[slot], r.attrErr[slot] = neutralTypedAttrs(node, typ, gained)
+					r.attrs[slot], r.attrErr[slot] = context.manifest.neutralTypedAttrs(node, typ, gained)
 				}
 			}
 		}
@@ -449,7 +458,7 @@ func buildCarryRecord(node *Node, context *renderer, prefix string, heads []carr
 				childHeads = appendUniqueHead(childHeads, carryHead{line: prefix})
 			}
 			r.children = append(r.children, buildCarryRecord(child, context, prefix, childHeads, seenDroppable && isList(child), otherMarkers[index], fact, refs))
-			if TypeWaitsOnPerson(child.Type) {
+			if _, typed := context.manifest.typedBlock(child.Type); typed {
 				seenDroppable = true
 			} else {
 				canBeFirst = false
@@ -475,7 +484,7 @@ func buildCarryRecord(node *Node, context *renderer, prefix string, heads []carr
 				childHeads = appendUniqueHead(childHeads, carryHead{line: nextPrefix})
 			}
 			r.children = append(r.children, buildCarryRecord(child, context, nextPrefix, childHeads, seenDroppable && isList(child), otherMarkers[index], fact, refs))
-			if TypeWaitsOnPerson(child.Type) {
+			if _, typed := context.manifest.typedBlock(child.Type); typed {
 				seenDroppable = true
 			} else {
 				canBeFirst = false
@@ -502,7 +511,7 @@ func buildCarryRecord(node *Node, context *renderer, prefix string, heads []carr
 			}
 			childHeads = appendUniqueHead(childHeads, later)
 			r.children = append(r.children, buildCarryRecord(child, context, nextPrefix, childHeads, seenDroppable && isList(child), otherMarkers[index], fact, refs))
-			if TypeWaitsOnPerson(child.Type) {
+			if _, typed := context.manifest.typedBlock(child.Type); typed {
 				seenDroppable = true
 			} else {
 				canBeFirst = false
@@ -518,7 +527,7 @@ func buildCarryRecord(node *Node, context *renderer, prefix string, heads []carr
 		seenDroppable := false
 		for index, child := range node.Children {
 			r.children = append(r.children, buildCarryRecord(child, context, prefix, childHeads, seenDroppable && isList(child), otherMarkers[index], fact, refs))
-			if TypeWaitsOnPerson(child.Type) {
+			if _, typed := context.manifest.typedBlock(child.Type); typed {
 				seenDroppable = true
 			}
 		}

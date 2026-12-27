@@ -92,7 +92,7 @@ func holdsStoredAskAttributeInRendering(blocks []renderedAskBlock) bool {
 // write is the transaction's write of the document, whose state the rendering describes: an ask
 // block the rendering names that the rendering's tree stands in for is read from that state
 // (askBlockNodes), one block and no more.
-func (s *Service) storableVersionRendering(ctx context.Context, tx pgx.Tx, artifactID string, write *liveWrite, rendered renderedTree) (renderedTree, error) {
+func (s *Service) storableVersionRendering(ctx context.Context, tx pgx.Tx, artifactID string, write *liveWrite, rendered renderedTree, production *pmdoc.SchemaProduction) (renderedTree, error) {
 	// kept for one release: roll-window-attributes
 	blocks := renderedAskBlocks(rendered.offsets)
 	if !holdsStoredAskAttributeInRendering(blocks) {
@@ -106,7 +106,9 @@ func (s *Service) storableVersionRendering(ctx context.Context, tx pgx.Tx, artif
 	if err != nil || len(stripped) == 0 {
 		return rendered, err
 	}
-	out, err := spliceStrippedBlocks(rendered, stripped)
+	out, err := spliceStrippedBlocksSchema(ctx, rendered, stripped, production, func() error {
+		return s.prepareWriteSchema(ctx, write, rendered, production)
+	})
 	if err != nil {
 		return renderedTree{}, err
 	}
@@ -286,7 +288,11 @@ func (s *Service) readTopLevelBlocks(ctx context.Context, write *liveWrite, tree
 				readErr = fmt.Errorf("%w: live top-level child %d is no element", pmdoc.ErrStandIn, live)
 				return false
 			}
-			block, _, err := pmdoc.ReadBlockInTransaction(txn, element)
+			schema := pmdoc.CurrentSchemaContext()
+			if write.schema != nil {
+				schema = write.schema.SourceContext()
+			}
+			block, _, err := schema.ReadBlockInTransaction(txn, element)
 			if err != nil {
 				readErr = documentSchemaError(err)
 				return false
@@ -371,14 +377,23 @@ func askBlockNodeOf(node *pmdoc.Node, id string) *pmdoc.Node {
 // declines, a document holding a block the narrowed verbatim-text rule flags among them. A
 // splice the layout declines leaves the version to a whole render of the stripped tree.
 func spliceStrippedBlocks(rendered renderedTree, stripped map[int]*pmdoc.Node) (renderedTree, error) {
+	production := pmdoc.BeginSchemaProduction()
+	defer production.Close()
+	return spliceStrippedBlocksSchema(context.Background(), rendered, stripped, production, nil)
+}
+
+func spliceStrippedBlocksSchema(ctx context.Context, rendered renderedTree, stripped map[int]*pmdoc.Node, production *pmdoc.SchemaProduction, prepareSource func() error) (renderedTree, error) {
+	rendered = rendered.capturedSchema()
 	tree := strippedTree(rendered.tree, stripped)
 	if rendered.layout == nil {
-		return renderWholeStrippedTree(tree)
+		return renderWholeStrippedTree(ctx, production, tree)
 	}
 	runs := make([]pmdoc.BlockRun, 0, 2*len(stripped)+1)
+	changedHolders := make([]int, 0, len(stripped))
 	for index := range tree.Children {
 		edit := pmdoc.BlockKept
 		if _, changed := stripped[index]; changed {
+			changedHolders = append(changedHolders, index)
 			edit = pmdoc.BlockChanged
 		}
 		runs = pmdoc.AppendBlockRun(runs, edit, 1)
@@ -395,15 +410,24 @@ func spliceStrippedBlocks(rendered renderedTree, stripped map[int]*pmdoc.Node) (
 		return block, nil
 	})
 	if !ok {
-		return renderWholeStrippedTree(tree)
+		return renderWholeStrippedTree(ctx, production, tree)
 	}
+	layout = layout.WithAttributeStrippedStoredTaskIDs(rendered.layout, markdown, changedHolders)
 	for index := range tree.Children {
 		if _, changed := stripped[index]; changed {
 			id := tree.Children[index].ID()
 			currentBlockWork().renderedBlock(id, "")
 		}
 	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout, token: rendered.token, head: rendered.head}, nil
+	cell := pmdoc.NewSchemaRendering(markdown, layout, pmdoc.StoredTaskIDs{})
+	if rendered.schema != nil {
+		read := func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil }
+		if err := production.PrepareStrippedRendering(ctx, cell, rendered.schema, runs, read, changedHolders, prepareSource); err != nil {
+			cell.Discard()
+			return renderedTree{}, err
+		}
+	}
+	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout, schema: cell, token: rendered.token, head: rendered.head}, nil
 }
 
 // strippedTree is tree with each top-level block of stripped in its place: the children are
@@ -419,17 +443,21 @@ func strippedTree(tree *pmdoc.Node, stripped map[int]*pmdoc.Node) *pmdoc.Node {
 
 // renderWholeStrippedTree renders a stripped tree whole after its splice declines.
 // A tree holding an unread stand-in cannot be rendered, and the refusal says so.
-func renderWholeStrippedTree(tree *pmdoc.Node) (renderedTree, error) {
+func renderWholeStrippedTree(ctx context.Context, production *pmdoc.SchemaProduction, tree *pmdoc.Node) (renderedTree, error) {
 	if holdsUnreadBlock(tree) {
 		return renderedTree{}, fmt.Errorf("%w: the version's ask strip declined its splice on a document holding a block the edit never read", pmdoc.ErrStandIn)
 	}
 	done := wholeRenderAt("storableVersionTree", wholeCauseAskStrip)
 	defer done()
-	markdown, offsets, err := documentMarkdownWithOffsets(tree)
+	markdown, offsets, err := documentMarkdownForSchema(production.Context(), tree)
 	if err != nil {
 		return renderedTree{}, err
 	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets}, nil
+	stored := renderedTree{tree: tree, markdown: markdown, offsets: offsets, tasks: production.Context().StoredTaskIDsFromText(markdown)}
+	if err := prepareRenderedSchema(ctx, &stored, production); err != nil {
+		return renderedTree{}, err
+	}
+	return stored, nil
 }
 
 // wholeCauseAskStrip marks the whole render a version makes where the splice of its stripped ask

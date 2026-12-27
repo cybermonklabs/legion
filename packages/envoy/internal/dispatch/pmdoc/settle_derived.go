@@ -3,16 +3,23 @@ package pmdoc
 import "slices"
 
 func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node {
+	return CurrentSchemaContext().SettleDerived(before, doc, readBack)
+}
+
+// SettleDerived settles the changed blocks' derived values under this captured context.
+func (c SchemaContext) SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node {
+	return c.manifest.settleDerived(before, doc, readBack)
+}
+
+func (m *compiledManifest) settleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node {
 	if readBack == nil {
-		readBack = ReadBackBlock
+		readBack = m.readBackBlockAlone
 	}
-	// The blocks before the edit by id, built where a block that holds a derived value asks for
-	// them: a sparse document's are its few filled blocks, its stand-ins holding no id.
 	var tops map[string]*Node
 	var held *heldDerived
 	heldBefore := func() *heldDerived {
 		if held == nil {
-			held = newHeldDerived(before, readBack)
+			held = m.newHeldDerived(before, readBack)
 		}
 		return held
 	}
@@ -29,7 +36,7 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 		}
 		var settled map[*Node]*Node
 		if back := readBack(block).Block; back != nil {
-			blockDerivedDifferences(block, back, func(node, read *Node, _ string) {
+			m.blockDerivedDifferences(block, back, func(node, read *Node, _ string) {
 				if heldBefore().kept(node) {
 					return
 				}
@@ -143,13 +150,14 @@ func withDerived(node *Node, settled map[*Node]*Node, emptied map[*Node]bool) *N
 }
 
 type heldDerived struct {
+	manifest        *compiledManifest
 	derived, blocks map[string]*Node
 	stale           map[*Node]map[string]bool
 	readBack        func(*Node) BlockReadBack
 }
 
-func newHeldDerived(before *Node, readBack func(*Node) BlockReadBack) *heldDerived {
-	held := &heldDerived{derived: map[string]*Node{}, blocks: map[string]*Node{}, stale: map[*Node]map[string]bool{}, readBack: readBack}
+func (m *compiledManifest) newHeldDerived(before *Node, readBack func(*Node) BlockReadBack) *heldDerived {
+	held := &heldDerived{manifest: m, derived: map[string]*Node{}, blocks: map[string]*Node{}, stale: map[*Node]map[string]bool{}, readBack: readBack}
 	for _, block := range before.Children {
 		for id, node := range derivedByID(block) {
 			held.derived[id], held.blocks[id] = node, block
@@ -166,7 +174,7 @@ func (held *heldDerived) kept(node *Node) bool {
 	block := held.blocks[id]
 	stale, read := held.stale[block]
 	if !read {
-		stale = staleBlockDerived(block, held.readBack)
+		stale = held.manifest.staleBlockDerived(block, held.readBack)
 		held.stale[block] = stale
 	}
 	return stale == nil || stale[id]
@@ -177,13 +185,13 @@ func (held *heldDerived) unchanged(node *Node) bool {
 	return ok && previous.Equal(node)
 }
 
-func staleBlockDerived(block *Node, readBack func(*Node) BlockReadBack) map[string]bool {
+func (m *compiledManifest) staleBlockDerived(block *Node, readBack func(*Node) BlockReadBack) map[string]bool {
 	back := readBack(block).Block
 	if back == nil {
 		return nil
 	}
 	stale := map[string]bool{}
-	blockDerivedDifferences(block, back, func(node, _ *Node, _ string) {
+	m.blockDerivedDifferences(block, back, func(node, _ *Node, _ string) {
 		stale[node.ID()] = true
 	})
 	return stale
@@ -201,16 +209,20 @@ func derivedByID(tree *Node) map[string]*Node {
 }
 
 func blockDerivedDifferences(node, back *Node, visit func(node, read *Node, name string)) {
+	active.Load().blockDerivedDifferences(node, back, visit)
+}
+
+func (m *compiledManifest) blockDerivedDifferences(node, back *Node, visit func(node, read *Node, name string)) {
 	if node.Type != back.Type || isTextblock(node.Type) {
 		return
 	}
 	if name := derivedAttribute(node.Type); name != "" && derivedValue(node, name) != derivedValue(back, name) {
 		visit(node, back, name)
 	}
-	written := writtenChildren(node)
-	pairs, _ := pairChildren(node.Type, written, back.Children, derivedAside)
+	written := m.writtenChildren(node)
+	pairs, _ := m.pairChildren(node.Type, written, back.Children, derivedAside)
 	for _, pair := range pairs {
-		blockDerivedDifferences(written[pair[0]], back.Children[pair[1]], visit)
+		m.blockDerivedDifferences(written[pair[0]], back.Children[pair[1]], visit)
 	}
 }
 

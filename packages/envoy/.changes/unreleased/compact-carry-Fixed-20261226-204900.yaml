@@ -1,0 +1,5 @@
+kind: Fixed
+body: Keep approval carry metadata compact for root typed blocks and trailing readings. Schema changes refresh their attributes, reading admission, and source wording without rendering blocks during refresh or carry comparison.
+time: 2026-12-26T20:49:00Z
+custom:
+    Issue: INFRA-7430

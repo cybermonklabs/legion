@@ -160,11 +160,11 @@ const versionStateInsert = `
 
 // versionStateInsertAfterTotals is versionStateInsert as versionRowsInsert sends it after the
 // totals' insert, whose parameters come first (versionTotalsRow.appendArgs): the document, the
-// version and the renderer version are that insert's $1, $5 and $4, and the row's own parameters
+// version and the renderer version are that insert's $1, $6 and $5, and the row's own parameters
 // follow as versionStateRow.appendArgsAfterTotals orders them.
 const versionStateInsertAfterTotals = `
 		insert into document_version_states (artifact_id, version, renderer_version, state_vector, delete_set, block_ends, spread_blocks, transformed_blocks, render_flags)
-		values ($1, $5, $4, $7, $8, $9, $10, $11, $12)`
+		values ($1, $6, $5, $8, $9, $10, $11, $12, $13)`
 
 // appendArgs appends to args the parameters of versionStateInsert for row, stored with version
 // number of artifactID.
@@ -185,6 +185,7 @@ type latestVersionState struct {
 	number int
 	state  *storedVersionState
 	totals *pmdoc.DocumentTotals
+	schema pmdoc.SchemaContext
 }
 
 // storedVersionState is a document_version_states row.
@@ -201,52 +202,65 @@ type storedVersionState struct {
 // version of this build stored of that very rendering, nil where none did; and, where none did, the
 // document's latest version as a load ahead of it reads it, held false where it has no version.
 type loadTotals struct {
-	own    *pmdoc.DocumentTotals
-	latest latestVersionState
-	held   bool
+	own         *pmdoc.DocumentTotals
+	latest      latestVersionState
+	held        bool
+	indexed     bool
+	mismatched  bool
+	ownMismatch bool
 }
 
 // readLoadTotals reads, in one statement, what a load of artifactID whose rendering is markdown
 // takes its totals from (loadTotals): the totals stored of that rendering, as readStoredTotals
 // reads them, and only where there are none the latest version, its state row and the totals
 // stored of its text, since a load whose rendering's totals are stored reads nothing of a version.
-func readLoadTotals(ctx context.Context, q store.Queryer, artifactID, markdown string) (loadTotals, error) {
+func readLoadTotals(ctx context.Context, q store.Queryer, artifactID, markdown string, schema pmdoc.SchemaContext) (loadTotals, error) {
 	var own, totals []byte
 	var number, renderer *int
 	var flags *int16
 	var state storedVersionState
+	identity := schema.Identity()
+	var indexed, mismatched, ownMismatch bool
 	// own's NOT EXISTS is a one-time filter of the latest version's read, so where the rendering's
 	// totals are stored no version is read and no text is summed.
 	err := q.QueryRow(ctx, `
 		with own as materialized (
 		        select totals from document_version_totals
-		         where artifact_id = $1 and markdown_sha256 = $4 and schema_version = $2 and renderer_version = $3
-		)
-		select own.totals, latest.number, latest.renderer_version, latest.state_vector, latest.delete_set,
-		       latest.block_ends, latest.spread_blocks, latest.transformed_blocks, latest.render_flags, latest.totals
-		  from (select) one
-		  left join own on true
-		  left join lateral (
-		        select v.number, s.renderer_version, s.state_vector, s.delete_set, s.block_ends, s.spread_blocks,
-		               s.transformed_blocks, s.render_flags, t.totals
+		         where artifact_id = $1 and markdown_sha256 = $4 and schema_version = $2 and renderer_version = $3 and schema_context = $5
+		), latest as materialized (
+		        select v.artifact_id, v.number, `+versions.TextSHA256Of("v")+` as markdown_sha256
 		          from artifact_versions v
-		          left join document_version_states s on s.artifact_id = v.artifact_id and s.version = v.number
-		          left join lateral (
-		                select t.totals from document_version_totals t
-		                 where t.artifact_id = v.artifact_id
-		                   and t.markdown_sha256 = `+versions.TextSHA256Of("v")+`
-		                   and t.schema_version = $2 and t.renderer_version = $3
-		          ) t on true
 		         where v.artifact_id = $1 and not exists (select from own)
 		         order by v.number desc
 		         limit 1
-		  ) latest on true`,
-		artifactID, pmdoc.SchemaVersion(), pmdoc.RendererVersion, markdownSum(markdown)).Scan(&own, &number, &renderer,
-		&state.stateVector, &state.deleteSet, &state.ends, &state.spreads, &state.transformed, &flags, &totals)
+		)
+		select own.totals, v.number, s.renderer_version, s.state_vector, s.delete_set,
+		       s.block_ends, s.spread_blocks, s.transformed_blocks, s.render_flags, t.totals,
+		       case when own.totals is null then exists (
+		           select from document_block_versions b where b.artifact_id = $1 and b.version is not null
+		       ) else false end,
+		       case when own.totals is null then exists (
+		           select from document_version_totals other
+		            where other.artifact_id = $1 and other.markdown_sha256 = v.markdown_sha256
+		              and other.renderer_version = $3 and (other.schema_version <> $2 or other.schema_context <> $5)
+		       ) else false end,
+		       case when own.totals is null then exists (
+		           select from document_version_totals other
+		            where other.artifact_id = $1 and other.markdown_sha256 = $4
+		              and other.renderer_version = $3 and (other.schema_version <> $2 or other.schema_context <> $5)
+		       ) else false end
+		  from (select) one
+		  left join own on true
+		  left join latest v on true
+		  left join document_version_states s on s.artifact_id = v.artifact_id and s.version = v.number
+		  left join document_version_totals t on t.artifact_id = v.artifact_id and t.markdown_sha256 = v.markdown_sha256
+		   and t.schema_version = $2 and t.renderer_version = $3 and t.schema_context = $5`,
+		artifactID, schema.Version(), pmdoc.RendererVersion, markdownSum(markdown), identity[:]).Scan(&own, &number, &renderer,
+		&state.stateVector, &state.deleteSet, &state.ends, &state.spreads, &state.transformed, &flags, &totals, &indexed, &mismatched, &ownMismatch)
 	if err != nil {
 		return loadTotals{}, fmt.Errorf("read the stored totals of document %s's rendering and its latest version: %w", artifactID, versions.WrapReadError(err))
 	}
-	var read loadTotals
+	read := loadTotals{indexed: indexed, mismatched: mismatched, ownMismatch: ownMismatch}
 	if own != nil {
 		var decoded pmdoc.DocumentTotals
 		if err := json.Unmarshal(own, &decoded); err != nil {
@@ -269,6 +283,7 @@ func readLoadTotals(ctx context.Context, q store.Queryer, artifactID, markdown s
 			return loadTotals{}, fmt.Errorf("decode the stored totals of document %s's latest version: %w", artifactID, err)
 		}
 		read.latest.totals = &decoded
+		read.latest.schema = schema
 	}
 	return read, nil
 }
@@ -294,7 +309,7 @@ func totalsAheadOf(ctx context.Context, q store.Queryer, artifactID string, doc 
 		return &out, nil
 	}
 	switch {
-	case latest.totals == nil:
+	case latest.totals == nil || !latest.schema.EqualEffective(rendering.schema.Facts().Context):
 		return rendering, nil
 	case latest.state == nil:
 		return declined(wholeCauseNoVersionState)
@@ -321,7 +336,7 @@ func totalsAheadOf(ctx context.Context, q store.Queryer, artifactID string, doc 
 	for at, ordinal := range change.removed {
 		old[ordinal] = string(read[at])
 	}
-	layout, cause := rendering.layout.WithTotalsSince(rendering.markdown, func(index int) (*pmdoc.Node, error) {
+	layout, cause := rendering.currentLayout().WithTotalsSince(rendering.markdown, func(index int) (*pmdoc.Node, error) {
 		if index < 0 || index >= len(tree.Children) {
 			return nil, pmdoc.ErrSchema
 		}
@@ -333,7 +348,9 @@ func totalsAheadOf(ctx context.Context, q store.Queryer, artifactID string, doc 
 	if cause != "" {
 		return declined(cause)
 	}
-	return layoutRenderingWith(rendering.markdown, rendering.offsets, layout), nil
+	next := *rendering
+	next.schema = rendering.schema.WithLayoutForContext(latest.schema, func(*pmdoc.Layout) *pmdoc.Layout { return layout })
+	return &next, nil
 }
 
 // versionChange is the change from a version's state to a document's: the runs from the version's

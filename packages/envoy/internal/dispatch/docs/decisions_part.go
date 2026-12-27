@@ -85,10 +85,15 @@ func withoutDecisionsPartBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool, s
 
 // kept for one release: decisions-step
 func withoutAddedShapedPointers(tree *pmdoc.Node, added map[string][]string, decided map[string]bool) (*pmdoc.Node, bool) {
+	return withoutAddedShapedPointersForSchema(pmdoc.CurrentSchemaContext(), tree, added, decided)
+}
+
+// kept for one release: decisions-step
+func withoutAddedShapedPointersForSchema(schema pmdoc.SchemaContext, tree *pmdoc.Node, added map[string][]string, decided map[string]bool) (*pmdoc.Node, bool) {
 	if len(added) == 0 {
 		return tree, false
 	}
-	return withBlocksOfTypeChanged(tree, pmdoc.TypeWaitsOnPerson, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
+	return withBlocksOfTypeChanged(tree, schema.TypeWaitsOnPerson, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
 		id := node.ID()
 		taken := added[id]
 		if len(taken) == 0 || !decided[id] {
@@ -185,18 +190,23 @@ func decidedAskBlocks(shown versionAsks) map[string]bool {
 
 // kept for one release: decisions-step
 func restoredAskBlocks(approved, version *pmdoc.Node, written map[string]bool, shaped map[string]restoredShape) map[string]bool {
+	return restoredAskBlocksForSchema(pmdoc.CurrentSchemaContext(), approved, version, written, shaped)
+}
+
+// kept for one release: decisions-step
+func restoredAskBlocksForSchema(schema pmdoc.SchemaContext, approved, version *pmdoc.Node, written map[string]bool, shaped map[string]restoredShape) map[string]bool {
 	start, end := decisionsPart(version)
 	if start < 0 {
 		return nil
 	}
-	before, _ := askNodes(approved)
+	before, _ := askNodesForSchema(schema, approved)
 	restored := map[string]bool{}
 	for _, child := range version.Children[start+1 : end] {
 		id := child.ID()
-		if !pmdoc.TypeWaitsOnPerson(child.Type) || !written[id] {
+		if !schema.TypeWaitsOnPerson(child.Type) || !written[id] {
 			continue
 		}
-		if held, approvedHeld := before[id]; approvedHeld && !sameAskBytes(shaped[id].approvedBlock(held), shaped[id].writtenBlock(child)) {
+		if held, approvedHeld := before[id]; approvedHeld && !sameAskBytesForSchema(schema, shaped[id].approvedBlock(held), shaped[id].writtenBlock(child)) {
 			continue
 		}
 		restored[id] = true
@@ -206,23 +216,33 @@ func restoredAskBlocks(approved, version *pmdoc.Node, written map[string]bool, s
 
 // kept for one release: decisions-step
 func sameAskBytes(a, b *pmdoc.Node) bool {
-	first, err := askBytes(a)
+	return sameAskBytesForSchema(pmdoc.CurrentSchemaContext(), a, b)
+}
+
+// kept for one release: decisions-step
+func sameAskBytesForSchema(schema pmdoc.SchemaContext, a, b *pmdoc.Node) bool {
+	first, err := askBytesForSchema(schema, a)
 	if err != nil {
 		return false
 	}
-	second, err := askBytes(b)
+	second, err := askBytesForSchema(schema, b)
 	return err == nil && first == second
 }
 
 // kept for one release: decisions-step
 func askBytes(node *pmdoc.Node) (string, error) {
+	return askBytesForSchema(pmdoc.CurrentSchemaContext(), node)
+}
+
+// kept for one release: decisions-step
+func askBytesForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node) (string, error) {
 	attrs := node.Attrs
 	attrs.Block = maps.Clone(node.Attrs.Block)
-	for _, name := range pmdoc.ServerAttributes(node.Type) {
+	for _, name := range schema.ServerAttributes(node.Type) {
 		delete(attrs.Block, name)
 	}
-	content, _ := pmdoc.TypedContent(node)
-	return blockMarkdown(&pmdoc.Node{Type: node.Type, Attrs: attrs, Children: content})
+	content, _ := schema.TypedContent(node)
+	return schema.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: node.Type, Attrs: attrs, Children: content}}})
 }
 
 // kept for one release: decisions-step

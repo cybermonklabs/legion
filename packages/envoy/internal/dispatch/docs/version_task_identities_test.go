@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -235,5 +236,118 @@ func indexTaskVersion(t *testing.T, database *store.Store, artifactID string, nu
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the index of version %d: %v", number, err)
+	}
+}
+
+//nolint:paralleltest // pmdoc.ScanWork counts the whole process.
+func TestAnOrdinaryEditDoesNotReparseStoredTaskIdentities(t *testing.T) {
+	testOrdinaryTaskIdentityScan(t, strings.Repeat("An untouched paragraph keeps all of its ordinary words in place.\n\n", 64))
+}
+
+//nolint:paralleltest // pmdoc.ScanWork counts the whole process.
+func TestStoredTaskIDsLargePlanAndLiteralFixtures(t *testing.T) {
+	testOrdinaryTaskIdentityScan(t, strings.ReplaceAll(proseFixture100KiB(t), "\t", "    "))
+}
+
+func testOrdinaryTaskIdentityScan(t *testing.T, padding string) {
+	t.Helper()
+	const before = "The editable paragraph is before."
+	const after = "The editable paragraph is after."
+	for _, row := range []struct {
+		name     string
+		content  string
+		spelling bool
+		tasks    int
+	}{
+		{name: "no spelling control", content: "The plan_item spelling is ordinary prose.\n"},
+		{name: "plan", content: ":::plan_task{#kept steps=\"tester\"}\nKeep reviewing.\n:::\n", spelling: true, tasks: 1},
+		{name: "non-plan spelling", content: "The plan_task spelling is ordinary prose.\n", spelling: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			service, artifactID := editCostCreatedRoom(t, "# Document\n\n"+row.content+"\n"+padding+before+"\n\nTail paragraph remains.\n")
+			if err := service.warmLiveDocument(t.Context(), artifactID); err != nil {
+				t.Fatalf("load the document's room: %v", err)
+			}
+			requireIndexedEditSeed(t, service, artifactID)
+			read := func(number int) string {
+				t.Helper()
+				var markdown string
+				if err := service.store.Pool.QueryRow(t.Context(), `
+					select `+versions.TextOf("v")+` from artifact_versions v
+					where v.artifact_id = $1 and v.number = $2
+				`, artifactID, number).Scan(&markdown); err != nil {
+					t.Fatalf("read version %d's exact stored text: %v", number, err)
+				}
+				return markdown
+			}
+			checkStarts := func(number int, markdown string) {
+				t.Helper()
+				scanned := pmdoc.ScanWork()
+				blocks, err := pmdoc.VersionSource(markdown)
+				scanned = pmdoc.ScanWork() - scanned
+				if err != nil {
+					t.Fatalf("parse version %d's exact stored text: %v", number, err)
+				}
+				if scanned < uint64(len(markdown)) {
+					t.Fatalf("the stored-parser control scanned %d bytes of %d tab-free bytes, so it cannot detect a whole stored parse", scanned, len(markdown))
+				}
+				want := make(map[string]int)
+				for _, block := range blocks {
+					if block.Type == "plan_task" && block.SavedID != "" {
+						want[block.SavedID] = 1
+					}
+				}
+				if len(want) != row.tasks {
+					t.Fatalf("version %d's stored parser found %d tasks, want %d", number, len(want), row.tasks)
+				}
+				starts, legacy, err := versions.ReadTaskRunStarts(t.Context(), service.store.Pool, artifactID, number)
+				if err != nil || legacy || starts == nil || !maps.Equal(starts, want) {
+					t.Fatalf("version %d stored task run starts %v (legacy=%t, error=%v), want the stored parser's tasks %v continuing from version 1", number, starts, legacy, err, want)
+				}
+			}
+			number := latestVersionNumber(t, service, artifactID)
+			if number != 1 {
+				t.Fatalf("creation stored version %d, want version 1", number)
+			}
+			stored := read(number)
+			if strings.ContainsAny(stored, "\t\r\x00") || strings.HasPrefix(stored, "---") {
+				t.Fatal("the scan fixture must have no tabs, carriage returns, NULs or front matter")
+			}
+			if strings.Contains(stored, "plan_task") != row.spelling {
+				t.Fatalf("the stored fixture's plan_task spelling does not match spelling=%t", row.spelling)
+			}
+			if strings.Count(stored, before) != 1 {
+				t.Fatalf("the stored fixture must contain the editable paragraph once")
+			}
+			checkStarts(number, stored)
+			edited := editWorkBlockHolding(t, service, artifactID, before)
+
+			scanned := pmdoc.ScanWork()
+			outcome, err := editCostApply(service, artifactID, []model.EditOp{{Op: "replace", Find: before, With: after}}, nil)
+			scanned = pmdoc.ScanWork() - scanned
+			if err != nil || !outcome.Changed {
+				t.Fatalf("the ordinary edit answered changed=%t, error=%v", outcome.Changed, err)
+			}
+			work, held := readBlockWork(t, service)
+			if !held {
+				t.Fatal("the service has no block-work recorder")
+			}
+			editWorkOnlyBlocks(t, "the ordinary edit reads", work.Read, edited)
+			if len(work.Whole) != 0 || len(work.Loaded) != 0 {
+				t.Errorf("the ordinary warm edit recorded whole work %+v and loads %+v, want neither", work.Whole, work.Loaded)
+			}
+			if latest := latestVersionNumber(t, service, artifactID); latest != number+1 {
+				t.Fatalf("the ordinary edit stored version %d, want %d", latest, number+1)
+			}
+			written := read(number + 1)
+			if want := strings.Replace(stored, before, after, 1); written != want {
+				t.Fatal("the ordinary edit did not store exactly its paragraph replacement")
+			}
+			checkStarts(number+1, written)
+			if scanned >= uint64(len(written)) {
+				t.Errorf("the ordinary edit scanned %d bytes for a %d-byte document; want less than one whole stored parse", scanned, len(written))
+			}
+			t.Logf("ordinary edit scanned %d bytes beside %d stored bytes", scanned, len(written))
+		})
 	}
 }

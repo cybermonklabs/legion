@@ -69,6 +69,7 @@ type blockRecords struct {
 type layoutRecords struct {
 	mu       sync.Mutex
 	measured atomic.Pointer[blockRecords]
+	witness  atomic.Pointer[layoutSchemaWitness]
 }
 
 // noBlockRecords is what a read of a layout whose records are not measured takes them as: no
@@ -170,7 +171,11 @@ func (l *Layout) MeasureBlocks(markdown string, read func(index int) (*Node, err
 	}
 	records := l.measureRecords(written, markdown)
 	records.carryUnits = units
+	if witness := l.records.witness.Load(); witness != nil {
+		records = witness.apply(records)
+	}
 	l.records.measured.Store(records)
+	l.records.witness.Store(nil)
 	return nil
 }
 
@@ -203,6 +208,7 @@ func (l *Layout) readsItsBytes(index int, written, source *Node, own string, cha
 // here.
 func (l *Layout) writesItsBytes(index int, written, source *Node, own string, charge int, carry bool) (*renderer, bool) {
 	r := &renderer{
+		manifest:        l.schemaContext().manifest,
 		footnoteLabels:  l.footnotes.set,
 		breakLineHTML:   htmlOnBreakLines(source, written),
 		otherListMarker: l.flags[index]&blockOtherListMarker != 0,
@@ -380,7 +386,7 @@ func (l *Layout) measureRecords(written []*Node, markdown string) *blockRecords 
 	carry := blockCarry{}
 	for index, block := range written {
 		var stored blockStored
-		stored, carry = records.appendMeasured(index, block, markdown[l.start(index):l.ends[index]], keys, carry)
+		stored, carry = l.schemaContext().manifest.appendMeasured(records, index, block, markdown[l.start(index):l.ends[index]], keys, carry)
 		records.appendStored(index, stored)
 	}
 	return records
@@ -397,11 +403,15 @@ func (l *Layout) measureRecords(written []*Node, markdown string) *blockRecords 
 // but for its carry unit, which each reads off the one writing of the block it makes
 // (readsItsBytes, splicer.measure).
 func (records *blockRecords) appendMeasured(index int, block *Node, own string, keys FootnoteLabelKeys, carry blockCarry) (blockStored, blockCarry) {
-	record, stored := measureBlock(block, own, index == 0, keys)
+	return active.Load().appendMeasured(records, index, block, own, keys, carry)
+}
+
+func (m *compiledManifest) appendMeasured(records *blockRecords, index int, block *Node, own string, keys FootnoteLabelKeys, carry blockCarry) (blockStored, blockCarry) {
+	record, stored := m.measureBlock(block, own, index == 0, keys)
 	records.blocks = append(records.blocks, record)
-	records.since = append(records.since, int32(DocumentSince(block)))
-	records.recordUncreatable(index, block)
-	records.recordApproval(index, block)
+	records.since = append(records.since, int32(m.documentSince(block)))
+	m.recordUncreatable(records, index, block)
+	m.recordApproval(records, index, block)
 	return stored, records.recordCarry(index, carry, own)
 }
 
@@ -421,9 +431,13 @@ func (l *Layout) holdsFlaggedBlock() bool {
 // counts of them. first says the block opens the document, where front matter is recognised,
 // and labels are the keys of the document's footnote labels.
 func measureBlock(block *Node, markdown string, first bool, labels FootnoteLabelKeys) (blockRecord, blockStored) {
+	return active.Load().measureBlock(block, markdown, first, labels)
+}
+
+func (m *compiledManifest) measureBlock(block *Node, markdown string, first bool, labels FootnoteLabelKeys) (blockRecord, blockStored) {
 	progress := CountTasks(block)
-	spanless, written := blockPaddingCounts(block)
-	return measured(blockRecord{
+	spanless, written := m.blockPaddingCounts(block)
+	return m.measured(blockRecord{
 		spanless: saturatedCount(spanless), written: saturatedCount(written),
 		tasks: int32(progress.Total), checked: int32(progress.Done),
 	}, block, markdown, first, labels)
@@ -443,7 +457,11 @@ func saturatedCount(count int) int32 {
 // says, counts of them: the counts a block's place in its document gives it, which the rest of
 // the record does not depend on.
 func measured(record blockRecord, block *Node, markdown string, first bool, labels FootnoteLabelKeys) (blockRecord, blockStored) {
-	nodes, measure := readRenderingBlock(markdown, first, blockStandIns(markdown, labels))
+	return active.Load().measured(record, block, markdown, first, labels)
+}
+
+func (m *compiledManifest) measured(record blockRecord, block *Node, markdown string, first bool, labels FootnoteLabelKeys) (blockRecord, blockStored) {
+	nodes, measure := m.readRenderingBlock(markdown, first, blockStandIns(markdown, labels))
 	record.weight, record.nodes, record.padding = saturatedCount(measure.weight), saturatedCount(measure.nodes), saturatedCount(measure.padding)
 	record.flags &^= blockReadsBack | blockPaddingRefused | blockCounted | blockReadsOneNode | blockReadsAsWritten
 	if measure.read == nil {
@@ -455,7 +473,7 @@ func measured(record blockRecord, block *Node, markdown string, first bool, labe
 		record.flags |= blockCounted
 	}
 	if measure.read == nil {
-		stored := recordStored(block, nodes, &record)
+		stored := m.recordStored(block, nodes, &record)
 		return record, stored
 	}
 	return record, blockStored{}
@@ -465,7 +483,11 @@ func measured(record blockRecord, block *Node, markdown string, first bool, labe
 // any: almost every document holds none, and a build whose manifest stages nothing reads no block
 // at all.
 func (records *blockRecords) recordUncreatable(index int, block *Node) {
-	manifest := active.Load()
+	active.Load().recordUncreatable(records, index, block)
+}
+
+func (m *compiledManifest) recordUncreatable(records *blockRecords, index int, block *Node) {
+	manifest := m
 	if len(manifest.uncreatable) == 0 {
 		return
 	}

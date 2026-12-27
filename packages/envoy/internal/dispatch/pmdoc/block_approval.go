@@ -85,7 +85,11 @@ func withoutCheckMarks(view CheckView, marks CheckMarks) {
 // mark. It walks the block once, as recordUncreatable walks it, and records nothing for a block
 // holding neither, which is almost every block of almost every document.
 func (records *blockRecords) recordApproval(index int, block *Node) {
-	ask, declared := typedBlock(askBlockType)
+	active.Load().recordApproval(records, index, block)
+}
+
+func (m *compiledManifest) recordApproval(records *blockRecords, index int, block *Node) {
+	ask, declared := m.typedBlock(askBlockType)
 	var held uint32
 	var ids []string
 	Walk(block, func(node *Node) bool {
@@ -143,7 +147,7 @@ func (l *Layout) AskAttributeBlocks(names []string) (blocks []int, ok bool) {
 	if records == nil {
 		return nil, false
 	}
-	wanted, ok := askAttributeMask(names)
+	wanted, ok := l.schemaContext().manifest.askAttributeMask(names)
 	if !ok {
 		return nil, false
 	}
@@ -159,7 +163,11 @@ func (l *Layout) AskAttributeBlocks(names []string) (blocks []int, ok bool) {
 // and false where it declares more of them than a record holds (askAttributeBits). A manifest
 // declaring no ask block declares no such attribute, so the mask is empty and no block holds one.
 func askAttributeMask(names []string) (uint32, bool) {
-	ask, declared := typedBlock(askBlockType)
+	return active.Load().askAttributeMask(names)
+}
+
+func (m *compiledManifest) askAttributeMask(names []string) (uint32, bool) {
+	ask, declared := m.typedBlock(askBlockType)
 	if declared && len(ask.Attributes) > askAttributeBits {
 		return 0, false
 	}

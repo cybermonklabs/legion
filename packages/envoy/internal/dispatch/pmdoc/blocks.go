@@ -147,21 +147,22 @@ func (d ValidDocument) deleteBlock(method, blockID string, held map[string]struc
 		return nil, missingBlock(d.doc, blockID)
 	}
 	out, _ := pathCopy(d.doc, path[:len(path)-1])
-	kept, standsInside := keptBlocks(nodeAtPath(out, path), held)
+	m := d.SchemaContext().manifest
+	kept, standsInside := m.keptBlocks(nodeAtPath(out, path), held)
 	if len(kept) == 0 {
 		removeAtPath(out, path)
 	} else {
 		parent, index := nodeAtPath(out, path[:len(path)-1]), path[len(path)-1]
 		children := slices.Concat(parent.Children[:index], kept, parent.Children[index+1:])
-		if rule, broken := IntroducedContentBreak(parent, func() []*Node { return children }); broken != "" {
-			return nil, &KeptBlocksDoNotFitError{StandsInside: standsInside, err: keptBreak(parent, index, kept, rule, broken)}
+		if rule, broken := m.introducedContentBreak(parent, func() []*Node { return children }); broken != "" {
+			return nil, &KeptBlocksDoNotFitError{StandsInside: standsInside, err: m.keptBreak(parent, index, kept, rule, broken)}
 		}
 		parent.Children = children
 	}
 	if len(out.Children) == 0 {
 		out.Children = []*Node{{Type: "paragraph"}}
 	}
-	if err := validateRemoval(d.doc, out, path, len(kept)); err != nil {
+	if err := m.validateRemoval(d.doc, out, path, len(kept)); err != nil {
 		if len(kept) > 0 {
 			return nil, &KeptBlocksDoNotFitError{StandsInside: standsInside, err: err}
 		}
@@ -170,12 +171,12 @@ func (d ValidDocument) deleteBlock(method, blockID string, held map[string]struc
 	return out, nil
 }
 
-func keptBreak(parent *Node, index int, kept []*Node, rule BlockContentRule, broken string) error {
-	misfit := BreakOf(parent, rule, broken, parent.Children[:index], kept, parent.Children[index+1:])
+func (m *compiledManifest) keptBreak(parent *Node, index int, kept []*Node, rule BlockContentRule, broken string) error {
+	misfit := m.breakOf(parent, rule, broken, parent.Children[:index], kept, parent.Children[index+1:])
 	return fmt.Errorf("%w: they would stand in the %s %q, %s", ErrSchema, BlockNoun(misfit.HolderType), misfit.HolderID, misfit.Clause())
 }
 
-func keptBlocks(node *Node, held map[string]struct{}) (kept []*Node, standsInside bool) {
+func (m *compiledManifest) keptBlocks(node *Node, held map[string]struct{}) (kept []*Node, standsInside bool) {
 	if held == nil {
 		return nil, false
 	}
@@ -186,11 +187,11 @@ func keptBlocks(node *Node, held map[string]struct{}) (kept []*Node, standsInsid
 		if id, ok := storedBlockID(child); ok {
 			if _, own := held[id]; !own {
 				kept = append(kept, child)
-				standsInside = standsInside || AdmitsAfterContent(node.Type, child.Type)
+				standsInside = standsInside || m.admitted[node.Type][child.Type]
 				continue
 			}
 		}
-		inner, inside := keptBlocks(child, held)
+		inner, inside := m.keptBlocks(child, held)
 		kept = append(kept, inner...)
 		standsInside = standsInside || inside
 	}
@@ -497,7 +498,7 @@ func (d ValidDocument) DeleteTableRow(blockID string, index int) (*Node, error) 
 		children = append(children, outTable.Children[index+1:]...)
 	}
 	outTable.Children = children
-	if err := validateChanged(out, path[0]); err != nil {
+	if err := d.SchemaContext().manifest.validateChanged(out, path[0]); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -537,7 +538,7 @@ func (d ValidDocument) DeleteTableColumn(blockID string, index int) (*Node, erro
 		cut.Children = append(cut.Children[:index:index], cut.Children[index+1:]...)
 		outTable.Children[at] = cut
 	}
-	if err := validateChanged(out, path[0]); err != nil {
+	if err := d.SchemaContext().manifest.validateChanged(out, path[0]); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -605,7 +606,7 @@ func (d ValidDocument) DeleteTextblock(r Range) (*Node, bool, error) {
 	if len(out.Children) == 0 {
 		out.Children = []*Node{{Type: "paragraph"}}
 	}
-	if err := validateRemoval(doc, out, removePath, 0); err != nil {
+	if err := d.SchemaContext().manifest.validateRemoval(doc, out, removePath, 0); err != nil {
 		return nil, false, err
 	}
 	return out, true, nil
@@ -665,6 +666,7 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 		return nil, wantsDocument("MoveBlock")
 	}
 	doc := d.doc
+	m := d.SchemaContext().manifest
 	if err := standInWithin(doc, target); err != nil {
 		return nil, err
 	}
@@ -675,11 +677,11 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	if target.From < target.To && target.From >= moved.From && target.To <= moved.To {
 		return nil, fmt.Errorf("%w: block %q", ErrMoveInsideItself, blockID)
 	}
-	if out, relocated, err := moveListItem(doc, path, blockID, target, after); err != nil || relocated {
+	if out, relocated, err := m.moveListItem(doc, path, blockID, target, after); err != nil || relocated {
 		return out, err
 	}
 	if node := nodeAtPath(doc, path); !isBlockNodeType(node.Type) {
-		if parent := nodeAtPath(doc, path[:len(path)-1]); AdmitsAfterContent(parent.Type, node.Type) {
+		if parent := nodeAtPath(doc, path[:len(path)-1]); m.admitted[parent.Type][node.Type] {
 			noun := BlockNoun(parent.Type)
 			return nil, fmt.Errorf("%w: %s %q moves only with the %s %q holding it; move that %s", ErrSchema, node.Type, blockID, noun, parent.ID(), noun)
 		}
@@ -727,24 +729,24 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 		index++
 	}
 	children := slices.Concat(holder.Children[:index], []*Node{block}, holder.Children[index:])
-	if rule, broken := IntroducedContentBreak(boundary.Holder, func() []*Node { return children }); broken != "" {
+	if rule, broken := m.introducedContentBreak(boundary.Holder, func() []*Node { return children }); broken != "" {
 		return nil, &MoveDoesNotFitError{
-			RuleBreak:  BreakOf(holder, rule, broken, holder.Children[:index], []*Node{block}, holder.Children[index:]),
-			OuterBlock: OuterOf(boundary),
+			RuleBreak:  m.breakOf(holder, rule, broken, holder.Children[:index], []*Node{block}, holder.Children[index:]),
+			OuterBlock: m.outerOf(boundary),
 		}
 	}
 	holder.Children = children
-	if err := validateMovedItem(out, source, top); err != nil {
+	if err := m.validateMovedItem(out, source, top); err != nil {
 		return nil, err
 	}
 	var landed *Node
 	if holder.Type == "list_item" {
 		landed = top
 	}
-	return agreeAtTops(doc, out, landed, left), nil
+	return m.agreeAtTops(doc, out, landed, left), nil
 }
 
-func agreeAtTops(doc, out *Node, tops ...*Node) *Node {
+func (m *compiledManifest) agreeAtTops(doc, out *Node, tops ...*Node) *Node {
 	first, last := len(out.Children), -1
 	for _, top := range tops {
 		if top == nil {
@@ -757,7 +759,7 @@ func agreeAtTops(doc, out *Node, tops ...*Node) *Node {
 	if first > last {
 		return out
 	}
-	return AgreeWithReadBack(doc, out, first, last, false)
+	return m.agreeWithReadBack(doc, out, first, last, false)
 }
 
 type MoveDoesNotFitError struct {
@@ -773,12 +775,12 @@ func (e *MoveDoesNotFitError) Unwrap() error { return ErrSchema }
 
 var ErrHoldsNoBlocks = errors.New("holds no blocks")
 
-func typeHoldsBlocks(typeName string) bool {
+func (m *compiledManifest) typeHoldsBlocks(typeName string) bool {
 	switch typeName {
 	case "blockquote", "list_item", "footnote_definition":
 		return true
 	}
-	_, typed := typedBlock(typeName)
+	_, typed := m.typedBlock(typeName)
 	return typed
 }
 
@@ -791,7 +793,8 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
 		return nil, nil, missingBlock(d.doc, blockID)
 	}
 	holder := nodeAtPath(d.doc, path)
-	if !typeHoldsBlocks(holder.Type) {
+	m := d.SchemaContext().manifest
+	if !m.typeHoldsBlocks(holder.Type) {
 		return nil, nil, fmt.Errorf("block %q is %s, which %w", blockID, blockName(holder.Type), ErrHoldsNoBlocks)
 	}
 	fragment, err = parse(holder.Type)
@@ -801,25 +804,25 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
 	if fragment == nil || fragment.Type != "doc" {
 		return nil, nil, fmt.Errorf("%w: invalid insert into block %q", ErrSchema, blockID)
 	}
-	if err := refuseUncreatableInLayout(fragment.Children, func() *Node { return d.doc }, d.layout); err != nil {
+	if err := m.refuseUncreatableIn(fragment.Children, func() *Node { return d.doc }, nil, d.layout); err != nil {
 		return nil, nil, err
 	}
 	out, block := pathCopy(d.doc, path)
 	for _, child := range fragment.Children {
 		block.Children = append(block.Children, cloneNode(child))
 	}
-	if err := validateNode(block, len(path)); err != nil {
+	if err := m.validateNode(block, len(path)); err != nil {
 		return nil, nil, err
 	}
-	if typ, typed := typedBlock(block.Type); typed && keepsAnyOrder(block.Type) {
-		if err := typedContentError(block, typ); err != nil {
+	if typ, typed := m.typedBlock(block.Type); typed && m.keepsAnyOrder(block.Type) {
+		if err := m.typedContentError(block, typ); err != nil {
 			return nil, nil, err
 		}
 	}
 	return out, fragment, nil
 }
 
-func moveListItem(doc *Node, path []int, blockID string, target Range, after bool) (*Node, bool, error) {
+func (m *compiledManifest) moveListItem(doc *Node, path []int, blockID string, target Range, after bool) (*Node, bool, error) {
 	if target.From == target.To {
 		return nil, false, nil
 	}
@@ -862,25 +865,25 @@ func moveListItem(doc *Node, path []int, blockID string, target Range, after boo
 	children = append(children, list.Children[index:]...)
 	list.Children = children
 	shareUnchanged(doc, out, blockIndexOf(out, source), blockIndexOf(out, into))
-	if err := validateMovedItem(out, source, into); err != nil {
+	if err := m.validateMovedItem(out, source, into); err != nil {
 		return nil, true, err
 	}
-	return agreeAtTops(doc, out, landed, left), true, nil
+	return m.agreeAtTops(doc, out, landed, left), true, nil
 }
 
-func validateMovedItem(out, source, into *Node) error {
+func (m *compiledManifest) validateMovedItem(out, source, into *Node) error {
 	from, to := blockIndexOf(out, source), blockIndexOf(out, into)
 	switch {
 	case from < 0 && to < 0:
-		return validateChanged(out)
+		return m.validateChanged(out)
 	case from < 0 || from == to:
-		return validateChanged(out, to)
+		return m.validateChanged(out, to)
 	case to < 0:
-		return validateChanged(out, from)
+		return m.validateChanged(out, from)
 	case from < to:
-		return validateChanged(out, from, to)
+		return m.validateChanged(out, from, to)
 	}
-	return validateChanged(out, to, from)
+	return m.validateChanged(out, to, from)
 }
 
 func listItemOfOnlyChild(doc *Node, path []int) ([]int, bool) {

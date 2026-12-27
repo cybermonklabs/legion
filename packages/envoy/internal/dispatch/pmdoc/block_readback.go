@@ -12,23 +12,31 @@ import "slices"
 // render alone. A block holding no table whose rows a read-back pads (tablePads) pads nothing in
 // either, so it is neither rendered nor parsed for them.
 func blockPaddingCounts(block *Node) (spanless, written int) {
+	return active.Load().blockPaddingCounts(block)
+}
+
+func (m *compiledManifest) blockPaddingCounts(block *Node) (spanless, written int) {
 	if !tablePads(block) {
 		return 0, 0
 	}
 	doc := &Node{Type: "doc", Children: []*Node{block}}
-	return renderedPadding(doc, 0), renderedPadding(doc, maxSpanCells)
+	return m.renderedPadding(doc, 0), m.renderedPadding(doc, maxSpanCells)
 }
 
 // renderedPadding is the cells the parser pads reading doc's rendering, written with spanCells
 // for its tables' spans, counted on a read-back's budget (readBackBudget) whether or not that
 // parse refuses, or -1 where doc does not render.
 func renderedPadding(doc *Node, spanCells int) int {
-	r, err := renderBlockAlone(doc, spanCells)
+	return active.Load().renderedPadding(doc, spanCells)
+}
+
+func (m *compiledManifest) renderedPadding(doc *Node, spanCells int) int {
+	r, err := m.renderTree(doc, spanCells, true, false)
 	if err != nil {
 		return -1
 	}
 	budget := readBackBudget()
-	_, _ = parseUnstamped(r.b.String(), budget)
+	_, _ = m.parseMarkdown(blockReader, r.b.String(), fromStart, dropLeadingMark, true, "", budget, nil)
 	return budget.cells
 }
 
@@ -138,20 +146,20 @@ type blockReadBack struct {
 // document's read-back reads it there: its own rendering, written with spanCells for its tables'
 // spans, parsed with the document's labels as stand-in definitions and at the block's position
 // (readRenderingBlock), compared with the block as it was written.
-func readBackBlock(block *Node, index, spanCells int, labels FootnoteLabelKeys) blockReadBack {
+func (m *compiledManifest) readBackBlock(block *Node, index, spanCells int, labels FootnoteLabelKeys) blockReadBack {
 	doc := &Node{Type: "doc", Children: []*Node{block}}
-	r, err := renderBlockAlone(doc, spanCells)
+	r, err := m.renderTree(doc, spanCells, true, false)
 	if err != nil {
 		return blockReadBack{read: err}
 	}
 	rendered := r.b.String()
-	nodes, measure := readRenderingBlock(rendered, index == 0, blockStandIns(rendered, labels))
+	nodes, measure := m.readRenderingBlock(rendered, index == 0, blockStandIns(rendered, labels))
 	if measure.read != nil {
 		return blockReadBack{read: measure.read, padding: measure.padding}
 	}
 	back := &Node{Type: "doc", Children: nodes}
 	return blockReadBack{
-		asWritten: readDifference(asWritten(doc), back, skip{}) == "",
+		asWritten: m.readDifference(asWritten(doc), back, skip{}) == "",
 		padding:   measure.padding,
 		nodes:     nodes,
 	}
@@ -176,7 +184,7 @@ func (l *Layout) RefuseMisreadWrite(before, after *Node, runs []BlockRun) error 
 	if l.WriteReadsBackFromBlocks(before, after, runs) {
 		return nil
 	}
-	return RefuseMisreadWrite(before, after)
+	return l.schemaContext().RefuseMisreadWrite(before, after)
 }
 
 // WriteReadsBackFromBlocks reports whether the blocks say the write reads back as written, which
@@ -239,7 +247,7 @@ func (l *Layout) WriteReadsBackFromBlocks(before, after *Node, runs []BlockRun) 
 		if index < 0 || index >= len(after.Children) {
 			return false
 		}
-		read := readBackBlock(after.Children[index], index, 0, labels)
+		read := l.schemaContext().manifest.readBackBlock(after.Children[index], index, 0, labels)
 		if read.read != nil || !read.asWritten {
 			return false
 		}
@@ -263,7 +271,7 @@ func (l *Layout) ReadsBack(before, after *Node, runs []BlockRun) bool {
 	if decided {
 		return ok
 	}
-	_, err := ReadBack(after)
+	_, err := l.schemaContext().ReadBack(after)
 	return err == nil
 }
 
@@ -324,7 +332,7 @@ func (l *Layout) touchedReadBack(after *Node, touched []int, padding int) (reads
 		if index < 0 || index >= len(after.Children) {
 			return false, false
 		}
-		read := readBackBlock(after.Children[index], index, maxSpanCells, labels)
+		read := l.schemaContext().manifest.readBackBlock(after.Children[index], index, maxSpanCells, labels)
 		if read.read != nil {
 			return false, true
 		}
@@ -341,7 +349,7 @@ func (l *Layout) AgreeWithReadBack(before, doc *Node, first, last int, halves bo
 	if out, decided := l.AgreeWithReadBackFromBlocks(before, doc, first, last, halves); decided {
 		return out
 	}
-	return AgreeWithReadBack(before, doc, first, last, halves)
+	return l.schemaContext().AgreeWithReadBack(before, doc, first, last, halves)
 }
 
 // AgreeWithReadBackFromBlocks is Layout.AgreeWithReadBack where the blocks decide it, and whether
@@ -376,12 +384,12 @@ func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *Node, first, last int,
 	}
 	if halves {
 		kept := make([]*Node, 0, len(out.Children))
-		written := writtenChildren(out)
+		written := l.schemaContext().manifest.writtenChildren(out)
 		dropped := 0
 		for index, child := range out.Children {
 			changed := index >= first && index <= last && !child.Unfilled()
 			if changed {
-				dropUnwrittenHalves(child)
+				l.schemaContext().manifest.dropUnwrittenHalves(child)
 			}
 			if changed && !slices.Contains(written, child) && child.ID() == "" {
 				dropped++
@@ -411,7 +419,7 @@ func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *Node, first, last int,
 	for index := first; index <= last; index++ {
 		window := &Node{Type: "doc", Children: []*Node{out.Children[index]}}
 		back := &Node{Type: "doc", Children: backs[index-first]}
-		spreadDifferences(window, back, 0, 0, func(node, read *Node) {
+		l.schemaContext().manifest.spreadDifferences(window, back, 0, 0, func(node, read *Node) {
 			id := node.ID()
 			if previous, found := held[id]; found && previous.Equal(node) && (!known || stale[id]) {
 				return
@@ -450,7 +458,7 @@ func (l *Layout) readBackWindow(doc *Node, first, last, beforeLast int) ([][]*No
 	}
 	backs := make([][]*Node, 0, last-first+1)
 	for index := first; index <= last; index++ {
-		read := readBackBlock(doc.Children[index], index, maxSpanCells, labels)
+		read := l.schemaContext().manifest.readBackBlock(doc.Children[index], index, maxSpanCells, labels)
 		if read.read != nil {
 			return nil, false
 		}
@@ -470,7 +478,7 @@ func (l *Layout) readBackWindow(doc *Node, first, last, beforeLast int) ([][]*No
 // ReadBack of the whole document answers it.
 func (l *Layout) StaleSpreads(before *Node) (map[string]bool, bool) {
 	if l == nil || !l.measuredBlocks || !l.BlocksMeasured() {
-		return staleSpreads(before)
+		return l.schemaContext().manifest.staleSpreads(before)
 	}
 	return l.staleSpreadsIn(before, 0, len(before.Children)-1)
 }
@@ -489,7 +497,7 @@ func (l *Layout) staleSpreadsIn(before *Node, first, last int) (map[string]bool,
 	for index := first; index <= last; index++ {
 		window := &Node{Type: "doc", Children: []*Node{before.Children[index]}}
 		back := &Node{Type: "doc", Children: backs[index-first]}
-		spreadDifferences(window, back, 0, 0, func(node, _ *Node) {
+		l.schemaContext().manifest.spreadDifferences(window, back, 0, 0, func(node, _ *Node) {
 			stale[node.ID()] = true
 		})
 	}

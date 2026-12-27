@@ -19,6 +19,15 @@ func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 		return 0, parts
 	}
 	parts["carry inputs"], parts["ask wording digests"] = 0, 0
+	parts["stored task identities"] = l.StoredTaskIDs().AddedBytesForTest()
+	parts["schema admission witness"] = 0
+	parts["schema witness slot"] = 0
+	if l.records != nil {
+		parts["schema witness slot"] = int(unsafe.Sizeof(l.records.witness))
+		if witness := l.records.witness.Load(); witness != nil {
+			parts["schema admission witness"] = schemaWitnessBytesForTest(witness)
+		}
+	}
 	var units []blockCarryUnit
 	// The entries of the census and of the measured records are counted by length: their spare
 	// capacity is how each was built (a render appends one unit at a time, a splice sizes it for
@@ -51,10 +60,16 @@ func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 		}
 		if vary := unit.vary; vary != nil {
 			parts["carry inputs"] += int(unsafe.Sizeof(*vary))
-			if vary.whole != nil {
-				parts["carry inputs"] += int(unsafe.Sizeof(*vary.whole))
-				for _, variant := range vary.whole {
+			if whole := vary.whole; whole != nil {
+				parts["carry inputs"] += int(unsafe.Sizeof(*whole)) + sliceBytesForTest(whole.readings)
+				for _, variant := range whole.writings {
 					parts["carry inputs"] += len(variant.text) + carryEscapesBytesForTest(variant.escapes)
+				}
+				for _, variant := range []*carryZero{whole.zero, whole.template} {
+					if variant != nil {
+						parts["carry inputs"] += int(unsafe.Sizeof(*variant)) + len(variant.writing.text) +
+							carryEscapesBytesForTest(variant.writing.escapes)
+					}
 				}
 			}
 		}
@@ -211,4 +226,42 @@ func carryRecordBytesForTest(r *carryRecord) int {
 		}
 	}
 	return total
+}
+
+func schemaWitnessBytesForTest(witness *layoutSchemaWitness) int {
+	records := witness.records
+	bytes := int(unsafe.Sizeof(*witness)) + int(unsafe.Sizeof(*records)) +
+		int(unsafe.Sizeof(layoutRecords{})) +
+		sliceBytesForTest(records.blocks) + sliceBytesForTest(records.since) +
+		sliceBytesForTest(records.stored) + sliceBytesForTest(records.uncreatable) +
+		sliceBytesForTest(records.askAttributes) + sliceBytesForTest(records.checkMarks)
+	for _, block := range records.blocks {
+		bytes += len(block.id) + len(block.typ)
+	}
+	for _, stored := range records.stored {
+		bytes += sliceBytesForTest(stored.found) + stringSliceBytesForTest(stored.spreads) +
+			sliceBytesForTest(stored.read) + sliceBytesForTest(stored.writtenSpreads) +
+			sliceBytesForTest(stored.readSpreads)
+		for _, spreads := range stored.readSpreads {
+			bytes += sliceBytesForTest(spreads)
+		}
+		for _, found := range stored.found {
+			bytes += len(found.id) + len(found.differs) + len(found.kind) + len(found.reason)
+		}
+		for _, spread := range stored.writtenSpreads {
+			bytes += len(spread.id)
+		}
+		for _, spreads := range stored.readSpreads {
+			for _, spread := range spreads {
+				bytes += len(spread.id)
+			}
+		}
+	}
+	for _, elements := range records.uncreatable {
+		bytes += sliceBytesForTest(elements.elements)
+	}
+	for _, marks := range records.checkMarks {
+		bytes += stringSliceBytesForTest(marks.ids)
+	}
+	return bytes
 }

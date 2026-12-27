@@ -70,7 +70,7 @@ func (p *typedDirectiveParser) Open(_ ast.Node, reader gmtext.Reader, pc parser.
 	case p.display:
 		read = parseDisplayDirectiveOpen
 	case pc.Get(storedOpeningKey) != nil:
-		read = parseStoredDirectiveOpen
+		read = pc.Get(schemaManifestKey).(*compiledManifest).parseStoredDirectiveOpen
 	}
 	name, attrs, ok := read(opening)
 	if !ok {
@@ -216,7 +216,7 @@ func (p *unsupportedDirectiveParser) Open(_ ast.Node, reader gmtext.Reader, pc p
 	}
 	opening := strings.TrimRight(string(line[offset:]), "\n")
 	if pc.Get(storedOpeningKey) != nil {
-		if _, bare := storedBareOpener(opening); bare {
+		if _, bare := pc.Get(schemaManifestKey).(*compiledManifest).storedBareOpener(opening); bare {
 			return nil, parser.NoChildren
 		}
 	}
@@ -279,20 +279,21 @@ var storedOpeningKey = parser.NewContextKey()
 
 var writtenTextKey = parser.NewContextKey()
 
-func parseStoredDirectiveOpen(line string) (string, BlockValues, bool) {
+func (m *compiledManifest) parseStoredDirectiveOpen(line string) (string, BlockValues, bool) {
 	if name, attrs, ok := ParseTypedDirectiveOpen(line); ok {
 		return name, attrs, true
 	}
-	if name, bare := storedBareOpener(line); bare {
+	if name, bare := m.storedBareOpener(line); bare {
 		return name, BlockValues{}, true
 	}
 	return "", nil, false
 }
 
-func storedBareOpener(line string) (string, bool) {
+func (m *compiledManifest) storedBareOpener(line string) (string, bool) {
 	colons := colonRun(line)
 	name := strings.TrimRight(line[colons:], " \t")
-	return name, colons >= 3 && IsTypedBlock(name)
+	_, typed := m.types[name]
+	return name, colons >= 3 && typed
 }
 
 // parseDirectiveAttributes reads the attributes between a typed block opener's braces, and

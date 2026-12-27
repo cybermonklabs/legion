@@ -125,11 +125,13 @@ func storeTotalsRow(tb testing.TB, pool interface {
 	if err != nil {
 		tb.Fatalf("encode the totals of document %s: %v", artifactID, err)
 	}
+	schema := pmdoc.CurrentSchemaContext()
+	identity := schema.Identity()
 	if _, err := pool.Exec(context.Background(), `
-		insert into document_version_totals (artifact_id, markdown_sha256, schema_version, renderer_version, version, totals)
-		values ($1, $2, $3, $4, (select coalesce(max(number), 0) from artifact_versions where artifact_id = $1), $5)
-		on conflict (artifact_id, markdown_sha256, schema_version, renderer_version) do update set totals = excluded.totals`,
-		artifactID, markdownSum(markdown), pmdoc.SchemaVersion(), pmdoc.RendererVersion, raw); err != nil {
+		insert into document_version_totals (artifact_id, markdown_sha256, schema_version, schema_context, renderer_version, version, totals)
+		values ($1, $2, $3, $4, $5, (select coalesce(max(number), 0) from artifact_versions where artifact_id = $1), $6)
+		on conflict (artifact_id, markdown_sha256, schema_version, schema_context, renderer_version) do update set totals = excluded.totals`,
+		artifactID, markdownSum(markdown), schema.Version(), identity[:], pmdoc.RendererVersion, raw); err != nil {
 		tb.Fatalf("store the totals of document %s: %v", artifactID, err)
 	}
 }
@@ -139,10 +141,12 @@ func storeTotalsRow(tb testing.TB, pool interface {
 func storedTotals(tb testing.TB, service *Service, artifactID, markdown string) (pmdoc.DocumentTotals, bool) {
 	tb.Helper()
 	var raw []byte
+	schema := pmdoc.CurrentSchemaContext()
+	identity := schema.Identity()
 	err := service.store.Pool.QueryRow(context.Background(), `
 		select totals from document_version_totals
-		where artifact_id = $1 and markdown_sha256 = $2 and schema_version = $3 and renderer_version = $4`,
-		artifactID, markdownSum(markdown), pmdoc.SchemaVersion(), pmdoc.RendererVersion).Scan(&raw)
+		where artifact_id = $1 and markdown_sha256 = $2 and schema_version = $3 and schema_context = $4 and renderer_version = $5`,
+		artifactID, markdownSum(markdown), schema.Version(), identity[:], pmdoc.RendererVersion).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pmdoc.DocumentTotals{}, false
 	}

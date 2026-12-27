@@ -66,6 +66,10 @@ func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, poi
 }
 
 func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, *versionState, roomPoint, bool, error) {
+	return s.treePointSchema(room, live, pmdoc.CurrentSchemaContext())
+}
+
+func (s *Service) treePointSchema(room string, live *crdt.Doc, schema pmdoc.SchemaContext) (*pmdoc.Node, *versionState, roomPoint, bool, error) {
 	if live == nil {
 		return nil, nil, roomPoint{}, false, errDocUnloaded
 	}
@@ -74,13 +78,13 @@ func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, *versionS
 	var state *versionState
 	var readErr error
 	point, _, settles, err := s.atPoint(room, live, func(_ roomPoint, view *crdt.ApplyView) {
-		snapshot, readErr = pmdoc.ReadOwnedInView(view, fragment)
+		snapshot, readErr = schema.ReadOwnedInView(view, fragment)
 		state = versionStateInView(view)
 	})
 	if err != nil {
 		return nil, nil, roomPoint{}, settles, err
 	}
-	valid, validErr := validOwnedTree(snapshot, readErr)
+	valid, validErr := validOwnedTreeForSchema(schema, snapshot, readErr)
 	if validErr != nil {
 		return nil, nil, point, settles, validErr
 	}
@@ -88,11 +92,15 @@ func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, *versionS
 }
 
 func stateTree(state []byte) (*pmdoc.Node, *versionState, error) {
+	return stateTreeSchema(state, pmdoc.CurrentSchemaContext())
+}
+
+func stateTreeSchema(state []byte, schema pmdoc.SchemaContext) (*pmdoc.Node, *versionState, error) {
 	doc := newDocumentCopy()
 	if err := crdt.ApplyUpdateV1(doc, state, nil); err != nil {
 		return nil, nil, fmt.Errorf("decode the room's read state: %w", err)
 	}
-	tree, err := treeOf(doc)
+	tree, err := treeOfSchema(doc, schema)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -7,16 +7,20 @@ import (
 
 // NeutralCarry applies the same four pure transforms used by the whole-tree carry oracle.
 func NeutralCarry(tree *Node, opts CarryOptions) (*Node, bool) {
+	return active.Load().neutralCarry(tree, opts)
+}
+
+func (m *compiledManifest) neutralCarry(tree *Node, opts CarryOptions) (*Node, bool) {
 	took := false
 	apply := func(next *Node, changed bool) { tree = next; took = took || changed }
 	if opts.Mask&CarryAnswer != 0 {
-		apply(CutCarryBlocks(tree, func(n *Node) bool { return TypeWaitsOnPerson(n.Type) && opts.ApproverAnswered[n.ID()] }, true))
+		apply(CutCarryBlocks(tree, func(n *Node) bool { return m.waitingTypes[n.Type] && opts.ApproverAnswered[n.ID()] }, true))
 	}
 	if opts.Mask&CarryReading != 0 {
-		apply(WithoutCarryReadings(tree, opts.Answered))
+		apply(m.withoutCarryReadings(tree, opts.Answered))
 	}
 	if opts.Mask&CarryAttributes != 0 {
-		apply(WithoutCarryAskAttributes(tree))
+		apply(m.withoutCarryAskAttributes(tree))
 	}
 	if opts.Mask&CarryCheckMarks != 0 && opts.Version {
 		apply(WithoutCarryCheckMarks(tree, opts.ApprovedMarks))
@@ -53,7 +57,11 @@ func changeCarryBlocks(tree *Node, change func(*Node) (*Node, bool)) (*Node, boo
 // holdsServerAttributes reports whether ask node holds one of the server-owned attributes its
 // schema declares (ServerAttributes).
 func holdsServerAttributes(node *Node) bool {
-	for _, name := range ServerAttributes(node.Type) {
+	return active.Load().holdsServerAttributes(node)
+}
+
+func (m *compiledManifest) holdsServerAttributes(node *Node) bool {
+	for _, name := range m.serverAttributes[node.Type] {
 		if _, held := node.Attrs.Block[name]; held {
 			return true
 		}
@@ -64,11 +72,15 @@ func holdsServerAttributes(node *Node) bool {
 // withoutServerAttributes is ask node without the server-owned attributes it holds, a copy, and
 // whether it held any; node itself where it held none.
 func withoutServerAttributes(node *Node) (*Node, bool) {
-	if !holdsServerAttributes(node) {
+	return active.Load().withoutServerAttributes(node)
+}
+
+func (m *compiledManifest) withoutServerAttributes(node *Node) (*Node, bool) {
+	if !m.holdsServerAttributes(node) {
 		return node, false
 	}
 	attrs := maps.Clone(node.Attrs.Block)
-	for _, name := range ServerAttributes(node.Type) {
+	for _, name := range m.serverAttributes[node.Type] {
 		delete(attrs, name)
 	}
 	copied := *node
@@ -86,11 +98,15 @@ func WithoutGainedCheckMarks(node *Node, gained CheckMarks) *Node {
 
 // WithoutCarryAskAttributes removes the server-owned attributes declared by each ask's schema.
 func WithoutCarryAskAttributes(tree *Node) (*Node, bool) {
+	return active.Load().withoutCarryAskAttributes(tree)
+}
+
+func (m *compiledManifest) withoutCarryAskAttributes(tree *Node) (*Node, bool) {
 	return changeCarryBlocks(tree, func(node *Node) (*Node, bool) {
-		if !TypeWaitsOnPerson(node.Type) {
+		if !m.waitingTypes[node.Type] {
 			return node, false
 		}
-		return withoutServerAttributes(node)
+		return m.withoutServerAttributes(node)
 	})
 }
 
@@ -119,11 +135,15 @@ func WithoutCarryCheckMarks(tree *Node, approved map[string]CheckMarks) (*Node, 
 
 // WithoutCarryReadings strips trailing admitted readings of decisions and answered asks.
 func WithoutCarryReadings(tree *Node, answered map[string]bool) (*Node, bool) {
+	return active.Load().withoutCarryReadings(tree, answered)
+}
+
+func (m *compiledManifest) withoutCarryReadings(tree *Node, answered map[string]bool) (*Node, bool) {
 	return changeCarryBlocks(tree, func(node *Node) (*Node, bool) {
-		if node.Type != "decision" && (!TypeWaitsOnPerson(node.Type) || !answered[node.ID()]) {
+		if node.Type != "decision" && (!m.waitingTypes[node.Type] || !answered[node.ID()]) {
 			return node, false
 		}
-		content, readings := TypedContent(node)
+		content, readings := m.splitAdmitted(node.Type, node.Children)
 		if len(readings) == 0 {
 			return node, false
 		}

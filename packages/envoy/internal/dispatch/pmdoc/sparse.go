@@ -277,7 +277,7 @@ func SparseRuns(doc *Node, liveBlocks int) (runs []BlockRun, blocks []*Node) {
 // ValidateSparseDocument validates doc with the layout of its unread stand-ins, so transforms
 // make the same staged-element check as a fragment parsed beside that sparse document.
 func (l *Layout) ValidateSparseDocument(doc *Node, operation string) (ValidDocument, error) {
-	valid, err := ValidateDocument(doc, operation)
+	valid, err := l.schemaContext().ValidateDocument(doc, operation)
 	if err != nil {
 		return ValidDocument{}, err
 	}
@@ -290,7 +290,7 @@ func (l *Layout) ValidateSparseDocument(doc *Node, operation string) (ValidDocum
 // typed block. The layout supplies the staged elements of untouched stand-ins without reading
 // their blocks. Changed, removed and filled blocks take their elements from live itself.
 func (l *Layout) ParseSparseFragment(markdown string, opensDocument bool, parent string, budget *WriteBudget, live *Node) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, live, opensDocument && parent == "", parent, keepLeadingMark, budget, l)
+	return l.schemaContext().manifest.parseForWriteHolding(markdown, nil, live, opensDocument && parent == "", parent, keepLeadingMark, budget, l)
 }
 
 // heldUncreatable adds the staged elements of doc's unfilled stand-ins to present. The layout

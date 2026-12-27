@@ -240,7 +240,7 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	if parsed, err := pmdoc.ParseRendering(markdown); err == nil {
 		schemaVersion = pmdoc.DocumentSince(parsed)
 	}
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion)
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, pmdoc.StoredTaskIDsFromText(markdown), []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion)
 	if err != nil {
 		return model.Version{}, err
 	}

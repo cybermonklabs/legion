@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -27,12 +28,10 @@ import (
 // answers the new rendering's totals (the old less the blocks it replaces plus the blocks it
 // renders), which the version it writes stores (storeVersionTotals).
 //
-// The totals are part of the document's block index: the block-index pass records the totals of
-// every version it indexes (recordVersionTotals), and a rendering no version stored totals of is a
-// version whose block index is owed. The edit that meets one indexes as the path that owes it
-// does: it measures every block once (measureOwedIndexTotals) and indexes its version whole, or
-// leaves the blocks of a document past the write's bound to the reconciliation, counted as one
-// whole path with the cause owed index (indexDocument).
+// Totals are part of the document's block index. A load whose indexed rendering has totals only
+// under another effective context measures and stores its current totals while it owns the tree,
+// counted as owed-index whole work. A committed initialization is reused by the next load.
+// Genuinely unindexed content keeps its existing edit-time owed-index path.
 
 // wholeCauseNoTaskCounts marks the count of a version's task items read off its markdown, where
 // the layout of its rendering holds neither its blocks' records nor totals (writeVersionTx).
@@ -45,6 +44,7 @@ const wholeCauseVersionTotals = "version totals"
 // heldTotals is the stored totals of one rendering, markdown, of the document a write holds.
 type heldTotals struct {
 	markdown string
+	context  pmdoc.SchemaContext
 	totals   pmdoc.DocumentTotals
 }
 
@@ -78,33 +78,35 @@ func loadHeldTotals(ctx context.Context, artifactID string, write *liveWrite) er
 		return nil
 	}
 	held, _ := write.spliceInto()
-	if held == nil || held.layout == nil || held.layout.BlocksMeasured() || held.layout.HoldsDocumentTotals() {
+	if held == nil || held.currentLayout() == nil || held.currentLayout().BlocksMeasured() || held.currentLayout().HoldsDocumentTotals() {
 		return nil
 	}
-	if write.totals != nil && write.totals.markdown == held.markdown {
+	schema := held.currentLayout().SchemaContext()
+	if write.totals != nil && write.totals.markdown == held.markdown && write.totals.context.EqualEffective(schema) {
 		return nil
 	}
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return nil
 	}
-	totals, stored, err := readStoredTotals(ctx, tx, artifactID, held.markdown)
+	totals, stored, err := readStoredTotals(ctx, tx, artifactID, held.markdown, schema)
 	if err != nil || !stored {
 		return err
 	}
-	write.totals = &heldTotals{markdown: held.markdown, totals: totals}
+	write.totals = &heldTotals{markdown: held.markdown, context: schema, totals: totals}
 	return nil
 }
 
 // readStoredTotals is the totals a version of artifactID stored of its rendering markdown, and
-// false where none did. Totals another build measured count by its own schema and parser, so only
-// this build's are read (the table's schema_version and renderer_version).
-func readStoredTotals(ctx context.Context, q store.Queryer, artifactID, markdown string) (pmdoc.DocumentTotals, bool, error) {
+// false where none did. Totals another parser context or renderer measured count by other parser
+// facts, so only totals measured under schema and this build's renderer are read.
+func readStoredTotals(ctx context.Context, q store.Queryer, artifactID, markdown string, schema pmdoc.SchemaContext) (pmdoc.DocumentTotals, bool, error) {
 	var raw []byte
+	identity := schema.Identity()
 	err := q.QueryRow(ctx, `
 		select totals from document_version_totals
-		where artifact_id = $1 and markdown_sha256 = $2 and schema_version = $3 and renderer_version = $4`,
-		artifactID, markdownSum(markdown), pmdoc.SchemaVersion(), pmdoc.RendererVersion).Scan(&raw)
+		where artifact_id = $1 and markdown_sha256 = $2 and schema_version = $3 and schema_context = $4 and renderer_version = $5`,
+		artifactID, markdownSum(markdown), schema.Version(), identity[:], pmdoc.RendererVersion).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pmdoc.DocumentTotals{}, false, nil
 	}
@@ -118,30 +120,66 @@ func readStoredTotals(ctx context.Context, q store.Queryer, artifactID, markdown
 	return totals, true, nil
 }
 
-// roomTotalsOf is rendering, the one a load made of doc, whose tree is tree - a room's load of the
-// document's stored state, or a cold write's - holding the totals a version stored of it
-// (pmdoc.Layout.WithDocumentTotals), which the room keeps through each commit's splice
-// (pmdoc.Layout.Splice): the agent edit that follows browser changes no version holds yet takes
-// them, and measures no block it does not touch. Where no version stored the totals of rendering,
-// the load is of a state ahead of the latest version, and takes that version's totals by the delta
-// of the blocks changed since (totalsAheadOf). Both are read in one statement (readLoadTotals),
-// so a load costs one round trip for its totals whichever it takes them from. A rendering whose
-// layout holds records or totals of its own is answered as it stands.
-func roomTotalsOf(ctx context.Context, q store.Queryer, artifactID string, doc *crdt.Doc, tree *pmdoc.Node, rendering *layoutRendering) (*layoutRendering, error) {
-	if rendering == nil || rendering.layout == nil || rendering.layout.BlocksMeasured() || rendering.layout.HoldsDocumentTotals() {
-		return rendering, nil
+type totalsQueryer interface {
+	store.Queryer
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func (s *Service) roomTotalsOf(ctx context.Context, q totalsQueryer, artifactID string, doc *crdt.Doc, tree *pmdoc.Node, rendering *layoutRendering) (*layoutRendering, error) {
+	for {
+		if rendering == nil {
+			return nil, nil
+		}
+		facts := rendering.schema.Facts()
+		if facts.Layout == nil || facts.Layout.BlocksMeasured() || facts.Layout.HoldsDocumentTotals() {
+			return rendering, nil
+		}
+		read, err := readLoadTotals(ctx, q, artifactID, rendering.markdown, facts.Context)
+		if err != nil {
+			return rendering, err
+		}
+		next := *rendering
+		switch {
+		case read.own != nil:
+			next.schema = rendering.schema.WithLayoutForContext(facts.Context, func(layout *pmdoc.Layout) *pmdoc.Layout {
+				return layout.WithDocumentTotals(*read.own)
+			})
+		case !read.held || doc == nil || tree == nil:
+			return rendering, nil
+		case read.indexed && read.latest.totals == nil && read.mismatched && !read.ownMismatch && read.latest.state == nil:
+			next.totalsCause = wholeCauseNoVersionState
+		case read.indexed && read.latest.totals == nil && read.mismatched && !read.ownMismatch && read.latest.state.rendererVersion != pmdoc.RendererVersion:
+			next.totalsCause = wholeCauseOtherRenderer
+		case read.indexed && read.latest.totals == nil && (read.ownMismatch || read.mismatched):
+			if scope := currentBlockWorkScope(); scope != nil {
+				scope.countWhole(indexWholeSite, wholeCauseOwedIndex)
+			} else {
+				s.blockWork().wholeDocument(indexWholeSite, wholeCauseOwedIndex)
+			}
+			measured, err := facts.Context.MeasureOwnedTotals(facts.Layout, rendering.markdown, schemaTreeReader(tree))
+			if err != nil {
+				return rendering, err
+			}
+			row, err := versionTotalsRowOf(artifactID, read.latest.number, rendering.markdown, measured)
+			if err != nil {
+				return rendering, err
+			}
+			if _, err := q.Exec(ctx, versionTotalsInsert, row.appendArgs(make([]any, 0, 7), artifactID, read.latest.number)...); err != nil {
+				return rendering, fmt.Errorf("store document %s's initialized context totals: %w", artifactID, err)
+			}
+			next.schema = rendering.schema.WithLayoutForContext(facts.Context, func(*pmdoc.Layout) *pmdoc.Layout { return measured })
+		default:
+			ahead, err := totalsAheadOf(ctx, q, artifactID, doc, tree, rendering, read.latest)
+			if err != nil {
+				return rendering, err
+			}
+			next = *ahead
+		}
+		if next.schema.Facts().Context.EqualEffective(facts.Context) {
+			return &next, nil
+		}
+		rendering = &next
 	}
-	read, err := readLoadTotals(ctx, q, artifactID, rendering.markdown)
-	if err != nil {
-		return rendering, err
-	}
-	if read.own != nil {
-		return layoutRenderingWith(rendering.markdown, rendering.offsets, rendering.layout.WithDocumentTotals(*read.own)), nil
-	}
-	if !read.held || doc == nil || tree == nil {
-		return rendering, nil
-	}
-	return totalsAheadOf(ctx, q, artifactID, doc, tree, rendering, read.latest)
 }
 
 // heldBatchLayout is the layout write's next batch reads its verdicts from, with the markdown of
@@ -158,8 +196,8 @@ func heldBatchLayout(write *liveWrite) (*pmdoc.Layout, string) {
 	if held == nil {
 		return nil, ""
 	}
-	layout := held.layout.ForEdit()
-	if !layout.BlocksMeasured() && !layout.HoldsDocumentTotals() && write.totals != nil && write.totals.markdown == held.markdown {
+	layout := held.currentLayout().ForEdit()
+	if !layout.BlocksMeasured() && !layout.HoldsDocumentTotals() && write.totals != nil && write.totals.markdown == held.markdown && write.totals.context.EqualEffective(layout.SchemaContext()) {
 		layout = layout.WithDocumentTotals(write.totals.totals)
 	}
 	write.batchLayout, write.totalsCause = layout, held.totalsCause
@@ -222,16 +260,18 @@ func beforeLayoutOf(write *liveWrite, held *pmdoc.Layout) *pmdoc.Layout {
 // versionTotalsRow is a document_version_totals row a version's write stores: the SHA-256 of the
 // rendering's markdown (markdownSum) and its totals as JSON.
 type versionTotalsRow struct {
-	sum    string
-	totals []byte
+	sum           string
+	totals        []byte
+	schemaVersion int
+	schemaContext pmdoc.StoredTaskContext
 }
 
 // versionTotalsInsert stores a versionTotalsRow, its parameters as versionTotalsRow.appendArgs
 // orders them. A rendering whose totals are stored already keeps the row it has.
 const versionTotalsInsert = `
-		insert into document_version_totals (artifact_id, markdown_sha256, schema_version, renderer_version, version, totals)
-		values ($1, $2, $3, $4, $5, $6)
-		on conflict (artifact_id, markdown_sha256, schema_version, renderer_version) do nothing`
+		insert into document_version_totals (artifact_id, markdown_sha256, schema_version, schema_context, renderer_version, version, totals)
+		values ($1, $2, $3, $4, $5, $6, $7)
+		on conflict (artifact_id, markdown_sha256, schema_version, schema_context, renderer_version) do nothing`
 
 // versionRowsInsert stores a versionTotalsRow and a versionStateRow in one statement: the totals'
 // insert in a data-modifying WITH of the state's, which neither reads, so each row is written as
@@ -243,7 +283,7 @@ const versionRowsInsert = `
 // appendArgs appends to args the parameters of versionTotalsInsert for row, stored with version
 // number of artifactID.
 func (row *versionTotalsRow) appendArgs(args []any, artifactID string, number int) []any {
-	return append(args, artifactID, row.sum, pmdoc.SchemaVersion(), pmdoc.RendererVersion, number, row.totals)
+	return append(args, artifactID, row.sum, row.schemaVersion, row.schemaContext[:], pmdoc.RendererVersion, number, row.totals)
 }
 
 // versionTotalsRowOf is the row of the totals of version number's rendering markdown that layout
@@ -258,7 +298,8 @@ func versionTotalsRowOf(artifactID string, number int, markdown string, layout *
 	if err != nil {
 		return nil, fmt.Errorf("encode the totals of version %d of document %s: %w", number, artifactID, err)
 	}
-	return &versionTotalsRow{sum: markdownSum(markdown), totals: raw}, nil
+	schema := layout.SchemaContext()
+	return &versionTotalsRow{sum: markdownSum(markdown), totals: raw, schemaVersion: schema.Version(), schemaContext: schema.Identity()}, nil
 }
 
 // storeVersionTotals stores, with version number of artifactID, the totals row of its rendering
@@ -278,7 +319,7 @@ func storeVersionTotals(ctx context.Context, tx pgx.Tx, artifactID string, numbe
 // totals of a stored version; a version's own write stores them beside its state
 // (recordVersionRows).
 func recordVersionTotals(ctx context.Context, tx pgx.Tx, artifactID string, number int, markdown string, tree *pmdoc.Node, layout *pmdoc.Layout) (*pmdoc.Layout, error) {
-	stored, totalsMarkdown, totalsLayout := versionTotalsOf(markdown, tree, layout)
+	stored, totalsMarkdown, totalsLayout := versionTotalsForSchema(schemaContextOf(ctx), markdown, tree, layout)
 	return stored, storeVersionTotals(ctx, tx, artifactID, number, totalsMarkdown, totalsLayout)
 }
 
@@ -287,7 +328,7 @@ func recordVersionTotals(ctx context.Context, tx pgx.Tx, artifactID string, numb
 // rendered from, with what the render recorded of its blocks (versionStateRowOf), in one statement
 // (storeVersionRows).
 func recordVersionRows(ctx context.Context, tx pgx.Tx, artifactID string, number int, markdown string, tree *pmdoc.Node, layout *pmdoc.Layout, state *versionState) error {
-	stored, totalsMarkdown, totalsLayout := versionTotalsOf(markdown, tree, layout)
+	stored, totalsMarkdown, totalsLayout := versionTotalsForSchema(schemaContextOf(ctx), markdown, tree, layout)
 	totals, err := versionTotalsRowOf(artifactID, number, totalsMarkdown, totalsLayout)
 	if err != nil {
 		return err
@@ -302,10 +343,10 @@ func recordVersionRows(ctx context.Context, tx pgx.Tx, artifactID string, number
 func storeVersionRows(ctx context.Context, tx pgx.Tx, artifactID string, number int, totals *versionTotalsRow, state *versionStateRow) error {
 	switch {
 	case totals != nil && state != nil:
-		args := state.appendArgsAfterTotals(totals.appendArgs(make([]any, 0, 12), artifactID, number))
+		args := state.appendArgsAfterTotals(totals.appendArgs(make([]any, 0, 13), artifactID, number))
 		return writeExec(ctx, tx, "store a version's totals and state", versionRowsInsert, args...)
 	case totals != nil:
-		return writeExec(ctx, tx, "store a version's totals", versionTotalsInsert, totals.appendArgs(make([]any, 0, 6), artifactID, number)...)
+		return writeExec(ctx, tx, "store a version's totals", versionTotalsInsert, totals.appendArgs(make([]any, 0, 7), artifactID, number)...)
 	case state != nil:
 		return writeExec(ctx, tx, "store a version's state", versionStateInsert, state.appendArgs(make([]any, 0, 9), artifactID, number)...)
 	}
@@ -329,6 +370,10 @@ func storeVersionRows(ctx context.Context, tx pgx.Tx, artifactID string, number 
 // and the layout whose totals are stored (versionTotalsRowOf), a layout holding none where nothing
 // is.
 func versionTotalsOf(markdown string, tree *pmdoc.Node, layout *pmdoc.Layout) (stored *pmdoc.Layout, totalsMarkdown string, totals *pmdoc.Layout) {
+	return versionTotalsForSchema(pmdoc.CurrentSchemaContext(), markdown, tree, layout)
+}
+
+func versionTotalsForSchema(schema pmdoc.SchemaContext, markdown string, tree *pmdoc.Node, layout *pmdoc.Layout) (stored *pmdoc.Layout, totalsMarkdown string, totals *pmdoc.Layout) {
 	if _, held := layout.DocumentTotals(); held || tree == nil {
 		return layout, markdown, layout
 	}
@@ -341,7 +386,7 @@ func versionTotalsOf(markdown string, tree *pmdoc.Node, layout *pmdoc.Layout) (s
 	}
 	stored = layout
 	if layout == nil {
-		rendered, _, own, err := pmdoc.RenderWithLayout(tree)
+		rendered, _, own, err := schema.RenderWithLayout(tree)
 		if err != nil {
 			return nil, "", nil
 		}

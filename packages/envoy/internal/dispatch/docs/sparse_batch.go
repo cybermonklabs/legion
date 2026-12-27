@@ -31,6 +31,7 @@ import (
 // operations leave share its stand-ins.
 type sparseBatch struct {
 	txn      *crdt.Transaction
+	schema   pmdoc.SchemaContext
 	fragment *crdt.YXmlFragment
 	// elements is the live document's top-level children, by index: what a fill reads its block
 	// from. A child that is no element - a text run of the fragment's own - is nil, and filling
@@ -71,7 +72,8 @@ func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragm
 	if fragment == nil {
 		return nil, errDocUnloaded
 	}
-	finder := pmdoc.NewLiveFinder(txn, fragment)
+	schema := layout.SchemaContext()
+	finder := schema.NewSubstitutedFinder(txn, fragment, nil, nil)
 	census, err := finder.BlockIDCensus()
 	if err != nil {
 		return nil, documentSchemaError(err)
@@ -87,6 +89,7 @@ func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragm
 	currentBlockWork().streamedPass("BlockIDCensus")
 	batch := &sparseBatch{
 		txn:      txn,
+		schema:   schema,
 		fragment: fragment,
 		elements: make([]*crdt.YXmlElement, census.Blocks()),
 		stand:    make([]*pmdoc.Node, census.Blocks()),
@@ -175,7 +178,7 @@ func (b *sparseBatch) fill(index int) error {
 	if element == nil {
 		return fmt.Errorf("%w: top-level child %d is no element", pmdoc.ErrStandIn, index)
 	}
-	block, _, err := pmdoc.ReadBlockInTransaction(b.txn, element)
+	block, _, err := b.schema.ReadBlockInTransaction(b.txn, element)
 	if err != nil {
 		return documentSchemaError(err)
 	}
@@ -220,7 +223,7 @@ func (b *sparseBatch) runs(doc *pmdoc.Node) ([]pmdoc.BlockRun, []*pmdoc.Node) {
 // document (pmdoc.NewSubstitutedFinder). It reads no block of its own.
 func (b *sparseBatch) finder(doc *pmdoc.Node) *pmdoc.LiveFinder {
 	runs, blocks := b.runs(doc)
-	return pmdoc.NewSubstitutedFinder(b.txn, b.fragment, runs, blocks)
+	return b.schema.NewSubstitutedFinder(b.txn, b.fragment, runs, blocks)
 }
 
 // fillRange reads the blocks r spans in doc, the tree the operation about to run starts from, so
@@ -493,7 +496,7 @@ func (s *Service) streamWriteToken(ctx context.Context, write *liveWrite) (strin
 	if _, _, _, err := s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
 		currentBlockWork().streamedPass("token")
 		var streamErr error
-		token, streamErr = pmdoc.StreamDocumentToken(txn, txn.GetXmlFragment(fragmentName), nil, nil)
+		token, streamErr = write.production.Context().StreamDocumentToken(txn, txn.GetXmlFragment(fragmentName), nil, nil)
 		return streamErr
 	}); err != nil {
 		return "", err
@@ -630,7 +633,7 @@ func (l sparseLocator) Heading(title string, occurrence *int) (pmdoc.Range, erro
 // operations run and again once its write has landed in the transaction, so an insert or a
 // delete of a top-level block is in the second one.
 func (b *sparseBatch) token() (string, error) {
-	token, err := pmdoc.StreamDocumentToken(b.txn, b.fragment, nil, nil)
+	token, err := b.schema.StreamDocumentToken(b.txn, b.fragment, nil, nil)
 	if err != nil {
 		return "", documentSchemaError(err)
 	}
@@ -642,7 +645,7 @@ func (b *sparseBatch) token() (string, error) {
 // same pass (pmdoc.StreamDocumentTokenAndMarks), which is how the anchor weigh sums the marks of
 // a document whose blocks the edit did not read.
 func (b *sparseBatch) tokenWithMarks(visit pmdoc.MarkVisitor) (string, error) {
-	token, err := pmdoc.StreamDocumentTokenAndMarks(b.txn, b.fragment, nil, nil, visit)
+	token, err := b.schema.StreamDocumentTokenAndMarks(b.txn, b.fragment, nil, nil, visit)
 	if err != nil {
 		return "", documentSchemaError(err)
 	}

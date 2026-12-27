@@ -45,6 +45,9 @@ type liveWrite struct {
 	markdown           string
 	offsets            []pmdoc.BlockOffset
 	layout             *pmdoc.Layout
+	tasks              pmdoc.StoredTaskIDs
+	schema             *pmdoc.SchemaRendering
+	production         *pmdoc.SchemaProduction
 	token              string
 	versionState       *versionState
 	batch              *batchResult
@@ -479,14 +482,20 @@ func (s *Service) takeColdFork(ctx context.Context, write *liveWrite, private *c
 // load would take for it, read in the write's transaction (roomTotalsOf); a read that fails leaves
 // it none, and the edit reads them itself or owes them (loadHeldTotals).
 func (s *Service) loadRendering(ctx context.Context, write *liveWrite) *layoutRendering {
+	production := pmdoc.BeginSchemaProduction()
+	defer production.Close()
 	countWholeRead("treeOfUnshared")
-	valid, err := treeOfUnshared(write.private)
+	var valid pmdoc.ValidDocument
+	var err error
+	write.private.Transact(func(txn *crdt.Transaction) {
+		valid, err = production.Context().ReadUnsharedInTransaction(txn, txn.GetXmlFragment(fragmentName))
+	})
 	if err != nil {
 		return nil
 	}
 	done := wholeRenderAt("layoutRenderingOf", write.loadCause())
 	defer done()
-	rendering, err := layoutRenderingOf(valid.Node())
+	rendering, err := layoutRenderingForSchema(production.Context(), valid.Node())
 	if err != nil {
 		return nil
 	}
@@ -499,13 +508,17 @@ func (s *Service) loadRendering(ctx context.Context, write *liveWrite) *layoutRe
 		}
 		return true
 	})
-	rendering.layout = rendering.layout.WithTransactionReaderRefusals(refused, failures)
+	rendering.schema = pmdoc.NewSchemaRendering(rendering.markdown, rendering.currentLayout().WithTransactionReaderRefusals(refused, failures), pmdoc.StoredTaskIDs{})
 	if tx, joined := txFromContext(ctx); joined {
-		withTotals, err := roomTotalsOf(ctx, tx, write.artifactID, write.private, valid.Node(), rendering)
+		withTotals, err := s.roomTotalsOf(ctx, tx, write.artifactID, write.private, valid.Node(), rendering)
 		if err != nil {
 			s.log().Warn("dispatch: a cold write loaded without its rendering's stored totals", "room", write.artifactID, "error", LoggedError(err))
 		}
 		rendering = withTotals
+	}
+	if err := production.PrepareRendering(ctx, rendering.schema, schemaTreeReader(valid.Node())); err != nil {
+		rendering.schema.Discard()
+		return nil
 	}
 	return rendering
 }
@@ -560,7 +573,7 @@ func (w *liveWrite) rendering() (renderedTree, bool) {
 	if w.tree == nil {
 		return renderedTree{}, false
 	}
-	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, layout: w.layout, token: w.token, state: w.versionState}, true
+	return (renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, layout: w.layout, tasks: w.tasks, schema: w.schema, token: w.token, state: w.versionState}).capturedSchema(), true
 }
 
 // spliceInto is the rendering an operation of this write splices its own blocks into: the one
@@ -577,8 +590,11 @@ func (w *liveWrite) rendering() (renderedTree, bool) {
 // or into none at all: the read point's is taken only by the write's first operation.
 func (w *liveWrite) spliceInto() (*layoutRendering, string) {
 	if w.tree != nil {
-		if w.layout == nil {
+		if w.currentLayout() == nil {
 			return nil, wholeCauseNoRendering
+		}
+		if w.schema != nil {
+			return &layoutRendering{markdown: w.markdown, offsets: w.offsets, schema: w.schema}, ""
 		}
 		return layoutRenderingWith(w.markdown, w.offsets, w.layout), ""
 	}
@@ -641,6 +657,8 @@ func (w *liveWrite) takeBatchResult(tree *pmdoc.Node) batchResult {
 
 func (w *liveWrite) releaseFork() {
 	w.tree, w.markdown, w.offsets, w.layout, w.anchorsTree, w.versionState = nil, "", nil, nil, nil, nil
+	w.tasks = pmdoc.StoredTaskIDs{}
+	w.schema = nil
 }
 
 // abandoned records where liveOperation.abandon left an unrecorded change.

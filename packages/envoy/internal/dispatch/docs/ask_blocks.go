@@ -1046,7 +1046,11 @@ func readWrittenAskBlockStrictly(node *pmdoc.Node) error {
 }
 
 func parseAskBlock(node *pmdoc.Node) (askBlock, error) {
-	block, err := parseAskBlockLeniently(node)
+	return parseAskBlockForSchema(pmdoc.CurrentSchemaContext(), node)
+}
+
+func parseAskBlockForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node) (askBlock, error) {
+	block, err := parseAskBlockLenientlyForSchema(schema, node)
 	if err != nil {
 		return askBlock{}, err
 	}
@@ -1057,6 +1061,10 @@ func parseAskBlock(node *pmdoc.Node) (askBlock, error) {
 }
 
 func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
+	return parseAskBlockLenientlyForSchema(pmdoc.CurrentSchemaContext(), node)
+}
+
+func parseAskBlockLenientlyForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node) (askBlock, error) {
 	blockID := node.ID()
 	view := pmdoc.AskOf(node)
 	urgency, _ := view.Urgency()
@@ -1066,7 +1074,7 @@ func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 	}
 	questionParts := []string{}
 	options := []model.AskOption{}
-	content, _ := pmdoc.TypedContent(node)
+	content, _ := schema.TypedContent(node)
 	for _, child := range content {
 		switch child.Type {
 		case "paragraph":

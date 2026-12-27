@@ -50,10 +50,32 @@ The three share one module, which pins their dependency versions, and one image;
   The room's readiness barrier protects that transfer, and pending limits apply before the room becomes available.
   Agent operations speculate on the live document, retain their own update prefix and read only the blocks they change; a refused operation leaves the live state unchanged.
 
-- Parser totals belong to the stored rendering that produced them: `document_version_totals` keys them by document, Markdown SHA-256, schema version and renderer version.
+- Parser totals belong to the stored rendering and effective parser context that produced them: `document_version_totals` keys them by document, Markdown SHA-256, captured schema version, 32-byte `SchemaContext.Identity()` and renderer version.
+  Queued writes keep the context that measured their totals, even when schema publication precedes SQL consumption.
   `document_version_states` records each version's Yjs state vector, delete set and block boundaries, including blocks transformed before storage.
-  A room loaded ahead of its latest version derives its totals from changed blocks rather than measuring every unchanged block.
-  Older builds can ignore both additive tables; missing records take the explicitly counted whole path or the owed-index path, never guessed totals.
+  A room loaded ahead of its latest version derives its totals from changed blocks only when that version's totals have the load's effective context.
+  An indexed rendering with totals from another context initializes and stores exact totals while the load still owns its tree and Markdown, counted as owed-index whole work.
+  It performs no second whole render and retains no second tree; only padded table holders need block-scoped padding measurement.
+  Cold loads store through their existing transaction, so a rollback also rolls back initialization.
+  Matched loads and equal-effective reinstalls reuse stored totals without another parse, and pending contexts prepare their own totals separately.
+  Older builds can ignore both additive tables; genuinely missing records keep the explicitly counted whole path or owed-index path, never guessed totals.
+
+- Task-run membership belongs to the exact final stored rendering, after attribute stripping and other storage transformations.
+  Its immutable sparse records carry nonempty nested saved task IDs and the raw `plan_task` gate independently of optional block measurements.
+  Ordinary agent edits share kept records and parse changed blocks only; complete block admission permits composition, while existing whole judgments retain the stored reader's exact refusal or membership.
+  A plain splice preserves an exact task outcome, including a refusal, only when no block is inserted, deleted or moved, every replaced span writes identical bytes, and the parser context identity matches.
+  It proves byte identity from the replaced spans alone, without another whole-document comparison or parse; changed bytes and unjudged sources remain unjudged.
+  Version insertion resolves that retained outcome before predecessor lookup and continues surviving run starts without reparsing the document.
+  Missing and unjudged facts are not empty membership, and parser-context identity is normalized effective schema content rather than its version integer or compilation pointer.
+  A refused rendering also retains compact facts from the stored parser's actual stages, including non-task holders and global structural refusals.
+  A successful server-attribute strip updates only changed holders and resolves refusal-walk, conversion and validation precedence without reparsing kept Markdown or retaining another tree.
+
+- Stored-rendering admission facts belong to immutable effective parser content, not a schema version integer.
+  Schema installation prepares current facts for live renderings from their exact source before publishing the parser context.
+  A finite cohort of earlier producers must finish its reusable handoffs; later requests prepare the announced candidate without waiting for installation or extending that cohort.
+  Original-written comparisons remain distinct from candidate parser defaults.
+  Already-derived task-start maps are SQL data, not reusable parser facts, so installation does not extend the caller's transaction lifetime.
+  Equal-effective reinstalls preserve the current facts and cause no socket switch.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.

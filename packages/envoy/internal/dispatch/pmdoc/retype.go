@@ -14,24 +14,25 @@ var ErrBlockNotRetypable = errors.New("block cannot be retyped")
 // whole copy is held to the schema and to the elements this build may create
 // (validateWholeTransform).
 func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any) (*Node, error) {
-	return retypeBlock(doc, blockID, typeName, attributes, validateWholeTransform)
+	m := active.Load()
+	return m.retypeBlock(doc, blockID, typeName, attributes, m.validateWholeTransform)
 }
 
 // RetypeBlock is RetypeBlock over d's validated tree, validating only the block it changes and
 // reading staged elements of unread stand-ins from d's layout when d validates a sparse document
 // (validateChangedTransform).
 func (d ValidDocument) RetypeBlock(blockID, typeName string, attributes map[string]any) (*Node, error) {
-	return retypeBlock(d.doc, blockID, typeName, attributes, d.validateChangedTransform)
+	return d.SchemaContext().manifest.retypeBlock(d.doc, blockID, typeName, attributes, d.validateChangedTransform)
 }
 
-func retypeBlock(doc *Node, blockID, typeName string, attributes map[string]any, validate transformCheck) (*Node, error) {
+func (m *compiledManifest) retypeBlock(doc *Node, blockID, typeName string, attributes map[string]any, validate transformCheck) (*Node, error) {
 	if doc == nil || doc.Type != "doc" {
 		return nil, fmt.Errorf("%w: RetypeBlock wants a doc", ErrSchema)
 	}
 	if blockID == "" {
 		return nil, fmt.Errorf("%w: retype block id is required", ErrSchema)
 	}
-	typ, known := typedBlock(typeName)
+	typ, known := m.typedBlock(typeName)
 	if !known {
 		return nil, fmt.Errorf("%w: %w %q", ErrSchema, ErrUnknownBlockType, typeName)
 	}
@@ -41,7 +42,7 @@ func retypeBlock(doc *Node, blockID, typeName string, attributes map[string]any,
 		return nil, missingBlock(doc, blockID)
 	}
 	target := nodeAtPath(doc, targetPath)
-	_, typed := typedBlock(target.Type)
+	_, typed := m.typedBlock(target.Type)
 	if target.Type != "paragraph" && !typed {
 		return nil, fmt.Errorf("%w: %w: block %q is a %s; retype accepts a paragraph or a typed block", ErrSchema, ErrBlockNotRetypable, blockID, target.Type)
 	}
@@ -68,8 +69,12 @@ func retypeBlock(doc *Node, blockID, typeName string, attributes map[string]any,
 }
 
 func StripServerOwnedAttrs(doc *Node) {
+	CurrentSchemaContext().StripServerOwnedAttrs(doc)
+}
+
+func (c SchemaContext) StripServerOwnedAttrs(doc *Node) {
 	walk(doc, func(node *Node, _ []int, _, _ int) bool {
-		typ, typed := typedBlock(node.Type)
+		typ, typed := c.manifest.typedBlock(node.Type)
 		if !typed {
 			return true
 		}
@@ -77,7 +82,7 @@ func StripServerOwnedAttrs(doc *Node) {
 			if !attribute.Server {
 				continue
 			}
-			value, ok := writtenDefault(typ, attribute)
+			value, ok := c.manifest.writtenDefault(typ, attribute)
 			if !ok {
 				delete(node.Attrs.Block, attribute.Name)
 				continue
@@ -89,29 +94,30 @@ func StripServerOwnedAttrs(doc *Node) {
 }
 
 func SetBlockAttributes(doc *Node, blockID string, attributes map[string]any) (*Node, error) {
-	return setBlockAttributes(doc, blockID, attributes, validateWholeTransform)
+	m := active.Load()
+	return m.setBlockAttributes(doc, blockID, attributes, m.validateWholeTransform)
 }
 
 // SetBlockAttributes is SetBlockAttributes over d's validated tree: only the block it changes is
 // validated again, and d's layout supplies the staged elements of unread stand-ins.
 func (d ValidDocument) SetBlockAttributes(blockID string, attributes map[string]any) (*Node, error) {
-	return setBlockAttributes(d.doc, blockID, attributes, d.validateChangedTransform)
+	return d.SchemaContext().manifest.setBlockAttributes(d.doc, blockID, attributes, d.validateChangedTransform)
 }
 
-func setBlockAttributes(doc *Node, blockID string, attributes map[string]any, validate transformCheck) (*Node, error) {
+func (m *compiledManifest) setBlockAttributes(doc *Node, blockID string, attributes map[string]any, validate transformCheck) (*Node, error) {
 	if doc == nil || doc.Type != "doc" {
 		return nil, fmt.Errorf("%w: SetBlockAttributes wants a doc", ErrSchema)
 	}
 	if blockID == "" {
 		return nil, fmt.Errorf("%w: block id is required", ErrSchema)
 	}
-	targetPath, err := findTypedBlock(doc, blockID)
+	targetPath, err := m.findTypedBlock(doc, blockID)
 	if err != nil {
 		return nil, err
 	}
 
 	out, target := pathCopy(doc, targetPath)
-	patchBlockValues(target, attributes)
+	m.patchBlockValues(target, attributes)
 	if err := validate(out, doc, targetPath[0]); err != nil {
 		return nil, err
 	}
@@ -119,23 +125,24 @@ func setBlockAttributes(doc *Node, blockID string, attributes map[string]any, va
 }
 
 func SetBlockBody(doc *Node, blockID string, children []*Node, attributes map[string]any) (*Node, error) {
-	return setBlockBody(doc, blockID, children, attributes, validateWholeTransform)
+	m := active.Load()
+	return m.setBlockBody(doc, blockID, children, attributes, m.validateWholeTransform)
 }
 
 // SetBlockBody is SetBlockBody over d's validated tree: only the block it changes is validated
 // again, and d's layout supplies the staged elements of unread stand-ins.
 func (d ValidDocument) SetBlockBody(blockID string, children []*Node, attributes map[string]any) (*Node, error) {
-	return setBlockBody(d.doc, blockID, children, attributes, d.validateChangedTransform)
+	return d.SchemaContext().manifest.setBlockBody(d.doc, blockID, children, attributes, d.validateChangedTransform)
 }
 
-func setBlockBody(doc *Node, blockID string, children []*Node, attributes map[string]any, validate transformCheck) (*Node, error) {
+func (m *compiledManifest) setBlockBody(doc *Node, blockID string, children []*Node, attributes map[string]any, validate transformCheck) (*Node, error) {
 	if doc == nil || doc.Type != "doc" {
 		return nil, fmt.Errorf("%w: SetBlockBody wants a doc", ErrSchema)
 	}
 	if blockID == "" {
 		return nil, fmt.Errorf("%w: block id is required", ErrSchema)
 	}
-	targetPath, err := findTypedBlock(doc, blockID)
+	targetPath, err := m.findTypedBlock(doc, blockID)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +152,7 @@ func setBlockBody(doc *Node, blockID string, children []*Node, attributes map[st
 	for _, child := range children {
 		target.Children = append(target.Children, cloneNode(child))
 	}
-	patchBlockValues(target, attributes)
+	m.patchBlockValues(target, attributes)
 	if err := validate(out, doc, targetPath[0]); err != nil {
 		return nil, err
 	}
@@ -159,27 +166,27 @@ type transformCheck func(out, doc *Node, index int) error
 // validateWholeTransform validates the whole of out, since a plain tree's caller has validated
 // none of it: a block the transform left untouched is held to the schema as the changed one is
 // (validateTransformed).
-func validateWholeTransform(out, doc *Node, _ int) error {
-	return validateTransformed(out, doc, nil)
+func (m *compiledManifest) validateWholeTransform(out, doc *Node, _ int) error {
+	return m.validateTransformed(out, doc, nil)
 }
 
 // validateChangedTransform validates only the block the transform changed: every other block of
 // d's tree was validated when d was made (ValidateDocument, Layout.ValidateSparseDocument), and an
 // unread stand-in's staged elements come from d's layout.
 func (d ValidDocument) validateChangedTransform(out, doc *Node, index int) error {
-	if err := validateChanged(out, index); err != nil {
+	if err := d.SchemaContext().manifest.validateChanged(out, index); err != nil {
 		return err
 	}
-	return refuseUncreatableInLayout(out.Children[index:index+1], func() *Node { return doc }, d.layout)
+	return d.SchemaContext().manifest.refuseUncreatableIn(out.Children[index:index+1], func() *Node { return doc }, nil, d.layout)
 }
 
-func findTypedBlock(doc *Node, blockID string) ([]int, error) {
+func (m *compiledManifest) findTypedBlock(doc *Node, blockID string) ([]int, error) {
 	var targetPath []int
 	walk(doc, func(node *Node, path []int, _, _ int) bool {
 		if id, held := node.Attrs.BlockID.Get(); !held || id != blockID {
 			return true
 		}
-		if _, typed := typedBlock(node.Type); !typed {
+		if _, typed := m.typedBlock(node.Type); !typed {
 			return true
 		}
 		targetPath = append([]int(nil), path...)
@@ -194,8 +201,8 @@ func findTypedBlock(doc *Node, blockID string) ([]int, error) {
 	return targetPath, nil
 }
 
-func patchBlockValues(target *Node, attributes map[string]any) {
-	typ, _ := typedBlock(target.Type)
+func (m *compiledManifest) patchBlockValues(target *Node, attributes map[string]any) {
+	typ, _ := m.typedBlock(target.Type)
 	for name, value := range attributes {
 		if name == BlockIDAttr {
 			continue
@@ -211,9 +218,9 @@ func patchBlockValues(target *Node, attributes map[string]any) {
 	}
 }
 
-func validateTransformed(out, doc *Node, layout *Layout) error {
-	if err := out.Validate(); err != nil {
+func (m *compiledManifest) validateTransformed(out, doc *Node, layout *Layout) error {
+	if err := m.validateNode(out, 0); err != nil {
 		return err
 	}
-	return refuseUncreatableIn(out.Children, func() *Node { return doc }, func() []*Node { return out.Children }, layout)
+	return m.refuseUncreatableIn(out.Children, func() *Node { return doc }, func() []*Node { return out.Children }, layout)
 }

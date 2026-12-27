@@ -213,12 +213,18 @@ func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
 }
 
 func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
-	parsed, read, err := pmdoc.ParseWritten(markdown, live)
-	tree, err := writtenInput(markdown, parsed, err)
+	return parseWrittenReplacingSchema(pmdoc.CurrentSchemaContext(), live, markdown)
+}
+
+func parseWrittenReplacingSchema(schema pmdoc.SchemaContext, live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
+	parsed, read, err := schema.ParseWritten(markdown, live)
 	if err != nil {
+		_, err = writtenInput(markdown, nil, err)
 		return nil, pmdoc.WrittenReadBack{}, err
 	}
-	return tree, read, nil
+	out := pmdoc.StripAnchorMarks(parsed)
+	schema.StripServerOwnedAttrs(out)
+	return out, read, nil
 }
 
 func writtenInput(markdown string, parsed *pmdoc.Node, parseErr error) (*pmdoc.Node, error) {

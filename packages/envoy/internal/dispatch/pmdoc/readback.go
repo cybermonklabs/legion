@@ -27,7 +27,15 @@ type WrittenReadBack struct {
 }
 
 func ReadBack(doc *Node) (*Node, error) {
-	written, err := readBackWritten(doc, maxSpanCells)
+	return CurrentSchemaContext().ReadBack(doc)
+}
+
+// ReadBack reads a document's rendering under this captured context.
+func (c SchemaContext) ReadBack(doc *Node) (*Node, error) {
+	if c.manifest == nil {
+		return nil, fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
+	written, err := c.manifest.readBackWritten(doc, maxSpanCells)
 	return written.Tree, err
 }
 
@@ -90,33 +98,49 @@ func readBack(doc *Node, spanCells int) (*Node, error) {
 }
 
 func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
-	r, err := render(doc, spanCells)
+	return active.Load().readBackWritten(doc, spanCells)
+}
+
+func (m *compiledManifest) readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
+	r, err := m.renderDocument(doc, spanCells, true, false)
 	if err != nil {
 		return WrittenReadBack{}, err
 	}
-	return readStored(doc, r.b.String())
+	return m.readStored(doc, r.b.String())
 }
 
 func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
-	back, err := ParseRendering(markdown)
+	return active.Load().readStored(doc, markdown)
+}
+
+func (m *compiledManifest) readStored(doc *Node, markdown string) (WrittenReadBack, error) {
+	back, err := (SchemaContext{manifest: m}).ParseRendering(markdown)
 	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
 }
 
 func NewMisread(before, after *Node) (string, error) {
-	found, err := newMisread(before, after, maxSpanCells)
+	return CurrentSchemaContext().NewMisread(before, after)
+}
+
+// NewMisread describes a new read-back difference under this captured context.
+func (c SchemaContext) NewMisread(before, after *Node) (string, error) {
+	if c.manifest == nil {
+		return "", fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
+	found, err := c.manifest.newMisread(before, after, maxSpanCells)
 	return found.reason, err
 }
 
-func newMisread(before, after *Node, spanCells int) (misread, error) {
-	backAfter, err := readBack(after, spanCells)
+func (m *compiledManifest) newMisread(before, after *Node, spanCells int) (misread, error) {
+	backAfter, err := m.readBackWritten(after, spanCells)
 	if err != nil && !errors.Is(err, ErrSchema) {
 		return misread{}, err
 	}
 	written := asWritten(after)
-	if err == nil && readDifference(written, backAfter, skip{}) == "" {
+	if err == nil && m.readDifference(written, backAfter.Tree, skip{}) == "" {
 		return misread{}, nil
 	}
-	backBefore, beforeErr := readBack(before, spanCells)
+	backBefore, beforeErr := m.readBackWritten(before, spanCells)
 	if beforeErr != nil && !errors.Is(beforeErr, ErrSchema) {
 		return misread{}, beforeErr
 	}
@@ -130,12 +154,12 @@ func newMisread(before, after *Node, spanCells int) (misread, error) {
 		return refusedMisread(err), nil
 	}
 	previous := asWritten(before)
-	drift := skip{names: attributeDrift(previous, backBefore)}
+	drift := skip{names: m.attributeDrift(previous, backBefore.Tree)}
 	known := map[sameMisread]bool{}
-	for _, stale := range misreads(previous, backBefore, drift) {
+	for _, stale := range m.misreads(previous, backBefore.Tree, drift) {
 		known[sameMisread{stale.id, stale.differs}] = true
 	}
-	for _, found := range misreads(written, backAfter, drift) {
+	for _, found := range m.misreads(written, backAfter.Tree, drift) {
 		if found.id == "" || !known[sameMisread{found.id, found.differs}] {
 			return found, nil
 		}
@@ -148,14 +172,18 @@ func refusedMisread(refused error) misread {
 }
 
 func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
-	r, err := render(doc, maxSpanCells)
+	return active.Load().documentMisread(doc)
+}
+
+func (m *compiledManifest) documentMisread(doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
+	r, err := m.renderDocument(doc, maxSpanCells, true, false)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return WrittenReadBack{}, misread{}, err, nil
 		}
 		return WrittenReadBack{}, misread{}, nil, err
 	}
-	reading, refused, err := storedMisread(doc, r.b.String())
+	reading, refused, err := m.storedMisread(doc, r.b.String())
 	return reading.read, reading.misread(), refused, err
 }
 
@@ -167,8 +195,16 @@ func RefuseMisreadDocument(doc *Node) error {
 }
 
 func RefuseMisreadWrite(before, after *Node) error {
+	return CurrentSchemaContext().RefuseMisreadWrite(before, after)
+}
+
+// RefuseMisreadWrite compares a write under this captured context.
+func (c SchemaContext) RefuseMisreadWrite(before, after *Node) error {
+	if c.manifest == nil {
+		return fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
 	observeWholeReadBack()
-	misread, err := newMisread(before, after, 0)
+	misread, err := c.manifest.newMisread(before, after, 0)
 	return refuseMisread(misread, nil, err)
 }
 
@@ -196,16 +232,24 @@ type misread struct {
 }
 
 func misreads(want, got *Node, ignore skip) []misread {
+	return active.Load().misreads(want, got, ignore)
+}
+
+func (m *compiledManifest) misreads(want, got *Node, ignore skip) []misread {
 	var found []misread
-	collectMisreads(want, got, ignore, &found)
+	m.collectMisreads(want, got, ignore, &found)
 	return found
 }
 
 func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
+	active.Load().collectMisreads(want, got, ignore, found)
+}
+
+func (m *compiledManifest) collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 	add := func(id, differs, kind, reason string) {
 		*found = append(*found, misread{id: id, differs: differs, kind: kind, reason: reason})
 	}
-	own := selfDifference(want, got, ignore)
+	own := m.selfDifference(want, got, ignore)
 	switch {
 	case own.kind != "":
 		kind := want.Type + " as " + got.Type
@@ -217,7 +261,7 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 			differs:     want.Type + " " + own.attribute,
 			kind:        want.Type + " " + own.attributeKey,
 			reason:      own.attribute,
-			spreadAlone: own.attributeKey == "spread" && !differsBeside(want, got, ignore, "spread"),
+			spreadAlone: own.attributeKey == "spread" && !m.differsBeside(want, got, ignore, "spread"),
 		})
 	}
 	if isTextblock(want.Type) {
@@ -226,10 +270,10 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 		}
 		return
 	}
-	written := writtenChildren(want)
-	pairs, unpaired := pairChildren(want.Type, written, got.Children, ignore)
+	written := m.writtenChildren(want)
+	pairs, unpaired := m.pairChildren(want.Type, written, got.Children, ignore)
 	for _, pair := range pairs {
-		collectMisreads(written[pair[0]], got.Children[pair[1]], ignore, found)
+		m.collectMisreads(written[pair[0]], got.Children[pair[1]], ignore, found)
 	}
 	indexes := make([]int, 0, len(unpaired))
 	for index := range unpaired {
@@ -244,8 +288,12 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 }
 
 func pairChildren(parent string, written, back []*Node, ignore skip) ([][2]int, map[int]string) {
+	return active.Load().pairChildren(parent, written, back, ignore)
+}
+
+func (m *compiledManifest) pairChildren(parent string, written, back []*Node, ignore skip) ([][2]int, map[int]string) {
 	if len(written) != len(back) {
-		return alignChildren(parent, written, back, ignore)
+		return m.alignChildren(parent, written, back, ignore)
 	}
 	pairs := make([][2]int, len(written))
 	for index := range written {
@@ -258,13 +306,13 @@ type ownDifference struct {
 	kind, attribute, attributeKey, text, textDiffers string
 }
 
-func selfDifference(want, got *Node, ignore skip) ownDifference {
+func (m *compiledManifest) selfDifference(want, got *Node, ignore skip) ownDifference {
 	if want.Type != got.Type {
 		return ownDifference{kind: blockName(want.Type) + " reads back as " + blockName(got.Type)}
 	}
 	own := ownDifference{}
-	own.attribute, own.attributeKey = attributeReason(want, got, ignore)
-	if isTextblock(want.Type) && !ignore.text && !inlineEqual(want.Children, got.Children) {
+	own.attribute, own.attributeKey = m.attributeReason(want, got, ignore)
+	if isTextblock(want.Type) && !ignore.text && !m.inlineEqual(want.Children, got.Children) {
 		wanted, read := TextContent(want), TextContent(got)
 		own.text = fmt.Sprintf("%s reads back holding %q, not %q", blockName(want.Type), read, wanted)
 		own.textDiffers = differingSpan(wanted, read)
@@ -286,6 +334,14 @@ func differingSpan(wanted, read string) string {
 }
 
 func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
+	return active.Load().agreeWithReadBack(before, doc, first, last, halves)
+}
+
+func (c SchemaContext) AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
+	return c.manifest.agreeWithReadBack(before, doc, first, last, halves)
+}
+
+func (m *compiledManifest) agreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
 	if halves {
 		for index := first; index <= last; index++ {
@@ -295,12 +351,12 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 			out.Children[index] = cloneNode(doc.Children[index])
 		}
 		kept := make([]*Node, 0, len(out.Children))
-		written := writtenChildren(out)
+		written := m.writtenChildren(out)
 		dropped := 0
 		for index, child := range out.Children {
 			changed := index >= first && index <= last && !child.Unfilled()
 			if changed {
-				dropUnwrittenHalves(child)
+				m.dropUnwrittenHalves(child)
 			}
 			if changed && !slices.Contains(written, child) && child.ID() == "" {
 				dropped++
@@ -311,10 +367,11 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 		out.Children = kept
 		last -= dropped
 	}
-	back, err := ReadBack(out)
+	writtenBack, err := m.readBackWritten(out, maxSpanCells)
 	if err != nil {
 		return out
 	}
+	back := writtenBack.Tree
 	held := map[string]*Node{}
 	Walk(before, func(node *Node) bool {
 		if id := node.ID(); id != "" {
@@ -322,9 +379,9 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 		}
 		return true
 	})
-	stale, known := staleSpreads(before)
+	stale, known := m.staleSpreads(before)
 	var spreads map[*Node]Attr[bool]
-	spreadDifferences(out, back, first, last, func(node, read *Node) {
+	m.spreadDifferences(out, back, first, last, func(node, read *Node) {
 		id := node.ID()
 		if previous, ok := held[id]; ok && previous.Equal(node) && (!known || stale[id]) {
 			return
@@ -372,27 +429,39 @@ func setSpreadsIn(original, copied *Node, spreads map[*Node]Attr[bool]) {
 }
 
 func staleSpreads(before *Node) (map[string]bool, bool) {
-	back, err := ReadBack(before)
+	return active.Load().staleSpreads(before)
+}
+
+func (m *compiledManifest) staleSpreads(before *Node) (map[string]bool, bool) {
+	written, err := m.readBackWritten(before, maxSpanCells)
 	if err != nil {
 		return nil, false
 	}
-	return spreadIDs(before, back), true
+	return m.spreadIDs(before, written.Tree), true
 }
 
 func spreadIDs(doc, back *Node) map[string]bool {
+	return active.Load().spreadIDs(doc, back)
+}
+
+func (m *compiledManifest) spreadIDs(doc, back *Node) map[string]bool {
 	ids := map[string]bool{}
-	spreadDifferences(doc, back, 0, len(doc.Children)-1, func(node, _ *Node) {
+	m.spreadDifferences(doc, back, 0, len(doc.Children)-1, func(node, _ *Node) {
 		ids[node.ID()] = true
 	})
 	return ids
 }
 
 func spreadDifferences(doc, back *Node, first, last int, visit func(node, read *Node)) {
-	pairs, _ := pairChildren("doc", writtenChildren(StripAnchorMarks(doc)), back.Children, spreadAside)
-	writtenIndex := writtenIndexes(doc)
+	active.Load().spreadDifferences(doc, back, first, last, visit)
+}
+
+func (m *compiledManifest) spreadDifferences(doc, back *Node, first, last int, visit func(node, read *Node)) {
+	pairs, _ := m.pairChildren("doc", m.writtenChildren(StripAnchorMarks(doc)), back.Children, spreadAside)
+	writtenIndex := m.writtenIndexes(doc)
 	for _, pair := range pairs {
 		if index := writtenIndex[pair[0]]; index >= first && index <= last {
-			blockSpreadDifferences(doc.Children[index], back.Children[pair[1]], visit)
+			m.blockSpreadDifferences(doc.Children[index], back.Children[pair[1]], visit)
 		}
 	}
 }
@@ -400,23 +469,31 @@ func spreadDifferences(doc, back *Node, first, last int, visit func(node, read *
 var spreadAside = skip{names: map[string]bool{"spread": true}}
 
 func dropUnwrittenHalves(node *Node) {
+	active.Load().dropUnwrittenHalves(node)
+}
+
+func (m *compiledManifest) dropUnwrittenHalves(node *Node) {
 	if isTextblock(node.Type) {
 		return
 	}
-	written := writtenChildren(node)
+	written := m.writtenChildren(node)
 	kept := node.Children[:0]
 	for _, child := range node.Children {
 		if !slices.Contains(written, child) && child.ID() == "" {
 			continue
 		}
-		dropUnwrittenHalves(child)
+		m.dropUnwrittenHalves(child)
 		kept = append(kept, child)
 	}
 	node.Children = kept
 }
 
 func blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
-	blockDerivedDifferences(node, back, func(node, read *Node, name string) {
+	active.Load().blockSpreadDifferences(node, back, visit)
+}
+
+func (m *compiledManifest) blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
+	m.blockDerivedDifferences(node, back, func(node, read *Node, name string) {
 		if name == "spread" {
 			visit(node, read)
 		}
@@ -424,8 +501,12 @@ func blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
 }
 
 func writtenChildren(node *Node) []*Node {
+	return active.Load().writtenChildren(node)
+}
+
+func (m *compiledManifest) writtenChildren(node *Node) []*Node {
 	only := len(node.Children) == 1
-	fills := node.Type == "list_item" || opensWithAParagraph(node.Type)
+	fills := node.Type == "list_item" || m.opensWithAParagraph(node.Type)
 	written := make([]*Node, 0, len(node.Children))
 	for index, child := range node.Children {
 		readFirst := fills && index == 0 && len(node.Children) > 1 && node.Children[1].Type != "paragraph"
@@ -437,7 +518,11 @@ func writtenChildren(node *Node) []*Node {
 }
 
 func writtenIndexes(doc *Node) []int {
-	written := writtenChildren(doc)
+	return active.Load().writtenIndexes(doc)
+}
+
+func (m *compiledManifest) writtenIndexes(doc *Node) []int {
+	written := m.writtenChildren(doc)
 	indexes := make([]int, 0, len(written))
 	for index, child := range doc.Children {
 		if slices.Contains(written, child) {
@@ -449,9 +534,9 @@ func writtenIndexes(doc *Node) []int {
 
 const resyncWindow = 8
 
-func alignBlocks(doc, back *Node, ignore skip) ([][2]int, map[int]string) {
-	indexes := writtenIndexes(doc)
-	pairs, unpaired := alignChildren(doc.Type, writtenChildren(doc), back.Children, ignore)
+func (m *compiledManifest) alignBlocks(doc, back *Node, ignore skip) ([][2]int, map[int]string) {
+	indexes := m.writtenIndexes(doc)
+	pairs, unpaired := m.alignChildren(doc.Type, m.writtenChildren(doc), back.Children, ignore)
 	misread := make(map[int]string, len(unpaired))
 	for index, reason := range unpaired {
 		misread[indexes[index]] = reason
@@ -460,17 +545,21 @@ func alignBlocks(doc, back *Node, ignore skip) ([][2]int, map[int]string) {
 }
 
 func alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int, map[int]string) {
+	return active.Load().alignChildren(parent, written, back, ignore)
+}
+
+func (m *compiledManifest) alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int, map[int]string) {
 	var pairs [][2]int
 	misread := map[int]string{}
 	i, j := 0, 0
 	for i < len(written) && j < len(back) {
-		reason := readDifference(written[i], back[j], ignore)
+		reason := m.readDifference(written[i], back[j], ignore)
 		if reason == "" {
 			pairs = append(pairs, [2]int{i, j})
 			i, j = i+1, j+1
 			continue
 		}
-		di, dj, found := resync(written, back, i, j, func(a, b *Node) bool { return readDifference(a, b, ignore) == "" })
+		di, dj, found := resync(written, back, i, j, func(a, b *Node) bool { return m.readDifference(a, b, ignore) == "" })
 		if !found {
 			break
 		}
@@ -485,7 +574,7 @@ func alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int,
 	for k := i; k < len(written); k++ {
 		reason := blockName(written[k].Type) + " reads back as nothing"
 		if j < len(back) {
-			reason = readDifference(written[k], back[j], ignore)
+			reason = m.readDifference(written[k], back[j], ignore)
 		}
 		misread[k] = reason
 	}
@@ -513,20 +602,20 @@ func resync[T any](written, back []T, i, j int, same func(a, b T) bool) (int, in
 	return 0, 0, false
 }
 
-func attributeDrift(doc, back *Node) map[string]bool {
+func (m *compiledManifest) attributeDrift(doc, back *Node) map[string]bool {
 	drift := map[string]bool{}
-	pairs, _ := alignBlocks(doc, back, skip{all: true})
-	written := writtenChildren(doc)
+	pairs, _ := m.alignBlocks(doc, back, skip{all: true})
+	written := m.writtenChildren(doc)
 	for _, pair := range pairs {
-		collectDrift(written[pair[0]], back.Children[pair[1]], drift)
+		m.collectDrift(written[pair[0]], back.Children[pair[1]], drift)
 	}
 	delete(drift, "checked")
 	return drift
 }
 
-func collectDrift(node, back *Node, drift map[string]bool) {
+func (m *compiledManifest) collectDrift(node, back *Node, drift map[string]bool) {
 	for {
-		key, _, _, differs := attributeDifference(node, back, skip{names: drift})
+		key, _, _, differs := m.attributeDifference(node, back, skip{names: drift})
 		if !differs {
 			break
 		}
@@ -536,15 +625,19 @@ func collectDrift(node, back *Node, drift map[string]bool) {
 	if isTextblock(node.Type) {
 		return
 	}
-	for index, child := range writtenChildren(node) {
+	for index, child := range m.writtenChildren(node) {
 		if index < len(children) {
-			collectDrift(child, children[index], drift)
+			m.collectDrift(child, children[index], drift)
 		}
 	}
 }
 
 func readDifference(want, got *Node, ignore skip) string {
-	own := selfDifference(want, got, ignore)
+	return active.Load().readDifference(want, got, ignore)
+}
+
+func (m *compiledManifest) readDifference(want, got *Node, ignore skip) string {
+	own := m.selfDifference(want, got, ignore)
 	if own.kind != "" {
 		return own.kind
 	}
@@ -555,7 +648,7 @@ func readDifference(want, got *Node, ignore skip) string {
 	if isTextblock(want.Type) {
 		return own.text
 	}
-	written := writtenChildren(want)
+	written := m.writtenChildren(want)
 	for index := range max(len(written), len(got.Children)) {
 		switch {
 		case index >= len(written):
@@ -566,15 +659,15 @@ func readDifference(want, got *Node, ignore skip) string {
 		case index >= len(got.Children):
 			return blockName(written[index].Type) + " reads back as nothing"
 		}
-		if reason := readDifference(written[index], got.Children[index], ignore); reason != "" {
+		if reason := m.readDifference(written[index], got.Children[index], ignore); reason != "" {
 			return reason
 		}
 	}
 	return own.attribute
 }
 
-func attributeReason(want, got *Node, ignore skip) (reason, key string) {
-	key, wanted, read, differs := attributeDifference(want, got, ignore)
+func (m *compiledManifest) attributeReason(want, got *Node, ignore skip) (reason, key string) {
+	key, wanted, read, differs := m.attributeDifference(want, got, ignore)
 	switch {
 	case !differs:
 		return "", ""
@@ -593,10 +686,14 @@ func orNone(value any) any {
 }
 
 func attributeDifference(want, got *Node, ignore skip) (string, any, any, bool) {
+	return active.Load().attributeDifference(want, got, ignore)
+}
+
+func (m *compiledManifest) attributeDifference(want, got *Node, ignore skip) (string, any, any, bool) {
 	if ignore.all {
 		return "", nil, nil, false
 	}
-	wanted, read := writtenAttrs(want), tokenAttrs(got.Type, got.Attrs)
+	wanted, read := m.writtenAttrs(want), m.tokenAttrs(got.Type, got.Attrs)
 	keys := make([]string, 0, len(wanted))
 	for key := range wanted {
 		keys = append(keys, key)
@@ -615,15 +712,19 @@ func attributeDifference(want, got *Node, ignore skip) (string, any, any, bool) 
 	return "", nil, nil, false
 }
 
-func differsBeside(want, got *Node, ignore skip, name string) bool {
+func (m *compiledManifest) differsBeside(want, got *Node, ignore skip, name string) bool {
 	names := map[string]bool{name: true}
 	maps.Copy(names, ignore.names)
-	_, _, _, differs := attributeDifference(want, got, skip{all: ignore.all, names: names})
+	_, _, _, differs := m.attributeDifference(want, got, skip{all: ignore.all, names: names})
 	return differs
 }
 
 func writtenAttrs(node *Node) map[string]any {
-	attrs := tokenAttrs(node.Type, node.Attrs)
+	return active.Load().writtenAttrs(node)
+}
+
+func (m *compiledManifest) writtenAttrs(node *Node) map[string]any {
+	attrs := m.tokenAttrs(node.Type, node.Attrs)
 	if node.Type == "table_header" || node.Type == "table_cell" {
 		switch attrs["alignment"] {
 		case "left", "center", "right":
@@ -635,12 +736,16 @@ func writtenAttrs(node *Node) map[string]any {
 }
 
 func inlineEqual(want, got []*Node) bool {
+	return active.Load().inlineEqual(want, got)
+}
+
+func (m *compiledManifest) inlineEqual(want, got []*Node) bool {
 	if len(want) != len(got) {
 		return false
 	}
 	for index := range want {
 		w, g := want[index], got[index]
-		if w.Type != g.Type || w.Text != g.Text || !sameRawAttrMap(tokenAttrs(w.Type, w.Attrs), tokenAttrs(g.Type, g.Attrs)) || !sameWrittenMarks(sortedMarks(w.Marks), sortedMarks(g.Marks)) || !inlineEqual(w.Children, g.Children) {
+		if w.Type != g.Type || w.Text != g.Text || !sameRawAttrMap(m.tokenAttrs(w.Type, w.Attrs), m.tokenAttrs(g.Type, g.Attrs)) || !sameWrittenMarks(sortedMarks(w.Marks), sortedMarks(g.Marks)) || !m.inlineEqual(w.Children, g.Children) {
 			return false
 		}
 	}

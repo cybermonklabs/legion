@@ -1,6 +1,8 @@
 package pmdoc
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,6 +77,8 @@ func (e Element) Versions() (BlockElementVersions, bool) {
 // stored.
 type compiledManifest struct {
 	schema       BlockSchema
+	taskContext  StoredTaskContext
+	effective    []byte
 	types        map[string]BlockTypeSchema
 	waitingTypes map[string]bool
 	waitingOrder []string
@@ -140,22 +144,7 @@ func (m *compiledManifest) install() {
 // write never adds an element it may not create. A value compileManifest refuses installs
 // nothing, and the process keeps the manifest it has.
 func Install(value BlockSchema) error {
-	if built := embedded.schema.Version; value.Version > built {
-		value = asOfVersion(value, built)
-	}
-	value.Nodes, value.Marks = embeddedElements()
-	// The value is compiled from its encoding, which is also what SchemaJSON serves, so the
-	// manifest compileManifest normalizes in place shares no slice with value's caller.
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return fmt.Errorf("encode block schema: %w", err)
-	}
-	compiled, err := compileManifest(encoded)
-	if err != nil {
-		return fmt.Errorf("block schema: %w", err)
-	}
-	compiled.install()
-	return nil
+	return InstallContext(context.Background(), value)
 }
 
 // asOfVersion is value as a build of version reads it: at that version, holding each typed
@@ -352,8 +341,14 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 	if err := validateBlockSchema(value); err != nil {
 		return nil, fmt.Errorf("invalid: %w", err)
 	}
+	effective, err := effectiveSchema(value)
+	if err != nil {
+		return nil, fmt.Errorf("encode effective schema: %w", err)
+	}
 	compiled := &compiledManifest{
 		schema:                   value,
+		taskContext:              StoredTaskContext(sha256.Sum256(effective)),
+		effective:                effective,
 		types:                    make(map[string]BlockTypeSchema, len(value.Types)),
 		waitingTypes:             make(map[string]bool),
 		nodes:                    make(map[string]bool, len(value.Nodes)),
@@ -618,7 +613,11 @@ func SchemaCreatable() int {
 }
 
 func creatable(element Element) bool {
-	return !active.Load().uncreatable[element]
+	return active.Load().creatableElement(element)
+}
+
+func (m *compiledManifest) creatableElement(element Element) bool {
+	return !m.uncreatable[element]
 }
 
 // createsElement reports whether this build may write element now: one its manifest creates, or
@@ -634,7 +633,11 @@ func createsElement(element Element) bool {
 // (refuseSetMinutes, refuseUncreatableIn), and the writer writes the value as its count followed by
 // one `m` (encodeTypedAttribute), the one form that build reads.
 func bridgesMinutes(element Element) bool {
-	return active.Load().minutesAttribute(element) && !createsElement(element)
+	return active.Load().bridgesMinutes(element)
+}
+
+func (m *compiledManifest) bridgesMinutes(element Element) bool {
+	return m.minutesAttribute(element) && !(m.creatableElement(element) || createStaged.Load())
 }
 
 // DocumentSince returns D, the highest since among the declared elements doc holds: a client
@@ -642,10 +645,14 @@ func bridgesMinutes(element Element) bool {
 // does not declare counts for nothing, and a nil doc is 0. The walk stops at the first element
 // whose since is the manifest's highest (maxSince), since no later one can raise D.
 func DocumentSince(doc *Node) int {
+	return active.Load().documentSince(doc)
+}
+
+func (m *compiledManifest) documentSince(doc *Node) int {
 	if doc == nil {
 		return 0
 	}
-	manifest := active.Load()
+	manifest := m
 	highest := 0
 	manifest.eachElement([]*Node{doc}, func(element Element) bool {
 		if versions, declared := manifest.versions[element]; declared {
@@ -700,11 +707,11 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 // known element's shape and doc also holds an element this build does not know, it is the refusal
 // of the first such element in document order instead (ErrUnknownElement): a repair of the shape
 // replaces the document whole, and would delete what a newer build wrote.
-func unknownBeside(doc *Node, err error) error {
+func (m *compiledManifest) unknownBeside(doc *Node, err error) error {
 	if errors.Is(err, ErrUnknownElement) {
 		return err
 	}
-	manifest := active.Load()
+	manifest := m
 	var unknown Element
 	if manifest.eachElement([]*Node{doc}, func(element Element) bool {
 		_, declared := manifest.versions[element]
@@ -758,10 +765,14 @@ func refuseUncreatableInLayout(nodes []*Node, held func() *Node, layout *Layout)
 // document is nil (refuseSetMinutes). A non-nil layout reads the elements of held's unfilled
 // stand-ins from that layout (refuseUncreatableInLayout).
 func refuseUncreatableIn(nodes []*Node, held func() *Node, document func() []*Node, layout *Layout) error {
-	if err := refuseSetMinutes(nodes, held, document); err != nil {
+	return active.Load().refuseUncreatableIn(nodes, held, document, layout)
+}
+
+func (m *compiledManifest) refuseUncreatableIn(nodes []*Node, held func() *Node, document func() []*Node, layout *Layout) error {
+	if err := m.refuseSetMinutes(nodes, held, document); err != nil {
 		return err
 	}
-	manifest := active.Load()
+	manifest := m
 	if len(manifest.uncreatable) == 0 || createStaged.Load() {
 		return nil
 	}

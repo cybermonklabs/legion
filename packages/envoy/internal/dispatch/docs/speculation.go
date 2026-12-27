@@ -735,9 +735,13 @@ func (s *Service) readWriteState(ctx context.Context, write *liveWrite) (pmdoc.V
 		return pmdoc.ValidDocument{}, err
 	}
 	var valid pmdoc.ValidDocument
+	schema := schemaContextOf(ctx)
+	if write.production != nil {
+		schema = write.production.Context()
+	}
 	if _, _, _, err := s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
 		var readErr error
-		valid, readErr = treeInTransaction(txn)
+		valid, readErr = treeInTransactionSchema(txn, schema)
 		return readErr
 	}); err != nil {
 		return pmdoc.ValidDocument{}, err
@@ -752,11 +756,15 @@ func (s *Service) readWriteState(ctx context.Context, write *liveWrite) (pmdoc.V
 // updater's stricter text-delta reader, and takes each element's attributes from the transaction's
 // walk of them, which builds no map for an element holding only its block id.
 func treeInTransaction(txn *crdt.Transaction) (pmdoc.ValidDocument, error) {
+	return treeInTransactionSchema(txn, pmdoc.CurrentSchemaContext())
+}
+
+func treeInTransactionSchema(txn *crdt.Transaction, schema pmdoc.SchemaContext) (pmdoc.ValidDocument, error) {
 	fragment := txn.GetXmlFragment(fragmentName)
 	if fragment == nil {
 		return pmdoc.ValidDocument{}, errDocUnloaded
 	}
-	valid, err := pmdoc.ReadUnsharedInTransaction(txn, fragment)
+	valid, err := schema.ReadUnsharedInTransaction(txn, fragment)
 	return valid, documentSchemaError(err)
 }
 
@@ -801,12 +809,8 @@ func (s *Service) writeStateDocument(write *liveWrite) (*crdt.Doc, error) {
 // (writeStateDocument), which the recorder holds in `loaded`.
 const blockWorkLossState = "loss"
 
-// writtenDocument is the tree a mutation left, validated once (pmdoc.ValidDocument) so the
-// renders and reads that follow do not validate it again. A mutation answers it in place of the
-// operation reading the document back (liveMutation), and a tree the validation refuses is the
-// write's own fault, not the document's (producedSchemaError).
-func writtenDocument(tree *pmdoc.Node) (pmdoc.ValidDocument, error) {
-	valid, err := pmdoc.ValidateDocument(tree, "writtenRendering")
+func writtenDocumentSchema(schema pmdoc.SchemaContext, tree *pmdoc.Node) (pmdoc.ValidDocument, error) {
+	valid, err := schema.ValidateDocument(tree, "writtenRendering")
 	if err != nil {
 		return pmdoc.ValidDocument{}, producedSchemaError(err)
 	}
@@ -828,8 +832,8 @@ func authoredClient(ctx context.Context, artifactID string) crdt.ClientID {
 // as one read of the write's state (forkTreeCounts.read, countForkTreeRead): the read the
 // operation starts from, and the read back it makes only where its change answered with no tree
 // of its own (applyLiveOperation).
-func (s *Service) readOperationTree(txn *crdt.Transaction) (pmdoc.ValidDocument, error) {
+func (s *Service) readOperationTree(txn *crdt.Transaction, schema pmdoc.SchemaContext) (pmdoc.ValidDocument, error) {
 	s.forkTrees.read.Add(1)
 	countForkTreeRead("ReadInTransaction")
-	return treeInTransaction(txn)
+	return treeInTransactionSchema(txn, schema)
 }

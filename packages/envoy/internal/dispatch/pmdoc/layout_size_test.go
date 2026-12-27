@@ -53,7 +53,7 @@ func layoutSize(l *Layout) int {
 		}
 	}
 	_, carry := l.AddedBytesForTest()
-	size += carry["carry inputs"] + carry["ask wording digests"]
+	size += carry["carry inputs"] + carry["ask wording digests"] + carry["stored task identities"]
 	return size
 }
 

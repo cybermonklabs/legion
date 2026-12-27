@@ -42,7 +42,11 @@ type origin struct{ line, server int }
 var fromStart = origin{line: 1}
 
 func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budget *WriteBudget, at origin) (ast.Node, error) {
-	root, count, pc, err := reader.read(source, unclosedFrontmatter, budget, at.server)
+	return reader.parseWithManifest(active.Load(), source, unclosedFrontmatter, budget, at)
+}
+
+func (reader markdownReader) parseWithManifest(manifest *compiledManifest, source []byte, unclosedFrontmatter bool, budget *WriteBudget, at origin) (ast.Node, error) {
+	root, count, pc, err := reader.readWithManifest(manifest, source, unclosedFrontmatter, budget, at.server)
 	if err != nil {
 		return nil, err
 	}
@@ -57,13 +61,24 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 }
 
 func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budget *WriteBudget, server int) (ast.Node, *parseCount, parser.Context, error) {
-	pc, count := reader.readContext(unclosedFrontmatter, budget, server)
+	return reader.readWithManifest(active.Load(), source, unclosedFrontmatter, budget, server)
+}
+
+func (reader markdownReader) readWithManifest(manifest *compiledManifest, source []byte, unclosedFrontmatter bool, budget *WriteBudget, server int) (ast.Node, *parseCount, parser.Context, error) {
+	pc, count := reader.readContextWithManifest(manifest, unclosedFrontmatter, budget, server)
 	root, err := parseSource(reader.md.Parser(), source, pc)
 	return root, count, pc, err
 }
 
 func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *WriteBudget, server int) (parser.Context, *parseCount) {
+	return reader.readContextWithManifest(active.Load(), unclosedFrontmatter, budget, server)
+}
+
+var schemaManifestKey = parser.NewContextKey()
+
+func (reader markdownReader) readContextWithManifest(manifest *compiledManifest, unclosedFrontmatter bool, budget *WriteBudget, server int) (parser.Context, *parseCount) {
 	pc := parser.NewContext()
+	pc.Set(schemaManifestKey, manifest)
 	if unclosedFrontmatter {
 		pc.Set(unclosedFrontmatterKey, true)
 	}

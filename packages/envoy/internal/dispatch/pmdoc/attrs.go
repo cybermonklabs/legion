@@ -910,8 +910,12 @@ func decodeNodeAttrs(nodeType string, raw map[string]any, live, own bool) Attrs 
 // raw, the rest of its attributes: id, where present says the element holds one. A live raw holds
 // no BlockIDAttr, and is nil for an element holding no other attribute.
 func decodeNodeAttrsBesideID(nodeType string, raw map[string]any, id any, present, live, own bool) Attrs {
+	return active.Load().decodeNodeAttrsBesideID(nodeType, raw, id, present, live, own)
+}
+
+func (m *compiledManifest) decodeNodeAttrsBesideID(nodeType string, raw map[string]any, id any, present, live, own bool) Attrs {
 	var out Attrs
-	typ, typed := typedBlock(nodeType)
+	typ, typed := m.typedBlock(nodeType)
 	if typed {
 		out.Block = decodeBlockValues(typ, raw, own, live)
 	} else if c, ok := nodeAttrCodecs[nodeType]; ok {

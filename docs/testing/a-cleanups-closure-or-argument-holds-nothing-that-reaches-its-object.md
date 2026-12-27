@@ -48,7 +48,5 @@ A service that was shut down is still alive at the end of the run when a callbac
 `Timer.Stop` does not free the callback: the runtime keeps a stopped timer in the heap of the P that armed it until that P next clears its stopped timers or the timer's own time comes, and an idle P clears them only when it next runs, which depends on the machine's load.
 A settlement timer's callback therefore holds the service and the room's state weakly (`scheduleSettleAfterLocked` in `packages/envoy/internal/dispatch/docs/service.go`): held strongly, a stopped one kept its shut-down service for up to an hour under a test's `settle = time.Hour`, and the check failed on a loaded machine in nearly every run (dispatch://INFRA-3904).
 
-`packages/envoy/internal/dispatch/docs` is the only package of this repository that registers a cleanup today, and no repository-wide check holds that true:
-`grep -rn "runtime.AddCleanup\|runtime.SetFinalizer" --include=*.go .` finds those two sites and nothing else.
 A `runtime.AddCleanup` or `runtime.SetFinalizer` added in another package puts `GODEBUG=checkfinalizers=1` in the `env` of that package's `go_test` in its `BUILD.bazel`, with a `# keep` comment as `docs_test`'s has, and in the `env` of each of its `go_test_part` targets that gives its own, in the same pull request, rather than in a target or a job that runs its tests again:
 every unit that runs the package's tests then runs them under the detector.

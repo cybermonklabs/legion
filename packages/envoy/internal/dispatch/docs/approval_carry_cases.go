@@ -26,7 +26,7 @@ var answerCase = carryCase{
 			return tree, false
 		}
 		return withoutBlocksFilled(tree, func(node *pmdoc.Node) bool {
-			return pmdoc.TypeWaitsOnPerson(node.Type) && input.approverAnswered[node.ID()]
+			return input.context.TypeWaitsOnPerson(node.Type) && input.approverAnswered[node.ID()]
 		})
 	},
 }
@@ -35,15 +35,15 @@ var readingCase = carryCase{
 	change: "the readings of its decisions and of its answered asks, which change no decision",
 	mask:   pmdoc.CarryReading,
 	neutral: func(tree *pmdoc.Node, input carryInput, _ bool) (*pmdoc.Node, bool) {
-		return withoutReadings(tree, input.answered)
+		return input.context.WithoutCarryReadings(tree, input.answered)
 	},
 }
 
 var attributeRemovalCase = carryCase{
 	change: "the server-owned attributes of its ask blocks, which hold no answer",
 	mask:   pmdoc.CarryAttributes,
-	neutral: func(tree *pmdoc.Node, _ carryInput, _ bool) (*pmdoc.Node, bool) {
-		return withoutAskServerAttributes(tree)
+	neutral: func(tree *pmdoc.Node, input carryInput, _ bool) (*pmdoc.Node, bool) {
+		return input.context.WithoutCarryAskAttributes(tree)
 	},
 }
 
@@ -66,7 +66,7 @@ var restoreCase = carryCase{
 			return tree, false
 		}
 		tree, took := withoutBlocksFilled(tree, func(node *pmdoc.Node) bool {
-			return pmdoc.TypeWaitsOnPerson(node.Type) && input.restored[node.ID()]
+			return input.context.TypeWaitsOnPerson(node.Type) && input.restored[node.ID()]
 		})
 		restored, restoredTook := withoutDecisionsPartBlocks(tree, input.pointerLinesTaken(approved), !approved && input.stepsOwnHeading())
 		return restored, took || restoredTook
@@ -84,7 +84,7 @@ var conversionCase = carryCase{
 		if approved {
 			return withoutDecisionsPartBlocks(tree, input.pointerLinesTaken(true), false)
 		}
-		tree, took := withoutAddedShapedPointers(tree, input.steps.shaped, input.decided)
+		tree, took := withoutAddedShapedPointersForSchema(input.context, tree, input.steps.shaped, input.decided)
 		converted, convertedTook := withoutDecisionsPartBlocks(tree, func(node *pmdoc.Node) bool {
 			return node.Type == decisionType && input.steps.decisions[node.ID()]
 		}, input.stepsOwnHeading())
@@ -110,6 +110,8 @@ type decisionStepCases struct {
 }
 
 type carryInput struct {
+	context               pmdoc.SchemaContext
+	approvedFacts         *pmdoc.SchemaRenderingFacts
 	approved              *pmdoc.Node
 	approvedText          string
 	approvedOtherRenderer bool
@@ -117,15 +119,11 @@ type carryInput struct {
 	approverAnswered      map[string]bool
 	answered              map[string]bool
 	carriedTo             int
-	// facts and the version's rendering select the ordinary-edit piece-stream path.
-	facts    func() (*rereadEntry, error)
-	markdown string
-	offsets  []pmdoc.BlockOffset
-	layout   *pmdoc.Layout
-	// read answers the top-level blocks of version an agent edit never read (pmdoc.StandIn), from
-	// the state the transaction's write left, for the whole-tree verdict an existing renderer
-	// guard of the piece stream asks for (wholeCarryForGuard); nil where the caller reads none.
-	read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)
+	facts                 func() (*rereadEntry, error)
+	markdown              string
+	offsets               []pmdoc.BlockOffset
+	layout                *pmdoc.Layout
+	read                  func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)
 	// kept for one release: decisions-step
 	decided map[string]bool
 	// kept for one release: decisions-step
@@ -146,7 +144,7 @@ func (input carryInput) pointerLinesTaken(approved bool) func(*pmdoc.Node) bool 
 		if node.Type != "paragraph" || len(*left) == 0 {
 			return false
 		}
-		markdown, err := blockMarkdown(node)
+		markdown, err := input.context.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}})
 		if err != nil {
 			return false
 		}
@@ -228,7 +226,10 @@ func carryVerdict(input carryInput) (string, bool, error) {
 }
 
 func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error) {
-	approvedText, err := pmdoc.Render(input.approved)
+	if input.context.Identity() == (pmdoc.StoredTaskContext{}) {
+		input.context = pmdoc.CurrentSchemaContext()
+	}
+	approvedText, err := input.context.Render(input.approved)
 	if err != nil || approvedText != input.approvedText && !input.approvedOtherRenderer {
 		return "", false, err
 	}
@@ -237,17 +238,17 @@ func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error)
 	if !took {
 		return "", false, nil
 	}
-	if same, err := renderSame(approved, version); err != nil || !same {
+	if same, err := renderSameForSchema(input.context, approved, version); err != nil || !same {
 		return "", false, err
 	}
-	if !blockIDsStand(approved, version) {
+	if !blockIDsStandForSchema(input.context, approved, version) {
 		return "", false, nil
 	}
 	var changes []string
 	for index, carried := range cases {
 		skipped[index] = true
 		approvedWithout, versionWithout, _ := input.neutral(cases, skipped)
-		same, err := renderSame(approvedWithout, versionWithout)
+		same, err := renderSameForSchema(input.context, approvedWithout, versionWithout)
 		if err != nil {
 			return "", false, err
 		}
@@ -285,14 +286,16 @@ var turnCases = []carryCase{attributeRemovalCase}
 
 func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, rendered renderedTree, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)) (bool, error) {
 	logger := ledgerFrom(ctx).logger()
-	if rendered.tree == nil {
-		parsed, err := versions.Stored{Text: rendered.markdown, SchemaVersion: rendered.declared}.Tree()
+	initial, schema := captureCarryRendering(ctx, rendered)
+	if initial.tree == nil {
+		parsed, err := storedTreeForSchema(schema, versions.Stored{Text: initial.markdown, SchemaVersion: initial.declared})
 		if err != nil {
 			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
+		initial.tree = parsed
 		rendered.tree = parsed
 	}
-	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, rendered, read)
+	shown, agrees, err := asksAgreeWithTheirNodesForSchema(ctx, tx, artifactID, initial, read, schema)
 	if err != nil || !agrees || len(shown.nodes) == 0 {
 		return false, err
 	}
@@ -300,13 +303,26 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 	if err != nil || !readable {
 		return false, err
 	}
+	rendered, input, err = captureCarryPair(ctx, rendered, input)
+	if err != nil {
+		return false, err
+	}
+	if !schema.EqualEffective(input.context) {
+		if agrees, err := carryAsksStillAgree(shown, rendered, read, input.context); err != nil || !agrees {
+			return false, err
+		}
+	}
 	input.version, input.read = rendered.tree, read
 	input.markdown, input.offsets, input.layout = rendered.markdown, rendered.offsets, rendered.layout
 	var alone bool
 	if input.layout != nil {
 		_, alone, err = carryVerdictFromBlocks(input, turnCases)
 	} else {
-		input.approved, err = pmdoc.ParseRendering(input.approvedText)
+		approved, readErr := input.approvedSide()
+		if readErr != nil {
+			return false, readErr
+		}
+		input.approved, err = approved.originalTree()
 		if err == nil {
 			_, alone, err = carryVerdictOver(input, turnCases)
 		}
@@ -318,19 +334,27 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 }
 
 func renderSame(a, b *pmdoc.Node) (bool, error) {
-	aText, err := pmdoc.Render(a)
+	return renderSameForSchema(pmdoc.CurrentSchemaContext(), a, b)
+}
+
+func renderSameForSchema(schema pmdoc.SchemaContext, a, b *pmdoc.Node) (bool, error) {
+	aText, err := schema.Render(a)
 	if err != nil {
 		return false, err
 	}
-	bText, err := pmdoc.Render(b)
+	bText, err := schema.Render(b)
 	return err == nil && aText == bText, err
 }
 
 func blockIDsStand(approved, version *pmdoc.Node) bool {
-	standing := typedBlockIDs(version)
+	return blockIDsStandForSchema(pmdoc.CurrentSchemaContext(), approved, version)
+}
+
+func blockIDsStandForSchema(schema pmdoc.SchemaContext, approved, version *pmdoc.Node) bool {
+	standing := typedBlockIDsForSchema(schema, version)
 	stands := true
 	pmdoc.Walk(approved, func(node *pmdoc.Node) bool {
-		if _, typed := pmdoc.BlockTypeAttributes(node.Type); typed {
+		if schema.IsTypedBlock(node.Type) {
 			id := node.ID()
 			if _, held := standing[id]; !held {
 				stands = false
@@ -342,9 +366,13 @@ func blockIDsStand(approved, version *pmdoc.Node) bool {
 }
 
 func typedBlockIDs(tree *pmdoc.Node) map[string]struct{} {
+	return typedBlockIDsForSchema(pmdoc.CurrentSchemaContext(), tree)
+}
+
+func typedBlockIDsForSchema(schema pmdoc.SchemaContext, tree *pmdoc.Node) map[string]struct{} {
 	ids := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if _, typed := pmdoc.BlockTypeAttributes(node.Type); typed {
+		if schema.IsTypedBlock(node.Type) {
 			ids[node.ID()] = struct{}{}
 		}
 		return true

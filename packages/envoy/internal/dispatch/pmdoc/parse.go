@@ -26,6 +26,7 @@ type markdownReader struct {
 	display bool
 	stored  bool
 	written bool
+	stages  *storedStageRead
 }
 
 var blockReader = markdownReader{md: goldmark.New(
@@ -148,7 +149,11 @@ func parseStamped(markdown string, leading leadingMark, budget *WriteBudget) (*N
 }
 
 func parseStampedAt(markdown string, at origin, leading leadingMark, budget *WriteBudget, mint func() string) (*Node, error) {
-	doc, err := parseMarkdown(blockReader, markdown, at, leading, true, "", budget, nil)
+	return active.Load().parseStampedAt(markdown, at, leading, budget, mint)
+}
+
+func (m *compiledManifest) parseStampedAt(markdown string, at origin, leading leadingMark, budget *WriteBudget, mint func() string) (*Node, error) {
+	doc, err := m.parseMarkdown(blockReader, markdown, at, leading, true, "", budget, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -162,11 +167,18 @@ func ParseForWrite(markdown string, live *Node) (*Node, error) {
 }
 
 func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
-	doc, err := parseForWrite(markdown, live, NewWriteBudget())
+	return CurrentSchemaContext().ParseWritten(markdown, live)
+}
+
+func (c SchemaContext) ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
+	if c.manifest == nil {
+		return nil, WrittenReadBack{}, fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
+	doc, err := c.manifest.parseForWriteHolding(markdown, live, live, true, "", dropLeadingMark, NewWriteBudget(), nil)
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
-	return withWrittenReadBack(doc)
+	return c.manifest.withWrittenReadBack(doc)
 }
 
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
@@ -179,7 +191,11 @@ func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) 
 }
 
 func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
-	read, misread, refused, err := documentMisread(doc)
+	return active.Load().withWrittenReadBack(doc)
+}
+
+func (m *compiledManifest) withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
+	read, misread, refused, err := m.documentMisread(doc)
 	if err := refuseMisread(misread, refused, err); err != nil {
 		return nil, WrittenReadBack{}, err
 	}
@@ -187,15 +203,31 @@ func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
 }
 
 func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, nil, opensDocument, "", keepLeadingMark, budget, nil)
+	return CurrentSchemaContext().ParseFragmentHolding(markdown, opensDocument, budget, nil)
 }
 
 func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget, nil)
+	return CurrentSchemaContext().ParseFragmentHolding(markdown, opensDocument, budget, live)
+}
+
+// ParseFragmentHolding parses a fragment beside live under this captured context.
+func (c SchemaContext) ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
+	if c.manifest == nil {
+		return nil, fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
+	return c.manifest.parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget, nil)
 }
 
 func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget, nil)
+	return CurrentSchemaContext().ParseFragmentInto(markdown, parent, budget, live)
+}
+
+// ParseFragmentInto parses a fragment within parent under this captured context.
+func (c SchemaContext) ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {
+	if c.manifest == nil {
+		return nil, fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
+	return c.manifest.parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget, nil)
 }
 
 func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, error) {
@@ -203,11 +235,15 @@ func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, err
 }
 
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget, layout *Layout) (*Node, error) {
-	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, leading, readFrontmatter, within, budget, nil)
+	return active.Load().parseForWriteHolding(markdown, live, held, readFrontmatter, within, leading, budget, layout)
+}
+
+func (m *compiledManifest) parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget, layout *Layout) (*Node, error) {
+	doc, err := m.parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, leading, readFrontmatter, within, budget, nil)
 	if err != nil {
 		return nil, err
 	}
-	if err := writtenContentError(doc); err != nil {
+	if err := m.writtenContentError(doc); err != nil {
 		return nil, err
 	}
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
@@ -217,10 +253,10 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if live == held {
 		document = func() []*Node { return []*Node{doc} }
 	}
-	if err := refuseUncreatableIn([]*Node{doc}, func() *Node { return held }, document, layout); err != nil {
+	if err := m.refuseUncreatableIn([]*Node{doc}, func() *Node { return held }, document, layout); err != nil {
 		return nil, err
 	}
-	carryBlockIDs(doc, live)
+	m.carryBlockIDs(doc, live)
 	EnsureBlockIDs(doc)
 	return doc, nil
 }
@@ -298,38 +334,55 @@ func parseMarkdown(
 	reader markdownReader, markdown string, at origin, leading leadingMark, readFrontmatter bool, within string, budget *WriteBudget,
 	read func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets),
 ) (*Node, error) {
+	return active.Load().parseMarkdown(reader, markdown, at, leading, readFrontmatter, within, budget, read)
+}
+
+func (m *compiledManifest) parseMarkdown(
+	reader markdownReader, markdown string, at origin, leading leadingMark, readFrontmatter bool, within string, budget *WriteBudget,
+	read func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets),
+) (*Node, error) {
 	unmarked, mark := markdown, 0
 	if leading == dropLeadingMark {
 		unmarked, mark = text.WithoutLeadingMark(markdown)
 	}
 	replaced := nulAsReplacement(unmarked)
 	offsets := markdownOffsets{mark: mark}
-	if read != nil && len(replaced) != len(unmarked) {
+	if (read != nil || reader.stages != nil) && len(replaced) != len(unmarked) {
 		offsets.nuls = replacementsIn(unmarked)
 	}
 	source := []byte(replaced)
 	if !loneCRsAsLineFeeds(source) {
-		return parseMarkdownSource(reader, source, at, readFrontmatter, within, budget, offsets, read)
+		return m.parseMarkdownSource(reader, source, at, readFrontmatter, within, budget, offsets, read)
 	}
 	before := *budget
-	doc, err := parseMarkdownSource(reader, source, at, readFrontmatter, within, budget, offsets, read)
+	doc, err := m.parseMarkdownSource(reader, source, at, readFrontmatter, within, budget, offsets, read)
 	if err == nil {
 		return doc, nil
 	}
+	var firstStages storedStageRead
+	if reader.stages != nil {
+		firstStages = *reader.stages
+	}
 	spent := *budget
 	*budget = before
-	if legacy, legacyErr := parseMarkdownSource(reader, []byte(replaced), at, readFrontmatter, within, budget, offsets, read); legacyErr == nil {
+	if legacy, legacyErr := m.parseMarkdownSource(reader, []byte(replaced), at, readFrontmatter, within, budget, offsets, read); legacyErr == nil {
 		return legacy, nil
+	}
+	if reader.stages != nil {
+		*reader.stages = firstStages
 	}
 	*budget = spent
 	return nil, err
 }
 
-func parseMarkdownSource(
+func (m *compiledManifest) parseMarkdownSource(
 	reader markdownReader, source []byte, at origin, readFrontmatter bool, within string, budget *WriteBudget,
 	offsets markdownOffsets, read func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets),
 ) (doc *Node, err error) {
 	defer recoverPanic(&doc, &err, "reading markdown")
+	if reader.stages != nil {
+		*reader.stages = storedStageRead{global: true}
+	}
 	var front *Node
 	unclosedFrontmatter := false
 	rest := 0
@@ -339,7 +392,7 @@ func parseMarkdownSource(
 		at.server = max(0, at.server-rest)
 		source = source[rest:]
 	}
-	root, err := reader.parse(source, unclosedFrontmatter, budget, at)
+	root, err := reader.parseWithManifest(m, source, unclosedFrontmatter, budget, at)
 	if nesting := (nestingError{}); errors.As(err, &nesting) {
 		nesting.line += at.line - 1
 		return nil, nesting
@@ -350,8 +403,12 @@ func parseMarkdownSource(
 	if err := browserListSpacing(root, source); err != nil {
 		return nil, err
 	}
-	doc, err = convert(root, source, at.line, footnoteLabels(root))
+	labels := footnoteLabels(root)
+	doc, err = m.convert(root, source, at.line, labels)
 	if err != nil {
+		if reader.stages != nil {
+			reader.stages.captureRefused(m, root, source, at.line, rest, offsets, front, labels)
+		}
 		return nil, err
 	}
 	if front != nil {
@@ -361,7 +418,10 @@ func parseMarkdownSource(
 		doc.Children = []*Node{{Type: "paragraph"}}
 	}
 	sortNodeMarks(doc)
-	if err := validateWithin(doc, within); err != nil {
+	if err := m.validateWithin(doc, within); err != nil {
+		if reader.stages != nil {
+			reader.stages.captureRefused(m, root, source, at.line, rest, offsets, front, labels)
+		}
 		return nil, err
 	}
 	if read != nil {
@@ -585,16 +645,28 @@ func referencedLabels(nodes []*Node) []string {
 }
 
 func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error) {
-	if nodes, err = readInline(markdown, inlineMarkdown.run, parser.NewContext(), budget); err != nil {
+	return CurrentSchemaContext().ParseInline(markdown, budget)
+}
+
+// ParseInline parses inline content under this captured context.
+func (c SchemaContext) ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error) {
+	if c.manifest == nil {
+		return nil, fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
+	if nodes, err = c.manifest.readInline(markdown, inlineMarkdown.run, parser.NewContext(), budget); err != nil {
 		return nil, err
 	}
-	if err := refuseUncreatableFragment(nodes, nil); err != nil {
+	if err := c.manifest.refuseUncreatableIn(nodes, nil, nil, nil); err != nil {
 		return nil, err
 	}
 	return nodes, nil
 }
 
 func readInline(markdown string, inline parser.Parser, context parser.Context, budget *WriteBudget) (nodes []*Node, err error) {
+	return active.Load().readInline(markdown, inline, context, budget)
+}
+
+func (m *compiledManifest) readInline(markdown string, inline parser.Parser, context parser.Context, budget *WriteBudget) (nodes []*Node, err error) {
 	defer recoverPanic(&nodes, &err, "reading inline markdown")
 	source := []byte(nulAsReplacement(LineFeeds(markdown)))
 	var count *parseCount
@@ -620,7 +692,7 @@ func readInline(markdown string, inline parser.Parser, context parser.Context, b
 	if dropped := textOutside(root.FirstChild(), source); dropped != "" {
 		return nil, fmt.Errorf("%w: inline markdown holds text outside its paragraph, %q, which would be lost", ErrSchema, dropped)
 	}
-	paragraph, err := convert(root.FirstChild(), source, 1, nil)
+	paragraph, err := m.convert(root.FirstChild(), source, 1, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -635,7 +707,20 @@ type BlockReadBack struct {
 }
 
 func ReadBackBlock(block *Node) BlockReadBack {
-	doc, back, err := readBlockAlone(block)
+	return CurrentSchemaContext().ReadBackBlock(block)
+}
+
+// ReadBackBlock reads a block's rendering under this captured context.
+func (c SchemaContext) ReadBackBlock(block *Node) BlockReadBack {
+	if c.manifest == nil {
+		err := fmt.Errorf("%w: schema context is missing", ErrSchema)
+		return BlockReadBack{Read: err, Shape: err}
+	}
+	return c.manifest.readBackBlockAlone(block)
+}
+
+func (m *compiledManifest) readBackBlockAlone(block *Node) BlockReadBack {
+	doc, back, err := m.readBlockAlone(block)
 	if err != nil {
 		return BlockReadBack{Read: err, Shape: err}
 	}
@@ -643,19 +728,19 @@ func ReadBackBlock(block *Node) BlockReadBack {
 	if holdsDerived(block) {
 		read.Block = blockReadAlone(block, doc, back)
 	}
-	if reason := readDifference(doc, back, shapeOnly); reason != "" {
+	if reason := m.readDifference(doc, back, shapeOnly); reason != "" {
 		read.Shape = readsBackAs(reason)
 	}
 	return read
 }
 
-func readBlockAlone(block *Node) (alone, back *Node, err error) {
+func (m *compiledManifest) readBlockAlone(block *Node) (alone, back *Node, err error) {
 	alone = readAlone(block)
-	markdown, err := renderSpanless(alone)
+	r, err := m.renderTree(alone, 0, true, false)
 	if err != nil {
 		return alone, nil, err
 	}
-	if back, err = parseRenderingWithBlockIDs(markdown, mintBlockID); err != nil {
+	if back, err = m.parseStampedAt(r.b.String(), fromStart, dropLeadingMark, readBackBudget(), mintBlockID); err != nil {
 		return alone, nil, renderedNesting(block, err)
 	}
 	return alone, back, nil
@@ -707,6 +792,10 @@ func textOutside(paragraph ast.Node, source []byte) string {
 }
 
 func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, bool, error) {
+	return active.Load().parseTableRows(markdown, width, budget)
+}
+
+func (m *compiledManifest) parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, bool, error) {
 	if width == 0 {
 		return nil, false, nil
 	}
@@ -733,7 +822,7 @@ func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, b
 
 	header := syntheticTableHeader(width)
 	firstLine := 1 + strings.Count(markdown[:start], "\n") - strings.Count(header, "\n")
-	parsed, err := parseStampedAt(header+markdown[start:end]+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, mintBlockID)
+	parsed, err := m.parseStampedAt(header+markdown[start:end]+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, mintBlockID)
 	if wide := (wideRow{}); errors.As(err, &wide) && wide.firstBlock {
 		return nil, true, fmt.Errorf("%w: got %d cells, table has %d", ErrTableWidth, wide.cells, wide.width)
 	}
@@ -827,19 +916,27 @@ func footnoteLabels(root ast.Node) map[int]string {
 }
 
 func convert(node ast.Node, source []byte, firstLine int, footnotes map[int]string) (*Node, error) {
-	if err := refuseBlocks(node, source, firstLine); err != nil {
+	return active.Load().convert(node, source, firstLine, footnotes)
+}
+
+func (m *compiledManifest) convert(node ast.Node, source []byte, firstLine int, footnotes map[int]string) (*Node, error) {
+	if err := m.refuseBlocks(node, source, firstLine); err != nil {
 		return nil, err
 	}
-	return parseBlock(node, source, footnotes, 0)
+	return m.parseBlock(node, source, footnotes, 0)
 }
 
 func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth int) (*Node, error) {
+	return active.Load().parseBlock(node, source, footnotes, depth)
+}
+
+func (m *compiledManifest) parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth int) (*Node, error) {
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
 	}
 	switch current := node.(type) {
 	case *ast.Document:
-		children, err := parseBlocks(current, source, footnotes, depth)
+		children, err := m.parseBlocks(current, source, footnotes, depth)
 		if err != nil {
 			return nil, err
 		}
@@ -863,15 +960,15 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		}
 		return &Node{Type: blockType(current), Attrs: Attrs{Core: HeadingAttrs{Level: Some(float64(current.Level)), ID: Some("")}}, Children: children}, nil
 	case *ast.Blockquote:
-		children, err := parseBlocks(current, source, footnotes, depth)
+		children, err := m.parseBlocks(current, source, footnotes, depth)
 		if err != nil {
 			return nil, err
 		}
 		return &Node{Type: blockType(current), Children: emptyParagraphFirst(children, false)}, nil
 	case *ast.List:
-		return parseList(current, source, footnotes, depth)
+		return m.parseList(current, source, footnotes, depth)
 	case *ast.ListItem:
-		return parseListItem(current, source, footnotes, depth)
+		return m.parseListItem(current, source, footnotes, depth)
 	case *ast.FencedCodeBlock:
 		language := string(current.Language(source))
 		value := Null[string]()
@@ -892,13 +989,13 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 	case *ast.ThematicBreak:
 		return &Node{Type: blockType(current)}, nil
 	case *extensionast.Footnote:
-		children, err := parseBlocks(current, source, footnotes, depth)
+		children, err := m.parseBlocks(current, source, footnotes, depth)
 		if err != nil {
 			return nil, err
 		}
 		return &Node{Type: blockType(current), Attrs: Attrs{Core: FootnoteAttrs{Label: Some(decodeMarkdownText(current.Ref))}}, Children: emptyParagraphFirst(children, false)}, nil
 	case *typedDirective:
-		return parseTypedDirective(current, source, footnotes, depth)
+		return m.parseTypedDirective(current, source, footnotes, depth)
 	case *extensionast.Table:
 		return parseTable(current, source, footnotes)
 	case *displayText:
@@ -941,10 +1038,10 @@ func blockType(block ast.Node) string {
 	return block.Kind().String()
 }
 
-func parseBlocks(parent ast.Node, source []byte, footnotes map[int]string, depth int) ([]*Node, error) {
+func (m *compiledManifest) parseBlocks(parent ast.Node, source []byte, footnotes map[int]string, depth int) ([]*Node, error) {
 	children := make([]*Node, 0, parent.ChildCount())
 	for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
-		parsed, err := parseBlock(child, source, footnotes, depth+1)
+		parsed, err := m.parseBlock(child, source, footnotes, depth+1)
 		if err != nil {
 			return nil, err
 		}
@@ -954,29 +1051,33 @@ func parseBlocks(parent ast.Node, source []byte, footnotes map[int]string, depth
 	return children, nil
 }
 
-func parseTypedDirective(directive *typedDirective, source []byte, footnotes map[int]string, depth int) (*Node, error) {
-	children, err := parseBlocks(directive, source, footnotes, depth)
+func (m *compiledManifest) parseTypedDirective(directive *typedDirective, source []byte, footnotes map[int]string, depth int) (*Node, error) {
+	children, err := m.parseBlocks(directive, source, footnotes, depth)
 	if err != nil {
 		return nil, err
 	}
 	_, fill := directive.Attribute(displayFillAttr)
-	opensAdmitted := len(children) > 0 && AdmitsAfterContent(directive.Name, children[0].Type)
+	opensAdmitted := len(children) > 0 && m.admitted[directive.Name][children[0].Type]
 	return &Node{
 		Type:     directive.Name,
 		Attrs:    directive.values,
-		Children: emptyParagraphFirst(children, fill || opensAdmitted || opensWithAParagraph(directive.Name)),
+		Children: emptyParagraphFirst(children, fill || opensAdmitted || m.opensWithAParagraph(directive.Name)),
 	}, nil
 }
 
 func opensWithAParagraph(name string) bool {
-	typ, ok := typedBlock(name)
+	return active.Load().opensWithAParagraph(name)
+}
+
+func (m *compiledManifest) opensWithAParagraph(name string) bool {
+	typ, ok := m.typedBlock(name)
 	if !ok {
 		return false
 	}
 	return typ.Content == BlockContentParagraphs || typ.Content == BlockContentParagraphsOptionalBulletList
 }
 
-func parseList(list *ast.List, source []byte, footnotes map[int]string, depth int) (*Node, error) {
+func (m *compiledManifest) parseList(list *ast.List, source []byte, footnotes map[int]string, depth int) (*Node, error) {
 	browserSpread, browser := list.Attribute(browserSpreadAttr)
 	spread := Some(!list.IsTight)
 	if browser {
@@ -988,7 +1089,7 @@ func parseList(list *ast.List, source []byte, footnotes map[int]string, depth in
 		if !ok {
 			panic(fmt.Sprintf("conversion reached a list holding a %s block, which parseList does not convert", child.Kind()))
 		}
-		parsed, err := parseListItem(item, source, footnotes, depth+1)
+		parsed, err := m.parseListItem(item, source, footnotes, depth+1)
 		if err != nil {
 			return nil, err
 		}
@@ -1012,12 +1113,12 @@ func parseList(list *ast.List, source []byte, footnotes map[int]string, depth in
 	return &Node{Type: blockType(list), Attrs: Attrs{Core: core}, Children: children}, nil
 }
 
-func parseListItem(item *ast.ListItem, source []byte, footnotes map[int]string, depth int) (*Node, error) {
+func (m *compiledManifest) parseListItem(item *ast.ListItem, source []byte, footnotes map[int]string, depth int) (*Node, error) {
 	attrs := tightListItemCore
 	if checkbox := taskCheckbox(item); checkbox != nil {
 		attrs.Checked = Some(checkbox.IsChecked)
 	}
-	children, err := parseBlocks(item, source, footnotes, depth)
+	children, err := m.parseBlocks(item, source, footnotes, depth)
 	if err != nil {
 		return nil, err
 	}

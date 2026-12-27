@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 
 	"github.com/reearth/ygo/crdt"
@@ -90,4 +91,9 @@ func (s *Service) LiveWriteReleasesForTest() []byte {
 		return []byte(`{` + strconv.Quote("encode the live write releases: "+err.Error()) + `: 1}`)
 	}
 	return encoded
+}
+
+// ForkReleasedForTest reports whether err wraps this build's private write-release sentinel.
+func (s *Service) ForkReleasedForTest(err error) bool {
+	return errors.Is(err, errForkReleased)
 }

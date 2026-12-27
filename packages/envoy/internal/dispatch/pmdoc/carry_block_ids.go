@@ -3,21 +3,26 @@ package pmdoc
 import "slices"
 
 func carryBlockIDs(next, live *Node) {
+	active.Load().carryBlockIDs(next, live)
+}
+
+func (m *compiledManifest) carryBlockIDs(next, live *Node) {
 	if next == nil || live == nil {
 		return
 	}
-	carrier := blockIDCarrier{named: blockIDCounts(next)}
+	carrier := blockIDCarrier{manifest: m, named: blockIDCounts(next)}
 	carrier.carryChildren(next.Children, StripAnchorMarks(live).Children)
 }
 
 type blockIDCarrier struct {
-	named map[string]int
+	manifest *compiledManifest
+	named    map[string]int
 }
 
 func (c blockIDCarrier) carryChildren(next, live []*Node) {
 	nextChildren := appendPNodeContent(nil, next)
 	liveChildren := appendPNodeContent(nil, live)
-	left, right := unchangedEnds(nextChildren, liveChildren)
+	left, right := c.manifest.unchangedEnds(nextChildren, liveChildren)
 	for index := range left {
 		c.carryUnchangedChild(nextChildren[index], liveChildren[index])
 	}
@@ -39,10 +44,10 @@ func (c blockIDCarrier) carryChildren(next, live []*Node) {
 		rightMatches := !rightLive.isText() && sameChildKind(rightNext, rightLive)
 		if leftMatches && rightMatches {
 			if leftAt != left {
-				leftFactor, leftAt = childEqualityFactor(leftNext.element, leftLive.element), left
+				leftFactor, leftAt = c.manifest.childEqualityFactor(leftNext.element, leftLive.element), left
 			}
 			if rightAt != right {
-				rightFactor, rightAt = childEqualityFactor(rightNext.element, rightLive.element), right
+				rightFactor, rightAt = c.manifest.childEqualityFactor(rightNext.element, rightLive.element), right
 			}
 			if leftFactor < rightFactor {
 				leftMatches = false
@@ -69,11 +74,11 @@ func (c blockIDCarrier) carryChildren(next, live []*Node) {
 }
 
 func (c blockIDCarrier) carryKept(next, live *Node) {
-	if unchangedNode(next, live) {
+	if c.manifest.unchangedNode(next, live) {
 		c.carryUnchanged(next, live)
 		return
 	}
-	if IsTypedBlock(next.Type) {
+	if _, typed := c.manifest.typedBlock(next.Type); typed {
 		nextID, named := storedBlockID(next)
 		if liveID, _ := storedBlockID(live); !named || nextID != liveID {
 			return
@@ -124,16 +129,24 @@ func (c blockIDCarrier) carryID(next, live *Node) {
 }
 
 func childEqualityFactor(next, live *Node) int {
-	left, right := unchangedEnds(appendPNodeContent(nil, next.Children), appendPNodeContent(nil, live.Children))
+	return active.Load().childEqualityFactor(next, live)
+}
+
+func (m *compiledManifest) childEqualityFactor(next, live *Node) int {
+	left, right := m.unchangedEnds(appendPNodeContent(nil, next.Children), appendPNodeContent(nil, live.Children))
 	return left + right
 }
 
 func unchangedEnds(next, live []normalizedChild) (left, right int) {
+	return active.Load().unchangedEnds(next, live)
+}
+
+func (m *compiledManifest) unchangedEnds(next, live []normalizedChild) (left, right int) {
 	limit := min(len(live), len(next))
-	for left < limit && unchangedChild(next[left], live[left]) {
+	for left < limit && m.unchangedChild(next[left], live[left]) {
 		left++
 	}
-	for left+right < limit && unchangedChild(next[len(next)-right-1], live[len(live)-right-1]) {
+	for left+right < limit && m.unchangedChild(next[len(next)-right-1], live[len(live)-right-1]) {
 		right++
 	}
 	return left, right
@@ -147,21 +160,33 @@ func sameChildKind(next, live normalizedChild) bool {
 }
 
 func unchangedChild(next, live normalizedChild) bool {
+	return active.Load().unchangedChild(next, live)
+}
+
+func (m *compiledManifest) unchangedChild(next, live normalizedChild) bool {
 	if next.isText() != live.isText() {
 		return false
 	}
 	if !next.isText() {
-		return unchangedNode(next.element, live.element)
+		return m.unchangedNode(next.element, live.element)
 	}
-	return slices.EqualFunc(next.text, live.text, unchangedNode)
+	return slices.EqualFunc(next.text, live.text, m.unchangedNode)
 }
 
 func unchangedNode(next, live *Node) bool {
-	return equalNode(next, live, unchangedAttrs)
+	return active.Load().unchangedNode(next, live)
+}
+
+func (m *compiledManifest) unchangedNode(next, live *Node) bool {
+	return equalNode(next, live, m.unchangedAttrs)
 }
 
 func unchangedAttrs(next, live *Node) bool {
-	typ, typed := typedBlock(next.Type)
+	return active.Load().unchangedAttrs(next, live)
+}
+
+func (m *compiledManifest) unchangedAttrs(next, live *Node) bool {
+	typ, typed := m.typedBlock(next.Type)
 	if !typed {
 		return attrsEqualButBlockID(next.Attrs, live.Attrs)
 	}

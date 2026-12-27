@@ -43,7 +43,7 @@ var NonRoomCommitSites = map[string]string{
 	"roomShadow.rebuilt":                          "the write's state rebuilt from its stored prefix",
 	"applyToShadow":                               "the shadow's rebuilt state",
 	"storedHistoryHolds":                          "a document of the stored history it folds",
-	"stateTree":                                   "a fresh copy of a read point's encoded state",
+	"stateTreeSchema":                             "a fresh copy of a read point's encoded state",
 	"refuseUndecodable":                           "a fresh copy of the write's fork's encoded state",
 	"refuseUnwritableRetry":                       "a placement trial's private clone of the write's fork",
 	"Service.rebuildFork":                         "the write's fork it rebuilds",
@@ -65,6 +65,7 @@ var NonRoomCommitSites = map[string]string{
 	"appendTextEmbed":                             "a stored document's decode, written back to the store",
 	"documentOfTree":                              "a fresh document it encodes a tree from",
 	"treeOfUnshared":                              "a cold write's private decode of its document, read in a transaction",
+	"Service.loadRendering":                       "a cold write's private decode of its document, read in a transaction",
 	"servicePersistenceAdapter.StoreUpdateStored": "a fresh copy of the update it checks",
 	"restoreGuardedScratch":                       "a scratch copy of a stored history that a read materializes with its guarded part",
 }

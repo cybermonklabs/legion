@@ -1,7 +1,6 @@
 package schemanodes
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
 	"time"
@@ -31,7 +30,7 @@ func InstallFromStore(ctx context.Context, db Beginner) error {
 	if err != nil {
 		return err
 	}
-	return pmdoc.Install(value)
+	return pmdoc.InstallContext(ctx, value)
 }
 
 func (i *Installer) Run(ctx context.Context) {
@@ -49,13 +48,16 @@ func (i *Installer) reload(ctx context.Context) bool {
 		slog.Warn("dispatch: read the block schema from the store", "error", err)
 		return false
 	}
-	before := pmdoc.SchemaJSON()
-	if err := pmdoc.Install(value); err != nil {
+	before := pmdoc.CurrentSchemaContext()
+	if err := pmdoc.InstallContext(ctx, value); err != nil {
+		if ctx.Err() != nil {
+			return false
+		}
 		slog.Error("dispatch: the store's block schema was not installed; this process keeps the schema it has and reads the store again",
 			"error", err, "store_version", value.Version, "built_version", pmdoc.BuiltSchemaVersion(), "retry_in", i.retryInterval())
 		return false
 	}
-	if i.OnSwitch != nil && !bytes.Equal(pmdoc.SchemaJSON(), before) {
+	if i.OnSwitch != nil && !pmdoc.CurrentSchemaContext().EqualEffective(before) {
 		i.OnSwitch()
 	}
 	return true

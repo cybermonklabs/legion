@@ -96,6 +96,10 @@ func TaskItemAt(doc *Node, position int) bool {
 // operation on a document does (pathCopy): doc is left as it was, and a block of a sparse document
 // no edit read stays the stand-in it is.
 func SetTaskChecked(doc *Node, position int, checked bool) (*Node, error) {
+	return CurrentSchemaContext().SetTaskChecked(doc, position, checked)
+}
+
+func (c SchemaContext) SetTaskChecked(doc *Node, position int, checked bool) (*Node, error) {
 	path := taskItemPathAt(doc, position)
 	if path == nil {
 		return nil, fmt.Errorf("%w: task item at position %d", ErrTargetNotFound, position)
@@ -105,7 +109,7 @@ func SetTaskChecked(doc *Node, position int, checked bool) (*Node, error) {
 	core.Checked = Some(checked)
 	item.Attrs.Core = core
 	item.Attrs = item.Attrs.withoutCarried("checked")
-	if err := validateChanged(out, path[0]); err != nil {
+	if err := c.manifest.validateChanged(out, path[0]); err != nil {
 		return nil, err
 	}
 	return out, nil

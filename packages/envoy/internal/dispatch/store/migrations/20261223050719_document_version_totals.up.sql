@@ -11,10 +11,9 @@
 --   artifact_id       the document.
 --   markdown_sha256   the SHA-256 of the rendering's markdown, lowercase hex: the key an edit reads
 --                     under, matching the rendering it holds, which may be a version's or a room's.
---   schema_version    the schema version of the build that measured the totals (pmdoc.SchemaVersion),
---                     which says which elements it may not create: the totals count those.
---   renderer_version  the renderer version of that build (pmdoc.RendererVersion). A build reads
---                     only the totals its own schema and renderer measured.
+--   schema_version    the version of the captured schema context that measured the totals.
+--   schema_context    the 32-byte normalized effective SchemaContext.Identity of that measure.
+--   renderer_version  the renderer version that measured the totals (pmdoc.RendererVersion).
 --   version           the number of the version whose write stored the row.
 --   totals            the pmdoc.DocumentTotals, as JSON.
 --   written_at        the start of the transaction that wrote the row (now()).
@@ -34,11 +33,12 @@ create table document_version_totals (
     -- The two versions and version hold small integers, as the columns they mirror do.
     -- squawk-ignore prefer-bigint-over-int
     schema_version integer not null,
+    schema_context bytea not null,
     -- squawk-ignore prefer-bigint-over-int
     renderer_version integer not null,
     -- squawk-ignore prefer-bigint-over-int
     version integer not null,
     totals jsonb not null,
     written_at timestamptz not null default now(),
-    primary key (artifact_id, markdown_sha256, schema_version, renderer_version)
+    primary key (artifact_id, markdown_sha256, schema_version, schema_context, renderer_version)
 );

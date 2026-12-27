@@ -15,8 +15,48 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// holdsMarkedCheck reads whether the rendering holds a marked check from its layout's records
-// where they are measured, and from the tree otherwise.
+func captureCarryRendering(ctx context.Context, rendered renderedTree) (renderedTree, pmdoc.SchemaContext) {
+	schema := schemaContextOf(ctx)
+	if rendered.schema != nil {
+		facts := rendered.schema.Facts()
+		rendered.layout, rendered.tasks = facts.Layout, facts.Tasks
+		schema = facts.Context
+	} else if rendered.layout != nil {
+		schema = rendered.layout.SchemaContext()
+	}
+	rendered.schema = nil
+	return rendered, schema
+}
+
+func captureCarryPair(ctx context.Context, rendered renderedTree, input carryInput) (renderedTree, carryInput, error) {
+	approved, err := input.approvedSide()
+	if err != nil {
+		return renderedTree{}, carryInput{}, err
+	}
+	versionFacts, approvedFacts := pmdoc.CaptureSchemaRenderingPair(rendered.schema, approved.schema)
+	if rendered.schema != nil {
+		rendered.layout, rendered.tasks = versionFacts.Layout, versionFacts.Tasks
+		input.context = versionFacts.Context
+	} else if rendered.layout != nil {
+		input.context = rendered.layout.SchemaContext()
+	} else {
+		input.context = schemaContextOf(ctx)
+	}
+	if !input.context.EqualEffective(approvedFacts.Context) {
+		return renderedTree{}, carryInput{}, fmt.Errorf("carry renderings have different captured schema contexts")
+	}
+	input.approvedFacts = &approvedFacts
+	rendered.schema = nil
+	return rendered, input, nil
+}
+
+func storedTreeForSchema(schema pmdoc.SchemaContext, stored versions.Stored) (*pmdoc.Node, error) {
+	if err := schema.AdmitDeclared(stored.SchemaVersion); err != nil {
+		return nil, err
+	}
+	return schema.ParseRendering(stored.Text)
+}
+
 func holdsMarkedCheck(rendered renderedTree) bool {
 	if blocks, measured := rendered.layout.MarkedCheckBlocks(); measured {
 		return len(blocks) > 0
@@ -36,15 +76,11 @@ func holdsRenderedDecision(rendered renderedTree) bool {
 	return holdsDecision(rendered.tree)
 }
 
-// approvedCarryVersion reads a version's immutable render records, not a retained whole tree.
-// Both latest-version and approval comparisons populate the same two-slot room cache. A version
-// declaring a schema version this build does not read is refused before any cache entry or parse
-// answers for it (pmdoc.AdmitDeclared), as every read of a stored version's text refuses it
-// (versions.Stored.Tree). A cache entry answers only where the row's text is the bytes the entry
-// was made of (rereadEntry.storedSum), which the row's read hashes where the room holds an entry;
-// otherwise the text is read and parsed as an uncached read parses it, so it is refused where it
-// holds what this build cannot read.
 func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, number int) (carryInput, bool, error) {
+	production := pmdoc.BeginSchemaProduction()
+	defer production.Close()
+	ledgerFrom(ctx).holdSchemaUse()
+	schema := production.Context()
 	if number < 1 {
 		return carryInput{}, false, nil
 	}
@@ -62,18 +98,22 @@ func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, a
 		return carryInput{}, false, nil
 	}
 	if declared != nil {
-		if err := pmdoc.AdmitDeclared(*declared); err != nil {
+		if err := schema.AdmitDeclared(*declared); err != nil {
 			return carryInput{}, false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
 	}
 	if entry != nil && !bytes.Equal(sum, entry.storedSum[:]) {
 		entry = nil
 	}
+	if entry != nil {
+		if err := entry.prepareUse(ctx, production); err != nil {
+			return carryInput{}, false, err
+		}
+	}
 	if entry != nil && entry.rendersAsStored {
 		rereadKeep(ctx, tx, version, entry)
 		return carryInput{approvedText: entry.text, approvedOtherRenderer: pmdoc.OtherRenderer(stamp), facts: func() (*rereadEntry, error) { return entry, nil }}, true, nil
 	}
-	// The version holds its whole text (versions.IsWhole, above), which Text reads as it stands.
 	stored, err := versions.Text(ctx, tx, artifactID, number)
 	if err != nil {
 		return carryInput{}, false, fmt.Errorf("read document version %d: %w", number, err)
@@ -82,10 +122,7 @@ func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, a
 	if entry != nil {
 		rereadKeep(ctx, tx, version, entry)
 	} else {
-		tree, err := pmdoc.ParseRendering(version.stored)
-		if err == nil {
-			entry, err = rereadFactsFrom(ctx, tx, version, tree)
-		}
+		entry, err = rereadFactsFromProduction(ctx, tx, version, production)
 		if err != nil {
 			return carryInput{}, false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
@@ -94,18 +131,16 @@ func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, a
 }
 
 func (input carryInput) approvedSide() (*rereadEntry, error) {
-	if input.facts != nil {
-		return input.facts()
+	if input.facts == nil {
+		return nil, fmt.Errorf("%w: carry has no captured approved rendering", pmdoc.ErrSchema)
 	}
-	return rereadFactsOf(0, input.approvedText, input.approved, "")
+	return input.facts()
 }
 
-// answeredCarryAskBlocks is answeredAskBlocks over the approved version's recorded closing
-// facts. The new version's nodes are compact agreement facts from its layout too.
-func answeredCarryAskBlocks(ctx context.Context, tx pgx.Tx, shown versionAsks, closing map[string]bool) (map[string]bool, error) {
+func answeredCarryAskBlocks(ctx context.Context, tx pgx.Tx, shown versionAsks, closing map[string]bool, schema pmdoc.SchemaContext) (map[string]bool, error) {
 	var ids []string
 	for id, node := range shown.nodes {
-		if closing[id] || closesWithReadings(node) {
+		if closing[id] || closesWithReadingsForSchema(schema, node) {
 			ids = append(ids, id)
 		}
 	}
@@ -125,16 +160,29 @@ func answeredCarryAskBlocks(ctx context.Context, tx pgx.Tx, shown versionAsks, c
 	return answered, nil
 }
 
-// carryVerdictFromBlocks has the whole-tree oracle's case order and skip loop, but compares exact
-// borrowed pieces. A new answer-set key never parses or renders the approved version again.
 func carryVerdictFromBlocks(input carryInput, cases []carryCase) (string, bool, error) {
 	approved, err := input.approvedSide()
 	if err != nil || !input.approvedOtherRenderer && !approved.rendersAsStored {
 		return "", false, err
 	}
+	if input.approvedFacts == nil {
+		facts := approved.schema.Facts()
+		input.approvedFacts = &facts
+	}
+	approvedLayout := input.approvedFacts.Layout
+	if input.context.Identity() == (pmdoc.StoredTaskContext{}) {
+		input.context = approvedLayout.SchemaContext()
+	}
+	if !input.context.EqualEffective(approvedLayout.SchemaContext()) || !input.context.EqualEffective(input.layout.SchemaContext()) {
+		return "", false, fmt.Errorf("%w: carry renderings have different captured contexts", pmdoc.ErrSchema)
+	}
+	typed := approved.typed
+	if !input.context.EqualEffective(approved.sourceContext) {
+		typed = nil
+	}
 	compare := func(mask pmdoc.CarryMask) (pmdoc.CarryStream, pmdoc.CarryStream, error) {
-		opts := pmdoc.CarryOptions{Mask: mask, ApproverAnswered: input.approverAnswered, Answered: input.answered, ApprovedMarks: approved.checkMarks, Typed: approved.typed}
-		a, err := approved.layout.CarryStream(approved.text, approved.offsets, opts)
+		opts := pmdoc.CarryOptions{Mask: mask, ApproverAnswered: input.approverAnswered, Answered: input.answered, ApprovedMarks: approved.checkMarks, Typed: typed}
+		a, err := approvedLayout.CarryStream(approved.text, approved.offsets, opts)
 		if err != nil {
 			return a, pmdoc.CarryStream{}, err
 		}
@@ -153,8 +201,6 @@ func carryVerdictFromBlocks(input carryInput, cases []carryCase) (string, bool, 
 	if !a.Took && !n.Took || !a.Equal(n) {
 		return "", false, nil
 	}
-	// The typed ids are read once, for the verdict's own comparison; the skip loop below compares
-	// bytes alone and reads none.
 	standing := n.TypedIDs()
 	for id := range a.TypedIDs() {
 		if _, stands := standing[id]; !stands {
@@ -185,12 +231,6 @@ func carryVerdictFromBlocks(input carryInput, cases []carryCase) (string, bool, 
 	return strings.Join(changes, ", and ") + carriedReasonEnd, true, nil
 }
 
-// Only existing renderer guards reach the whole-tree oracle from a block verdict. Lifecycle
-// restore/conversion writes choose that oracle directly; they are never an ordinary-edit guard.
-// The oracle walks the version's whole tree, so a sparse one, an agent edit's, has each block the
-// edit never read filled first, through the caller's reader (input.read), as the version's ask
-// nodes are (versionAskNodes): into a copy of the tree's top level, leaving the edit's own tree
-// as it stands.
 func wholeCarryForGuard(input carryInput, cases []carryCase, err error) (string, bool, error) {
 	var whole *pmdoc.CarryWholeError
 	if !errors.As(err, &whole) {
@@ -202,7 +242,11 @@ func wholeCarryForGuard(input carryInput, cases []carryCase, err error) (string,
 		}
 	}
 	if input.approved == nil {
-		if input.approved, err = pmdoc.ParseRendering(input.approvedText); err != nil {
+		approved, readErr := input.approvedSide()
+		if readErr != nil {
+			return "", false, readErr
+		}
+		if input.approved, err = approved.originalTree(); err != nil {
 			return "", false, err
 		}
 	}
@@ -210,10 +254,6 @@ func wholeCarryForGuard(input carryInput, cases []carryCase, err error) (string,
 	return carryVerdictOver(input, cases)
 }
 
-// filledVersion is tree, a sparse version holding top-level blocks an agent edit never read, with
-// each of those read through read: a shallow copy of its top level whose stand-ins are the blocks
-// read, every other block the tree's own node. A caller that reads no block has the carry refused
-// as one needing blocks it cannot read (pmdoc.ErrStandIn).
 func filledVersion(tree *pmdoc.Node, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)) (*pmdoc.Node, error) {
 	unread := map[int]struct{}{}
 	for index, child := range tree.Children {

@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
   Each document version records its parser totals (`document_version_totals`) under the
-  rendering's Markdown hash, schema and renderer versions, and its Yjs state
-  (`document_version_states`) under the document and version number. An agent's edit takes the
+  rendering's Markdown hash, schema version, effective schema context and renderer version,
+  and its Yjs state (`document_version_states`) under the document and version number. An agent's edit takes the
   document-wide counts its verdicts need from the rendering before it and the blocks it changed,
   rather than measuring every block. A room loaded from stored state ahead of the latest
   version derives its totals from the blocks changed since it. A version with stored totals

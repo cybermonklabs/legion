@@ -49,11 +49,15 @@ func minutesDigits(value any) string {
 }
 
 func refuseSetMinutes(nodes []*Node, held func() *Node, document func() []*Node) error {
+	return active.Load().refuseSetMinutes(nodes, held, document)
+}
+
+func (m *compiledManifest) refuseSetMinutes(nodes []*Node, held func() *Node, document func() []*Node) error {
 	var kept, written map[typedBlockKey][]*Node
 	var refusal error
 	for _, root := range nodes {
 		Walk(root, func(node *Node) bool {
-			typ, typed := typedBlock(node.Type)
+			typ, typed := m.typedBlock(node.Type)
 			if !typed {
 				return true
 			}
@@ -62,16 +66,16 @@ func refuseSetMinutes(nodes []*Node, held func() *Node, document func() []*Node)
 					continue
 				}
 				value := node.Attrs.Block[attribute.Name]
-				if value == nil || bridgesMinutes(Element{Kind: AttributeElement, Block: node.Type, Name: attribute.Name}) {
+				if value == nil || m.bridgesMinutes(Element{Kind: AttributeElement, Block: node.Type, Name: attribute.Name}) {
 					continue
 				}
 				if _, ok := minutesAttributeValue(value); ok {
 					continue
 				}
 				if kept == nil {
-					kept = heldTypedBlocks(held)
+					kept = m.heldTypedBlocks(held)
 					if document != nil {
-						written = typedBlocksByKey(document()...)
+						written = m.typedBlocksByKey(document()...)
 					}
 				}
 				if after, ok := heldMinutesValue(value); !ok || !slices.Contains(heldMinutes(kept, written, node, attribute.Name), after) {
@@ -124,10 +128,15 @@ func uncreatedMinutes(text string) (float64, bool) {
 type typedBlockKey struct{ id, typ string }
 
 func typedBlocksByKey(roots ...*Node) map[typedBlockKey][]*Node {
+	return active.Load().typedBlocksByKey(roots...)
+}
+
+func (m *compiledManifest) typedBlocksByKey(roots ...*Node) map[typedBlockKey][]*Node {
 	blocks := map[typedBlockKey][]*Node{}
 	for _, root := range roots {
 		Walk(root, func(node *Node) bool {
-			if id, named := node.Attrs.BlockID.Get(); named && IsTypedBlock(node.Type) {
+			_, typed := m.typedBlock(node.Type)
+			if id, named := node.Attrs.BlockID.Get(); named && typed {
 				key := typedBlockKey{id: id, typ: node.Type}
 				blocks[key] = append(blocks[key], node)
 			}
@@ -138,10 +147,14 @@ func typedBlocksByKey(roots ...*Node) map[typedBlockKey][]*Node {
 }
 
 func heldTypedBlocks(held func() *Node) map[typedBlockKey][]*Node {
+	return active.Load().heldTypedBlocks(held)
+}
+
+func (m *compiledManifest) heldTypedBlocks(held func() *Node) map[typedBlockKey][]*Node {
 	if held == nil {
 		return map[typedBlockKey][]*Node{}
 	}
-	return typedBlocksByKey(held())
+	return m.typedBlocksByKey(held())
 }
 
 func heldMinutes(kept, written map[typedBlockKey][]*Node, node *Node, name string) []float64 {

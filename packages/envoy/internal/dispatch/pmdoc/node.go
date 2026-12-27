@@ -132,18 +132,18 @@ func (n *Node) Validate() error {
 	return validateNode(n, 0)
 }
 
-func validateWithin(doc *Node, parent string) error {
+func (m *compiledManifest) validateWithin(doc *Node, parent string) error {
 	if parent == "" {
-		return doc.Validate()
+		return m.validateNode(doc, 0)
 	}
 	for _, child := range doc.Children {
-		if err := validateNode(child, 1); err != nil {
+		if err := m.validateNode(child, 1); err != nil {
 			return err
 		}
-		if isBlockNodeType(child.Type) || AdmitsAfterContent(parent, child.Type) {
+		if m.isBlockNodeType(child.Type) || m.admitted[parent][child.Type] {
 			continue
 		}
-		if err := misplacedBlock([]*Node{child}); err != nil {
+		if err := m.misplacedBlock([]*Node{child}); err != nil {
 			return err
 		}
 		return fmt.Errorf("%w: %s cannot hold %s", ErrSchema, blockName(parent), blockName(child.Type))
@@ -152,12 +152,13 @@ func validateWithin(doc *Node, parent string) error {
 }
 
 func validateNode(n *Node, depth int) error {
+	return active.Load().validateNode(n, depth)
+}
+
+func (m *compiledManifest) validateNode(n *Node, depth int) error {
 	if n == nil {
 		return fmt.Errorf("%w: nil node", ErrSchema)
 	}
-	// An unfilled stand-in holds none of its block's content, so there is nothing under it to
-	// validate: it is valid where it stands for a top-level block of the live document and
-	// nowhere else (sparse.go).
 	if n.Unfilled() {
 		if depth == 1 {
 			return nil
@@ -167,7 +168,7 @@ func validateNode(n *Node, depth int) error {
 	if err := treeDepthError(depth); err != nil {
 		return err
 	}
-	manifest := active.Load()
+	manifest := m
 	if !manifest.nodes[n.Type] {
 		if _, typed := manifest.types[n.Type]; !typed {
 			return unknownElement(fmt.Errorf("%w: node %q", ErrSchema, n.Type), n.Type)
@@ -203,15 +204,15 @@ func validateNode(n *Node, depth int) error {
 		return err
 	}
 	for _, child := range n.Children {
-		if err := validateNode(child, depth+1); err != nil {
+		if err := m.validateNode(child, depth+1); err != nil {
 			return err
 		}
 	}
 
 	switch n.Type {
 	case "doc", "blockquote", "footnote_definition":
-		if contentBreak(BlockContentBlocks, n.Children) != "" {
-			if err := misplacedBlock(n.Children); err != nil {
+		if m.contentBreak(BlockContentBlocks, n.Children) != "" {
+			if err := m.misplacedBlock(n.Children); err != nil {
 				return err
 			}
 			return fmt.Errorf("%w: %s requires block children", ErrSchema, n.Type)
@@ -225,8 +226,8 @@ func validateNode(n *Node, depth int) error {
 			return fmt.Errorf("%w: %s requires list items", ErrSchema, n.Type)
 		}
 	case "list_item":
-		if contentBreak(listItemContentRule, n.Children) != "" {
-			if err := misplacedBlock(n.Children); err != nil {
+		if m.contentBreak(listItemContentRule, n.Children) != "" {
+			if err := m.misplacedBlock(n.Children); err != nil {
 				return err
 			}
 			return fmt.Errorf("%w: list item requires a paragraph followed by blocks", ErrSchema)
@@ -267,8 +268,8 @@ func validateNode(n *Node, depth int) error {
 			return fmt.Errorf("%w: %s cannot have children", ErrSchema, n.Type)
 		}
 	default:
-		if typ, typed := typedBlock(n.Type); typed {
-			return validateTypedBlock(n, typ)
+		if typ, typed := m.typedBlock(n.Type); typed {
+			return m.validateTypedBlock(n, typ)
 		}
 	}
 	return nil
@@ -296,15 +297,19 @@ func undeclaredAttributes(typeName string, attrs BlockValues, declared BlockAttr
 }
 
 func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
-	if keepsAnyOrder(n.Type) {
+	return active.Load().validateTypedBlock(n, typ)
+}
+
+func (m *compiledManifest) validateTypedBlock(n *Node, typ BlockTypeSchema) error {
+	if m.keepsAnyOrder(n.Type) {
 		held := len(n.Children) > 0
 		for _, child := range n.Children {
-			held = held && child != nil && (isBlockNodeType(child.Type) || AdmitsAfterContent(n.Type, child.Type))
+			held = held && child != nil && (m.isBlockNodeType(child.Type) || m.admitted[n.Type][child.Type])
 		}
 		if !held {
 			return fmt.Errorf("%w: typed block %q requires block children", ErrSchema, n.Type)
 		}
-	} else if err := typedContentError(n, typ); err != nil {
+	} else if err := m.typedContentError(n, typ); err != nil {
 		return err
 	}
 	if err := undeclaredAttributes(n.Type, n.Attrs.Block, typ.Attributes); err != nil {
@@ -315,7 +320,7 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 	}
 	for name, value := range n.Attrs.Block {
 		definition := typ.Attributes.Get(name)
-		if nullReadsAbsent(typ, BlockAttribute{Name: name, BlockAttributeSchema: definition}, value) {
+		if m.nullReadsAbsent(typ, BlockAttribute{Name: name, BlockAttributeSchema: definition}, value) {
 			continue
 		}
 		if err := validateAttributeValue(n.Type, name, definition, value); err != nil {
@@ -326,7 +331,11 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 }
 
 func keepsAnyOrder(name string) bool {
-	return TypeWaitsOnPerson(name) || admitsBlocksAfterContent(name)
+	return active.Load().keepsAnyOrder(name)
+}
+
+func (m *compiledManifest) keepsAnyOrder(name string) bool {
+	return m.waitingTypes[name] || len(m.admitted[name]) > 0
 }
 
 func admitsBlocksAfterContent(name string) bool {
@@ -334,6 +343,10 @@ func admitsBlocksAfterContent(name string) bool {
 }
 
 func typedContentError(n *Node, typ BlockTypeSchema) error {
+	return active.Load().typedContentError(n, typ)
+}
+
+func (m *compiledManifest) typedContentError(n *Node, typ BlockTypeSchema) error {
 	var requires string
 	switch typ.Content {
 	case BlockContentParagraphs:
@@ -345,25 +358,29 @@ func typedContentError(n *Node, typ BlockTypeSchema) error {
 	default:
 		return fmt.Errorf("%w: typed block %q has unsupported content rule %q", ErrSchema, n.Type, typ.Content)
 	}
-	content, _ := TypedContent(n)
-	if contentBreak(typ.Content, content) == "" {
+	content, _ := m.splitAdmitted(n.Type, n.Children)
+	if m.contentBreak(typ.Content, content) == "" {
 		return nil
 	}
-	if err := misplacedBlock(content); err != nil {
+	if err := m.misplacedBlock(content); err != nil {
 		return err
 	}
 	return fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, n.Type, typ.Content, requires)
 }
 
 func writtenContentError(doc *Node) error {
+	return active.Load().writtenContentError(doc)
+}
+
+func (m *compiledManifest) writtenContentError(doc *Node) error {
 	var found error
 	walk(doc, func(node *Node, _ []int, _, _ int) bool {
 		if found != nil {
 			return false
 		}
-		if !TypeWaitsOnPerson(node.Type) && admitsBlocksAfterContent(node.Type) {
-			typ, _ := typedBlock(node.Type)
-			found = typedContentError(node, typ)
+		if !m.waitingTypes[node.Type] && len(m.admitted[node.Type]) > 0 {
+			typ, _ := m.typedBlock(node.Type)
+			found = m.typedContentError(node, typ)
 		}
 		return found == nil
 	})
@@ -461,30 +478,38 @@ func askContentBreak(children []*Node) string {
 const listItemContentRule BlockContentRule = "paragraph block*"
 
 func ContentBreak(block *Node, children []*Node) (rule BlockContentRule, broken string) {
+	return active.Load().contentRuleBreak(block, children)
+}
+
+func (m *compiledManifest) contentRuleBreak(block *Node, children []*Node) (rule BlockContentRule, broken string) {
 	switch block.Type {
 	case "list_item":
 		rule = listItemContentRule
 	case "blockquote":
 		rule = BlockContentBlocks
 	default:
-		typ, typed := typedBlock(block.Type)
+		typ, typed := m.typedBlock(block.Type)
 		if !typed {
 			return "", ""
 		}
 		rule = typ.Content
-		children, _ = splitAdmitted(block.Type, children)
+		children, _ = m.splitAdmitted(block.Type, children)
 	}
-	return rule, contentBreak(rule, children)
+	return rule, m.contentBreak(rule, children)
 }
 
 func IntroducedContentBreak(parent *Node, children func() []*Node) (rule BlockContentRule, broken string) {
+	return active.Load().introducedContentBreak(parent, children)
+}
+
+func (m *compiledManifest) introducedContentBreak(parent *Node, children func() []*Node) (rule BlockContentRule, broken string) {
 	if parent == nil {
 		return "", ""
 	}
-	if rule, broken = ContentBreak(parent, parent.Children); rule == "" || broken != "" {
+	if rule, broken = m.contentRuleBreak(parent, parent.Children); rule == "" || broken != "" {
 		return rule, ""
 	}
-	return ContentBreak(parent, children())
+	return m.contentRuleBreak(parent, children())
 }
 
 type RuleBreak struct {
@@ -499,19 +524,27 @@ type OuterBlock struct {
 }
 
 func OuterOf(boundary Boundary) OuterBlock {
-	if boundary.Holder == nil || !AdmitsAfterContent(boundary.Parent.Type, boundary.Holder.Type) {
+	return active.Load().outerOf(boundary)
+}
+
+func (m *compiledManifest) outerOf(boundary Boundary) OuterBlock {
+	if boundary.Holder == nil || boundary.Parent == nil || !m.admitted[boundary.Parent.Type][boundary.Holder.Type] {
 		return OuterBlock{}
 	}
 	return OuterBlock{OuterType: boundary.Parent.Type, OuterID: boundary.Parent.ID()}
 }
 
 func BreakOf(holder *Node, rule BlockContentRule, broken string, before, written, after []*Node) RuleBreak {
+	return active.Load().breakOf(holder, rule, broken, before, written, after)
+}
+
+func (m *compiledManifest) breakOf(holder *Node, rule BlockContentRule, broken string, before, written, after []*Node) RuleBreak {
 	misfit := RuleBreak{HolderType: holder.Type, HolderID: holder.ID(), Rule: rule, Broken: broken}
-	content, closing := splitAdmitted(holder.Type, slices.Concat(before, after))
+	content, closing := m.splitAdmitted(holder.Type, slices.Concat(before, after))
 	if len(before) <= len(content) {
 		return misfit
 	}
-	if _, ahead := ContentBreak(holder, slices.Concat(content, written, closing)); ahead != "" {
+	if _, ahead := m.contentRuleBreak(holder, slices.Concat(content, written, closing)); ahead != "" {
 		misfit.Broken = ahead
 		return misfit
 	}
@@ -528,6 +561,10 @@ func (b RuleBreak) Clause() string {
 }
 
 func contentBreak(rule BlockContentRule, children []*Node) string {
+	return active.Load().contentBreak(rule, children)
+}
+
+func (m *compiledManifest) contentBreak(rule BlockContentRule, children []*Node) string {
 	if rule == BlockContentParagraphsOptionalBulletList {
 		return askContentBreak(children)
 	}
@@ -540,7 +577,7 @@ func contentBreak(rule BlockContentRule, children []*Node) string {
 			return "a missing block"
 		case rule == listItemContentRule && index == 0 && child.Type != "paragraph":
 			return blockName(child.Type) + " before its text"
-		case rule == BlockContentParagraphs && child.Type != "paragraph", !isBlockNodeType(child.Type) && !child.Unfilled():
+		case rule == BlockContentParagraphs && child.Type != "paragraph", !m.isBlockNodeType(child.Type) && !child.Unfilled():
 			return blockName(child.Type)
 		}
 	}
@@ -626,10 +663,14 @@ var blockNodeTypes = func() map[string]struct{} {
 }()
 
 func isBlockNodeType(typeName string) bool {
+	return active.Load().isBlockNodeType(typeName)
+}
+
+func (m *compiledManifest) isBlockNodeType(typeName string) bool {
 	if _, ok := blockNodeTypes[typeName]; ok {
 		return true
 	}
-	manifest := active.Load()
+	manifest := m
 	_, typed := manifest.types[typeName]
 	return typed && !manifest.placed[typeName]
 }
@@ -639,7 +680,11 @@ func TypedContent(node *Node) (content, admitted []*Node) {
 }
 
 func splitAdmitted(typeName string, children []*Node) (content, admitted []*Node) {
-	admits := active.Load().admitted[typeName]
+	return active.Load().splitAdmitted(typeName, children)
+}
+
+func (m *compiledManifest) splitAdmitted(typeName string, children []*Node) (content, admitted []*Node) {
+	admits := m.admitted[typeName]
 	end := len(children)
 	for end > 0 && children[end-1] != nil && admits[children[end-1].Type] {
 		end--
@@ -652,7 +697,11 @@ func AdmitsAfterContent(parent, child string) bool {
 }
 
 func misplacedBlock(children []*Node) error {
-	manifest := active.Load()
+	return active.Load().misplacedBlock(children)
+}
+
+func (m *compiledManifest) misplacedBlock(children []*Node) error {
+	manifest := m
 	for _, child := range children {
 		if child == nil || !manifest.placed[child.Type] {
 			continue

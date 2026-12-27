@@ -70,8 +70,8 @@ func TestAMarginCommitOnANonIncrementalLayoutRendersNothing(t *testing.T) {
 			if rendering.markdown != want {
 				t.Errorf("the room retains %q; the fresh render writes %q", rendering.markdown, want)
 			}
-			if !reflect.DeepEqual(rendering.layout, wantLayout) {
-				t.Errorf("the room retains the layout %+v; the fresh render records %+v", rendering.layout, wantLayout)
+			if !reflect.DeepEqual(rendering.currentLayout(), wantLayout) {
+				t.Errorf("the room retains the layout %+v; the fresh render records %+v", rendering.currentLayout(), wantLayout)
 			}
 		})
 	}

@@ -64,17 +64,17 @@ func copyHolding(node *Node, children []*Node) *Node {
 // Where the document's own rule fails, the whole Validate runs and answers: that is the refusal
 // path, where the operation is answered with an error rather than stored, and its words are then
 // the ones the whole document's Validate gives.
-func validateChanged(out *Node, changed ...int) error {
+func (m *compiledManifest) validateChanged(out *Node, changed ...int) error {
 	for _, index := range changed {
 		if index < 0 || index >= len(out.Children) {
-			return out.Validate()
+			return m.validateNode(out, 0)
 		}
-		if err := validateNode(out.Children[index], 1); err != nil {
+		if err := m.validateNode(out.Children[index], 1); err != nil {
 			return err
 		}
 	}
-	if contentBreak(BlockContentBlocks, out.Children) != "" {
-		return out.Validate()
+	if m.contentBreak(BlockContentBlocks, out.Children) != "" {
+		return m.validateNode(out, 0)
 	}
 	return nil
 }
@@ -85,18 +85,18 @@ func validateChanged(out *Node, changed ...int) error {
 // blocks standing in its place, path[0] onwards, each a top-level block of out now, and no other.
 // A removal inside a top-level block changes that block alone and empties at most it, so a
 // document with as many blocks as before kept that one, changed (removeAtPath).
-func validateRemoval(doc, out *Node, path []int, kept int) error {
+func (m *compiledManifest) validateRemoval(doc, out *Node, path []int, kept int) error {
 	if len(path) == 1 {
 		changed := make([]int, kept)
 		for at := range changed {
 			changed[at] = path[0] + at
 		}
-		return validateChanged(out, changed...)
+		return m.validateChanged(out, changed...)
 	}
 	if len(out.Children) == len(doc.Children) {
-		return validateChanged(out, path[0])
+		return m.validateChanged(out, path[0])
 	}
-	return validateChanged(out)
+	return m.validateChanged(out)
 }
 
 // blockIndexOf is where node stands among doc's top-level blocks, by identity, or -1: how an

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -17,8 +18,13 @@ import (
 // against the block implementation, without changing those tables' expected verdicts or reasons.
 func compareTheBlockCarryToWhole(t testing.TB, input carryInput) (string, bool, error) {
 	t.Helper()
+	if input.context.Identity() == (pmdoc.StoredTaskContext{}) {
+		input.context = pmdoc.CurrentSchemaContext()
+	}
 	want, carried, wantErr := carryVerdictOver(input, carryCases[:])
-	entry, err := rereadFactsOf(0, input.approvedText, input.approved, "")
+	production := pmdoc.BeginSchemaProduction()
+	entry, err := rereadFactsOfProduction(t.Context(), 0, input.approvedText, "", production)
+	production.Close()
 	if err != nil {
 		t.Fatalf("approved carry records: %v", err)
 	}
@@ -182,7 +188,9 @@ func TestTheBlockCarryEqualsTheWholeCarry(t *testing.T) {
 		}
 		version := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{paragraph("Changed context."), list}}
 		want, carried, wantErr := carryVerdictOver(carryInput{approved: approved, approvedText: stored, version: version}, carryCases[:])
-		entry, err := rereadFactsOf(1, stored, approved, wholeCauseApprovedVersion)
+		production := pmdoc.BeginSchemaProduction()
+		entry, err := rereadFactsOfProduction(t.Context(), 1, stored, wholeCauseApprovedVersion, production)
+		production.Close()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -450,5 +458,101 @@ func TestACarryRendersNoUntouchedComplexBlock(t *testing.T) {
 	}
 	if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 1 || approvals != 0 {
 		t.Errorf("unrelated prose edits left %d reviews and %d carried approval events, want the original review alone", reviews, approvals)
+	}
+}
+
+//nolint:paralleltest // It installs a same-version schema with different defaults and admission.
+func TestRereadCarryKeepsOriginalSourceAndCapturedSchema(t *testing.T) {
+	original := installedSchema(t)
+	for ti := range original.Types {
+		if original.Types[ti].Name != "callout" {
+			continue
+		}
+		for ai := range original.Types[ti].Attributes {
+			attribute := &original.Types[ti].Attributes[ai]
+			if attribute.Name == "title" {
+				visible := false
+				attribute.Markdown, attribute.Default = &visible, "original"
+			}
+		}
+	}
+	pmdoctest.UseBlockSchema(t, original)
+	const seed = "::::callout{#box kind=\"note\"}\n:::check{#check}\nKeep.\n:::\n::::\n\n:::ask{#ask urgency=\"low\" state=\"open\"}\nWhich?\n\n- One\n- Two\n:::\n"
+	captured := pmdoc.CurrentSchemaContext()
+	seedTree, err := captured.ParseRendering(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := captured.Render(seedTree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	production := pmdoc.BeginSchemaProduction()
+	entry, err := rereadFactsOfProduction(t.Context(), 1, stored, wholeCauseApprovedVersion, production)
+	production.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer entry.schema.Discard()
+	source, err := entry.originalTree()
+	if err != nil || source.Children[0].Attrs.Block["title"] != "original" {
+		t.Fatalf("original source = %#v, %v", source, err)
+	}
+	before := entry.schema.Facts()
+	changed := installedSchema(t)
+	for ti := range changed.Types {
+		typ := &changed.Types[ti]
+		if typ.Name == "callout" {
+			typ.Content = pmdoc.BlockContentParagraphs
+			for ai := range typ.Attributes {
+				if typ.Attributes[ai].Name == "title" {
+					typ.Attributes[ai].Default = "candidate"
+				}
+			}
+		}
+	}
+	if err := pmdoc.Install(changed); err != nil {
+		t.Fatal(err)
+	}
+	again, err := entry.originalTree()
+	if err != nil || !source.EqualWithBlockIDs(again) || again.Children[0].Attrs.Block["title"] != "original" {
+		t.Fatalf("original source changed after installation: %v", err)
+	}
+	if _, err := pmdoc.CurrentSchemaContext().ParseRendering(stored); err == nil {
+		t.Fatal("the tightened active schema admitted the nested check")
+	}
+	current, err := before.Context.ParseRendering(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(current.Children[1].Attrs.Block, "state")
+	markdown, offsets, layout, err := before.Context.RenderWithLayout(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := carryInput{
+		context: before.Context, approved: source, approvedText: stored, version: current,
+		markdown: markdown, offsets: offsets, layout: layout,
+		facts:         func() (*rereadEntry, error) { return entry, nil },
+		approvedFacts: &before,
+	}
+	want, carried, err := carryVerdictOver(input, carryCases[:])
+	if err != nil || !carried {
+		t.Fatalf("captured whole carry = %q, %t, %v", want, carried, err)
+	}
+	var got string
+	var gotCarry bool
+	var gotErr error
+	whole, blocks, parses := pmdoc.RenderActivityForTest(func() {
+		got, gotCarry, gotErr = carryVerdictFromBlocks(input, carryCases[:])
+	})
+	if got != want || gotCarry != carried || gotErr != nil || whole != 0 || blocks != 0 || parses != 0 {
+		t.Fatalf("captured piece carry = %q, %t, %v; work=%d/%d/%d; want %q, %t without work", got, gotCarry, gotErr, whole, blocks, parses, want, carried)
+	}
+	if err := pmdoc.Install(original); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.originalTree(); err != nil {
+		t.Fatal(err)
 	}
 }

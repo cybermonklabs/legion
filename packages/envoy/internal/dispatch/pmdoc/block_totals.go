@@ -217,6 +217,10 @@ func (l *Layout) ForEdit() *Layout {
 // read stored totals, and the version it writes stores them. A layout whose records are measured
 // is answered as it stands.
 func (l *Layout) WithMeasuredTotals(markdown string, read func(index int) (*Node, error)) (withTotals *Layout, err error) {
+	return l.withMeasuredTotals(markdown, read, true)
+}
+
+func (l *Layout) withMeasuredTotals(markdown string, read func(index int) (*Node, error), keepBlocks bool) (withTotals *Layout, err error) {
 	defer recoverPanic(&withTotals, &err, "measuring a layout's totals")
 	if l == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
 		return nil, fmt.Errorf("%w: the layout records no rendering of %d bytes to measure", ErrSchema, len(markdown))
@@ -225,7 +229,12 @@ func (l *Layout) WithMeasuredTotals(markdown string, read func(index int) (*Node
 		return l, nil
 	}
 	keys := l.footnoteKeys()
-	partial := &partialRecords{blocks: make(map[int]measuredBlock, len(l.ends))}
+	partial := &partialRecords{}
+	if keepBlocks {
+		partial.blocks = make(map[int]measuredBlock, len(l.ends))
+	} else {
+		partial.blocks = make(map[int]measuredBlock)
+	}
 	charges := 0
 	for index := range l.ends {
 		block, err := read(index)
@@ -239,24 +248,40 @@ func (l *Layout) WithMeasuredTotals(markdown string, read func(index int) (*Node
 			return nil, fmt.Errorf("%w: the reader answers block %d, which this edit did not read", ErrStandIn, index)
 		}
 		written := asWritten(block)
-		charge := 0
-		for charges < len(l.charges) && l.charges[charges].block <= int32(index) {
-			if l.charges[charges].block == int32(index) {
-				charge = int(l.charges[charges].cells)
-			}
-			charges++
-		}
 		own := markdown[l.start(index):l.ends[index]]
-		if _, ok := l.writesItsBytes(index, written, block, own, charge, false); !ok {
-			return nil, fmt.Errorf("%w: the reader's block %d writes other bytes than the layout's rendering holds for it", ErrSchema, index)
+		if keepBlocks {
+			charge := 0
+			for charges < len(l.charges) && l.charges[charges].block <= int32(index) {
+				if l.charges[charges].block == int32(index) {
+					charge = int(l.charges[charges].cells)
+				}
+				charges++
+			}
+			if _, ok := l.writesItsBytes(index, written, block, own, charge, false); !ok {
+				return nil, fmt.Errorf("%w: the reader's block %d writes other bytes than the layout's rendering holds for it", ErrSchema, index)
+			}
 		}
-		measured := measureOneBlock(index, written, own, keys)
+		measured := l.schemaMeasuredBlock(index, written, own, keys)
 		partial.totals.add(measured, l.writtenAt(index), 1)
-		partial.blocks[index] = measured
+		if keepBlocks {
+			partial.blocks[index] = measured
+		}
 	}
 	next := *l
 	next.partial = partial
 	return &next, nil
+}
+
+// MeasureOwnedTotals initializes exact totals while the owner still holds the
+// original tree and rendering. It rejects another parser context's layout.
+// The caller supplies the original blocks of this exact owned rendering; unlike
+// WithMeasuredTotals, it does not render them again to check their bytes.
+// Only padded table holders require block-scoped padding renders.
+func (c SchemaContext) MeasureOwnedTotals(layout *Layout, markdown string, read func(int) (*Node, error)) (*Layout, error) {
+	if layout == nil || !c.EqualEffective(layout.SchemaContext()) {
+		return nil, fmt.Errorf("%w: totals measurement requires its rendering's schema context", ErrSchema)
+	}
+	return layout.withMeasuredTotals(markdown, read, false)
 }
 
 // WithDocumentTotals is a copy of l for one edit, holding totals as the totals of its blocks'
@@ -314,15 +339,19 @@ func (l *Layout) MeasureBlock(markdown string, index int, block *Node) (err erro
 	if _, ok := l.writesItsBytes(index, written, block, own, charge, false); !ok {
 		return fmt.Errorf("%w: block %d writes other bytes than the layout's rendering holds for it", ErrSchema, index)
 	}
-	l.partial.blocks[index] = measureOneBlock(index, written, own, l.footnoteKeys())
+	l.partial.blocks[index] = l.schemaMeasuredBlock(index, written, own, l.footnoteKeys())
 	return nil
 }
 
 // measureOneBlock is what MeasureBlocks measures of top-level block index, written as the render
 // wrote it, own the bytes it wrote for it: the measuredBlock the totals count of it.
 func measureOneBlock(index int, written *Node, own string, keys FootnoteLabelKeys) measuredBlock {
+	return active.Load().measureOneBlock(index, written, own, keys)
+}
+
+func (m *compiledManifest) measureOneBlock(index int, written *Node, own string, keys FootnoteLabelKeys) measuredBlock {
 	records := &blockRecords{}
-	stored, _ := records.appendMeasured(index, written, own, keys, blockCarry{})
+	stored, _ := m.appendMeasured(records, index, written, own, keys, blockCarry{})
 	block := measuredBlock{record: records.blocks[0], stored: stored}
 	if len(records.uncreatable) > 0 {
 		block.elements = records.uncreatable[0].elements
@@ -386,11 +415,11 @@ func (l *Layout) keptTotalsFromBytes(runs []BlockRun, markdown string) (Document
 						return DocumentTotals{}, false
 					}
 					own := markdown[l.start(index):l.ends[index]]
-					read, measure := readRenderingBlock(own, index == 0, blockStandIns(own, keys))
+					read, measure := l.schemaContext().manifest.readRenderingBlock(own, index == 0, blockStandIns(own, keys))
 					if measure.read != nil || len(read) != 1 {
 						return DocumentTotals{}, false
 					}
-					block = measureOneBlock(index, asWritten(read[0]), own, keys)
+					block = l.schemaContext().manifest.measureOneBlock(index, asWritten(read[0]), own, keys)
 					if l.flags[index]&blockUnheldSpread != 0 && len(block.stored.spreads) == 0 {
 						kept.Spreading--
 					}

@@ -133,6 +133,8 @@ type Service struct {
 	identity                    identity.Identity
 	origins                     text.Origins
 	formGate                    atomic.Pointer[FormGate]
+	schemaEnabled               atomic.Bool
+	schemaRegistration          atomic.Pointer[pmdoc.SchemaRegistration]
 	settle                      time.Duration
 	resumePeriod                time.Duration
 	markWait                    time.Duration
@@ -144,7 +146,7 @@ type Service struct {
 	buildCommit                 string
 	markingRule                 int
 	blockIndexBound             int
-	totalsBackfilled            atomic.Bool
+	totalsBackfilled            atomic.Pointer[pmdoc.SchemaContext]
 	horizonOnce                 sync.Once
 	eventHorizon                *events.Horizon
 	objectPassFinished          atomic.Int64
@@ -205,6 +207,7 @@ type Service struct {
 	betweenCloseSnapshotReads   func(room string)
 	settlementWoke              func(room string)
 	admissionRendered           func(room string)
+	afterVersionFacts           func(room string, rendered renderedTree)
 	afterSocketIssueRead        func(room string)
 	afterLoadDeletesRead        func(room string)
 	afterLoadDeletesVerified    func(room string)
@@ -708,6 +711,7 @@ func New(deps Deps) *Service {
 	if newServiceHook != nil {
 		newServiceHook(service)
 	}
+	service.RegisterSchemaLifecycle()
 
 	return service
 }
@@ -919,7 +923,15 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	if s.awaitingParkedAppends != nil {
 		s.awaitingParkedAppends()
 	}
-	return errors.Join(err, s.parkedAppends.WaitContext(ctx))
+	err = errors.Join(err, s.parkedAppends.WaitContext(ctx))
+	if err == nil {
+		s.releaseSchemaLoads()
+		if registration := s.schemaRegistration.Swap(nil); registration != nil {
+			s.schemaEnabled.Store(false)
+			registration.Close()
+		}
+	}
+	return err
 }
 
 func (s *Service) roomsOwingSettlement(ctx context.Context, rooms []string) (map[string]bool, error) {
@@ -1281,11 +1293,15 @@ type settlementRead struct {
 }
 
 func (s *Service) readSettlementTree(state *roomState, doc *crdt.Doc, room string, afterTake func(room string), followUp bool) (settlementRead, error) {
+	return s.readSettlementTreeSchema(state, doc, room, afterTake, followUp, pmdoc.CurrentSchemaContext())
+}
+
+func (s *Service) readSettlementTreeSchema(state *roomState, doc *crdt.Doc, room string, afterTake func(room string), followUp bool, schema pmdoc.SchemaContext) (settlementRead, error) {
 	through := state.creditSeq.Load()
 	if afterTake != nil {
 		afterTake(room)
 	}
-	tree, taken, point, settles, err := s.treePoint(room, doc)
+	tree, taken, point, settles, err := s.treePointSchema(room, doc, schema)
 	if settles && followUp {
 		s.scheduleSettle(room)
 	}

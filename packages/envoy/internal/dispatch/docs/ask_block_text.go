@@ -144,7 +144,7 @@ func (s *Service) SetAskBlockText(
 		if err := pmdoc.Update(txn, txn.GetXmlFragment(fragmentName), next); err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
-		return writtenDocument(next)
+		return writtenDocumentSchema(valid.SchemaContext(), next)
 	})
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		var unrepresentable *ErrAskBlockUnrepresentable

@@ -12,6 +12,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -149,6 +150,8 @@ func (a *servicePersistenceAdapter) LoadDoc(room string) ([]byte, error) {
 }
 
 func (a *servicePersistenceAdapter) readRoom(room string, handover bool) (_ *crdt.Doc, load *roomLoad, err error) {
+	production := pmdoc.BeginSchemaProduction()
+	defer production.Close()
 	defer a.service.logLoadFailure(room, "load_doc", &err)
 	load = a.service.beginRoomLoad(room)
 	defer func() {
@@ -160,6 +163,12 @@ func (a *servicePersistenceAdapter) readRoom(room string, handover bool) (_ *crd
 		}
 	}()
 	if loaded, rendered, doc, ok := a.service.takePreload(room); ok {
+		if rendered.rendering != nil {
+			if err := production.PrepareRendering(context.Background(), rendered.rendering.schema, schemaTreeReader(rendered.tree)); err != nil {
+				rendered.rendering.schema.Discard()
+				return nil, load, err
+			}
+		}
 		load.read(loaded, rendered)
 		if !handover || doc == nil {
 			return nil, load, nil
@@ -310,6 +319,14 @@ func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) er
 
 func (s *Service) failRoomLoad(room string, load *roomLoad, cause error) {
 	s.roomLoads.CompareAndDelete(room, load)
+	load.mu.Lock()
+	rendered := load.rendered
+	load.rendered = admissionRendering{}
+	load.state, load.guarded, load.appended = nil, nil, nil
+	load.mu.Unlock()
+	if rendered.rendering != nil {
+		rendered.rendering.schema.Discard()
+	}
 	s.failRoom(room, cause)
 }
 
@@ -401,6 +418,8 @@ func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, 
 }
 
 func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc) (err error) {
+	production := pmdoc.BeginSchemaProduction()
+	defer production.Close()
 	defer s.logLoadFailure(room, "on_load_document", &err)
 	load, held := s.roomLoads.Load(room)
 	defer func() {
@@ -463,17 +482,22 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	}
 	var size int
 	var rendered admissionRendering
+	defer func() {
+		if err != nil && rendered.rendering != nil {
+			rendered.rendering.schema.Discard()
+		}
+	}()
 	if value, ok := s.roomLoads.Load(room); ok {
 		size, rendered = value.(*roomLoad).takeLoaded()
 	}
 	var renderErr error
 	if rendered.tree == nil || rendered.rendering == nil {
-		rendered.tree, renderErr = treeOf(doc)
+		rendered.tree, renderErr = treeOfSchema(doc, production.Context())
 		if renderErr == nil {
 			if s.admissionRendered != nil {
 				s.admissionRendered(room)
 			}
-			rendered.rendering, renderErr = layoutRenderingOf(rendered.tree)
+			rendered.rendering, renderErr = layoutRenderingForSchema(production.Context(), rendered.tree)
 		}
 	}
 	var askBlocks map[string]struct{}
@@ -488,11 +512,17 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		askBlocks = askBlockIDs(rendered.tree)
 	}
 	if renderErr == nil && rendered.rendering != nil {
-		withTotals, err := roomTotalsOf(ctx, rooms, room, doc, rendered.tree, rendered.rendering)
+		withTotals, err := s.roomTotalsOf(ctx, rooms, room, doc, rendered.tree, rendered.rendering)
 		if err != nil {
 			s.log().Warn("dispatch: a room loaded without its rendering's stored totals", "room", room, "error", LoggedError(err))
 		}
 		rendered.rendering = withTotals
+	}
+	if rendered.rendering != nil && rendered.tree != nil {
+		if err := production.PrepareRendering(ctx, rendered.rendering.schema, schemaTreeReader(rendered.tree)); err != nil {
+			rendered.rendering.schema.Discard()
+			return err
+		}
 	}
 	s.countResidentBytes(counted, int64(size))
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
@@ -511,7 +541,10 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		state.warmed = &warmedRoom{doc: doc, load: counted}
 	}
 	if value, ok := s.preloads.LoadAndDelete(room); ok {
-		value.(*preloadedDocument).release()
+		_, released, _ := value.(*preloadedDocument).release()
+		if released.rendering != nil {
+			released.rendering.schema.Discard()
+		}
 	}
 	if askBlocks == nil {
 		state.askBlocks = nil

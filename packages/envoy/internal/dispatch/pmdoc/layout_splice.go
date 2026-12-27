@@ -88,7 +88,13 @@ const (
 // document, or ok false, telling the caller to render the document whole. l, markdown and offsets
 // stay valid; the answered offsets and layout are valid with the answered markdown, and a kept
 // block's offsets share their Attributes with offsets. Runs that keep every block and do nothing
-// else answer markdown, offsets and l themselves.
+// else answer markdown, offsets and l themselves when the stored task inventory's parser context
+// still matches, or the layout has no inventory. The layout answered keeps l's stored task
+// inventory (StoredTaskIDs) as it stands, an admission, an exact refusal or neither, only where
+// the change inserts, deletes and moves no block, every block the splice renders writes the bytes
+// that block held in markdown, and the inventory's parser context has the identity of the context
+// the splice renders with; any other inventory it answers holds no document admission until its
+// caller admits it.
 //
 // runs is the change, in document order (BlockRun); the caller guarantees that no block they keep
 // changed. read answers the new document's top-level block at an index, as ReadBlockForRendering
@@ -188,6 +194,13 @@ func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	return spliced, splicedOffsets, layout, ok
 }
 
+// SpliceWithRendered preserves Splice's non-agent guards and also returns the
+// ascending indexes of kept holders rendered again for their list-marker flags.
+func (l *Layout) SpliceWithRendered(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool, []int) {
+	spliced, splicedOffsets, layout, ok, _, again := l.spliceRendering(markdown, offsets, runs, read, false)
+	return spliced, splicedOffsets, layout, ok, again
+}
+
 // AgentSplice is Splice for an agent edit's write path. Beside Splice's rendering it answers
 // the cause of a decline and the
 // index in the new document of each block it rendered beyond the change's changed and inserted
@@ -251,7 +264,7 @@ func (l *Layout) spliceDecision(markdown string, offsets []BlockOffset, runs []B
 			return nil, false, causeLabelChanged
 		}
 	}
-	if l != nil && keepsEvery(runs, len(l.ends)) {
+	if l != nil && keepsEvery(runs, len(l.ends)) && (l.tasks == nil || l.tasks.schema == l.schemaContext().Identity()) {
 		return nil, true, ""
 	}
 	spliced, err := l.splice(markdown, offsets, runs, read, agent, summed)
@@ -398,7 +411,14 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	// measures the blocks it renders; a splice of one whose records are not reads none of them and
 	// answers a layout whose records are not measured either (MeasureBlocks), so a room's
 	// keystrokes pay nothing for them.
+	var schemaWitness *layoutSchemaWitness
+	if l.records != nil {
+		schemaWitness = l.records.witness.Load()
+	}
 	oldRecords := l.measuredRecords()
+	if oldRecords != nil {
+		schemaWitness = nil
+	}
 	var records *blockRecords
 	if oldRecords != nil {
 		records = &blockRecords{blocks: make([]blockRecord, 0, blocks)}
@@ -417,23 +437,32 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 			partial = &partialRecords{totals: kept, blocks: map[int]measuredBlock{}}
 		}
 	}
+	captured := l.schemaContext()
 	s := &splicer{
-		l:           l,
-		markdown:    markdown,
-		offsets:     offsets,
-		read:        read,
-		r:           &renderer{footnoteLabels: footnotes.set, spanBudget: maxSpanCells - l.spanCells},
-		next:        next,
-		old:         oldRecords,
-		records:     records,
-		touched:     change.touched,
-		moved:       change.moved,
-		agent:       agent,
-		footnotes:   footnotes,
-		keptLabels:  keptLabels,
-		keptSources: keepIndexes,
-		pending:     -1,
-		partial:     partial,
+		l:             l,
+		markdown:      markdown,
+		offsets:       offsets,
+		read:          read,
+		r:             &renderer{manifest: captured.manifest, footnoteLabels: footnotes.set, spanBudget: maxSpanCells - l.spanCells},
+		next:          next,
+		old:           oldRecords,
+		records:       records,
+		touched:       change.touched,
+		moved:         change.moved,
+		agent:         agent,
+		footnotes:     footnotes,
+		keptLabels:    keptLabels,
+		keptSources:   keepIndexes,
+		pending:       -1,
+		partial:       partial,
+		schemaWitness: schemaWitness,
+	}
+	if l.tasks != nil {
+		manifest := l.tasks.manifest
+		s.taskContext = SchemaContext{manifest: manifest}
+		next.tasks = &storedTaskInventory{schema: l.tasks.schema, manifest: manifest}
+		s.taskIDs = sharedBlockRecords[blockTaskIDs]{old: l.tasks.blocks, next: &next.tasks.blocks, block: func(r blockTaskIDs) int32 { return r.block }}
+		s.taskIDs.keep(runs, keepIndexes)
 	}
 	var census *[]blockCarryUnit
 	if oldRecords == nil && l.census != nil {
@@ -527,6 +556,14 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		answered = nil
 	}
 	next.labels = exactLabelRecords(next.labels)
+	if next.tasks != nil {
+		if keepIndexes && !s.changedBytes && l.tasks.schema == captured.Identity() {
+			next.tasks = l.tasks
+		} else {
+			next.tasks.blocks = exactTaskBlocks(next.tasks.blocks)
+			next.tasks.spelling = len(next.tasks.blocks) > 0
+		}
+	}
 	if records != nil {
 		s.stored.finish()
 		s.carryUnits.finish()
@@ -542,6 +579,20 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 			}
 			next.census = census
 		}
+	}
+	if witness := s.schemaWitness; witness != nil {
+		for _, moved := range s.moved {
+			if s.schemaChanged == nil {
+				s.schemaChanged = make(map[int]*Node)
+			}
+			s.schemaChanged[moved.index] = moved.written
+		}
+		written := s.r.b.Bytes()
+		refreshed, err := witness.context.refreshWitnessForSplice(next, unsafe.String(unsafe.SliceData(written), len(written)), runs, s.schemaChanged, witness.records)
+		if err != nil {
+			return nil, err
+		}
+		next.records.witness.Store(refreshed)
 	}
 	if summed {
 		// The sum reads the buffer the splice wrote, so the new document is never copied into

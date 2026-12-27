@@ -15,6 +15,7 @@ import (
 const RendererVersion = 12
 
 type renderer struct {
+	manifest                           *compiledManifest
 	b                                  bytes.Buffer
 	inlineCodeFence                    string
 	inlineCodePadded                   bool
@@ -92,7 +93,11 @@ func RenderWithBlockOffsets(doc *Node) (string, []BlockOffset, error) {
 }
 
 func (d ValidDocument) RenderWithBlockOffsets() (string, []BlockOffset, error) {
-	return renderWithBlockOffsets(d.doc, false)
+	r, err := d.SchemaContext().manifest.renderDocument(d.doc, maxSpanCells, false, false)
+	if err != nil {
+		return "", nil, err
+	}
+	return r.b.String(), r.blockOffsets, nil
 }
 
 func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, error) {
@@ -112,12 +117,20 @@ func renderBlockAlone(doc *Node, spanCells int) (*renderer, error) {
 }
 
 func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (*renderer, error) {
+	return active.Load().renderDocument(doc, spanCells, validate, recordLayout)
+}
+
+func (m *compiledManifest) renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (*renderer, error) {
 	observeWholeRender()
 	countWholeRender()
-	return renderTree(doc, spanCells, validate, recordLayout)
+	return m.renderTree(doc, spanCells, validate, recordLayout)
 }
 
 func renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
+	return active.Load().renderTree(doc, spanCells, validate, recordLayout)
+}
+
+func (m *compiledManifest) renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
 		if doc == nil {
@@ -129,7 +142,7 @@ func renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *rende
 		return nil, err
 	}
 	if validate {
-		if err := doc.Validate(); err != nil {
+		if err := m.validateNode(doc, 0); err != nil {
 			return nil, err
 		}
 	}
@@ -138,17 +151,17 @@ func renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *rende
 	sources := doc.Children
 	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
-		r = &renderer{spanBudget: spanCells}
+		r = &renderer{manifest: m, spanBudget: spanCells}
 		if recordLayout {
-			r.layout = onlyAnEmptyParagraphLayout()
+			r.layout = m.onlyAnEmptyParagraphLayout()
 		}
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, sources)
+	r = m.renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, sources)
 	blankEmptyCode := r.wroteBlankEmptyCode
-	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, sources)
+	if r.err == nil && r.wroteBlankEmptyCode && m.holdsBrowserOnlyShape(r.b.Bytes()) {
+		r = m.renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, sources)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -162,7 +175,11 @@ func renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *rende
 // renderBlocks writes doc's blocks. Where it records a layout, it records each top-level block's
 // carry unit too (renderer.blocks), sources being doc's blocks as the tree held them.
 func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, sources []*Node) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+	return active.Load().renderBlocks(doc, labels, breakLineHTML, bareEmptyCode, spanCells, recordLayout, sources)
+}
+
+func (m *compiledManifest) renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, sources []*Node) *renderer {
+	r := &renderer{manifest: m, footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 		r.layout.census = &[]blockCarryUnit{}
@@ -173,7 +190,7 @@ func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bo
 		return r
 	}
 	if doc.Children[0].Type == "hr" {
-		if front, _, _ := parseFrontmatterBlock(r.b.Bytes()); front != nil || holdsAContainerTheBrowserDrops(doc) {
+		if front, _, _ := parseFrontmatterBlock(r.b.Bytes()); front != nil || m.holdsAContainerTheBrowserDrops(doc) {
 			copy(r.b.Bytes(), "***")
 		}
 	}
@@ -181,18 +198,26 @@ func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bo
 }
 
 func holdsBrowserOnlyShape(markdown []byte) bool {
+	return active.Load().holdsBrowserOnlyShape(markdown)
+}
+
+func (m *compiledManifest) holdsBrowserOnlyShape(markdown []byte) bool {
 	_, rest, unclosed := parseFrontmatterBlock(markdown)
-	root, err := blockReader.parse(markdown[rest:], unclosed, readBackBudget(), fromStart)
+	root, err := blockReader.parseWithManifest(m, markdown[rest:], unclosed, readBackBudget(), fromStart)
 	return err == nil && browserOnlyShape(root) != ""
 }
 
 func holdsAContainerTheBrowserDrops(doc *Node) bool {
+	return active.Load().holdsAContainerTheBrowserDrops(doc)
+}
+
+func (m *compiledManifest) holdsAContainerTheBrowserDrops(doc *Node) bool {
 	for _, child := range doc.Children {
 		switch child.Type {
 		case "bullet_list", "ordered_list", "blockquote", "footnote_definition":
 			return true
 		}
-		if IsTypedBlock(child.Type) {
+		if _, typed := m.typedBlock(child.Type); typed {
 			return true
 		}
 	}
@@ -397,12 +422,12 @@ func (r *renderer) block(n *Node, prefix string) {
 		}
 		r.leave()
 	default:
-		typ, typed := typedBlock(n.Type)
+		typ, typed := r.manifest.typedBlock(n.Type)
 		if !typed {
 			r.err = fmt.Errorf("%w: cannot render block %q", ErrSchema, n.Type)
 			return
 		}
-		attrs, values, err := renderTypedAttributes(n, typ)
+		attrs, values, err := r.manifest.renderTypedAttributes(n, typ)
 		if err != nil {
 			r.err = err
 			return
@@ -419,7 +444,7 @@ func (r *renderer) block(n *Node, prefix string) {
 		r.writeSyntax(fence + n.Type + "{" + attrs + "}\n" + prefix)
 		tight := r.inTightItemBelowQuotes()
 		from := 0
-		if opensWithAParagraph(n.Type) && opensWithUnwrittenParagraph(n) {
+		if r.manifest.opensWithAParagraph(n.Type) && opensWithUnwrittenParagraph(n) {
 			from = 1
 		}
 		r.enterTyped(n, prefix, colons)

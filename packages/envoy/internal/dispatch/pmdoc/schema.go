@@ -50,12 +50,20 @@ func ServerAttributesInMarkdown(name string) []string {
 }
 
 func typedBlock(name string) (BlockTypeSchema, bool) {
-	typ, ok := active.Load().types[name]
+	return active.Load().typedBlock(name)
+}
+
+func (m *compiledManifest) typedBlock(name string) (BlockTypeSchema, bool) {
+	typ, ok := m.types[name]
 	return typ, ok
 }
 
 func typedBlockNames() []string {
-	types := active.Load().schema.Types
+	return active.Load().typedBlockNames()
+}
+
+func (m *compiledManifest) typedBlockNames() []string {
+	types := m.schema.Types
 	names := make([]string, 0, len(types))
 	for _, typ := range types {
 		names = append(names, typ.Name)
@@ -446,9 +454,13 @@ func stringListWrittenWithGoEscapes(text string) ([]string, bool) {
 }
 
 func defaultAttributes(typ BlockTypeSchema) BlockValues {
+	return active.Load().defaultAttributes(typ)
+}
+
+func (m *compiledManifest) defaultAttributes(typ BlockTypeSchema) BlockValues {
 	attrs := make(BlockValues, len(typ.Attributes))
 	for _, attr := range typ.Attributes {
-		if value, ok := writtenDefault(typ, attr); ok {
+		if value, ok := m.writtenDefault(typ, attr); ok {
 			attrs[attr.Name] = value
 		}
 	}
@@ -456,26 +468,42 @@ func defaultAttributes(typ BlockTypeSchema) BlockValues {
 }
 
 func writtenDefault(typ BlockTypeSchema, attr BlockAttribute) (any, bool) {
-	if !hasWrittenDefault(typ, attr) {
+	return active.Load().writtenDefault(typ, attr)
+}
+
+func (m *compiledManifest) writtenDefault(typ BlockTypeSchema, attr BlockAttribute) (any, bool) {
+	if !m.hasWrittenDefault(typ, attr) {
 		return nil, false
 	}
 	return cloneSchemaValue(attr.Default), true
 }
 
 func hasWrittenDefault(typ BlockTypeSchema, attr BlockAttribute) bool {
-	return attr.Default != nil && !attr.Server && creatable(Element{Kind: AttributeElement, Block: typ.Name, Name: attr.Name})
+	return active.Load().hasWrittenDefault(typ, attr)
+}
+
+func (m *compiledManifest) hasWrittenDefault(typ BlockTypeSchema, attr BlockAttribute) bool {
+	return attr.Default != nil && !attr.Server && m.creatableElement(Element{Kind: AttributeElement, Block: typ.Name, Name: attr.Name})
 }
 
 func nullReadsAbsent(typ BlockTypeSchema, attr BlockAttribute, value any) bool {
-	return value == nil && !hasWrittenDefault(typ, attr)
+	return active.Load().nullReadsAbsent(typ, attr, value)
+}
+
+func (m *compiledManifest) nullReadsAbsent(typ BlockTypeSchema, attr BlockAttribute, value any) bool {
+	return value == nil && !m.hasWrittenDefault(typ, attr)
 }
 
 func withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
+	return active.Load().withWrittenDefaults(typ, attrs)
+}
+
+func (m *compiledManifest) withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
 	for _, attr := range typ.Attributes {
 		if _, present := attrs[attr.Name]; present {
 			continue
 		}
-		if value, ok := writtenDefault(typ, attr); ok {
+		if value, ok := m.writtenDefault(typ, attr); ok {
 			if attrs == nil {
 				attrs = make(BlockValues, len(typ.Attributes))
 			}
@@ -502,9 +530,13 @@ func (a BlockAttributeSchema) InMarkdown() bool {
 }
 
 func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]blockwire.BlockAttributeValue, error) {
+	return active.Load().typedAttributeValues(n, typ)
+}
+
+func (m *compiledManifest) typedAttributeValues(n *Node, typ BlockTypeSchema) ([]blockwire.BlockAttributeValue, error) {
 	written := 0
 	for _, attribute := range typ.Attributes {
-		if writesTypedAttribute(n, typ, attribute) {
+		if m.writesTypedAttribute(n, typ, attribute) {
 			written++
 		}
 	}
@@ -519,9 +551,9 @@ func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]blockwire.BlockAttrib
 		}
 		value, present := n.Attrs.Block[name]
 		if !present {
-			value, present = writtenDefault(typ, attribute)
+			value, present = m.writtenDefault(typ, attribute)
 		}
-		if !present || nullReadsAbsent(typ, attribute, value) {
+		if !present || m.nullReadsAbsent(typ, attribute, value) {
 			continue
 		}
 		encoded, err := encodeTypedAttribute(n.Type, name, definition, value)
@@ -538,21 +570,29 @@ func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]blockwire.BlockAttrib
 }
 
 func writesTypedAttribute(n *Node, typ BlockTypeSchema, attribute BlockAttribute) bool {
+	return active.Load().writesTypedAttribute(n, typ, attribute)
+}
+
+func (m *compiledManifest) writesTypedAttribute(n *Node, typ BlockTypeSchema, attribute BlockAttribute) bool {
 	if !attribute.InMarkdown() {
 		return false
 	}
 	if value, present := n.Attrs.Block[attribute.Name]; present {
-		return !nullReadsAbsent(typ, attribute, value)
+		return !m.nullReadsAbsent(typ, attribute, value)
 	}
-	return hasWrittenDefault(typ, attribute)
+	return m.hasWrittenDefault(typ, attribute)
 }
 
 func renderTypedAttributes(n *Node, typ BlockTypeSchema) (string, []blockwire.BlockAttributeValue, error) {
+	return active.Load().renderTypedAttributes(n, typ)
+}
+
+func (m *compiledManifest) renderTypedAttributes(n *Node, typ BlockTypeSchema) (string, []blockwire.BlockAttributeValue, error) {
 	id := n.ID()
 	if id == "" {
 		return "", nil, fmt.Errorf("%w: typed block %q is missing blockId", ErrSchema, n.Type)
 	}
-	values, err := typedAttributeValues(n, typ)
+	values, err := m.typedAttributeValues(n, typ)
 	if err != nil {
 		return "", nil, err
 	}

@@ -36,6 +36,7 @@ type Ledger struct {
 	rebuilds        []string
 	readBacks       map[string]pmdoc.WrittenReadBack
 	wholeTexts      map[string]wholeText
+	schemaUse       *pmdoc.SchemaUse
 	owedSettlements []string
 	announced       []ledgerAnnouncement
 	flushes         []*RoomFlush
@@ -406,8 +407,30 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 	if l.sealed {
 		return model.Version{}, ErrQueueSealed
 	}
+	schema := pmdoc.CurrentSchemaContext()
+	ctx = withStoredTaskSchema(withLedger(ctx, l), schema)
+	version, err := queueVersionInsert(ctx, l.writer, artifactID, markdown, schema.StoredTaskIDsFromText(markdown), authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
+	if err != nil {
+		return model.Version{}, err
+	}
+	return version, l.queueVersionState(ctx, artifactID, version.Number, markdown)
+}
+
+func (l *Ledger) queueWrittenVersion(ctx context.Context, artifactID, markdown string, authors []model.Actor, summary *string, schemaVersion int) (model.Version, error) {
+	if l.writer == nil {
+		return model.Version{}, errUnjoined
+	}
+	if l.sealed {
+		return model.Version{}, ErrQueueSealed
+	}
+	written, held := l.wholeTexts[artifactID]
+	if !held || written.markdown != markdown {
+		return model.Version{}, fmt.Errorf("%w: the queued text is not the transaction's final whole-text rendering", ErrDocSchema)
+	}
 	ctx = withLedger(ctx, l)
-	version, err := queueVersionInsert(ctx, l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
+	facts := written.schema.Facts()
+	ctx = withStoredTaskSchema(ctx, facts.Context)
+	version, err := queueVersionInsert(ctx, l.writer, artifactID, markdown, facts.Tasks, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
 	if err != nil {
 		return model.Version{}, err
 	}
@@ -426,9 +449,13 @@ func (l *Ledger) queueVersionState(ctx context.Context, artifactID string, numbe
 		if write.markdown != markdown {
 			return nil
 		}
-		layout := write.layout
+		layout := write.currentLayout()
 		if layout == nil {
-			rendered, _, own, err := pmdoc.RenderWithLayout(write.tree)
+			schema := write.production.Context()
+			if write.schema != nil {
+				schema = write.schema.Facts().Context
+			}
+			rendered, _, own, err := schema.RenderWithLayout(write.tree)
 			if err != nil || rendered != markdown {
 				return nil
 			}
@@ -440,7 +467,7 @@ func (l *Ledger) queueVersionState(ctx context.Context, artifactID string, numbe
 	if !held || seed.rendered.markdown != markdown {
 		return nil
 	}
-	return storeVersionState(ctx, l.writer, artifactID, number, markdown, seed.layout, seed.rendered.state)
+	return storeVersionState(ctx, l.writer, artifactID, number, markdown, seed.rendered.capturedSchema().layout, seed.rendered.state)
 }
 
 type pendingRoom struct {
@@ -599,10 +626,10 @@ func (l *Ledger) PendingQuestionBlocks(artifactID string) ([]pmdoc.QuestionBlock
 		return nil, false
 	}
 	write := l.liveWriteFor(artifactID)
-	if write == nil || write.layout == nil || write.markdown != pending.markdown {
+	if write == nil || write.currentLayout() == nil || write.markdown != pending.markdown {
 		return nil, false
 	}
-	return write.layout.QuestionBlocks()
+	return write.currentLayout().QuestionBlocks()
 }
 
 func (l *Ledger) PendingBlockAsks(artifactID string) []refs.PendingBlockAsk {
@@ -823,7 +850,6 @@ type ledgerVersion struct {
 type ledgerSeed struct {
 	actor       model.Actor
 	rendered    renderedTree
-	layout      *pmdoc.Layout
 	owesNothing bool
 }
 
@@ -876,10 +902,16 @@ func (l *Ledger) Commit(ctx context.Context) error {
 
 func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
 	if err := l.commitReading(ctx, read); err != nil {
+		l.schemaUse.Close()
 		return err
 	}
 	l.publish()
 	l.joinRereads()
+	l.schemaUse.Close()
+	for _, whole := range l.wholeTexts {
+		whole.schema.Discard()
+	}
+	l.wholeTexts = nil
 	l.publishEvents()
 	events.ObserveCommitted(ctx, l.events...)
 	for _, room := range l.owedSettlements {
@@ -1061,9 +1093,13 @@ func (l *Ledger) Discard() {
 	for _, artifactID := range l.order {
 		l.service.finishLiveWrite(l.live[artifactID])
 	}
+	l.schemaUse.Close()
 	l.versions = nil
 	l.flushes = nil
 	l.readBacks = nil
+	for _, whole := range l.wholeTexts {
+		whole.schema.Discard()
+	}
 	l.wholeTexts = nil
 	l.latest = nil
 	// A re-read entry still here is one of a version that never became durable, whose number
@@ -1300,11 +1336,11 @@ func (l *Ledger) creditRooms() {
 	}
 }
 
-func (l *Ledger) seeded(artifactID string, rendered renderedTree, layout *pmdoc.Layout, actor model.Actor, owes bool) {
+func (l *Ledger) seeded(artifactID string, rendered renderedTree, actor model.Actor, owes bool) {
 	if l.seeds == nil {
 		l.seeds = make(map[string]ledgerSeed)
 	}
-	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, layout: layout, owesNothing: !owes}
+	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, owesNothing: !owes}
 }
 
 func (l *Ledger) seedOwes(artifactID string) bool {
@@ -1316,9 +1352,10 @@ func (l *Ledger) writtenRendering(artifactID string) renderedTree {
 		return renderedTree{}
 	}
 	if write := l.liveWriteFor(artifactID); write != nil && write.tree != nil {
-		return renderedTree{tree: write.tree, markdown: write.markdown, offsets: write.offsets}
+		rendered, _ := write.rendering()
+		return rendered
 	}
-	return l.seeds[artifactID].rendered
+	return l.seeds[artifactID].rendered.capturedSchema()
 }
 
 func (l *Ledger) writtenLayout(artifactID string) *pmdoc.Layout {
@@ -1326,9 +1363,9 @@ func (l *Ledger) writtenLayout(artifactID string) *pmdoc.Layout {
 		return nil
 	}
 	if write := l.liveWriteFor(artifactID); write != nil && write.tree != nil {
-		return write.layout
+		return write.currentLayout()
 	}
-	return l.seeds[artifactID].layout
+	return l.seeds[artifactID].rendered.capturedSchema().layout
 }
 
 func (l *Ledger) wroteReadBack(artifactID string, read pmdoc.WrittenReadBack) {
@@ -1355,17 +1392,21 @@ func (l *Ledger) ReadBackOf(artifactID, markdown string) *pmdoc.Node {
 type wholeText struct {
 	markdown      string
 	schemaVersion int
+	schema        *pmdoc.SchemaRendering
 	repaired      bool
 }
 
-func (l *Ledger) wroteWholeText(artifactID, markdown string, tree *pmdoc.Node, repaired bool) {
+func (l *Ledger) wroteWholeText(artifactID, markdown string, tree *pmdoc.Node, schema *pmdoc.SchemaRendering, repaired bool) {
 	if l == nil {
 		return
 	}
 	if l.wholeTexts == nil {
 		l.wholeTexts = make(map[string]wholeText, 1)
 	}
-	l.wholeTexts[artifactID] = wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), repaired: repaired}
+	if previous, held := l.wholeTexts[artifactID]; held && previous.schema != schema {
+		previous.schema.Discard()
+	}
+	l.wholeTexts[artifactID] = wholeText{markdown: markdown, schemaVersion: schema.Facts().Context.DocumentSince(tree), schema: schema, repaired: repaired}
 }
 
 func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {

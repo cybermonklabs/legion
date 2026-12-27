@@ -24,10 +24,18 @@ type TypedSource struct {
 }
 
 func VersionSource(markdown string) ([]SourceBlock, error) {
+	return CurrentSchemaContext().VersionSource(markdown)
+}
+
+// VersionSource lists stored blocks using this context for the complete read.
+func (c SchemaContext) VersionSource(markdown string) ([]SourceBlock, error) {
+	if c.manifest == nil {
+		return nil, fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
 	normalized := LineFeeds(markdown)
 	var blocks []SourceBlock
-	_, err := parseMarkdown(storedVersionReader, normalized, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
-		blocks = sourceBlocks(doc, typedSpans(root), storedOffsets(markdown, normalized, rest, offsets))
+	_, err := c.manifest.parseMarkdown(storedVersionReader, normalized, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+		blocks = c.manifest.sourceBlocks(doc, typedSpans(root), storedOffsets(markdown, normalized, rest, offsets))
 	})
 	if err != nil {
 		return nil, err
@@ -36,11 +44,19 @@ func VersionSource(markdown string) ([]SourceBlock, error) {
 }
 
 func StoredVersionHasTypedBlock(markdown, blockType string) (found bool, err error) {
+	return CurrentSchemaContext().StoredVersionHasTypedBlock(markdown, blockType)
+}
+
+// StoredVersionHasTypedBlock reports whether stored markdown opens blockType under this context.
+func (c SchemaContext) StoredVersionHasTypedBlock(markdown, blockType string) (found bool, err error) {
+	if c.manifest == nil {
+		return false, fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
 	defer recoverPanic(&found, &err, "finding typed blocks in stored markdown")
 	unmarked, _ := text.WithoutLeadingMark(LineFeeds(markdown))
 	source := []byte(nulAsReplacement(unmarked))
 	_, rest, unclosed := parseFrontmatterBlock(source)
-	root, _, _, err := storedVersionReader.read(source[rest:], unclosed, readBackBudget(), 0)
+	root, _, _, err := storedVersionReader.readWithManifest(c.manifest, source[rest:], unclosed, readBackBudget(), 0)
 	if err != nil {
 		return false, err
 	}
@@ -112,7 +128,7 @@ func joinedLineEndings(markdown string, joins int) []int {
 	return joined
 }
 
-func sourceBlocks(doc *Node, spans []typedSpan, stored func(int) int) []SourceBlock {
+func (m *compiledManifest) sourceBlocks(doc *Node, spans []typedSpan, stored func(int) int) []SourceBlock {
 	var blocks []SourceBlock
 	next := 0
 	var walk func(parent *Node, prefix []byte)
@@ -123,13 +139,13 @@ func sourceBlocks(doc *Node, spans []typedSpan, stored func(int) int) []SourceBl
 			}
 			path := strconv.AppendInt(prefix, int64(index), 10)
 			block := SourceBlock{Path: string(path), Type: child.Type, SavedID: child.ID()}
-			if IsTypedBlock(child.Type) {
+			if _, typed := m.types[child.Type]; typed {
 				if next == len(spans) || spans[next].name != child.Type {
 					panic(fmt.Sprintf("the listing of a version reached typed block %s, a %s, past what the goldmark tree holds", block.Path, child.Type))
 				}
 				span := spans[next]
 				next++
-				block.Typed = &TypedSource{From: stored(span.from), To: stored(span.to), Attributes: heldAttributes(span, child)}
+				block.Typed = &TypedSource{From: stored(span.from), To: stored(span.to), Attributes: m.heldAttributes(span, child)}
 			}
 			blocks = append(blocks, block)
 			walk(child, append(path, '.'))
@@ -142,8 +158,8 @@ func sourceBlocks(doc *Node, spans []typedSpan, stored func(int) int) []SourceBl
 	return blocks
 }
 
-func heldAttributes(span typedSpan, node *Node) []blockwire.BlockAttributeValue {
-	typ, _ := typedBlock(span.name)
+func (m *compiledManifest) heldAttributes(span typedSpan, node *Node) []blockwire.BlockAttributeValue {
+	typ, _ := m.typedBlock(span.name)
 	var held []blockwire.BlockAttributeValue
 	for _, attribute := range typ.Attributes {
 		if value, ok := span.attrs[attribute.Name].(string); ok {

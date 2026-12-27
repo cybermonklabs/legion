@@ -44,6 +44,8 @@ type settlement struct {
 	markdown       string
 	offsets        []pmdoc.BlockOffset
 	renderErr      error
+	tasks          pmdoc.StoredTaskIDs
+	schema         *pmdoc.SchemaRendering
 	credit         settlementVersionCredit
 	slots          []*suppressSlot
 	updates        [][]byte
@@ -89,6 +91,7 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) settleOutcome {
 	parent = store.WithRun(parent, "")
 	settle := &settlement{service: s, room: room, generation: generation}
+	defer func() { settle.schema.Discard() }()
 	settle.stoppedShort = func(err error) settleOutcome {
 		if endsOnRefusal(err) {
 			return settle.endOnRefusedUpdate()

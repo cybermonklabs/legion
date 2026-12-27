@@ -1,0 +1,5 @@
+kind: Changed
+body: Preserve plan task run starts from the final stored rendering's retained parser facts, so ordinary incremental document edits do not reparse unchanged Markdown to recover task membership. A plain splice of identical block bytes preserves the exact task admission or refusal under the same parser context, without admitting changed or previously unjudged content. Stored task-record lists keep exact backing capacity across whole renders, splices and stripped refreshes. Resolve successful server-attribute stripping from retained parser-stage provenance, including unaffected refusals and exact error precedence. Refresh live rendering facts eagerly when effective schema content changes, preserving source defaults, task continuity and concurrent publication. Count retained identity and refusal records in layout memory reporting.
+time: 2026-12-26T10:00:00Z
+custom:
+    Issue: stored-task-identities

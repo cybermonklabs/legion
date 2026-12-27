@@ -95,7 +95,7 @@ func (s *Service) residentVerdict(ctx context.Context, room string) (schemaVerdi
 
 type layoutRendering struct {
 	markdown string
-	layout   *pmdoc.Layout
+	schema   *pmdoc.SchemaRendering
 	offsets  []pmdoc.BlockOffset
 	// totalsCause is why the load that made this rendering, or the rendering a room's splice
 	// made it from, holds no totals of its blocks where a version's state could have given them
@@ -108,7 +108,14 @@ func layoutRenderingWith(markdown string, offsets []pmdoc.BlockOffset, layout *p
 	if offsets == nil {
 		offsets = []pmdoc.BlockOffset{}
 	}
-	return &layoutRendering{markdown: markdown, offsets: offsets, layout: layout}
+	return &layoutRendering{markdown: markdown, offsets: offsets, schema: pmdoc.NewSchemaRendering(markdown, layout, pmdoc.StoredTaskIDs{})}
+}
+
+func (r *layoutRendering) currentLayout() *pmdoc.Layout {
+	if r == nil {
+		return nil
+	}
+	return r.schema.Facts().Layout
 }
 
 type renderPathCounts struct {
@@ -286,6 +293,9 @@ type takenRendering struct {
 }
 
 type noteScratch struct {
+	schema      pmdoc.SchemaContext
+	source      pmdoc.SchemaContext
+	layout      *pmdoc.Layout
 	changed     map[crdt.SharedType]struct{}
 	tops        map[crdt.SharedType]topBlockResult
 	path        []crdt.SharedType
@@ -309,6 +319,7 @@ func (s *noteScratch) clear() {
 	clear(s.nodes)
 	clear(s.spare)
 	s.droppedAsks = false
+	s.schema, s.source, s.layout = pmdoc.SchemaContext{}, pmdoc.SchemaContext{}, nil
 	s.path, s.reread, s.nodes, s.runs, s.spare = s.path[:0], s.reread[:0], s.nodes[:0], s.runs[:0], s.spare[:0]
 }
 
@@ -327,6 +338,14 @@ type commitHooks struct {
 }
 
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
+	production := pmdoc.BeginSchemaProduction()
+	defer production.Close()
+	r.scratch.schema, r.scratch.source = production.Context(), production.Context()
+	if r.rendering != nil {
+		facts := r.rendering.schema.Facts()
+		r.scratch.schema, r.scratch.layout = facts.Context, facts.Layout
+		r.scratch.source = r.rendering.schema.SourceContext()
+	}
 	r.seq++
 	if r.instance != nil {
 		r.instance.delivery.committed.Store(r.seq)
@@ -337,15 +356,37 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	fragment := r.fragment
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			if r.rendering != nil {
+				r.rendering.schema.Discard()
+			}
 			if !moved {
 				r.moveGeneration()
 			}
 			r.rendering, r.asks = nil, nil
+			r.resident.mu.Lock()
+			r.resident.rendering = nil
+			r.resident.mu.Unlock()
 			r.verdict.Store(int32(verdictUnknown))
 			r.blocks = appendChildBlocks(nil, view, fragment)
 			r.forgetLiveWriteCommit()
 			note.contentChanged, note.asks, note.verdict = true, nil, verdictUnknown
 			logTo(r.logger).Error("dispatch: the room's commit note failed; the commit counts as a content change", "room", r.room, "panic", recovered)
+		}
+		if r.rendering != nil && production.NeedsPreparation(r.rendering.schema) {
+			read := func(index int) (*pmdoc.Node, error) {
+				if index < 0 || index >= len(r.blocks) {
+					return nil, errSchemaSourceMoved
+				}
+				element, ok := r.blocks[index].node.(*crdt.YXmlElement)
+				if !ok {
+					return nil, pmdoc.ErrSchema
+				}
+				return r.rendering.schema.SourceContext().ReadBlockForRenderingInView(view, element)
+			}
+			if err := production.PrepareRendering(context.Background(), r.rendering.schema, read); err != nil {
+				r.rendering.schema.Discard()
+				r.failSchemaNote(note, err)
+			}
 		}
 		r.scratch.clear()
 		r.noted(note)
@@ -396,7 +437,13 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		note.asks, note.verdict = r.asks, verdictInsideSchema
 		return note
 	case before != nil && len(note.touched) <= maxTouchedBlocks:
-		if spliced := r.splice(view, blocks, before); spliced != nil && r.rereadAsks(view, blocks) {
+		spliced, err := r.splice(view, blocks, before, production)
+		if err != nil {
+			r.failSchemaNote(note, err)
+			r.finish(blocks, fragmentChanged, inFragment)
+			return note
+		}
+		if spliced != nil && r.rereadAsks(view, blocks) {
 			r.paths.noteIncremental.Add(1)
 			r.take(note, before, spliced)
 			r.finish(blocks, fragmentChanged, inFragment)
@@ -406,9 +453,19 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	if stale {
 		blocks = r.childBlocks(view, fragment)
 	}
-	r.renderWhole(view, fragment, blocks, note, before)
+	r.renderWhole(view, fragment, blocks, note, before, production)
 	r.finish(blocks, fragmentChanged || stale, inFragment)
 	return note
+}
+
+func (r *roomRendering) failSchemaNote(note *commitNote, err error) {
+	r.rendering, r.asks = nil, nil
+	r.resident.mu.Lock()
+	r.resident.rendering = nil
+	r.resident.mu.Unlock()
+	r.verdict.Store(int32(verdictUnknown))
+	note.contentChanged, note.asks, note.verdict = true, nil, verdictUnknown
+	logTo(r.logger).Error("dispatch: prepare committed document schema facts", "room", r.room, "error", err)
 }
 
 func (r *roomRendering) moveGeneration() {
@@ -775,7 +832,7 @@ func (r *roomRendering) readBlock(view *crdt.ApplyView, blocks []roomBlock, inde
 	if !ok {
 		return nil, pmdoc.ErrSchema
 	}
-	tree, err := pmdoc.ReadBlockForRenderingInView(view, element)
+	tree, err := r.scratch.source.ReadBlockForRenderingInView(view, element)
 	if err != nil {
 		return nil, err
 	}
@@ -851,7 +908,7 @@ func (r *roomRendering) publishedOn(txn *crdt.Transaction, view *crdt.ApplyView)
 	rendering := published.rendering
 	published.rendering = publishedRendering{}
 	rendered, mark := rendering.rendered, rendering.forkReadMark
-	if rendered == nil || rendered.layout == nil || rendered.offsets == nil {
+	if rendered == nil || rendered.currentLayout() == nil || rendered.offsets == nil {
 		return takenPublish{}, false
 	}
 	if mark.cursor == nil || mark.cursor != r.cursor || !mark.noPendingDeletes {
@@ -879,10 +936,10 @@ func (r *roomRendering) take(note *commitNote, before, rendering *layoutRenderin
 	r.verdict.Store(int32(verdictInsideSchema))
 }
 
-func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before *layoutRendering) *layoutRendering {
+func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before *layoutRendering, production *pmdoc.SchemaProduction) (*layoutRendering, error) {
 	for _, block := range blocks {
 		if _, element := block.node.(*crdt.YXmlElement); !element {
-			return nil
+			return nil, nil
 		}
 	}
 	read := func(index int) (*pmdoc.Node, error) {
@@ -891,27 +948,42 @@ func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before 
 		}
 		return r.readBlock(view, blocks, index)
 	}
-	markdown, offsets, layout, ok := before.layout.Splice(before.markdown, before.offsets, r.scratch.runs, read)
+	markdown, offsets, layout, ok, again := r.scratch.layout.SpliceWithRendered(before.markdown, before.offsets, r.scratch.runs, read)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	spliced := layoutRenderingWith(markdown, offsets, layout)
+	if err := production.PrepareCommittedSplicedRendering(context.Background(), spliced.schema, before.schema, r.scratch.runs, read, again); err != nil {
+		spliced.schema.Discard()
+		return nil, err
+	}
 	if !layout.HoldsDocumentTotals() {
-		// The splice of a rendering whose load could take no totals holds none either, for the
-		// same cause.
 		spliced.totalsCause = before.totalsCause
 	}
-	return spliced
+	return spliced, nil
 }
 
-func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks []roomBlock, note *commitNote, before *layoutRendering) {
+func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks []roomBlock, note *commitNote, before *layoutRendering, production *pmdoc.SchemaProduction) {
 	r.paths.noteRendered.Add(1)
-	tree, err := pmdoc.ReadInView(view, fragment)
+	tree, err := r.scratch.source.ReadInView(view, fragment)
 	var rendering *layoutRendering
 	if err != nil {
 		err = documentSchemaError(err)
 	} else {
-		rendering, err = layoutRenderingOf(tree)
+		var markdown string
+		var offsets []pmdoc.BlockOffset
+		var layout *pmdoc.Layout
+		markdown, offsets, layout, err = r.scratch.schema.RenderWithLayout(tree)
+		countDocumentRender(markdown)
+		err = documentSchemaError(err)
+		if err == nil {
+			rendering = layoutRenderingWith(markdown, offsets, layout)
+			if err := production.PrepareCommittedRendering(context.Background(), rendering.schema, r.scratch.source, schemaTreeReader(tree)); err != nil {
+				rendering.schema.Discard()
+				r.failSchemaNote(note, err)
+				return
+			}
+		}
 	}
 	if err != nil {
 		switch {
@@ -961,10 +1033,12 @@ func (r *roomRendering) finish(blocks []roomBlock, replaced, inFragment bool) {
 		clear(old)
 		r.scratch.spare = old[:0]
 	}
-	if !inFragment || r.rendering == nil {
+	if !inFragment {
 		return
 	}
-	r.rendering = renderingWithReaderFlags(r.rendering, blocks)
+	if r.rendering != nil {
+		r.rendering = renderingWithReaderFlags(r.rendering, blocks)
+	}
 	r.resident.mu.Lock()
 	r.resident.rendering = r.rendering
 	r.resident.mu.Unlock()
@@ -975,7 +1049,7 @@ func (r *roomRendering) finish(blocks []roomBlock, replaced, inFragment bool) {
 // Unchanged refusal records also preserve the original rendering.
 // Otherwise it shallow-copies the rendering and replaces its layout without mutating the shared rendering.
 func renderingWithReaderFlags(rendering *layoutRendering, blocks []roomBlock) *layoutRendering {
-	if rendering == nil || rendering.layout == nil {
+	if rendering == nil || rendering.currentLayout() == nil {
 		return rendering
 	}
 	var refused []int
@@ -986,12 +1060,14 @@ func renderingWithReaderFlags(rendering *layoutRendering, blocks []roomBlock) *l
 			failures = append(failures, refusal.err)
 		}
 	}
-	layout := rendering.layout.WithTransactionReaderRefusals(refused, failures)
-	if layout == rendering.layout {
+	layout := rendering.currentLayout().WithTransactionReaderRefusals(refused, failures)
+	if layout == rendering.currentLayout() {
 		return rendering
 	}
 	next := *rendering
-	next.layout = layout
+	next.schema = rendering.schema.WithLayout(func(held *pmdoc.Layout) *pmdoc.Layout {
+		return held.WithTransactionReaderRefusals(refused, failures)
+	})
 	return &next
 }
 
@@ -1184,14 +1260,20 @@ func validOwnedTree(snapshot *pmdoc.Node, readErr error) (pmdoc.ValidDocument, e
 }
 
 func (s *Service) liveTree(live *crdt.Doc) (*pmdoc.Node, error) {
+	production := pmdoc.BeginSchemaProduction()
+	defer production.Close()
+	return s.liveTreeForSchema(live, production.Context())
+}
+
+func (s *Service) liveTreeForSchema(live *crdt.Doc, schema pmdoc.SchemaContext) (*pmdoc.Node, error) {
 	var snapshot *pmdoc.Node
 	var readErr error
 	if err := s.readLive(live, func(view *crdt.ApplyView, fragment *crdt.YXmlFragment) {
-		snapshot, readErr = pmdoc.ReadOwnedInView(view, fragment)
+		snapshot, readErr = schema.ReadOwnedInView(view, fragment)
 	}); err != nil {
 		return nil, err
 	}
-	valid, err := validOwnedTree(snapshot, readErr)
+	valid, err := validOwnedTreeForSchema(schema, snapshot, readErr)
 	if err != nil {
 		return nil, err
 	}

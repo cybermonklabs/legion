@@ -56,6 +56,14 @@ func sameLayout(t testing.TB, got, want *Layout, markdown string, doc *Node) boo
 	gotView, wantView := *got, *want
 	gotView.records, wantView.records = nil, nil
 	gotView.census, wantView.census = nil, nil
+	gotView.tasks, wantView.tasks = nil, nil
+	if got.tasks == nil || want.tasks == nil {
+		if got.tasks != want.tasks {
+			return false
+		}
+	} else if got.tasks.schema != want.tasks.schema || got.tasks.spelling != want.tasks.spelling || !reflect.DeepEqual(got.tasks.blocks, want.tasks.blocks) {
+		return false
+	}
 	if got.census != nil && want.census != nil && (len(*got.census) > 0 || len(*want.census) > 0) && !reflect.DeepEqual(*got.census, *want.census) {
 		return false
 	}

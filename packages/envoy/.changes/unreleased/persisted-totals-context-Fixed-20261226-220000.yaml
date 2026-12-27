@@ -1,0 +1,5 @@
+kind: Fixed
+body: Keep persisted document parser totals under the effective schema context that measured them. Initialize and store mismatched totals while a load owns the document, counted as owed-index whole work; only padded table holders need block-scoped padding measurement. Keep pending schema measurements separate and preserve measured provenance across queued writes. Matched loads and equal-effective schema reinstalls reuse totals without parsing again.
+time: 2026-12-26T22:00:00Z
+custom:
+    Issue: persisted-totals-context

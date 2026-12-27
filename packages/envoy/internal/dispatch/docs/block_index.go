@@ -62,10 +62,11 @@ const BlockIndexLease = "block-index"
 // after.
 // Totals is the document the totals backfill's next batch starts after (backfillVersionTotals).
 type BlockIndexCursors struct {
-	Documents string
-	Windows   map[string]string
-	Retire    map[string]string
-	Totals    string
+	Documents     string
+	Windows       map[string]string
+	Retire        map[string]string
+	Totals        string
+	TotalsContext pmdoc.StoredTaskContext
 }
 
 // BlockIndexTick is what one tick of the block-index reconciliation did (ReconcileBlockIndex).
@@ -238,7 +239,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		liveAhead = liveAheadDocuments{}
 	}
 	after := cursors.Documents
-	tick := BlockIndexTick{Cursor: BlockIndexCursors{Documents: after}}
+	tick := BlockIndexTick{Cursor: BlockIndexCursors{Documents: after, TotalsContext: cursors.TotalsContext}}
 	eventsFull, debt, err := s.readEventsAfterCursor(ctx, &tick)
 	switch {
 	case ctx.Err() != nil:
@@ -976,9 +977,16 @@ func (s *Service) indexedTree(ctx context.Context, artifactID string) (*pmdoc.No
 // document whose totals the measure refuses stays without them: its next edit owes its index.
 // It answers whether the batch was full; the next tick starts after the cursor it leaves.
 func (s *Service) backfillVersionTotals(ctx context.Context, after string, tick *BlockIndexTick) (bool, error) {
-	if s.totalsBackfilled.Load() {
+	schema := pmdoc.CurrentSchemaContext()
+	identity := schema.Identity()
+	if completed := s.totalsBackfilled.Load(); completed != nil && *completed == schema {
 		return false, nil
 	}
+	if tick.Cursor.TotalsContext != identity {
+		after = ""
+	}
+	tick.Cursor.TotalsContext = identity
+	ctx = context.WithValue(ctx, schemaContextKey{}, schema)
 	var cursor any
 	if after != "" {
 		cursor = after
@@ -989,10 +997,10 @@ func (s *Service) backfillVersionTotals(ctx context.Context, after string, tick 
 		  and not `+refs.DocumentRetired("b.artifact_id")+`
 		  and not exists (
 		      select 1 from document_version_totals t
-		      where t.artifact_id = b.artifact_id and t.schema_version = $3 and t.renderer_version = $4)
+		      where t.artifact_id = b.artifact_id and t.schema_version = $3 and t.renderer_version = $4 and t.schema_context = $5)
 		order by b.artifact_id
 		limit $2
-	`, cursor, blockIndexDocumentBatch, pmdoc.SchemaVersion(), pmdoc.RendererVersion)
+	`, cursor, blockIndexDocumentBatch, schema.Version(), pmdoc.RendererVersion, identity[:])
 	if err != nil {
 		return false, fmt.Errorf("list the documents with no stored totals: %w", err)
 	}
@@ -1015,7 +1023,7 @@ func (s *Service) backfillVersionTotals(ctx context.Context, after string, tick 
 	full := len(documents) == blockIndexDocumentBatch
 	if !full {
 		tick.Cursor.Totals = ""
-		s.totalsBackfilled.Store(true)
+		s.totalsBackfilled.Store(&schema)
 	}
 	return full, nil
 }
@@ -1024,6 +1032,9 @@ func (s *Service) backfillVersionTotals(ctx context.Context, after string, tick 
 // tree the server serves (indexedTree), where that tree's rendering holds the version's text by the
 // rule the owed-document pass indexes by (holdsRendering), and reports whether it measured them.
 func (s *Service) recordIndexedTotals(ctx context.Context, artifactID string) (bool, error) {
+	if _, captured := ctx.Value(schemaContextKey{}).(pmdoc.SchemaContext); !captured {
+		ctx = context.WithValue(ctx, schemaContextKey{}, pmdoc.CurrentSchemaContext())
+	}
 	markdown, _, hasState, err := s.textWithBlocksAndState(ctx, artifactID)
 	if err != nil || !hasState {
 		return false, err

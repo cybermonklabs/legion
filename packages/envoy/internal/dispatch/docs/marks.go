@@ -95,7 +95,7 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 		if err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
-		return writtenDocument(marked)
+		return writtenDocumentSchema(valid.SchemaContext(), marked)
 	})
 	if err != nil {
 		return Anchored{}, err
@@ -316,13 +316,13 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		}
 
 		write := func(next *pmdoc.Node, refused func(error) error) (pmdoc.ValidDocument, error) {
-			valid, err := pmdoc.ValidateDocument(next, "Update")
+			nextValid, err := valid.SchemaContext().ValidateDocument(next, "Update")
 			if err != nil {
 				return pmdoc.ValidDocument{}, err
 			}
 			written := editBatch{tree: next, operations: 1}
 			if err := recordInsertedText(ctx, artifactID, id, !accept, fragment, since, nil, written.writes, func() error {
-				updateErr := pmdoc.UpdateDocument(txn, fragment, valid, tree)
+				updateErr := pmdoc.UpdateDocument(txn, fragment, nextValid, tree)
 				if refused != nil && errors.Is(updateErr, pmdoc.ErrSchema) {
 					return refused(updateErr)
 				}
@@ -330,7 +330,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			}); err != nil {
 				return pmdoc.ValidDocument{}, err
 			}
-			return valid, nil
+			return nextValid, nil
 		}
 		if !accept {
 			next, err := rejectedInsert(tree, id)

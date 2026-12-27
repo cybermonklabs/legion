@@ -65,6 +65,10 @@ func blockReadingBudget() *WriteBudget {
 // the whole document's parse: the empty paragraph a parse gives a source with no block
 // (parseMarkdown) is the whole document's, read from no block's bytes.
 func readRenderingBlock(markdown string, first bool, standIns string) ([]*Node, blockMeasure) {
+	return active.Load().readRenderingBlock(markdown, first, standIns)
+}
+
+func (m *compiledManifest) readRenderingBlock(markdown string, first bool, standIns string) ([]*Node, blockMeasure) {
 	if markdown == "" {
 		return nil, blockMeasure{counted: true}
 	}
@@ -86,7 +90,7 @@ func readRenderingBlock(markdown string, first bool, standIns string) ([]*Node, 
 	}
 	var starts []int
 	noBlock := false
-	doc, err := parseMarkdown(blockReader, full, fromStart, keepLeadingMark, first, "", budget, func(doc *Node, root ast.Node, _ []byte, rest int, _ markdownOffsets) {
+	doc, err := m.parseMarkdown(blockReader, full, fromStart, keepLeadingMark, first, "", budget, func(doc *Node, root ast.Node, _ []byte, rest int, _ markdownOffsets) {
 		starts = sourceStarts(doc, root, rest)
 		noBlock = root.FirstChild() == nil && rest == 0
 	})

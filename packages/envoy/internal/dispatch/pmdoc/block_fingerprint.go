@@ -23,7 +23,11 @@ func (h storedFingerprint) equal(other storedFingerprint, aside bool) bool {
 }
 
 func fingerprint(node *Node, written bool) storedFingerprint {
-	h := fingerprintWriter{shape: sha256.New(), spread: sha256.New()}
+	return active.Load().fingerprint(node, written)
+}
+
+func (m *compiledManifest) fingerprint(node *Node, written bool) storedFingerprint {
+	h := fingerprintWriter{manifest: m, shape: sha256.New(), spread: sha256.New()}
 	h.node(node, written)
 	var shape, spread [sha256.Size]byte
 	h.shape.Sum(shape[:0])
@@ -32,6 +36,7 @@ func fingerprint(node *Node, written bool) storedFingerprint {
 }
 
 type fingerprintWriter struct {
+	manifest      *compiledManifest
 	shape, spread hash.Hash
 	buf           [128]byte
 }
@@ -54,9 +59,9 @@ func (h *fingerprintWriter) node(node *Node, written bool) {
 	h.text(h.shape, node.Type)
 	var attrs map[string]any
 	if written {
-		attrs = writtenAttrs(node)
+		attrs = h.manifest.writtenAttrs(node)
 	} else {
-		attrs = tokenAttrs(node.Type, node.Attrs)
+		attrs = h.manifest.tokenAttrs(node.Type, node.Attrs)
 	}
 	h.raw(h.spread, attrs["spread"])
 	delete(attrs, "spread")
@@ -67,7 +72,7 @@ func (h *fingerprintWriter) node(node *Node, written bool) {
 	}
 	children := node.Children
 	if written {
-		children = writtenChildren(node)
+		children = h.manifest.writtenChildren(node)
 	}
 	h.number(h.shape, uint64(len(children)))
 	for _, child := range children {
@@ -80,7 +85,7 @@ func (h *fingerprintWriter) inline(nodes []*Node) {
 	for _, node := range nodes {
 		h.text(h.shape, node.Type)
 		h.text(h.shape, node.Text)
-		h.raw(h.shape, tokenAttrs(node.Type, node.Attrs))
+		h.raw(h.shape, h.manifest.tokenAttrs(node.Type, node.Attrs))
 		marks := sortedMarks(node.Marks)
 		h.number(h.shape, uint64(len(marks)))
 		for _, mark := range marks {

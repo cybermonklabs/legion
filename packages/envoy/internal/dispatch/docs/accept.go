@@ -25,7 +25,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	var err error
 	if code {
 		replacement = codeReplacement(acceptedCode(tree, with, at, match))
-	} else if replacement, err = inlineAware(with, edgesOf(at, match), opensDocument(tree, match.From), budget, tree); err != nil {
+	} else if replacement, err = inlineAware(valid.SchemaContext(), with, edgesOf(at, match), opensDocument(tree, match.From), budget, tree); err != nil {
 		return nil, err
 	}
 	inline := code || isInlineDocument(replacement)
@@ -50,7 +50,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 			return nil, acceptSpliceRefusal(err)
 		}
 	}
-	backs := blockReadBacks{}
+	backs := newBlockReadBacks(valid.SchemaContext())
 	if code {
 		if err := refuseAcceptedCodeThatReshapes(valid, next, found, at, with, backs); err != nil {
 			return nil, err
@@ -74,7 +74,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	if err := refuseBrokenAsks(tree, next); err != nil {
 		return nil, err
 	}
-	if err := refuseMisreadAccept(tree, next, with); err != nil {
+	if err := refuseMisreadAccept(valid, next, with); err != nil {
 		return nil, err
 	}
 	return next, nil
@@ -95,7 +95,7 @@ func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, wi
 }
 
 func settleAccepted(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string) *pmdoc.Node {
-	return pmdoc.AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "")
+	return before.SchemaContext().AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "")
 }
 
 func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmdoc.Range) string {
@@ -141,8 +141,8 @@ func refuseAcceptBy(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBl
 	return &ErrInvalidOp{Field: "replace_with", Reason: acceptRefusal(before.Node(), after, match, at, with, replacement, broke)}
 }
 
-func refuseMisreadAccept(before, after *pmdoc.Node, with string) error {
-	misread, err := pmdoc.NewMisread(before, after)
+func refuseMisreadAccept(before pmdoc.ValidDocument, after *pmdoc.Node, with string) error {
+	misread, err := before.SchemaContext().NewMisread(before.Node(), after)
 	if err != nil {
 		return err
 	}
@@ -283,19 +283,26 @@ func (m matchBlocks) lastAfter(after *pmdoc.Node) int {
 	return max(m.first, m.last+len(after.Children)-m.blocks)
 }
 
-type blockReadBacks map[*pmdoc.Node]pmdoc.BlockReadBack
+type blockReadBacks struct {
+	schema pmdoc.SchemaContext
+	blocks map[*pmdoc.Node]pmdoc.BlockReadBack
+}
+
+func newBlockReadBacks(schema pmdoc.SchemaContext) blockReadBacks {
+	return blockReadBacks{schema: schema, blocks: make(map[*pmdoc.Node]pmdoc.BlockReadBack)}
+}
 
 func (backs blockReadBacks) read(block *pmdoc.Node) error { return backs.of(block).Read }
 
 func (backs blockReadBacks) shape(block *pmdoc.Node) error { return backs.of(block).Shape }
 
 func (backs blockReadBacks) of(block *pmdoc.Node) pmdoc.BlockReadBack {
-	if back, read := backs[block]; read {
+	if back, read := backs.blocks[block]; read {
 		return back
 	}
-	back := pmdoc.ReadBackBlock(block)
+	back := backs.schema.ReadBackBlock(block)
 	countBlockReadBack(block.ID())
-	backs[block] = back
+	backs.blocks[block] = back
 	return back
 }
 

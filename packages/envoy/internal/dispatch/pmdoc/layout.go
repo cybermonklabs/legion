@@ -2,8 +2,10 @@ package pmdoc
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"slices"
+	"unsafe"
 )
 
 type Layout struct {
@@ -11,6 +13,7 @@ type Layout struct {
 	flags   []blockFlags
 	records *layoutRecords
 	partial *partialRecords
+	tasks   *storedTaskInventory
 	// stampedStored belongs to one edit: old byte-span readings with the IDs its stamp assigned,
 	// while shared records and aggregate measurements still describe the original rendering.
 	stampedStored  map[int]blockStored
@@ -87,15 +90,27 @@ func RenderWithLayout(doc *Node) (string, []BlockOffset, *Layout, error) {
 }
 
 func (d ValidDocument) RenderWithLayout() (string, []BlockOffset, *Layout, error) {
-	return renderWithLayout(d.doc, false)
+	return d.SchemaContext().manifest.renderWithLayout(d.doc, false)
 }
 
 func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
-	r, err := renderDocument(doc, maxSpanCells, validate, true)
+	return active.Load().renderWithLayout(doc, validate)
+}
+
+// RenderWithLayout renders and records task facts under this captured context.
+func (c SchemaContext) RenderWithLayout(doc *Node) (string, []BlockOffset, *Layout, error) {
+	if c.manifest == nil {
+		return "", nil, nil, fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
+	return c.manifest.renderWithLayout(doc, true)
+}
+
+func (m *compiledManifest) renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
+	r, err := m.renderDocument(doc, maxSpanCells, validate, true)
 	if err != nil {
 		return "", nil, nil, err
 	}
-	r.layout.emptyRootAttrs = len(writtenAttrs(doc)) == 0
+	r.layout.emptyRootAttrs = len(m.writtenAttrs(doc)) == 0
 	return r.b.String(), exactOffsets(r.blockOffsets), r.layout, nil
 }
 
@@ -117,9 +132,14 @@ func newLayout(blocks int) *Layout {
 }
 
 func onlyAnEmptyParagraphLayout() *Layout {
+	return active.Load().onlyAnEmptyParagraphLayout()
+}
+
+func (manifest *compiledManifest) onlyAnEmptyParagraphLayout() *Layout {
 	return &Layout{
 		ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph}, measuredBlocks: true, emptyRootAttrs: true,
 		records: heldRecords(&blockRecords{blocks: []blockRecord{emptyBlockRecord()}, since: []int32{int32(DocumentSince(&Node{Type: "paragraph"}))}}),
+		tasks:   &storedTaskInventory{exact: true, schema: manifest.taskContext, manifest: manifest},
 	}
 }
 
@@ -206,6 +226,8 @@ func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCod
 	l.recordStructure(written, r.b.Bytes(), r.footnoteLabels, wholeFront)
 	l.incremental = l.incremental && !wholeFront && !l.folded
 	l.labels = exactLabelRecords(l.labels)
+	writtenBytes := r.b.Bytes()
+	SchemaContext{manifest: r.manifest}.recordTaskIDs(l, unsafe.String(unsafe.SliceData(writtenBytes), len(writtenBytes)))
 }
 
 // exactLabelRecords gives rebuilt label records an exact backing slice. A splice can start with
@@ -237,11 +259,11 @@ func (l *Layout) Since(doc *Node) int {
 		if doc == nil {
 			return 0
 		}
-		return DocumentSince(doc)
+		return l.schemaContext().manifest.documentSince(doc)
 	}
 	since := 0
 	if doc != nil {
-		since = DocumentSince(&Node{Type: doc.Type, Attrs: doc.Attrs, Marks: doc.Marks})
+		since = l.schemaContext().manifest.documentSince(&Node{Type: doc.Type, Attrs: doc.Attrs, Marks: doc.Marks})
 	}
 	for _, block := range records.since {
 		since = max(since, int(block))

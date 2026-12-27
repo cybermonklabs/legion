@@ -29,6 +29,7 @@ import (
 // rendered.
 type LiveFinder struct {
 	fragment *crdt.YXmlFragment
+	schema   SchemaContext
 	// runs and blocks are the change the finder answers over the document with, as
 	// NewSubstitutedFinder takes it, and none where the finder answers over the live document as
 	// it stands.
@@ -48,7 +49,7 @@ type LiveFinder struct {
 // not change while the finder is in use, which is what the transaction holding it gives. It is
 // NewSubstitutedFinder of a change that keeps every block.
 func NewLiveFinder(txn *crdt.Transaction, fragment *crdt.YXmlFragment) *LiveFinder {
-	return NewSubstitutedFinder(txn, fragment, nil, nil)
+	return CurrentSchemaContext().NewSubstitutedFinder(txn, fragment, nil, nil)
 }
 
 // NewSubstitutedFinder is a finder over the document fragment holds with the change runs and
@@ -69,8 +70,12 @@ func NewLiveFinder(txn *crdt.Transaction, fragment *crdt.YXmlFragment) *LiveFind
 // is what a caller inside one needs (liveWalk), and the finder keeps none of it. The blocks are
 // the caller's, read while the finder is in use, and the document must not change meanwhile, as
 // NewLiveFinder's must not.
-func NewSubstitutedFinder(_ *crdt.Transaction, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node) *LiveFinder {
-	return &LiveFinder{fragment: fragment, runs: runs, blocks: blocks}
+func NewSubstitutedFinder(txn *crdt.Transaction, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node) *LiveFinder {
+	return CurrentSchemaContext().NewSubstitutedFinder(txn, fragment, runs, blocks)
+}
+
+func (c SchemaContext) NewSubstitutedFinder(_ *crdt.Transaction, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node) *LiveFinder {
+	return &LiveFinder{schema: c, fragment: fragment, runs: runs, blocks: blocks}
 }
 
 // walk is one pass over the document the finder answers over.
@@ -463,7 +468,11 @@ func (f *LiveFinder) wholeDocument() (ValidDocument, error) {
 // change, and otherwise that read with the change applied to its top-level blocks, validated as a
 // read of a document is.
 func (f *LiveFinder) readWhole() (ValidDocument, error) {
-	whole, err := ReadUnshared(f.fragment)
+	children, err := f.schema.manifest.readChildren(f.fragment, readUnsharedText, 1, true)
+	var whole ValidDocument
+	if err == nil {
+		whole, err = f.schema.ValidateReadDocument(&Node{Type: "doc", Children: children})
+	}
 	if err != nil || len(f.runs) == 0 {
 		return whole, err
 	}
@@ -471,7 +480,7 @@ func (f *LiveFinder) readWhole() (ValidDocument, error) {
 	if err != nil {
 		return ValidDocument{}, err
 	}
-	return ValidateDocument(changed, "the substituted document")
+	return f.schema.ValidateDocument(changed, "the substituted document")
 }
 
 func (f *LiveFinder) wholeFinder() (*QuoteFinder, error) {

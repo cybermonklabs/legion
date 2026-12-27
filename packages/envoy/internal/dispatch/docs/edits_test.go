@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -4441,4 +4442,255 @@ func lineHolding(markdown, text string) string {
 		}
 	}
 	return ""
+}
+
+//nolint:paralleltest // It publishes a tightened manifest after capturing a batch context.
+func TestSchemaContextEditBatchKeepsContext(t *testing.T) {
+	original := installedSchema(t)
+	testcleanup.Add(t, func() {
+		if err := pmdoc.Install(original); err != nil {
+			t.Errorf("restore schema: %v", err)
+		}
+	})
+	wide, err := pmdoc.CompileSchemaContext(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, _, err := wide.ParseWritten(":::callout{#box}\n- item\n:::\n\nUnrelated.\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := batchTreeForSchema(wide, doc)
+	tight := installedSchema(t)
+	for index := range tight.Types {
+		if tight.Types[index].Name == "callout" {
+			tight.Types[index].Content = pmdoc.BlockContentParagraphs
+		}
+	}
+	if err := pmdoc.Install(tight); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := applyBatch(start, []model.EditOp{
+		{Op: "replace", Find: "item", With: "changed"},
+		{Op: "replace", Find: "Unrelated.", With: "Still unrelated."},
+	}, nil, "")
+	if err != nil {
+		t.Fatalf("captured batch followed the tightened manifest: %v", err)
+	}
+	batch, err = settleBatchTree(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome, valid, err := batch.outcome(2)
+	if err != nil || !outcome.Changed || outcome.Applied != 2 || !valid.SchemaContext().EqualEffective(wide) {
+		t.Fatalf("captured outcome = %#v, %v", outcome, err)
+	}
+	markdown, _, err := valid.RenderWithBlockOffsets()
+	if err != nil || !strings.Contains(markdown, "- changed") || !strings.Contains(markdown, "Still unrelated.") {
+		t.Fatalf("captured batch stored %q, %v", markdown, err)
+	}
+	if _, err := pmdoc.CurrentSchemaContext().ValidateDocument(valid.Node(), "tight control"); !errors.Is(err, pmdoc.ErrSchema) {
+		t.Fatalf("tight batch control returned %v", err)
+	}
+	backs := newBlockReadBacks(wide)
+	if read := backs.of(valid.Node().Children[0]); read.Read != nil || read.Shape != nil || read.Block == nil {
+		t.Fatalf("captured batch block read-back = %#v", read)
+	}
+	fallback := batchWrite{batch: batch, valid: valid}
+	if excused, err := fallback.judgeStored(false, nil, nil, "", valid.Node(), markdown); err != nil || len(excused) != 0 {
+		t.Fatalf("captured stored fallback = %+v, %v", excused, err)
+	}
+	retry := &ErrInsertDoesNotFit{Field: "after", RuleBreak: pmdoc.RuleBreak{ReadingID: "box"}}
+	retry.tryPlacementRetries(start, []model.EditOp{{Op: "insert", After: "end", Markdown: "Before box."}}, 0, "")
+	if retry.aheadRetry == nil || retry.AheadRefused != nil || !retry.aheadRetry.valid.SchemaContext().EqualEffective(wide) {
+		t.Fatalf("captured placement retry = %#v, %v", retry.aheadRetry, retry.AheadRefused)
+	}
+	if _, err := applyBatch(batchTreeForSchema(wide, doc), []model.EditOp{{Op: "delete", Block: "absent"}}, nil, ""); !errors.Is(err, pmdoc.ErrTargetNotFound) {
+		t.Fatalf("missing captured target returned %v", err)
+	}
+	if _, err := applyBatch(batchTreeForSchema(wide, doc), []model.EditOp{{Op: "insert", After: "end", Markdown: "<div>No.</div>"}}, nil, ""); !errors.Is(err, ErrInvalidMarkdown) {
+		t.Fatalf("invalid captured fragment returned %v", err)
+	}
+}
+
+//nolint:paralleltest // It publishes a tightened manifest before pinned previews.
+func TestSchemaContextPreviewsKeepContext(t *testing.T) {
+	original := installedSchema(t)
+	testcleanup.Add(t, func() {
+		if err := pmdoc.Install(original); err != nil {
+			t.Errorf("restore schema: %v", err)
+		}
+	})
+	wide, err := pmdoc.CompileSchemaContext(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	const source = ":::callout{#box}\n- item\n:::\n\nUnrelated.\n"
+	seedServiceText(t, service, artifactID, source)
+	warmID := createDocument(t, service.store, "# Second")
+	seedServiceText(t, service, warmID, source)
+	if err := service.warmLiveDocument(t.Context(), warmID); err != nil {
+		t.Fatal(err)
+	}
+	tight := installedSchema(t)
+	for index := range tight.Types {
+		if tight.Types[index].Name == "callout" {
+			tight.Types[index].Content = pmdoc.BlockContentParagraphs
+		}
+	}
+	if err := pmdoc.Install(tight); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(t.Context(), schemaContextKey{}, wide)
+	doc, _, err := wide.ParseWritten(source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	documentToken, err := nodeTokenSchema(wide, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	precondition := model.EditPrecondition{Document: documentToken}
+	if _, err := service.prevalidateOperations(ctx, artifactID, doc, []model.EditOp{{Op: "replace", Find: "item", With: "changed"}}); err != nil {
+		t.Fatalf("pinned prevalidation followed tightened manifest: %v", err)
+	}
+	if _, err := service.prevalidateOperations(t.Context(), artifactID, doc, []model.EditOp{{Op: "replace", Find: "item", With: "changed"}}); !errors.Is(err, pmdoc.ErrSchema) {
+		t.Fatalf("tight prevalidation control returned %v", err)
+	}
+	for _, target := range []struct {
+		name string
+		id   string
+	}{
+		{name: "cold", id: artifactID},
+		{name: "resident", id: warmID},
+	} {
+		before, after, token, err := service.PreviewEdit(ctx, target.id,
+			[]model.EditOp{{Op: "replace", Find: "item", With: "changed"}}, precondition)
+		if err != nil || token == "" || !strings.Contains(before, "- item") || !strings.Contains(after, "- changed") {
+			t.Fatalf("pinned edit preview %s: before=%q after=%q token=%q err=%v", target.name, before, after, token, err)
+		}
+		before, after, token, err = service.PreviewSuggestion(ctx, target.id, "item", "suggested", nil)
+		if err != nil || token == "" || !strings.Contains(before, "- item") || !strings.Contains(after, "- suggested") {
+			t.Fatalf("pinned suggestion preview %s: before=%q after=%q token=%q err=%v", target.name, before, after, token, err)
+		}
+		if _, _, _, err := service.PreviewSuggestion(ctx, target.id, "absent", "unused", nil); !errors.Is(err, pmdoc.ErrTargetNotFound) {
+			t.Fatalf("pinned missing preview %s returned %v", target.name, err)
+		}
+		if _, _, _, err := service.PreviewEdit(t.Context(), target.id,
+			[]model.EditOp{{Op: "replace", Find: "item", With: "changed"}}, precondition); !errors.Is(err, pmdoc.ErrSchema) {
+			t.Fatalf("tight preview control %s returned %v, want schema refusal for the nested list", target.name, err)
+		}
+	}
+}
+
+//nolint:paralleltest // It publishes a schema between a version's facts snapshot and task extraction.
+func TestSchemaContextVersionTasksStayCapturedAcrossPublication(t *testing.T) {
+	original := installedSchema(t)
+	testcleanup.Add(t, func() {
+		if err := pmdoc.Install(original); err != nil {
+			t.Errorf("restore schema: %v", err)
+		}
+	})
+	const source = ":::plan_task{#task}\nWork.\n:::\n\nUnrelated.\n"
+	service, artifactID := editCostCreatedRoom(t, source)
+	service.settle = time.Hour
+	initial := latestVersionNumber(t, service, artifactID)
+	blocker := pmdoc.BeginSchemaUse()
+	defer blocker.Close()
+	installCtx, cancelInstall := context.WithCancel(t.Context())
+	defer cancelInstall()
+	installed := make(chan error, 1)
+	candidate := installedSchema(t)
+	for index := range candidate.Types {
+		if candidate.Types[index].Name == "callout" {
+			candidate.Types[index].Content = pmdoc.BlockContentParagraphs
+		}
+	}
+	go func() { installed <- pmdoc.InstallContext(installCtx, candidate) }()
+	testwait.UntilBeforeAnswer(t, "the announced schema before the later producer", "schema installation", installed, func() (pmdoc.SchemaTransitionState, bool) {
+		state, _ := pmdoc.SchemaTransitionStateForTest()
+		return state, state.Announced && state.Cohort == 1
+	})
+	production := pmdoc.BeginSchemaProduction()
+	defer production.Close()
+	old := production.Context()
+	tree, _, err := old.ParseWritten(source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, offsets, layout, err := old.RenderWithLayout(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cell := pmdoc.NewSchemaRendering(markdown, layout, pmdoc.StoredTaskIDs{})
+	defer cell.Discard()
+	if err := production.PrepareRendering(t.Context(), cell, schemaTreeReader(tree)); err != nil {
+		t.Fatal(err)
+	}
+	valid, err := old.ValidateDocument(tree, "version snapshot fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := validToken(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := service.store.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	ctx, ledger := service.Join(t.Context(), tx)
+	defer ledger.Discard()
+	if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
+		t.Fatal(err)
+	}
+	var snapshot renderedTree
+	captured := false
+	service.afterVersionFacts = func(room string, held renderedTree) {
+		if room != artifactID {
+			return
+		}
+		captured, snapshot = true, held
+		if snapshot.schema != cell || snapshot.tasks.Context() != old.Identity() {
+			t.Fatal("version snapshot lost its exact cell or old-context tasks")
+		}
+		blocker.Close()
+		if err := testwait.Receive(t, "publication while the later version waits at its snapshot", installed); err != nil {
+			t.Fatal(err)
+		}
+		if cell.Facts().Context.EqualEffective(old) {
+			t.Fatal("the later producer's exact cell did not publish its candidate facts")
+		}
+	}
+	defer func() { service.afterVersionFacts = nil }()
+	result, err := service.writeVersionTx(ctx, tx, artifactID,
+		renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout, schema: cell, token: token},
+		editingSession, &versionWrite{authors: []model.Actor{editingSession}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !captured {
+		t.Fatal("the version did not cross its facts-snapshot barrier")
+	}
+	queued := ledger.latest[artifactID]
+	if result.version.Number != initial+1 || len(queued.taskRunStarts) != 1 || queued.taskRunStarts["task"] != initial {
+		t.Fatalf("captured version %d queued task starts %v, want task:%d", result.version.Number, queued.taskRunStarts, initial)
+	}
+	carry, carryContext := captureCarryRendering(withStoredTaskSchema(ctx, old), snapshot)
+	if !carryContext.EqualEffective(cell.Facts().Context) || carryContext.EqualEffective(old) || carry.tasks.Context() != carryContext.Identity() {
+		t.Fatal("later carry did not retain the exact cell's published facts")
+	}
+	if snapshot.tasks.Context() != old.Identity() {
+		t.Fatal("publication mutated the task inventory captured for SQL")
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	starts, legacy, err := versions.ReadTaskRunStarts(t.Context(), service.store.Pool, artifactID, initial+1)
+	if err != nil || legacy || len(starts) != 1 || starts["task"] != initial {
+		t.Fatalf("stored task starts = %v legacy=%t error=%v, want task:%d", starts, legacy, err, initial)
+	}
 }

@@ -26,6 +26,9 @@ type residentReadFlight struct {
 }
 
 func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAskTree bool) (read *documentRead, tree *pmdoc.Node, err error) {
+	production := pmdoc.BeginSchemaProduction()
+	defer production.Close()
+	schema := production.Context()
 	cache := &r.resident
 	cache.mu.Lock()
 	read = cache.entry
@@ -62,7 +65,7 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 		if read != nil {
 			cache.mu.Unlock()
 			if wantAskTree && read.holdsAsk {
-				snapshot, err = pmdoc.ReadOwnedInView(view, r.fragment)
+				snapshot, err = schema.ReadOwnedInView(view, r.fragment)
 			}
 			return
 		}
@@ -73,15 +76,18 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 		flight = &residentReadFlight{done: make(chan struct{})}
 		cache.flight, lead = flight, true
 		rendered = cache.rendering
+		if rendered != nil {
+			schema = rendered.schema.SourceContext()
+		}
 		cache.mu.Unlock()
 		r.paths.residentReadBuilds.Add(1)
-		snapshot, err = pmdoc.ReadOwnedInView(view, r.fragment)
+		snapshot, err = schema.ReadOwnedInView(view, r.fragment)
 	})
 	if read != nil {
 		if !wantAskTree || !read.holdsAsk {
 			return read, nil, nil
 		}
-		valid, validErr := validOwnedTree(snapshot, err)
+		valid, validErr := validOwnedTreeForSchema(schema, snapshot, err)
 		if validErr != nil {
 			return nil, nil, validErr
 		}
@@ -107,7 +113,7 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 			(*hook)(r.room)
 		}
 	}
-	valid, validErr := validOwnedTree(snapshot, err)
+	valid, validErr := validOwnedTreeForSchema(schema, snapshot, err)
 	if validErr != nil {
 		return nil, nil, validErr
 	}

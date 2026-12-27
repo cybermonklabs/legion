@@ -10,7 +10,7 @@ func (r *renderer) blanksAfterList(list, next renderNode) (blanks int, exact boo
 	if spaced != nil && spaced.renderSpread() {
 		return spacing, true
 	}
-	opensOnNextLine := isList(next) || opensAfterParagraphAlone(next) || !endsInParagraph(list)
+	opensOnNextLine := isList(next) || r.manifest.opensAfterParagraphAlone(next) || !endsInParagraph(list)
 	frame := r.scope()
 	blankWouldSpread := spaced != nil && spacing == 1 ||
 		frame.footnote != nil && frame.typed != nil && frame.quotes == 0 && !spacedAfter(list, false).renderSpread() ||
@@ -152,7 +152,7 @@ func (r *renderer) quoteEndsAtFence() bool {
 		if container == nil || renderLast(container) != child {
 			return false
 		}
-		if _, typed := typedBlock(container.renderType()); typed {
+		if _, typed := r.manifest.typedBlock(container.renderType()); typed {
 			return true
 		}
 		if container.renderType() != "blockquote" {
@@ -179,7 +179,11 @@ func blockEndsInParagraph(block renderNode) bool {
 func endsInEmptyItem(list renderNode) bool { return holdsOnlyAnEmptyParagraph(renderLast(list)) }
 
 func opensAfterParagraphAlone(block renderNode) bool {
-	if _, typed := typedBlock(block.renderType()); typed {
+	return active.Load().opensAfterParagraphAlone(block)
+}
+
+func (m *compiledManifest) opensAfterParagraphAlone(block renderNode) bool {
+	if _, typed := m.typedBlock(block.renderType()); typed {
 		return true
 	}
 	switch block.renderType() {
@@ -197,13 +201,17 @@ func opensAfterParagraphAlone(block renderNode) bool {
 }
 
 func opensAfterBlock(previous, child renderNode) bool {
+	return active.Load().opensAfterBlock(previous, child)
+}
+
+func (m *compiledManifest) opensAfterBlock(previous, child renderNode) bool {
 	if child.renderType() == "table" {
 		return previous.renderType() == "paragraph"
 	}
 	if isList(child) && previous.renderType() != "paragraph" {
 		return true
 	}
-	return opensAfterParagraphAlone(child)
+	return m.opensAfterParagraphAlone(child)
 }
 
 func mergesIntoQuote(previous, child renderNode) bool {
@@ -235,7 +243,7 @@ func opensWithListThatCannotInterrupt(block renderNode) bool {
 func (r *renderer) itemSeparation(previous, child renderNode, spread, elsewhere bool) (blanks int) {
 	afterParagraph := previous.renderType() == "paragraph"
 	if spread || afterParagraph && child.renderType() == "paragraph" || previous.renderType() == "table" && continuesTable(child) ||
-		!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
+		!r.manifest.opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
 		blanks = 1
 	}
 	if isList(previous) {
@@ -250,7 +258,7 @@ func (r *renderer) itemSeparation(previous, child renderNode, spread, elsewhere 
 		switch {
 		case spread && !elsewhere:
 			blanks = definitionSpreadBlanks(child) - own
-		case spread || own == 0 && !opensAfterParagraphAlone(child) && !endsInClosedList(previous):
+		case spread || own == 0 && !r.manifest.opensAfterParagraphAlone(child) && !endsInClosedList(previous):
 			blanks = 1
 		}
 	}
