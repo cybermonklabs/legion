@@ -1,4 +1,5 @@
 dynamic decl RenderStampHead sites=1 writes=
+dynamic decl RenderStampValues sites=1 writes=
 dynamic decl activeTableAnchorsQuery sites=1 writes=
 dynamic decl askNodeAnswersQuery sites=1 writes=
 dynamic decl catchUpBounds sites=1 writes=
@@ -107,6 +108,7 @@ owner func recordTaskProgress sites=1 writes=issues
 owner func rewriteApprovalAsk sites=1 writes=asks
 owner func wholeTextOwner.retire sites=1 writes=embeddings
 place decl RenderStampHead sites=1 writes=
+place decl RenderStampValues sites=1 writes=
 place decl activeTableAnchorsQuery sites=1 writes=
 place decl announceDocumentChangeStatement sites=2 writes=
 place decl announceDocumentRemovedStatement sites=1 writes=

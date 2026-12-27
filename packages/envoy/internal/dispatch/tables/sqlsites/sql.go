@@ -31,7 +31,7 @@ func parseSQL(text string, functions map[string][]string) *sqlDetails {
 	if len(tree.Stmts) == 0 {
 		return d
 	}
-	d.standalone = standaloneSQL(tree.Stmts[0].Stmt) || startsStatement(text)
+	d.standalone = standaloneSQL(tree.Stmts[0].Stmt) || statementCase.MatchString(text) && surelySQL.MatchString(text)
 	d.readOnly = true
 	for _, stmt := range tree.Stmts {
 		switch n := stmt.Stmt.Node.(type) {
@@ -50,49 +50,52 @@ func parseSQL(text string, functions map[string][]string) *sqlDetails {
 
 var standaloneKeyword = regexp.MustCompile(`(?i)\b(select|values|table|with|insert|update|delete|merge|copy|truncate|create|alter|drop|comment|security|grant|revoke|reindex|refresh|import|lock|vacuum|analyze|do|call|explain)\b`)
 
-const nameStart = `(?:only\s+)?["\w%{]`
+const statementLead = `^[\s(]*(?:--[^\n]*\n\s*|/\*(?:[^*]|\*[^/])*\*/\s*)*`
 
 var (
-	statementCase  = regexp.MustCompile(`^[\s(]*(?:--[^\n]*\n\s*)*(?:[a-z]+\b|[A-Z]+\b)`)
-	statementShape = regexp.MustCompile(`(?is)^[\s(]*(?:--[^\n]*\n\s*)*(?:` + strings.Join([]string{
-		`select\b.*\bfrom\s`,
+	statementCase = regexp.MustCompile(statementLead + `(?:[a-z]+|[A-Z]+)\b`)
+	surelySQL     = regexp.MustCompile(`(?is)` + statementLead + `(?:` + strings.Join([]string{
+		`select\b.*\bfrom\b`,
 		`insert\s+into\s`,
-		`delete\s+from\s`,
-		`update\s+` + nameStart + `[\w".%}]*(?:\s+(?:as\s+)?\w+)?\s+set\s`,
-		`merge\s+into\s`,
+		`delete\s+from\b`,
+		`update\s+(?:only\s+)?["\w%{][\w".%}]*(?:\s+(?:as\s+)?\w+)?\s+set(?:\s*$|\b.*=)`,
+		`merge\s+into\s.*\busing\b`,
 		`with\s+(?:recursive\s+)?["\w%{}]+\s*(?:\([^)]*\))?\s+as\s+(?:(?:not\s+)?materialized\s+)?\(`,
-		`values\s*\(`,
-		`copy\s+["\w(%{].*\b(?:from|to)\s`,
-		`truncate\s`,
-		`(?:create|alter|drop)\s+(?:or\s+replace\s+)?(?:(?:unique|temp|temporary|unlogged|materialized)\s+)?(?:table|index|view|function|trigger|sequence|type|domain|schema|database)\s`,
 		`lock\s+table\s`,
 		`(?:vacuum|analyze)\s*(?:\(|\w+\s*\()`,
 		`do\s+\$`,
 		`call\s+[\w".]+\s*\(`,
-		`explain\s+(?:\(|analyze\s|select\s|insert\s|update\s|delete\s|with\s)`,
+		`explain\s+(?:\(|(?:analyze|select|insert|update|delete|with)\s)`,
 	}, "|") + `)`)
-	selectList   = regexp.MustCompile(`(?is)^[\s(]*select\b.*[(,'*|]`)
-	textHole     = regexp.MustCompile(`%(?:\[\d+\])?[-+# 0]*\d*(?:\.\d+)?[a-zA-Z]|\{\{?[\w. ]+\}?\}`)
+	perhapsSQL = regexp.MustCompile(`(?is)` + statementLead + `(?:` + strings.Join([]string{
+		`select\b.*[(,'*|]`,
+		`merge\s+into\s`,
+		`values\s*\(`,
+		`copy\s+["\w(].*\b(?:from|to)\s`,
+		`truncate\s`,
+		`(?:create|alter|drop)\s+(?:or\s+replace\s+)?(?:(?:unique|temp|temporary|unlogged|materialized)\s+)?(?:table|index|view|function|trigger|sequence|type|domain|schema|database)\s`,
+	}, "|") + `)`)
+	textHole     = regexp.MustCompile(`\$?%(?:\[\d+\])?[-+# 0]*\d*(?:\.\d+)?[a-zA-Z]|\{\{[^{}]*\}\}|\{[\w.]+\}`)
 	relationName = regexp.MustCompile(`(?i)\b(?:from|join|into|update|table|truncate|copy|on)\s+(?:only\s+)?(?:public\.)?"?(\w+)`)
 )
 
 func opensStatement(text string) bool {
-	if strings.Contains(text, "%w") {
+	errorFormat, otherDialect := strings.Contains(text, "%w"), strings.Contains(text, "`")
+	if errorFormat || otherDialect || !statementCase.MatchString(text) {
 		return false
+	}
+	if surelySQL.MatchString(text) {
+		return true
 	}
 	start := text
 	if hole := textHole.FindStringIndex(text); hole != nil {
 		start = text[:hole[0]]
 	}
-	if !startsStatement(text) && !(statementCase.MatchString(start) && selectList.MatchString(start)) {
+	if !perhapsSQL.MatchString(start) {
 		return false
 	}
 	_, err := pgquery.Parse(start)
 	return err == nil || strings.Contains(err.Error(), "at end of input") || strings.Contains(err.Error(), "unterminated")
-}
-
-func startsStatement(text string) bool {
-	return statementCase.MatchString(text) && statementShape.MatchString(text)
 }
 
 func standaloneSQL(stmt *pg.Node) bool {

@@ -12,10 +12,10 @@ import (
 )
 
 // MigrationEffects describes the direct SQL of a function or DO body.
+// ChangesRow says that a trigger function changes the row that the trigger's table stores.
 type MigrationEffects struct {
 	Writes, Calls, Objects, Locks []string
-	// ChangesRow says that a trigger function changes the row that the trigger's table stores.
-	ChangesRow bool
+	ChangesRow                    bool
 }
 
 // ReadMigrationEffects includes constant SQL on paths an empty database does not take.

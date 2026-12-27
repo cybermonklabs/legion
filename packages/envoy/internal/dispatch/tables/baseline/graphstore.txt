@@ -1,6 +1,7 @@
 dynamic decl lensArtifactIDsStatement sites=1 writes=
 dynamic decl nodeMove sites=3 writes=
 dynamic decl nodesBeneathStatement sites=1 writes=
+dynamic decl nodesWrittenFirst sites=1 writes=
 dynamic func CurrentIn sites=1 writes=
 dynamic func CurrentOut sites=1 writes=
 dynamic func CurrentTupleReadIn sites=1 writes=
@@ -20,3 +21,4 @@ dynamic func queueAppendStatement sites=2 writes=
 dynamic func queueChangedByRun sites=1 writes=
 dynamic func queueLensArtifactIDs sites=1 writes=
 dynamic func queueNodes sites=2 writes=
+dynamic func writeArms sites=1 writes=

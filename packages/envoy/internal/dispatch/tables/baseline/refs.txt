@@ -1,6 +1,7 @@
 dynamic decl PullRequestHeadLock sites=1 writes=
 dynamic decl PullRequestHeadsLock sites=1 writes=
 dynamic decl RebuildMarkStatement sites=1 writes=
+dynamic decl RetiredOwedAgain sites=1 writes=
 dynamic decl RevisionFenceStatement sites=1 writes=
 dynamic decl driftedExcerptsAtQuery sites=1 writes=
 dynamic decl excerptsMovedQuery sites=1 writes=
@@ -19,6 +20,7 @@ dynamic decl oneSourceSeedKinds sites=4 writes=
 dynamic decl pendingCommentScopeQuery sites=1 writes=
 dynamic decl projectRepositoriesQuery sites=2 writes=
 dynamic decl rebuildArtifactSources sites=1 writes=
+dynamic decl retiredVersionAboveMark sites=1 writes=
 dynamic decl scopeSourcesQuery sites=1 writes=
 dynamic decl settleDecisionsFormsExpressions sites=1 writes=
 dynamic decl settledExcerptBackoff sites=1 writes=
@@ -34,6 +36,7 @@ dynamic func CommentsNamingNoNode sites=1 writes=
 dynamic func CurrentFarEndSQL sites=1 writes=
 dynamic func CurrentItemBlock sites=1 writes=
 dynamic func CurrentItemBlockText sites=1 writes=
+dynamic func DecisionsDocumentOf sites=2 writes=
 dynamic func DeletedDocumentBlockNames sites=1 writes=
 dynamic func DocumentCopiedFrom sites=1 writes=
 dynamic func DriftedExcerptsAt sites=1 writes=
@@ -130,7 +133,7 @@ dynamic func itemShortIDCandidates sites=1 writes=
 dynamic func itemStateStatement sites=2 writes=
 dynamic func itemWindowText sites=1 writes=
 dynamic func keptAskCountAs sites=1 writes=
-dynamic func keptAskCountStatementWith sites=1 writes=
+dynamic func keptAskCountStatementWith sites=2 writes=
 dynamic func keptAskParts sites=1 writes=
 dynamic func keptPendingReach sites=2 writes=
 dynamic func keyedBlockArm sites=4 writes=
@@ -178,6 +181,7 @@ dynamic func scopeOf sites=2 writes=
 dynamic func sourceEvidence sites=1 writes=
 dynamic func sourceOwner sites=1 writes=
 dynamic func sourceReaderBound sites=1 writes=
+dynamic func sourceScope sites=1 writes=
 dynamic func sourceText sites=1 writes=
 dynamic func spelledDocumentIssueSQL sites=1 writes=
 dynamic func storedItemBlocks sites=1 writes=
@@ -196,6 +200,7 @@ place decl BlockRefKindsSQL sites=1 writes=
 place decl PullRequestHeadLock sites=1 writes=
 place decl PullRequestHeadsLock sites=1 writes=
 place decl RebuildMarkStatement sites=1 writes=
+place decl RetiredOwedAgain sites=1 writes=
 place decl RevisionFenceStatement sites=1 writes=
 place decl artifactSourceRead sites=1 writes=
 place decl blockEmbeddingStatesStatement sites=1 writes=
@@ -236,6 +241,7 @@ place decl questionMapRevisionsQuery sites=1 writes=
 place decl queueRecordExcerptsStatement sites=1 writes=reference_excerpt_freshness,reference_excerpt_owed,refs
 place decl rebuildArtifactSources sites=1 writes=
 place decl recordExcerptsStatement sites=1 writes=reference_excerpt_freshness,reference_excerpt_owed,refs
+place decl retiredVersionAboveMark sites=1 writes=
 place decl scopeSourcesQuery sites=1 writes=
 place decl settleDecisionsFormsExpressions sites=1 writes=
 place decl settleRelayedFormsStatement sites=1 writes=refs_decisions_forms_owed,refs_decisions_forms_seed_owed,refs_one_source_owed,refs_one_source_seed_owed,refs_result_forms_owed,refs_store_forms_owed
@@ -268,6 +274,7 @@ place func CurrentFarEndSQL sites=1 writes=
 place func CurrentItemBlock sites=1 writes=
 place func CurrentItemBlockText sites=2 writes=
 place func CurrentPreventionsSQL sites=1 writes=
+place func DecisionsDocumentOf sites=2 writes=
 place func DeferExcerptsAt sites=1 writes=reference_excerpt_backoff
 place func DeletedDocumentBlockNames sites=1 writes=
 place func DocumentCopiedFrom sites=2 writes=
@@ -400,7 +407,7 @@ place func itemShortIDCandidates sites=1 writes=
 place func itemStateStatement sites=2 writes=
 place func itemWindowText sites=1 writes=
 place func keptAskCountAs sites=1 writes=
-place func keptAskCountStatementWith sites=1 writes=
+place func keptAskCountStatementWith sites=2 writes=
 place func keptAskParts sites=1 writes=
 place func keptPendingReach sites=12 writes=
 place func keyedBlockArm sites=4 writes=
@@ -461,6 +468,7 @@ place func sourceEvidence sites=1 writes=
 place func sourceOwner sites=5 writes=
 place func sourceRead sites=2 writes=
 place func sourceReaderBound sites=1 writes=
+place func sourceScope sites=1 writes=
 place func sourceText sites=1 writes=
 place func spelledDocumentIssueSQL sites=1 writes=
 place func standingIssueSQL sites=1 writes=

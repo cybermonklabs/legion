@@ -1,3 +1,4 @@
+dynamic decl VisibleProjectsSQL sites=1 writes=
 dynamic decl visibleProjectsForCredential sites=1 writes=
 dynamic func Answer sites=1 writes=
 dynamic func DeleteGroup sites=1 writes=
@@ -18,6 +19,7 @@ dynamic func updateProject sites=1 writes=
 import package . sites=3 writes=
 owner func SetMemberKind sites=1 writes=people
 place decl RosterSessionsSQL sites=1 writes=
+place decl VisibleProjectsSQL sites=1 writes=
 place decl visibleProjectsForCredential sites=1 writes=
 place func AddPrincipal sites=1 writes=project_access
 place func Answer sites=1 writes=

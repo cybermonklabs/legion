@@ -60,6 +60,7 @@ dynamic decl myRepliesInboxCountQuery sites=1 writes=
 dynamic decl myRepliesInboxPageQuery sites=1 writes=
 dynamic decl myRepliesPage sites=1 writes=
 dynamic decl myRepliesPageQuery sites=1 writes=
+dynamic decl newerVersionProbe sites=1 writes=
 dynamic decl ownAgentReplyMarksRead sites=1 writes=
 dynamic decl personNodeTies sites=1 writes=
 dynamic decl personPageShownQuery sites=1 writes=
@@ -163,6 +164,7 @@ dynamic func lockPatchOwnersAndParent sites=1 writes=
 dynamic func messageRelay.inspectAndClaim sites=2 writes=
 dynamic func myRepliesDismissedForward sites=1 writes=
 dynamic func newestFileVersion sites=1 writes=
+dynamic func orderedIssueListingQuery sites=1 writes=
 dynamic func parentApprovalSpec sites=1 writes=
 dynamic func pinnedBlockNode sites=1 writes=
 dynamic func planBackend.ask sites=1 writes=
@@ -215,10 +217,11 @@ dynamic func refreshSearchTermStats sites=1 writes=
 dynamic func refuseDeletedStandingDocument sites=1 writes=
 dynamic func relatedAskStates sites=1 writes=
 dynamic func relatedCoordinationRank sites=1 writes=
+dynamic func relatedQOpener sites=1 writes=
 dynamic func renameAcceptedVersion sites=1 writes=
 dynamic func renewMessageIntentClaimTx sites=1 writes=
 dynamic func runSuggestionRules sites=1 writes=
-dynamic func sameProjectAncestorsTerm sites=1 writes=
+dynamic func sameProjectAncestorsTerm sites=2 writes=
 dynamic func searchAsOfBoundedPosts sites=3 writes=
 dynamic func searchAsOfDocumentLegs sites=1 writes=
 dynamic func searchAsOfEditedAt sites=1 writes=
@@ -746,6 +749,7 @@ place decl nearCopyCheckInsert sites=1 writes=near_copy_checks
 place decl nearCopyChecksPageQuery sites=1 writes=
 place decl nearCopyChecksV2CountQuery sites=1 writes=
 place decl nearCopyChecksV2PageQuery sites=1 writes=
+place decl newerVersionProbe sites=1 writes=
 place decl newerVersionStatement sites=1 writes=
 place decl ownAgentReplyLockRoot sites=1 writes=
 place decl ownAgentReplyMarksRead sites=1 writes=
@@ -1041,7 +1045,7 @@ place func movedApprovalArtifacts sites=1 writes=
 place func myRepliesDismissedForward sites=1 writes=
 place func newestFileVersion sites=2 writes=
 place func openCommentDeliveryAttempt sites=1 writes=comment_deliveries
-place func orderedIssueListingQuery sites=1 writes=
+place func orderedIssueListingQuery sites=2 writes=
 place func outageEndWrite.queue sites=1 writes=core_outage_items
 place func ownerAsksStatement sites=1 writes=
 place func ownerStatus sites=1 writes=
@@ -1151,6 +1155,7 @@ place func refuseRetiredUnderOwnerLock sites=1 writes=
 place func refuseTakenExternalLinks sites=1 writes=
 place func relatedAskStates sites=1 writes=
 place func relatedCoordinationRank sites=1 writes=
+place func relatedQOpener sites=1 writes=
 place func renameAcceptedVersion sites=3 writes=artifact_versions
 place func renewMessageIntentClaimTx sites=1 writes=
 place func replyBlockSourceProjects sites=1 writes=
@@ -1158,7 +1163,7 @@ place func replyThreadTarget sites=1 writes=
 place func requireIssueForAdvances sites=1 writes=
 place func resultIsRetracted sites=1 writes=
 place func runSuggestionRules sites=1 writes=
-place func sameProjectAncestorsTerm sites=1 writes=
+place func sameProjectAncestorsTerm sites=2 writes=
 place func scanAskReaches sites=1 writes=
 place func searchAsOfAskWindowProject sites=1 writes=
 place func searchAsOfBoundedPosts sites=3 writes=

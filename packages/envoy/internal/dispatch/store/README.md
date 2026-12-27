@@ -162,9 +162,9 @@ Run them with `bazel test --config=ci //packages/envoy/internal/dispatch/tables/
 
 SQL statements and calls that execute SQL belong in the file owner's store packages (`store` or `...store`).
 A store may write only its module's tables, and each call's SQL must be readable as a constant.
-A constant that opens a statement and holds only a part of it, such as the template of a `fmt.Sprintf` or `"select id from issues where " + clause`, is unreadable SQL of the function that holds it, whichever function runs it.
+A constant that has the shape of a statement and does not parse as a whole one, such as the template of a `fmt.Sprintf` or `"select id from issues where " + clause`, is unreadable SQL of the function that holds it, whichever function runs it.
 The lint does not see SQL that is joined from parts of which none opens a statement, such as a `where` clause that a caller gives to a listed function.
-It leaves out the texts of `internal/dispatch/telemetry`, whose statements go to ClickHouse.
+It leaves out the texts of `internal/dispatch/telemetry`, whose statements go to ClickHouse, and a text with a backtick, which PostgreSQL does not have and BigQuery's names need.
 A package explicitly named in a table record's `readers` may hold read-only SQL for that table.
 `github.com/jackc/pgx/v5` imports belong in store packages, except in the `platform` module.
 Existing violations stay on per-package lists under `internal/dispatch/tables/baseline/`, with schema-function writes in `_functions.txt`.

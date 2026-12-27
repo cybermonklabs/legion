@@ -88,7 +88,7 @@ dynamic func replayParents sites=1 writes=
 dynamic func replayVersionsQuery sites=1 writes=
 dynamic func rowDifferences sites=1 writes=
 dynamic func statedLinks sites=1 writes=
-dynamic func storeKinds sites=31 writes=
+dynamic func storeKinds sites=35 writes=
 dynamic func storedOwners sites=1 writes=
 dynamic func tiePastBound sites=1 writes=
 dynamic func tieProjection sites=1 writes=
@@ -218,7 +218,7 @@ place func rowDifferences sites=1 writes=
 place func statedLinks sites=1 writes=
 place func storeAbsence sites=1 writes=
 place func storeCensus sites=2 writes=
-place func storeKinds sites=51 writes=
+place func storeKinds sites=55 writes=
 place func storedOwners sites=1 writes=
 place func tableWalkCensus.onlyIn sites=1 writes=
 place func tiePastBound sites=1 writes=
