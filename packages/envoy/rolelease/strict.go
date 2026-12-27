@@ -31,15 +31,6 @@ func encodeRecord(what string, invalid error, wire any) ([]byte, error) {
 func decodeRecord[W, T any](what string, raw []byte, value func(W) T, encode func(T) ([]byte, error)) (T, error) {
 	var none T
 	refuse := func(why error) (T, error) { return none, fmt.Errorf("%w: %s: %w", ErrUnreadable, what, why) }
-	var head struct {
-		V int `json:"v"`
-	}
-	if err := json.Unmarshal(raw, &head); err != nil {
-		return refuse(err)
-	}
-	if head.V != recordVersion {
-		return refuse(fmt.Errorf("unknown version %d", head.V))
-	}
 	var wire W
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return refuse(err)
@@ -51,7 +42,7 @@ func decodeRecord[W, T any](what string, raw []byte, value func(W) T, encode fun
 	}
 	stored, want := slices.Clone(jsontext.Value(raw)), jsontext.Value(written)
 	if stored.Canonicalize() != nil || want.Canonicalize() != nil || !bytes.Equal(stored, want) {
-		return refuse(errors.New("a field is unknown, missing or empty"))
+		return refuse(fmt.Errorf("it is not of version %d, or a field is unknown, missing or empty", recordVersion))
 	}
 	return read, nil
 }

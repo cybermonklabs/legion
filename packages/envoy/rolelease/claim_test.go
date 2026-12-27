@@ -121,7 +121,7 @@ func TestClaimDecisions(t *testing.T) {
 				t.Fatalf("answered %+v", d.Answer)
 			}
 		}
-		if won := d.Answer.Result == native.RoleClaimResultHeld; !won && d.Next != nil || d.DropKey != (won && f.Key != nil) || d.Link != nil {
+		if won := d.Answer.Result == native.RoleClaimResultHeld; !won && d.Next != nil || d.DropKey != (won && f.Key != nil && f.Key.Session != who) || d.Link != nil {
 			t.Errorf("answered %+v, and writes %+v, link %+v, drops the key: %v", d.Answer, d.Next, d.Link, d.DropKey)
 		}
 		if d.Next != nil {
@@ -266,6 +266,9 @@ func TestEpochRisesOnlyWithTheHolder(t *testing.T) {
 	}
 	rises(t, "another session", claim(at(*first, 2), session("s2", "ACME"), "p2", soft), first.Epoch)
 	rises(t, "another process of the session", claim(at(*first, 2), session("s1", "ACME"), "p2", soft), first.Epoch)
+	ahead := facts(leaseless(), keyOfS1, suspended)
+	ahead.Key.Epoch = uint64(now.UnixMicro()) + 7
+	rises(t, "the session of a key that is ahead of the clock", claim(ahead, session("s1", "ACME"), "p2", soft), ahead.Key.Epoch)
 	slow := at(*first, 0)
 	slow.Now = now.Add(-9 * time.Second)
 	rises(t, "a replica whose clock is behind", claim(slow, session("s2", "ACME"), "p2", hard), first.Epoch)
@@ -305,6 +308,13 @@ func TestReleasedLeaseKeepsItsEpoch(t *testing.T) {
 		if before.Holder.HandedBackAt != (time.Time{}) {
 			t.Errorf("the decision changed the lease that it was given: %+v", before.Holder)
 		}
+	}
+}
+
+func TestAReleaseDropsAKeyWhoeverItNames(t *testing.T) {
+	f := facts(heldBy(func(l *rolelease.Lease) { l.Holder.Session = "s2" }), keyOfS1)
+	if d := rolelease.Release(f, session("s2"), oldEpoch, native.RoleReleaseModeRelease); !d.DropKey || d.Next == nil {
+		t.Errorf("a release beside the key of a former holder: %+v", d)
 	}
 }
 
@@ -362,6 +372,9 @@ func TestWhoMayActAsTheHolder(t *testing.T) {
 			repeat := mode == native.RoleReleaseModeHandBack && f.Lease.Holder != nil && !f.Lease.Holder.HandedBackAt.IsZero()
 			if (d.Next != nil) != (want == "done" && !repeat) {
 				t.Errorf("%s: writes %+v", mode, d.Next)
+			}
+			if d.DropKey != (want == "done" && mode == native.RoleReleaseModeRelease && f.Key != nil) {
+				t.Errorf("%s: drops the key: %v", mode, d.DropKey)
 			}
 		}
 	})

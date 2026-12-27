@@ -91,8 +91,8 @@ func TestTheHolderIsNamedOnlyToWhoSeesIt(t *testing.T) {
 		{"a session of its project", heldBy(), session("s2", "ACME"), private, native.LeaseResultLease},
 		{"a session that works elsewhere", works, session("s2", "ACME"), private, native.LeaseResultNoLease},
 		{"a service", works, service, private, native.LeaseResultLease},
-		{"who does not see the role's project", heldBy(), session("s2", "CORE"), private, rolelease.native.LeaseResultNotAllowed},
-		{"who does not see it, and nobody holds it", leaseless(), session("s2", "CORE"), private, rolelease.native.LeaseResultNotAllowed},
+		{"who does not see the role's project", heldBy(), session("s2", "CORE"), private, native.LeaseResultNotAllowed},
+		{"who does not see it, and nobody holds it", leaseless(), session("s2", "CORE"), private, native.LeaseResultNotAllowed},
 		{"while nobody can say", heldBy(), session("s2", "CORE"), nobodyKnows, native.LeaseResultUnavailable},
 	} {
 		read := rolelease.ReadHolder(facts(row.lease), row.by, row.public)

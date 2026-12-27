@@ -92,13 +92,22 @@ func (e *Engine) release(ctx context.Context, by rolelease.Caller, ask native.Ro
 		return native.RoleEndAnswer{}, err
 	}
 	for range writeTries {
-		f, err := e.read(ctx, role, false)
+		f, err := e.read(ctx, role, true)
 		if err != nil {
 			return native.RoleEndAnswer{}, err
 		}
 		decision := rolelease.Release(f.Facts, by, ask.HolderEpoch, ask.Mode)
 		if decision.Next == nil {
 			return decision.Answer, nil
+		}
+		if decision.DropKey {
+			landed, err := e.stores.Links.Delete(ctx, rolelease.SuspendedKey(role), f.key)
+			if err != nil {
+				return native.RoleEndAnswer{}, err
+			}
+			if !landed {
+				continue
+			}
 		}
 		landed, err := e.writeLease(ctx, *decision.Next, f.lease)
 		if err != nil {

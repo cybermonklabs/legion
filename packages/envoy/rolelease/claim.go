@@ -23,8 +23,9 @@ type ClaimDecision struct {
 	Link *Link
 	// Next is nil if the lease stays as it is.
 	Next *Lease
-	// DropKey says that the key of the suspended role has to go. It goes last: after a loss of the
-	// leases it is the only record of the holder.
+	// DropKey says that the key of another session's suspended role has to go. It goes last: after a loss
+	// of the leases it is the only record of the holder. A session's own claim leaves its key, since the
+	// claim can be older than a suspend whose owner relies on the key.
 	DropKey bool
 }
 
@@ -42,7 +43,7 @@ func Claim(in ClaimInput) ClaimDecision {
 	}
 	held := in.Held()
 	own := held.Holds != No && held.Holder.Session == in.By.Session
-	itself := own && !held.ByKey && held.Holder.Process == in.Ask.ClientInstanceID
+	itself := own && held.Holder.Process == in.Ask.ClientInstanceID
 	switch {
 	case held.Holds == No, own && held.ByKey, itself && !held.Holder.HandedBackAt.IsZero():
 		return in.grant()
@@ -85,8 +86,8 @@ func (in ClaimInput) refuse(held Held) ClaimDecision {
 	}}
 }
 
-func (in ClaimInput) held(epoch uint64) ClaimDecision {
-	return ClaimDecision{Answer: native.RoleClaimAnswer{Result: native.RoleClaimResultHeld, HolderEpoch: epoch}, DropKey: in.Key != nil}
+func (in ClaimInput) won(epoch uint64) ClaimDecision {
+	return ClaimDecision{Answer: native.RoleClaimAnswer{Result: native.RoleClaimResultHeld, HolderEpoch: epoch}, DropKey: in.Key != nil && in.Key.Session != in.By.Session}
 }
 
 func (in ClaimInput) grant() ClaimDecision {
@@ -98,7 +99,7 @@ func (in ClaimInput) grant() ClaimDecision {
 		Session: in.By.Session, Process: in.Ask.ClientInstanceID, Principal: in.By.Principal,
 		Context: in.By.Context, Sees: in.By.sight(), ClaimedAt: in.Now,
 	}}
-	d := in.held(next.Epoch)
+	d := in.won(next.Epoch)
 	d.Next = &next
 	if in.replaces(in.Lease.Holder) {
 		d.Link = &Link{Session: in.By.Session, Replaced: in.Lease.Holder.Session, Principal: in.By.Principal, At: in.Now}
@@ -107,7 +108,7 @@ func (in ClaimInput) grant() ClaimDecision {
 }
 
 func (in ClaimInput) keep() ClaimDecision {
-	d := in.held(in.Lease.Epoch)
+	d := in.won(in.Lease.Epoch)
 	h, sight := *in.Lease.Holder, in.By.sight()
 	if h.Context == in.By.Context && h.Sees.Known == sight.Known && slices.Equal(h.Sees.Projects, sight.Projects) {
 		return d
@@ -119,14 +120,20 @@ func (in ClaimInput) keep() ClaimDecision {
 	return d
 }
 
-// ReleaseDecision is the answer of a release, and the lease to write before it, nil for none.
+// ReleaseDecision is the answer of a release and what has to be written before it is given, in the
+// order of the fields after it.
 type ReleaseDecision struct {
 	Answer native.RoleEndAnswer
-	Next   *Lease
+	// DropKey says that the key of the suspended role has to go. It goes BEFORE Next, the other way
+	// round than in a claim: a key that outlives the lease would give the role back to a session that
+	// released it, once the leases are lost.
+	DropKey bool
+	// Next is nil if the lease stays as it is.
+	Next *Lease
 }
 
 // Release decides a release or a hand-back, by the word of mode. Both keep the epoch, so the next
-// holder gets a higher one.
+// holder gets a higher one. A hand-back leaves the key of a suspended role, since the holder stays.
 func Release(f Facts, by Caller, epoch uint64, mode string) ReleaseDecision {
 	switch MayAct(f, by, epoch) {
 	case StandingSuperseded:
@@ -141,6 +148,7 @@ func Release(f Facts, by Caller, epoch uint64, mode string) ReleaseDecision {
 	switch {
 	case mode == native.RoleReleaseModeRelease:
 		next.Holder, next.ReleasedAt, next.GoneAt = nil, f.Now, time.Time{}
+		done.DropKey = f.Key != nil
 	case next.Holder.HandedBackAt.IsZero():
 		back := *next.Holder
 		back.HandedBackAt = f.Now

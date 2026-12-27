@@ -126,10 +126,8 @@ func (in SendInput) choose() SendAnswer {
 }
 
 func (in SendInput) await(held Held) SendAnswer {
-	daemon := in.Copy.From.Kind == CallerDaemon
-	unsure := held.Holds == Unknown || in.KnowsStored && held.Suspended == Unknown
 	switch {
-	case !daemon && in.Mode == ModeOrdinary && !in.Copy.From.nobody():
+	case in.Copy.From.Kind != CallerDaemon && in.Mode == ModeOrdinary && !in.Copy.From.nobody():
 		return SendAnswer{Result: SendStored}
 	case held.takes() == Unknown:
 		return sendLater()
@@ -139,7 +137,7 @@ func (in SendInput) await(held Held) SendAnswer {
 		return refuseSend(SendSessionStopped, in.answerHolder(held))
 	case held.Holds == No:
 		return refuseSend(SendUnclaimed, nil)
-	case unsure:
+	case held.Holds == Unknown, in.KnowsStored && held.Suspended == Unknown:
 		return sendLater()
 	case in.KnowsStored && held.Suspended == Yes:
 		return SendAnswer{Result: SendStored}

@@ -36,7 +36,7 @@ type Facts struct {
 	// Lease is Lease{Role: role} if the role has none.
 	Lease Lease
 	// Key is the key of a suspended role, nil if there is none. It counts only without a lease, so
-	// it has to be read then, and for a claim and for TidyKey.
+	// it has to be read then, and always for a claim, for a release and for TidyKey.
 	Key *SuspendedRole
 	// Mark and Presence are those of the session and the process that Named names.
 	Mark     Mark

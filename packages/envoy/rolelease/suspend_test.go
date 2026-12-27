@@ -44,11 +44,12 @@ func TestKeysOfSuspendedRolesFollowTheLeases(t *testing.T) {
 		f    rolelease.Facts
 		tidy rolelease.Tidy
 	}{
-		"another session holds the role":                      {facts(heldBy(ofS2), keyOfS1), rolelease.Delete},
-		"another session holds it, and nobody knows its mark": {facts(heldBy(ofS2), keyOfS1, markUnknown), rolelease.Delete},
-		"another suspended session holds it":                  {facts(heldBy(ofS2), keyOfS1, suspended), rolelease.Write},
-		"the session claimed, and its mark has just ended":    {facts(heldBy(), keyOfS1, markEnded(minute)), rolelease.Keep},
-		"the session claimed, and its mark ended a while ago": {facts(heldBy(), keyOfS1, markEnded(time.Hour)), rolelease.Delete},
+		"another session holds the role":                             {facts(heldBy(ofS2), keyOfS1), rolelease.Delete},
+		"another session holds it, and nobody knows its mark":        {facts(heldBy(ofS2), keyOfS1, markUnknown), rolelease.Delete},
+		"another suspended session holds it":                         {facts(heldBy(ofS2), keyOfS1, suspended), rolelease.Write},
+		"the session claimed, and its mark has just ended":           {facts(heldBy(), keyOfS1, markEnded(minute)), rolelease.Keep},
+		"the session claimed, and its mark ended a while ago":        {facts(heldBy(), keyOfS1, markEnded(time.Hour)), rolelease.Delete},
+		"the session released the role, and its mark has just ended": {facts(released(ago(minute), time.Time{}), keyOfS1, markEnded(minute)), rolelease.Delete},
 	} {
 		if key, tidy := rolelease.TidyKey(row.f); tidy != row.tidy || tidy == rolelease.Write && key.Session != "s2" {
 			t.Errorf("%s: %v with %+v", what, tidy, key)

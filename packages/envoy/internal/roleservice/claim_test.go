@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,23 +22,46 @@ func soft(process string) native.RoleClaimRequest {
 	return native.RoleClaimRequest{Role: "reviewer", Project: "ACME", ClientInstanceID: process, Mode: native.RoleClaimModeSoft}
 }
 
+// readTogether holds the first reads until each claimant has read, so that all of them decide on one state.
+type readTogether struct {
+	roleservice.Bucket
+	first *sync.WaitGroup
+	once  func()
+}
+
+func (b readTogether) Read(ctx context.Context, key string) (roleservice.Record, error) {
+	record, err := b.Bucket.Read(ctx, key)
+	b.once()
+	b.first.Wait()
+	return record, err
+}
+
 func TestOneOfManyClaimsWins(t *testing.T) {
 	world := storetest.NewWorld(time.Now())
-	answers := make(chan native.RoleClaimAnswer)
 	const claimants = 100
+	var first sync.WaitGroup
+	first.Add(claimants)
+	answers := make(chan native.RoleClaimAnswer)
 	for i := range claimants {
 		by := agent("ses_" + string(rune('a'+i/26)) + string(rune('a'+i%26)))
 		world.Seen(by.Session, "p")
-		go func() { answers <- world.Engine().Claim(t.Context(), by, soft("p")) }()
+		stores := world.Stores()
+		stores.Leases = readTogether{stores.Leases, &first, sync.OnceFunc(first.Done)}
+		engine := roleservice.New(stores, world.Now, slog.New(slog.DiscardHandler))
+		go func() { answers <- engine.Claim(t.Context(), by, soft("p")) }()
 	}
-	held := map[uint64]int{}
+	held := 0
 	for range claimants {
-		if answer := <-answers; answer.Result == native.RoleClaimResultHeld {
-			held[answer.HolderEpoch]++
+		switch answer := <-answers; answer.Result {
+		case native.RoleClaimResultHeld:
+			held++
+		case native.RoleClaimResultRefused:
+		default:
+			t.Errorf("a claim = %+v", answer)
 		}
 	}
-	if len(held) != 1 {
-		t.Errorf("%d claims hold the role: %v", len(held), held)
+	if held != 1 {
+		t.Errorf("%d of %d claims hold the role", held, claimants)
 	}
 }
 
@@ -68,43 +92,76 @@ func TestASessionThatGoesOnInOneProcessIsLinkedToTheLastOne(t *testing.T) {
 	}
 }
 
-func TestAClaimEndsTheKeyOfTheRoleThatItTakes(t *testing.T) {
+const suspendedKey = "suspended.ACME.reviewer"
+
+func suspend(t *testing.T, world *storetest.World, holder rolelease.Caller, process string, epoch uint64) {
+	t.Helper()
+	world.Mark(holder.Session, rolelease.Mark{Stands: rolelease.Yes, Number: 7})
+	key, err := rolelease.EncodeSuspendedRole(rolelease.SuspendedRole{
+		Role: rolelease.Role{Project: "ACME", Name: "reviewer"}, Session: holder.Session, Process: process,
+		Principal: holder.Principal, Epoch: epoch, Mark: 7,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if landed, err := world.Links.Write(t.Context(), suspendedKey, key, 0); err != nil || !landed {
+		t.Fatalf("write the key: %t (%v)", landed, err)
+	}
+}
+
+func keyStands(t *testing.T, world *storetest.World) bool {
+	t.Helper()
+	record, err := world.Links.Read(t.Context(), suspendedKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record.Found
+}
+
+func TestAKeyKeepsTheRoleOfASuspendedHolderUntilAnotherTakesIt(t *testing.T) {
 	world := storetest.NewWorld(time.Now())
 	engine := world.Engine()
 	suspended, other := agent("ses_suspended"), agent("ses_other")
 	world.Seen(suspended.Session, "p1")
 	world.Seen(other.Session, "p2")
 	first := engine.Claim(t.Context(), suspended, soft("p1"))
-	world.Mark(suspended.Session, rolelease.Mark{Stands: rolelease.Yes, Number: 7})
-	role := rolelease.Role{Project: "ACME", Name: "reviewer"}
-	key, err := rolelease.EncodeSuspendedRole(rolelease.SuspendedRole{
-		Role: role, Session: suspended.Session, Process: "p1", Principal: suspended.Principal, Epoch: first.HolderEpoch, Mark: 7,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if landed, err := world.Links.Write(t.Context(), rolelease.SuspendedKey(role), key, 0); err != nil || !landed {
-		t.Fatalf("write the key: %t (%v)", landed, err)
-	}
-	stands := func() bool {
-		record, err := world.Links.Read(t.Context(), rolelease.SuspendedKey(role))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return record.Found
-	}
+	suspend(t, world, suspended, "p1", first.HolderEpoch)
 	for _, lost := range []bool{false, true} {
 		if lost {
 			world.Leases.Lose()
 		}
-		if got := engine.Claim(t.Context(), other, soft("p2")); got.Result != native.RoleClaimResultRefused || !stands() {
-			t.Fatalf("lost %t: a soft claim of a suspended role = %+v, and its key stands %t", lost, got, stands())
+		if got := engine.Claim(t.Context(), other, soft("p2")); got.Result != native.RoleClaimResultRefused || !keyStands(t, world) {
+			t.Fatalf("leases lost %t: a soft claim of a suspended role = %+v, and its key stands %t", lost, got, keyStands(t, world))
+		}
+		if got := engine.Claim(t.Context(), suspended, soft("p1")); got.Result != native.RoleClaimResultHeld || !keyStands(t, world) {
+			t.Fatalf("leases lost %t: its own claim = %+v, and its key stands %t", lost, got, keyStands(t, world))
 		}
 	}
 	hard := soft("p2")
 	hard.Mode = native.RoleClaimModeHard
-	if got := engine.Claim(t.Context(), other, hard); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= first.HolderEpoch || stands() {
-		t.Errorf("a hard claim of a suspended role = %+v, and its key stands %t; want an epoch above %d and no key", got, stands(), first.HolderEpoch)
+	if got := engine.Claim(t.Context(), other, hard); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= first.HolderEpoch || keyStands(t, world) {
+		t.Errorf("a hard claim of a suspended role = %+v, and its key stands %t; want an epoch above %d and no key", got, keyStands(t, world), first.HolderEpoch)
+	}
+}
+
+// Had the release left the key, B would hear after the loss that the suspended agent holds the role.
+func TestAReleaseEndsTheKeySoThatTheNextHolderSurvivesALoss(t *testing.T) {
+	world := storetest.NewWorld(time.Now())
+	engine := world.Engine()
+	a, b := agent("ses_a"), agent("ses_b")
+	world.Seen(a.Session, "p1")
+	world.Seen(b.Session, "p2")
+	first := engine.Claim(t.Context(), a, soft("p1"))
+	suspend(t, world, a, "p1", first.HolderEpoch)
+	release := native.RoleReleaseRequest{Mode: native.RoleReleaseModeRelease,
+		HeldRole: native.HeldRole{Role: "reviewer", Project: "ACME", HolderEpoch: first.HolderEpoch}}
+	if got := engine.Release(t.Context(), a, release); got.Result != native.RoleEndResultDone || keyStands(t, world) {
+		t.Fatalf("the release = %+v, and the key stands %t", got, keyStands(t, world))
+	}
+	second := engine.Claim(t.Context(), b, soft("p2"))
+	world.Leases.Lose()
+	if again := engine.Claim(t.Context(), b, soft("p2")); again.Result != native.RoleClaimResultHeld || again.HolderEpoch <= second.HolderEpoch {
+		t.Errorf("after the loss B's claim = %+v, want an epoch above %d", again, second.HolderEpoch)
 	}
 }
 

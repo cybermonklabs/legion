@@ -22,7 +22,7 @@ const (
 func ago(d time.Duration) time.Time { return now.Add(-d) }
 
 func seeing(projects ...string) native.Visibility {
-	return native.Visibility{Known: true, Projects: projects}
+	return native.Visibility{Known: true, Projects: append([]string{}, projects...)}
 }
 
 func heldBy(change ...func(*rolelease.Lease)) rolelease.Lease {
