@@ -206,12 +206,15 @@ func (s *server) writeAskFollower(
 		}
 		return true
 	}
-	event, err := s.appendCausingEvent(r.Context(), tx, own.event(eventType, actor, model.AskFollowerEventPayload{
-		AskID: askID, SessionID: sessionID, By: actor, ScopeArtifactID: scope,
-	}), held)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
+	var event model.Event
+	if !follow {
+		event, err = s.appendCausingEvent(r.Context(), tx, own.event(eventType, actor, model.AskFollowerEventPayload{
+			AskID: askID, SessionID: sessionID, By: actor, ScopeArtifactID: scope,
+		}), held)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
 	}
 	if !s.readFollowerBack(w, r, tx, readBack) {
 		return false
@@ -224,7 +227,9 @@ func (s *server) writeAskFollower(
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	s.publish(r.Context(), event)
+	if !follow {
+		s.publish(r.Context(), event)
+	}
 	return true
 }
 
