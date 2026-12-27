@@ -30,18 +30,13 @@ prepare_resolve() {
 
   workfile=""
   if [ -n "$in_workspace" ]; then
-    if [ -n "${output:-}" ]; then
-      workfile="$(mktemp "$workspace_dir/.forced-order.XXXXXX.work")"
-      cp "$workspace" "$workfile"
-      [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$workfile.sum"
-    else
-      workfile="$out/go.work"
-      cp "$workspace" "$workfile"
-      [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$workfile.sum"
-      for use in "${uses[@]}"; do
-        go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$workfile"
-      done
-    fi
+    workfile="$out/go.work"
+    # A build action's source tree is read-only, and go work edit exits 0 when it cannot write its file.
+    install -m 644 "$workspace" "$workfile"
+    [ ! -f "$workspace.sum" ] || install -m 644 "$workspace.sum" "$workfile.sum"
+    for use in "${uses[@]}"; do
+      go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$workfile"
+    done
     go_env=("GOWORK=$workfile")
     go_flags=()
     build="a copy of $workspace"
@@ -87,8 +82,12 @@ prepare_tree() {
   cp "$hooked/zz_measure.go" "$copy/server/zz_measure.go"
   cp "$patch_dir/zz_measure_write.go" "$copy/server/zz_measure_write.go"
 
+  # Go writes a replace's path into each binary as the file gives it, so the workspace names the copy
+  # beside it by a relative path: one tree then builds to one binary wherever $out is. Go reads a
+  # go.mod's relative path from the module's own directory, not from $out, so that build keeps the
+  # copy's absolute path, and its binary differs each time.
   if [ -n "$in_workspace" ]; then
-    go work edit -replace="$nats_server=$copy" "$workfile"
+    go work edit -replace="$nats_server=./nats-server" "$workfile"
   else
     go mod edit -replace="$nats_server=$copy" "$out/go.mod"
   fi
@@ -112,7 +111,6 @@ usage() {
 module="$(cd "$(dirname "$0")/.." && pwd)"
 server=""
 out=""
-output=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
