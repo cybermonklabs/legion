@@ -76,9 +76,15 @@ Perennial.CipherBridge.credPrefixOk_step
 Perennial.CipherBridge.wp_credential_loop_any
 Perennial.CipherBridge.wp_credential_loop
 
-# One pass of the loop over the profiles, in its four cases, given what Errorf returns. The loop itself is not
-# proved. Then the four steps it needs, for any row type, with two of the credential loop's own steps proved
-# from them, and what the translation says a profile's row is.
+# The loop over the profiles, in the same form: its body in four cases, given what Errorf returns; the loop
+# for every list of rows, given that and then, in wp_profile_loop, assuming nothing about Errorf; and its
+# premise about the views it starts from, for those the credential loop leaves. Then the four steps both
+# loops need, for any row type, with two of the credential loop's own steps proved from them, and what the
+# translation says a profile's row is.
+Perennial.CipherBridge.profPrefixOk_step
+Perennial.CipherBridge.wp_profile_loop_any
+Perennial.CipherBridge.wp_profile_loop
+Perennial.CipherBridge.profile_views_new
 Perennial.CipherBridge.wp_profile_body_error_name
 Perennial.CipherBridge.wp_profile_body_error_noCredential
 Perennial.CipherBridge.wp_profile_body_notApp

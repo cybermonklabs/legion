@@ -25,7 +25,7 @@ variable [sem : go.Semantics]
 variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
 variable [cedar_sem : github_com.cedar_policy.cedar_go.Assumptions]
 
-/-- The action a profile row's view is keyed by (`snapshot.go:57-62`): `app-operation` when the
+/-- The action a profile row's view is keyed by (`snapshot.go:62-65`): `app-operation` when the
 row binds an app, `use` when it does not. -/
 def profAction (row : ProfileRow) : GoString :=
   if row.BindingAppID' = go!"" then go!"use" else go!"app-operation"
@@ -93,8 +93,8 @@ theorem wp_profile_body_error_name
       · exact Hif (by simp [h])
 
 /--
-The profile row whose credential is not in `credentials` (`snapshot.go:59`): the body returns
-the error of `:60`. The name passed the first test, so neither map is written here either.
+The profile row whose credential is not in `credentials` (`snapshot.go:57`): the body returns
+the error of `:58`. The name passed the first test, so neither map is written here either.
 -/
 theorem wp_profile_body_error_noCredential
     (c_ptr cl row_ptr revision_ptr res0 res1 res2 : Loc)

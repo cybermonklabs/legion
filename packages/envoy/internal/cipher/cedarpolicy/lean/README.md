@@ -212,11 +212,10 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
   saying nothing about it.
 - **The Go-side gate covers parts of `compile`, not `compile`.** `expected-claims-bridge.txt` lists
   what it checks: `scopeCanMatch` and the facts that tie its Boolean to Cedar's `canMatch`; the loop
-  over the views, for one row; four small functions that `compile` uses; the loop over the
-  credentials, for every list of rows, with the error it returns for an empty or repeated name; and one
-  pass of the loop over the profiles, in all its cases. That loop as a whole, the loop over the rows and
-  the functions that it calls, `ParsePolicy` among them, are outside every claim. A theorem's premises
-  are part of what it says: those
+  over the views, for one row; four small functions that `compile` uses; and the two loops that fill the
+  maps of credentials and profiles, for every list of rows, with each error they return. The code between
+  and after them, the loop over the policies and the functions that it calls, `ParsePolicy` among them,
+  are outside every claim. A theorem's premises are part of what it says: those
   about a row's scopes ask that a scope's Go type is what it says it is, which cedar-go's parser
   gives and nothing here proves.
 - That every package `compile` reaches is initialised. The initialisers of `fmt` and of cedar-go's
