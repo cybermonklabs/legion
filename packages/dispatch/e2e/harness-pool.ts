@@ -494,7 +494,9 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
             )
           );
           if (typeof identity !== "object" || identity === null || Array.isArray(identity)) {
-            throw new Error("the selected-question fixture's Postgres returned no cluster identity");
+            throw new Error(
+              "the selected-question fixture's Postgres returned no cluster identity"
+            );
           }
           const binding = identity as SelectedQuestionDatabase;
           if (
@@ -507,7 +509,9 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
             typeof binding.data_directory !== "string" ||
             !isAbsolute(binding.data_directory)
           ) {
-            throw new Error("the selected-question fixture's Postgres returned an invalid identity");
+            throw new Error(
+              "the selected-question fixture's Postgres returned an invalid identity"
+            );
           }
           own[selectedQuestionDatabaseVariable] = JSON.stringify({
             ...binding,

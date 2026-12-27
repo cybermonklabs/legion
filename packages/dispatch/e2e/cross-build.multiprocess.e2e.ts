@@ -369,8 +369,7 @@ for (const pageProcess of dispatchProcesses) {
         selection === undefined,
         "UNKNOWN: the independent supported browser/server runs have not been supplied"
       );
-      if (selection === undefined)
-        throw new Error("the required run part was not supplied");
+      if (selection === undefined) throw new Error("the required run part was not supplied");
       await proveSelectedQuestionRollout(
         browser,
         testInfo,
