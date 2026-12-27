@@ -355,37 +355,76 @@ func pastWithinShare(got *alignedUpload, live, next *Node, written map[string]st
 	return ""
 }
 
-func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnDrawnDocuments(t *testing.T) {
+func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheFirstFifthOfTheDrawnDocuments(t *testing.T) {
 	t.Parallel()
-	alignGenDraws(t, alignGenCapped{places: 3, rows: 2})
+	alignGenDrawFifth(t, 0)
+}
+
+func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheSecondFifthOfTheDrawnDocuments(t *testing.T) {
+	t.Parallel()
+	alignGenDrawFifth(t, 1)
+}
+
+func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheThirdFifthOfTheDrawnDocuments(t *testing.T) {
+	t.Parallel()
+	alignGenDrawFifth(t, 2)
+}
+
+func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheFourthFifthOfTheDrawnDocuments(t *testing.T) {
+	t.Parallel()
+	alignGenDrawFifth(t, 3)
+}
+
+func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheLastFifthOfTheDrawnDocuments(t *testing.T) {
+	t.Parallel()
+	alignGenDrawFifth(t, 4)
+}
+
+// The floors are over every seed: a fifth of the seeds reaches the moves path within caps too seldom to hold a
+// fifth of each floor. The code's alignment alone decides a reach, so this runs none of the checks of the fifths.
+func TestTheDrawnDocumentsReachTheMovesPathWithinCaps(t *testing.T) {
+	t.Parallel()
+	tally := map[string]int{}
+	align := func(draw alignGenDrawn, upload string) {
+		next, err := parseUnstamped(upload, NewWriteBudget())
+		if err != nil {
+			t.Fatalf("seed %d: parse the upload: %v\n%s", draw.seed, err, upload)
+		}
+		alignGenTallyCapped(tally, alignForTest(StripAnchorMarks(draw.live), next, writtenBlockIDs(next), alignBudget), "the code's budget")
+	}
+	for seed := range uint64(alignGenSeeds) {
+		draw := alignGenDrawLive(t, seed, alignGenCaps)
+		align(draw, draw.markdown)
+		_, _, _, upload := draw.edit(t)
+		align(draw, upload)
+	}
+	alignGenCapsReached(t, tally)
 }
 
 type alignGenCapped struct {
 	places, rows int
 }
 
+var alignGenCaps = alignGenCapped{places: 3, rows: 2}
+
+func alignGenDrawFifth(t *testing.T, fifth uint64) {
+	alignGenDrawSeeds(t, alignGenCaps, fifth*alignGenSeeds/5, (fifth+1)*alignGenSeeds/5)
+}
+
 func alignGenDraws(t *testing.T, capped alignGenCapped) {
+	alignGenCapsReached(t, alignGenDrawSeeds(t, capped, 0, alignGenSeeds))
+}
+
+func alignGenDrawSeeds(t *testing.T, capped alignGenCapped, from, to uint64) map[string]int {
 	failed := 0
 	tally := map[string]int{}
-	for seed := range uint64(alignGenSeeds) {
+	for seed := from; seed < to; seed++ {
 		passed := t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
-			g := &alignGen{rng: rand.New(rand.NewPCG(seed, 7439)), budget: 4 + int(seed%37), capped: capped}
-			cappedDraw := seed%4 == 3
-			drawn := g.document()
-			if cappedDraw {
-				drawn = g.cappedDocument()
-			}
-			tree, err := Parse(drawn)
-			if err != nil {
-				t.Fatalf("seed %d: parse the drawn document: %v\n%s", seed, err, drawn)
-			}
-			g.decorate(tree)
-			g.objects(tree)
-			_, _, live := writeLiveDocument(t, tree)
-			for _, spot := range alignGenSpots(live) {
+			draw := alignGenDrawLive(t, seed, capped)
+			for _, spot := range alignGenSpots(draw.live) {
 				tally["drawn "+spot.block().Type]++
 			}
-			alignRefWalk(live, func(node *Node) {
+			alignRefWalk(draw.live, func(node *Node) {
 				if _, drawn := node.Attrs.carried[alignGenObjectAttr]; drawn {
 					tally[fmt.Sprintf("drawn %T values of an attribute no markdown writes", node.Attrs.carried[alignGenObjectAttr])]++
 				}
@@ -395,28 +434,13 @@ func alignGenDraws(t *testing.T, capped alignGenCapped) {
 					}
 				}
 			})
-			rendered, err := Render(live)
-			if err != nil {
-				t.Fatalf("seed %d: render the live document: %v", seed, err)
-			}
-			check := alignGenCheck{t: t, seed: seed, live: live, liveMarkdown: rendered, tally: tally}
-			check.upload(rendered, nil, live, alignGenOrigins(live, live))
-			edited := cloneNode(live)
-			origins := alignGenOrigins(live, edited)
-			var edits []alignGenEdit
-			if cappedDraw {
-				edits = g.cappedEdit(edited)
-			} else {
-				edits = g.edit(edited)
-			}
+			check := alignGenCheck{t: t, seed: seed, live: draw.live, liveMarkdown: draw.markdown, tally: tally}
+			check.upload(draw.markdown, nil, draw.live, alignGenOrigins(draw.live, draw.live))
+			edited, origins, edits, upload := draw.edit(t)
 			for _, edit := range edits {
 				tally["edit: "+edit.kind]++
 			}
-			rendered, err = Render(edited)
-			if err != nil {
-				t.Fatalf("seed %d: render the edited document (%v): %v", seed, edits, err)
-			}
-			check.upload(alignGenUnnamed.ReplaceAllString(rendered, ""), edits, edited, origins)
+			check.upload(upload, edits, edited, origins)
 		})
 		if !passed {
 			if failed++; failed == 5 {
@@ -425,6 +449,14 @@ func alignGenDraws(t *testing.T, capped alignGenCapped) {
 		}
 	}
 	t.Logf("drawn uploads exercised %v", tally)
+	if uploads, read := tally[alignGenUploads], tally[alignGenWholeUploads]; read*alignGenWholeOneIn < uploads {
+		t.Errorf("on seeds %d to %d the whole search reads %d of the %d uploads at the code's budget, fewer than one in %d: it skips an upload that holds a typed block, falls back or degrades, or whose readings the oracle cannot fit", from, to-1, read, uploads, alignGenWholeOneIn)
+	}
+	return tally
+}
+
+func alignGenCapsReached(t *testing.T, tally map[string]int) {
+	t.Helper()
 	for reached, floor := range map[string]int{
 		"uploads the moves path decided within caps at the code's budget":                          20,
 		"uploads the moves path decided within caps of more than one content at the code's budget": 5,
@@ -433,9 +465,62 @@ func alignGenDraws(t *testing.T, capped alignGenCapped) {
 			t.Errorf("%d drawn uploads reached what the tally names %q, want at least %d", tally[reached], reached, floor)
 		}
 	}
-	if uploads, read := tally[alignGenUploads], tally[alignGenWholeUploads]; read*alignGenWholeOneIn < uploads {
-		t.Errorf("the whole search reads %d of the %d uploads at the code's budget, fewer than one in %d: it skips an upload that holds a typed block, falls back or degrades, or whose readings the oracle cannot fit", read, uploads, alignGenWholeOneIn)
+}
+
+func alignGenTallyCapped(tally map[string]int, got *alignedUpload, at string) {
+	if got.capped > 0 && !got.fellBack && got.degraded == 0 {
+		tally["uploads the moves path decided within caps at "+at]++
+		if got.capContents > 1 {
+			tally["uploads the moves path decided within caps of more than one content at "+at]++
+		}
 	}
+}
+
+type alignGenDrawn struct {
+	g          *alignGen
+	seed       uint64
+	cappedDraw bool
+	live       *Node
+	markdown   string
+}
+
+func alignGenDrawLive(t *testing.T, seed uint64, capped alignGenCapped) alignGenDrawn {
+	t.Helper()
+	g := &alignGen{rng: rand.New(rand.NewPCG(seed, 7439)), budget: 4 + int(seed%37), capped: capped}
+	cappedDraw := seed%4 == 3
+	drawn := g.document()
+	if cappedDraw {
+		drawn = g.cappedDocument()
+	}
+	tree, err := Parse(drawn)
+	if err != nil {
+		t.Fatalf("seed %d: parse the drawn document: %v\n%s", seed, err, drawn)
+	}
+	g.decorate(tree)
+	g.objects(tree)
+	_, _, live := writeLiveDocument(t, tree)
+	rendered, err := Render(live)
+	if err != nil {
+		t.Fatalf("seed %d: render the live document: %v", seed, err)
+	}
+	return alignGenDrawn{g: g, seed: seed, cappedDraw: cappedDraw, live: live, markdown: rendered}
+}
+
+func (d alignGenDrawn) edit(t *testing.T) (*Node, map[*Node]*Node, []alignGenEdit, string) {
+	t.Helper()
+	edited := cloneNode(d.live)
+	origins := alignGenOrigins(d.live, edited)
+	var edits []alignGenEdit
+	if d.cappedDraw {
+		edits = d.g.cappedEdit(edited)
+	} else {
+		edits = d.g.edit(edited)
+	}
+	rendered, err := Render(edited)
+	if err != nil {
+		t.Fatalf("seed %d: render the edited document (%v): %v", d.seed, edits, err)
+	}
+	return edited, origins, edits, alignGenUnnamed.ReplaceAllString(rendered, "")
 }
 
 func TestTheReferenceClassesAgreeWithUnchangedNode(t *testing.T) {
@@ -1739,12 +1824,7 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit, tree *Node, o
 		if len(got.owners) > 0 {
 			fail("write ownership", "%s", strings.Join(got.owners, "; "))
 		}
-		if got.capped > 0 && !got.fellBack && got.degraded == 0 {
-			c.tally["uploads the moves path decided within caps at "+budget.name]++
-			if got.capContents > 1 {
-				c.tally["uploads the moves path decided within caps of more than one content at "+budget.name]++
-			}
-		}
+		alignGenTallyCapped(c.tally, got, budget.name)
 		if got.degraded > 0 {
 			c.tally["uploads whose moves path left a part's free orders unread past its share at "+budget.name]++
 			c.tally["parts whose free orders the moves path left unread past their share at "+budget.name] += got.degraded
