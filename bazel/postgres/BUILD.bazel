@@ -92,6 +92,17 @@ sh_binary(
 )
 
 sh_binary(
+    name = "pg_state",
+    srcs = ["pg_state.sh"],
+    data = [
+        "pg_server.sh",
+        ":locale",
+        ":postgres",
+        "@tar//:tar",
+    ],
+)
+
+sh_binary(
     name = "pg_ready",
     srcs = ["pg_ready.sh"],
     data = [":postgres"],
@@ -134,6 +145,36 @@ postgres_server(
         "-c",
         "track_commit_timestamp=on",
     ],
+    visibility = ["//visibility:public"],
+)
+
+_MIGRATEDB = "//packages/daemon/internal/store/cmd/migratedb"
+
+# The daemon's schema, in the database legion_migrated.
+genrule(
+    name = "state_legion_migrated",
+    outs = ["state_legion_migrated.tar"],
+    cmd = " ".join([
+        "PG_SERVER=$(rlocationpath pg_server.sh)",
+        "POSTGRES=$(rlocationpath :bin_postgres)",
+        "LOCALE_CTYPE=$(rlocationpath :locale_ctype)",
+        "TAR=$(rlocationpath @tar//:tar)",
+        "$(execpath :pg_state) $(execpath %s) legion_migrated $@" % _MIGRATEDB,
+    ]),
+    tags = ["block-network"],
+    tools = [
+        "pg_server.sh",
+        ":bin_postgres",
+        ":locale_ctype",
+        ":pg_state",
+        "@tar//:tar",
+        _MIGRATEDB,
+    ],
+)
+
+postgres_server(
+    name = "server_legion_migrated",
+    state = ":state_legion_migrated",
     visibility = ["//visibility:public"],
 )
 

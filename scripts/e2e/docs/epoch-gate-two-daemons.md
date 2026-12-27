@@ -15,4 +15,5 @@ The script needs Go, Git, `psql`, `jq`, `curl`, `tar`, Python and tmux.
 It keeps the run's logs and prints their directory on failure.
 
 `bazel test //scripts:epoch_gate_two_daemons_test` runs the post-merge case with the checkout's binary pair and its own PostgreSQL server.
+That server holds the daemon's schema already (`postgres_legion_migrated`), so the first daemon boots on a copy of it; outside Bazel the first daemon applies the migrations.
 On main, the checkout is also its own merge base.

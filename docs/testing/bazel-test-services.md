@@ -68,6 +68,11 @@ Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedf
 It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
 Without either, `tests3.Start` starts no container: it fails the test, naming `bazel test` of its target.
 
+`postgres_legion_migrated` is the `postgres` service with the daemon's schema already in its database `legion_migrated`, which it names in `LEGION_TEST_PG_TEMPLATE`.
+`//bazel/postgres:state_legion_migrated` applies the migrations once, in a build action, and keeps the stopped server's data directory as a tar.
+It is a tar and not a directory because PostgreSQL needs its empty directories and its file modes, which a Bazel directory output loses.
+A target that boots a daemon creates its database with `template <that name> strategy file_copy`: a boot on an empty database applies every migration in the target's own time.
+
 The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
 `clickhouse_migrated` uses `//bazel/clickhouse:state_migrated`, and `clickhouse_before_starting_state` uses its cutoff fixture.

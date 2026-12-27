@@ -100,7 +100,7 @@ tool_harness_test(
         "LEGION_EPOCH_BIN": "$(rlocationpath //packages/daemon/cmd/legion)",
         "LEGION_EPOCH_DAEMON_BIN": "$(rlocationpath //packages/daemon/cmd/legiond)",
     },
-    services = ["postgres"],
+    services = ["postgres_legion_migrated"],
     tools = [
         "jj",
         "jq",

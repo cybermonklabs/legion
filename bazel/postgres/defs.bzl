@@ -2,8 +2,8 @@
 
 load("@rules_itest//:itest.bzl", "itest_service")
 
-def postgres_server(name, args = [], scram_iterations = 1, visibility = None):
-    """An itest_service of a PostgreSQL 18 server, a new cluster on the port svcinit assigns it.
+def postgres_server(name, args = [], scram_iterations = 1, state = None, visibility = None):
+    """An itest_service of a PostgreSQL 18 server, a cluster of its own on the port svcinit assigns it.
 
     The settings are those of CI's job services (pg_server.sh says which). The port is svcinit's
     choice, not a fixed one: the job's own server holds 5432 on a runner where linux-sandbox is not
@@ -19,6 +19,8 @@ def postgres_server(name, args = [], scram_iterations = 1, visibility = None):
       scram_iterations: the iterations of the SCRAM verifier initdb stores for postgres's password:
         1, where every client authenticates by one HMAC (pg_server.sh says why), or 4096 for a
         server whose clients include Bun's SQL client, which refuses fewer.
+      state: the label of a tar that pg_state.sh wrote, which the server starts from in place of a
+        new cluster. Its verifier has the iterations it was made with.
       visibility: the service's visibility.
     """
     itest_service(
@@ -29,13 +31,16 @@ def postgres_server(name, args = [], scram_iterations = 1, visibility = None):
             "//bazel/postgres:bin_pg_isready",
             "//bazel/postgres:bin_postgres",
             "//bazel/postgres:locale_ctype",
-        ],
+        ] + ([state, "@tar//:tar"] if state else []),
         env = {
             "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
             "PORT": "$${PORT}",
             "POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
             "SCRAM_ITERATIONS": str(scram_iterations),
-        },
+        } | ({
+            "POSTGRES_STATE": "$(rlocationpath %s)" % state,
+            "TAR": "$(rlocationpath @tar//:tar)",
+        } if state else {}),
         exe = "//bazel/postgres:pg_server",
         health_check = "//bazel/postgres:pg_ready",
         health_check_args = [

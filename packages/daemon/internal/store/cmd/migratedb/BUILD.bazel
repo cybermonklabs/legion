@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "migratedb_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/store/cmd/migratedb",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/store/migrations",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_binary(
+    name = "migratedb",
+    embed = [":migratedb_lib"],
+    visibility = ["//bazel/postgres:__pkg__"],
+)

@@ -36,6 +36,14 @@ SERVICES = {
         env = {"DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_autovacuum"},
         data = [],
     ),
+    "postgres_legion_migrated": struct(
+        label = "//bazel/postgres:server_legion_migrated",
+        env = {
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_legion_migrated",
+            "LEGION_TEST_PG_TEMPLATE": "legion_migrated",
+        },
+        data = [],
+    ),
     "postgres_bun": struct(
         label = "//bazel/postgres:server_bun",
         env = {
