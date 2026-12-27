@@ -18,7 +18,7 @@ import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn
 import { z } from "zod"
 import { retryHookTake } from "../codex/codex-inbox"
 import { threadIdShape } from "../codex/codex-thread-id"
-import { writeAtomicStateFile } from "../session-state"
+import { writeAtomicStateFileSync } from "../session-state"
 import { recordTakenMessage } from "../taken-messages"
 
 export function codexPhaseNewsDirectory(home: string, threadId: string): string {
@@ -180,7 +180,7 @@ export async function prepareCodexWait(
     `)
       .get(source.claimToken, source.generation, wait.waitingOn.trim(), wait.wakeAt)
     if (receipt === null) throw new Error("The Codex wait declaration receipt was not written")
-    await publishWaitSubmission(database, source, receipt.sequence)
+    publishWaitSubmission(database, source, receipt.sequence)
     return receipt.sequence
   } finally {
     database.close()
@@ -228,11 +228,7 @@ function readPublishedWaitSequence(fence: string): number | undefined {
   return sequence
 }
 
-async function publishWaitSubmission(
-  database: Database,
-  source: PhaseSource,
-  sequence: number,
-): Promise<void> {
+function publishWaitSubmission(database: Database, source: PhaseSource, sequence: number): void {
   const fence = waitDeclarationFence(source)
   let predecessor: number | undefined
   database.exec("BEGIN IMMEDIATE")
@@ -263,13 +259,13 @@ async function publishWaitSubmission(
     if (readPublishedWaitSequence(fence) !== predecessor) {
       throw new Error("The Codex wait submission has been superseded")
     }
-    await writeAtomicStateFile(fence, String(sequence))
+    writeAtomicStateFileSync(fence, String(sequence))
     for (const path of [fence, dirname(fence)]) {
-      const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+      const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
       try {
-        await file.sync()
+        fsyncSync(file)
       } finally {
-        await file.close()
+        closeSync(file)
       }
     }
   } finally {
@@ -759,10 +755,14 @@ export async function readPreparedCodexHandoffs(
   }
 }
 
+/**
+ * `prepare` runs inside the write transaction, so it must not wait: this process has other connections
+ * to the same database, and one that asks for the lock blocks the only thread that can commit.
+ */
 export async function attemptManagedCodexAdmission(
   source: PhaseSource,
   clientId: string,
-  prepare: () => Promise<void>,
+  prepare: () => undefined,
 ): Promise<void> {
   const database = await openPhaseNews(source)
   try {
@@ -779,7 +779,7 @@ export async function attemptManagedCodexAdmission(
     if (attempt.changes !== 1)
       throw new Error("The managed Codex input cannot begin a new queue attempt")
     // A crash during receipt setup rolls back the attempt before any queue add could be sent.
-    await prepare()
+    prepare()
     database.exec("COMMIT")
   } finally {
     if (database.inTransaction) database.exec("ROLLBACK")

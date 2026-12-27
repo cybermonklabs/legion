@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
@@ -9,6 +9,13 @@ export async function writeAtomicStateFile(file: string, contents: string): Prom
   const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
   await writeFile(temporary, contents, { mode: 0o600 })
   await rename(temporary, file)
+}
+
+export function writeAtomicStateFileSync(file: string, contents: string): void {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
+  writeFileSync(temporary, contents, { mode: 0o600 })
+  renameSync(temporary, file)
 }
 
 export async function touchStateFile(file: string): Promise<void> {
