@@ -612,4 +612,4 @@ func copyModel(t *testing.T, root string, entry modelEntry) string {
 	return copied
 }
 
-// Attempt 2 of one measurement.
+// Attempt 3 of one measurement.

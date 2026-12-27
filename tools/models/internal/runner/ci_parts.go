@@ -141,4 +141,4 @@ func (s *session) ciFaults(ctx context.Context, m selection.Model, bounds manife
 	return interruptErr(ctx)
 }
 
-// Attempt 2 of one measurement.
+// Attempt 3 of one measurement.

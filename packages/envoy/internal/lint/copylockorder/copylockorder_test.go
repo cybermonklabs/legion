@@ -21,4 +21,4 @@ func TestEachRootReportsTheCopyLockTakenAfterAPendingRowOrAnEvent(t *testing.T) 
 	)
 }
 
-// Attempt 2 of one measurement.
+// Attempt 3 of one measurement.

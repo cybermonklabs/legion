@@ -18,4 +18,4 @@ func TestAnInsertOutsideTheBrokerIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/model")
 }
 
-// Attempt 2 of one measurement.
+// Attempt 3 of one measurement.

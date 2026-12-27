@@ -17,4 +17,4 @@ func TestACopyOfTheRuleOutsideTheRuleFileIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/docs")
 }
 
-// Attempt 2 of one measurement.
+// Attempt 3 of one measurement.
