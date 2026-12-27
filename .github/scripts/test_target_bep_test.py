@@ -220,7 +220,6 @@ class TestTargetProof(TestTargetFixture):
                 self.assert_refusal({LABEL: [report / "test.xml", report / "test.log"]})
 
     def printed(self, result):
-        """The attempt and missing lines of a collect, each as its fields; every other line is left out."""
         rows = {"attempt": [], "missing": []}
         for line in result.stdout.splitlines():
             kind, *fields = line.split(" ")
@@ -228,32 +227,39 @@ class TestTargetProof(TestTargetFixture):
                 rows[kind].append({"label": fields[0], **dict(field.split("=", 1) for field in fields[1:])})
         return rows["attempt"], rows["missing"]
 
-    def test_each_attempt_is_printed_with_its_own_strategy_and_certified_cases(self):
+    def test_each_attempt_is_printed_with_its_own_strategy_and_cases(self):
         labels = (LABEL, "//example:second_test")
         coordinates = ((1, 1, 1), (1, 2, 1), (2, 1, 1), (2, 2, 1), (2, 2, 2))
-        strategies = ("linux-sandbox", "local", "processwrapper-sandbox", "worker", "linux-sandbox") * 2
+        strategies = ("linux-sandbox", "local", "processwrapper-sandbox", "worker", "linux-sandbox")
+        strategies += strategies[::-1]
         for mode in ("target-exit", "go-cases"):
             with self.subTest(evidence=mode):
-                events, _ = self.request_fixture(mode, labels=labels, coordinates=coordinates)
+                events, files = self.request_fixture(mode, labels=labels, coordinates=coordinates)
                 results = [event for event in events if "testResult" in event]
                 for event, strategy in zip(results, strategies, strict=True):
                     event["testResult"]["executionInfo"]["strategy"] = strategy
                 self.save_events(events)
+                cases = [2] * len(results)
+                if mode == "target-exit":
+                    cases = list(range(1, len(results) + 1))
+                    reports = [path for label in labels for path in files[label] if path.suffix == ".xml"]
+                    for count, report in zip(cases, reports, strict=True):
+                        report.write_text("<testsuite>" + '<testcase name="a"/>' * count + "</testsuite>")
                 attempts, missing = self.printed(self.collect())
                 self.assertEqual(missing, [])
                 self.assertEqual(
-                    [(row["label"], row["run"], row["shard"], row["attempt"], row["strategy"]) for row in attempts],
+                    [(row["label"], row["run"], row["shard"], row["attempt"], row["strategy"], row["cases"]) for row in attempts],
                     [
-                        (label, f"{run}/2", f"{shard}/2", str(attempt), strategy)
-                        for (label, (run, shard, attempt)), strategy in zip(
-                            ((label, place) for label in labels for place in coordinates), strategies, strict=True,
+                        (label, f"{run}/2", f"{shard}/2", str(attempt), strategy, str(count))
+                        for (label, (run, shard, attempt)), strategy, count in zip(
+                            ((label, place) for label in labels for place in coordinates), strategies, cases, strict=True,
                         )
                     ],
                 )
                 for row in attempts:
                     self.assertEqual(
-                        (row["status"], row["cached_locally"], row["cached_remotely"], row["cases"], row["request"]),
-                        ("PASSED", "no", "no", "2", "accepted"),
+                        (row["status"], row["cached_locally"], row["cached_remotely"], row["request"]),
+                        ("PASSED", "no", "no", "accepted"),
                     )
 
     def test_an_accepted_result_shows_as_unknown_what_it_does_not_name(self):
@@ -307,8 +313,15 @@ class TestTargetProof(TestTargetFixture):
                 ),
                 "no attempt number": (lambda: events[1]["id"]["testResult"].pop("attempt"), [{"run": "1/1", "attempt": "UNKNOWN"}], None),
                 "missing shards": (lambda: summary.update(shardCount=3), [{"shard": "1/3"}], "2/3"),
+                "a shard above the declared count": (lambda: events[1]["id"]["testResult"].update(shard=2), [{"shard": "2/1"}], "1/1"),
+                "a run above the declared count": (lambda: events[1]["id"]["testResult"].update(run=2), [{"run": "2/1"}], "1/1"),
+                "no shard number": (lambda: events[1]["id"]["testResult"].pop("shard"), [{"run": "1/1", "shard": "UNKNOWN/1"}], "1/1"),
                 "no result": (lambda: events.pop(1), [], "1/1"),
                 "a result and no summary": (lambda: events.pop(2), [{"run": "1/UNKNOWN", "shard": "1/UNKNOWN", "strategy": "local"}], "UNKNOWN"),
+                "a nonzero exit code": (
+                    lambda: (events[3]["finished"]["exitCode"].update(code=8), (self.output / "bazel-exit-code").write_text("8\n")),
+                    [{"status": "PASSED", "strategy": "local"}], None,
+                ),
                 "an interrupted client": (lambda: (self.output / "bazel-exit-code").write_text("-15\n"), [], "UNKNOWN"),
             }
 

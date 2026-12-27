@@ -1128,9 +1128,11 @@ Where Bazel itself exited with a nonzero code, such as 8 for an orderly interrup
 `request=` says whether the collector accepted the whole request; a refused request certifies no case count.
 `UNKNOWN` stands for a value that is absent or outside the known set, and proves nothing: an accepted result can have `strategy=UNKNOWN`, which does not show that its test was confined.
 `strategy=linux-sandbox` alone does not show that a test had no network.
-That takes three facts more: neither cache flag is `yes` or `UNKNOWN`, the tested commit's `.bazelrc` sets `--nosandbox_default_allow_network`, and the target has no `requires-network` tag.
-A `block-network` tag overrides both that default and a `requires-network` tag, but it closes nothing unless the line also has `strategy=linux-sandbox` and `no` for both cache flags.
-A request without labels has the one line `missing NONE results=UNKNOWN`.
+At least four facts more are needed: neither cache flag is `yes` or `UNKNOWN`, the target has no `requires-network` tag, the options that Bazel used set `--nosandbox_default_allow_network`, and they do not set `--java_debug`.
+Read those options in the tested commit's `.bazelrc` and in what the job's setup writes to `~/.bazelrc`, which Bazel reads after it.
+`--java_debug`, or the `--test_arg=--wrapper_script_flag=--debug` that it stands for, gives every sandboxed test the network, also one tagged `block-network`.
+Otherwise a `block-network` tag overrides both that default and a `requires-network` tag, but it closes nothing unless the line also has `strategy=linux-sandbox` and `no` for both cache flags.
+A test without a network can still connect to a socket file of the host, so the sandbox must block those too, as `.github/actions/setup-bazel/sandbox.bazelrc` does.
 The `trust` job uploads `test-target-trust-<run-id>-<attempt>`, with the raw request in `inputs.json`, also when it refuses the request; its log says why.
 Once the job has decided, `cache.json` there holds the tested commit and whether the run uses the shared cache.
 Every requested label needs a passing summary, every declared run and shard needs its result, and every attempt needs its XML and log.
