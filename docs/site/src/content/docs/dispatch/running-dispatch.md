@@ -1495,12 +1495,15 @@ logs no accepted PR-checks completion and runs no catch-up, so checks 3 and 4 do
 again, from lowering an attempt or clearing a completion that this release stored. Do not run the
 manual down script of `20261225134027_delivery_check_history` to roll back an image: it removes both
 the trigger and the history import's progress (`delivery_check_history`). If the down script has
-already run, re-apply the migrations (`envoy-dispatch migrate`, see [Migrations](#migrations)),
-which restores the trigger, and request an ordinary catch-up for each repository whose history
-progress was lost ([PR-checks catch-up](#pr-checks-catch-up)). One limit stays: rows written before
-the trigger existed by writers without the order, the releases before among them, can still hold a
-regressed fact of the same attempt. A reread (`reread_proved`) reads each run of its window again
-and repairs them.
+already run, run `20261225134027_delivery_check_history.up.sql` by hand to re-apply the trigger:
+the down script leaves the migration's row in `schema_migrations`, so `envoy-dispatch migrate` does
+not apply it again. That up script enrolls each configured repository with an empty range, so
+request an ordinary catch-up for each repository whose history progress was lost
+([PR-checks catch-up](#pr-checks-catch-up)), and queue a fixed range where its history must be
+imported again ([History import](#pr-checks-runs-from-deliveries)). One limit stays: rows written
+before the trigger existed by writers without the order, the releases before among them, can still
+hold a regressed fact of the same attempt. A reread (`reread_proved`) reads each run of its window
+again and repairs them.
 
 ### PR-checks relay check
 
@@ -1582,13 +1585,16 @@ before `-after-drain` match nothing. It also prints `MISS` for each relayed CI-l
 whole window that no exported Dispatch row covers (`Dispatch holds no completed PR-checks row for
 this CI-lane attempt`): a completion that a listener of the release before acknowledged and never
 relayed has neither a row nor a line, and this is the comparison that sees it before
-`-after-drain`. Repeated lines of one attempt match it once. It prints `UNKNOWN`, never a pass, when the CI lane holds no
+`-after-drain`. Repeated lines of one attempt match it once. It prints `UNKNOWN`, never a pass,
+when the CI lane holds no
 completed run of the workflow in the window or the rule keeps none of them, when the listing keeps
-none, when no relayed CI-lane completion falls after `-after-drain`, when a run's raw copy is missing (a row of `events.ci_runs`, in the window or listed in it,
+none, when no relayed CI-lane completion falls after `-after-drain`, when a run's raw copy is
+missing (a row of `events.ci_runs`, in the window or listed in it,
 whose delivery has no copy in `events.bus`, or a completed delivery of a stored or listed run too
 large to store whole), when the listing is incomplete (a failed request, more than `-max-pages`
 pages, more than 1,000 runs, or a count that changed while it paged), or when the logs do not
-cover the window from `-after-drain` on: their first line is after `-after-drain`, their last before its end plus 30
+cover the window from `-after-drain` on: their first line is after `-after-drain`, their last
+before its end plus 30
 minutes (`-log-slack`), or they are silent for over 15 minutes (`-max-log-gap`) while each
 reconcile pass logs every five minutes. A pod whose log is missing while others log can only add
 misses, never hide one. A Dispatch crash between the commit of the run write and the line leaves no
@@ -1786,9 +1792,10 @@ names no attempt of, a later attempt Dispatch already holds, a failed, partial o
 listing, a `404` or an unproved empty listing before the gap's fifth try, a jobs write that proves
 nothing, an App that is not installed, and any other failure. A rate limit ends the pass's reads,
 and so does the request budget below. After its reads, each pass counts the request's gaps by
-outcome into `open`, `closed` and `unavailable`. A request is finished once it is enumerated or
-`unknown` with no gap open: no pass reads it again. It owes nothing only once it is enumerated, not
-`unknown`, with `open` and `unavailable` both 0.
+outcome into `open`, `closed` and `unavailable`. A request is finished, and no pass reads it again,
+once it is enumerated with `open` 0, or once it is `unknown`: at once where it ended `unknown`
+before listing its whole window, and once `open` is 0 where it listed it. It owes nothing only once
+it is enumerated, not `unknown`, with `open` and `unavailable` both 0.
 
 **Stream loss queues a catch-up.** When the delivery intake finds that its durable lost messages
 before delivering them (a purge, an expiry or a loss), it inserts an ordinary catch-up request for

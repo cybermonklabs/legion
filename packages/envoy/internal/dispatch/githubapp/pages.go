@@ -389,8 +389,8 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 		if err != nil {
 			return nil, false, fmt.Errorf("decode %s (page %d): %w", what, page, ShownErr(err))
 		}
-		if whole && total >= 0 && page > 1 && pageTotal >= 0 && pageTotal != total {
-			return nil, false, fmt.Errorf("list %s (page %d): GitHub counts %d items, and previously counted %d", what, page, pageTotal, total)
+		if whole && page > 1 && pageTotal != total && (!boundedListing || total >= 0 && pageTotal >= 0) {
+			return nil, false, fmt.Errorf("list %s (page %d): GitHub counts %d items, and counted %d on page 1", what, page, pageTotal, total)
 		}
 		if page == 1 || boundedListing && total < 0 {
 			total = pageTotal
