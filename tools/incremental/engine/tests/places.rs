@@ -349,6 +349,94 @@ fn the_root_is_a_place_like_the_others() {
     assert!(ran_for(&in_a_second_checkout(&same, &whole), &place("")));
 }
 
+/// Two checkouts `a` and `b` of a project, each reached by a link `la` or `lb`. In each the unit reads a file whose path it
+/// has by the link of its own checkout, as from a file that names it, and it writes what it read. In `b` it reads `lb/…`.
+#[test]
+fn a_whole_path_by_a_link_names_the_place_where_the_link_leads() {
+    for (what, by_link, path) in [
+        ("a file by the link", true, "in"),
+        ("a file by the link that is not there", true, "no/such"),
+        ("control: a file by the real path", false, "in"),
+    ] {
+        let scratch = Scratch::new();
+        let mut end = None;
+        for checkout in ["a", "b"] {
+            scratch.write(&format!("{checkout}/in"), checkout);
+            let real = scratch.path(checkout).canonicalize().unwrap();
+            let link = scratch.path(&format!("l{checkout}"));
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let seen = if by_link { link } else { real.clone() }.join(path);
+            let run = |name: &str| {
+                let question = file(&seen.display().to_string());
+                let (text, asked) = match fs::read_to_string(&seen) {
+                    Ok(text) => (text, Asked::Alone(question)),
+                    Err(_) => (format!("no {}", seen.display()), Asked::Got(question, Answer::Absent)),
+                };
+                fs::write(real.join("made"), text).unwrap();
+                with_path(done(name, vec![asked]), "text", "made")
+            };
+            let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+            let world = World::new(real.clone());
+            let mut engine = Engine::new(world, scratch.store(), Some(&mut plugin), Maker::default()).unwrap();
+            end = drive(&mut engine, &[], 1).unwrap().remove("u");
+        }
+        let end = end.unwrap();
+        assert!(ran_for(&end, &place("")), "{what}: {end:?}");
+    }
+}
+
+/// The engine runs in a checkout that it reached by a link, and `PWD` is the path by the link. The plug-in is not watched and
+/// gets the whole environment; its unit says that it is complete and gives `$PWD` as its text.
+#[test]
+fn a_plug_in_gets_the_real_path_of_the_project_as_its_working_directory() {
+    let scratch = Scratch::new();
+    let run = |checkout: &str, unit: &str, options: &[&str]| {
+        let real = scratch.path(checkout).canonicalize().unwrap();
+        let link = scratch.path(&format!("l{checkout}"));
+        if !link.exists() {
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+        }
+        let done = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
+            .args(["run", "--root", "."])
+            .arg("--store")
+            .arg(scratch.store_dir())
+            .args(options)
+            .args(["--", env!("CARGO_BIN_EXE_marked-plugin"), &format!("{unit}=variable:PWD")])
+            .current_dir(&link)
+            .env("PWD", &link)
+            .output()
+            .unwrap();
+        let said = String::from_utf8(done.stdout).unwrap();
+        assert!(done.status.success(), "{said} {}", String::from_utf8_lossy(&done.stderr));
+        let shown = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
+            .args(["show", unit, "--store"])
+            .arg(scratch.store_dir())
+            .output()
+            .unwrap();
+        let shown = String::from_utf8(shown.stdout).unwrap();
+        (said.split_whitespace().next().unwrap_or_default().to_owned(), shown, real, link)
+    };
+    for checkout in ["a", "b"] {
+        scratch.write(&format!("{checkout}/in"), "the same");
+    }
+    let (said, shown, real, link) = run("a", "claims", &[]);
+    assert_eq!(said, "ran");
+    let (said, ..) = run("b", "claims", &[]);
+    assert_eq!(said, "ran", "the unit knows where the project is: {shown}");
+    let path = |path: &Path| format!("{:?}", path.display().to_string());
+    assert!(shown.contains(&path(&real)) && !shown.contains(&path(&link)), "{shown}");
+    let (said, ..) = run("a", "claims", &[]);
+    assert_ne!(said, "ran", "its record of the first checkout holds there");
+    // Where `PWD` is a fact of every unit that the engine sees, its answer is the plug-in's.
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        let watched = ["--watch", "--give", "PWD"];
+        let (said, ..) = run("a", "seen", &watched);
+        assert_eq!(said, "ran");
+        let (said, shown, ..) = run("a", "seen", &watched);
+        assert_eq!(said, "kept", "{shown}");
+    }
+}
+
 /// What the kit finds where the outputs of a unit moved: how many units were kept, and which would give something else.
 fn kit_finds(text: &dyn Fn(&str) -> String) -> (usize, Vec<Rerun>) {
     let project = Project::new();

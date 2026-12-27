@@ -585,8 +585,7 @@ impl Today {
                         return Err(wrong(from, question, "that it depends on who asks, and it was asked for one"));
                     }
                     let mut places = search.found();
-                    let named = rests_on.iter().flat_map(|rest| from.world.places().named_by(rest));
-                    places.extend(named.map(str::to_owned));
+                    places.extend(from.world.places().named_by(&rests_on));
                     let number = |one| from.store.facts.questions.number(one);
                     let rests_on = rests_on.into_iter().chain(places.into_iter().map(Question::Place));
                     let rests_on: Vec<QuestionNo> = rests_on.map(number).collect();

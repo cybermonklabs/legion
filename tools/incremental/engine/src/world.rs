@@ -305,7 +305,7 @@ impl World {
             },
             Question::Tree(path) => content(&self.place(path), &mut |object| object.digest()),
             Question::Variable(name) => return Some(self.variable(name)),
-            Question::Variables(()) => return Some(variables(&environment(self.given.as_deref()))),
+            Question::Variables(()) => return Some(variables(&environment(self.given.as_deref(), self.root()))),
             Question::Arguments(()) => return Some(arguments(&self.command)),
             Question::Host(name) => {
                 let now = host(name);
@@ -441,12 +441,16 @@ impl World {
         Ok(content)
     }
 
-    /// A variable as the plug-in has it.
+    /// A variable as the plug-in has it: `PWD` names the root by its real path ([`environment`]).
     fn variable(&self, name: &str) -> Answer {
         let is_given = self.given.as_ref().is_none_or(|given| name == "PATH" || given.iter().any(|one| one == name));
+        let real = || self.root().canonicalize().unwrap_or_else(|_| self.root().to_owned()).into_os_string();
         match std::env::var_os(name).filter(|_| is_given) {
             None => Answer::Absent,
-            Some(value) => value.into_string().map_or(Answer::Unknown, Answer::Found),
+            Some(value) => {
+                let value = if name == "PWD" { real() } else { value };
+                value.into_string().map_or(Answer::Unknown, Answer::Found)
+            }
         }
     }
 

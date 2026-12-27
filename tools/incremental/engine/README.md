@@ -199,13 +199,16 @@ The places are the root of the project and those that you name in `places`.
 This is right only for what does not know where it is.
 So the engine adds the question `{"place": "lib"}`, or `{"place": ""}` for the root, to the record of each unit that shows that it knows:
 
-- one of its questions names a path in the place, or for the root an absolute path in it;
+- one of its questions names a path in the place, or for the root an absolute path in it, also by a symbolic link that leads there;
 - one of its outputs holds the path in its bytes.
 
 Such a unit runs again when the place is another directory.
 A file that you name in `parts` does not count: you say there which questions stand for it.
 An answer that the engine keeps rests on a place in the same way: where its text, each text in its value or its file holds the location, or where a question that it rests on names a path in the place.
 It is asked again when the place is another directory.
+
+The engine knows a place by its real path, with no link in it.
+So your program starts in the root by that path, and `PWD` names it, if your program gets `PWD`, also where the engine was started by a link.
 
 The engine cannot see a path that an output holds in another form, such as compressed.
 `incremental-engine check --elsewhere ../copy --store new-store -- my-plugin` finds that.

@@ -1475,8 +1475,7 @@ impl<'a> Engine<'a> {
 
     /// The places whose location these notes name.
     fn named_by(&self, notes: &[NoteNo]) -> BTreeSet<String> {
-        let named = |note: &NoteNo| self.world.places().named_by(self.store.facts.question(*note));
-        notes.iter().flat_map(named).map(str::to_owned).collect()
+        self.world.places().named_by(notes.iter().map(|note| self.store.facts.question(*note)))
     }
 
     /// These as notes, each once and without the files that were used only in part, and those among them that the engine
