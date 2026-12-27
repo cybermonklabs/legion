@@ -329,14 +329,16 @@ A value past the record's bounds is cut or left out (`native.FitPresence`), so a
 The put does not end with the caller, and has 400 ms, or less where the registration has used its time ("Write route answers", below).
 
 A put that fails refuses no registration, and the next registration tries again.
-While puts fail, the listener logs a WARN at most once a minute, which names `KV_envoy_presence` and the last error, and one INFO line at the first put that lands after a warning.
+The listener logs a WARN for a put that fails, which names `KV_envoy_presence` and the error, and one INFO line at the first put that lands after such a warning.
+The warnings of failed puts and of failed deletes (below) share one limit of one line a minute.
 A missing bucket fails a put at once; a NATS user with no right to write the bucket makes each registration wait out its 400 ms, and the bus client logs that refusal once for each connection.
 `envoy_listener_presence_writes_total` counts each outcome.
 An id that fits no key is counted as `unkeyable`, with nothing sent and no warning.
 
 `DELETE /v1/sessions/{session_id}` deletes the record of the process that stopped, where the registration went or stayed as another process's: the process the request names, or, where it names none, the one the deleted registration named.
 The delete leaves the records of the session's other processes, and one written after the registration was deleted.
-It has a second of its own, and one that fails is logged at WARN: the record then reads as live until it ages.
+It has 400 ms of its own, and one that fails is logged at WARN under the limit above: the record then reads as live until it ages.
+A missing bucket holds no record to delete, so a stop logs nothing for it.
 
 ### The holder epoch
 
@@ -1282,19 +1284,18 @@ writes again, and a delete or a claim is conditional on the revision it read
 and `Delete` say why each is safe). Three writes are outside that budget. A registration's
 known-session record write has a bound of its own of one second, so it ends within 4.5 s
 (`knownRecordWriteTimeout`, `answerRegistration`). The put of its presence record comes last, with
-400 ms of its own that end 4.75 s after the registration began at the latest
-(`presenceWriteTimeout`, `presenceWriteAfterBudget`), so a registration answers within 4.75 s. The
-delete of a stopped process's presence record has a second of its own, on a context neither the
-budget nor the caller's going ends (`presenceStopTimeout`), so a stop answers within 4.5 s. Two gaps
-can add to each: each read of the connection's state made once a bound has ended can add up to 100
-ms (`ConnLockWait`), and a send or subscribe that meets a handshake begun just after its read waits
-for that attempt. A first attempt of the known-session record write that no answer settled, one that
-ran out of its second or lost its connection, is sent again within what is left of the budget and
-that second after it, after 100 ms, then twice the pause before, up to 400 ms, and each retry's
-write ends 250 ms before that window does, so the read of the bucket's leader after it has time of
-its own. A retry is the same compare-and-swap at the admission's revision, so a record written since
-is never written over; one that finds the record its own lost-answer attempt wrote answers 200 with
-the record's WARN.
+400 ms of its own that end 4.75 s after the registration began at the latest (`presenceCallTimeout`,
+`presenceWriteAfterBudget`), so a registration answers within 4.75 s. The delete of a stopped
+process's presence record has the same 400 ms of its own, on a context neither the budget nor the
+caller's going ends, so a stop answers within 3.9 s. Two gaps can add to each: each read of the
+connection's state made once a bound has ended can add up to 100 ms (`ConnLockWait`), and a send or
+subscribe that meets a handshake begun just after its read waits for that attempt. A first attempt
+of the known-session record write that no answer settled, one that ran out of its second or lost its
+connection, is sent again within what is left of the budget and that second after it, after 100 ms,
+then twice the pause before, up to 400 ms, and each retry's write ends 250 ms before that window
+does, so the read of the bucket's leader after it has time of its own. A retry is the same
+compare-and-swap at the admission's revision, so a record written since is never written over; one
+that finds the record its own lost-answer attempt wrote answers 200 with the record's WARN.
 A session holds a role exactly when the role's claim in `envoy_roles` names it, so a claim's
 rollback and its old holder's topic cleanup are best-effort tidying of interest topics within the
 same budget: a claim that landed answers 200 whatever the cleanup did, and a topic left behind

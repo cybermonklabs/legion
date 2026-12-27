@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"sync"
@@ -28,9 +29,8 @@ const (
 )
 
 const (
-	presenceWriteTimeout     = 400 * time.Millisecond
+	presenceCallTimeout      = 400 * time.Millisecond
 	presenceWriteAfterBudget = 1250 * time.Millisecond
-	presenceStopTimeout      = 1 * time.Second
 	presenceWarningInterval  = time.Minute
 )
 
@@ -46,9 +46,9 @@ type presenceWriter struct {
 	logger *logging.Logger
 	writes *metrics.FixedCounter
 
-	mu       sync.Mutex
-	warnedAt time.Time
-	warned   bool
+	mu        sync.Mutex
+	warnedAt  time.Time
+	putWarned bool
 }
 
 func presentEntry(body listenerwire.SubscribeRequest, machineID string) session.SessionEntry {
@@ -61,7 +61,7 @@ func (p *presenceWriter) registered(ctx context.Context, entry session.SessionEn
 	if p == nil {
 		return
 	}
-	deadline := p.clock.Now().Add(requestBoundAtLeast(presenceWriteTimeout))
+	deadline := p.clock.Now().Add(requestBoundAtLeast(presenceCallTimeout))
 	if last := budgetEnds.Add(requestBoundAtLeast(presenceWriteAfterBudget)); last.Before(deadline) {
 		deadline = last
 	}
@@ -79,7 +79,10 @@ func (p *presenceWriter) write(ctx context.Context, entry session.SessionEntry, 
 	bounded, cancel := p.clock.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer cancel()
 	shown, _ := clock.WithShownDeadline(bounded)
-	_, err := presence.Write(shown, p.client.Connection(), entry.SessionID, presenceRecord(entry, clientInstanceID))
+	record := presenceRecord(entry, clientInstanceID)
+	_, _, err := bus.BoundedOnConnection(shown, p.client, func() (uint64, error) {
+		return presence.Write(shown, p.client.Connection(), record.SessionID, record)
+	})
 	if err != nil {
 		p.noteFailed(entry.SessionID, err)
 		return err
@@ -108,27 +111,32 @@ func presenceRecord(entry session.SessionEntry, clientInstanceID string) native.
 
 func (p *presenceWriter) noteFailed(sessionID string, err error) {
 	p.writes.Inc(presenceFailed)
-	now := p.clock.Now()
-	p.mu.Lock()
-	warn := p.warnedAt.IsZero() || now.Sub(p.warnedAt) >= presenceWarningInterval
-	if warn {
-		p.warnedAt, p.warned = now, true
-	}
-	p.mu.Unlock()
-	if !warn {
+	if !p.mayWarn(true) {
 		return
 	}
-	p.logger.Warn("listener could not write a session's presence record, and the registration stands without it: the bucket is missing or this listener's NATS user may not write it, which can read as a timeout",
+	p.logger.Warn("listener could not write a session's presence record; if this lasts, check that the bucket exists and that this user may write it",
 		slog.String("bucket", "KV_"+native.PresenceBucket),
 		slog.String("session_id", sessionID),
 		slog.String("error", err.Error()))
 }
 
+func (p *presenceWriter) mayWarn(ofPut bool) bool {
+	now := p.clock.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.warnedAt.IsZero() && now.Sub(p.warnedAt) < presenceWarningInterval {
+		return false
+	}
+	p.warnedAt = now
+	p.putWarned = p.putWarned || ofPut
+	return true
+}
+
 func (p *presenceWriter) noteWritten() {
 	p.writes.Inc(presenceWritten)
 	p.mu.Lock()
-	ended := p.warned
-	p.warned = false
+	ended := p.putWarned
+	p.putWarned = false
 	p.mu.Unlock()
 	if ended {
 		p.logger.Info("listener writes presence records again", slog.String("bucket", "KV_"+native.PresenceBucket))
@@ -142,9 +150,12 @@ func (p *presenceWriter) stopped(ctx context.Context, sessionID, clientInstanceI
 	if _, err := native.PresenceKey(sessionID, clientInstanceID); err != nil {
 		return
 	}
-	bounded, cancel := clock.WithShownTimeout(p.clock, context.WithoutCancel(ctx), requestBoundAtLeast(presenceStopTimeout))
+	bounded, cancel := clock.WithShownTimeout(p.clock, context.WithoutCancel(ctx), requestBoundAtLeast(presenceCallTimeout))
 	defer cancel()
-	if err := p.deleteRecord(bounded, sessionID, clientInstanceID, endedAt); err != nil {
+	_, _, err := bus.BoundedOnConnection(bounded, p.client, func() (struct{}, error) {
+		return struct{}{}, p.deleteRecord(bounded, sessionID, clientInstanceID, endedAt)
+	})
+	if err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) && p.mayWarn(false) {
 		p.logger.Warn("listener could not delete a stopped process's presence record; the process reads as live until the record ages",
 			slog.String("session_id", sessionID), slog.String("client_instance_id", clientInstanceID), slog.String("error", err.Error()))
 	}

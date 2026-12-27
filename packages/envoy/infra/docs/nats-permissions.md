@@ -389,6 +389,12 @@ decide whether a role's holder is alive, and a host's sessions share its user, s
 of them could make a dead holder read as alive, or a live one as gone. A listener under either set
 has no record to write: it refuses every registration `no_grant`.
 
+Give the listeners' users these rows before their listeners write the records: first the hub and the
+broker, then the listeners. A static user holds the rows once its hub reloads, and a user of the
+auth callout from its next sign-in on, so a listener that was connected before gets them only when
+it connects again. Until then each registration and each stop of a listener waits out its 400 ms, and
+the NATS server logs one line for each publish it refuses, which is one for each heartbeat.
+
 ### Session grant
 
 `SessionPermissions()` is what any agent session needs, with `*` for the session id. It publishes

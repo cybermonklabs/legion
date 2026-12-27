@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/presence"
 )
 
 const (
@@ -40,7 +39,7 @@ const (
 
 	presenceSubjects = "$KV." + native.PresenceBucket + "."
 
-	presenceUnwrittenLine = "listener could not write a session's presence record, and the registration stands without it: the bucket is missing or this listener's NATS user may not write it, which can read as a timeout"
+	presenceUnwrittenLine = "listener could not write a session's presence record; if this lasts, check that the bucket exists and that this user may write it"
 	presenceWritesLine    = "listener writes presence records again"
 	presenceUnstoppedLine = "listener could not delete a stopped process's presence record; the process reads as live until the record ages"
 )
@@ -91,6 +90,19 @@ func (r *presenceRecords) read(t *testing.T, sessionID, instance string) (native
 		t.Fatalf("decode the presence record %s: %v: %s", key, err, entry.Value())
 	}
 	return record, true
+}
+
+func (r *presenceRecords) storedAt(t *testing.T, sessionID, instance string) time.Time {
+	t.Helper()
+	key, err := native.PresenceKey(sessionID, instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := r.kv.Get(key)
+	if err != nil {
+		t.Fatalf("read the presence record %s: %v", key, err)
+	}
+	return entry.Created()
 }
 
 func (r *presenceRecords) requireHeld(t *testing.T, sessionID, when string, want map[string]bool) {
@@ -230,6 +242,7 @@ func TestARegistrationWritesOnePresenceRecord(t *testing.T) {
 		{"(7) an edge session renewed through an outage", presenceRowOutage},
 		{"(8) each grant of a listener", presenceRowGrants},
 		{"(9) a record with keys the codec does not know", presenceRowUnknownKeys},
+		{"(10) NATS reconnects and the handshake hangs", presenceRowHeldHandshake},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -246,12 +259,18 @@ func presenceRowRegistrations(t *testing.T) {
 	s := newCauseSession(t, "presence", "notifications.team.presence")
 	s.body = s.body.with("client_instance_id", " "+olderInstance+" ").with("title", "a present session")
 	var want []string
+	var last time.Time
 	register := func(what string, path causeWant) {
 		t.Helper()
 		p.register(t, s, what, path)
 		if record, held := p.read(t, s.id, olderInstance); !held || record.MachineID != "test-machine" || record.Title != "a present session" || record.Dir != "/work/causes" {
 			t.Errorf("at the 200 of %s the record of its process is %+v (held %t), want its machine, title and directory", what, record, held)
 		}
+		at := p.storedAt(t, s.id, olderInstance)
+		if !at.After(last) {
+			t.Errorf("at the 200 of %s the record was stored at %s, want later than the one before, %s", what, at, last)
+		}
+		last = at
 		want = append(want, s.id+" "+olderInstance)
 		if got := p.puts(t); !slices.Equal(got, want) {
 			t.Errorf("after %s the recorder holds the records of %q, want %d: %q", what, got, len(want), want)
@@ -571,21 +590,31 @@ func presenceRowGrants(t *testing.T) {
 				t.Errorf("a create of the bucket's stream drew %v, want the server's refusal", err)
 			}
 
-			writer := &presenceWriter{client: client, clock: clock.Real(), logger: logging.NewWithWriter("test", logs), writes: writes}
+			limits := clocktest.New(time.Now())
+			writer := &presenceWriter{client: client, clock: limits, logger: logging.NewWithWriter("test", logs), writes: writes}
 			sessionID := "ses_presence_" + user.name
-			deadline, bounded := testnats.Context(t).Deadline()
-			if !user.writes || !bounded {
-				deadline = time.Now().Add(presenceWriteTimeout)
+			put, err := native.PresenceKeySubject(sessionID, olderInstance)
+			if err != nil {
+				t.Fatal(err)
 			}
-			err = writer.write(t.Context(), session.SessionEntry{SessionID: sessionID, MachineID: machine}, olderInstance, deadline)
+			refused := func() bool {
+				err := client.Connection().LastError()
+				return errors.Is(err, natsgo.ErrPermissionViolation) && strings.Contains(err.Error(), put)
+			}
+			answered := make(chan error, 1)
+			go func() {
+				answered <- writer.write(t.Context(), session.SessionEntry{SessionID: sessionID, MachineID: machine}, olderInstance, limits.Now().Add(400*time.Millisecond))
+			}()
+			testwait.Eventually(t, "the write to end or the server to refuse it", func() bool { return len(answered) == 1 || refused() })
 			if !user.writes {
-				var refused *presence.Refused
-				if !errors.As(err, &refused) || !errors.Is(err, natsgo.ErrPermissionViolation) {
-					t.Errorf("the write answered %v, want the server's refusal", err)
+				limits.Advance(400 * time.Millisecond)
+				if err := testwait.Receive(t, "the refused write to end at its limit", answered); err == nil || !refused() {
+					t.Errorf("the write answered %v, and the connection's last error is %v; want the server's refusal of the put", err, client.Connection().LastError())
 				}
 				records.requireHeld(t, sessionID, "after a refused write", map[string]bool{olderInstance: false})
 				return
 			}
+			err = testwait.Receive(t, "the write to end", answered)
 			if err != nil {
 				t.Fatalf("write the record: %v", err)
 			}
@@ -632,6 +661,62 @@ func presenceRowUnknownKeys(t *testing.T) {
 	}
 }
 
+func presenceRowHeldHandshake(t *testing.T) {
+	const sessionID = "ses_presence_reconnect"
+	hub := startPresenceHub(t, grantOf(natsgrant.Listener("test-machine")))
+	hold := testnats.StartHandshakeHold(t, hub.URL())
+	client := relayRigClient(t, hold.URL(), hub.asListener(), bus.WithPromptReconnect())
+	t.Cleanup(hold.Restore)
+	t.Cleanup(hold.Release)
+	rig := hub.rig(t, client, []bus.ConnectOption{hub.asListener()})
+	records := presenceWithoutBucket(rig, hub.js)
+	records.makeBucket(t)
+	rig.post(t, "/v1/interests/subscribe", instanceRegistration(t, sessionID, "epoch-1", olderInstance))
+	records.requireHeld(t, sessionID, "before the reconnect", map[string]bool{olderInstance: true})
+
+	conn := client.Connection()
+	limits := clocktest.New(time.Now())
+	reached, held := make(chan struct{}), make(chan struct{})
+	hang := func() {
+		reached <- struct{}{}
+		<-held
+	}
+	rig.deps.presence.clock = presenceHookClock{Clock: limits, beforePut: hang, beforeStop: hang}
+	requireAnsweredAtItsLimit := func(what string, request *http.Request) {
+		t.Helper()
+		answered := routeAnswer(t, rig.mux.ServeHTTP, request)
+		testwait.Receive(t, what+" to reach its presence call", reached)
+		hold.HoldReconnect(t, conn)
+		held <- struct{}{}
+		ends := limits.Now().Add(400 * time.Millisecond)
+		limits.AwaitArmedAt(t, "the limit of the presence call of "+what, ends)
+		for _, err := range hold.AnswersWithinAttempt(t, conn, what, func() error {
+			limits.Set(ends)
+			if recorder := <-answered; recorder.Code != http.StatusOK {
+				return fmt.Errorf("status %d, body %s; want 200", recorder.Code, recorder.Body.String())
+			}
+			return nil
+		}) {
+			if err != nil {
+				t.Errorf("%s: %v", what, err)
+			}
+		}
+		hold.Release()
+		testwait.Eventually(t, "the listener's connection to come back", conn.IsConnected)
+		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireAnsweredAtItsLimit("the registration", postJSON("/v1/interests/subscribe", instanceRegistration(t, sessionID, "epoch-1", newerInstance)))
+	records.requireHeld(t, sessionID, "once the connection came back", map[string]bool{olderInstance: true, newerInstance: false})
+	requireAnsweredAtItsLimit("the stop", httptest.NewRequest(http.MethodDelete, "/v1/sessions/"+sessionID+"?client_instance_id="+olderInstance, nil))
+	records.requireHeld(t, sessionID, "once the connection came back again", map[string]bool{olderInstance: true})
+	logs := rig.harness.logs.String()
+	if put, stop := len(linesIn(logs, presenceUnwrittenLine, nil)), len(linesIn(logs, presenceUnstoppedLine, nil)); put != 1 || stop != 0 {
+		t.Errorf("a failed put and then a failed stop within a minute logged %d and %d warnings, want 1 and 0", put, stop)
+	}
+}
+
 func TestTheListenerProgramWritesAndDeletesPresence(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -641,7 +726,7 @@ func TestTheListenerProgramWritesAndDeletesPresence(t *testing.T) {
 	}
 	records := &presenceRecords{js: js}
 	records.makeBucket(t)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), url, "presence-program")
+	listener := startListenerProcess(t, heldRequestWaitListenerBinary(t), url, "presence-program")
 	listener.WaitForOutput(t, readyLine)
 	_, scrape := callListener(t, listener.port, http.MethodGet, "/metrics", "")
 	for _, outcome := range []string{presenceWritten, presenceFailed, presenceUnkeyable} {
@@ -722,16 +807,64 @@ func TestAStopThatNamesNoProcessDeletesTheOneItsDeletedEntryNames(t *testing.T) 
 
 func TestAFailedPresenceDeleteChangesNoStopsAnswer(t *testing.T) {
 	t.Parallel()
-	rig := newSessionConsumerRig(t)
-	presenceWithoutBucket(rig, rig.harness.client.JS())
-	const sessionID = "ses_presence_unstopped"
-	rig.post(t, "/v1/interests/subscribe", instanceRegistration(t, sessionID, "epoch-1", olderInstance))
-	if answer := stopAnswer(t, stopSession(t, rig.mux, sessionID, "client_instance_id="+olderInstance)); answer.Deleted == nil || !*answer.Deleted {
-		t.Errorf("the stop whose presence delete failed answered %+v, want deleted true", answer)
+	requireStopped := func(t *testing.T, answer *httptest.ResponseRecorder) {
+		t.Helper()
+		if deleted := stopAnswer(t, answer).Deleted; answer.Code != http.StatusOK || deleted == nil || !*deleted {
+			t.Errorf("the stop whose presence delete failed answered %d, deleted %v, want 200 and true", answer.Code, deleted)
+		}
 	}
-	if lines := linesIn(rig.harness.logs.String(), presenceUnstoppedLine, map[string]any{"level": "WARN", "session_id": sessionID, "client_instance_id": olderInstance}); len(lines) != 1 {
-		t.Errorf("the failed delete logged %d warnings, want one:\n%s", len(lines), rig.harness.logs.String())
+	unstopped := func(rig *sessionConsumerRig) int {
+		return len(linesIn(rig.harness.logs.String(), presenceUnstoppedLine, map[string]any{"level": "WARN", "client_instance_id": olderInstance}))
 	}
+	t.Run("no bucket", func(t *testing.T) {
+		t.Parallel()
+		const sessionID = "ses_presence_no_bucket"
+		rig := newSessionConsumerRig(t)
+		presenceWithoutBucket(rig, rig.harness.client.JS())
+		rig.post(t, "/v1/interests/subscribe", instanceRegistration(t, sessionID, "epoch-1", olderInstance))
+		rig.deps.presence.warnedAt = time.Time{}
+		requireStopped(t, stopSession(t, rig.mux, sessionID, "client_instance_id="+olderInstance))
+		if got := unstopped(rig); got != 0 {
+			t.Errorf("a stop with no bucket logged %d warnings, want none: it left no record", got)
+		}
+	})
+	t.Run("no right to read", func(t *testing.T) {
+		t.Parallel()
+		grant := grantOf(natsgrant.Listener("test-machine"))
+		grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool {
+			return slices.Contains(natsgrant.KVRead(native.PresenceBucket), subject)
+		})
+		hub := startPresenceHub(t, grant)
+		rig := hub.rig(t, relayRigClient(t, hub.URL(), hub.asListener()), []bus.ConnectOption{hub.asListener()})
+		routes := clocktest.New(time.Now())
+		rig.deps.clock = routes
+		records := presenceWithoutBucket(rig, hub.js)
+		records.makeBucket(t)
+		stop := func(sessionID string) {
+			t.Helper()
+			rig.post(t, "/v1/interests/subscribe", instanceRegistration(t, sessionID, "epoch-1", olderInstance))
+			ends := routes.Now().Add(400 * time.Millisecond)
+			answered := routeAnswer(t, rig.mux.ServeHTTP, httptest.NewRequest(http.MethodDelete, "/v1/sessions/"+sessionID+"?client_instance_id="+olderInstance, nil))
+			routes.AwaitArmedAt(t, "the limit of the stop's presence calls", ends)
+			routes.Set(ends)
+			requireStopped(t, testwait.Receive(t, "the stop of "+sessionID+" to be answered", answered))
+		}
+		for _, sessionID := range []string{"ses_presence_unread_1", "ses_presence_unread_2", "ses_presence_unread_3"} {
+			stop(sessionID)
+		}
+		if got := unstopped(rig); got != 1 {
+			t.Errorf("three failed stops within a minute logged %d warnings, want one", got)
+		}
+		routes.Advance(time.Minute)
+		stop("ses_presence_unread_4")
+		if got := unstopped(rig); got != 2 {
+			t.Errorf("a failed stop a minute on brought the warnings to %d, want two", got)
+		}
+		records.requireOutcomes(t, "after four registrations", 4, 0, 0)
+		if ends := linesIn(rig.harness.logs.String(), presenceWritesLine, nil); len(ends) != 0 {
+			t.Errorf("records written after a stop's warning logged %v, want no line: no put failed", ends)
+		}
+	})
 }
 
 func TestAPresencePutThatIsNotSentIsCounted(t *testing.T) {
