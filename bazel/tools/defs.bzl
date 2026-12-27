@@ -66,6 +66,7 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
+    "bwrap": struct(path = ["@bubblewrap//:bwrap"]),
     "carry_typescript": struct(
         files = {"LEGION_MOVES_TYPESCRIPT_KEY": "@carry_typescript//:install/key"},
         data = ["@carry_typescript//:install"],
