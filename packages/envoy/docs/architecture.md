@@ -1899,7 +1899,7 @@ also names that form in `Envoy-Origin-Subject` (`native.HeaderOriginSubject`, `b
 copy, a successor's hand-over, and the kept walk's and the forward retry's forward of such a copy. A forward or
 keep of any other message carries no such header. Each store writes the header in a header map of its own
 (`bus.ForwardKeep`), so it carries the listener's one value and never one the message brought, and no route
-takes it from a caller. `bus.KeepOf` reads it back, whatever subject it names, only on the three-token agent
+takes it from a caller. `bus.KeepOf` reads it back, whatever well-formed subject with no wildcard it names, only on the three-token agent
 subject and the listener's own lanes, and takes the stored subject everywhere else.
 
 Each frame the listener stores for a holder of a send with a keep time carries both headers: the

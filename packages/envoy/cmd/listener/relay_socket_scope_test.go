@@ -147,6 +147,12 @@ func TestTheSocketRefusesAScopeSubjectItCannotTrustAndOwesItsGap(t *testing.T) {
 				{"a role subject that names no project", agent, func(h natsgo.Header) {
 					h[scopeSubjectHeader] = []string{contracts.RoleTopicPrefix + "reviewer"}
 				}, scopeSubjectRefusal},
+				{"a role subject of a project the socket holds, with an empty last token", agent, func(h natsgo.Header) {
+					h[scopeSubjectHeader] = []string{contracts.RoleTopicPrefix + relaySocketProject + "."}
+				}, scopeSubjectRefusal},
+				{"an agent subject with a space in its session", agent, func(h natsgo.Header) {
+					h[scopeSubjectHeader] = []string{contracts.AgentTopicPrefix + "bad id"}
+				}, scopeSubjectRefusal},
 				{"a form's prefix naming no session", agent, func(h natsgo.Header) { h[scopeSubjectHeader] = []string{native.NoticePrefix + relaySocketProject} }, scopeSubjectRefusal},
 				{"the frame's own Envoy-Subject", projectAgent, func(h natsgo.Header) { h[scopeSubjectHeader] = []string{projectAgent} }, scopeSubjectRefusal},
 				{"a project agent subject beside another project's agent subject, which no origin is trusted on", contracts.AgentSubject(relaySocketOtherProject, session), func(h natsgo.Header) {
