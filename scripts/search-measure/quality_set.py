@@ -203,7 +203,7 @@ name at least one aimed class with --aim
 operation failed
 production requires DISPATCH_URL and DISPATCH_TOKEN_FILE
 placement reverse control must fail
-placement reverse control requires the baseline to pass against itself
+placement reverse control found no paired ranking loss
 placement reverse control requires a counted gate
 placement reverse control requires matching baseline commits
 placement reverse control requires the frozen gate record from this run

@@ -258,13 +258,13 @@ A dry run writes `search-gate-dry-run.json` to the issue named by `--record-issu
 
 For the placement gate, add `--placement-reverse-control` to `gate`.
 After the gate record is written, the command reads it back before comparing the original baseline with its first 50 results reversed for each query.
-The baseline must pass against itself before the reversed ranking can serve as a control.
+The reversed ranking must fail on a reading with paired agent and human scores. Missing pairs alone cannot demonstrate a ranking loss.
 Results after rank 50 stay in place.
 The control uses the same judgments and gate arithmetic, makes no judge calls, and leaves ungraded items ungraded.
 An absent judgment required by the reversed ranking stops the control with `Ungraded items`.
 It writes `search-gate-placement-reverse.json` as an uncounted dry-run record with the frozen gate's version, commit and run count.
 The command refuses to run the control without the newly written gate record or as part of a standalone `--dry-run`.
-It also refuses a reversed control whose verdict passes, without altering the original gate record.
+If the control passes or cannot run, the command refuses it. A failing gate still reports `Gate verdict: fail` after the control refusal and exits with status 1.
 
 Each saved run and each baseline mode must have one answer line per query in the scored selection.
 In all-half mode, `score`, `outcome`, and `gate` (including a dry run) refuse a run with missing or extra queries before reading result items.

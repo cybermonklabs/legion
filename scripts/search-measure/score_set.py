@@ -751,15 +751,21 @@ def _gate(args):
                 print(f"{label}: {mode}")
             print_comparison(numbers, protected=blind_gate)
     scoring.print_unknown_owners()
-    if args.placement_reverse_control:
-        control_judgments = with_saved_primary_reasons(scoring_set, inputs.judging, judged)
-        control = placement_reverse_control(target, record, scoring_set, whole, control_judgments,
-                                            keep_item=scoring.keep_item, baseline_commit=baseline_commit)
-        PublicOutput(print).line(message("Placement reverse control verdict: {}", choice(control, ("pass", "fail"))))
-        if control != "fail":
-            reason = "placement reverse control must fail"
-            raise with_diagnostics(ScoreRefused(reason), Diagnostic("gate", reason))
     verdict = record["verdict"]
+    if args.placement_reverse_control:
+        try:
+            control_judgments = with_saved_primary_reasons(scoring_set, inputs.judging, judged)
+            control = placement_reverse_control(target, record, scoring_set, whole, control_judgments,
+                                                keep_item=scoring.keep_item, baseline_commit=baseline_commit)
+            PublicOutput(print).line(message("Placement reverse control verdict: {}", choice(control, ("pass", "fail"))))
+            if control != "fail":
+                reason = "placement reverse control must fail"
+                raise with_diagnostics(ScoreRefused(reason), Diagnostic("gate", reason))
+        except Exception as error:
+            if verdict != "fail":
+                raise
+            detail = format_diagnostic(error, blind=True, source="gate")
+            PublicOutput(print).line(message("Placement reverse control refused: {}", detail))
     selection = phrase("Dry run") if args.dry_run else phrase("Gate")
     PublicOutput(print).line(message("{} verdict: {}", selection, choice(verdict, ("pass", "fail"))))
     return 0 if verdict == "pass" else 1

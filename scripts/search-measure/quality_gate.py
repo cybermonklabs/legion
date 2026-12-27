@@ -504,21 +504,20 @@ def placement_reverse_control(artifacts, gate, query_set, whole, judged, *, keep
     aimed = gate["first_aimed_classes"]
     baselines = {mode: select_run_queries(query_set, pair["main"]) for mode, pair in whole.items()}
 
-    def measure(main, change):
-        return compare(query_set, {"main": main, "change": change},
-                       judged.judge_id, judged.grades, aimed, keep_item=keep_item, seed=seed)
-
-    if any(measure(main, main)["verdict"] != "pass" for main in baselines.values()):
-        reason = "placement reverse control requires the baseline to pass against itself"
-        raise with_diagnostics(ScoreRefused(reason), Diagnostic("gate", reason))
-
     pairs, modes = set(), {}
     for mode, main in baselines.items():
         reversed_run = reverse_top_50(main)
-        modes[mode] = measure(main, reversed_run)
+        runs = {"main": main, "change": reversed_run}
+        modes[mode] = compare(query_set, runs, judged.judge_id, judged.grades, aimed,
+                              keep_item=keep_item, seed=seed)
         if judged.unjudged or judged.refused:
-            runs = {"main": main, "change": reversed_run}
             pairs.update(prepare_rankings(query_set, runs, keep_item=keep_item).candidates())
+    failed = [reading for mode in modes.values() for reading in mode["readings"].values()
+              if reading["verdict"] == "fail"]
+    if failed and not any(reading["agents"]["n"] and any(part["n"] for part in reading["people"].values())
+                          for reading in failed):
+        reason = "placement reverse control found no paired ranking loss"
+        raise with_diagnostics(ScoreRefused(reason), Diagnostic("gate", reason))
     control_judgments = judged.for_reported_pairs(pairs)
     record = build_record(dry_run=True, commit=baseline_commit, named=aimed, first=aimed, count=gate["gate_runs"],
                           query_set=query_set, judged=replace(control_judgments, calls=0), seed=seed, modes=modes, steps={},

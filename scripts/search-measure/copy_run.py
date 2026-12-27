@@ -1117,19 +1117,25 @@ def _score(argv, runner, out, *, public=None, tuning_ids=()):
     stdout = (result.stdout or "").rstrip()
     lines = stdout.splitlines()
     verdict = "Dry run" if "--dry-run" in argv else "Gate"
-    if "--placement-reverse-control" in argv:
-        if lines[-2:-1] != ["Placement reverse control verdict: fail"]:
-            raise PublicRefused(phrase("score_set.py completed without a failing placement reverse control verdict"))
     failed = result.returncode == 1 and lines[-1:] == [f"{verdict} verdict: fail"]
     passed = result.returncode == 0 and lines[-1:] == [f"{verdict} verdict: pass"]
+    control = None
+    if "--placement-reverse-control" in argv:
+        if lines[-2:-1] == ["Placement reverse control verdict: fail"]:
+            control = phrase("Placement reverse control verdict: fail")
+        elif failed:
+            no_loss = phrase("Placement reverse control refused: gate: placement reverse control found no paired ranking loss")
+            control = no_loss if lines[-2:-1] == [no_loss] else phrase("Placement reverse control refused")
+        else:
+            raise PublicRefused(phrase("score_set.py completed without a failing placement reverse control verdict"))
     if argv[0] == "gate" and result.returncode == 0 and not passed:
         raise PublicRefused(phrase("score_set.py completed without its terminal verdict"))
     if public is not None:
         if passed or failed:
             for judgment in _copy_tuning_judgments(lines, tuning_ids):
                 public.line(judgment)
-            if "--placement-reverse-control" in argv:
-                public.line(phrase("Placement reverse control verdict: fail"))
+            if control is not None:
+                public.line(control)
             public.line(message("{} verdict: {}", choice(verdict, ("Dry run", "Gate")),
                                 phrase("fail") if failed else phrase("pass")))
             return result.returncode

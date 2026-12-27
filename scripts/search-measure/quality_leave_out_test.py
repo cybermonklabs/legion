@@ -1449,8 +1449,8 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertTrue(out.endswith("Gate verdict: pass\n"))
         for mode in MODES:
             self.assertEqual(control["numbers"]["modes"][mode]["verdict"], "fail")
-        self.assertEqual(compare_control.call_count, 4)
-        for call in compare_control.call_args_list[2:]:
+        self.assertEqual(compare_control.call_count, len(MODES))
+        for call in compare_control.call_args_list:
             runs = call.args[1]
             baseline = read_saved_run(self.paths["main", runs["main"].mode])
             self.assertEqual(runs["main"].header, baseline.header)
@@ -1520,7 +1520,6 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assert_rank_50_person_gate(reverse_available=True)
 
     def test_copy_preserves_a_failing_gate_when_the_reverse_control_refuses(self):
-        # The change earns a usable people's pair, but a disabled control does not.
         with patch.object(quality_gate, "reverse_top_50", side_effect=lambda run: run):
             self.assert_rank_50_person_gate(reverse_available=False)
 
@@ -1596,7 +1595,7 @@ class LeaveOutGateTest(unittest.TestCase):
         path.write_text("".join(json.dumps(common | row) + "\n" for row in rows), encoding="utf-8")
         return path
 
-    def test_placement_reverse_control_rejects_a_baseline_without_paired_people(self):
+    def test_placement_reverse_control_rejects_missing_pairs_as_the_only_failure(self):
         keys = self.placement_answers()
         source = f"/api/v1/issues/{ISSUE}/artifacts/set-v3-jsonl-gz/versions/1"
         meta, *queries = map(json.loads, gzip.decompress(self.client.routes[source]).splitlines())
@@ -1612,9 +1611,9 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertTrue(callable(original), "reverse_top_50 is unavailable")
         with patch.object(quality_gate, "reverse_top_50", side_effect=lambda run: run) as reverse:
             out, err = self.placement_gate("--judgments", str(saved), status=1)
-        self.assertIn("placement reverse control requires the baseline to pass against itself", err)
+        self.assertIn("placement reverse control found no paired ranking loss", err)
         self.assertNotIn("Placement reverse control verdict:", out)
-        self.assertEqual(reverse.call_count, 0)
+        self.assertEqual(reverse.call_count, len(MODES))
         self.assertEqual(json.loads(self.records[CHANGE, GATE_RECORD][0])["verdict"], "pass")
         self.assertNotIn((CHANGE, PLACEMENT_CONTROL_RECORD), self.records)
 
