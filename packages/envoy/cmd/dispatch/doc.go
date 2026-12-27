@@ -456,9 +456,9 @@
 // The operator passes envoy-dispatch census --store and envoy-dispatch delivery-audit run their
 // read-only transactions with set local statement_timeout = 0. With a store present, the census
 // closes its graph-store snapshot before reading the decisions census in a separate snapshot.
-// dispatch-seed runs its bulk vacuum (analyze) with statement_timeout off, on a dedicated
-// connection that closes after it. The command's context still cancels the vacuum, and pooled
-// connections keep their own timeouts.
+// dispatch-seed opens every connection with statement_timeout=0, a startup parameter on the URL
+// it gives store.Open (openSeedStore), so its bulk writes and its vacuum (analyze), on a dedicated
+// connection that closes after it, run with no bound; the command's context still cancels them.
 //
 // # Migration statement timeouts
 //
@@ -489,7 +489,10 @@
 // (indexBuildSettings in internal/pgmigrate/lock.go): a bound that ends a build before it commits
 // leaves the index INVALID, so the role's default does not end it, and the loader and the runner
 // refuse a build migration that declares a bound, naming it, before anything of it runs.
-// lock_timeout still bounds each of the build's waits.
+// pgmigrate.IndexBuildLockTimeout bounds each of a build's lock waits, except in the deferred index
+// builds of a migrate run (deferredIndexVersion in internal/dispatch/store/store.go), which wait for
+// their locks with no lock_timeout (pgmigrate.Locking.ExecNonTransactionalWaiting) while the lock
+// watch reports the holders.
 //
 // Nothing stops a build or drop at the Deployment's 600-second progress deadline: the deploy's
 // apply reports a roll whose build or drop runs past it as failed, but a drop continues until its
@@ -724,8 +727,10 @@
 // (attachMeaningVectorPartitionInTx), the text trees' partition key its own 500 ms lock_timeout
 // (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
 // (guardedDropTextTreePartition) and the write counts' triggers install its own 500 ms
-// lock_timeout (store.InstallEmbeddingsWriteCountsTriggers), and a migration's lock waits run under
-// pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
+// lock_timeout (store.InstallEmbeddingsWriteCountsTriggers). A transactional migration's lock waits
+// run under pgmigrate.LockTimeout, its first locks under pgmigrate.FirstLockTimeout; a concurrent
+// index build's or drop's under pgmigrate.IndexBuildLockTimeout, and a migrate run's deferred index
+// builds with none. The write phase's owner lock (store.QueueLockOwner) waits past the
 // default like every lock-only statement, and returns at once where the read phase holds it.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
