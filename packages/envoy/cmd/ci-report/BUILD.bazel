@@ -14,6 +14,7 @@ go_library(
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specreport",
+        "//packages/envoy/internal/gitblob",
         "//packages/envoy/internal/runnerlog",
     ],
 )

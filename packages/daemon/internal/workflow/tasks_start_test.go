@@ -32,6 +32,7 @@ func TestEachTaskStartsWhenItsNeedsAreDone(t *testing.T) {
 		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"b"}, state: record.TaskWaiting},
 		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-4"}, needs: []string{"a", "c"}, state: record.TaskWaiting},
 		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"d"}, state: record.TaskWaiting})
+	ranBefore(t, pool, root.Key, root.Generation, "e", "tester")
 
 	firstStep(t, pool, engine, root.Key)
 

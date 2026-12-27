@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -305,7 +306,10 @@ var checkKinds = map[string]checkClass{
 	"github_repository_generations.github_repository_generations_generation_check":    numericInvariant,
 	"github_snippet_files.github_snippet_files_charge_check":                          onlySQL("GitHubSnippets.Publish charges each kept file the lengths of its repository, commit, path and content plus GitHubSnippetEntryBytes, positive by construction; no Go predicate rechecks the stored charge"),
 	"going_events.going_events_sequence_check":                                        numericInvariant,
+	"going_plan_landings.going_plan_landings_call_check":                              numericInvariant,
+	"going_plan_landings.going_plan_landings_step_check":                              numericInvariant,
 	"going_plan_rows.going_plan_rows_row_check":                                       numericInvariant,
+	"going_plans.going_plans_approver_check":                                          rowInvariant,
 	"going_plans.going_plans_plan_check":                                              numericInvariant,
 	"going_plans.going_plans_step_check":                                              numericInvariant,
 	"going_request_posts.going_request_posts_one_post":                                rowInvariant,
@@ -418,6 +422,7 @@ var checkKinds = map[string]checkClass{
 	"request_keys.request_keys_check1":                                                rowInvariant,
 	"route_roster.route_roster_id_check":                                              singleton,
 	"route_roster_session_projects.route_roster_session_projects_id_check":            singleton,
+	"search_builtin_ranking.search_builtin_ranking_singleton_check":                   singleton,
 	"search_coverage_filled.search_coverage_filled_id_check":                          singleton,
 	"search_items_bm25_terms.search_items_bm25_terms_elements":                        rowInvariant,
 	"search_items_bm25_terms_fill.search_items_bm25_terms_fill_singleton_check":       singleton,
@@ -450,6 +455,14 @@ var checkKinds = map[string]checkClass{
 	"word_questions.word_questions_verdict":                                           rowInvariant,
 	"word_questions.word_questions_verdict_check":                                     onlySQL("RecordDefineUse writes asks_word_meaning as a SQL literal; the other verdicts are reserved for event classification, and no Go constants or predicate govern the verdict set"),
 	"word_records_cursor.word_records_cursor_singleton_check":                         singleton,
+	"workflow_run_launches.workflow_run_launches_launch_check":                        numericInvariant,
+	"workflow_run_launches.workflow_run_launches_place_check":                         numericInvariant,
+	"workflow_run_launches.workflow_run_launches_session_check":                       canonicalText,
+	"workflow_run_launches.workflow_run_launches_start_no_check":                      numericInvariant,
+	"workflow_run_launch_seals.workflow_run_launch_seals_launch_check":                numericInvariant,
+	"workflow_run_reports.workflow_run_reports_check":                                 rowInvariant,
+	"workflow_run_reports.workflow_run_reports_rating_pair":                           rowInvariant,
+	"workflow_run_reports.workflow_run_reports_state_check":                           words("report.Receipt.Status's enum", enumWords[report.Receipt]("Status"), false),
 	"write_suggestions.write_suggestions_check":                                       rowInvariant,
 	"write_suggestions.write_suggestions_check1":                                      rowInvariant,
 	"write_suggestions.write_suggestions_check2":                                      rowInvariant,

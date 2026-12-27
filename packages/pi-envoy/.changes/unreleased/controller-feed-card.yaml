@@ -1,0 +1,5 @@
+kind: Added
+body: The folded Oh My Pi card shows the changes from a Dispatch controller feed without requiring the reader to expand it.
+time: 2026-12-22T07:40:22Z
+custom:
+  Issue: INFRA-9487
