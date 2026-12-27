@@ -853,7 +853,7 @@ func RegistryPoolSize() int32 { return registryPoolSize }
 // listener hub that room sync and cmd/dispatch's woken background loops are registered on, and the
 // NOTIFY sender, which opens at the first send and then stays open - each held for the life of the
 // process, and the delivery hub's and the event stream relay's, each held only while something
-// subscribes to them. A process nobody streams from and no Delivery page is open on holds three of
+// subscribes to them. A process nobody streams from and no live view is open on holds three of
 // the five; the count is what it may hold at once, which is why it is no longer named for
 // permanence. The outbox's LISTEN is its own rather than a registration on the hub, as the delivery
 // hub's and the event stream relay's are: the LISTEN starts and stops inside outbox.Outbox.Run,
