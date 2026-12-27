@@ -1,13 +1,10 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
 	"context"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -16,18 +13,18 @@ type HeldDurable struct {
 }
 
 type HeldMessage struct {
-	Msg      *natsgo.Msg
+	Msg      *envoybus.DurableMessage
 	Envelope *contracts.Envelope
 	Key      string
 	delivery *intakeDelivery
 }
 
-func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() natsgo.ConsumerConfig,
-	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(HeldMessage), subscribing, bound func(),
+func NewHeldDurable(natsClient *envoybus.Publisher, consumer *envoybus.PushConsumer, leases DurableLeases, config func() envoybus.ConsumerConfig,
+	key func(*envoybus.DurableMessage) (string, *contracts.Envelope, bool), handle func(HeldMessage), subscribing, bound func(),
 	options ...IntakeOption,
 ) *HeldDurable {
-	consumer := func(*intakeTuning) natsgo.ConsumerConfig { return config() }
-	held := &HeldDurable{heldDurable: newHeldDurable(tunedBy(options), natsClient, leases, consumer, key, func(delivery *intakeDelivery, message intakeMessage) {
+	declaration := func(*intakeTuning) envoybus.ConsumerConfig { return config() }
+	held := &HeldDurable{heldDurable: newHeldDurable(tunedBy(options), natsClient, consumer, leases, declaration, key, func(delivery *intakeDelivery, message intakeMessage) {
 		handle(HeldMessage{Msg: message.msg, Envelope: message.envelope, Key: message.key, delivery: delivery})
 	})}
 	held.subscribing, held.bound = subscribing, bound

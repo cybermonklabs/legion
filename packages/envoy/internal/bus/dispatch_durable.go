@@ -90,6 +90,19 @@ func (d *DispatchDurable) MarkUnconfirmed() func() { return d.client.MarkUnconfi
 
 func (d *DispatchDurable) ConfirmMarked(wait time.Duration) bool { return d.client.ConfirmMarked(wait) }
 
+func (d *DispatchDurable) ConfirmMarkedWithin(ctx context.Context, wait time.Duration) bool {
+	settled, _, _ := Bounded(ctx, nil, func() (bool, error) { return d.ConfirmMarked(wait), nil })
+	return settled
+}
+
+func (d *DispatchDurable) StreamBoundsWhileHeld(ctx context.Context) (uint64, uint64, error) {
+	info, err := d.StreamInfoWhileHeld(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	return info.State.FirstSeq, info.State.LastSeq, nil
+}
+
 func (d *DispatchDurable) Sever() { d.client.Sever() }
 
 func (d *DispatchDurable) ConnectionUp() bool { return ConnectionUp(d.client.Connection()) }

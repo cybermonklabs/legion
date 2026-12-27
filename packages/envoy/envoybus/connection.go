@@ -2,6 +2,7 @@ package envoybus
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -38,6 +39,16 @@ func ConnectPublisher(name string, urls []string, environment func(string) (stri
 // the command ends rather than waiting for one.
 func ConnectCommand(name string, urls []string, environment func(string) (string, bool), inboxPrefix string) (*Publisher, error) {
 	return connectPublisher(urls, bus.WithName(name), bus.WithEnvironment(environment), bus.WithInboxPrefix(inboxPrefix))
+}
+
+// IntakeWriteDeadline bounds socket writes while an intake holds its durable's fence.
+const IntakeWriteDeadline time.Duration = 5 * time.Second
+
+// ConnectIntake opens a background connection for one held intake. Its own write bound lets
+// shutdown settle or sever hand-backs without a stalled socket retaining the fence indefinitely.
+func ConnectIntake(name string, urls []string, environment func(string) (string, bool), inboxPrefix string) (*Publisher, error) {
+	return connectPublisher(urls, bus.WithName(name), bus.WithEnvironment(environment), bus.WithInboxPrefix(inboxPrefix),
+		bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithWriteDeadline(IntakeWriteDeadline))
 }
 
 func connectPublisher(urls []string, options ...bus.ConnectOption) (*Publisher, error) {

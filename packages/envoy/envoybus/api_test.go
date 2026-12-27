@@ -101,6 +101,10 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 		"PushConsumer", "PushConsumer.Bind", "PushConsumer.ConfirmMarked", "PushConsumer.ConnectionChanged", "PushConsumer.ConnectionUp",
 		"PushConsumer.Create", "PushConsumer.Delete", "PushConsumer.Drain", "PushConsumer.Info", "PushConsumer.InfoWhileHeld",
 		"PushConsumer.MarkUnconfirmed", "PushConsumer.NewInbox", "PushConsumer.ReleaseFailed", "PushConsumer.Sever", "PushConsumer.Update",
+		"ConnectIntake", "IntakeWriteDeadline",
+		"DispatchMergeBotRunnerDurable", "StreamIDMetadataKey", "WebhookRedeliveryBucket",
+		"PrivateProjectsBucket", "PrivateProjectsSyncedKey", "SessionBucket", "KnownSessionBucket", "RoleClaimBucket", "CIStateBucketMaxAge",
+		"ErrNoStreamID", "ErrDurableExists", "ErrRemoteNATS", "ErrSubscriptionHeld", "ErrInvalidKey", "ErrInvalidSubject",
 	}
 	slices.Sort(want)
 	require.Equal(t, want, names, "review any change to the public API")

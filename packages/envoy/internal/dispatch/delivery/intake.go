@@ -36,11 +36,9 @@ import (
 	"sync"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -94,10 +92,14 @@ type Intake struct {
 	heldDurable
 }
 
-func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
+func newIntake(tuning *intakeTuning, natsClient *envoybus.Publisher, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github)}
 	in.ciResults.clock = tuning.clock
-	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+	var consumer *envoybus.PushConsumer
+	if natsClient != nil {
+		consumer = natsClient.DeliveryConsumer()
+	}
+	in.heldDurable = newHeldDurable(tuning, natsClient, consumer, leases, deliveryConsumerConfig, func(msg *envoybus.DurableMessage) (string, *contracts.Envelope, bool) {
 		return intakeKey(msg, in.windowRepos, in.cancels)
 	}, in.deliver)
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
@@ -412,12 +414,12 @@ func (t *intakeTuning) ackWait() time.Duration {
 
 const intakeAckLanding = time.Minute
 
-func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
-	return natsgo.ConsumerConfig{
-		Durable:        bus.DispatchDeliveryDurable,
+func deliveryConsumerConfig(tuning *intakeTuning) envoybus.ConsumerConfig {
+	return envoybus.ConsumerConfig{
+		Durable:        envoybus.DispatchDeliveryDurable,
 		FilterSubjects: githubIntakeSubjects,
-		DeliverPolicy:  natsgo.DeliverNewPolicy,
-		AckPolicy:      natsgo.AckExplicitPolicy,
+		DeliverPolicy:  envoybus.DeliverNewPolicy,
+		AckPolicy:      envoybus.AckExplicitPolicy,
 		AckWait:        tuning.ackWait(),
 		MaxAckPending:  tuning.maxAckPending,
 		Metadata:       consumerGenerationMetadata(),
@@ -426,7 +428,7 @@ func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
 
 const deliveryFallbackGeneration = 2
 
-func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig {
+func deliveryFallbackConfig(config envoybus.ConsumerConfig) envoybus.ConsumerConfig {
 	config.FilterSubject = contracts.GithubTopicPrefix + ">"
 	config.FilterSubjects = nil
 	config.Metadata = map[string]string{consumerGenerationKey: strconv.Itoa(deliveryFallbackGeneration)}
@@ -527,7 +529,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	}
 }
 
-func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack string, fields ...any) bool {
+func (in *Intake) notStoredHandBack(msg *envoybus.DurableMessage, err error, spent, handBack string, fields ...any) bool {
 	delivered, done := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	attrs := append([]any{"subject", msg.Subject}, fields...)
 	if done {
@@ -539,7 +541,7 @@ func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack 
 	return true
 }
 
-func (in *Intake) logGitHubAuthorityHandBack(msg *natsgo.Msg, err error, guid string) {
+func (in *Intake) logGitHubAuthorityHandBack(msg *envoybus.DurableMessage, err error, guid string) {
 	delivered, _ := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	if delivered > in.tuning.headWriteMaxDeliveries {
 		in.tuning.log.Error("dispatch delivery: a GitHub authority event was not applied past the head-write delivery cap; handing the envelope back, still holding an in-flight slot",
@@ -556,7 +558,7 @@ const headWriteRedeliverAfter = 10 * time.Second
 
 const headWriteMaxDeliveries uint64 = 30
 
-func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint64) (delivered uint64, spent bool) {
+func headWriteDeliveriesSpent(logger *slog.Logger, msg *envoybus.DurableMessage, allowed uint64) (delivered uint64, spent bool) {
 	meta, err := msg.Metadata()
 	if err != nil {
 		logger.Error("dispatch delivery: read how often the envelope whose write was not stored has been delivered",
