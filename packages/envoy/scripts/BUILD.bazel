@@ -253,6 +253,14 @@ _FORCED_ORDER_V2_10_29_SOURCES = [
 ]
 
 # keep
+harness_test(
+    name = "forced_order_prepare_test",
+    size = "small",
+    src = "forced-order-prepare.test.sh",
+    data = ["forced-order.sh"],
+)
+
+# keep
 go_source_tree(
     name = "forced_order_intake_tree",
     testonly = True,
@@ -492,6 +500,28 @@ lastseqfault_tests(
 )
 
 # keep
+with_tools_test(
+    name = "hooked_copy_path_test",
+    size = "small",
+    args = [
+        "$(rootpath :forced_order_intake_binaries)",
+        "$(rootpath :forced_order_linked_binaries)",
+        "$(rootpath :forced_order_v2_10_29_binaries)",
+        "$(rootpath :lastseqfault_binaries)",
+        "$(rootpath :lastseqfault_listener_binaries)",
+    ],
+    data = [
+        ":forced_order_intake_binaries",
+        ":forced_order_linked_binaries",
+        ":forced_order_v2_10_29_binaries",
+        ":lastseqfault_binaries",
+        ":lastseqfault_listener_binaries",
+    ],
+    test = ":hooked-copy-path.test.sh",
+    tools = ["go_sdk"],
+)
+
+# keep
 go_srcs(
     name = "lastseqfault_go_srcs",
     testonly = True,
@@ -551,6 +581,7 @@ static_binaries(
 _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
     "//packages/contracts:api_documents",
     "//packages/contracts:srcs",
+    "//packages/design:srcs",
     "//packages/dispatch:count_filters_reads",
     "//packages/envoy-client:test_support",
     "//packages/proof-editor:srcs",

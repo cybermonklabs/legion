@@ -7,8 +7,12 @@ body: |-
   `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`, `DISPATCH_AZURE_EMBED_KEY_FILE`,
   `DISPATCH_AZURE_EMBED_KEY`, `DISPATCH_AZURE_FEDERATED_TOKEN_FILE`, `DISPATCH_BROKER_CA_FILE`,
   `DISPATCH_COMMAND_BAR_MODEL_KEY_FILE`, `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE`,
-  `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD`, `DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE`,
-  `DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE` and `DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE`. Leave a
+  `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD`, `DISPATCH_CLICKHOUSE_READ_USER_FILE`,
+  `DISPATCH_CLICKHOUSE_READ_USER`, `DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE`,
+  `DISPATCH_CLICKHOUSE_READ_PASSWORD`, `DISPATCH_DECISION_MODEL_TOKEN_FILE`,
+  `DISPATCH_PUSH_VAPID_KEY_FILE`, `DISPATCH_PUSH_VAPID_KEY`,
+  `DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE`, `DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE` and
+  `DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE`. Leave a
   setting out of the environment to leave it unset;
   `deploy/compose/dispatch.compose.yml` no longer hands Dispatch an empty `ENVOY_ACCOUNT_TOKEN_FILE`.
   Dispatch reads `NATS_NKEY_SEED_FILE` once, at start, and hands the seed to each of its NATS
@@ -87,19 +91,6 @@ body: |-
   `<N>-stream-subject-dropped-json-filter` and `<N>-nested-pool-acquire-json-filter`, CloudWatch
   JSON filters on the line's `severity` and `message`, each counting into its text filter's metric
   (`StreamSubjectsDropped`, `NestedPoolAcquire`). An apply of this release creates the two filters.
-
-  A Priority field keeps its current draft synchronized before scheduling a render, so leaving
-  the page between another writer's title arriving and that render cannot silently write kept
-  text over the new title.
-
-  Reviewing the last Inbox item keeps the same list element mounted when the list becomes empty,
-  so its existing focus handoff survives the response and later renders.
-  Returning to a retained issue page gives its opening focus a new navigation lifetime without
-  remounting the tree, while reader movement and same-page row-loss handoffs retain ownership.
-  Opening a folded question keeps the page's reader watch live through deferred focus and later
-  reads. An explicit blur after the shell hands focus to main ends that opening, including a
-  blur followed by a refocus in the same task; a window switch that leaves focus in place does not.
-  Settings screenshot baselines show the Sign-ins command in code typography.
 
   To go back, revert the merge of this change.
 time: 2026-12-18T18:01:38Z

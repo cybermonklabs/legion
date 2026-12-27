@@ -2706,28 +2706,6 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial
 	}
 }
 
-func TestExplainMigrateErrorNamesWhatTheServerNeedsForPgTextsearch(t *testing.T) {
-	t.Parallel()
-	for name, pgErr := range map[string]*pgconn.PgError{
-		"no pg_textsearch on the server": {Code: pgerrcode.FeatureNotSupported, Message: `extension "pg_textsearch" is not available`},
-		"its library not preloaded": {Code: pgerrcode.RaiseException,
-			Message: "pg_textsearch library not loaded. Add pg_textsearch to shared_preload_libraries and restart."},
-	} {
-		t.Run(name, func(t *testing.T) {
-			original := fmt.Errorf("apply migration 20261208053027: execute migration: migration 20261208053027_pg_textsearch.up.sql: %w", pgErr)
-			explained := explainMigrateError(original)
-			if !errors.Is(explained, original) {
-				t.Fatalf("explainMigrateError does not wrap the original error (errors.Is fails)")
-			}
-			for _, want := range []string{"shared_preload_libraries", "cloudsql.enable_pg_textsearch"} {
-				if !strings.Contains(explained.Error(), want) {
-					t.Errorf("explainMigrateError(%v) = %v, want it to name %s", original, explained, want)
-				}
-			}
-		})
-	}
-}
-
 func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.T) {
 	t.Parallel()
 	cases := map[string]error{

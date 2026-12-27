@@ -12,6 +12,8 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 - `e2e/` is the Playwright suite, over a real Dispatch server and the fakes `e2e/README.md` lists, apart from the stubbed layer (`e2e/stub/`), which runs in a browser against recorded answers with no server.
 
 - API types come from `@legion/contracts`, generated from the server's Go route table (`web/src/api/hand-written-shapes.md` lists the rest).
+  Browser runtime helpers and Going constants come from schema-free contracts subpaths rather than the schema barrels.
+  The browser does not load Zod or configure its schema compiler.
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
 
 - The edits a browser saved of a document and cannot send are kept until the person discards them: no page deletes such a row.
@@ -49,8 +51,6 @@ Each concern goes through one module (paths under `web/src/`):
   A reader who moves the focus out of the press's places leaves the press: it moves the focus no more, even once the focus comes back, since a focus moved back by a key or a script grants it nothing (`leftPress` in `components/focus-place.ts`).
   A site whose own hand-off places the focus registers as an owner of a press's loss of a control inside it (`useFocusLossOwner`); once a press's control has left the page, and before that module walks the page for the loss, it asks the owners around the lost control from the nearest outward, and the first that takes the loss answers it, so the walk of a press that its write keeps live does not override the site's own hand-off; a control that its landing only disables goes straight to the walk.
   An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing.
-  Issue-page opening focus belongs to one router navigation arrival, not the lifetime of its retained tree or a read: Back grants a new opening, while a validated continuation preserves the reader's ownership.
-  The shell's main handoff and the tree share that arrival, so their effect order cannot override a later reader move.
 
 ## What not to do
 

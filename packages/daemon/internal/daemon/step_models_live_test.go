@@ -92,7 +92,6 @@ type stepModelsStandin struct {
 	harness       runtime.Backend
 	served, asked string
 	marker        string
-	subagentLine  string
 	steps         []stepModelsStep
 	events        chan<- stepModelsEvent
 	stopped       <-chan struct{}
@@ -107,12 +106,12 @@ type stepModelsStandin struct {
 	changed            chan struct{}
 }
 
-func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, subagentLine, served, asked, marker string, token claim.Token, steps []stepModelsStep,
+func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, served, asked, marker string, token claim.Token, steps []stepModelsStep,
 	events chan<- stepModelsEvent, stopped <-chan struct{},
 ) *stepModelsStandin {
 	t.Helper()
 	s := &stepModelsStandin{
-		modelStandin: &modelStandin{name: name}, token: token, harness: harness, subagentLine: subagentLine, served: served, asked: asked, marker: marker,
+		modelStandin: &modelStandin{name: name}, token: token, harness: harness, served: served, asked: asked, marker: marker,
 		steps: steps, events: events, stopped: stopped,
 	}
 	s.serve(t, s)
@@ -166,7 +165,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	if s.harness == runtime.BackendClaude {
 		served.Subagent = strings.Contains(turn.firstUser, stepModelsSubagentMarker)
 	} else {
-		served.Subagent = strings.Contains(turn.system, s.subagentLine)
+		served.Subagent = strings.Contains(turn.system, subagentContext(stepModelsSubagentMarker))
 	}
 	served.Side = !served.Subagent && (turn.side || len(turn.tools) == 0 || (turn.model != "" && turn.model != s.asked))
 	if served.main() {
@@ -416,7 +415,8 @@ func readStepModelsTurn(body []byte) stepModelsTurn {
 	if json.Unmarshal(body, &asked) != nil || json.Unmarshal(body, &request) != nil || len(request.Messages) == 0 {
 		return turn
 	}
-	turn.model, turn.system = asked.Model, string(asked.System)
+	turn.model = asked.Model
+	turn.system, _ = contentText(asked.System)
 	for _, tool := range request.Tools {
 		turn.tools = append(turn.tools, tool.Name)
 	}
@@ -434,6 +434,130 @@ func readStepModelsTurn(body []byte) stepModelsTurn {
 	}
 	turn.shape = stepModelsShape(request, blocks, turn.text)
 	return turn
+}
+
+func TestStepModelsStandinIdentifiesOnlyItsSystemContext(t *testing.T) {
+	t.Parallel()
+	for _, row := range standinIdentityCases(t, stepModelsSubagentMarker) {
+		t.Run(row.name, func(t *testing.T) {
+			stand := newStepModelsStandin(t, "identity", runtime.BackendOmp, "identity-model", "identity-model",
+				standinIdentityPhase, "", []stepModelsStep{{ended: true}}, nil, nil)
+			response := httptest.NewRecorder()
+			stand.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/messages",
+				bytes.NewReader(standinIdentityBody(t, row.system, row.messages))))
+			want := `"name":"bash"`
+			if row.child {
+				want = stepModelsSubagentReport
+			}
+			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), want) {
+				t.Fatalf("child %t: got HTTP %d %s, want %s", row.child, response.Code, response.Body.String(), want)
+			}
+			served := stand.servedList()
+			if len(served) != 1 || served[0].Subagent != row.child || served[0].Side ||
+				(!row.child && (served[0].Step != 1 || served[0].Place != 1)) {
+				t.Fatalf("child %t: served %+v", row.child, served)
+			}
+		})
+	}
+}
+
+func TestStepModelsStandinProgressesFromMainThroughChildAndBack(t *testing.T) {
+	t.Parallel()
+	stand := newStepModelsStandin(t, "identity", runtime.BackendOmp, "identity-model", "identity-model",
+		standinIdentityPhase, "", []stepModelsStep{{ended: true}}, nil, nil)
+	system := "⁂ Role\n## Principles\nWork on the assigned step."
+	messages := []map[string]any{{"role": "user", "content": standinIdentityPhase}}
+	ask := func(system any, messages []map[string]any, wants ...string) {
+		t.Helper()
+		response := httptest.NewRecorder()
+		stand.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/messages",
+			bytes.NewReader(standinIdentityBody(t, system, messages))))
+		for _, want := range wants {
+			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), want) {
+				t.Fatalf("got HTTP %d %s, want %s", response.Code, response.Body.String(), want)
+			}
+		}
+	}
+	continueWith := func(tool string, input map[string]any, result string) {
+		messages = append(messages,
+			map[string]any{"role": "assistant", "content": []map[string]any{{"type": "tool_use", "id": tool, "name": tool, "input": input}}},
+			map[string]any{"role": "user", "content": []map[string]any{{"type": "tool_result", "tool_use_id": tool, "content": result}}},
+		)
+	}
+	ask(system, messages, `"name":"bash"`)
+	continueWith("bash", map[string]any{"command": "true"}, "")
+	ask(system, messages, `"name":"task"`, subagentContext(stepModelsSubagentMarker))
+	ask([]map[string]any{{"type": "text", "text": system}, {"type": "text", "text": subagentCall(stepModelsSubagentMarker)["context"]}},
+		[]map[string]any{{"role": "user", "content": "Run the scratch check and report what it printed."}}, stepModelsSubagentReport)
+	continueWith("task", subagentCall(stepModelsSubagentMarker), stepModelsSubagentReport)
+	ask(system, messages, `"name":"legion"`)
+	continueWith("legion", map[string]any{"op": "handoff_complete"}, "The completion was recorded.")
+	ask(system, messages, stepModelsReply)
+	served := stand.servedList()
+	if len(served) != 5 {
+		t.Fatalf("served %d responses, want five: %+v", len(served), served)
+	}
+	for i, wantPlace := range []int{1, 2, 0, 3, 4} {
+		if served[i].Subagent != (i == 2) || served[i].Side || served[i].Place != wantPlace {
+			t.Fatalf("response %d: %+v, want child %t, side false, place %d", i, served[i], i == 2, wantPlace)
+		}
+	}
+	if !stand.settled() {
+		t.Fatalf("the main continuation did not settle: %s", stand.where())
+	}
+}
+
+func TestStepModelsStandinKeepsSideAndPhaseGates(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, body string
+		side       bool
+	}{
+		{"side-question", `{"model":"identity-model","tools":[{"name":"bash"}],"messages":[{"role":"user","content":"<btw>Phase: implementing.</btw>"}]}`, true},
+		{"no-tools", `{"model":"identity-model","messages":[{"role":"user","content":"Phase: implementing."}]}`, true},
+		{"other-model", `{"model":"other-model","tools":[{"name":"bash"}],"messages":[{"role":"user","content":"Phase: implementing."}]}`, true},
+		{"no-phase-marker", `{"model":"identity-model","tools":[{"name":"bash"}],"messages":[{"role":"user","content":"Wait for the next step."}]}`, false},
+		{"malformed-request", `{"messages":`, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			stand := newStepModelsStandin(t, "identity", runtime.BackendOmp, "identity-model", "identity-model",
+				standinIdentityPhase, "", []stepModelsStep{{ended: true}}, nil, nil)
+			response := httptest.NewRecorder()
+			stand.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(row.body)))
+			want := stepModelsReply
+			if row.side {
+				want = "PROCEEDING"
+			}
+			served := stand.servedList()
+			if !strings.Contains(response.Body.String(), want) || strings.Contains(response.Body.String(), `"type":"tool_use"`) ||
+				len(served) != 1 || served[0].Subagent || served[0].Side != row.side || served[0].Place != 0 {
+				t.Fatalf("side %t, no step: got %s; served %+v", row.side, response.Body.String(), served)
+			}
+		})
+	}
+}
+
+func TestStepModelsStandinKeepsClaudePromptIdentity(t *testing.T) {
+	t.Parallel()
+	for _, child := range []bool{false, true} {
+		stand := newStepModelsStandin(t, "identity", runtime.BackendClaude, "identity-model", "identity-model",
+			standinIdentityPhase, "", []stepModelsStep{{ended: true}}, nil, nil)
+		firstUser := standinIdentityPhase
+		if child {
+			firstUser = stepModelsSubagentMarker + ": run the scratch check."
+		}
+		response := httptest.NewRecorder()
+		stand.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(standinIdentityBody(t,
+			subagentCall(stepModelsSubagentMarker)["context"], []map[string]any{{"role": "user", "content": firstUser}}))))
+		want := `"name":"Bash"`
+		if child {
+			want = stepModelsSubagentReport
+		}
+		served := stand.servedList()
+		if !strings.Contains(response.Body.String(), want) || len(served) != 1 || served[0].Subagent != child || served[0].Side {
+			t.Fatalf("Claude child %t: got %s; served %+v", child, response.Body.String(), served)
+		}
+	}
 }
 
 func stepModelsShape(request messagesRequest, blocks []requestBlock, text string) string {
@@ -456,138 +580,6 @@ func stepModelsToolUse(id, name string, input map[string]any) anthropicBlock {
 }
 
 var stepModelsToolCalls atomic.Uint64
-
-func TestSharedWorkerDiscriminatorKeepsMainRequestsInTheirScript(t *testing.T) {
-	t.Parallel()
-	root := proofCheckoutRoot(t)
-	subagentLine := deepWorkerSystemLine(t, root)
-	parts, err := roleProfileComposer(t).Compose(claim.RoleImplementer, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mainSystem, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: parts.RolePromptPaths})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, workerSystem, err := frontmatter(filepath.Join(root, "packages", "pi-legion", "agents", "deep-worker.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	const model, marker = "classifier-model", "classifier-task"
-	tools := []json.RawMessage{
-		json.RawMessage(`{"name":"bash"}`),
-		json.RawMessage(`{"name":"task"}`),
-		json.RawMessage(`{"name":"legion"}`),
-	}
-	for _, tc := range []struct {
-		name, system, model, prompt string
-		tools                       []json.RawMessage
-		subagent, side, question    bool
-	}{
-		{name: "main", system: mainSystem, model: model, prompt: marker, tools: tools},
-		{name: "worker", system: workerSystem, model: model, prompt: marker, tools: tools, subagent: true},
-		{name: "main-without-tools", system: mainSystem, model: model, prompt: marker, side: true},
-		{name: "main-other-model", system: mainSystem, model: "other-model", prompt: marker, tools: tools, side: true},
-		{name: "main-side-question", system: mainSystem, model: model, prompt: "<btw>" + marker + "</btw>", tools: tools, side: true, question: true},
-		{name: "worker-before-side-model-and-tools", system: workerSystem, model: "other-model", prompt: "<btw>" + marker + "</btw>",
-			subagent: true, question: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			encode := func(value any) json.RawMessage {
-				t.Helper()
-				var body bytes.Buffer
-				encoder := json.NewEncoder(&body)
-				encoder.SetEscapeHTML(false)
-				if err := encoder.Encode(value); err != nil {
-					t.Fatal(err)
-				}
-				return body.Bytes()
-			}
-			request := roleProfileMessages{
-				Model: tc.model,
-				System: encode([]map[string]string{
-					{"type": "text", "text": tc.system},
-				}),
-				Messages: []json.RawMessage{encode(map[string]string{"role": "user", "content": tc.prompt})},
-				Tools:    tc.tools,
-			}
-			seen := readStandinRequest(encode(request), time.Time{}, subagentLine)
-			if seen.subagent != tc.subagent || seen.side != tc.question || !seen.prompt {
-				t.Errorf("busy request: subagent %t, side %t, prompt %t; want %t, %t, true",
-					seen.subagent, seen.side, seen.prompt, tc.subagent, tc.question)
-			}
-			if got, want := promptCarrying(marker)(seen), !tc.subagent && !tc.question; got != want {
-				t.Errorf("busy main-task match = %t, want %t", got, want)
-			}
-			standin := &stepModelsStandin{
-				modelStandin: &modelStandin{name: "classifier"}, harness: runtime.BackendOmp,
-				subagentLine: subagentLine, served: model, asked: model, marker: marker, steps: []stepModelsStep{{}},
-			}
-			answer := func(wantTool, wantText string) {
-				t.Helper()
-				response := httptest.NewRecorder()
-				standin.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(encode(request))))
-				if response.Code != http.StatusOK {
-					t.Fatalf("StepModels HTTP status = %d, want %d", response.Code, http.StatusOK)
-				}
-				var calls []string
-				var text strings.Builder
-				for line := range strings.SplitSeq(response.Body.String(), "\n") {
-					data, ok := strings.CutPrefix(line, "data: ")
-					if !ok {
-						continue
-					}
-					var event struct {
-						Type         string `json:"type"`
-						ContentBlock struct {
-							Type, Name string
-						} `json:"content_block"`
-						Delta struct {
-							Text string
-						} `json:"delta"`
-					}
-					if err := json.Unmarshal([]byte(data), &event); err != nil {
-						t.Fatal(err)
-					}
-					if event.Type == "content_block_start" && event.ContentBlock.Type == "tool_use" {
-						calls = append(calls, event.ContentBlock.Name)
-					}
-					text.WriteString(event.Delta.Text)
-				}
-				if wantTool != "" {
-					if !slices.Equal(calls, []string{wantTool}) {
-						t.Fatalf("StepModels tool calls = %v, want [%s]", calls, wantTool)
-					}
-				} else if len(calls) != 0 || text.String() != wantText {
-					t.Fatalf("StepModels response: tools %v, text %q; want no tools and %q", calls, text.String(), wantText)
-				}
-			}
-			switch {
-			case tc.subagent:
-				answer("", stepModelsSubagentReport)
-			case tc.side:
-				answer("", "PROCEEDING")
-			default:
-				answer("bash", "")
-			}
-			served := standin.servedList()
-			if len(served) != 1 || served[0].Subagent != tc.subagent || served[0].Side != tc.side {
-				t.Fatalf("StepModels classification = %+v, want subagent %t, side %t", served, tc.subagent, tc.side)
-			}
-			if !tc.subagent && !tc.side {
-				request.Messages = append(request.Messages,
-					json.RawMessage(`{"role":"assistant","content":[{"type":"tool_use","id":"classifier-shell","name":"bash","input":{"command":"true"}}]}`),
-					json.RawMessage(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"classifier-shell","content":""}]}`))
-				answer("task", "")
-				served = standin.servedList()
-				if len(served) != 2 || !served[1].main() || served[0].Step != 1 || served[0].Place != 1 || served[1].Step != 1 || served[1].Place != 2 {
-					t.Fatalf("StepModels main progression = %+v, want places 1 and 2 of step 1", served)
-				}
-			}
-		})
-	}
-}
 
 const stepModelsSpareProvider = "stepmodelsspare"
 
@@ -934,14 +926,13 @@ func (r *stepModelsLive) serveStandins() {
 		"A": {{ended, ended, stopped}, {failed, failed}},
 		"B": {{ended, ended}, {failed, stopped}},
 	}
-	subagentLine := deepWorkerSystemLine(t, r.root)
 	for _, issue := range r.issues {
 		script := scripts[issue.name]
 		lower := strings.ToLower(issue.name)
 		implementer := "smimplementer" + lower
-		implementerPane := newStepModelsStandin(t, implementer, runtime.BackendOmp, subagentLine, implementer+standinModelID, implementer+standinModelID,
+		implementerPane := newStepModelsStandin(t, implementer, runtime.BackendOmp, implementer+standinModelID, implementer+standinModelID,
 			"Phase: "+string(phase.Implementing)+".", issue.implementer, script[0], r.events, r.done)
-		testerPane := newStepModelsStandin(t, "smtester"+lower, runtime.BackendClaude, "", stepModelsClaudeModel, stepModelsClaudeModel,
+		testerPane := newStepModelsStandin(t, "smtester"+lower, runtime.BackendClaude, stepModelsClaudeModel, stepModelsClaudeModel,
 			"Phase: "+string(phase.Testing)+".", issue.tester, script[1], r.events, r.done)
 		implementerPane.pairWith(testerPane)
 		testerPane.pairWith(implementerPane)
@@ -1149,9 +1140,6 @@ func (r *stepModelsLive) seed() {
 			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
 		}); err != nil {
 			t.Fatalf("record the architect's unfinished launch on %s: %v", issue.key, err)
-		}
-		for _, token := range []claim.Token{issue.architect, issue.implementer, issue.tester} {
-			writePrompt(t, r.cfg, token)
 		}
 	}
 }
@@ -1812,7 +1800,7 @@ func (r *stepModelsLive) captureClaude(name, served string) *stepModelsCapture {
 			t.Fatal(err)
 		}
 	}
-	standin := newStepModelsStandin(t, name, runtime.BackendClaude, "", served, stepModelsClaudeModel, stepModelsCaptureMarker,
+	standin := newStepModelsStandin(t, name, runtime.BackendClaude, served, stepModelsClaudeModel, stepModelsCaptureMarker,
 		claim.Token(name), []stepModelsStep{{}}, nil, r.done)
 	capture := &stepModelsCapture{name: name, stream: r.evidenceFileAt(name + "-stream.jsonl"), projects: r.evidenceFileAt(name + "-projects")}
 	stdout, err := os.Create(capture.stream)

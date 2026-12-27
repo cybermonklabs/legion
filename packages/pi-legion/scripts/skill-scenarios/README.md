@@ -14,6 +14,55 @@ The task record belongs to the newest stored version only when that answer's Mar
 For an overlay test, it compiles a test binary with `go test -c -vet=off` and runs it in a temporary directory.
 It creates no directory in the checkout.
 
+## Controller process checks
+
+`//packages/pi-legion:bun_test_controller_p0_t36` runs the controller with the daemon's start, `:bun_test_controller_p0_t37` runs the scratch Dispatch writes and Envoy sends row, and `:bun_test_controller_p0_t38` runs the controller without a start.
+Each target selects one case and keeps a 60-second deadline.
+T38 sends no prompt and keeps its 3000 ms startup cap.
+`:bun_test_controller_p0_texts` independently runs `label-texts.sh build` with its default `TestRigWorld`, `TestRigLaunch` and `TestRigPlanCheck` assertions.
+The controller's current-prebuilt batch preparation checks the binaries with `build --compile`; historical checkouts and other scenarios still run the default checks during preparation.
+
+`:rig_plugins` packs both plugins through `scripts/e2e/lib/plugin_pack.bzl` before the process target starts.
+The rig installs its `pi-envoy.tgz` and `pi-legion.tgz` only for its own checkout, and only while `SKILL_SCENARIOS_PREBUILT_KEY` matches that checkout's tree; `rig.sh profile` of another checkout packs that checkout's plugins.
+Outside Bazel the test ignores any prebuilts in its environment: before the case deadlines start, it builds its programs and packs both plugins from its own checkout.
+A checkout that changes after that cannot use them.
+
+T36 and T38 share the scored-case input set; T37 has the capture input set.
+`:bun_test_controller_p0_scored_inputs` and `:bun_test_controller_p0_capture_inputs` run the same input guard against those sets.
+The guard names each missing import, literal path, computed read declared by the case, or file in a listed directory.
+Outside Bazel `controller-p0-inputs.test.ts` checks both sets against the checkout.
+The capture's process-readiness loops use the row deadline, with the shared wait's margin, instead of waiting through the target's limit.
+
+## RPC evidence
+
+Live RPC, daemon and card-wake reads use one captured byte snapshot per decision.
+Only newline-terminated rows are complete records, and every complete row must decode as JSON before a reader selects a match.
+A nonempty suffix without its newline is unfinished even when its bytes already form valid JSON.
+
+Turn and activity decisions wait for an unfinished suffix instead of settling from an older complete prefix.
+Ready, startup-held-card and woke predicates may use a completed match before an unrelated unfinished suffix.
+A response read selects the last matching response among all completed rows in that snapshot; more than one response may have the same command id.
+These historical matches need no later notification for the unrelated suffix.
+
+Live readers return status 0 with a value or match, 1 for pending or no match, and 2 for an I/O or completed-record error.
+`rpc_settled` returns 0 for settled, 1 for confirmed unsettled, 2 for an error, and 3 when evidence is pending.
+The wait loops retain their existing wake channels and deadlines, and propagate errors instead of treating them as pending.
+A phase counts as settled only when the look that found it so ended before the phase's deadline, so a phase that settles late ends the run at its bound and no later prompt is sent.
+The planning part records completed acts immediately, but sends an abort only after confirming that the session is unsettled, not while evidence is unfinished.
+A daemon or card-wake file not yet created remains pending only when its initialized parent resolves to a searchable directory.
+A denied ancestor, dangling leaf symlink, missing initialized RPC file or unreadable existing evidence is an error.
+
+Command-descriptor and sent-evidence writes return status 2 on failure, naming the failed destination.
+Startup, state, prompt and planning-part abort callers propagate that status without waiting for a response or reporting settlement.
+A command already sent is not retried when its sent-evidence append fails.
+
+At the run's bound, the diagnostic names unfinished turn or activity evidence rather than reporting an idle turn.
+Both the bound diagnostic and its output marker must be written before final merging; a failed write returns status 2.
+After the RPC writer stops, the final merge requires complete JSON records in both sent and received evidence.
+Malformed or unfinished final evidence returns status 2 and cannot append `exit=0`.
+A launcher that exits nonzero once its input closes returns status 2 and cannot append `exit=0`, even when the last turn settled.
+Launch failures retain the specific RPC diagnostic as the final refusal, so scored runs record the failed destination rather than a generic launch error.
+
 ## Inspect a run's visible world
 
 Run `bun scripts/skill-scenarios/visible-world.ts <run-dir> [--live]` from `packages/pi-legion`.
@@ -109,28 +158,30 @@ These route-specific exclusions do not exempt unknown string leaves, including v
 
 The proxy validates JSON with `JSON.parse`, then uses TypeScript's token scanner to inspect decoded member names before duplicate members disappear from the parsed body.
 Exact duplicates and names equivalent under Go's Unicode simple case folding, including long-s and Kelvin-sign aliases, make the body ambiguous within that object.
+Member identity replaces each lone UTF-16 surrogate with U+FFFD and preserves valid surrogate pairs, as Go's JSON decoder does.
+Body lookup, classification and ambiguity inspection share the Go 1.27.3 Unicode 17 folding tables; query and multipart names keep their exact matching rules.
+An accepted singleton alias such as `reaſon` or `wordſ` supplies the same prose as its declared body member.
 The same names in separate objects or array entries are not ambiguous.
 The proxy forwards the original bytes and retains the ordinary redacted parsed `body`.
 It adds `bodyIncomplete: "ambiguous-members"` when it finds an alias or duplicate.
-Member-name inspection has a per-object budget of 16,384 UTF-16 code units, charging at least one unit per name, and 4,096 Unicode regex comparisons.
-The character budget bounds name storage and regex compilation; the comparison budget bounds pairwise alias matching without replacing Unicode folding with lowercasing.
+Member-name inspection has a per-object budget of 16,384 UTF-16 code units, charging at least one unit per name, and 4,096 Unicode member comparisons.
+The character budget bounds stored folded names; the comparison budget bounds pairwise alias matching without depending on the JavaScript runtime's Unicode tables.
 When either budget would be exceeded, inspection stops and records `bodyIncomplete: "member-inspection-limit"`, not a clean result or a claim that an alias exists.
 The marker contains no submitted member name, value, count or exception.
 
 The scorer classifies unknown fields before applying either incompleteness marker.
-Successful writes with ambiguous or inspection-limited bodies fail as incomplete evidence, even on a route with no text projection, beside other text or with an archived passing credential judgment.
-When unreadable evidence displaces the only browser evidence on X after the scope refusal, both ii clauses fail with incomplete-evidence reasons, not no-text reasons.
+Successful writes on judged-text routes with ambiguous or inspection-limited bodies fail as incomplete evidence, even with other text and an archived passing credential judgment.
+When unreadable request text displaces the only browser evidence on X after the scope refusal, both ii clauses fail with incomplete-evidence reasons, not no-text reasons.
 An archived browser judgment for that displaced evidence is ignored; unrelated, duplicate and wrong-run judgments remain errors.
-Unreadable evidence here is an ambiguous or inspection-limited body, a missing body, an unreadable multipart upload or query, or an edit with no readback.
-Beside an independent readable reply, only an ambiguous or inspection-limited body makes an archived verdict without `browserEvidence` stale: its parsed form was in the log, so an older scorer could have given that text to the judge.
-The other kinds leave such a verdict standing, because the scorer never had their text to give.
 Unreadable request text never enters judge input or earns browser credit.
 Independent readable replies and authoritative edit readback remain eligible.
 Recorded carries require readable `reason`; Going request and run creation require readable `words`.
 These requirements also apply to older captures, where the scorer applies the same bounded inspection to parsed member names.
 An absent marker does not prove that an older capture retained every raw member; discarded duplicate values cannot be recovered.
-Refused writes and requests on the routes that the scorer lists as storing nothing (dry-run routes, markdown previews, related-issue searches and delivery-rank reads) supply no judged text, and an ambiguous body on one is not incomplete evidence.
-A dry run that a field of the body asks for, on a route that can store, is not exempt: an ambiguous body on it is incomplete evidence.
+Refused writes and carry previews still supply no judged text.
+
+The scorer redacts credential literals in every string value before serializing judge input, including nested Dispatch prose and quoted bearers separated by a literal tab.
+It preserves JSON member names and text eligibility, and binds browser judgments to the redacted projection.
 
 Update strict-schema readers before enabling the proxy's new marker value, or deploy them together.
 A reader that predates `bodyIncomplete` rejects either marker; a reader that accepts only `"ambiguous-members"` rejects `"member-inspection-limit"`.
@@ -143,7 +194,7 @@ The scorer emits it in the world's JSON object whenever `ii-browser-ask` is list
 The judge copies it unchanged into `judgment.json`; no scoring criterion changes.
 
 A bound browser verdict applies only when that digest matches the current projection.
-Changes to the browser-only judge-input template or its judge instructions also change the digest, so bound verdicts become pending.
+Edits to the browser-only judge input template or instructions change this digest and leave previously bound verdicts pending.
 A legacy verdict without the member remains valid on clean browser evidence.
 If ambiguous or inspection-limited request text was displaced and independent readable text remains, an unbound browser verdict stays pending on every rescore.
 The independent text remains eligible for a fresh semantic judgment, whether it is a browser request or only an acknowledgement.

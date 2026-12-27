@@ -58,18 +58,13 @@ func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
 	return run.ID*100 + int64(i)
 }
 
-func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
-	if run.Event == "pull_request" {
-		id := run.ID * 100
-		return []any{map[string]any{
-			"id": id, "run_id": run.ID, "run_attempt": run.Attempt, "name": mergebot.CICheck, "head_sha": run.SHA,
-			"check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id),
-			"status":        "completed", "conclusion": "success", "started_at": run.Started, "completed_at": run.Started.Add(30 * time.Second),
-			"steps": []any{map[string]any{"name": runner.BazelBuildStep, "status": "completed", "conclusion": "success"}},
-		}}
-	}
+func (h *mergeBotRuntime) jobs(run runtimeRun, attempt int) []any {
 	jobs := []any{}
-	for _, name := range h.jobNames {
+	names := h.jobNames
+	if run.Event == "pull_request" {
+		names = []string{mergebot.CICheck}
+	}
+	for i, name := range names {
 		conclusion := "success"
 		step := "Judge every job of this run"
 		switch name {
@@ -101,8 +96,8 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 				}
 			}
 		}
-		id := h.jobID(run, name)
-		job := map[string]any{"id": id, "name": name, "head_sha": run.SHA, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": "completed", "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": "completed", "conclusion": conclusion}}}
+		id := run.ID*100 + int64(i)
+		job := map[string]any{"id": id, "name": name, "head_sha": run.SHA, "run_attempt": attempt, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": "completed", "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": "completed", "conclusion": conclusion}}}
 		jobs = append(jobs, job)
 	}
 	return jobs
@@ -414,7 +409,13 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			return http.StatusNotFound, []byte(`{}`)
 		}
 		if parts[len(parts)-1] == "jobs" {
-			jobs := h.jobs(run)
+			attempt := run.Attempt
+			if len(parts) > 2 && parts[1] == "attempts" {
+				if asked, err := strconv.Atoi(parts[2]); err == nil {
+					attempt = asked
+				}
+			}
+			jobs := h.jobs(run, attempt)
 			if len(parts) > 2 && parts[1] == "attempts" && parts[2] != "1" && h.scenario.Failure != "" {
 				for _, job := range jobs {
 					item := job.(map[string]any)
