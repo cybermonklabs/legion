@@ -921,7 +921,7 @@ What each part is for:
   `legion controller start` gets the controller's file and skills from the daemon.
   The file's front matter selects `mode: overlay` or `mode: replace`.
   Overlay, the default, follows Legion's role text.
-  Replace keeps only Legion's `Working with Legion` section before the repository's text.
+  Replace keeps the pod and common parts for issue roles. Architects also keep the operations part with the root goal-check instructions. The controller keeps the common part and its headless or terminal launch part.
   [Guides for your repository](/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) describes these files.
 
   A controller still running legacy is relaunched in its session after its turn ends.
@@ -2692,12 +2692,11 @@ claim's stored ready or failure at that launch. A ready the claim has moved past
 applied again. A launch row whose fact fails at every boot holds its claim at every boot, until a
 release that fixes the defect, or a change of the state the fact reads, lets that row apply. The
 daemon logs each such failure at ERROR (`legion daemon left a claim's terminal
-fact unapplied`, or `... launch fact ...`, with `claim`, `launch` and `error`). It raises one
-alert of each fact for each boot, keyed by the fact's event id alone
-(`supervise:<claim>:<launch>:<state>` or `launch-started:<claim>:<launch>`), so the sink posts it
-once a day, for the first ten facts of each kind; then one alert keyed `<kind>/more` says more
-were left, and the ERROR lines name each. A fact that fails at each boot is a defect of the daemon:
-file it with the alert's text and the daemon's log.
+fact unapplied`, or `... launch fact ...`, with `claim`, `launch` and `error`). Each boot raises
+alerts for the first ten facts of each kind, using the same event key across boots
+(`supervise:<claim>:<launch>:<state>` or `launch-started:<claim>:<launch>`) so the receiver can
+deduplicate them. One alert keyed `<kind>/more` reports any remaining facts. The ERROR lines
+name each one. File a fact that fails at each boot with the alert's text and the daemon's log.
 
 A failure that is the store's and not the fact's is not one of these. One the store may clear (a
 failover, a deadlock or serialization failure, a server starting or stopping, a write pgx knows
@@ -2717,17 +2716,16 @@ Each alert is one WARN line of the daemon's log, `legion alert`, with the fields
 
 That line reaches no person by itself. Set `LEGION_ALERT_TOPIC` in the daemon's environment to a
 Pub/Sub topic's full name, `projects/<project>/topics/<topic>`, and the daemon also publishes each
-alert to that topic as a program notification, the message an alert sink posts to Slack as one
-line for each key and UTC day. The message is a JSON object of nine strings (`programNotification`,
-`packages/daemon/internal/alertline/alertline.go`): `origin`, `agent-infra`, the origin the alert
-sink reads from a program that publishes to its route; `level`, `notification`; `subject`, the
-line's text, `Legion daemon of <KEY>: ` and the summary; `url`, the alert's own link where it has
-one (a failed watched run's GitHub URL), else this part of this page; `program`,
-`Legion daemon of <KEY>`; `key`, `legion/<KEY>/<alert key>`; `state`, `firing`; `summary`,
-`<kind> on <issue>`, then `, role <role>` where the alert names a role, then `: <detail>` where
-named (such as `<owner>/<repo>/<file>` for a watched workflow); and `instructions`, the whole text.
-The line names the alert's subject and link; read the whole text in the alert line of the daemon's
-log.
+alert to that topic as a program notification.
+Configure the receiver to accept the `legion` origin before updating the daemon.
+The message is a JSON object of nine strings (`programNotification` in
+`packages/daemon/internal/alertline/alertline.go`):
+`origin`, `legion`; `level`, `notification`; `subject`, `Legion daemon of <KEY>: ` and the
+summary; `url`, the alert's own link where it has one (a failed watched run's GitHub URL), else
+this section; `program`, `Legion daemon of <KEY>`; `key`, `legion/<KEY>/<alert key>`; `state`,
+`firing`; `summary`, `<kind> on <issue>`, then `, role <role>` where the alert names a role, then
+`: <detail>` where named (such as `<owner>/<repo>/<file>` for a watched workflow); and
+`instructions`, the whole text.
 
 The daemon publishes as its own Google identity, through Application Default Credentials: on GKE
 its pod's Workload Identity principal, which needs `roles/pubsub.publisher` on the topic. A value

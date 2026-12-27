@@ -638,46 +638,24 @@ func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
 	}
 }
 
-func expectedControllerRoleText(t *testing.T, composer *prompts.Composer, launchPart string) (whole, workingWithLegion string) {
+func joinControllerRoleParts(t *testing.T, composer *prompts.Composer, names ...string) string {
 	t.Helper()
-	const title = "# Controller"
-	sections := [...]string{"Principles", "Workflow", "Working with Legion"}
-	chunks := [len(sections)][]string{{"## Principles"}, {"## Workflow"}, {"## Working with Legion"}}
-	for _, part := range []struct {
-		file, heading, label string
-		firstSection         int
-	}{
-		{"controller.md", "## ", "", 0},
-		{"core/common.md", "### ", "### In every role", 0},
-		{launchPart, "## ", "### How this controller runs", 2},
-	} {
-		raw, err := os.ReadFile(composer.Part(part.file))
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		raw, err := os.ReadFile(composer.Part(name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		body := string(raw)
-		for i := part.firstSection; i < len(sections); i++ {
-			_, text, found := strings.Cut(body, "\n"+part.heading+sections[i]+"\n")
-			if !found {
-				t.Fatalf("%s does not contain the %q section", part.file, sections[i])
-			}
-			for _, later := range sections[i+1:] {
-				text, _, _ = strings.Cut(text, "\n"+part.heading+later+"\n")
-			}
-			text = strings.Trim(text, "\n")
-			if text == "" {
-				t.Fatalf("%s has an empty %q section", part.file, sections[i])
-			}
-			if part.label != "" {
-				text = part.label + "\n\n" + text
-			}
-			chunks[i] = append(chunks[i], text)
-		}
+		parts = append(parts, strings.TrimRight(string(raw), "\n"))
 	}
-	principles := strings.Join(chunks[0], "\n\n")
-	workflow := strings.Join(chunks[1], "\n\n")
-	legion := strings.Join(chunks[2], "\n\n")
-	return strings.Join([]string{title, principles, workflow, legion}, "\n\n"), title + "\n\n" + legion
+	return strings.Join(parts, "\n\n")
+}
+
+func requireNoControllerStartMessage(t *testing.T, prompt string) {
+	t.Helper()
+	if strings.Contains(strings.ToLower(prompt), "start message") || strings.Contains(prompt, "Legion controller start:") {
+		t.Errorf("controller prompt refers to a synthetic start message: %q", prompt)
+	}
 }
 
 func TestControllerPromptPrintsTheAssembledText(t *testing.T) {
@@ -693,14 +671,15 @@ func TestControllerPromptPrintsTheAssembledText(t *testing.T) {
 		{"headless", "controller-headless.md", nil},
 		{"terminal", "controller-interactive.md", []string{"--terminal"}},
 	} {
-		whole, workingWithLegion := expectedControllerRoleText(t, composer, variant.part)
+		roleParts := []string{"controller.md", "common.md", variant.part}
 		for _, mode := range []string{"none", "overlay", "replace"} {
 			t.Run(variant.name+"/"+mode, func(t *testing.T) {
 				args := append([]string{"legion", "controller", "prompt"}, variant.flags...)
-				want := whole
+				parts := roleParts
 				if mode == "replace" {
-					want = workingWithLegion
+					parts = parts[1:]
 				}
+				want := joinControllerRoleParts(t, composer, parts...)
 				if mode != "none" {
 					const guidance = "The repository's controller guidance."
 					file := filepath.Join(t.TempDir(), "controller.md")
@@ -714,7 +693,9 @@ func TestControllerPromptPrintsTheAssembledText(t *testing.T) {
 				if code := run(context.Background(), args, &out, &errb); code != 0 || errb.Len() != 0 {
 					t.Fatalf("legion controller prompt = %d, stderr %q", code, errb.String())
 				}
-				if got := out.String(); got != want+"\n" {
+				got := out.String()
+				requireNoControllerStartMessage(t, got)
+				if got != want+"\n" {
 					t.Errorf("controller prompt = %q, want %q", got, want+"\n")
 				}
 			})
@@ -740,18 +721,17 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 	if err != nil {
 		t.Fatalf("compose the rebuilt prompts: %v", err)
 	}
-	whole, workingWithLegion := expectedControllerRoleText(t, composer, "controller-interactive.md")
 	skills := []api.RepositorySkillFile{
 		{Path: ".omp/skills/filing/SKILL.md", Content: []byte("# Filing\n\nFollow references/procedure.md.\n")},
 		{Path: ".omp/skills/filing/references/procedure.md", Content: []byte("The procedure.\n")},
 		{Path: ".claude/skills/review/scripts/check.sh", Content: []byte("#!/bin/sh\n"), Executable: true},
 	}
 	for _, tc := range []struct {
-		mode string
-		role string
+		mode  string
+		parts []string
 	}{
-		{"overlay", whole},
-		{"replace", workingWithLegion},
+		{"overlay", []string{"controller.md", "common.md", "controller-interactive.md"}},
+		{"replace", []string{"common.md", "controller-interactive.md"}},
 	} {
 		t.Run("a daemon that answers a file whose mode is "+tc.mode, func(t *testing.T) {
 			const guidance = "the controller's repository file"
@@ -773,9 +753,10 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 				t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 			}
 			prompt := c.systemPrompt()
-			want := tc.role + "\n\n" + runtime.RepositoryRolePreamble + "\n\n" + guidance + "\n\n"
-			if !strings.HasPrefix(prompt, want) {
-				t.Fatalf("Oh My Pi's system prompt = %q; want it to open with the controller's %s role text and repository guidance %q", prompt, tc.mode, want)
+			requireNoControllerStartMessage(t, prompt)
+			role := joinControllerRoleParts(t, composer, tc.parts...)
+			if !strings.HasPrefix(prompt, role+"\n\n"+runtime.RepositoryRolePreamble) {
+				t.Fatalf("Oh My Pi's system prompt = %q; want only %v before the repository part under %s", prompt, tc.parts, tc.mode)
 			}
 			if strings.Contains(prompt, "mode: "+tc.mode) {
 				t.Fatalf("Oh My Pi's system prompt = %q; want no front matter in it", prompt)
@@ -808,6 +789,8 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 			t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 		}
 		prompt := c.systemPrompt()
+		requireNoControllerStartMessage(t, prompt)
+		whole := joinControllerRoleParts(t, composer, "controller.md", "common.md", "controller-interactive.md")
 		if !strings.HasPrefix(prompt, whole+"\n\n") {
 			t.Fatalf("Oh My Pi's system prompt = %q; want the full terminal role text without a repository role file", prompt)
 		}
