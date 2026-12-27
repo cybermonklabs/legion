@@ -172,6 +172,7 @@ clickhouse_state(
             "keeper",
             "raft",
         ]),
+        shutdown_signal = "SIGTERM" if replica or state else "SIGKILL",
         shutdown_timeout = "90s" if replica else "30s",
         so_reuseport_aware = False,
         visibility = ["//visibility:public"],

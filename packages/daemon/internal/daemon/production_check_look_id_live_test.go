@@ -642,7 +642,6 @@ func (f *lookIDFixture) toTesting() *lookIDAgent {
 	t := f.t
 	t.Helper()
 	imp := f.claimant(claim.RoleImplementer, "ses_implementer")
-	time.Sleep(time.Second)
 	implementing := imp.takeTask("Phase: implementing")
 	f.r.seen.task(f.where, implementing.Message, f.r.base)
 	status, body := f.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
@@ -1157,12 +1156,17 @@ func (r *lookIDLive) lateTurnReport(f *lookIDFixture, tester *lookIDAgent, read 
 	}
 	r.note("the tester's claim is %s holding %s, with 0 prompt failures and 0 prompt retirements", held.State, describeHeld(held.Pending))
 	quiet := lookIDQuietSends * f.cfg.WorkerRPCTimeout
-	time.Sleep(quiet)
-	for _, got := range tester.since(reported) {
-		if lookTask(got.prompt.Message, 2) {
-			r.fails("silent", "the task of look 2 reached the connection %s after the report (answered busy: %t): %s",
-				got.at.Sub(reported).Round(time.Millisecond), got.busy, firstLine(got.prompt.Message))
+	var late lookIDPrompt
+	if testwait.Holds(quiet, 50*time.Millisecond, func() bool {
+		arrived := tester.since(reported)
+		at := slices.IndexFunc(arrived, func(got lookIDPrompt) bool { return lookTask(got.prompt.Message, 2) })
+		if at >= 0 {
+			late = arrived[at]
 		}
+		return at >= 0
+	}) {
+		r.fails("silent", "the task of look 2 reached the connection %s after the report (answered busy: %t): %s",
+			late.at.Sub(reported).Round(time.Millisecond), late.busy, firstLine(late.prompt.Message))
 	}
 	r.note("no text of look 2 reached the connection in the %s after the report", quiet)
 }
@@ -1383,7 +1387,7 @@ func (f *lookIDFixture) lookReports(n int, verdict string) int {
 
 func (r *lookIDLive) taskEndsWithItsLook() {
 	if r.base {
-		r.note("parts 1, 5, 6, 7, 8, 9 and 10 and the ready after a fresh session do not run at the base commit: the check's negative control names no answer of them there")
+		r.note("parts 1, 5, 6, 7, 8, 9, 10 and 11 and the ready after a fresh session do not run at the base commit: the check's negative control names no answer of them there")
 	} else {
 		r.part(1, "look 1 ends by its report, made in the late turn of its task", r.endsByReport)
 	}
@@ -1399,6 +1403,7 @@ func (r *lookIDLive) taskEndsWithItsLook() {
 	r.part(9, "a merged root whose todo closed its check merges the next pull request of its change", r.rootMergesAgain)
 	r.part(10, "first half: a merged child whose todo closed its check moves to backlog before any merge of its change", r.childParked)
 	r.part(10, "second half: a merged root whose todo closed its check moves to backlog before any merge of its change", r.rootParked)
+	r.part(11, "look 1 ends by its bound while the agent refuses each send of its task with an answer", r.endsByBoundRefused)
 	r.partNamed("fresh session", "the tester's claim gets a fresh session after look 1 ended", r.freshSessionReady)
 }
 
@@ -1459,15 +1464,33 @@ func isLook(text string, n int, opened time.Time) bool {
 	return ok && got == n && at.Equal(opened)
 }
 
-func (r *lookIDLive) silent(assertion string, since time.Time, n int, opened time.Time, agents ...*lookIDAgent) {
-	r.t.Helper()
+func endedLookTask(since time.Time, n int, opened time.Time, agents ...*lookIDAgent) string {
 	for _, a := range agents {
 		for _, got := range a.since(since) {
 			if strings.Contains(got.prompt.Message, checkTaskLeadText) && !isLook(got.prompt.Message, n, opened) {
-				r.fails(assertion, "the task of an ended look reached the %s's connection %s after it ended (answered busy: %t): %s",
+				return fmt.Sprintf("the task of an ended look reached the %s's connection %s after it ended (answered busy: %t): %s",
 					a.role, got.at.Sub(since).Round(time.Millisecond), got.busy, firstLine(got.prompt.Message))
 			}
 		}
+	}
+	return ""
+}
+
+func (r *lookIDLive) staysSilent(assertion string, span time.Duration, since time.Time, agents ...*lookIDAgent) {
+	r.t.Helper()
+	var heard string
+	if testwait.Holds(span, 50*time.Millisecond, func() bool {
+		heard = endedLookTask(since, 0, time.Time{}, agents...)
+		return heard != ""
+	}) {
+		r.fails(assertion, "%s", heard)
+	}
+}
+
+func (r *lookIDLive) silent(assertion string, since time.Time, n int, opened time.Time, agents ...*lookIDAgent) {
+	r.t.Helper()
+	if heard := endedLookTask(since, n, opened, agents...); heard != "" {
+		r.fails(assertion, "%s", heard)
 	}
 	r.note("no text of an ended look reached the tester's connection after it ended")
 }
@@ -1639,22 +1662,63 @@ func (r *lookIDLive) endsByBound() {
 	r.nextLookOnWaitingTester(f, tester, 2, check.OpenedAt, ended, read.id)
 }
 
+func (r *lookIDLive) endsByBoundRefused() {
+	f, tester, check := r.firstLook("task ends with its look part 11", nil)
+	launched, limit := f.launches(claim.RoleTester), f.cfg.PromptFailureLimit
+	task := tester.prompt("the look-1 task", checkTaskLeadText)
+	read := tester.readLook(task)
+	for refused := 1; refused <= limit; refused++ {
+		if refused > 1 {
+			f.sweep(claim.RoleTester)
+			task = tester.prompt("look 1's task sent again", checkTaskLeadText)
+		}
+		mark := f.logMark()
+		tester.refuse(task)
+		f.awaitLogged("the daemon to read the refusal", mark, claim.RoleTester, "supervise: the agent refused the prompt", map[string]any{"delivery": task.DeliveryID})
+	}
+	var held api.OperatorClaim
+	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the daemon to count each refused send", func() bool {
+		held = f.claimView(claim.RoleTester)
+		return held.Pending != nil && held.Pending.SendFailures == limit
+	})
+	if held.Pending.ID != task.DeliveryID || held.Budgets.PromptFailures != 0 || held.Budgets.PromptRetires != 0 || f.launches(claim.RoleTester) != launched {
+		r.fails("kept", "after %d refused sends the tester's claim holds %s, with %d prompt failures, %d prompt retirements and %d new launches; want look 1's task, and none of the three",
+			limit, describeHeld(held.Pending), held.Budgets.PromptFailures, held.Budgets.PromptRetires, f.launches(claim.RoleTester)-launched)
+	}
+	if now := f.check(); now.Looks != 1 || !now.LookOpen {
+		r.fails("open", "after %d refused sends the check is at look %d (open: %t), want look 1 open", limit, now.Looks, now.LookOpen)
+	}
+	r.note("the agent refused %d sends of look 1's task with an answer; the daemon charged none, kept the process and the task, and look 1 stayed open", limit)
+	ended := time.Now()
+	f.boundComesDue()
+	r.note("look 1's bound, brought forward, ended it")
+	r.nextLookOnWaitingTester(f, tester, 2, check.OpenedAt, ended, read.id)
+}
+
 func (r *lookIDLive) endsByFailedClaim() {
-	f, tester, check := r.firstLook("task ends with its look part 4", nil)
+	clock := &heldClock{}
+	f, tester, check := r.firstLook("task ends with its look part 4", func(f *lookIDFixture) {
+		f.tune = func(o *overrides) { o.clock = clock }
+	})
 	task := tester.prompt("the look-1 task", checkTaskLeadText)
 	r.busyTurn(f, tester, task)
 	read := tester.readLook(task)
 	tester.finish()
 	r.note("look 1's task reached the tester, which answered it busy in a turn of its own; that turn ended")
 	agents, agent := []*lookIDAgent{tester}, tester
+	var ended time.Time
 	for retired := 1; retired <= f.cfg.PromptRetireLimit; retired++ {
 		launched := f.launches(claim.RoleTester)
-		for refused := 1; refused <= f.cfg.PromptFailureLimit; refused++ {
+		for unturned := 1; unturned <= f.cfg.PromptFailureLimit; unturned++ {
 			again := agent.prompt("look 1's task sent again", checkTaskLeadText)
 			mark := f.logMark()
-			agent.refuse(again)
-			if refused < f.cfg.PromptFailureLimit {
-				f.awaitLogged("the daemon to count the refusal a prompt failure", mark, claim.RoleTester, "supervise: prompt failure", nil)
+			agent.ack(again)
+			ended = time.Now()
+			testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the daemon's wait for the acknowledged prompt's turn to be armed, which the test then ends", func() bool {
+				return clock.fireKind(supervise.TimerTurn) == 1
+			})
+			if unturned < f.cfg.PromptFailureLimit {
+				f.awaitLogged("the daemon to count the send that began no turn a prompt failure", mark, claim.RoleTester, "supervise: prompt failure", nil)
 				f.sweep(claim.RoleTester)
 			}
 		}
@@ -1665,12 +1729,11 @@ func (r *lookIDLive) endsByFailedClaim() {
 			agents = append(agents, agent)
 		}
 	}
-	ended := time.Now()
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, "the last prompt retirement to fail the tester's claim", func() bool {
 		return claimHeldIn(f.claimView(claim.RoleTester), supervise.StateFailed, nil)
 	})
 	f.awaitCheck("the failed claim to end look 1", func(c record.ProductionCheck) bool { return c.Looks == 1 && !c.LookOpen })
-	r.note("the agent refused each send of look 1's task: %d prompt failures retired the process and %d more failed the claim, which ended look 1",
+	r.note("the agent acknowledged each send of look 1's task and began no turn: %d prompt failures retired the process and %d more failed the claim, which ended look 1",
 		f.cfg.PromptFailureLimit, f.cfg.PromptFailureLimit)
 	f.stopAgent(agent)
 	launched := f.launches(claim.RoleTester)
@@ -1857,9 +1920,13 @@ func (r *lookIDLive) parked(f *lookIDFixture, who, twin string, closed lookIDChe
 	twinMoved := f.move(twin, "backlog")
 	f.awaitMoved(twinMoved)
 	r.sameRowsAsTheTwin(f, who+" rows", moved, twinMoved, twin)
-	time.Sleep(liveSettle)
-	if got, status := f.statusWrites(f.key), f.boardStatus(f.key); got != writes || status != "backlog" {
-		r.fails(who+" status", "the daemon wrote %d Dispatch statuses on %s after the move, which stands at %s on the board; want none, and backlog", got-writes, f.key, status)
+	var written int
+	var shown string
+	if testwait.Holds(liveSettle, 50*time.Millisecond, func() bool {
+		written, shown = f.statusWrites(f.key)-writes, f.boardStatus(f.key)
+		return written != 0 || shown != "backlog"
+	}) {
+		r.fails(who+" status", "the daemon wrote %d Dispatch statuses on %s after the move, which stands at %s on the board; want none, and backlog", written, f.key, shown)
 	}
 	r.note("the daemon wrote no Dispatch status on %s, which stays backlog", f.key)
 }
@@ -1895,7 +1962,7 @@ func (r *lookIDLive) freshSessionReady() {
 	r.note("look 1 ended by its bound; the controller then gave the tester's claim a fresh session (phaseNotRestarted %q)", notRestarted)
 	fresh := f.comeUp(claim.RoleTester, "ses_tester_fresh", "", launched, "the fresh session's start of the tester")
 	quiet := lookIDQuietSends * f.cfg.WorkerRPCTimeout
-	time.Sleep(quiet)
+	r.staysSilent("ready-silent", quiet, ended, tester, fresh)
 	r.silent("ready-silent", ended, 0, time.Time{}, tester, fresh)
 	r.note("nothing of look 1 reached the fresh session's connection at its ready, nor in the %s after it", quiet)
 	f.wakeComesDue(2)
@@ -1986,7 +2053,7 @@ func (r *lookIDLive) refusedFromThatSession(f *lookIDFixture, tester *lookIDAgen
 	r.t.Helper()
 	if watch {
 		quiet := lookIDQuietSends * f.cfg.WorkerRPCTimeout
-		time.Sleep(time.Until(ended.Add(quiet)))
+		r.staysSilent("silent", time.Until(ended.Add(quiet)), ended, tester)
 		r.note("the driver read the tester's connection for %s past the turn's end before the report", quiet)
 	}
 	before := f.checkRow(read.opened)
@@ -2587,7 +2654,7 @@ func (r *lookIDLive) upgradeRunningRoot() {
 	after, stored := f.checkRow(closed.opened), f.storedLookID(1, check.OpenedAt)
 	r.note("after the boot the check is open: %t, at look %d (open: %t), and holds as look 1's id the id the tester's task gave: %t", after.closedAt == nil, after.looks, after.lookOpen, stored == read.id)
 	quiet := lookIDQuietSends * f.cfg.WorkerRPCTimeout
-	time.Sleep(time.Until(booted.Add(quiet)))
+	r.staysSilent("silent", time.Until(booted.Add(quiet)), stopped, tester)
 	r.silent("silent", stopped, 0, time.Time{}, tester)
 	r.note("no task of a look reached the tester's connection in the %s after the boot, while %s runs again", quiet, f.key)
 	wake := r.pendingTakenFromThatSession(f, tester, read)
