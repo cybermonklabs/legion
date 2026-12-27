@@ -1,0 +1,216 @@
+name: Early Claude pod conformance
+run-name: 'Early Claude pod conformance · c1b1623cb2019963e3b8d8425153bf83fcf0a2b1'
+
+on:
+  push:
+    branches:
+      - 'scratch/INFRA-8612-claude-c1b1623c'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TESTED_SHA: 'c1b1623cb2019963e3b8d8425153bf83fcf0a2b1'
+  EXPECTED_REF: 'refs/heads/scratch/INFRA-8612-claude-c1b1623c'
+
+jobs:
+  claude-pod-conformance:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 90
+    steps:
+      - name: Record source and workflow binding
+        run: |
+          mkdir -p "$RUNNER_TEMP/host-records-early/logs"
+          printf '%s\n' "$TESTED_SHA" > "$RUNNER_TEMP/host-records-early/candidate-sha.txt"
+          printf 'candidate=%s\nworkflow_commit=%s\nworkflow_ref=%s\npush_ref=%s\nrun_id=%s\nrun_attempt=%s\n' \
+            "$TESTED_SHA" "$GITHUB_SHA" "$GITHUB_WORKFLOW_REF" "$GITHUB_REF" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            > "$RUNNER_TEMP/host-records-early/binding.txt"
+          [[ "$TESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [ "$GITHUB_EVENT_NAME" = push ]
+          [ "$GITHUB_REF" = "$EXPECTED_REF" ]
+
+      - name: Check out the source candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'c1b1623cb2019963e3b8d8425153bf83fcf0a2b1'
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Verify the checked out candidate
+        run: |
+          actual=$(git rev-parse HEAD)
+          printf '%s\n' "$actual" > "$RUNNER_TEMP/host-records-early/checkout-sha.txt"
+          [ "$actual" = "$TESTED_SHA" ]
+
+      - name: Free unused runner disk
+        run: |
+          df -h / > "$RUNNER_TEMP/host-records-early/logs/disk-before.txt"
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h / > "$RUNNER_TEMP/host-records-early/logs/disk-after.txt"
+
+      - name: Install missing proof prerequisites
+        run: |
+          packages=()
+          command -v tmux >/dev/null 2>&1 || packages+=(tmux)
+          command -v socat >/dev/null 2>&1 || packages+=(socat)
+          command -v psql >/dev/null 2>&1 || packages+=(postgresql-client)
+          command -v zstd >/dev/null 2>&1 || packages+=(zstd)
+          if [ "${#packages[@]}" -ne 0 ]; then
+            sudo apt-get update > "$RUNNER_TEMP/host-records-early/logs/runner-packages.log" 2>&1
+            sudo apt-get install -y --no-install-recommends "${packages[@]}" \
+              >> "$RUNNER_TEMP/host-records-early/logs/runner-packages.log" 2>&1
+          fi
+
+      - uses: ./.github/actions/setup-bun
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Install frozen workspace dependencies
+        run: |
+          bun install --frozen-lockfile --ignore-scripts \
+            > "$RUNNER_TEMP/host-records-early/logs/install-workspace.log" 2>&1
+
+      - name: Generate the plugin API inputs
+        run: |
+          bun packages/contracts/scripts/gen-api.ts \
+            > "$RUNNER_TEMP/host-records-early/logs/generate-api.log" 2>&1
+
+      - name: Read candidate build stamps
+        id: stamps
+        run: |
+          git fetch --no-tags --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main \
+            > "$RUNNER_TEMP/host-records-early/logs/fetch-main.log" 2>&1
+          git rev-parse refs/remotes/origin/main > "$RUNNER_TEMP/host-records-early/main-sha.txt"
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp --main refs/remotes/origin/main "$TESTED_SHA" \
+            2> "$RUNNER_TEMP/host-records-early/logs/contract-order.log")
+          printf '%s\n' "$stamp" > "$RUNNER_TEMP/host-records-early/contract-order.txt"
+          printf 'contract_order=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
+          omp_pin=$(<.omp-pin)
+          printf '%s\n' "$omp_pin" > "$RUNNER_TEMP/host-records-early/omp-pin.txt"
+          printf 'omp_version=%s\n' "${omp_pin##*@}" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/worker-notice-sources
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        id: buildx
+        with:
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      - name: Build and load the production worker
+        id: worker
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .
+          build-contexts: worker-notice-sources=${{ runner.temp }}/worker-notice-sources
+          file: packages/daemon/docker/worker.Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          provenance: false
+          github-token: ''
+          tags: host-records-worker:${{ env.TESTED_SHA }}
+          labels: |
+            org.opencontainers.image.revision=${{ env.TESTED_SHA }}
+            dev.legion.omp-version=${{ steps.stamps.outputs.omp_version }}
+          build-args: |
+            LEGION_REVISION=${{ env.TESTED_SHA }}
+            LEGION_CONTRACT_ORDER=${{ steps.stamps.outputs.contract_order }}
+
+      - name: Use the worker kubectl when the runner has none
+        env:
+          LOCAL_IMAGE: host-records-worker:${{ env.TESTED_SHA }}
+        run: |
+          if ! command -v kubectl >/dev/null 2>&1; then
+            bin="$RUNNER_TEMP/host-records-bin"
+            mkdir -p "$bin"
+            container=$(docker create "$LOCAL_IMAGE")
+            trap 'docker rm "$container" >/dev/null' EXIT
+            docker cp "$container:/usr/local/bin/kubectl" "$bin/kubectl"
+            chmod 0755 "$bin/kubectl"
+            printf '%s\n' "$bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Run actual Claude pod conformance
+        id: conformance
+        env:
+          LEGION_E2E_LOCAL_IMAGE: host-records-worker:${{ env.TESTED_SHA }}
+        run: |
+          set +e
+          bash scripts/e2e/host-records-pod-kind.sh --host claude --case conformance --evidence-dir "$RUNNER_TEMP/evidence" \
+            2>&1 | tee "$RUNNER_TEMP/host-records-early/logs/conformance.log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          status=${statuses[0]}
+          tee_status=${statuses[1]}
+          printf '%s\n' "$status" > "$RUNNER_TEMP/host-records-early/conformance-exit-status.txt"
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+          exit "$tee_status"
+
+      - name: Collect worker build logs
+        if: always() && (steps.worker.outcome == 'success' || steps.worker.outcome == 'failure')
+        env:
+          BUILDER: ${{ steps.buildx.outputs.name }}
+          BUILD_METADATA: ${{ steps.worker.outputs.metadata }}
+          BUILD_IMAGE_ID: ${{ steps.worker.outputs.imageid }}
+          BUILD_DIGEST: ${{ steps.worker.outputs.digest }}
+        run: |
+          printf '%s\n' "$BUILD_METADATA" > "$RUNNER_TEMP/host-records-early/worker-build-metadata.json"
+          printf 'image_id=%s\ndigest=%s\n' "$BUILD_IMAGE_ID" "$BUILD_DIGEST" \
+            > "$RUNNER_TEMP/host-records-early/worker-build-output.txt"
+          docker info > "$RUNNER_TEMP/host-records-early/logs/docker-info.txt" 2>&1 || \
+            printf 'docker_info_exit=%s\n' "$?" >> "$RUNNER_TEMP/host-records-early/worker-build-output.txt"
+          docker buildx --builder "$BUILDER" history logs \
+            > "$RUNNER_TEMP/host-records-early/logs/worker-build.log" 2>&1 || \
+            printf 'history_logs_exit=%s\n' "$?" >> "$RUNNER_TEMP/host-records-early/worker-build-output.txt"
+      - name: Archive evidence without following checkout symlinks
+        if: always()
+        run: |
+          if [ -d "$RUNNER_TEMP/evidence" ]; then
+            tar --zstd -cf "$RUNNER_TEMP/host-records-early/evidence.tar.zst" -C "$RUNNER_TEMP" evidence
+          fi
+
+      - name: Record job step outcomes
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.worker.outcome }}
+          CONFORMANCE_OUTCOME: ${{ steps.conformance.outcome }}
+        run: |
+          printf 'build=%s\nconformance=%s\n' "$BUILD_OUTCOME" "$CONFORMANCE_OUTCOME" \
+            > "$RUNNER_TEMP/host-records-early/outcomes.txt"
+
+      - name: Upload candidate evidence and logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: host-records-early-claude-${{ env.TESTED_SHA }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/host-records-early/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
