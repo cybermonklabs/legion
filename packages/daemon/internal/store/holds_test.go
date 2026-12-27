@@ -174,6 +174,52 @@ func TestAnOperatorConsumesAClaimHoldOnceAndASecondConsumptionAnswersTheFirst(t 
 	}
 }
 
+var secondConversion = []string{
+	`update upgrade_cutover set state = 'reversed', state_at = now() where state <> 'reversed'`,
+	`insert into upgrade_cutover (state, recorded_versions, admission_contract) values ('converted', '{}', 'legion-upgrade-repair-1')`,
+}
+
+func TestAReplayedConsumptionTakesNoLaterHoldOfTheClaim(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	seedConsumableHolds(t, st)
+	consume := func(consumption string) ClaimHoldConsumption {
+		t.Helper()
+		taken, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
+			Token: operatorHeld, By: HoldByOperator, Session: "ses_operator", ConsumptionID: consumption, IssueStands: issueStands})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return taken
+	}
+	first := consume("resume-1")
+	if !first.Consumed {
+		t.Fatalf("the first consumption = %+v, want the hold consumed", first)
+	}
+	execAll(t, st, append(slices.Clone(secondConversion), `insert into claim_holds (conversion_id, token, class, project, tree, issue,
+			role, tree_epoch, claim_generation, issue_generation, session, held_at)
+		select c.conversion_id, h.token, h.class, h.project, h.tree, h.issue, h.role, h.tree_epoch, h.claim_generation,
+			h.issue_generation, h.session, now()
+		from claim_holds h, upgrade_cutover c where h.token = 'legion-test-test-7-implementer' and c.state = 'converted'`)...)
+
+	replayed := consume("resume-1")
+	if replayed.Consumed || replayed.Hold.ID != first.Hold.ID || replayed.ConsumptionID != "resume-1" || !replayed.At.Equal(first.At) {
+		t.Fatalf("the replayed consumption = %+v, want the first, of hold %d under resume-1 at %s, and no consumption of its own",
+			replayed, first.Hold.ID, first.At)
+	}
+	if got := standingHolds(t, st); !slices.Equal(got, []string{string(controllerOwn), string(operatorHeld), string(controllerHeld)}) {
+		t.Fatalf("the standing holds after the replay = %q, want the second conversion's hold of %s still standing", got, operatorHeld)
+	}
+
+	fresh := consume("resume-2")
+	if !fresh.Consumed || fresh.Hold.ID == first.Hold.ID || fresh.Hold.ConversionID == first.Hold.ConversionID || fresh.ConsumptionID != "resume-2" {
+		t.Fatalf("a new consumption = %+v, want the second conversion's hold consumed under resume-2", fresh)
+	}
+	if got := standingHolds(t, st); !slices.Equal(got, []string{string(controllerOwn), string(controllerHeld)}) {
+		t.Fatalf("the standing holds after the new consumption = %q, want the two the operator did not take", got)
+	}
+}
+
 func TestTheControllerConsumesAControllerHoldAndNotAnOperators(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

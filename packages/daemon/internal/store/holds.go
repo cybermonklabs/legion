@@ -177,8 +177,9 @@ type ClaimHoldConsumption struct {
 // then refuses an actor without authority over its class, an issue whose generation moved or that
 // has left the workflow, and an identity the claim no longer has. A claim that runs a process
 // incarnation the hold did not capture has moved; one that runs none, as the conversion that
-// queued it left it, has not. It writes no start: the launch the hold held is let out by the
-// machine's ConsumeHold event.
+// queued it left it, has not. A consumption ID that a consumed hold of the claim already carries,
+// from any conversion, answers that consumption and takes no later hold. It writes no start: the
+// launch the hold held is let out by the machine's ConsumeHold event.
 func ConsumeClaimHold(ctx context.Context, pool TxPool, req ConsumeClaimHoldRequest) (ClaimHoldConsumption, error) {
 	var taken ClaimHoldConsumption
 	if req.ConsumptionID == "" {
@@ -198,8 +199,9 @@ func consumeClaimHoldTx(ctx context.Context, tx pgx.Tx, req ConsumeClaimHoldRequ
 	var at *time.Time
 	var by, session, consumption string
 	err := tx.QueryRow(ctx, `select id, consumed_at, coalesce(consumed_by, ''), coalesce(consumed_by_session, ''),
-		coalesce(consumption_id, '') from claim_holds where token = $1 order by id desc limit 1 for update`,
-		string(req.Token)).Scan(&id, &at, &by, &session, &consumption)
+		coalesce(consumption_id, '') from claim_holds where token = $1
+		order by coalesce(consumption_id = $2, false) desc, id desc limit 1 for update`,
+		string(req.Token), req.ConsumptionID).Scan(&id, &at, &by, &session, &consumption)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return taken, fmt.Errorf("consume the hold of %s: %w", req.Token, ErrClaimNotHeld)
 	}
