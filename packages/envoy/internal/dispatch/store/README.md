@@ -234,15 +234,15 @@ The search leaves out the comments of programs and scripts, the names of files a
 A test's directory does not prove that alone: a script that a workflow, a deployment or a document outside the tests starts counts wherever it stands, except in a `testdata` directory, which Go keeps for tests and the search leaves out.
 It also leaves out a few sources by their path, each with its reason in `tables/contractstore/search.go`: the evaluations and measurements that work on a database that they make or copy, and `packages/dispatch/e2e/reset.ts`, which empties its whole database and has to name every table.
 The refusal names the file and the line; remove the use there, release, and then contract.
-A place where a table's name is open, such as a `vacuum` of the table that an argument names or a wildcard in a selector of `pg_dump`, refuses the contraction of every table that the name can be.
+A place where a table's name is open, such as a `vacuum` of the table that an argument names, or a selector of `pg_dump` with a wildcard or a variable, refuses the contraction of every table that the name can be.
 A selector that takes every table of a schema refuses none, because it needs no table by name.
 Write such a name as a constant or a list of constants, or read it from the catalog.
 The rule reads the commands in a document too, so describe an open command there in words.
-A parameter that a Go statement casts to `regclass` is such a name too, so its value must be a constant that the reader can follow or a name read from the catalog.
+A parameter that a Go statement casts to `regclass` is such a name too, so its value must be a constant that the reader can follow, or a name read from `pg_class` and quoted with `pgx.Identifier`.
 The query that a parameter gives to `ts_stat` must be a constant that the reader can follow.
 A statement from a setting or a command that no source writes, such as a plan that a deployment's variable holds, refuses every contraction.
-So does a restore of an archive to a database that a setting or a command gives and no source writes, or with such a list of entries.
-A whole statement, file or database that a person passes to a script as an argument is the person's own, and refuses nothing.
+So does a restore of an archive whose list of entries no source writes, or whose database is named by a command or by a setting that no source writes, other than `DATABASE_URL` and the broker's.
+In a shell script, an argument that is the whole statement or file of `psql`, or the database of a restore, is the person's own and refuses nothing.
 A bare key of a JavaScript object counts as a written table name, because a program can list the keys.
 A column also needs every whole row of its table (`select *`, `to_jsonb(t)`, an insert with no column list) gone.
 A Go program that does not import the store, does not name `DATABASE_URL` and runs no PostgreSQL client works on another product's database, and so does `psql "$BROKER_DATABASE_URL"`.

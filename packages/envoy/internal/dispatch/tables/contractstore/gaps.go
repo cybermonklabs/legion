@@ -1,6 +1,7 @@
 package contractstore
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"slices"
@@ -482,12 +483,10 @@ func clientGaps(origin *origins, file *sourceFile, script *shellScript) []source
 					add(client.call.line, origin.targetGap(script, target))
 				}
 			}
-			for index, word := range client.words {
-				selector := tableSelector(client.words, index)
-				if strings.IndexByte(selector, hole) >= 0 {
-					add(client.call.line, origin.nameGap(word.holes[len(word.holes)-1], false))
-				} else if pattern := tablePattern(selector); pattern != "" {
-					gaps = append(gaps, sourceGap{source: file.name, line: client.call.line, name: pattern, reason: "a selector that names tables by the pattern " + selector})
+			for index := range client.words {
+				for _, gap := range selectorGaps(origin, tableSelector(client.words, index)) {
+					gap.source, gap.line = file.name, client.call.line
+					gaps = append(gaps, gap)
 				}
 			}
 		}
@@ -529,17 +528,34 @@ var takesValue = map[string]bool{
 	"-F": true, "-R": true, "-P": true, "-T": true, "-o": true, "-L": true,
 }
 
-func tableSelector(words []sourceText, index int) string {
-	text := words[index].text
+func tableSelector(words []sourceText, index int) sourceText {
+	word := words[index]
 	if index > 0 && (words[index-1].text == "-t" || words[index-1].text == "--table") {
-		return text
+		return word
 	}
 	for _, option := range []string{"--table=", "-t"} {
-		if selector, ok := strings.CutPrefix(text, option); ok {
-			return selector
+		if selector, ok := strings.CutPrefix(word.text, option); ok {
+			return sourceText{text: selector, holes: word.holes}
 		}
 	}
-	return ""
+	return sourceText{}
+}
+
+func selectorGaps(origin *origins, selector sourceText) []sourceGap {
+	if len(selector.holes) == 0 {
+		if pattern := tablePattern(selector.text); pattern != "" {
+			return []sourceGap{{name: pattern, reason: "a selector that names tables by the pattern " + selector.text}}
+		}
+		return nil
+	}
+	if strings.HasSuffix(selector.text, ".*") {
+		return nil
+	}
+	gaps := openNames(origin, selector, strings.ToLower(selector.text), 0, len(selector.text), false)
+	for index, gap := range gaps {
+		gaps[index].name = cmp.Or(tablePattern(gap.name), gap.name)
+	}
+	return gaps
 }
 
 var patternClass = regexp.MustCompile(`\[[^\]]*\]`)

@@ -259,7 +259,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A schema contraction must preserve the operational SQL and installed schema dependencies of both the previous release and the comparison base.
   Historical execution summaries and their independent coverage are bound to the original sources, selected build, dependencies and driver implementation, so today's source cannot authorize a change that an older build cannot use.
   A Go reader judges each statement of the programs that open the store, and a search of the tree judges the scripts, manifests and documents beside them, because those can hold SQL that no Go program shows.
-  The schema's own files, history, tests and work on a database of its own are left out; `internal/dispatch/store/README.md`, "Migration owner lines and contractions", says what each part leaves out and why.
+  `internal/dispatch/store/README.md`, "Migration owner lines and contractions", says what each part leaves out.
   A table's name, or a part of a statement that is no number and no quoted value, refuses the contraction where it can come from outside the tree, rather than counting as unused.
   A whole statement that a person saved or passes to a script is outside this guarantee, and the loader's input format stays as it is.
   Shipped PostgreSQL catalog adaptation is an explicit assumption, not proof of a custom client's contents or archive reconstruction.
