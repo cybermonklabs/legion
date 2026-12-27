@@ -9,6 +9,9 @@ github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub TestFailedTar
 github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock needs AIRLOCK_MODEL, a built Lean model of the airlock, which the formal-models job builds and runs it with
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestModelAgreesOnHostShapes needs AIRLOCK_MODEL, as FuzzAirlock does
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestTheModelRefusesAHostlessEntry needs AIRLOCK_MODEL, as FuzzAirlock does
+github.com/sjawhar/envoy/internal/dispatch/api TestAskReadsAtProductionSize is a measurement on the seeded database DISPATCH_BENCH_DATABASE_URL names (openReadSize, a restore of a production-size copy); CI leaves DISPATCH_BENCH_DATABASE_URL unset
+github.com/sjawhar/envoy/internal/dispatch/api TestReferenceNodeLoadsAtProductionSize is a measurement on the seeded database DISPATCH_BENCH_DATABASE_URL names (openReadSize, a restore of a production-size copy); CI leaves DISPATCH_BENCH_DATABASE_URL unset
+github.com/sjawhar/envoy/internal/dispatch/api TestDumpTheV1Answers needs V1_ANSWERS_OUT and V1_ANSWERS_DATABASE_URL; only loadtest/compare-answers.sh sets them, and CI leaves both unset
 github.com/sjawhar/envoy/internal/dispatch/api TestPrioritiesReadTimeOnTheClock is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
