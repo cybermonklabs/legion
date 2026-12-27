@@ -230,6 +230,29 @@ func TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds(t *testing.T) {
 	if held := rig.claimOf(worker).Pending; held == nil || held.Task != task {
 		t.Fatalf("the replacement holds %+v, want the unfinished phase task %q", held, task)
 	}
+	conn := rig.workers[worker]
+	testwait.Eventually(t, "the recomposed task to reach the replacement's process", func() bool { return len(conn.Prompts()) > 0 })
+	rig.settle(worker)
+	sent := conn.Prompts()
+	again := sent[len(sent)-1]
+	ready := rig.claimOf(worker)
+	rig.handle(worker, supervise.StreamTurnStart{Claim: token, DeliveryID: again.DeliveryID})
+	rig.handle(worker, supervise.StreamTurnEnd{Claim: token})
+	rig.handle(worker, supervise.StreamPromptResult{Claim: token, Generation: ready.Generation, DeliveryID: again.DeliveryID,
+		SendID: again.SendID, TurnSequence: 2, AgentInvoked: true, Status: "completed"})
+	rig.awaitClaim(worker, "the recomposed task to record its completion", func(c supervise.Claim) bool {
+		return c.Pending == nil && c.CompletedPhase.Matches(c.Session, stored.Pending.Generation, phase.Implementing,
+			stored.Pending.PlanTask, silenceEntry, c.WorkRevision)
+	})
+	rig.reportsNothingRunning(worker)
+	rig.displacedInto(worker, podUpdatePreviousPod)
+	next := rig.claimOf(worker)
+	rig.awaitReadyTaskRefusal(next.Generation, workflow.ReadyNoTaskCompleted)
+	rig.drain()
+	rig.settle(worker)
+	if got := rig.workers[worker].Prompts(); len(got) != 0 {
+		t.Fatalf("the completed phase work was sent again after the next ready: %+v", got)
+	}
 }
 
 func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {

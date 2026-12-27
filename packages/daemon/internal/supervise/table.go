@@ -2354,9 +2354,7 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 		"round", m.claim.UpdateRound, "head", signal.Head)
 	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
 		before := m.claim.WorkRevision
-		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
-		// The answer invalidates completion by this turn, not retry of
-		// the very assignment the turn carried if the provider refuses it.
+		m.invalidateWork(updateAnswerOp(signal.Round, p))
 		if m.askConfirmed.delivery == p.ID && m.askConfirmed.retryRevision == before {
 			m.askConfirmed.retryRevision = m.claim.WorkRevision
 		}

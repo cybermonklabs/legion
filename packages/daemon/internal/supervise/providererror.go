@@ -88,6 +88,7 @@ func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTur
 		if err := t.before(ctx); err != nil {
 			return class.cause, false, err
 		}
+		m.markUpdateRetry(m.claim.Pending)
 	}
 	if err := m.chargePrompt(ctx, runtime.OutcomeProviderError); err != nil {
 		return class.cause, false, err
