@@ -62,7 +62,7 @@ func newOwedRetriesCounter(met *metrics.Registry) *metrics.Counter {
 }
 
 func newWakesLostCounter(met *metrics.Registry) *metrics.Counter {
-	counter := met.NewCounter(wakesLostMetric, "Legion wakes lost without a stored route or owed record, or expired before their owed route could be completed")
+	counter := met.NewCounter(wakesLostMetric, "Legion wakes lost without a stored route or owed record, or whose owed deadline passed before every copy was acknowledged; a copy the broker stores after that deadline is still delivered once")
 	for _, reason := range []string{wakeLostExpiredUnresolved, wakeLostExpiredNoRegistryKey, wakeLostExpiredUnstored, wakeLostUnrecorded} {
 		counter.Declare([2]string{"reason", reason})
 	}
@@ -332,40 +332,41 @@ func (h *legionHandoff) readOwedRecord(key string, value []byte, revision uint64
 }
 
 type owedPass struct {
-	projects   map[string]wakeProject
-	landed     bool
-	windowRead bool
-	window     error
+	projects map[string]wakeProject
+	landed   bool
 }
 
 func newOwedPass(landed bool) *owedPass {
 	return &owedPass{projects: make(map[string]wakeProject), landed: landed}
 }
 
-// replayable reads the stream once a pass, before the pass's first publish: a copy an earlier
-// publisher stored without deleting the record is recognised only inside the duplicate window.
+// replayable reads the stream before each replay that publishes: a copy an earlier publisher stored
+// without deleting the record is recognised only inside the duplicate window, and the window can
+// change between two replays of one pass.
 func (p *owedPass) replayable(ctx context.Context, h *legionHandoff, route wakeRoute, stored []string) error {
 	if !slices.ContainsFunc(route.subjects[:route.n], func(subject string) bool { return !slices.Contains(stored, subject) }) {
 		return nil
 	}
-	if !p.windowRead {
-		p.windowRead = true
-		p.window = h.windowCoversOwedWakes(ctx)
-	}
-	return p.window
-}
-
-func (h *legionHandoff) windowCoversOwedWakes(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, owedwakes.ReadTimeout)
-	defer cancel()
-	_, window, err := readOwedWakeBound(ctx, h.client)
-	if err == nil && window < h.bound() {
-		err = fmt.Errorf("%s's duplicate window %s is shorter than an owed wake's life, %s", bus.Stream, window, h.bound())
-	}
-	if err != nil {
+	if err := h.windowCoversOwedWakes(ctx); err != nil {
 		return fmt.Errorf("replay no owed wake: %w", err)
 	}
 	return nil
+}
+
+func (h *legionHandoff) windowCoversOwedWakes(ctx context.Context) error {
+	return duplicateWindowCovers(ctx, h.client, h.bound())
+}
+
+// duplicateWindowCovers answers whether publishing a wake again under its message ID is recognised as
+// a duplicate of any copy stored within bound.
+func duplicateWindowCovers(ctx context.Context, client *bus.Client, bound time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, owedwakes.ReadTimeout)
+	defer cancel()
+	_, window, err := readOwedWakeBound(ctx, client)
+	if err == nil && window < bound {
+		err = fmt.Errorf("%s's duplicate window %s is shorter than an owed wake's life, %s", bus.Stream, window, bound)
+	}
+	return err
 }
 
 func (h *legionHandoff) settleOwed(ctx context.Context, record owedRecord, pass *owedPass) (stillOwed bool) {
@@ -409,6 +410,14 @@ func (h *legionHandoff) settleOwed(ctx context.Context, record owedRecord, pass 
 	err = pass.replayable(ctx, h, route, wake.Stored)
 	if err == nil {
 		_, err = storeWakeCopies(ctx, h.clk(), h.client, &item, route, &wake.Stored, deadline)
+	}
+	if len(wake.Stored) > nStored {
+		// The window read before the publish cannot see a change the broker applied while the
+		// publish was in flight; reading it again names the replay that may have stored a twin.
+		if changed := h.windowCoversOwedWakes(ctx); changed != nil {
+			h.logger.Error("the stream's duplicate window changed across an owed wake's replay, so the broker may hold a second copy",
+				append(owedWakeAttrs(wake), slog.String("error", changed.Error()))...)
+		}
 	}
 	if errors.Is(err, errOwedWakeExpired) {
 		wake.Resolved = resolved || resolvedInTime

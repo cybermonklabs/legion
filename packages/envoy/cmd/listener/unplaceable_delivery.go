@@ -155,7 +155,7 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	project := agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, read)
 	project.count(cfg.wakesWithoutProject, wakeKindAgent)
 	wakes := cfg.handoff.wakeStore()
-	err := wakes.storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, bus.MsgIDKey(item), project)
+	err := wakes.storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, bus.MsgIDKey(item), project, message.revisit())
 	if err == nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,

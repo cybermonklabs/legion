@@ -128,7 +128,7 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 				now := time.Now()
 				report.At = now.UnixMilli()
 				key = followedWakeID(report.Session, report.Topic, now)
-				stored = wakeStore{}.storeKeyedWake(context.Background(), reportClock, client, logger, report, key, project)
+				stored = wakeStore{}.storeKeyedWake(context.Background(), reportClock, client, logger, report, key, project, false)
 				return
 			case wakeKindAgent:
 				key = agentWakeID(report.Session, bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()}))

@@ -1545,6 +1545,7 @@ func main() {
 		stopWakes:   stopWakeReports,
 		rewrites:    rewrites,
 		handovers:   deliveryConfig.roleKeepDrains,
+		holds:       deliveryConfig.wakeHolds,
 		stopPrivate: stopPrivate,
 		privateDone: privateDone,
 	}
@@ -1847,6 +1848,7 @@ type listenerParts struct {
 	stopWakes   func()
 	rewrites    *sessionRewrites
 	handovers   *roleKeepGuards
+	holds       *wakeHolds
 	stopPrivate func()
 	privateDone <-chan struct{}
 }
@@ -1880,6 +1882,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), stopHTTPGrace)
 	defer cancel()
+	if parts.holds != nil && !parts.holds.wait(shutdownCtx) {
+		logger.Warn("a held wake's last attempt still running at shutdown")
+	}
 	parts.sockets.stop()
 	parts.relays.stop(shutdownCtx)
 	if parts.profile != nil {

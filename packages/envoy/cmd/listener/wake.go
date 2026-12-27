@@ -312,9 +312,13 @@ func publishBeforeDeadline(ctx context.Context, clk clock.Clock, client *bus.Cli
 	return ack, err
 }
 
-func (s wakeStore) tryWake(ctx context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, item *contracts.Envelope, project wakeProject, stored *[]string, attempt int) error {
+func (s wakeStore) tryWake(ctx context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, item *contracts.Envelope, project wakeProject, stored *[]string, attempt int, revisit bool) error {
 	route := s.route(project)
-	held, publishErr := storeWakeCopies(ctx, clk, client, item, route, stored, time.Time{})
+	var held bool
+	publishErr := s.revisitCovered(ctx, client, revisit)
+	if publishErr == nil {
+		held, publishErr = storeWakeCopies(ctx, clk, client, item, route, stored, time.Time{})
+	}
 	if publishErr == nil && route.final {
 		logStoredWake(logger, report, item.DedupeKey, route, attempt, held)
 		return nil
@@ -327,6 +331,22 @@ func (s wakeStore) tryWake(ctx context.Context, clk clock.Clock, client *bus.Cli
 		return errors.Join(publishErr, fmt.Errorf("keep the wake owed: %w", err))
 	}
 	logger.Info("legion wake report kept owed", owedWakeAttrs(owedWake{Key: item.DedupeKey, Report: report})...)
+	return nil
+}
+
+// A revisited source may already have stored its wake under the same message ID, and publishing it
+// again stores one copy only while the duplicate window still covers the source's age.
+func (s wakeStore) revisitCovered(ctx context.Context, client *bus.Client, revisit bool) error {
+	if !revisit {
+		return nil
+	}
+	var bound time.Duration
+	if s.handoff != nil {
+		bound = s.handoff.bound()
+	}
+	if err := duplicateWindowCovers(ctx, client, bound); err != nil {
+		return fmt.Errorf("publish no revisited wake: %w", err)
+	}
 	return nil
 }
 
@@ -349,7 +369,7 @@ func (s wakeStore) publishWakeReport(lifetime context.Context, clk clock.Clock, 
 		if attempt == 1 {
 			project.count(withoutProject, report.Kind)
 		}
-		err := s.tryWake(ctx, clk, client, logger, report, &item, project, &stored, attempt)
+		err := s.tryWake(ctx, clk, client, logger, report, &item, project, &stored, attempt, false)
 		if err == nil {
 			return
 		}
@@ -378,9 +398,9 @@ func (s wakeStore) publishWakeReport(lifetime context.Context, clk clock.Clock, 
 	}
 }
 
-func (s wakeStore) storeAgentWake(clk clock.Clock, client *bus.Client, logger *logging.Logger, sessionID string, key bus.MsgKey, project wakeProject) error {
+func (s wakeStore) storeAgentWake(clk clock.Clock, client *bus.Client, logger *logging.Logger, sessionID string, key bus.MsgKey, project wakeProject, revisit bool) error {
 	report := wakeReport{Kind: wakeKindAgent, Session: sessionID, At: contracts.NowMillis()}
-	return s.storeKeyedWake(context.Background(), clk, client, logger, report, agentWakeID(sessionID, key), project)
+	return s.storeKeyedWake(context.Background(), clk, client, logger, report, agentWakeID(sessionID, key), project, revisit)
 }
 
 func publishWithinBudget(budget context.Context, clk clock.Clock, client *bus.Client, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
@@ -419,7 +439,7 @@ func (s wakeStore) publishSweptRoleWake(lifetime context.Context, clk clock.Cloc
 	report := wakeReport{Kind: wakeKindRole, Role: role, At: now.UnixMilli(), Kept: true}
 	project := roleWakeProject(role)
 	project.count(withoutProject, wakeKindRole)
-	if err := s.storeKeyedWake(lifetime, clk, client, logger, report, key, project); err != nil {
+	if err := s.storeKeyedWake(lifetime, clk, client, logger, report, key, project, false); err != nil {
 		logger.Warn("legion wake report not published", slog.String("kind", report.Kind),
 			slog.String("role", role), slog.String("session", report.Session), slog.String("topic", report.Topic),
 			slog.Int("attempts", 1), slog.String("dedupe_key", key), slog.String("error", err.Error()))
@@ -428,14 +448,14 @@ func (s wakeStore) publishSweptRoleWake(lifetime context.Context, clk clock.Cloc
 
 var errWakeReportNotBuilt = errors.New("the wake report could not be built")
 
-func (s wakeStore) storeKeyedWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) error {
+func (s wakeStore) storeKeyedWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject, revisit bool) error {
 	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)
 	if !ok {
 		return errWakeReportNotBuilt
 	}
 	var subjects [2]string
 	stored := subjects[:0]
-	return s.tryWake(lifetime, clk, client, logger, report, &item, project, &stored, 1)
+	return s.tryWake(lifetime, clk, client, logger, report, &item, project, &stored, 1, revisit)
 }
 
 const wakeReportsInFlight = 64
@@ -490,7 +510,7 @@ func (r *wakeReporter) keepOwed(store wakeStore, logger *logging.Logger, report 
 		if store.handoff == nil {
 			return errOwedStoreClosed
 		}
-		return store.storeKeyedWake(ctx, r.clk(), r.client, logger, report, key, project)
+		return store.storeKeyedWake(ctx, r.clk(), r.client, logger, report, key, project, false)
 	}
 	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)
 	if !ok {

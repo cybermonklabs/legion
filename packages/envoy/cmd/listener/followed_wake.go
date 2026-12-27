@@ -206,7 +206,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 				project.count(cfg.wakesWithoutProject, wakeKindFollowed)
 				err := wakes.storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
 					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
-					followedWakeID(sessionID, item.Topic, interval), project)
+					followedWakeID(sessionID, item.Topic, interval), project, message.revisit())
 				cfg.followedWakes.finish(key, pending, err)
 			} else {
 				<-pending.done

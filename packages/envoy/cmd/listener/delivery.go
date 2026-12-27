@@ -180,6 +180,11 @@ func (message deliveryMessage) canRetryWake() bool {
 	return message.metadata != nil && !message.final
 }
 
+// revisit tells whether an earlier delivery of this message may already have stored its wake.
+func (message deliveryMessage) revisit() bool {
+	return message.metadata != nil && message.metadata.NumDelivered > 1
+}
+
 func (message deliveryMessage) finalize(retry bool) {
 	if message.mode != durableDelivery {
 		return

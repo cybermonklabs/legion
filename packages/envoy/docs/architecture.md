@@ -2549,12 +2549,17 @@ Listeners share the recorded retry time, starting after one minute and doubling 
 Each retry rewrites the record to refresh its bucket retention without moving its deadline.
 A registry mirror write also prompts the listener to retry that session's records without waiting for the timer.
 
-Before its first publish each pass reads the stream once (`owedPass.replayable`): a duplicate window that no longer covers an owed wake's life, and a read that does not answer, replay no owed wake that pass, since a copy an earlier publisher stored without deleting its record is recognised as a duplicate only inside that window.
+Before each replay that publishes, the listener reads the stream (`owedPass.replayable`): a duplicate window that no longer covers an owed wake's life, and a read that does not answer, replay no owed wake, since a copy an earlier publisher stored without deleting its record is recognised as a duplicate only inside that window.
+A replay that stored a copy reads the window again and logs an error when it changed across the publish, since the broker may then hold a second copy.
+A redelivered source (`deliveryMessage.revisit`) passes the same read before it publishes its wake again under the same message ID; a short window sends it to its owed record or back to its source's retries instead.
+The bus client's keeper restores the declared window (`internal/bus/keeper.go`).
 Such a record stays owed and is retried, and still ends at its deadline.
 
 Each retry checks the deadline before it reads the registry and again before it starts publishing each missing copy, and bounds each copy's publish by it (`publishBeforeDeadline`).
-An acknowledgement that lands at or after the deadline counts as expired: the record is deleted and the wake counted lost, since nothing replays a copy the broker stores late and the listener cannot unstore bytes the broker already took.
-The deadline is the notification stream's maximum age measured from the earliest time a wake in the record was owed.
+The deadline is the listener's acknowledgement deadline: the notification stream's maximum age measured from the earliest time a wake in the record was owed.
+An acknowledgement that lands at or after it counts as expired: the record is deleted and the wake counted `lost_expired_unstored`, since nothing replays it after the deadline.
+The broker can still store a publish that was in flight at the deadline, and delivers that copy once; the listener cannot unstore bytes the broker already took, and dropping such a copy would drop a wake.
+So `lost_expired_unstored` counts wakes not acknowledged by the deadline, not wakes the broker never stored.
 `envoy_listener_wakes_lost_total` counts expiry as `lost_expired_unresolved`, `lost_expired_no_registry_key` or `lost_expired_unstored`.
 It counts `lost_unrecorded` when the source gives up without storing or recording a wake.
 It does not count failed `listener_ready` reports or failed role keep sweeps, which run again.

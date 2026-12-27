@@ -407,3 +407,117 @@ func TestAPublisherReplaysNoOwedWakeTheDuplicateWindowNoLongerCovers(t *testing.
 		})
 	}
 }
+
+// shrinkWakeWindow cuts the notification stream's duplicate window under a copy already stored, the
+// change an operator can make while a listener runs, and waits until that copy is outside it.
+func shrinkWakeWindow(t *testing.T, client *bus.Client, published time.Time) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	js := client.JS()
+	info, err := js.StreamInfo(bus.Stream, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := info.Config
+	cfg.Duplicates = time.Second
+	current, err := js.UpdateStream(&cfg, natsgo.Context(ctx))
+	if err != nil || current.Config.Duplicates != time.Second {
+		t.Fatalf("shorten the duplicate window: %v, %v", current, err)
+	}
+	testwait.Eventually(t, "the first copy to outlive the shrunk duplicate window", func() bool { return time.Since(published) > 2*time.Second })
+}
+
+func wakeCopiesStored(t *testing.T, client *bus.Client, kind, target string) []uint64 {
+	t.Helper()
+	var seqs []uint64
+	for _, copies := range storedWakeCopies(t, client, kind, target) {
+		for _, c := range copies {
+			seqs = append(seqs, c.seq)
+		}
+	}
+	return seqs
+}
+
+func TestAnOwedReplayReadsTheDuplicateWindowBeforeEachPublish(t *testing.T) {
+	t.Parallel()
+	for _, earlierReplay := range []bool{false, true} {
+		name := "first_replay_of_its_pass"
+		if earlierReplay {
+			name = "after_an_earlier_replay_in_the_same_pass"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeCopiesRig(t)
+			h := rig.deps.handoff
+			routePrivateWakes(t, h, "ACME")
+			ctx := testwait.Context(t)
+			target := "ses_owed_window_" + strings.ToLower(id.New())
+			rig.agentOf(t, target, wakeRowProject)
+			pass := newOwedPass(true)
+			report := wakeReport{Kind: wakeKindAgent, Session: target, At: time.Now().UnixMilli()}
+			if err := h.owe(ctx, owedWake{Key: agentWakeID(target, messageKeyOf("window")), Report: report}); err != nil {
+				t.Fatal(err)
+			}
+			storedKey := owedWakeKey(report)
+			value, revision, err := h.owedStore.Get(ctx, storedKey)
+			if err != nil || revision == 0 {
+				t.Fatalf("read the owed record: revision %d: %v", revision, err)
+			}
+			record := h.readOwedRecord(storedKey, value, revision)
+			item, built := record.wake.envelope(h)
+			if !built {
+				t.Fatal("could not build the owed wake")
+			}
+			route := h.wakeStore().route(projectWake(wakeRowProject))
+			if earlierReplay {
+				if err := pass.replayable(ctx, h, route, nil); err != nil {
+					t.Fatalf("the deployed window did not cover an owed replay: %v", err)
+				}
+			}
+			// A publisher stores the copy and stops before deleting the record.
+			var stored []string
+			if _, err := storeWakeCopies(ctx, clock.Real(), h.client, &item, route, &stored, time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			shrinkWakeWindow(t, h.client, time.Now())
+			if seqs := wakeCopiesStored(t, h.client, wakeKindAgent, target); len(seqs) != 1 {
+				t.Fatalf("before the replay the stream holds %v; want the first copy alone", seqs)
+			}
+			pending := h.settleOwed(ctx, record, pass)
+			seqs := wakeCopiesStored(t, h.client, wakeKindAgent, target)
+			if owed := owedWakesOf(t, h, report); len(seqs) != 1 || owed != 1 || !pending {
+				t.Errorf("copies %v, owed records %d, still owed %v; a replay outside the duplicate window must store nothing and keep the wake owed",
+					seqs, owed, pending)
+			}
+		})
+	}
+}
+
+func TestARevisitedSourceStoresNoSecondWakeOutsideTheDuplicateWindow(t *testing.T) {
+	t.Parallel()
+	for _, revisit := range []bool{true, false} {
+		t.Run(fmt.Sprintf("revisit=%v", revisit), func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeCopiesRig(t)
+			h := rig.deps.handoff
+			ctx := testwait.Context(t)
+			target := "ses_revisit_window_" + strings.ToLower(id.New())
+			report := wakeReport{Kind: wakeKindAgent, Session: target, At: time.Now().UnixMilli()}
+			key := agentWakeID(target, messageKeyOf("revisit"))
+			project := wakeProject{cause: wakeCauseNoEntry}
+			if err := h.wakeStore().storeKeyedWake(ctx, clock.Real(), h.client, h.logger, report, key, project, false); err != nil {
+				t.Fatalf("store the first delivery's wake: %v", err)
+			}
+			shrinkWakeWindow(t, h.client, time.Now())
+			err := h.wakeStore().storeKeyedWake(ctx, clock.Real(), h.client, h.logger, report, key, project, revisit)
+			seqs := wakeCopiesStored(t, h.client, wakeKindAgent, target)
+			if revisit && len(seqs) != 1 {
+				t.Errorf("a redelivered source stored %v (error %v); want the first copy alone", seqs, err)
+			}
+			// Without the gate the same publish is a second copy: the hazard the gate closes.
+			if !revisit && len(seqs) != 2 {
+				t.Errorf("an ungated second publish stored %v (error %v); want two copies, or this test cannot see the hazard", seqs, err)
+			}
+		})
+	}
+}

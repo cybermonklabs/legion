@@ -20,6 +20,7 @@ type wakeHolds struct {
 	lifetime context.Context
 	mu       sync.Mutex
 	passes   map[uint64]int
+	running  sync.WaitGroup
 }
 
 func newWakeHolds(lifetime context.Context) *wakeHolds {
@@ -65,9 +66,13 @@ func (w *wakeHolds) hold(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	wait := min(heldWakeWait(pass-1), max(expiry.Sub(clk.Now()), 0))
 	cfg.logger.DeliveryLog(slog.LevelWarn, heldWakeLine, sessionID, item.Topic, item.EventID, "wake_held",
 		slog.Uint64("delivered", message.metadata.NumDelivered), slog.Duration("retry_in", wait))
+	w.running.Add(1)
 	go func() {
+		defer w.running.Done()
 		defer w.forget(seq, pass)
-		stopping := w.await(clk, message, wait)
+		stopBeat := w.beat(message)
+		defer stopBeat()
+		stopping := w.await(clk, wait)
 		if stopping && message.metadata.NumDelivered < consumerMaxDeliver {
 			return
 		}
@@ -76,20 +81,53 @@ func (w *wakeHolds) hold(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	}()
 }
 
-func (w *wakeHolds) await(clk clock.Clock, message deliveryMessage, wait time.Duration) (stopping bool) {
-	beat := time.NewTicker(listenerConsumerAckWait() / 3)
-	defer beat.Stop()
+// beat keeps the held delivery in progress through the wait and the attempt that follows it, so the
+// broker spends no delivery while this listener is still reading followed sessions or retrying.
+func (w *wakeHolds) beat(message deliveryMessage) (stop func()) {
+	done, finished := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		beat := time.NewTicker(listenerConsumerAckWait() / 3)
+		defer beat.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-beat.C:
+				_ = message.msg.InProgress()
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-finished
+	}
+}
+
+func (w *wakeHolds) await(clk clock.Clock, wait time.Duration) (stopping bool) {
 	retry := clk.NewTimer(wait)
 	defer retry.Stop()
-	for {
-		select {
-		case <-w.lifetime.Done():
-			return true
-		case <-retry.C():
-			return false
-		case <-beat.C:
-			_ = message.msg.InProgress()
-		}
+	select {
+	case <-w.lifetime.Done():
+		return true
+	case <-retry.C():
+		return false
+	}
+}
+
+// wait returns once every hold has made its last attempt, so a stop at the last delivery attempts
+// it while the client, caches and owed store still answer; false when ctx ends first.
+func (w *wakeHolds) wait(ctx context.Context) bool {
+	done := make(chan struct{})
+	go func() {
+		w.running.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 
