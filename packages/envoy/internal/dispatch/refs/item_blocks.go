@@ -845,26 +845,11 @@ type raisedItem struct {
 	id   string
 }
 
-// queueReplyListsRaise names the comment or ask itemID for the mark of each reply that names one
-// of its blocks (comment_list_mark, migration 20261213074229), which raises the watermark of the
-// reply's comment list and marks the reply with it. A reply carries the text of the block it
-// answers, and whether it is removed, read from these rows (ReplyBlocks): a block of the comment
-// it answers, or a part of the ask it was asked under. The list's validator stands on that
-// watermark (api's readCommentListBasis), and the triggers that mark a comment watch comments,
-// comment_mentions and comment_deliveries, none of which an index of an item's blocks writes. The
-// block-index reconciliation (IndexOwedItemBlocks), a re-index under this build's grammar
-// (ReindexOwed, ReindexScopeSource) and the restoration of a decided ask's wording (docs'
-// restoreWordings) write an item's blocks with no event and no row of those tables, so without
-// this mark a reader of the list kept the old text, or was answered 304 for it, until the list's
-// next write (INFRA-4345 R22). The mark names the reply, as a write of the reply's own row would,
-// so a list kept at the old watermark is read again from the marked rows (api's
-// commentList.continuedBy refuses a raise that marks no comment). A message's blocks are named by
-// message replies alone, and no message list answers under this watermark, so a message marks
-// nothing.
-//
-// The mark records debt; deferred settlement takes the watermark rows in the common kept-value
-// lock order. QueueLast groups the batch's reply invalidations after its block writes, so
-// settlement discovers their final owners and dependencies rather than an intermediate index.
+// Block-index writes can change a reply's displayed quote without updating its comment row,
+// mentions or deliveries. Record debt so a kept list cannot answer 304 with stale text.
+// Deferred settlement discovers owners and takes watermark rows in the common kept-value lock
+// order. QueueLast coalesces the batch's comment/ask reply invalidations into one statement.
+// Message-block writes are tracked by comment-hydration triggers, not this comment/ask mark.
 func queueReplyListsRaise(b *store.WriteBatch, kind ItemKind, itemID string) {
 	if kind != ItemComment && kind != ItemAsk {
 		return

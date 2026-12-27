@@ -49,7 +49,7 @@ The three share one module, which pins their dependency versions, and one image;
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
 
-- Only required migrations gate readiness.
+- Required migrations and release passes gate readiness.
   Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
@@ -83,7 +83,7 @@ The three share one module, which pins their dependency versions, and one image;
   Source-time invalidation collects transaction-local debt without taking those derived-state locks, so an older build's block reindex cannot reverse the deferred lock order.
   Writes that owe these stored values require `READ COMMITTED`; a fixed transaction snapshot could miss a change committed while waiting for a guard.
   Activity, unread, anchor and roster triggers are skipped by replica-role bulk loads.
-  Before serving again, reset their completed fill cursors and rebuild the values as `internal/dispatch/store/README.md`, "Rebuild after writes that skipped triggers", describes.
+  Before serving again, clear the stored roster rows, reset the activity, unread, anchor and comment-scope fill cursors, and rebuild the values as `internal/dispatch/store/README.md`, "Rebuild after writes that skipped triggers", describes.
 
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   Historical candidate bounds apply the item's owner rule before limiting rows; a stored keyword version's project label does not establish ownership of a conversation file.
