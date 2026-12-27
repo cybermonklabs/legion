@@ -149,7 +149,7 @@ func eventPostTextsOf(raw json.RawMessage, comment bool) eventPostTexts {
 		return texts
 	}
 	foundBody, foundQuestion, foundSuggestion := false, !comment, !comment
-	for scanner.decoder.PeekKind() == '"' && !(foundBody && foundQuestion && foundSuggestion) {
+	for scanner.decoder.PeekKind() == '"' && (!foundBody || !foundQuestion || !foundSuggestion) {
 		name, err := scanner.decoder.ReadValue()
 		if err != nil {
 			return texts
