@@ -39,7 +39,7 @@ func TestTheScheduleShareIsEachMinutesSentOverItsSchedule(t *testing.T) {
 	}
 }
 
-const neighbourStoredText = "select token from claims where project = $1 and generation > $2"
+const neighbourStoredText = "select token, coalesce(state, $2) from claims where project = $1 and generation > $3 and retired = $4 and kind in ($5 /*, ... */)"
 
 // TestTheServerMinutesAreEachStatementsIncreaseByShape: each statement's server calls and mean time
 // in a minute are the increase of its row between the readings at that minute's edges, found by
@@ -58,7 +58,7 @@ func TestTheServerMinutesAreEachStatementsIncreaseByShape(t *testing.T) {
 		}},
 	}
 	dbs := []neighbourDatabaseRun{{TestDatabase: "loadtest_neighbour_legion_infra", Statements: []neighbourStatementRun{
-		{Text: "select token from claims where project = $1 and generation > 0"}}}}
+		{Text: "select token, coalesce(state, 'it''s') from claims\n\twhere project = $1 and generation > 0 and retired = false and kind in ('a', 'b', 'c')"}}}}
 	serverMinutes(dbs, readings, 0)
 	s := dbs[0].Statements[0]
 	if s.ServerCalls == nil || s.ServerCalls[0] != 40 || s.ServerMeanMs[0] != 2 || s.ServerCalls[1] != 60 || s.ServerMeanMs[1] != 3 || s.ServerCalls[2] != 0 {

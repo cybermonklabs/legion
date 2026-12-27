@@ -104,10 +104,17 @@ func neighbourStatementDelta(delta []neighbourStatReading, database, text string
 	return sum, found
 }
 
-var neighbourShapeToken = regexp.MustCompile(`\$\d+|\b\d+(?:\.\d+)?\b`)
+var (
+	neighbourShapeToken = regexp.MustCompile(`(?i)\$\d*|'(?:[^']|'')*'|\b\d+(?:\.\d+)?\b|\b(?:true|false|null)\b`)
+	neighbourShapeList  = regexp.MustCompile(`\?(?:\s*,\s*\?)+|\?\s*/\*, \.\.\. \*/`)
+)
 
+// neighbourStatementShape is text with each parameter and constant as one mark, and each list of
+// them too: Query Insights and pg_stat_statements make a parameter of each constant, and
+// pg_stat_statements writes a list of constants as its first.
 func neighbourStatementShape(text string) string {
-	return neighbourShapeToken.ReplaceAllString(strings.Join(strings.Fields(text), " "), "?")
+	marked := neighbourShapeToken.ReplaceAllString(text, "?")
+	return strings.Join(strings.Fields(neighbourShapeList.ReplaceAllString(marked, "?")), " ")
 }
 
 func ratio(part, whole float64) float64 {

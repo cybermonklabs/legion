@@ -9,7 +9,6 @@ import (
 	"maps"
 	"math"
 	"os"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -423,14 +422,6 @@ type neighbourProfileInputs struct {
 	wholeTexts       map[string]string
 }
 
-var statementConstant = regexp.MustCompile(`(?i)\$\d*|'(?:[^']|'')*'|\b\d+(?:\.\d+)?\b|\b(?:true|false|null)\b`)
-
-// statementShape is text with each parameter and constant as one mark and each run of space as one:
-// Query Insights makes a parameter of each constant, which the whole text gives as it is.
-func statementShape(text string) string {
-	return strings.Join(strings.Fields(statementConstant.ReplaceAllString(text, "?")), " ")
-}
-
 type neighbourStored struct {
 	fetch                                       storedFetch
 	cpu, blocks                                 []storedSeries
@@ -635,7 +626,7 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 	for _, s := range stored.qCalls {
 		hash, text := s.labels["query_hash"], s.labels["querystring"]
 		if whole, ok := in.wholeTexts[hash]; ok {
-			if !strings.HasPrefix(statementShape(whole), statementShape(text)) {
+			if !strings.HasPrefix(neighbourStatementShape(whole), neighbourStatementShape(text)) {
 				return neighbourProfile{}, fmt.Errorf("-statement-texts gives %s a text that does not start with the one Query Insights holds", hash)
 			}
 			text = whole

@@ -246,6 +246,7 @@ create unique index decisions_once on decisions (issue) where event <> 'revoked'
 create table owners (issue text not null unique references issues (key), owner text not null);
 create table bars (id integer primary key check (id = any (array[1, 2])), p text not null check (p = md5(id::text)));
 create table paths (id integer primary key, p path not null);
+create table marks (kind text primary key check (kind = 'only'), at bigint not null);
 create table claimed (issue text not null, generation bigint not null, primary key (issue, generation));
 create table attested (id bigint primary key, issue text not null references issues (key), generation bigint not null,
   constraint attested_claimed foreign key (issue, generation) references claimed (issue, generation), attester bigint not null,
@@ -329,13 +330,16 @@ create table attested (id bigint primary key, issue text not null references iss
 			t.Errorf("claims' key holds %d bytes against its %d, want none of the dead rows in it", i.Bytes, i.TargetBytes)
 		}
 	}
-	unmet, err := seed(nil, table("bars", 1<<20, 2), table("issues", 64<<10, 300), table("claimed", 64<<10, 300), table("attested", 1<<20, 900))
+	unmet, err := seed(nil, table("marks", 1536<<10, 1), table("bars", 1<<20, 2), table("issues", 64<<10, 300), table("claimed", 64<<10, 300), table("attested", 1<<20, 900))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if r := seededTable(t, unmet, "bars"); r.Rows != 2 || r.Short || !slices.Equal(r.Dropped, []string{"bars_check", "bars_id_check"}) ||
 		!strings.Contains(strings.Join(unmet.Gaps, "\n"), "public.bars takes its rows without bars_check, bars_id_check") {
 		t.Errorf("bars, neither of whose checks a row the fill makes meets, is %+v with the gaps %q; want it filled without them, and so named", r, unmet.Gaps)
+	}
+	if r := seededTable(t, unmet, "marks"); r.Rows != 1 || r.Short || !r.Rewritten {
+		t.Errorf("marks, whose key takes one short row, is %+v; want it brought to its 1.5 MiB by rewriting that row", r)
 	}
 	if r := seededTable(t, unmet, "attested"); r.Rows != 900 || r.Short || len(r.Dropped) == 0 {
 		t.Errorf("attested, whose three keys share a column no made row fits to each, is %+v; want it filled without the keys it breaks, each named", r)

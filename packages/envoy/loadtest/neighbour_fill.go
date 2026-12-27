@@ -26,7 +26,8 @@ const neighbourTableFloor = 0.95
 
 const (
 	neighbourSpreads      = 40
-	neighbourRewrites     = 5000
+	neighbourRewrites     = 200
+	neighbourRewriteBatch = 5000
 	neighbourDeadRowsFrom = 1_000_000_000
 )
 
@@ -1037,24 +1038,27 @@ func (f *neighbourFill) rewrite(ctx context.Context, t *fillTable, size func() (
 	if err != nil {
 		return err
 	}
-	rows := t.rows
+	rows, times := t.rows, int64(1)
 	for range neighbourRewrites {
 		if have >= t.target {
 			return nil
 		}
-		if _, err := f.conn.Exec(ctx, fmt.Sprintf("update %[1]s set %[2]s = %[2]s where ctid = any(array(select ctid from %[1]s limit $1))", t.ident, set), rows); err != nil {
+		if _, err := f.conn.Exec(ctx, fmt.Sprintf(`do $fill$ begin for i in 1..%[3]d loop
+			update %[1]s set %[2]s = %[2]s where ctid = any(array(select ctid from %[1]s limit %[4]d)); end loop; end $fill$`, t.ident, set, times, rows)); err != nil {
 			return err
 		}
 		now, err := size()
 		if err != nil {
 			return err
 		}
+		left := rows * times * 2
 		if grown := now - have; grown > 0 {
-			rows = min(t.rows, max(1, (t.target-now)*rows/grown+1))
+			left = (t.target-now)*rows*times/grown + 1
 		}
-		have = now
+		rows = min(t.rows, max(1, left))
+		times, have = min(neighbourRewriteBatch, max(1, left/rows)), now
 	}
-	t.unfilled = fmt.Sprintf("its key takes no more than its %d rows, and %d rewrites of them did not reach its size", t.rows, neighbourRewrites)
+	t.unfilled = fmt.Sprintf("its key takes no more than its %d rows, and %d batches of their rewrites did not reach its size", t.rows, neighbourRewrites)
 	return nil
 }
 
