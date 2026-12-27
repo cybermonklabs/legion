@@ -130,7 +130,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	asks := shapeInboxAsks(reads, s.askRouteReachReader(ctx), reader)
+	asks := shapeInboxAsks(reads, func(*askReach) {}, reader)
 	reader.resolve()
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		at := elementsOf("")
@@ -224,9 +224,10 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 			return nil, err
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(ctx); err != nil && !threads.routes.failed() {
 		return nil, err
 	}
+	threads.routes.resolve(ctx, s)
 	for _, gate := range gates {
 		registerApprovalGateTrees(reader, gate)
 	}

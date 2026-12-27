@@ -42,6 +42,9 @@ The three share one module, which pins their dependency versions, and one image;
 - The ask, ask-list, Inbox and comment-thread reads of the API send a fixed number of round trips, whatever number of asks, replies, edits, answers or backlinks they answer with.
   Each read sends its independent statements as one batch per stage, so a side read or a node loader queues into its stage's batch and never sends a statement of its own.
   A page that holds asks sends its reply-side stage even where no ask has a reply; only the read of one ask skips an empty one.
+  The read of the listener's stored answer, which judges the asks' routes, is the last statement of that stage: where it alone fails, every other row is already read, so the read answers with the routes unknown although its transaction has ended.
+  A call to the listener itself waits until the transaction is over.
+  This holds for `GET /api/v1/inbox`; `GET /api/v2/me/inbox` still reads that answer in a round trip of its own.
   At a cut, each statement of a stage takes a round trip of its own, and their number is as fixed.
 
 - Text decoding in the one-trip batch path depends on PostgreSQL's date/time, interval, bytea and float output formats, so `PoolConfig` and `ConnConfig` establish those formats at connection startup rather than adding a statement to each batch.

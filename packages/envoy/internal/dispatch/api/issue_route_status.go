@@ -85,7 +85,7 @@ func (s *server) finishRouteRoster(ctx context.Context, roster routeRoster, fres
 	cache.mu.Lock()
 	fetch := cache.fetch
 	if fetch == nil {
-		if cache.builtSent.After(seen) {
+		if cache.builtSent.After(seen) && cache.builtExpires().After(now) {
 			roster = cache.built
 			cache.mu.Unlock()
 			return roster
@@ -182,6 +182,13 @@ func (read *queuedRouteRoster) finish(ctx context.Context, s *server) (routeRost
 	}
 	wait += time.Since(started)
 	return roster, nil
+}
+
+func (cache *rosterCache) builtExpires() time.Time {
+	if cache.built.answered {
+		return cache.builtSent.Add(cache.ttl)
+	}
+	return cache.builtSent.Add(cache.silenceTTL)
 }
 
 func (cache *rosterCache) storedBasis() (routeRoster, *time.Time) {

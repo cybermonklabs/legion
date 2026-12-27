@@ -705,11 +705,11 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		threads, err = s.readAsksV2Details(ctx, tx, who, rows, include.thread, trees)
 		return err
 	})
-	if err != nil {
+	if err != nil && !threads.routeLookup().failed() {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	threads.resolveRoutes(s.askRouteReachReader(ctx))
+	threads.routeLookup().resolve(ctx, s)
 	if err := s.finishAsksV2Read(ctx, rows, threads, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

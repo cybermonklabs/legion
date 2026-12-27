@@ -830,6 +830,9 @@ type commentSideRows struct {
 }
 
 func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the comments' side tables: %w", err)
+	}
 	fields := rows.FieldDescriptions()
 	named := func(name string) int {
 		return slices.IndexFunc(fields, func(field pgconn.FieldDescription) bool { return field.Name == name })

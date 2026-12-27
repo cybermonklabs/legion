@@ -110,6 +110,7 @@ type listedAskThreadRows struct {
 	followers      map[string][]model.AskFollower
 	reaches        map[string]askReach
 	answers        map[string][]model.AskAnswer
+	routes         *askRoutes
 }
 
 func queueListedAskThreads(ctx context.Context, b *pgx.Batch, ids []string, thread *listedAskThreadRows) {
@@ -145,17 +146,23 @@ func (s *server) completeListedAskThreads(ctx context.Context, tx pgx.Tx, who mo
 			}
 		}
 	}
-	return s.readAskThreadSides(ctx, tx, who, rows.replies, true, rows.reaches, func(index int) string { return places[index] }, trees)
+	routes, err := s.readAskThreadSides(ctx, tx, who, rows.replies, true, rows.reaches, func(index int) string { return places[index] }, trees)
+	if err != nil {
+		return err
+	}
+	if tx != nil {
+		rows.routes = routes
+		return nil
+	}
+	routes.resolve(ctx, s)
+	return nil
 }
 
-func (rows *listedAskThreadRows) resolveRoutes(resolve func(*askReach)) {
+func (rows *listedAskThreadRows) routeLookup() *askRoutes {
 	if rows == nil {
-		return
+		return nil
 	}
-	for id, reach := range rows.reaches {
-		resolve(&reach)
-		rows.reaches[id] = reach
-	}
+	return rows.routes
 }
 
 func (rows *listedAskThreadRows) parts(id string) askThreadParts {
@@ -203,13 +210,39 @@ func (s *server) completeSingleAskThread(ctx context.Context, who model.Actor, i
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		leaveOutRouteReach(ctx, rows.reaches[id].Route, "")
 	}
-	return s.readAskThreadSides(ctx, nil, who, rows.replies, false, rows.reaches, elementsOf("/replies"), trees)
+	routes, err := s.readAskThreadSides(ctx, nil, who, rows.replies, false, rows.reaches, elementsOf("/replies"), trees)
+	if err != nil {
+		return err
+	}
+	routes.resolve(ctx, s)
+	return nil
 }
 
-func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Actor, replies []model.Comment, page bool, reaches map[string]askReach, at func(int) string, trees bool) error {
+type askRoutes struct {
+	reaches map[string]askReach
+	roster  *queuedRouteRoster
+}
+
+func (routes *askRoutes) failed() bool {
+	return routes != nil && routes.roster != nil && routes.roster.err != nil
+}
+
+func (routes *askRoutes) resolve(ctx context.Context, s *server) {
+	if routes == nil {
+		return
+	}
+	roster, err := routes.roster.finish(ctx, s)
+	roster = routeRosterOrUnknown(ctx, roster, err)
+	for id, reach := range routes.reaches {
+		reach.IssueRouteReach = roster.reach(reach.Route)
+		routes.reaches[id] = reach
+	}
+}
+
+func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Actor, replies []model.Comment, page bool, reaches map[string]askReach, at func(int) string, trees bool) (*askRoutes, error) {
 	_, atCut := asof.CutFrom(ctx)
 	routed := false
-	if !atCut && tx == nil {
+	if !atCut {
 		for _, reach := range reaches {
 			if reach.Route != nil {
 				routed = true
@@ -224,26 +257,26 @@ func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Ac
 		var err error
 		applySides, err = queueCommentSideTables(ctx, &sides, who, &who, replies)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		applyCut = queueCommentsAtTheCut(ctx, &sides, replies, at, trees)
 	}
+	var routes *askRoutes
 	var roster *queuedRouteRoster
 	if routed {
 		roster = s.queueRouteRoster(&sides)
+		routes = &askRoutes{reaches: reaches, roster: roster}
 	}
 	if sides.Len() != 0 {
 		err := s.sendStage(ctx, tx, &sides).Close()
 		switch {
-		case err == nil:
-		case len(replies) == 0 && roster != nil:
+		case err == nil, routes.failed() && errors.Is(err, roster.err):
+		case tx != nil || len(replies) != 0:
+			return nil, err
+		case roster != nil:
 			roster.err = err
-		case len(replies) == 0 && tx == nil:
-			if ctx.Err() == nil {
-				slog.Warn("dispatch: the reply stage of asks without replies failed", "error", err)
-			}
-		case roster == nil || roster.err == nil || !errors.Is(err, roster.err):
-			return err
+		case ctx.Err() == nil:
+			slog.Warn("dispatch: the reply stage of asks without replies failed", "error", err)
 		}
 	}
 	if applySides != nil {
@@ -252,15 +285,7 @@ func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Ac
 	if applyCut != nil {
 		applyCut()
 	}
-	if routed {
-		got, err := roster.finish(ctx, s)
-		got = routeRosterOrUnknown(ctx, got, err)
-		for id, reach := range reaches {
-			reach.IssueRouteReach = got.reach(reach.Route)
-			reaches[id] = reach
-		}
-	}
-	return nil
+	return routes, nil
 }
 
 func (s *server) askRouteReachReader(ctx context.Context) func(*askReach) {

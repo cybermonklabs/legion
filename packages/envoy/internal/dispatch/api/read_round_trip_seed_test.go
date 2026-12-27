@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -526,20 +525,7 @@ func requireRefusedLastReadLeavesTheAsks(t *testing.T, database *store.Store, no
 func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener http.Handler, n int, table *strings.Builder,
 	names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
-	const session = `{"session_id":"s1","title":"round-trip listener","state":"live","capabilities":["steer","btw","aside"]}`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/sessions":
-			_, _ = w.Write([]byte("[" + session + "]"))
-		case "/v1/registry/s1":
-			writeSessionRecord(t, w, "["+session+"]", "s1")
-		case "/v1/messages/send":
-			_, _ = w.Write([]byte(`{"event_id":"round-trip-delivery","recipient":"s1"}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	testcleanup.Add(t, listener.Close)
+	listener := newRoundTripListener(t, nil)
 	routed := routedIssueKey(t, seed, "session:s1")
 	askID := openAskAs(t, seed, routed, "s1", "Routed question?")
 	unrecorded, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database), settle: time.Hour, envoyURL: listener.URL})
@@ -580,8 +566,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	rig := newReadWireRig(t, database, 2, testServerOptions{envoyURL: listener.URL})
 	conn := rig.acquire(t)
 	conn.Release()
-	stages := slices.Concat(sightGateStages, roundTripRoutes[0].stages)
-	stages[len(stages)-1] = slices.Concat(stages[len(stages)-1], readStage{"routeRosterQuery"})
+	stages := withRouteLookup(slices.Concat(sightGateStages, roundTripRoutes[0].stages))
 	var live int
 	for _, roster := range []string{"fresh roster", "unreadable roster"} {
 		if roster == "unreadable roster" {
