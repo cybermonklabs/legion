@@ -185,15 +185,46 @@ func TestRenameCandidateMergeTimesUseUTC(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		candidates, err := RenameCandidates(ctx, tx, project, from, nil)
 		must(t, err)
-		at := slices.IndexFunc(candidates, func(candidate RenameCandidate) bool { return candidate.Issue == issue })
-		if at < 0 {
+		candidateIndex := slices.IndexFunc(candidates, func(candidate RenameCandidate) bool { return candidate.Issue == issue })
+		if candidateIndex < 0 {
 			t.Fatalf("missing rename candidate for %s: %+v", issue, candidates)
 		}
-		merges := candidates[at].Merges
+		merges := candidates[candidateIndex].Merges
 		for _, want := range []Merge{snapshot, linked} {
 			if !slices.Contains(merges, want) {
 				t.Errorf("rename candidate is missing exact merge %+v (including UTC timestamp); got %+v", want, merges)
 			}
+		}
+	})
+}
+
+func TestStoredMergeMadeAtUsesUTC(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	const issue, repo = "LEGION-1", "acme/widgets"
+	want := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issueFixture(issue)))
+		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue, Repo: repo, Number: 43,
+			Branch: "fix/explicit", State: PullRequestMerged, HeadUpdatedAt: want.Add(-time.Hour), MergedAt: want}))
+		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue, Repo: repo, Number: 44,
+			Branch: "fix/fallback", State: PullRequestMerged, HeadUpdatedAt: want}))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		explicit, err := records.PullRequestRowByNumber(ctx, tx, repo, 43)
+		must(t, err)
+		fallback, err := records.PullRequestRowByNumber(ctx, tx, repo, 44)
+		must(t, err)
+		if explicit == nil || explicit.MergedAt.IsZero() || fallback == nil || !fallback.MergedAt.IsZero() {
+			t.Fatalf("expected #43 with a merge timestamp and #44 without one; got #43 %+v, #44 %+v", explicit, fallback)
+		}
+		a, b := MergeMadeAt(explicit), MergeMadeAt(fallback)
+		t.Logf("MergeMadeAt: #43 explicit=%q, #44 fallback=%q, same instant=%t, identical=%t",
+			a.Location(), b.Location(), a.Equal(b), a == b)
+		if a != want || b != want {
+			t.Errorf("both branches must return %s in UTC; got explicit %s (%s), fallback %s (%s)",
+				want, a, a.Location(), b, b.Location())
 		}
 	})
 }

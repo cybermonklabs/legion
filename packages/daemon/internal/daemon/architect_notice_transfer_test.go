@@ -213,12 +213,12 @@ func TestFirstOverdueNoticeAcrossRepositoryTransfer(t *testing.T) {
 				}
 				wantSnapshot := merge
 				wantSnapshot.Repo = oldRepo
-				if !containsMerge(sourceMerges, wantSnapshot) {
+				if !slices.Contains(sourceMerges, wantSnapshot) {
 					t.Errorf("rename candidate lacks issue merge %+v: %+v", wantSnapshot, sourceMerges)
 				}
 				wantLinked := record.Merge{Repo: oldRepo, Number: 44, Base: "main", Head: strings.Repeat("8", 40),
 					SHA: strings.Repeat("9", 40), MergedAt: merge.MergedAt.Add(-time.Minute)}
-				if !containsMerge(sourceMerges, wantLinked) {
+				if !slices.Contains(sourceMerges, wantLinked) {
 					t.Errorf("rename candidate lacks linked merge %+v: %+v", wantLinked, sourceMerges)
 				}
 				t.Logf("rename candidate source merges: %+v", sourceMerges)
@@ -354,13 +354,4 @@ func TestFirstOverdueNoticeAcrossRepositoryTransfer(t *testing.T) {
 			}
 		})
 	}
-}
-
-// Compare the merge time by instant: the pull reader can return a different location.
-func containsMerge(merges []record.Merge, want record.Merge) bool {
-	return slices.ContainsFunc(merges, func(got record.Merge) bool {
-		sameTime := got.MergedAt.Equal(want.MergedAt)
-		got.MergedAt = want.MergedAt
-		return sameTime && got == want
-	})
 }

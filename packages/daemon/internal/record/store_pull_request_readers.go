@@ -807,6 +807,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	if len(pr.DismissedReviewIDs) == 0 {
 		pr.DismissedReviewIDs = nil
 	}
+	pr.HeadUpdatedAt = utcOrZero(&pr.HeadUpdatedAt)
 	pr.MergedAt = utcOrZero(mergedAt)
 	pr.DraftAt, pr.DraftChangedAt = utcOrZero(draftAt), utcOrZero(draftChangedAt)
 	var of struct {
