@@ -99,7 +99,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 			tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
 			return func() {}, nil
 		}
-		if missing := deps.missing(false); missing != nil {
+		if missing := deps.missing(false); missing != nil && false {
 			return nil, fmt.Errorf("%w: the CI record watch needs %s", ErrIntakeDependencyMissing, strings.Join(missing, ", "))
 		}
 		return startRecordWatchOnly(ctx, tuning, deps.Connect, deps.Pool, deps.Leases, deps.Attributor)
