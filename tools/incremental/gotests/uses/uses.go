@@ -11,26 +11,22 @@ import (
 )
 
 // Process is one process of a recorded run. Shared are the declarations that every test of it depends
-// on, by their place in the analysis. Tests are its top-level tests, and Subtests those below them, each
-// with what the tests above it ran themselves.
+// on, by their place in the analysis. Tests are its top-level tests, each with what its subtests ran.
 type Process struct {
-	Shared   []int32
-	Tests    []Test
-	Subtests []Test
+	Shared []int32
+	Tests  []Test
 }
 
 // Test is one test of a process.
 //
 // Own are the declarations that ran while it held the record, and Left those that it depends on because
-// of what another test left in a variable; Left holds nothing that Own or Shared holds. From names the
-// top-level tests that can have left it: what they looked at outside the process is behind it as well.
+// of what another test left in a variable; Left holds nothing that Own or Shared holds.
 // Unknown names a declaration that ran and that the analysis does not hold, and then nothing says what the
 // test used.
 type Test struct {
 	Name    string
 	Own     []int32
 	Left    []int32
-	From    []string
 	Unknown string
 }
 
@@ -90,17 +86,16 @@ func Of(p marks.Process, b *analysis.Binary) Process {
 	}
 	own := make([][]int32, len(p.Tests))
 	unknown := make([]string, len(p.Tests))
-	byTest := map[string]map[int32]bool{}
+	tests := 0
 	for k, t := range p.Tests {
 		missing = sharedMissing
 		own[k] = places(t.Decls)
 		unknown[k] = missing
-		did := map[int32]bool{}
 		for _, i := range own[k] {
-			ran[i], did[i] = true, true
+			ran[i] = true
 		}
 		if !strings.Contains(t.Name, "/") {
-			byTest[t.Name] = did
+			tests++
 		}
 	}
 	reached := map[int32][]int32{}
@@ -112,31 +107,14 @@ func Of(p marks.Process, b *analysis.Binary) Process {
 		reached[w] = out
 		return out
 	}
-	// leavers are the top-level tests that ran w, or, where w is a variable, that ran anything it reaches.
-	left := map[int32][]string{}
-	leavers := func(w int32) []string {
-		if out, ok := left[w]; ok {
-			return out
-		}
-		among := []int32{w}
-		if b.Uses[w].Var {
-			among = behind(w)
-		}
-		out := []string{}
-		for name, did := range byTest {
-			if slices.ContainsFunc(among, func(i int32) bool { return did[i] }) {
-				out = append(out, name)
-			}
-		}
-		left[w] = out
-		return out
-	}
 	out := Process{Shared: shared}
 	for k, t := range p.Tests {
-		top, _, below := strings.Cut(t.Name, "/")
+		if strings.Contains(t.Name, "/") {
+			continue
+		}
 		test := Test{Name: t.Name, Own: unique(own[k]), Unknown: unknown[k]}
-		if len(byTest) > 1 {
-			held, from := map[int32]bool{}, map[string]bool{}
+		if tests > 1 {
+			held := map[int32]bool{}
 			queue := slices.Concat(shared, own[k])
 			for at := 0; at < len(queue); at++ {
 				i := queue[at]
@@ -150,23 +128,15 @@ func Of(p marks.Process, b *analysis.Binary) Process {
 							continue
 						}
 						queue = append(queue, behind(w)...)
-						for _, name := range leavers(w) {
-							from[name] = true
-						}
 					}
 				}
 			}
 			for _, i := range slices.Concat(shared, own[k]) {
 				delete(held, i)
 			}
-			delete(from, top)
-			test.Left, test.From = slices.Sorted(maps.Keys(held)), slices.Sorted(maps.Keys(from))
+			test.Left = slices.Sorted(maps.Keys(held))
 		}
-		if below {
-			out.Subtests = append(out.Subtests, test)
-		} else {
-			out.Tests = append(out.Tests, test)
-		}
+		out.Tests = append(out.Tests, test)
 	}
 	return out
 }
