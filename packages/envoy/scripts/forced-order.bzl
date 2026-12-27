@@ -31,8 +31,16 @@ cd "$work/src"
 "$seedcache" exec "$seed" bash packages/envoy/scripts/forced-order.sh -C "$module" ${server:+-server "$server"} -compile "$out" "$@"
 """
 
-def _build_resources(_os, _inputs):
-    return {"cpu": 2, "memory": 3300}
+def _memory_2000(_os, _inputs):
+    return {"cpu": 2, "memory": 2000}
+
+def _memory_4000(_os, _inputs):
+    return {"cpu": 2, "memory": 4000}
+
+_MEMORY = {
+    2000: _memory_2000,
+    4000: _memory_4000,
+}
 
 def _binaries(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
@@ -67,7 +75,7 @@ def _binaries(ctx):
         outputs = [out],
         env = {"PATH": "/usr/bin:/bin"},
         execution_requirements = {"block-network": "1"},
-        resource_set = _build_resources,
+        resource_set = _MEMORY[ctx.attr.memory],
         mnemonic = "ForcedOrderBinaries",
         progress_message = "Building hooked broker race tests for %{label}",
     )
@@ -79,6 +87,11 @@ forced_order_binaries = rule(
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "Every file the build reads, copied under its path from the root."),
         "seed": attr.label(allow_single_file = True, mandatory = True, doc = "The go_module_seed of these race builds."),
         "module": attr.string(mandatory = True),
+        "memory": attr.int(
+            mandatory = True,
+            values = _MEMORY.keys(),
+            doc = "The MB the build holds at its peak, its two compiles together, reserved from Bazel's local resources.",
+        ),
         "packages": attr.string_list(mandatory = True),
         "server": attr.string(doc = "The nats-server version to hook, in place of the one the module links."),
         "_cc": attr.label(default = "//bazel/tools:zig-cc.sh", allow_single_file = True, cfg = "exec"),
