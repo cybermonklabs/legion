@@ -54,6 +54,8 @@ struct Record {
     first: u64,
     watch_ms: u64,
     settle_ms: u64,
+    /// The processor time of the recorder itself, without the work.
+    own_cpu_ms: f64,
 }
 
 /// One question and its answer, as JSON.
@@ -155,12 +157,21 @@ fn run(options: &Options) -> Result<i32, String> {
         first,
         watch_ms,
         settle_ms: start.elapsed().as_millis() as u64 - watch_ms,
+        own_cpu_ms: own_cpu_ms(),
     };
     if let Some(out) = &options.out {
         let text = serde_json::to_vec(&record).map_err(|error| error.to_string())?;
         std::fs::write(out, text).map_err(|error| format!("{}: {error}", out.display()))?;
     }
     Ok(ended)
+}
+
+/// The processor time that this process used so far, without its children.
+fn own_cpu_ms() -> f64 {
+    let mut used: libc::rusage = unsafe { std::mem::zeroed() };
+    unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut used) };
+    let ms = |time: libc::timeval| time.tv_sec as f64 * 1000.0 + time.tv_usec as f64 / 1000.0;
+    ms(used.ru_utime) + ms(used.ru_stime)
 }
 
 /// Asks every question of a record again.

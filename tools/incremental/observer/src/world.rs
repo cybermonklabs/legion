@@ -5,7 +5,8 @@
 //!    what it was told.
 //! 2. What a unit made itself is no input of that unit. For every other unit of the process it is one, like any file.
 //! 3. So the answers about a path have versions. Where the work makes or changes a path, the answers until then are closed,
-//!    and whoever asks after that gets new ones.
+//!    also the list of names of its directory, and whoever asks after that gets new ones. Where somebody else changed it,
+//!    that is found when another unit asks, or at the end.
 //! 4. The content of a file is asked for at the question and read later, while its stamp shows that nothing wrote to it. A
 //!    write of the work reads it first.
 //! 5. When a unit has ended, every answer that it got is asked again. One that moved, and that the work did not move, is a
@@ -48,10 +49,19 @@ struct Answers {
     link: Option<Got>,
     /// Its names with what each is, as they were at the listing.
     names: Option<Vec<(Vec<u8>, u32)>>,
+    /// The stamp that the directory had right before that, where it says whether a name came or went since.
+    names_at: Option<Stamp>,
     /// The stamp that the file had at the question, and its mode.
     stamp: Option<(Stamp, u32)>,
     /// The work changed the path after these answers, so they are not asked again.
     closed: bool,
+    /// Which span asked last.
+    by: usize,
+    /// Somebody who is not the work changed the path while these answers were open.
+    moved: bool,
+    /// The names that came or went after the listing while it was open. Those of the work itself did so in the moment in
+    /// which it was listed.
+    strayed: Vec<Vec<u8>>,
 }
 
 /// What the work made at a path.
@@ -89,6 +99,10 @@ struct State {
     /// What the work made, with all that is below it. Also under its real name, where a link leads to it.
     made: HashMap<Vec<u8>, Made>,
     made_links: HashSet<Vec<u8>>,
+    /// The directories that one span made and in which another one made something.
+    mixed: HashSet<Vec<u8>>,
+    /// Paths that the work took away, with the span that did it. Each has a question of its own.
+    taken: HashMap<Vec<u8>, usize>,
     /// Paths that were there before and that the work changed. This says nothing about what is below them.
     changed: HashMap<Vec<u8>, usize>,
     real_dirs: HashMap<Vec<u8>, Vec<u8>>,
@@ -134,6 +148,8 @@ impl World {
             by_file: HashMap::new(),
             made: HashMap::new(),
             made_links: HashSet::new(),
+            mixed: HashSet::new(),
+            taken: HashMap::new(),
             changed: HashMap::new(),
             real_dirs: HashMap::new(),
             bound: BTreeMap::new(),
@@ -228,7 +244,11 @@ impl State {
         if self.made.is_empty() && self.changed.is_empty() {
             return Owner::Outside;
         }
-        let own = |path: &[u8]| self.maker(path).is_some_and(|by| self.spans.is_own(by, target));
+        // Below a directory that belongs to no unit, another unit can have made something, or can make it at the next run.
+        let own = |path: &[u8]| {
+            let is_exact = self.changed.contains_key(path) || self.made.contains_key(path);
+            self.maker(path).is_some_and(|by| by == target || (is_exact && self.spans.is_own(by, target)))
+        };
         let is_dotted = path.windows(4).any(|part| part == b"/../") || path.ends_with(b"/..");
         // A made link counts where the kernel goes through it: anywhere above the last name, and at the last name where the
         // call follows.
@@ -244,6 +264,11 @@ impl State {
             };
         }
         if own(path) { Owner::Own } else { Owner::Outside }
+    }
+
+    /// Whether everything in a directory is this span's own.
+    fn is_alone_in(&self, dir: &[u8], target: usize) -> bool {
+        self.maker(dir) == Some(target) && !self.mixed.contains(dir)
     }
 
     fn real_dir(&mut self, dir: &[u8]) -> Vec<u8> {
@@ -265,6 +290,49 @@ impl State {
         self.answers.len() - 1
     }
 
+    /// The names that this span made new or took away in the directories that these list, before the listing or after it. They
+    /// are no part of the question for the names: what was made was not there, and what was taken away has its own question.
+    fn own_names(&self, items: &[Item], target: usize) -> HashMap<Vec<u8>, Vec<Vec<u8>>> {
+        let mut own: HashMap<Vec<u8>, Vec<Vec<u8>>> = HashMap::new();
+        if items.iter().any(|item| matches!(item, Item::Path(_, NAMES))) {
+            let made = self.made.iter().filter(|(_, made)| made.new).map(|(path, made)| (path, made.by));
+            let taken = self.taken.iter().map(|(path, by)| (path, *by));
+            for (path, _) in made.chain(taken).filter(|(_, by)| self.spans.is_own(*by, target)) {
+                let (dir, name) = split(path);
+                own.entry(dir.to_vec()).or_default().push(name.to_vec());
+            }
+            for names in own.values_mut() {
+                names.sort_unstable();
+                names.dedup();
+            }
+        }
+        own
+    }
+
+    /// The names that came to a directory or went from it since its listing. `there` is what is at its end now.
+    fn strayed(had: &Answers, there: &There) -> Vec<Vec<u8>> {
+        let Some(names) = &had.names else { return Vec::new() };
+        // A name that came or went would have moved the time of the directory.
+        if had.names_at.is_some() && there.as_ref().ok().map(answer::stamp) == had.names_at {
+            return Vec::new();
+        }
+        let mut now = answer::names(&had.path).unwrap_or_default();
+        now.sort_unstable();
+        let not_in = |one: &[(Vec<u8>, u32)], other: &[(Vec<u8>, u32)]| -> Vec<Vec<u8>> {
+            one.iter().filter(|name| other.binary_search(name).is_err()).map(|(name, _)| name.clone()).collect()
+        };
+        [not_in(names, &now), not_in(&now, names)].concat()
+    }
+
+    /// The call is about to take away what is at `path`, if anything is there.
+    fn take(&mut self, path: &[u8], by: usize) {
+        if answer::stat(path, false).is_ok() {
+            let (dir, name) = split(path);
+            let real = join(&self.real_dir(dir), name);
+            self.taken.extend([(path.to_vec(), by), (real, by)]);
+        }
+    }
+
     /// The call is about to make something at `path`.
     fn make(&mut self, path: &[u8], by: usize, new: bool, is_link: bool) {
         let (dir, name) = split(path);
@@ -276,6 +344,11 @@ impl State {
                 self.made_links.remove(&path);
             }
             self.changed.remove(&path);
+            self.taken.remove(&path);
+            let dir = split(&path).0;
+            if self.maker(dir).is_some_and(|other| other != by) {
+                self.mixed.insert(dir.to_vec());
+            }
             // What a run makes, removes and makes again was not there before it either.
             let new = new || self.made.get(&path).is_some_and(|before| before.new);
             self.made.insert(path, Made { by, new });
@@ -334,21 +407,32 @@ impl World {
     fn ask(&self, tid: i32, path: &[u8], kind: u8, look: Look) -> bool {
         let mut state = self.state();
         let target = state.spans.target(tid);
-        if let Some(place) = state.places.get(path).copied()
+        let known = state.places.get(path).copied();
+        if let Some(place) = known
             && state.spans.targets[target].has(&Item::Path(place, kind))
+            // What was shared until now is in records already, and nobody looks at it again at the end of a unit.
+            && !(state.spans.is_given(target) && self.is_another_now(&mut state, place))
         {
             return false;
         }
         match state.owner(path, kind != LINK, target) {
-            Owner::Own => return false,
+            Owner::Own if kind != NAMES || state.is_alone_in(path, target) => return false,
             Owner::Via(to) => {
                 drop(state);
                 return self.ask(tid, &to, kind, look);
             }
-            Owner::Outside => {}
+            Owner::Own | Owner::Outside => {}
+        }
+        // What another span was told before can be another answer now.
+        if let Some(place) = known
+            && state.answers[place].by != target
+            && !state.answers[place].closed
+        {
+            self.is_another_now(&mut state, place);
         }
         self.first.fetch_add(1, Relaxed);
         let place = state.place(path);
+        state.answers[place].by = target;
         let gap = look(self, &mut state.answers[place]);
         if let Some((stamp, _)) = state.answers[place].stamp {
             let same = state.by_file.entry((stamp.dev, stamp.ino)).or_default();
@@ -368,11 +452,16 @@ impl World {
     /// A look at a file tells its time and its size too, and go, git, make and Python take old content for granted where
     /// those are the ones they know, with no read at all. So the content stands for the look.
     fn look(&self, tid: i32, path: &[u8]) {
+        self.look_with(tid, path, None);
+    }
+
+    /// The same, where somebody has just looked at the path and found no link.
+    fn look_with(&self, tid: i32, path: &[u8], there: Option<stat64>) {
         self.ask(tid, path, FILE, &|world, had| {
             if had.file.is_some() || had.stamp.is_some() {
                 return None;
             }
-            let there = answer::stat(&had.path, true);
+            let there = there.map_or_else(|| answer::stat(&had.path, true), Ok);
             match &there {
                 // What the kernel makes up has no stamp that says anything, so it is read at once.
                 Ok(found) if found.st_mode & S_IFMT == S_IFREG && !answer::is_made_up(&had.path) => {
@@ -392,17 +481,18 @@ impl World {
 
     /// Asks what is at a path itself, not following a link at its end.
     fn look_at(&self, tid: i32, path: &[u8]) {
-        let is_file = Cell::new(false);
+        let file = Cell::new(None);
         let is_new = self.ask(tid, path, LINK, &|_, had| {
+            let there = answer::stat(&had.path, false);
             if had.link.is_none() {
-                had.link = Some(answer::link(&had.path, &answer::stat(&had.path, false)));
+                had.link = Some(answer::link(&had.path, &there));
             }
-            is_file.set(had.link == Some(Got::Found(answer::kind(S_IFREG).to_owned())));
+            file.set(there.ok().filter(|there| there.st_mode & S_IFMT == S_IFREG));
             None
         });
         // The look told the file's time and size as well, and its content stands for those.
-        if is_new && is_file.get() {
-            self.look(tid, path);
+        if is_new && let Some(there) = file.get() {
+            self.look_with(tid, path, Some(there));
         }
     }
 
@@ -431,8 +521,13 @@ impl World {
             if had.names.is_some() {
                 return None;
             }
+            let before = answer::stat(&had.path, true).ok().map(|there| answer::stamp(&there));
             match answer::names(&had.path) {
                 Ok(mut names) => {
+                    // A change within one tick of the clock would not move the stamp. gVisor asks another program for its
+                    // files, and says nothing of when that tells it.
+                    let tells = |stamp: &Stamp| mem::age_ms(stamp.ctime) >= 20 && crate::notify::works();
+                    had.names_at = before.filter(|stamp| tells(stamp) && !answer::is_made_up(&had.path));
                     names.sort_unstable();
                     had.names = Some(names);
                     None
@@ -440,6 +535,41 @@ impl World {
                 Err(error) => Some(("unreadable", format!("error {error} at its listing"))),
             }
         });
+    }
+
+    /// Whether an answer about a path is another one now, though the work did not change it. Then these answers are closed.
+    fn is_another_now(&self, state: &mut State, place: usize) -> bool {
+        let had = &mut state.answers[place];
+        let there = answer::stat(&had.path, true);
+        let is_same = match (&had.file, had.stamp) {
+            (Some(got), _) => is_same_file(had, got, &there),
+            (None, Some((was, mode))) => {
+                there.as_ref().is_ok_and(|there| answer::stamp(there) == was && there.st_mode == mode)
+            }
+            (None, None) => true,
+        };
+        let is_same_link =
+            had.link.as_ref().is_none_or(|got| *got == answer::link(&had.path, &answer::stat(&had.path, false)));
+        had.moved |= !is_same || !is_same_link;
+        had.strayed = State::strayed(had, &there);
+        let is_another = had.moved || !had.strayed.is_empty();
+        if is_another {
+            self.close_one(state, place);
+        }
+        is_another
+    }
+
+    /// A name is about to come to the directory of a path or to go from it: who lists that from now on gets other names.
+    fn close_listing(&self, state: &mut State, path: &[u8]) {
+        let dir = split(path).0.to_vec();
+        for dir in [state.real_dir(&dir), dir] {
+            if let Some(place) = state.places.get(&dir).copied()
+                && state.answers[place].names.is_some()
+                && !self.is_another_now(state, place)
+            {
+                self.close_one(state, place);
+            }
+        }
     }
 
     fn is_own(&self, tid: i32, path: &[u8]) -> bool {
@@ -458,16 +588,24 @@ impl World {
 
     /// Reads the content that a question left open, where the file is still the one that the work got.
     fn settle(&self, had: &mut Answers) {
+        self.settle_with(had, None);
+    }
+
+    /// The same, with what is at the end of the path now, where somebody has just looked.
+    fn settle_with(&self, had: &mut Answers, now: Option<&There>) {
         let (Some((was, mode)), None) = (had.stamp, &had.file) else {
             return;
         };
         let is_same = || answer::stat(&had.path, true).is_ok_and(|there| answer::stamp(&there) == was);
+        // A look that somebody made just now says the same.
+        let is_known_same =
+            || now.map_or_else(is_same, |there| there.as_ref().is_ok_and(|it| answer::stamp(it) == was));
         let content = |sum: &str| if answer::runs(mode) { format!("{sum} x") } else { sum.to_owned() };
         let known = self.digests().get(&was).map(|sum| content(sum));
         // A stamp never goes back, so one that is still the stamp of the question says that nothing wrote to the file until
         // now.
         had.file = Some(match known {
-            Some(known) if is_same() => Got::Found(known),
+            Some(known) if is_known_same() => Got::Found(known),
             Some(_) => Got::Unknown,
             None => match answer::hash(&had.path) {
                 Ok(sum) if is_same() => {
@@ -539,6 +677,7 @@ impl World {
         let mut state = self.state();
         let target = state.spans.target(tid);
         self.close(&mut state, path, target);
+        self.close_listing(&mut state, path);
         if is_link {
             self.close_below(&mut state, path);
         }
@@ -558,6 +697,15 @@ impl World {
         let mut state = self.state();
         let target = state.spans.target(tid);
         self.close(&mut state, path, target);
+    }
+
+    /// The call takes away what is at `path`.
+    fn take_away(&self, tid: i32, path: &[u8]) {
+        self.change(tid, path, false);
+        let mut state = self.state();
+        self.close_listing(&mut state, path);
+        let target = state.spans.target(tid);
+        state.take(path, target);
     }
 
     fn open(&self, tid: i32, path: &[u8], flags: i32) {
@@ -586,6 +734,7 @@ impl World {
                 let mut state = self.state();
                 let target = state.spans.target(tid);
                 self.close(&mut state, &at, target);
+                self.close_listing(&mut state, &at);
                 state.make(&at, target, true, false);
                 return;
             }
@@ -627,6 +776,9 @@ impl World {
         }
         self.close(&mut state, from, target);
         self.close(&mut state, to, target);
+        self.close_listing(&mut state, from);
+        state.take(from, target);
+        self.close_listing(&mut state, to);
         if is_dir || is_link {
             self.close_below(&mut state, from);
             self.close_below(&mut state, to);
@@ -997,8 +1149,8 @@ impl World {
                     self.rename(tid, &from, &to);
                 }
             }
-            SYS_unlink | SYS_rmdir => with(cwd, args[0], &|path| self.change(tid, path, false)),
-            SYS_unlinkat => with(args[0], args[1], &|path| self.change(tid, path, false)),
+            SYS_unlink | SYS_rmdir => with(cwd, args[0], &|path| self.take_away(tid, path)),
+            SYS_unlinkat => with(args[0], args[1], &|path| self.take_away(tid, path)),
             SYS_lchown | SYS_lsetxattr | SYS_lremovexattr => with(cwd, args[0], &|path| self.change(tid, path, false)),
             SYS_chmod | SYS_chown | SYS_truncate | SYS_utime | SYS_utimes | SYS_setxattr | SYS_removexattr => {
                 with(cwd, args[0], &|path| self.change(tid, path, true));
@@ -1067,7 +1219,8 @@ impl World {
             },
             SYS_ioctl if INTERFACES.contains(&args[1]) => self.interfaces(tid),
             SYS_ioctl => self.gap(tid, "host", format!("a question about the network, ioctl {:#x}", args[1])),
-            SYS_kill => {
+            // Go asks so for each program that it starts, and for itself.
+            SYS_kill | SYS_pidfd_open => {
                 let who = args[0] as i32;
                 let is_own = self.state().spans.is_known(who) || mem::alive(who) && mem::in_tree(who);
                 if who > 0 && !is_own {
@@ -1199,6 +1352,8 @@ impl World {
         let state = &mut *self.state();
         let results = self.results(results);
         let (mut facts, mut moved) = (Vec::with_capacity(items.len()), Vec::new());
+        let now = look_again(&state.answers, items);
+        let own_names = state.own_names(items, target);
         for item in items {
             let (place, kind) = match item {
                 Item::Host(what) => {
@@ -1224,75 +1379,66 @@ impl World {
             }
             // What is read only now is the same now.
             let is_fresh = state.answers[place].file.is_none();
-            self.settle(&mut state.answers[place]);
+            let now = now.get(&place);
+            self.settle_with(&mut state.answers[place], now.map(|(end, _)| end));
             let had = &state.answers[place];
-            let gap = |what: &str| Gap { kind: "moved", at: path.clone(), what: what.to_owned() };
+            // What the client accepts by its name is named and is no question. What the kernel makes up is another one at each
+            // read, so that never is one then, also where it was the same by chance.
+            let mut is_question = |has_moved: bool, what: &str| {
+                let is_named = self.accepts_by_name("moved", &format!("{}: {what}", answer::text(&path)));
+                let has_moved = has_moved || (is_named && answer::is_made_up(&path));
+                if has_moved {
+                    moved.push(Gap { kind: "moved", at: path.clone(), what: what.to_owned() });
+                }
+                !(has_moved && is_named)
+            };
             match kind {
                 FILE => {
                     let Some(got) = had.file.clone() else {
                         continue;
                     };
-                    if got == Got::Unknown || (!had.closed && !is_fresh && !is_same_file(had, &got)) {
-                        moved.push(gap("its content changed while the work ran, or can not be read"));
+                    let has_moved = got == Got::Unknown
+                        || had.moved
+                        || (!is_fresh && now.is_some_and(|(end, _)| !is_same_file(had, &got, end)));
+                    if is_question(has_moved, "its content changed while the work ran, or can not be read") {
+                        facts.push((Ask::File(self.named(&path)), got));
                     }
-                    facts.push((Ask::File(self.named(&path)), got));
                 }
                 LINK => {
                     let Some(got) = had.link.clone() else {
                         continue;
                     };
-                    if !had.closed && got != answer::link(&path, &answer::stat(&path, false)) {
-                        moved.push(gap("what is at the path changed while the work ran"));
+                    let has_moved = had.moved || now.is_some_and(|(_, at)| got != answer::link(&path, at));
+                    if is_question(has_moved, "what is at the path changed while the work ran") {
+                        facts.push((Ask::Link(self.named(&path)), got));
                     }
-                    facts.push((Ask::Link(self.named(&path)), got));
                 }
                 _ => {
                     let Some(names) = had.names.clone() else {
                         continue;
                     };
-                    let closed = had.closed;
-                    let (fact, same) = self.listing(state, &path, &names, target, closed);
-                    if !same {
-                        moved.push(gap("its list of names changed while the work ran"));
+                    let strayed = now.map_or_else(|| had.strayed.clone(), |(end, _)| State::strayed(had, end));
+                    // A name of the span's own is not in the question, or stays there as it was at the listing.
+                    let is_own = |name: &Vec<u8>| {
+                        state.maker(&join(&path, name)).is_some_and(|by| state.spans.is_own(by, target))
+                    };
+                    let has_moved = !strayed.iter().all(is_own);
+                    let without = own_names.get(&path).map_or(&[][..], Vec::as_slice);
+                    let kept: Vec<_> = names.into_iter().filter(|(name, _)| !without.contains(name)).collect();
+                    let left_out = without.iter().map(|name| answer::text(name)).collect();
+                    if is_question(has_moved, "its list of names changed while the work ran") {
+                        facts.push((Ask::Dir(self.named(&path), left_out), Got::Found(answer::list(&kept))));
                     }
-                    facts.push(fact);
                 }
             }
         }
         (facts, moved)
     }
 
-    /// The question for a directory's names, without those that this span made there itself, and whether the rest is as it
-    /// was at the listing.
-    fn listing(
-        &self,
-        state: &State,
-        path: &[u8],
-        names: &[(Vec<u8>, u32)],
-        target: usize,
-        closed: bool,
-    ) -> (Fact, bool) {
-        let is_ours = |name: &[u8]| {
-            let whole = join(path, name);
-            let made = state.made.get(&whole).is_some_and(|made| state.spans.is_own(made.by, target));
-            made || state.changed.get(&whole).is_some_and(|by| state.spans.is_own(*by, target))
-        };
-        let mut without: Vec<String> = Vec::new();
-        let mut kept: Vec<(Vec<u8>, u32)> = Vec::new();
-        for (name, mode) in names {
-            if is_ours(name) {
-                without.push(answer::text(name));
-            } else {
-                kept.push((name.clone(), *mode));
-            }
-        }
-        // The names that the unit makes there are left out of the question, so that they do not make it run again. The
-        // engine asks the same question later, and leaves out the same names.
-        let mut now = answer::names(path).unwrap_or_default();
-        now.sort_unstable();
-        now.retain(|(name, _)| !is_ours(name));
-        let same = closed || now == kept;
-        ((Ask::Dir(self.named(path), without), Got::Found(answer::list(&kept))), same)
+    /// The same, where the client named this very one, or the start of its text, and not only its kind.
+    fn accepts_by_name(&self, kind: &str, what: &str) -> bool {
+        let named = self.settings.accepted.iter().filter_map(|one| one.split_once(": "));
+        named.into_iter().any(|(one, rest)| one == kind && what.starts_with(rest))
     }
 
     /// Whether the client accepted this gap.
@@ -1385,13 +1531,43 @@ impl World {
     }
 }
 
+/// What a look found, or its error.
+type There = Result<stat64, i32>;
+
+/// Looks again at each path of these that the work did not change itself: at what is at its end, and at the path itself. A look
+/// waits for the disk or the kernel and not for this process, so many go side by side.
+fn look_again(answers: &[Answers], items: &[Item]) -> HashMap<usize, (There, There)> {
+    let place = |item: &Item| match item {
+        Item::Path(place, _) if !answers[*place].closed => Some(*place),
+        _ => None,
+    };
+    let mut places: Vec<usize> = items.iter().filter_map(place).collect();
+    places.sort_unstable();
+    places.dedup();
+    let look = |place: &usize| {
+        let path = &answers[*place].path;
+        let at = answer::stat(path, false);
+        // What is no link is at its own end.
+        let is_link = at.as_ref().is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK);
+        (*place, (if is_link { answer::stat(path, true) } else { at }, at))
+    };
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(places.len() / 256).min(8);
+    if threads < 2 {
+        return places.iter().map(look).collect();
+    }
+    std::thread::scope(|scope| {
+        let parts = places.chunks(places.len().div_ceil(threads));
+        let parts: Vec<_> = parts.map(|part| scope.spawn(move || part.iter().map(look).collect::<Vec<_>>())).collect();
+        parts.into_iter().flat_map(|part| part.join().expect("a look that fails is an answer and no panic")).collect()
+    })
+}
+
 /// Whether the file at a path is still the one that the work got. A stamp that did not move says so without a read.
-fn is_same_file(had: &Answers, got: &Got) -> bool {
-    let there = answer::stat(&had.path, true);
+fn is_same_file(had: &Answers, got: &Got, there: &There) -> bool {
     let is_still = |(was, mode): (Stamp, u32)| {
         there.as_ref().is_ok_and(|there| answer::stamp(there) == was && there.st_mode == mode)
     };
-    had.stamp.is_some_and(is_still) || answer::file(&had.path, &there) == *got
+    had.stamp.is_some_and(is_still) || answer::file(&had.path, there) == *got
 }
 
 /// What a process reads about itself in `/proc` that says only what it did so far, or that the record holds as a question
