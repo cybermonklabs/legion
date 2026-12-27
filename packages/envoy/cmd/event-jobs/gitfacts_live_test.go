@@ -220,16 +220,16 @@ VALUES (2, 'EXAMPLE', '`+proofRepo+`', [], '2026-01-01 00:00:00.000')`)
 		}
 		read := func(sha string) string {
 			t.Helper()
-			return count(t, "SELECT first_parent, repository_id, ifNull(toString(pr), 'unknown'), ifNull(toString(merged_at), 'unknown'), evidence, "+
+			return count(t, "SELECT first_parent, repository_id, pr_state, ifNull(toString(pr), 'unknown'), ifNull(toString(merged_at), 'unknown'), evidence, "+
 				"arrayMap(f -> (f.old_path, f.new_path, f.status, f.before_count, f.after_count, f.complete), files) "+
 				"FROM events.git_merge_proofs FINAL WHERE repo = "+quote(proofRepo)+" AND sha = "+quote(sha))
 		}
 		run(3)
 		deleted := "[('" + b + "','','deleted',1,NULL,1)]"
 		for sha, want := range map[string]string{
-			first:  p.base + "\t" + id + "\t5\t2026-11-11 00:00:07.000\tcomplete\t[('" + a + "','" + a + "','modified',1,0,1)]",
-			second: first + "\t" + id + "\tunknown\tunknown\tcomplete\t" + deleted,
-			third:  second + "\t" + id + "\tunknown\tunknown\tno_proof_path\t[]",
+			first:  p.base + "\t" + id + "\tmatched\t5\t2026-11-11 00:00:07.000\tcomplete\t[('" + a + "','" + a + "','modified',1,0,1)]",
+			second: first + "\t" + id + "\tnone\tunknown\tunknown\tcomplete\t" + deleted,
+			third:  second + "\t" + id + "\tnone\tunknown\tunknown\tno_proof_path\t[]",
 		} {
 			if got := read(sha); got != want {
 				t.Errorf("the merge proof of %s = %q, want %q", sha, got, want)
@@ -238,17 +238,28 @@ VALUES (2, 'EXAMPLE', '`+proofRepo+`', [], '2026-01-01 00:00:00.000')`)
 		event("closed", 6, factsAt(3.1), map[string]string{"state": "closed", "merged": "true", "merge_commit_sha": second,
 			"merged_at": "2026-11-12T00:00:09Z", "repository_id": id})
 		run(4)
-		if got, want := read(second), first+"\t"+id+"\t6\t2026-11-12 00:00:09.000\tcomplete\t"+deleted; got != want {
+		if got, want := read(second), first+"\t"+id+"\tmatched\t6\t2026-11-12 00:00:09.000\tcomplete\t"+deleted; got != want {
 			t.Errorf("the merge proof of %s after its close came with the repository's ID = %q, want %q", second, got, want)
 		}
 		event("closed", 5, factsAt(4.1), map[string]string{"state": "closed", "merged": "true", "merge_commit_sha": third, "repository_id": id})
+		conflicts := map[string]string{
+			first: p.base + "\t" + id + "\tconflict\tunknown\tunknown\tcomplete\t[('" + a + "','" + a + "','modified',1,0,1)]",
+			third: second + "\t" + id + "\tconflict\tunknown\tunknown\tno_proof_path\t[]",
+		}
 		run(5)
-		for sha, want := range map[string]string{
-			first: p.base + "\t" + id + "\tunknown\tunknown\tcomplete\t[('" + a + "','" + a + "','modified',1,0,1)]",
-			third: second + "\t" + id + "\tunknown\tunknown\tno_proof_path\t[]",
-		} {
+		for sha, want := range conflicts {
 			if got := read(sha); got != want {
 				t.Errorf("the merge proof of %s after #5 closed on a second commit = %q, want %q", sha, got, want)
+			}
+		}
+		exec(t, "ALTER TABLE events.github_deliveries DELETE WHERE number = 5 AND position(payload, "+quote(first)+") > 0 SETTINGS mutations_sync = 2")
+		if got := count(t, "SELECT count() FROM events.github_pull_items WHERE number = 5 AND merge_commit_sha = "+quote(first)); got != "0" {
+			t.Fatalf("control: %s closes of #5 on %s are left after their delete, want none", got, first)
+		}
+		run(6)
+		for sha, want := range conflicts {
+			if got := read(sha); got != want {
+				t.Errorf("the merge proof of %s after the store lost #5's first close = %q, want %q", sha, got, want)
 			}
 		}
 		if got := count(t, "SELECT toString(run_at) FROM events.git_merge_proofs FINAL WHERE sha = "+quote(second)); got != factsStamp(4) {

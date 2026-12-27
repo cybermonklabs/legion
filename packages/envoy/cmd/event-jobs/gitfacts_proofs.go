@@ -23,11 +23,18 @@ const (
 	noProofPath      = "no_proof_path"
 )
 
+const (
+	matchedPull     = "matched"
+	noPull          = "none"
+	conflictingPull = "conflict"
+)
+
 type gitMergeProofRow struct {
 	Repo         string      `json:"repo"`
 	SHA          string      `json:"sha"`
 	FirstParent  string      `json:"first_parent"`
 	RepositoryID *uint64     `json:"repository_id"`
+	PRState      string      `json:"pr_state"`
 	PR           *uint64     `json:"pr"`
 	MergedAt     *string     `json:"merged_at"`
 	Evidence     string      `json:"evidence"`
@@ -51,7 +58,13 @@ type mergedClose struct {
 	MergedMillis int64  `json:"merged_ms"`
 }
 
+type storedJoin struct {
+	mergedClose
+	State string `json:"pr_state"`
+}
+
 type mergedPull struct {
+	state        string
 	number       uint64
 	mergedMillis int64
 }
@@ -72,17 +85,28 @@ func (j *gitFactsJob) mergeProofs(ctx context.Context, r *gitRun, read *repoRead
 	if err != nil {
 		return nil, fmt.Errorf("read the stored merge proofs: %w", err)
 	}
-	pulls := mergedPulls(repositoryID, slices.Concat(closes, stored))
+	for _, was := range stored {
+		closes = append(closes, was.mergedClose)
+	}
+	pulls := mergedPulls(repositoryID, closes)
+	pullOf := func(sha string) mergedPull {
+		if pull, claimed := pulls[sha]; claimed {
+			return pull
+		}
+		return mergedPull{state: noPull}
+	}
 	shas := make(map[string]bool, len(commits))
 	for _, commit := range commits {
 		shas[commit.SHA] = true
 	}
-	if repositoryID != 0 {
-		for _, was := range stored {
-			otherRepository := was.Number != 0 && was.RepositoryID != repositoryID
-			if otherRepository || pulls[was.SHA] != (mergedPull{was.Number, was.MergedMillis}) {
-				shas[was.SHA] = true
-			}
+	for _, was := range stored {
+		if was.State == conflictingPull {
+			pulls[was.SHA] = mergedPull{state: conflictingPull}
+			continue
+		}
+		otherRepository := was.Number != 0 && was.RepositoryID != repositoryID
+		if repositoryID != 0 && (otherRepository || pullOf(was.SHA) != mergedPull{was.State, was.Number, was.MergedMillis}) {
+			shas[was.SHA] = true
 		}
 	}
 	rows := make([]gitMergeProofRow, 0, len(shas))
@@ -97,7 +121,9 @@ func (j *gitFactsJob) mergeProofs(ctx context.Context, r *gitRun, read *repoRead
 		if repositoryID != 0 {
 			row.RepositoryID = &repositoryID
 		}
-		if pull := pulls[commit.SHA]; pull.number != 0 {
+		pull := pullOf(commit.SHA)
+		row.PRState = pull.state
+		if pull.state == matchedPull {
 			row.PR = &pull.number
 			if pull.mergedMillis != 0 {
 				mergedAt := time.UnixMilli(pull.mergedMillis).UTC().Format(millisLayout)
@@ -132,16 +158,16 @@ func mergedPulls(repositoryID uint64, closes []mergedClose) map[string]mergedPul
 	}
 	pulls := map[string]mergedPull{}
 	for number, claimed := range claims {
-		var pull mergedPull
+		pull := mergedPull{state: conflictingPull}
 		if len(claimed.shas) == 1 && len(claimed.times) <= 1 {
-			pull.number = number
+			pull = mergedPull{state: matchedPull, number: number}
 			for at := range claimed.times {
 				pull.mergedMillis = at
 			}
 		}
 		for sha := range claimed.shas {
 			if _, shared := pulls[sha]; shared {
-				pull = mergedPull{}
+				pull = mergedPull{state: conflictingPull}
 			}
 			pulls[sha] = pull
 		}
@@ -268,37 +294,112 @@ func gitCannotRead(err error) bool {
 	return errors.As(err, &exit) && exit.ExitCode() == gitFatal
 }
 
+var leanInterpolators = []string{
+	"s!", "m!", "f!", "v!", "println!", "throwError", "dbg_trace", "reportIssue!", "reportDbgIssue!", "reportEMatchIssue!",
+}
+
+var leanInterpolatorsWithArguments = []string{
+	"throwErrorAt", "throwNamedError", "throwNamedErrorAt", "logNamedError", "logNamedErrorAt", "logNamedWarning", "logNamedWarningAt",
+}
+
+var leanTraces = []string{"trace", "trace_goal", "Macro.trace"}
+
 func leanPlaceholders(text []byte) uint32 {
-	var count uint32
-	for len(text) > 0 {
-		size := 0
+	count, _ := leanCode(text, false)
+	return count
+}
+
+func leanCode(text []byte, interpolated bool) (count uint32, size int) {
+	braces, interpolates, awaitsString := 0, false, false
+	for size < len(text) {
+		rest := text[size:]
 		switch {
-		case bytes.HasPrefix(text, []byte("--")):
-			size = until(text, "\n")
-		case bytes.HasPrefix(text, []byte("/-")):
-			size = leanBlockComment(text)
-		case text[0] == '"':
-			size = leanString(text)
-		case text[0] == '\'':
-			size = leanCharacter(text)
-		case text[0] == '`':
-			size = len(text) - len(bytes.TrimLeft(text, "`"))
-			size += leanName(text[size:])
+		case bytes.HasPrefix(rest, []byte("--")):
+			size += until(rest, "\n")
+			awaitsString = false
+			continue
+		case bytes.HasPrefix(rest, []byte("/-")):
+			size += leanBlockComment(rest)
+			continue
+		case strings.IndexByte(" \t\r\n", rest[0]) >= 0:
+			size++
+			awaitsString = awaitsString && rest[0] != '\n'
+			continue
+		}
+		token, opensInterpolation := 0, false
+		switch rest[0] {
+		case '"':
+			if interpolates || awaitsString {
+				var inside uint32
+				inside, token = leanInterpolated(rest)
+				count += inside
+				awaitsString = false
+			} else {
+				token = leanString(rest)
+			}
+		case '\'':
+			token = leanCharacter(rest)
+		case '`':
+			token = len(rest) - len(bytes.TrimLeft(rest, "`"))
+			token += leanName(rest[token:])
+		case '{':
+			braces++
+			token = 1
+		case '}':
+			if interpolated && braces == 0 {
+				return count, size + 1
+			}
+			braces--
+			token = 1
 		default:
-			if size = leanRawString(text); size > 0 {
+			if token = leanRawString(rest); token > 0 {
 				break
 			}
-			if size = leanName(text); size > 0 {
-				if name := string(text[:size]); name == "sorry" || name == "admit" {
+			if token = leanName(rest); token == 0 {
+				_, token = utf8.DecodeRune(rest)
+				break
+			}
+			switch name := string(rest[:token]); {
+			case name == "sorry" || name == "admit":
+				if !leanFieldFollows(text[:size]) {
 					count++
 				}
-				break
+			case slices.Contains(leanInterpolators, name):
+				opensInterpolation = true
+			case slices.Contains(leanInterpolatorsWithArguments, name):
+				awaitsString = true
+			case slices.Contains(leanTraces, name) && token < len(rest) && rest[token] == '[':
+				token += until(rest[token:], "]")
+				opensInterpolation = true
 			}
-			_, size = utf8.DecodeRune(text)
 		}
-		text = text[size:]
+		interpolates = opensInterpolation
+		size += token
 	}
-	return count
+	return count, size
+}
+
+func leanFieldFollows(before []byte) bool {
+	line := before[bytes.LastIndexByte(before, '\n')+1:]
+	return bytes.HasSuffix(line, []byte(".")) && !bytes.HasSuffix(line, []byte("..")) && len(bytes.TrimLeft(line, " .")) > 0
+}
+
+func leanInterpolated(text []byte) (count uint32, size int) {
+	for size = 1; size < len(text); {
+		switch text[size] {
+		case '\\':
+			size += 2
+		case '"':
+			return count, size + 1
+		case '{':
+			inside, end := leanCode(text[size+1:], true)
+			count += inside
+			size += 1 + end
+		default:
+			size++
+		}
+	}
+	return count, len(text)
 }
 
 func until(text []byte, end string) int {
@@ -390,11 +491,43 @@ func leanNamePart(text []byte) int {
 	size := 0
 	for size < len(text) {
 		r, width := utf8.DecodeRune(text[size:])
-		letter := r == '_' || (unicode.IsLetter(r) && !strings.ContainsRune("λΠΣ", r))
-		if !letter && (size == 0 || !(unicode.IsNumber(r) || strings.ContainsRune("'!?", r))) {
+		if !leanNameStart(r) && (size == 0 || !leanNameRest(r)) {
 			break
 		}
 		size += width
 	}
 	return size
+}
+
+func leanNameStart(r rune) bool {
+	return 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || r == '_' || unicode.Is(leanLetterLike, r)
+}
+
+func leanNameRest(r rune) bool {
+	return '0' <= r && r <= '9' || r == '\'' || r == '!' || r == '?' || unicode.Is(leanSubscript, r)
+}
+
+var leanLetterLike = &unicode.RangeTable{
+	R16: []unicode.Range16{
+		{Lo: 0x00c0, Hi: 0x00d6, Stride: 1},
+		{Lo: 0x00d8, Hi: 0x00f6, Stride: 1},
+		{Lo: 0x00f8, Hi: 0x017f, Stride: 1},
+		{Lo: 0x0391, Hi: 0x039f, Stride: 1},
+		{Lo: 0x03a1, Hi: 0x03a2, Stride: 1},
+		{Lo: 0x03a4, Hi: 0x03a9, Stride: 1},
+		{Lo: 0x03b1, Hi: 0x03ba, Stride: 1},
+		{Lo: 0x03bc, Hi: 0x03fb, Stride: 1},
+		{Lo: 0x1f00, Hi: 0x1ffe, Stride: 1},
+		{Lo: 0x2100, Hi: 0x214f, Stride: 1},
+	},
+	R32: []unicode.Range32{{Lo: 0x1d49c, Hi: 0x1d59f, Stride: 1}},
+}
+
+var leanSubscript = &unicode.RangeTable{
+	R16: []unicode.Range16{
+		{Lo: 0x1d62, Hi: 0x1d6a, Stride: 1},
+		{Lo: 0x2080, Hi: 0x2089, Stride: 1},
+		{Lo: 0x2090, Hi: 0x209c, Stride: 1},
+		{Lo: 0x2c7c, Hi: 0x2c7c, Stride: 1},
+	},
 }

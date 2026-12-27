@@ -206,9 +206,37 @@ func TestLeanPlaceholdersCountsStandaloneTokensInCode(t *testing.T) {
 		{"part of a longer name", "sorryAx admitted my_sorry sorry' sorry! sorry₁ sorry_1 αsorry", 0},
 		{"part of a dotted name", "Foo.sorry sorry.foo Foo.admit.bar", 0},
 		{"a dot that ends no name", "exact sorry.\nexact h.1 sorry", 2},
+		{"a field or a constructor named by a dot", "(goal).admit h.1.sorry (x := .sorry) | .admit => 1", 0},
+		{"a dot that is a bullet", "by\n  .sorry\n  . admit\n.sorry", 3},
+		{"a dot that ends a range", "[a..sorry]", 1},
 		{"an escaped or quoted name", "«sorry» Foo.«sorry» `sorry ``admit", 0},
 		{"inside a syntax quotation", "`(tactic| sorry)", 1},
 		{"another case", "Sorry ADMIT", 0},
+		{"a string inside an interpolation", `s!"{("sorry" : String)}" m!"{("admit" : String)}"`, 0},
+		{"code after a string inside an interpolation", `s!"{("sorry" : String)} sorry" sorry`, 1},
+		{"a bare token inside an interpolation is code", `s!"sorry {sorry} admit {f (by admit)} sorry"`, 2},
+		{"braces inside an interpolation", `s!"{f { a := "sorry" } sorry} admit" admit`, 2},
+		{"an interpolation inside an interpolation", `s!"{m!"{"sorry"} admit {sorry}"} sorry"`, 1},
+		{"an escaped brace opens no interpolation", `s!"\{sorry}" admit admit`, 2},
+		{"a comment inside an interpolation", `s!"{/- sorry } " -/ x} admit" sorry`, 1},
+		{"a brace character inside an interpolation", `s!"{'}'} sorry" admit`, 1},
+		{"an interpolation left open", `s!"{sorry`, 1},
+		{"braces in a plain string", `"{" ++ sorry ++ "}" ++ "{sorry}" ++ panic! "{" ++ admit`, 2},
+		{"each name that takes an interpolated string", `f!"{"sorry"}" v!"{"sorry"}" println! "{"sorry"}" throwError "{"sorry"}" dbg_trace "{"sorry"}"
+reportIssue! "{"sorry"}" reportDbgIssue! "{"sorry"}" reportEMatchIssue! "{"sorry"}"`, 0},
+		{"a trace's interpolated string", `trace[Meta.a] "{"sorry"}" trace_goal[a] "{"sorry"}" Macro.trace[a] "{"sorry"}" sorry`, 1},
+		{"arguments before an interpolated string", `throwErrorAt x "{"sorry"}" throwNamedError a.b "{"sorry"}" throwNamedErrorAt x a.b "{"sorry"}"
+logNamedError a.b "{"sorry"}" logNamedErrorAt x a.b "{"sorry"}" logNamedWarning a.b "{"sorry"}" logNamedWarningAt x a.b "{"sorry"}"`, 0},
+		{"arguments with no string before the line's end", "throwErrorAt x e\npanic! \"{\" sorry", 1},
+		{"a second string after the interpolated one", `throwErrorAt x "{sorry}" "{" sorry`, 2},
+		{"a comment before an interpolated string", "throwError -- \"\n  /- \" -/ \"{\"sorry\"}\"", 0},
+		{"another argument before a plain string", `throwError e "{" sorry`, 1},
+		{"a letter-like neighbour", "sorry℘ ℘admit", 0},
+		{"each range of letter-like neighbours", "sorryé Āadmit sorryΩ ωsorry sorryϕ ἀsorry sorryℕ 𝒜sorry sorry𝔸 ÿadmit", 0},
+		{"a subscript after a name", "sorry₉ sorryₐ sorryᵢ sorryⱼ", 0},
+		{"a letter Lean leaves out of names", "λsorry Πadmit Σsorry ×sorry÷ sorryᵀ admitª sorry²", 7},
+		{"an escaped name", "«sorry» x.«admit» «a sorry b» «admit».y", 0},
+		{"code after an escaped name", "«a»sorry", 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -378,12 +406,13 @@ func mergedItem(number, repositoryID uint64, sha string, mergedAt time.Time) sto
 }
 
 type joinedPull struct {
+	state  string
 	id, pr uint64
 	at     string
 }
 
 func joinOf(row gitMergeProofRow) joinedPull {
-	var got joinedPull
+	got := joinedPull{state: row.PRState}
 	if row.RepositoryID != nil {
 		got.id = *row.RepositoryID
 	}
@@ -396,9 +425,9 @@ func joinOf(row gitMergeProofRow) joinedPull {
 	return got
 }
 
-func wantPull(t *testing.T, row gitMergeProofRow, repositoryID, number uint64, mergedAt string) {
+func wantPull(t *testing.T, row gitMergeProofRow, state string, repositoryID, number uint64, mergedAt string) {
 	t.Helper()
-	if got, want := joinOf(row), (joinedPull{repositoryID, number, mergedAt}); got != want {
+	if got, want := joinOf(row), (joinedPull{state, repositoryID, number, mergedAt}); got != want {
 		t.Errorf("%s joins %+v, want %+v (0 and \"\" are null)", row.SHA, got, want)
 	}
 }
@@ -414,50 +443,51 @@ func TestGitFactsJoinsAMergeToItsPullRequestByRepositoryIDAndSHA(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		items  func(sha string) []storedItem
+		state  string
 		id, pr uint64
 		at     string
 	}{
 		{"the exact ID and SHA", func(sha string) []storedItem {
 			return []storedItem{mergedItem(5, proofRepoID, sha, merged)}
-		}, proofRepoID, 5, stamp},
-		{"no stored item", func(string) []storedItem { return nil }, 0, 0, ""},
+		}, "matched", proofRepoID, 5, stamp},
+		{"no stored item", func(string) []storedItem { return nil }, "none", 0, 0, ""},
 		{"no item of the SHA, whatever the subject says", func(string) []storedItem {
 			return []storedItem{mergedItem(5, proofRepoID, strings.Repeat("a", 40), merged)}
-		}, proofRepoID, 0, ""},
+		}, "none", proofRepoID, 0, ""},
 		{"a SHA that is not on the chain, beside the one that is", func(sha string) []storedItem {
 			return []storedItem{mergedItem(5, proofRepoID, sha, merged), mergedItem(6, proofRepoID, strings.Repeat("b", 40), merged)}
-		}, proofRepoID, 5, stamp},
+		}, "matched", proofRepoID, 5, stamp},
 		{"two pull requests of the SHA", func(sha string) []storedItem {
 			return []storedItem{mergedItem(5, proofRepoID, sha, merged), mergedItem(6, proofRepoID, sha, merged)}
-		}, proofRepoID, 0, ""},
+		}, "conflict", proofRepoID, 0, ""},
 		{"three pull requests of the SHA", func(sha string) []storedItem {
 			return []storedItem{mergedItem(5, proofRepoID, sha, merged), mergedItem(6, proofRepoID, sha, merged), mergedItem(7, proofRepoID, sha, merged)}
-		}, proofRepoID, 0, ""},
+		}, "conflict", proofRepoID, 0, ""},
 		{"a redelivery of the same close", func(sha string) []storedItem {
 			return []storedItem{mergedItem(5, proofRepoID, sha, merged), mergedItem(5, proofRepoID, sha, merged)}
-		}, proofRepoID, 5, stamp},
+		}, "matched", proofRepoID, 5, stamp},
 		{"two closes that disagree on the SHA", func(sha string) []storedItem {
 			return []storedItem{mergedItem(5, proofRepoID, sha, merged), mergedItem(5, proofRepoID, strings.Repeat("c", 40), merged)}
-		}, proofRepoID, 0, ""},
+		}, "conflict", proofRepoID, 0, ""},
 		{"two closes that disagree on the merge time", func(sha string) []storedItem {
 			return []storedItem{mergedItem(5, proofRepoID, sha, merged), mergedItem(5, proofRepoID, sha, merged.Add(time.Second))}
-		}, proofRepoID, 0, ""},
+		}, "conflict", proofRepoID, 0, ""},
 		{"a missing repository ID", func(sha string) []storedItem {
 			return []storedItem{mergedItem(5, 0, sha, merged)}
-		}, 0, 0, ""},
+		}, "none", 0, 0, ""},
 		{"a missing repository ID beside another pull request's", func(sha string) []storedItem {
 			return []storedItem{mergedItem(5, 0, sha, merged), mergedItem(6, proofRepoID, strings.Repeat("d", 40), merged)}
-		}, proofRepoID, 0, ""},
+		}, "none", proofRepoID, 0, ""},
 		{"another repository's ID", func(sha string) []storedItem {
 			return []storedItem{mergedItem(5, 7007, sha, merged), mergedItem(6, proofRepoID, strings.Repeat("e", 40), merged.Add(time.Hour))}
-		}, proofRepoID, 0, ""},
+		}, "none", proofRepoID, 0, ""},
 		{"a missing merge time", func(sha string) []storedItem {
 			return []storedItem{edited(mergedItem(5, proofRepoID, sha, merged), func(item *storedItem) { item.mergedAt = time.Time{} })}
-		}, proofRepoID, 5, ""},
+		}, "matched", proofRepoID, 5, ""},
 		{"a close without the merge time beside the complete one", func(sha string) []storedItem {
 			return []storedItem{edited(mergedItem(5, proofRepoID, sha, merged), func(item *storedItem) { item.mergedAt = time.Time{} }),
 				mergedItem(5, proofRepoID, sha, merged)}
-		}, proofRepoID, 5, stamp},
+		}, "matched", proofRepoID, 5, stamp},
 		{"a pull request closed, reopened, merged and edited", func(sha string) []storedItem {
 			closed := edited(prItem(5, "closed", factsAt(0.5)), func(item *storedItem) {
 				item.repositoryID, item.mergeSHA = proofRepoID, strings.Repeat("f", 40)
@@ -467,7 +497,7 @@ func TestGitFactsJoinsAMergeToItsPullRequestByRepositoryIDAndSHA(t *testing.T) {
 			})
 			late := edited(mergedItem(5, proofRepoID, sha, merged.Add(time.Hour)), func(item *storedItem) { item.action = "edited" })
 			return []storedItem{closed, reopened, mergedItem(5, proofRepoID, sha, merged), late}
-		}, proofRepoID, 5, stamp},
+		}, "matched", proofRepoID, 5, stamp},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -475,7 +505,7 @@ func TestGitFactsJoinsAMergeToItsPullRequestByRepositoryIDAndSHA(t *testing.T) {
 			sha := h.landed("Prove A (#99)", map[string]string{"Linux/lib/a/A/Proof.lean": proofText("A", 0)})
 			h.store.items = row.items(sha)
 			got := h.only(3, sha)
-			wantPull(t, got, row.id, row.pr, row.at)
+			wantPull(t, got, row.state, row.id, row.pr, row.at)
 			wantProofs(t, got, "complete", proofFile{NewPath: "Linux/lib/a/A/Proof.lean", Status: "added", After: countOf(0), Complete: 1})
 		})
 	}
@@ -494,15 +524,17 @@ func TestGitFactsJoinsAMergeAgainWhenItsStoredCloseChanges(t *testing.T) {
 		days  float64
 		items []storedItem
 		rows  int
+		state string
 		id    uint64
 		pr    uint64
 		at    string
 	}{
-		{"before the close is stored", 3, nil, 1, 0, 0, ""},
-		{"once it is stored", 4, []storedItem{mergedItem(5, proofRepoID, sha, merged)}, 2, proofRepoID, 5, merged.Format(millisLayout)},
-		{"with nothing new", 5, []storedItem{mergedItem(5, proofRepoID, sha, merged)}, 2, proofRepoID, 5, merged.Format(millisLayout)},
-		{"once the store no longer holds it", 6, nil, 2, proofRepoID, 5, merged.Format(millisLayout)},
-		{"once a second pull request claims the SHA", 7, []storedItem{mergedItem(5, proofRepoID, sha, merged), mergedItem(6, proofRepoID, sha, merged)}, 3, proofRepoID, 0, ""},
+		{"before the close is stored", 3, nil, 1, "none", 0, 0, ""},
+		{"once it is stored", 4, []storedItem{mergedItem(5, proofRepoID, sha, merged)}, 2, "matched", proofRepoID, 5, merged.Format(millisLayout)},
+		{"with nothing new", 5, []storedItem{mergedItem(5, proofRepoID, sha, merged)}, 2, "matched", proofRepoID, 5, merged.Format(millisLayout)},
+		{"once the store no longer holds it", 6, nil, 2, "matched", proofRepoID, 5, merged.Format(millisLayout)},
+		{"once a second pull request claims the SHA", 7, []storedItem{mergedItem(5, proofRepoID, sha, merged), mergedItem(6, proofRepoID, sha, merged)}, 3, "conflict", proofRepoID, 0, ""},
+		{"once the store holds the second alone", 8, []storedItem{mergedItem(6, proofRepoID, sha, merged)}, 3, "conflict", proofRepoID, 0, ""},
 	} {
 		h.store.items = step.items
 		h.run(step.days)
@@ -510,7 +542,7 @@ func TestGitFactsJoinsAMergeAgainWhenItsStoredCloseChanges(t *testing.T) {
 			t.Fatalf("%s: %d rows written, want %d: %s", step.name, len(h.store.proofs), step.rows, describeProofs(h.store.proofs))
 		}
 		got := h.store.proofsFinal(proofRepo)[sha]
-		wantPull(t, got, step.id, step.pr, step.at)
+		wantPull(t, got, step.state, step.id, step.pr, step.at)
 		wantProofs(t, got, "complete", added)
 	}
 }
@@ -563,7 +595,7 @@ func TestGitFactsClearsEveryMergeOfAPullRequestClosedOnTwoCommits(t *testing.T) 
 	t.Parallel()
 	at := factsAt(2).Add(time.Minute)
 	stamp := at.Format(millisLayout)
-	unknown := joinedPull{id: proofRepoID}
+	none, conflict := joinedPull{state: "none", id: proofRepoID}, joinedPull{state: "conflict", id: proofRepoID}
 	for _, row := range []struct {
 		name          string
 		first, second func(a, b string) []storedItem
@@ -593,12 +625,12 @@ func TestGitFactsClearsEveryMergeOfAPullRequestClosedOnTwoCommits(t *testing.T) 
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h, a, b := newTwoMergeHistory(t)
-			both := map[string]joinedPull{a: unknown, b: unknown}
+			both := map[string]joinedPull{a: conflict, b: conflict}
 			second := row.second(a, b)
 			h.joins([]joinStep{
-				{"the first close", row.first(a, b), 2, map[string]joinedPull{a: {proofRepoID, 5, row.matched}, b: unknown}},
-				{"the close on the other commit", second, 3, both},
-				{"the same closes delivered again", slices.Concat(second, second), 3, both},
+				{"the first close", row.first(a, b), 2, map[string]joinedPull{a: {"matched", proofRepoID, 5, row.matched}, b: none}},
+				{"the close on the other commit", second, 4, both},
+				{"the same closes delivered again", slices.Concat(second, second), 4, both},
 			})
 		})
 	}
@@ -611,14 +643,14 @@ func TestGitFactsClearsTheOlderMergeWhenTheOtherCommitIsNew(t *testing.T) {
 	at := factsAt(3.5)
 	first := []storedItem{untimed(mergedItem(5, proofRepoID, a, factsAt(1)))}
 	h.remote.pull(5, a)
-	h.joins([]joinStep{{"the first close", first, 1, map[string]joinedPull{a: {proofRepoID, 5, ""}}}})
+	h.joins([]joinStep{{"the first close", first, 1, map[string]joinedPull{a: {"matched", proofRepoID, 5, ""}}}})
 	b := h.remote.commitOn(a, at, "Prove B", map[string]string{"Linux/lib/b/B/Proof.lean": proofText("B", 0)})
 	h.remote.push(b)
 	h.store.items = append(first, mergedItem(5, proofRepoID, b, at))
 	h.run(4)
 	final := h.store.proofsFinal(proofRepo)
-	wantPull(t, final[a], proofRepoID, 0, "")
-	wantPull(t, final[b], proofRepoID, 0, "")
+	wantPull(t, final[a], "conflict", proofRepoID, 0, "")
+	wantPull(t, final[b], "conflict", proofRepoID, 0, "")
 	if len(h.store.proofs) != 3 || len(final) != 2 {
 		t.Errorf("%d rows of %d commits, want 3 of 2: %s", len(h.store.proofs), len(final), describeProofs(h.store.proofs))
 	}
@@ -628,28 +660,53 @@ func TestGitFactsFillsAMissingMergeTimeFromACloseOnTheSameCommit(t *testing.T) {
 	t.Parallel()
 	h, a, b := newTwoMergeHistory(t)
 	at := factsAt(1).Add(time.Minute)
-	timed := joinedPull{proofRepoID, 5, at.Format(millisLayout)}
+	timed := joinedPull{"matched", proofRepoID, 5, at.Format(millisLayout)}
 	late := untimed(mergedItem(5, proofRepoID, a, at))
-	unknown := joinedPull{id: proofRepoID}
+	none := joinedPull{state: "none", id: proofRepoID}
 	h.joins([]joinStep{
-		{"an untimed close", []storedItem{late}, 2, map[string]joinedPull{a: {proofRepoID, 5, ""}, b: unknown}},
-		{"a timed close on the same commit", []storedItem{late, mergedItem(5, proofRepoID, a, at)}, 3, map[string]joinedPull{a: timed, b: unknown}},
-		{"the same closes delivered again", []storedItem{late, mergedItem(5, proofRepoID, a, at), late, mergedItem(5, proofRepoID, a, at)}, 3, map[string]joinedPull{a: timed, b: unknown}},
-		{"the timed close gone from the store", []storedItem{late}, 3, map[string]joinedPull{a: timed, b: unknown}},
+		{"an untimed close", []storedItem{late}, 2, map[string]joinedPull{a: {"matched", proofRepoID, 5, ""}, b: none}},
+		{"a timed close on the same commit", []storedItem{late, mergedItem(5, proofRepoID, a, at)}, 3, map[string]joinedPull{a: timed, b: none}},
+		{"the same closes delivered again", []storedItem{late, mergedItem(5, proofRepoID, a, at), late, mergedItem(5, proofRepoID, a, at)}, 3, map[string]joinedPull{a: timed, b: none}},
+		{"the timed close gone from the store", []storedItem{late}, 3, map[string]joinedPull{a: timed, b: none}},
 	})
 }
 
-func TestGitFactsTakesAStoredMatchAsACloseWhenItsDeliveryIsGone(t *testing.T) {
+func TestGitFactsKeepsAConflictWhenTheOtherCloseIsLost(t *testing.T) {
 	t.Parallel()
 	h, a, b := newTwoMergeHistory(t)
 	at := factsAt(1).Add(time.Minute)
-	matched := joinedPull{proofRepoID, 5, at.Format(millisLayout)}
-	unknown := joinedPull{id: proofRepoID}
+	matched := joinedPull{"matched", proofRepoID, 5, at.Format(millisLayout)}
+	none, conflict := joinedPull{state: "none", id: proofRepoID}, joinedPull{state: "conflict", id: proofRepoID}
+	onA, onB := mergedItem(5, proofRepoID, a, at), mergedItem(5, proofRepoID, b, at.Add(time.Hour))
 	other := mergedItem(6, proofRepoID, strings.Repeat("d", 40), at)
+	renamed := mergedItem(5, 7007, b, at.Add(2*time.Hour))
+	both := map[string]joinedPull{a: conflict, b: conflict}
 	h.joins([]joinStep{
-		{"the close on the first commit", []storedItem{mergedItem(5, proofRepoID, a, at)}, 2, map[string]joinedPull{a: matched, b: unknown}},
-		{"that close gone from the store", []storedItem{other}, 2, map[string]joinedPull{a: matched, b: unknown}},
-		{"a close on the second commit", []storedItem{other, mergedItem(5, proofRepoID, b, at.Add(time.Hour))}, 3, map[string]joinedPull{a: unknown, b: unknown}},
+		{"the close on the first commit", []storedItem{onA}, 2, map[string]joinedPull{a: matched, b: none}},
+		{"that close lost", []storedItem{other}, 2, map[string]joinedPull{a: matched, b: none}},
+		{"a close on the second commit, the first still lost", []storedItem{other, onB}, 4, both},
+		{"the same closes at a later run", []storedItem{other, onB}, 4, both},
+		{"both closes lost", []storedItem{other}, 4, both},
+		{"the first close alone found again", []storedItem{onA}, 4, both},
+		{"a close under another repository ID", []storedItem{renamed}, 4, both},
+	})
+}
+
+func TestGitFactsWritesNoneUntilACloseNamesTheCommit(t *testing.T) {
+	t.Parallel()
+	h, a, b := newTwoMergeHistory(t)
+	at := factsAt(1).Add(time.Minute)
+	none := joinedPull{state: "none", id: proofRepoID}
+	matched := joinedPull{"matched", proofRepoID, 5, at.Format(millisLayout)}
+	other, onA := mergedItem(6, proofRepoID, strings.Repeat("d", 40), at), mergedItem(5, proofRepoID, a, at)
+	neither, joined := map[string]joinedPull{a: none, b: none}, map[string]joinedPull{a: matched, b: none}
+	h.joins([]joinStep{
+		{"no close on either commit", []storedItem{other}, 2, neither},
+		{"the same closes at a later run", []storedItem{other}, 2, neither},
+		{"a close on the first commit", []storedItem{other, onA}, 3, joined},
+		{"the same closes at a later run", []storedItem{other, onA}, 3, joined},
+		{"that close lost", []storedItem{other}, 3, joined},
+		{"every close lost", nil, 3, joined},
 	})
 }
 
@@ -658,7 +715,7 @@ func TestGitFactsCarriesNoPullRequestOverAChangeOfTheRepositoryID(t *testing.T) 
 	const newID = uint64(7007)
 	at := factsAt(1).Add(time.Minute)
 	stamp := at.Format(millisLayout)
-	unknown := joinedPull{id: newID}
+	none, before := joinedPull{state: "none", id: newID}, joinedPull{state: "none", id: proofRepoID}
 	for _, row := range []struct {
 		name  string
 		later func(a, b string) storedItem
@@ -668,19 +725,19 @@ func TestGitFactsCarriesNoPullRequestOverAChangeOfTheRepositoryID(t *testing.T) 
 		{"no close of the new ID on the commit", func(_, _ string) storedItem {
 			return mergedItem(6, newID, strings.Repeat("e", 40), at.Add(time.Hour))
 		}, 3, func(a, b string) map[string]joinedPull {
-			return map[string]joinedPull{a: unknown, b: {id: proofRepoID}}
+			return map[string]joinedPull{a: none, b: before}
 		}},
 		{"the same number, commit and time under the new ID", func(a, _ string) storedItem {
 			item := mergedItem(5, newID, a, at)
 			item.received = item.received.Add(time.Hour)
 			return item
 		}, 3, func(a, b string) map[string]joinedPull {
-			return map[string]joinedPull{a: {newID, 5, stamp}, b: {id: proofRepoID}}
+			return map[string]joinedPull{a: {"matched", newID, 5, stamp}, b: before}
 		}},
 		{"the same number on another commit under the new ID", func(_, b string) storedItem {
 			return mergedItem(5, newID, b, at.Add(time.Hour))
 		}, 4, func(a, b string) map[string]joinedPull {
-			return map[string]joinedPull{a: unknown, b: {newID, 5, at.Add(time.Hour).Format(millisLayout)}}
+			return map[string]joinedPull{a: none, b: {"matched", newID, 5, at.Add(time.Hour).Format(millisLayout)}}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -689,7 +746,7 @@ func TestGitFactsCarriesNoPullRequestOverAChangeOfTheRepositoryID(t *testing.T) 
 			old := mergedItem(5, proofRepoID, a, at)
 			changed := []storedItem{old, row.later(a, b)}
 			h.joins([]joinStep{
-				{"under the first ID", []storedItem{old}, 2, map[string]joinedPull{a: {proofRepoID, 5, stamp}, b: {id: proofRepoID}}},
+				{"under the first ID", []storedItem{old}, 2, map[string]joinedPull{a: {"matched", proofRepoID, 5, stamp}, b: before}},
 				{"under the new ID", changed, row.rows, row.want(a, b)},
 				{"the same closes delivered again", slices.Concat(changed, changed), row.rows, row.want(a, b)},
 			})

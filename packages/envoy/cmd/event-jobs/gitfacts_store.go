@@ -108,8 +108,8 @@ FROM events.github_pull_items
 WHERE repository = `+quote(repository)+` AND kind = 'pr' AND action = 'closed' AND merged`+jsonRows)
 }
 
-func (s *clickhouseGitStore) storedJoins(ctx context.Context, repository string) ([]mergedClose, error) {
-	return rowsOf[mergedClose](ctx, s.client, `SELECT sha AS merge_commit_sha, ifNull(pr, 0) AS number, ifNull(repository_id, 0) AS repository_id,
+func (s *clickhouseGitStore) storedJoins(ctx context.Context, repository string) ([]storedJoin, error) {
+	return rowsOf[storedJoin](ctx, s.client, `SELECT sha AS merge_commit_sha, pr_state, ifNull(pr, 0) AS number, ifNull(repository_id, 0) AS repository_id,
     ifNull(toUnixTimestamp64Milli(merged_at), 0) AS merged_ms
 FROM events.git_merge_proofs FINAL
 WHERE repo = `+quote(repository)+jsonRows)

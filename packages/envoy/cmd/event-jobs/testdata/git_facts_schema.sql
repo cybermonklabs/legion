@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS events.git_merge_proofs (
     sha String,
     first_parent String,
     repository_id Nullable(UInt64),
+    pr_state LowCardinality(String),
     pr Nullable(UInt64),
     merged_at Nullable(DateTime64(3, 'UTC')),
     evidence LowCardinality(String),

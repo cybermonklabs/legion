@@ -416,10 +416,10 @@ func (f *fakeGitStore) proofsFinal(repository string) map[string]gitMergeProofRo
 	return final
 }
 
-func (f *fakeGitStore) storedJoins(_ context.Context, repository string) ([]mergedClose, error) {
-	var stored []mergedClose
+func (f *fakeGitStore) storedJoins(_ context.Context, repository string) ([]storedJoin, error) {
+	var stored []storedJoin
 	for sha, row := range f.proofsFinal(repository) {
-		proof := mergedClose{SHA: sha}
+		proof := storedJoin{mergedClose: mergedClose{SHA: sha}, State: row.PRState}
 		if row.RepositoryID != nil {
 			proof.RepositoryID = *row.RepositoryID
 		}
