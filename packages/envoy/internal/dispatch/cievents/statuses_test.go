@@ -841,13 +841,16 @@ func TestAStatusReceiptSettlesOnlyOnAnAnswerHoldingItsStatus(t *testing.T) {
 
 // The loss repair reads one commit status through GitHub's GraphQL, whose StatusContext names the
 // context's current status and carries no numeric id (its only id is a node id), so the reader's
-// answer holds none. Such an answer settles a status receipt whose status GitHub created no later
-// than the answer's, since the context's current status is the receipt's status or a newer one. An
-// answer older than the receipt's status settles nothing, which is what a stale read looks like.
-// Mutants: an answer with no id settling nothing (ci/x keeps reading ci_copy_not_applied; fails);
-// an answer with no id settling whatever its time (the older answer settles it; fails); the
-// reader's answer carrying an id again (the test's own check of the reader fails).
-func TestAStatusReceiptSettlesOnTheContextsCurrentStatusWithNoID(t *testing.T) {
+// answer holds none. Such an answer settles nothing older than its own second and nothing of its own
+// second: GitHub documents no order among the statuses of one second, so an id-less answer there may
+// be an older status of that second. The receipt settles on an answer that names the receipt's
+// status id as the newest of its second, which the repair reads from the REST status list, and an
+// id-less read of that second with another state does not replace the held status under its id.
+// Mutants: an id-less answer of the receipt's second settling it (fails); an answer with an id
+// settling nothing (ci/x keeps reading ci_copy_not_applied; fails); an id-less read of the held
+// status's second replacing it under the held id (ci/x reads success; fails); the reader's answer
+// carrying an id again (the test's own check of the reader fails).
+func TestAStatusReceiptSettlesOnTheContextsCurrentStatusOnlyWithItsID(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
 	var seq sequence
@@ -900,8 +903,24 @@ func TestAStatusReceiptSettlesOnTheContextsCurrentStatusWithNoID(t *testing.T) {
 		t.Errorf("an answer with no id, holding a status GitHub created before the receipt's, settled the receipt")
 	}
 	read(testStatus{sha, "ci/x", "failure", 0, lost.created, botA}, stamp(61))
+	if !notApplied() {
+		t.Errorf("an answer with no id, holding a status of the receipt's own second, settled the receipt")
+	}
+	byID := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
+		Reason: contracts.RepairColdStart, Boundary: 6, BoundaryEpoch: copyEpoch, ReadAt: stamp(62), BackfillStartedAt: stamp(62), Status: 200,
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{lost.rest()}),
+	}), testEpoch+100, seq.take())
+	byID.Stream = bus.Stream
+	if r := applyCommitted(t, pool, registry, byID)[0]; r.Refused != "" || r.Parked != "" {
+		t.Fatalf("apply the read of the status by its id: %+v", r)
+	}
 	if gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/x"); ok {
-		t.Errorf("the context's current status, read with no id, left ci/x reading %+v", gap)
+		t.Errorf("the receipt's status read with its id left ci/x reading %+v", gap)
+	}
+	read(testStatus{sha, "ci/x", "success", 0, lost.created, botA}, stamp(63))
+	if got := statusesOf(readHead(t, pool, testRepo, sha), "ci/x"); !reflect.DeepEqual(got, []cievidence.Status{lost.served()}) {
+		t.Errorf("an id-less read of the held status's second with another state left ci/x at %+v, want the held status %+v", got, lost.served())
 	}
 }
 
