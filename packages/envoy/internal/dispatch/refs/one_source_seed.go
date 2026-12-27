@@ -118,7 +118,9 @@ const oneSourceTextColumns = `case when c.candidate then b.%s end, null::jsonb, 
 
 // oneSourceSeedKinds is each kind's batch statements (oneSourceSeedRead). Every stored message is
 // a moved post, the comment of the same id (comments.moved), so the message kind reads the moved
-// comments and owes each as the comment it is; a moved post without an issue, which no index of a
+// comments and owes each as the comment it is. The comment kind reads every comment, so a seed that
+// reads both kinds after the copy parses a moved one twice; the message kind is for the comments made
+// after the comment kind's cursor ended. A moved post without an issue, which no index of a
 // message reads, it reads and owes nothing for. A document's batch reads the artifacts' keys alone
 // and then, for each, its latest markdown version, the one the drain indexes
 // (docs.Service.latestDocumentVersion), by artifact_versions' primary key; an artifact with no

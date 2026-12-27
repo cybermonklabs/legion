@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -159,11 +160,10 @@ func seedInBatches(t *testing.T, tx pgx.Tx, limit int, clk clock.Clock) []OneSou
 // size: one source a batch, two, three, or more than any kind holds. Its pre-filter holds for
 // those and three more, a comment and an ask whose key stands in prose beside a code span and a
 // block ask whose block left its document, which it parses and does not owe: the control that the
-// parse decides. The one-statement seed this one
-// replaced (unbatchedOneSourceSeed) owed every one of those and three more besides, two texts whose
-// edges the rule does not move and the issue message itself. Each batch reads one kind, in the
-// cursor's order (ask, comment,
-// message, artifact), and the batch that reads a kind to its end says so; the last says the seed
+// parse decides. It parses the comment of the issue message twice, as a comment and as a message,
+// and owes it once. The one-statement seed this one replaced (unbatchedOneSourceSeed) owed every one
+// of those and three more besides, two texts whose edges the rule does not move and the issue message
+// itself. Each batch reads one kind, in the cursor's order (ask, comment, message, artifact), and the batch that reads a kind to its end says so; the last says the seed
 // is done, and a batch after it reads nothing and says done again. Each batch's held time is read
 // on the clock it is given, from its begin to its commit.
 func TestTheBatchedSeedOwesWhatTheOneStatementSeedOwed(t *testing.T) {
@@ -180,6 +180,12 @@ func TestTheBatchedSeedOwesWhatTheOneStatementSeedOwed(t *testing.T) {
 		t.Fatalf("the one-statement seed this one replaced owes %v, want %v", owed, oldWant)
 	}
 
+	// The comment of the issue message is read under both kinds.
+	wantParsed := map[string]int{"message": 1}
+	for _, source := range slices.Concat(want, parsedOnly) {
+		kind, _, _ := strings.Cut(source, " ")
+		wantParsed[kind]++
+	}
 	for _, limit := range []int{1, 2, 3, 1000} {
 		t.Run(fmt.Sprintf("batches of %d", limit), func(t *testing.T) {
 			resetOneSourceSeed(t, tx)
@@ -187,12 +193,12 @@ func TestTheBatchedSeedOwesWhatTheOneStatementSeedOwed(t *testing.T) {
 			if owed := queuedRows(t, tx, RefsOneSourceSeedOwed); !slices.Equal(owed, want) {
 				t.Fatalf("the seed in batches of %d owes %v, want the corpus's own list, %v, and not %v, whose key stands in prose", limit, owed, want, parsedOnly)
 			}
-			candidates := 0
+			parsed := map[string]int{}
 			for _, batch := range batches {
-				candidates += batch.Candidates
+				parsed[batch.Kind] += batch.Candidates
 			}
-			if candidates != len(want)+len(parsedOnly) {
-				t.Fatalf("the seed in batches of %d parsed %d sources, want the %d its pre-filter holds for", limit, candidates, len(want)+len(parsedOnly))
+			if !maps.Equal(parsed, wantParsed) {
+				t.Fatalf("the seed in batches of %d parsed %v sources by kind, want the %v its pre-filter holds for", limit, parsed, wantParsed)
 			}
 			var kinds []string
 			for index, batch := range batches {
