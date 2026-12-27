@@ -252,18 +252,21 @@ func TestMigratedCompletionNeverSettles(t *testing.T) {
 	if err := admin.QueryRow(ctx, `select id from sessions where create_key='e-unfinished-close'`).Scan(&sid); err != nil {
 		t.Fatal(err)
 	}
-	parsed, err := url.Parse(dsn)
+	readerDSN, err := legacyReaderDSN(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := parsed.Query()
-	q.Set("options", q.Get("options")+" -c role=agentsession_reader")
-	parsed.RawQuery = q.Encode()
-	reader, err := Open(ctx, parsed.String(), Config{})
+	reader, err := Open(ctx, readerDSN, Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer reader.Close()
+	var role string
+	if err := reader.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select current_user`)).Scan(&role)
+	}); err != nil || role != "agentsession_reader" {
+		t.Fatalf("expected a connection as the reader role, got %q: %v", role, err)
+	}
 	settlement, err := reader.StopSettlement(ctx, sid, "e-close")
 	if err != nil || !settlement.Complete || !settlement.Migrated || settlement.Settled ||
 		!slices.Contains(settlement.Held, "legacy-split") {
@@ -399,5 +402,45 @@ func TestUpgradeLocksOutLegacyQueries(t *testing.T) {
 		Scan(&afterExecutors, &afterIncarnations); err != nil || afterExecutors != executors || afterIncarnations != incarnations {
 		t.Fatalf("reconnecting old writers changed registrations: %d/%d to %d/%d, %v",
 			executors, incarnations, afterExecutors, afterIncarnations, err)
+	}
+}
+
+func legacyReaderDSN(dsn string) (string, error) {
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		return "", err
+	}
+	q := parsed.Query()
+	q.Set("role", "agentsession_reader")
+	parsed.RawQuery = strings.ReplaceAll(q.Encode(), "+", "%20")
+	return parsed.String(), nil
+}
+
+func TestLegacyReaderDSNPreservesExistingOptions(t *testing.T) {
+	_, dsn := restoreLegacyFixture(t, "pre-stop-ready.sql")
+	ctx := testwait.Context(t)
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.RawQuery != "" {
+		parsed.RawQuery += "&"
+	}
+	parsed.RawQuery += "options=-c%20application_name%3Dlegacy-reader-options"
+	readerDSN, err := legacyReaderDSN(parsed.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := Open(ctx, readerDSN, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	var role, application string
+	err = reader.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select current_user, current_setting('application_name')`)).Scan(&role, &application)
+	})
+	if err != nil || role != "agentsession_reader" || application != "legacy-reader-options" {
+		t.Fatalf("reader startup: role=%q application=%q error=%v", role, application, err)
 	}
 }
