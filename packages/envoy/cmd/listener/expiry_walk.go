@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -22,67 +24,273 @@ import (
 )
 
 const (
-	expiryWalkBatch   = 256
-	expiryWalkBudget  = 20 * time.Second
-	expiryRefillReads = 512
+	expiryWalkBatch     = 256
+	expiryWalkReadAhead = 64
+	expiryWalkBudget    = 20 * time.Second
+	expiryRefillReads   = 512
 )
+
+const expiryWalkBehindLine = "the expiry walk is behind: the oldest message it has not passed is within a sixth of the stream's max_age of its end, and if it ends first the sessions owed it are told only that messages may be missing"
+
+var expiryWalkLease = listenerPresenceInterval + expiryWalkBudget
+
+var errExpiryCopyBehind = errors.New("the listener's copy of the known-session records is behind their bucket")
+
+type expiryWalker struct {
+	revision uint64
+	stopped  session.ExpiryKey
+	floors   map[string]uint64
+	behind   bool
+	oldest   atomic.Int64
+}
+
+type expiryCycle struct {
+	now    time.Time
+	until  time.Time
+	stream bus.ExpiryStreamState
+	walk   session.ExpiryWalk
+	next   bus.StoredMessage
+	read   bool
+}
+
+func (c *expiryCycle) due() bool {
+	return c.next.Sequence != 0 && !c.next.Time.After(c.now.Add(-c.stream.MaxAge/3*2))
+}
 
 func (m *sessionRelays) walkExpiry(ctx context.Context, now time.Time) error {
 	known := m.cfg.known
 	if known == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, expiryWalkBudget)
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryWalkBudget)
 	defer cancel()
-	held, revision, found, err := known.ReadExpiryWalk(ctx)
-	if err != nil {
-		return err
+	place, walkErr := m.moveExpiryPlace(ctx, now)
+	if place.StreamID == "" {
+		place, _ = known.CachedExpiryWalk()
 	}
-	stream, err := m.cfg.client.ExpiryStream(ctx)
-	if err != nil {
-		return err
+	if place.StreamID == "" {
+		return walkErr
 	}
-	walk, opened := placeExpiryWalk(held, found, stream, now)
-	save := func() (bool, error) {
-		walk.StoredAt = now.UnixMilli()
-		written, stored, err := known.WriteExpiryWalk(ctx, walk, revision)
-		revision = written
-		return stored, err
+	return errors.Join(walkErr, m.reconcileRunning(ctx, place.StreamID))
+}
+
+func (m *sessionRelays) moveExpiryPlace(ctx context.Context, now time.Time) (session.ExpiryWalk, error) {
+	c := &expiryCycle{now: now, until: m.clk().Now().Add(expiryWalkBudget / 2)}
+	calls, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryWalkBudget/4*3)
+	defer cancel()
+	leads, err := m.leadExpiryWalk(calls, c)
+	if m.expiry.stopped != (session.ExpiryKey{StreamID: c.walk.StreamID, Sequence: c.walk.Through}) {
+		m.expiry.floors = nil
 	}
-	if !found || opened || walk.StreamID != held.StreamID || walk.Through != held.Through ||
-		walk.EarlyDrop != held.EarlyDrop || len(walk.Ranges) != len(held.Ranges) {
-		if stored, err := save(); err != nil || !stored {
-			return err
-		}
+	if err == nil && leads {
+		err = m.passExpiryMessages(ctx, calls, c)
 	}
-	if opened {
-		unread := walk.Ranges[len(walk.Ranges)-1]
-		m.logger.Warn("messages can have left the stream before the expiry walk read them; each session that may have been owed one is told once that messages may be missing",
-			slog.String("stream_id", unread.StreamID), slog.Uint64("first_seq", unread.FirstSequence),
-			slog.Uint64("through_seq", unread.Through), slog.Bool("early_drop", stream.EarlyDrop))
+	if c.read {
+		m.noteExpiryAge(c)
 	}
-	cutoff := now.Add(-stream.MaxAge / 3 * 2)
-	until := time.Now().Add(expiryWalkBudget / 2)
-	for more := stream.MaxAge > 0; more; {
-		batch, err := m.readExpiryBatch(ctx, walk, stream.MaxAge, cutoff, until)
+	return c.walk, err
+}
+
+func (m *sessionRelays) leadExpiryWalk(ctx context.Context, c *expiryCycle) (bool, error) {
+	for {
+		held, revision, found, err := m.cfg.known.ReadExpiryWalk(ctx)
 		if err != nil {
+			return false, err
+		}
+		c.walk = held
+		if c.stream, err = m.cfg.client.ExpiryStream(ctx); err != nil {
+			return false, err
+		}
+		var opened bool
+		c.walk, opened = placeExpiryWalk(held, found, c.stream, c.now)
+		if err := m.readNextExpiry(ctx, c); err != nil {
+			return false, err
+		}
+		owned := found && revision == m.expiry.revision
+		if found && !owned && held.StreamID == c.stream.StreamID && c.now.Sub(time.UnixMilli(held.StoredAt)).Abs() < expiryWalkLease {
+			return false, nil
+		}
+		moved := !found || opened || c.walk.StreamID != held.StreamID || c.walk.Through != held.Through ||
+			c.walk.EarlyDrop != held.EarlyDrop || len(c.walk.Ranges) != len(held.Ranges)
+		if !moved && (owned || !c.due()) {
+			return c.due(), nil
+		}
+		stored, err := m.saveExpiryWalk(ctx, c, revision)
+		if err != nil {
+			return false, err
+		}
+		if !stored {
+			continue
+		}
+		if opened {
+			unread := c.walk.Ranges[len(c.walk.Ranges)-1]
+			m.logger.Warn("messages can have left the stream before the expiry walk read them; each session that may have been owed one is told once that messages may be missing",
+				slog.String("stream_id", unread.StreamID), slog.Uint64("first_seq", unread.FirstSequence),
+				slog.Uint64("through_seq", unread.Through), slog.Bool("early_drop", c.stream.EarlyDrop))
+		}
+		return c.due(), nil
+	}
+}
+
+func (m *sessionRelays) saveExpiryWalk(ctx context.Context, c *expiryCycle, revision uint64) (bool, error) {
+	c.walk.StoredAt = c.now.UnixMilli()
+	written, stored, err := m.cfg.known.WriteExpiryWalk(ctx, c.walk, revision)
+	if stored {
+		m.expiry.revision = written
+	}
+	return stored, err
+}
+
+func (m *sessionRelays) readNextExpiry(ctx context.Context, c *expiryCycle) error {
+	var next bus.StoredMessage
+	if c.stream.MaxAge > 0 {
+		var err error
+		if next, err = m.cfg.client.NextStoredMessage(ctx, ">", c.walk.Through+1); err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
 			return err
 		}
-		for sessionID, owed := range batch.owed {
-			if err := m.recordOwed(ctx, sessionID, walk.StreamID, owed); err != nil {
-				return err
+	}
+	c.next, c.read = next, true
+	return nil
+}
+
+type expiryRead struct {
+	stored bus.StoredMessage
+	err    error
+}
+
+type expiryReadAhead struct {
+	client *bus.Client
+	stream bus.ExpiryStreamState
+	asked  uint64
+	queue  [expiryWalkReadAhead]<-chan expiryRead
+	head   int
+	count  int
+	wg     sync.WaitGroup
+}
+
+func (r *expiryReadAhead) start(ctx context.Context, sequence uint64) {
+	answer := make(chan expiryRead, 1)
+	r.queue[(r.head+r.count)%len(r.queue)] = answer
+	r.count++
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		stored, err := r.client.NextStoredMessage(ctx, ">", sequence)
+		answer <- expiryRead{stored: stored, err: err}
+	}()
+}
+
+func (r *expiryReadAhead) refill(ctx context.Context, through uint64) {
+	if ctx.Err() != nil {
+		return
+	}
+	r.asked = max(r.asked, through)
+	for r.count < len(r.queue) && r.asked < r.stream.Last {
+		r.asked++
+		r.start(ctx, r.asked)
+	}
+}
+
+func (r *expiryReadAhead) next(ctx context.Context, through uint64) (bus.StoredMessage, error) {
+	for {
+		r.refill(ctx, through)
+		if r.count == 0 {
+			stored, err := r.client.NextStoredMessage(ctx, ">", through+1)
+			if errors.Is(err, nats.ErrMsgNotFound) {
+				return bus.StoredMessage{}, nil
 			}
+			return stored, err
 		}
-		more = batch.more
-		if batch.through == walk.Through {
+		read := <-r.queue[r.head]
+		r.queue[r.head] = nil
+		r.head = (r.head + 1) % len(r.queue)
+		r.count--
+		if errors.Is(read.err, nats.ErrMsgNotFound) {
+			continue
+		}
+		if read.err != nil {
+			return bus.StoredMessage{}, read.err
+		}
+		if read.stored.Sequence > through {
+			return read.stored, nil
+		}
+	}
+}
+
+func (m *sessionRelays) passExpiryMessages(ctx, calls context.Context, c *expiryCycle) error {
+	observed, err := m.cfg.known.Observe(calls, expiryWalkBudget)
+	if err != nil {
+		return err
+	}
+	if !observed.CaughtUp {
+		return errExpiryCopyBehind
+	}
+	if m.expiry.floors == nil {
+		m.expiry.floors = map[string]uint64{}
+	}
+	readCtx, cancelReads := context.WithCancel(calls)
+	ahead := &expiryReadAhead{client: m.cfg.client, stream: c.stream}
+	defer func() {
+		cancelReads()
+		ahead.wg.Wait()
+	}()
+	saved := c.walk.Through
+	var walkErr error
+	for passed := 1; walkErr == nil && c.due(); passed++ {
+		var done bool
+		if done, walkErr = m.oweExpiryMessage(calls, c); !done {
 			break
 		}
-		walk.Through = batch.through
-		if stored, err := save(); err != nil || !stored {
-			return err
+		c.walk.Through = c.next.Sequence
+		if passed%expiryWalkBatch == 0 {
+			if stored, err := m.saveExpiryWalk(ctx, c, m.expiry.revision); err != nil || !stored {
+				return err
+			}
+			saved = c.walk.Through
+		}
+		var next bus.StoredMessage
+		if next, walkErr = ahead.next(readCtx, c.walk.Through); walkErr == nil {
+			c.next, c.read = next, true
 		}
 	}
-	return m.reconcileRunning(ctx, walk)
+	cancelReads()
+	m.expiry.stopped = session.ExpiryKey{}
+	if c.due() {
+		m.expiry.stopped = session.ExpiryKey{StreamID: c.walk.StreamID, Sequence: c.walk.Through}
+	}
+	if c.walk.Through == saved {
+		return walkErr
+	}
+	_, err = m.saveExpiryWalk(ctx, c, m.expiry.revision)
+	return errors.Join(walkErr, err)
+}
+
+func (m *sessionRelays) noteExpiryAge(c *expiryCycle) {
+	if c.next.Sequence == 0 {
+		m.expiry.oldest.Store(0)
+		m.expiry.behind = false
+		return
+	}
+	m.expiry.oldest.Store(c.next.Time.UnixNano())
+	age := c.now.Sub(c.next.Time)
+	behind := age >= c.stream.MaxAge/6*5
+	if behind && !m.expiry.behind {
+		m.logger.Warn(expiryWalkBehindLine,
+			slog.String("stream_id", c.stream.StreamID), slog.Uint64("stream_seq", c.next.Sequence),
+			slog.Duration("age", age), slog.Duration("max_age", c.stream.MaxAge))
+	}
+	m.expiry.behind = behind
+}
+
+func (m *sessionRelays) expiryPlaceAgeSeconds() float64 {
+	if m == nil {
+		return 0
+	}
+	oldest := m.expiry.oldest.Load()
+	if oldest == 0 {
+		return 0
+	}
+	return m.clk().Now().Sub(time.Unix(0, oldest)).Seconds()
 }
 
 func placeExpiryWalk(held session.ExpiryWalk, found bool, stream bus.ExpiryStreamState, now time.Time) (walk session.ExpiryWalk, opened bool) {
@@ -111,47 +319,6 @@ func placeExpiryWalk(held session.ExpiryWalk, found bool, stream bus.ExpiryStrea
 	return walk, opened
 }
 
-type expiryBatch struct {
-	owed    map[string][]session.ExpiryCandidate
-	through uint64
-	more    bool
-}
-
-func (m *sessionRelays) readExpiryBatch(ctx context.Context, walk session.ExpiryWalk, maxAge time.Duration, cutoff, until time.Time) (expiryBatch, error) {
-	batch := expiryBatch{owed: map[string][]session.ExpiryCandidate{}, through: walk.Through}
-	floors := map[string]uint64{}
-	for range expiryWalkBatch {
-		if !time.Now().Before(until) {
-			return batch, nil
-		}
-		stored, err := m.cfg.client.NextStoredMessage(ctx, ">", batch.through+1)
-		if errors.Is(err, nats.ErrMsgNotFound) {
-			return batch, nil
-		}
-		if err != nil {
-			return expiryBatch{}, err
-		}
-		if stored.Time.After(cutoff) {
-			return batch, nil
-		}
-		if !m.expirySkips(stored, maxAge) {
-			recipients, err := m.unsettledRecipients(ctx, walk.StreamID, stored, floors)
-			if err != nil {
-				return expiryBatch{}, err
-			}
-			for _, sessionID := range recipients {
-				next := m.expiryCandidate(sessionID, walk.StreamID, stored)
-				if !slices.ContainsFunc(batch.owed[sessionID], func(owed session.ExpiryCandidate) bool { return owed.AccessFacts.Equal(next.AccessFacts) }) {
-					batch.owed[sessionID] = append(batch.owed[sessionID], next)
-				}
-			}
-		}
-		batch.through = stored.Sequence
-	}
-	batch.more = true
-	return batch, nil
-}
-
 func (m *sessionRelays) expirySkips(stored bus.StoredMessage, maxAge time.Duration) bool {
 	if bus.ListenerOwnLaneOf(stored.Subject) != "" || stored.EndsBefore(maxAge) {
 		return true
@@ -176,40 +343,61 @@ func (m *sessionRelays) expiryCandidate(sessionID, streamID string, stored bus.S
 	}
 }
 
-func (m *sessionRelays) unsettledRecipients(ctx context.Context, streamID string, stored bus.StoredMessage, floors map[string]uint64) ([]string, error) {
-	recipients, err := m.expiryRecipients(streamID, stored)
-	if err != nil {
-		return nil, err
+func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (bool, error) {
+	spent := func() bool { return !m.clk().Now().Before(c.until) }
+	if spent() {
+		return false, nil
 	}
-	var unsettled, passed []string
-	for _, record := range recipients {
-		if record.Expiry.Settles(streamID, stored.Sequence, stored.Sequence) {
-			continue
-		}
-		floor, read := floors[record.SessionID]
-		if !read {
-			if floor, err = m.expiryFloor(ctx, record.SessionID); err != nil {
-				return nil, err
+	if m.expirySkips(c.next, c.stream.MaxAge) {
+		return true, nil
+	}
+	recipients, err := m.expiryRecipients(c.walk.StreamID, c.next)
+	if err != nil {
+		return false, err
+	}
+	var passed []expiryRecipient
+	for _, recipient := range recipients {
+		sessionID := recipient.record.SessionID
+		if m.expiry.floors[sessionID] < c.next.Sequence {
+			if !expiryReaches(recipient.record, c.walk.StreamID, c.next) {
+				continue
 			}
-			floors[record.SessionID] = floor
+			if spent() {
+				return false, nil
+			}
+			floor, err := m.expiryFloor(ctx, sessionID)
+			if err != nil {
+				return false, err
+			}
+			if floor < c.next.Sequence {
+				if err := m.recordOwed(ctx, sessionID, recipient.owed); err != nil {
+					return false, err
+				}
+				continue
+			}
+			m.expiry.floors[sessionID] = floor
 		}
-		if floor >= stored.Sequence {
-			passed = append(passed, record.SessionID)
-			continue
-		}
-		unsettled = append(unsettled, record.SessionID)
+		passed = append(passed, recipient)
 	}
 	if len(passed) == 0 {
-		return unsettled, nil
+		return true, nil
 	}
-	exists, err := m.cfg.client.StoredMessageExists(ctx, stored.Sequence)
-	if err != nil {
-		return nil, err
+	exists, err := m.cfg.client.StoredMessageExists(ctx, c.next.Sequence)
+	if err != nil || exists {
+		return err == nil, err
 	}
-	if !exists {
-		unsettled = append(unsettled, passed...)
+	for _, recipient := range passed {
+		if !expiryReaches(recipient.record, c.walk.StreamID, c.next) {
+			continue
+		}
+		if spent() {
+			return false, nil
+		}
+		if err := m.recordOwed(ctx, recipient.record.SessionID, recipient.owed); err != nil {
+			return false, err
+		}
 	}
-	return unsettled, nil
+	return true, nil
 }
 
 func (m *sessionRelays) expiryFloor(ctx context.Context, sessionID string) (uint64, error) {
@@ -220,30 +408,41 @@ func (m *sessionRelays) expiryFloor(ctx context.Context, sessionID string) (uint
 	return floor, err
 }
 
-func (m *sessionRelays) expiryRecipients(streamID string, stored bus.StoredMessage) ([]session.KnownSession, error) {
+type expiryRecipient struct {
+	record session.KnownSession
+	owed   session.ExpiryCandidate
+}
+
+func (m *sessionRelays) expiryRecipients(streamID string, stored bus.StoredMessage) ([]expiryRecipient, error) {
 	known := m.cfg.known
-	matched := map[string]session.KnownSession{}
-	known.MatchEach(stored.Subject, func(record session.KnownSession) { matched[record.SessionID] = record })
+	var recipients []expiryRecipient
+	add := func(record session.KnownSession, owed session.ExpiryCandidate) {
+		if !record.Expiry.Covers(owed) {
+			recipients = append(recipients, expiryRecipient{record: record, owed: owed})
+		}
+	}
 	if rest, agent := strings.CutPrefix(stored.Subject, contracts.AgentTopicPrefix); agent {
-		sessionID := rest
+		matched := map[string]session.KnownSession{}
+		known.MatchEach(stored.Subject, func(record session.KnownSession) { matched[record.SessionID] = record })
+		inbox := rest
 		if _, target, scoped := strings.Cut(rest, "."); scoped {
-			sessionID = target
+			inbox = target
 		}
-		if record, held := known.Get(sessionID); held {
-			matched[sessionID] = record
+		if record, held := known.Get(inbox); held {
+			matched[inbox] = record
 		}
+		for sessionID, record := range matched {
+			add(record, m.expiryCandidate(sessionID, streamID, stored))
+		}
+	} else {
+		owed := m.expiryCandidate("", streamID, stored)
+		known.MatchEach(stored.Subject, func(record session.KnownSession) { add(record, owed) })
 	}
 	if err := known.ReadErr(); err != nil {
 		return nil, err
 	}
 	if !known.Opened() {
 		return nil, session.ErrKnownSessionsUnavailable
-	}
-	var recipients []session.KnownSession
-	for _, record := range matched {
-		if expiryReaches(record, streamID, stored) {
-			recipients = append(recipients, record)
-		}
 	}
 	return recipients, nil
 }
@@ -262,16 +461,21 @@ func expiryReaches(record session.KnownSession, streamID string, stored bus.Stor
 	return slices.ContainsFunc(filters, func(filter string) bool { return bus.SubjectContains(filter, stored.Subject) })
 }
 
-func (m *sessionRelays) recordOwed(ctx context.Context, sessionID, streamID string, owed []session.ExpiryCandidate) error {
+func (m *sessionRelays) recordOwed(ctx context.Context, sessionID string, next session.ExpiryCandidate) error {
 	return m.updateExpiry(ctx, sessionID, func(record *session.KnownSession) error {
 		if record.Expiry == nil {
-			record.Expiry = &session.KnownExpiry{StreamID: streamID}
+			record.Expiry = &session.KnownExpiry{StreamID: next.StreamID}
 		}
-		for _, next := range owed {
-			if !record.Expiry.Settles(next.StreamID, next.Sequence, next.Sequence) {
-				record.Expiry.Owe(next)
+		expiry := record.Expiry
+		if expiry.Covers(next) {
+			return nil
+		}
+		if expiry.OwesSettled() {
+			if err := m.reconcileExpiry(ctx, record, next.StreamID, nil); err != nil {
+				return err
 			}
 		}
+		expiry.Owe(next)
 		return nil
 	})
 }
@@ -286,13 +490,13 @@ func (m *sessionRelays) updateExpiry(ctx context.Context, sessionID string, chan
 	return err
 }
 
-func (m *sessionRelays) reconcileRunning(ctx context.Context, walk session.ExpiryWalk) error {
+func (m *sessionRelays) reconcileRunning(ctx context.Context, streamID string) error {
 	for _, sessionID := range m.cfg.known.OwedSessions() {
 		if entry, state := m.sessions.Lookup(sessionID); state != session.Live || entry.MachineID != m.machineID {
 			continue
 		}
 		if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession) error {
-			return m.reconcileExpiry(ctx, record, walk, nil)
+			return m.reconcileExpiry(ctx, record, streamID, nil)
 		}); err != nil {
 			return err
 		}
@@ -300,7 +504,7 @@ func (m *sessionRelays) reconcileRunning(ctx context.Context, walk session.Expir
 	return nil
 }
 
-func (m *sessionRelays) reconcileExpiry(ctx context.Context, record *session.KnownSession, walk session.ExpiryWalk, done *session.ExpiryKey) error {
+func (m *sessionRelays) reconcileExpiry(ctx context.Context, record *session.KnownSession, streamID string, done *session.ExpiryKey) error {
 	expiry := record.Expiry
 	if expiry == nil || len(expiry.Owed) == 0 {
 		return nil
@@ -316,7 +520,7 @@ func (m *sessionRelays) reconcileExpiry(ctx context.Context, record *session.Kno
 			continue
 		}
 		exists := false
-		if owed.StreamID == walk.StreamID {
+		if owed.StreamID == streamID {
 			if exists, err = m.cfg.client.StoredMessageExists(ctx, owed.Sequence); err != nil {
 				return err
 			}
@@ -334,7 +538,7 @@ func (m *sessionRelays) reconcileExpiry(ctx context.Context, record *session.Kno
 		return nil
 	}
 	expiry.Owed = kept
-	if err := m.refillExpiry(ctx, record, walk, floor, cleared); err != nil {
+	if err := m.refillExpiry(ctx, record, streamID, floor, cleared); err != nil {
 		return err
 	}
 	for _, owed := range lost {
@@ -343,24 +547,24 @@ func (m *sessionRelays) reconcileExpiry(ctx context.Context, record *session.Kno
 	return nil
 }
 
-func (m *sessionRelays) refillExpiry(ctx context.Context, record *session.KnownSession, walk session.ExpiryWalk, floor uint64, cleared []session.ExpiryCandidate) error {
-	open := slices.DeleteFunc(slices.Clone(cleared), func(set session.ExpiryCandidate) bool { return set.StreamID != walk.StreamID })
+func (m *sessionRelays) refillExpiry(ctx context.Context, record *session.KnownSession, streamID string, floor uint64, cleared []session.ExpiryCandidate) error {
+	open := slices.DeleteFunc(slices.Clone(cleared), func(set session.ExpiryCandidate) bool { return set.StreamID != streamID })
 	if len(open) == 0 {
 		return nil
 	}
 	oldest := slices.MinFunc(open, func(a, b session.ExpiryCandidate) int { return cmp.Compare(a.Sequence, b.Sequence) })
 	first := max(oldest.Sequence, floor) + 1
-	if first > walk.Through {
-		return nil
-	}
 	stream, err := m.cfg.client.ExpiryStream(ctx)
 	if err != nil {
 		return err
 	}
+	if stream.StreamID != streamID || first > stream.Last {
+		return nil
+	}
 	reads := 0
 	for _, filter := range bus.SessionConsumerFilters(sessionConsumerFilter(record.SessionID, record.Topics)) {
 		unfilled := slices.Clone(open)
-		for sequence := first; sequence <= walk.Through && len(unfilled) > 0; {
+		for sequence := first; sequence <= stream.Last && len(unfilled) > 0; {
 			stored, err := m.cfg.client.NextStoredMessage(ctx, filter, sequence)
 			if errors.Is(err, nats.ErrMsgNotFound) {
 				break
@@ -368,7 +572,7 @@ func (m *sessionRelays) refillExpiry(ctx context.Context, record *session.KnownS
 			if err != nil {
 				return err
 			}
-			if stored.Sequence > walk.Through {
+			if stored.Sequence > stream.Last {
 				break
 			}
 			sequence = stored.Sequence + 1
@@ -380,11 +584,11 @@ func (m *sessionRelays) refillExpiry(ctx context.Context, record *session.KnownS
 				}
 				break
 			}
-			if m.expirySkips(stored, stream.MaxAge) || !expiryReaches(*record, walk.StreamID, stored) ||
-				record.Expiry.Settles(walk.StreamID, stored.Sequence, stored.Sequence) {
+			if m.expirySkips(stored, stream.MaxAge) || !expiryReaches(*record, streamID, stored) ||
+				record.Expiry.Settles(streamID, stored.Sequence, stored.Sequence) {
 				continue
 			}
-			next := m.expiryCandidate(record.SessionID, walk.StreamID, stored)
+			next := m.expiryCandidate(record.SessionID, streamID, stored)
 			record.Expiry.Owe(next)
 			unfilled = slices.DeleteFunc(unfilled, func(set session.ExpiryCandidate) bool { return set.AccessFacts.Equal(next.AccessFacts) })
 		}
@@ -423,7 +627,7 @@ func (m *sessionRelays) settleExpiry(sessionID string, key session.ExpiryKey) {
 				expiry.Report = nil
 			}
 		}
-		return m.reconcileExpiry(ctx, record, walk, &key)
+		return m.reconcileExpiry(ctx, record, walk.StreamID, &key)
 	}); err != nil {
 		m.logger.Warn("session relay could not record a settled message; if it expires, the session can be told that messages may be missing",
 			slog.String("session_id", sessionID), slog.Uint64("stream_seq", key.Sequence), slog.String("error", err.Error()))
@@ -477,7 +681,7 @@ func (m *sessionRelays) expiryNotice(ctx context.Context, sessionID, streamID st
 		if confirmed != nil {
 			expiry.Confirm(*confirmed)
 		}
-		if err := m.reconcileExpiry(ctx, record, walk, nil); err != nil {
+		if err := m.reconcileExpiry(ctx, record, walk.StreamID, nil); err != nil {
 			return err
 		}
 		if expiry.Report != nil && m.reportStands(sessionID, expiry) {
@@ -553,17 +757,32 @@ func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID str
 		return
 	}
 	streamID, first, floor, found, err := m.consumers.SettledPosition(ctx, sessionID)
+	owesSettled := false
 	if err == nil && found {
 		err = relays.updateExpiry(ctx, sessionID, func(record *session.KnownSession) error {
 			if record.Expiry == nil {
 				record.Expiry = &session.KnownExpiry{StreamID: streamID}
 			}
 			record.Expiry.KeepSettled(session.ExpirySettled{StreamID: streamID, FirstSequence: first, Sequence: floor})
+			owesSettled = record.Expiry.OwesSettled()
 			return nil
 		})
 	}
 	if err != nil {
 		m.logger.Warn("listener could not save a session's position before its consumer's delete; the session can be told of mail it had read",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		return
+	}
+	if !owesSettled {
+		return
+	}
+	// The consumer's delete shares ctx's budget, and a refill can read hundreds of messages.
+	refill, cancel := clock.WithShownTimeout(m.clk(), ctx, sessionConsumerCallTimeout/2)
+	defer cancel()
+	if err := relays.updateExpiry(refill, sessionID, func(record *session.KnownSession) error {
+		return relays.reconcileExpiry(refill, record, streamID, nil)
+	}); err != nil {
+		m.logger.Warn("listener could not record the next message a stopping session is owed; if it expires before the walk or a registration of the session records it, the session is not told",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
 }

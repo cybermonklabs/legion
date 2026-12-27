@@ -734,6 +734,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_session_delivery_awaiting_receipt` | listener | gauge | none | distinct stored messages framed to a session with no receipt yet | sum |
 | `envoy_session_delivery_owed_oldest_seconds` | listener | gauge | `recipient_state`: `live`, `unresponsive` | the age of the oldest stored message a run owes with no completion, by the state of the session it is owed to | maximum |
 | `envoy_session_delivery_presence_backlog` | listener | gauge | none | owed messages waiting for a presence read ("The presence observer", below) | sum |
+| `envoy_expiry_walk_place_age_seconds` | listener | gauge | none | the age of the oldest stored message the expiry walk has not passed, as this listener last read it, 0 when it has passed every one ("The expiry walk", below) | maximum |
 | `envoy_registrations_refused_total` | listener | counter | `cause`: each cause of "Registration refusals", below, and `other` | each refused `POST /v1/interests/subscribe`, once, where its answer is written | sum |
 | `envoy_sessions_without_consumer` | listener | gauge | none | sessions whose relay on this listener found no consumer and that have not registered since ("Consumers and restarts", below) | sum |
 | `envoy_session_consumer_missing_total` | listener | counter | none | each time a relay on this listener finds no consumer for its session | sum |
@@ -948,9 +949,26 @@ A message the stream removed before any relay framed it counts no expiry here, s
 
 A message that ends unread leaves nothing on the stream to say so, and a consumer's floor moves past it as if it had been read.
 So each presence cycle first walks the messages that have lived two thirds of the stream's `max_age` (48 of 72 hours), and records each one a session has not settled on that session's known-session record (`sessionRelays.walkExpiry`, `cmd/listener/expiry_walk.go`).
-Every listener walks one shared place, the key `expiry.walk` of `envoy_known_sessions`, moved by compare-and-swap; no session id holds a dot, so the key names no session.
-A cycle writes the sessions' records before it moves the place, so a listener that ends between the two reads the same messages again and records the same evidence.
-A known-session store that is closed, incomplete or unreadable holds the place: a store that names no session is no proof that nobody was owed the message.
+Every listener shares one place, the key `expiry.walk` of `envoy_known_sessions`, moved by compare-and-swap; no session id holds a dot, so the key names no session.
+A cycle records every recipient of a message before the place passes it, so a listener that ends between the two reads the same message again and records the same evidence.
+A known-session store that is closed, incomplete or unreadable holds the place, and so does a copy that has not caught up with its bucket when the walk begins: a store that names no session is no proof that nobody was owed the message.
+
+- **How far one cycle goes:** a cycle has a 20 s budget (`expiryWalkBudget`), walks in the first half of it and keeps the rest for saving the place and for the sessions the listener runs.
+  The walk stops at any recipient, and the place moves through the last message whose recipients are all recorded, whether the budget, an error or the last old message ended the walk.
+  A message with more recipients than one cycle records holds the place for several cycles, and each of them goes on from the recipients the last one left.
+  A recipient whose record already names an unsettled message of the same access facts, stored no later, costs no read (`session.KnownExpiry.Covers`).
+  While walking, the listener keeps up to 64 stored-message reads in flight ahead of its place (`expiryWalkReadAhead`), passes their answers in stream order, skips sequences the stream no longer holds, stops the place before the first read that fails even when later reads have answered, and cancels leftover reads when the walk ends.
+  A listener that is not walking reads only the single oldest unpassed message.
+
+- **Which listener walks:** the one that saved the place last goes on walking, and it knows its own save by the revision that save returned.
+  Another listener leaves the walk to it until the place is one presence interval and one budget old (`expiryWalkLease`, 80 s), then claims it with a compare-and-swap before it reads a recipient, so of two that claim at once one walks.
+  Only a claim or a message passed renews the place, so a listener that hangs, or that a record stops, loses the walk to the next one.
+  Every cycle ends with the sessions the listener runs, whoever walked and however the walk ended: it clears what they have settled since and records what they have lost.
+
+- **How far behind the walk is:** `envoy_expiry_walk_place_age_seconds` is the age of the oldest message the place has not passed, never the age of the place.
+  Each listener reads that message each cycle, walking or not, and the age grows between the reads.
+  It stays near two thirds of `max_age` or below while the walk keeps up.
+  At five sixths of `max_age` (60 of 72 hours), half of what the walk has left, each listener logs one WARN until the age falls below it again.
 
 - **Who is owed a message:** each session with a known-session record whose consumer filter takes it, and always the session's own inbox, whatever topics its record still names.
   A registration that adds a topic saves the stream's last sequence with it, and a message at or below that sequence is not owed on that topic.
@@ -960,6 +978,8 @@ A known-session store that is closed, incomplete or unreadable holds the place: 
   The listener records each of the first three before it acknowledges the message, so a message that expires a moment later is not taken for a loss.
   A floor alone settles nothing.
   Before a consumer's delete, the listener saves its floor with the stream's first sequence at that read (`sessionDelivery.keepSettledPosition`), and that pair settles only the messages between the two.
+  A second write then records the next message of each set that position settled, within half of the 5 s the delete has (`sessionConsumerCallTimeout`), so its reads hold back neither the position nor the delete.
+  Where the second write fails, the listener logs a WARN, and the next message the walk records for the session, or the session's next registration, records what is still stored.
   A `done` that was lost before the message ended tells the session of a loss that is none, which is better than a loss nobody hears of.
 
 - **What other writes of the record do:** each keeps this evidence, read from the bucket's leader and not from the listener's copy.
@@ -973,7 +993,11 @@ A known-session store that is closed, incomplete or unreadable holds the place: 
 - **What the record keeps:** the oldest owed message of each distinct set of access facts, by stream identity, sequence and subject, and never its content.
   The facts are what the frame rules read of the message itself: its projects, its repository and its role or recipient (`expiryAccessFacts`).
   The walk judges no session's access, so one unreadable access holds one session's notice and no other's.
-  When a set's message is settled or gone, the same write records that set's next message still stored.
+  When a set's message is settled or gone, the same write, or the second one after a saved position, records that set's next message still stored, through the stream's last sequence at that write's own read (`sessionRelays.refillExpiry`).
+  That bound is what lets the walk leave a message to an older one of its set by the listener's copy alone.
+  The walk first brings its copy up to the bucket's last write, so a settling write its copy lacks landed after the cycle began.
+  Each settling write reads the stream's last sequence within the 20 s its calls can take, and the walk reads only messages that have lived two thirds of `max_age`, so that read came after each message the walk left to the settled one.
+  This holds while two thirds of `max_age` is longer than those 20 s and the listener's clock runs ahead of the server's by less than the difference.
 
 - **What the walk leaves out:** the listener's own lanes, a message whose sender gave it a shorter `Nats-TTL`, and the reference of a CI copy, whose body lives in a stream of its own; a whole CI message counts.
 

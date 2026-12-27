@@ -652,6 +652,7 @@ go_test(
         "edge_server_written_test.go",
         "edge_withheld_log_test.go",
         "event_store_route_test.go",
+        "expiry_read_ahead_test.go",
         "expiry_unread_test.go",
         "expiry_walk_test.go",
         "fanout_left_out_test.go",

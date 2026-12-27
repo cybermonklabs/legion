@@ -125,7 +125,7 @@ func (o *presenceObserver) walkExpiry(ctx context.Context) {
 		return
 	}
 	if err != nil && !o.walkHeld {
-		o.logger.Warn("expiry walk kept its place because a read or write it needs failed; each cycle tries again", slog.String("error", err.Error()))
+		o.logger.Warn("expiry walk stopped early because a read or write it needs failed; each cycle goes on from the last message whose recipients are all recorded", slog.String("error", err.Error()))
 	}
 	o.walkHeld = err != nil
 }

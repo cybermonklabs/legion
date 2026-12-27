@@ -121,6 +121,23 @@ func (e *KnownExpiry) Settles(streamID string, first, through uint64) bool {
 	})
 }
 
+func (e *KnownExpiry) OwesSettled() bool {
+	return slices.ContainsFunc(e.Owed, func(held ExpiryCandidate) bool {
+		return e.Settles(held.StreamID, held.Sequence, held.Sequence)
+	})
+}
+
+// Covers reports whether the expiry walk has nothing to record of next: next is settled, or an
+// unsettled message of the same access facts, stored no later, is owed. Whatever ends that message
+// then records the set's next one still stored, so it finds next (cmd/listener's refillExpiry).
+func (e *KnownExpiry) Covers(next ExpiryCandidate) bool {
+	return e.Settles(next.StreamID, next.Sequence, next.Sequence) ||
+		e != nil && slices.ContainsFunc(e.Owed, func(held ExpiryCandidate) bool {
+			return held.StreamID == next.StreamID && held.Sequence <= next.Sequence && held.AccessFacts.Equal(next.AccessFacts) &&
+				!e.Settles(held.StreamID, held.Sequence, held.Sequence)
+		})
+}
+
 // Followed reports whether topic was followed when the message at sequence was stored. A record
 // with no boundary for the stream comes from a build that kept none, so its mail counts as owed.
 func (e *KnownExpiry) Followed(streamID, topic string, sequence uint64) bool {

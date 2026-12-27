@@ -10,6 +10,10 @@ body: |-
   registration's `delivery.confirmed_gap` names it back. A client that sends neither field is told
   once, as before. In the first 72 hours after the upgrade, a session can be told once of a message
   stored before it followed the message's topic.
+  One listener at a time reads the stream for this, keeping up to 64 stored-message reads in flight
+  ahead of its place in stream order, and another takes over when it stops passing messages.
+  `envoy_expiry_walk_place_age_seconds` is the age of the oldest message not yet read this way, and
+  each listener logs one WARN when it reaches five sixths of `max_age`.
 time: 2026-12-27T08:00:00Z
 custom:
     Issue: INFRA-8612

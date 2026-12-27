@@ -15,6 +15,36 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestARecordCoversAMessageOnlyBehindAnUnsettledOneOfItsSet(t *testing.T) {
+	t.Parallel()
+	owed := func(stream string, sequence uint64, project string) ExpiryCandidate {
+		return ExpiryCandidate{StreamID: stream, Sequence: sequence, AccessFacts: ExpiryAccessFacts{Projects: []string{project}}}
+	}
+	settled := func(through uint64) []ExpirySettled {
+		return []ExpirySettled{{StreamID: "stream-a", FirstSequence: 1, Sequence: through}}
+	}
+	next := owed("stream-a", 7, "INFRA")
+	for _, row := range []struct {
+		name   string
+		expiry *KnownExpiry
+		want   bool
+	}{
+		{"nothing", nil, false},
+		{"an older message of its set", &KnownExpiry{Owed: []ExpiryCandidate{owed("stream-a", 3, "INFRA")}}, true},
+		{"the message itself", &KnownExpiry{Owed: []ExpiryCandidate{next}}, true},
+		{"a later message of its set", &KnownExpiry{Owed: []ExpiryCandidate{owed("stream-a", 8, "INFRA")}}, false},
+		{"an older message of other access facts", &KnownExpiry{Owed: []ExpiryCandidate{owed("stream-a", 3, "PRIV")}}, false},
+		{"an older message of another stream", &KnownExpiry{Owed: []ExpiryCandidate{owed("stream-b", 3, "INFRA")}}, false},
+		{"an older message that is settled", &KnownExpiry{Owed: []ExpiryCandidate{owed("stream-a", 3, "INFRA")}, Settled: settled(5)}, false},
+		{"a position at the message", &KnownExpiry{Settled: settled(7)}, true},
+		{"an older message already lost", &KnownExpiry{Lost: []ExpiryCandidate{owed("stream-a", 3, "INFRA")}}, false},
+	} {
+		if got := row.expiry.Covers(next); got != row.want {
+			t.Errorf("a record that holds %s covers the message: %t, want %t", row.name, got, row.want)
+		}
+	}
+}
+
 func storeAheadOfCopy(t *testing.T, known *KnownSessions, record KnownSession, unknown map[string]json.RawMessage) uint64 {
 	t.Helper()
 	ctx := testwait.Context(t)

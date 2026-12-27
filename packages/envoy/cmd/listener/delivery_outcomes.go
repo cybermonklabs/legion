@@ -16,6 +16,7 @@ const (
 	awaitingReceiptMetric   = "envoy_session_delivery_awaiting_receipt"
 	owedOldestMetric        = "envoy_session_delivery_owed_oldest_seconds"
 	presenceBacklogMetric   = "envoy_session_delivery_presence_backlog"
+	expiryPlaceAgeMetric    = "envoy_expiry_walk_place_age_seconds"
 )
 
 const (
@@ -91,6 +92,9 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 		"Age in seconds of the oldest stored message a session relay of this listener framed and saw no completion for, by the state of the session it is owed to: live, unresponsive, other; 0 when none is owed",
 		func(values ...string) float64 { return o.relays.Load().owedOldestSeconds(values[0]) },
 		metrics.Label{Name: "recipient_state", Values: []string{recipientLive, recipientUnresponsive}})
+	met.NewFixedGaugeFunc(expiryPlaceAgeMetric,
+		"Age in seconds of the oldest stored message the expiry walk has not passed, as this listener last read it; 0 when the walk has passed every stored message or the stream has no age limit",
+		func(...string) float64 { return o.relays.Load().expiryPlaceAgeSeconds() })
 	return o
 }
 

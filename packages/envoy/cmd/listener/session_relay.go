@@ -277,6 +277,7 @@ type sessionRelays struct {
 	runStarts                      uint64
 
 	gaps                gapNotices
+	expiry              expiryWalker
 	beforeReconnectWait func(sessionID string)
 	beforeProbe         func(sessionID string)
 	afterProbeLost      func(sessionID string, why relayCancelReason)
