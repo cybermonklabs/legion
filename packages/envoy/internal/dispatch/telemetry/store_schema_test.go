@@ -585,9 +585,8 @@ func TestStoreIngestionAndSchemaLogin(t *testing.T) {
 // leaked schema password make a profile of readonly = 1 TO ALL, which makes every login read-only,
 // is kept in Keeper, and the default user cannot drop. Under the current grants, building
 // //bazel/clickhouse:state_migrated (which applies the migrations as legion_schema) refuses a
-// migration that creates a settings profile with ACCESS_DENIED (497). A SchemaGrants change that
-// names SETTINGS PROFILE fails SHOW GRANTS on the restored store; a wider right (such as ACCESS
-// MANAGEMENT) that omits those words fails the live CREATE SETTINGS PROFILE probe below.
+// migration that creates a settings profile with ACCESS_DENIED (497). The probe below catches a
+// wider right, such as ACCESS MANAGEMENT, whose text need not name settings profiles.
 func schemaLoginHoldsNoSettingsProfileGrant(t *testing.T, store *telemetrytest.Store) {
 	if grants := store.Query(t, telemetrytest.Admin, "SHOW GRANTS FOR "+telemetrytest.Schema.User); strings.Contains(grants, "SETTINGS PROFILE") {
 		t.Errorf("legion_schema holds %q, which names CREATE SETTINGS PROFILE: the migrations need no settings profile", grants)
