@@ -123,6 +123,7 @@ func newRetroLive(t *testing.T) *retroLive {
 	listener := startIdleRigListener(t, natsURL, "retro-proof")
 	cfg := workflowConfig(t, natsURL)
 	p := liveProof{t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), notices: newNoticeListener(), records: record.NewStore()}
+	p.board.listing()
 	envoyServer := httptest.NewServer(p.notices)
 	t.Cleanup(envoyServer.Close)
 	p.cfg.EnvoyURL = envoyServer.URL
