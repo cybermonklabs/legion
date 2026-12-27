@@ -238,6 +238,7 @@ import {
   type TypedInputOutcome,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn";
+import { hostAgentRegistry } from "@legion/pi-shared/host-agent-registry";
 import {
   dropInjectedUserTurn,
   endInjectedUserTurns,
@@ -399,12 +400,6 @@ import { MESSAGE_TAKEN_ENTRY, messageTaken } from "../src/untaken-messages";
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
-
-// Static import would fail plugin loading on hosts without this optional registry module.
-const hostAgentRegistry = await import("@oh-my-pi/pi-coding-agent/registry/agent-registry").then(
-  (module) => module.AgentRegistry,
-  () => undefined
-);
 
 let hostBuiltinCommands: (() => readonly UserInputBuiltinCommand[]) | undefined;
 void import("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler").then(
