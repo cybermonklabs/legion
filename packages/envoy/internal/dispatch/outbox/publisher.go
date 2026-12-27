@@ -74,7 +74,7 @@ type Publisher interface {
 	WindowUntil(deadline func() time.Time) bus.Sender
 	// Connected is the fence: whether the outbox's reply path is confirmed in a connection life
 	// still current (bus.ReplyPath.Connected). A standby takes the publisher hold only while it
-	// is, and a holder whose fence has stayed shut for natsLossGrace gives the hold up (it lapses).
+	// is, and a holder whose fence has stayed shut for natsLossGrace releases the hold.
 	Connected() bool
 	// ConnectionChanged returns a channel closed at the reply path's next change of status
 	// (bus.ReplyPath.ConnectionChanged).
