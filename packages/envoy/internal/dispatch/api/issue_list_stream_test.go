@@ -646,10 +646,31 @@ func planSpills(t *testing.T, plan json.RawMessage) (float64, int) {
 	return root.TempWrittenBlocks, diskSorts
 }
 
+func liveHeap() uint64 {
+	runtime.GC()
+	samples := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+	metrics.Read(samples)
+	return samples[0].Value.Uint64()
+}
+
+type liveHeapAtWrites struct {
+	http.ResponseWriter
+	peak *atomic.Uint64
+}
+
+func (w liveHeapAtWrites) Write(p []byte) (int, error) {
+	w.peak.Store(max(w.peak.Load(), liveHeap()))
+	return w.ResponseWriter.Write(p)
+}
+
+func (w liveHeapAtWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 // TestTheUnpagedListingsHeapDoesNotGrowWithTheProject proves R6's first term over Scale(7558) and
-// Scale(75580): the peak heap delta (/memory/classes/heap/objects:bytes) added by one streamed
-// listing at 75,580 issues is at most twice that at 7,558 issues, while the buffered path control
-// grows past twice.
+// Scale(75580): the live heap that one streamed listing adds is at 75,580 issues at most twice what
+// it is at 7,558, while the buffered path control grows past twice. The live heap is what a
+// collection forced at each write of the answer leaves (/gc/heap/live:bytes). The handler waits in
+// that write with the rows it holds, so the reading does not depend on when the runtime collects.
+// The request takes no compression, whose writer splits a block into writes of a few hundred bytes.
 //
 // Scale test: api_alone_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). Where
@@ -657,64 +678,31 @@ func planSpills(t *testing.T, plan json.RawMessage) (float64, int) {
 // (setIssueStreamTestBlock), as the Job's measurement of the block reads it.
 // Base verdict: fails at the base commit (base buffers the whole listing so heap grows ~10x).
 //
-//nolint:paralleltest // it measures the process's heap objects (runtime.GC, metrics.Read of /memory/classes/heap/objects:bytes).
+//nolint:paralleltest // it measures the process's live heap (runtime.GC, metrics.Read of /gc/heap/live:bytes).
 func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 	requireIssueListScaleTests(t)
-	readHeapObjects := func() uint64 {
-		samples := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
-		metrics.Read(samples)
-		return samples[0].Value.Uint64()
-	}
-
+	var peak atomic.Uint64
 	measurePeakDelta := func(t *testing.T, tsURL, target, user string) uint64 {
 		t.Helper()
 		runtime.GC()
-		runtime.GC()
-		idle := readHeapObjects()
-		var peak atomic.Uint64
+		idle := liveHeap()
 		peak.Store(idle)
-		done := make(chan struct{})
-		go func() {
-			ticker := time.NewTicker(time.Millisecond)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-done:
-					return
-				case <-ticker.C:
-					cur := readHeapObjects()
-					for {
-						prev := peak.Load()
-						if cur <= prev || peak.CompareAndSwap(prev, cur) {
-							break
-						}
-					}
-				}
-			}
-		}()
-
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tsURL+target, nil)
 		if err != nil {
-			close(done)
 			t.Fatalf("new request: %v", err)
 		}
 		req.Header.Set("X-Dispatch-User", user)
+		req.Header.Set("Accept-Encoding", "identity")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
-			close(done)
 			t.Fatalf("GET %s: %v", target, err)
 		}
 		_, copyErr := io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
-		close(done)
 		if resp.StatusCode != http.StatusOK || copyErr != nil {
 			t.Fatalf("GET %s: status=%d copyErr=%v", target, resp.StatusCode, copyErr)
 		}
-		p := peak.Load()
-		if p <= idle {
-			return 0
-		}
-		return p - idle
+		return peak.Load() - idle
 	}
 
 	type scaleRig struct {
@@ -732,7 +720,9 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 			identity: headerIdentity(db),
 		})
 		setIssueStreamTestBlock(t, served)
-		ts := httptest.NewServer(handler)
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler.ServeHTTP(liveHeapAtWrites{w, &peak}, r)
+		}))
 		testcleanup.Add(t, ts.Close)
 		rigs = append(rigs, scaleRig{
 			n:      n,
@@ -2567,8 +2557,8 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 }
 
 // TestEveryStreamedListingAnswersTheUnpagedStatementsBytes proves R6's fourth term (and R3) over
-// seedListCorpus with its component attachments and routed issues: every streamed form of the
-// inventory answers byte for byte the buffered answer of the same request (through the base path
+// AccessTree with component attachments and routed issues, at 50 rows a block: every streamed form
+// of the inventory answers byte for byte the buffered answer of the same request (through the base path
 // readIssueListing + WriteJSON, including the pinned listing text (listingTextsV1) with the
 // caller's login for pinned=true), with and without Dispatch-Trees: 1, and for an empty list.
 //
@@ -2577,32 +2567,33 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
-	corpus := seedListCorpus(t)
-	attachStreamCorpusComponents(t, corpus)
+	database, corpus := openSeededCorpus(t, issuelistseed.AccessTree)
+	attachStreamCorpusComponents(t, database)
+	fillPriorityMembers(t, database)
+	fillIssueResolved(t, database)
 
-	if _, err := corpus.database.Pool.Exec(t.Context(), `
+	if _, err := database.Pool.Exec(t.Context(), `
 		update issues set route = case number % 2 when 0 then 'role:sre' else 'role:unheld' end
-		where project_key = 'PRD02' and number <= 20`); err != nil {
-		t.Fatalf("seed routes on PRD02: %v", err)
+		where project_key = $1 and number <= 20`, corpus.PublicProject); err != nil {
+		t.Fatalf("seed routes on %s: %v", corpus.PublicProject, err)
 	}
 
 	roster := &fakeRoster{}
 	roster.set("ses-sre", "sre")
 	listenerURL := streamFakeListener(t, roster)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store:    corpus.database,
+		store:    database,
 		envoyURL: listenerURL,
-		identity: headerIdentity(corpus.database),
+		identity: headerIdentity(database),
 	})
 	served.rosters.ttl, served.rosters.silenceTTL = pastTheRun, pastTheRun
 	served.deps.Clock = clocktest.New(time.Now())
 	stream := setIssueStreamBlockSize(served, 50)
 	logged := captureLog(t)
 
-	moment := func(place int) string {
-		return url.QueryEscape(corpus.start.Add(time.Duration(place) * time.Minute).Format(time.RFC3339))
-	}
-	largest := corpus.priorities[0]
+	moment := func(at time.Time) string { return url.QueryEscape(at.UTC().Format(time.RFC3339)) }
+	listing := "/api/v1/issues?project=" + corpus.PublicProject
+	largest := corpus.Priorities[0].ID
 
 	cases := []struct {
 		name         string
@@ -2610,26 +2601,26 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		listenerDown bool
 		priorityPage bool
 	}{
-		{"project", "/api/v1/issues?project=PRD02", false, false},
-		{"status", "/api/v1/issues?project=PRD02&status=in_progress", false, false},
-		{"parent", "/api/v1/issues?parent=" + corpus.parents[0], false, false},
-		{"label", "/api/v1/issues?project=PRD02&label=alpha", false, false},
-		{"updated_since", "/api/v1/issues?project=PRD02&updated_since=" + moment(listCorpusIssues/2), false, false},
-		{"closed_since", "/api/v1/issues?project=PRD02&closed_since=" + moment(listCorpusIssues/3), false, false},
-		{"closed_before", "/api/v1/issues?project=PRD02&closed_before=" + moment(2*listCorpusIssues/3), false, false},
-		{"priority", "/api/v1/issues?project=PRD02&priority=1", false, false},
+		{"project", listing, false, false},
+		{"status", listing + "&status=in_progress", false, false},
+		{"parent", "/api/v1/issues?parent=" + corpus.Root, false, false},
+		{"label", listing + "&label=bug", false, false},
+		{"updated_since", listing + "&updated_since=" + moment(corpus.UpdatedWindow.From), false, false},
+		{"closed_since", listing + "&closed_since=" + moment(corpus.ClosedWindow.From), false, false},
+		{"closed_before", listing + "&closed_before=" + moment(corpus.ClosedWindow.To), false, false},
+		{"priority", listing + "&priority=1", false, false},
 		{"advances", "/api/v1/issues?advances=" + largest, false, true},
 		{"own", "/api/v1/issues?advances=" + largest + "&own=true", false, false},
-		{"moved", "/api/v1/issues?project=PRD02&moved=true&status=backlog", false, false},
-		{"open", "/api/v1/issues?project=PRD02&open=true", false, false},
+		{"moved", listing + "&moved=true&status=backlog", false, false},
+		{"open", listing + "&open=true", false, false},
 		{"pinned", "/api/v1/issues?pinned=true", false, false},
-		{"route_status=unknown", "/api/v1/issues?project=PRD02&route_status=unknown", true, false},
+		{"route_status=unknown", listing + "&route_status=unknown", true, false},
 		{"empty list", "/api/v1/issues?project=NO_SUCH_PROJECT", false, false},
 	}
 
 	read := func(target string, trees bool) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, target, nil)
-		req.Header.Set("X-Dispatch-User", "alice")
+		req.Header.Set("X-Dispatch-User", corpus.PinnedBy)
 		if trees {
 			req.Header.Set(displayTreesHeader, "1")
 		}
@@ -2649,7 +2640,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 				served.rosters.mu.Lock()
 				served.rosters.builtSent = time.Time{}
 				served.rosters.mu.Unlock()
-				if _, err := corpus.database.Pool.Exec(t.Context(), `delete from route_roster`); err != nil {
+				if _, err := database.Pool.Exec(t.Context(), `delete from route_roster`); err != nil {
 					t.Fatalf("clear route_roster: %v", err)
 				}
 
@@ -2662,8 +2653,10 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 				streams := stream && !tc.priorityPage
 				if lines := accesslogtest.Lines(logged.String()[mark:]); len(lines) != 1 {
 					t.Fatalf("the streamed read wrote %d request lines, want one", len(lines))
-				} else if _, streamedLine := horizontest.Field(lines[0], "stream_fetches"); streamedLine != streams {
+				} else if fetches, streamedLine := horizontest.Field(lines[0], "stream_fetches"); streamedLine != streams {
 					t.Fatalf("GET %s (trees=%v) wrote a line with stream_fetches %v, want %v (the form %s a stream): %s", tc.target, trees, streamedLine, streams, map[bool]string{true: "is", false: "is not"}[streams], lines[0])
+				} else if count, _ := strconv.Atoi(fetches); tc.name == "project" && count < 5 {
+					t.Fatalf("GET %s (trees=%v) read its rows in %s fetches, want 5 or more, so that its answer is joined from many blocks", tc.target, trees, fetches)
 				}
 
 				setIssueStreamBuffered(served, true)
@@ -2673,6 +2666,9 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 					t.Fatalf("buffered GET %s (trees=%v): status=%d body=%.200s", tc.target, trees, buffered.Code, buffered.Body.String())
 				}
 
+				if answers := bytes.Contains(buffered.Body.Bytes(), []byte(`"key":`)); answers == (tc.name == "empty list") {
+					t.Fatalf("GET %s (trees=%v) answers issues: %v, want them of every form but the empty list", tc.target, trees, answers)
+				}
 				if gotCT, wantCT := streamed.Header().Get("Content-Type"), buffered.Header().Get("Content-Type"); gotCT != wantCT {
 					t.Errorf("Content-Type = %q, want %q", gotCT, wantCT)
 				}
@@ -2690,9 +2686,14 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 	}
 }
 
-func attachStreamCorpusComponents(t *testing.T, corpus listCorpus) {
+func attachStreamCorpusComponents(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, statement := range []string{
+		`delete from issue_component_members`,
+		`delete from issue_components`,
+		`delete from components`,
+		`delete from architecture_snapshots`,
+		`delete from architecture_sources`,
 		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
 			select key, 1, 'acme/' || lower(key), 'main', 1, '{"kind":"system","id":"test"}'::jsonb from projects`,
 		`insert into architecture_snapshots (project_key, commit, files) select key, 'c1', '{}'::jsonb from projects`,
@@ -2713,7 +2714,7 @@ func attachStreamCorpusComponents(t *testing.T, corpus listCorpus) {
 			from issues i join issue_components ic on ic.issue_key = i.key and ic.mode = 'explicit'
 			where i.number % 15 = 0`,
 	} {
-		if _, err := corpus.database.Pool.Exec(context.Background(), statement); err != nil {
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
 			t.Fatalf("write the corpus's component attachments: %v", err)
 		}
 	}

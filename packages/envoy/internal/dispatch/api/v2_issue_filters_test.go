@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	_ "embed"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,19 +57,16 @@ type v2IssueListTestPage struct {
 
 func decodeV2IssueListPage(t *testing.T, resp *httptest.ResponseRecorder) v2IssueListTestPage {
 	t.Helper()
-	var raw struct {
-		Items []map[string]json.RawMessage `json:"items"`
-		Total json.RawMessage              `json:"total"`
+	page := decodeBody[v2IssueListTestPage](t, resp)
+	requireStatedEventIDs(t, resp, len(page.Items))
+	return page
+}
+
+func requireStatedEventIDs(t *testing.T, resp *httptest.ResponseRecorder, items int) {
+	t.Helper()
+	if stated := bytes.Count(resp.Body.Bytes(), []byte(`"last_event_id":`)); stated != items {
+		t.Fatalf("the page of %d items states last_event_id %d times, want once for each: %s", items, stated, resp.Body.String())
 	}
-	if err := json.Unmarshal(resp.Body.Bytes(), &raw); err != nil {
-		t.Fatalf("decode raw v2 issue page: %v\nbody=%s", err, resp.Body.String())
-	}
-	for i, item := range raw.Items {
-		if _, ok := item["last_event_id"]; !ok {
-			t.Fatalf("v2 issue page item[%d] omits last_event_id: %s", i, resp.Body.String())
-		}
-	}
-	return decodeBody[v2IssueListTestPage](t, resp)
 }
 
 type storedIssueMeta struct {
@@ -631,9 +630,22 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		}
 		return items[at], true
 	}
+	type wholeRead struct {
+		login, target string
+		cursor        int64
+	}
+	wholes := struct {
+		sync.Mutex
+		held map[wholeRead][]v2IssueListTestItem
+	}{held: map[wholeRead][]v2IssueListTestItem{}}
 	readWhole := func(t *testing.T, label, login, target string, cursor int64) []v2IssueListTestItem {
 		t.Helper()
-		var items []v2IssueListTestItem
+		wholes.Lock()
+		items, sent := wholes.held[wholeRead{login, target, cursor}]
+		wholes.Unlock()
+		if sent {
+			return items
+		}
 		if cursor >= 0 {
 			items, _ = readChangedPages(t, func(target string) v2ChangedAfterTestPage {
 				return decodeChangedAfterPage(t, asBrowser(login)(target))
@@ -642,6 +654,9 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 			items, _ = fetchAllV2IssuePages(t, asBrowser(login), target, 250)
 		}
 		checkReadableFields(t, label+" ("+login+")", items, issues, blockers, stated, sees[login])
+		wholes.Lock()
+		wholes.held[wholeRead{login, target, cursor}] = items
+		wholes.Unlock()
 		return items
 	}
 	priorityOf := func(key string) string {
@@ -718,10 +733,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		}
 	}
 
-	readers := []struct{ name, login string }{
-		{"member", corpus.Member},
-		{"outsider", corpus.Outsider},
-	}
+	type treeReader struct{ name, login string }
 	routes := []struct {
 		name, path string
 		keep       func(storedIssueMeta) bool
@@ -730,21 +742,24 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		{"project PA", "/api/v2/projects/" + corpus.PublicProject + "/issues", func(m storedIssueMeta) bool { return m.Project == corpus.PublicProject }},
 	}
 
-	for _, reader := range readers {
+	readTree := func(t *testing.T, reader treeReader) {
 		member := reader.login == corpus.Member
 		t.Run("root/"+reader.name, func(t *testing.T) {
+			t.Parallel()
 			checkOracle(t, "all-projects root", reader.login, "/api/v2/issues?ancestor="+corpus.Root, corpus.Root, nil)
 			checkOracle(t, "project PA root", reader.login, "/api/v2/projects/"+corpus.PublicProject+"/issues?ancestor="+corpus.Root, corpus.Root,
 				func(m storedIssueMeta) bool { return m.Project == corpus.PublicProject })
 		})
 
 		t.Run("three-below-root/"+reader.name, func(t *testing.T) {
+			t.Parallel()
 			checkOracle(t, "all-projects 3-below", reader.login, "/api/v2/issues?ancestor="+corpus.ThreeBelowRoot, corpus.ThreeBelowRoot, nil)
 			checkOracle(t, "project PA 3-below", reader.login, "/api/v2/projects/"+corpus.PublicProject+"/issues?ancestor="+corpus.ThreeBelowRoot, corpus.ThreeBelowRoot,
 				func(m storedIssueMeta) bool { return m.Project == corpus.PublicProject })
 		})
 
 		t.Run("leaf/"+reader.name, func(t *testing.T) {
+			t.Parallel()
 			for _, route := range []string{"/api/v2/issues?ancestor=" + corpus.Leaf, "/api/v2/projects/" + corpus.PublicProject + "/issues?ancestor=" + corpus.Leaf} {
 				got := checkOracle(t, "leaf "+route, reader.login, route, corpus.Leaf, nil)
 				if len(got) != 0 {
@@ -754,6 +769,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		})
 
 		t.Run("missing-key/"+reader.name, func(t *testing.T) {
+			t.Parallel()
 			for _, route := range []string{"/api/v2/issues?ancestor=NOPE-999", "/api/v2/projects/" + corpus.PublicProject + "/issues?ancestor=NOPE-999"} {
 				got := checkOracle(t, "missing "+route, reader.login, route, "NOPE-999", nil)
 				if len(got) != 0 {
@@ -763,6 +779,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		})
 
 		t.Run("hidden-middle/"+reader.name, func(t *testing.T) {
+			t.Parallel()
 			for _, route := range routes {
 				got := checkOracle(t, route.name+" ancestor of the hidden middle's parent", reader.login,
 					route.path+"?ancestor="+corpus.AboveHidden, corpus.AboveHidden, route.keep)
@@ -806,6 +823,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		})
 
 		t.Run("no-row-names-or-counts-the-hidden-middle/"+reader.name, func(t *testing.T) {
+			t.Parallel()
 			for _, route := range routes {
 				keys := url.Values{"key": {corpus.AboveHidden, corpus.VisibleChild, corpus.BlockedByHidden, corpus.BlockedThrice}}.Encode()
 				items := readWhole(t, route.name+" key= of the rows beside the hidden middle", reader.login, route.path+"?"+keys, -1)
@@ -861,6 +879,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		})
 
 		t.Run("priority-through-the-hidden-middle/"+reader.name, func(t *testing.T) {
+			t.Parallel()
 			level := priorityOf(corpus.HiddenMiddle)
 			for _, route := range routes {
 				texts := []priorityText{
@@ -886,6 +905,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		})
 
 		t.Run("priority-past-the-hidden-link/"+reader.name, func(t *testing.T) {
+			t.Parallel()
 			level := priorityOf(corpus.PriorityTop)
 			for _, route := range routes {
 				texts := []priorityText{
@@ -917,6 +937,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		})
 
 		t.Run("advances-through-a-hidden-issue/"+reader.name, func(t *testing.T) {
+			t.Parallel()
 			for _, route := range routes {
 				for _, row := range []struct {
 					key, anchor, below string
@@ -960,6 +981,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		})
 
 		t.Run("stated-below-a-hidden-issue/"+reader.name, func(t *testing.T) {
+			t.Parallel()
 			want := []string{"access-02:true"}
 			if member {
 				want = []string{"access-01:true", "access-02:true"}
@@ -985,6 +1007,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		})
 
 		t.Run("cross-project-through-PB-on-PA-route/"+reader.name, func(t *testing.T) {
+			t.Parallel()
 			got := checkOracle(t, "PA route through PB", reader.login, "/api/v2/projects/"+corpus.PublicProject+"/issues?ancestor="+corpus.Root, corpus.Root,
 				func(m storedIssueMeta) bool { return m.Project == corpus.PublicProject })
 			if _, found := find(got, corpus.VisibleChild); found != member {
@@ -994,6 +1017,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		})
 
 		t.Run("depth-cap-32/"+reader.name, func(t *testing.T) {
+			t.Parallel()
 			got := checkOracle(t, "chain cap", reader.login, "/api/v2/issues?ancestor="+corpus.ChainTop, corpus.ChainTop, nil)
 			if !slices.ContainsFunc(got, func(it v2IssueListTestItem) bool { return it.Key == corpus.ChainEnd }) {
 				t.Fatalf("%s: 32nd link %s missing from ancestor=%s", reader.name, corpus.ChainEnd, corpus.ChainTop)
@@ -1004,6 +1028,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		})
 
 		t.Run("combined-filters/"+reader.name, func(t *testing.T) {
+			t.Parallel()
 			checkOracle(t, "status", reader.login,
 				"/api/v2/issues?ancestor="+corpus.Root+"&status="+url.QueryEscape(sampleStatus),
 				corpus.Root, func(m storedIssueMeta) bool { return m.Status == sampleStatus })
@@ -1028,6 +1053,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		})
 
 		t.Run("route_status/"+reader.name, func(t *testing.T) {
+			t.Parallel()
 			gotLive, totalLive := fetchAllV2IssuePages(t, asBrowser(reader.login),
 				"/api/v2/issues?ancestor="+corpus.Root+"&route_status=live", 50)
 			if totalLive != 1 || len(gotLive) != 1 || gotLive[0].Key != liveRouteIssue {
@@ -1044,6 +1070,11 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 			checkReadableFields(t, "route_status ("+reader.login+")", slices.Concat(gotLive, gotDead), issues, blockers, stated, sees[reader.login])
 		})
 	}
+
+	t.Run("before the reparent", func(t *testing.T) {
+		readTree(t, treeReader{"member", corpus.Member})
+		readTree(t, treeReader{"outsider", corpus.Outsider})
+	})
 
 	t.Run("reparent-moves-branch-out", func(t *testing.T) {
 		var movedChild string
@@ -1722,9 +1753,11 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction(t *testing.T) {
 // every page and total against the Go oracle, checks GET /api/v2/projects/PB/issues as a
 // non-member answers the 404 of a missing project, and runs the frozen base plain /api/v2 text as
 // a negative control showing it leaks PB's issues to the non-member. Six tests read the rows, each
-// on a corpus of its own: this one and its parts 2 to 6, each the rows whose place in the
-// inventory falls to it (v2InventoryParts), so that none holds Bazel's 60 s case cap. This one
-// also holds the table to the builder and runs the 404 and the negative control.
+// on a corpus of its own: this one and its parts 2 to 6, each the targets whose place in the
+// inventory falls to it (v2InventoryParts), so that none holds Bazel's 60 s case cap. The rows of
+// one target in one state of the server judge one answer to it, each by its own text among the
+// statements that answer sent. This one also holds the table to the builder and runs the 404 and
+// the negative control.
 //
 // Base verdict: fails at the base commit (plain /api/v2 text leaks PB to non-member, and the new
 // filters are 400 QUERY_KEY_UNKNOWN).
@@ -2200,18 +2233,42 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 	}
 
+	type sweepRead struct{ cred, target string }
+	type sweepAnswer struct {
+		items []v2IssueListTestItem
+		total int
+	}
+	answers := struct {
+		sync.Mutex
+		held  map[sweepRead]sweepAnswer
+		since int
+	}{}
 	level := *issues[corpus.HiddenMiddle].Priority
 	priorityCreds := map[string]bool{"member-browser": true, "outsider-personal-token": true}
 	checkRow := func(row textRow) {
 		t.Run(row.name, func(t *testing.T) {
-			sawExpectedSQL := false
 			wantSQL := builtTexts[row.name]
 			rowCreds := creds
 			if row.ordered || row.refused {
 				rowCreds = orderCreds
 			}
+			if row.stored {
+				rig.served.prioritySide = prioritySideKeep
+				if row.drops {
+					rig.served.prioritySide = prioritySideDrop
+				}
+			}
+			roster.down.Store(row.refused)
+			t.Cleanup(func() {
+				rig.served.prioritySide = prioritySideOfStatistics
+				roster.down.Store(false)
+				if wantSQL != "" && !slices.ContainsFunc(sent.Statements()[answers.since:], func(st storetest.SentStatement) bool { return st.SQL == wantSQL }) {
+					t.Errorf("inventory row %q (%s) never executed builder text %q", row.name, row.target, row.name)
+				}
+			})
 			for _, cred := range rowCreds {
 				t.Run(cred.name, func(t *testing.T) {
+					t.Parallel()
 					if row.pinned && !cred.hasPerson {
 						resp := cred.send(row.target)
 						if resp.Code != http.StatusForbidden {
@@ -2222,7 +2279,6 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					if row.pastEnd {
 						want := row.expected(cred)
 						target := withQuery(row.target, fmt.Sprintf("limit=250&offset=%d", (len(want)/250+1)*250))
-						before := len(sent.Statements())
 						resp := cred.send(target)
 						if resp.Code != http.StatusOK {
 							t.Fatalf("%s as %s: status=%d body=%s", target, cred.name, resp.Code, resp.Body.String())
@@ -2230,28 +2286,34 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 						if page := decodeV2IssueListPage(t, resp); len(page.Items) != 0 || page.Total == nil || *page.Total != len(want) {
 							t.Fatalf("%s as %s, the first page past the end of %d issues: %d items, total %v", target, cred.name, len(want), len(page.Items), page.Total)
 						}
-						for _, st := range sent.Statements()[before:] {
-							if wantSQL != "" && st.SQL == wantSQL {
-								sawExpectedSQL = true
-							}
-						}
 						return
 					}
 					read := func(target string) ([]v2IssueListTestItem, int) {
-						if row.changedAfter {
-							got, _ := readChangedPages(t, func(target string) v2ChangedAfterTestPage {
-								return decodeChangedAfterPage(t, cred.send(target))
-							}, target, changedCursor)
-							return got, -1
+						at := sweepRead{cred.name, target}
+						answers.Lock()
+						answer, shared := answers.held[at]
+						answers.Unlock()
+						if !shared {
+							if row.changedAfter {
+								answer.items, _ = readChangedPages(t, func(target string) v2ChangedAfterTestPage {
+									return decodeChangedAfterPage(t, cred.send(target))
+								}, target, changedCursor)
+								answer.total = -1
+							} else {
+								answer.items, answer.total = fetchAllV2IssuePages(t, cred.send, target, 250)
+							}
+							checkReadableFields(t, target+" as "+cred.name, answer.items, issues, blockers, stated, seesOf(cred))
+							answers.Lock()
+							answers.held[at] = answer
+							answers.Unlock()
 						}
-						got, total := fetchAllV2IssuePages(t, cred.send, target, 250)
 						if strings.HasSuffix(row.name, "_count") {
-							past := withQuery(target, fmt.Sprintf("limit=250&offset=%d", (len(got)/250+1)*250))
-							if page := decodeV2IssueListPage(t, cred.send(past)); len(page.Items) != 0 || page.Total == nil || *page.Total != total {
-								t.Fatalf("%s as %s, the first page past the end of %d issues: %d items, total %v", past, cred.name, total, len(page.Items), page.Total)
+							past := withQuery(target, fmt.Sprintf("limit=250&offset=%d", (len(answer.items)/250+1)*250))
+							if page := decodeV2IssueListPage(t, cred.send(past)); len(page.Items) != 0 || page.Total == nil || *page.Total != answer.total {
+								t.Fatalf("%s as %s, the first page past the end of %d issues: %d items, total %v", past, cred.name, answer.total, len(page.Items), page.Total)
 							}
 						}
-						return got, total
+						return answer.items, answer.total
 					}
 					hold := func(target string, got []v2IssueListTestItem, total int, want []storedIssueMeta) {
 						if (!row.changedAfter && total != len(want)) || len(got) != len(want) {
@@ -2265,22 +2327,9 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 								t.Fatalf("%s as %s: item[%d]=%s, want %s", target, cred.name, i, item.Key, want[i].Key)
 							}
 						}
-						checkReadableFields(t, target+" as "+cred.name, got, issues, blockers, stated, seesOf(cred))
-					}
-					before := len(sent.Statements())
-					sawText := func() {
-						for _, st := range sent.Statements()[before:] {
-							if wantSQL != "" && st.SQL == wantSQL {
-								sawExpectedSQL = true
-								return
-							}
-						}
 					}
 					if row.refused {
-						roster.down.Store(true)
 						resp := cred.send(row.target)
-						roster.down.Store(false)
-						sawText()
 						if len(row.expected(cred)) == 0 {
 							if page := decodeBody[issueListPageV2](t, resp); resp.Code != http.StatusOK || len(page.Items) != 0 || page.Total == nil || *page.Total != 0 {
 								t.Fatalf("%s as %s with the listener down: status=%d body=%s, want an empty page", row.target, cred.name, resp.Code, resp.Body.String())
@@ -2293,16 +2342,8 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					got, total := read(row.target)
 					want := row.expected(cred)
 					hold(row.target, got, total, want)
-					defer sawText()
 					if !priorityCreds[cred.name] || (row.ordered && !row.stored) {
 						return
-					}
-					if row.stored {
-						rig.served.prioritySide = prioritySideKeep
-						if row.drops {
-							rig.served.prioritySide = prioritySideDrop
-						}
-						defer func() { rig.served.prioritySide = prioritySideOfStatistics }()
 					}
 					for _, set := range []struct {
 						query  string
@@ -2347,35 +2388,43 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					}
 				})
 			}
-			if wantSQL != "" && !sawExpectedSQL {
-				t.Errorf("inventory row %q (%s) never executed builder text %q", row.name, row.target, row.name)
-			}
 		})
 	}
-	mine := func(at int) bool { return at%v2InventoryParts == part }
-	for at, row := range inventory {
-		if !row.stored && mine(at) {
-			checkRow(row)
+	type rowState struct {
+		target                        string
+		stored, drops, down, pastEnds bool
+	}
+	var states []rowState
+	rowsOf := map[rowState][]textRow{}
+	for _, row := range inventory {
+		state := rowState{row.target, row.stored, row.drops, row.refused, row.pastEnd}
+		if rowsOf[state] == nil {
+			states = append(states, state)
+		}
+		rowsOf[state] = append(rowsOf[state], row)
+	}
+	checkRows := func(stored bool) {
+		for at, state := range states {
+			if state.stored != stored || at%v2InventoryParts != part {
+				continue
+			}
+			answers.held, answers.since = map[sweepRead]sweepAnswer{}, len(sent.Statements())
+			for _, row := range rowsOf[state] {
+				checkRow(row)
+			}
 		}
 	}
+	checkRows(false)
 	recordV2ChainFills(t, database, true)
 	for _, reading := range []*fillRecordRead{&rig.served.priorityMembers, &rig.served.issueResolved} {
 		reading.filled.Store(false)
 		reading.rereadAt.Store(0)
 	}
-	for at, row := range inventory {
-		if row.stored && mine(at) {
-			checkRow(row)
-		}
-	}
+	checkRows(true)
 	if _, err := database.Pool.Exec(ctx, `update projects set next_number = next_number + (select sum(next_number) from projects) where key = $1`, corpus.PrivateProject); err != nil {
 		t.Fatalf("number more issues in %s: %v", corpus.PrivateProject, err)
 	}
-	for at, row := range inventory {
-		if row.stored && mine(at) {
-			checkRow(row)
-		}
-	}
+	checkRows(true)
 	if part != 0 {
 		return
 	}
@@ -2557,20 +2606,13 @@ func decodeChangedAfterPage(t *testing.T, resp *httptest.ResponseRecorder) v2Cha
 	if resp.Code != http.StatusOK {
 		t.Fatalf("changed_after page: status=%d body=%s", resp.Code, resp.Body.String())
 	}
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(resp.Body.Bytes(), &members); err != nil {
-		t.Fatalf("decode changed_after page: %v body=%s", err, resp.Body.String())
-	}
-	for _, member := range []string{"changed_through", "changed_complete", "total"} {
-		if _, ok := members[member]; !ok {
+	for _, member := range []string{`"changed_through":`, `"changed_complete":`, `"total":null`} {
+		if !bytes.Contains(resp.Body.Bytes(), []byte(member)) {
 			t.Fatalf("changed_after page omits %s: %s", member, resp.Body.String())
 		}
 	}
-	if string(members["total"]) != "null" {
-		t.Fatalf("changed_after page total=%s, want null: %s", members["total"], resp.Body.String())
-	}
-	decodeV2IssueListPage(t, resp)
 	page := decodeBody[v2ChangedAfterTestPage](t, resp)
+	requireStatedEventIDs(t, resp, len(page.Items))
 	for i, item := range page.Items {
 		if item.LastEventID == nil {
 			t.Fatalf("changed_after item %s has last_event_id null: %s", item.Key, resp.Body.String())
