@@ -90,13 +90,24 @@ func (b *drainedBody) Read(p []byte) (int, error) {
 	if err != nil {
 		b.ended = true
 	}
+	return n, withFixedText(err)
+}
+
+type fixedTextBody struct{ io.Reader }
+
+func (b fixedTextBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	return n, withFixedText(err)
+}
+
+func withFixedText(err error) error {
 	if err == nil || err == io.EOF || errors.Is(err, io.ErrUnexpectedEOF) {
-		return n, err
+		return err
 	}
 	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
-		return n, err
+		return err
 	}
-	return n, bodyReadFailure{cause: err}
+	return bodyReadFailure{cause: err}
 }
 
 type bodyReadFailure struct{ cause error }

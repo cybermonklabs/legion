@@ -104,7 +104,7 @@ func codeMeanings() (map[Code]string, error) {
 		}
 		ident, doc, found := declarationAt(fset, file, at.line)
 		if !found {
-			return nil, fmt.Errorf("%s is declared at %s:%d, where no package-level var of one name is", code, at.file, at.line)
+			return nil, fmt.Errorf("%s is declared at %s:%d, where no package-level var of one name holds the call that makes it", code, at.file, at.line)
 		}
 		if other, shared := declaredBy[at.file+":"+ident]; shared {
 			return nil, fmt.Errorf("%s and %s are both declared by var %s in %s, so the page would read one meaning for both", other, code, ident, at.file)
@@ -126,7 +126,7 @@ func declarationAt(fset *token.FileSet, file *ast.File, line int) (ident string,
 			if line < fset.Position(value.Pos()).Line || fset.Position(value.End()).Line < line {
 				continue
 			}
-			if len(value.Names) != 1 {
+			if len(value.Names) != 1 || len(value.Values) != 1 || !makerCall(value.Values[0]) {
 				return "", nil, false
 			}
 			doc = value.Doc
@@ -137,6 +137,15 @@ func declarationAt(fset *token.FileSet, file *ast.File, line int) (ident string,
 		}
 	}
 	return "", nil, false
+}
+
+func makerCall(value ast.Expr) bool {
+	call, ok := ast.Unparen(value).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	_, plain := call.Fun.(*ast.Ident)
+	return plain
 }
 
 func docMeaning(doc *ast.CommentGroup, ident string) string {

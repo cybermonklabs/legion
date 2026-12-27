@@ -602,7 +602,7 @@ func (b *keyedBody) reader() (io.Reader, error) {
 	if _, err := b.spill.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	return io.MultiReader(bytes.NewReader(b.head), b.spill), nil
+	return fixedTextBody{io.MultiReader(bytes.NewReader(b.head), b.spill)}, nil
 }
 
 func (b *keyedBody) close() {

@@ -502,7 +502,7 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if status, answer, ok := s.requestApproval(w, r, input, nil); ok {
-		WriteJSON(w, createdOrOK(status == http.StatusCreated), answer)
+		WriteJSON(w, status, answer)
 	}
 }
 

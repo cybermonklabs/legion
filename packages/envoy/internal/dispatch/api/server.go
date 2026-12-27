@@ -3813,17 +3813,6 @@ func WriteJSON(w http.ResponseWriter, status int, body any) {
 	}
 }
 
-// createdOrOK is the status of a write's success: 201 where the write made what it answers, 200
-// where that already stood. The errorbody analyzer proves its result a success's status, which it
-// cannot prove of a status another function returns beside a flag that says whether to write it,
-// as requestApproval returns 0 on each path that refuses.
-func createdOrOK(created bool) int {
-	if created {
-		return http.StatusCreated
-	}
-	return http.StatusOK
-}
-
 type errorBody = apirefusal.ErrorBody
 
 // writeError is the error writer of both API versions: it answers code as the version the

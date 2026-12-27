@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/sjawhar/envoy/dispatchwire"
@@ -17,8 +18,34 @@ func refuseBehindTheWriter(w http.ResponseWriter) {
 	WriteJSON(w, http.StatusBadRequest, dispatchwire.Problem{Code: "INVALID_QUERY"})          // want "a refusal body built outside apirefusal's newBody"
 }
 
+func refuseWithAMap(w http.ResponseWriter) {
+	WriteJSON(w, http.StatusForbidden, map[string]any{"code": "FORBIDDEN", "error": "not yours"}) // want "a refusal map passed to a JSON write"
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": "not yours", "code": "FORBIDDEN"})   // want "a refusal map passed to a JSON write"
+	WriteJSON(w, http.StatusOK, map[string]any{"code": "a sign-in code", "state": "signed"})
+	_ = map[string]string{"code": "FORBIDDEN", "error": "not written"}
+}
+
 var noCode = apicode.Code{} // want "an apicode.Code literal outside package apicode"
 
 var noCondition = apicode.Condition{} // want "an apicode.Condition literal outside package apicode"
 
-var schemas = []any{errorBody{}, dispatchwire.Problem{}}
+type routeAnswer struct {
+	Status int
+	Body   any
+}
+
+func declareRow(answers []routeAnswer) bool { return true }
+
+var _ = declareRow([]routeAnswer{{Status: http.StatusConflict, Body: errorBody{}}})
+
+var outsideARow = []routeAnswer{{Status: http.StatusConflict, Body: errorBody{}}} // want "a refusal body built outside apirefusal's newBody"
+
+type openAPIEmitter struct{}
+
+func (e *openAPIEmitter) schema(value any) map[string]any { return nil }
+
+var problemSchema = (&openAPIEmitter{}).schema(dispatchwire.Problem{})
+
+func refuseWithAnEmptyBody(w http.ResponseWriter) {
+	WriteJSON(w, http.StatusBadRequest, errorBody{}) // want "a refusal body built outside apirefusal's newBody"
+}

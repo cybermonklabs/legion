@@ -3,9 +3,10 @@
 // the version's names and response shape without reading a mount. Socket refusals use their own
 // declared code names and compact wire representations, with no HTTP statuses or RFC 9457 members.
 //
-// This package imports no refusal-producing package. The errorbody analyzer requires callers to
-// build no refusal body of their own. LogFields records an error's structured facts in place of
-// its text.
+// This package imports no refusal-producing package. The errorbody analyzer refuses, in the
+// packages that write refusals, an ErrorBody or Problem literal built outside newBody and a map
+// literal with code and error keys passed to a JSON write. LogFields records an error's structured
+// facts in place of its text.
 // Only HTTP answers actually sent contribute a refusal code to their request's access-log line;
 // a refusal inside a buffered answer or a member of another response does not.
 package apirefusal
@@ -486,9 +487,8 @@ func Render(form Form, code apicode.Code, message string) (int, []byte) {
 
 // Relay answers with a body another process rendered (Render) and the status it rendered it with,
 // as it is: the bytes are written unchanged under a JSON Content-Type. It takes no code, so no
-// declared set can check what it writes; the errorbody analyzer allows it in the one function that
-// forwards a peer's acknowledgement of a test hook. The access-log line of the request w answers
-// names the body's top-level code string, read once and ignored when the body holds none.
+// declared set can check what it writes. The access-log line of the request w answers names the
+// body's top-level code string, read once and ignored when the body holds none.
 func Relay(w http.ResponseWriter, status int, body []byte) {
 	NoteBodyCode(w, body)
 	w.Header().Set("Content-Type", "application/json")

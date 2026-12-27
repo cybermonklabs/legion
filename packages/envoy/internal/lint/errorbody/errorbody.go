@@ -2,6 +2,7 @@ package errorbody
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -15,7 +16,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name: "errorbody",
-	Doc:  "reports, in a non-test file of a package that writes refusals (internal/dispatch's api, routes, identity, githubapi and docs) or of apirefusal, an apicode.Code or apicode.Condition literal, and a refusal body literal that holds members (an apirefusal.ErrorBody or a dispatchwire.Problem) outside apirefusal's newBody; and an apirefusal newBody that holds another number of ErrorBody literals than one",
+	Doc:  "reports, in a non-test file of a package that writes refusals (internal/dispatch's api, routes, identity, githubapi and docs) or of apirefusal, an apicode.Code or apicode.Condition literal; a refusal body literal (an apirefusal.ErrorBody or a dispatchwire.Problem) outside apirefusal's newBody, other than an empty one that names its type to api's document (a routeAnswer's Body in a declareRow, or the value openAPIEmitter.schema reflects); a map literal with both code and error keys passed to a JSON write (WriteJSON, Encode, Marshal or MarshalIndent) outside apirefusal; and an apirefusal newBody that holds another number of refusal body literals than one",
 	Run:  run,
 }
 
@@ -35,6 +36,8 @@ var writingPackages = []string{
 
 var bodyTypes = []string{refusalPackage + ".ErrorBody", "github.com/sjawhar/envoy/dispatchwire.Problem"}
 
+var jsonWrites = []string{"WriteJSON", "Encode", "Marshal", "MarshalIndent"}
+
 func run(pass *analysis.Pass) (any, error) {
 	if !slices.Contains(writingPackages, pass.Pkg.Path()) {
 		return nil, nil
@@ -50,7 +53,14 @@ func run(pass *analysis.Pass) (any, error) {
 			if declared, ok := declaration.(*ast.FuncDecl); ok && declared.Name.Name == writer && pass.Pkg.Path() == refusalPackage {
 				inWriter, writerDeclaration = true, declared
 			}
-			ast.Inspect(declaration, func(node ast.Node) bool {
+			ast.PreorderStack(declaration, nil, func(node ast.Node, stack []ast.Node) bool {
+				if call, ok := node.(*ast.CallExpr); ok && pass.Pkg.Path() != refusalPackage && jsonWrite(call) {
+					for _, argument := range call.Args {
+						if literal, ok := ast.Unparen(argument).(*ast.CompositeLit); ok && refusalMap(pass, literal) {
+							report.Reportf(pass, literal.Pos(), "a refusal map passed to a JSON write: write the refusal through apirefusal.Write, WriteAt or WriteBody, which answer the code by the version of the request's route")
+						}
+					}
+				}
 				literal, ok := node.(*ast.CompositeLit)
 				if !ok {
 					return true
@@ -60,7 +70,7 @@ func run(pass *analysis.Pass) (any, error) {
 						report.Reportf(pass, literal.Pos(), "an apicode.%s literal outside package apicode: name a code through its constant, since the writers answer the zero Code 500 INTERNAL", kind.Sel.Name)
 					}
 				}
-				if len(literal.Elts) == 0 || !refusalBody(pass.TypesInfo.TypeOf(literal)) {
+				if !refusalBody(pass.TypesInfo.TypeOf(literal)) || schemaMarker(pass, literal, stack) {
 					return true
 				}
 				if inWriter {
@@ -89,4 +99,94 @@ func refusalBody(typ types.Type) bool {
 		return false
 	}
 	return slices.Contains(bodyTypes, named.Obj().Pkg().Path()+"."+named.Obj().Name())
+}
+
+func schemaMarker(pass *analysis.Pass, literal *ast.CompositeLit, stack []ast.Node) bool {
+	if len(literal.Elts) != 0 || len(stack) == 0 || pass.Pkg.Path() != routes.APIPackage {
+		return false
+	}
+	if call, ok := stack[len(stack)-1].(*ast.CallExpr); ok {
+		return emitterSchema(pass, call)
+	}
+	return routeBodyMarker(pass, literal, stack)
+}
+
+func emitterSchema(pass *analysis.Pass, call *ast.CallExpr) bool {
+	selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != "schema" {
+		return false
+	}
+	selection := pass.TypesInfo.Selections[selector]
+	if selection == nil {
+		return false
+	}
+	receiver := selection.Recv()
+	if pointer, ok := receiver.(*types.Pointer); ok {
+		receiver = pointer.Elem()
+	}
+	named, ok := types.Unalias(receiver).(*types.Named)
+	return ok && named.Obj().Pkg() == pass.Pkg && named.Obj().Name() == "openAPIEmitter"
+}
+
+func routeBodyMarker(pass *analysis.Pass, literal *ast.CompositeLit, stack []ast.Node) bool {
+	if len(stack) < 2 {
+		return false
+	}
+	field, ok := stack[len(stack)-1].(*ast.KeyValueExpr)
+	if !ok || field.Value != literal {
+		return false
+	}
+	key, ok := field.Key.(*ast.Ident)
+	if !ok || key.Name != "Body" {
+		return false
+	}
+	answer, ok := stack[len(stack)-2].(*ast.CompositeLit)
+	if !ok {
+		return false
+	}
+	typ, ok := types.Unalias(pass.TypesInfo.TypeOf(answer)).(*types.Named)
+	if !ok || typ.Obj().Pkg() != pass.Pkg || typ.Obj().Name() != "routeAnswer" {
+		return false
+	}
+	for _, node := range stack[:len(stack)-2] {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		name, ok := call.Fun.(*ast.Ident)
+		if ok && name.Name == "declareRow" && pass.TypesInfo.Uses[name] == pass.Pkg.Scope().Lookup(name.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+func jsonWrite(call *ast.CallExpr) bool {
+	switch callee := ast.Unparen(call.Fun).(type) {
+	case *ast.Ident:
+		return slices.Contains(jsonWrites, callee.Name)
+	case *ast.SelectorExpr:
+		return slices.Contains(jsonWrites, callee.Sel.Name)
+	}
+	return false
+}
+
+func refusalMap(pass *analysis.Pass, literal *ast.CompositeLit) bool {
+	if _, ok := pass.TypesInfo.TypeOf(literal).Underlying().(*types.Map); !ok {
+		return false
+	}
+	var code, message bool
+	for _, element := range literal.Elts {
+		pair, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		key := pass.TypesInfo.Types[pair.Key].Value
+		if key == nil || key.Kind() != constant.String {
+			continue
+		}
+		code = code || constant.StringVal(key) == "code"
+		message = message || constant.StringVal(key) == "error"
+	}
+	return code && message
 }

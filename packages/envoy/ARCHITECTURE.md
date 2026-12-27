@@ -70,7 +70,7 @@ The three share one module, which pins their dependency versions, and one image;
   Their stored landing bytes are replayed unchanged; the shared writer constructs new bodies and envelopes without adding HTTP statuses or problem members.
   The canonical live-socket refusal wire type belongs to lib-owned `dispatchwire`, so the platform constructor depends on no live module.
   Server-side socket representations do not import the Going client protocol package, so the platform layer remains independent of the Going module.
-  The analyzer `errorbody` (`internal/lint`) refuses a refusal body built outside this writer, and a code or condition literal outside `apicode`, in each package that writes refusals; it follows no value through a helper, a field or a custom encoder.
+  The analyzer `errorbody` (`internal/lint`) refuses, in a non-test file of `api`, `routes`, `identity`, `githubapi`, `docs` and this writer's package, an `apicode.Code` or `Condition` literal, an `ErrorBody` or `Problem` literal outside the writer but for an empty one that names its type to the published document, and a map literal with `code` and `error` keys passed straight to a JSON write; it follows no value through a variable, a helper, a field or a custom encoder.
 
 - A keyed RFC 9457 refusal is served as a problem but stored as the pre-problem `code`, `error` and extension members, with no duplicate problem header, so the previous reader can apply its existing visibility projection.
   The keyed API layer adapts storage and content headers; the shared refusal writer owns problem decomposition and reconstruction.

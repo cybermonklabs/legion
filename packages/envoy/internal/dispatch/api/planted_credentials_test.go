@@ -591,11 +591,13 @@ func TestAnUnreadableRequestBodyAnswersAFixedMessage(t *testing.T) {
 	uploads := "/api/v2/issues/" + issue.Key + "/artifacts"
 	for _, row := range []struct {
 		name, path, contentType, key, code string
+		whole                              bool
 	}{
-		{"a body the /api/v2 decoder reads", "/api/v2/issues", "application/json", "", "REQUEST_BODY_UNREADABLE"},
-		{"a body the keyed layer reads", uploads, "application/json", "unreadable-body", "REQUEST_BODY_UNREADABLE"},
-		{"a JSON body its handler decodes", "/api/v1/issues", "application/json", "", "INVALID_JSON"},
-		{"a multipart upload", uploads, "multipart/form-data; boundary=unreadable", "", "INVALID_BODY"},
+		{"a body the /api/v2 decoder reads", "/api/v2/issues", "application/json", "", "REQUEST_BODY_UNREADABLE", true},
+		{"a body the keyed layer reads", uploads, "application/json", "unreadable-body", "REQUEST_BODY_UNREADABLE", true},
+		{"a JSON body its handler decodes", "/api/v1/issues", "application/json", "", "INVALID_JSON", false},
+		{"a multipart upload", uploads, "multipart/form-data; boundary=unreadable", "", "INVALID_BODY", false},
+		{"a /api/v1 multipart upload", "/api/v1/issues/" + issue.Key + "/artifacts", "multipart/form-data; boundary=unreadable", "", "ARTIFACT_INPUT", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := captureDefaultLog(t)
@@ -607,8 +609,51 @@ func TestAnUnreadableRequestBodyAnswersAFixedMessage(t *testing.T) {
 			}
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
-			refusalWithoutPlantedText(t, response, logged, http.StatusBadRequest, row.code, "could not read the request body")
+			message := refusalWithoutPlantedText(t, response, logged, http.StatusBadRequest, row.code, "could not read the request body")
+			if row.whole && message != "could not read the request body" {
+				t.Errorf("refusal message %q, want exactly %q", message, "could not read the request body")
+			}
 		})
+	}
+}
+
+// A keyed write's body past the megabyte the keyed layer holds in memory is read back from the
+// file it spilled to (readKeyedBody, keyedBody.reader); a failed read of that file answers the
+// handler's INVALID_JSON with fixed text, holding neither the read's error nor the file's path.
+func TestAFailedReadOfASpilledKeyedBodyAnswersAFixedMessage(t *testing.T) {
+	t.Parallel()
+	wire := append(append([]byte(`{"body":"`), bytes.Repeat([]byte("a"), keyedBodyInMemory)...), `"}`...)
+	body, err := readKeyedBody(bytes.NewReader(wire), io.Discard, "application/json", handoffBodyLimit.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer body.close()
+	if body.spill == nil {
+		t.Fatalf("a body of %d bytes was not spilled", len(wire))
+	}
+	path := body.spill.Name()
+	replay, err := body.reader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := body.spill.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/TEST-1/handoffs/implement", replay)
+	request.Header.Set("Content-Type", "application/json")
+	var input createHandoffInput
+	err = decodeJSONWithin(request, &input, handoffBodyLimit.Bytes, handoffBodyLimit.TooLarge)
+	var refusal *apiError
+	if !errors.As(err, &refusal) || refusal.code.Name() != "INVALID_JSON" {
+		t.Fatalf("a failed read of the spilled body answered %v, want INVALID_JSON", err)
+	}
+	for _, leak := range []string{filepath.Base(path), os.ErrClosed.Error()} {
+		if strings.Contains(refusal.message, leak) {
+			t.Errorf("the refusal %q holds %q", refusal.message, leak)
+		}
+	}
+	if !strings.Contains(refusal.message, "could not read the request body") {
+		t.Errorf("the refusal %q does not say the request body could not be read", refusal.message)
 	}
 }
 

@@ -126,7 +126,7 @@ func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, createdOrOK(created), deployResponse{Deploy: deploy})
+	WriteJSON(w, deployStatus(created), deployResponse{Deploy: deploy})
 }
 
 func (s *server) createDeployV2(w http.ResponseWriter, r *http.Request) {
@@ -140,7 +140,14 @@ func (s *server) createDeployV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, createdOrOK(created), deploy)
+	WriteJSON(w, deployStatus(created), deploy)
+}
+
+func deployStatus(created bool) int {
+	if created {
+		return http.StatusCreated
+	}
+	return http.StatusOK
 }
 
 func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployInput) (displaymodel.Deploy, bool, error) {
