@@ -15,11 +15,14 @@ import (
 type ReadKind string
 
 const (
-	NextRead ReadKind = "next"
+	NextRead  ReadKind = "next"
+	SinceRead ReadKind = "since"
 	// LastRead also matches the newest-message read of every end check, so Fail(LastRead, s)
 	// fails every end read of s.
 	LastRead     ReadKind = "last"
 	SequenceRead ReadKind = "sequence"
+	// StartRead is a read of the first message stored at or after a time, on any subject.
+	StartRead ReadKind = "start"
 )
 
 // StoredRead is one stored-message read a client sent through UnreadableReads, as the client sent
@@ -58,6 +61,8 @@ const (
 	unreadableSubject = "ses_bustest_unreadable"
 )
 
+var afterEveryTime = time.Date(2200, time.January, 1, 0, 0, 0, 0, time.UTC)
+
 func StartUnreadableReads(t testing.TB, target string) *UnreadableReads {
 	t.Helper()
 	u := &UnreadableReads{faults: map[unreadableRead]int{}}
@@ -74,7 +79,8 @@ func (u *UnreadableReads) Fail(kind ReadKind, subject string, reads int) {
 	u.faults[unreadableRead{kind: kind, subject: subject}] = reads
 }
 
-// FailSequence makes exact reads of seq miss, without affecting other sequences.
+// FailSequence makes exact reads of seq alone answer "no message found"; a negative count lasts
+// until Heal.
 func (u *UnreadableReads) FailSequence(seq uint64, reads int) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -114,14 +120,16 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 	switch {
 	case request.LastFor != "":
 		read.Kind, read.Subject = LastRead, request.LastFor
-	case request.StartTime != nil:
-		return data, nil
+	case request.NextFor != "" && request.StartTime != nil:
+		read.Kind, read.Subject = SinceRead, request.NextFor
 	case request.NextFor != "":
 		read.Kind, read.Subject = NextRead, request.NextFor
+	case request.StartTime != nil:
+		read.Kind = StartRead
 	}
 	u.mu.Lock()
 	key := unreadableRead{kind: read.Kind, subject: read.Subject}
-	if read.Kind == SequenceRead {
+	if left, ok := u.faults[key]; (!ok || left == 0) && read.Kind == SequenceRead {
 		key.seq = read.Seq
 	}
 	if left, ok := u.faults[key]; ok && left != 0 {
@@ -142,6 +150,8 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 	switch read.Kind {
 	case LastRead:
 		request.LastFor = contracts.LegacyAgentSubject(unreadableSubject)
+	case SinceRead, StartRead:
+		request.StartTime = &afterEveryTime
 	default:
 		request.Seq = pastEverySequence
 	}

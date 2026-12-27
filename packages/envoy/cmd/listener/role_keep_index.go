@@ -366,11 +366,17 @@ func keptLaneView(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 	index := cfg.keptIndex.view(lane)
 	if index.ready && index.stream == stream && last >= index.through {
 		stands, err := storedAtStands(ctx, cfg.client, index.through, index.throughAt)
+		if errors.Is(err, bus.ErrUnreadableSubject) {
+			stands, err = false, nil
+		}
 		if err != nil || stands {
 			return index, err
 		}
 	}
 	state, found, err := recordedSweep(ctx, cfg.client, stream, last)
+	if errors.Is(err, bus.ErrUnreadableSubject) {
+		return keptIndexView{}, nil
+	}
 	if err != nil || !found {
 		return keptIndexView{}, err
 	}
