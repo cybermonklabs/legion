@@ -4,12 +4,14 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createMessage,
   createProject,
   getAsk,
 } from "./api";
 import { openSpec } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { sql } from "./psql";
 import {
   ANCHOR,
   conversationTurn,
@@ -18,15 +20,19 @@ import {
   openMarginThread,
   PERSON_LOGIN,
   PERSON_REFERENCE,
+  questionBlock,
   questionText,
   RENDERED_BODY,
   type ReferenceWorld,
   referenceAgent,
   seedReferenceWorld,
+  settledQuestions,
 } from "./reference-surfaces";
+import { sqlLiteral } from "./seed";
 import { settledState } from "./settled";
 import { readAnswered } from "./single-reads";
 import { expect, type Locator, type Page, test } from "./test";
+import { expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
 test.setTimeout(180_000);
@@ -371,5 +377,67 @@ test("a reference to a message reads as its citation inline, and as its text on 
     await expect(card.locator("span").first()).toHaveText(title);
   } finally {
     await context.close();
+  }
+});
+
+test("a reply that is only a #id of a document reserved for its author links that document's question for the author, and is plain text for another reader, whose spec holds the same id", async ({
+  browser,
+}) => {
+  const author = { login: "alice" };
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue(
+    { project: "CORE", spec: `${questionBlock("q2", "spec")}\n`, title: "Reserved notes" },
+    author
+  );
+  await settledQuestions(issue.key, "spec", ["q2"]);
+  const { artifact } = await createIssueArtifact(
+    issue.key,
+    { content: `${ANCHOR}\n\n${questionBlock("q2", "notes")}\n`, name: "notes.md" },
+    author
+  );
+  const { q2 } = await settledQuestions(issue.key, artifact.slug, ["q2"]);
+  if (q2 === undefined) {
+    throw new Error("setup: the notes declare no q2");
+  }
+  const root = await createComment(
+    issue.key,
+    { anchor: { artifact: artifact.slug, quote: ANCHOR }, body: "Read the notes." },
+    author
+  );
+  const reply = await createComment(issue.key, { body: "#q2", reply_to: root.id }, author);
+  const reserved = await sql(`
+    insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+    select 'artifact', ref_key, 'artifact', 'author', 'live', now(), '{"kind":"user","id":"alice"}', 0
+    from artifacts where id = ${sqlLiteral(artifact.id)}::uuid
+    on conflict (kind, id) do update set visibility = excluded.visibility, made_by = excluded.made_by
+    returning visibility`);
+  expect(reserved).toBe("author");
+
+  for (const { cards, login } of [
+    {
+      cards: [{ href: `/issues/${issue.key}/asks/${q2.id}`, title: questionText("q2", "notes") }],
+      login: "alice",
+    },
+    { cards: [], login: "bob" },
+  ]) {
+    await test.step(login, async () => {
+      const context = await asUser(browser, login);
+      try {
+        const page = await context.newPage();
+        const traffic = await watchLoad(page);
+        await page.goto(`/issues/${issue.key}/conversation`);
+        const drawn = (await expandedComment(page, root.id)).locator(
+          `li[data-reply][data-issue-comment-result="${reply.id}"]`
+        );
+        await expectNothingLater(page, traffic, () => expect(drawn).toBeVisible());
+        await expectCards(drawn, cards);
+        if (cards.length === 0) {
+          await expect(drawn.locator(RENDERED_BODY)).toHaveText("#q2", { useInnerText: true });
+          await expect(drawn.locator(RENDERED_BODY).getByRole("link")).toHaveCount(0);
+        }
+      } finally {
+        await context.close();
+      }
+    });
   }
 });
