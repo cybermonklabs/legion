@@ -29,7 +29,7 @@ type Runtime interface {
 	LaunchBound() time.Duration
 	PodDrift(ctx context.Context, k Known) (DriftReasons, error)
 	PodRepository(ctx context.Context, k Known) (string, error)
-	ReplacePod(ctx context.Context, k Known, due func(context.Context) error) error
+	ReplacePod(ctx context.Context, k Known, due func(context.Context) error) (RoundMark, error)
 	CleanupTree(ctx context.Context, tree string) error
 }
 
@@ -250,7 +250,36 @@ type IssuePodDriftReader interface {
 }
 
 type IssuePodReplacer interface {
-	ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error
+	ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) (RoundMark, error)
+}
+
+// RoundMark is which branch an update round's replacement took. Only Marked ran the caller's due
+// callback; AlreadyMarked and PodGone ran it not and wrote nothing. A replacement that fails before
+// its mark answers no RoundMark (the zero value) with its error, and one whose roles' stop fails
+// after its mark answers Marked with that error.
+type RoundMark int
+
+const (
+	// Marked: due ran, and the Sandbox records the round's decision over the recorded pod.
+	Marked RoundMark = iota + 1
+	// AlreadyMarked: the Sandbox already recorded a round's decision over the recorded pod, so due
+	// was not run and nothing was written; the roles still running in the pod were asked to stop.
+	AlreadyMarked
+	// PodGone: the recorded pod is not the Sandbox's (no Sandbox, a Suspended one, or another
+	// instance stands), so due was not run and nothing was written.
+	PodGone
+)
+
+func (m RoundMark) String() string {
+	switch m {
+	case Marked:
+		return "marked"
+	case AlreadyMarked:
+		return "already_marked"
+	case PodGone:
+		return "pod_gone"
+	}
+	return "none"
 }
 
 // PodIdentity is one instance of an issue's pod: its name, and the UID the caller recorded when it

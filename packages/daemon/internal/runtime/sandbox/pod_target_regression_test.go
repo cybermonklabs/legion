@@ -26,7 +26,7 @@ func TestIssuePodReplacementAppliesOnlyToTheAuthorizedIdentity(t *testing.T) {
 			name, oldUID := loc.Sandbox.Name, types.UID(loc.Sandbox.PodUID)
 			const replacementUID types.UID = "replacement-pod"
 			var called bool
-			err := g.r.ReplaceIssuePod(g.ctx, testTree, string(oldUID), func(context.Context) error {
+			_, err := g.r.ReplaceIssuePod(g.ctx, testTree, string(oldUID), func(context.Context) error {
 				called = true
 				if !replace {
 					return nil

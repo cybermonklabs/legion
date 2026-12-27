@@ -344,23 +344,23 @@ func (r *Runtime) PodRepository(_ context.Context, k runtime.Known) (string, err
 	return fetchRepositoryName(pod), nil
 }
 
-func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) error {
+func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) (runtime.RoundMark, error) {
 	if err := k.Validate(); err != nil {
-		return fmt.Errorf("sandbox runtime: replace pod: %w", err)
+		return 0, fmt.Errorf("sandbox runtime: replace pod: %w", err)
 	}
 	if k.Locator == nil {
-		return nil
+		return runtime.PodGone, nil
 	}
 	if err := r.checkLocator(*k.Locator); err != nil {
-		return err
+		return 0, err
 	}
 	return r.replaceRoundPod(ctx, k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, due, "claim", string(k.Claim))
 }
 
-func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error {
+func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) (runtime.RoundMark, error) {
 	name, err := r.issueSandbox(issue)
 	if err != nil {
-		return fmt.Errorf("sandbox runtime: replace the pod of %s: %w", issue, err)
+		return 0, fmt.Errorf("sandbox runtime: replace the pod of %s: %w", issue, err)
 	}
 	return r.replaceRoundPod(ctx, name, podUID, due, "issue", issue)
 }
@@ -436,37 +436,44 @@ func (r *Runtime) apiPod(ctx context.Context, name string) (*corev1.Pod, error) 
 	return pod, nil
 }
 
-func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due func(context.Context) error, key, of string) error {
+// replaceRoundPod records an update round's decision over the pod podUID names, under that pod's
+// launch turn, and answers which branch it took. due runs inside the turn, after the read that finds
+// the recorded pod still the Sandbox's, and before the mark; the mark is a merge patch fenced on the
+// Sandbox's uid that changes no mode. Nothing is evicted: the next launch writes the template and
+// then evicts the recorded pod.
+func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due func(context.Context) error, key, of string) (runtime.RoundMark, error) {
 	release, err := r.lockPod(ctx, name)
 	if err != nil {
-		return fmt.Errorf("replace %s's pod: take its pod's launch turn: %w", of, err)
+		return 0, fmt.Errorf("replace %s's pod: take its pod's launch turn: %w", of, err)
 	}
 	defer release()
 	s, err := r.storedSandbox(name)
 	if err != nil {
-		return fmt.Errorf("replace %s's pod: %w", of, err)
+		return 0, fmt.Errorf("replace %s's pod: %w", of, err)
 	}
 	v := r.viewOf(name, s)
 	if podTaken(s, v.pod, podUID) {
-		return nil
+		return runtime.PodGone, nil
 	}
+	mark := runtime.AlreadyMarked
 	if s.Annotations[roundDisplacedAnnotation] != podUID {
 		if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
-			return err
+			return 0, err
 		}
 		if err := due(ctx); err != nil {
-			return err
+			return 0, err
 		}
 		if _, err := r.recordEnding(ctx, s, v.pod, true, roundReplacement); err != nil {
-			return fmt.Errorf("replace %s's pod: record the round's decision on its sandbox: %w", of, err)
+			return 0, fmt.Errorf("replace %s's pod: record the round's decision on its sandbox: %w", of, err)
 		}
+		mark = runtime.Marked
 	}
 	if err := r.stopPodRoles(ctx, podUID); err != nil {
-		return fmt.Errorf("replace %s's pod: stop the roles in pod %s: %w", of, podUID, err)
+		return mark, fmt.Errorf("replace %s's pod: stop the roles in pod %s: %w", of, podUID, err)
 	}
 	r.log.Info("sandbox runtime: an update round decided to replace the pod; its roles are stopped, and the next launch into its sandbox evicts it",
-		"sandbox", name, "pod", podUID, key, of)
-	return nil
+		"sandbox", name, "pod", podUID, key, of, "mark", mark.String())
+	return mark, nil
 }
 
 func (r *Runtime) stopPodRoles(ctx context.Context, podUID string) error {

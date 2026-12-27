@@ -43,6 +43,14 @@ func (r *Runtime) FindNoPodToReplace(none bool) {
 	r.replaceNoPod = none
 }
 
+// FindPodAlreadyMarked has every round's replacement answer AlreadyMarked, as the sandbox runtime
+// does where the Sandbox already records a round's decision over the pod: no last word runs.
+func (r *Runtime) FindPodAlreadyMarked(marked bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.replaceAlreadyMarked = marked
+}
+
 func (r *Runtime) FailReplaceIssuePod(err error) { r.fail("ReplaceIssuePod", err) }
 
 func (r *Runtime) FailEvictIssuePod(err error) { r.fail("EvictIssuePod", err) }
@@ -121,7 +129,7 @@ func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
 	return kept && created.Before(since.Truncate(time.Second))
 }
 
-func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) error {
+func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) (runtime.RoundMark, error) {
 	r.mu.Lock()
 	hold := r.holdReplace
 	r.mu.Unlock()
@@ -136,14 +144,19 @@ func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(cont
 	if r.replaceNoPod || r.suspendedOver[pod] {
 		r.calls = append(r.calls, Call{Method: "ReplacePodNoPod", Pod: copyKnown(k)})
 		r.mu.Unlock()
-		return nil
+		return runtime.PodGone, nil
+	}
+	if r.replaceAlreadyMarked {
+		r.calls = append(r.calls, Call{Method: "ReplacePodAlreadyMarked", Pod: copyKnown(k)})
+		r.mu.Unlock()
+		return runtime.AlreadyMarked, nil
 	}
 	r.mu.Unlock()
 	if err := due(ctx); err != nil {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.calls = append(r.calls, Call{Method: "ReplacePodNotDue", Pod: copyKnown(k)})
-		return err
+		return 0, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -151,15 +164,15 @@ func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(cont
 	if err := r.failures["ReplacePodAfterItsSuspension"]; err != nil {
 		r.suspendedOver[pod] = true
 		r.roundTook[pod] = true
-		return err
+		return runtime.Marked, err
 	}
 	if err := r.failures["ReplacePod"]; err != nil {
-		return err
+		return 0, err
 	}
 	delete(r.drift, k.Claim)
 	r.took[pod] = true
 	r.roundTook[pod] = true
-	return nil
+	return runtime.Marked, nil
 }
 
 func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
@@ -233,7 +246,7 @@ func (r *Runtime) podTaken(issue, pod string) bool {
 	return r.took[pod] || r.podGone(issue, pod)
 }
 
-func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error {
+func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) (runtime.RoundMark, error) {
 	r.mu.Lock()
 	hold := r.holdIssue
 	r.mu.Unlock()
@@ -248,7 +261,13 @@ func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due
 		call.Method = "ReplaceIssuePodNoPod"
 		r.calls = append(r.calls, call)
 		r.mu.Unlock()
-		return nil
+		return runtime.PodGone, nil
+	}
+	if r.replaceAlreadyMarked {
+		call.Method = "ReplaceIssuePodAlreadyMarked"
+		r.calls = append(r.calls, call)
+		r.mu.Unlock()
+		return runtime.AlreadyMarked, nil
 	}
 	r.mu.Unlock()
 	if err := due(ctx); err != nil {
@@ -256,18 +275,18 @@ func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due
 		defer r.mu.Unlock()
 		call.Method = "ReplaceIssuePodNotDue"
 		r.calls = append(r.calls, call)
-		return err
+		return 0, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	call.Method = "ReplaceIssuePod"
 	r.calls = append(r.calls, call)
 	if err := r.failures["ReplaceIssuePod"]; err != nil {
-		return err
+		return 0, err
 	}
 	r.replaced[podUID] = ""
 	r.roundTook[podUID] = true
-	return nil
+	return runtime.Marked, nil
 }
 
 // EvictIssuePod answers as the API server does for the pod the fake holds for issue: the recorded

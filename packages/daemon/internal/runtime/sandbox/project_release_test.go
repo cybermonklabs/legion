@@ -185,7 +185,7 @@ func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 		known := runtime.Known{Claim: workerToken, Locator: &loc}
 		held.Store(true)
 		asked := false
-		err := g.r.ReplacePod(g.ctx, known, func(context.Context) error {
+		_, err := g.r.ReplacePod(g.ctx, known, func(context.Context) error {
 			asked = true
 			return nil
 		})
@@ -196,7 +196,7 @@ func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 			t.Fatalf("the refused replacement left the Sandbox %s, want it running", mode)
 		}
 		held.Store(false)
-		if err := g.r.ReplacePod(g.ctx, known, func(context.Context) error { return nil }); err != nil {
+		if _, err := g.r.ReplacePod(g.ctx, known, func(context.Context) error { return nil }); err != nil {
 			t.Fatalf("the replacement with the mark clear: %v", err)
 		}
 		if s := g.sandbox(name); s.mode() != modeRunning || s.Annotations[roundDisplacedAnnotation] != loc.Sandbox.PodUID {
@@ -211,7 +211,7 @@ func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 		name, pod := loc.Sandbox.Name, loc.Sandbox.PodUID
 		held.Store(true)
 		asked := false
-		err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, func(context.Context) error {
+		_, err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, func(context.Context) error {
 			asked = true
 			return nil
 		})
@@ -225,7 +225,7 @@ func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 			t.Fatalf("the refused replacement by issue left the Sandbox %s, want it running", mode)
 		}
 		held.Store(false)
-		if err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, func(context.Context) error { return nil }); err != nil {
+		if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, func(context.Context) error { return nil }); err != nil {
 			t.Fatalf("the replacement by issue with the mark clear: %v", err)
 		}
 		if s := g.sandbox(name); s.mode() != modeRunning || s.Annotations[roundDisplacedAnnotation] != pod {

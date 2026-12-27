@@ -115,7 +115,7 @@ func roundOver(t *testing.T, now func(*Options), options ...rigOption) (*rig, *R
 	if drifted := driftOf(t, g, r2, loc); len(drifted) == 0 {
 		t.Fatal("PodDrift of the running pod is empty, so this case proves nothing: no round would replace it")
 	}
-	if err := r2.ReplaceIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, stillDue); err != nil {
+	if _, err := r2.ReplaceIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, stillDue); err != nil {
 		t.Fatalf("ReplaceIssuePod: %v", err)
 	}
 	return g, r2, loc
@@ -338,7 +338,7 @@ func TestASuccessorIsJudgedByTheDriftTheSweepReadsAgainstTheTemplateItWasBuiltFr
 			if err != nil || !reasons.Breaks() || !slices.Contains(reasons.Kinds(), runtime.DriftAccount) {
 				t.Fatalf("the sweep's drift of the successor = %q, %v; want its account drift, which replaces it", reasons.Texts(), err)
 			}
-			if err := r2.ReplaceIssuePod(g.ctx, testTree, string(successor), stillDue); err != nil {
+			if _, err := r2.ReplaceIssuePod(g.ctx, testTree, string(successor), stillDue); err != nil {
 				t.Fatalf("the successor's own round: %v", err)
 			}
 			g.clearActions()
@@ -438,7 +438,7 @@ func TestARoundThatCannotStopARoleFailsAndStaysOpen(t *testing.T) {
 	name, pod := loc.Sandbox.Name, loc.Sandbox.PodUID
 	bounded, cancel := context.WithTimeout(g.ctx, 300*time.Millisecond)
 	defer cancel()
-	err := g.r.ReplaceIssuePod(bounded, testTree, pod, stillDue)
+	_, err := g.r.ReplaceIssuePod(bounded, testTree, pod, stillDue)
 	if err == nil || !strings.Contains(err.Error(), "stop the roles in pod") {
 		t.Fatalf("ReplaceIssuePod whose role's launcher never answers its stop = %v, want it failed so the round stays open", err)
 	}
@@ -514,7 +514,7 @@ func TestADisruptionBudgetHoldsTheRecordedPod(t *testing.T) {
 	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
 	g.budget("the-issues-budget", map[string]string{labelIssue: g.pod(name).Labels[labelIssue]})
 	r2 := restartedOver(t, g, loc, func(o *Options) { o.Image = nextImage })
-	if err := r2.ReplaceIssuePod(g.ctx, testTree, recorded, stillDue); err != nil {
+	if _, err := r2.ReplaceIssuePod(g.ctx, testTree, recorded, stillDue); err != nil {
 		t.Fatalf("ReplaceIssuePod: %v", err)
 	}
 	if pod := g.pod(name); pod == nil || string(pod.UID) != recorded || pod.DeletionTimestamp != nil {

@@ -306,8 +306,8 @@ func (r *Runtime) PodDrift(context.Context, runtime.Known) (runtime.DriftReasons
 
 func (r *Runtime) PodRepository(context.Context, runtime.Known) (string, error) { return "", nil }
 
-func (r *Runtime) ReplacePod(context.Context, runtime.Known, func(context.Context) error) error {
-	return nil
+func (r *Runtime) ReplacePod(context.Context, runtime.Known, func(context.Context) error) (runtime.RoundMark, error) {
+	return runtime.PodGone, nil
 }
 
 func (r *Runtime) CleanupTree(context.Context, string) error { return nil }

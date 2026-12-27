@@ -82,6 +82,7 @@ type Runtime struct {
 	work                  map[string]runtime.WorkspaceWork
 	holdReplace           func()
 	replaceNoPod          bool
+	replaceAlreadyMarked  bool
 	holdIssue             func()
 	stopped               map[stoppedProcess]bool
 	holdStop              func(runtime.Locator)

@@ -840,7 +840,8 @@ func TestPodDriftTellsTheRoundsOwnReplacementFromALaunchs(t *testing.T) {
 		"the round's own replacement in flight": {
 			moved: withOperatorVolume,
 			replace: func(g *rig, r *Runtime, loc runtime.Locator, _ runtime.SpawnSpec) error {
-				return r.ReplacePod(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}, stillDue)
+				_, err := r.ReplacePod(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}, stillDue)
+				return err
 			},
 		},
 		"a launch replacing the same pod": {
@@ -908,7 +909,7 @@ func TestReplacePodRecordsTheDecisionAndTheNextLaunchEvictsThePod(t *testing.T) 
 	testerLoc, reviewerLoc := g.spawn(tester), g.spawn(reviewer)
 	name := testerLoc.Sandbox.Name
 
-	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &testerLoc}, stillDue); err != nil {
+	if _, err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &testerLoc}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}
 	if named := g.sandbox(name).Annotations[displacedAnnotation]; named != testerLoc.Sandbox.PodUID {
@@ -954,7 +955,7 @@ func TestTheLaunchAfterAReplacementProvisionsAPodOnTheConfiguredAccount(t *testi
 		t.Fatalf("PodDrift of a pod on another account = %q, want the account among its reasons: this is the round that reason opens", drifted)
 	}
 
-	if err := r2.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
+	if _, err := r2.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}
 	resumed := resumeTester(t, g, r2, loc)
@@ -1009,7 +1010,7 @@ func TestTheLaunchAfterAReplacementPassesBothRunningBranchesToWorkspaceInit(t *t
 	store.branches = []string{issueBranch + ".docs.2", issueBranch + ".sdk"}
 	store.mu.Unlock()
 
-	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &original}, stillDue); err != nil {
+	if _, err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &original}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}
 	replacement := g.relaunchOnNewPod(original, &spec)
@@ -1069,7 +1070,7 @@ func checkReplacementTaskCopy(t *testing.T, spec runtime.SpawnSpec, suffix, file
 	store.branches = branches
 	store.mu.Unlock()
 
-	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &originalLoc}, stillDue); err != nil {
+	if _, err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &originalLoc}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}
 	local.delete(original)
@@ -1158,7 +1159,7 @@ func TestReplacePodAsksWhetherItIsStillDueBeforeItRecordsItsDecision(t *testing.
 
 	refused := errors.New("a worker of the round started a turn")
 	asked := 0
-	if err := g.r.ReplacePod(g.ctx, known, func(context.Context) error {
+	if _, err := g.r.ReplacePod(g.ctx, known, func(context.Context) error {
 		asked++
 		if mode := g.sandbox(name).mode(); mode == modeSuspended {
 			t.Errorf("the Sandbox is already %s when the replacement is asked whether it is due", mode)
@@ -1180,7 +1181,7 @@ func TestReplacePodAsksWhetherItIsStillDueBeforeItRecordsItsDecision(t *testing.
 		t.Fatalf("the pod of a replacement that was no longer due is %+v, want %s still running", pod, loc.Sandbox.PodUID)
 	}
 
-	if err := g.r.ReplacePod(g.ctx, known, func(context.Context) error { return nil }); err != nil {
+	if _, err := g.r.ReplacePod(g.ctx, known, func(context.Context) error { return nil }); err != nil {
 		t.Fatalf("ReplacePod of a replacement still due: %v", err)
 	}
 	if s := g.sandbox(name); s.mode() != modeRunning || s.Annotations[roundDisplacedAnnotation] != loc.Sandbox.PodUID {
@@ -1194,13 +1195,13 @@ func TestReplacePodIsANoOpWithoutThePodTheLocatorRecords(t *testing.T) {
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	name := loc.Sandbox.Name
-	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken}, stillDue); err != nil {
+	if _, err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken}, stillDue); err != nil {
 		t.Fatalf("ReplacePod of a claim running nowhere: %v", err)
 	}
 
 	suspendSandbox(t, g, g.r, name)
 	g.clearActions()
-	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
+	if _, err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
 		t.Fatalf("ReplacePod of a suspended sandbox: %v", err)
 	}
 	if wrote := g.writes(); len(wrote) > 0 {
@@ -1219,7 +1220,7 @@ func TestReplacePodIsANoOpWithoutThePodTheLocatorRecords(t *testing.T) {
 		s, err := gone.r.storedSandbox(goneLoc.Sandbox.Name)
 		return err == nil && s == nil
 	})
-	if err := gone.r.ReplacePod(gone.ctx, runtime.Known{Claim: workerToken, Locator: &goneLoc}, stillDue); err != nil {
+	if _, err := gone.r.ReplacePod(gone.ctx, runtime.Known{Claim: workerToken, Locator: &goneLoc}, stillDue); err != nil {
 		t.Fatalf("ReplacePod of an absent sandbox: %v", err)
 	}
 }
@@ -1232,14 +1233,14 @@ func TestReplaceIssuePodRecordsTheRoundsDecisionUnderItsLaunchTurn(t *testing.T)
 		asked++
 		return errors.New("a replacement with no pod of its round to end asked whether it was due")
 	}
-	if err := g.r.ReplaceIssuePod(g.ctx, "LEGION-999", "uid-pod-of-no-sandbox", notAsked); err != nil {
+	if _, err := g.r.ReplaceIssuePod(g.ctx, "LEGION-999", "uid-pod-of-no-sandbox", notAsked); err != nil {
 		t.Fatalf("ReplaceIssuePod of an issue with no Sandbox: %v", err)
 	}
 
 	loc := g.spawn(workerSpec(t))
 	name, pod := loc.Sandbox.Name, loc.Sandbox.PodUID
 	g.clearActions()
-	if err := g.r.ReplaceIssuePod(g.ctx, testTree, "uid-pod-of-another-round", notAsked); err != nil {
+	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, "uid-pod-of-another-round", notAsked); err != nil {
 		t.Fatalf("ReplaceIssuePod of a pod the Sandbox does not hold: %v", err)
 	}
 	if wrote := g.writes(); len(wrote) > 0 {
@@ -1248,7 +1249,7 @@ func TestReplaceIssuePodRecordsTheRoundsDecisionUnderItsLaunchTurn(t *testing.T)
 
 	refused := errors.New("a launch into the pod is in a decision")
 	turnHeld := false
-	if err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, func(ctx context.Context) error {
+	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, func(ctx context.Context) error {
 		waited, done := context.WithTimeout(ctx, 50*time.Millisecond)
 		defer done()
 		release, err := g.r.lockPod(waited, name)
@@ -1273,7 +1274,7 @@ func TestReplaceIssuePodRecordsTheRoundsDecisionUnderItsLaunchTurn(t *testing.T)
 		t.Fatalf("the pod of a replacement no longer due is %+v, want %s still running", p, pod)
 	}
 
-	if err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, stillDue); err != nil {
+	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, stillDue); err != nil {
 		t.Fatalf("ReplaceIssuePod of a replacement still due: %v", err)
 	}
 	s := g.sandbox(name)
@@ -1289,7 +1290,7 @@ func TestReplaceIssuePodRecordsTheRoundsDecisionUnderItsLaunchTurn(t *testing.T)
 	}
 
 	g.clearActions()
-	if err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, notAsked); err != nil {
+	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, notAsked); err != nil {
 		t.Fatalf("ReplaceIssuePod of a pod whose round's decision stands: %v", err)
 	}
 	if wrote := g.writes(); len(wrote) > 0 {
@@ -1312,7 +1313,7 @@ func TestPodDriftAndReplacePodRefuseALocatorTheRuntimeDidNotMint(t *testing.T) {
 	if _, err := g.r.PodDrift(g.ctx, known); err == nil {
 		t.Error("PodDrift of a locator in another namespace was answered")
 	}
-	if err := g.r.ReplacePod(g.ctx, known, stillDue); err == nil {
+	if _, err := g.r.ReplacePod(g.ctx, known, stillDue); err == nil {
 		t.Error("ReplacePod of a locator in another namespace acted")
 	}
 }

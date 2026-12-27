@@ -599,7 +599,8 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 		lost:        lost,
 		earlierWork: earlierWork,
 		call: func(ctx context.Context, due func(context.Context) error) error {
-			return s.runtime.ReplacePod(ctx, podKnown(reading.through), due)
+			_, err := s.runtime.ReplacePod(ctx, podKnown(reading.through), due)
+			return err
 		},
 	})
 }
@@ -1187,7 +1188,8 @@ func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podRe
 		lost:        lost,
 		earlierWork: earlierWork,
 		call: func(ctx context.Context, due func(context.Context) error) error {
-			return replacer.ReplaceIssuePod(ctx, issue, pod, due)
+			_, err := replacer.ReplaceIssuePod(ctx, issue, pod, due)
+			return err
 		},
 	})
 }

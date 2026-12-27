@@ -125,7 +125,7 @@ func (r *liveRig) checkPodUpdate() error {
 	}
 	note("harness", "update round %s: %s answered, reporting %s as the head of %s; the round waits on nobody", round, second.name, short(headSecond), dir.Bookmark)
 
-	if err := r.rt.ReplacePod(r.ctx, runtime.Known{Claim: first.token, Locator: first.loc}, stillDue); err != nil {
+	if _, err := r.rt.ReplacePod(r.ctx, runtime.Known{Claim: first.token, Locator: first.loc}, stillDue); err != nil {
 		return fmt.Errorf("ReplacePod, which records the round's decision over pod %s: %w", short(old.Sandbox.PodUID), err)
 	}
 	note("runtime", "ReplacePod(%s): the round is over, so the roles in pod %s are stopped and the next launch evicts it", first.name, short(old.Sandbox.PodUID))
@@ -504,7 +504,7 @@ func (r *liveRig) checkPodUpdateFleet() error {
 
 func (r *liveRig) replaceFleetPod(round *liveFleetRound, mark int) (runtime.Locator, error) {
 	first := round.workers[0]
-	if err := r.rt.ReplacePod(r.ctx, runtime.Known{Claim: first.token, Locator: first.loc}, stillDue); err != nil {
+	if _, err := r.rt.ReplacePod(r.ctx, runtime.Known{Claim: first.token, Locator: first.loc}, stillDue); err != nil {
 		return runtime.Locator{}, fmt.Errorf("ReplacePod, which records the round's decision over %s's pod %s: %w", round.issue, short(round.uid), err)
 	}
 	note("runtime", "ReplacePod(%s): %s's round is over, so the roles in pod %s are stopped and the next launch evicts it", first.name, round.issue, short(round.uid))
