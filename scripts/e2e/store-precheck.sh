@@ -1,0 +1,969 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+e2e=$root/scripts/e2e
+usage() {
+  echo 'usage: store-precheck.sh --old-commit <rev> (--candidate-tree <dir> | --candidate-bin-dir <dir>) --pg-bin <dir> --evidence <dir> [--release-commit <rev>] [--fixtures <dir>] [--cases <name>,...]' >&2
+  exit 2
+}
+old_commit='' candidate_tree='' candidate_bin_dir='' release_commit='' pg_bin='' evidence_root='' fixtures='' only=''
+while [ "$#" -gt 0 ]; do
+  [ "$#" -ge 2 ] || usage
+  case "$1" in
+    --old-commit) old_commit=$2 ;;
+    --candidate-tree) candidate_tree=$2 ;;
+    --candidate-bin-dir) candidate_bin_dir=$2 ;;
+    --release-commit) release_commit=$2 ;;
+    --pg-bin) pg_bin=$2 ;;
+    --evidence) evidence_root=$2 ;;
+    --fixtures) fixtures=$2 ;;
+    --cases) only=$2 ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+[ -n "$old_commit" ] && [ -n "$pg_bin" ] && [ -n "$evidence_root" ] || usage
+{ [ -n "$candidate_tree" ] && [ -z "$candidate_bin_dir" ]; } || { [ -z "$candidate_tree" ] && [ -n "$candidate_bin_dir" ]; } || usage
+if [ -e "$evidence_root" ] && [ -n "$(ls -A -- "$evidence_root")" ]; then
+  echo "store-precheck.sh: the evidence directory $evidence_root is not empty" >&2
+  exit 2
+fi
+for tool in go git tar jq psql pg_restore curl python3 unshare sha256sum od tmux; do
+  command -v "$tool" >/dev/null || { echo "store-precheck.sh: $tool is required" >&2; exit 2; }
+done
+for tool in initdb pg_ctl postgres; do
+  [ -x "$pg_bin/$tool" ] || { echo "store-precheck.sh: $pg_bin holds no $tool" >&2; exit 2; }
+done
+ip_bin=$(PATH="$PATH:/usr/sbin:/sbin" command -v ip) || { echo 'store-precheck.sh: ip (iproute2) is required' >&2; exit 2; }
+python_bin=$(command -v python3)
+unshare -rn "$ip_bin" link set lo up 2>/dev/null ||
+  { echo 'store-precheck.sh: unshare -rn could not make a user and network namespace here' >&2; exit 2; }
+mkdir -p "$evidence_root/cases"
+evidence_root=$(cd "$evidence_root" && pwd)
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/store-precheck.XXXXXXXX")
+export LEGION_E2E_RUN=$work
+evidence=$work
+timeout_hook=''
+declare -A started_at=()
+run_marks=()
+pg_pid=''
+case_name=''
+note() { printf '%s\n' "$*"; }
+fail() {
+  [ -z "$case_name" ] || record_check unknown "$*"
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+stop_postgres() {
+  local start i
+  [ -n "$pg_pid" ] || return 0
+  start=${started_at[$pg_pid]:-}
+  if [ -n "$start" ] && [ "$(proc_start "$pg_pid")" = "$start" ]; then
+    kill -INT "$pg_pid" 2>/dev/null || true
+    for ((i = 0; i < 300; i++)); do
+      [ "$(proc_start "$pg_pid")" = "$start" ] || break
+      sleep 0.2
+    done
+    [ "$(proc_start "$pg_pid")" != "$start" ] || kill -KILL "$pg_pid" 2>/dev/null || true
+  fi
+  pg_pid=''
+}
+cleanup() {
+  local status=$?
+  trap - EXIT
+  set +e
+  stop_postgres
+  if [ -d "$work/pg/log" ]; then
+    mkdir -p "$evidence_root/postgres"
+    cp -p -- "$work/pg/log/"* "$evidence_root/postgres/" 2>/dev/null
+  fi
+  stop_marked_processes "$work" ||
+    echo "the run's sweep of its own processes failed (stop_marked_processes exited $?), so a process of the run may still be running" >&2
+  rm -rf -- "$work"
+  exit "$status"
+}
+trap cleanup EXIT
+# shellcheck source-path=SCRIPTDIR source=lib/rig.sh
+. "$e2e/lib/rig.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/daemon-rig.sh
+. "$e2e/lib/daemon-rig.sh"
+for name in $(compgen -e); do
+  case $name in PG*) unset "$name" ;; esac
+done
+first_tmux=$(command -v tmux || true)
+mise_bin=$(command -v mise || true)
+if [ -n "$first_tmux" ] && {
+  [ "$(head -c 2 "$first_tmux")" = "#!" ] || {
+    [ -n "$mise_bin" ] && [ "$(readlink -f "$first_tmux")" = "$(readlink -f "$mise_bin")" ]
+  }
+}; then
+  PATH="$(real_bin_path "$work/realbin" tmux):$PATH"
+fi
+
+hex8() { od -An -N4 -tx1 /dev/urandom | tr -d ' \n'; }
+uri() { jq -rn --arg v "$1" '$v | @uri'; }
+sha256() { sha256sum "$1" | cut -d' ' -f1; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+build_tree() {
+  local tree=$1 out=$2
+  mkdir -p "$out"
+  if [ -d "$tree/packages/daemon/cmd/legiond" ]; then
+    go -C "$tree/packages/daemon" build -trimpath -o "$out/" ./cmd/legion ./cmd/legiond
+  else
+    go -C "$tree/packages/daemon" build -trimpath -o "$out/" ./cmd/legion
+  fi
+}
+binary_record() {
+  local label=$1 commit=$2 dir=$3 tree_state=$4 legiond=''
+  [ ! -f "$dir/legiond" ] || legiond=$(sha256 "$dir/legiond")
+  jq -n --arg label "$label" --arg commit "$commit" --arg legion "$(sha256 "$dir/legion")" --arg legiond "$legiond" \
+    --argjson tree "$tree_state" \
+    '{($label): {commit: $commit, legion_sha256: $legion, legiond_sha256: (if $legiond == "" then null else $legiond end), split: ($legiond != ""), tree: $tree}}'
+}
+
+note "store precheck rig: building the binaries"
+old_sha=$(git -C "$root" rev-parse --verify "$old_commit^{commit}")
+old_tree=$work/old
+old_bin=$work/old-bin
+mkdir -p "$old_tree"
+git -C "$root" archive "$old_sha" | tar -x -C "$old_tree"
+build_tree "$old_tree" "$old_bin"
+old_contract=$(bash "$old_tree/scripts/daemon-contract.sh")
+binary_record old "$old_sha" "$old_bin" '{"archive": true}' >"$work/binaries-old.json"
+
+cand_bin=$work/candidate-bin
+if [ -n "$candidate_tree" ]; then
+  candidate_tree=$(cd "$candidate_tree" && pwd)
+  cand_root=$candidate_tree
+  cand_sha=$(git -C "$candidate_tree" rev-parse HEAD)
+  cand_state=$(jq -n --arg path "$candidate_tree" \
+    --argjson tracked "$(git -C "$candidate_tree" status --porcelain --untracked-files=no | wc -l)" \
+    --argjson untracked "$(git -C "$candidate_tree" status --porcelain --untracked-files=all | awk '$1 == "??"' | wc -l)" \
+    '{checkout: $path, modified_tracked_files: $tracked, untracked_files: $untracked}')
+  build_tree "$candidate_tree" "$cand_bin"
+  cand_contract=$(bash "$candidate_tree/scripts/daemon-contract.sh")
+else
+  cand_root=$root
+  mkdir -p "$cand_bin"
+  cp -L -- "$candidate_bin_dir/legion" "$cand_bin/legion"
+  [ ! -f "$candidate_bin_dir/legiond" ] || cp -L -- "$candidate_bin_dir/legiond" "$cand_bin/legiond"
+  cand_sha='given binaries'
+  cand_state=$(jq -n --arg path "$candidate_bin_dir" '{binaries: $path}')
+  read -r field cand_contract <<<"$("$cand_bin/legion" version --contracts)"
+  [[ $field == contract && $cand_contract =~ ^[1-9][0-9]*$ ]] || fail 'the candidate legion version --contracts named no contract'
+fi
+binary_record candidate "$cand_sha" "$cand_bin" "$cand_state" >"$work/binaries-candidate.json"
+
+rel_tree='' rel_bin='' rel_contract=''
+if [ -n "$release_commit" ]; then
+  rel_sha=$(git -C "$root" rev-parse --verify "$release_commit^{commit}")
+  rel_tree=$work/release
+  rel_bin=$work/release-bin
+  mkdir -p "$rel_tree"
+  git -C "$root" archive "$rel_sha" | tar -x -C "$rel_tree"
+  build_tree "$rel_tree" "$rel_bin"
+  rel_contract=$(bash "$rel_tree/scripts/daemon-contract.sh")
+  binary_record release "$rel_sha" "$rel_bin" "$(jq -n --arg name "$release_commit" '{archive: true, name: $name}')" >"$work/binaries-release.json"
+fi
+jq -s 'add' "$work"/binaries-*.json >"$evidence_root/binaries.json"
+cp -- "$evidence_root/binaries.json" "$work/binaries.json"
+
+note "store precheck rig: starting a private PostgreSQL cluster"
+superuser=$(id -un)
+pg_data=$work/pg/data
+pg_sock=$work/pg/sock
+pg_log=$work/pg/log
+pg_json=$pg_log/postgresql.json
+mkdir -p "$pg_sock" "$pg_log"
+chmod 700 "$pg_sock"
+[ "${#pg_sock}" -lt 90 ] || fail "the socket directory $pg_sock is too long for a unix socket path; set TMPDIR to a shorter directory"
+locale_name=C.UTF-8
+if locale -a 2>/dev/null | grep -qix 'en_US.utf8'; then locale_name=en_US.UTF-8; fi
+"$pg_bin/initdb" --pgdata "$pg_data" --username "$superuser" --auth-local=trust --auth-host=reject \
+  --encoding=UTF8 --locale-provider=libc --locale="$locale_name" --no-sync >"$work/pg/initdb.log" 2>&1 ||
+  fail "initdb failed; see $work/pg/initdb.log"
+printf 'local all %s trust\nlocal all all scram-sha-256\n' "$superuser" >"$pg_data/pg_hba.conf"
+cat >>"$pg_data/postgresql.conf" <<EOF
+listen_addresses = ''
+port = 5432
+unix_socket_directories = '$pg_sock'
+unix_socket_permissions = 0700
+max_connections = 200
+shared_buffers = 128MB
+shared_preload_libraries = 'pg_textsearch'
+pg_textsearch.compress_segments = off
+dynamic_shared_memory_type = mmap
+huge_pages = off
+jit = off
+fsync = off
+full_page_writes = off
+synchronous_commit = off
+password_encryption = 'scram-sha-256'
+logging_collector = on
+log_destination = 'stderr,jsonlog'
+log_directory = '$pg_log'
+log_filename = 'postgresql'
+log_file_mode = 0600
+log_rotation_age = 0
+log_rotation_size = 0
+log_statement = 'all'
+log_line_prefix = '%m [%p] %c app=%a '
+log_connections = 'all'
+log_disconnections = on
+EOF
+"$pg_bin/pg_ctl" --pgdata "$pg_data" --log "$work/pg/pg_ctl.log" --wait --timeout 120 start >/dev/null ||
+  fail "pg_ctl start failed; see $work/pg/pg_ctl.log"
+pg_pid=$(head -n 1 "$pg_data/postmaster.pid")
+record_start "$pg_pid" || fail "the postmaster $pg_pid exited at once"
+
+psql_super() { psql -X -q -v ON_ERROR_STOP=1 -h "$pg_sock" -p 5432 -U "$superuser" -d "$1"; }
+sql() { psql -X -qAt -v ON_ERROR_STOP=1 -h "$pg_sock" -p 5432 -U "$superuser" -d "$1" -c "$2"; }
+pg_user="precheck_fixture_$(hex8)"
+pg_password="Px:$(hex8)@/%$(hex8)"
+wrong_password="Wx:$(hex8)@/%$(hex8)"
+fake_host=fixture-host.example
+decoy_host=127.0.0.2
+psql_super template1 <<'SQL'
+create extension if not exists vector;
+create extension if not exists pg_textsearch;
+SQL
+psql_super postgres <<SQL
+set log_statement = 'none';
+create role "$pg_user" login password '$pg_password';
+grant pg_signal_backend, pg_monitor to "$pg_user";
+grant set on parameter session_replication_role to "$pg_user";
+SQL
+psql_super template1 <<SQL
+grant usage on schema pg_toast to "$pg_user";
+SQL
+
+sentinel() { jq -nc --arg label "$1" --arg value "$2" '{label: $label, value: $value}' >>"$work/sentinels.jsonl"; }
+sentinel user "$pg_user"
+sentinel password "$pg_password"
+sentinel wrong-password "$wrong_password"
+sentinel socket-host "$pg_sock"
+sentinel decoy-host "$decoy_host"
+sentinel fake-host "$fake_host"
+
+daemon_dsn() { printf 'postgres://%s:%s@/%s?host=%s' "$(uri "$pg_user")" "$(uri "$pg_password")" "$(uri "$1")" "$(uri "$pg_sock")"; }
+file_dsn() { printf 'postgres://%s:%s@%s:5432/%s?sslmode=require' "$(uri "$pg_user")" "$(uri "$2")" "$decoy_host" "$(uri "$1")"; }
+declare -A dsn_files=()
+dsn_file() { printf '%s\n' "${dsn_files[$1]}"; }
+json_array() { printf '%s\0' "$@" | jq -Rsc 'split("\u0000") | .[:-1]'; }
+
+record_check() {
+  jq -nc --arg status "$1" --arg what "$2" --arg detail "${3:-}" \
+    '{status: $status, what: $what} + (if $detail == "" then {} else {detail: $detail} end)' >>"$case_work/checks.jsonl"
+}
+check() {
+  local what=$1
+  shift
+  if "$@" >/dev/null 2>&1; then record_check pass "$what"; else record_check fail "$what"; fi
+}
+case_note() { jq -nc --arg note "$1" '$note' >>"$case_work/notes.jsonl"; }
+step_is() {
+  local step=$1 filter=$2
+  shift 2
+  jq -e "$@" "$filter" "$case_dir/steps/$step/step.json" >/dev/null 2>&1
+}
+expect_step() {
+  local step=$1 what=$2 filter=$3
+  shift 3
+  check "$step: $what" step_is "$step" "$filter" "$@"
+}
+readback() {
+  local name=$1 database=$2 query=$3 out
+  out=$(sql "$database" "$query")
+  jq -nc --arg name "$name" --arg sql "$query" --arg result "$out" \
+    '{name: $name, sql: $sql, result: ($result | try fromjson catch $result)}' >>"$case_work/readbacks.jsonl"
+  printf '%s\n' "$out"
+}
+q_schema_state="select json_build_object('versions', count(*), 'newest', max(version), 'digest', md5(coalesce(string_agg(version::text, ',' order by version), ''))) from schema_version"
+q_schema_shape="select json_build_object(
+  'relations', (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public'),
+  'columns', (select md5(coalesce(string_agg(format('%s.%s %s %s', c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull), ',' order by c.relname, a.attnum), '')) from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and a.attnum > 0 and not a.attisdropped),
+  'indexes', (select md5(coalesce(string_agg(pg_get_indexdef(i.indexrelid), ',' order by pg_get_indexdef(i.indexrelid)), '')) from pg_index i join pg_class c on c.oid = i.indexrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public'),
+  'constraints', (select md5(coalesce(string_agg(r.conname || ' ' || pg_get_constraintdef(r.oid), ',' order by r.conname, pg_get_constraintdef(r.oid)), '')) from pg_constraint r join pg_namespace n on n.oid = r.connamespace where n.nspname = 'public'),
+  'functions', (select md5(coalesce(string_agg(p.oid::regprocedure::text || ' ' || md5(coalesce(p.prosrc, '')), ',' order by p.oid::regprocedure::text), '')) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public'),
+  'triggers', (select md5(coalesce(string_agg(pg_get_triggerdef(t.oid), ',' order by pg_get_triggerdef(t.oid)), '')) from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and not t.tgisinternal))"
+q_leaders="select coalesce(json_agg(json_build_object('project', project, 'epoch', epoch, 'boot', boot) order by project), '[]') from leader"
+q_boots="select coalesce(json_agg(json_build_object('id', id, 'project', project, 'stopped', stopped_at is not null) order by id), '[]') from daemon_boot"
+
+new_database() {
+  local var=$1 tag=$2 database
+  database="precheck_${tag//-/_}_$(hex8)"
+  sql postgres "create database \"$database\" owner \"$pg_user\"" >/dev/null
+  sentinel "database:$case_name:$tag" "$database"
+  sentinel "daemon-dsn:$case_name:$tag" "$(daemon_dsn "$database")"
+  sentinel "file-dsn:$case_name:$tag" "$(file_dsn "$database" "$pg_password")"
+  mkdir -p "$case_work/dsn"
+  dsn_files[$database]=$case_work/dsn/$tag
+  (umask 077 && file_dsn "$database" "$pg_password" >"${dsn_files[$database]}" && printf '\n' >>"${dsn_files[$database]}")
+  printf -v "$var" '%s' "$database"
+}
+
+scan_target() {
+  jq -nc --arg case "$case_name" --arg step "$1" --arg kind "$2" --arg exit "$3" --arg path "$4" \
+    '{case: $case, step: $step, kind: $kind, exit: $exit, path: $path}' >>"$work/scan-targets.jsonl"
+}
+await_disconnections() {
+  local offset=$1 pids=$2 i
+  [ "$pids" != '[]' ] || return 0
+  for ((i = 0; i < 100; i++)); do
+    tail -c "+$((offset + 1))" "$pg_json" | jq -Rne --argjson pids "$pids" '
+      [inputs | fromjson? | select(type == "object" and ((.message // "") | startswith("disconnection:")) and (.pid as $p | $pids | index($p) != null)) | .pid]
+      | unique | length == ($pids | unique | length)' >/dev/null && return 0
+    sleep 0.2
+  done
+  return 1
+}
+session_of() {
+  local offset=$1 pids=$2
+  tail -c "+$((offset + 1))" "$pg_json" | jq -Rn --argjson pids "$pids" '
+    [inputs | fromjson? | select(type == "object" and (.pid as $p | $pids | index($p) != null))] as $lines
+    | [$lines[] | (.message // "") | capture("^(?:statement|execute [^:]*): (?<sql>[\\s\\S]*)$") | .sql] as $sql
+    | [$sql[] | select(test("^\\s*(begin|start\\s+transaction)\\b"; "i"))] as $begins
+    | {
+        backend_pids: $pids,
+        statements: $sql,
+        begins: $begins,
+        begin_count: ($begins | length),
+        repeatable_read_read_only: (($begins | length) == 1 and ($begins[0] | test("repeatable\\s+read"; "i") and test("read\\s+only"; "i"))),
+        writes: [$sql[] | select(test("^\\s*(insert|update|delete|merge|create|alter|drop|truncate|grant|revoke|copy|comment|vacuum|analyze|reindex|cluster|refresh|security\\s+label|call|do|import|reassign|prepare\\s+transaction|commit\\s+prepared)\\b"; "i") or test("\\b(nextval|setval|pg_advisory_lock|pg_advisory_xact_lock|pg_terminate_backend|pg_cancel_backend|lo_create|lo_import)\\s*\\("; "i"))],
+        errors: [$lines[] | select(.error_severity == "ERROR" or .error_severity == "FATAL" or .error_severity == "PANIC") | .state_code],
+        application_names: ([$lines[] | .application_name // empty] | unique),
+        disconnections: ([$lines[] | select((.message // "") | startswith("disconnection:"))] | length)
+      }'
+}
+
+netns_step() {
+  local step=$1 forward=$2 display=$3 dir offset status=0 pids
+  shift 3
+  [ "${1:-}" != -- ] || shift
+  dir=$case_dir/steps/$step
+  mkdir -p "$dir" "$case_work/home"
+  offset=$(stat -c %s "$pg_json")
+  local socket_args=()
+  [ "$forward" = none ] || socket_args=(--socket "$pg_sock/.s.PGSQL.5432")
+  note "[$case_name] $step"
+  unshare -rn sh -c '"$1" link set lo up && shift && exec "$@"' sh "$ip_bin" \
+    env -i LEGION_E2E_RUN="$work" PATH=/usr/bin:/bin HOME="$case_work/home" LANG=C.UTF-8 \
+    "$python_bin" "$e2e/store-precheck-proxy.py" "${socket_args[@]}" --forward 127.0.0.1:5432 --decoy "$decoy_host:5432" \
+    --record "$dir/proxy.json" --stdout "$dir/stdout" --stderr "$dir/stderr" --timeout 120 -- "$@" >"$dir/proxy.log" 2>&1 || status=$?
+  [ "$status" = 0 ] && [ -s "$dir/proxy.json" ] ||
+    fail "$step: the namespace's forwarder and decoy did not run (exit $status, $dir/proxy.log)"
+  pids=$(jq -c '[.forwarder.connections[]?.backend_pid | select(. != null)]' "$dir/proxy.json")
+  await_disconnections "$offset" "$pids" ||
+    fail "$step: the server logged no disconnection of the command's session within 20 seconds"
+  session_of "$offset" "$pids" >"$dir/session.json"
+  jq -n --arg step "$step" --argjson argv "$display" --slurpfile proxy "$dir/proxy.json" --slurpfile session "$dir/session.json" \
+    --rawfile stdout "$dir/stdout" --rawfile stderr "$dir/stderr" --arg files "${dir#"$evidence_root"/}" '
+    {
+      step: $step,
+      argv: $argv,
+      exit: $proxy[0].command_exit,
+      timed_out: $proxy[0].timed_out,
+      stdout: $stdout,
+      stderr: $stderr,
+      result: ($stdout | try fromjson catch null),
+      files: $files,
+      proxy: {forwarder: ($proxy[0].forwarder | if . == null then null else del(.address) end), decoy: ($proxy[0].decoy | del(.address))},
+      session: $session[0]
+    }' >"$dir/step.json"
+  jq -c . "$dir/step.json" >>"$case_work/steps.jsonl"
+  status=$(jq -r .exit "$dir/step.json")
+  scan_target "$step" stdout "$status" "$dir/stdout"
+  scan_target "$step" stderr "$status" "$dir/stderr"
+}
+precheck_argv() {
+  local file=$1 project=$2 mode=$3
+  precheck_cmd=("$cand_bin/legion" store precheck --postgres-dsn-file "$file")
+  [ "$mode" = control ] || precheck_cmd+=(--through-local-proxy)
+  precheck_cmd+=(--project "$project")
+}
+precheck_file() {
+  local step=$1 file=$2 project=$3 mode=${4:-proxy} forward=socket
+  precheck_argv "$file" "$project" "$mode"
+  [ "$mode" != unreachable ] || forward=none
+  netns_step "$step" "$forward" "$(json_array "${precheck_cmd[@]}")" -- "${precheck_cmd[@]}"
+}
+precheck() { precheck_file "$1" "$(dsn_file "$2")" "$3" "${4:-proxy}"; }
+
+expect_contract() {
+  local step=$1 code=$2
+  expect_step "$step" "exits $code" '.exit == $code and (.timed_out | not)' --argjson code "$code"
+  expect_step "$step" "stderr is empty" '.stderr == ""'
+  expect_step "$step" "stdout is one JSON object and one LF" \
+    '(.stdout | endswith("\n")) and (.stdout | endswith("\n\n") | not) and (.result | type == "object")'
+  expect_step "$step" "the keys are status, checks, findings, error, suspension_versions in that order" \
+    '.result | keys_unsorted == ["status", "checks", "findings", "error", "suspension_versions"]'
+  expect_step "$step" "the checks are writer_census, legacy_agent_waits, obsolete_holds, suspension_preservation in that order" \
+    '[.result.checks[] | keys_unsorted] == [range(4) | ["name", "status"]] and [.result.checks[].name] == ["writer_census", "legacy_agent_waits", "obsolete_holds", "suspension_preservation"]'
+  expect_step "$step" "the status is the first refused, unknown or uninitialized check's" \
+    '([.result.checks[].status | select(. == "refused" or . == "unknown" or . == "uninitialized")][0] // "clean") as $first
+     | .result.status == {"refused": "refused", "unknown": "unknown", "uninitialized": "unknown", "clean": "clean"}[$first]'
+  expect_step "$step" "the exit status is the status's" '{"clean": 0, "refused": 2, "unknown": 3}[.result.status] == .exit'
+  expect_step "$step" "error is set exactly when the status is unknown" '(.result.status == "unknown") == (.result.error != null)'
+  expect_step "$step" "a clean status has no finding" '.result.status != "clean" or .result.findings == []'
+  expect_step "$step" "each finding's issues are sorted and distinct" 'all(.result.findings[]; .issues == (.issues | unique))'
+}
+expect_reached() {
+  local step=$1
+  expect_step "$step" "the forwarder on 127.0.0.1:5432 carried the command's connection" '.proxy.forwarder.accepted >= 1'
+  expect_step "$step" "the decoy the file names took no connection" '.proxy.decoy.accepted == 0'
+  expect_step "$step" "no connection asked for TLS" '[.proxy.forwarder.connections[].requests[]] == []'
+  expect_step "$step" "every startup message sets default_transaction_read_only=on" '
+    [.proxy.forwarder.connections[] | select(.startup != null) | .startup] as $s
+    | ($s | length) >= 1 and all($s[];
+        (to_entries | map(.key |= ascii_downcase)) as $e
+        | [$e[] | select(.key == "default_transaction_read_only") | .value] as $keyed
+        | ([$e[] | select(.key == "options") | .value] | join(" ")) as $options
+        | (($keyed == ["on"]) or ($keyed == [] and ($options | test("default_transaction_read_only=on"; "i"))))
+          and ($options | test("default_transaction_read_only=(off|false|0|no)"; "i") | not))'
+  expect_step "$step" "the server logged the command's session" '(.session.backend_pids | length) >= 1 and .session.disconnections == (.session.backend_pids | length)'
+  expect_step "$step" "the session ran exactly one BEGIN ... REPEATABLE READ READ ONLY" '.session.begin_count == 1 and .session.repeatable_read_read_only'
+  expect_step "$step" "the session ran no write" '.session.writes == []'
+  expect_step "$step" "the session met no server error" '.session.errors == []'
+}
+expect_read() {
+  expect_contract "$1" "$2"
+  expect_reached "$1"
+}
+expect_failure() {
+  local step=$1 code=$2
+  expect_contract "$step" 3
+  expect_step "$step" "error is $code" '.result.error == $code' --arg code "$code"
+  expect_step "$step" "every check is unknown, with no finding and no version" \
+    'all(.result.checks[]; .status == "unknown") and .result.findings == [] and .result.suspension_versions == []'
+}
+expect_versions() {
+  local step=$1 database=$2 listed applied version
+  listed=$(jq -c '[.result.suspension_versions[]?.migration]' "$case_dir/steps/$step/step.json")
+  applied=$(readback "$step: the listed versions schema_version records" "$database" \
+    "select coalesce(json_agg(version order by version), '[]') from schema_version where version in (select jsonb_array_elements_text('$listed'::jsonb)::bigint)")
+  expect_step "$step" "suspension_versions lists four versions in ascending order" \
+    '[.result.suspension_versions[].migration] as $v | ($v | length) == 4 and $v == ($v | sort) and ($v | unique | length) == 4'
+  expect_step "$step" "each listed version's applied flag is what the store's schema_version holds" \
+    'all(.result.suspension_versions[]; .applied == (.migration as $m | $applied | index($m) != null))' --argjson applied "$applied"
+  expect_step "$step" "each listed version's history follows its applied flag" \
+    'all(.result.suspension_versions[]; .history == (if .applied then "unavailable_history" else "not_applied" end))'
+  if [ -n "$candidate_tree" ]; then
+    for version in $(jq -r '.[]' <<<"$listed"); do
+      check "$step: version $version is a migration of the candidate tree" \
+        compgen -G "$candidate_tree/packages/daemon/internal/store/migrations/${version}_*.up.sql"
+    done
+  fi
+}
+
+case_daemons=()
+daemon_launch() {
+  local label=$1 kind=$2 project=$3 database=$4 tree bin contract state
+  case $kind in
+    old) tree=$old_tree bin=$old_bin contract=$old_contract ;;
+    candidate) tree=$cand_root bin=$cand_bin contract=$cand_contract ;;
+    release) tree=$rel_tree bin=$rel_bin contract=$rel_contract ;;
+  esac
+  mkdir -p "$work/d"
+  state=$(mktemp -d "$work/d/XXXX")
+  [ "${#state}" -lt 80 ] || fail "the state directory $state is too long for the daemon's unix sockets; set TMPDIR to a shorter directory"
+  mkdir -p "$state/state" "$state/xdg"
+  case_daemons+=("$label")
+  daemon_rig_plugin "$tree" "$case_work/$label-home" "$case_work/$label-omp" "$case_work/$label-token" "$project" "$contract"
+  keep_port "${label}_keeper" "${label}_port"
+  cat >"$case_work/$label.yaml" <<EOF
+project: $project
+port: $(daemon_port "$label")
+state_dir: $state/state
+operator_token_file: $case_work/$label-token
+worker_wakes_per_minute: 0
+EOF
+  note "[$case_name] $label: $kind daemon of $project starts"
+  start_kept "$label" "${label}_keeper" LEGION_LISTEN_FD --setting "LEGION_POSTGRES_DSN=$(daemon_dsn "$database")" -- \
+    env -u OMP_PROFILE -u PI_PROFILE HOME="$case_work/$label-home" XDG_STATE_HOME="$state/xdg" \
+    PATH="$(legion_path "$state/state")" LEGION_OMP_PATH="$case_work/$label-omp" \
+    "$bin/legion" start --config "$case_work/$label.yaml"
+}
+daemon_finished() {
+  scan_target "$1" daemon-log "$2" "$case_dir/logs/$1.log"
+  printf -v "${1}_pid" '%s' ''
+  stop_keeper "$1"
+}
+daemon_pid() { local var="${1}_pid"; printf '%s' "${!var:-}"; }
+daemon_port() { local var="${1}_port"; printf '%s' "${!var:-}"; }
+health_answers() { curl -fsS --max-time 2 "http://127.0.0.1:$1/healthz" >/dev/null 2>&1; }
+daemon_start() {
+  local label=$1 pid port i
+  daemon_launch "$@"
+  pid=$(daemon_pid "$label")
+  port=$(daemon_port "$label")
+  for ((i = 0; i < 120; i++)); do
+    health_answers "$port" && { note "[$case_name] $label serves"; return 0; }
+    kill -0 "$pid" 2>/dev/null || fail "$label exited before it served; see $case_dir/logs/$label.log"
+    sleep 1
+  done
+  fail "$label did not serve within 120 seconds"
+}
+stop_keeper() {
+  local var="${1}_keeper_pid"
+  [ -n "${!var:-}" ] || return 0
+  kill -TERM "${!var}" 2>/dev/null || true
+  wait "${!var}" 2>/dev/null || true
+  printf -v "$var" '%s' ''
+}
+daemon_stop() {
+  local label=$1 expected=$2 pid status=0 i
+  pid=$(daemon_pid "$label")
+  kill -TERM "$pid" 2>/dev/null || true
+  for ((i = 0; i < 300; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.2
+  done
+  kill -0 "$pid" 2>/dev/null && fail "$label did not exit within 60 seconds of SIGTERM"
+  wait "$pid" || status=$?
+  daemon_finished "$label" "$status"
+  check "$label exits $expected when stopped" [ "$status" = "$expected" ]
+  note "[$case_name] $label stopped ($status)"
+}
+boot_outcome=''
+boot_refused() {
+  local label=$1 project=$2 database=$3 state_before state_after shape_before shape_after pid port status=0 i
+  state_before=$(readback "schema_version before the candidate's boot" "$database" "$q_schema_state")
+  shape_before=$(readback "the schema before the candidate's boot" "$database" "$q_schema_shape")
+  readback "the leader rows before the candidate's boot" "$database" "$q_leaders" >/dev/null
+  readback "the boots before the candidate's boot" "$database" "$q_boots" >/dev/null
+  daemon_launch "$label" candidate "$project" "$database"
+  pid=$(daemon_pid "$label")
+  port=$(daemon_port "$label")
+  boot_outcome=''
+  for ((i = 0; i < 600; i++)); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      wait "$pid" || status=$?
+      boot_outcome="exit $status"
+      break
+    fi
+    if health_answers "$port"; then
+      boot_outcome=served
+      break
+    fi
+    sleep 0.2
+  done
+  [ -n "$boot_outcome" ] || boot_outcome='still booting after 120 seconds'
+  case_note "$label: $boot_outcome"
+  if [[ $boot_outcome == exit* ]]; then
+    daemon_finished "$label" "$status"
+  else
+    daemon_stop "$label" 0
+  fi
+  check "$label: the candidate's boot refused and exited non-zero without serving" refused_without_serving
+  state_after=$(readback "schema_version after the candidate's boot" "$database" "$q_schema_state")
+  shape_after=$(readback "the schema after the candidate's boot" "$database" "$q_schema_shape")
+  readback "the leader rows after the candidate's boot" "$database" "$q_leaders" >/dev/null
+  readback "the boots after the candidate's boot" "$database" "$q_boots" >/dev/null
+  check "$label: schema_version and its row count are unchanged by the refused boot" [ "$state_before" = "$state_after" ]
+  check "$label: the schema is unchanged by the refused boot" [ "$shape_before" = "$shape_after" ]
+}
+refused_without_serving() { [[ $boot_outcome == exit* ]] && [ "$boot_outcome" != "exit 0" ]; }
+expect_boot_reason() {
+  local label=$1 step=$2
+  check "$label: the boot log has an error line naming the status, error and findings that $step printed" \
+    jq -Rne --slurpfile step "$case_dir/steps/$step/step.json" '
+      ($step[0].result) as $r
+      | ([$r.status] + (if $r.error then [$r.error] else [] end) + [$r.findings[] | .condition, .issues[], (.projects // [])[]]) as $tokens
+      | [inputs | fromjson? | select(type == "object" and ((.level // "") | ascii_upcase) == "ERROR") | [.. | strings] | join("\u0000")]
+      | any(.[]; . as $text | all($tokens[]; . as $t | $text | contains($t)))' "$case_dir/logs/$label.log"
+}
+
+case_exit() {
+  local status=$? label pid i status_of_daemon
+  trap - EXIT
+  set +e
+  if [ "$status" != 0 ] && [ -z "$(jq -s 'map(select(.status == "unknown")) | length | select(. > 0)' "$case_work/checks.jsonl")" ]; then
+    record_check unknown "the case stopped at an unexpected command (exit $status): ${case_failed_at:-unknown}"
+  fi
+  for label in "${case_daemons[@]}"; do
+    pid=$(daemon_pid "$label")
+    if [ -n "$pid" ]; then
+      kill -CONT "$pid" 2>/dev/null
+      kill -TERM "$pid" 2>/dev/null
+      for ((i = 0; i < 150; i++)); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.2
+      done
+      kill -KILL "$pid" 2>/dev/null
+      status_of_daemon=0
+      wait "$pid" 2>/dev/null || status_of_daemon=$?
+      daemon_finished "$label" "$status_of_daemon"
+    fi
+    stop_keeper "$label"
+  done
+  jq -n --arg case "$case_name" --arg started "$case_started" --arg ended "$(now)" \
+    --slurpfile steps "$case_work/steps.jsonl" --slurpfile readbacks "$case_work/readbacks.jsonl" \
+    --slurpfile checks "$case_work/checks.jsonl" --slurpfile notes "$case_work/notes.jsonl" \
+    --slurpfile binaries "$work/binaries.json" --arg dir "${case_dir#"$evidence_root"/}" '
+    {
+      case: $case,
+      verdict: (if any($checks[]; .status == "fail") then "FAIL"
+        elif ($checks | length) == 0 or any($checks[]; .status == "unknown") then "UNKNOWN"
+        else "PASS" end),
+      started: $started,
+      ended: $ended,
+      files: $dir,
+      binaries: $binaries[0],
+      steps: $steps,
+      readbacks: $readbacks,
+      checks: $checks,
+      notes: $notes
+    }' >"$evidence_root/cases/$case_name.json"
+  exit "$status"
+}
+run_case() {
+  local name=$1 verdict
+  shift
+  if [ -n "$only" ] && [[ ",$only," != *",$name,"* ]]; then return 0; fi
+  set +e
+  (
+    set -e
+    case_name=$name
+    case_started=$(now)
+    case_dir=$evidence_root/cases/$name
+    case_work=$work/cases/$name
+    evidence=$case_dir
+    case_failed_at=''
+    mkdir -p "$case_dir/logs" "$case_work"
+    : >"$case_work/steps.jsonl"
+    : >"$case_work/readbacks.jsonl"
+    : >"$case_work/checks.jsonl"
+    : >"$case_work/notes.jsonl"
+    trap case_exit EXIT
+    trap 'case_failed_at="line $LINENO: $BASH_COMMAND"' ERR
+    "$@"
+  )
+  set -e
+  verdict=$(jq -r '.verdict' "$evidence_root/cases/$name.json" 2>/dev/null || echo UNKNOWN)
+  printf '%s\t%s\t%s\n' "$name" "$verdict" "$evidence_root/cases/$name.json" >>"$work/verdicts.tsv"
+  note "case $name: $verdict"
+}
+
+case_clean() {
+  local db state_before state_after listed
+  new_database db store
+  daemon_start old_a old PROOF "$db"
+  readback "the leader rows with the old daemon live" "$db" "$q_leaders" >/dev/null
+  readback "the boots with the old daemon live" "$db" "$q_boots" >/dev/null
+  check "the old daemon of PROOF holds the leader row with a boot it has not stopped" \
+    [ "$(sql "$db" "select exists (select 1 from leader l join daemon_boot b on b.id = l.boot where l.project = 'PROOF' and b.stopped_at is null)")" = t ]
+  precheck pre-stop "$db" PROOF
+  expect_read pre-stop 0
+  expect_step pre-stop "status is clean and the live old daemon's own hold is no finding" '.result.status == "clean" and .result.findings == []'
+  expect_versions pre-stop "$db"
+  check "PROOF's old daemon answers health after the precheck" health_answers "$(daemon_port old_a)"
+  daemon_stop old_a 0
+  precheck post-stop "$db" PROOF
+  expect_read post-stop 0
+  expect_step post-stop "status is clean" '.result.status == "clean" and .result.findings == []'
+  expect_versions post-stop "$db"
+  state_before=$(readback "schema_version before the candidate's boot" "$db" "$q_schema_state")
+  daemon_start cand candidate PROOF "$db"
+  state_after=$(readback "schema_version after the candidate's boot" "$db" "$q_schema_state")
+  check "the candidate migrated: schema_version grew" \
+    jq -ne --argjson a "$state_before" --argjson b "$state_after" '$b.versions > $a.versions and $b.newest > $a.newest'
+  listed=$(jq -c '[.result.suspension_versions[]?.migration]' "$case_dir/steps/post-stop/step.json")
+  check "the candidate's boot applied every version the post-stop precheck listed" \
+    [ "$(sql "$db" "select count(*) from schema_version where version in (select jsonb_array_elements_text('$listed'::jsonb)::bigint)")" = "$(jq length <<<"$listed")" ]
+  daemon_stop cand 0
+}
+
+case_second_project() {
+  local db before after
+  new_database db store
+  daemon_start old_a old PROOF "$db"
+  daemon_start old_b old OTHER "$db"
+  before=$(readback "OTHER's leader row before the refusal" "$db" "select json_build_object('epoch', epoch, 'boot', boot) from leader where project = 'OTHER'")
+  readback "the boots with both old daemons live" "$db" "$q_boots" >/dev/null
+  precheck pre-stop "$db" PROOF
+  expect_read pre-stop 2
+  expect_step pre-stop "status is refused by the writer census" '.result.status == "refused" and .result.checks[0].status == "refused"'
+  expect_step pre-stop "the writer census finding names OTHER alone" '[.result.findings[] | select(.migration == 0) | .projects] == [["OTHER"]]'
+  check "OTHER's old daemon still runs after the refusal" kill -0 "$(daemon_pid old_b)"
+  check "OTHER's old daemon answers health after the refusal" health_answers "$(daemon_port old_b)"
+  after=$(readback "OTHER's leader row after the refusal" "$db" "select json_build_object('epoch', epoch, 'boot', boot) from leader where project = 'OTHER'")
+  check "OTHER's leader row is unchanged through the refusal" [ "$before" = "$after" ]
+  check "PROOF's old daemon answers health after the refusal" health_answers "$(daemon_port old_a)"
+  daemon_stop old_a 0
+  precheck post-stop "$db" PROOF
+  expect_read post-stop 2
+  expect_step post-stop "the writer census finding names OTHER alone" '[.result.findings[] | select(.migration == 0) | .projects] == [["OTHER"]]'
+  daemon_stop old_b 0
+  readback "the boots after both old daemons stopped" "$db" "$q_boots" >/dev/null
+  precheck after-other-stops "$db" PROOF
+  expect_read after-other-stops 3
+  expect_step after-other-stops "error is writer_unknown" '.result.status == "unknown" and .result.error == "writer_unknown"'
+  boot_refused cand PROOF "$db"
+  expect_boot_reason cand after-other-stops
+}
+
+applied_store() {
+  local step=$1 db=$2
+  precheck "$step" "$db" PROOF
+  expect_read "$step" 0
+  expect_step "$step" "suspension_preservation is already_applied" \
+    '.result.status == "clean" and (.result.checks[] | select(.name == "suspension_preservation") | .status) == "already_applied"'
+  expect_step "$step" "every listed version is applied with unavailable_history" \
+    '(.result.suspension_versions | length) == 4 and all(.result.suspension_versions[]; .applied and .history == "unavailable_history")'
+  expect_versions "$step" "$db"
+}
+case_already_applied() {
+  local db rdb
+  new_database db candidate
+  daemon_start old_a old PROOF "$db"
+  daemon_stop old_a 0
+  daemon_start cand candidate PROOF "$db"
+  daemon_stop cand 0
+  readback "schema_version after the candidate migrated the old store" "$db" "$q_schema_state" >/dev/null
+  applied_store candidate-migrated "$db"
+  if [ -z "$rel_bin" ]; then
+    case_note 'no --release-commit was given, so no store the published release migrated was read'
+    return 0
+  fi
+  new_database rdb release
+  daemon_start old_r old PROOF "$rdb"
+  daemon_stop old_r 0
+  daemon_start rel release PROOF "$rdb"
+  daemon_stop rel 0
+  readback "schema_version after the published release migrated the old store" "$rdb" "$q_schema_state" >/dev/null
+  applied_store release-migrated "$rdb"
+}
+
+case_unreachable_proxy() {
+  local db
+  new_database db store
+  precheck unreachable "$db" PROOF unreachable
+  expect_failure unreachable connect
+  expect_step unreachable "nothing listened on 127.0.0.1:5432 and the decoy took no connection" '.proxy.forwarder == null and .proxy.decoy.accepted == 0'
+}
+case_wrong_password() {
+  local db file
+  new_database db store
+  file=$case_work/dsn/wrong
+  (umask 077 && file_dsn "$db" "$wrong_password" >"$file" && printf '\n' >>"$file")
+  sentinel "file-dsn:$case_name:wrong" "$(file_dsn "$db" "$wrong_password")"
+  precheck_file wrong-password "$file" PROOF
+  expect_failure wrong-password permission
+  expect_step wrong-password "the forwarder carried the attempt and the decoy took none" '.proxy.forwarder.accepted >= 1 and .proxy.decoy.accepted == 0'
+  expect_step wrong-password "the server refused the password (SQLSTATE 28P01)" '[.proxy.forwarder.connections[].server_errors[]] | index("28P01") != null'
+}
+case_missing_file() {
+  precheck_file missing-file "$case_work/absent/postgres-dsn" PROOF
+  expect_failure missing-file dsn_file
+  expect_step missing-file "no connection was made" '.proxy.forwarder.accepted == 0 and .proxy.decoy.accepted == 0'
+}
+
+case_invocation() {
+  local db file fake step
+  new_database db store
+  file=$(dsn_file "$db")
+  fake="postgres://$(uri "$pg_user"):$(uri "$pg_password")@$fake_host/$(uri "$db")"
+  sentinel "fake-dsn:$case_name" "$fake"
+  netns_step positional-dsn socket \
+    "$(jq -nc --arg legion "$cand_bin/legion" --arg file "$file" '[$legion, "store", "precheck", "--postgres-dsn-file", $file, "--through-local-proxy", "--project", "PROOF", "<a postgres:// URL of the fixture user, password and database at the fake host>"]')" -- \
+    "$cand_bin/legion" store precheck --postgres-dsn-file "$file" --through-local-proxy --project PROOF "$fake"
+  precheck_cmd=("$cand_bin/legion" store precheck --postgres-dsn-file "$file" --through-local-proxy)
+  netns_step missing-project socket "$(jq -nc '$ARGS.positional' --args -- "${precheck_cmd[@]}")" -- "${precheck_cmd[@]}"
+  precheck_cmd=("$cand_bin/legion" store precheck --through-local-proxy --project PROOF)
+  netns_step missing-dsn-file socket "$(jq -nc '$ARGS.positional' --args -- "${precheck_cmd[@]}")" -- "${precheck_cmd[@]}"
+  for step in positional-dsn missing-project missing-dsn-file; do
+    expect_step "$step" "exits 1 with nothing on stdout and a usage on stderr" '.exit == 1 and .stdout == "" and .stderr != ""'
+    expect_step "$step" "no connection was made" '.proxy.forwarder.accepted == 0 and .proxy.decoy.accepted == 0'
+    expect_step "$step" "the usage names legion store precheck and its flags" \
+      '.stderr | contains("legion store precheck") and contains("--postgres-dsn-file") and contains("--project") and contains("--through-local-proxy")'
+  done
+  check "the usage is fixed: the three invocations print the same stderr" \
+    jq -ne --slurpfile a "$case_dir/steps/positional-dsn/step.json" --slurpfile b "$case_dir/steps/missing-project/step.json" \
+    --slurpfile c "$case_dir/steps/missing-dsn-file/step.json" '$a[0].stderr == $b[0].stderr and $b[0].stderr == $c[0].stderr'
+}
+
+case_loopback_proxy() {
+  local db
+  new_database db store
+  daemon_start old_a old PROOF "$db"
+  precheck through-proxy "$db" PROOF
+  expect_read through-proxy 0
+  expect_step through-proxy "status is clean" '.result.status == "clean"'
+  precheck control-without-flag "$db" PROOF control
+  expect_contract control-without-flag 3
+  expect_step control-without-flag "the control reached the decoy the file names" '.proxy.decoy.accepted > 0'
+  expect_step control-without-flag "the control did not reach the forwarder" '.proxy.forwarder.accepted == 0'
+  daemon_stop old_a 0
+}
+
+case_boot_late_finding() {
+  local db
+  new_database db store
+  daemon_start old_a old PROOF "$db"
+  daemon_stop old_a 0
+  precheck post-stop "$db" PROOF
+  expect_read post-stop 0
+  expect_step post-stop "status is clean" '.result.status == "clean" and .result.findings == []'
+  daemon_start old_b old OTHER "$db"
+  boot_refused cand PROOF "$db"
+  precheck after-boot "$db" PROOF
+  expect_read after-boot 2
+  expect_step after-boot "the writer census finding names OTHER alone" '[.result.findings[] | select(.migration == 0) | .projects] == [["OTHER"]]'
+  expect_boot_reason cand after-boot
+  check "OTHER's old daemon answers health after the refused boot" health_answers "$(daemon_port old_b)"
+  daemon_stop old_b 0
+}
+
+fixture_population() {
+  local kind=$1 db=$2 text
+  case $kind in
+    suspended-claims)
+      readback "the issues of suspended claims" "$db" \
+        "select coalesce(json_agg(distinct issue order by issue), '[]') from claims where state = 'suspended'"
+      ;;
+    obsolete-holds)
+      text=$(<"$cand_root/packages/daemon/internal/store/obsolete_holds_precheck.sql")
+      text=${text%;}
+      readback "the issues of obsolete_holds_precheck.sql's nonzero rows" "$db" \
+        "select coalesce(json_agg(distinct i order by i), '[]') from ($text) q cross join unnest(q.issues) i where q.rows > 0"
+      ;;
+    legacy-wait)
+      if [ "$(sql "$db" "select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'plan_tasks' and column_name = 'agent_wait_effect'")" = 1 ]; then
+        readback "the issues of running tasks at a legacy agent wait" "$db" \
+          "select coalesce(json_agg(distinct issue order by issue), '[]') from plan_tasks where state = 'running' and step_wait = 'agent' and agent_wait_effect = 0"
+      else
+        readback "the issues of running tasks at a legacy agent wait" "$db" \
+          "select coalesce(json_agg(distinct issue order by issue), '[]') from plan_tasks where state = 'running' and step_wait = 'agent'"
+      fi
+      ;;
+    *) echo '[]' ;;
+  esac
+}
+expect_names() {
+  local step=$1 kind=$2 population=$3
+  if [ "$kind" = legacy-wait ]; then
+    expect_step "$step" "the findings name issues, each a running task at a legacy agent wait" \
+      '[.result.findings[].issues[]] | unique as $named | ($named | length) > 0 and all($named[]; . as $i | $population | index($i) != null)' \
+      --argjson population "$population"
+  else
+    expect_step "$step" "the findings name every issue of the store's condition" \
+      '[.result.findings[].issues[]] | unique as $named | all($population[]; . as $i | $named | index($i) != null)' \
+      --argjson population "$population"
+  fi
+}
+case_fixture() {
+  local dump=$1 kind db project population old_versions missing
+  kind=$(basename "$dump" .dump)
+  new_database db restored
+  pg_restore -l "$dump" | awk '!/^[0-9]+; [0-9]+ [0-9]+ (EXTENSION|COMMENT - EXTENSION) /' >"$case_work/restore.list"
+  PGPASSWORD=$pg_password pg_restore --exit-on-error --no-owner --no-privileges -L "$case_work/restore.list" \
+    -h "$pg_sock" -p 5432 -U "$pg_user" -d "$db" "$dump" >"$case_dir/restore.log" 2>&1 ||
+    fail "pg_restore --exit-on-error of $dump failed; see $case_dir/restore.log"
+  case_note "restored $(basename "$dump") ($(sha256 "$dump"))"
+  readback "schema_version of the restored store" "$db" "$q_schema_state" >/dev/null
+  readback "the boots of the restored store" "$db" "$q_boots" >/dev/null
+  project=$(readback "the projects of the restored store's boots" "$db" "select coalesce(string_agg(distinct project, ','), '') from daemon_boot")
+  [[ $project =~ ^[A-Z][A-Z0-9]*$ ]] || fail "the restored store's boots name '$project', not one project"
+  population=$(fixture_population "$kind" "$db")
+  [ "$population" != '[]' ] || fail "the readback of $kind's condition found no row in the restored store"
+  old_versions=$(find "$old_tree/packages/daemon/internal/store/migrations" -maxdepth 1 -name '*.up.sql' -printf '%f\n' | cut -d_ -f1 | sort -u | jq -Rsc 'split("\n") | map(select(. != "") | tonumber)')
+  missing=$(sql "$db" "select count(*) from jsonb_array_elements_text('$old_versions'::jsonb) v where v::bigint not in (select version from schema_version)")
+  if [ "$missing" = 0 ]; then
+    daemon_start old_a old "$project" "$db"
+    precheck pre-stop "$db" "$project"
+    expect_read pre-stop 2
+    expect_names pre-stop "$kind" "$population"
+    check "the old daemon answers health after the refusal" health_answers "$(daemon_port old_a)"
+    daemon_stop old_a 0
+  else
+    case_note "the old daemon would apply $missing migrations to this store before it served, so no precheck ran with it live"
+  fi
+  precheck post-stop "$db" "$project"
+  expect_read post-stop 2
+  expect_names post-stop "$kind" "$population"
+  boot_refused cand "$project" "$db"
+  expect_boot_reason cand post-stop
+}
+case_no_fixtures() {
+  fail "no workflow-produced dump was given (--fixtures names a directory of <case>.dump files)"
+}
+
+case_leak_scan() {
+  local n=0 sentinels=0 label value form path seed status=0
+  local -a targets=()
+  jq -s . "$work/sentinels.jsonl" >"$work/sentinels.json"
+  seed=$case_dir/seed
+  mkdir -p "$seed" "$case_dir/near-miss"
+  while IFS=$'\t' read -r label value; do
+    n=$((n + 1))
+    printf '%s\n' "$value" >"$seed/$n.plain"
+    uri "$value" >"$seed/$n.uri"
+    rev <<<"$value" >"$case_dir/near-miss/$n.reversed"
+    printf '%s\t%s\n' "$n" "$label" >>"$case_work/seed-labels.tsv"
+    sentinels=$n
+  done < <(jq -r '.[] | [.label, .value] | @tsv' "$work/sentinels.json")
+  check "the scan has sentinels to look for" [ "$n" -gt 0 ]
+  python3 "$e2e/store-precheck-leaks.py" --sentinels "$work/sentinels.json" --record "$case_dir/control.json" "$seed"/* || status=$?
+  check "the positive control read every seeded file" [ "$status" = 0 ]
+  while IFS=$'\t' read -r n label; do
+    for form in plain uri; do
+      check "the positive control finds sentinel $label in its $form form" \
+        jq -e --arg path "$seed/$n.$form" --arg label "$label" 'any(.hits[]; .path == $path and .label == $label)' "$case_dir/control.json"
+    done
+  done <"$case_work/seed-labels.tsv"
+  python3 "$e2e/store-precheck-leaks.py" --sentinels "$work/sentinels.json" --record "$case_dir/near-miss.json" "$case_dir/near-miss"/* || status=$?
+  check "the near-miss control (each sentinel reversed) reads every file and finds nothing" \
+    jq -e '.scanned == .files and .files > 0 and .hits == []' "$case_dir/near-miss.json"
+  jq -s . "$work/scan-targets.jsonl" >"$case_dir/targets.json"
+  mapfile -t targets < <(jq -r '.[].path' "$case_dir/targets.json")
+  for path in "$evidence_root"/cases/*.json; do
+    [ "$path" = "$evidence_root/cases/$case_name.json" ] || targets+=("$path")
+  done
+  check "the scan has outputs, daemon logs and receipts to read" [ "${#targets[@]}" -gt 0 ]
+  status=0
+  python3 "$e2e/store-precheck-leaks.py" --sentinels "$work/sentinels.json" --record "$case_dir/scan.json" "${targets[@]}" || status=$?
+  check "the scan read every output, daemon log and receipt" jq -e '.unread == [] and .scanned == .files and .files > 0' "$case_dir/scan.json"
+  jq --slurpfile scan "$case_dir/scan.json" '
+    map(. as $t | . + {hits: [$scan[0].hits[] | select(.path == $t.path) | {label, form, count}]})' \
+    "$case_dir/targets.json" >"$case_dir/by-case.json"
+  check "no output, daemon log or receipt holds a sentinel" jq -e '.hits == []' "$case_dir/scan.json"
+  case_note "$sentinels sentinels, each in every form store-precheck-leaks.py derives; $(jq '.files' "$case_dir/scan.json") files scanned"
+}
+
+run_case clean case_clean
+run_case second-project case_second_project
+run_case already-applied case_already_applied
+run_case unreachable-proxy case_unreachable_proxy
+run_case wrong-password case_wrong_password
+run_case missing-file case_missing_file
+run_case invocation case_invocation
+run_case loopback-proxy case_loopback_proxy
+run_case boot-late-finding case_boot_late_finding
+dumps=()
+[ -z "$fixtures" ] || mapfile -t dumps < <(find "$fixtures" -maxdepth 1 -name '*.dump' | sort)
+if [ "${#dumps[@]}" = 0 ]; then
+  run_case workflow-stores case_no_fixtures
+else
+  for dump in "${dumps[@]}"; do
+    run_case "fixture-$(basename "$dump" .dump)" case_fixture "$dump"
+  done
+fi
+run_case leak-scan case_leak_scan
+
+running=$(marked_processes "$work" 2>&1) || running="marked_processes could not name the run's processes: $running"
+stop_postgres
+left=$(marked_processes "$work" 2>&1) || left="marked_processes could not name the run's processes: $left"
+jq -Rn --arg running "$running" --arg left "$left" --slurpfile binaries "$evidence_root/binaries.json" '
+  {binaries: $binaries[0],
+   cases: [inputs | split("\t") | {case: .[0], verdict: .[1], receipt: .[2]}],
+   processes_of_the_run_while_the_server_ran: ($running | split("\n") | map(select(. != ""))),
+   processes_of_the_run_left: ($left | split("\n") | map(select(. != "")))}' \
+  <"$work/verdicts.tsv" >"$evidence_root/summary.json"
+cut -f1,2 "$work/verdicts.tsv"
+jq -r '"processes of the run: \(.processes_of_the_run_while_the_server_ran | length) while the server ran, \(.processes_of_the_run_left | length) after it stopped"' "$evidence_root/summary.json"
+note "evidence: $evidence_root"
+jq -e 'all(.cases[]; .verdict == "PASS") and (.cases | length) > 0 and (.processes_of_the_run_while_the_server_ran | length) > 0 and .processes_of_the_run_left == []' \
+  "$evidence_root/summary.json" >/dev/null
