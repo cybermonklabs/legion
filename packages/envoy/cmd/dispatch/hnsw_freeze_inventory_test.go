@@ -3,11 +3,11 @@ package main
 import (
 	"encoding/json"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -131,14 +131,13 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 		},
 	})
 	process.waitHealthy(t)
-	inventory := testwait.Until(t,
+	var inventoryLine logtest.Line
+	testwait.Until(t,
 		"the first HNSW freeze pass to log its complete startup inventory (including below-threshold tables, distinct from vacuum run lines)",
 		func() (withOutput[string], bool) {
-			for raw := range strings.Lines(process.Output.String()) {
-				line, whole := strings.CutSuffix(raw, "\n")
-				if whole && logAttributes(line)["msg"] == inventoryMessage {
-					return readWith(line, process.Output), true
-				}
+			if lines := process.logLines(logLine(inventoryMessage)); len(lines) > 0 {
+				inventoryLine = lines[0]
+				return readWith(inventoryLine.Raw, process.Output), true
 			}
 			select {
 			case <-process.Exited:
@@ -146,16 +145,17 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 			default:
 			}
 			return readWith("missing startup HNSW inventory; below-threshold tables still need an inventory entry, not a vacuum run line", process.Output), false
-		}).read
-	attributes := logAttributes(inventory)
-	if attributes["level"] != "INFO" || attributes["threshold"] != strconv.FormatInt(threshold, 10) {
+		})
+	inventory := inventoryLine.Raw
+	if logged, _ := inventoryLine.Field("threshold"); inventoryLine.Level != "INFO" || logged != strconv.FormatInt(threshold, 10) {
 		t.Errorf("startup inventory must be INFO and name the test threshold %d: %s", threshold, inventory)
 	}
 	var listed []struct {
 		Table string `json:"table"`
 		Age   *int64 `json:"age"`
 	}
-	if err := json.Unmarshal([]byte(attributes["tables"]), &listed); err != nil {
+	tables, _ := inventoryLine.Field("tables")
+	if err := json.Unmarshal([]byte(tables), &listed); err != nil {
 		t.Fatalf("read the startup inventory's tables and ages: %v: %s", err, inventory)
 	}
 	seen := map[string]bool{}
@@ -194,19 +194,19 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 	process.Terminate(t)
 	process.WaitExit(t, "the startup inventory was read and SIGTERM was sent")
 	inventoryLines, aboveRuns := 0, 0
-	for _, line := range process.logLines() {
-		fields := logAttributes(line)
-		switch fields["msg"] {
+	for _, line := range process.serverLines() {
+		table, _ := line.Field("table")
+		switch line.Message {
 		case inventoryMessage:
 			inventoryLines++
 		case runMessage:
-			switch fields["table"] {
+			switch table {
 			case above:
 				aboveRuns++
 			case below:
-				t.Errorf("below-threshold HNSW table %s got a vacuum run line; it belongs only in the startup inventory: %s", below, line)
+				t.Errorf("below-threshold HNSW table %s got a vacuum run line; it belongs only in the startup inventory: %s", below, line.Raw)
 			case plain:
-				t.Errorf("non-HNSW table %s got a vacuum run line: %s", plain, line)
+				t.Errorf("non-HNSW table %s got a vacuum run line: %s", plain, line.Raw)
 			}
 		}
 	}

@@ -11,21 +11,24 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (p *dispatchProcess) requireBM25BeforeListening(t *testing.T) {
 	t.Helper()
-	output := p.Output.String()
-	ranks, listens := strings.Index(output, `msg="`+searchRanksBM25Line+`" pg_textsearch=`), strings.Index(output, p.listeningLine())
+	ranks, listens := p.logIndex(logLine(searchRanksBM25Line).where("pg_textsearch", func(line logtest.Line) bool {
+		_, ok := line.Field("pg_textsearch")
+		return ok
+	})), p.logIndex(p.listeningLine())
 	if ranks < 0 || listens < 0 || ranks > listens {
-		t.Errorf("the line %q stands at %d of the boot's output and its listening line at %d; want BM25 before it listens:\n%s", searchRanksBM25Line, ranks, listens, output)
+		t.Errorf("the line %q stands at %d of the boot's output and its listening line at %d; want BM25 before it listens:\n%s", searchRanksBM25Line, ranks, listens, p.Output)
 	}
 }
 
 func (p *dispatchProcess) requireNoBuiltinRanking(t *testing.T) {
 	t.Helper()
-	if lines := p.logLines(searchRanksBuiltinLine); len(lines) != 0 {
+	if lines := p.logLines(logLine(searchRanksBuiltinLine)); len(lines) != 0 {
 		t.Errorf("the boot logged %q; want no line of the built-in ranking", lines)
 	}
 }

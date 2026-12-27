@@ -38,9 +38,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -214,8 +214,13 @@ type e2eServer struct {
 
 func (r *e2eRig) start(t *testing.T, binary string, settings map[string]string) *e2eServer {
 	t.Helper()
-	database := storetest.Open(t)
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+	var databaseURL string
+	if binary == r.dispatchBin {
+		databaseURL = storetest.Open(t).Pool.Config().ConnString()
+	} else {
+		databaseURL = storetest.Empty(t)
+	}
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{
 		Binary: binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	process.waitHealthy(t)
@@ -541,7 +546,7 @@ func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, set
 		Binary: r.dispatchBin, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	served := testwait.Until(t, "Dispatch to exit or serve after a start with "+what, func() (bool, bool) {
-		if strings.Contains(process.Output.String(), `msg="dispatch: listening"`) {
+		if _, listened := listeningAddress(process.Output.String()); listened {
 			return true, true
 		}
 		select {
@@ -565,37 +570,17 @@ func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, set
 		}
 	}
 	t.Logf("a start with %s: exit %d; %s", what, code, refusal)
-	if code == 0 || !strings.Contains(output, naming) || strings.Contains(output, `msg="dispatch: listening"`) {
+	if _, listened := listeningAddress(output); code == 0 || !strings.Contains(output, naming) || listened {
 		t.Errorf("a start with %s exited %d, want a refusal naming %q before it serves:\n%s", what, code, naming, output)
 	}
 }
 
 func e2eStatus(answer httpAnswer) string { return strconv.Itoa(answer.status) }
 
-func e2eLogFields(line string) map[string]string {
+func e2eLogFields(line logtest.Line) map[string]string {
 	fields := map[string]string{}
-	for rest := strings.TrimSpace(line); rest != ""; rest = strings.TrimLeft(rest, " ") {
-		equals := strings.IndexByte(rest, '=')
-		if equals <= 0 {
-			break
-		}
-		key := rest[:equals]
-		rest = rest[equals+1:]
-		if strings.HasPrefix(rest, `"`) {
-			quoted, err := strconv.QuotedPrefix(rest)
-			if err != nil {
-				break
-			}
-			fields[key], _ = strconv.Unquote(quoted)
-			rest = rest[len(quoted):]
-			continue
-		}
-		end := strings.IndexByte(rest, ' ')
-		if end < 0 {
-			end = len(rest)
-		}
-		fields[key] = rest[:end]
-		rest = rest[end:]
+	for name := range line.Attrs {
+		fields[name], _ = line.Field(name)
 	}
 	return fields
 }
@@ -603,12 +588,50 @@ func e2eLogFields(line string) map[string]string {
 func (s *e2eServer) logLines(since int, message string) []map[string]string {
 	output := s.process.Output.String()
 	var lines []map[string]string
-	for line := range strings.Lines(output[min(since, len(output)):]) {
-		if msg, _ := horizontest.Field(line, "msg"); msg == message {
+	for _, line := range logtest.ServerLinesEitherForm(output[min(since, len(output)):]) {
+		if line.Message == message {
 			lines = append(lines, e2eLogFields(line))
 		}
 	}
 	return lines
+}
+
+// TestTheServedAddressesLineReaderTakesBothForms reads, from the captured stderr of a start with
+// slog's text handler, as this tree's server writes, and of one with logging.NewCloudHandler's
+// JSON, each the output of a start that served one GET /api/v1/whoami and one on the previous
+// shared token, the fields c-l-proxy (3) reads of the request line and of the previous-token line.
+func TestTheServedAddressesLineReaderTakesBothForms(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ fixture, host string }{
+		{"text.stderr", "127.0.0.1:17431"},
+		{"json.stderr", "127.0.0.1:17491"},
+	} {
+		t.Run(row.fixture, func(t *testing.T) {
+			t.Parallel()
+			logged := &cmdtest.LockedBuffer{}
+			_, _ = logged.Write([]byte(serverLinesFixture(t, row.fixture)))
+			server := &e2eServer{process: &dispatchProcess{Process: &cmdtest.Process{Output: logged}}}
+			for _, read := range []struct {
+				message string
+				want    map[string]string
+			}{
+				{accesslog.Message, map[string]string{"method": "GET", "path": "/api/v1/whoami", "host": row.host,
+					"address": "127.0.0.1", "peer": "127.0.0.1", "user_agent": "curl/8.14.1", "status": "200"}},
+				{e2ePreviousTokenLine, map[string]string{"entry": "2", "user_agent": "curl/8.14.1", "path": "/api/v1/whoami"}},
+			} {
+				lines := server.logLines(0, read.message)
+				if len(lines) != 1 {
+					t.Errorf("read %d lines of %q, want the one", len(lines), read.message)
+					continue
+				}
+				for name, value := range read.want {
+					if lines[0][name] != value {
+						t.Errorf("the line of %q names %s %q, want %q: %v", read.message, name, lines[0][name], value, lines[0])
+					}
+				}
+			}
+		})
+	}
 }
 
 func (s *e2eServer) waitForLine(t *testing.T, since int, message, what string, match func(map[string]string) bool) map[string]string {

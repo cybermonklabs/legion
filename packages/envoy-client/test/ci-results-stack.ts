@@ -16,6 +16,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { SQL, type Subprocess } from "bun";
 import { z } from "zod";
+import { dispatchJsonLogLine } from "../../../scripts/e2e/lib/dispatch-log-line";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
 import {
   checkoutBinaries,
@@ -73,7 +74,7 @@ export const PROBE_CHECK = "probe-passes";
 const OTHER_JOBS_CHECK = "second-probe-passes";
 
 const DPOP_KEY_LINE = "broker: the proxy's DPoP key";
-const ACCESS_LINE = 'msg="dispatch: request"';
+const ACCESS_LINE = "dispatch: request";
 
 const PROBE_SPEC = `---
 type: requirement
@@ -155,7 +156,7 @@ export interface LogMark {
 
 export interface LogLines {
   readonly brokers: readonly (readonly Record<string, unknown>[])[];
-  readonly access: readonly string[];
+  readonly access: readonly Record<string, unknown>[];
 }
 
 const IntrospectionSchema = z.object({
@@ -581,9 +582,12 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
           brokers: brokerLogs.map((log, i) =>
             records(linesAfter(log, mark.brokers[i] ?? 0).join("\n"))
           ),
-          access: linesAfter(dispatchLog, mark.dispatch).filter((line) =>
-            line.includes(ACCESS_LINE)
-          ),
+          access: linesAfter(dispatchLog, mark.dispatch).flatMap((line) => {
+            const read = dispatchJsonLogLine(line);
+            return read?.message === ACCESS_LINE
+              ? [{ ...read.fields, message: read.message, severity: read.severity }]
+              : [];
+          }),
         };
       },
       async endResultGrants(checkRunId: number): Promise<number> {

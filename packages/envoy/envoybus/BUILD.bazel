@@ -9,7 +9,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/envoybus",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/internal/bus"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/natscred",
+    ],
 )
 
 go_test(

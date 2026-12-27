@@ -1,16 +1,17 @@
 package main
 
-import "strings"
+import "github.com/sjawhar/envoy/internal/logtest"
 
 func inactiveStepsAfter(output, group string) int {
-	lines := strings.Split(output, "\n")
+	lines := logtest.ServerLines(output)
+	recorded := logLine("dispatch: merge bot: recorded the group it would build", "group", group)
 	for i, line := range lines {
-		if !strings.Contains(line, "recorded the group it would build") || !strings.Contains(line, "group="+group) {
+		if !recorded.holds(line) {
 			continue
 		}
 		steps := 0
 		for _, later := range lines[i+1:] {
-			if strings.Contains(later, "runtime inactive bot step completed") {
+			if later.Message == "runtime inactive bot step completed" {
 				steps++
 			}
 		}
