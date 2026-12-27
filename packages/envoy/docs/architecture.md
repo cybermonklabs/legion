@@ -1070,7 +1070,9 @@ A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing.
 `wait="boundary"` is the restore boundary's wait: after a restore, the rebuild reads its boundary only once every head value the bucket held when its read began has landed, beside its steps, so copies, gap markers and commits go on and only `rebuild_complete` waits.
 It counts from the wait's start, which the partition's open rebuild in its checkpoint keeps (`wait_since`), so a takeover, a restart or a later restore that replaces the rebuild before its boundary is read does not restart it; it reads 0 once the boundary is read.
 `wait="start"` is R6's wait before any copy at an owner's start after a restore of envoy_context_records or below ENVOY_NOTIFICATIONS' first sequence, and stays at 0 until that start reads it.
-A head value lands through the bucket's source into ENVOY_NOTIFICATIONS; where no landed head proves it, the owner puts a sync record to `h.sync` and waits for that record to land, putting it again after a refusal.
+A head value lands through the bucket's source into ENVOY_NOTIFICATIONS.
+The boundary's wait puts a sync record to `h.sync` wherever the bucket holds a head key and waits for that record to land, since a stream leader that lost its quorum can answer the read of the newest head from an older prefix; the start's wait puts one only where no landed head proves its values.
+Either puts the record again after a refusal.
 A wait of minutes is one of three faults, and the repair takes them in this order:
 
 1. ENVOY_NOTIFICATIONS is full, so the source can land nothing: give the stream room, as its byte limit or its age allows.

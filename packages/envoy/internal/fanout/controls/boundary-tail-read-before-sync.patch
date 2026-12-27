@@ -1,0 +1,31 @@
+Control boundary-tail-read-before-sync of the restore boundary: the boundary read takes
+ENVOY_NOTIFICATIONS' last sequence from before its landing check, so the boundary lies below the
+owner's own sync record although the read waited for that record to land. These tests read the
+boundary before the first rebuild step (AwaitRebuildBoundary), so the record exists and the check
+fails at the comparison of the stored boundary with it.
+It must fail the rows a_restart and a_takeover of TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers,
+TestARegistrationReplacedAboveTheBoundaryKeepsItsEndPhaseMarker and
+TestAKeptPairWhoseHeadRecordLandsAgainAboveTheBoundaryGetsTheEndPhaseMarker, each with "A's stored
+boundary ... lies below its own sync record ...: the boundary was read before that record landed":
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^(TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers|TestARegistrationReplacedAboveTheBoundaryKeepsItsEndPhaseMarker|TestAKeptPairWhoseHeadRecordLandsAgainAboveTheBoundaryGetsTheEndPhaseMarker)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -1013,6 +1013,8 @@
+ func (r *Rebuilding) awaitBoundary(ctx context.Context) {
+ 	o := r.w.owner
+ 	var landing *HeadLanding
++	// Control boundary-tail-read-before-sync: the boundary is the tail read before the landing check.
++	before, _ := o.h.status(ctx, bus.Stream, "")
+ 	for {
+ 		if o.Err() != nil || ctx.Err() != nil {
+ 			r.arm.BoundaryWait(0)
+@@ -1027,7 +1029,7 @@
+ 		}
+ 		if found {
+ 			r.arm.BoundaryWait(0)
+-			r.boundary <- through
++			r.boundary <- min(through, before.LastSequence)
+ 			return
+ 		}
+ 		if err := o.clock.Sleep(ctx, HeadLandingPoll); err != nil {

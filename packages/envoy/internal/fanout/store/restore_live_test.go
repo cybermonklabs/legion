@@ -1139,6 +1139,16 @@ func testAutomaticRebuildInPlaceClose(t *testing.T, refuseClose bool) {
 	const restored, recovery = "mailboxes-restored", "restore-mailboxes-close"
 	r.restore(t, native.MailboxStream, snap, restored, recovery)
 	r.holdRenewedWriter(t, o.conn, o.proxy, 1, holderA, term)
+	// The rebuild in place reads its boundary once its own sync record, stored after the restore,
+	// has landed, and the fixture stores nothing after that record.
+	rebuiltThrough := func() uint64 {
+		t.Helper()
+		synced := r.syncRecord(t, "O")
+		if synced <= later {
+			t.Fatalf("O's sync record lies at %d, at or below the later copy at %d; want it stored after the restore", synced, later)
+		}
+		return synced
+	}
 	refused := false
 	if refuseClose {
 		held := o.proxy.Withhold(stateSubject(listenerwire.CheckpointKey(1)), `"mailbox_stream_id":"`+restored+`"`)
@@ -1160,6 +1170,7 @@ func testAutomaticRebuildInPlaceClose(t *testing.T, refuseClose bool) {
 		if turnErr != nil || o.owner.Err() != nil || o.owner.Term() != term {
 			t.Fatalf("the refused closing checkpoint deposed its owner: Turn %v, owner %v, term %d; want no errors and term %d", turnErr, o.owner.Err(), o.owner.Term(), term)
 		}
+		boundary = rebuiltThrough()
 		if refused {
 			checkpoint, ok := r.checkpoint(t, 1)
 			if !ok || checkpoint.SourceSeq != first || checkpoint.OpenRebuild == nil {
@@ -1175,8 +1186,11 @@ func testAutomaticRebuildInPlaceClose(t *testing.T, refuseClose bool) {
 				break
 			}
 		}
-	} else if err := o.owner.Turn(ctx); err != nil {
-		t.Fatalf("the automatic rebuild's only Turn: %v", err)
+	} else {
+		if err := o.owner.Turn(ctx); err != nil {
+			t.Fatalf("the automatic rebuild's only Turn: %v", err)
+		}
+		boundary = rebuiltThrough()
 	}
 	checkpoint, ok := r.checkpoint(t, 1)
 	if !ok {

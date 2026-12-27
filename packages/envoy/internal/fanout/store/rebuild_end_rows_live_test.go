@@ -61,7 +61,13 @@ func TestARegistrationReplacedAboveTheBoundaryKeepsItsEndPhaseMarker(t *testing.
 	var logs logtest.Recorder
 	a := activateEndRows(t, r, holderA, 0, slog.New(&logs))
 	point.requireSelected(t, &logs, protocol.Position{StreamID: notifications, Seq: s1}, link.RestoredThrough)
-	testwait.Until(t, "A's open rebuild to name its boundary in the checkpoint", func() (*listenerwire.FanoutOpenRebuild, bool) {
+	// The boundary read beside the steps waits for A's own sync record to land, so the steps can
+	// reach the stream's tail first and end the rebuild in the step that takes the boundary. Read
+	// first, the boundary leaves steps to take after a commit.
+	if err := a.AwaitRebuildBoundary(ctx); err != nil {
+		t.Fatalf("A's boundary read: %v", err)
+	}
+	open := testwait.Until(t, "A's open rebuild to name its boundary in the checkpoint", func() (*listenerwire.FanoutOpenRebuild, bool) {
 		done, err := a.RebuildStep(ctx)
 		if err != nil && !errors.Is(err, store.ErrUndecided) {
 			t.Fatalf("a step of A's rebuild: %v", err)
@@ -75,6 +81,7 @@ func TestARegistrationReplacedAboveTheBoundaryKeepsItsEndPhaseMarker(t *testing.
 		checkpoint, ok := r.checkpoint(t, 1)
 		return checkpoint.OpenRebuild, ok && checkpoint.OpenRebuild != nil && checkpoint.OpenRebuild.Through != nil
 	})
+	r.requireBoundaryPastSync(t, "A", *open.Through)
 	retired := o.c.Retire()
 	again := o.c.Register(restoreTopic)
 	testwait.Until(t, "A's rebuild to pass its boundary", func() (bool, bool) {
@@ -280,7 +287,12 @@ func TestAKeptPairWhoseHeadRecordLandsAgainAboveTheBoundaryGetsTheEndPhaseMarker
 	var logs logtest.Recorder
 	a := activateEndRows(t, r, holderA, 0, slog.New(&logs))
 	point.requireSelected(t, &logs, protocol.Position{StreamID: notifications, Seq: first}, link.RestoredThrough)
-	testwait.Until(t, "A's open rebuild to commit its boundary", func() (*listenerwire.FanoutOpenRebuild, bool) {
+	// As in TestARegistrationReplacedAboveTheBoundaryKeepsItsEndPhaseMarker, the boundary is read
+	// before the steps, which can otherwise reach the tail while the read waits for A's sync record.
+	if err := a.AwaitRebuildBoundary(ctx); err != nil {
+		t.Fatal(err)
+	}
+	open := testwait.Until(t, "A's open rebuild to commit its boundary", func() (*listenerwire.FanoutOpenRebuild, bool) {
 		done, err := a.RebuildStep(ctx)
 		if err != nil && !errors.Is(err, store.ErrUndecided) {
 			t.Fatal(err)
@@ -294,6 +306,7 @@ func TestAKeptPairWhoseHeadRecordLandsAgainAboveTheBoundaryGetsTheEndPhaseMarker
 		checkpoint, ok := r.checkpoint(t, 1)
 		return checkpoint.OpenRebuild, ok && checkpoint.OpenRebuild != nil && checkpoint.OpenRebuild.Through != nil
 	})
+	r.requireBoundaryPastSync(t, "A", *open.Through)
 	relanded := o.c.Write(o.c.Head())
 	finishEndRebuild(t, a)
 	if a.Seen() >= relanded {

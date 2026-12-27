@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A fan-out owner no longer takes a "no message" answer to its read of envoy_context_records'
+  newest head key as no head unless the stream's leader lists no head key, and its restore boundary
+  passes only once its own sync record has landed wherever the bucket holds a head key. Before, a
+  leader that could not load the newest head or had lost its quorum could let a restore boundary
+  pass before a newer head landed, or let a start's read take an unreadable head as absent.
+time: 2026-12-27T07:45:00Z
+custom:
+  Issue: INFRA-8633

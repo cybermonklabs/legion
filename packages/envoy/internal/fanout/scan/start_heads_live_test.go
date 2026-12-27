@@ -90,7 +90,7 @@ func TestAStartBelowTheFirstSequenceCopiesNothingUntilItsHeadValuesLand(t *testi
 	third := w.heads.Context(sid, native.ProjectScopePerson, false, contextProjects(t, ctxN(3))...)
 	third.Register(gamma)
 	third.Unfollow(gamma)
-	w.pauseHeadsSource(t, 1, true)
+	w.heads.PauseSource(true)
 	revision := w.writeUnlanded(t, third, followOf(t, third.Head(), gamma))
 	fanouttest.AwaitAgeGap(t, w.ops)
 	v1 := w.topic(t, gamma)
@@ -122,7 +122,7 @@ func TestAStartBelowTheFirstSequenceCopiesNothingUntilItsHeadValuesLand(t *testi
 	}
 	w.requireCopies(t, "while C waits for the follow to land", sid, ctxN(3))
 
-	w.pauseHeadsSource(t, 1, false)
+	w.heads.PauseSource(false)
 	if follow := w.awaitSourced(t, sid, ctxN(3), revision); follow <= v1 {
 		t.Fatalf("context 3's follow landed at %d, at or below v1 at %d", follow, v1)
 	}
@@ -162,14 +162,14 @@ func TestABucketRestoreReadsEveryHeadKeyBeforeACopy(t *testing.T) {
 
 	w.recordBucketRestore(t, w.bucketLastSequence(t), 2)
 	w.heads.AttachNextEpochAfterBucket()
-	w.pauseHeadsSource(t, 2, true)
+	w.heads.PauseSource(true)
 	w.writeUnlanded(t, first, followOf(t, first.Head(), alpha))
 	d1 := w.directMail(t, sid)
 
 	w.startArm(t, 1, w.config("replica-b"))
 	w.awaitStartWait(t, partition, "replica B to store its start wait")
 	w.requireCopies(t, "while B waits for the head written after the restore", sid, ctxN(1), d0)
-	w.pauseHeadsSource(t, 2, false)
+	w.heads.PauseSource(false)
 	w.awaitCopies(t, "once the head written after the restore landed", sid, ctxN(1), d0, d1)
 }
 
@@ -199,7 +199,7 @@ func TestABucketRestoreUnderAWriterHoldStopsALiveOwnersCopiesUntilItsHeadsLand(t
 
 	w.recordBucketRestore(t, w.bucketLastSequence(t), 2)
 	w.heads.AttachNextEpochAfterBucket()
-	w.pauseHeadsSource(t, 2, true)
+	w.heads.PauseSource(true)
 	w.writeUnlanded(t, first, followOf(t, first.Head(), alpha))
 	reconnects := a.conn.Stats().Reconnects
 	a.proxy.Cut()
@@ -214,25 +214,12 @@ func TestABucketRestoreUnderAWriterHoldStopsALiveOwnersCopiesUntilItsHeadsLand(t
 	})
 	d1 := w.directMail(t, sid)
 	w.requireCopies(t, "while A waits for the head written after the restore", sid, ctxN(1), d0)
-	w.pauseHeadsSource(t, 2, false)
+	w.heads.PauseSource(false)
 	w.awaitCopies(t, "once the head written after the restore landed", sid, ctxN(1), d0, d1)
 	testwait.Until(t, "replica A's wait to end", func() (float64, bool) {
 		wait := startWait(t, aWait)
 		return wait, wait == 0
 	})
-}
-
-func (w *world) pauseHeadsSource(t *testing.T, epoch uint64, paused bool) {
-	t.Helper()
-	body := []byte(`{}`)
-	if paused {
-		body = []byte(`{"pause_until":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano) + `"}`)
-	}
-	msg, err := w.ops.Leader(store.ContextRecordsStream).Conn.RequestWithContext(testnats.Context(t),
-		"$JS.API.CONSUMER.PAUSE."+store.ContextRecordsStream+"."+store.ContextHeadsConsumer(epoch), body)
-	if err != nil || strings.Contains(string(msg.Data), `"error"`) {
-		t.Fatalf("pause the bucket's source of epoch %d (%t): %v, %+v", epoch, paused, err, msg)
-	}
 }
 
 func followOf(t *testing.T, head listenerwire.CatchupContextHead, topic string) listenerwire.CatchupContextHead {
