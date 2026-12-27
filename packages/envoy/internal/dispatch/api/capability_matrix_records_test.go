@@ -1173,7 +1173,7 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 	{tool: "dispatch_project", state: "no-default-assignee",
 		policy: map[string]any{"key": "MXRECD", "name": "A project that names no default assignee"},
 		want: matrixRecordsWant(wantAllowed(), matrixDeploymentGate, map[string]matrixWant{
-			"shared-agent": wantDenied("INVALID_PROJECT"), "service-token": wantDenied("INVALID_PROJECT"),
+			"shared-agent": wantRuleAtCall("INVALID_PROJECT"), "service-token": wantRuleAtCall("INVALID_PROJECT"),
 		}),
 		restricted: new(wantDenied("RESTRICTED_MEMBER"))},
 	{tool: "dispatch_project", state: "actor-of-another-session",

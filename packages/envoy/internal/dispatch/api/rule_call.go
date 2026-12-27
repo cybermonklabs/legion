@@ -88,13 +88,15 @@ func (step ruleStep) memberSent(member string) bool {
 	return sent
 }
 
-func (step ruleStep) leavesOutWhatRefuses(err error) bool {
+func (step ruleStep) leftOutRefusal(err error) *apiError {
 	var refusal *apiError
 	if !errors.As(err, &refusal) || refusal.input == "" || step.decoded == nil || step.decoded.body == nil || step.memberSent(refusal.input) {
-		return false
+		return nil
 	}
-	member, _, _ := strings.Cut(refusal.input, ".")
-	return declaresMember(membersDeclaredBy(reflect.TypeOf(step.decoded.body)), member)
+	if member, _, _ := strings.Cut(refusal.input, "."); !declaresMember(membersDeclaredBy(reflect.TypeOf(step.decoded.body)), member) {
+		return nil
+	}
+	return refusal
 }
 
 func stepActingPerson(caller ruleCaller, step ruleStep) (model.Actor, error) {

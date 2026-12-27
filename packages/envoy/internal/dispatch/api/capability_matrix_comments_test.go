@@ -432,6 +432,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_comment", state: "turn-outside-an-ask",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixCommentedIssue)}, policy: map[string]any{"turn": "agent"}, withheld: matrixWithheldBody,
 		want: matrixIssuesWant(wantRuleAtCall("TURN_REQUIRES_ASK"), nil)},
+	{tool: "dispatch_comment", state: "turn-on-a-reply-to-a-comment",
+		targets: map[string]string{"issue": matrixCommentsIssue(matrixCommentedIssue)}, policy: map[string]any{"reply_to": matrixPersonsComment, "turn": "agent"}, withheld: matrixWithheldBody,
+		want: matrixIssuesWant(wantDenied("TURN_REQUIRES_ASK"), nil)},
 	{tool: "dispatch_comment", state: "body-holding-an-ask-block",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixCommentedIssue)}, policy: map[string]any{"body": theDecisionBlock},
 		want: matrixIssuesWant(wantDenied("DECISION_BLOCK_IN_BODY"), nil)},
@@ -495,7 +498,7 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(wantDenied("INVALID_COMMENT"), nil)},
 	{tool: "dispatch_comment", state: "in-the-delegated-project-quoting-no-document",
 		targets: map[string]string{"issue": capabilityTitled}, policy: map[string]any{"quote": "A sentence no document of the issue holds."},
-		withheld: matrixWithheldBody, want: matrixIssuesWant(wantRuleAtCall("INVALID_ANCHOR"), nil)},
+		withheld: matrixWithheldBody, want: matrixIssuesWant(wantRuleAtCall("INVALID_ANCHOR"), nil), delegated: new(wantRuleAtCall("DELEGATION_ONLY_TOKEN"))},
 
 	{tool: "dispatch_suggest", state: "a-quote-of-the-issues-document",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixAnchorIssue)}, lookup: map[string]string{"artifact": matrixIssueDocumentID},

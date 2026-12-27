@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -12,11 +11,11 @@ import (
 
 type leftOutDrive struct {
 	route   string
+	class   string
 	values  stepPath
 	body    map[string]any
 	defers  []string
 	prose   []string
-	browser bool
 	refused string
 }
 
@@ -30,13 +29,11 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 		state, _ := drive.body["state"].(string)
 		covered[drive.route+" "+state] = append(append(covered[drive.route+" "+state], drive.defers...), drive.prose...)
 		class := session
-		if drive.browser {
-			class = rig.class(t, "browser")
+		if drive.class != "" {
+			class = rig.class(t, drive.class)
 		}
 		step := func(t *testing.T, leftOut string) plannedStep {
-			body := maps.Clone(drive.body)
-			delete(body, leftOut)
-			encoded, err := json.Marshal(body)
+			whole, err := json.Marshal(drive.body)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -44,7 +41,7 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 			for name, value := range drive.values {
 				path = strings.ReplaceAll(path, "{"+name+"}", value)
 			}
-			return plannedStep{route: route, path: path, values: drive.values, body: encoded}
+			return plannedStep{route: route, path: path, values: drive.values, body: withoutMembers(t, whole, strings.Fields(leftOut))}
 		}
 		t.Run(drive.route+"/"+state+"/whole", func(t *testing.T) {
 			whole := directStepAdvice(t, rig.check, class, step(t, "")).step
@@ -75,7 +72,7 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 		for _, member := range drive.prose {
 			t.Run(drive.route+"/"+state+"/"+member, func(t *testing.T) {
 				if advice := directStepAdvice(t, rig.check, class, step(t, member)).step; advice.Verdict == "denied" {
-					t.Errorf("the check without the prose %s answered %+v, want the verdict of a request that gives it", member, advice)
+					t.Errorf("the check without the prose %s answered %+v, want no denial for the prose it leaves out", member, advice)
 				}
 			})
 		}
@@ -157,7 +154,7 @@ func leftOutDrives(t *testing.T, rig capabilityRig) []leftOutDrive {
 			body: map[string]any{"state": "answered", "text": "This one.", "expected_edited_at": nil}},
 		{route: "PUT /api/v2/asks/{id}/state", values: ask, body: map[string]any{"state": "resolved", "reason": "Settled."}, prose: []string{"reason"}},
 		{route: "PUT /api/v2/asks/{id}/state", values: ask, body: map[string]any{"state": "retracted", "reason": "Settled."}, prose: []string{"reason"}},
-		{route: "PATCH /api/v2/comments/{id}", values: stepPath{"id": matrixPersonsComment}, browser: true,
+		{route: "PATCH /api/v2/comments/{id}", class: "browser", values: stepPath{"id": matrixPersonsComment},
 			body: map[string]any{"body": "Reworded."}, prose: []string{"body"}},
 		{route: "POST /api/v2/artifacts/{id}/plan-reviews", values: stepPath{"id": read(matrixDocument(matrixPlan)["artifact"])},
 			body: map[string]any{"version": 1}, defers: []string{"version"}},
@@ -165,6 +162,19 @@ func leftOutDrives(t *testing.T, rig capabilityRig) []leftOutDrive {
 			defers: []string{"project", "title"}},
 		{route: "PATCH /api/v2/issues/{key}", values: issue, body: map[string]any{"status": "in_progress", "include_children": true},
 			defers: []string{"status"}},
+		{route: "PATCH /api/v2/issues/{key}", values: issue, defers: []string{"advances_revision"}, refused: "ADVANCES_INPUT",
+			body: map[string]any{"advances": []any{capabilityMissingID, capabilityPrivateComment}, "advances_revision": 0}},
+		{route: "POST /api/v2/issues", defers: []string{"components.reason"},
+			body: map[string]any{"project": brokerTestProject, "title": "Left out", "force": true,
+				"components": map[string]any{"mode": "none", "reason": "A chore."}}},
+		{route: "PATCH /api/v2/issues/{key}", values: issue, defers: []string{"components.ids"}, refused: "COMPONENTS_INPUT",
+			body: map[string]any{"components": map[string]any{"mode": "explicit", "ids": []any{"left-out-no-such-component"}}}},
+		{route: "POST /api/v2/issues/{key}/comments", class: "delegated", values: issue, defers: []string{"anchor.artifact"}, refused: "DELEGATION_ONLY_TOKEN",
+			body: map[string]any{"body": "A comment.", "anchor": map[string]any{"artifact": "left-out-no-such-document", "quote": "A passage."}}},
+		{route: "POST /api/v2/artifacts/{id}/edits", values: stepPath{"id": read(matrixDocument(matrixEdited)["artifact"])},
+			defers: []string{"ops.*.with", "precondition.document"},
+			body: map[string]any{"ops": []any{map[string]any{"op": "replace", "find": "alpha", "with": "beta"}},
+				"precondition": map[string]any{"document": matrixStaleToken}}},
 		{route: "POST /api/v2/issues/{key}/messages", values: issue, body: map[string]any{"body": "A message."}, prose: []string{"body"}},
 		{route: "POST /api/v2/agents/{session_id}/messages", values: stepPath{"session_id": matrixRecipient},
 			body: map[string]any{"body": "A message.", "delivery": "btw"}, defers: []string{"delivery"}, prose: []string{"body"}},
@@ -172,7 +182,7 @@ func leftOutDrives(t *testing.T, rig capabilityRig) []leftOutDrive {
 			body: map[string]any{"attempt": 1, "body": "A reply."}, defers: []string{"attempt"}},
 		{route: "PATCH /api/v2/messages/{id}", values: stepPath{"id": matrixMessageID(matrixSessionMessage)},
 			body: map[string]any{"body": "Reworded."}, prose: []string{"body"}},
-		{route: "PUT /api/v2/results/{id}/state", values: stepPath{"id": read(matrixRetractedResult)}, browser: true,
+		{route: "PUT /api/v2/results/{id}/state", class: "browser", values: stepPath{"id": read(matrixRetractedResult)},
 			body: map[string]any{"state": "retracted", "reason": matrixRetractedReason}, prose: []string{"reason"}},
 		{route: "POST /api/v2/issues/{key}/results", values: recorded, defers: []string{"check", "commit", "verdict"},
 			body: map[string]any{"check": matrixUnlinkedCheck, "commit": headCommit, "verdict": "fail"}},
@@ -184,11 +194,16 @@ func leftOutDrives(t *testing.T, rig capabilityRig) []leftOutDrive {
 		{route: "POST /api/v2/deploys", body: map[string]any{"repo": "acme/matrix-deploys", "program": "worker", "commit": headCommit},
 			defers: []string{"repo", "program", "commit"}},
 		{route: "POST /api/v2/projects", body: map[string]any{"key": "LEFTOUT", "name": "Left out"}, defers: []string{"key"}, prose: []string{"name"}},
+		{route: "POST /api/v2/projects", class: "shared-agent", defers: []string{"default_assignee"},
+			body: map[string]any{"key": "LEFTOWNER", "name": "Left out", "default_assignee": matrixRecordsAssignee,
+				"actor": map[string]any{"kind": "session", "id": capabilityActingSession}}},
 		{route: "POST /api/v2/issues/{key}/handoffs", values: issue, body: map[string]any{"phase": "implement", "body": `{"note":"done"}`},
 			defers: []string{"phase"}, prose: []string{"body"}},
 		{route: "POST /api/v2/issues/{key}/lenses", values: stepPath{"key": matrixRecord(matrixLenses)},
 			body: map[string]any{"on": matrixLensSpec, "kind": "trade-off"}, defers: []string{"on", "kind"}},
 		{route: "POST /api/v2/issues/{key}/artifacts", values: issue, body: upload, defers: []string{"name"}},
+		{route: "POST /api/v2/issues/{key}/artifacts", values: issue, defers: []string{"precondition.document"}, refused: "PRECONDITION_FAILED",
+			body: map[string]any{"name": "left-out.md", "content": "", "precondition": map[string]any{"document": matrixStaleToken}}},
 		{route: "POST /api/v2/projects/{key}/artifacts", values: stepPath{"key": brokerTestProject}, body: upload, defers: []string{"name"}},
 		{route: "POST /api/v2/agents/{session_id}/artifacts", values: stepPath{"session_id": brokerTestSession}, body: upload,
 			defers: []string{"name"}, refused: "ARTIFACT_INPUT"},

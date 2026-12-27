@@ -168,6 +168,9 @@ func TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 					if len(pathKinds) == 0 && len(drive.bodyTargets) == 0 {
 						t.Fatalf("%s declares neither path targets nor body targets", routeName)
 					}
+					if len(pathKinds) > 1 {
+						t.Fatalf("%s names %d objects in its path, and the test drives the first alone", routeName, len(pathKinds))
+					}
 					if route.Scope == scopeProjectInBody && !slices.ContainsFunc(drive.bodyTargets, func(target judgedBodyTarget) bool {
 						return target.argument == "project"
 					}) {
@@ -434,6 +437,7 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 	asList := func(value string) any { return []any{value} }
 	issuePair := targets.byPath[projectPathIssue]
 	projectPair := targets.byPath[projectPathProject]
+	documentPair := targets.byPath[projectPathArtifact]
 	commentPair := targets.byPath[projectPathComment]
 	askPair := targets.byPath[projectPathAsk]
 	messagePair := targets.byPath[projectPathMessage]
@@ -443,6 +447,16 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 			tool:     "dispatch_ask",
 			pathArgs: map[string]any{"question": "Which direction?"},
 			refused:  map[string]any{"question": longQuestion},
+			bodyTargets: []judgedBodyTarget{
+				{
+					name:     "anchored-document",
+					argument: "anchor",
+					pair:     documentPair,
+					valueOf:  func(value string) any { return map[string]any{"artifact": value, "quote": "A passage"} },
+					base:     map[string]any{"issue": capabilityTitled, "question": "Does this passage hold?"},
+					refused:  map[string]any{"question": longQuestion},
+				},
+			},
 		},
 		"POST /api/v2/artifacts/{id}/asks": {
 			tool:     "dispatch_ask",
@@ -488,6 +502,14 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 					base:     map[string]any{"issue": capabilityTitled, "body": "An ask reply."},
 					refused:  map[string]any{"body": theDecisionBlock},
 				},
+				{
+					name:     "quoted-document",
+					argument: "artifact",
+					pair:     documentPair,
+					valueOf:  asString,
+					base:     map[string]any{"issue": capabilityTitled, "body": "A comment on a passage.", "quote": "A passage"},
+					refused:  map[string]any{"body": theDecisionBlock},
+				},
 			},
 		},
 		"POST /api/v2/artifacts/{id}/comments": {
@@ -521,7 +543,7 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 		"POST /api/v2/artifacts/{id}/edits": {
 			tool:     "dispatch_doc_edit",
 			pathArgs: map[string]any{"ops": matrixEditOps},
-			refused:  map[string]any{"ops": []any{map[string]any{"op": "replace", "find": "alpha"}}},
+			refused:  map[string]any{"ops": []any{map[string]any{"op": "replace", "find": "alpha", "with": "beta", "markdown": "beta"}}},
 		},
 		"POST /api/v2/artifacts/{id}/approval-requests": {
 			tool:     "dispatch_request_approval",

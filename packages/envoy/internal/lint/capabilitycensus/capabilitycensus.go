@@ -23,10 +23,11 @@
 // that returns the error of a pgx read of one row, or hands it a writer itself, makes a 404 of the
 // code the writers answer pgx.ErrNoRows with, which the judge reaches by calling the same read,
 // or a site stop of Stops pins by function with its reason (a path target, or a body-named row
-// readStepTargets judges). A value use of pgx.ErrNoRows, or of a package-level error of the module
-// that holds it, is a 404 of its function in the same way, but where Stops names the function a
-// read's own not-found (Census.NotFoundReads). An access predicate's not-found counts as a rule
-// except where it is the read of a target readStepTargets judges, a site stop with that reason too.
+// readStepTargets judges or the route's judge reads). A value use of pgx.ErrNoRows, or of a
+// package-level error of the module that holds it, is a 404 of its function in the same way, but
+// where Stops names the function a read's own not-found (Census.NotFoundReads). An access
+// predicate's not-found counts as a rule except where it is the read of a target readStepTargets
+// judges or the route's judge reads, a site stop with that reason too.
 //
 // A refusal of an error is read by the writers' mappings (readMappings), so the census reads each
 // mapping or reports it: a writer's branch whose test it cannot read, a 4xx mapping of an error

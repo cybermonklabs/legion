@@ -121,6 +121,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Each rule that a write the capability route can plan a step for (a binding of the going catalogue, or a non-GET `/api/v2` route with a command binding) runs on its caller, its inputs or its stored rows is one predicate that the write and `POST /api/v2/me/capability-checks` both call, or, where only the write itself or an outside service decides it, a rule the route names at call time, with each rule the write meets after it.
   A refusal that only a lock not taken in time or another writer's concurrent change decides, or that only stored state no write of this server produces can cause, is neither.
   The layers a request meets and the judges the route runs for them come from one ordered table, so the route decides a step's rules in the order its write meets them.
+  A refusal that rests on a body member names it (`inputErrorf`), so the route answers at-call where the request leaves that member out.
   The route judges in one read-only transaction and writes nothing, and `//packages/envoy:code_rules_vet` holds every such write to all of this.
 
 - A caller-introspection declaration admits limited credentials, including deploys-only tokens, through the route and signed-in-person gates without granting another write.

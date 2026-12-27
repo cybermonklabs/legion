@@ -16,13 +16,9 @@ atcall api.blankUploadRefusal	api.blankUploadRefusal 400 ARTIFACT_ROLE_NAME	1
 atcall api.claimBlockedBy	api.claimBlockedBy 409 ISSUE_CLAIMED	2
 atcall api.closeChecksRefusal	api.closeChecksRefusal 409 ISSUE_CHECKS_NOT_PASSING	1
 atcall api.delegatedReplierRefusal	api.delegatedReplierRefusal 403 DELEGATION_ONLY_TOKEN	1
-atcall api.findWrittenNode	api.blockIndexOwed 409 BLOCK_INDEX_OWED	1
-atcall api.findWrittenNode	api.findWrittenNode 409 NODE_GONE	1
-atcall api.heldProjectKeyRefusal	api.heldProjectKeyRefusal 409 PROJECT_EXISTS	2
 atcall api.issueSequenceRefusal	api.issueSequenceRefusal 409 ISSUE_CHANGED	2
 atcall api.issueWriteFence.refuseForeignEvents	api.issueWriteFence.refuseForeignEvents 409 ISSUE_CHANGED	1
 atcall api.issuesOpenForResult	api.issuesOpenForResult 404 NOT_FOUND	2
-atcall api.lensKindNamed	api.lensKindNamed 400 INVALID_POINTER	1
 atcall api.nearCopyRefusal	api.nearCopyRefusal 409 POSSIBLE_DUPLICATE	1
 atcall api.parentStatusConflictOf	api.parentStatusConflictOf 409 PARENT_STATUS_CONFLICT	1
 atcall api.refuseBoardRank	api.refuseBoardRank 400 RANK_INPUT	3
@@ -1285,7 +1281,6 @@ notfound api.SpecForm.approvedSpecTexts	refs.IssueDescendants 404 NOT_FOUND	1
 notfound api.artifactMetadata	docs.ScanArtifact 404 NOT_FOUND	1
 notfound api.commentAnchorDocument	api.commentAnchorDocument 404 NOT_FOUND	1
 notfound api.commentBodyPrecondition	api.readItemBlockRows 404 NOT_FOUND	1
-notfound api.findWrittenNode	refs.OwedBlockNode 404 NOT_FOUND	1
 notfound api.insertCheckResult	api.insertCheckResult 404 NOT_FOUND	1
 notfound api.lockIssueOwner	api.lockIssueOwner 404 NOT_FOUND	1
 notfound api.outageEndWrite.prepare	api.outageEndWrite.prepare 404 NOT_FOUND	1

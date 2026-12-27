@@ -211,7 +211,7 @@ func projectDefaultAssigneeCandidate(actor model.Actor, named string) (string, e
 	if person, acts := actorPerson(actor); acts && person != "" {
 		return person, nil
 	}
-	return "", errorf(apicode.InvalidProject,
+	return "", inputErrorf("default_assignee", apicode.InvalidProject,
 		"default_assignee is required: this credential acts for no person, so the call must name "+
 			"the person a project's unowned work lands on")
 }

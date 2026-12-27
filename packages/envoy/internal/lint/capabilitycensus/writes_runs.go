@@ -176,6 +176,10 @@ var methodsRun = map[string]runEntry{
 	"golang.org/x/sync/singleflight.Group.DoChan":             {reason: singleflightReason},
 	"github.com/reearth/ygo/awareness.Awareness.EncodeUpdate": {runs: jsonEncoding, reason: "it encodes each client's state, a map[string]any, with json.Marshal (awareness.go)"},
 	"github.com/reearth/ygo/awareness.Awareness.GetStates":    {reason: "it copies the map of the clients' states, calling no method of a value in it (awareness.go)"},
+	"github.com/reearth/ygo/crdt.YXmlFragment.Children": {reason: "it lists the child nodes its items hold, values of package crdt it finds through type assertions, " +
+		"calling no method of the module's (Children, nextXMLChild, yxml.go)"},
+	"github.com/reearth/ygo/crdt.YXmlElement.GetAttributeValues": {reason: "it copies the attributes' plain values into a map, calling no method of a value in it " +
+		"(GetAttributeValues, yxml.go; lastPlainVal, content.go)"},
 	"authelia.com/provider/oauth2/handler/rfc9449.DefaultStrategy.ValidateResourceAccess": {
 		reason: "it hands the context only to its configuration's and its storage's methods, which its entry of Census.ThirdParty follows (resource.go, strategy.go)"},
 	goldmarkModule + "/ast.Node.InsertAfter":      {runs: goldmarkLinks, reason: goldmarkLinksReason},

@@ -583,10 +583,7 @@ func messageBody(body string, blank apicode.Code) (string, error) {
 func validateMessageRouting(input *createMessageInput) (string, error) {
 	target, delivery, err := validateMessageDelivery(input.Target, input.Delivery)
 	if err != nil {
-		if input.Target != nil && strings.TrimSpace(*input.Target) != "" && (input.Delivery == nil || !validDelivery(*input.Delivery)) {
-			return "", inputErrorf("delivery", apicode.MessageInput, "%s", err)
-		}
-		return "", errorf(apicode.MessageInput, "%s", err)
+		return "", err
 	}
 	input.Target = target
 	if input.InReplyToBlock != nil && input.InReplyTo == nil {
@@ -629,14 +626,14 @@ func validateMessageDelivery(target *string, delivery *string) (*string, string,
 		return nil, "", nil
 	}
 	if target == nil || strings.TrimSpace(*target) == "" {
-		return nil, "", errors.New("delivery requires target")
+		return nil, "", errorf(apicode.MessageInput, "delivery requires target")
 	}
 	if delivery == nil || !validDelivery(*delivery) {
-		return nil, "", errors.New("delivery must be one of btw, aside, steer")
+		return nil, "", inputErrorf("delivery", apicode.MessageInput, "delivery must be one of btw, aside, steer")
 	}
 	parsed, err := model.ParseRoute(*target)
 	if err != nil || (parsed.Kind != "role" && parsed.Kind != "session") {
-		return nil, "", errors.New("target must be role:<name> or session:<id>")
+		return nil, "", errorf(apicode.MessageInput, "target must be role:<name> or session:<id>")
 	}
 	canonical := parsed.Kind + ":" + parsed.ID
 	return &canonical, *delivery, nil

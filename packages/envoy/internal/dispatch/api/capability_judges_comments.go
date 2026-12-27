@@ -69,7 +69,7 @@ func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller,
 	if err != nil {
 		return nil, err
 	}
-	if err := commentTurnRefusal(input.Turn, thread.AskID != nil); err != nil {
+	if err := commentTurnRefusal(input, thread.AskID != nil); err != nil {
 		return nil, err
 	}
 	if input.Anchor != nil {

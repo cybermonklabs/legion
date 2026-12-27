@@ -53,7 +53,7 @@ func refuseAdvancesRevision(held []string, revision int64, carried *int64, ids [
 		}
 	}
 	if acts > 1 {
-		return errorf(apicode.AdvancesRevision,
+		return inputErrorf("advances_revision", apicode.AdvancesRevision,
 			"this write changes %d of the issue's advances relations and carries no revision: a write with no revision asserts or retracts one relation at a time, and a whole-set write carries the revision the read it is answering returned, which is %d here",
 			acts, revision)
 	}

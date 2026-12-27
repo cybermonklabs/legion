@@ -32,7 +32,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"at-call if a step is at-call or a gap exists, else allowed. A body that names no command, a value the " +
 			"tool spec refuses, a call naming more or fewer than one of a set of arguments it takes one of, a name in " +
 			"both targets and policy, and an actor in targets are 400 INVALID_BODY, with no verdict. The body of a " +
-			"comment, a message, an edit or a handoff, an ask's question, the reason of an ask's resolution or of a " +
+			"comment, a message, an edit or a handoff, a new ask's question, the reason of an ask's resolution or of a " +
 			"retraction, a project's name, an issue's spec, and an upload's content may be left out: the verdict then " +
 			"assumes the call gives valid prose or file bytes. " +
 			"Every credential class gets an answer; the answer is advice and authorizes no call. The route writes " +

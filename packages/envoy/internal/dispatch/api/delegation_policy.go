@@ -378,19 +378,21 @@ func (s *server) delegatedCommentRefusal(ctx context.Context, q queryer, covers 
 	} else {
 		owner.ArtifactID = new(path.PathValue("id"))
 	}
+	outside := delegationRefusal("the anchor does not resolve within this write's project")
+	outside.input = "anchor.artifact"
 	artifact, err := s.readAnchorArtifact(ctx, q, owner, strings.TrimSpace(input.Anchor.Artifact))
 	if unaddressed(err) {
-		return delegationRefusal("the anchor does not resolve within this write's project")
+		return outside
 	}
 	var refusal *apiError
 	if errors.As(err, &refusal) && refusal.code == apicode.InvalidAnchor {
-		return delegationRefusal("the anchor does not resolve within this write's project")
+		return outside
 	}
 	if err != nil {
 		return err
 	}
 	if artifact.Project == "" || artifact.Project != covers {
-		return delegationRefusal("the anchor does not resolve within this write's project")
+		return outside
 	}
 	return nil
 }

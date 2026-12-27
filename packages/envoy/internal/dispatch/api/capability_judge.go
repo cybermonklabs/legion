@@ -151,11 +151,11 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 		if refusal.status >= http.StatusInternalServerError {
 			return capabilityStepAnswer{}, err
 		}
-		if step.leavesOutWhatRefuses(err) {
+		if leftOut := step.leftOutRefusal(err); leftOut != nil {
 			if unread {
 				return unreadableTargetStep(), nil
 			}
-			return capabilityStepAnswer{Verdict: verdictAtCall, Reason: reasonRuleAtCall, Code: refusal.code, Message: refusal.message}, nil
+			return atCallStep(&ruleAtCall{code: leftOut.code, detail: leftOut.message}), nil
 		}
 		return deniedStep(refusal), nil
 	}

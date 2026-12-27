@@ -199,14 +199,18 @@ func commentClosedWrite(input commentInput) closedWrite {
 	return takenWhenClosed
 }
 
-func commentTurnRefusal(turn *string, askThread bool) error {
-	if turn == nil {
+func commentTurnRefusal(input commentInput, askThread bool) error {
+	if input.Turn == nil {
 		return nil
 	}
 	if !askThread {
-		return inputErrorf("ask_id", apicode.TurnRequiresAsk, "turn is only valid on a reply to an ask")
+		refusal := errorf(apicode.TurnRequiresAsk, "turn is only valid on a reply to an ask")
+		if input.ReplyTo == nil && input.Anchor == nil && input.Suggestion == nil {
+			refusal.input = "ask_id"
+		}
+		return refusal
 	}
-	if *turn != "human" && *turn != "agent" {
+	if *input.Turn != "human" && *input.Turn != "agent" {
 		return errorf(apicode.InvalidComment, "turn must be human or agent")
 	}
 	return nil
@@ -658,7 +662,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 	}
-	if err := commentTurnRefusal(input.Turn, threadTarget.AskID != nil); err != nil {
+	if err := commentTurnRefusal(input, threadTarget.AskID != nil); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

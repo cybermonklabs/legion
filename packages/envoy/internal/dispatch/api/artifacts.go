@@ -415,6 +415,9 @@ func uploadKind(input artifactUploadInput, target artifactTarget) (kind, storedT
 	}
 	if input.precondition != nil {
 		if refusal := docs.ValidateUploadPrecondition(*input.precondition); refusal != nil {
+			if input.precondition.Blocks == nil {
+				return "", "", inputErrorf("precondition.document", apicode.InvalidPrecondition, "%s", refusal)
+			}
 			return "", "", refusal
 		}
 	}
@@ -1826,9 +1829,13 @@ func replaceFieldsRefusal(ops []model.EditOp, body []byte) error {
 			slices.Sort(foreign)
 			problems = append(problems, fmt.Sprintf("carries %s, which replace does not take", strings.Join(foreign, " and ")))
 		}
-		return errorf(apicode.ReplaceFields,
+		refusal := errorf(apicode.ReplaceFields,
 			`operation %d: replace %s; a replace takes find, with and occurrence alone: write the new text in with, or with "" to delete the match on purpose`,
 			index, strings.Join(problems, ", and "))
+		if !withNamed && len(foreign) == 0 {
+			refusal.input = "ops.with"
+		}
+		return refusal
 	}
 	return nil
 }
@@ -2039,10 +2046,14 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 }
 
 func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {
-	if precondition != nil && precondition.Document == "" && len(precondition.Blocks) == 0 {
-		return &docs.ErrInvalidPrecondition{Reason: "provide exactly one of document or blocks"}
+	if precondition == nil || precondition.Document != "" || len(precondition.Blocks) != 0 {
+		return nil
 	}
-	return nil
+	refusal := &docs.ErrInvalidPrecondition{Reason: "provide exactly one of document or blocks"}
+	if precondition.Blocks == nil {
+		return inputErrorf("precondition.document", apicode.InvalidPrecondition, "%s", refusal)
+	}
+	return refusal
 }
 
 func artifactIssueKey(artifact model.Artifact) string {

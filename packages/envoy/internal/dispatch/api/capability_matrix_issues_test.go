@@ -843,7 +843,7 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 			status: http.StatusBadRequest, callCode: "INVALID_JSON"}, nil)},
 	{tool: "dispatch_issue_update", state: "advances-two-without-a-revision",
 		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"advances": []any{capabilityMissingID, capabilityPrivateComment}},
-		want: matrixIssuesWant(wantDenied("ADVANCES_REVISION"), nil)},
+		want: matrixIssuesWant(wantRuleAtCall("ADVANCES_REVISION"), nil)},
 	{tool: "dispatch_issue_update", state: "advances-a-missing-priority",
 		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"advances": []any{capabilityMissingID}},
 		want: matrixIssuesWant(wantDenied("ADVANCES_INPUT"), nil)},
