@@ -299,18 +299,17 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 			tieErr = err
 		}
 	}
-	settled := false
+	insufficient := false
 	if a.Status == http.StatusOK && !a.TooLarge {
 		matches, newest, newestID := receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body)
 		if !matches {
-			return errors.Join(fmt.Errorf("unreadable: GitHub answer does not contain the receipted object"), tieErr,
-				s.releaseReceiptClaim(ctx, d, claimedTo, true))
+			return errors.Join(fmt.Errorf("unreadable: GitHub answer does not contain the receipted object"), tieErr)
 		}
-		settled = o.Kind != contracts.GithubStatusKind || answerSettlesStatus(d.statusCreated, d.statusID, newest, newestID)
+		insufficient = o.Kind == contracts.GithubStatusKind && !answerSettlesStatus(d.statusCreated, d.statusID, newest, newestID)
 	}
 	_, err = s.Publisher.PublishRead(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
 	err = errors.Join(err, tieErr)
-	if !settled {
+	if insufficient {
 		err = errors.Join(err, s.releaseReceiptClaim(ctx, d, claimedTo, true))
 	}
 	if a.Status != http.StatusOK || a.TooLarge {

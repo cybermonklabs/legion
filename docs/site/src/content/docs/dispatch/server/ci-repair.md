@@ -75,7 +75,7 @@ The durable cursor resumes unfinished work; it stays open for late receipts duri
 The repository's App authorizes the read.
 Check runs, suites and workflow jobs are read by object ID; workflow runs by ID and attempt; commit statuses by repository, commit and context, and by the commit's REST status list where the context's status has the receipt's second.
 Duplicate receipts do not repeat a read that may have reached GitHub.
-Denied, rate-limited or unusable answers leave the receipt unread, and are read again in a later pass, three reads in all for a status version.
+Denied, rate-limited or unusable answers leave the receipt unread and are not read again. A status answer that does not settle its receipt is read again in a later pass, three reads in all for a status version.
 Only a matching answer applied by the CI intake covers it.
 
 ## Logs and metrics
