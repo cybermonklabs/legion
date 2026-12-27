@@ -103,8 +103,11 @@ func (o *ownership) checkEffects(state *schemaState, effect catalogstore.Migrati
 
 func refusedShape(node *pg.Node) error {
 	return sqltree.Walk(node.ProtoReflect(), func(message protoreflect.Message) error {
-		if _, rule := message.Interface().(*pg.RuleStmt); rule {
+		switch message.Interface().(type) {
+		case *pg.RuleStmt:
 			return errors.New("create rule is not allowed")
+		case *pg.AlterDefaultPrivilegesStmt, *pg.DropOwnedStmt, *pg.ReassignOwnedStmt:
+			return errors.New("the statement acts on every object of the login that runs it, and a server runs the migrations of all owners with one login: name each object")
 		}
 		return sqltree.CheckDropBehavior(message)
 	})
@@ -187,6 +190,25 @@ func (o *ownership) fullRights(ctx context.Context, db queryer, state *schemaSta
 	return true, nil
 }
 
+type installedTrigger struct{ table, function, version string }
+
+func readTriggers(ctx context.Context, db queryer) (map[string]installedTrigger, error) {
+	rows, err := db.Query(ctx, `select format('trigger %I on table %I', t.tgname, c.relname), c.relname, p.proname, t.xmin::text
+		from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_proc p on p.oid = t.tgfoid
+		where c.relnamespace = 'public'::regnamespace and not t.tgisinternal`)
+	if err != nil {
+		return nil, err
+	}
+	triggers := map[string]installedTrigger{}
+	var key string
+	var trigger installedTrigger
+	_, err = pgx.ForEachRow(rows, []any{&key, &trigger.table, &trigger.function, &trigger.version}, func() error {
+		triggers[key] = trigger
+		return nil
+	})
+	return triggers, err
+}
+
 var refusedObject = regexp.MustCompile(`(?:for|of) (table|view|materialized view|sequence|function|type|domain|index|relation) "?([\w.]+)"?`)
 
 func (o *ownership) withOwner(state *schemaState, err error) error {
@@ -247,7 +269,25 @@ func (s *scratchServer) runAs(ctx context.Context, o *ownership, m pgmigrate.Mig
 	for _, expression := range installed {
 		expressions[expression.Key] = expression.Definition
 	}
+	triggers, err := readTriggers(ctx, s.super)
+	if err != nil {
+		return err
+	}
 	checkAfter := func(db queryer) error {
+		var path string
+		if err := db.QueryRow(ctx, `select pg_catalog.set_config(name, reset_val, false) from pg_catalog.pg_settings where name = 'search_path'`).Scan(&path); err != nil {
+			return fmt.Errorf("reset the search path, under which the catalog prints names: %w", err)
+		}
+		after, err := readTriggers(ctx, db)
+		if err != nil {
+			return err
+		}
+		for key, trigger := range triggers {
+			table, function := o.objectOwner(state.byName["table/"+trigger.table]), o.objectOwner(state.byName["function/"+trigger.function])
+			if table != owner && function != owner && after[key].version != trigger.version {
+				return fmt.Errorf("%s belongs to owner %s, whose function %s it calls", key, function, trigger.function)
+			}
+		}
 		state, err := s.readState(ctx, db)
 		if err != nil {
 			return err

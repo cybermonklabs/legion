@@ -203,6 +203,7 @@ Files the base already holds at or above the version cutoff also need an owner.
 `//packages/envoy:edited_migrations` runs added files with owner lines as their owners' login roles against a private PostgreSQL 18 schema.
 An owner may read and reference another owner's table and install its own trigger on it, but may not change another owner's objects.
 The check also reads deferred SQL in function bodies and expressions, refuses `CREATE RULE` and every `CASCADE` drop, and checks each new object's recorded owner.
+It refuses `ALTER DEFAULT PRIVILEGES`, `DROP OWNED` and `REASSIGN OWNED` too: they act on every object of the login that runs them, and a server runs every owner's migrations with one login.
 The command loads the base through `pgmigrate.PlanRun` and `ExecBaseline`, then assigns objects using `tables/records` and `tables/owners`.
 Catalog expression dependencies and deferred-body reads check paths an empty database does not execute.
 With no added file, the command starts no database.
