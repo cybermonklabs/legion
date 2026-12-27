@@ -239,10 +239,11 @@ func askingAgain(ctx context.Context) context.Context {
 // met, is published within the minute after they end or given up (publishAnswer). Every reader its
 // reads opened, one for each attempt an identity change started again, is deleted once they end,
 // before the answer, since a delete is no read. The request is acknowledged once its answer is
-// published or given up (bus.Done), and handed back to the durable at once when a stop ends the run
-// before its answer is published (handBack), so another replica runs it. A delivery that holds no
-// queued request is dropped for good (bus.Poison). A replica that serves nothing, or whose hub check
-// refuses (mayWork), runs nothing and hands the delivery back at once, so a serving replica runs it.
+// published or given up (bus.Done), and handed back to the durable at once when a stop, or a refusal
+// of the check made before each send of it (holdStores), keeps its answer from being published
+// (handBack), so another replica runs it. A delivery that holds no queued request is dropped for
+// good (bus.Poison). A replica that serves nothing, or whose hub check refuses (mayWork), runs
+// nothing and hands the delivery back at once, so a serving replica runs it.
 func (s *Service) run(ctx context.Context, delivery bus.Delivery) bus.Outcome {
 	// The run ends as Stop begins, as every request's context does, not only at the stop of the
 	// consumption, which Stop makes once its endpoints are stopped.
@@ -289,7 +290,7 @@ func (s *Service) run(ctx context.Context, delivery bus.Delivery) bus.Outcome {
 		}
 		cancel()
 		if ctx.Err() != nil {
-			return s.handBack(queued)
+			return s.handBack(queued, ctx.Err())
 		}
 		if err != nil {
 			refusal = s.readRefusal(err, msg.Subject, id)
@@ -306,12 +307,11 @@ func (s *Service) run(ctx context.Context, delivery bus.Delivery) bus.Outcome {
 		s.logger.Error("catch-up could not encode a request's answer", "request_id", id, "error", err)
 		return bus.Done()
 	}
-	published := s.publishAnswer(ctx, queued, body, readsEnded)
-	if !published && ctx.Err() != nil {
-		return s.handBack(queued)
-	}
-	if published {
+	switch err = s.publishAnswer(ctx, queued, body, readsEnded); {
+	case err == nil:
 		s.hooks.answerPublished(ctx, queued)
+	case !errors.Is(err, errAnswerGivenUp):
+		return s.handBack(queued, err)
 	}
 	return bus.Done()
 }
@@ -336,14 +336,12 @@ func queuedID(queued listenerwire.CatchupQueuedRequest) string {
 	return queued.Request.RequestID
 }
 
-// handBack is the outcome of a request a stop ended before its answer was published: handed back
-// to the durable at once, unanswered (bus.Retry(0)), so another replica runs it. The consumption
-// logs a hand-back that fails to send, and the durable then delivers the request again at its
-// AckWait.
-func (s *Service) handBack(queued listenerwire.CatchupQueuedRequest) bus.Outcome {
-	s.logger.Info("catch-up hands a request back at its stop", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued))
+func (s *Service) handBack(queued listenerwire.CatchupQueuedRequest, reason error) bus.Outcome {
+	s.logger.Info("catch-up hands a request back unanswered", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "error", reason)
 	return bus.Retry(0)
 }
+
+var errAnswerGivenUp = errors.New("the minute for a request's answer ended")
 
 // publishAnswer publishes answer on the stored reply subject of queued within answerMinute, or a
 // test's own minute (SetAnswerMinute), of readsEnded, after flushing the sending connections that
@@ -351,10 +349,10 @@ func (s *Service) handBack(queued listenerwire.CatchupQueuedRequest) bus.Outcome
 // before the answer is sent, not that a frame reaches the session's server first; it runs to its
 // end within the minute once begun, whatever ctx does (flushContext). A failed send is tried again
 // until the minute ends; once a send is taken, one flush confirms it, and a failed flush is
-// logged, never sent again. At the minute's end, or at ctx's end, the answer is given up and
-// nothing more is published for the request, since an answer that late can reach the library
-// after it counted the attempt lost.
-func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.CatchupQueuedRequest, body []byte, readsEnded time.Time) bool {
+// logged, never sent again. At the minute's end the answer is given up (errAnswerGivenUp), since an
+// answer that late can reach the library after it counted the attempt lost. ctx's end and a refusal
+// of holdStores or storePermission each end it with their own error, which leaves the request owed.
+func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.CatchupQueuedRequest, body []byte, readsEnded time.Time) error {
 	minute := cmp.Or(s.hooks.answerMinute, answerMinute)
 	within, cancel := context.WithDeadline(ctx, readsEnded.Add(minute))
 	defer cancel()
@@ -368,19 +366,30 @@ func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.Catchup
 		}
 	}
 	for {
+		var held error
+		if within.Err() == nil {
+			held = s.holdStores(within)
+		}
 		if within.Err() != nil {
-			if ctx.Err() == nil {
-				s.answersGivenUp.Inc()
-				s.logger.Warn("catch-up gave up a request's answer at the end of the minute after its reads", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "bound", minute)
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			return false
+			s.answersGivenUp.Inc()
+			s.logger.Warn("catch-up gave up a request's answer at the end of the minute after its reads", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "bound", minute)
+			return errAnswerGivenUp
+		}
+		if held == nil {
+			held = s.storePermission()
+		}
+		if held != nil {
+			return held
 		}
 		err := s.answer.Send(bus.SubjectWrite{Subject: queued.ReplySubject, Data: body})
 		if err == nil {
 			if err := s.answer.Flush(within); err != nil {
 				s.logger.Warn("catch-up could not confirm a request's answer reached NATS", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "error", err)
 			}
-			return true
+			return nil
 		}
 		pause := time.NewTimer(retryPause)
 		select {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -442,9 +443,16 @@ func must[T any](v T, err error) T {
 // replica's clock, which runs an hour ahead here: from the stored time of each message of a subject
 // whose messages lie among another subject's, a read starts at that message, and from one
 // nanosecond later at the next. A since after every message reads none, and its cursor keeps the
-// message stored after it.
+// message stored after it. A waiting read's cursor passes a message stored before since during its
+// wait, so a read from that cursor returns only the later message.
 func TestASinceStartIsComparedWithServerStoredTime(t *testing.T) {
-	rc := newReadCase(t, catchup.Hooks{})
+	waited := make(chan storedSeq, 1)
+	var rc *readCase
+	rc = newReadCase(t, catchup.Hooks{ReadWaits: func(ctx context.Context, subject string) {
+		if subject == alphaTopic {
+			waited <- rc.publish(ctx, alphaTopic, []byte(`{"before_since":true}`))
+		}
+	}})
 	rc.clock.set(time.Now().Add(time.Hour))
 	c := rc.reader(catchuptest.CopyProject)
 	var stored []uint64
@@ -472,6 +480,242 @@ func TestASinceStartIsComparedWithServerStoredTime(t *testing.T) {
 	page := pageOf(t, "the read from that cursor", c.storedRead(readAfter(alphaTopic, rc.identity, none.NextSeq, 100)))
 	if got := seqsOf(page); !slices.Equal(got, []uint64{later}) {
 		t.Errorf("the read from the cursor %d read %v, want the message stored after it, %d", none.NextSeq, got, later)
+	}
+
+	since := rc.storedAt(later).Add(time.Duration(waitedMs) * time.Millisecond)
+	answers := c.storedReadLater(waiting(readSince(alphaTopic, since, 100), waitedMs))
+	message := testwait.Receive(t, "the message stored as the since read began its wait", waited)
+	if message.err != nil {
+		t.Fatalf("store a message as the since read began its wait: %v", message.err)
+	}
+	if at := rc.storedAt(message.seq); !at.Before(since) {
+		t.Fatalf("the message at %d was stored at %s, want before since %s", message.seq, at, since)
+	}
+	got := testwait.Receive(t, "the answer of the since read that waited", answers)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	none = pageOf(t, "the since read that waited", got.answer)
+	if len(none.Messages) != 0 || !none.BoundEnded || none.Gap != nil {
+		t.Errorf("the since read that waited was answered %+v, want no pre-since message, its bound ended and no gap", none)
+	}
+	if none.NextSeq != message.seq {
+		t.Errorf("the since read that waited has cursor %d, want the skipped message at %d", none.NextSeq, message.seq)
+	}
+	eligible := rc.r.writer.Notification(alphaTopic, []byte(`{"after_since":true}`))
+	if at := rc.storedAt(eligible); at.Before(since) {
+		t.Fatalf("the later message at %d was stored at %s, want at or after since %s", eligible, at, since)
+	}
+	page = pageOf(t, "the read from the waiting since read's cursor", c.storedRead(readAfter(alphaTopic, none.StreamID, none.NextSeq, 100)))
+	if seqs := seqsOf(page); !slices.Equal(seqs, []uint64{eligible}) || page.NextSeq != eligible {
+		t.Errorf("the read from the waiting since read's cursor %d read %v with cursor %d, want only the later eligible message at %d", none.NextSeq, seqs, page.NextSeq, eligible)
+	}
+}
+
+func TestASinceCursorPassesSkippedRowsOnlyOnceReadAgain(t *testing.T) {
+	const paddingTopic, waitedTopic = "notifications.team.padding", "notifications.team.waited"
+	var missed, skipped atomic.Uint64
+	waited := make(chan [2]storedSeq, 1)
+	var rc *readCase
+	rc = newReadCase(t, catchup.Hooks{ReadWaits: func(ctx context.Context, subject string) {
+		if subject != waitedTopic {
+			return
+		}
+		eligible := rc.publish(ctx, subject, []byte(`{"eligible":true}`))
+		steppedBack := rc.publish(ctx, subject, []byte(`{"stepped_back":true}`))
+		missed.Store(eligible.seq)
+		skipped.Store(steppedBack.seq)
+		waited <- [2]storedSeq{eligible, steppedBack}
+	}})
+	c := rc.reader(catchuptest.CopyProject)
+	operator := &bus.Client{Conn: rc.r.operator}
+	t.Cleanup(catchup.AnswerStoreReadsForTest(rc.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		msg, err := leader()
+		if err == nil && read.Stream == bus.Stream && missed.CompareAndSwap(msg.Sequence, 0) {
+			msg, err = operator.NextBySubject(testnats.Context(t), bus.Stream, msg.Subject, msg.Sequence+1)
+		}
+		if err == nil && read.Stream == bus.Stream && msg.Sequence == skipped.Load() {
+			msg.Time = msg.Time.Add(-2 * contracts.ClockSkewBound)
+		}
+		return msg, err
+	}))
+	largest, small := bytes.Repeat([]byte{0xa5}, readSourceLimit), []byte(`{"small":true}`)
+	var padding uint64
+	for range 8 {
+		padding = rc.r.writer.Notification(paddingTopic, small)
+	}
+	for _, row := range []struct {
+		name, subject string
+		second        []byte
+		missed        bool
+		page          []int
+		cursor        int
+		next          []int
+		afterNext     []int
+	}{
+		{"a page whose first pass returned every item", alphaTopic, small, false, []int{0, 1}, 2, []int{3}, nil},
+		{"a page whose first pass missed an item that fits", betaTopic, small, true, []int{0, 1}, 2, []int{3}, nil},
+		{"a page whose first pass missed an item past the byte budget", gammaTopic, largest, true, []int{0}, 0, []int{1, 2}, []int{3}},
+	} {
+		stored := []uint64{
+			rc.r.writer.Notification(row.subject, largest),
+			rc.r.writer.Notification(row.subject, row.second),
+			rc.r.writer.Notification(row.subject, small),
+			rc.r.writer.Notification(row.subject, largest),
+		}
+		at := func(rows []int) []uint64 {
+			var seqs []uint64
+			for _, i := range rows {
+				seqs = append(seqs, stored[i])
+			}
+			return seqs
+		}
+		skipped.Store(stored[2])
+		if row.missed {
+			missed.Store(stored[1])
+		}
+		page := pageOf(t, row.name, c.storedRead(readSince(row.subject, rc.storedAt(stored[0]), 100)))
+		if missed.Load() != 0 {
+			t.Fatalf("%s: no pass passed over %d", row.name, stored[1])
+		}
+		if got := seqsOf(page); !slices.Equal(got, at(row.page)) || page.NextSeq != stored[row.cursor] || page.BoundEnded || page.Gap != nil {
+			t.Errorf("%s, of %v with %d stored before since, read %v with cursor %d, bound ended %t and gap %+v, want %v with cursor %d, its bound not ended and no gap",
+				row.name, stored, stored[2], got, page.NextSeq, page.BoundEnded, page.Gap, at(row.page), stored[row.cursor])
+		}
+		next := pageOf(t, "the read after "+row.name, c.storedRead(readAfter(row.subject, page.StreamID, page.NextSeq, 100)))
+		if got := seqsOf(next); !slices.Equal(got, at(row.next)) || next.NextSeq != stored[row.next[len(row.next)-1]] || next.Gap != nil {
+			t.Errorf("the read after %s, from cursor %d, read %v with cursor %d and gap %+v, want %v, the cursor of the last and no gap",
+				row.name, page.NextSeq, got, next.NextSeq, next.Gap, at(row.next))
+		}
+		if row.afterNext != nil {
+			last := pageOf(t, "the remaining read after "+row.name, c.storedRead(readAfter(row.subject, next.StreamID, next.NextSeq, 100)))
+			if got := seqsOf(last); !slices.Equal(got, at(row.afterNext)) || last.NextSeq != stored[3] || last.Gap != nil {
+				t.Errorf("the remaining read after %s, from cursor %d, read %v with cursor %d and gap %+v, want %v with cursor %d and no gap",
+					row.name, next.NextSeq, got, last.NextSeq, last.Gap, at(row.afterNext), stored[3])
+			}
+		}
+	}
+
+	answers := c.storedReadLater(waiting(readSince(waitedTopic, rc.storedAt(padding), 100), waitedMs))
+	messages := testwait.Receive(t, "the messages stored as the since read began its wait", waited)
+	for _, message := range messages {
+		if message.err != nil {
+			t.Fatalf("store a message as the since read began its wait: %v", message.err)
+		}
+	}
+	got := testwait.Receive(t, "the answer of the since read that waited", answers)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	page := pageOf(t, "the since read that waited", got.answer)
+	if missed.Load() != 0 {
+		t.Fatalf("no pass of the since read that waited passed over %d", messages[0].seq)
+	}
+	if seqs := seqsOf(page); !slices.Equal(seqs, []uint64{messages[0].seq}) || page.NextSeq != messages[1].seq || page.BoundEnded {
+		t.Errorf("the since read that waited, whose first pass returned nothing, read %v with cursor %d and bound ended %t, want the missed %d with the cursor of the skipped %d and its bound not ended",
+			seqs, page.NextSeq, page.BoundEnded, messages[0].seq, messages[1].seq)
+	}
+}
+
+func TestASinceReadStartsBeforeTheRowsOfASteppedBackClock(t *testing.T) {
+	const missedTopic = "notifications.team.missed"
+	rc := newReadCase(t, catchup.Hooks{})
+	c := rc.reader(catchuptest.CopyProject)
+	current, steppedBack := []byte(`{"current":true}`), []byte(`{"stepped_back":true}`)
+	operator := &bus.Client{Conn: rc.r.operator}
+	var missed atomic.Uint64
+	t.Cleanup(catchup.AnswerStoreReadsForTest(rc.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		msg, err := leader()
+		if err == nil && read.Stream == bus.Stream && missed.CompareAndSwap(msg.Sequence, 0) {
+			msg, err = operator.NextBySubject(testnats.Context(t), bus.Stream, msg.Subject, msg.Sequence+1)
+		}
+		if err == nil && read.Stream == bus.Stream && bytes.Equal(msg.Data, steppedBack) {
+			msg.Time = msg.Time.Add(-9 * time.Minute)
+		}
+		return msg, err
+	}))
+	store := func(subject string, rows ...[]byte) []uint64 {
+		var seqs []uint64
+		for _, data := range rows {
+			seqs = append(seqs, rc.r.writer.Notification(subject, data))
+		}
+		return seqs
+	}
+	check := func(what, subject string, stored, want []uint64) {
+		t.Helper()
+		last := stored[len(stored)-1]
+		page := pageOf(t, what, c.storedRead(readSince(subject, rc.storedAt(stored[0]), 100)))
+		if got := seqsOf(page); !slices.Equal(got, want) || page.NextSeq != last || page.BoundEnded != (len(want) == 0) || page.Gap != nil {
+			t.Errorf("%s, of %v, read %v with cursor %d, bound ended %t and gap %+v, want %v with cursor %d, bound ended %t and no gap",
+				what, stored, got, page.NextSeq, page.BoundEnded, page.Gap, want, last, len(want) == 0)
+		}
+		next := pageOf(t, "the read after "+what, c.storedRead(readAfter(subject, page.StreamID, page.NextSeq, 100)))
+		if got := seqsOf(next); len(got) != 0 || next.NextSeq != last {
+			t.Errorf("the read after %s, from cursor %d, read %v with cursor %d, want nothing with cursor %d", what, page.NextSeq, got, next.NextSeq, last)
+		}
+	}
+
+	newest := store(alphaTopic, current, steppedBack)
+	check("a since read whose newest row is from before since", alphaTopic, newest, newest[:1])
+
+	searched := store(betaTopic, current, steppedBack)
+	for searched[len(searched)-1] <= 2*searched[0] {
+		searched = append(searched, store(betaTopic, steppedBack)...)
+	}
+	searched = append(searched, store(betaTopic, current)...)
+	check("a since read whose search first meets a row from before since", betaTopic, searched, []uint64{searched[0], searched[len(searched)-1]})
+
+	check("a since read of rows from before since alone", gammaTopic, store(gammaTopic, steppedBack, steppedBack, steppedBack), nil)
+
+	healed := store(missedTopic, steppedBack, current, steppedBack)
+	missed.Store(healed[1])
+	check("a since read whose first pass misses its one message", missedTopic, healed, healed[1:2])
+	if missed.Load() != 0 {
+		t.Errorf("no pass passed over %d", healed[1])
+	}
+}
+
+func TestADaemonSinceCursorNeverPassesASkippedCopysGap(t *testing.T) {
+	lr := newLinkRig(t, replicaConfig{})
+	budget, err := native.StoredReadPageBudgetBytes(lr.r.operator.MaxPayload())
+	if err != nil {
+		t.Fatalf("the page budget of the servers' max_payload: %v", err)
+	}
+	var skipped atomic.Uint64
+	t.Cleanup(catchup.AnswerStoreReadsForTest(lr.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		msg, err := leader()
+		if err == nil && read.Stream == native.MailboxStream && msg.Sequence == skipped.Load() {
+			msg.Time = msg.Time.Add(-2 * contracts.ClockSkewBound)
+		}
+		return msg, err
+	}))
+	lr.linkChain(rigSession, newContext(), 8)
+	for _, row := range []struct {
+		name string
+		size int64
+	}{
+		{"the daemon's since page with room for the copy after the gap", 2},
+		{"the daemon's since page with no room for the copy after the gap", budget * 2 / 5},
+	} {
+		ctx := newContext()
+		sized := func(predecessor *native.MailboxPredecessor) uint64 {
+			return lr.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx, Predecessor: predecessor, Data: bytes.Repeat([]byte("c"), int(row.size))})
+		}
+		first := sized(nil)
+		removed := lr.linkCopy(rigSession, ctx, lr.r.named(first))
+		steppedBack := lr.linkCopy(rigSession, ctx, &native.MailboxPredecessor{Seq: removed, UnixMs: expiredMs()})
+		last := sized(lr.r.named(steppedBack))
+		lr.remove(removed)
+		skipped.Store(steppedBack)
+		page := daemonPage(t, row.name, lr.daemon.read(infraToken, listenerwire.CatchupDaemonReadRequest{RequestID: newRequestID(), SessionID: rigSession, ContextID: ctx, Since: lr.r.storedAt(first), Max: 100}), []uint64{first})
+		if page.NextSeq != first || page.Gap != nil {
+			t.Errorf("%s has cursor %d and gap %+v, want cursor %d, before the skipped %d that names the expired %d, and no gap", row.name, page.NextSeq, page.Gap, first, steppedBack, removed)
+		}
+		after := page.NextSeq
+		next := daemonPage(t, "the page after "+row.name, lr.daemon.read(infraToken, listenerwire.CatchupDaemonReadRequest{RequestID: newRequestID(), SessionID: rigSession, ContextID: ctx, StreamID: page.StreamID, AfterSeq: &after, Max: 100}), []uint64{steppedBack, last})
+		if gap := next.Gap; gap == nil || gap.Kind != native.GapKindRetention || gap.FirstSeq != steppedBack {
+			t.Errorf("the page after %s answered the gap %+v, want retention from %d", row.name, gap, steppedBack)
+		}
 	}
 }
 
@@ -1701,9 +1945,6 @@ func TestALargeItemPageStaysWithinTheByteBudgetAndContinuesInOrder(t *testing.T)
 	}
 }
 
-// pagePassed is one pass of a page that a replica reported (catchup.Hooks.PagePassed): the subject,
-// the first sequence the page reads, the pass's number from 1, and whether it fell short of the
-// first pass's last item.
 type pagePassed struct {
 	subject  string
 	firstSeq uint64
@@ -2202,17 +2443,14 @@ func TestAStoredReadFencesItsHeadOnTheConnectionThatReadIt(t *testing.T) {
 	}
 }
 
-// A stored read whose replica's hub check comes to refuse during its wait stores no read fence and
-// answers unavailable: the replica took the read while the check passed, and the read's own context
-// runs on past the refusal. The replica's sending connection has a proxy of its own, so the
-// answering connection's reconnect, at which the check refuses, leaves it to carry the answer.
 func TestAStoredReadThatWaitedStoresNoFenceOnceTheHubCheckRefuses(t *testing.T) {
 	var refuse, once atomic.Bool
 	waits, resume := make(chan struct{}), make(chan struct{})
 	r := newRig(t, rigConfig{})
-	sending := testnats.StartProxy(t, r.cluster.URLs()[0])
+	sending := testnats.StartProxy(t, r.cluster.URLs()[0], testnats.ProxyRecordSubjects())
+	logs := &logLines{}
 	rc := &readCase{t: t, r: r, clock: &testClock{}}
-	rc.a = r.start("a", 0, replicaConfig{now: rc.clock.now, hubGate: refusingHubGate(t, &refuse), hooks: catchup.Hooks{
+	rc.a = r.start("a", 0, replicaConfig{now: rc.clock.now, logger: slog.New(slog.NewJSONHandler(logs, nil)), hubGate: refusingHubGate(t, &refuse), hooks: catchup.Hooks{
 		SendingURLs: []string{sending.URL()},
 		ReadWaits: func(ctx context.Context, subject string) {
 			if subject == alphaTopic && once.CompareAndSwap(false, true) {
@@ -2227,20 +2465,20 @@ func TestAStoredReadThatWaitedStoresNoFenceOnceTheHubCheckRefuses(t *testing.T) 
 	r.cover(rc.a)
 	rc.identity = r.writer.NotificationsIdentity()
 	c := rc.reader(catchuptest.CopyProject)
-	answers := c.storedReadLater(waiting(readAfter(alphaTopic, rc.identity, 0, 10), waitedMs))
+	subject := must(native.SessionServiceSubject("read", rigSession, c.ctx))
+	answers := answerHubRequest(t, c.conn, subject, encode(t, waiting(readAfter(alphaTopic, rc.identity, 0, 10), waitedMs)))
 	testwait.Receive(t, "the read to begin its wait", waits)
 	refuseHub(t, rc.a, &refuse)
 	published := len(rc.a.pinnedSubjects(t))
 	close(resume)
-	got := testwait.Receive(t, "the read's answer", answers)
-	if got.err != nil {
-		t.Fatal(got.err)
-	}
+	requireHubUnanswered(t, rc.a, logs, subject, answers)
 	if fences := countOf(rc.a.pinnedSubjects(t)[published:], fenceSubject(t, rigSession)); fences != 0 {
 		t.Errorf("the read stored %d read fences after the hub check came to refuse, want none", fences)
 	}
-	if refusal := got.answer.Refusal; refusal == nil || refusal.Code != listenerwire.CatchupRefusalUnavailable || refusal.RetryAfterMs == nil {
-		t.Errorf("the read whose hub check came to refuse during its wait was answered %s, want unavailable with its retry interval", encoded(got.answer))
+	for _, subject := range sending.TakeSubjects(t) {
+		if strings.HasPrefix(subject, listenerwire.CatchupImportReplyPrefix) {
+			t.Errorf("the read published a reply while the hub check refused on %s", subject)
+		}
 	}
 }
 

@@ -21,20 +21,8 @@ import (
 )
 
 func init() {
-	// The part lands after the head's delete past the refresh age and the skip window with S, as
-	// R7's 57 hours are past 48, so it turns older than the refresh age after the creation record and
-	// older than the delete age before the text, which comes two hours short of the record's delete
-	// age and the commit an hour short, as at R7's +33, +57, +65, +71 and +72 hours. Each pass comes
-	// half an hour off the record's hours, so no pass lies within S of the record's or the text's
-	// delete age. Without a commit the refresh age is 2.5 hours and the delete age 5 at a 2.4 s hour,
-	// above twice S, which landing_wait at 0.75 s lets 1.05 * (330 ms + 2 * 0.75 s) = 1,921.5 ms fit:
-	// the part lands 2.75 hours after the delete, so it turns older than the refresh age at +0.25
-	// and than the delete age at +2.75, before the text at +3 and the due at +5. With a commit, at
-	// 3 and 6 hours, it lands 3.5 hours after: +0.5, +3.5, the text at +4, the commit at +5, due +6.
-	young := hourCase(150*time.Minute, 5*time.Hour)
-	young.hour, young.landingWait = 2400*time.Millisecond, 750*time.Millisecond
-	scaledCases["TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDue"] = young
-	scaledCases["TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDueWithACommit"] = hourCase(3*time.Hour, 6*time.Hour)
+	scaledCases["TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDue"] = halfHourCase(96*time.Minute, 4*time.Hour)
+	scaledCases["TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDueWithACommit"] = halfHourCase(96*time.Minute, 4*time.Hour)
 	// Steps of 2, 3 and 4 hours on the hourly passes stand for R7's 6, 12 and 24: the follow step
 	// past the skip window with S, the 4-hour step short of the refresh age of 5 hours, which is
 	// short of the refresh age and two hours, short of the delete age of 8, and the outage of 17
@@ -101,11 +89,11 @@ func heldStagedPart(t *testing.T, s *scaledCollection, a *replica, c *contextCli
 }
 
 func TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDue(t *testing.T) {
-	runScaledCase(t, func(t *testing.T, scale time.Duration) { youngCreationSchedule(t, scale, false, 2.75) })
+	runScaledCase(t, func(t *testing.T, scale time.Duration) { youngCreationSchedule(t, scale, false, 1.8) })
 }
 
 func TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDueWithACommit(t *testing.T) {
-	runScaledCase(t, func(t *testing.T, scale time.Duration) { youngCreationSchedule(t, scale, true, 3.5) })
+	runScaledCase(t, func(t *testing.T, scale time.Duration) { youngCreationSchedule(t, scale, true, 1.8) })
 }
 
 func youngCreationSchedule(t *testing.T, scale time.Duration, commits bool, partLands float64) {

@@ -30,9 +30,9 @@ func TestAPageFiltersSinceBeforeEligibilityAndDropsExcludedPayloads(t *testing.T
 		decided = append(decided, msg.Sequence)
 		return msg.Sequence != 2
 	}}
-	items, reached, err := s.readPass(context.Background(), r, 0, 4, 4096, nil, nil)
-	if err != nil || !reached {
-		t.Fatalf("page pass reached %t (%v), want through sequence 4", reached, err)
+	items, passed, err := s.readPass(context.Background(), r, 0, 4, 4096, nil, nil)
+	if err != nil || passed != 4 {
+		t.Fatalf("page pass passed through %d (%v), want through sequence 4", passed, err)
 	}
 	if !slices.Equal(decided, []uint64{2, 3, 4}) || len(items) != 3 {
 		t.Fatalf("page decided %v and retained %d candidates, want only rows at or after since", decided, len(items))

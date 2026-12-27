@@ -3,11 +3,14 @@ package catchup
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -107,17 +110,30 @@ func (r recordedReads) reads(t *testing.T) retirementReads {
 			in.progress = record.revision
 		}
 	}
-	var err error
-	in.sourceFirst, in.atOrAbove, err = sourceAround(in.firstSequence, in.lastSequence, func(from uint64) (sourcedRecord, bool, error) {
-		for _, record := range r.records {
-			if record.seq >= from && !in.history.storedLate(record) {
-				return record, true, nil
+	if in.lastSequence != 0 {
+		conn := &bus.Client{}
+		t.Cleanup(conn.AnswerStreamReadsForTest(func(read bus.StreamRead, _ func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+			if read.Stream != bus.Stream || read.Subject != native.ContextPrefix+">" {
+				return bus.SubjectMessage{}, fmt.Errorf("unexpected source read %+v", read)
 			}
+			at := len(r.records) - 1
+			if read.Seq != 0 {
+				at = slices.IndexFunc(r.records, func(record sourcedRecord) bool { return record.seq >= read.Seq })
+			}
+			if at < 0 {
+				return bus.SubjectMessage{}, bus.ErrNoMessage
+			}
+			record := r.records[at]
+			source := fmt.Sprintf("%s:C=%s %d", contextRecordsStream, contextstate.SourceHash(headSourceConsumerPrefix+strconv.FormatUint(record.epoch, 10)), record.revision)
+			return bus.SubjectMessage{Sequence: record.seq, Time: record.at, Header: map[string][]string{streamSourceHeader: {source}}}, nil
+		}))
+		var err error
+		in.sourceFirst, in.atOrAbove, err = sourceAround(in.firstSequence, in.lastSequence, func(from uint64) (sourcedRecord, bool, error) {
+			return (&Service{}).nextSourced(t.Context(), conn, in.history, "", from)
+		}, func(record sourcedRecord) (int, bool) { return in.history.compareRecord(record, r.commit) })
+		if err != nil {
+			t.Fatal(err)
 		}
-		return sourcedRecord{}, false, nil
-	}, func(record sourcedRecord) (int, bool) { return in.history.compareRecord(record, r.commit) })
-	if err != nil {
-		t.Fatal(err)
 	}
 	in.again = retirementIdentities{headRevision: in.headRevision, bucket: bucket.Identity, notifications: notifications.Identity}
 	if r.again != nil {

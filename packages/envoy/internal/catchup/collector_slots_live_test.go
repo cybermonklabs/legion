@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -356,139 +355,52 @@ func TestASlotRecordThatListsAGoneContextGoesOnceItsMarkerExpired(t *testing.T) 
 	}
 }
 
-var latchChanges = []string{"wall_clock", "identity", "transfer", "revision", "restart", "activated", "purge", "no_message"}
-
-func TestALatchStaysUntilTwoReadsAnHourApartOnOneReplicaPart1Of3(t *testing.T) {
-	latchesStay(t, 1, 3)
-}
-
-func TestALatchStaysUntilTwoReadsAnHourApartOnOneReplicaPart2Of3(t *testing.T) {
-	latchesStay(t, 2, 3)
-}
-
-func TestALatchStaysUntilTwoReadsAnHourApartOnOneReplicaPart3Of3(t *testing.T) {
-	latchesStay(t, 3, 3)
-}
-
-func latchesStay(t *testing.T, part, parts int) {
-	for i, change := range latchChanges {
-		if i%parts != part-1 {
-			continue
+func TestALatchOnlySlotRecordSurvivesLaterPassesWithoutASessionVisit(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	key, err := native.ContextSlotKey(rigSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latch := &listenerwire.CatchupSlotLatch{Transfer: newChangeID(), Place: 7}
+	slots := listenerwire.CatchupSlotRecord{
+		Slots: []listenerwire.CatchupSlot{{Context: contextIDOf(t, rigSession, 0), Change: newChangeID()}},
+		Latch: latch,
+	}
+	r.writer.WriteKey(key, encode(t, slots), 0)
+	clock.advance(73 * time.Hour)
+	collector := passCollector(a)
+	collectionPass(t, collector)
+	emptied, revision := slotRecord(t, r, rigSession)
+	if len(emptied.Slots) != 0 {
+		t.Fatalf("the session with no head kept slot entries %+v", emptied.Slots)
+	}
+	latchIs(t, r, "after the entries were emptied", rigSession, latch)
+	fenceKey := fenceKeyOf(t, rigSession)
+	r.writer.WriteKey(fenceKey, nil, 0)
+	collectionPass(t, collector)
+	collectionDeleted(t, r, fenceKey, "72h")
+	latchIs(t, r, "after the read-fence key was swept", rigSession, latch)
+	clock.advance(2 * time.Hour)
+	reads := recordReads(t, r, a)
+	collectionPass(t, collector)
+	clock.advance(2 * time.Hour)
+	collectionPass(t, collector)
+	if kept := collectionPresent(t, r, key); kept.Sequence != revision {
+		t.Errorf("later passes moved the latch-only slot record from %d to %d", revision, kept.Sequence)
+	}
+	latchIs(t, r, "after later passes", rigSession, latch)
+	for _, filter := range reads.requestFilters(t) {
+		if filter == "$KV."+native.ContextRecordsBucket+".h."+rigSession+".*" {
+			t.Errorf("a later pass visited the latch-only session through %s", filter)
 		}
-		t.Run(change, func(t *testing.T) {
-			r := newRig(t, rigConfig{})
-			clock := &collectionClock{}
-			timers := newPassTimers()
-			a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{PassTimer: timers.hook}})
-			key, _ := native.ContextSlotKey(rigSession)
-			transfer := newChangeID()
-			slots := listenerwire.CatchupSlotRecord{Slots: []listenerwire.CatchupSlot{}, Latch: &listenerwire.CatchupSlotLatch{Transfer: transfer, Place: 1}}
-			r.writer.WriteKey(key, encode(t, slots), 0)
-			clock.advance(73 * time.Hour)
-			config := r.streamInfo("KV_" + native.TransfersBucket).Config
-			if config.Metadata == nil {
-				config.Metadata = map[string]string{}
-			}
-			config.Metadata[bus.StreamIDMetadataKey] = "transfers-before"
-			if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
-				t.Fatal(err)
-			}
-			subject, _ := native.TransferKeySubject(rigSession)
-			operator := &bus.Client{Conn: r.operator}
-			write := func(operation string, expected uint64) uint64 {
-				t.Helper()
-				header := map[string][]string{}
-				if operation != "" {
-					header["KV-Operation"] = []string{operation}
-				}
-				data := []byte(nil)
-				if operation == "" {
-					g := &gate{t: t, r: r, sid: rigSession}
-					encoded, err := native.EncodeTransfer(g.key(native.TransferActivated, transfer, ""))
-					if err != nil {
-						t.Fatal(err)
-					}
-					data = encoded
-				}
-				revision, err := operator.PublishIfLastSubjectSequence(testnats.Context(t), "KV_"+native.TransfersBucket, bus.SubjectWrite{Subject: subject, Header: header, Data: data}, "", expected)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return revision
-			}
-			revision := write("DEL", 0)
-			collector := passCollector(a)
-			monotonic := time.Now()
-			catchup.SetCollectorClockForTest(collector, func() time.Time { return monotonic })
-			unfinished := func() int64 { return scrape(t, a.service).values[catchup.CollectionPassesUnfinishedSeries] }
-			before := unfinished()
-			runCtx, cancel := context.WithCancel(testnats.Context(t))
-			ran := make(chan error, 1)
-			go func() { ran <- collector.Run(runCtx) }()
-			mark := timers.take(t, "the latch pass's hour mark")
-			timers.take(t, "the wait after the first latch read, which no hour holds")
-			if mark.fireWithin(time.Second) {
-				t.Error("the first latch pass still waited on its hour mark")
-			}
-			cancel()
-			_ = testwait.Receive(t, "the latch collection run's end", ran)
-			if got := unfinished(); got != before {
-				t.Fatalf("the latch read held its pass past the hour: unfinished passes %d, want %d", got, before)
-			}
-			collectionPresent(t, r, key)
-			monotonic = monotonic.Add(59 * time.Minute)
-			clock.advance(time.Hour)
-			switch change {
-			case "identity":
-				config := r.streamInfo("KV_" + native.TransfersBucket).Config
-				config.Metadata[bus.StreamIDMetadataKey] = "transfers-restored"
-				if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
-					t.Fatal(err)
-				}
-			case "transfer":
-				slots.Latch.Transfer = newChangeID()
-				rewriteKey(t, r, key, encode(t, slots))
-			case "revision":
-				revision = write("DEL", revision)
-			case "restart":
-				stopReplica(t, a)
-				a = r.start("restarted", 2, replicaConfig{now: clock.now})
-				collector = passCollector(a)
-				catchup.SetCollectorClockForTest(collector, func() time.Time { return monotonic })
-			case "activated":
-				revision = write("", revision)
-			case "purge":
-				revision = write("PURGE", revision)
-			case "no_message":
-				if err := purgeKey(testnats.Context(t), r, "KV_"+native.TransfersBucket, subject); err != nil {
-					t.Fatal(err)
-				}
-			}
-			collectionPass(t, collector)
-			collectionPresent(t, r, key)
-			monotonic = monotonic.Add(time.Minute)
-			collectionPass(t, collector)
-			if change == "wall_clock" {
-				collectionDeleted(t, r, key, "72h")
-				return
-			}
-			collectionPresent(t, r, key)
-			if change == "activated" || change == "purge" || change == "no_message" {
-				monotonic = monotonic.Add(time.Hour)
-				collectionPass(t, collector)
-				collectionPresent(t, r, key)
-				if change == "no_message" {
-					revision = 0
-				}
-				write("DEL", revision)
-				collectionPass(t, collector)
-			}
-			monotonic = monotonic.Add(time.Hour)
-			collectionPass(t, collector)
-			collectionDeleted(t, r, key, "72h")
-			if got := headerValueOf(collectionDeleted(t, r, key, "72h").Header, "Nats-Expected-Last-Sequence"); got != "" {
-				t.Errorf("slot delete carries whole-bucket expectation %s", got)
-			}
-		})
+	}
+	reads.mu.Lock()
+	defer reads.mu.Unlock()
+	for _, read := range reads.reads {
+		if read.Subject == slotSubject(t, rigSession) || read.Subject == fenceSubject(t, rigSession) || read.Stream == transfersKV {
+			t.Errorf("a later pass visited the latch-only session: %+v", read)
+		}
 	}
 }

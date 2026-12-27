@@ -88,7 +88,31 @@ func (row watermarkRow) retentionGap(what string, result listenerwire.CatchupFra
 	retentionRow{t: row.t, r: row.r}.retentionGap(what, result, frames, accountedSeq)
 }
 
-// The registration's first watermark decides each of rows (i) to (k) of the merged view's
+func (row watermarkRow) registeredAfterUnknown(c *contextClient) listenerwire.CatchupRegisterResult {
+	row.t.Helper()
+	collectHead(row.t, row.r, c, "72h")
+	if head := row.r.writer.Head(c.sid, c.ctx); !head.Marker {
+		row.t.Fatalf("the head key holds %+v, want only its delete marker", head)
+	}
+	host := &gapHost{contextClient: c}
+	request := host.registerRequest(alphaTopic)
+	challenge := challenged(row.t, "the registration over the delete marker", host.registerWith(request))
+	bindsHead(row.t, row.r, c, "the registration over the delete marker", challenge)
+	host.report(challenge)
+	if want := []contextGap{{kind: native.GapKindContextUnknown}}; !slices.Equal(host.gaps, want) {
+		row.t.Fatalf("the host reported %+v before the context registered again, want one %s with no position", host.gaps, native.GapKindContextUnknown)
+	}
+	answer, request := host.admit(acknowledging(request, challenge.Challenge))
+	for range unavailableRetries {
+		if answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalUnavailable {
+			break
+		}
+		answer, request = host.admit(request)
+	}
+	return admitted(row.t, "the registration after the host's report", answer)
+}
+
+// The registration's first watermark decides each of rows (i) to (l) of the merged view's
 // watermark cases, with the copies' TTL, S and D shortened by test configuration as the retention
 // table's are, each row on a session of its own:
 //
@@ -101,7 +125,12 @@ func (row watermarkRow) retentionGap(what string, result listenerwire.CatchupFra
 //     current mailbox_stream_id, the first read reports a gap before its first returned copy;
 //   - (k) a new context whose merged view reads an earlier context's mailbox whose unread copies
 //     have all expired while the session stayed present through another context: the earlier
-//     context's watermark is a source, and the first read reports a gap.
+//     context's watermark is a source, and the first read reports a gap;
+//   - (l) a registration again, after the host reported context_unknown, of a context whose head key
+//     holds only its delete marker: a position saved under the current mailbox_stream_id is the
+//     first watermark, and with an old accounted_at the first read reports a gap; with no saved
+//     position, in a session with no other context, the first watermark is the pair this
+//     registration captured, and the first read reports no gap.
 func TestTheRegistrationWatermarkDecidesEachCase(t *testing.T) {
 	t.Parallel()
 	rows := []struct {
@@ -200,6 +229,48 @@ func TestTheRegistrationWatermarkDecidesEachCase(t *testing.T) {
 				row.t.Errorf("the first read sent %v, want O's copy %d", sequences(frames), present)
 			}
 			row.retentionGap("N's first read", read, frames, result.AccountedSeq)
+		}},
+		{"(l) a deleted head whose saved position remains", func(row watermarkRow) {
+			n := row.r.contextOf(1, row.sid, 0)
+			n.registered(alphaTopic)
+			handled := row.copyIn(n.ctx, "")
+			saved := native.NativePosition{MailboxStreamID: row.r.writer.MailboxIdentity(), AccountedSeq: handled, AccountedAt: time.Now().Add(-retentionTTL)}
+			row.r.writer.Position(row.sid, n.ctx, saved)
+			unread := row.copyIn(n.ctx, "")
+			n.retired()
+			again := row.registeredAfterUnknown(n)
+			if again.AccountedSeq != saved.AccountedSeq || !again.AccountedAt.Equal(saved.AccountedAt) {
+				row.t.Errorf("the registration again took the first watermark %d at %s, want the saved position's %d at %s", again.AccountedSeq, again.AccountedAt, saved.AccountedSeq, saved.AccountedAt)
+			}
+			row.adopt(n, again)
+			result, frames := row.firstRead(n)
+			if !slices.Equal(sequences(frames), []uint64{handled, unread}) {
+				row.t.Errorf("the first read sent %v, want N's copies %v", sequences(frames), []uint64{handled, unread})
+			}
+			row.retentionGap("the first read over the saved position", result, frames, saved.AccountedSeq)
+		}},
+		{"(l) a deleted head with no saved position", func(row watermarkRow) {
+			n := row.r.contextOf(1, row.sid, 0)
+			n.registered(alphaTopic)
+			unread := row.copyIn(n.ctx, "")
+			n.retired()
+			again := row.registeredAfterUnknown(n)
+			pair := again.Commit.Watermark
+			if pair.Seq < unread {
+				row.t.Errorf("the registration again captured the tail %d, want one at or past N's copy %d, which was stored after N's first registration", pair.Seq, unread)
+			}
+			if again.AccountedSeq != pair.Seq || !again.AccountedAt.Equal(pair.At) {
+				row.t.Errorf("the registration again took the first watermark %d at %s, want the pair it captured, %d at %s", again.AccountedSeq, again.AccountedAt, pair.Seq, pair.At)
+			}
+			row.adopt(n, again)
+			result, frames := row.firstRead(n)
+			if !slices.Equal(sequences(frames), []uint64{unread}) {
+				row.t.Errorf("the first read sent %v, want N's copy %d", sequences(frames), unread)
+			}
+			if result.BoundEnded {
+				row.t.Error("the first read ended at its read bound, so it decides nothing")
+			}
+			retentionRow{t: row.t, r: row.r}.noGap("the first read with no saved position", result, frames)
 		}},
 	}
 	var sessions []string

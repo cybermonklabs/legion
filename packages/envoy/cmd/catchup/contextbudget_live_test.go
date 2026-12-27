@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The program, started and scraped before any fault, exports each kind of
-// envoy_catchup_budget_faults_total, envoy_catchup_retirement_record_fault_total,
-// envoy_catchup_transfer_latch_written_back_total, envoy_catchup_transfer_key_missing_total and
-// envoy_catchup_transfer_key_latch_place_total at 0,
-// and the gauge envoy_catchup_transfer_key_missing_held at 0, so each counter's first count is a rise
-// that a rule on its increase reads, and the gauge's first sample at 1 follows one at 0.
 func TestTheProgramExportsItsFaultCountersAndTheMissingKeyGaugeAtZero(t *testing.T) {
 	binary := cmdtest.Build(t, name)
 	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
@@ -52,6 +46,9 @@ func TestTheProgramExportsItsFaultCountersAndTheMissingKeyGaugeAtZero(t *testing
 	}
 	for _, series := range []string{catchup.RetirementRecordFaultsSeries, catchup.TransferLatchWrittenBackSeries, catchup.TransferKeyMissingSeries, catchup.TransferKeyMissingHeldSeries, catchup.TransferKeyLatchPlaceSeries} {
 		zeros = append(zeros, series+" 0")
+	}
+	for _, code := range []string{"copy_not_found", "bad_request"} {
+		zeros = append(zeros, catchup.DeadLetterRefusalsSeries+`{code="`+code+`"} 0`)
 	}
 	for _, want := range zeros {
 		if !strings.Contains(string(body), want+"\n") {

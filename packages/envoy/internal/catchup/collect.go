@@ -62,9 +62,9 @@ import (
 // conditional on the collection record's revision alone, after a read at the leader finds no key of
 // the context holding a value; a store of a key under the head expects the head's subject (fence.go).
 // A retired context's slot entry leaves before its head. A key whose head holds no value goes only
-// once R1's guard reads confirm that the head its headers name is absent, conditional on the key's
-// own revision, and the collector writes nothing on that head. A slot record's latch goes only after
-// two reads of the same transfer state an hour apart on one replica, so no pass waits that hour.
+// once R1's guard reads confirm that the head its headers name is absent and a read fence proves
+// that absence current, conditional on the key's own revision. The collector writes nothing on that
+// head. A session's activation latch remains after its contexts are gone.
 
 const (
 	collectionEvery       = time.Hour
@@ -98,7 +98,6 @@ type collector struct {
 	markerTTL        string
 	collectorDeletes func(context.Context, string)
 	slotWriting      func(context.Context, string)
-	monotonic        func() time.Time
 }
 
 // CollectionAges are the ages a test's collection judges keys by, each zero for R7's: SkipWindow
@@ -247,7 +246,6 @@ type passMemory struct {
 	mu       sync.Mutex
 	identity string
 	left     map[string]head
-	latches  map[string]latchSighting
 	// faults is each retirement whose store fault this replica counted, by its context, so a pass that
 	// meets it again while its head stays counts it no more, whichever way the decision sees it then:
 	// the earlier record that shows it leaves by age, and the empty head subject shows it still. A pass
@@ -300,12 +298,6 @@ func (p *collectionPass) forgetFaults(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-type latchSighting struct {
-	revision           uint64
-	identity, transfer string
-	at                 time.Time
 }
 
 // recall is the contexts a pass that read identity meets beside those its scan meets, and every
@@ -401,9 +393,6 @@ type collectionPass struct {
 	timedOut      bool
 }
 
-// unfinished is each context the pass met and did not finish, by its ckey: those a step left or did
-// not prove, and those of meetAgain, whose keys the scan could not read or whose orphan index key
-// found its head holding a value.
 func (p *collectionPass) unfinished() map[string]head {
 	left := map[string]head{}
 	maps.Copy(left, p.meetAgain)
@@ -437,13 +426,12 @@ func (p *collectionPass) leave(a *collection, step string, err error) error {
 // deletes after its steps once it is older than deleteAge (collectOrphans). A pass that reads a
 // bucket identity its replica's last pass did not read meets every head the bucket's index lists,
 // and a later pass under that identity meets again each context an earlier one did not finish
-// (passMemory). A session whose read-fence key or slot record the first read finds, while neither
-// read finds a value on any of its head keys, has its own keys deleted after the steps
-// (deleteSessionKeys), so a session that an earlier pass left, and one whose contexts never
-// committed, is met again once either key is older than refreshAge. A miss ends
-// either scan, also a key that the leader holds and cannot read, which leaves the keys after it to a
-// later pass; each delete has its own guarded or revision-checked basis. It reads each met context's
-// keys (read), and creates the generation key of the bucket's current generation (generationKey).
+// (passMemory). A read-fence key or a slot record other than an empty latched record schedules a
+// session with no head for deleteSessionKeys. A retained latch alone must not keep its session in
+// every pass. A miss ends either scan, also a key that the leader holds and cannot read, which
+// leaves the keys after it to a later pass; each delete has its own guarded or revision-checked
+// basis. It reads each met context's keys (read), and creates the generation key of the bucket's
+// current generation (generationKey).
 func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 	s := c.s
 	p := &collectionPass{c: c, scanConn: s.store, attempt: s.pinned, meetAgain: map[string]head{}, indexed: map[string][]string{}, sessions: map[string]bool{}}
@@ -459,11 +447,6 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 	if err := p.readNotifications(ctx); err != nil {
 		return nil, err
 	}
-	s.collections.mu.Lock()
-	for sid := range s.collections.latches {
-		p.sessions[sid] = true
-	}
-	s.collections.mu.Unlock()
 	named, err := c.headKeys(ctx, p.scanConn)
 	if err != nil {
 		return nil, err
@@ -510,6 +493,12 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 			continue
 		}
 		if token, sid, _ := strings.Cut(key, "."); token == native.ContextReadFenceKeyToken || token == native.ContextSlotKeyToken {
+			if token == native.ContextSlotKeyToken {
+				slots, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord](msg.Data)
+				if err == nil && slots.Latch != nil && len(slots.Slots) == 0 {
+					continue
+				}
+			}
 			keyed[sid] = true
 			continue
 		}
@@ -833,7 +822,7 @@ func (p *collectionPass) proveOne(ctx context.Context, a *collection) error {
 	for {
 		h, err := s.readHead(ctx, conn, a.sid, a.cid)
 		if errors.Is(err, errReadMissPersisting) {
-			_, err = p.confirmOrphanHead(ctx, conn, a.sid, a.cid)
+			_, _, err = p.confirmOrphanHead(ctx, conn, a.sid, a.cid)
 			if err != nil {
 				return err
 			}
@@ -1130,13 +1119,16 @@ func (p *collectionPass) collectOn(ctx context.Context, conn *bus.Client, a *col
 				if !held {
 					continue
 				}
-				absent, err := p.confirmOrphanHead(ctx, conn, named.sid, named.cid)
+				confirmed, absent, err := p.confirmOrphanHead(ctx, conn, named.sid, named.cid)
 				if err != nil {
 					return err
 				}
 				if !absent {
 					live = true
 					break
+				}
+				if _, err := s.storeReadFence(ctx, conn, confirmed); err != nil {
+					return err
 				}
 				gone, err := p.deleteKey(ctx, conn, k)
 				if err != nil {
@@ -1749,11 +1741,11 @@ func (p *collectionPass) deleteKey(ctx context.Context, conn *bus.Client, k coll
 // revision is more than deleteAge old, on an attempt of its own after the pass's steps. The head
 // subject is the one the key's value names; a value that does not decode, or names a context whose
 // ckey is not the key's, names no head of the key's: the key is counted in unnamedIndex, logged and
-// kept. The head's absence is confirmed by R1's guard reads (confirmOrphanHead); only then is the key
-// deleted conditional on the revision the scan read (deleteKey), so a store of the key since, a
-// registration's among them, refuses the delete. A head that holds a value deletes nothing, and the
-// next pass meets its context. A head subject the leader cannot read deletes nothing and leaves the
-// key to the next pass.
+// kept. A read fence must acknowledge the absence that R1's guard reads found before a delete
+// conditional on the revision the scan read (deleteKey), so a store of the key since, a
+// registration's among them, refuses the delete. A head that holds a value or a fence that fails
+// deletes nothing, and the next pass meets its context. A head subject the leader cannot read
+// deletes nothing and leaves the key to the next pass.
 func (p *collectionPass) collectOrphans(ctx context.Context) error {
 	if len(p.orphans) == 0 {
 		return nil
@@ -1780,7 +1772,7 @@ func (p *collectionPass) collectOrphans(ctx context.Context) error {
 			continue
 		}
 		sid, cid := named.sid, named.cid
-		absent, err := p.confirmOrphanHead(ctx, conn, sid, cid)
+		confirmed, absent, err := p.confirmOrphanHead(ctx, conn, sid, cid)
 		if err != nil {
 			left = append(left, fmt.Errorf("confirm the head of the orphan index key %s: %w", k.key, err))
 			continue
@@ -1789,6 +1781,13 @@ func (p *collectionPass) collectOrphans(ctx context.Context) error {
 			if ckey, err := native.ContextCkey(sid, cid); err == nil {
 				p.meetAgain[ckey] = head{sid: sid, cid: cid}
 			}
+			continue
+		}
+		if _, err := p.c.s.storeReadFence(ctx, conn, confirmed); err != nil {
+			if ckey, keyErr := native.ContextCkey(sid, cid); keyErr == nil {
+				p.meetAgain[ckey] = named
+			}
+			left = append(left, fmt.Errorf("fence the absent head of the orphan index key %s: %w", k.key, err))
 			continue
 		}
 		if _, err := p.deleteKey(ctx, conn, k); err != nil {
@@ -1839,16 +1838,16 @@ func (p *collectionPass) orphanHead(ctx context.Context, conn *bus.Client, k col
 // index does not list or whose last message is a delete or purge marker, false for a value. A
 // listed subject whose last message the leader cannot read is ReadSubject's
 // *bus.UnreadableSubjectError, which it counts on envoy_unreadable_subject_total.
-func (p *collectionPass) confirmOrphanHead(ctx context.Context, conn *bus.Client, sid, cid string) (bool, error) {
+func (p *collectionPass) confirmOrphanHead(ctx context.Context, conn *bus.Client, sid, cid string) (head, bool, error) {
 	subject, err := native.ContextHeadKeySubject(sid, cid)
 	if err != nil {
-		return false, err
+		return head{}, false, err
 	}
 	read, err := bus.ReadSubject(ctx, p.c.s.guardAPI(conn), contextRecordsStream, subject, bus.CatchupWriter)
 	if err != nil {
-		return false, err
+		return head{}, false, err
 	}
-	return !read.Listed || read.Marker, nil
+	return head{sid: sid, cid: cid, revision: read.Seq, marker: read.Marker}, !read.Listed || read.Marker, nil
 }
 
 // deleteHeads is step 5, once in each pass: while a due head holds the pass's collection record, it
@@ -1925,17 +1924,6 @@ func (p *collectionPass) sourcedThrough(ctx context.Context, revision uint64) (u
 	return sourced, err
 }
 
-// removeHead deletes a's head key on an attempt of its own. It reads the
-// bucket's identity, then every key of the context and each key's last message (emptyPrefix), then
-// the head key, all at the leader, and writes the marker conditional on the collection record's
-// revision R alone, only when no key holds a value and the head key still holds that record at R. A
-// write of any other key between those reads and the marker refuses nothing. A key that holds a
-// value or a moved head keeps the head key for a later pass, and so does a refused removal of the
-// context's slot entry. A refused marker starts again from new reads, never from the earlier ones;
-// an unacknowledged one is resolved by reading the head key. Once the head key holds a marker, the
-// session's read-fence key and slot record go where no other head of the session holds a value
-// (deleteSessionKeys). A full bucket's refusal of the entry's removal or of the marker is returned,
-// not waited out: the head keeps its collection record, so the next pass deletes it.
 func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 	s := p.c.s
 	a.state = collectionDone
@@ -2006,15 +1994,14 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 	}
 }
 
-// deleteSessionKeys deletes session sid's read-fence key (native.ContextReadFenceKey) and slot
-// record (native.ContextSlotKey) once the session holds no head: it reads each of the two keys,
-// then lists the session's head keys at the leader, at or above the newer of the two revisions
-// (listSessionHeads), and reads each one's last message, and only while none holds a value or a
-// creation record does it write each key, conditional on the revision it read before that listing
-// (deleteKey). A registration commits its head in the slot record's batch, so one that commits after
-// those reads refuses the slot record's write, and one that committed before them stands in a
-// listing at or above the slot record's revision. A context that the slot record lists is gone only
-// where that listing leaves it out or its marker is above the slot record's revision: an older
+// deleteSessionKeys empties the slot entries and removes session sid's read-fence key once the
+// session holds no head. A slot record with a latch must remain, since an older read of a transfer
+// must never activate it again. It reads both keys, lists the session's heads at or above their
+// newest revision (listSessionHeads), and writes conditional on the revisions read. A registration
+// commits its head in the slot record's batch, so one that commits after those reads refuses the
+// slot record's write, and one that committed before them stands in a listing at or above the
+// slot record's revision. A context that the slot record lists is gone only where that listing
+// leaves it out or its marker is above the slot record's revision: an older
 // marker can be of before the registration that took the slot, answered by a deposed leader. A
 // record that lists a context whose marker is older, and a listed head key whose read answers "no
 // message", which proves no absence, keep both keys.
@@ -2094,10 +2081,7 @@ func (p *collectionPass) deleteSessionKeys(ctx context.Context, conn *bus.Client
 				return p.deleteSessionKeys(ctx, conn, sid)
 			}
 			if slots.Latch != nil {
-				ready, err := p.latchExpired(ctx, conn, sid, slots.Latch.Transfer)
-				if err != nil || !ready {
-					return err
-				}
+				continue
 			}
 		}
 		gone, err := p.deleteKey(ctx, conn, collectedKey{key: k.key, subject: keyPrefix() + k.key, revision: k.msg.Sequence})
@@ -2106,11 +2090,6 @@ func (p *collectionPass) deleteSessionKeys(ctx context.Context, conn *bus.Client
 		}
 		if !gone {
 			return nil
-		}
-		if k.key == slot {
-			p.c.s.collections.mu.Lock()
-			delete(p.c.s.collections.latches, sid)
-			p.c.s.collections.mu.Unlock()
 		}
 	}
 	return nil
@@ -2174,45 +2153,6 @@ func (p *collectionPass) removeSlotEntry(ctx context.Context, conn *bus.Client, 
 			return false, err
 		}
 	}
-}
-
-func (p *collectionPass) latchExpired(ctx context.Context, conn *bus.Client, sid, transfer string) (bool, error) {
-	before, err := conn.StreamStatus(ctx, transfersStream, "")
-	if err != nil {
-		return false, err
-	}
-	subject, err := native.TransferKeySubject(sid)
-	if err != nil {
-		return false, err
-	}
-	msg, read, err := p.c.s.readKey(ctx, conn, transfersStream, subject, ReadMissKey)
-	if err != nil {
-		return false, err
-	}
-	after, err := conn.StreamStatus(ctx, transfersStream, "")
-	if err != nil {
-		return false, err
-	}
-	now := time.Now()
-	if p.c.monotonic != nil {
-		now = p.c.monotonic()
-	}
-	m := &p.c.s.collections
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.latches == nil {
-		m.latches = map[string]latchSighting{}
-	}
-	if before.ID == "" || after.ID != before.ID || read != keyMarker || headerValue(msg.Header, kvOperationHeader) != kvDeleted {
-		m.latches[sid] = latchSighting{}
-		return false, nil
-	}
-	prior := m.latches[sid]
-	if prior.revision == msg.Sequence && prior.identity == before.ID && prior.transfer == transfer {
-		return now.Sub(prior.at) >= collectionEvery, nil
-	}
-	m.latches[sid] = latchSighting{revision: msg.Sequence, identity: before.ID, transfer: transfer, at: now}
-	return false, nil
 }
 
 // emptyPrefix reads at the leader of the bucket's stream every key under the context's <ckey> and

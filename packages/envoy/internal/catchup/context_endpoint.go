@@ -92,11 +92,11 @@ func (s *Service) contextEndpoint(verb listenerwire.CatchupVerb) func(context.Co
 		arrived := time.Now()
 		sid, cid, ok := sessionContext(req.Subject(), verb)
 		if !ok || len(req.Data()) == 0 || len(req.Data()) > native.ContextPartRequestMaxBytes {
-			return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)
+			return s.answerError(ctx, req, badRequestCode, string(listenerwire.CatchupRefusalBadRequest))
 		}
 		key, err := native.ContextCkey(sid, cid)
 		if err != nil {
-			return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)
+			return s.answerError(ctx, req, badRequestCode, string(listenerwire.CatchupRefusalBadRequest))
 		}
 		queued, cancelQueue := context.WithDeadline(ctx, arrived.Add(s.settings.RequestTime))
 		release, turnErr := s.takeContextTurn(queued, key)
@@ -121,11 +121,11 @@ func (s *Service) contextEndpoint(verb listenerwire.CatchupVerb) func(context.Co
 		err = turnErr
 		if req.Data()[0] == native.ContextChangeVersion {
 			if verb == listenerwire.CatchupVerbRetire {
-				return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)
+				return s.answerError(ctx, req, badRequestCode, string(listenerwire.CatchupRefusalBadRequest))
 			}
 			request, decodeErr := native.DecodeContextPartRequest(req.Data())
 			if decodeErr != nil {
-				return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)
+				return s.answerError(ctx, req, badRequestCode, string(listenerwire.CatchupRefusalBadRequest))
 			}
 			change = request.Change
 			var answer native.ContextPartAnswer
@@ -138,7 +138,7 @@ func (s *Service) contextEndpoint(verb listenerwire.CatchupVerb) func(context.Co
 		} else if request, decodeErr := native.DecodeContextManifest(req.Data()); decodeErr == nil {
 			kind, _ := contextKind(verb)
 			if request.Kind != kind || verb == listenerwire.CatchupVerbRetire && (len(request.Topics) != 0 || request.Parts != 0) {
-				return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)
+				return s.answerError(ctx, req, badRequestCode, string(listenerwire.CatchupRefusalBadRequest))
 			}
 			change = request.Change
 			var commit native.ContextCommitAnswer
@@ -168,17 +168,17 @@ func (s *Service) contextEndpoint(verb listenerwire.CatchupVerb) func(context.Co
 		if err != nil {
 			var serviceError *contextServiceError
 			if errors.As(err, &serviceError) {
-				return req.Error(badRequestCode, serviceError.word, nil)
+				return s.answerError(ctx, req, badRequestCode, serviceError.word)
 			}
 			var refused *refusedError
 			if errors.As(err, &refused) {
 				switch refused.refusal.Code {
 				case listenerwire.CatchupRefusalBadRequest, listenerwire.CatchupRefusalRestrictedLane:
-					return req.Error(badRequestCode, string(refused.refusal.Code), nil)
+					return s.answerError(ctx, req, badRequestCode, string(refused.refusal.Code))
 				}
 			}
 			if change == "" {
-				return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)
+				return s.answerError(ctx, req, badRequestCode, string(listenerwire.CatchupRefusalBadRequest))
 			}
 			if challenged := (*challengedError)(nil); errors.As(err, &challenged) {
 				body, err = native.EncodeContextChallenge(challenged.challenge)
@@ -186,7 +186,7 @@ func (s *Service) contextEndpoint(verb listenerwire.CatchupVerb) func(context.Co
 					return err
 				}
 				budgetRequest.finish(time.Now())
-				return req.Respond(body, nil)
+				return s.answerRequest(ctx, req, body, nil)
 			}
 			var rule *contextRuleError
 			if !errors.As(err, &rule) && !errors.As(err, &refused) {
@@ -203,7 +203,7 @@ func (s *Service) contextEndpoint(verb listenerwire.CatchupVerb) func(context.Co
 			}
 		}
 		budgetRequest.finish(time.Now())
-		return req.Respond(body, nil)
+		return s.answerRequest(ctx, req, body, nil)
 	}
 }
 
