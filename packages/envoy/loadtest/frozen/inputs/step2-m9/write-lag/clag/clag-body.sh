@@ -1,5 +1,5 @@
 # clag-body.sh runs at EXPECT_HEAD with the base checkout at RT_SECOND_ROOT.
-# The payload defines the declared browser runtime provider and each control's commit and patch.
+# The payload defines the declared browser runtime provider, samples.py and each control's commit and patch.
 #   1. starts a PostgreSQL 18 of its own (pg_textsearch and pg_stat_statements preloaded) under the
 #      work directory, which cold.sh can stop, drop from the page cache and start again;
 #   2. builds the base's and the head's servers, seeds the corpus of production's sizes (ten copies of
@@ -8,7 +8,8 @@
 #      (corpus_head);
 #   3. builds the head's web app, and runs each case of e2e/backlink-count.multiprocess.e2e.ts alone,
 #      in an invocation of its own over a fresh clone of corpus_head, on two processes of the head with
-#      the worker on A alone (B runs DISPATCH_TEST_BACKLINK_WORKER=0) and the pages on B;
+#      the worker on A alone (B runs DISPATCH_TEST_BACKLINK_WORKER=0) and the pages on B, with
+#      samples.py beside it;
 #   4. runs each control: the head's tree with the control commit's change applied (checked equal to
 #      that commit's tree), its server built, and the case the control must fail.
 # Every line a reader acts on starts with CLAG-.
@@ -39,6 +40,11 @@ export COLD_PGDATA=$W/pg COLD_PGLOG=$W/pg.log
   fail initdb
 }
 export PG_START_OPTS="-p $PGPORT_OWN -k $W -c listen_addresses=127.0.0.1 -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=1071 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch,pg_stat_statements -c pg_textsearch.compress_segments=off -c dynamic_shared_memory_type=mmap"
+# What the server logs beside each case. deadlock_timeout keeps its default: a shorter one would log
+# shorter lock waits, but also cancel an autovacuum that blocks a statement sooner than production does.
+# samples.py records who blocks whom.
+PG_START_OPTS+=" -c log_timezone=UTC -c log_line_prefix='%m [%p] %d %a ' -c log_min_duration_statement=50 -c log_parameter_max_length=256"
+PG_START_OPTS+=" -c log_lock_waits=on -c log_temp_files=0 -c log_checkpoints=on -c log_autovacuum_min_duration=0 -c track_io_timing=on"
 "$PGBIN/pg_ctl" -D "$COLD_PGDATA" -l "$COLD_PGLOG" -w -t 120 -o "$PG_START_OPTS" start > /dev/null || {
   cat "$COLD_PGLOG"
   fail postgres
@@ -440,9 +446,20 @@ for root, _, names in os.walk(sys.argv[1]):
 print(total)
 PY
 }
+mark=$(date +%s%3N)
+steps=
+step() {
+  local now
+  now=$(date +%s%3N)
+  steps+=",\"$1_ms\":$((now - mark))"
+  mark=$now
+}
 q checkpoint > /dev/null || die checkpoint
+step checkpoint
 "$PGBIN/pg_ctl" -D "$pgdata" -m fast -w -t 120 stop > /dev/null || die "stop Postgres"
+step stop
 before=$(resident) || die "read the resident pages before the drop"
+step count_before
 python3 - "$pgdata" <<'PY' || die "drop the data directory's pages"
 import os, sys
 
@@ -455,30 +472,29 @@ for root, _, names in os.walk(sys.argv[1]):
         finally:
             os.close(fd)
 PY
+step drop
 after=$(resident) || die "read the resident pages after the drop"
 files=$(find "$dir" -type f | wc -l)
+step count_after
 if [ "$after" != 0 ]; then
   "$PGBIN/pg_ctl" -D "$pgdata" -l "$pglog" -w -t 120 -o "$PG_START_OPTS" start > /dev/null
   die "$after of the clone's pages stay resident after the drop (before it: $before), so the run would not be cold"
 fi
 "$PGBIN/pg_ctl" -D "$pgdata" -l "$pglog" -w -t 120 -o "$PG_START_OPTS" start > /dev/null || die "start Postgres"
-started=$(date +%s%3N)
-ready=
-for _ in $(seq 1 600); do
+step start
+while :; do
   a=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DISPATCH_E2E_PORT_A/healthz")
   b=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DISPATCH_E2E_PORT_B/healthz")
   read -r listeners relays <<< "$(q "select count(*) filter (where application_name like 'dispatch-listener %'),
       count(*) filter (where application_name like 'dispatch-backlink-relay %')
     from pg_stat_activity where datname = current_database()" 2> /dev/null)"
-  if [ "$a" = 200 ] && [ "$b" = 200 ] && [ "${listeners:-0}" -ge 2 ] && [ "${relays:-0}" -ge 1 ]; then
-    ready=1
-    break
-  fi
+  [ "$a" != 200 ] || [ "$b" != 200 ] || [ "${listeners:-0}" -lt 2 ] || [ "${relays:-0}" -lt 1 ] || break
+  [ $(($(date +%s%3N) - mark)) -lt 120000 ] ||
+    die "after 120 s: healthz A=$a B=$b, shared listeners ${listeners:-0} of 2, relays ${relays:-0} of 1; the steps before: ${steps#,}"
   sleep 0.1
 done
-[ -n "$ready" ] || die "after 60 s: healthz A=$a B=$b, shared listeners ${listeners:-0} of 2, relays ${relays:-0} of 1"
-printf '{"database_files":%s,"resident_pages_before":%s,"resident_pages_after":%s,"listening_again_ms":%s}\n' \
-  "$files" "$before" "$after" "$(($(date +%s%3N) - started))"
+step listening_again
+printf '{"database_files":%s,"resident_pages_before":%s,"resident_pages_after":%s%s}\n' "$files" "$before" "$after" "$steps"
 COLD
 chmod +x "$W/cold.sh"
 
@@ -487,18 +503,21 @@ SPEC=e2e/backlink-count.multiprocess.e2e.ts
 rx() { python3 -c 'import re, sys; print(re.escape(sys.argv[1]))' "$1"; }
 summary=$W/groups.txt
 : > "$summary"
+printf '%s' "$CLAG_SAMPLES" | base64 -d > "$W/samples.py" || fail "unpack samples.py"
+q postgres 'create database clag_samples' || fail "createdb clag_samples"
 
 # group <label> <title>: one invocation over a fresh clone of corpus_head running the one case whose
 # title is <title>; prints its pass or fail lines, each c-lag record line and, on a failure, its
 # errors and its page snapshot. Each case's server logs and Playwright output are copied under
 # /work/out/<db>/ (the run's --artifacts directory, which the pod stores in the bucket at its end;
-# the runner's environment reset does not hand the command RT_ARTIFACTS). With CLAG_ONLY set, a case
+# the runner's environment reset does not hand the command RT_ARTIFACTS), with samples.py's files, the
+# case's part of PostgreSQL's log and its statements' times and blocks. With CLAG_ONLY set, a case
 # whose label that regex does not match is skipped. With CLAG_DIAG=1, it also prints, for the
 # case's issue, the page's own reads and live frames (the diagnostic tap of corpus-test.ts), every
 # access line of the issue's routes and its host's on A and B, A's stored lines, B's notice and
 # subscription lines and the two issues' events.
 group() {
-  local label=$1 title=$2 db logs since=$SECONDS status=0 counts started_at issue host
+  local label=$1 title=$2 db logs since=$SECONDS status=0 counts started_at issue host sampler pg_from
   if [ -n "${CLAG_ONLY:-}" ] && ! [[ $label =~ $CLAG_ONLY ]]; then return 0; fi
   db="g_$(printf '%s' "$label" | sha256sum | cut -c1-12)"
   logs=$W/logs/$db
@@ -508,17 +527,33 @@ group() {
   # The kept count worker's work while the case runs, on both processes (kept-stats.sh, ahead of
   # this script): the case's timed runs are inside the spec, so the case is the window.
   kept_begin "$db" "$db"
+  pg_from=$(($(wc -c < "$COLD_PGLOG") + 1))
+  CLAG_SAMPLES_DSN=$(PGURL clag_samples) python3 "$W/samples.py" record "$logs" "$db" > "$logs/samples.log" 2>&1 &
+  sampler=$!
+  for _ in $(seq 1 600); do
+    [ ! -e "$logs/ready" ] && kill -0 "$sampler" 2> /dev/null || break
+    sleep 0.05
+  done
+  [ -e "$logs/ready" ] || fail "samples.py took no first sample of $db: $(tail -n 1 "$logs/samples.log")"
   started_at=$(date -u +%FT%T.%3NZ)
   (cd packages/dispatch && frozen_browser_run env DISPATCH_E2E_CORPUS=1 DATABASE_URL="$(PGURL "$db")" DISPATCH_E2E_PROCESSES=2 \
     DISPATCH_E2E_LOG_DIR="$logs" DISPATCH_E2E_B_ENV=DISPATCH_TEST_BACKLINK_WORKER=0 \
     DISPATCH_E2E_COLD_SCRIPT="$W/cold.sh" CI=1 \
     bunx playwright test --config e2e/playwright.config.ts "$SPEC" --project=chromium \
     --grep "$(rx "$title")" --workers=1 --retries=0 --reporter=line --output "$logs/results") > "$logs/pw.log" 2>&1 || status=$?
+  kill "$sampler" 2> /dev/null
+  wait "$sampler" || say "WARNING: samples.py failed beside $label: $(tail -n 1 "$logs/samples.log")"
+  tail -c "+$pg_from" "$COLD_PGLOG" > "$logs/postgres.log"
   kept_end "$db" "$db"
+  q postgres "select json_build_object('calls', s.calls, 'total_ms', round(s.total_exec_time::numeric, 3), 'max_ms', round(s.max_exec_time::numeric, 3),
+      'blocks_hit', s.shared_blks_hit, 'blocks_read', s.shared_blks_read, 'read_ms', round(s.shared_blk_read_time::numeric, 3),
+      'temp_blocks_written', s.temp_blks_written, 'query', left(regexp_replace(s.query, '\s+', ' ', 'g'), 200))
+    from pg_stat_statements s join pg_database d on d.oid = s.dbid where d.datname = '$db' order by s.total_exec_time desc" > "$logs/statements.jsonl"
   counts=$(grep -E '^\s+[0-9]+ (passed|failed|flaky|skipped|did not run)' "$logs/pw.log" | tr -s ' ' | paste -sd',')
   say "GROUP $label status=$status seconds=$((SECONDS - since)) server=$(sha256sum "$HEAD_BIN" | cut -c1-12) db=$db [$counts]"
   grep -E '^\[1/1\]|^\s+[0-9]+ (passed|failed|flaky|skipped|did not run)|No tests found' "$logs/pw.log" | cut -c1-600 | sed "s/^/$P-P $label | /"
   grep -hE '"check":"c-lag' "$logs/pw.log" | cut -c1-6000 | sed "s/^/$P-R $label | /"
+  python3 "$W/samples.py" summary "$logs" 2>&1 | sed "s/^/$P-SMALL $label | /"
   if [ "$status" != 0 ]; then
     grep -vE '^\s+at |^\s*$' "$logs/pw.log" | grep -vE '"check":"c-lag|"diag":' | head -160 | cut -c1-600 | sed "s/^/$P-G $label | /"
     local context
@@ -542,7 +577,8 @@ group() {
       | sed "s/^/$P-DIAG-EVENT $label | /"
   fi
   if [ -d /work/out ] && [ -w /work/out ]; then
-    mkdir -p "/work/out/$db" && cp "$logs/dispatch-a.log" "$logs/dispatch-b.log" "$logs/pw.log" "/work/out/$db/" 2> /dev/null
+    mkdir -p "/work/out/$db" && cp "$logs/dispatch-a.log" "$logs/dispatch-b.log" "$logs/pw.log" "$logs"/{small,activity,pressure,statements}.jsonl \
+      "$logs/load.json" "$logs/samples.log" "$logs/postgres.log" "/work/out/$db/" 2> /dev/null
     printf '%s\t%s\n' "$db" "$label" >> /work/out/cases.tsv
   else
     say "WARNING: /work/out is no writable directory; the logs of $label are not kept"
