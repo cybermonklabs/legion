@@ -524,8 +524,6 @@ func poisonous(err error) bool {
 	return state.DataException() || state.IntegrityConstraintViolation()
 }
 
-// lockConflict answers whether the PostgreSQL error that ended err's apply is a lock conflict
-// (ApplyAlone). It reads the same error poisonous reads, so the two never disagree about one apply.
 func lockConflict(ctx context.Context, err error) bool {
 	ending := endingPgError(err)
 	if ending == nil {
@@ -535,12 +533,6 @@ func lockConflict(ctx context.Context, err error) bool {
 		store.ReadCancellation(ctx, ending) == store.TimedOut
 }
 
-// endingPgError answers the PostgreSQL error that ended err's apply: the first of err's tree, the
-// one errors.As answers, except that a 25P02 is never one. Postgres answers 25P02 to every
-// statement a handler runs after an error aborted its transaction, so a 25P02 reports an apply that
-// another error had already ended, and that other error is the tree's own answer. No other error of
-// the tree is read: an error a handler keeps as context, from a write of its own that it recovered
-// from, says nothing about the apply this message got.
 func endingPgError(err error) error {
 	for _, pgErr := range pgErrorsOf(err) {
 		if store.ReadSQLState(pgErr).Is(pgerrcode.InFailedSQLTransaction) {
@@ -551,10 +543,6 @@ func endingPgError(err error) error {
 	return nil
 }
 
-// pgErrorsOf answers every PostgreSQL error err holds: its own, and those of each error it wraps or
-// joins, in the order they are reached. errors.As answers the first of them alone. Each node is
-// read with errors.AsType, so an error that answers a PostgreSQL error through an As method of its
-// own is read like one that holds it.
 func pgErrorsOf(err error) []error {
 	var found []error
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr != nil {
