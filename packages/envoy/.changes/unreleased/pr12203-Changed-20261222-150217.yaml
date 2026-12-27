@@ -17,6 +17,7 @@ body: |-
   A 409 `DOC_NEWER_CONTENT` that refuses a stored version by the newer schema version it declares names the element this build cannot read, as the refusal of an undeclared version does, and then the two schema versions; a version that holds no such element is refused naming the two schema versions alone.
   The task-run-map fill logs a schema-refused stored version by its refusal class without logging stored enum values, and a corrupt version with its database error.
   `scripts/corpus-copy.sh` now requires `artifact_version_forms` in a night's export and refuses a night that lacks it, naming the table, since a delta row restored without its form row would read as a file version.
+  The Inbox phone-bar test waits for the lazily loaded New message dialog on both openings.
 time: 2026-12-22T15:02:17Z
 custom:
   Issue: pr12203
