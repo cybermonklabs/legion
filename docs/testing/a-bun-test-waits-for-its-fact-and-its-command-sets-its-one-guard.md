@@ -23,8 +23,9 @@
 - Under `jest.useFakeTimers()`, wait for a fact in real time while fake time stays still.
   For one fact, use `turnsUntil(what, done, { state, each, turn })` (`@legion/test-fixtures/fake-clock`), which takes no duration.
   It turns the real event loop until its fact holds and ends at the row's deadline, read in real time on an alarm armed at each mark of the row-deadline preload, since the fake clock holds every clock the row could read (`packages/test-fixtures/src/deadline.ts`).
+  For a fact that a promise carries, use `settledInRealTime(what, promise, state)` of the same module.
   For a race of a fact's outcomes, race them against `realTimeDeadline` (`@legion/test-fixtures/deadline`), which reads the row's deadline in real time.
-  Neither path may take a duration of its own.
+  No path may take a duration of its own.
   A wait for a fact moves no fake time: keep an advance of the clock only where the test's scenario needs it.
   `turnsUntil` also serves under real timers, through its `turn` option, where a wait must read its fact after each turn rather than poll it on an interval: `settleReads` (`packages/dispatch/web/src/features/issue-page/shared-controls-fixture.tsx`, through `onRealTurns`) turns the event loop one turn at a time.
   A wait for a paint the page builds over zero-delay tasks steps those tasks instead (`stepPageTasks`, `packages/dispatch/web/src/__tests__/page-tasks.ts`), so the wait takes the paint's own time and not one timer turn of the machine for each task.
@@ -33,6 +34,8 @@
   A falsy value or a rejection must not leave the wait pending.
   Keep the assertion on the result, or rethrow the original error.
   Under real timers, `settled` observes both outcomes and returns fulfilled values even when they are falsy.
+  `settled` and `settledInRealTime` turn the event loop between the promise and the test's next statement, so the code under test can go on first.
+  Where the test must act or read before it does, hold the stand-in there, or let the wait reject the stand-in's own promise (`FakeNats.settled`, `packages/claude-envoy/tests/channel-session-harness.ts`).
 
 - A command whose rows wait through the shared wait or `turnsUntil` loads the row-deadline preload, `--preload @legion/test-fixtures/row-deadline`, as the `test` script of `packages/cipher-client` does.
   `packages/envoy-client`, `packages/pi-envoy` and `packages/pi-legion` load it through their `bunfig.toml`, so a bare `bun test` there loads it too.
@@ -50,6 +53,9 @@
   Such a row takes a guard of its own, at least twice its slowest reading on a machine that runs the suite (CI's, or a dev box's); the number lives in its `useRowGuard` and `test` call, and the commit or pull request that sets it gives the readings and their runs.
   `@legion/test-fixtures/row-clock`'s `onRowClock(limitMs, run)` gives a row's own guard to `useRowGuard` and to each process that `spawnWithin` or `spawnWithinAsync` starts in `run`'s async chain until `run` settles (`rowWithLimit` in `packages/pi-legion/scripts/skill-scenarios/test-limit.ts` calls it).
   A file whose rows need a much larger guard than the rest runs in a second `bun test` command of the same script, with its own `--timeout` and the same preload.
+  Bazel ends a `small` target 60 s after it starts, and the rows of one file run one after another, so a guard of 60 s lets Bazel end the target before a late row's wait can name its fact.
+  Where a target's rows start many processes, give each file few rows, so that the files share the target's CPUs under `--parallel`, and pass a guard that fits after a file's earlier rows as the target's own `--timeout` (`_CODEX_ROLE_TESTS` in `packages/claude-envoy/BUILD.bazel`).
+  Code under test that syncs small files can wait seconds for a busy disk, so such rows keep their state under `memoryRoot()` of `@legion/test-fixtures/memory-root`.
   Tests written before this rule still set guards of their own (`git grep -n setDefaultTimeout -- '*.ts'` lists the files);
   each moves to its command's guard as it is carried to the shared wait, unless the migration must preserve its existing guard.
   A preserved guard is declared with `useRowGuard` and kept unchanged in the native row or hook timeout.

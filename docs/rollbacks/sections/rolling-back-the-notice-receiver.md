@@ -21,10 +21,10 @@ Already stored escaped comments remain inert and readable by the earlier receive
 The enlarged comment's daemon author cannot edit it through an earlier receiver when its submitted source exceeds that receiver's ordinary limits; the correction waits for a compatible receiver.
 Deletion remains author-only and has no body-size bound.
 
-Rolling the daemon back to a comment-posting build without this repair restores ordinary comment sending and its size-refusal risk for enlarged queued bodies.
+Rolling the daemon back to a comment-posting build without the notice route restores ordinary comment sending and its size-refusal risk for enlarged queued bodies.
 That build still finds stored notices in both comment and message events.
 Its changed route can meet `422 KEY_REUSED` until the original key expires, delaying the notice and, for a status reason, that issue's later status rows.
 No removed row can be reconstructed from a notice the earlier daemon already dropped.
 
 The earlier message-to-comment release's rollback floor and its account of second copies as messages remain unchanged.
-This repair adds no migration to remove.
+This release adds no migration to remove.
