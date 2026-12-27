@@ -48,17 +48,37 @@ def implementations(text):
     return held
 
 
+def reached(held, start):
+    """The text of start and of every top-level function of the file it reaches.
+
+    docs/site/cipher_reference.bzl reads the archive in a helper that two rule implementations
+    share, so a read of the implementation alone sees neither of them.
+    """
+    seen, queue, text = set(), [start], []
+    while queue:
+        name = queue.pop()
+        if name in seen or name not in held:
+            continue
+        seen.add(name)
+        text.append(held[name])
+        queue.extend(re.findall(r"\b(\w+)\(", held[name]))
+    return "".join(text)
+
+
 def faults(path, text):
     """Each rule of this file that reads Go sources and does not read them as written."""
     held = implementations(text)
+    # A rule can hold its attributes in a dict of the file's own, which two rules then share.
+    dicts = {m.group(1): text[m.start():text.index("\n}\n", m.start())] for m in re.finditer(r"^(\w+) = \{$", text, re.M)}
     found = []
     for name, block in blocks(text):
         match = re.search(r"implementation = (\w+)", block)
-        body = held.get(match.group(1), "") if match else ""
+        body = reached(held, match.group(1)) if match else ""
         if not (ARCHIVE.search(body) and SOURCES.search(body)):
             continue
         found.append(name)
-        if "cfg = AS_WRITTEN" not in block:
+        attrs = block + "".join(dicts[held] for held in dicts if re.search(r"\b%s\b" % held, block))
+        if "cfg = AS_WRITTEN" not in attrs:
             yield (
                 "%s: %s reads the Go sources of its deps and takes no AS_WRITTEN transition, so "
                 "under //bazel/go:record it is given none of a first-party package. Put "
