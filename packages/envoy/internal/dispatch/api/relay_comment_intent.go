@@ -264,8 +264,27 @@ func (c *commentRelay) endUnreadable(ctx context.Context, tx pgx.Tx, failure str
 	if err := lockCommentAttemptTx(ctx, tx, c.intent.PostID, c.intent.Target, c.intent.Attempt); err != nil {
 		return "", nil, err
 	}
-	return endUnreadableAttempt(ctx, tx, commentAttemptLeftToLaterRelease, "comment_deliveries",
-		"comment_id = $3 and target = $4 and attempt = $5", c.intent.ID, failure, c.intent.PostID, c.intent.Target, c.intent.Attempt)
+	var laterRelease bool
+	if err := tx.QueryRow(ctx, commentAttemptLeftToLaterRelease, c.intent.PostID, c.intent.Target, c.intent.Attempt).Scan(&laterRelease); err != nil {
+		return "", nil, err
+	}
+	if laterRelease {
+		return model.DeliveryStatePending, nil, nil
+	}
+	err = tx.QueryRow(ctx, `
+		with ended as (
+			update comment_deliveries
+			set state = 'failed', error = $2, claimed_at = null
+			where comment_id = $3 and target = $4 and attempt = $5 and state = 'pending' and `+intentClaimHeldHere("$1")+`
+			returning state, error
+		)
+		select state, error from ended
+		union all
+		select state, error from comment_deliveries
+		where comment_id = $3 and target = $4 and attempt = $5 and not exists (select 1 from ended)
+	`,
+		c.intent.ID, failure, c.intent.PostID, c.intent.Target, c.intent.Attempt).Scan(&state, &lastError)
+	return state, lastError, err
 }
 
 func (s *server) recordCommentIntentResolution(

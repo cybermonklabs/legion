@@ -368,31 +368,6 @@ func (s *server) endUnreadableIntent(
 	return model.IntentOutcome{Settled: true, State: intentState}, nil
 }
 
-func endUnreadableAttempt(
-	ctx context.Context, tx pgx.Tx, laterReleaseRead, table, where, intentID, failure string, key ...any,
-) (state string, lastError *string, err error) {
-	var laterRelease bool
-	if err := tx.QueryRow(ctx, laterReleaseRead, key...).Scan(&laterRelease); err != nil {
-		return "", nil, err
-	}
-	if laterRelease {
-		return model.DeliveryStatePending, nil, nil
-	}
-	err = tx.QueryRow(ctx, `
-		with ended as (
-			update `+table+`
-			set state = 'failed', error = $2, claimed_at = null
-			where `+where+` and state = 'pending' and `+intentClaimHeldHere("$1")+`
-			returning state, error
-		)
-		select state, error from ended
-		union all
-		select state, error from `+table+`
-		where `+where+` and not exists (select 1 from ended)
-	`, append([]any{intentID, failure}, key...)...).Scan(&state, &lastError)
-	return state, lastError, err
-}
-
 func commitSettledIntent(
 	ctx context.Context, tx pgx.Tx, intentID, state string, lastError *string, receiptID *int64, fence model.Fence,
 ) error {
