@@ -391,7 +391,7 @@ func connectWorker(t *testing.T, ctx context.Context, sup *supervisor, issue str
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
 		supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: "/tmp/" + session + ".jsonl",
-			CapabilityHash: []byte("capability-of-" + session)},
+			CapabilityHash: []byte("capability-of-" + session), PluginContract: sup.deps.PluginContract},
 		supervise.RequestReady{Claim: token, Generation: generation, Session: session},
 	} {
 		if err := machine.Handle(ctx, ev); err != nil {

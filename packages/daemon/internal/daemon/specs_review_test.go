@@ -89,7 +89,7 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 			ensured = append(ensured, "workspace "+issue+" "+repo.String()+"@"+defaultBranch)
 			return nil
 		},
-		reviewCommits: func(_ context.Context, issue string, _ claim.Role, _ claim.Token, _ time.Time) (string, string, error) {
+		reviewCommits: func(_ context.Context, issue string, _ claim.Role, _ claim.Token) (string, string, error) {
 			headsRead = append(headsRead, issue)
 			return head, base, refuseHead
 		},
@@ -201,7 +201,7 @@ func TestAPlanReviewRoleLaunchesWithTheCommitsItReviews(t *testing.T) {
 			t.Parallel()
 			var ensured, headsRead []string
 			s := planCriticSpecs(t, "s1", "S1-2", tc.planned, marker,
-				func(_ context.Context, issue string, _ claim.Role, _ claim.Token, _ time.Time) (string, string, error) {
+				func(_ context.Context, issue string, _ claim.Role, _ claim.Token) (string, string, error) {
 					headsRead = append(headsRead, issue)
 					return head, base, nil
 				}, &ensured)
@@ -241,7 +241,7 @@ func TestAPlanReviewRoleLaunchesWithTheCommitsItReviews(t *testing.T) {
 }
 
 func planCriticSpecs(t *testing.T, project, issue string, planned planwords.Type, marker string,
-	reviewCommits func(context.Context, string, claim.Role, claim.Token, time.Time) (string, string, error), prepared *[]string) specs {
+	reviewCommits func(context.Context, string, claim.Role, claim.Token) (string, string, error), prepared *[]string) specs {
 	t.Helper()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -288,7 +288,7 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	if head, err := w.reviewHead(t.Context(), "CAPTURE-1", claim.RoleReviewer, captureReviewClaim); err != nil || head != "" {
 		t.Fatalf("the head of an issue with no pull request recorded = %q, %v; want none", head, err)
 	}
-	if head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1", claim.RoleReviewer, captureReviewClaim, time.Time{}); !errors.Is(err, supervise.ErrNoReviewPullRequest) ||
+	if head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1", claim.RoleReviewer, captureReviewClaim); !errors.Is(err, supervise.ErrNoReviewPullRequest) ||
 		errors.Is(err, supervise.ErrLaunchWaits) || head != "" || base != "" {
 		t.Fatalf("review launch without a pull request = %q..%q, %v; want a refusal that is no wait", base, head, err)
 	}
@@ -527,7 +527,7 @@ func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 
 	setReviewStep(claim.RoleReviewer, "reviewer-2")
 	second := reviewClaim(claim.RoleReviewer, "reviewer-2")
-	if _, _, err := w.reviewCommits(ctx, "CAPTURE-1", claim.RoleReviewer, second.Token, time.Time{}); err == nil || !strings.Contains(err.Error(), "pull request #87") {
+	if _, _, err := w.reviewCommits(ctx, "CAPTURE-1", claim.RoleReviewer, second.Token); err == nil || !strings.Contains(err.Error(), "pull request #87") {
 		t.Fatalf("the second reviewer's launch commits = %v, want the base read of its task's pull request #87", err)
 	}
 	composer, err := prompts.New(t.TempDir())
@@ -537,7 +537,7 @@ func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	critic := planRoleOn("CAPTURE-1", record.PlanRole{Role: "critic", Type: planwords.TypeReview, Prompt: "# Critic"})
 	builder := specs{
 		stateDir: t.TempDir(), project: "capture", prompts: composer, appOwners: noAppOwners,
-		reviewCommits: func(ctx context.Context, issue string, role claim.Role, token claim.Token, _ time.Time) (string, string, error) {
+		reviewCommits: func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, string, error) {
 			head, err := w.reviewHead(ctx, issue, role, token)
 			return head, "", err
 		},
@@ -565,7 +565,7 @@ func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	wrongRole := second
 	wrongRole.Role = "critic"
 	launchHead(wrongRole, "")
-	if head, base, err := w.reviewCommits(ctx, "CAPTURE-1", "critic", second.Token, time.Time{}); err != nil || head != "" || base != "" {
+	if head, base, err := w.reviewCommits(ctx, "CAPTURE-1", "critic", second.Token); err != nil || head != "" || base != "" {
 		t.Fatalf("launch commits of a critic claim whose run is of a step of another role = %q..%q, %v; want none, unread", base, head, err)
 	}
 }
@@ -676,7 +676,7 @@ func TestAReviewerPastItsStepReadsTheIssuesPullRequestHead(t *testing.T) {
 	if head, err := w.reviewHead(ctx, "CAPTURE-1", claim.RoleReviewer, token); err != nil || head != second {
 		t.Fatalf("the reviewer's head in merging = %q, %v; want the issue's new head %s", head, err, second)
 	}
-	if head, gotBase, err := w.reviewCommits(ctx, "CAPTURE-1", claim.RoleReviewer, token, time.Time{}); err != nil || head != second || gotBase != base {
+	if head, gotBase, err := w.reviewCommits(ctx, "CAPTURE-1", claim.RoleReviewer, token); err != nil || head != second || gotBase != base {
 		t.Fatalf("the reviewer's commits in merging = %q..%q, %v; want %s..%s", gotBase, head, err, base, second)
 	}
 }
@@ -721,22 +721,15 @@ func TestReviewerUsesTheBaseFromTheMatchingPullRequest(t *testing.T) {
 	t.Parallel()
 	const head = "0123456789abcdef0123456789abcdef01234567"
 	const base = "1123456789abcdef0123456789abcdef01234567"
-	now := time.Now()
 	for _, tc := range []struct {
 		name, recorded, remoteHead, remoteBase, want string
 		status                                       int
 		assigned, waits                              bool
-		raised                                       time.Time
 	}{
 		{name: "matched", recorded: head, remoteHead: head, remoteBase: base, want: base},
 		{name: "matched, of an assignment", recorded: head, remoteHead: head, remoteBase: base, assigned: true, want: base},
 		{name: "moved", recorded: head, remoteHead: base, remoteBase: head, waits: true},
-		{name: "moved, of an assignment, a launch raised now", recorded: head, remoteHead: base, remoteBase: head, assigned: true, raised: now, waits: true},
-		{name: "moved, of an assignment, a launch raised a minute inside the bound", recorded: head, remoteHead: base, remoteBase: head, assigned: true,
-			raised: now.Add(-firstMessageKeepBound + time.Minute), waits: true},
-		{name: "moved, of an assignment, a launch raised past the bound", recorded: head, remoteHead: base, remoteBase: head, assigned: true,
-			raised: now.Add(-firstMessageKeepBound - time.Minute)},
-		{name: "moved, of an assignment, a launch that records no raise", recorded: head, remoteHead: base, remoteBase: head, assigned: true},
+		{name: "moved, of an assignment", recorded: head, remoteHead: base, remoteBase: head, assigned: true},
 		{name: "GitHub's outage", recorded: head, status: http.StatusBadGateway, waits: true},
 		{name: "GitHub's outage, of an assignment", recorded: head, status: http.StatusBadGateway, assigned: true, waits: true},
 		{name: "missing base", recorded: head, remoteHead: head},
@@ -758,7 +751,7 @@ func TestReviewerUsesTheBaseFromTheMatchingPullRequest(t *testing.T) {
 			t.Cleanup(github.Close)
 			w := readRuntime(nil, github.URL, quietLogger())
 			pr := record.PullRequest{Issue: "LEGION-1", Repo: "acme/widgets", Number: 42, HeadSHA: tc.recorded}
-			got, err := w.readReviewBase(t.Context(), pr, tc.assigned, tc.raised)
+			got, err := w.readReviewBase(t.Context(), pr, tc.assigned)
 			if got != tc.want || (err != nil) != (tc.want == "") {
 				t.Fatalf("review base = %q, %v; want %q, refusal=%v", got, err, tc.want, tc.want == "")
 			}
@@ -895,7 +888,7 @@ func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 			if head, err := w.reviewHead(t.Context(), "CAPTURE-1", claim.RoleReviewer, captureReviewClaim); err != nil || head != tc.head {
 				t.Fatalf("the head that fences delivery to CAPTURE-1's reviewer = %q, %v; want %q", head, err, tc.head)
 			}
-			head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1", claim.RoleReviewer, captureReviewClaim, time.Time{})
+			head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1", claim.RoleReviewer, captureReviewClaim)
 			switch {
 			case tc.head == "":
 				if err == nil || errors.Is(err, supervise.ErrLaunchWaits) || head != "" || base != "" {

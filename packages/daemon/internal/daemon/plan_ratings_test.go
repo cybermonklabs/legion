@@ -57,16 +57,26 @@ func TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy(t *testing.T) {
 		r.deleteNode(plan)
 	})
 	implementer.waitState(supervise.StateWorking)
-	if got := r.d.claim(implementer.token).PluginContract; got != old {
-		t.Fatalf("the booted daemon reads %s at plugin contract %d, want %d: this case proves nothing", implementer.token, got, old)
+	kept := r.d.claim(implementer.token)
+	if kept.PluginContract != old || kept.Locator == nil {
+		t.Fatalf("the booted daemon reads %s at plugin contract %d with process %v, want %d on a process: this case proves nothing", implementer.token, kept.PluginContract, kept.Locator, old)
 	}
+	mark := len(r.rt.Calls())
 
 	r.finish(implementer, "", r.retroCompletion(nil), phase.Merging)
-	r.awaitLaunch(implementer.token)
+	if after := r.d.claim(implementer.token); after.PluginContract != old || after.Locator == nil || after.Locator.Incarnation != kept.Locator.Incarnation {
+		t.Fatalf("after its retro's turn the daemon records %s at plugin contract %d on %v, want the old plugin's session kept: contract %d on %s",
+			implementer.token, after.PluginContract, after.Locator, old, kept.Locator.Incarnation)
+	}
 	r.merge()
 	var steps stepRecordsRead
 	r.waitSteps("the seven records of the walk whose retro gave no rating", func(got stepRecordsRead) error { steps = got; return stepsHold(got, stepRecordsSeven) })
 	r.waitPlans("the finished issue whose retro gave no rating", []ratedWant{{walkIssue: r.issues[0], steps: steps, unplanned: true}})
+	for _, call := range r.rt.Calls()[mark:] {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == implementer.token {
+			t.Fatalf("the daemon relaunched the old plugin's session of %s (%s generation %d), want it kept: its work needed no newer plugin", implementer.token, call.Method, call.Spec.Generation)
+		}
+	}
 }
 
 type ratedWant struct {

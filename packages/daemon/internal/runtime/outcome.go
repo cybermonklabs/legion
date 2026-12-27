@@ -16,7 +16,6 @@ const (
 	OutcomeProcessDied                Outcome = "process_died"
 	OutcomeLaunchFailed               Outcome = "launch_failed"
 	OutcomeNeverRegistered            Outcome = "never_registered"
-	OutcomeStalePlugin                Outcome = "stale_plugin"
 	OutcomeEarlierReleaseProcessEnded Outcome = "earlier_release_process_ended"
 	OutcomeResumeByAgentUnregistered  Outcome = "resume_by_agent_unregistered"
 )
@@ -24,7 +23,7 @@ const (
 func Outcomes() []Outcome {
 	return []Outcome{OutcomeUnrecognised, OutcomeAgentBusy, OutcomePromptRefused, OutcomeWorkerEventUnavailable,
 		OutcomeTransportLost, OutcomeNoTurnStarted, OutcomeNoTurnRun, OutcomeProviderError,
-		OutcomeProcessDied, OutcomeLaunchFailed, OutcomeNeverRegistered, OutcomeStalePlugin,
+		OutcomeProcessDied, OutcomeLaunchFailed, OutcomeNeverRegistered,
 		OutcomeEarlierReleaseProcessEnded, OutcomeResumeByAgentUnregistered}
 }
 

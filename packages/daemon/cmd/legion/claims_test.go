@@ -176,11 +176,12 @@ func (s *memoryClaims) Step(_ context.Context, token legionclaim.Token) (supervi
 func (s *memoryClaims) PutClaim(_ context.Context, c supervise.Claim) (bool, error) {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
-	held := s.rows[c.Token].PodReplacement
+	row, stored := s.rows[c.Token]
 	c.PodReplacement = supervise.PodReplacementHold{}
-	if held.Matches(c.Locator) {
-		c.PodReplacement = held
+	if row.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement = row.PodReplacement
 	}
+	c.MessageMarkAt = supervisetest.WrittenMark(row, stored, c)
 	c.BootTokenHash = slices.Clone(c.BootTokenHash)
 	s.rows[c.Token] = c
 	return c.Over, nil
@@ -191,8 +192,13 @@ func (s *memoryClaims) ReleaseHolds(ctx context.Context, c supervise.Claim, hold
 }
 
 func (s *memoryClaims) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	_, err := s.PutClaim(ctx, c)
-	return c, err
+	if _, err := s.PutClaim(ctx, c); err != nil {
+		return supervise.Claim{}, err
+	}
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	c.MessageMarkAt = s.rows[c.Token].MessageMarkAt
+	return c, nil
 }
 
 func (s *memoryClaims) CheckLaunch(context.Context, supervise.Claim) error { return nil }
@@ -346,7 +352,6 @@ func newOperatorDaemon(t *testing.T, options ...func(*api.Options)) *operatorDae
 			Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond,
 		},
 		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	records := testpg.CloneStore(t, "legion_cmd_claims")
 	opts := api.Options{
@@ -742,7 +747,7 @@ func TestClaimsListPrintsOneLinePerClaim(t *testing.T) {
 	out := d.succeed(append([]string{"list"}, d.reach()...)...)
 
 	wantOperatorRequest(t, d.lastOperatorRequest(), http.MethodGet, "/legion/v1/operator/claims")
-	want := "legion-legion-legion-208-architect architect LEGION-208 running - 1 " + thisBinarysContract + " - - - -\n" +
+	want := "legion-legion-legion-208-architect architect LEGION-208 starting - 1 " + thisBinarysContract + " - - - -\n" +
 		"legion-legion-legion-209-implementer implementer LEGION-209 starting - 1 0 - - - -\n" +
 		podUpdateNotSwept + "\n"
 	if out != want {

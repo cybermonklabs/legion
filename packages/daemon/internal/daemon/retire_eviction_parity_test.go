@@ -129,6 +129,10 @@ func TestARetireTaskRowMatchesBeforeAndAfterEviction(t *testing.T) {
 func overLookOutcome(t *testing.T, keep bool) supervise.Claim {
 	t.Helper()
 	r := newLookRetirement(t)
+	closed := r.check.OpenedAt.Add(time.Minute)
+	r.putCheck(func(c *record.ProductionCheck) {
+		c.LookOpen, c.ClosedAt, c.Outcome = false, &closed, record.CheckRecorded
+	})
 	st := openClaimsStore(t, r.pool)
 	onTheClaimsStore(r.sup, st, keep)
 	life, err := st.OpenTreeLifecycle(r.ctx, "legion", r.root.Tree, treelifecycle.AuthorityWorkflow)

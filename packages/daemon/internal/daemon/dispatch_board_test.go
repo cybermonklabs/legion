@@ -478,10 +478,23 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.putPlan(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/plans/"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/attestations/"):
 		b.putAttestation(key, req, w)
+	case key != "" && (req.Method == http.MethodGet && path == "/api/v2/issues/"+key+"/workflow" ||
+		req.Method == http.MethodPut && runLaunchPath(path, key)):
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"code":"NO_ROUTE","error":"no route for `+req.Method+` `+path+`"}`)
 	default:
 		b.t.Errorf("Dispatch request = %s %s", req.Method, path)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}
+}
+
+func runLaunchPath(path, key string) bool {
+	rest, ok := strings.CutPrefix(path, "/api/v2/issues/"+key+"/runs/")
+	if !ok {
+		return false
+	}
+	run, number, ok := strings.Cut(rest, "/launches/")
+	return ok && run != "" && number != "" && !strings.Contains(run, "/") && !strings.Contains(number, "/")
 }
 
 func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {

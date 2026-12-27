@@ -266,11 +266,12 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("the contract %d client's state read of %s, held task-stopped: %v", l.oldContract, older, err)
 		}
 		l.note("contract %d client state() of the held issue, shaped by the daemon to the contract the client states: %s", l.oldContract, heldState)
+		before := l.d.claim(tester.token)
 		registered := l.client(l.oldTree, tester, "register", map[string]any{"bootToken": tester.bootToken, "sessionId": tester.session,
 			"ompSessionFile": "/sessions/" + tester.session + ".jsonl", "agentId": tester.session, "pluginContract": l.oldContract}, nil)
-		if want := fmt.Sprintf("speaks daemon API contract %d; this daemon requires %d", l.oldContract, api.DaemonAPIVersion()); registered.OK ||
-			registered.Error != "LegionDaemonApiError" || registered.Status != http.StatusConflict || !strings.Contains(registered.Message, want) {
-			t.Fatalf("the contract %d client's own registration %s, want LegionDaemonApiError 409 saying it %s", l.oldContract, registered, want)
+		if after := l.d.claim(tester.token); !registered.OK || after.PluginContract != l.oldContract || after.Generation != before.Generation {
+			t.Fatalf("the contract %d client's own registration %s left %+v, want it accepted on contract %d at generation %d",
+				l.oldContract, registered, after, l.oldContract, before.Generation)
 		}
 		l.note("contract %d client register() at its own contract: %s", l.oldContract, registered)
 	})

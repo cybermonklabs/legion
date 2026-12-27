@@ -125,7 +125,7 @@ func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
 	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 	testwait.Eventually(t, "the start turn to end", func() bool {
 		c := d.claim(token)
-		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
+		return claimBetweenTurns(c) && c.Pending == nil
 	})
 }
 

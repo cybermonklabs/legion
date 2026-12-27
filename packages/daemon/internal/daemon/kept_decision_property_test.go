@@ -285,8 +285,18 @@ type keptClaimStore struct{ *store.Store }
 
 func (s keptClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
 	over, err := s.PutClaim(ctx, c)
-	c.Over = over
-	return c, err
+	if err != nil {
+		return supervise.Claim{}, err
+	}
+	stored, found, err := s.ReadClaim(ctx, c.Token)
+	if err != nil {
+		return supervise.Claim{}, err
+	}
+	if !found {
+		return supervise.Claim{}, fmt.Errorf("admit claim %s: the store holds no row after its write", c.Token)
+	}
+	c.Over, c.MessageMarkAt = over, stored.MessageMarkAt
+	return c, nil
 }
 
 func (keptClaimStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
@@ -743,7 +753,6 @@ func (r *keptRun) restart() {
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,
-		RefreshGate:    supervise.NewRefreshGate(0),
 		Worker:         func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
 	r.t.Cleanup(sup.stop)
@@ -765,7 +774,7 @@ func (r *keptRun) restart() {
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	if len(unfinished) > 0 {
-		boot := &supervision{log: quietLogger(), supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}
+		boot := &supervision{log: quietLogger(), supervisor: sup}
 		refused := boot.launchUnfinished(r.ctx, waitingLaunches(unfinished))
 		r.waitMachines()
 		r.tracef("restart relaunched the unfinished launches %v, the store refusing the release of %d", unfinished, len(refused))

@@ -43,7 +43,7 @@ var wordOfStoredState = map[supervise.ClaimState]string{
 	supervise.StateLaunching:     "starting",
 	supervise.StateShimConnected: "starting",
 	supervise.StateRegistered:    "starting",
-	supervise.StateReady:         "running",
+	supervise.StateReady:         "starting",
 	supervise.StateWorking:       "running",
 	supervise.StateIdle:          "running",
 	supervise.StateFailed:        "failed to start",
@@ -201,10 +201,12 @@ func TestTheStateLaneServesAClaimsWordAndInTurnFromTheEntryAndTheStoredStateBelo
 		row     []stateevent.FieldChange
 		atEntry []stateevent.FieldChange
 	}{
-		{name: "a move inside one word", row: []stateevent.FieldChange{claimMove(`"ready"`, `"idle"`)},
+		{name: "a move inside one word", row: []stateevent.FieldChange{claimMove(`"launching"`, `"ready"`)},
 			atEntry: []stateevent.FieldChange{}},
-		{name: "a move across words", row: []stateevent.FieldChange{claimMove(`"launching"`, `"ready"`)},
-			atEntry: []stateevent.FieldChange{claimMove(`"starting"`, `"running"`)}},
+		{name: "a move inside one word after the first turn", row: []stateevent.FieldChange{claimMove(`"working"`, `"idle"`), claimMove(`"idle"`, `"working"`)},
+			atEntry: []stateevent.FieldChange{inTurnMove(`true`, `false`), inTurnMove(`false`, `true`)}},
+		{name: "the attempt's first turn takes its work", row: []stateevent.FieldChange{claimMove(`"ready"`, `"working"`)},
+			atEntry: []stateevent.FieldChange{claimMove(`"starting"`, `"running"`), inTurnMove(`false`, `true`)}},
 		{name: "a turn's end", row: []stateevent.FieldChange{claimMove(`"working"`, `"idle"`)},
 			atEntry: []stateevent.FieldChange{inTurnMove(`true`, `false`)}},
 		{name: "a claim's first row beside its issue's phase", row: []stateevent.FieldChange{phaseMove, claimMove(`null`, `"queued"`)},

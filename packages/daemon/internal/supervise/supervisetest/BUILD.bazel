@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "answered.go",
         "holds.go",
+        "mark.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/supervise/supervisetest",
     visibility = ["//packages/daemon:__subpackages__"],

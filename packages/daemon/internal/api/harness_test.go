@@ -296,7 +296,6 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 			},
 			PluginContract:     DaemonAPIVersion(),
 			PluginRelaunchable: relaunchable,
-			RefreshGate:        supervise.NewRefreshGate(0),
 			TreeClosable: func(ctx context.Context, c supervise.Claim) (bool, error) {
 				var issue *record.Issue
 				if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -509,6 +508,20 @@ func (h *harness) registered(bootToken, session string) claim.RegisterResponse {
 	return response
 }
 
+func (h *harness) registerContract(bootToken, session string, contract int, relaunchable bool) claim.RegisterResponse {
+	h.t.Helper()
+	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: bootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
+		AgentID: "agent-" + session, PluginContract: contract,
+	}, nil)
+	if recorder.Code != http.StatusOK {
+		h.t.Fatalf("register %s at contract %d, relaunchable %t = %d, want 200; body %s", session, contract, relaunchable, recorder.Code, recorder.Body)
+	}
+	var response claim.RegisterResponse
+	decodeInto(h.t, recorder, &response)
+	return response
+}
+
 func (h *harness) ready(token claim.Token, session string, generation uint64) {
 	h.t.Helper()
 	registered := h.registered(h.bootToken(token), session)
@@ -519,28 +532,15 @@ func (h *harness) ready(token claim.Token, session string, generation uint64) {
 	}
 }
 
-func (h *harness) registerContract(bootToken, session string, contract int, relaunchable bool) claim.RegisterResponse {
-	h.t.Helper()
-	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: bootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: "agent-" + session, PluginContract: contract,
-	}, nil)
-	want := http.StatusOK
-	if contract != DaemonAPIVersion() && relaunchable {
-		want = http.StatusConflict
-	}
-	if recorder.Code != want {
-		h.t.Fatalf("register %s at contract %d = %d, want %d; body %s", session, contract, recorder.Code, want, recorder.Body)
-	}
-	if want != http.StatusOK {
-		return claim.RegisterResponse{}
-	}
-	var response claim.RegisterResponse
-	decodeInto(h.t, recorder, &response)
-	return response
+func (h *harness) makeStale(t *testing.T, token claim.Token, session, secret string, contract int) {
+	h.seedStaleClaim(t, token, session, secret, contract, 0)
 }
 
-func (h *harness) makeStale(t *testing.T, token claim.Token, session, secret string, contract int) {
+func (h *harness) makeStaleReplacement(t *testing.T, token claim.Token, session, secret string, contract int) {
+	h.seedStaleClaim(t, token, session, secret, contract, DaemonAPIVersion())
+}
+
+func (h *harness) seedStaleClaim(t *testing.T, token claim.Token, session, secret string, contract, refreshFor int) {
 	t.Helper()
 	machine, ok := h.supervisor.Machine(token)
 	if !ok {
@@ -550,8 +550,22 @@ func (h *harness) makeStale(t *testing.T, token claim.Token, session, secret str
 	c.Session = session
 	c.CapabilityHash = secretHash(secret)
 	c.PluginContract = contract
+	c.PluginRelaunchFor = refreshFor
+	if c.State == supervise.StateLaunching || c.State == supervise.StateShimConnected || c.State == supervise.StateRegistered {
+		c.Start.MinPluginContract = refreshFor
+	}
 	if _, err := h.store.PutClaim(context.Background(), c); err != nil {
 		t.Fatalf("seed a stale claim for %s: %v", token, err)
+	}
+	h.supervisor.restart(t, token)
+}
+
+func (h *harness) requireLaunchFloor(t *testing.T, token claim.Token, floor int) {
+	t.Helper()
+	c := h.stored(token)
+	c.Start.MinPluginContract = floor
+	if _, err := h.store.PutClaim(t.Context(), c); err != nil {
+		t.Fatalf("mark the launch for work requiring contract %d: %v", floor, err)
 	}
 	h.supervisor.restart(t, token)
 }

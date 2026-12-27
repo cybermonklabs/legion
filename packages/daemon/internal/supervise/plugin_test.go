@@ -3,14 +3,11 @@ package supervise
 import (
 	"context"
 	"errors"
-	"log/slog"
+	"fmt"
 	"slices"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -23,9 +20,15 @@ func TestAStalePluginRelaunchesTheClaimChargingNothing(t *testing.T) {
 			stale := h.locator()
 			h.m.deps.PluginContract = 25
 			h.rt.RefuseRunningPrevious = true
+			h.queueRefreshWork()
 
 			if err := h.handle(StalePlugin{Claim: h.token}); err != nil {
 				t.Fatalf("StalePlugin while %s = %v, want nil", state, err)
+			}
+			if state == StateRegistered {
+				h.wantState(state)
+				h.wantCalls("Resume", 0)
+				return
 			}
 
 			h.wantState(StateLaunching)
@@ -51,6 +54,7 @@ func TestAStalePluginAlreadyCurrentDoesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
+	h.queueRefreshWork()
 
 	if err := h.handle(StalePlugin{Claim: h.token}); err != nil {
 		t.Fatalf("StalePlugin while current = %v, want nil", err)
@@ -62,7 +66,7 @@ func TestAStalePluginAlreadyCurrentDoesNothing(t *testing.T) {
 	h.wantCalls("Spawn", 1)
 }
 
-func TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
+func TestAReleaseDoesNotInterruptTheControllersTaskTurn(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
 	c := controllerClaim()
@@ -81,11 +85,15 @@ func TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing(t *testin
 		t.Fatalf("StalePlugin mid-turn = %v, want nil", err)
 	}
 
-	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{})
-	if p := h.pending(); !p.Interrupted || p.ID != sent || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the stale-plugin relaunch = %+v, want the task %s taken back, unconfirmed and interrupted", p, sent)
+	h.wantState(StateWorking)
+	h.wantCalls("Resume", 0)
+	if p := h.pending(); p.Interrupted || p.ID != sent || p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after release = %+v, want task %s still in its original turn", p, sent)
 	}
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateIdle)
+	h.wantCalls("Resume", 0)
+	h.wantBudgets(Budgets{})
 }
 
 type refusableCheckLaunchStore struct {
@@ -105,7 +113,8 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	h := newBareHarness(t)
 	c := fixture(StateWorking)
 	c.PluginContract = 1
-	c.Pending.Ran = true
+	c.Pending = &Delivery{ID: "outbox:42", Task: "continue the plan", MinPluginContract: 24, QueuedAt: epoch}
+	c.LastTurnStart = epoch
 	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -116,13 +125,14 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	store := &refusableCheckLaunchStore{memStore: h.store, refuse: true}
 	h.m.deps.Store = store
 	h.m.deps.PluginContract = 24
+	h.m.deps.PluginRelaunchable = true
 
 	if err := h.handle(StalePlugin{Claim: h.token, Trigger: "boot"}); err != nil {
 		t.Fatalf("StalePlugin while the turn runs = %v, want nil: the relaunch waits for the turn", err)
 	}
 	h.wantState(StateWorking)
-	if p := h.pending(); p.Interrupted || p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending while the turn runs = %+v, want the confirmed delivery untouched", p)
+	if p := h.pending(); p.Interrupted || p.ID != "outbox:42" {
+		t.Fatalf("pending while the turn runs = %+v, want the queued delivery untouched", p)
 	}
 	h.wantCalls("Resume", 0)
 
@@ -139,16 +149,14 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	}
 
 	store.refuse = false
-	if err := h.handle(StalePlugin{Claim: h.token, Trigger: "sweep"}); err != nil {
-		t.Fatalf("StalePlugin once the refusal clears = %v, want nil", err)
-	}
+	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	h.wantState(StateLaunching)
 	if claim := h.claim(); claim.PluginRelaunchFor != 24 || claim.Generation != 4 {
-		t.Fatalf("claim after the sweep relaunch = %+v, want PluginRelaunchFor 24 at generation 4", claim)
+		t.Fatalf("claim after the task's relaunch = %+v, want PluginRelaunchFor 24 at generation 4", claim)
 	}
 	h.wantCalls("Resume", 1)
-	if lines := h.logs.lines("relaunching it onto the current plugin"); len(lines) != 1 {
-		t.Fatalf("logged %v, want exactly one relaunching line once the refusal clears", lines)
+	if lines := h.logs.lines("relaunching it onto the current plugin", "trigger=sweep"); len(lines) != 1 {
+		t.Fatalf("logged %v, want exactly one refresh after the refusal clears", lines)
 	}
 }
 
@@ -178,151 +186,122 @@ func TestAStalePluginIsIgnoredWhileLaunchingOrGone(t *testing.T) {
 	}
 }
 
-func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed(t *testing.T) {
+func TestAMarkedLaunchRegisteringBelowItsFloorIsAccepted(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
-	h.launch()
-	h.m.deps.PluginContract = 24
-	h.m.deps.PluginRelaunchable = true
-	h.m.deps.Limits.LaunchFailures = 2
-	h.rt.RefuseRunningPrevious = true
+	for _, declared := range []int{1, 0} {
+		t.Run(fmt.Sprintf("declared contract %d", declared), func(t *testing.T) {
+			h := newHarness(t)
+			h.m.deps.PluginContract = 24
+			h.m.deps.PluginRelaunchable = true
+			h.must(RequestSpawn{Claim: h.token, Start: StartWork{MinPluginContract: 24}})
+			registered := h.locator()
+			register := RequestRegister{
+				Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
+				CapabilityHash: []byte("capability"), PluginContract: declared,
+			}
 
-	register := func() error {
-		return h.handle(RequestRegister{
-			Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-			CapabilityHash: []byte("capability"), PluginContract: 1,
+			if err := h.handle(register); err != nil {
+				t.Fatalf("register on contract %d below the launch's floor 24 = %v, want it accepted", declared, err)
+			}
+			h.wantState(StateRegistered)
+			if c := h.claim(); c.PluginContract != declared || c.Session != session || c.Locator == nil || *c.Locator != registered {
+				t.Fatalf("claim after the registration = %+v, want contract %d recorded for session %s on the process %+v that registered",
+					c, declared, session, registered)
+			}
+			h.must(register)
+			h.ready()
+
+			h.wantState(StateReady)
+			h.wantNoFailure()
+			h.wantBudgets(Budgets{})
+			h.wantCalls("Stop", 0)
+			h.wantCalls("Resume", 0)
+			h.wantCalls("Spawn", 1)
+			if c := h.claim(); c.PluginContract != declared || c.Locator == nil || *c.Locator != registered {
+				t.Fatalf("claim after its ready = %+v, want contract %d on the process %+v that registered", c, declared, registered)
+			}
 		})
 	}
-	wantStale := func(err error) {
-		t.Helper()
-		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(1, 24) {
-			t.Fatalf("register = %v, want the stale-plugin refusal naming 1 and 24", err)
-		}
-	}
-
-	wantStale(register())
-	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{})
-	if claim := h.claim(); claim.PluginRelaunchFor != 24 {
-		t.Fatalf("PluginRelaunchFor after the first stale registration = %d, want 24", claim.PluginRelaunchFor)
-	}
-
-	wantStale(register())
-	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{LaunchFailures: 1})
-
-	wantStale(register())
-	h.wantState(StateFailed)
 }
 
-func TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten(t *testing.T) {
+func TestARegistrationBelowItsPendingWorkTakesOneRestartForThatWork(t *testing.T) {
+	t.Parallel()
+	for _, stands := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending step stands=%t", stands), func(t *testing.T) {
+			h := newHarness(t)
+			h.m.deps.PluginRelaunchable = true
+			h.launch()
+			h.connect()
+			h.must(RequestDeliver{Claim: h.token, ID: "outbox:task", Task: "marked step",
+				Phase: phase.Implementing, Generation: 7, MinPluginContract: h.deps.PluginContract})
+			h.m.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return stands, nil }
+			older := RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
+				SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract - 1}
+
+			if err := h.handle(older); err != nil {
+				t.Fatalf("registration below the pending work's floor = %v, want it accepted", err)
+			}
+			h.wantState(StateRegistered)
+			h.ready()
+			h.wantPrompts(0)
+			h.wantNoFailure()
+			h.wantBudgets(Budgets{})
+			if !stands {
+				h.wantState(StateReady)
+				h.wantCalls("Resume", 0)
+				return
+			}
+
+			h.wantState(StateLaunching)
+			h.wantCalls("Resume", 1)
+			if got := h.pending(); got.ID != "outbox:task" || !got.ConfirmedAt.IsZero() {
+				t.Fatalf("the restart holds %+v, want the same delivery outbox:task unconfirmed", got)
+			}
+			if got := h.claim().PluginRelaunchFor; got != h.deps.PluginContract {
+				t.Fatalf("the restart is marked for %d, want %d", got, h.deps.PluginContract)
+			}
+
+			h.connect()
+			older.Generation = h.generation()
+			if err := h.handle(older); err != nil {
+				t.Fatalf("the replacement's registration below the pending work's floor = %v, want it accepted", err)
+			}
+			h.ready()
+			h.must(older)
+
+			h.wantState(StateReady)
+			h.wantCalls("Resume", 1)
+			h.wantPrompts(0)
+			h.wantNoFailure()
+			h.wantBudgets(Budgets{})
+			if got := h.pending(); got.ID != "outbox:task" || !got.ConfirmedAt.IsZero() || got.MinPluginContract != h.deps.PluginContract {
+				t.Fatalf("after the replacement's ready the claim holds %+v, want the same marked delivery outbox:task still owed", got)
+			}
+			if got := h.claim().PluginRelaunchFor; got != h.deps.PluginContract {
+				t.Fatalf("after the replacement's ready the claim is marked for %d, want %d: the restart for this work has run",
+					got, h.deps.PluginContract)
+			}
+		})
+	}
+}
+
+func TestACompletedRefreshClearsItsLaunchMark(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.launch()
-	h.m.deps.PluginContract = 24
-	h.m.deps.PluginRelaunchable = true
-	registered := h.locator()
-	stops := make(chan runtime.Locator, 1)
-	h.rt.HoldStop(func(loc runtime.Locator) { stops <- loc })
-
-	answered, written, done := h.m.HandleAnswering(h.ctx, RequestRegister{
-		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: 1,
-	})
-
-	if refusal := testwait.Receive(t, "the early answer", answered); !errors.Is(refusal, claim.StalePluginContract(1, 24)) {
-		t.Fatalf("the early answer = %v, want the stale-plugin refusal naming 1 and 24", refusal)
+	h.reach(StateReady)
+	h.m.deps.PluginContract = h.deps.PluginContract + 1
+	h.queueRefreshWork()
+	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+	if c := h.claim(); c.PluginRelaunchFor != h.m.deps.PluginContract {
+		t.Fatalf("the new attempt's refresh mark = %d, want %d", c.PluginRelaunchFor, h.m.deps.PluginContract)
 	}
-	if testwait.Holds(testwait.Bounded(t, 300*time.Millisecond, time.Second), testwait.Poll, func() bool { return len(stops) > 0 }) {
-		t.Fatalf("the relaunch stopped %+v before the refusal was written out", <-stops)
-	}
-	written()
-	if loc := testwait.Receive(t, "the stop once the refusal is written", stops); loc != registered {
-		t.Fatalf("the relaunch stopped %+v, want the process that registered, %+v", loc, registered)
-	}
-	if err := testwait.Receive(t, "the decision's end", done); !errors.Is(err, claim.StalePluginContract(1, 24)) {
-		t.Fatalf("the decision answered %v, want the stale-plugin refusal", err)
-	}
-	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{})
-}
-
-func TestAStaleRegistrationWithNoDeclaredContractNamesIt(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.launch()
-	h.m.deps.PluginContract = 24
-	h.m.deps.PluginRelaunchable = true
-
-	err := h.handle(RequestRegister{
-		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: 0,
-	})
-	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(0, 24) {
-		t.Fatalf("register with no declared contract = %v, want the refusal naming 0 and 24", err)
-	}
-}
-
-func TestAStaleRegistrationTheReleaseHoldsIsRefusedStaleAndRelaunchesNothing(t *testing.T) {
-	h := newHarness(t)
-	h.launch()
-	h.m.deps.PluginContract = 24
-	h.m.deps.PluginRelaunchable = true
-	h.m.deps.Store = &heldCheckStore{memStore: h.store, refusal: errReleaseHolds}
-	loc := h.locator()
-	from := len(h.records.since(0))
-
-	err := h.handle(RequestRegister{
-		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: 1,
-	})
-	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(1, 24) {
-		t.Fatalf("register while the release holds the relaunch = %v, want the stale-plugin refusal naming 1 and 24", err)
-	}
-
-	h.wantState(StateRegistered)
-	h.wantBudgets(Budgets{})
-	if c := h.claim(); c.Locator == nil || *c.Locator != loc || c.PluginRelaunchFor != 0 {
-		t.Fatalf("the claim records the process %+v and a relaunch made for %d, want the process that registered, %+v, and no relaunch",
-			c.Locator, c.PluginRelaunchFor, loc)
-	}
-	h.wantCalls("Spawn", 1)
-	h.wantCalls("Resume", 0)
-	h.wantCalls("Stop", 0)
-	if got := h.records.levels(staleRelaunchHeldLine); !slices.Equal(got, []slog.Level{slog.LevelInfo}) {
-		t.Fatalf("the release's hold of the relaunch is logged at %v, want once at Info", got)
-	}
-	for _, r := range h.records.since(from) {
-		if r.level >= slog.LevelWarn {
-			t.Fatalf("the log holds %q at %s; want nothing at Warn or above while the release holds the relaunch", r.message, r.level)
-		}
-	}
-}
-
-func TestACurrentRegistrationClearsPluginRelaunchFor(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.launch()
-	h.m.deps.PluginContract = 24
-	h.m.deps.PluginRelaunchable = true
-
-	if err := h.handle(RequestRegister{
-		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: 1,
-	}); err == nil {
-		t.Fatal("the stale registration was not refused")
-	}
-	if claim := h.claim(); claim.PluginRelaunchFor != 24 {
-		t.Fatalf("PluginRelaunchFor = %d, want 24", claim.PluginRelaunchFor)
-	}
+	h.connect()
 
 	h.must(RequestRegister{
 		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: 24,
+		CapabilityHash: []byte("capability"), PluginContract: h.m.deps.PluginContract,
 	})
+	h.ready()
 	if claim := h.claim(); claim.PluginRelaunchFor != 0 {
 		t.Fatalf("PluginRelaunchFor after a current registration = %d, want 0", claim.PluginRelaunchFor)
 	}

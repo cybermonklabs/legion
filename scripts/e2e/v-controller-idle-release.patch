@@ -1,0 +1,69 @@
+diff --git a/packages/daemon/internal/daemon/idle.go b/packages/daemon/internal/daemon/idle.go
+index c5c9143ef75e..c2b7daa2be2d 100644
+--- a/packages/daemon/internal/daemon/idle.go
++++ b/packages/daemon/internal/daemon/idle.go
+@@ -9,6 +9,7 @@ import (
+ 	"strings"
+ 	"time"
+ 
++	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+ 	"github.com/sjawhar/legion/daemon/internal/pods"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
+@@ -66,6 +67,34 @@ func (w *workflowRuntime) tickIdle(ctx context.Context) {
+ 			return
+ 		case <-ticker.C:
+ 			w.idlePass(ctx)
++			w.releaseQuietPods()
++		}
++	}
++}
++
++func (w *workflowRuntime) releaseQuietPods() {
++	now := w.clockNow()
++	issues := map[string][]supervise.Claim{}
++	for _, m := range w.quietPods.supervised() {
++		if c := m.Published(); c.Issue != "" && c.Role != claim.RoleController && c.Locator != nil {
++			issues[c.Issue] = append(issues[c.Issue], c)
++		}
++	}
++	for issue, claims := range issues {
++		quiet := true
++		for _, c := range claims {
++			last := slices.MaxFunc([]time.Time{c.LastTurnStart, c.LastTurnEnd, c.LastReady}, time.Time.Compare)
++			if (c.State != supervise.StateReady && c.State != supervise.StateIdle) || now.Sub(last) < podQuietPeriod {
++				quiet = false
++				break
++			}
++		}
++		if !quiet {
++			continue
++		}
++		w.log.Info("v-controller mutation: releasing an issue pod quiet for the old idle period", "issue", issue)
++		for _, c := range claims {
++			w.quietPods.post(c.Token, supervise.RequestEnd{Claim: c.Token, Reason: "its issue pod was quiet for the release period"})
+ 		}
+ 	}
+ }
+diff --git a/packages/daemon/internal/daemon/workflow.go b/packages/daemon/internal/daemon/workflow.go
+index 62ae32b44f7b..91d5c0bd0f8f 100644
+--- a/packages/daemon/internal/daemon/workflow.go
++++ b/packages/daemon/internal/daemon/workflow.go
+@@ -108,6 +108,7 @@ type workflowRuntime struct {
+ 	idleStore                                                          *store.Store
+ 	idleRuntime                                                        issuePods
+ 	idleTick                                                           time.Duration
++	quietPods                                                          *supervisor
+ 	releaseMark                                                        *projectRelease
+ 	releaseStopped                                                     *releaseStoppedClaims
+ 	now                                                                func() time.Time
+diff --git a/packages/daemon/internal/daemon/workflow_supervision_attach.go b/packages/daemon/internal/daemon/workflow_supervision_attach.go
+index 63f328a6a160..1c9fda4641b1 100644
+--- a/packages/daemon/internal/daemon/workflow_supervision_attach.go
++++ b/packages/daemon/internal/daemon/workflow_supervision_attach.go
+@@ -122,4 +122,5 @@ func (w *workflowRuntime) attachPodPass(supervision *supervision) {
+ 		return
+ 	}
+ 	w.idleStore, w.idleRuntime = supervision.supervisor.store, podRuntime
++	w.quietPods = supervision.supervisor
+ }

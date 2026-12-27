@@ -1,13 +1,16 @@
 package supervise
 
 import (
+	"context"
 	"errors"
+	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 const (
@@ -31,7 +34,8 @@ func refreshParkedAt(t *testing.T, rate int, state ClaimState) (*harness, WakeWa
 	t.Helper()
 	h := pacedHarness(t, rate)
 	h.reach(state)
-	h.m.deps.PluginContract = refreshContract
+	h.deps.PluginContract, h.m.deps.PluginContract = refreshContract, refreshContract
+	h.queueRefreshWork()
 
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
@@ -41,6 +45,43 @@ func refreshParkedAt(t *testing.T, rate int, state ClaimState) (*harness, WakeWa
 			got.State, got.Locator, state)
 	}
 	return h, waiting
+}
+
+func (h *harness) queueRefreshWork() {
+	h.t.Helper()
+	h.queueRefreshTask(RequestDeliver{Claim: h.token, Task: "work left before refresh"})
+}
+
+func (h *harness) queueRefreshTask(d RequestDeliver) {
+	h.t.Helper()
+	h.m.deps.PluginRelaunchable = true
+	d.MinPluginContract = h.m.deps.PluginContract
+	if err := h.insideDecision(h.m, func() error { return h.m.queue(h.ctx, d) }); err != nil {
+		h.t.Fatalf("queue the refresh's marked work before the sweep: %v", err)
+	}
+}
+
+func TestARefreshWhoseWorkIsNoLongerOwedKeepsTheProcess(t *testing.T) {
+	t.Parallel()
+	h := pacedHarness(t, wakeRate)
+	h.reach(StateReady)
+	kept := h.locator()
+	stands := true
+	h.m.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return stands, nil }
+	h.m.deps.PluginContract = refreshContract
+	h.queueRefreshTask(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: "work the step", Phase: phase.Implementing, Generation: 7})
+	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+	waiting := h.wantWaitingWake(WakePluginRefresh)
+
+	stands = false
+	h.advance(waiting.At.Sub(h.clock.Now()))
+
+	h.wantState(StateReady)
+	h.wantCalls("Resume", 0)
+	h.wantCalls("Stop", 0)
+	if got := h.locator(); got != kept {
+		t.Fatalf("the wake replaced %v with %v after its work ended", kept, got)
+	}
 }
 
 func TestTheRefreshLanesRelaunchWaitsUnderTheLanesOwnWakeKind(t *testing.T) {
@@ -61,7 +102,7 @@ func TestTheRefreshLanesRelaunchWaitsUnderTheLanesOwnWakeKind(t *testing.T) {
 	h.wantWakeLine(h.token, "kind=plugin-refresh", "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
 }
 
-func TestAStaleRegistrationsRelaunchWaitsUnderTheLaunchKind(t *testing.T) {
+func TestAMarkedDeliverysRelaunchWaitsUnderTheLaunchKind(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
@@ -69,20 +110,14 @@ func TestAStaleRegistrationsRelaunchWaitsUnderTheLaunchKind(t *testing.T) {
 	h.m.deps.PluginRelaunchable = true
 	replaced := h.locator()
 
-	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: staleContract})
-
-	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(staleContract, refreshContract) {
-		t.Fatalf("the stale registration = %v, want the refusal naming %d and %d", err, staleContract, refreshContract)
-	}
+	h.must(RequestDeliver{Claim: h.token, Task: "work requiring the new contract", MinPluginContract: refreshContract})
 	waiting := h.wantWaitingWake(WakeLaunch)
 
 	h.advance(waiting.At.Sub(h.clock.Now()))
 
 	h.wantStarts(h.token, 2)
 	if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != replaced {
-		t.Fatalf("the registration's relaunch replaced %+v, want the process it registered from, %+v", resume.Previous, replaced)
+		t.Fatalf("the task's relaunch replaced %+v, want the original process %+v", resume.Previous, replaced)
 	}
 	if lines := h.logs.lines("supervise: wake ran", "kind=plugin-refresh"); len(lines) != 0 {
 		t.Fatalf("logged %v, want no refresh wake: this relaunch is the claim's own launch", lines)
@@ -145,14 +180,19 @@ func TestTheProcessTheRefreshsRelaunchReplacesIsNotProbed(t *testing.T) {
 	h.wantWakeDueAt(waiting)
 }
 
-func TestAnOperatorsDeliveryOverTheRefreshsParkedRelaunchRunsItNow(t *testing.T) {
+func TestAnOperatorDeliveryCannotRunOverAnAlreadyOwedRefresh(t *testing.T) {
 	t.Parallel()
 	const task = "look at the production check"
-	h, _ := refreshParked(t)
+	h, waiting := refreshParked(t)
 	replaced := h.locator()
 
 	h.advance(wakePart)
-	h.must(RequestDeliver{Claim: h.token, Task: task})
+	if err := h.handle(RequestDeliver{Claim: h.token, Task: task}); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("operator delivery = %v, want the occupied delivery slot refusal", err)
+	}
+	h.wantWakeDueAt(waiting)
+	h.wantStarts(h.token, 1)
+	h.advance(waiting.At.Sub(h.clock.Now()))
 
 	h.wantPrompts(0)
 	h.wantState(StateLaunching)
@@ -164,15 +204,15 @@ func TestAnOperatorsDeliveryOverTheRefreshsParkedRelaunchRunsItNow(t *testing.T)
 	if held := h.m.View().WakeWaiting; held != nil {
 		t.Fatalf("the claim names wake %+v, want none: an operator's task waits for no turn", held)
 	}
-	if p := h.pending(); p.Task != task || !p.DeliveredAt.IsZero() {
-		t.Fatalf("the task is %+v, want %q queued unread: it goes to the process this relaunch starts", p, task)
+	if p := h.pending(); p.Task != "work left before refresh" || p.MinPluginContract != refreshContract || !p.DeliveredAt.IsZero() {
+		t.Fatalf("the pending delivery changed underneath the refresh: %+v", p)
 	}
-	h.wantWakeLine(h.token, "kind=plugin-refresh", "waited=true", "waitedFor="+wakePart.String(), "paced=false")
+	h.wantWakeLine(h.token, "kind=plugin-refresh", "waited=true", "paced=true")
 
 	h.relaunched()
 
-	if sent := h.wantPrompts(1); sent[0].Message != task {
-		t.Fatalf("the prompts are %+v, want the operator's task at the process the relaunch started", sent)
+	if sent := h.wantPrompts(1); !strings.HasSuffix(sent[0].Message, "\n\nwork left before refresh") {
+		t.Fatalf("the prompts are %+v, want the originally owed task, not the operator's replacement", sent)
 	}
 }
 
@@ -359,4 +399,113 @@ func TestTheRetryOfARefusedRefreshTurnRefusedAgainWaitsUnderTheLanesOwnKind(t *t
 
 	store.failing = false
 	h.wantRetryRunsUnderTheLanesKind("the second retry that ran")
+}
+
+func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndItsTaskRelaunchesItWhenTheTurnEnds(t *testing.T) {
+	const next = "review the pull request"
+	h := pacedHarness(t, wakeRate)
+	h.reach(StateIdle)
+	h.m.deps.PluginContract = refreshContract
+	h.m.deps.PluginRelaunchable = true
+	kept := h.locator()
+	h.queueRefreshTask(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
+
+	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+	waiting := h.wantWaitingWake(WakePluginRefresh)
+
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+
+	h.advance(waiting.At.Sub(h.clock.Now()))
+
+	h.wantState(StateWorking)
+	h.wantStarts(h.token, 1)
+	h.wantCalls("Resume", 0)
+	if got := h.claim(); got.Locator == nil || *got.Locator != kept {
+		t.Fatalf("the claim whose refresh met its turn records %+v, want the process it is working on, %+v", got.Locator, kept)
+	}
+	if p := h.pending(); p.Task != next {
+		t.Fatalf("the claim holds %+v, want the task %q it still has to work: the aborted wake takes nothing", p, next)
+	}
+	if lines := h.logs.lines(staleDroppedLine, "kind=plugin-refresh"); len(lines) != 1 {
+		t.Fatalf("the aborted refresh logged %v, want one line saying why it relaunched nothing", lines)
+	}
+
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+
+	h.wantWaitingWake(WakeLaunch)
+	if lines := h.logs.lines(staleRelaunchLine, "trigger=task"); len(lines) != 1 {
+		t.Fatalf("relaunch lines of the task = %q, want one", lines)
+	}
+}
+
+func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *testing.T) {
+	h := pacedHarness(t, wakeRate)
+	h.reach(StateReady)
+	h.m.deps.PluginContract = refreshContract
+	h.m.deps.PluginRelaunchable = true
+	kept := h.locator()
+
+	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7, MinPluginContract: h.deps.PluginContract})
+	acked := h.wantPrompts(1)[0].DeliveryID
+	h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
+		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract - 1})
+
+	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+	waiting := h.wantWaitingWake(WakePluginRefresh)
+	if _, awaiting := h.m.timers[TimerTurn]; awaiting {
+		t.Fatal("the park left the turn bound of the process the refresh replaces armed, want it disarmed")
+	}
+
+	h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
+		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: refreshContract})
+
+	h.advance(waiting.At.Sub(h.clock.Now()))
+
+	h.wantStarts(h.token, 1)
+	h.wantCalls("Resume", 0)
+	if got := h.claim(); got.Locator == nil || *got.Locator != kept || got.PluginRelaunchFor != 0 {
+		t.Fatalf("the claim whose refresh found it current records %+v marked for %d, want the process it still runs, %+v, marked for 0",
+			got.Locator, got.PluginRelaunchFor, kept)
+	}
+	if p := h.pending(); p.ID != acked {
+		t.Fatalf("the claim holds %+v, want the task %s it was already working", p, acked)
+	}
+	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
+		t.Fatal("the acknowledged prompt the aborted refresh kept waits for its turn on nothing, want the bound armed again")
+	}
+}
+
+type cleanupReservedAfterFirstCheckStore struct {
+	*memStore
+	answered int
+}
+
+func (s *cleanupReservedAfterFirstCheckStore) CheckLaunch(ctx context.Context, c Claim) error {
+	s.answered++
+	if s.answered > 1 {
+		return treelifecycle.ErrCleanupReserved
+	}
+	return s.memStore.CheckLaunch(ctx, c)
+}
+
+func (h *harness) taskTheAgentTook() string {
+	h.t.Helper()
+	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request", ID: "outbox:42", Row: 42, Generation: 7})
+	p := h.pending()
+	if p.DeliveredAt.IsZero() {
+		h.t.Fatalf("the task is %+v, want it prompted and acknowledged: a task the daemon held back is settled by the turn that ends", p)
+	}
+	return p.ID
+}
+
+func (h *harness) turnEndsWithItsResultToCome(sent string) {
+	h.t.Helper()
+	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
+	h.wantState(StateWorking)
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateIdle)
+	if p := h.pending(); p.ID != sent || p.ConfirmedAt.IsZero() {
+		h.t.Fatalf("the task after the turn ended is %+v, want %s still confirmed: the prompt's result decides whose turn that was", p, sent)
+	}
 }

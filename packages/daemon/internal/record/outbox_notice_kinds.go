@@ -101,10 +101,6 @@ type ArchitectStall struct {
 
 const AgentDecisionNotice NoticeKind = "agent-decision"
 
-func NoticePerClaim(kind NoticeKind) bool {
-	return kind == TreeStalledNotice
-}
-
 const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 
 const OwnerStepNotice NoticeKind = "owner-step"

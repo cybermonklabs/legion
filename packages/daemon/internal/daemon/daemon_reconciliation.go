@@ -42,9 +42,7 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 
 func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervise.Claim, trigger string) {
 	noInstall := noPluginInstall(s.cfg)
-	parked, refreshes := s.parkedWakes()
-	s.refreshGate.Correct(refreshes)
-	refused := 0
+	parked := s.parkedWakes()
 	for _, c := range claims {
 		if ctx.Err() != nil {
 			break
@@ -52,43 +50,25 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 		if m, supervised := s.supervisor.Machine(c.Token); supervised {
 			c = m.Published()
 		}
-		if s.plan.pluginRelaunchable && parked[c.Token] {
+		if parked[c.Token] || !c.PluginRefreshWanted() {
 			continue
 		}
 		if !staleForTheLane(c, noInstall) {
 			continue
 		}
-		if !s.plan.pluginRelaunchable {
+		if !s.plan.pluginRelaunchable || api.DaemonAPIVersion() < c.PluginContractFloor() || c.PluginRelaunchSpent(api.DaemonAPIVersion()) {
 			if trigger == "boot" {
-				s.log.Error(supervise.NoPluginSourceMessage,
-					"claim", c.Token, "incarnation", c.Locator.Incarnation, "pluginContract", c.PluginContract, "daemonApiVersion", api.DaemonAPIVersion())
+				s.log.Error("supervise: the daemon cannot install a plugin that meets the claim's work",
+					"claim", c.Token, "registered", c.PluginContract, "required", c.PluginContractFloor())
 			}
 			continue
 		}
-		if claim.IsController(c.Role, c.Issue, c.Tree) || c.State == supervise.StateWorking {
-			s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger})
-			continue
-		}
-		credit := s.refreshGate.Admit()
-		if credit == nil {
-			refused++
-			continue
-		}
-		if s.afterRefreshAdmit != nil {
-			s.afterRefreshAdmit(c.Token, credit)
-		}
-		if !s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger, Credit: credit}) {
-			credit.Release()
-		}
-	}
-	if refused > 0 {
-		s.log.Info("supervise: the stale-plugin refresh gate is full; these claims are left to a later sweep",
-			"claims", refused, "trigger", trigger)
+		s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger})
 	}
 }
 
 func staleForTheLane(c supervise.Claim, noPluginInstall func(supervise.Claim) bool) bool {
-	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() {
+	if c.Session == "" || !c.PluginRefreshWanted() || c.InPodRound() {
 		return false
 	}
 	return supervise.InstallsPlugin(c, noPluginInstall)
@@ -104,16 +84,12 @@ func claimsToRefresh(claims []supervise.Claim, noPluginInstall func(supervise.Cl
 	return left
 }
 
-func (s *supervision) parkedWakes() (map[claim.Token]bool, int) {
+func (s *supervision) parkedWakes() map[claim.Token]bool {
 	parked := map[claim.Token]bool{}
-	refreshes := 0
 	for _, wake := range s.waitingWakes() {
 		parked[wake.Claim] = true
-		if wake.Kind == supervise.WakePluginRefresh {
-			refreshes++
-		}
 	}
-	return parked, refreshes
+	return parked
 }
 
 func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
