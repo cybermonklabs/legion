@@ -57,6 +57,7 @@ go_library(
         "upgrade_conversion.go",
         "upgrade_conversion_steps.go",
         "upgrade_inverse.go",
+        "upgrade_inverse_restore.go",
         "upgrade_old_versions.go",
         "upgrade_precheck.go",
         "upgrade_precheck_classes.go",
