@@ -120,6 +120,7 @@ var commentListStorageSQL = store.StorageIdentity{
 		"artifacts_scope_marks()",
 		"graph_nodes_scope_marks()",
 		"comment_list_mark_raw(text, uuid, uuid)",
+		"kept_values_begin()",
 		"comment_hydration_tables_ready()",
 		"comment_hydration_schedule()",
 		"comment_hydration_expand_marks()",

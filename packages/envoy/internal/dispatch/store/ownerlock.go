@@ -48,7 +48,6 @@ func OwnerOf(issueKey, artifactID *string) *Owner {
 func (o Owner) LockKey() string { return string(o.Kind) + ":" + o.Key }
 
 type OwnerLocker interface {
-	Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error)
 	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
 }
 
@@ -58,6 +57,10 @@ const (
 	ownersLockShared = `select locked_key from public.owner_lock('shared', $1, $2::text[], 0, 0) as owner_lock`
 	ownersTryLock    = `select locked_key from public.owner_lock('try', $1, $2::text[], 0, 0) as owner_lock`
 )
+
+// keptValuesBegin readies the connection's tables of what a write owes the kept list values. A new
+// connection makes ten, and every writer of the owner would wait for that behind its lock.
+const keptValuesBegin = `select public.kept_values_begin()`
 
 type ownerLockLevel struct {
 	statement string
@@ -116,19 +119,13 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 
 func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, error) {
 	keys := lockKeys(owners)
-	if level.skips {
-		rows, err := q.Query(ctx, level.statement, OwnerLockNamespace, keys)
-		var held []Owner
-		if err == nil {
-			held, err = level.scan(rows, owners, keys)
-		}
-		if err != nil {
-			return nil, level.failed(owners, err)
-		}
-		return held, nil
-	}
 	batch := &pgx.Batch{}
-	QueueLockWait(batch, "", level.statement, OwnerLockNamespace, keys)
+	batch.Queue(keptValuesBegin)
+	if level.skips {
+		batch.Queue(level.statement, OwnerLockNamespace, keys)
+	} else {
+		QueueLockWait(batch, "", level.statement, OwnerLockNamespace, keys)
+	}
 	if read != nil {
 		batch.Queue(read.sql, read.args...)
 	}
@@ -145,16 +142,21 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 }
 
 func (level *ownerLockLevel) waitFor(results pgx.BatchResults, owners []Owner, keys []string) ([]Owner, error) {
-	if err := readBeforeBound(results); err != nil {
+	if _, err := results.Exec(); err != nil {
 		return nil, err
+	}
+	if !level.skips {
+		if err := readBeforeBound(results); err != nil {
+			return nil, err
+		}
 	}
 	rows, err := results.Query()
 	if err != nil {
 		return nil, err
 	}
 	held, err := level.scan(rows, owners, keys)
-	if err != nil {
-		return nil, err
+	if err != nil || level.skips {
+		return held, err
 	}
 	if _, err := results.Exec(); err != nil {
 		return nil, err
@@ -186,6 +188,7 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 }
 
 func QueueLockOwner(b *WriteBatch, owner Owner) {
+	b.Queue("ready the kept values' tables", keptValuesBegin)
 	b.QueueLockWait(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
 }
 

@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type testOwners struct {
@@ -180,5 +182,90 @@ func TestTryLockOwnersDoesNotSkipAnOwnerWhoseRowIsHeld(t *testing.T) {
 		if ownerRowHeld(t, s, owner) {
 			t.Errorf("the row of %s is held, want it unlocked", owner.LockKey())
 		}
+	}
+}
+
+// Every writer of an owner waits behind its lock, so a new connection that took the lock first would
+// make them all wait while it makes its ten tables.
+func TestANewConnectionMakesItsKeptValueTablesBeforeItWaitsForAnOwnersLock(t *testing.T) {
+	t.Parallel()
+	s, owners := openOwnerLockStore(t)
+	ctx := testwait.Context(t)
+	holder, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if err := LockOwner(ctx, holder, owners.issueA); err != nil {
+		t.Fatal(err)
+	}
+	for _, level := range []struct {
+		name string
+		take func(ctx context.Context, tx pgx.Tx) error
+	}{
+		{"exclusive", func(ctx context.Context, tx pgx.Tx) error { return LockOwner(ctx, tx, owners.issueA) }},
+		{"shared", func(ctx context.Context, tx pgx.Tx) error { return LockOwnersShared(ctx, tx, owners.issueA) }},
+		{"queued with the write", func(ctx context.Context, tx pgx.Tx) error {
+			return RunWrite(ctx, tx, func(b *WriteBatch) error {
+				QueueLockOwner(b, owners.issueA)
+				return nil
+			})
+		}},
+		{"without waiting", func(ctx context.Context, tx pgx.Tx) error {
+			taken, err := TryLockOwners(ctx, tx, owners.issueA)
+			if err == nil && len(taken) != 0 {
+				err = fmt.Errorf("took %v, which another transaction holds", lockKeys(taken))
+			}
+			return err
+		}},
+	} {
+		t.Run(level.name, func(t *testing.T) {
+			conn, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			waiting, stop := context.WithCancel(ctx)
+			answered := make(chan error, 1)
+			defer func() {
+				stop()
+				<-answered
+				_ = conn.Close(context.Background())
+			}()
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid := conn.PgConn().PID()
+			go func() {
+				defer close(answered)
+				answered <- level.take(waiting, tx)
+			}()
+			type reading struct {
+				Waits bool
+				Made  int
+			}
+			read := testwait.Until(t, "the new connection to wait for the owner's lock, or its call to answer", func() (reading, bool) {
+				done := false
+				select {
+				case err := <-answered:
+					if err != nil {
+						t.Fatal(err)
+					}
+					done = true
+				default:
+				}
+				var now reading
+				if err := s.Pool.QueryRow(ctx, `
+					select coalesce(bool_or(locktype = 'advisory' and not granted), false),
+						count(*) filter (where locktype = 'relation' and mode = 'AccessExclusiveLock' and granted)
+					from pg_locks where pid = $1`, pid).Scan(&now.Waits, &now.Made); err != nil {
+					t.Fatal(err)
+				}
+				return now, done || now.Waits
+			})
+			if read.Made < 10 {
+				t.Errorf("the connection holds %d relations it made (waiting for the lock: %t), want its ten tables made first", read.Made, read.Waits)
+			}
+		})
 	}
 }
