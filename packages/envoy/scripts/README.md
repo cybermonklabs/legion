@@ -446,7 +446,29 @@ A refused banner stops that check with an `UNKNOWN` step: exit 3, or exit 1 if a
 A wait has no time limit of its own: it ends at its fact, at the exit of a process it watches, or when the caller stops the script, and a stopped script prints the wait it was in (`dev-broker: stopped while waiting for …`).
 What the broker's code has already done by the end of a wait is read once, so a broker that does it late fails: the grant once the approval page has answered, the proxy's address once the metrics port's is logged, and the lines of k47's refused calls once those of its allowed calls are there.
 k47 sends its refused calls first for that: the broker logs a refusal before it answers it, and a call that it carried only after.
-`airlock-check.sh`, `judge-check.sh`, `proxy-chain-check.sh` and `github-profile-check.sh` print that line from the log of the stack they stopped.
+`airlock-check.sh`, `judge-check.sh`, `proxy-chain-check.sh` and `github-profile-check.sh` print that line from the log of the stack they stopped (`stack_stop` in `lib/await.sh` holds the stop for the first three).
+Each producer that `dev-broker.sh` or `dev-airlock.sh` starts writes its own log directly and `mirror_log` copies it to stderr, so a dead mirror cannot hold back a producer's readiness line.
+`dev-broker.sh`'s own output is the exception: it reaches `dev-airlock.sh`'s log through a watched `tee`, because the checks read `dev-broker.sh`'s exports from there, so the copy must be in place before `dev-airlock.sh` is ready.
+A stack's script and its mirrors write to one log at once, so both print through `copy_lines` (`lib/await.sh`), a loop of the shell's own `read` and `printf`.
+`cat` must not take its place: it copies one file to another with `copy_file_range`, which moves the log's shared position without the lock of a plain write, and other writers' lines are then lost.
+
+## dev-stack.sh
+
+`dev-stack.sh --callout` starts a development issuer, two brokers, a NATS hub, a listener and Dispatch on one machine.
+Its database input is the last `--database-url VALUE` or `--database-url=VALUE` option when nonempty, then `LEGION_TEST_PG_DSN`, then `DATABASE_URL`.
+Prefer an environment variable when the URL holds a password; a caller's CLI arguments are visible in the process list.
+Before creating a work directory or starting a client or build, the script clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and checks the effective URL with the shared libpq loopback guard.
+It refuses any `service` or `sslpassword` key, including an empty or percent-encoded key, without printing connection-string values.
+`pg_url_run` (`lib/pg-url.sh`) moves only the password forms its URL splitter recognizes into `PGPASSWORD`; a libpq-accepted spelling such as the raw query key `password ` remains in psql's URL argument.
+The SSL-key passphrase is refused because the splitter would leave it in psql's arguments.
+
+Dispatch's migrations need `vector` and `btree_gin`.
+`pg_textsearch` is optional in a database that does not hold it: preload it in `shared_preload_libraries` to rank search by BM25; without it Dispatch uses PostgreSQL's built-in ranking.
+Where the database already holds the extension and the server does not preload it, Dispatch refuses to start.
+A new database copies `template1`, so it can already hold the extension.
+For `pg_textsearch` 1.5.1, set `pg_textsearch.compress_segments=off`: the compressed posting reader can read beyond a segment and fail reads or vacuum ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584), fixed in 1.6.0).
+`dev-postgres.sh` supplies these development settings.
+The stack creates and drops its own broker and Dispatch databases and checks that each derived URL selects the intended database.
 
 ## dev-airlock.sh
 
@@ -498,13 +520,17 @@ Everything it makes lives under `${TMPDIR:-/tmp}`, as `dev-broker.sh`'s work
 directory now does. Each bound host (`s.airlock.test` and the rest) listens on port
 443 of a loopback address of its own, because the airlock refuses a request whose
 `Host` header is not its CONNECT target and a client writes the port into that
-header for every port but 443. The airlock's secrets are owned by the service the
+header for every port but 443. `dev-airlock-stands` binds each at the first address at or
+above 127.0.0.2 that has port 443 free and reports it, and the script reads that report, so
+a second stack takes other addresses. The bind itself is the choice, since an address found free
+beforehand could be taken before the bind. When none is free, the start fails and the log lists
+the port's listeners (`ss -ltnpe`). The airlock's secrets are owned by the service the
 enrolled pod runs as, so its requests for them are granted at once; the
 `azure-login` secret and the two `anthropic-federation` secrets
 (`AIRLOCK_ANTHROPIC_NARROWED`, `proxy-narrowed=true` with one profile of the kind's three
 `allow` rows, and `AIRLOCK_ANTHROPIC_KIND`, with none) are human tier, and the exports
 name the approver and the sign-in URL a check approves them with. `api.anthropic.com`
-resolves to the Admin API stand on 127.0.0.6 (`BROKER_AIRLOCK_TEST_RESOLVE`), and the
+resolves to the Admin API stand on `AIRLOCK_ANTHROPIC_ADDRESS` (`BROKER_AIRLOCK_TEST_RESOLVE`), and the
 broker mints at the IAM and token exchange stands (`BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL`,
 `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL`); a POST of `{"expires_in": <seconds>}` to
 `AIRLOCK_ANTHROPIC_ANSWER_URL` changes the lifetime the exchange answers.
@@ -514,8 +540,9 @@ of `GITHUB_WRITE`'s permissions on the owner `acme` (installation 8, which holds
 by the service the pod session enrols as, behind the kind `podgithub`, which binds `github.com`,
 `api.github.com` and `uploads.github.com`. Its source is `AIRLOCK_POD_GITHUB_APP`, a copy of the
 App tagged with that kind. With `DEV_AIRLOCK_PROXIED_GITHUB=1` the `github-tls` stand answers
-them on 127.0.0.7:443, and the brokers are told that address for them and may dial them there;
-`scripts/e2e/pod-airlock.sh` sets it and points the machine's own `/etc/hosts` at that address.
+them on port 443 of `AIRLOCK_GITHUB_PROXIED_ADDRESS`, and the brokers are told that address for
+them and may dial them there; `scripts/e2e/pod-airlock.sh` sets it and points the machine's own
+`/etc/hosts` at that address.
 Without it the stack says nothing of those names, so a call through the proxy resolves them as
 it resolves any host and reaches GitHub, as `airlock-check.sh`'s k7 and k9 do.
 `DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME` (a Go duration, an hour unless set) is how long the GitHub
@@ -548,9 +575,9 @@ so it drives days of a broker's life without a restart, and makes each call at a
 clock with `openssl s_client` under `agent-secrets`, through the grant's own proxy URL,
 verifying the chain the broker presented against the test root alone at that moment
 (`-attime`). A step that needs another broker starts one beside the stack's, with the stack
-broker's environment (`lib/exec-env.sh`), and points the two fronts at it. The stack's start and
-stop, its banner reading and the extra-broker launch are `lib/check-stack.sh`, which
-`judge-check.sh` sources too.
+broker's environment (`lib/exec-env.sh`), and points the two fronts at it. The stack's start,
+its banner reading and the extra-broker launch are `lib/check-stack.sh`, which `judge-check.sh`
+sources too.
 
 ```bash
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-chain-check.sh [k27|k21|compat]
@@ -579,9 +606,9 @@ DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-chain
 It ends `check <part>: passed`, `check <part>: failed (<n> of <m>)`, or `check <part>: UNKNOWN`
 when it evaluated no property, and exits 0 only when every property passed. It needs what
 `dev-airlock.sh` needs and openssl 3; `compat` also builds the old client from git. Each bound
-host listens on port 443 of a loopback address, so run it where this user may bind 443 and no
-other stack holds it (a container's network namespace does). `--keep-stack` leaves the stack
-and the run's work directory up.
+host listens on port 443 of a loopback address, so run it where this user may bind 443, as in
+a container's network namespace. `--keep-stack` leaves the stack and the run's work directory
+up.
 
 ## airlock-check.sh
 
@@ -749,8 +776,8 @@ script, which `AIRLOCK_OLD_CLI_TAG` overrides, and `k7`'s consumer files come fr
 `wget`, `git`, `uv` and the clients `airlock-clients.sh` installs, `k9` needs `git`,
 and `k15` needs `lake` from the Lean toolchain the environment names; `bound-github` fetches its gh from
 github.com. Each bound host
-listens on one loopback address and port 443, so only one stack runs on a machine at a
-time.
+listens on port 443 of a loopback address of its own.
+The stand binds the first free one, so a second stack can run beside the first.
 
 ## github-profile-check.sh
 
@@ -774,8 +801,8 @@ It starts `dev-broker.sh`, whose profiles file declares the kind `github` and th
 of `DEMO_GITHUB_APP` tagged `proxy=github`, and `github.demo.app`, the profile of the App's own
 token of `github.demo`, a dotted App that serves its five access words with no profile of theirs.
 It sets `DEV_BROKER_GITHUB_PERMISSIONS`, so the App's installations hold less than the profiles
-and the words ask for, and `DEV_BROKER_PROXIED_GITHUB_IP`, so the stand-in GitHub is served over
-TLS on port 443 of a loopback address (`GITHUB_PROFILE_CHECK_GITHUB_IP`, 127.0.0.9 unless set),
+and the words ask for, and `DEV_BROKER_PROXIED_GITHUB_IP=loopback`, so the stand-in GitHub is
+served over TLS on port 443 of the first loopback address that has it free,
 where the broker's proxy reaches it as `api.github.test`. It is the one driver that hands the
 stand-in an installation map (`dev-airlock-stands --installation-permissions`). It enrols one pod
 session of the service that owns the secrets, as the Legion daemon enrols a worker pod.
