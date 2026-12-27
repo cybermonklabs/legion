@@ -53,6 +53,8 @@ const (
 	ownCINotReady
 )
 
+type ownCIAnnotationPages []any
+
 type ownCIWorld struct {
 	mu          sync.Mutex
 	runs        []map[string]any
@@ -64,6 +66,9 @@ type ownCIWorld struct {
 	latest      map[int64]map[string]any
 	mergeBases  map[string]string
 	requests    map[string]int
+
+	annotationLastLinkOnly bool
+	firstAnnotationLinks   []string
 }
 
 func newOwnCIWorld() *ownCIWorld {
@@ -119,6 +124,26 @@ func (w *ownCIWorld) serve(t *testing.T) func(http.ResponseWriter, *http.Request
 				w.requests["annotations"]++
 				http.Error(rw, `{"message":"Not Found"}`, http.StatusNotFound)
 				return
+			}
+			if pages, paged := annotations.(ownCIAnnotationPages); paged {
+				page, err := strconv.Atoi(r.URL.Query().Get("page"))
+				if err != nil || page < 1 || page > len(pages) || pages[page-1] == nil {
+					w.requests["annotations"]++
+					http.NotFound(rw, r)
+					return
+				}
+				link := fmt.Sprintf("<%s>; rel=\"last\"", githubtest.URL(r, path+"?page="+strconv.Itoa(len(pages))))
+				if page < len(pages) && !w.annotationLastLinkOnly {
+					link += fmt.Sprintf(", <%s>; rel=\"next\"", githubtest.URL(r, path+"?page="+strconv.Itoa(page+1)))
+				}
+				if page == 1 && w.firstAnnotationLinks != nil {
+					for _, field := range w.firstAnnotationLinks {
+						rw.Header().Add("Link", strings.ReplaceAll(field, "{url}", githubtest.URL(r, path)))
+					}
+				} else {
+					rw.Header().Set("Link", link)
+				}
+				annotations = pages[page-1]
 			}
 			write("annotations", annotations)
 		case strings.HasPrefix(path, prefix+"/actions/runs/") && strings.HasSuffix(path, "/artifacts"):
@@ -375,6 +400,57 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 	timeoutFiles := func(t *testing.T) map[string][]byte {
 		return map[string][]byte{"bep.json": ownCIBuildStream(t), "event.json": event.file()}
 	}
+	withAnnotations := func(annotations any) func(*testing.T, *ownCIWorld) {
+		return func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, timeoutFiles(t))
+			w.annotations[ownCICheckRun] = annotations
+		}
+	}
+	timeout := map[string]any{"annotation_level": "failure", "message": ownCITimeoutNote}
+	warning := map[string]any{"annotation_level": "warning", "message": "The runner is low on disk space."}
+	failure := map[string]any{"annotation_level": "failure", "message": "The checkout failed to write a file."}
+	withLinks := func(first, second any, fields ...string) func(*testing.T, *ownCIWorld) {
+		return func(t *testing.T, w *ownCIWorld) {
+			withAnnotations(ownCIAnnotationPages{[]any{first}, []any{second}})(t, w)
+			w.firstAnnotationLinks = fields
+		}
+	}
+	const (
+		lastOne = `<{url}?page=1>; rel="last"`
+		lastTwo = `<{url}?page=2>; rel="last"`
+		nextTwo = `<{url}?page=2>; rel="next"`
+	)
+	withJob := func(green bool, change func(run, job map[string]any)) func(*testing.T, *ownCIWorld) {
+		return func(t *testing.T, w *ownCIWorld) {
+			if green {
+				w.finished(ownCIRunOf(ownCIRun, 1, ownCIHead, ownCIHeadBranch, "completed", "success", ownCIStart, ownCINumber),
+					ciJobs(1, ownCIHead, "success", ownCICheckRun, passedSteps...))
+			} else {
+				fixture(t, w, timeoutFiles(t))
+			}
+			jobs := w.jobs[fmt.Sprintf("%d/1", ownCIRun)].(map[string]any)
+			change(w.runs[0], jobs["jobs"].([]any)[0].(map[string]any))
+		}
+	}
+	withStep := func(green bool, name, field string, value any) func(*testing.T, *ownCIWorld) {
+		return withJob(green, func(_, job map[string]any) {
+			for _, entry := range job["steps"].([]any) {
+				step := entry.(map[string]any)
+				if step["name"] == name {
+					step[field] = value
+					return
+				}
+			}
+		})
+	}
+	withTestOutcomes := func(result, summary string) func(*testing.T, *ownCIWorld) {
+		return func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(), "build.json": withLines(ownCIBuildStream(t), ownCIBuildSucceeded),
+				"bep.json": ownCITestStream(
+					fmt.Sprintf(`{"id":{"testResult":{"label":"//:x","run":1,"shard":1,"attempt":1,"configuration":{"id":"k8"}}},"testResult":{"status":%q}}`, result),
+					fmt.Sprintf(`{"id":{"testSummary":{"label":"//:x","configuration":{"id":"k8"}}},"testSummary":{"overallStatus":%q}}`, summary))})
+		}
+	}
 	type row struct {
 		name     string
 		world    func(*testing.T, *ownCIWorld)
@@ -410,6 +486,79 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "stopped_at_limit_required", want: ownCINotReady, required: []string{"ci", "private-names"},
 			world: func(t *testing.T, w *ownCIWorld) { fixture(t, w, timeoutFiles(t)) },
 			pr:    func(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci"} }},
+		{name: "additional_failure_annotation", want: ownCINotReady, world: withAnnotations([]any{timeout, warning, failure})},
+		{name: "additional_failure_annotation_first", want: ownCINotReady, world: withAnnotations([]any{failure, warning, timeout})},
+		{name: "duplicate_timeout_annotation", want: ownCINotReady, world: withAnnotations([]any{timeout, timeout})},
+		{name: "empty_annotations", want: ownCINotReady, world: withAnnotations([]any{})},
+		{name: "malformed_annotation", want: ownCIUnreadFact, world: withAnnotations([]any{timeout, map[string]any{"annotation_level": true}})},
+		{name: "annotation_level_missing", want: ownCIUnreadFact, world: withAnnotations([]any{timeout, map[string]any{"message": "The checkout failed to write a file."}})},
+		{name: "timeout_annotation_on_later_page", want: ownCIReady, world: withAnnotations(ownCIAnnotationPages{[]any{warning}, []any{timeout}})},
+		{name: "additional_failure_annotation_on_later_page", want: ownCINotReady, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, []any{failure}})},
+		{name: "annotation_last_link_without_next", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			withAnnotations(ownCIAnnotationPages{[]any{timeout}, []any{failure}})(t, w)
+			w.annotationLastLinkOnly = true
+		}},
+		{name: "annotation_page_unread", want: ownCIUnreadFact, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, nil})},
+		{name: "annotation_linked_page_empty_after_timeout", want: ownCIUnreadFact, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, []any{}})},
+		{name: "annotation_page_empty_before_later_failure", want: ownCIUnreadFact, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, []any{}, []any{failure}})},
+		{name: "annotation_page_null_after_timeout", want: ownCIUnreadFact, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, []any(nil)})},
+		{name: "annotation_failure_before_timeout_across_pages", want: ownCINotReady, world: withAnnotations(ownCIAnnotationPages{[]any{failure}, []any{timeout}})},
+		{name: "annotation_last_two_then_one", want: ownCIUnreadFact, world: withLinks(timeout, failure, lastTwo+", "+lastOne)},
+		{name: "annotation_last_one_then_two", want: ownCIUnreadFact, world: withLinks(timeout, failure, lastOne+", "+lastTwo)},
+		{name: "annotation_split_last_one_then_two", want: ownCIUnreadFact, world: withLinks(timeout, failure, lastOne, lastTwo)},
+		{name: "annotation_split_last_two_then_one", want: ownCIUnreadFact, world: withLinks(timeout, failure, lastTwo, lastOne)},
+		{name: "annotation_multiple_next", want: ownCIUnreadFact, world: withLinks(timeout, warning, nextTwo, `<{url}?page=3>; rel="next"`)},
+		{name: "annotation_multiple_page_numbers", want: ownCIUnreadFact, world: withLinks(timeout, failure, `<{url}?page=1&page=2>; rel="last"`)},
+		{name: "annotation_invalid_page_number", want: ownCIUnreadFact, world: withLinks(timeout, failure, `<{url}?page=-1>; rel="last"`)},
+		{name: "annotation_unquoted_last_only", want: ownCIUnreadFact, world: withLinks(timeout, failure, `<{url}?page=2>; rel=last`)},
+		{name: "annotation_unquoted_next_failure", want: ownCINotReady, world: withLinks(timeout, failure, `<{url}?page=2>; rel=next`)},
+		{name: "annotation_split_links_valid", want: ownCIReady, world: withLinks(warning, timeout, lastTwo, nextTwo)},
+		{name: "annotation_last_changed", want: ownCIUnreadFact, world: withLinks(timeout, warning, nextTwo, `<{url}?page=3>; rel="last"`)},
+		{name: "annotation_last_before_next", want: ownCIUnreadFact, world: withLinks(timeout, warning, lastOne+", "+nextTwo)},
+		{name: "annotation_skipped_next", want: ownCIUnreadFact, world: withLinks(timeout, failure, `<{url}?page=3>; rel="next"`)},
+		{name: "annotation_malformed_relation", want: ownCIUnreadFact, world: withLinks(timeout, failure, `<{url}?page=2>; rel="next`)},
+		{name: "annotation_other_origin", want: ownCIUnreadFact, world: withLinks(timeout, failure, `<https://other.invalid/?page=2>; rel=next`)},
+		{name: "run_failed_job_passed", want: ownCIUnreadFact, world: withJob(true, func(run, _ map[string]any) { run["conclusion"] = "failure" })},
+		{name: "run_passed_job_failed", want: ownCIUnreadFact, world: withJob(false, func(run, _ map[string]any) { run["conclusion"] = "success" })},
+		{name: "run_missing_conclusion", want: ownCIUnreadFact, world: withJob(false, func(run, _ map[string]any) { delete(run, "conclusion") })},
+		{name: "latest_run_contradicts_timeout", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, timeoutFiles(t))
+			latest := maps.Clone(w.latest[ownCIRun])
+			latest["conclusion"] = "success"
+			w.latest[ownCIRun] = latest
+		}},
+		{name: "latest_run_in_progress", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, timeoutFiles(t))
+			latest := maps.Clone(w.latest[ownCIRun])
+			latest["status"] = "in_progress"
+			w.latest[ownCIRun] = latest
+		}},
+		{name: "passed_job_in_progress", want: ownCIUnreadFact, world: withJob(true, func(_, job map[string]any) { job["status"] = "in_progress" }),
+			check: func(t *testing.T, w *ownCIWorld, reads mergebotgithub.Reads, pr mergewindow.PullRequest) {
+				w.mu.Lock()
+				w.jobs[fmt.Sprintf("%d/1", ownCIRun)] = ciJobs(1, ownCIHead, "success", ownCICheckRun, passedSteps...)
+				w.mu.Unlock()
+				if fact := reads.OwnCI(t.Context(), ownCIRepo, pr.Number, pr.Head, pr.BaseRef); fact.State != mergebot.OwnCIPassed {
+					t.Fatalf("the now completed job returned %+v; want a fresh pass", fact)
+				}
+				w.mu.Lock()
+				w.runs[0]["conclusion"] = "failure"
+				w.mu.Unlock()
+				if fact := reads.OwnCI(t.Context(), ownCIRepo, pr.Number, pr.Head, pr.BaseRef); fact.State != mergebot.OwnCIUnread {
+					t.Fatalf("the run now contradicts its job, got %+v; want unread", fact)
+				}
+			}},
+		{name: "timeout_job_without_status", want: ownCIUnreadFact, world: withJob(false, func(_, job map[string]any) { delete(job, "status") })},
+		{name: "passed_job_failed_step", want: ownCIUnreadFact, world: withStep(true, "Build and test", "conclusion", "failure")},
+		{name: "passed_job_incomplete_step", want: ownCIUnreadFact, world: withStep(true, "Set up job", "status", "in_progress")},
+		{name: "timeout_step_in_progress", want: ownCIUnreadFact, world: withStep(false, "Build and test", "status", "in_progress")},
+		{name: "timeout_step_nil_conclusion", want: ownCIUnreadFact, world: withStep(false, "Build and test", "conclusion", nil)},
+		{name: "timeout_step_pending_conclusion", want: ownCIUnreadFact, world: withStep(false, "Build and test", "conclusion", "pending")},
+		{name: "timeout_step_succeeded", want: ownCIUnreadFact, world: withStep(false, "Build and test", "conclusion", "success")},
+		{name: "timeout_wrong_step_conclusion", want: ownCINotReady, world: withStep(false, "Build and test", "conclusion", "cancelled")},
+		{name: "timeout_other_step_incomplete", want: ownCIUnreadFact, world: withStep(false, "Set up job", "status", "")},
+		{name: "test_failed_summary_passed", want: ownCINotReady, world: withTestOutcomes("FAILED", "PASSED")},
+		{name: "test_passed_summary_failed", want: ownCINotReady, world: withTestOutcomes("PASSED", "FAILED")},
 		{name: "failure_before_timeout", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": withLines(ownCIBuildStream(t),
 				`{"id":{"targetCompleted":{"label":"//packages/envoy/internal/dispatch/mergebot:mergebot","configuration":{"id":"k8"}}},"completed":{"failureDetail":{"message":"compile error"}}}`)})
