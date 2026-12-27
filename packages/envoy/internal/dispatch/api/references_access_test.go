@@ -56,19 +56,29 @@ func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, 
 // TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead is Part 1 of
 // c-access with a private project, over the nodes the second reader may read. Two servers, each on a
 // database of its own, take c-access's seed and the same seed without the rows the second reader may
-// not read, and each is sent its own world's reads, paired by name: the whole read and the backlinks
-// read, as each reader. Each answer of the second reader, and each backlinks answer of the third,
-// normalized by its world, must be the same on both databases; the third reader's whole read answers
-// 403 on both; and a read must not err alike on both. The first reader may read every row, so her
+// not read, and each is sent its own world's whole reads, paired by name, as each reader. Each answer
+// of the second reader, normalized by its world, must be the same on both databases; the third
+// reader's answers 403 on both; and a read must not err alike on both. The first reader may read every row, so her
 // answers on the two databases differ: the comparison of hers must fail, or the normalizer erases a
 // difference.
 //
 //nolint:paralleltest // the document service of its seeded server settles every room its uploads opened at once on the shared pool when the server shuts down (docs.Service.Shutdown), which held 46 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead(t *testing.T) {
 	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, seedReferencesAccessWithout)
-	compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool { return read.Readable })
-	requireReadableRows(t, full)
+	compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool { return read.Readable && !read.Backlinks })
 	referencesAccessTimestampSwap(t, full.world, full.client)
+}
+
+// TestEachBacklinksAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead is Part 1 of
+// c-access with a private project, over the backlinks read of each issue in each of its forms. Each
+// answer of the second reader and of the third must be the same on both databases, and the second
+// reader's reads must hold every readable row.
+//
+//nolint:paralleltest // the document service of its seeded server settles every room its uploads opened at once on the shared pool when the server shuts down (docs.Service.Shutdown), which held 46 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
+func TestEachBacklinksAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead(t *testing.T) {
+	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, seedReferencesAccessWithout)
+	compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool { return read.Backlinks })
+	requireReadableRows(t, full)
 }
 
 // requireReadableRows holds the second reader's whole read and backlinks read of X, and of Y, to
