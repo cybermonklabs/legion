@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  Architects and phase workers start with shorter prompts. The daemon supplies step instructions
+  when it sends a task or notice, including tasks it saved before an upgrade. Repository
+  replacement prompts retain shared role guidance and the root architect's goal check.
+  The controller prompt no longer assigns stalled merge or overdue verification follow-ups.
+  When an issue has its own pull request open, the architect puts changes there for Legion review.
+time: 2026-12-22T15:56:58Z
