@@ -129,14 +129,16 @@ func TestADeliveredFailureLeavesNoCycleBeforeItsCorrection(t *testing.T) {
 		t.Fatalf("the open runs after the corrective plan = %+v; want the corrective task's first turn: generation 2, task a, its implementing step", runs2)
 	}
 
-	// The old report cannot pass the corrective work. Generation 1 holds a pass of a by an agent that
-	// wrote none of it — the old evidence — and generation 2's a has passed its implementation at a
-	// new head. Until a fresh independent pass of generation 2's a stands, the corrective merge is
+	// The old report cannot pass the corrective work. Generation 1 holds a pass of a at the place
+	// generation 2's tester stands, so its attester resolves to an agent that wrote none of a — the
+	// old evidence at its most dangerous — and generation 2's a has passed its implementation at a
+	// new head. Two checks refuse the old pass, each masking the other: evidence is read per
+	// generation, and a pass of another head is not current. Only a decision blind to both goes red. Until a fresh independent pass of generation 2's a stands, the corrective merge is
 	// refused; once one stands, it is not.
 	records := record.NewStore()
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		if err := records.PutAttestation(t.Context(), tx, record.Attestation{Issue: f.issue.Key, Generation: 1, Task: "a", Attester: "c",
-			Position: 1, Entry: 1, SourceHead: "head-a", ReadHead: "head-a", Verdict: "pass", Report: "old-review"}); err != nil {
+		if err := records.PutAttestation(t.Context(), tx, record.Attestation{Issue: f.issue.Key, Generation: 1, Task: "a", Attester: "a",
+			Position: 2, Entry: 1, SourceHead: "head-a", ReadHead: "head-a", Verdict: "pass", Report: "old-review"}); err != nil {
 			return err
 		}
 		return records.SetPassedHead(t.Context(), tx, f.issue.Key, 2, "a", "head-a2")
