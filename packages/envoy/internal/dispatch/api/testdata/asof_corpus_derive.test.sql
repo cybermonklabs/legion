@@ -32,10 +32,6 @@ alter table public.events disable trigger user;
 alter table public.asks disable trigger user;
 alter table public.comments disable trigger user;
 alter table public.messages disable trigger user;
--- Every corpus message stands for a post of the base, which release 1's migrations carry to the
--- comment of its id: the bridge's trigger alone stays on, so each insert below is carried as a base
--- write is (a moved comment).
-alter table public.messages enable trigger messages_mirror;
 
 create index if not exists corpus_events_type on corpus.events (type, id);
 
@@ -471,8 +467,10 @@ update public.messages m
  where c.id = m.id and pg_input_is_valid(c.payload->>'in_reply_to', 'uuid')
    and exists (select from public.messages p where p.id = (c.payload->>'in_reply_to')::uuid);
 
--- The bridge writes a carried comment under dispatch.mirroring with comments' triggers off, so its
--- search vector is written here as the corpus comments' is above.
+-- Every corpus message stands for a post of the base, which has a comment of its id. The copy makes
+-- it here, once each message names the one it answers, with comments' triggers off, so its search
+-- vector is written as the corpus comments' is above.
+select public.message_comments_make(array(select id from public.messages));
 update public.comments c
    set search = public.search_vector('', public.search_text(c.body))
  where c.moved and c.search is null;
