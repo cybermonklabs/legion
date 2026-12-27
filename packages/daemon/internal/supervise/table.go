@@ -934,7 +934,6 @@ func fillTable(t *builder) {
 
 	t.row(onDeliver, "queue the task; it goes when the claim is next ready, idle or working", deliverLater, nil,
 		StateQueued, StateLaunching, StateShimConnected, StateRegistered)
-	t.ignore(onDeliver, "the previous launch's pane is still uncertain")
 	t.row(onDeliver, "queue the task and publish it: a working agent takes its card at its next step", deliverNow,
 		[]ClaimState{StateWorking}, append(slices.Clone(prompted), StateWorking)...)
 	t.ignore(onDeliver, failedClaim, StateFailed)

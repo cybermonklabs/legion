@@ -139,11 +139,12 @@ func TestTheDeliveryHoldEndsOnlyWhenTheOwedRetirementCommits(t *testing.T) {
 
 type retirementWithLostReply struct{ Store }
 
-func (s retirementWithLostReply) RetireDelivery(ctx context.Context, c Claim, delivery string) error {
-	if err := s.Store.RetireDelivery(ctx, c, delivery); err != nil {
-		return err
+func (s retirementWithLostReply) RetireDelivery(ctx context.Context, c Claim, delivery string) (bool, error) {
+	over, err := s.Store.RetireDelivery(ctx, c, delivery)
+	if err != nil {
+		return over, err
 	}
-	return errBoom
+	return over, errBoom
 }
 
 func TestTheDeliveryHoldEndsOnceWhenARetirementReplyIsLost(t *testing.T) {

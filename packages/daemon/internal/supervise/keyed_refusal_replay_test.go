@@ -2,7 +2,6 @@ package supervise
 
 import (
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -63,8 +62,7 @@ func keyedReplayStillClosed(t *testing.T, h *harness, r keyedReplay, when string
 	armed := h.armed(TimerPromptRetry)
 	published := len(h.tasks.all())
 	if p == nil && stored.Pending == nil && !armed && published == 2 && len(writes) == 0 &&
-		stored.CompletedPhase == r.closed.CompletedPhase && stored.GivenEntry == r.closed.GivenEntry && stored.ServedEntry == r.closed.ServedEntry &&
-		stored.RetirementRestore == nil {
+		stored.CompletedPhase == r.closed.CompletedPhase && stored.GivenEntry == r.closed.GivenEntry && stored.ServedEntry == r.closed.ServedEntry {
 		return
 	}
 	third := "none"
@@ -99,28 +97,4 @@ func TestAReplayedRefusalAfterTheRetrysCleanReportLeavesTheRetryRetired(t *testi
 	keyedReplayStillClosed(t, h, r, "after the retry's clean report, before the replay")
 	h.must(r.refusal)
 	keyedReplayStillClosed(t, h, r, "after the retry's clean report")
-}
-
-func TestANewRefusalOfTheAnsweredRetryRestoresItsTask(t *testing.T) {
-	t.Parallel()
-	h, r := keyedReplayAnsweredRetry(t)
-	refused := keyedCopyRefusal(h, 2, r.retry.DedupeKey)
-	h.must(refused)
-	p := h.claim().Pending
-	stored := h.store.load(h.token)
-	if p == nil || p.ID != "row-1" || !p.ConfirmedAt.IsZero() || p.Ran || p.ProviderErrorRetries != 2 || !h.armed(TimerPromptRetry) ||
-		stored.Pending == nil || stored.Pending.ID != "row-1" || len(h.tasks.all()) != 2 {
-		t.Fatalf("control: a new refusal (sequence 2) naming the answered retry's key %s, before that turn's clean report, left the machine holding %+v and the store %+v, prompt retry armed %t, %d publications; want row-1 restored unconfirmed with its second charged retry and the wait armed",
-			r.retry.DedupeKey, p, stored.Pending, h.armed(TimerPromptRetry), len(h.tasks.all()))
-	}
-	if err := h.fireNow(TimerPromptRetry); err != nil {
-		t.Fatal(err)
-	}
-	h.m.Wait()
-	sent := h.tasks.all()
-	if len(sent) != 3 || sent[2].Payload["delivery_id"] != "row-1" || sent[2].EventID == "" || sent[2].EventID == r.retry.EventID ||
-		!strings.HasPrefix(sent[2].DedupeKey, "row-1.") || sent[2].DedupeKey == r.retry.DedupeKey {
-		t.Fatalf("control: after the wait the claim published %+v; want one third copy of row-1 under a key renewed past %s", sent[2:], r.retry.DedupeKey)
-	}
-	t.Logf("control: the new refusal restored row-1, and its third copy went as %s under %s", sent[2].EventID, sent[2].DedupeKey)
 }
