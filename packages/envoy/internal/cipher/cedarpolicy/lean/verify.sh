@@ -184,7 +184,7 @@ wrote installed-translation "$GENERATED"
 phase build-code bash -c 'cd "$1" && lake build Perennial.Code.github_com.sjawhar.envoy.internal.cipher.cedarpolicy \
   Perennial.Proof.time.Link Perennial.Proof.fmt.Link' _ "$P"
 # The gates build what they import. These are built first so that the check of what the build read
-# comes after everything it could have read. The three files named InCompile fail unless the loop
+# comes after everything it could have read. The four files named InCompile fail unless the loop
 # bodies that the proofs are about stand in the translated compile.
 phase build-proofs bash -c 'cd "$1" && lake build CipherProof.Proof.Subset CipherProof.Controls.Instances \
   CipherProof.Statements.Compile CipherProof.Proof.RowViews CipherProof.Proof.Contents CipherProof.Proof.Small \
@@ -192,7 +192,8 @@ phase build-proofs bash -c 'cd "$1" && lake build CipherProof.Proof.Subset Ciphe
   CipherProof.Proof.Initialised CipherProof.Proof.RowSteps CipherProof.Proof.SetupLoops CipherProof.Proof.ErrorfPolicy \
   CipherProof.Proof.PolicyRow CipherProof.Controls.ProfileRow \
   CipherProof.Controls.SliceRange CipherProof.Controls.ViewBodyInCompile \
-  CipherProof.Controls.CredentialBodyInCompile CipherProof.Controls.ProfileBodyInCompile' _ "$P"
+  CipherProof.Controls.CredentialBodyInCompile CipherProof.Controls.ProfileBodyInCompile \
+  CipherProof.Controls.PolicyBodyInCompile' _ "$P"
 wrote built-proof "$P/.lake/build/lib/lean/CipherProof/Proof/RowViews.olean"
 
 phase check-consumed python3 "$P/translation-check.py" consumed --project "$P"
