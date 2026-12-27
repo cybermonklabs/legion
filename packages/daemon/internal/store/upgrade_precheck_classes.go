@@ -28,6 +28,9 @@ from split`
 
 const heldIssue = `i.issue_state not in ('done', 'verifying') and i.phase not in ('done', 'verifying') and i.status <> 'done'`
 
+const uncommittedIdleRelease = `m.kind <> 'unowned' and not m.committed
+	and not exists (select 1 from pod_releases p where p.issue_release_id = m.id)`
+
 var upgradeClasses = []upgradeClass{{
 	version: versionObsoleteHolds, name: "hold.person", refuses: true,
 	reads: []string{"issues", "plan_tasks"},
@@ -112,8 +115,7 @@ var upgradeClasses = []upgradeClass{{
 	reads: []string{"issue_releases", "pod_releases"},
 	needs: []string{"issue_releases.issue", "issue_releases.kind", "issue_releases.committed", "issue_releases.id",
 		"pod_releases.issue_release_id"},
-	rows: `select m.issue from issue_releases m where m.kind <> 'unowned' and not m.committed
-		and not exists (select 1 from pod_releases p where p.issue_release_id = m.id)`,
+	rows: `select m.issue from issue_releases m where ` + uncommittedIdleRelease,
 }, {
 	version: versionIdleReleaseRemoved, name: "release.idle.uncommitted.start_added",
 	reads: []string{"issue_releases", "pod_releases", "claims", "issues", "outbox"},
@@ -151,6 +153,13 @@ var upgradeClasses = []upgradeClass{{
 	reads: []string{"outbox"},
 	needs: []string{"outbox.kind", "outbox.payload", "outbox.issue"},
 	rows:  `select o.issue from outbox o where o.kind = 'supervise' and o.payload ? 'releaseResume'`,
+}, {
+	version: versionIdleReleaseRemoved, name: "release.session_snapshot",
+	reads:   []string{"issue_release_worker_sessions", "issue_releases", "pod_releases"},
+	needs:   []string{"issue_releases.kind", "issue_releases.committed", "pod_releases.issue_release_id"},
+	guarded: []string{"issue_release_worker_sessions.issue_release_id", "issue_releases.id", "issue_releases.issue"},
+	rows: `select m.issue from issue_release_worker_sessions w join issue_releases m on m.id = w.issue_release_id
+		where ` + uncommittedIdleRelease,
 }, {
 	version: versionIdleReleaseRemoved, name: "release.give_up",
 	reads:   []string{"pod_release_give_ups"},
@@ -329,10 +338,11 @@ var upgradeClasses = []upgradeClass{{
 	rows:    `select p.issue from pod_releases p`,
 }, {
 	version: versionUnownedReleaseRemoved, name: "release.session_snapshot",
-	reads:   []string{"issue_release_worker_sessions", "issue_releases"},
-	guarded: []string{"issue_release_worker_sessions.issue_release_id", "issue_releases.id", "issue_releases.issue"},
-	rows: `select m.issue from issue_release_worker_sessions w
-		join issue_releases m on m.id = w.issue_release_id`,
+	reads: []string{"issue_release_worker_sessions", "issue_releases", "pod_releases"},
+	guarded: []string{"issue_release_worker_sessions.issue_release_id", "issue_releases.id", "issue_releases.issue",
+		"issue_releases.kind", "issue_releases.committed", "pod_releases.issue_release_id"},
+	rows: `select m.issue from issue_release_worker_sessions w join issue_releases m on m.id = w.issue_release_id
+		where not (` + uncommittedIdleRelease + `)`,
 }}
 
 type upgradeClassRows struct {

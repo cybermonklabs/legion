@@ -28,15 +28,18 @@ Every project uses the rebuilt role prompts, per-role skill rows, task agents an
 The loader refuses `projects.<KEY>.role_profile` as an unknown key of the project: remove it from each project before you upgrade.
 
 The boot checks the store before it applies the migrations of this release, checks it again inside the transaction of each migration a check guards, and refuses an upgrade that would lose why work was stopped.
-The daemon then logs one error line with the precheck's `status`, `code`, `checks` and `findings`, and with `migration`, `applied` and `last_applied`, and exits non-zero.
-Each migration commits in its own transaction, so those three fields say how far the boot went.
+The daemon then logs one error line with the precheck's `status`, `code`, `checks` and `findings`, and with `migration`, `applied`, `last_applied` and `applied_versions`, and exits non-zero.
+Each migration commits in its own transaction, so those four fields say how far the boot went.
 `migration` is the version whose own transaction refused, or 0 where the boot refused before its first migration.
-`applied` is how many migrations this boot applied before it refused, and `last_applied` is the newest version the store records.
+`applied_versions` lists the migrations this boot applied before it refused, in the order it applied them.
+`applied` counts them, and `last_applied` is the last of them, or 0 where the boot applied none.
 Where `applied` is 0, this boot changed no schema.
-Where `applied` is above 0, the migrations it applied stay applied, and the release that ran before must not start on that store.
-In either case, start no release on the store that lacks the migration `last_applied` names: the release that ran before does not refuse a store that records versions it lacks.
-A boot of this release refuses that store again, and applies nothing, until the stop the findings name is gone.
-This release holds no remedy for a store that a refused boot left partly upgraded: no command of it ends that stop or takes an applied migration back while no daemon serves the store.
+Where `applied` is above 0, the migrations it applied stay applied.
+In either case, start no release on the store that does not hold every version the store's `schema_version` records, unless a rollback has first taken the store back to that release: a release that lacks a version does not refuse the store, and runs its code against a schema it was not written for.
+A version does not say which release added a migration, so compare the two sets, never the versions alone.
+The rollback runs as [The ways back a rollback runs](kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) says: with every daemon stopped, the way back of each version the store records and that release lacks, newest first, or a restore of the database where a migration's header requires one.
+For the release that ran before, those are the versions a refused boot listed in `applied_versions`.
+A boot of this release refuses the store again, and applies nothing, until the stop the findings name is gone.
 Read the store the same way before you stop the daemon that serves it, with `legion store precheck --postgres-dsn-file <file> --project <KEY>`, which exits 0 when the upgrade is clean and 2 when it is refused.
 
 The project's Dispatch issue board is the controller's durable work list.

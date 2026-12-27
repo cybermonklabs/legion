@@ -17,8 +17,11 @@ legion store precheck --postgres-dsn-file <file> --project <PROJECT> --through-l
 
 Run it while the release before still serves, and again after that daemon has stopped and before the new one starts, where you stop and start them apart: a hold or a row that the old daemon writes after the first run shows in the second.
 A daemon of this release runs the same checks at its boot, before its first pending migration, and stops there, with no schema change, when they refuse or cannot read the store.
-Each guarded migration then runs them again inside its own transaction, so a row written after the boot's check still stops the upgrade; that refusal comes after the earlier migrations of the run were applied, and the daemon's log line names the migration that refused (`migration`), how many the run applied (`applied`) and the newest one the store records (`last_applied`).
-Do not start the older release on a store that such a refusal left partly upgraded: it runs that release's code against a schema it was not written for.
+A check that cannot read the store because a migration still pending builds what it reads does not stop the boot there, and the guarded migrations' own transactions check instead.
+Each guarded migration then checks again inside its own transaction: it runs the writer census and the suspension classes again, and `20261218200127` and `20261223231252` themselves stop on the rows the other two checks count, so a row written after the boot's check still stops the upgrade.
+That refusal comes after the earlier migrations of the run were applied, and the daemon's log line names the migration that refused (`migration`), the migrations the run applied, in the order it applied them (`applied_versions`), how many (`applied`) and the last of them (`last_applied`).
+Start no release on a store that does not hold every version its `schema_version` records: an older release does not refuse such a store, and runs its code against a schema it was not written for.
+To start the older release on a store that such a refusal left partly upgraded, roll the store back first, as [The ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) says: with every daemon stopped, the way back of each version the store records and that release lacks, newest first, or a restore of the database where a migration's header requires one.
 
 ## The flags
 
@@ -60,6 +63,7 @@ The object's keys, in this order:
 
 - `reported`: one `{migration, condition, rows, issues, out_of_workflow}` for each class the upgrade rewrites or deletes without losing stored work, and one for the rows of a refusing class that belong to an issue the workflow has left (`triage`, `icebox`, `backlog`, `done`), which never refuse.
   Each class of a migration the store does not record is listed even at 0 rows, ordered by migration and, within a migration, in a fixed class order; a non-refusing class is listed twice, first its rows in the workflow and then its rows out of it.
+  A class whose rows two migrations take is listed under each, with the rows that one takes: `release.session_snapshot` counts the sessions of an uncommitted idle release under `20261225235258`, which deletes that release and its sessions with it, and every other session under `20261225235356`, which drops the table.
   `condition` is the class's name, such as `claim.suspended.operator`, and the six classes that refuse are:
 
   - `claim.suspended.operator` — a claim an operator suspended, which the upgrade queues to start again with no record of who stopped it
@@ -91,6 +95,8 @@ The checks:
 
 - `suspension_preservation` reads each class of every guarded migration the store does not record, and refuses on the six whose rows carry a stop or a hold that the upgrade would lose: `claim.suspended.operator`, `claim.suspended.controller`, `claim.suspended.kept_phase_task`, `claim.retired.stop_marked`, `claim.retired.start_outlived` and `hold.person`, counting only the rows of issues still in the workflow.
   Every other class, and the out-of-workflow rows of those six, go to `reported`.
+  A class that cannot be read because no migration pending before its own could build the table or column it reads makes the check `unknown` with `schema`.
+  A class whose table or column such a migration can still build is not read and not listed: the daemon's boot reads a refusing one again in the transaction of each guarded migration before its own, and stops at its own migration where it still cannot read it.
 
 ## What to do with the answer
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,6 +142,56 @@ func TestOnlyThePendingVersionsAreRead(t *testing.T) {
 	}
 }
 
+// A class whose needed column is absent while a migration pending before its own version may still
+// build that column waits for that version's own transaction: it marks neither the whole check
+// unknown nor another class's answer, so a class that cannot be read for another reason still
+// names its own code. A class of the first pending version, which nothing pending before it can
+// build, still makes the check unknown with the schema code.
+func TestAColumnAPendingMigrationCanStillBuildMarksOnlyItsOwnClassUnread(t *testing.T) {
+	t.Parallel()
+	first := embeddedVersionAfter(t, int(versionIdleReleaseRemoved)-1)
+	later, firstClass := classNamed(t, "release.unowned_operator_hold"), classNamed(t, "pause.replacement_hold")
+	refused := classNamed(t, "claim.suspended.kept_phase_task")
+	if later.version <= first || !slices.Contains(later.needs, "pod_holds.reason") ||
+		firstClass.version != first || !slices.Contains(firstClass.needs, "pod_replacements.issue") ||
+		refused.version <= later.version || !slices.Contains(refused.reads, "pending_task_deliveries") {
+		t.Fatalf("the classes %s (%d, needs %v), %s (%d, needs %v) and %s (%d, reads %v) no longer stand after, at and after both of %d, the first version pending here, so this test cannot tell them apart",
+			later.name, later.version, later.needs, firstClass.name, firstClass.version, firstClass.needs,
+			refused.name, refused.version, refused.reads, first)
+	}
+	for _, row := range []struct {
+		name   string
+		broken []string
+		status string
+		code   string
+	}{
+		{name: "a column a class of a later version needs", broken: []string{`alter table pod_holds rename column reason to reason_kept`},
+			status: UpgradeClean},
+		{name: "that column beside a later class the store will not let it read", broken: []string{
+			`alter table pod_holds rename column reason to reason_kept`,
+			`revoke select on pending_task_deliveries from current_user`,
+		}, status: UpgradeUnknown, code: PrecheckErrorPermission},
+		{name: "a column a class of the first pending version needs", broken: []string{`alter table pod_replacements rename column issue to issue_kept`},
+			status: UpgradeUnknown, code: PrecheckErrorSchema},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			st := lossyStore(t)
+			execAll(t, st, row.broken...)
+
+			precheck := precheckRead(t, st, precheckProject)
+
+			if check := checkStatus(t, precheck, CheckSuspensionPreservation); check.Status != row.status || check.Code() != row.code {
+				t.Fatalf("with %s the preservation check is %q with code %q; want %q with code %q",
+					row.name, check.Status, check.Code(), row.status, row.code)
+			}
+			if notes := notesOfClass(precheck, versionUnownedReleaseRemoved, "release.history"); len(notes) != 2 {
+				t.Fatalf("with %s a class read after it reports %+v; want its two notes", row.name, notes)
+			}
+		})
+	}
+}
+
 func recheckOf(t *testing.T, st *Store, ctx context.Context, version int64) (UpgradePrecheck, error) {
 	t.Helper()
 	session, err := st.PG().Session(ctx)
@@ -245,11 +296,13 @@ type boundedRecheck struct {
 
 // The recheck waits for a writer of what it reads no longer than its bound, and then answers
 // unknown with the timeout code, so a boot behind a writer that does not end stops with a reason
-// rather than at the migration's own bound. It hands the migration's own SQL back the lock bound
-// the transaction had. The control is the same recheck with no writer, which answers clean.
+// rather than at the migration's own bound. Only the check whose relations it could not lock is
+// unknown: the writer census it read before the locks keeps its answer, and it names no check it
+// did not run. It hands the migration's own SQL back the lock bound the transaction had. The
+// control is the same recheck with no writer, which answers clean.
 func TestARecheckWaitsForAWriterNoLongerThanItsBound(t *testing.T) {
 	t.Parallel()
-	const own = "7s"
+	const own, bound = "7s", 2 * time.Second
 	for _, row := range []struct {
 		name   string
 		writer bool
@@ -289,7 +342,7 @@ func TestARecheckWaitsForAWriterNoLongerThanItsBound(t *testing.T) {
 						}
 					}
 					began := time.Now()
-					got.precheck = RecheckUpgradeVersion(ctx, tx, precheckProject, versionSuspensionRemoved)
+					got.precheck = recheckUpgradeVersion(ctx, tx, precheckProject, versionSuspensionRemoved, bound)
 					got.took = time.Since(began)
 					if !row.writer {
 						return tx.QueryRow(ctx, "select current_setting('lock_timeout')").Scan(&got.after)
@@ -299,7 +352,7 @@ func TestARecheckWaitsForAWriterNoLongerThanItsBound(t *testing.T) {
 				answered <- got
 			}()
 
-			got := testwait.ReceiveWithin(t, recheckLockTimeout+30*time.Second, "the recheck to answer",
+			got := testwait.ReceiveWithin(t, bound+20*time.Second, "the recheck to answer",
 				"the recheck waited past its bound for the writer", answered)
 			if !row.writer {
 				if got.precheck.Stops() || got.after != own {
@@ -312,8 +365,17 @@ func TestARecheckWaitsForAWriterNoLongerThanItsBound(t *testing.T) {
 				t.Fatalf("the recheck behind a writer that does not end is %q with error %v; want %q with %q",
 					got.precheck.Status, got.precheck.Error, UpgradeUnknown, PrecheckErrorTimeout)
 			}
-			if got.took < recheckLockTimeout {
-				t.Fatalf("the recheck gave up on the writer after %s, before its bound of %s", got.took, recheckLockTimeout)
+			var checks []string
+			for _, check := range got.precheck.Checks {
+				checks = append(checks, strings.TrimSpace(check.Name+" "+check.Status+" "+check.Code()))
+			}
+			if want := []string{CheckWriterCensus + " " + UpgradeClean,
+				CheckSuspensionPreservation + " " + UpgradeUnknown + " " + PrecheckErrorTimeout}; !slices.Equal(checks, want) {
+				t.Fatalf("the recheck behind a writer that does not end reads the checks %q; want the census it read clean and the suspension classes it could not lock %q",
+					checks, want)
+			}
+			if got.took < bound {
+				t.Fatalf("the recheck gave up on the writer after %s, before its bound of %s", got.took, bound)
 			}
 		})
 	}

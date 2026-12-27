@@ -81,20 +81,22 @@ func namesToken(text, token string) bool {
 
 // The refusal an operator reads names the precheck's status, its error code, every finding with
 // the projects a writer census finding names, and where the boot stopped: the version whose own
-// transaction refused with the number of versions the boot applied before it, or the pre-check,
-// and in both the newest version the store records.
+// transaction refused with the versions the boot applied before it, or the pre-check, which names
+// no version but its findings'.
 func TestTheBootsRefusalNamesThePrecheckAndNothingElse(t *testing.T) {
 	t.Parallel()
 	code := PrecheckErrorWriterUnknown
-	const refusing, lastApplied, earlier, findingVersion = 20261225235259, 20261225235258, 20261223125516, 20261225235305
-	inside := &UpgradeRefusedError{Version: refusing, Applied: 3, LastApplied: lastApplied, Result: UpgradePrecheck{
-		Status: UpgradeRefused,
-		Error:  &code,
-		Checks: []UpgradeCheck{{Name: CheckWriterCensus, Status: UpgradeRefused}},
-		Findings: []UpgradeFinding{{Migration: findingVersion, Condition: "claims_suspended_by_operator",
-			Rows: 2, Issues: []string{"LEGION-1", "LEGION-2"}, Projects: []string{"OTHER"}}},
-	}}
-	before := &UpgradeRefusedError{LastApplied: earlier, Result: UpgradePrecheck{Status: UpgradeUnknown}}
+	const refusing, lastApplied, firstApplied, findingVersion = 20261225235259, 20261225235258, 20261223125516, 20261225235305
+	inside := &UpgradeRefusedError{Version: refusing, Applied: 2, LastApplied: lastApplied,
+		AppliedVersions: []int64{firstApplied, lastApplied}, Result: UpgradePrecheck{
+			Status: UpgradeRefused,
+			Error:  &code,
+			Checks: []UpgradeCheck{{Name: CheckWriterCensus, Status: UpgradeRefused}},
+			Findings: []UpgradeFinding{{Migration: findingVersion, Condition: "claims_suspended_by_operator",
+				Rows: 5, Issues: []string{"LEGION-1", "LEGION-2"}, Projects: []string{"OTHER"}}},
+		}}
+	none := &UpgradeRefusedError{Version: refusing, AppliedVersions: []int64{}, Result: UpgradePrecheck{Status: UpgradeRefused}}
+	before := &UpgradeRefusedError{AppliedVersions: []int64{}, Result: UpgradePrecheck{Status: UpgradeUnknown}}
 
 	for _, tc := range []struct {
 		name   string
@@ -103,10 +105,12 @@ func TestTheBootsRefusalNamesThePrecheckAndNothingElse(t *testing.T) {
 		absent []string
 	}{
 		{name: "inside a version's transaction", text: inside.Error(), named: []string{UpgradeRefused, code,
-			strconv.Itoa(refusing), "3", strconv.Itoa(lastApplied), strconv.Itoa(findingVersion),
-			"claims_suspended_by_operator", "2", "LEGION-1", "LEGION-2", "OTHER"}},
-		{name: "before the first migration", text: before.Error(), named: []string{UpgradeUnknown, strconv.Itoa(earlier)},
-			absent: []string{strconv.Itoa(refusing), strconv.Itoa(lastApplied)}},
+			strconv.Itoa(refusing), "2", strconv.Itoa(firstApplied), strconv.Itoa(lastApplied), strconv.Itoa(findingVersion),
+			"claims_suspended_by_operator", "5", "LEGION-1", "LEGION-2", "OTHER"}},
+		{name: "inside a version's transaction before any applied", text: none.Error(), named: []string{UpgradeRefused, strconv.Itoa(refusing)},
+			absent: []string{strconv.Itoa(firstApplied), strconv.Itoa(lastApplied), strconv.Itoa(findingVersion)}},
+		{name: "before the first migration", text: before.Error(), named: []string{UpgradeUnknown},
+			absent: []string{strconv.Itoa(refusing), strconv.Itoa(firstApplied), strconv.Itoa(lastApplied)}},
 	} {
 		for _, named := range tc.named {
 			if !namesToken(tc.text, named) {
@@ -124,6 +128,9 @@ func TestTheBootsRefusalNamesThePrecheckAndNothingElse(t *testing.T) {
 	}
 }
 
+const bootIssueSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, tree_generation)
+	values ('LEGION-1', 'LEGION-1', 'LEGION', 'LEGION-1', 'implementing', 1, 'in_progress', 'A', 1, 1)`
+
 func lossyBootStore(t *testing.T) (*Store, string) {
 	t.Helper()
 	dsn := emptyDatabase(t)
@@ -133,8 +140,7 @@ func lossyBootStore(t *testing.T) (*Store, string) {
 	}
 	t.Cleanup(st.Close)
 	migrateThrough(t, st, idleReleaseRemovedVersion-1)
-	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, tree_generation)
-		values ('LEGION-1', 'LEGION-1', 'LEGION', 'LEGION-1', 'implementing', 1, 'in_progress', 'A', 1, 1)`)
+	execAll(t, st, bootIssueSeed)
 	return st, dsn
 }
 
@@ -205,12 +211,9 @@ func TestTheBootRefusesAnUpgradeThatWouldLoseWhyAClaimWasStopped(t *testing.T) {
 	if !errors.As(err, &refused) {
 		t.Fatalf("the boot's migration of a store holding a stopped claim applied %d, %v; want an *UpgradeRefusedError", applied, err)
 	}
-	if applied != 0 || refused.Version != 0 || refused.Applied != 0 {
-		t.Errorf("the refused boot applied %d migrations and its refusal names version %d after %d applied; want the pre-check, with none applied",
-			applied, refused.Version, refused.Applied)
-	}
-	if newest := recorded[len(recorded)-1]; strconv.FormatInt(refused.LastApplied, 10) != newest {
-		t.Errorf("the refusal names %d as the newest version the store records; schema_version's newest is %s", refused.LastApplied, newest)
+	if applied != 0 || refused.Version != 0 || refused.Applied != 0 || refused.LastApplied != 0 || refused.AppliedVersions == nil || len(refused.AppliedVersions) != 0 {
+		t.Errorf("the refused boot applied %d migrations and its refusal names version %d after %d applied, %v, the last %d; want the pre-check, with an empty list applied",
+			applied, refused.Version, refused.Applied, refused.AppliedVersions, refused.LastApplied)
 	}
 	if refused.Result.Status != UpgradeRefused || len(refused.Result.Findings) == 0 {
 		t.Fatalf("the refusal reads %q, want a refused status with at least one finding", refused.Error())
@@ -420,9 +423,9 @@ func TestAWriteThatLandsAfterThePreCheckIsCaughtInsideTheVersionsTransaction(t *
 				return
 			}
 			refused := refusalOf(t, ended, "over a write that landed after the pre-check")
-			if refused.Version != first || refused.Applied != 0 {
-				t.Fatalf("the refusal %q came in version %d after %d applied; want version %d, the first pending, with none applied",
-					refused.Error(), refused.Version, refused.Applied, first)
+			if refused.Version != first || refused.Applied != 0 || refused.LastApplied != 0 || len(refused.AppliedVersions) != 0 {
+				t.Fatalf("the refusal %q came in version %d after %d applied, %v, the last %d; want version %d, the first pending, with none applied",
+					refused.Error(), refused.Version, refused.Applied, refused.AppliedVersions, refused.LastApplied, first)
 			}
 			lost := upgradeClassCases()[row.condition].version
 			if found := findingsOfClass(refused.Result, lost, row.condition); len(found) != 1 ||
@@ -430,10 +433,9 @@ func TestAWriteThatLandsAfterThePreCheckIsCaughtInsideTheVersionsTransaction(t *
 				t.Fatalf("the refusal %q names %+v under %s of migration %d; want one finding over LEGION-1",
 					refused.Error(), found, row.condition, lost)
 			}
-			if got := schemaVersionRows(t, st); !slices.Equal(got, before) ||
-				strconv.FormatInt(refused.LastApplied, 10) != before[len(before)-1] {
-				t.Fatalf("after the refusal schema_version holds %d versions, newest %v, and the refusal names %d; want the %d it held, newest %s",
-					len(got), got[len(got)-1:], refused.LastApplied, len(before), before[len(before)-1])
+			if got := schemaVersionRows(t, st); !slices.Equal(got, before) {
+				t.Fatalf("after the refusal schema_version holds %d versions, newest %v; want the %d it held, newest %s",
+					len(got), got[len(got)-1:], len(before), before[len(before)-1])
 			}
 			if got := rowsAsText(t, st, `select state || ' ' || suspended_by from claims where issue = 'LEGION-1'`); !slices.Equal(got, []string{"suspended " + row.stopped}) {
 				t.Fatalf("the late claim stands %v after the refusal; want it suspended by %s", got, row.stopped)
@@ -443,10 +445,8 @@ func TestAWriteThatLandsAfterThePreCheckIsCaughtInsideTheVersionsTransaction(t *
 }
 
 // A writer that lands after one guarded version committed is refused inside the next version's
-// transaction, and the refusal names that version, how many versions the boot applied and the
-// newest one the store records. A second boot of the same store refuses before its first
-// migration, applies nothing, and names that same newest version, so nobody reads it as a store no
-// migration of this upgrade has touched.
+// transaction, and the refusal names that version and the one version the boot applied before it.
+// A second boot of the same store refuses before its first migration and applies nothing.
 func TestARefusalAfterAVersionCommittedNamesWhatTheBootAppliedAndASecondBootAppliesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -489,9 +489,9 @@ func TestARefusalAfterAVersionCommittedNamesWhatTheBootAppliedAndASecondBootAppl
 	if want := append(slices.Clone(before), firstText); !slices.Equal(recorded, want) {
 		t.Fatalf("schema_version holds %v after the refusal; want the versions it held and %s", recorded[len(before)-1:], firstText)
 	}
-	if refused.Version != next || refused.Applied != 1 || refused.LastApplied != first {
-		t.Fatalf("the refusal came in version %d after %d applied, the newest recorded %d; want version %d after 1 applied, the newest %d",
-			refused.Version, refused.Applied, refused.LastApplied, next, first)
+	if refused.Version != next || refused.Applied != 1 || refused.LastApplied != first || !slices.Equal(refused.AppliedVersions, []int64{first}) {
+		t.Fatalf("the refusal came in version %d after %d applied, %v, the last %d; want version %d after %d alone",
+			refused.Version, refused.Applied, refused.AppliedVersions, refused.LastApplied, next, first)
 	}
 	text := refused.Error()
 	for _, named := range []string{strconv.FormatInt(next, 10), firstText, "1"} {
@@ -506,15 +506,114 @@ func TestARefusalAfterAVersionCommittedNamesWhatTheBootAppliedAndASecondBootAppl
 	again, err := st.MigrateForBoot(ctx, bootPrecheckProject)
 
 	second := refusalOf(t, bootOutcome{applied: again, err: err}, "of the store the first boot left")
-	if second.Version != 0 || second.Applied != 0 || second.LastApplied != first {
-		t.Fatalf("the second boot refused in version %d after %d applied, the newest recorded %d; want the pre-check, none applied, the newest %d",
-			second.Version, second.Applied, second.LastApplied, first)
+	if second.Version != 0 || second.Applied != 0 || second.LastApplied != 0 || len(second.AppliedVersions) != 0 {
+		t.Fatalf("the second boot refused in version %d after %d applied, %v, the last %d; want the pre-check with none applied",
+			second.Version, second.Applied, second.AppliedVersions, second.LastApplied)
 	}
 	if got := schemaVersionRows(t, st); !slices.Equal(got, recorded) {
 		t.Fatalf("schema_version holds %v after the second boot; want %v", got[len(before)-1:], recorded[len(before)-1:])
 	}
-	if !namesToken(second.Error(), firstText) {
-		t.Fatalf("the second boot's refusal %q does not name %s, the newest version the store records", second.Error(), firstText)
+}
+
+func versionsInApplyOrder(t *testing.T, st *Store) []int64 {
+	t.Helper()
+	var versions []int64
+	for _, recorded := range rowsAsText(t, st, "select version::text from schema_version order by applied_at, version") {
+		version, err := strconv.ParseInt(recorded, 10, 64)
+		if err != nil {
+			t.Fatalf("read the recorded version %q: %v", recorded, err)
+		}
+		versions = append(versions, version)
+	}
+	return versions
+}
+
+var fourteenDigits = regexp.MustCompile(`\b[0-9]{14}\b`)
+
+// On a store that recorded a later migration early, a refusal inside a version's transaction names
+// the versions this boot committed, in the order it applied them, and the last of them, and names
+// no version the store recorded before the boot: a start rule that names one version would admit
+// the release that ran before, which holds that early version. The remedy the refusal names runs
+// on what the boot left: the ways back of those versions, newest first, take the store back to the
+// versions it recorded before the boot, and only a version that carries no way back stays.
+func TestARefusalOnAStoreThatRecordedALaterVersionEarlyNamesTheVersionsThisBootApplied(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	st, err := Open(ctx, earlySerialDatabase(t))
+	if err != nil {
+		t.Fatalf("open the store that recorded the serial migration early: %v", err)
+	}
+	t.Cleanup(st.Close)
+	execAll(t, st, bootIssueSeed)
+	before := versionsInApplyOrder(t, st)
+	if !slices.Contains(before, earlySerialVersion) || slices.Max(before) != earlySerialVersion {
+		t.Fatalf("before the boot the store records %v; want %d as its newest version, recorded early", before[len(before)-1:], earlySerialVersion)
+	}
+	writer := openTransaction(t, ctx, st, "a late writer of a stopped claim", stoppedClaimSeed("operator"))
+
+	done := bootInBackground(ctx, st)
+	testwait.Eventually(t, "the migration to wait for the writer's lock on claims", func() bool {
+		return waitingOn(t, st, "claims") > 0
+	})
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatalf("commit the writer's claim: %v", err)
+	}
+	refused := refusalOf(t, testwait.Receive(t, "the boot's migration to answer", done),
+		"of a store that recorded a later version early, over a write that landed after the pre-check")
+
+	after := versionsInApplyOrder(t, st)
+	added := slices.DeleteFunc(slices.Clone(after), func(version int64) bool { return slices.Contains(before, version) })
+	if len(added) == 0 || refused.Version == 0 {
+		t.Fatalf("the boot refused in version %d and added %v to schema_version; want a refusal inside a version's transaction after the boot applied versions",
+			refused.Version, added)
+	}
+	if !slices.Equal(refused.AppliedVersions, added) || refused.Applied != len(added) || refused.LastApplied != added[len(added)-1] {
+		t.Errorf("the refusal names %d applied, %v, the last %d; schema_version gained %v in that order, so want %d applied and the last %d",
+			refused.Applied, refused.AppliedVersions, refused.LastApplied, added, len(added), added[len(added)-1])
+	}
+
+	text := refused.Error()
+	var named []int64
+	for _, match := range fourteenDigits.FindAllString(text, -1) {
+		version, err := strconv.ParseInt(match, 10, 64)
+		if err != nil {
+			t.Fatalf("read the version %q the refusal names: %v", match, err)
+		}
+		named = append(named, version)
+	}
+	reached := append([]int64{refused.Version}, added...)
+	for _, version := range reached {
+		if !slices.Contains(named, version) {
+			t.Errorf("the refusal %q does not name %d, the version it refused in or one this boot applied", text, version)
+		}
+	}
+	for _, finding := range refused.Result.Findings {
+		reached = append(reached, finding.Migration)
+	}
+	for _, version := range named {
+		if !slices.Contains(reached, version) {
+			t.Errorf("the refusal %q names %d, which this boot neither applied nor refused in, nor any finding names", text, version)
+		}
+	}
+
+	var kept []int64
+	for _, version := range slices.Backward(added) {
+		wayBack, err := migrations.WayBack(int(version))
+		if errors.Is(err, migrations.ErrNoWayBack) {
+			kept = append(kept, version)
+			continue
+		}
+		if err != nil {
+			t.Fatalf("read the way back of %d: %v", version, err)
+		}
+		execAll(t, st, wayBack)
+	}
+	got := versionsInApplyOrder(t, st)
+	left := slices.DeleteFunc(slices.Clone(got), func(version int64) bool { return slices.Contains(before, version) })
+	slices.Sort(kept)
+	if len(got) != len(before)+len(left) || !slices.Equal(slices.Sorted(slices.Values(left)), kept) {
+		t.Fatalf("after the ways back of %v schema_version holds %d versions, %v beyond those of before the boot; want the %d it held and %v, which carry no way back",
+			added, len(got), left, len(before), kept)
 	}
 }
 

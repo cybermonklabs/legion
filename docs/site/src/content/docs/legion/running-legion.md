@@ -2089,9 +2089,11 @@ Closing the terminal leaves the project without one, and the daemon logs
    and each finding names the migration, the condition and its issues; end those with the old
    daemon and check again. Exit 3 (`unknown`) means the store was not checked, and `error` says
    why.
-   A daemon of this release runs the same checks before its first migration and again inside the transaction of each migration a check guards, and on a refusal it exits non-zero with one error line that names `migration`, `applied` and `last_applied`.
-   Each migration commits in its own transaction: where `applied` is 0 the boot changed no schema, and where it is above 0 the migrations it applied stay applied and the old daemon must not start on that store, since it does not refuse a store that records versions it lacks.
-   This release has no command that ends the stop or takes an applied migration back while no daemon serves the store.
+   A daemon of this release runs the same checks before its first migration and again inside the transaction of each migration a check guards, and on a refusal it exits non-zero with one error line that names `migration`, `applied`, `last_applied` and `applied_versions`.
+   Each migration commits in its own transaction: where `applied` is 0 the boot changed no schema, and where it is above 0 the migrations `applied_versions` lists stay applied.
+   Start no release on the store that does not hold every version its `schema_version` records, since such a release does not refuse that store.
+   The old daemon may start there again only after a rollback takes back the versions it lacks.
+   The repository's `docs/kubernetes/the-ways-back-a-rollback-runs.md` ("The ways back a rollback runs") gives that rollback: with every daemon stopped, the way back of each of those versions, newest first, or a restore of the database where a migration's header requires one.
    The repository's `docs/kubernetes/checking-a-store-before-an-upgrade.md` ("Checking a store before an upgrade") has the file the command takes, each key it prints and each code.
 
    **After the first upgrade to a release that counts the moves back by kind,** every issue starts
