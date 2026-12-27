@@ -1,8 +1,8 @@
 // The release-one helpers rows of both inners call (twobuild_release_one_test.go, tag
 // twobuild_release_one, and twobuild_release_one_moved_test.go, tag twobuild): a comment's read,
 // the reads under the session rule, the searches, a role message written as the base leaves one,
-// the embedder fixture's settings, a pending window and the start of row (1)'s two parts. It
-// carries no build tag, so both inners hold it.
+// the embedder fixture's settings, a pending window, a post's copies on the stream and the start of
+// row (1)'s two parts. It carries no build tag, so both inners hold it.
 
 package main
 
@@ -15,8 +15,11 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -278,4 +281,49 @@ func releaseOneSideQuestion(t *testing.T, database *store.Store, ask string) str
 		}
 		return ids[0], true
 	})
+}
+
+// releaseOneStreamCopy is one message the stream holds on a session's subject.
+type releaseOneStreamCopy struct {
+	subject, msgID string
+	data           []byte
+}
+
+// releaseOneStreamCopies is every message the stream holds on one of session's subjects (its
+// agent subject under any project, and its legacy one) whose data names post.
+func releaseOneStreamCopies(t *testing.T, js natsgo.JetStreamContext, session, post string) []releaseOneStreamCopy {
+	t.Helper()
+	subscription, err := js.SubscribeSync("notifications.agent.>", natsgo.OrderedConsumer(), natsgo.DeliverAll())
+	if err != nil {
+		t.Fatalf("read the session subjects: %v", err)
+	}
+	defer func() { _ = subscription.Unsubscribe() }()
+	var copies []releaseOneStreamCopy
+	for {
+		msg, err := subscription.NextMsg(time.Second)
+		if err != nil {
+			return copies
+		}
+		if (msg.Subject == contracts.LegacyAgentSubject(session) || strings.HasSuffix(msg.Subject, "."+session)) &&
+			strings.Contains(string(msg.Data), post) {
+			copies = append(copies, releaseOneStreamCopy{subject: msg.Subject, msgID: msg.Header.Get(natsgo.MsgIdHdr), data: msg.Data})
+		}
+	}
+}
+
+// releaseOneOutboxCopies is each copy releaseOneStreamCopies reads of post on session's subjects
+// that no send the listener stand-in answered published: a copy the outbox's publisher put there.
+func releaseOneOutboxCopies(t *testing.T, roll *releaseOneRoll, session, post string) []releaseOneStreamCopy {
+	t.Helper()
+	sent := map[string]bool{}
+	for _, send := range roll.listener.sends() {
+		sent[send.msgID] = true
+	}
+	var copies []releaseOneStreamCopy
+	for _, copied := range releaseOneStreamCopies(t, roll.js, session, post) {
+		if !sent[copied.msgID] {
+			copies = append(copies, copied)
+		}
+	}
+	return copies
 }

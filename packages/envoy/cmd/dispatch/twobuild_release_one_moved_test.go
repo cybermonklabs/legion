@@ -20,10 +20,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -129,51 +127,6 @@ func releaseOneDirectPosts(t *testing.T, p *dispatchProcess, session, format str
 		}
 	}
 	return ids
-}
-
-// releaseOneStreamCopy is one message the stream holds on a session's subject.
-type releaseOneStreamCopy struct {
-	subject, msgID string
-	data           []byte
-}
-
-// releaseOneStreamCopies is every message the stream holds on one of session's subjects (its
-// agent subject under any project, and its legacy one) whose data names post.
-func releaseOneStreamCopies(t *testing.T, js natsgo.JetStreamContext, session, post string) []releaseOneStreamCopy {
-	t.Helper()
-	subscription, err := js.SubscribeSync("notifications.agent.>", natsgo.OrderedConsumer(), natsgo.DeliverAll())
-	if err != nil {
-		t.Fatalf("read the session subjects: %v", err)
-	}
-	defer func() { _ = subscription.Unsubscribe() }()
-	var copies []releaseOneStreamCopy
-	for {
-		msg, err := subscription.NextMsg(time.Second)
-		if err != nil {
-			return copies
-		}
-		if (msg.Subject == contracts.LegacyAgentSubject(session) || strings.HasSuffix(msg.Subject, "."+session)) &&
-			strings.Contains(string(msg.Data), post) {
-			copies = append(copies, releaseOneStreamCopy{subject: msg.Subject, msgID: msg.Header.Get(natsgo.MsgIdHdr), data: msg.Data})
-		}
-	}
-}
-
-// releaseOneOutboxCopies is each copy releaseOneStreamCopies reads of post on session's subjects
-// that no send the listener stand-in answered published: a copy the outbox's publisher put there.
-func releaseOneOutboxCopies(t *testing.T, roll *releaseOneRoll, session, post string) []releaseOneStreamCopy {
-	t.Helper()
-	sent := map[string]bool{}
-	for _, send := range roll.listener.sends() {
-		sent[send.msgID] = true
-	}
-	var copies []releaseOneStreamCopy
-	for _, copied := range releaseOneStreamCopies(t, roll.js, session, post) {
-		if !sent[copied.msgID] {
-			copies = append(copies, copied)
-		}
-	}
-	return copies
 }
 
 func TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyAfterTheBaseStops(t *testing.T) {
