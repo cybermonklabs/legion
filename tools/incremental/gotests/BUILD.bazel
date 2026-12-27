@@ -35,6 +35,7 @@ go_test(
     srcs = [
         "behind_test.go",
         "engine_test.go",
+        "grain_test.go",
         "plugin_test.go",
     ],
     data = ["//tools/reusego/rewrite"] + glob(["testdata/**"]),  # keep

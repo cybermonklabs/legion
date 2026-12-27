@@ -52,6 +52,13 @@ type talk struct {
 	in      io.WriteCloser
 	out     *json.Decoder
 	version string
+	// facts are numbered from the start of the plug-in on.
+	facts []numbered
+}
+
+type numbered struct {
+	question question
+	answer   string
 }
 
 func (h *host) start() *talk {
@@ -214,30 +221,36 @@ func (h *host) outside(q question) string {
 // settle runs what does not hold, and gives the word of each unit that ran, by the unit's test.
 func (h *host) settle() map[string]string {
 	h.t.Helper()
+	out := map[string]string{}
+	for name, ended := range h.settleAll() {
+		_, test, _ := strings.Cut(name, " ")
+		out[test] = ended
+	}
+	return out
+}
+
+// settleAll is settle with the whole name of each unit. The tests of one binary go into one run.
+func (h *host) settleAll() map[string]string {
+	h.t.Helper()
 	c := h.start()
 	_, values := c.ask("", question{kind: "units"})
 	var units []unit
 	if err := json.Unmarshal(values[0], &units); err != nil {
 		h.t.Fatal(err)
 	}
-	var stale []string
+	stale := map[string][]map[string]string{}
 	for _, u := range units {
 		may, _ := c.ask(u.Asker, question{kind: "may_keep", of: u.Unit})
 		record, held := h.records[u.Unit]
 		if may[0] == "null" || !held || record.why != "" || record.ended != "done" || !h.holds(c, u.Asker, record) {
-			stale = append(stale, u.Unit)
+			stale[u.Asker] = append(stale[u.Asker], map[string]string{"unit": u.Unit})
 		}
 	}
 	out := map[string]string{}
-	if len(stale) == 0 {
-		return out
+	for _, todo := range stale {
+		c.say(map[string]any{"run": map[string]any{"id": 7, "units": todo}})
+		h.record(c, out)
 	}
-	var todo []map[string]string
-	for _, u := range stale {
-		todo = append(todo, map[string]string{"unit": u})
-	}
-	c.say(map[string]any{"run": map[string]any{"id": 7, "units": todo}})
-	h.record(c, out)
 	return out
 }
 
@@ -264,11 +277,6 @@ func (h *host) holds(c *talk, asker string, r kept) bool {
 
 func (h *host) record(c *talk, out map[string]string) {
 	h.t.Helper()
-	type numbered struct {
-		question question
-		answer   string
-	}
-	var facts []numbered
 	shared := map[string][]int{}
 	var lines []ran
 	for {
@@ -292,11 +300,11 @@ func (h *host) record(c *talk, out map[string]string) {
 					if err := json.Unmarshal(two[0], &q); err != nil {
 						h.t.Fatal(err)
 					}
-					facts = append(facts, numbered{q, string(two[1])})
+					c.facts = append(c.facts, numbered{q, string(two[1])})
 				} else if err := json.Unmarshal(one, &q); err != nil {
 					h.t.Fatal(err)
 				} else {
-					facts = append(facts, numbered{q, h.outside(q)})
+					c.facts = append(c.facts, numbered{q, h.outside(q)})
 				}
 			}
 		case m["shared"] != nil:
@@ -331,11 +339,10 @@ func (h *host) record(c *talk, out map[string]string) {
 			numbers = append(numbers, shared[name]...)
 		}
 		for _, n := range numbers {
-			k.facts[facts[n].question] = facts[n].answer
+			k.facts[c.facts[n].question] = c.facts[n].answer
 		}
 		h.records[r.Unit] = k
-		_, test, _ := strings.Cut(r.Unit, " ")
-		out[test] = r.Ended
+		out[r.Unit] = r.Ended
 	}
 }
 
