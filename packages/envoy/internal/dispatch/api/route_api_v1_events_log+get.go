@@ -11,7 +11,7 @@ const followerEventReadText = " In follower events, the response omits payload.s
 	"Both fields omit acting-session details for that session. Reply events omit hidden sessions from ask_sessions."
 
 const issueEventETagText = " For a current page whose follower content can change with visibility, the ETag is based on the " +
-	"response bytes after filtering. On other current pages it uses the issue's event sequence and the paging query. A matching If-None-Match returns 304."
+	"response bytes after filtering. On other current pages it uses the issue's event sequence, the paging query, the caller and what decides the documents the page's texts resolve against. A matching If-None-Match returns 304."
 
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,

@@ -47,7 +47,7 @@ worker_image() {
   local head
   head=$(git -C "$root" rev-parse HEAD)
   kind_sandbox_worker_image "$head" ||
-    fail "No worker image for $head. Dispatch worker-image-build.yaml on a ref at that commit or set LEGION_E2E_IMAGE to its image by digest."
+    fail "No worker image for $head. Run gh workflow run release.yaml --ref main -f source_commit=$head and wait for its test image publisher, or set LEGION_E2E_IMAGE to its image by digest."
 }
 
 begin prerequisites
