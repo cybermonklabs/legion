@@ -14,11 +14,12 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 )
 
-type podFinalStateRecorder interface {
+// PodFinalStateRecorder stores the final object of a deleted pod; only the fencer login may.
+type PodFinalStateRecorder interface {
 	RecordFinalState(context.Context, string, json.RawMessage) error
 }
 
-func recordPodEvent(ctx context.Context, recorder podFinalStateRecorder, ev watch.Event) error {
+func recordPodEvent(ctx context.Context, recorder PodFinalStateRecorder, ev watch.Event) error {
 	if ev.Type != watch.Deleted {
 		return nil
 	}
@@ -33,7 +34,7 @@ func recordPodEvent(ctx context.Context, recorder podFinalStateRecorder, ev watc
 	return recorder.RecordFinalState(ctx, string(pod.UID), body)
 }
 
-func consumePodEvents(ctx context.Context, recorder podFinalStateRecorder, events watch.Interface) error {
+func consumePodEvents(ctx context.Context, recorder PodFinalStateRecorder, events watch.Interface) error {
 	defer events.Stop()
 	for {
 		select {
@@ -53,7 +54,7 @@ func consumePodEvents(ctx context.Context, recorder podFinalStateRecorder, event
 	}
 }
 
-func consumePodWatch(ctx context.Context, recorder podFinalStateRecorder, events watch.Interface, version string) (string, error) {
+func consumePodWatch(ctx context.Context, recorder PodFinalStateRecorder, events watch.Interface, version string) (string, error) {
 	defer events.Stop()
 	for {
 		select {
@@ -78,7 +79,9 @@ func consumePodWatch(ctx context.Context, recorder podFinalStateRecorder, events
 	}
 }
 
-func watchPodDeletions(ctx context.Context, open func(context.Context, string) (watch.Interface, error), recorder podFinalStateRecorder, retry time.Duration) error {
+// WatchPodDeletions records the final object of every pod this namespace deletes, so a later
+// verify_pod_deleted has the evidence the log asks for. It only watches; it deletes nothing.
+func WatchPodDeletions(ctx context.Context, open func(context.Context, string) (watch.Interface, error), recorder PodFinalStateRecorder, retry time.Duration) error {
 	if retry <= 0 {
 		return errors.New("pod watch retry must be positive")
 	}

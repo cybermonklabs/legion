@@ -113,7 +113,7 @@ func TestPodWatchResumesAfterDisconnect(t *testing.T) {
 	}
 	recorded := make(channelRecorder, 2)
 	done := make(chan error, 1)
-	go func() { done <- watchPodDeletions(ctx, open, recorded, time.Millisecond) }()
+	go func() { done <- WatchPodDeletions(ctx, open, recorded, time.Millisecond) }()
 	if version := <-opened; version != "" {
 		t.Fatalf("initial resource version = %q", version)
 	}
