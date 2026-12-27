@@ -9,8 +9,9 @@ bash scripts/e2e/v36-acceptance.sh --repair-commit <combined revision> --compat-
   [--gh <path of the real gh>] [--evidence <new or empty directory>] [--cases <case>,...]
 ```
 
-Tools: `bash`, `git`, `go`, `jq`, `setsid`, `sha256sum`, `tar`, `curl`, `python3`, `tmux`, `psql`, `pg_restore`, `unshare`, `od`, `rev`, `awk`, `find`.
+Tools: `bash`, `git`, `go`, `jq`, `setsid`, `sha256sum`, `tar`, `curl`, `python3`, `tmux`, `psql`, `pg_restore`, `unshare`, `od`, `rev`, `awk`, `find`, `bun`, `basename`, `cat`, `chmod`, `cp`, `cut`, `date`, `dirname`, `env`, `grep`, `head`, `id`, `mkdir`, `mktemp`, `mv`, `paste`, `pgrep`, `ps`, `rm`, `sed`, `seq`, `sh`, `sleep`, `sort`, `stat`, `tail`, `tee`, `touch`, `tr`, `wc`, `xargs`.
 Cases: `contracts`, `normal-start`, `released-control`, `preserve`, `stopped-claim`, `census`, `precheck`, `precheck-late-old-write`, `already-applied`, `old-writer`, `interrupt`, `downgrade-refused`, `rollback-compat`, `rollback-old`, `reports`, `old-clients`, `plans`, `snapshot-recovery`.
+`Tools:` holds the entry's own commands and those of the two scripts it runs, [`v36-forward-repair.sh`](v36-forward-repair.md) and [`store-precheck.sh`](store-precheck.md), so that a build Job looks for each before the entry starts; `ip` is not among them, as the entry can give the rig `busybox ip` (below).
 
 It runs no container.
 The run exits 0 only when every selected case is PASS.
@@ -81,10 +82,11 @@ Each leg is one result of one instrument:
 | `already-applied` | `rig already-applied`; not run: the repair booted on an already-applied copy |
 | `old-writer` | four `go` store tests of a write beside the conversion, the leader admission test; not run: a gated write of the old binary held at the fence |
 | `interrupt` | six `go` store tests of a conversion or downgrade killed or with its commit reply lost; not run: the repair binary killed at each point |
-| `downgrade-refused` | `cited v35-downgrade-refused`; four `go` store tests and one `legion store downgrade` test of a refused downgrade; not run: the downgrade on a daemon-produced store with an open operator pause |
+| `downgrade-refused` | `cited v35-downgrade-refused`; five `go` store tests and one `legion store downgrade` test of a refused downgrade; not run: the downgrade on a daemon-produced store with an open operator pause |
 | `rollback-compat` | `cited v35-compat-boot`; the `go` tests of the embedded versions and of a rollback from a conversion killed after its commit |
 | `rollback-old` | `cited v34-physical-inverse`; six `go` tests of the downgrade to the predecessor and of an upgrade after it, and the `legion store downgrade` test |
-| `reports`, `old-clients`, `plans` | not run |
+| `reports`, `old-clients` | not run |
+| `plans` | not run: the driver produces two of the four plan stores with the old daemon, and no case boots the repair on them |
 | `snapshot-recovery` | not run: a private job this entry cannot reach |
 
 `case_table` in the script holds the exact list.

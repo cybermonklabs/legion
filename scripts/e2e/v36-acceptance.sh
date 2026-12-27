@@ -66,7 +66,7 @@ case_table() {
         none("the obsolete-holds recovery on a real finding, with the old release serving, is run by no case"; "slice 1")]},
       {case: "precheck-late-old-write", owner: "slice 1", legs: [
         rig("boot-late-writer"),
-        none("the condition-4 late hold (a joined tester and reviewer, the later run open and unreported) has no producer: the old path that writes it is unobserved"; "slice 3")]},
+        none("the condition-4 late hold (a joined tester and reviewer, the later run open and unreported) has no producer: the driver lists PROOF-6 among the rows no producer makes, because a joined member past its lead needs an implementer report, which the old daemon accepts only with an open pull request the GitHub fixture does not serve (lib/v36-workflow.sh:329-331)"; "slice 3")]},
       {case: "already-applied", owner: "slices 1 and 5", legs: [
         rig("already-applied"),
         none("no real-binary case boots the repair on an already-applied copy to show that it changes no ambiguous queued or live claim"; "slice 3")]},
@@ -89,7 +89,8 @@ case_table() {
         cited("v35-downgrade-refused"; "a store the real v35.2.2 produced, converted by the repair: legion store downgrade --to 6ca8f1c4 exits 2 naming the three uncaptured lossy versions, with a logical dump, the leader epochs and the version rows unchanged"),
         store("TestTheDowngradeTo6ca8f1c4RefusesAnOpenPauseThatHoldsTheControllerAndWritesNothing"),
         store("TestEachConditionThe6ca8f1c4DaemonCannotKeepRefusesTheDowngrade"),
-        store("TestAWayBackWhoseGuardRaisesRefusesTheDowngradeAndWritesNothing"),
+        store("TestAPendingAdmissionSlotReservationRefusesTheDowngradeBeforeAnyWrite"),
+        store("TestAWayBackThatRaisesRefusesTheDowngradeNamingItsVersion"),
         store("TestTheDowngradeToCompatRefusesAVersionTheImageDoesNotEmbedAndWritesNothing"),
         go("./cmd/legion"; "TestStoreDowngradeRefusesWhereAWayBackGuardRaises"; "slice 5"),
         none("no real-binary case runs legion store downgrade on a daemon-produced store with an open operator pause and compares a logical dump, the epochs and the version rows"; "slice 3")]},
@@ -106,11 +107,11 @@ case_table() {
         go("./internal/store"; "TestAConsumptionReplayedAfterAnUpgradeAgainConsumesNoLaterHold"; "slice 4"),
         go("./cmd/legion"; "TestStoreDowngradeTakesAConvertedStoreBack"; "slice 5")]},
       {case: "reports", owner: "slice 3", legs: [
-        none("no case and no producer: a report needs a worker that calls handoff_complete, which the stand-in worker does not, and the GitHub fixture serves no pulls route"; "slice 3")]},
+        none("no case and no producer: a report needs a worker that calls handoff_complete, which the stand-in worker does not, and an open pull request the GitHub fixture does not serve (the driver lists PROOF-9 among the rows no producer makes, lib/v36-workflow.sh:332-334)"; "slice 3")]},
       {case: "old-clients", owner: "slice 3", legs: [
         none("no case: the unchanged old daemon reporting to the rollout'"'"'s Dispatch, and the old workers'"'"' Envoy client against the rollout'"'"'s Envoy; the workflow rig builds both services from the old commit"; "slice 3")]},
       {case: "plans", owner: "slice 3", legs: [
-        none("no case: a returned attempt, an active plan that current intake refuses, unstarted work with no implementer and a one-task plan with unmarked sections, each produced by the old daemon"; "slice 3")]},
+        none("no case judges the repair on a plan store: the driver produces two of the four PROOF-10 stores with the old daemon (unstarted work with no implementer, and a one-task plan with unmarked sections: the plans producer of lib/v36-workflow.sh, rows in driver/producers.json), and has no producer for a returned attempt or an active plan that current intake refuses (lib/v36-workflow.sh:335-340)"; "slice 3")]},
       {case: "snapshot-recovery", owner: "slice 2", legs: [
         none("slice 2 is a private snapshot recovery job that this entry cannot reach"; "slice 2")]}
     ] | .[]'
