@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -479,7 +480,7 @@ func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) s
 	return storetest.Filled{
 		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t (buildCutReadsCorpus)", counts, ties),
 		Fill: func(_ context.Context, database *store.Store) error {
-			buildCutReadsCorpus(t, database, counts, cutReadsCorpusOptions{ties: ties})
+			buildCutReadsCorpus(t, database, counts, cutReadsCorpusOptions{ties: ties, compact: ties && os.Getenv("SCRATCH_COMPACT") != ""})
 			return nil
 		},
 	}

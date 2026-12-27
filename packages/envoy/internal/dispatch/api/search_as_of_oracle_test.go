@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -512,7 +513,13 @@ func cutScenarioCounts() asOfSyntheticCounts {
 }
 
 func cutScenarioFilled(t *testing.T) storetest.Filled {
-	corpus := cutReadsCorpusFilled(t, cutScenarioCounts(), true)
+	counts := cutScenarioCounts()
+	if scale, err := strconv.ParseFloat(os.Getenv("SCRATCH_SCALE"), 64); err == nil {
+		projects := counts.projects
+		counts = counts.scaled(scale)
+		counts.projects = projects
+	}
+	corpus := cutReadsCorpusFilled(t, counts, true)
 	return storetest.Filled{Key: corpus.Key + ", original (cutScenarioFilled)", From: &corpus,
 		Fill: func(_ context.Context, database *store.Store) error {
 			fillCutScenario(t, database, false, 0)
