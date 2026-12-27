@@ -3,7 +3,7 @@ load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_case_cap", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")  # keep
+load("//bazel/sh:defs.bzl", "deadline_test", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test", "dispatch_next_release_build", "dispatch_tree_build")  # keep
 load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
@@ -1244,6 +1244,23 @@ filegroup(
     name = "reads_proof_editor",
     srcs = glob(["testdata/status-frames/*.trace"]),
     visibility = ["//packages/proof-editor:__pkg__"],
+)
+
+deadline_test(
+    name = "xid_per_hour_rules_test",
+    size = "small",
+    src = "xid-per-hour.test.sh",
+    data = [
+        "testdata/xid-per-hour.rules.yaml",
+        "testdata/xid-per-hour.test.yaml",
+        "@promtool_linux_amd64//:promtool",
+    ],
+    env = {"PROMTOOL_RUNFILE": "$(rlocationpath @promtool_linux_amd64//:promtool)"},
+    tags = ["x86_64"],
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
 )
 
 # keep

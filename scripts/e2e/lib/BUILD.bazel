@@ -43,6 +43,7 @@ harness_test(
     ],
     data = [
         "dispatch_access_log_test.py",
+        "//packages/dispatch:e2e/tools/reference/prof.py",
         "//scripts:e2e_files",
     ],
 )

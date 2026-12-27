@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -409,10 +410,19 @@ func TestAWebhookFromTheStreamIsTimedFromItsStore(t *testing.T) {
 	registry := metrics.New()
 	broker := events.NewBroker()
 	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), broker,
-		loadedSettingsCache(t, ctx, pool), NewAttributor())
-	intake.projections = NewProjectionTimer(registry)
-	startIntake(t, intake)
+	natsURL := testnats.URL(t)
+	runCtx, cancel := context.WithCancel(ctx)
+	stop, err := startIntakes(runCtx, tuningFor(t), func(name string) (*bus.Client, error) {
+		return bus.Connect([]string{natsURL}, bus.WithName(name))
+	}, pool, deliveryTestIntakeLeases(t, pool), fake.newTestClient(), broker, nil, nil, NewAttributor(), nil, nil, nil, NewProjectionTimer(registry))
+	if err != nil {
+		cancel()
+		t.Fatalf("start the intakes: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		testwait.Returns(t, "the intakes' stop to return once ctx ended", stop)
+	})
 	awaitBoundDurable(t, natsClient)
 
 	sequence := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 7, map[string]string{

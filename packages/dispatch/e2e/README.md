@@ -1236,7 +1236,9 @@ For a current commit, run the Bazel targets that own the browser tests on a Linu
 With `--requests`, the tool joins each fresh row to its worker's request log. The legacy seed figures use navigation start, not first page load. They are diagnostic and do not satisfy the first-hook-to-first-load seed check; a browser archive without a page-load receipt leaves that interval unknown.
 The request reader accepts structured JSON and legacy slog text; it matches the whole request message and reads quoted user agents without treating their contents as fields.
 `bazel test --config=ci //packages/dispatch:lane_cost_request_test` exercises both encodings and the quoted-user-agent negative control.
-Those figures port two scripts of BrowserRows, kept as written in `e2e/tools/reference/` so that the port can be checked against them on the same run: `python3 e2e/tools/reference/prof.py <out prefix> <blobs dir> <artifacts dir>` (the requests a row's worker served while the row ran) and `python3 e2e/tools/reference/setup.py <blobs dir> <artifacts dir> <spec>...` (the seed phase, the seed calls and the duplicate seed groups).
+Those figures port two scripts of BrowserRows, kept in `e2e/tools/reference/` so that the port can be checked against them on the same run.
+`prof.py` differs from the original only in that it reads both request-line forms.
+The scripts are `python3 e2e/tools/reference/prof.py <out prefix> <blobs dir> <artifacts dir>` (the requests a row's worker served while the row ran) and `python3 e2e/tools/reference/setup.py <blobs dir> <artifacts dir> <spec>...` (the seed phase, the seed calls and the duplicate seed groups).
 `bun e2e/tools/selection-replay.ts --base <sha> --changes e2e/tools/replay/changes.json --driver <historical checkout>/packages/dispatch/e2e/tools/browser-job.sh` replays recorded changes against the old browser lane.
 Keep the historical driver in a separate checkout so the replay cannot change that driver.
 BrowserSelect's coverage Job is kept so that the baseline on INFRA-8839 can be measured again as it was measured.

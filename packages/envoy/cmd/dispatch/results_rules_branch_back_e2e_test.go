@@ -5,6 +5,9 @@ package main
 import (
 	"fmt"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The check c-map-head: the branch an architecture source imports moves back to a commit Dispatch
@@ -35,6 +38,12 @@ func TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackTo(t *test
 	key := server.issue(t, "RRB", "The branch moves back to a commit imported before", "",
 		rulesCheckBlock("c-test", fmt.Sprintf("ci_check=%q ", oldJob), "The test job passes at the head."))
 	server.openPullRequest(t, key, rulesRepo, 51, head)
+	t.Run("the server times the pull request event to the commit of its head row", func(t *testing.T) {
+		sample := delivery.WebhookProjectionMetric + `_count{event="pr",projection="head"}`
+		testwait.Eventually(t, "/metrics to serve "+sample, func() bool {
+			return metricSample(t, scrapeMetrics(t, server.process), sample) >= 1
+		})
+	})
 	server.serveHead(t, rulesRepo, head, 51, rulesCheckRun(5101, unitJob, "success", rulesActionsApp, rulesActionsAppSlug),
 		rulesCheckRun(5102, raceJob, "failure", rulesActionsApp, rulesActionsAppSlug))
 

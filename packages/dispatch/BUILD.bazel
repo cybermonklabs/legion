@@ -1530,6 +1530,11 @@ exports_files(
     visibility = ["//scripts:__pkg__"],
 )
 
+exports_files(
+    ["e2e/tools/reference/prof.py"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
 filegroup(
     name = "count_filters_reads",
     srcs = glob(

@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "pgtrace_test",
+    size = "small",
     srcs = ["untraced_test.go"],
     data = ["//packages/envoy:go_tree"],  # keep
     services = ["postgres"],

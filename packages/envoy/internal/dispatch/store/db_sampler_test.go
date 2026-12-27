@@ -44,12 +44,13 @@ func sampledSeries(t *testing.T, registry *metrics.Registry, names ...string) ma
 // The sampler's one read assigns it the cluster's next transaction id, and its scrape serves that
 // read: between two reads 50 committed writes and the second read's own id raise the id by 51 at
 // least, and by no more than two reads of pg_current_xact_id() of the test's own around the pair,
-// since other test binaries share the server's ids; the WAL moves; the frozen id's age is a count;
-// the read's time is the database's clock between the test's reads of it just before and just
-// after. A writer assigned its id before a read and still open counts at that read, below its id,
-// so the next read's rise does not count it again. A scrape during which a new read is swapped in
-// serves every database series from the read it loaded. None of the four is served before the
-// first read nor once the last is older than three minutes on the sampler's clock.
+// since other test binaries share the server's ids; the WAL moves; the frozen id's age lies between
+// the database's own just before and just after the read; the read's time is the database's clock
+// between the test's reads of it just before and just after. A writer assigned its id before a read
+// and still open counts at that read, below its id, so the next read's rise does not count it
+// again. A scrape during which a new read is swapped in serves every database series from the read
+// it loaded. None of the four is served before the first read nor once the last is older than three
+// minutes on the sampler's clock.
 func TestDatabaseSamplerReadsXidsWalAndAge(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -78,6 +79,14 @@ func TestDatabaseSamplerReadsXidsWalAndAge(t *testing.T) {
 		}
 		return at
 	}
+	databaseAge := func() int64 {
+		t.Helper()
+		var age int64
+		if err := db.Pool.QueryRow(ctx, `select age(datfrozenxid) from pg_database where datname = current_database()`).Scan(&age); err != nil {
+			t.Fatalf("read the database's frozen id age: %v", err)
+		}
+		return age
+	}
 	sample := func() *dbSample {
 		t.Helper()
 		if err := sampler.sample(ctx); err != nil {
@@ -99,9 +108,9 @@ func TestDatabaseSamplerReadsXidsWalAndAge(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, `set synchronous_commit = on; insert into sampler_writes values (-1)`); err != nil {
 		t.Fatalf("write out the writes' WAL: %v", err)
 	}
-	before := databaseClock()
+	youngest, before := databaseAge(), databaseClock()
 	second := sample()
-	after := databaseClock()
+	after, oldest := databaseClock(), databaseAge()
 	ceiling := currentXid()
 	if rise := second.xidNext - first.xidNext; rise < 51 || rise > ceiling-floor {
 		t.Errorf("xid_next rose by %d over 50 committed writes, want at least 51 and at most %d, the rise of the test's own reads around the two", rise, ceiling-floor)
@@ -109,8 +118,8 @@ func TestDatabaseSamplerReadsXidsWalAndAge(t *testing.T) {
 	if second.walBytes <= first.walBytes {
 		t.Errorf("wal_bytes went from %d to %d over 50 committed writes, want a rise", first.walBytes, second.walBytes)
 	}
-	if second.xidAge < 0 {
-		t.Errorf("xid_age is %d, want a count", second.xidAge)
+	if second.xidAge < youngest || second.xidAge > oldest {
+		t.Errorf("xid_age is %d, want between %d and %d, the database's own age just before and just after the read", second.xidAge, youngest, oldest)
 	}
 	if second.sampledAt.Before(before) || second.sampledAt.After(after) {
 		t.Errorf("the read's time is %s, want the database's clock between %s and %s", second.sampledAt, before, after)

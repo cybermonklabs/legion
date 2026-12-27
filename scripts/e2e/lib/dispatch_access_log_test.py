@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import re
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,12 @@ spec = importlib.util.spec_from_file_location(
 )
 route_p90 = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(route_p90)
+
+spec = importlib.util.spec_from_file_location(
+    "prof", Path(__file__).resolve().parents[3] / "packages/dispatch/e2e/tools/reference/prof.py"
+)
+prof = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(prof)
 
 
 class DispatchAccessLogTest(unittest.TestCase):
@@ -181,6 +188,42 @@ class DispatchAccessLogTest(unittest.TestCase):
                 self.assertIsNone(route_p90.num({"elapsed_ms": value}, "elapsed_ms"))
         self.assertEqual(route_p90.num({"elapsed_ms": 17}, "elapsed_ms"), 17)
         self.assertEqual(route_p90.num({"elapsed_ms": "17"}, "elapsed_ms"), 17)
+
+    def test_the_row_profile_reads_a_workers_requests_from_either_form(self):
+        text = (
+            'time=2026-12-18T10:00:01.250Z level=INFO msg="dispatch: request" method=GET '
+            "route=/api/v1/issues path=/api/v1/issues user_agent=node status=200 elapsed_ms=17 bytes=44 db_ms=3"
+        )
+        request = {
+            "time": "2026-12-18T10:00:01.25Z", "severity": "INFO", "message": "dispatch: request",
+            "method": "GET", "route": "/api/v1/issues", "path": "/api/v1/issues", "user_agent": "node",
+            "status": 200, "elapsed_ms": 17, "bytes": 44, "db_ms": 3,
+        }
+        at = 1797588001250.0
+        row = (at, "/api/v1/issues", 200, 17, 3, True)
+        nanoseconds = {**request, "time": "2026-12-18T10:00:01.250123456Z"}
+        no_database = {key: value for key, value in request.items() if key != "db_ms"}
+        forged = {**request, "user_agent": "browser user_agent=node "}
+        for line, want in [
+            (text, [row]),
+            (json.dumps(request), [row]),
+            (json.dumps(nanoseconds), [(at + 0.123, *row[1:])]),
+            (json.dumps(no_database), [(*row[:4], 0, True)]),
+            (json.dumps(forged), [(*row[:5], False)]),
+            (json.dumps({**request, "message": "dispatch: request failed"}), []),
+            (json.dumps(request)[:-1], []),
+        ]:
+            with self.subTest(line=line), tempfile.TemporaryDirectory() as artifacts:
+                worker = Path(
+                    artifacts, "run/ordinary/testlogs/packages/dispatch/target/test.outputs",
+                    "dispatch-e2e-record/workers/worker-0",
+                )
+                worker.mkdir(parents=True)
+                (worker / "dispatch.log").write_text(line + "\n")
+                got = prof.server_log(artifacts, "target", 0)
+                self.assertEqual([entry[1:] for entry in got], [entry[1:] for entry in want])
+                for entry, wanted in zip(got, want):
+                    self.assertAlmostEqual(entry[0], wanted[0], places=2)
 
     def test_gcloud_output_requires_json_not_missing_stdout(self):
         for stdout, want_code, want_line in [
