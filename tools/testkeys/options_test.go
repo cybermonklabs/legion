@@ -76,15 +76,17 @@ var (
 	expanded      = regexp.MustCompile(`\$\{[^}]*\}`)
 	flagsList     = regexp.MustCompile(`(?s)\n +bazel_flags=\((.*?)\)\n`)
 	patternsWord  = regexp.MustCompile(`\n +patterns=(.*)\n`)
-	testCommand   = regexp.MustCompile(`(?s)\n +bazel test (.*?)\|\| status=\$\?`)
+	ciCommands    = map[string]*regexp.Regexp{
+		"build": regexp.MustCompile(`\n +bazel build ((?:.*\\\n)*.*)\n`),
+		"test":  regexp.MustCompile(`(?s)\n +bazel test (.*?)\|\| status=\$\?`),
+	}
 )
 
-// ciOptions gives each option of the bazel test command of CI's jobs beside the file that holds it, and
-// what of these files it cannot read: an option that is written in such a form can be any option.
-func ciOptions(files map[string]string) (options [][2]string, unread []string) {
+// ciOptions gives each option of the bazel command, build or test, of CI's jobs beside the file that holds
+// it, and what of these files it cannot read: an option that is written in such a form can be any option.
+func ciOptions(files map[string]string, command string) (options [][2]string, unread []string) {
 	type option struct{ file, text string }
 	configs := map[string][]option{}
-	active := []string{"", "linux"}
 	// take reads the words after a command, or those of the job's own command where direct is set.
 	take := func(file, config string, texts []string, direct bool) {
 		for i, text := range texts {
@@ -107,7 +109,9 @@ func ciOptions(files map[string]string) (options [][2]string, unread []string) {
 	rc := func(file, text string) {
 		for _, line := range words(text) {
 			if m := rcCommand.FindStringSubmatch(line[0]); m != nil {
-				take(file, m[2], line[1:], false)
+				if m[1] != "test" || command == "test" {
+					take(file, m[2], line[1:], false)
+				}
 			} else if !otherCommand.MatchString(line[0]) {
 				unread = append(unread, fmt.Sprintf("%s: %s", file, strings.Join(line, " ")))
 			}
@@ -135,28 +139,36 @@ func ciOptions(files map[string]string) (options [][2]string, unread []string) {
 		if !strings.Contains(file, "/workflows/") {
 			continue
 		}
-		lists, tests := flagsList.FindAllStringSubmatch(text, -1), testCommand.FindAllStringSubmatch(text, -1)
-		for _, m := range slices.Concat(lists, patternsWord.FindAllStringSubmatch(text, -1), tests) {
+		lists, calls := flagsList.FindAllStringSubmatch(text, -1), ciCommands[command].FindAllStringSubmatch(text, -1)
+		for _, m := range slices.Concat(lists, patternsWord.FindAllStringSubmatch(text, -1), calls) {
 			for _, line := range words(m[1]) {
 				take(file, "", line, true)
 			}
 		}
-		if used := strings.Count(text, `"${bazel_flags[@]}"`); len(lists) != 1 || len(tests) != 1 || strings.Count(text, "bazel_flags") != used+1 || strings.Contains(text, "patterns+=") {
-			unread = append(unread, file+": the options of its bazel test command")
+		if used := strings.Count(text, `"${bazel_flags[@]}"`); len(lists) != 1 || len(calls) != 1 || strings.Count(text, "bazel_flags") != used+1 || strings.Contains(text, "patterns+=") {
+			unread = append(unread, file+": the options of its bazel "+command+" command")
 		}
 	}
-	for i := 0; i < len(active); i++ {
-		if _, defined := configs[active[i]]; !defined {
-			unread = append(unread, "--config="+active[i]+", which no file defines")
+	taken := map[string]bool{}
+	var expand func(config string)
+	expand = func(config string) {
+		if taken[config] {
+			return
 		}
-		for _, o := range configs[active[i]] {
-			if name, isConfig := strings.CutPrefix(o.text, "config "); !isConfig {
+		taken[config] = true
+		if _, defined := configs[config]; !defined {
+			unread = append(unread, "--config="+config+", which no file defines")
+		}
+		for _, o := range configs[config] {
+			if name, isConfig := strings.CutPrefix(o.text, "config "); isConfig {
+				expand(name)
+			} else {
 				options = append(options, [2]string{o.file, o.text})
-			} else if !slices.Contains(active, name) {
-				active = append(active, name)
 			}
 		}
 	}
+	expand("")
+	expand("linux")
 	return options, unread
 }
 
@@ -188,7 +200,7 @@ func unknownTo(options [][2]string) []string {
 // it is written: one that is not leaves every test of every target with no key, so the change that adds
 // it fails here. A --config that no job takes is not read.
 func TestEveryOptionOfCIsBazelTestIsKnown(t *testing.T) {
-	options, unread := ciOptions(readCIFiles(t))
+	options, unread := ciOptions(readCIFiles(t), "test")
 	for _, form := range unread {
 		t.Errorf("this test cannot tell which option Bazel gets from %s", form)
 	}
@@ -202,6 +214,31 @@ func TestEveryOptionOfCIsBazelTestIsKnown(t *testing.T) {
 	}
 	for _, o := range options {
 		t.Logf("%s: %s", o[0], o[1])
+	}
+}
+
+func TestCIsBazelBuildHasTheAnalysisOptionsOfItsBazelTest(t *testing.T) {
+	files := readCIFiles(t)
+	of := map[string][]string{}
+	for command := range ciCommands {
+		options, unread := ciOptions(files, command)
+		for _, form := range unread {
+			t.Errorf("this test cannot tell which option bazel %s gets from %s", command, form)
+		}
+		var env []string
+		runUnder := ""
+		for _, o := range options {
+			switch name, _, _ := strings.Cut(o[1], "="); name {
+			case "--test_env":
+				env = append(env, o[1])
+			case "--run_under":
+				runUnder = o[1]
+			}
+		}
+		of[command] = append(env, runUnder)
+	}
+	if !slices.Equal(of["build"], of["test"]) {
+		t.Errorf("bazel build has %q\nand bazel test has %q\nwant the same in one order, or Bazel discards the build's analysis at bazel test: put each in a build: config that .bazelrc's test lines and the build step both name", of["build"], of["test"])
 	}
 }
 
@@ -257,7 +294,7 @@ func TestAnOptionThatCITakesIsFoundHoweverItIsWritten(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			files := readCIFiles(t)
 			files[c.file] = c.plant(files[c.file])
-			options, unread := ciOptions(files)
+			options, unread := ciOptions(files, "test")
 			if found := append(unknownTo(options), unread...); len(found) != 1 || !strings.Contains(found[0], c.want) {
 				t.Errorf("the options that fail are %q, want one that holds %q", found, c.want)
 			}

@@ -35,4 +35,4 @@ if [[ ! $digest =~ ^[0-9a-f]{12}$ ]]; then
   exit 1
 fi
 printf '%s\n' "$options"
-printf 'test --test_env=LEGION_TEST_SANDBOX=linux-sandbox-%s\n' "$digest"
+printf 'build:test-env --test_env=LEGION_TEST_SANDBOX=linux-sandbox-%s\n' "$digest"
