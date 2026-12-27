@@ -399,16 +399,18 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	joined := map[string][]referenceRowsEdge{}
 	for _, reader := range []referenceRowsReader{alice, bob, listsPrivate, listsNone} {
 		node, whole := referenceRowsWhole(t, reader, reference)
-		if !slices.ContainsFunc(whole, ofReserved) {
-			t.Fatalf("the whole read as %s lists no block of the comment reserved for alice", reader.name)
+		if listed := slices.ContainsFunc(whole, ofReserved); listed != (reader.name == "alice") {
+			t.Fatalf("the whole read as %s lists a block of the comment reserved for alice: %t, want %t", reader.name, listed, reader.name == "alice")
 		}
 		if !slices.ContainsFunc(whole, func(edge referenceRowsEdge) bool {
 			return edge.Kind == "mentions" && edge.Node.Kind == "artifact" && edge.Excerpt != nil && strings.Contains(edge.Excerpt.Text, "[^draft]")
 		}) {
 			t.Fatalf("the whole read as %s lists no document's own mention with the excerpt its index stored", reader.name)
 		}
-		if at := slices.IndexFunc(whole, ofReply); at < 0 || whole[at].Node.Parent == nil || whole[at].Node.Parent.ID != reserved.ID {
-			t.Fatalf("the whole read as %s lists no row of the reply that names the comment reserved for alice as its parent", reader.name)
+		if at := slices.IndexFunc(whole, ofReply); at < 0 {
+			t.Fatalf("the whole read as %s lists no row of the reply to the comment reserved for alice", reader.name)
+		} else if parent := whole[at].Node.Parent; (parent != nil && parent.ID == reserved.ID) != (reader.name == "alice") {
+			t.Fatalf("the whole read as %s names the parent %+v for the reply; want the comment reserved for alice, %s, to alice alone", reader.name, parent, reserved.ID)
 		}
 		if at := slices.IndexFunc(whole, func(edge referenceRowsEdge) bool { return edge.Node.Kind == "comment" && edge.Node.ID == statusComment }); at < 0 ||
 			bytes.Contains(whole[at].raw, []byte(privateIssue)) != reader.readsPrivate {
