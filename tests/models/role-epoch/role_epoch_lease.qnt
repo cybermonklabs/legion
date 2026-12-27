@@ -50,7 +50,7 @@ module role_epoch_lease_steps {
 
   // Generation 2 serves after one move from generation 1.
   pure val GENERATION_SERVING_NOW: Now = {
-    val l = activeLease("s1", { generation: 2, count: 1 })
+    val l = activeLease("s1", firstPair(2, true))
     val b = {
       ...FIRST_BUCKET,
       generations: Map(1 -> { lease: true, complete: true, writes: Set(), rev: 1 }, 2 -> { lease: true, complete: true, writes: Set(), rev: 0 }),

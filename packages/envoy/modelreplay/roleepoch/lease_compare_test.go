@@ -451,10 +451,11 @@ func (w *lrWorld) compareDeadLetters(d *lrDiff, m []deadLetter) {
 			reason.Case = native.AgentInputRefusalRoleMailbox
 		}
 		project := w.pubProject(x.Pub)
+		by := lrPair(x.By.Pair)
 		want = append(want, lrLetterText(x.Pub, native.DeadLetter{
 			Form: native.DeadLetterFormRole, Identity: native.DeadLetterCopyIdentity{MailboxSubject: lrSubject(project), MailboxSeq: uint64(x.Seq)},
 			Recipient:        native.DeadLetterRecipient{Project: project, Role: lrRoleName},
-			DeadLetterHolder: &native.DeadLetterHolder{Holder: lrSession(x.By.Holder), HolderGeneration: uint64(x.By.Pair.Generation), HolderEpoch: uint64(x.By.Pair.Count)},
+			DeadLetterHolder: &native.DeadLetterHolder{Holder: lrSession(x.By.Holder), HolderGeneration: by.Generation, HolderEpoch: by.Count},
 			MailboxStreamID:  lrStream(x.History), Reason: reason, SenderRouting: native.DeadLetterSenderRouting{SessionID: lrSender, Subject: lrNoticeTopic},
 		}))
 	}

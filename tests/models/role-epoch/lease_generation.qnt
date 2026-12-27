@@ -115,7 +115,7 @@ module lease_generation {
     val rebuilt = o.from == 0 and leaseEvidence(mailbox)
     val carried = rebuilt or source.lease
     val l = if (rebuilt) recoveredLease(g)
-      else if (source.lease) { ...lease, pair: { generation: g, count: lease.pair.count }, rev: 1 }
+      else if (source.lease) { ...takenOver(lease, g), rev: 1 }
       else ABSENT_LEASE
     val frozen = if (o.from > 0 and bucket.generations.keys().contains(o.from)) bucket.generations.setBy(o.from, k => { ...k, rev: lease.rev }) else bucket.generations
     val orphans = PROJECTS.map(p => presentData(mailbox, p)).flatten()
