@@ -1,0 +1,15 @@
+Control kept-progress-raw-kept-source caps an in-place rebuild's progress at the kept source as the old stream numbers it, without mapping it into the rebuild's stream.
+It must fail the notifications-restore row of TestATakeoverKeepsARegistrationTheRebuildInPlaceDecidedAboveItsKeptCheckpoint:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 600s -run '^TestATakeoverKeepsARegistrationTheRebuildInPlaceDecidedAboveItsKeptCheckpoint$/^the_owner_stops_after_a_commit_step_mid-rebuild_of_a_notifications_restore$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1319,8 +1319,7 @@
+ 		decided.Progress = nil
+ 		progress, recorded := p.settled, true
+ 		if k := p.kept; k != nil {
+-			covered, linked := p.rec.Chain.Map(k.source, k.through)
+-			progress, recorded = min(progress, covered), linked
++			progress = min(progress, k.through)
+ 		}
+ 		if recorded && progress > decided.After {
+ 			decided.Progress = &progress

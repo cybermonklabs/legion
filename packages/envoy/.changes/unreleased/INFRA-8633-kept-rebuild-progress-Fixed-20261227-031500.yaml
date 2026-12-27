@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A fan-out owner that rebuilds in place now records, as its open rebuild's progress, no source
+  past the state its checkpoint stores. Before, it recorded the last source the rebuild had
+  settled, so an owner that took the partition over during the rebuild resumed after sources
+  whose registrations the stored state lacked, and those contexts got no later copy.
+time: 2026-12-27T03:15:00Z
+custom:
+  Issue: INFRA-8633
