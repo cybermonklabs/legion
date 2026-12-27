@@ -1169,7 +1169,7 @@ func seedInsert(table *seedTable, row map[string]string, ordinal int, parentRows
 			value(column, parents[min(ordinal, len(parents))-1][slices.Index(key.columns, column.name)])
 			continue
 		}
-		if len(column.listed) > 0 {
+		if false && len(column.listed) > 0 {
 			value(column, column.listed[0])
 			continue
 		}
