@@ -1336,6 +1336,9 @@ type destinations struct {
 	intentTargets         []string
 	commentID             string
 	messageReplyRecipient string
+	// followers are the sessions the comment's thread reaches because they follow it, whose
+	// copies say so (destination.followsThread).
+	followers map[string]bool
 }
 
 // markPostIntentCopy marks dest, a copy of an event that has delivery intents, as one D4 decides
@@ -1417,8 +1420,6 @@ func (d *destinations) addWorkingSession(sessionID, label, id string) {
 
 const invalidDirectSubject = "session ID is not one literal NATS subject token"
 
-// addDirectSession returns the subject key and whether it can be used for a direct send.
-// Keep the key even on refusal so the outbox can record which destination it rejected.
 func addDirectSession(sessionID string) (subject string, valid bool) {
 	return contracts.LegacyAgentSubject(sessionID), native.ValidSubjectToken(sessionID)
 }
@@ -1611,11 +1612,18 @@ func selectEventDestinations(item *batchEvent, look lookup) (_ *destinations, ro
 			}
 		}
 		addClaimantRoute(event, routing.claimant, d)
+		// From here a copy to a follower of the comment's thread says so, whether the spec's
+		// credit or the thread added it: leaving the thread stops it either way, where it would
+		// stop neither the route's copy nor the claimant's, added above.
+		credited := len(d.list)
 		if err := addPrimaryDocumentAuthors(event, routing, look, d); err != nil {
 			return d, err
 		}
 		if err := addAuthorRoutes(event, routing, look, d); err != nil {
 			return d, err
+		}
+		for index := credited; index < len(d.list); index++ {
+			d.list[index].followsThread = d.followers[d.list[index].id]
 		}
 	}
 	if err := addControllerReply(event, look, d); err != nil {
@@ -2077,6 +2085,14 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				switch {
 				case !leave.keeps(recipient.sessionID):
 				case recipient.fromThread:
+					// A session that left the thread is kept here only for a mention of it that
+					// failed or is still out, so its copy does not say it follows.
+					if !leave.left[recipient.sessionID] {
+						if d.followers == nil {
+							d.followers = map[string]bool{}
+						}
+						d.followers[recipient.sessionID] = true
+					}
 					consider(recipient.sessionID)
 				default:
 					considerCredit(recipient.sessionID)

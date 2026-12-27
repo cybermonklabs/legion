@@ -49,6 +49,7 @@ import {
   controlPlantMark,
   parseShellFile,
   parseShellText,
+  parseShellTexts,
   type ShellNode,
   type SourceScan,
   scanSources,
@@ -330,15 +331,15 @@ const nodes = (node: ShellNode | undefined, key: string): ShellNode[] =>
 const child = (node: ShellNode | undefined, key: string): ShellNode | undefined =>
   node?.[key] as ShellNode | undefined;
 const value = (node: ShellNode | undefined): string => (node?.Value as string | undefined) ?? "";
-/** What `read` answers for a syntax node, kept with the node: no reader changes a tree, and
- *  readWrites asks for the same readings of every word again in each of its rounds. */
-function once<T>(read: (node: ShellNode) => T): (node: ShellNode) => T {
-  const known = new WeakMap<ShellNode, { answer: T }>();
-  return (node) => {
-    let kept = known.get(node);
+/** What `read` answers for a syntax node or a unit, kept with it: no reader changes a tree, and the
+ *  guard asks for the same readings of every word and every unit many times. */
+function once<T, K extends object = ShellNode>(read: (of: K) => T): (of: K) => T {
+  const known = new WeakMap<K, { answer: T }>();
+  return (of) => {
+    let kept = known.get(of);
     if (kept === undefined) {
-      kept = { answer: read(node) };
-      known.set(node, kept);
+      kept = { answer: read(of) };
+      known.set(of, kept);
     }
     return kept.answer;
   };
@@ -837,6 +838,13 @@ function commandsOf(
   unit: Unit,
   visit: (node: ShellNode, scope: string, input: readonly Input[]) => void
 ): void {
+  for (const { node, scope, input } of visitsOf(unit)) visit(node, scope, input);
+}
+
+type Visit = { node: ShellNode; scope: string; input: readonly Input[] };
+
+const visitsOf = once((unit: Unit): readonly Visit[] => {
+  const visits: Visit[] = [];
   const walk = (node: unknown, scope: string, input: readonly Input[]): void => {
     if (Array.isArray(node)) {
       for (const each of node) walk(each, scope, input);
@@ -845,11 +853,11 @@ function commandsOf(
     if (typeof node !== "object" || node === null) return;
     const shell = node as ShellNode;
     if (shell.Type === "FuncDecl") {
-      visit(shell, scope, input);
+      visits.push({ node: shell, scope, input });
       walk(child(shell, "Body"), `function ${value(child(shell, "Name"))}`, []);
       return;
     }
-    if ("Pos" in shell) visit(shell, scope, input);
+    if ("Pos" in shell) visits.push({ node: shell, scope, input });
     if (shell.Type === "BinaryCmd" && (shell.Op === "|" || shell.Op === "|&")) {
       walk(child(shell, "X"), scope, input);
       walk(child(shell, "Y"), scope, [...input, { pipe: child(shell, "X") as ShellNode }]);
@@ -859,10 +867,11 @@ function commandsOf(
       "Cmd" in shell && nodes(shell, "Redirs").length > 0
         ? [...input, { redirects: shell }]
         : input;
-    for (const each of Object.values(shell)) if (typeof each === "object") walk(each, scope, inner);
+    for (const key in shell) if (typeof shell[key] === "object") walk(shell[key], scope, inner);
   };
   walk(unit.tree, unit.scope, []);
-}
+  return visits;
+});
 
 /** What the reader knows of every variable, array and argument list of a scan, read over all
  *  its files together, as one namespace: bash has one, and a library's function writes its
@@ -1247,7 +1256,7 @@ function wordsOf(node: ShellNode): ShellNode[] {
     else if (typeof each === "object" && each !== null) {
       const shell = each as ShellNode;
       if (shell.Parts !== undefined && shell.Type === undefined) found.push(shell);
-      for (const inner of Object.values(shell)) if (typeof inner === "object") walk(inner);
+      for (const key in shell) if (typeof shell[key] === "object") walk(shell[key]);
     }
   };
   walk(nodes(node, "Stmts"));
@@ -1854,23 +1863,30 @@ function unitsOf(files: readonly { file: string; text: string; tree: ShellNode }
     scope: `script ${file}`,
     followed: true,
   }));
-  for (let index = 0; index < units.length; index++) {
-    const unit = units[index] as Unit;
-    commandsOf(unit, (node, scope) => {
-      for (const string of stringsOf(node)) {
-        const tree = parsedString(unit, string.text);
-        if (typeof tree === "string") continue;
-        const line = unit.line + lineOf(string.text) - 1;
-        units.push({
-          file: unit.file,
-          text: Buffer.from(literalWord(string.text) ?? ""),
-          tree,
-          line,
-          scope: string.own ? `string ${unit.file}:${line}` : scope,
-          followed: unit.followed && string.command === "trap",
-        });
-      }
+  for (let from = 0; from < units.length; ) {
+    const strings = units.slice(from).flatMap((unit) => {
+      const found: { unit: Unit; scope: string; string: ReturnType<typeof stringsOf>[number] }[] =
+        [];
+      commandsOf(unit, (node, scope) => {
+        for (const string of stringsOf(node)) found.push({ unit, scope, string });
+      });
+      return found;
     });
+    parseShellTexts(strings.flatMap(({ string }) => literalWord(string.text) ?? []));
+    from = units.length;
+    for (const { unit, scope, string } of strings) {
+      const tree = parsedString(unit, string.text);
+      if (typeof tree === "string") continue;
+      const line = unit.line + lineOf(string.text) - 1;
+      units.push({
+        file: unit.file,
+        text: Buffer.from(literalWord(string.text) ?? ""),
+        tree,
+        line,
+        scope: string.own ? `string ${unit.file}:${line}` : scope,
+        followed: unit.followed && string.command === "trap",
+      });
+    }
   }
   return units;
 }
@@ -1912,7 +1928,9 @@ function readWrites(units: readonly Unit[]): Reading {
             if (!oneWord(word)) placed = false;
             return literal !== undefined && /^[A-Za-z_]\w*$/.test(literal) ? literal : undefined;
           });
-          reading.calls.set(command, [...(reading.calls.get(command) ?? []), named]);
+          const calls = reading.calls.get(command);
+          if (calls === undefined) reading.calls.set(command, [named]);
+          else calls.push(named);
         }
         const first = commandAt(literals);
         const runs = first === undefined ? undefined : literals[first];
@@ -1977,27 +1995,26 @@ function readWrites(units: readonly Unit[]): Reading {
   }
 }
 
-/** `written` holds the finding of each of `names`, with the whole word that gives it for one that
- *  stands in the command itself (secretSettingsFound). */
-type CommandReading = { names: string[]; written: string[]; refused: string[] };
+/** A finding's `written` is the whole word that gives it where that stands in the command itself,
+ *  and its `name` elsewhere (secretSettingsFound). */
+type CommandReading = { found: { name: string; written: string }[]; refused: string[] };
 
 /** One simple command, read: each secret-named setting its words give a process's arguments,
  *  directly or through a variable (readWord), each word the reader cannot read, and each
  *  program it runs that the reader cannot read (programsOf), refused by name. */
 function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: string): CommandReading {
-  const names: string[] = [];
-  const written: string[] = [];
+  const found: CommandReading["found"] = [];
   const refused: string[] = [];
   const args = nodes(call, "Args");
   const literals = args.map(literalWord);
   const first = commandAt(literals);
-  if (first === undefined) return { names, written, refused };
+  if (first === undefined) return { found, refused };
   if (args.length === 0 || passedOver(literals[first], literals[first + 1], first === 0))
-    return { names, written, refused };
+    return { found, refused };
   const command = literals[first] ?? sourceOf(unit.text, args[first] as ShellNode);
   if (literals[first] === "eval") {
     refused.push(`${sourceOf(unit.text, call)}: eval runs text this reader does not read`);
-    return { names, written, refused };
+    return { found, refused };
   }
   for (const program of programsOf(args)) {
     if (program.kind === "word") {
@@ -2035,8 +2052,10 @@ function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: strin
     const read = readWord(reading, unit, word, scope, false);
     for (const { name, through } of read.found) {
       const finding = through === undefined ? name : `${name} (through ${through})`;
-      names.push(finding);
-      written.push(through === undefined ? sourceOf(unit.text, word) : finding);
+      found.push({
+        name: finding,
+        written: through === undefined ? sourceOf(unit.text, word) : finding,
+      });
     }
     for (const { text, why, whole, from } of read.unread)
       refused.push(
@@ -2047,7 +2066,7 @@ function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: strin
             : `${text}: ${why}, from ${from.join(" ")}`
       );
   });
-  return { names: [...new Set(names)], written, refused: [...new Set(refused)] };
+  return { found, refused: [...new Set(refused)] };
 }
 
 /** What the scan takes as given about the environment the scripts run in: LEGION_E2E_KIND names
@@ -2165,11 +2184,10 @@ function scannedCommands(tree: string): { at: string; reading: CommandReading }[
   const { units, unparsed } = scanOf(tree);
   const found: { at: string; reading: CommandReading }[] = unparsed.map(({ file, why }) => ({
     at: file,
-    reading: { names: [], written: [], refused: [why] },
+    reading: { found: [], refused: [why] },
   }));
   const reading = readWrites(units);
-  for (const [at, refused] of reading.refused)
-    found.push({ at, reading: { names: [], written: [], refused } });
+  for (const [at, refused] of reading.refused) found.push({ at, reading: { found: [], refused } });
   for (const unit of units)
     commandsOf(unit, (node, scope) => {
       if (node.Type !== "CallExpr") return;
@@ -2189,8 +2207,10 @@ function scannedCommands(tree: string): { at: string; reading: CommandReading }[
 function startsWithSecretArguments(tree: string = repoRoot): string[] {
   const byLine = new Map<string, string[]>();
   for (const { at, reading } of scannedCommands(tree))
-    if (reading.names.length > 0)
-      byLine.set(at, [...new Set([...(byLine.get(at) ?? []), ...reading.names])]);
+    if (reading.found.length > 0)
+      byLine.set(at, [
+        ...new Set([...(byLine.get(at) ?? []), ...reading.found.map(({ name }) => name)]),
+      ]);
   return [...byLine].map(([at, names]) => `${at}: ${names.join(" ")}`);
 }
 
@@ -2210,7 +2230,7 @@ function unreadableStarts(tree: string = repoRoot): string[] {
 function secretSettingsFound(tree: string = repoRoot): string[] {
   const found = new Set<string>();
   for (const { at, reading } of scannedCommands(tree))
-    for (const finding of reading.written) found.add(`${at}: ${finding}`);
+    for (const { written } of reading.found) found.add(`${at}: ${written}`);
   return [...found];
 }
 
@@ -2227,11 +2247,15 @@ function docSection(heading: string): string {
   return doc.split(/^### /m).find((part) => part.startsWith(heading)) ?? "";
 }
 
+function docRows(heading: string): { file: string; cell: string }[] {
+  return [...docSection(heading).matchAll(/^\| `([^`]+)` \| `([^`]+)` \| \S/gm)].map(
+    ([, file = "", cell = ""]) => ({ file, cell })
+  );
+}
+
 /** The doc's no-credential list, as `file:: FINDING` (withoutLines). */
 function noCredentialSettings(): string[] {
-  return [...docSection(noCredentialHeading).matchAll(/^\| `([^`]+)` \| `([^`]+)` \| \S/gm)].map(
-    ([, file, finding]) => `${file}:: ${finding}`
-  );
+  return docRows(noCredentialHeading).map(({ file, cell }) => `${file}:: ${cell}`);
 }
 
 /** The heading of the doc's list of written words whose setting holds no credential. */
@@ -2240,11 +2264,7 @@ const clearedHeading = "Written settings that hold no credential";
 /** The doc's cleared writes, as `file: WORD`: one word of one file, as the script writes it. */
 let cleared: ReadonlySet<string> | undefined;
 function clearedWrites(): ReadonlySet<string> {
-  cleared ??= new Set(
-    [...docSection(clearedHeading).matchAll(/^\| `([^`]+)` \| `([^`]+)` \| \S/gm)].map(
-      ([, file, word]) => `${file}: ${word}`
-    )
-  );
+  cleared ??= new Set(docRows(clearedHeading).map(({ file, cell }) => `${file}: ${cell}`));
   return cleared;
 }
 

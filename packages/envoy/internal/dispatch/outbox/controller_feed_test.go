@@ -162,6 +162,64 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 	}
 }
 
+func TestAControllerCopyOfAReplyInItsOwnThreadSaysItFollowsTheThread(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const issue = "TT-1"
+	person := model.Actor{Kind: "user", ID: "alice"}
+	controller := model.Actor{Kind: "session", ID: feedHolder}
+	agent := model.Actor{Kind: "session", ID: "ses_replying_agent"}
+	seedIssue(t, rig.database, issue, new("role:"+feedRole))
+	rig.claim(t, feedRole, feedHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
+	recv := rig.receiver(t, feedHolder)
+	root := seedComment(t, rig.database, issue, controller, "Controller thread", nil)
+	leftRoot := seedComment(t, rig.database, issue, controller, "Controller thread it left", nil)
+	chooseThread(t, rig.database, leftRoot, feedHolder, false)
+	otherRoot := seedComment(t, rig.database, issue, person, "Other thread", nil)
+	answered := seedComment(t, rig.database, issue, controller, "Controller reply", &otherRoot)
+
+	outbox := holding(t, rig.deps())
+	for _, tc := range []struct {
+		name    string
+		actor   model.Actor
+		notify  bool
+		payload map[string]any
+		copies  int
+		follows bool
+	}{
+		{"person reply in its own thread", person, true, map[string]any{"reply_to": root}, 1, true},
+		{"agent reply in its own thread", agent, false, map[string]any{"reply_to": root}, 1, true},
+		{"answer to its comment in another thread", agent, false, map[string]any{"reply_to": otherRoot, "answers": answered}, 1, false},
+		{"reply in its own thread after it left", person, true, map[string]any{"reply_to": leftRoot}, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := appendEvent(t, rig.database, rig.broker, model.Event{
+				IssueKey: new(issue), Type: "comment.created", Actor: tc.actor, Notify: tc.notify, Payload: tc.payload,
+			})
+			outbox.scan(t.Context(), unfenced{})
+			if publishedAt(t, rig.database, event.ID) == nil {
+				attempts, failure, _ := eventState(t, rig.database, event.ID)
+				t.Fatalf("event %d not published after %d attempts: %s", event.ID, attempts, publishFailure(failure))
+			}
+			key := fmt.Sprintf("dispatch-%d", event.ID)
+			var copies []contracts.Envelope
+			for _, item := range recv.receivedNow(t, rig.client) {
+				if item.EventID == key {
+					copies = append(copies, item)
+				}
+			}
+			if len(copies) != tc.copies {
+				t.Fatalf("controller received %d copies of %s, want %d", len(copies), key, tc.copies)
+			}
+			for _, item := range copies {
+				if follows := strings.Contains(item.Payload, `"follows_thread":true`); follows != tc.follows {
+					t.Errorf("controller copy of %s has follows_thread=%t, want %t", key, follows, tc.follows)
+				}
+			}
+		})
+	}
+}
+
 type controllerReplyRoles struct {
 	standInRoles
 }

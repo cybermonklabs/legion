@@ -234,9 +234,15 @@ func addControllerReply(event model.Event, look lookup, d *destinations) error {
 	if root == "" && addressed == "" {
 		return nil
 	}
+	added := len(d.list)
 	for _, recipient := range [2]string{root, addressed} {
 		if (recipient == addressed || leave.keeps(recipient)) && !event.Actor.SameAs(model.Actor{Kind: "session", ID: recipient}) && d.addressedController(recipient) {
 			d.addSession(recipient, "publish addressed reply to", recipient)
+		}
+	}
+	if event.Type == "comment.created" && root != "" && !leave.left[root] {
+		for index := added; index < len(d.list); index++ {
+			d.list[index].followsThread = d.list[index].id == root
 		}
 	}
 	return nil
