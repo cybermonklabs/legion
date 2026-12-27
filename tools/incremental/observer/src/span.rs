@@ -16,6 +16,7 @@
 use crate::mem;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// What belongs to no unit, and counts for each.
 pub const SHARED: usize = 0;
@@ -184,6 +185,8 @@ struct Line {
     above: Vec<Root>,
     /// Whose use it is what it does. That changes only at a mark or where a program starts, and then the line is forgotten.
     target: Option<usize>,
+    /// Whether it has a handler after which the kernel does not make an interrupted call again.
+    is_endable: bool,
     /// A process in the chain asked for a program, and the kernel has not started it, or has refused it. So this line can be
     /// another one at the next look.
     is_open: bool,
@@ -213,6 +216,8 @@ pub struct Spans {
     starting: HashMap<i32, usize>,
     /// The processes that set a handler after which the kernel does not make an interrupted call again.
     endable: HashMap<i32, Program>,
+    /// When a process with such a handler made its last call, by whose use that was. It can have ended since.
+    last_endable: HashMap<usize, Instant>,
     /// The processes that take in the orphans below them, and when each process of the work made another one.
     reapers: HashSet<i32>,
     forks: HashMap<i32, Vec<u64>>,
@@ -242,6 +247,7 @@ impl Spans {
             programs: HashMap::new(),
             starting: HashMap::new(),
             endable: HashMap::new(),
+            last_endable: HashMap::new(),
             reapers: HashSet::new(),
             forks: HashMap::new(),
             known: HashSet::new(),
@@ -325,18 +331,28 @@ impl Spans {
         let who = mem::group(tid);
         if let Some((began, stack)) = mem::program(who) {
             self.endable.insert(who, Program { began, stack, is_one: true });
+            self.lines.retain(|_, line| !line.chain.contains(&who));
+        }
+    }
+
+    /// A thread makes a call.
+    pub fn calls(&mut self, tid: i32) {
+        if !self.endable.is_empty() && self.line(tid).is_endable {
+            let target = self.target(tid);
+            self.last_endable.insert(target, Instant::now());
         }
     }
 
     /// Whose use it is what the processes do that have such a handler now. A new program has none, and a fork has all that the
     /// process had which made it.
     pub fn where_a_signal_ends_calls(&mut self) -> Vec<usize> {
-        let Self { endable, .. } = self;
-        endable.retain(|who, one| mem::program(*who).is_some_and(|now| now == (one.began, one.stack)));
-        if endable.is_empty() {
-            return Vec::new();
+        // One that has ended since is gone from the machine, but its last call was just now.
+        self.last_endable.retain(|_, at| at.elapsed() < Duration::from_secs(1));
+        let mut found: Vec<usize> = self.last_endable.keys().copied().collect();
+        self.endable.retain(|who, one| mem::program(*who).is_some_and(|now| now == (one.began, one.stack)));
+        if self.endable.is_empty() {
+            return found;
         }
-        let mut found = Vec::new();
         for pid in mem::below(self.first).into_iter().chain([self.first]) {
             let mut at = pid;
             let has_one = loop {
@@ -403,13 +419,22 @@ impl Spans {
 
     fn line(&mut self, tid: i32) -> &Line {
         let (programs, first, by_family) = (&self.programs, self.first, self.by_family);
-        let known = &mut self.known;
+        let (known, endable) = (&mut self.known, &self.endable);
         if self.lines.get(&tid).is_some_and(|line| line.is_open) {
             self.lines.remove(&tid);
         }
         self.lines.entry(tid).or_insert_with(|| {
             let mut line = Line { chain: mem::parents(tid), ..Line::default() };
             known.extend(&line.chain);
+            for who in &line.chain {
+                if let Some(one) = endable.get(who) {
+                    line.is_endable = mem::program(*who) == Some((one.began, one.stack));
+                    break;
+                }
+                if *who == first || programs.contains_key(who) {
+                    break;
+                }
+            }
             // An orphan has lost its parents, and with them whose memory it has or who reads from it.
             if by_family && line.chain.last() == Some(&first) {
                 // The recorder sees a call before the kernel answers, and the kernel can refuse the program. Then the process

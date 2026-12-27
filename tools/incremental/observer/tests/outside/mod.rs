@@ -1,7 +1,7 @@
 //! What a program learns from other processes and from the machine, by calls that look as if they brought nothing in.
 
 use super::{Case, both, case, changed, file, free_port, gap, has, hold, link, odd, once_ready, remove, serve, sh};
-use crate::Want;
+use crate::{Input, Want};
 use std::fs;
 use std::os::unix::net::UnixListener;
 
@@ -85,6 +85,7 @@ pub fn cases() -> Vec<Case> {
             gap(&format!("network: {replaced}")),
         )
         .during(join(&replaced)),
+        odd("a call to port 0, where nobody can be", &["tcp", "127.0.0.1:0"], Want::Same),
         // Other processes.
         odd("the group of another process", &["probe", "getpgid", &me], gap("process: it asks for a process")),
         odd("the session of another process", &["probe", "getsid", &me], gap("process: it asks for a process")),
@@ -156,6 +157,9 @@ pub fn cases() -> Vec<Case> {
         let wait = odd("a wait for a lock with a timer", &["timed-lock", call, "{d}/l"], gap("lock: l"));
         all.push(wait.setup(file("l", "")));
     }
+    let mut unnamed = sh("output to a file that no name leads to", "echo out; echo err >&2", Want::Same);
+    unnamed.input = Input::Unnamed;
+    all.push(unnamed);
     for fact in ["hostname", "identity", "limits", "terminal"] {
         let what: &'static str = match fact {
             "hostname" => r#"{"host":"hostname"}"#,

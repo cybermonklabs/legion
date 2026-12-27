@@ -35,6 +35,8 @@ enum Input {
     None,
     Pipe,
     File(&'static str),
+    /// Its output goes to a file of its own that no name leads to, and that it could read too.
+    Unnamed,
 }
 
 struct Case {
@@ -629,10 +631,14 @@ fn run_in(case: &Case, way: &str, blind: Option<i64>, d: &Path, record: &Path) -
         Input::None => Stdio::null(),
         Input::Pipe => Stdio::piped(),
         Input::File(name) => fs::File::open(d.join(name)).unwrap().into(),
+        Input::Unnamed => Stdio::null(),
     });
     // Its output goes to a file: a process that lives on would hold a pipe open.
     let said = d.with_extension("said");
-    let out = fs::File::create(&said).unwrap();
+    let out = fs::File::options().read(true).write(true).create(true).truncate(true).open(&said).unwrap();
+    if matches!(case.input, Input::Unnamed) {
+        fs::remove_file(&said).unwrap();
+    }
     let mut work = work.stdout(out.try_clone().unwrap()).stderr(out).spawn().unwrap();
     drop(work.stdin.take());
     if let Some(during) = &case.during {

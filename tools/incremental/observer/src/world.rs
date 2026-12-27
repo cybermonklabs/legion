@@ -843,6 +843,8 @@ impl World {
                 }
                 Err(error) => Err(format!("error {error} at the question who listens there")),
             },
+            // Nobody can listen on port 0, so the kernel alone answers. Bun asks so whether there is IPv6.
+            Peer::Inet(address) if address.port() == 0 && net::is_here(address.ip()) => return,
             Peer::Inet(address) if !net::is_here(address.ip()) => {
                 Err("what it answers is not in the record".to_owned())
             }
@@ -984,6 +986,7 @@ impl World {
         let args = &call.args;
         let cwd = AT_FDCWD as u64;
         let tid = call.tid;
+        self.state().spans.calls(tid);
         let ends_in_slash = Cell::new(false);
         let at = |dir: u64, path: u64| match mem::path(tid, dir as i32, path) {
             Ok((path, _)) if path.is_empty() => Some(path),
@@ -1497,6 +1500,10 @@ impl World {
             // Whether standard error is a terminal is a fact of its own. What goes out over a pipe brings nothing in.
             let is_out = fd == 2 || (fd == 1 && unsafe { isatty(1) } != 1);
             if writes_only || path == b"/dev/null" || (is_out && !is_file) {
+                continue;
+            }
+            // An empty file to write its output to, as many test runners give: all that it can read there it wrote itself.
+            if (fd == 1 || fd == 2) && there.st_size == 0 {
                 continue;
             }
             if is_file && !path.ends_with(b" (deleted)") {
