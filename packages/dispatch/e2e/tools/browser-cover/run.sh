@@ -129,9 +129,35 @@ awk '/^BS-RESULT-BEGIN/ {skip = 1; print; next} /^BS-RESULT-END/ {skip = 0} !ski
 echo "== Job $job on ${cluster:-?}: queued $(( admitted - created )) s, ran $(( finished - admitted )) s, log $log"
 grep -q '^BS-SETUP-FAILED' "$log" 2> /dev/null && { note "setup failed in the pod"; exit 2; }
 grep -q '^BS-DONE' "$log" 2> /dev/null || { note "no BS-DONE in the log of $job; the shard's result is unknown"; exit 2; }
+decoded=$work/decoded.json
+if ! awk '
+  /^BS-RESULT-BEGIN/ { if (state != 0 || $0 !~ /^BS-RESULT-BEGIN( [0-9]+ bytes)?$/) exit 1; state = 1; next }
+  /^BS-RESULT-END/   { if (state != 1 || $0 != "BS-RESULT-END") exit 1; state = 2; next }
+  /^BS-DONE/         { if (state != 2 || $0 != "BS-DONE") exit 1; state = 3; next }
+  /^BS-NO-RESULT/    { exit 1 }
+  state == 1         { print }
+  END                { if (state != 3) exit 1 }
+' "$log" | base64 -d | gunzip >"$decoded"; then
+  note "expected one complete, decodable coverage result in $log"
+  exit 2
+fi
+if ! jq -se --arg sha "$sha" --arg stack "$stack" --argjson shard "$shard" --argjson shards "$shards" '
+  length == 1 and (.[0] |
+    .meta.sha == $sha and .meta.stack == $stack and .meta.shard == $shard and .meta.shards == $shards and
+    .meta.suiteExit == 0 and (.files | type == "array") and (.rows | type == "array") and
+    (.files as $files |
+      def mapped: type == "array" and all(.[];
+        type == "number" and . >= 0 and . == floor and ($files[.] | type == "string" and test("\\S")));
+      all(.rows[]; (.js | mapped) and (.goRow | mapped)) and
+      any(.rows[]; .status == "passed" and ((.js | length) > 0 or ($stack == "real" and (.goRow | length) > 0)))
+    )
+  )
+' "$decoded" >/dev/null; then
+  note "expected one successful suite with mapped row coverage for this shard; inspect $decoded"
+  exit 2
+fi
 mkdir -p "$results"
 out="$results/result-$stack-$shard.json"
-awk '/^BS-RESULT-END/ {exit} on {print} /^BS-RESULT-BEGIN/ {on = 1}' "$log" | base64 -d | gunzip > "$out" \
-  || { note "the result in $log does not decode"; exit 2; }
+mv -- "$decoded" "$out"
 note "result $out ($(wc -c < "$out") bytes)"
 exit 0

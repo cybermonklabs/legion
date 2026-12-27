@@ -4,17 +4,27 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export HOME=$work TMPDIR=$work RESULT_DIR=$work PATH="$work:$PATH"
+unset BS_DRY_RUN BS_LOG_PROJECT
 export BS_MANAGER_CONTEXT=manager BS_WORKER_CONTEXTS='{"worker":"worker-read"}' BS_NAMESPACE=off
 export BS_STORAGE_CLASS=null BS_RUNTIME_CLASS=isolated BS_NODE_SELECTOR='{"example.invalid/size":"batch"}'
 export BS_LABEL_DOMAIN=example.invalid BS_JOB_OWNER=operator BS_JOB_PROJECT=example
 sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 fail() { echo "FAIL: $*" >&2; cat "$work/output" >&2; exit 1; }
+for tool in python3 gzip gunzip base64 awk date mktemp jq tar yq; do
+  command -v "$tool" >/dev/null || { echo "missing test tool: $tool" >&2; exit 1; }
+done
 cat >"$work/kubectl" <<'SH'
 #!/usr/bin/env bash
 set -eu
 if [[ $* == 'config view -o jsonpath-as-json={.contexts[*].name}' ]]; then
   echo '["manager","worker-read","elsewhere","worker read.*","unrelated-context"]'
   exit "${CONTEXT_STATUS:-0}"
+fi
+if [[ -n ${REFUSE_SHARDS:-} ]]; then
+  printf 'manager call: %s\n' "$*" >&2
+  [[ $* == '--context manager -n off create --dry-run=server '* ]] || exit 95
+  echo wrong
+  exit 0
 fi
 printf '%s\n' "$*" >>"$HOME/calls"
 [[ $1 == --context && $3 == -n && $4 == off ]]
@@ -47,7 +57,7 @@ touch "$HOME/cloud"
 cat "$HOME/report"
 SH
 chmod +x "$work/kubectl" "$work/gcloud"
-shard() { bash "$here/run.sh" "$sha" stub 1 1 >"$work/output" 2>&1; }
+shard() { bash "$here/run.sh" "$sha" "${1:-stub}" 1 1 >"$work/output" 2>&1; }
 for bad in 'BS_MANAGER_CONTEXT=' 'BS_WORKER_CONTEXTS={}' 'BS_WORKER_CONTEXTS={"worker":""}' \
   'BS_WORKER_CONTEXTS={"worker":"name\nother"}' 'BS_JOB_OWNER=' 'BS_NODE_SELECTOR={"key":false}'; do
   if env "$bad" bash "$here/run.sh" "$sha" stub 1 1 >"$work/output" 2>&1; then fail "accepted $bad"; fi
@@ -62,8 +72,20 @@ for value in 'BS_WORKER_CONTEXTS={"worker":"missing"}' 'BS_WORKER_CONTEXTS={"wor
   grep -q 'kubeconfig' "$work/output" || fail "missing context diagnostic for $value"
   ! grep -q 'unrelated-context' "$work/output" || fail 'printed local context inventory'
 done
-MANAGED_BY=wrong bash "$here/all.sh" "$sha" 1 "$work/shards" >"$work/output" 2>&1 && fail 'shard failure lost'
-[[ $(wc -l <"$work/calls") == 2 && $(grep -c 'create --dry-run=server' "$work/calls") == 2 ]] || fail 'submitted a refused Job'
+for count in 0 abc -1 1.5 18446744073709551616; do
+  rc=0
+  BS_DRY_RUN=1 bash "$here/all.sh" "$sha" "$count" "$work/invalid" >"$work/output" 2>&1 || rc=$?
+  [[ $rc == 2 && ! -e $work/calls ]] || fail "started a shard for count $count"
+done
+rc=0
+REFUSE_SHARDS=1 bash "$here/all.sh" "$sha" 1 "$work/shards" >"$work/output" 2>&1 || rc=$?
+[[ $rc == 2 ]] || fail 'shard failure lost'
+for label in real-1 stub-1; do
+  grep -qx "$label exit 2" "$work/output" || fail "missing status for $label"
+  calls=$work/shards/$label.out
+  [[ $(grep -c '^manager call:' "$calls") == 1 ]] || fail "unexpected manager calls for $label"
+  grep -q 'create --dry-run=server' "$calls" || fail "submitted refused $label"
+done
 : >"$work/calls"
 BS_WORKER_CONTEXTS='{"worker":"worker read.*","another":"manager"}' BS_DRY_RUN=1 shard || fail 'dry run'
 [[ $(wc -l <"$work/calls") == 1 ]] || fail 'dry run submitted a Job'
@@ -76,18 +98,56 @@ yq -o=json '.' "$work/job" | jq -e --argjson selector "$BS_NODE_SELECTOR" '
   >/dev/null || fail 'wrong placement or missing or duplicate work volume'
 mkdir -p "$work/plants" "$work/res/gocover/c/server"
 yq -r '.spec.template.spec.containers[0].env[] | select(.name == "BS_PLANTS") | .value' "$work/job" | base64 -d | tar xz -C "$work/plants"
-echo handler.go >"$work/res/gocover/c/server/both~row1.files"
-echo other.go >"$work/res/gocover/c/server/both~unrelated.files"
-echo '{}' >"$work/res/meta.json"
-echo '{"files":["unused.ts","view.ts"],"rows":[{"key":"row1","jsFiles":[1]}],"chunks":{},"unmatched":[],"mismatched":[],"distFiles":[]}' >"$work/res/js-map.json"
-python3 "$work/plants/assemble.py" "$work/res" "$work/out.json"
-jq -e '.files as $f | .rows | length == 1 and .[0].key == "row1" and (.[0].js | map($f[.])) == ["view.ts"] and (.[0].goRow | map($f[.])) == ["handler.go"]' "$work/out.json" >/dev/null
-{
-  echo BS-RESULT-BEGIN
-  gzip -c "$work/out.json" | base64
+metadata() {
+  jq -n --arg sha "$sha" --arg stack "$1" '{sha:$sha,stack:$stack,shard:1,shards:1,suiteExit:0}' >"$work/res/meta.json"
+}
+frame() {
+  echo "BS-RESULT-BEGIN $(wc -c <"$1") bytes"
+  gzip -c "$1" | base64
   echo BS-RESULT-END
   echo BS-DONE
-} >"$work/report"
+}
+assemble() {
+  python3 "$work/plants/assemble.py" "$work/res" "$work/out.json"
+  frame "$work/out.json" >"$work/report"
+}
+reject_result() {
+  local rc=0
+  rm -f "$work/deleted" "$work/result-stub-1.json"
+  shard || rc=$?
+  [[ $rc == 2 && -f $work/deleted && ! -e $work/result-stub-1.json ]] || fail "accepted $1 or skipped cleanup"
+}
+metadata real
+echo handler.go >"$work/res/gocover/c/server/both~row1.files"
+echo other.go >"$work/res/gocover/c/server/both~unrelated.files"
+echo '{"files":["unused.ts","view.ts"],"rows":[{"key":"row1","jsFiles":[1],"status":"passed"}],"chunks":{},"unmatched":[],"mismatched":[],"distFiles":[]}' >"$work/res/js-map.json"
+assemble
+jq -e '.files as $f | .rows | length == 1 and .[0].key == "row1" and (.[0].js | map($f[.])) == ["view.ts"] and (.[0].goRow | map($f[.])) == ["handler.go"]' "$work/out.json" >/dev/null
+shard real || fail 'real coverage'
+cmp "$work/out.json" "$work/result-real-1.json"
+jq '.rows[0].jsFiles = []' "$work/res/js-map.json" >"$work/without-js"
+mv "$work/res/js-map.json" "$work/with-js"
+mv "$work/without-js" "$work/res/js-map.json"
+assemble
+shard real || fail 'Go-only real coverage'
+cmp "$work/out.json" "$work/result-real-1.json"
+mv "$work/with-js" "$work/res/js-map.json"
+metadata stub
+rm "$work/res/gocover/c/server/both~row1.files"
+assemble
+jq -e '.files as $f | .rows[0].goRow == [] and (.rows[0].js | map($f[.])) == ["view.ts"]' "$work/out.json" >/dev/null
+for invalid in '.meta.suiteExit=1' 'del(.meta.suiteExit)' '.meta.shard=2' '.meta.stack="real"' '.rows=[]' \
+  '.rows[0].js=[]' '.rows[0].js=[-1]' '.rows[0].js=[99]' '.files=[""]' '.rows[0].status="skipped"' \
+  '.rows[0] |= (.js=[] | .goRow=[0])' '.,.'; do
+  jq "$invalid" "$work/out.json" >"$work/invalid.json"
+  frame "$work/invalid.json" >"$work/report"
+  reject_result "$invalid"
+done
+{ frame "$work/out.json"; frame "$work/out.json"; } >"$work/report"
+reject_result 'duplicate log frames'
+{ echo BS-RESULT-BEGIN; gzip -c "$work/out.json" | base64; echo BS-DONE; } >"$work/report"
+reject_result 'missing end marker'
+frame "$work/out.json" >"$work/report"
 BS_WORKER_CONTEXTS='{"other":"elsewhere"}' shard && fail 'accepted unmapped worker'
 [[ -f $work/deleted && ! -f $work/result-stub-1.json ]] || fail 'unmapped worker was not cleaned up'
 for project in '' example-logs; do

@@ -2,10 +2,13 @@
 set -uo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 sha=${1:?usage: all.sh <sha> <real shards> <out dir>} shards=${2:?} out=${3:?}
+[[ $shards =~ ^[1-9][0-9]*$ && $((shards)) == "$shards" ]] \
+  || { echo "all.sh: real shard count must be a positive integer" >&2; exit 2; }
 mkdir -p "$out"
 pids=()
 labels=()
-for shard in $(seq 1 "$shards"); do
+for ((shard=0; shard<shards; )); do
+  ((++shard))
   RESULT_DIR=$out "$here/run.sh" "$sha" real "$shard" "$shards" "${BS_DEADLINE:-5400}" > "$out/real-$shard.out" 2>&1 &
   pids+=("$!") labels+=("real-$shard")
   sleep 2
