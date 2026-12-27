@@ -3,6 +3,7 @@ package delivery
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -80,6 +81,73 @@ func (r *checksRig) request(at time.Time) {
 	r.t.Helper()
 	if _, err := r.pool.Exec(r.ctx, `insert into delivery_check_catchups (repo, requested_at) values ($1, $2)`, r.settings.DeployRepo, at); err != nil {
 		r.t.Fatalf("record an operator's check catch-up request: %v", err)
+	}
+}
+
+func TestDeliveryCheckCatchUpPinsTheWindowAtRequestTime(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	requested := checksStart.Add(time.Minute)
+	rig.request(requested)
+	var since *time.Time
+	if err := rig.pool.QueryRow(rig.ctx, `select listing_since from delivery_check_catchups where repo = $1 and requested_at = $2`,
+		rig.settings.DeployRepo, requested).Scan(&since); err != nil {
+		t.Fatal(err)
+	}
+	want := checksStart.Add(-70 * time.Minute)
+	if since == nil || !since.Equal(want) {
+		t.Fatalf("request's lower bound = %v, want the recorded poll bound %v", since, want)
+	}
+	recordChecksProgress(t, rig.ctx, rig.pool, runsStepScope(rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath, rig.settings.Production()), checksStart)
+	requireAsked(t, "the pass after the old poll moved", rig.catchUp(requested.Add(time.Minute)), rig.listing(want, requested))
+}
+
+func TestDeliveryCheckCatchUpWithNoListingPageIsUnknown(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	requested := checksStart.Add(-71 * time.Minute)
+	rig.request(requested)
+	requireAsked(t, "the pass whose bounds leave no window", rig.catchUp(checksStart))
+	rig.requireUnknownCatchUp()
+}
+
+func TestDeliveryCheckCatchUpMissingItsPlantedRunIsUnknown(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const listed, planted = 9803, 9804
+	created := checksStart.Add(-30 * time.Minute)
+	done := checksStart.Add(-20 * time.Minute)
+	rig.putChecksRun(listed, 1, created, created, &done)
+	rig.relayCompletion(listed, 1)
+	rig.putChecksRun(planted, 1, created.Add(time.Minute), created.Add(time.Minute), &done)
+	rig.relayCompletion(planted, 1)
+	rig.request(checksStart)
+	rig.github.remove(planted)
+	requireAsked(t, "GitHub lists the older run only", rig.catchUp(checksStart.Add(time.Minute)),
+		rig.listing(checksStart.Add(-70*time.Minute), checksStart))
+	rig.requireUnknownCatchUp()
+}
+
+func (r *checksRig) requireUnknownCatchUp() {
+	r.t.Helper()
+	row, err := NewestCheckCatchup(r.ctx, r.pool, r.settings.DeployRepo)
+	if err != nil || row == nil {
+		r.t.Fatalf("read the request: %v, %v", row, err)
+	}
+	var answer struct {
+		Outcome string `json:"outcome"`
+		Open *int `json:"open"`
+		Unavailable *int `json:"unavailable"`
+	}
+	body, err := json.Marshal(row)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		r.t.Fatal(err)
+	}
+	if answer.Outcome != "unknown" || answer.Open != nil || answer.Unavailable != nil {
+		r.t.Fatalf("catch-up answer %s, want outcome unknown and no gap counts", body)
 	}
 }
 

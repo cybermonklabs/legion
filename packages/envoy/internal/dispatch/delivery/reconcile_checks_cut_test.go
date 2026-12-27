@@ -231,6 +231,62 @@ func TestDeliveryChecksAPassQueuesTheRangeOfARepositorySavedWithNone(t *testing.
 	}
 }
 
+func TestDeliveryChecksHistoryRetriesItsShortListing(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	clearQueuedCheckHistory(t, rig.pool)
+	start := checksStart.Add(-2 * time.Hour)
+	end := start.Add(time.Hour)
+	queueCheckHistory(t, rig.pool, start, end, start)
+	created := start.Add(time.Minute)
+	done := start.Add(5 * time.Minute)
+	rig.putChecksRun(7501, 1, created, created, &done)
+	rig.putChecksRun(7502, 1, created, created, &done)
+	rig.github.listOnly(1)
+	rig.reconcile.backfillChecks(t, checksStart)
+	if _, _, through, _ := checkHistoryBounds(t, rig.pool); !through.Equal(start) {
+		t.Fatalf("a listing returned 1 of 2 runs, history through %s, want %s", through, start)
+	}
+	if ids := storedRunIDs(t, rig.reconcile); len(ids) != 0 {
+		t.Fatalf("a short listing stored runs %v, want no runs", ids)
+	}
+	rig.github.listOnly(0)
+	rig.reconcile.backfillChecks(t, checksStart)
+	if _, _, through, _ := checkHistoryBounds(t, rig.pool); !through.Equal(end) {
+		t.Fatalf("the complete retry advanced through %s, want %s", through, end)
+	}
+	rig.requireFinalJobsProof(7501)
+	rig.requireFinalJobsProof(7502)
+}
+
+func TestDeliveryChecksHistoryCapsGitHubRequestsAndResumes(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	clearQueuedCheckHistory(t, rig.pool)
+	start := checksStart.Add(-2 * time.Hour)
+	end := start.Add(time.Hour)
+	queueCheckHistory(t, rig.pool, start, end, start)
+	created := start.Add(time.Minute)
+	done := start.Add(5 * time.Minute)
+	const firstID, lastID = 7601, 7805
+	for id := int64(firstID); id <= lastID; id++ {
+		rig.putChecksRun(id, 1, created, created, &done)
+	}
+	rig.reconcile.backfillChecks(t, checksStart)
+	if asked := len(rig.github.takeServed()); asked != 200 {
+		t.Fatalf("the first pass sent %d GitHub requests, want the cap of 200", asked)
+	}
+	if _, _, through, _ := checkHistoryBounds(t, rig.pool); !through.Equal(start) {
+		t.Fatalf("a capped pass advanced history through %s, want %s", through, start)
+	}
+	rig.reconcile.backfillChecks(t, checksStart)
+	if _, _, through, _ := checkHistoryBounds(t, rig.pool); !through.Equal(end) {
+		t.Fatalf("the pass that finished the hour advanced through %s, want %s", through, end)
+	}
+	rig.requireFinalJobsProof(firstID)
+	rig.requireFinalJobsProof(lastID)
+}
+
 // TestDeliveryChecksARunThatCrossesTheRollIsReadOnceAtItsNewAttempt: the previous build's
 // five-minute listing stored attempt 1 of a PR-checks run completed, with its jobs and proof and
 // no order columns. A rerun starts during the roll, and this build's intake takes attempt 2's

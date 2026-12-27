@@ -413,7 +413,7 @@ func TestTheHistoryImportStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T) 
 
 	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	err := reconcile.backfillCheckWindow(ctx, "acme", "widgets", configured.DeployRepo, configured.PRChecksWorkflowPath,
-		configured.Production(), since, since.Add(24*time.Hour))
+		configured.Production(), since, since.Add(24*time.Hour), nil)
 	if err == nil {
 		t.Fatal("backfillCheckWindow: err = nil, want the second run's rate limit to fail the window")
 	}

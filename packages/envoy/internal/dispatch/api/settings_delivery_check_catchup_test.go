@@ -80,6 +80,37 @@ func requireCheckCatchUpAnswer(t *testing.T, handler http.Handler, prefix, when 
 	}
 }
 
+func TestGetDeliverySettingsRejectsAZeroPageCatchUpForTheGate(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	pool := database.Pool
+	if _, err := delivery.PutSettings(ctx, pool, delivery.DeliverySettings{
+		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
+		ProductionJobNames: []string{"widgets-release / widgets-release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
+		PopulationAuthors: []string{"octocat"}, ExcludedRepos: []string{},
+	}, model.Actor{Kind: "system", ID: "check-catchup-test"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into delivery_check_catchups
+		(repo, reread_proved, reread_from_run_id, enumerated_at, gaps, open, closed, unavailable)
+		values ('acme/widgets', true, 123, now(), 0, 0, 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	raw, present := deliveryCheckCatchUpOf(t, handler, "/api/v1")
+	var answer struct {
+		Outcome string `json:"outcome"`
+		Open *int `json:"open"`
+		Unavailable *int `json:"unavailable"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		t.Fatalf("decode catch-up (present %v): %v", present, err)
+	}
+	if answer.Outcome != "unknown" || answer.Open != nil || answer.Unavailable != nil {
+		t.Fatalf("gate answer %s, want outcome unknown and no gap counts", raw)
+	}
+}
+
 // TestGetDeliverySettingsAnswersTheNewestCheckCatchUpOfTheDeployRepository: GET /api/v1 and
 // /api/v2 /settings/delivery answer check_catchup null while no catch-up was requested for the
 // deploy repository. After an operator's post-drain reread request (insert into
@@ -130,6 +161,9 @@ func TestGetDeliverySettingsAnswersTheNewestCheckCatchUpOfTheDeployRepository(t 
 
 	enumerated, gaps, open, closed, unavailable := requested.Add(5*time.Minute), 5, 1, 3, 1
 	if _, err := pool.Exec(ctx, `update delivery_check_catchups set enumerated_at = $2, gaps = $3, open = $4, closed = $5, unavailable = $6
+		, listing_pages = 1, listing_since = listing_until, listed_through = listing_until,
+		  listing_windows = jsonb_build_array(jsonb_build_object('since', listing_until, 'until', listing_until, 'pages', 1)),
+		  planted_run_id = 123, planted_run_seen = true
 		where repo = 'acme/widgets' and requested_at = $1`, requested, enumerated, gaps, open, closed, unavailable); err != nil {
 		t.Fatalf("record the request's enumeration: %v", err)
 	}
@@ -167,6 +201,9 @@ func TestGetDeliverySettingsAnswersNoCheckCatchUpOfAnEarlierScope(t *testing.T) 
 	var requested, enumerated time.Time
 	if err := pool.QueryRow(ctx, `update delivery_check_catchups
 		set enumerated_at = requested_at + interval '5 minutes', gaps = 0, open = 0, closed = 0, unavailable = 0
+		, listing_pages = 1, listing_since = listing_until, listed_through = listing_until,
+		  listing_windows = jsonb_build_array(jsonb_build_object('since', listing_until, 'until', listing_until, 'pages', 1)),
+		  planted_run_id = 123, planted_run_seen = true
 		where repo = 'acme/widgets' returning requested_at, enumerated_at`).Scan(&requested, &enumerated); err != nil {
 		t.Fatalf("finish workflow A's request: %v", err)
 	}

@@ -128,16 +128,28 @@ func (in *Intake) recordTipCreateGap(ctx context.Context) error {
 const windowMissedGapWait = 10 * time.Second
 
 func (in *Intake) recordMissedGap(missed, after, at uint64) {
-	if len(in.windowRepos) == 0 {
-		return
-	}
 	reason := fmt.Sprintf("the delivery durable lost %d messages its filters held between stream sequences %d and %d: a purge, an expiry or a loss", missed, after, at)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), windowMissedGapWait)
 		defer cancel()
-		err := recordWindowGap(ctx, in.pool, "", reason)
+		queued, err := in.pool.Exec(ctx, `
+			insert into delivery_check_catchups (repo, requested_at)
+			select deploy_repo, clock_timestamp() from delivery_settings
+			where singleton and pr_checks_workflow_path <> deploy_workflow_path
+				and (strpos(pr_checks_workflow_path, '/') <> 0 or '.github/workflows/' || pr_checks_workflow_path <> deploy_workflow_path)
+				and (strpos(deploy_workflow_path, '/') <> 0 or '.github/workflows/' || deploy_workflow_path <> pr_checks_workflow_path)
+			for share
+			on conflict (repo, requested_at) do nothing`)
+		if err != nil || queued.RowsAffected() != 0 {
+			in.windowLog().Error("dispatch delivery: the delivery durable lost messages before delivering them; request a PR-checks catch-up",
+				"missed", missed, "after", after, "at", at, "catch_up_queued", err == nil, "error", err)
+		}
+		if len(in.windowRepos) == 0 {
+			return
+		}
+		windowErr := recordWindowGap(ctx, in.pool, "", reason)
 		in.windowLog().Error("dispatch delivery: the delivery durable lost messages before delivering them; each merge window repository owes a cold start",
-			"missed", missed, "after", after, "at", at, "gap_recorded", err == nil, "error", err)
+			"missed", missed, "after", after, "at", at, "gap_recorded", windowErr == nil, "error", windowErr)
 	}()
 }
 

@@ -15,7 +15,7 @@ const maxLogLine = 16 << 20
 
 func readLogs(read *logRead, source io.Reader) error {
 	if read.accepted == nil {
-		read.accepted = map[runKey]int{}
+		read.accepted = map[runKey][]time.Time{}
 	}
 	buffered := bufio.NewReaderSize(source, 64<<10)
 	first, err := firstNonSpace(buffered)
@@ -180,11 +180,12 @@ func textField(line string) (key, value, rest string, ok bool) {
 }
 
 func (read *logRead) add(record map[string]string) {
-	if at, err := time.Parse(time.RFC3339Nano, record["time"]); err == nil {
+	at, err := time.Parse(time.RFC3339Nano, record["time"])
+	if err == nil {
 		read.times = append(read.times, at)
 	}
 	read.records++
-	if record["msg"] != acceptedMessage {
+	if err != nil || record["msg"] != acceptedMessage {
 		return
 	}
 	runID, idErr := strconv.ParseInt(record["run_id"], 10, 64)
@@ -192,5 +193,6 @@ func (read *logRead) add(record map[string]string) {
 	if record["repo"] == "" || idErr != nil || attemptErr != nil {
 		return
 	}
-	read.accepted[keyOf(record["repo"], runID, attempt)]++
+	key := keyOf(record["repo"], runID, attempt)
+	read.accepted[key] = append(read.accepted[key], at)
 }

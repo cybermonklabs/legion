@@ -171,6 +171,21 @@ func TestARelayedCompletionWithNoAcceptedLineFailsTheCheck(t *testing.T) {
 	}
 }
 
+func TestALineAfterTheLogWindowCannotHideAPlantedMiss(t *testing.T) {
+	t.Parallel()
+	run := ownHeadPullRequestRun(104, testSince.Add(time.Hour))
+	in := fixture{t: t, runs: []testRun{run}}.input()
+	late := fmt.Sprintf("time=%s level=INFO msg=%q repo=%s run_id=%d run_attempt=1\n",
+		in.logsUntil.Add(time.Minute).Format(time.RFC3339), acceptedMessage, testRepo, run.id)
+	if err := readLogs(&in.logs, strings.NewReader(late)); err != nil {
+		t.Fatal(err)
+	}
+	if got := check(in); got.verdict != verdictFail || !namesRun(got.misses, run.id) {
+		t.Fatalf("run 104 has an accepted line only after the observed window: verdict %s, misses %v, unknown %v, want a miss",
+			got.verdict, got.misses, got.unknown)
+	}
+}
+
 func TestTheCheckIsUnknownNeverAPassWhenItCannotSee(t *testing.T) {
 	t.Parallel()
 	run := ownHeadPullRequestRun(201, testSince.Add(5*time.Hour))
@@ -424,6 +439,44 @@ func TestTheCommandReadsTheStoresAndGitHubAndReportsEachMiss(t *testing.T) {
 	stdout.Reset()
 	if code := run(context.Background(), args(whole, "-control-run", "502"), &stdout, &stderr, getenv, github.Client()); code != exitPass || !strings.Contains(stdout.String(), "CONTROL: CAUGHT") {
 		t.Fatalf("the controls on run 502: exit %d, stdout %s; want %d and CAUGHT", code, stdout.String(), exitPass)
+	}
+}
+
+func TestTheCommandComparesCutoverRowsBeforeRequiringAcceptedLines(t *testing.T) {
+	t.Parallel()
+	early := ownHeadPullRequestRun(503, testSince.Add(20*time.Minute))
+	late := ownHeadPullRequestRun(504, testSince.Add(time.Hour))
+	runs := []testRun{early, late}
+	stores := &fakeStores{t: t, runs: runs}
+	clickhouse := httptest.NewServer(http.HandlerFunc(stores.clickhouse))
+	defer clickhouse.Close()
+	github := httptest.NewServer(http.HandlerFunc(stores.github))
+	defer github.Close()
+	dir := t.TempDir()
+	settings := writeFile(t, dir, "settings.json", mustJSON(t, deliverySettings{DeployRepo: testRepo, DeployWorkflowPath: testDeploy, PRChecksWorkflowPath: "checks.yaml"}))
+	logs := writeFile(t, dir, "dispatch.log", []byte(fixture{t: t, runs: runs, lines: allLines([]testRun{late})}.logText()))
+	header := "repo,run_id,run_attempt\n"
+	lateRow := "acme/widgets,504,1\n"
+	withoutEarly := writeFile(t, dir, "short.csv", []byte(header+lateRow))
+	bothRows := writeFile(t, dir, "complete.csv", []byte(header+"acme/widgets,503,1\n"+lateRow))
+	args := func(rows string) []string {
+		return []string{"-settings", settings, "-since", testSince.Format(time.RFC3339), "-logs", logs,
+			"-first-listener-start", testSince.Add(10 * time.Minute).Format(time.RFC3339),
+			"-after-drain", testSince.Add(30 * time.Minute).Format(time.RFC3339),
+			"-dispatch-rows", rows,
+			"-clickhouse-url", clickhouse.URL, "-clickhouse-user", "reader", "-github-api", github.URL}
+	}
+	var stdout, stderr bytes.Buffer
+	getenv := func(string) string { return "test" }
+	if code := run(t.Context(), args(withoutEarly), &stdout, &stderr, getenv, github.Client()); code != exitFail ||
+		!strings.Contains(stdout.String(), "MISS acme/widgets run 503 attempt 1: Dispatch holds no completed PR-checks row") {
+		t.Fatalf("CI saw run 503 during the roll and Dispatch lacks its row: exit %d, stdout %s, stderr %s", code, &stdout, &stderr)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), args(bothRows), &stdout, &stderr, getenv, github.Client()); code != exitPass ||
+		!strings.Contains(stdout.String(), "VERDICT: PASS") {
+		t.Fatalf("Dispatch holds both rows and the post-drain line: exit %d, stdout %s, stderr %s", code, &stdout, &stderr)
 	}
 }
 

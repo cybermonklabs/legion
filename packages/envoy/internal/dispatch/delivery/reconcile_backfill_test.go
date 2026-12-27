@@ -83,7 +83,7 @@ func (f *backfillFake) list(w http.ResponseWriter, r *http.Request) {
 		refuseRequest(f.t, w, "%v", err)
 		return
 	}
-	var inWindow []map[string]any
+	inWindow := []map[string]any{}
 	for _, run := range f.runs {
 		at, _ := time.Parse(time.RFC3339, run["created_at"].(string))
 		if !at.Before(since) && !at.After(until) {

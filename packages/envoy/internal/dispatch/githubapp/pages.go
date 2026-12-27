@@ -287,6 +287,14 @@ func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, ev
 	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", workflowRunsPageSize, splitAt, false, before, retry, decode)
 }
 
+// ListWorkflowRunsComplete follows the page chain to its end and verifies the total when GitHub
+// supplies it. A first page that exceeds splitAt is returned so the caller can narrow the range.
+func (c *Client) ListWorkflowRunsComplete(ctx context.Context, owner, repo, workflow string, since, until time.Time, splitAt int, retry PageRetry, decode ActionsPageDecode) (int, error) {
+	created := since.UTC().Format(time.RFC3339) + ".." + until.UTC().Format(time.RFC3339)
+	path := RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?created=" + url.QueryEscape(created)
+	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", workflowRunsPageSize, splitAt, true, nil, retry, decode)
+}
+
 // ListWorkflowRunsAtHead lists the runs of workflow that event started at headSHA, and requires a
 // whole listing (ErrEmptyPageLinksNext).
 func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workflow, event, headSHA string, retry PageRetry, decode ActionsPageDecode) error {
@@ -354,7 +362,12 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 		return 0, ErrNoAppKey
 	}
 	var listed, total, lastPage int
-	err := c.walkPages(path, pageWalk{perPage: perPage}, func(target string, page int) (*github.Response, bool, error) {
+	boundedListing := whole && splitAt >= 0
+	var split bool
+	if boundedListing {
+		total = -1
+	}
+	err := c.walkPages(path, pageWalk{perPage: perPage, consecutive: boundedListing}, func(target string, page int) (*github.Response, bool, error) {
 		lastPage = page
 		if before != nil {
 			if err := before(); err != nil {
@@ -376,10 +389,10 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 		if err != nil {
 			return nil, false, fmt.Errorf("decode %s (page %d): %w", what, page, ShownErr(err))
 		}
-		if whole && page > 1 && pageTotal != total {
-			return nil, false, fmt.Errorf("list %s (page %d): GitHub counts %d items, and counted %d on page 1", what, page, pageTotal, total)
+		if whole && total >= 0 && page > 1 && pageTotal >= 0 && pageTotal != total {
+			return nil, false, fmt.Errorf("list %s (page %d): GitHub counts %d items, and previously counted %d", what, page, pageTotal, total)
 		}
-		if page == 1 {
+		if page == 1 || boundedListing && total < 0 {
 			total = pageTotal
 		}
 		listed += count
@@ -390,10 +403,16 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 				}
 			}
 		}
-		split := page == 1 && splitAt >= 0 && total > splitAt
+		split = page == 1 && splitAt >= 0 && total > splitAt
+		if boundedListing {
+			if !split && (page > 1 && count == 0 || total >= 0 && listed > total) {
+				return nil, false, fmt.Errorf("list %s (page %d): the page's %d items disagree with the listing total %d", what, page, count, total)
+			}
+			return response, split, nil
+		}
 		return response, split || count == 0 || listed >= pageTotal, nil
 	})
-	if err == nil && whole && listed < total {
+	if err == nil && whole && !split && listed < total {
 		err = fmt.Errorf("list %s (page %d): the listing ended with %d of the %d items GitHub counts listed", what, lastPage, listed, total)
 	}
 	return total, err

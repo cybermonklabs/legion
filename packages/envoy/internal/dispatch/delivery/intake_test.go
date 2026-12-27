@@ -152,6 +152,27 @@ func seedDeliverySettings(t *testing.T, ctx context.Context, pool *store.Pool) D
 	return settings
 }
 
+func TestDeliveryIntakeQueuesACheckCatchUpAfterStreamExpiryWithoutMergeWindow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	if before := newestCatchUpRequest(t, ctx, pool, settings.DeployRepo); before.found {
+		t.Fatalf("the repository already holds a catch-up: %v", before)
+	}
+	in := Intake{pool: pool}
+	in.recordMissedGap(3, 10, 14)
+	request := testwait.Until(t, "the delivery intake's expiry to queue a PR-checks catch-up", func() (*DeliveryCheckCatchup, bool) {
+		row, err := NewestCheckCatchup(ctx, pool, settings.DeployRepo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row, row != nil
+	})
+	if request.ScopedTo(settings) == nil || request.RereadProved || request.EnumeratedAt != nil {
+		t.Fatalf("expiry queued %+v, want an ordinary pending request under the current settings", request)
+	}
+}
+
 const (
 	deliveryProject = "DLVY"
 	deliveryRepo    = "acme/widgets"

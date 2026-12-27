@@ -129,7 +129,7 @@ const storedJobsCreated = "2024-01-01T02:00:00Z"
 
 func backfillStoredJobsWindow(ctx context.Context, reconcile *Reconcile, production Production) error {
 	since := *ptrTime(storedJobsCreated)
-	return reconcile.backfillCheckWindow(ctx, "acme", "widgets", "acme/widgets", ".github/workflows/pr-checks.yml", production, since, since.Add(time.Hour))
+	return reconcile.backfillCheckWindow(ctx, "acme", "widgets", "acme/widgets", ".github/workflows/pr-checks.yml", production, since, since.Add(time.Hour), nil)
 }
 
 func requireStoredJobsBackfill(t *testing.T, ctx context.Context, reconcile *Reconcile, production Production) {

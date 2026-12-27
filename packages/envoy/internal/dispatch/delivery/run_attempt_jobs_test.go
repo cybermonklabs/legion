@@ -107,7 +107,7 @@ func (f *attemptGitHub) backfill(t *testing.T, ctx context.Context, pool *store.
 	before := f.jobReads.Load()
 	reconcile := NewReconcile(pool, f.newTestClient(), events.NewBroker(), NewAttributor())
 	since := attemptStart(1)
-	if err := reconcile.backfillCheckWindow(ctx, "acme", "widgets", settings.DeployRepo, settings.PRChecksWorkflowPath, settings.Production(), since, since.Add(time.Hour)); err != nil {
+	if err := reconcile.backfillCheckWindow(ctx, "acme", "widgets", settings.DeployRepo, settings.PRChecksWorkflowPath, settings.Production(), since, since.Add(time.Hour), nil); err != nil {
 		t.Fatalf("backfill the run's creation window: %v", err)
 	}
 	return f.jobReads.Load() - before
