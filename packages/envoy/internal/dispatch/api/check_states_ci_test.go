@@ -1383,7 +1383,10 @@ func TestOneAuthorityThatFailsLeavesTheOtherChecksSuperseded(t *testing.T) {
 
 	rig.exec(t, `drop trigger refuse_k3_superseded on check_results`)
 	rig.exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.issue)
-	settleOwed(t, rig)
+	events := settleOwed(t, rig)
+	if len(events) != 2 || len(eventsOfCheck(events, "k3", eachHeadH1)) != 1 || len(eventsOfCheck(events, "k4", eachHeadH1)) != 1 {
+		t.Fatalf("the settle once both authorities are read published %v, want one event of k3 and one of k4", events)
+	}
 	wantState("once both authorities are read", "no")
 }
 

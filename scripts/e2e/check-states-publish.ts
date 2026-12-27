@@ -355,18 +355,6 @@ function windowText(end: Seen): string {
   return `the ${end.type} envelope (event ${end.id}, arrival ${end.arrival + 1}) that ends the window`;
 }
 
-function checkNoStateEnvelope(after: number, end: Seen, what: string): void {
-  const states = statesBefore(after, end);
-  for (const event of states) note(`envelope: ${stateText(event)}`);
-  if (states.length > 0) {
-    failLater(
-      `${states.length} check.state_changed envelope(s) of ${issue} came after ${what}, up to ${windowText(end)}, want none: it changes no state`
-    );
-    return;
-  }
-  note(`no check.state_changed envelope of ${issue} came after ${what}, up to ${windowText(end)}`);
-}
-
 async function checkStateEvent(
   event: Seen,
   check: string,
@@ -593,7 +581,13 @@ async function resultIDs(check: string, commit: string, verdict: string): Promis
   const body = (await asSession("GET", issuePath("/results"))) as {
     checks: {
       block_id: string;
-      results?: { id: string; commit_sha: string; verdict: string; retracted?: unknown }[];
+      results?: {
+        id: string;
+        commit_sha: string;
+        verdict: string;
+        created_at: string;
+        retracted?: unknown;
+      }[];
     }[];
   };
   const found = (body.checks.find((block) => block.block_id === check)?.results ?? [])
@@ -601,6 +595,7 @@ async function resultIDs(check: string, commit: string, verdict: string): Promis
       (result) =>
         result.commit_sha === commit && result.verdict === verdict && result.retracted == null
     )
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
     .map((result) => result.id);
   if (found.length === 0) {
     throw new Error(`${issue} holds no unretracted ${verdict} of ${check} at ${commit}`);

@@ -397,8 +397,7 @@ func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLIS
 // TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater: the loop runs as the server
 // runs it, woken by a hub of its own, and rests with no timer. (a) Once the server's reads of
 // Dispatch's CI record fail, a write marks the issue. The settle leaves a retry mark without
-// publishing k3, and the loop arms its timer for that mark rather than reading the unpublished
-// row again before the mark is due.
+// publishing k3, and the loop arms its timer for that mark.
 // (b) A mark due 5 minutes on is inserted as another process's settle
 // leaves one, the release before this one's included: its insert notifies
 // (check_states_owed_notify_later), so the resting loop wakes and arms its timer for that due time.
