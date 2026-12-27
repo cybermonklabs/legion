@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -143,6 +145,39 @@ func (r *landedCreateRig) requireRecreations(t *testing.T, what string, redelive
 	return wrote
 }
 
+// requireReadings requires each recreation's record to name the run that created the consumer, the
+// stream's last sequence it was made at, and the boundary the relay then had.
+func (r *landedCreateRig) requireReadings(t *testing.T, wrote []map[string]any, boundary uint64, readings ...uint64) {
+	t.Helper()
+	for i, reading := range readings {
+		if got := wrote[i]; got["run_id"] != r.run.id || got["last_seq"] != float64(reading) || got["boundary"] != float64(boundary) {
+			t.Errorf("the record of recreation %d says run %v, last_seq %v and boundary %v; want %s, %d and %d", i+1, got["run_id"], got["last_seq"], got["boundary"], r.run.id, reading, boundary)
+		}
+	}
+}
+
+// loseCreatesAnswer has the next create make its consumer under a filter of none of the session's
+// topics and fail, so that the restart adopts the consumer and must correct its filter.
+func (r *landedCreateRig) loseCreatesAnswer(t *testing.T, config jetstream.ConsumerConfig) {
+	t.Helper()
+	js, err := jetstream.New(r.admin, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Metadata = maps.Clone(config.Metadata)
+	maps.DeleteFunc(config.Metadata, func(key, _ string) bool { return strings.HasPrefix(key, "_nats.") })
+	consumers := r.deps.consumers.consumers
+	consumers.SetCreateFault(func(name string) error {
+		consumers.SetCreateFault(nil)
+		config.Name, config.Durable, config.OptStartSeq = name, name, 3
+		config.FilterSubject, config.FilterSubjects = "", []string{contracts.LegacyAgentSubject("ses_landed_create_other")}
+		if _, err := js.CreateConsumer(testwait.Context(t), bus.Stream, config); err != nil {
+			t.Errorf("create the consumer whose answer is lost: %v", err)
+		}
+		return errors.New("the create's answer was lost")
+	})
+}
+
 // leaveStartBelowFirst restarts the relay with no create sent, and purges the stream past the start
 // that restart leaves pending, up to one message stored since.
 func (r *landedCreateRig) leaveStartBelowFirst(t *testing.T) contracts.Envelope {
@@ -176,9 +211,15 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 		ended         = "the relay ends before its next start"
 		belowFirst    = "the consumer starts below the stream's first message"
 		filterHeld    = "the session's row is not decodable after the create"
+		uncorrected   = "the create's answer is lost, and its consumer cannot be given its filter"
+		recovered     = "an earlier restart's create is recovered, and its consumer cannot be given its filter"
 	)
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		for _, row := range []string{unreadable, refused, anotherStream, nameless, anotherCreate, ended, belowFirst, filterHeld} {
+		rows := []string{unreadable, refused, anotherStream, nameless, anotherCreate, ended, belowFirst, filterHeld}
+		if mode == consumernames.ModeFresh {
+			rows = append(rows, uncorrected, recovered)
+		}
+		for _, row := range rows {
 			t.Run(fmt.Sprintf("names %s, %s", mode, row), func(t *testing.T) {
 				t.Parallel()
 				r, replaced := newLandedCreateRig(t, mode)
@@ -190,6 +231,8 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 						t.Errorf("store a newer row for the session: %v", err)
 					}
 				}
+				r.deps.consumers.consumerCounts.foundNone(testwait.Context(t), landedCreateSession)
+				requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 1})
 				before := r.pulls()
 				var failed landedRestart
 				switch row {
@@ -215,6 +258,27 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 					redelivering, others = 0, 1
 					r.leaveStartBelowFirst(t)
 					failed = r.restartUnread(t, leaderlessStreamAnswer)
+				case uncorrected, recovered:
+					r.loseCreatesAnswer(t, replaced.Config)
+					if row == recovered {
+						redelivering, others = 0, 1
+						consumers.SetInfoFault(func(name string) error {
+							if name == replaced.Name {
+								return nil
+							}
+							return errors.New("the created consumer was not read")
+						})
+						if first := r.restart(t); first.pull != nil {
+							t.Fatalf("the plant did not take: the restart whose create's answer was lost = %+v", first)
+						}
+						consumers.SetInfoFault(nil)
+						r.requireRecreations(t, "after the restart whose create's answer was lost", 0, 0, 0)
+					}
+					consumers.SetUpdateFault(func(string) error {
+						consumers.SetUpdateFault(nil)
+						return errors.New("the update was not sent")
+					})
+					failed = r.restart(t)
 				case filterHeld:
 					r.deps.consumers.afterStoredRowRead = func() {
 						r.deps.consumers.afterStoredRowRead = nil
@@ -249,21 +313,34 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 					requireConsumerStart(t, r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1")), created.Config.OptStartSeq, "the registration after the create landed")
 				}
 				r.requireRecreations(t, "after the create landed", redelivering, others, 0)
+				requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0})
+				readings := []uint64{streamLastSeq(t, r.harness.client)}
+				if row == anotherCreate {
+					r.takeHeld(t, r.pullNow(t))
+				}
+				_, last := storeAs(t, r.relayRig, landedCreateSession, "since-")
 
 				switch row {
+				case anotherStream, uncorrected, recovered:
+					readings[0] = last
 				case nameless:
+					readings[0] = last
 					r.nameStream(t, planned)
 				case filterHeld:
 					r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
 				case anotherCreate:
-					r.takeHeld(t, r.pullNow(t))
-					redelivering, records = 2, 2
+					redelivering, records, readings = 2, 2, append(readings, last)
 				case ended:
 					r.relays.runExited(r.run, relayCancelNotOurs)
-					r.requireRecreations(t, "after the relay ended", 1, 0, 1)
+					r.requireReadings(t, r.requireRecreations(t, "after the relay ended", 1, 0, 1), 0, readings...)
 					return
 				}
+				var filter []string
+				r.relays.beforeStartRecord = func(observationPoint) { filter = r.info(t).Config.FilterSubjects }
 				next := r.restart(t)
+				if row != unreadable && row != refused && row != anotherCreate && !slices.Equal(filter, replaced.Config.FilterSubjects) {
+					t.Errorf("the consumer filters %q when the relay starts on it, before its pull; want the session's own, %q", filter, replaced.Config.FilterSubjects)
+				}
 				if next.pull == nil || next.start.StreamID != r.streamID(t) {
 					t.Fatalf("the next restart = %+v, want a pull on the stream %s", next, r.streamID(t))
 				}
@@ -280,22 +357,19 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 				}
 				want := facts{priorCreated: replaced.Created.UTC().String(), priorSent: replaced.Delivered.Consumer, priorDelivered: replaced.Delivered.Stream}
 				switch row {
-				case anotherStream, nameless:
+				case anotherStream, nameless, uncorrected:
 					want.priorDelivered = next.start.AckFloor
 				case anotherCreate:
 					want.priorCreated, want.priorSent = created.Created.UTC().String(), 1
-				case belowFirst:
-					want = facts{priorCreated: time.Time{}.String(), priorDelivered: next.start.AckFloor, gap: true}
+				case belowFirst, recovered:
+					want = facts{priorCreated: time.Time{}.String(), priorDelivered: next.start.AckFloor, gap: row == belowFirst}
 				}
 				if got := of(next.start); got != want {
 					t.Errorf("the next start says %+v, want %+v", got, want)
 				}
 				wrote := r.requireRecreations(t, "after the next start", redelivering, others, records)
-				view, _ = r.relayOf(landedCreateSession)
-				if last := wrote[len(wrote)-1]; last["boundary"] != float64(view.boundary) || last["last_seq"] == 0.0 {
-					t.Errorf("the recreation's record says %v, want the relay's boundary, %d, and the reading it was made at", last, view.boundary)
-				}
-				if row != belowFirst {
+				r.requireReadings(t, wrote, last, readings...)
+				if row != belowFirst && row != recovered {
 					requireCounts(t, r.met, outcomeCounts{moveSeries(moveBinding): 1})
 				}
 			})
@@ -322,16 +396,26 @@ func (r *landedCreateRig) nameStream(t *testing.T, id string) {
 // frame says so, whether the pull after that start failed to open or ended with no frame.
 func TestAStartsGapIsHeldUntilAFrameCarriesIt(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		t.Run("names "+string(mode), func(t *testing.T) {
+	for _, row := range []struct {
+		mode   consumernames.Mode
+		opened bool
+	}{{consumernames.ModeFixed, true}, {consumernames.ModeFixed, false}, {consumernames.ModeFresh, true}, {consumernames.ModeFresh, false}} {
+		t.Run(fmt.Sprintf("names %s, the pull after the start opened: %t", row.mode, row.opened), func(t *testing.T) {
 			t.Parallel()
-			r, _ := newLandedCreateRig(t, mode)
+			r, replaced := newLandedCreateRig(t, row.mode)
 			later := r.leaveStartBelowFirst(t)
-			created := r.restart(t)
-			if created.pull == nil || !created.start.Created || !created.start.Gap {
-				t.Fatalf("the plant did not take: the restart below the stream's first message = %+v, want a created consumer and a gap", created)
+			starting, end := context.WithCancel(testwait.Context(t))
+			defer end()
+			if !row.opened {
+				r.relays.beforeStartRecord = func(observationPoint) { end() }
 			}
-			created.pull.Stop()
+			start, pull, _ := r.relays.restart(starting, r.run)
+			if view, _ := r.relayOf(landedCreateSession); (pull != nil) != row.opened || !view.started || r.info(t).Created.Equal(replaced.Created) {
+				t.Fatalf("the plant did not take: the restart below the stream's first message = %+v, a pull %t and the relay %+v; want a created consumer, a started relay and a pull %t", start, pull != nil, view, row.opened)
+			}
+			if pull != nil {
+				pull.Stop()
+			}
 
 			standIn := startSessionStandIn(t, r.url, landedCreateSession, nil)
 			for _, want := range []string{"true", ""} {
@@ -397,4 +481,77 @@ func (r *floorRig) boundary(streamID string) uint64 {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	return r.run.relay.positions[streamID].boundary
+}
+
+// A run's landed create is recorded for that run, wherever its relay ends it: at the start of a run
+// that took the relay over, or at the relay's end under that run. Several can wait for one start.
+func TestALandedCreateIsRecordedForTheRunThatMadeIt(t *testing.T) {
+	t.Parallel()
+	created := presenceStart.Add(-time.Hour)
+	for _, row := range []struct {
+		name     string
+		end      func(rig *floorRig, next *relayRun, last bus.SessionConsumerStart)
+		boundary float64
+		records  int
+	}{
+		{name: "the next run's start", boundary: 60, records: 2, end: func(rig *floorRig, next *relayRun, last bus.SessionConsumerStart) {
+			last.LastSeq = 70
+			rig.relays.relayStarted(next, last)
+		}},
+		{name: "the next run's own create", boundary: 80, records: 3, end: func(rig *floorRig, next *relayRun, last bus.SessionConsumerStart) {
+			last.CreatedAt, last.Created, last.LastSeq = last.CreatedAt.Add(time.Minute), true, 80
+			rig.relays.relayStarted(next, last)
+		}},
+		{name: "the relay's end", boundary: 10, records: 2, end: func(rig *floorRig, next *relayRun, _ bus.SessionConsumerStart) {
+			rig.relays.runExited(next, relayCancelNotOurs)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newFloorRig(created)
+			log, lines := newTestRelayLog(t)
+			rig.relays.setLog(log)
+			rig.run.id = "run-first"
+			rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{CreatedAt: created, StreamID: floorStream, LastSeq: 10})
+			rig.relays.framesMu.Lock()
+			rig.run.relay.positions[floorStream] = relayPositions{boundary: 10}
+			rig.relays.framesMu.Unlock()
+			var last bus.SessionConsumerStart
+			for i, reading := range []uint64{40, 60} {
+				last = bus.SessionConsumerStart{CreatedAt: created.Add(time.Duration(i+1) * time.Minute), StreamID: floorStream, LastSeq: reading}
+				rig.relays.createLanded(rig.run, last)
+			}
+			next := &relayRun{id: "run-next", sessionID: rig.run.sessionID}
+			if record, joined := rig.relays.relayFor(rig.run.sessionID, rig.run, next, relayStartRegistration); record != rig.run.relay || !joined {
+				t.Fatal("the plant did not take: the next run did not take the relay over")
+			}
+			row.end(rig, next, last)
+			wrote := relayRecordsIn(lines.String(), relayEventConsumerRecreated, map[string]any{"session_id": rig.run.sessionID})
+			if len(wrote) != row.records {
+				t.Fatalf("the relay wrote %d consumer_recreated records, want %d: %v", len(wrote), row.records, wrote)
+			}
+			for i, want := range []struct {
+				run     string
+				reading float64
+			}{{"run-first", 40}, {"run-first", 60}, {"run-next", 80}}[:row.records] {
+				if got := wrote[i]; got["run_id"] != want.run || got["last_seq"] != want.reading || got["boundary"] != row.boundary {
+					t.Errorf("record %d says run %v, last_seq %v and boundary %v; want %s, %g and %g", i+1, got["run_id"], got["last_seq"], got["boundary"], want.run, want.reading, row.boundary)
+				}
+			}
+		})
+	}
+}
+
+// A consumer whose start named no stream has no floor, under a blank stream or under a named one.
+func TestAConsumerOnNoNamedStreamTakesNoFloor(t *testing.T) {
+	t.Parallel()
+	created := presenceStart.Add(-time.Hour)
+	rig := newFloorRig(created)
+	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{CreatedAt: created})
+	for _, streamID := range []string{"", floorStream} {
+		rig.offer(relayConsumerFloor{streamID: streamID, created: created, ackFloor: 8, delivered: 8})
+		if pending := rig.view().pending; !pending.created.IsZero() {
+			t.Errorf("a floor filed under stream %q is pending, %+v, want none", streamID, pending)
+		}
+	}
 }

@@ -1502,8 +1502,7 @@ func TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesAsTheOr
 }
 
 // Relay acknowledgements and asynchronous role receipt results must match the oracle, including
-// results after acknowledgement or removal, the final delivery allowed for a retry, and answers
-// and copies after the acknowledged message left the record at its limit.
+// results after acknowledgement or removal and the final delivery allowed for a retry.
 func TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	scope := orderScope{copies: 1, plain: true, firstHandling: true, extras: 3, breaks: 1,
@@ -1520,7 +1519,8 @@ func TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes(t
 	checkOrderScope(t, late, lateFloor)
 }
 
-// An acknowledged message that the record's limit drops must match the oracle after each step.
+// Answers to and copies of an acknowledged message that left the record at its limit must match the
+// oracle.
 func TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	scope := orderScope{copies: 2, chosen: [][]orderCopy{{{frame: 0}, {frame: 1}}}, plain: true, extras: 3, breaks: 1,

@@ -1592,16 +1592,15 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	switch {
 	case errors.As(err, &unconfirmed):
 		m.createLanded(run, unconfirmed.Start)
-	case err == nil && start.Created && (settleLost != nil || holds):
-		m.createLanded(run, start)
-	}
-	if err == nil && settleLost != nil {
-		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "settle the session's filter", settleLost, true)
-	}
-	if err == nil && holds {
+	case err == nil && (settleLost != nil || holds):
+		if start.Created {
+			m.createLanded(run, start)
+		}
+		if settleLost != nil {
+			return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "settle the session's filter", settleLost, true)
+		}
 		return bus.SessionConsumerStart{}, nil, relayRetry
-	}
-	if err == nil {
+	case err == nil:
 		run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
 		m.consumerCounts().started(sessionID, start)
 		start = m.relayStarted(run, start)

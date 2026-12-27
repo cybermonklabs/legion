@@ -44,7 +44,7 @@ type relayRecord struct {
 	streamRetired bool
 	done          map[string]*seqRanges
 	consumer      relayConsumer
-	landed        []bus.SessionConsumerStart
+	landed        []landedCreate
 	gapStream     string
 	pending       relayConsumerFloor
 	floorReadAt   time.Time
@@ -210,15 +210,15 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 	if record.positions == nil {
 		record.positions = map[string]relayPositions{}
 	}
-	start, created := record.withLandedCreates(start)
+	start, created := record.withLandedCreates(start, run.id)
 	record.holdGap(&start)
 	position, seen := record.positions[start.StreamID]
 	if !seen {
 		position.boundary = start.LastSeq
 	}
 	for _, recreation := range created {
-		if recreation.StreamID == start.StreamID {
-			position.boundary = max(position.boundary, recreation.LastSeq)
+		if recreation.start.StreamID == start.StreamID {
+			position.boundary = max(position.boundary, recreation.start.LastSeq)
 		}
 	}
 	position.priorDelivered = max(position.priorDelivered, start.PriorDelivered)
@@ -261,6 +261,12 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 	return start
 }
 
+// landedCreate is the start of a consumer that a run's restart created.
+type landedCreate struct {
+	start bus.SessionConsumerStart
+	runID string
+}
+
 // createLanded keeps what a restart's create says of its consumer where the restart gives the relay
 // no start to pull on, for the relay's next start (withLandedCreates) or its end. It counts the
 // restart, since the start that then keeps the consumer counts none.
@@ -269,21 +275,22 @@ func (m *sessionRelays) createLanded(run *relayRun, created bus.SessionConsumerS
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	if record := run.relay; record != nil && !record.ended {
-		record.landed = append(record.landed, created)
+		record.landed = append(record.landed, landedCreate{start: created, runID: run.id})
 	}
 }
 
-// withLandedCreates returns start with what the record's landed creates say that start does not,
-// and the recreations that start ends: those creates, and start's own. A fact of a consumer
-// follows its creation time: where start keeps the consumer a create made, it took over from the
-// one that create replaced. A fact of a position follows its stream: on the stream the create
-// named, what the replaced consumer had delivered was delivered, and what was missing is. A
-// consumer kept on another stream was recreated there, at start's own reading of it. A start that
-// names no stream ends none of them.
-func (r *relayRecord) withLandedCreates(start bus.SessionConsumerStart) (bus.SessionConsumerStart, []bus.SessionConsumerStart) {
-	var created []bus.SessionConsumerStart
+// withLandedCreates returns start, of the run runID, with what the record's landed creates say that
+// start does not, and the recreations that start ends: those creates, and start's own. A fact of a
+// consumer follows its creation time: where start keeps the consumer a create made, it took over
+// from the one that create replaced. A fact of a position follows its stream: on the stream the
+// create named, what the replaced consumer had delivered was delivered, and what was missing is.
+// A consumer kept on another stream was recreated there, at start's own reading of it. A start
+// that names no stream ends none of them.
+func (r *relayRecord) withLandedCreates(start bus.SessionConsumerStart, runID string) (bus.SessionConsumerStart, []landedCreate) {
+	var created []landedCreate
 	named := start.StreamID != ""
-	for _, landed := range r.landed {
+	for _, create := range r.landed {
+		landed := create.start
 		kept := start.CreatedAt.Equal(landed.CreatedAt)
 		if kept {
 			start.PriorCreated, start.PriorSent = landed.PriorCreated, landed.PriorSent
@@ -296,14 +303,14 @@ func (r *relayRecord) withLandedCreates(start bus.SessionConsumerStart) (bus.Ses
 			landed.StreamID, landed.LastSeq = start.StreamID, start.LastSeq
 		}
 		if named {
-			created = append(created, landed)
+			created = append(created, landedCreate{start: landed, runID: create.runID})
 		}
 	}
 	if named {
 		r.landed = nil
 	}
 	if start.Created {
-		created = append(created, start)
+		created = append(created, landedCreate{start: start, runID: runID})
 	}
 	return start, created
 }
@@ -327,11 +334,11 @@ type relayRecreation struct {
 	lastSeq, boundary         uint64
 }
 
-func (r *relayRecord) recreations(created []bus.SessionConsumerStart) []relayRecreation {
+func (r *relayRecord) recreations(created []landedCreate) []relayRecreation {
 	recreations := make([]relayRecreation, 0, len(created))
-	for _, start := range created {
-		recreations = append(recreations, relayRecreation{sessionID: r.sessionID, relayID: r.id, runID: r.owner.id,
-			lastSeq: start.LastSeq, boundary: r.positions[start.StreamID].boundary})
+	for _, create := range created {
+		recreations = append(recreations, relayRecreation{sessionID: r.sessionID, relayID: r.id, runID: create.runID,
+			lastSeq: create.start.LastSeq, boundary: r.positions[create.start.StreamID].boundary})
 	}
 	return recreations
 }

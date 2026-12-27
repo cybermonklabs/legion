@@ -399,8 +399,8 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // published for an open operation is the fixed mode's create at the start a failed restart left
 // pending: no prior consumer and no Redeliver. Either is answered only once the stream is read as
 // the one its start names, and is an UnconfirmedCreateError otherwise. A candidate the server
-// already held names no stream, so the restart that adopts it is always one, and the next restart
-// keeps the consumer.
+// already held names no stream, so the restart that adopts it is always one, whether or not it
+// could give the consumer its filter, and the next restart keeps the consumer.
 func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
@@ -455,7 +455,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 func (s *SessionConsumers) publishedOnItsStream(ctx context.Context, sel consumernames.Selection, result SessionConsumerStart, filters []string, prior *jetstream.ConsumerInfo) (SessionConsumerStart, error) {
 	start, err := s.published(ctx, sel, result, filters)
 	if err != nil {
-		return start, err
+		return SessionConsumerStart{}, unconfirmedCreate(start, prior, err)
 	}
 	return s.confirmCreated(ctx, start, prior)
 }

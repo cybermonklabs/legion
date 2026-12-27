@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -23,6 +25,25 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	const sessionID = "ses_lost_settle"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	met := metrics.New()
+	rig.deps.consumers.consumerCounts = newSessionConsumerCounts(met)
+	log, lines := newTestRelayLog(t)
+	relays.setLog(log)
+	unanswered, err := rig.consumers.Pull(testwait.Context(t), sessionID, fixedConsumerName(t, sessionID))
+	if err != nil {
+		t.Fatalf("pull the session's consumer: %v", err)
+	}
+	if _, err := client.JS().Publish(contracts.LegacyAgentSubject(sessionID), []byte("{}")); err != nil {
+		t.Fatalf("store a message for the session: %v", err)
+	}
+	if _, err := unanswered.Next(testwait.Context(t)); err != nil {
+		t.Fatalf("take a message with no answer: %v", err)
+	}
+	unanswered.Stop()
+	replaced, err := rig.consumers.Info(testwait.Context(t), sessionID)
+	if err != nil || replaced.NumAckPending != 1 {
+		t.Fatalf("the plant did not take: the consumer holds %+v (%v), want one message with no answer", replaced, err)
+	}
 
 	var held atomic.Pointer[testnats.HeldReplies]
 	var armed atomic.Bool
@@ -31,7 +52,8 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 			held.Store(hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.InterestBucket + "."))
 		}
 	}
-	run := &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)}
+	run := &relayRun{id: "run-lost-settle", sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)}
+	relays.relayFor(sessionID, nil, run, relayStartRegistration)
 	type answer struct {
 		pull    *bus.SessionPull
 		outcome relayOutcome
@@ -68,6 +90,7 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 		rig.deps.consumers.locks.lock(sessionID)()
 	})
 
+	requireCounts(t, met, outcomeCounts{consumerRestartsMetric + `{reason="` + consumerRestartRedeliver + `"}`: 1})
 	rig.deps.consumers.afterStoredRowRead = nil
 	hold.Restore()
 	for {
@@ -75,9 +98,16 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 			t.Fatalf("the connection the restart lost (%v) was not back by the test's deadline", run.connLost)
 		}
 		run.connLost = nil
-		_, pull, outcome := relays.restart(ctx, run)
+		start, pull, outcome := relays.restart(ctx, run)
 		if pull != nil {
 			pull.Stop()
+			if start.Created || !start.PriorCreated.Equal(replaced.Created) || start.PriorSent != 1 {
+				t.Errorf("the next start = %+v, want the created consumer kept, with what the one before, created at %s, had sent", start, replaced.Created)
+			}
+			requireCounts(t, met, outcomeCounts{consumerRestartsMetric + `{reason="` + consumerRestartRedeliver + `"}`: 1})
+			if wrote := relayRecordsIn(lines.String(), relayEventConsumerRecreated, map[string]any{"session_id": sessionID}); len(wrote) != 1 {
+				t.Errorf("the recreation wrote %d consumer_recreated records, want one: %v", len(wrote), wrote)
+			}
 			return
 		}
 		if outcome != relayReconnected {

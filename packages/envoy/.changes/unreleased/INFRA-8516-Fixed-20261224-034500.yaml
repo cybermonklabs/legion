@@ -106,7 +106,7 @@ body: |-
   A stream read that ends after its relay moved to another stream no longer replaces the floor the
   relay holds for that stream, which lost the role receipt of a completed message removed since.
   A first-handling proof write that fails logs its storage error with the session and event.
-  The listener's ten mode-dependent answer-order tests select their cuts at the top-level test
+  The listener's eleven mode-dependent answer-order tests select their cuts at the top-level test
   and gain full plain-build Bazel routes alongside their unchanged race routes, without reducing
   their checked orders or raising their deadlines.
   Their harness reuses drained metric registrations within a batch while keeping each order's

@@ -710,8 +710,6 @@ func (r *madeAgainRig) afterCreate(atRead bool, do func()) {
 	})
 }
 
-// awaiting stores acked messages and one more for a new session, whose consumer then holds the last
-// alone awaiting an ack, so the session's restart creates its consumer again after the others.
 func (r *madeAgainRig) nameStream(t *testing.T, id string) {
 	t.Helper()
 	info, err := r.owner.JS().StreamInfo(Stream)
@@ -729,6 +727,8 @@ func (r *madeAgainRig) nameStream(t *testing.T, id string) {
 	}
 }
 
+// awaiting stores acked messages and one more for a new session, whose consumer then holds the last
+// alone awaiting an ack, so the session's restart creates its consumer again after the others.
 func (r *madeAgainRig) awaiting(t *testing.T, session string, acked int) (name string, held uint64) {
 	t.Helper()
 	agent := contracts.LegacyAgentSubject(session)
