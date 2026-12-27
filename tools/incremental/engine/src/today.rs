@@ -3,9 +3,10 @@
 use crate::decide::holds;
 use crate::facts::{Map, Note, NoteNo, Numbers, QuestionNo, Set};
 use crate::message::{Answer, Asker, Complete, Fact, Full, Given, Handed, Kept, Question};
+use crate::place::Search;
 use crate::plugin::Plugin;
 use crate::store::{Maker, Store, output};
-use crate::world::{Moment, Since, World, digest, question_of};
+use crate::world::{Moment, Since, World, digest};
 use crate::{Error, Result};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -185,11 +186,13 @@ impl Today {
             Question::Output(unit, name) => match from.settled.get(unit).and_then(|one| one.outputs.get(name)) {
                 None => Since::CannotTell,
                 Some(Kept::Text(_)) => Since::Same,
-                Some(Kept::Path(path, content)) => match from.world.since(&question_of(path, content), moment, false) {
-                    Since::Same => Since::Same,
-                    _ if made == Made::All && from.world.has(path, content) => Since::Same,
-                    is => is,
-                },
+                Some(Kept::Path(path, content)) => {
+                    match from.world.since(&from.world.question(path, content), moment, false) {
+                        Since::Same => Since::Same,
+                        _ if made == Made::All && from.world.has(path, content) => Since::Same,
+                        is => is,
+                    }
+                }
             },
             Question::Own(..) | Question::Units(_) | Question::Asks(_) => {
                 match self.found.get(&key).and_then(|found| found.under.clone()) {
@@ -600,7 +603,7 @@ impl Sources<'_> {
         let path = self.world.place(path);
         self.settled.values().flat_map(|one| one.outputs.values()).any(|kept| match kept {
             Kept::Path(output, content) => {
-                path.starts_with(self.world.place(output)) && self.world.has(output, content)
+                self.world.places().at(output).is_some_and(|at| path.starts_with(at)) && self.world.has(output, content)
             }
             Kept::Text(_) => false,
         })
@@ -619,7 +622,7 @@ pub fn found(from: &mut Sources, question: QuestionNo, full: Full) -> Result<Fou
         (Some(_), Some(_)) => return Err(wrong(from, question, "both a value and a file")),
         (Some(value), None) => Some(Back::Value(Rc::new(value))),
         (None, Some(path)) => {
-            let content = from.store.put(&from.world.place(&path.to_string_lossy()))?;
+            let content = from.store.put(&from.world.place(&path.to_string_lossy()), &mut Search::nothing())?;
             Some(Back::File(content.ok_or_else(|| wrong(from, question, "a file that is not there"))?))
         }
         (None, None) => None,

@@ -4,11 +4,12 @@
 //! `tree …`, with the digest of a list that has the name and the content of each entry.
 
 use crate::message::{Answer, Question};
+use crate::place::{Below, Places};
 use crate::start::{ACCEPTED, accepts, host};
 use crate::{Error, On, Result};
 use sha2::{Digest, Sha256};
 use std::cell::{Ref, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::fs::{self, File, FileType, Metadata, TryLockError};
 use std::io::{self, ErrorKind, Read, Write as _};
@@ -27,9 +28,9 @@ pub const LINK: &[u8] = b"link ";
 /// all that happens within one tick of the kernel, which is at most 10 ms.
 const TICK: Duration = Duration::from_millis(50);
 
-/// The directory in which the work is done, with the environment of this process.
+/// The places in which the work is done, with the environment of this process.
 pub struct World {
-    root: PathBuf,
+    places: Places,
     seen: RefCell<Stamps>,
     accepted: Vec<String>,
     /// The first answer about each fact of the machine.
@@ -207,7 +208,18 @@ impl Walk {
 impl World {
     /// Paths that are not absolute are below `root`.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), seen: RefCell::default(), accepted: Vec::new(), hosts: RefCell::default() }
+        let places = Places::new(root.into());
+        Self { places, seen: RefCell::default(), accepted: Vec::new(), hosts: RefCell::default() }
+    }
+
+    /// Takes the places that a plug-in names.
+    pub fn name_places(&mut self, named: BTreeMap<String, String>) -> Result<()> {
+        self.places.name(named)
+    }
+
+    /// Where each place is.
+    pub fn places(&self) -> &Places {
+        &self.places
     }
 
     /// Says what the client accepts ([`Question::Accepted`]). A record that rests on something else that was accepted when it
@@ -219,13 +231,13 @@ impl World {
 
     /// Keeps other engines out of this directory for as long as the lock lives. They would write the same outputs.
     pub fn lock(&self) -> Result<File> {
-        let root = File::open(&self.root).on(self.root.display())?;
+        let root = File::open(self.root()).on(self.root().display())?;
         match root.try_lock() {
             Ok(()) => Ok(root),
             Err(TryLockError::WouldBlock) => {
-                Err(Error::new(format!("another engine works in {}", self.root.display())))
+                Err(Error::new(format!("another engine works in {}", self.root().display())))
             }
-            Err(TryLockError::Error(error)) => Err(error).on(self.root.display()),
+            Err(TryLockError::Error(error)) => Err(error).on(self.root().display()),
         }
     }
 
@@ -239,9 +251,9 @@ impl World {
         self.seen.borrow()
     }
 
-    /// Where a path is.
+    /// Where the path of a question is.
     pub fn place(&self, path: &str) -> PathBuf {
-        self.root.join(path)
+        self.root().join(path)
     }
 
     /// Whether this is one of these questions.
@@ -273,6 +285,7 @@ impl World {
             }
             Question::Accepted(what) if accepts(&self.accepted, what) => Ok(ACCEPTED.to_owned()),
             Question::Accepted(_) => return Some(Answer::Absent),
+            Question::Place(name) => return Some(self.places.location(name).map_or(Answer::Absent, Answer::Found)),
             Question::Program(name) => self.program(name),
             Question::Output(..)
             | Question::Made(())
@@ -302,7 +315,7 @@ impl World {
     pub fn since(&self, question: &Question, moment: Moment, is_known: bool) -> Since {
         let mut walk = Walk { moment, is_known, links: LINKS, is: Since::Same };
         if moment.is_lost() {
-            return if matches!(question, Question::Variable(_) | Question::Accepted(_)) {
+            return if matches!(question, Question::Variable(_) | Question::Accepted(_) | Question::Place(_)) {
                 Since::Same
             } else {
                 Since::CannotTell
@@ -310,12 +323,12 @@ impl World {
         }
         match question {
             // Each is the same for as long as this process runs.
-            Question::Variable(_) | Question::Accepted(_) => {}
+            Question::Variable(_) | Question::Accepted(_) | Question::Place(_) => {}
             // An interface or a limit can change, and no time shows it.
             Question::Host(name) if self.hosts.borrow().get(name) == Some(&host(name)) => {}
             Question::Host(_) => walk.see(Since::Changed),
             Question::Link(path) => {
-                let at = walk.follow(self.root.clone(), Path::new(path), false);
+                let at = walk.follow(self.root().to_owned(), Path::new(path), false);
                 // What is no link now can have been one.
                 let is_new = |at: PathBuf| {
                     fs::symlink_metadata(at).is_ok_and(|there| !there.is_symlink() && walk.changed(&there))
@@ -325,7 +338,7 @@ impl World {
                 }
             }
             Question::File(path) | Question::Dir(path) | Question::DirWithout(path, _) | Question::Tree(path) => {
-                if let Some(at) = walk.follow(self.root.clone(), Path::new(path), true) {
+                if let Some(at) = walk.follow(self.root().to_owned(), Path::new(path), true) {
                     self.look(question, &at, &mut walk);
                 }
             }
@@ -333,7 +346,7 @@ impl World {
                 let path = std::env::var_os("PATH").unwrap_or_default();
                 for dir in std::env::split_paths(&path) {
                     walk.links = LINKS;
-                    let Some(at) = walk.follow(self.root.clone(), &dir.join(name), true) else { continue };
+                    let Some(at) = walk.follow(self.root().to_owned(), &dir.join(name), true) else { continue };
                     self.look(question, &at, &mut walk);
                     if fs::metadata(&at).is_ok_and(|there| there.is_file() && runs(&there)) {
                         break;
@@ -363,28 +376,20 @@ impl World {
         }
     }
 
-    /// Whether a path names something below the root, so that an output there can be replaced and nothing else goes with it.
-    pub fn is_below(&self, path: &str) -> bool {
-        let path = Path::new(path);
-        let path = if path.is_absolute() { path.strip_prefix(&self.root).unwrap_or(Path::new("..")) } else { path };
-        let mut parts = path.components().filter(|part| *part != Component::CurDir).peekable();
-        parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_)))
-    }
-
-    /// A path below the root as it is in each checkout of the project.
-    pub fn from_root(&self, path: &str) -> String {
-        let below = Path::new(path).strip_prefix(&self.root).ok().and_then(Path::to_str);
-        below.unwrap_or(path).to_owned()
-    }
-
     /// The root.
     pub fn root(&self) -> &Path {
-        &self.root
+        self.places.root()
     }
 
-    /// Whether this content is at this path.
-    pub fn has(&self, path: &str, there: &str) -> bool {
-        self.answer(&question_of(path, there)) == Some(Answer::Found(there.to_owned()))
+    /// The question to which the content of an output is the answer, where the output is now.
+    pub fn question(&self, output: &Below, content: &str) -> Question {
+        let at = self.places.at(output).unwrap_or_default();
+        question_of(&at.strip_prefix(self.root()).unwrap_or(&at).to_string_lossy(), content)
+    }
+
+    /// Whether this content is where the output has to be.
+    pub fn has(&self, output: &Below, content: &str) -> bool {
+        self.answer(&self.question(output, content)) == Some(Answer::Found(content.to_owned()))
     }
 
     fn file(&self, path: &Path) -> io::Result<String> {
@@ -406,7 +411,7 @@ impl World {
 
     fn program(&self, name: &str) -> io::Result<String> {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        for place in std::env::split_paths(&path).map(|dir| self.root.join(dir).join(name)) {
+        for place in std::env::split_paths(&path).map(|dir| self.root().join(dir).join(name)) {
             if fs::metadata(&place).is_ok_and(|there| there.is_file() && runs(&there)) {
                 return Ok(format!("{} {}", place.display(), self.file(&place)?));
             }
@@ -427,8 +432,8 @@ fn hex(hash: Sha256) -> String {
     })
 }
 
-/// The digest of a file, which is also copied to `to`.
-pub fn copy(from: &Path, to: Option<&Path>) -> io::Result<String> {
+/// The digest of a file, which is also copied to `to`. `see` sees each part of its bytes.
+pub fn copy(from: &Path, to: Option<&Path>, see: &mut dyn FnMut(&[u8])) -> io::Result<String> {
     let mut from = File::open(from)?;
     let mut to = to.map(File::create).transpose()?;
     let mut hash = Sha256::new();
@@ -439,6 +444,7 @@ pub fn copy(from: &Path, to: Option<&Path>) -> io::Result<String> {
             return Ok(hex(hash));
         }
         hash.update(&part[..size]);
+        see(&part[..size]);
         if let Some(to) = &mut to {
             to.write_all(&part[..size])?;
         }
@@ -485,7 +491,7 @@ impl Object<'_> {
     /// Its digest.
     pub fn digest(&self) -> io::Result<String> {
         match self {
-            Self::File(path) => copy(path, None),
+            Self::File(path) => copy(path, None, &mut |_| {}),
             Self::List(bytes) => Ok(digest(bytes)),
         }
     }

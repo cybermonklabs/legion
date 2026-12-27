@@ -7,7 +7,7 @@ use crate::message::{
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Start, Started};
 use crate::world::Stamps;
 use crate::{Error, On, Result};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -22,6 +22,10 @@ pub trait Plugin {
     fn version(&self) -> &str;
     /// How many `run` requests it can have open.
     fn takes(&self) -> usize;
+    /// The places that it names, each with its path from the root ([`Reply::Plugin::places`]).
+    fn places(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
     /// How many units it said to have ended so far, whether [`Plugin::event`] gave them already or not.
     fn ended(&self) -> u64;
     /// Today's answers, in the order of the questions. `values` holds what the plug-in asked for and what the questions
@@ -137,6 +141,7 @@ pub struct Program {
     version: String,
     takes: usize,
     askers: bool,
+    places: BTreeMap<String, String>,
     ended: u64,
 }
 
@@ -165,6 +170,7 @@ impl Program {
             version: String::new(),
             takes: 1,
             askers: false,
+            places: BTreeMap::new(),
             ended: 0,
         };
         plugin.greet()?;
@@ -173,8 +179,9 @@ impl Program {
 
     fn greet(&mut self) -> Result<()> {
         match self.next(None)? {
-            Some(Reply::Plugin { speaks: SPEAKS, name, version, takes, numbers, askers }) => {
+            Some(Reply::Plugin { speaks: SPEAKS, name, version, takes, numbers, askers, places }) => {
                 (self.name, self.version, self.takes, self.askers) = (name, version, takes.max(1), askers);
+                self.places = places;
                 self.sent = numbers.then(HashMap::new);
                 Ok(())
             }
@@ -256,7 +263,10 @@ impl Program {
             return Event::Ran(ran);
         }
         let made = |output: &Output| match output {
-            Output::Path(path) => Some(self.root.join(path)),
+            Output::Path(path) => {
+                let place = self.places.get(&path.place).map_or("", String::as_str);
+                Some(self.root.join(place).join(&path.path))
+            }
             Output::Text(_) => None,
         };
         let made: Vec<PathBuf> = ran.outputs.values().filter_map(made).collect();
@@ -351,6 +361,10 @@ impl Plugin for Program {
         self.takes
     }
 
+    fn places(&self) -> BTreeMap<String, String> {
+        self.places.clone()
+    }
+
     fn ended(&self) -> u64 {
         self.ended
     }
@@ -406,12 +420,12 @@ impl Plugin for Program {
         let (process, to, from) = spawn(&mut *self.starter, &self.command, &self.root)?;
         (self.process, self.to, self.from) = (process, Some(to), from);
         (self.events, self.open, self.said) = (VecDeque::new(), HashMap::new(), Names::default());
-        let before = (self.name.clone(), self.version.clone());
+        let before = (self.name.clone(), self.version.clone(), self.places.clone());
         self.greet()?;
-        if before == (self.name.clone(), self.version.clone()) {
+        if before == (self.name.clone(), self.version.clone(), self.places.clone()) {
             Ok(())
         } else {
-            Err(self.wrong("it is another version than when it started first"))
+            Err(self.wrong("it is another version than when it started first, or its places are elsewhere"))
         }
     }
 }
